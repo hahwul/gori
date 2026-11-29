@@ -235,6 +235,78 @@ describe "Repeater follow redirect, a chain across presses" do
     end
   end
 
+  # A Past sends… restore is one undoable edit that moves TARGET too, and it must not drop the
+  # records of the hops before it: undoing past the restore and then past the hop used to leave
+  # the first request, Cookie and all, under the other origin's TARGET.
+  it "takes TARGET back when the undo steps over a Past sends restore and then the hop" do
+    with_redirect_controller do |ctl, _|
+      b = TabOrigin.new([TAB_OK])
+      a = TabOrigin.new([found_at("http://127.0.0.1:#{b.port}/next")])
+      begin
+        request = "GET /start HTTP/1.1\r\nHost: 127.0.0.1:#{a.port}\r\nCookie: sid=1\r\n\r\n"
+        ctl.repeater_from_request("http://127.0.0.1:#{a.port}", request, false, nil)
+        v = ctl.current_view.not_nil!
+        ctl.repeater_send
+        settle(ctl, v)
+        ctl.repeater_follow_redirect
+        settle(ctl, v)
+        v.target.should eq("http://127.0.0.1:#{b.port}")
+        hop_text = v.request_text
+
+        # Restore the FIRST send (origin A), then undo it: back on the hop, under B.
+        v.restore_send(v.send_history.first).should be_nil
+        v.target.should eq("http://127.0.0.1:#{a.port}")
+        v.edit_undo
+        v.request_text.should eq(hop_text)
+        v.target.should eq("http://127.0.0.1:#{b.port}")
+
+        # Restore the hop's own send (same TARGET), undo it, then undo the hop itself.
+        v.restore_send(v.send_history.last).should be_nil
+        v.edit_undo
+        v.edit_undo
+        v.request_text.should eq(request)
+        v.target.should eq("http://127.0.0.1:#{a.port}")
+      ensure
+        a.close
+        b.close
+      end
+    end
+  end
+
+  # The undo's own text decides: the Content-Length reflection that follows an undo rewrites the
+  # header when a `$ENV` value in the body changed since, and compared after it the restored
+  # request no longer matched its record — TARGET stayed on the other origin.
+  it "takes TARGET back even when the restored request's Content-Length is then re-reflected" do
+    with_redirect_controller do |ctl, _|
+      with_env_syntax(Gori::Env::Syntax::Namespaced) do
+        saved_env = Gori::Settings.project_env_vars
+        b = TabOrigin.new([TAB_OK])
+        a = TabOrigin.new([found_at("http://127.0.0.1:#{b.port}/next")])
+        begin
+          Gori::Settings.project_env_vars = [{"TOK", "abc"}]
+          request = "POST /start HTTP/1.1\r\nHost: 127.0.0.1:#{a.port}\r\nCookie: sid=1\r\n" \
+                    "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 5\r\n\r\nx=$ENV.TOK"
+          ctl.repeater_from_request("http://127.0.0.1:#{a.port}", request, false, nil)
+          v = ctl.current_view.not_nil!
+          ctl.repeater_send
+          settle(ctl, v)
+          ctl.repeater_follow_redirect
+          settle(ctl, v)
+          v.target.should eq("http://127.0.0.1:#{b.port}")
+
+          Gori::Settings.project_env_vars = [{"TOK", "abcdefgh"}]
+          v.edit_undo
+          v.request_text.should contain("Cookie: sid=1")
+          v.target.should eq("http://127.0.0.1:#{a.port}")
+        ensure
+          Gori::Settings.project_env_vars = saved_env
+          a.close
+          b.close
+        end
+      end
+    end
+  end
+
   # Review finding 6: a templated Host is judged by the value it sends, and kept as typed.
   it "judges a Host: $ENV.X line by its value and leaves it alone on a same-origin hop" do
     with_redirect_controller do |ctl, _|

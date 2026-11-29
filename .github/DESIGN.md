@@ -6535,9 +6535,10 @@ holds the resolution helpers the Fuzzer's follower calls. The Fuzzer's own polic
   pane's 3xx, puts it in the tab as one undoable edit and sends it like `^R`, so Past sends…,
   History and the diff treat it as a send. The row has no `section:`, like Send: the focus is in
   the REQUEST pane when a 3xx lands. Undoing a hop that moved TARGET puts TARGET and the SNI
-  override back with the request (`RepeaterView#redirect_undone`), because the editor's undo
+  override back with the request (`RepeaterView#retarget_undone`), because the editor's undo
   knows only the text and the old request, credentials and all, would otherwise sit under the
-  other origin's TARGET. The tab has no automatic chain and no setting for
+  other origin's TARGET. A Past sends… restore is the same kind of edit and is undone the same
+  way. The tab has no automatic chain and no setting for
   one. The headless surfaces walk a bounded chain (`--max-redirs` / the argument, default 5,
   cap 20), and the last real response is the result.
 - **The hop is the operator's request.** Every line is kept as written. Only the request line

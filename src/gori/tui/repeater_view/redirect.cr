@@ -16,13 +16,19 @@ class Gori::Tui::RepeaterView
   # `restore_send`, `apply_request_fields`). A plain `^R` never reads it.
   @redirect_slot_off : String? = nil
 
-  # What each hop that left the origin replaced, newest last: the request text, TARGET, the SNI
-  # override and the slot note as they were, and the TARGET the hop wrote. Undoing the hop's
-  # edit brings the old request back, credentials and all — and the editor's undo knows only
-  # the text, so without this the old `Cookie` came back under the FOREIGN target, one `^R`
-  # from being sent there. `redirect_undone` puts TARGET back with the request. Cleared when the
-  # tab is retargeted, like `@redirect_slot_off`.
-  @redirect_undo = [] of {String, String, String, String?, String}
+  # What each edit that also RETARGETED the tab replaced, newest last: the request text, TARGET,
+  # the SNI override and the slot note as they were, and the TARGET the edit wrote. Two edits
+  # do that: a followed hop that left the origin, and a Past sends… restore. Both put their
+  # request in as one undoable edit, and the editor's undo knows only the text — so without
+  # this, undoing a hop brought the old request back, credentials and all, under the FOREIGN
+  # target, one `^R` from being sent there. `retarget_undone` puts TARGET back with the request.
+  #
+  # Kept as long as the editor can still undo to it: only a load that resets the editor's own
+  # undo stack clears it (`fresh_panes`). Capped like that stack (`TextArea`'s 100 steps); a
+  # record undo can no longer reach is inert, since it is consulted only when the text is again
+  # the request it holds and TARGET is still the one its edit wrote.
+  RETARGET_UNDO_CAP = 100
+  @retarget_undo = [] of {String, String, String, String?, String}
 
   # Did a followed hop withhold the slot for the origin TARGET names now?
   def redirect_slot_withheld? : Bool
@@ -82,14 +88,14 @@ class Gori::Tui::RepeaterView
   # Put `hop` into the tab: its request in the editor as ONE undoable edit (`replace_all`, as
   # Past sends… restores one), and — when it left the origin — its origin in TARGET with the SNI
   # override cleared on a change of host (both put back when that edit is undone,
-  # `redirect_undone`). A same-origin hop keeps TARGET as typed, tokens and
+  # `retarget_undone`). A same-origin hop keeps TARGET as typed, tokens and
   # all. `slot_withheld` says this hop goes without the session slot, which later presses on
   # the same TARGET keep (`redirect_slot_withheld?`).
   def apply_redirect_hop(hop : Repeater::Redirect::Hop, note : String?, slot_withheld : Bool = false) : Nil
     if hop.cross_origin
-      before = {request_text, @target, @sni, @redirect_slot_off}
+      before = retarget_state
       @target = hop.origin_target
-      @redirect_undo << {before[0], before[1], before[2], before[3], @target}
+      record_retarget(before)
       @tcx = @target.size
       @target_field = :url
       unless (sent = @sent_request) && same_dial_host?(sent[0], hop.host)
@@ -103,16 +109,30 @@ class Gori::Tui::RepeaterView
     @redirect_slot_off = slot_withheld ? @target : nil
   end
 
-  # After an undo in the request pane: when it stepped back over a hop that left the origin —
-  # the text is the request that hop replaced and TARGET is still the one it wrote — TARGET, the
-  # SNI override and the slot note go back with it, so the request and where it goes are again
-  # the pair the operator had. A TARGET edited since, or text that is not that request, is left
-  # alone.
-  def redirect_undone : Nil
-    return unless last = @redirect_undo.last?
-    text, target, sni, slot_off, hop_target = last
-    return unless @target == hop_target && request_text == text
-    @redirect_undo.pop
+  # The request and where it goes, as an edit that retargets the tab is about to replace them.
+  def retarget_state : {String, String, String, String?}
+    {request_text, @target, @sni, @redirect_slot_off}
+  end
+
+  # Remember `before` for `retarget_undone`, when the edit that followed it moved TARGET.
+  def record_retarget(before : {String, String, String, String?}) : Nil
+    return if before[1] == @target
+    @retarget_undo << {before[0], before[1], before[2], before[3], @target}
+    @retarget_undo.shift if @retarget_undo.size > RETARGET_UNDO_CAP
+  end
+
+  # After an undo in the request pane, BEFORE anything else rewrites the text (the
+  # Content-Length reflection would, when a `$ENV` value in the body changed since): when the
+  # undo stepped back over an edit that retargeted the tab — the text is the request that edit
+  # replaced and TARGET is still the one it wrote — TARGET, the SNI override and the slot note
+  # go back with it, so the request and where it goes are again the pair the operator had. The
+  # newest record that fits is taken and everything above it dropped; a TARGET edited since, or
+  # text that is no recorded request, is left alone.
+  def retarget_undone : Nil
+    text = request_text
+    at = @retarget_undo.rindex { |r| r[4] == @target && r[0] == text } || return
+    _, target, sni, slot_off, _ = @retarget_undo[at]
+    @retarget_undo.truncate(0, at)
     @target = target
     @tcx = @target.size
     @sni = sni
@@ -121,10 +141,10 @@ class Gori::Tui::RepeaterView
     @redirect_note = nil
   end
 
-  # A retargeted tab (a request loaded, restored or synced in) has no hop to step back over.
+  # A fresh load resets the editor's undo stack, so no recorded request can come back.
   def forget_redirect_chain : Nil
     @redirect_slot_off = nil
-    @redirect_undo.clear
+    @retarget_undo.clear
   end
 
   private def same_dial_host?(target : String, host : String) : Bool
