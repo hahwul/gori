@@ -1178,6 +1178,10 @@ module Gori
         project = resolve_read_project(proj.name, proj.db)
         with_store(project, read_only: dry_run) do |store|
           scope = Scope.load(store)
+          bypass = doc.bypass.try(&.map { |b| Scope.normalize_bypass(b) }) || scope.bypass_hosts
+          if conflict = Scope.bypass_conflict(doc.rules, bypass)
+            abort "#{prefix}: #{conflict} — the document was refused and nothing changed"
+          end
           diff =
             if dry_run
               scope.sync_diff(doc.rules, doc.enabled, doc.sandbox, doc.bypass)

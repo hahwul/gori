@@ -458,17 +458,62 @@ module Gori
     end
 
     # Is `host`:`port` on the bypass list: the host equal to an exact entry, or a subdomain of a
-    # `*.` one (not the domain itself), on the entry's port — 443 when it names none.
+    # `*.` one (not the domain itself), on the entry's port — 443 when it names none. Never for a
+    # host an exclude names (a host exclude, or a url-level exclude pinned to this host and port):
+    # a bypass is an authorization to relay unread, and it does not override the operator's
+    # explicit carve-out. `scope sync` refuses that combination; this holds for a list set
+    # before it did.
     def bypass?(host : String, port : Int32) : Bool
       @mutex.synchronize do
         next false if @bypass.empty?
         bare = HostPattern.normalize(host)
-        @bypass.any? do |entry|
+        listed = @bypass.any? do |entry|
           name, entry_port = Scope.split_bypass(entry)
           next false unless port == (entry_port || BYPASS_DEFAULT_PORT)
           name.starts_with?("*.") ? bare.ends_with?(name[1..]) : bare == name
         end
+        listed && !@excludes.any? { |r| Scope.exclude_names_host?(r, host, bare, port) }
       end
+    end
+
+    # Does exclude `rule` name `host`:`port` outright: a host exclude that matches it, or a
+    # url-level exclude pinned to it (and to that port, when the pin has one)?
+    protected def self.exclude_names_host?(rule : Rule, host : String, bare : String, port : Int32) : Bool
+      if rule.host_type?
+        rule.matches?("", host, "", bare)
+      elsif pin = rule.pin
+        pin[0] == bare && (pin[1].nil? || pin[1] == port)
+      else
+        false
+      end
+    end
+
+    # Why the bypass list `bypass` (normalized entries) cannot stand beside the rules `rules`, or
+    # nil: an exclude that names a host an entry would relay (`exclude_names_host?`), or one under
+    # a `*.` entry. `scope sync` refuses such a document whole, naming both.
+    def self.bypass_conflict(rules : Array({String, String, String}), bypass : Array(String)) : String?
+      excludes = rules.select { |(kind, _, _)| kind == "exclude" }.map { |(k, t, p)| Rule.new(0_i64, k, t, p) }
+      bypass.each do |entry|
+        name, entry_port = split_bypass(entry)
+        port = entry_port || BYPASS_DEFAULT_PORT
+        hit = excludes.find do |r|
+          if name.starts_with?("*.")
+            domain = name[2..]
+            probe = "gori-bypass-probe.#{domain}"
+            under = ->(h : String) { h == domain || h.ends_with?(".#{domain}") }
+            exclude_names_host?(r, probe, probe, port) ||
+              (r.host_type? && under.call(HostPattern.bare(r.pattern.downcase))) ||
+              (!r.host_type? && (pin = r.pin) && under.call(pin[0]) && (pin[1].nil? || pin[1] == port))
+          else
+            exclude_names_host?(r, name, name, port)
+          end
+        end
+        if r = hit
+          return "bypass_hosts entry #{entry.inspect} would relay what exclude #{r.match_type} #{r.pattern.inspect} " \
+                 "carves out; remove one of them"
+        end
+      end
+      nil
     end
 
     protected def assign_bypass(list : Array(String)) : Nil

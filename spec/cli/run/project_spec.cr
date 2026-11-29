@@ -392,3 +392,14 @@ describe "gori run project scope sync document" do
     end
   end
 end
+
+describe "gori run project scope sync and bypass conflicts" do
+  # `abort` exits, so the wiring is read off the source, as for `scope update` above.
+  it "refuses a bypass entry an exclude names before anything is written, dry run or not" do
+    src = File.read(File.join(__DIR__, "..", "..", "..", "src", "gori", "cli", "run", "project.cr"))
+    body = src[src.index!("private def self.cmd_scope_sync")..]
+    conflict = body.index!("Scope.bypass_conflict(")
+    conflict.should be < body.index!("scope.sync(")
+    conflict.should be < body.index!("scope.sync_diff(")
+  end
+end

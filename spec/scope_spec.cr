@@ -1580,3 +1580,29 @@ describe "Sandbox: case and default ports in url-level rules" do
     end
   end
 end
+
+describe "Bypass hosts and excludes" do
+  it "never bypasses a host an exclude names, even on a list set before that was refused" do
+    with_store do |store|
+      scope = Gori::Scope.load(store)
+      scope.add("exclude", "host", "localhost").should be_true
+      scope.add("exclude", "string", "https://pinned.model.test/v1/files").should be_true
+      store.set_setting(Gori::Scope::SETTING_BYPASS, %(["localhost:47900", "pinned.model.test", "api.model.test"])).should be_true
+      scope.reload
+      scope.bypass?("localhost", 47900).should be_false
+      scope.bypass?("pinned.model.test", 443).should be_false
+      scope.bypass?("api.model.test", 443).should be_true
+    end
+  end
+
+  it "names the entry and the exclude that cannot stand together" do
+    rules = [{"exclude", "host", "localhost"}, {"include", "host", "target.test"}]
+    Gori::Scope.bypass_conflict(rules, ["localhost:47900"]).not_nil!.should contain(%("localhost:47900"))
+    Gori::Scope.bypass_conflict(rules, ["localhost:47900"]).not_nil!.should contain(%(exclude host "localhost"))
+    Gori::Scope.bypass_conflict([{"exclude", "host", "secret.model.test"}], ["*.model.test"]).should_not be_nil
+    Gori::Scope.bypass_conflict([{"exclude", "host", "model.test"}], ["api.model.test"]).should_not be_nil # a host rule covers subdomains
+    Gori::Scope.bypass_conflict([{"exclude", "regex", "^https://api\\.model\\.test/v1/files"}], ["api.model.test"]).should_not be_nil
+    Gori::Scope.bypass_conflict([{"exclude", "string", "/admin"}], ["api.model.test"]).should be_nil # a path exclude names no host
+    Gori::Scope.bypass_conflict([{"exclude", "host", "other.test"}], ["*.model.test", "api.x.test"]).should be_nil
+  end
+end
