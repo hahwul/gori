@@ -1606,3 +1606,47 @@ describe "Bypass hosts and excludes" do
     Gori::Scope.bypass_conflict([{"exclude", "host", "other.test"}], ["*.model.test", "api.x.test"]).should be_nil
   end
 end
+
+describe "Scope generation" do
+  it "moves on every change to the rules, the lens, the Sandbox or the bypass list, and on nothing else" do
+    Gori::Store::SCOPE_GENERATION_SETTINGS.should eq({Gori::Scope::SETTING_ENABLED, Gori::Scope::SETTING_SANDBOX,
+                                                      Gori::Scope::SETTING_BYPASS})
+    with_store do |store|
+      scope = Gori::Scope.load(store)
+      g = -> { store.scope_generation }
+      start = g.call
+      scope.add("include", "host", "a.test").should be_true
+      after_add = g.call
+      after_add.should be > start
+      scope.add("include", "host", "a.test") # a duplicate changes nothing
+      g.call.should eq(after_add)
+      id = scope.rules.first.id
+      scope.update(id, "include", "host", "b.test").should be_true
+      g.call.should be > after_add
+      before_flags = g.call
+      scope.enable_sandbox
+      g.call.should be > before_flags
+      store.set_setting("unrelated_key", "1")
+      moved = g.call
+      scope.sync(nil, bypass: ["api.model.test"]).not_nil!
+      g.call.should eq(moved + 1)
+      scope.sync(nil, bypass: ["api.model.test"]).not_nil!.none?.should be_true # nothing to change: no bump
+      g.call.should eq(moved + 1)
+      scope.remove(id).should be_true
+      g.call.should eq(moved + 2)
+      Gori::Scope.load(store).generation.should eq(moved + 2)
+    end
+  end
+
+  it "leaves the rules alone, a peer's new rule included, when a sync names no rules" do
+    with_store do |store|
+      mine = Gori::Scope.load(store)
+      mine.add("include", "host", "a.test").should be_true
+      Gori::Scope.load(store).add("exclude", "host", "peer.a.test").should be_true # after `mine` loaded
+      mine.sync(nil, sandbox: true, bypass: ["api.model.test"]).not_nil!
+      Gori::Scope.load(store).rules.map(&.pattern).sort!.should eq(["a.test", "peer.a.test"])
+      mine.sync([] of {String, String, String}).not_nil!.remove.size.should be > 0 # present and empty clears
+      Gori::Scope.load(store).rules.should be_empty
+    end
+  end
+end

@@ -1047,6 +1047,8 @@ module Gori
             j.array { scope.rules.each { |r| scope_rule_json(j, r) } }
           end
           j.field "bypass_hosts", scope.bypass_hosts
+          # Read-only, like `active_send_gate`: a `scope sync` document may carry it back.
+          j.field "generation", scope.generation
         end
       end
 
@@ -1055,10 +1057,15 @@ module Gori
       # `id` and `active_send_gate` are read-only facts that document carries and are ignored;
       # any OTHER key is refused rather than skipped, so a document written for a newer gori
       # that names something this one cannot enforce is not half-applied.
-      record ScopeDoc, rules : Array({String, String, String}), enabled : Bool?, sandbox : Bool?,
+      #
+      # Every section is optional and an ABSENT one is left exactly as it is, so a host that only
+      # manages `bypass_hosts` sends `{"bypass_hosts": [...]}` and cannot race the operator's rule
+      # edits with a read-modify-write. Present means "make it exactly this": `"rules": []` clears
+      # the rules. A document naming no section at all is refused, since it can only be a mistake.
+      record ScopeDoc, rules : Array({String, String, String})?, enabled : Bool?, sandbox : Bool?,
         bypass : Array(String)? = nil
 
-      SCOPE_DOC_KEYS  = %w[enabled active_send_gate sandbox rules bypass_hosts]
+      SCOPE_DOC_KEYS  = %w[enabled active_send_gate sandbox rules bypass_hosts generation]
       SCOPE_RULE_KEYS = %w[id kind type pattern]
 
       def self.parse_scope_doc(text : String) : ScopeDoc | String
@@ -1070,20 +1077,35 @@ module Gori
         return enabled if enabled.is_a?(String)
         gate = scope_doc_flag(doc, "active_send_gate") # read-only, but a wrong type is still a wrong document
         return gate if gate.is_a?(String)
+        if (g = doc["generation"]?) && g.as_i64?.nil?
+          return "generation must be an integer (it is read-only and ignored)"
+        end
         sandbox = scope_doc_flag(doc, "sandbox")
         return sandbox if sandbox.is_a?(String)
-        list = doc["rules"]?.try(&.as_a?) || return "rules must be an array (an empty one clears the scope)"
+        rules = scope_doc_rules(doc)
+        return rules if rules.is_a?(String)
+        bypass = scope_doc_bypass(doc)
+        return bypass if bypass.is_a?(String)
+        if rules.nil? && enabled.nil? && sandbox.nil? && bypass.nil?
+          return "nothing to sync: name at least one of rules, enabled, sandbox, bypass_hosts " \
+                 "(a section the document leaves out is left as it is)"
+        end
+        ScopeDoc.new(rules, enabled, sandbox, bypass)
+      rescue ex : JSON::ParseException
+        "not JSON: #{ex.message}"
+      end
+
+      # `rules`: nil when absent (left as is), else the rules, else why they are refused.
+      private def self.scope_doc_rules(doc : Hash(String, JSON::Any)) : Array({String, String, String}) | String?
+        return nil unless v = doc["rules"]?
+        list = v.as_a? || return "rules must be an array (an empty one clears the rules; leave it out to keep them)"
         rules = [] of {String, String, String}
         list.each_with_index do |entry, i|
           rule = parse_scope_doc_rule(entry)
           return "rules[#{i}]: #{rule}" if rule.is_a?(String)
           rules << rule
         end
-        bypass = scope_doc_bypass(doc)
-        return bypass if bypass.is_a?(String)
-        ScopeDoc.new(rules.uniq, enabled, sandbox, bypass)
-      rescue ex : JSON::ParseException
-        "not JSON: #{ex.message}"
+        rules.uniq
       end
 
       # `bypass_hosts`: nil when absent (left as is), else the list, else why it is refused.
@@ -1149,14 +1171,15 @@ module Gori
                      "Replace the project's scope with a document shaped like `gori run project scope --format json`:\n" \
                      "{\"rules\": [{\"kind\": \"include\", \"type\": \"host\", \"pattern\": \"*.acme.test\"}, …],\n" \
                      " \"sandbox\": true, \"enabled\": true, \"bypass_hosts\": [\"api.model.test\", \"*.model.test:8443\"]}.\n" \
-                     "Rules not in the document are removed, missing ones added, in one transaction; `sandbox`,\n" \
-                     "`enabled` and `bypass_hosts` are set only when present. A document with a field of the wrong\n" \
-                     "type or an unknown key changes nothing. Re-running the same document changes nothing. A\n" \
-                     "running capture applies the result within 2 seconds."
+                     "Each section is optional and one the document leaves out is left as it is; a present one\n" \
+                     "is made exactly so (`\"rules\": []` clears the rules), all in one transaction. A document with\n" \
+                     "a field of the wrong type, an unknown key or no section changes nothing. Re-running the same\n" \
+                     "document changes nothing. A running capture applies the result within 2 seconds and reports\n" \
+                     "it as `applied_generation` (the `generation` this prints) in its status and --ready-file."
           project_options(p, proj, "update")
           p.on("--from=SOURCE", "The document: a file, or - for stdin (required)") { |v| from = v }
           p.on("--dry-run", "Print what would change and write nothing") { dry_run = true }
-          format_flag(p, [:text, :json], "Output: text (default) | json — {changed, dry_run, added, removed, enabled, sandbox, bypass_hosts, scope (not under --dry-run)}") { |f| format = f }
+          format_flag(p, [:text, :json], "Output: text (default) | json — {changed, dry_run, added, removed, enabled, sandbox, bypass_hosts, generation, scope (not under --dry-run)}") { |f| format = f }
         end
         source = from
         abort "#{prefix}: --from FILE (or --from -) is required" unless source
@@ -1179,7 +1202,8 @@ module Gori
         with_store(project, read_only: dry_run) do |store|
           scope = Scope.load(store)
           bypass = doc.bypass.try(&.map { |b| Scope.normalize_bypass(b) }) || scope.bypass_hosts
-          if conflict = Scope.bypass_conflict(doc.rules, bypass)
+          rules = doc.rules || scope.rules.map { |r| {r.kind, r.match_type, r.pattern} }
+          if conflict = Scope.bypass_conflict(rules, bypass)
             abort "#{prefix}: #{conflict} — the document was refused and nothing changed"
           end
           diff =
@@ -1193,7 +1217,7 @@ module Gori
           if format == :json
             puts scope_sync_json(diff, scope, dry_run)
           else
-            print_scope_sync(diff, dry_run)
+            print_scope_sync(diff, dry_run, scope.generation)
           end
           warn_scope_blackhole(scope, prefix) unless dry_run
         end
@@ -1210,20 +1234,23 @@ module Gori
               j.field(key) { move ? j.object { j.field "from", move[0]; j.field "to", move[1] } : j.null }
             end
             j.field("bypass_hosts") { (b = diff.bypass) ? j.object { j.field "from", b[0]; j.field "to", b[1] } : j.null }
+            # The generation the write produced (the current one under --dry-run or when nothing
+            # changed): a host waits for a capture's `applied_generation` to reach it.
+            j.field "generation", scope.generation
             j.field("scope") { scope_doc_json(j, scope) } unless dry_run
           end
         end
       end
 
-      private def self.print_scope_sync(diff : Scope::SyncDiff, dry_run : Bool) : Nil
-        return puts "Scope unchanged: it already matches the document." if diff.none?
+      private def self.print_scope_sync(diff : Scope::SyncDiff, dry_run : Bool, generation : Int64) : Nil
+        return puts "Scope unchanged: it already matches the document (generation #{generation})." if diff.none?
         diff.add.each { |(k, t, pt)| puts "+ #{k.ljust(8)}  #{t.ljust(6)}  #{CLI::Output.term_line(pt)}" }
         diff.remove.each { |r| puts "- ##{r.id}  #{r.kind.ljust(8)}  #{r.match_type.ljust(6)}  #{CLI::Output.term_line(r.pattern)}" }
         on_off = ->(b : Bool) { b ? "on" : "off" }
         diff.enabled.try { |(a, b)| puts "  scope filtering: #{on_off.call(a)} -> #{on_off.call(b)}" }
         diff.sandbox.try { |(a, b)| puts "  sandbox: #{on_off.call(a)} -> #{on_off.call(b)}" }
         diff.bypass.try { |(_, b)| puts "  bypass hosts: #{b.empty? ? "none" : b.join(", ")}" }
-        puts "Scope #{dry_run ? "would change" : "changed"}: #{diff.add.size} added, #{diff.remove.size} removed."
+        puts "Scope #{dry_run ? "would change" : "changed"}: #{diff.add.size} added, #{diff.remove.size} removed#{dry_run ? "" : " (generation #{generation})"}."
       end
 
       # One scope rule as JSON — the element of `scope list --format json`'s `rules`, and the

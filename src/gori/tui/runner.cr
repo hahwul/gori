@@ -1354,6 +1354,7 @@ module Gori::Tui
       # markers (and Sandbox enforcement, which reads the SAME live object) from going stale
       # after an external `gori run project scope add/rm` against this project's db.
       @session.scope.reload
+      @session.note_scope_applied # a TUI capture reports `applied_generation` too
       # Same discipline for the per-project /etc/hosts: the proxy's dial path and the Project
       # tab's HOST OVERRIDES pane read this ONE live object, so an external
       # `gori run project host-override add` / MCP `add_host_override` against this db has to

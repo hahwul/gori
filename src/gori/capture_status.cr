@@ -15,7 +15,10 @@ module Gori
     # older gori wrote. It is here because the CA is chosen per PROCESS (`gori --ca-dir DIR`),
     # so another process pointing a client at this capture (`gori run shell`) cannot derive it
     # from the project: the default CA dir would name a CA this session never presents.
-    record Status, host : String, port : Int32, listening : Bool, ca_cert_path : String? = nil
+    # `applied_generation`: the scope generation (`Store::SCOPE_GENERATION_KEY`) this capture
+    # has loaded and is enforcing; nil from a capture older than the field.
+    record Status, host : String, port : Int32, listening : Bool, ca_cert_path : String? = nil,
+      applied_generation : Int64? = nil
 
     # The legacy per-DIRECTORY marker path (`<dir>/.capture.status`), which the canonical
     # registry db keeps — see Project#capture_status_path for why anything else does not.
@@ -39,7 +42,7 @@ module Gori
     # marker of a session still capturing. The picker then showed a live project on the wrong
     # port, or live with no address at all.
     def self.write_at(marker : String, host : String, port : Int32, listening : Bool,
-                      ca_cert_path : String? = nil) : Nil
+                      ca_cert_path : String? = nil, applied_generation : Int64? = nil) : Nil
       # `Paths.ensure_dir`, not a bare `Dir.mkdir_p`: this can be the call that creates a
       # project directory, and every gori dir is owner-only 0700 (see Paths::DIR_MODE) —
       # the captured traffic DB lands in here. A plain mkdir_p leaves it at the umask,
@@ -57,6 +60,7 @@ module Gori
           j.field "listening", listening
           # Absolute: the reader is another process, with its own working directory.
           j.field "ca", File.expand_path(ca_cert_path) if ca_cert_path
+          j.field "applied_generation", applied_generation if applied_generation
         end
       end
       # 0644 is the fallback for a file that does not exist yet; this marker holds a bind
@@ -73,6 +77,7 @@ module Gori
         port: json["port"].as_i,
         listening: json["listening"].as_bool,
         ca_cert_path: json["ca"]?.try(&.as_s?).try(&.presence),
+        applied_generation: json["applied_generation"]?.try(&.as_i64?),
       )
     rescue
       nil

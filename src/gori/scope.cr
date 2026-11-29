@@ -320,6 +320,7 @@ module Gori
     @url_excludes : Bool
 
     @bypass = [] of String
+    @generation = 0_i64
 
     def initialize(@store : Store, @rules : Array(Rule), @enabled : Bool, @sandbox : Bool = false)
       @includes = @rules.select(&.include?)
@@ -357,19 +358,28 @@ module Gori
     end
 
     def self.load(store : Store) : Scope
-      rules, enabled, sandbox, bypass = snapshot(store)
+      rules, enabled, sandbox, bypass, generation = snapshot(store)
       scope = new(store, rules, enabled, sandbox)
-      scope.assign_bypass(bypass)
+      scope.assign_bypass(bypass, generation)
       scope
     end
 
-    SNAPSHOT_KEYS = [SETTING_ENABLED, SETTING_SANDBOX, SETTING_BYPASS]
+    SNAPSHOT_KEYS = [SETTING_ENABLED, SETTING_SANDBOX, SETTING_BYPASS, Store::SCOPE_GENERATION_KEY]
 
-    # Rules, lens flag, sandbox flag and bypass list from ONE store read (`Store#scope_snapshot`).
-    protected def self.snapshot(store : Store) : {Array(Rule), Bool, Bool, Array(String)}
+    # Rules, lens flag, sandbox flag, bypass list and scope generation (`Store#scope_generation`)
+    # from ONE store read (`Store#scope_snapshot`), so the generation a reload reports is the one
+    # the rules it installed were written under.
+    protected def self.snapshot(store : Store) : {Array(Rule), Bool, Bool, Array(String), Int64}
       rows, settings = store.scope_snapshot(SNAPSHOT_KEYS)
       rules = rows.map { |(id, kind, match_type, pattern)| Rule.new(id, kind, match_type, pattern) }
-      {rules, settings[SETTING_ENABLED]? == "1", settings[SETTING_SANDBOX]? == "1", parse_bypass(settings[SETTING_BYPASS]?)}
+      {rules, settings[SETTING_ENABLED]? == "1", settings[SETTING_SANDBOX]? == "1", parse_bypass(settings[SETTING_BYPASS]?),
+       settings[Store::SCOPE_GENERATION_KEY]?.try(&.to_i64?) || 0_i64}
+    end
+
+    # The scope generation this instance last loaded (`Store::SCOPE_GENERATION_KEY`): what a
+    # running capture reports as `applied_generation` once its reload has installed it.
+    def generation : Int64
+      @mutex.synchronize { @generation }
     end
 
     # The stored bypass list, every entry re-validated: a row a peer or a hand edit wrote that
@@ -516,8 +526,11 @@ module Gori
       nil
     end
 
-    protected def assign_bypass(list : Array(String)) : Nil
-      @mutex.synchronize { @bypass = list }
+    protected def assign_bypass(list : Array(String), generation : Int64 = 0_i64) : Nil
+      @mutex.synchronize do
+        @bypass = list
+        @generation = generation
+      end
     end
 
     protected def self.load_rules(store : Store) : Array(Rule)
@@ -1122,13 +1135,15 @@ module Gori
     # The change that would make this scope exactly `rules`, with `enabled`/`sandbox` set when
     # given. Rules are compared by their {kind, match_type, pattern} triple, so a re-run of the
     # same document is no change at all; ids in a document are not read.
-    def sync_diff(rules : Array({String, String, String}), enabled : Bool? = nil, sandbox : Bool? = nil,
+    #
+    # `rules` nil leaves the rules alone (no add, no remove), the way a nil flag leaves its flag.
+    def sync_diff(rules : Array({String, String, String})?, enabled : Bool? = nil, sandbox : Bool? = nil,
                   bypass : Array(String)? = nil) : SyncDiff
       current = rules_snapshot
-      wanted = rules.uniq
+      wanted = rules.try(&.uniq)
       have = current.map { |r| {r.kind, r.match_type, r.pattern} }.to_set
-      add = wanted.reject { |w| have.includes?(w) }
-      remove = current.reject { |r| wanted.includes?({r.kind, r.match_type, r.pattern}) }
+      add = wanted ? wanted.reject { |w| have.includes?(w) } : [] of {String, String, String}
+      remove = wanted ? current.reject { |r| wanted.includes?({r.kind, r.match_type, r.pattern}) } : [] of Rule
       now_enabled, now_sandbox, now_bypass = @mutex.synchronize { {@enabled, @sandbox, @bypass.dup} }
       wanted_bypass = bypass.try(&.map { |p| Scope.normalize_bypass(p) }.uniq!)
       SyncDiff.new(add, remove,
@@ -1141,7 +1156,7 @@ module Gori
     # see `Store#sync_scope_rules`. Every rule must already be valid (`Scope.valid?`, a member
     # of KINDS); the caller validates the document and refuses it whole. Returns the diff that
     # was applied, or nil when the store did not commit.
-    def sync(rules : Array({String, String, String}), enabled : Bool? = nil, sandbox : Bool? = nil,
+    def sync(rules : Array({String, String, String})?, enabled : Bool? = nil, sandbox : Bool? = nil,
              bypass : Array(String)? = nil) : SyncDiff?
       @write_mutex.synchronize do
         diff = sync_diff(rules, enabled, sandbox, bypass)
@@ -1150,7 +1165,7 @@ module Gori
         diff.enabled.try { |(_, to)| settings << {SETTING_ENABLED, to ? "1" : "0"} }
         diff.sandbox.try { |(_, to)| settings << {SETTING_SANDBOX, to ? "1" : "0"} }
         diff.bypass.try { |(_, to)| settings << {SETTING_BYPASS, to.to_json} }
-        return nil unless @store.sync_scope_rules(rules.uniq, settings)
+        return nil unless @store.sync_scope_rules(rules.try(&.uniq), settings)
         reload
         diff.add.each { |(k, t, p)| ConfigLog.record(@store, "scope_add", "scope rule added — #{k} #{t} #{p.inspect}") }
         diff.remove.each { |r| ConfigLog.record(@store, "scope_remove", "scope rule removed — #{r.kind} #{r.match_type} #{r.pattern.inspect}") }
@@ -1202,12 +1217,13 @@ module Gori
       # the store took to answer.
       # And as ONE read (`Scope.snapshot`): read one by one, a `scope sync` committing between them
       # paired the old rules with the new sandbox flag or bypass list for a reload period.
-      fresh, enabled, sandbox, bypass = Scope.snapshot(@store)
+      fresh, enabled, sandbox, bypass, generation = Scope.snapshot(@store)
       @mutex.synchronize do
         assign_rules(fresh)
         @enabled = enabled
         @sandbox = sandbox
         @bypass = bypass
+        @generation = generation
       end
     end
 

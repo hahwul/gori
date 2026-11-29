@@ -585,11 +585,25 @@ module Gori
     # live bind address. No-op when this session doesn't hold the capture lock.
     def sync_capture_status! : Nil
       return unless capturing_lock_held?
+      generation = @scope.generation
       CaptureStatus.write_at(@project.capture_status_path, @proxy.host, @proxy.port, capturing?,
-        @ca.ca_cert_path)
+        @ca.ca_cert_path, applied_generation: generation)
+      @status_generation = generation
     rescue
       # The capture-status file is a purely informational sidecar; a write failure
       # (disk full, dir vanished) must not abort session open / capture toggle / settings.
+    end
+
+    # The scope generation the capture status last reported (`sync_capture_status!`).
+    @status_generation : Int64? = nil
+
+    # After a scope reload: when it installed a new generation, report it as applied in the
+    # capture status, so a host waiting on `applied_generation` stops waiting. True when the
+    # generation moved.
+    def note_scope_applied : Bool
+      return false if @scope.generation == @status_generation
+      sync_capture_status!
+      true
     end
 
     def close : Nil

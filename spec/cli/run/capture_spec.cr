@@ -18,9 +18,10 @@ describe "gori run capture for a host" do
     begin
       path = File.join(dir, "ready.json")
       Gori::App.write_ready_file(path, "127.0.0.1", 54_321, File.join(dir, "ca", "root.crt.pem"),
-        File.join(dir, "p", "gori.db"), pid: 42_i64)
+        File.join(dir, "p", "gori.db"), pid: 42_i64, applied_generation: 7_i64)
       doc = JSON.parse(File.read(path))
-      doc.as_h.keys.should eq(%w[host port listening ca pid db])
+      doc.as_h.keys.should eq(%w[host port listening ca pid db applied_generation])
+      doc["applied_generation"].as_i64.should eq(7)
       doc["host"].as_s.should eq("127.0.0.1")
       doc["port"].as_i.should eq(54_321)
       doc["listening"].as_bool.should be_true
@@ -30,6 +31,7 @@ describe "gori run capture for a host" do
       status = Gori::CaptureStatus.read_at(path).not_nil!
       status.port.should eq(54_321)
       status.ca_cert_path.should eq(File.join(dir, "ca", "root.crt.pem"))
+      status.applied_generation.should eq(7)
       Dir.children(dir).should eq(["ready.json"]) # no temp file left beside it
     ensure
       FileUtils.rm_rf(dir)

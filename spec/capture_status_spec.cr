@@ -214,4 +214,29 @@ describe Gori::Session, "capture status sidecar" do
       session.close
     end
   end
+
+  it "reports the scope generation a capture has applied, once a reload installs a newer one" do
+    with_root do |root|
+      ca = Gori::Proxy::Tls::CertAuthority.load_or_create(File.join(root, "ca"))
+      project = Gori::ProjectRegistry.new(root).temp("generation-status")
+      session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0), ca, Gori::Verbs.registry, project)
+      marker = Gori::CaptureStatus.path(project.dir)
+      before = Gori::CaptureStatus.read_at(marker).not_nil!.applied_generation.not_nil!
+
+      # A peer (another process's Scope over the same database) changes the scope.
+      peer = Gori::Store.open(project.db_path)
+      Gori::Scope.load(peer).sync(nil, sandbox: true, bypass: ["api.model.test"]).not_nil!
+      wanted = peer.scope_generation
+      peer.close
+      wanted.should be > before
+
+      session.note_scope_applied.should be_false # not reloaded yet: still the old generation
+      Gori::CaptureStatus.read_at(marker).not_nil!.applied_generation.should eq(before)
+      session.scope.reload
+      session.note_scope_applied.should be_true
+      Gori::CaptureStatus.read_at(marker).not_nil!.applied_generation.should eq(wanted)
+      session.note_scope_applied.should be_false
+      session.close
+    end
+  end
 end
