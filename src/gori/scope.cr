@@ -316,25 +316,67 @@ module Gori
       [] of String
     end
 
+    # The port a bypass entry that names none relays: HTTPS, which is what a model API speaks.
+    BYPASS_DEFAULT_PORT = 443
+
+    # Second-level labels a country-code registry sells names under (`co.uk`, `com.au`, `ac.jp`,
+    # `gov.br`): `*.co.uk` is every British company, not one provider.
+    BYPASS_SHARED_SECOND_LEVEL = %w[ac co com edu go gob gov govt lg ltd me mil ne net nic nom or org plc sch]
+    # Hosting suffixes where every tenant owns a subdomain: a `*.` entry under one of them takes
+    # everyone's site out of the Sandbox. Exact hosts there are fine.
+    BYPASS_SHARED_HOSTING = %w[amazonaws.com cloudfront.net azurewebsites.net azureedge.net cloudapp.net
+      appspot.com run.app web.app firebaseapp.com herokuapp.com github.io gitlab.io pages.dev workers.dev
+      netlify.app vercel.app fly.dev onrender.com blogspot.com trycloudflare.com ngrok.io ngrok-free.app]
+
     # Why `pattern` cannot be a bypass entry, or nil. Deliberately narrower than every other host
-    # dialect here: an EXACT host, or `*.` and a domain of at least two labels, and nothing else
-    # — no bare-domain-means-subdomains, no mid-pattern glob, no regex, no port, no path — so a
-    # loose entry cannot quietly take a target out of capture and out of the sandbox.
+    # dialect here: an EXACT host, or `*.` and a domain, each with an optional `:port`, and nothing
+    # else — no bare-domain-means-subdomains, no mid-pattern glob, no regex, no path — so a loose
+    # entry cannot quietly take a target out of capture and out of the sandbox. A `*.` domain needs
+    # two labels or more and must not be a shared suffix: a country registry's second level
+    # (`*.co.uk`, `*.com.au`) or a hosting suffix whose subdomains are other people's
+    # (`BYPASS_SHARED_HOSTING`). This is a guard against the obvious mistakes, not a public-suffix
+    # list.
     def self.bypass_pattern_error(pattern : String) : String?
       p = pattern.strip
       return "a bypass host cannot be empty" if p.empty?
-      body = p.starts_with?("*.") ? p[2..] : p
+      name, port = split_bypass(p)
+      if port && !(1..65_535).includes?(port)
+        return "#{p.inspect}: a port is 1 to 65535"
+      end
+      body = name.starts_with?("*.") ? name[2..] : name
       return "#{p.inspect}: only an exact host or *.domain" if body.includes?('*')
       unless body.matches?(/\A[A-Za-z0-9\p{L}](?:[A-Za-z0-9\p{L}-]*[A-Za-z0-9\p{L}])?(?:\.[A-Za-z0-9\p{L}](?:[A-Za-z0-9\p{L}-]*[A-Za-z0-9\p{L}])?)*\.?\z/)
-        return "#{p.inspect}: a host name only (no scheme, port, path or address brackets)"
+        return "#{p.inspect}: a host name and an optional :port only (no scheme, path or address brackets)"
       end
-      return "#{p.inspect}: *. needs a domain of two labels or more" if p.starts_with?("*.") && !body.rstrip('.').includes?('.')
+      if name.starts_with?("*.")
+        labels = HostPattern.normalize(body).split('.')
+        return "#{p.inspect}: *. needs a domain of two labels or more" if labels.size < 2
+        domain = labels.join('.')
+        if labels.size == 2 && labels[1].size == 2 && labels[0].in?(BYPASS_SHARED_SECOND_LEVEL)
+          return "#{p.inspect}: #{domain} is a registry suffix that other people's domains sit under; list exact hosts"
+        end
+        if BYPASS_SHARED_HOSTING.any? { |h| domain == h || domain.ends_with?(".#{h}") }
+          return "#{p.inspect}: #{domain} is shared hosting whose subdomains are other people's sites; list exact hosts"
+        end
+      end
       nil
     end
 
+    # `host[:port]` → {host, port or nil}. A trailing `:digits` is the port; anything else after a
+    # colon stays in the name, where `bypass_pattern_error` refuses it.
+    protected def self.split_bypass(pattern : String) : {String, Int32?}
+      if m = pattern.match(/\A(.+):(\d{1,6})\z/)
+        return {m[1], m[2].to_i}
+      end
+      {pattern, nil}
+    end
+
+    # The stored form: the host normalized (`HostPattern.normalize`), `:port` kept only when it is
+    # not the default 443.
     def self.normalize_bypass(pattern : String) : String
-      p = pattern.strip
-      p.starts_with?("*.") ? "*.#{HostPattern.normalize(p[2..])}" : HostPattern.normalize(p)
+      name, port = split_bypass(pattern.strip)
+      host = name.starts_with?("*.") ? "*.#{HostPattern.normalize(name[2..])}" : HostPattern.normalize(name)
+      port && port != BYPASS_DEFAULT_PORT ? "#{host}:#{port}" : host
     end
 
     # The bypass list as stored, normalized.
@@ -342,13 +384,17 @@ module Gori
       @mutex.synchronize { @bypass.dup }
     end
 
-    # Is `host` on the bypass list: equal to an exact entry, or a subdomain of a `*.` one (not the
-    # domain itself).
-    def bypass?(host : String) : Bool
+    # Is `host`:`port` on the bypass list: the host equal to an exact entry, or a subdomain of a
+    # `*.` one (not the domain itself), on the entry's port — 443 when it names none.
+    def bypass?(host : String, port : Int32) : Bool
       @mutex.synchronize do
         next false if @bypass.empty?
         bare = HostPattern.normalize(host)
-        @bypass.any? { |p| p.starts_with?("*.") ? bare.ends_with?(p[1..]) : bare == p }
+        @bypass.any? do |entry|
+          name, entry_port = Scope.split_bypass(entry)
+          next false unless port == (entry_port || BYPASS_DEFAULT_PORT)
+          name.starts_with?("*.") ? bare.ends_with?(name[1..]) : bare == name
+        end
       end
     end
 

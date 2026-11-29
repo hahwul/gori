@@ -2833,7 +2833,7 @@ module Gori::Proxy
         return refuse_connect_on_pinned(req, fixed, host, port)
       end
 
-      bypass = !!@interceptor.try(&.bypass_host?(host))
+      bypass = !!@interceptor.try(&.bypass_host?(host, port))
       return false if connect_answered_locally?(host, port, bypass)
 
       if (tls = @tls) && !Settings.tls_passthrough?(host) && !bypass
@@ -2857,8 +2857,11 @@ module Gori::Proxy
       # URL needs, and the MITM branch's own dial (`dial_tls_result`) already says so. The
       # default `"http"` picked `HTTP_PROXY`, so an environment exporting only `HTTPS_PROXY`
       # sent this — the one shape that proxy exists to carry — direct instead (#1114).
+      # A bypass host is dialled by its own name, never through a host override (project or
+      # global): the decision was made on that name, and an override would send the unrecorded,
+      # unsandboxed tunnel to whatever address the override names instead.
       upstream, dial_error = Upstream.dial_result(host, port, overrides: @host_overrides,
-        pin: dial_pin, origin_scheme: "https", refuse_self: true)
+        pin: dial_pin, apply_host_overrides: record, origin_scheme: "https", refuse_self: true)
       @last_dial_error = dial_error
       unless upstream
         record_error(req, "https", host, port, created_at, upstream_error_message(host, port, nil)) if record

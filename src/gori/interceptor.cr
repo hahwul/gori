@@ -573,8 +573,8 @@ module Gori
     end
 
     # See `Scope#bypass?`.
-    def bypass_host?(host : String) : Bool
-      @scope.bypass?(host)
+    def bypass_host?(host : String, port : Int32) : Bool
+      @scope.bypass?(host, port)
     end
 
     # See `Scope#blind_relay_allowed?`.

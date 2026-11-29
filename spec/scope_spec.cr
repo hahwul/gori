@@ -1323,8 +1323,13 @@ describe "Gori::Scope bypass hosts" do
     Gori::Scope.bypass_pattern_error("*.openai.com").should be_nil
     Gori::Scope.bypass_pattern_error("chatgpt.com.").should be_nil
     Gori::Scope.bypass_pattern_error("localhost").should be_nil
-    {"", "*", "*.com", "api.*.com", "*api.com", "https://api.test", "api.test:443", "api.test/x",
-     "[::1]", "a b.test", "-bad.test", "^api\\.test$"}.each do |bad|
+    Gori::Scope.bypass_pattern_error("api.test:8443").should be_nil
+    Gori::Scope.bypass_pattern_error("*.models.test:443").should be_nil
+    Gori::Scope.bypass_pattern_error("*.googleapis.com").should be_nil
+    Gori::Scope.bypass_pattern_error("bedrock-runtime.us-east-1.amazonaws.com").should be_nil # exact is fine
+    {"", "*", "*.com", "api.*.com", "*api.com", "https://api.test", "api.test:0", "api.test:70000", "api.test/x",
+     "[::1]", "a b.test", "-bad.test", "^api\\.test$", "*.co.uk", "*.com.au", "*.ac.jp", "*.cloudfront.net",
+     "*.s3.amazonaws.com", "*.github.io"}.each do |bad|
       Gori::Scope.bypass_pattern_error(bad).should_not be_nil
     end
   end
@@ -1334,20 +1339,35 @@ describe "Gori::Scope bypass hosts" do
       scope = Gori::Scope.load(store)
       scope.sync([] of {String, String, String}, bypass: ["API.Anthropic.com.", "*.openai.com", "shöp.test"]).not_nil!
       scope.bypass_hosts.should eq(["api.anthropic.com", "*.openai.com", "xn--shp-tna.test"])
-      scope.bypass?("api.anthropic.com").should be_true
-      scope.bypass?("API.ANTHROPIC.COM.").should be_true
-      scope.bypass?("x.api.anthropic.com").should be_false # exact means exact
-      scope.bypass?("anthropic.com").should be_false
-      scope.bypass?("api.openai.com").should be_true
-      scope.bypass?("openai.com").should be_false
-      scope.bypass?("evilopenai.com").should be_false
-      scope.bypass?("xn--shp-tna.test").should be_true
+      scope.bypass?("api.anthropic.com", 443).should be_true
+      scope.bypass?("API.ANTHROPIC.COM.", 443).should be_true
+      scope.bypass?("x.api.anthropic.com", 443).should be_false # exact means exact
+      scope.bypass?("anthropic.com", 443).should be_false
+      scope.bypass?("api.openai.com", 443).should be_true
+      scope.bypass?("openai.com", 443).should be_false
+      scope.bypass?("evilopenai.com", 443).should be_false
+      scope.bypass?("api.openai.com.evil.test", 443).should be_false
+      scope.bypass?("xn--shp-tna.test", 443).should be_true
       # Another reader (a running capture's reload) sees the same list.
-      Gori::Scope.load(store).bypass?("api.openai.com").should be_true
+      Gori::Scope.load(store).bypass?("api.openai.com", 443).should be_true
       scope.sync([] of {String, String, String}, bypass: ["*.openai.com", "api.anthropic.com", "shöp.test"]).not_nil!.none?.should be_true
       scope.sync([] of {String, String, String}).not_nil!.none?.should be_true # absent key: left as is
       scope.sync([] of {String, String, String}, bypass: [] of String).not_nil!.bypass.should_not be_nil
       scope.bypass_hosts.should be_empty
+    end
+  end
+
+  it "relays port 443 unless an entry names another" do
+    with_store do |store|
+      scope = Gori::Scope.load(store)
+      scope.sync([] of {String, String, String}, bypass: ["api.model.test", "gw.model.test:8443", "*.models.test:443"]).not_nil!
+      scope.bypass_hosts.should eq(["api.model.test", "gw.model.test:8443", "*.models.test"])
+      scope.bypass?("api.model.test", 443).should be_true
+      scope.bypass?("api.model.test", 22).should be_false
+      scope.bypass?("gw.model.test", 8443).should be_true
+      scope.bypass?("gw.model.test", 443).should be_false
+      scope.bypass?("eu.models.test", 443).should be_true
+      scope.bypass?("eu.models.test", 8443).should be_false
     end
   end
 
@@ -1372,8 +1392,8 @@ describe "Sandbox: what an include and an exclude cover" do
       ic.sandbox_blocks?("http", "127.0.0.1", "http://127.0.0.1/admin?u=http://in-scope.test/api/", 80).should be_true
       ic.sandbox_blocks?("https", "evil.test", "/x?u=http://in-scope.test/api/", 443).should be_true
       scope.sandbox_blocks?("http://evil.test/?u=http://in-scope.test/api/", "evil.test").should be_true
-      # …and a prefix of the URL, so another port's URL that merely starts the same way is not.
-      ic.sandbox_blocks?("http", "in-scope.test", "/api/x", 8080).should be_false # port-free rule
+      # A rule that names no port admits its host on any port, as before.
+      ic.sandbox_blocks?("http", "in-scope.test", "/api/x", 8080).should be_false
     end
   end
 

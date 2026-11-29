@@ -277,6 +277,7 @@ module Gori
           disabled_auto_refresh_slots: inventory.disabled_auto_refresh_slots,
           reset_probe_mode:            inventory.reset_probe_mode.try(&.label),
           reset_grpc_descriptors:      inventory.reset_grpc_descriptors,
+          reset_bypass_hosts:          inventory.reset_bypass_hosts,
         }
         j.field "disclosure", ProjectArchive.disclosure(inventory)
       end
