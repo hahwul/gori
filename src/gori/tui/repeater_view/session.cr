@@ -188,8 +188,9 @@ class Gori::Tui::RepeaterView
     return "a send is in flight" if inflight?
     return "hex mode active — leave it first" if request_hex?
     return "not on a WebSocket, gRPC or decoded tab" unless send_history_kind?
+    before = retarget_state
     @target = entry.target
-    @redirect_slot_off = nil # a restored send ends a followed chain
+    @redirect_slot_off = nil # a restored send ends a followed chain's slot note
     @tcx = @target.size
     @sni = entry.sni || ""
     @scx = @sni.size
@@ -198,6 +199,9 @@ class Gori::Tui::RepeaterView
     @auto_content_length = entry.auto_cl
     @tls_preset = Settings.tls_preset_normalize(entry.tls_preset)
     @editor.replace_all(entry.request, 0)
+    # One undoable edit that also moved TARGET: undoing it takes TARGET back (`retarget_undone`),
+    # and the records of the hops before it stay reachable for the undos after that one.
+    record_retarget(before)
     @dirty = true
     @sent_request = {entry.target, entry.request, entry.http2, entry.auto_cl, entry.sni}
     @prev_result = @result
@@ -233,7 +237,7 @@ class Gori::Tui::RepeaterView
     @dirty = false
     @req_hex_edit = nil # a fresh load/restore replaces the request → drop any hex buffer
     @scroll_req = 0
-    @redirect_slot_off = nil # and ends any followed redirect chain
+    forget_redirect_chain # and ends any followed redirect chain
   end
 
   # The target field seeded from a captured flow: its origin, caret at the end, and the
@@ -438,7 +442,10 @@ class Gori::Tui::RepeaterView
     @tls_preset = Settings.tls_preset_normalize(tls_preset)
     @http2 = http2
     @target = target
-    @redirect_slot_off = nil # a request put in from elsewhere ends a followed chain
+    # A request put in from elsewhere ends a followed chain's slot note. The retarget records
+    # stay: when the text is unchanged the editor keeps its undo stack, and a record is only
+    # ever consulted against the text and TARGET it was written for.
+    @redirect_slot_off = nil
     @tcx = @target.size
     @sni = sni
     @scx = @sni.size

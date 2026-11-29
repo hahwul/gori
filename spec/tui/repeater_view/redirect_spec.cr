@@ -101,6 +101,14 @@ describe "Repeater follow redirect" do
     end
   end
 
+  # The focus is in the REQUEST pane when a 3xx lands. A row tagged `section: :response` was in
+  # neither that pane's space menu nor its palette search, which is where the operator is.
+  it "is a tab-wide row, not a response-pane one" do
+    verb = Gori::Verbs.registry["repeater.follow-redirect"]
+    verb.section.should eq(:common)
+    verb.chords.should be_empty
+  end
+
   it "takes one hop as one undoable edit, sends it like ^R and says what it did not carry" do
     with_redirect_controller do |ctl, host|
       b = TabOrigin.new(["HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"])
@@ -125,9 +133,12 @@ describe "Repeater follow redirect" do
         v.send_history.last.target.should eq("http://127.0.0.1:#{b.port}")
         host.statuses.last.should contain("sent → 200")
         host.statuses.last.should contain("Cookie not carried")
-        # One ^Z brings the request it replaced back.
+        # One ^Z brings back the request it replaced AND where it went: the editor's undo knows
+        # only the text, and the old request (Cookie and all) under the hop's TARGET would be
+        # one ^R from going to the other origin.
         v.edit_undo
         v.request_text.should eq(request)
+        v.target.should eq("http://127.0.0.1:#{a.port}")
       ensure
         a.close
         b.close
@@ -220,6 +231,78 @@ describe "Repeater follow redirect, a chain across presses" do
         a.seen.size.should eq(1)
       ensure
         a.close
+      end
+    end
+  end
+
+  # A Past sends… restore is one undoable edit that moves TARGET too, and it must not drop the
+  # records of the hops before it: undoing past the restore and then past the hop used to leave
+  # the first request, Cookie and all, under the other origin's TARGET.
+  it "takes TARGET back when the undo steps over a Past sends restore and then the hop" do
+    with_redirect_controller do |ctl, _|
+      b = TabOrigin.new([TAB_OK])
+      a = TabOrigin.new([found_at("http://127.0.0.1:#{b.port}/next")])
+      begin
+        request = "GET /start HTTP/1.1\r\nHost: 127.0.0.1:#{a.port}\r\nCookie: sid=1\r\n\r\n"
+        ctl.repeater_from_request("http://127.0.0.1:#{a.port}", request, false, nil)
+        v = ctl.current_view.not_nil!
+        ctl.repeater_send
+        settle(ctl, v)
+        ctl.repeater_follow_redirect
+        settle(ctl, v)
+        v.target.should eq("http://127.0.0.1:#{b.port}")
+        hop_text = v.request_text
+
+        # Restore the FIRST send (origin A), then undo it: back on the hop, under B.
+        v.restore_send(v.send_history.first).should be_nil
+        v.target.should eq("http://127.0.0.1:#{a.port}")
+        v.edit_undo
+        v.request_text.should eq(hop_text)
+        v.target.should eq("http://127.0.0.1:#{b.port}")
+
+        # Restore the hop's own send (same TARGET), undo it, then undo the hop itself.
+        v.restore_send(v.send_history.last).should be_nil
+        v.edit_undo
+        v.edit_undo
+        v.request_text.should eq(request)
+        v.target.should eq("http://127.0.0.1:#{a.port}")
+      ensure
+        a.close
+        b.close
+      end
+    end
+  end
+
+  # The undo's own text decides: the Content-Length reflection that follows an undo rewrites the
+  # header when a `$ENV` value in the body changed since, and compared after it the restored
+  # request no longer matched its record — TARGET stayed on the other origin.
+  it "takes TARGET back even when the restored request's Content-Length is then re-reflected" do
+    with_redirect_controller do |ctl, _|
+      with_env_syntax(Gori::Env::Syntax::Namespaced) do
+        saved_env = Gori::Settings.project_env_vars
+        b = TabOrigin.new([TAB_OK])
+        a = TabOrigin.new([found_at("http://127.0.0.1:#{b.port}/next")])
+        begin
+          Gori::Settings.project_env_vars = [{"TOK", "abc"}]
+          request = "POST /start HTTP/1.1\r\nHost: 127.0.0.1:#{a.port}\r\nCookie: sid=1\r\n" \
+                    "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 5\r\n\r\nx=$ENV.TOK"
+          ctl.repeater_from_request("http://127.0.0.1:#{a.port}", request, false, nil)
+          v = ctl.current_view.not_nil!
+          ctl.repeater_send
+          settle(ctl, v)
+          ctl.repeater_follow_redirect
+          settle(ctl, v)
+          v.target.should eq("http://127.0.0.1:#{b.port}")
+
+          Gori::Settings.project_env_vars = [{"TOK", "abcdefgh"}]
+          v.edit_undo
+          v.request_text.should contain("Cookie: sid=1")
+          v.target.should eq("http://127.0.0.1:#{a.port}")
+        ensure
+          Gori::Settings.project_env_vars = saved_env
+          a.close
+          b.close
+        end
       end
     end
   end

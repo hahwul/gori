@@ -62,7 +62,10 @@ class Gori::Tui::RepeaterView
     ed = req_editor
     before = ed.edits
     ed.undo
-    mark_req_edit if ed.edits != before
+    return if ed.edits == before
+    # First, on the text the undo produced: `mark_req_edit` may rewrite Content-Length.
+    retarget_undone # an edit that moved TARGET takes it back with its request
+    mark_req_edit
   end
 
   # Characters the last `edit_insert` replaced — see TextArea#last_replaced.

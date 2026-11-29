@@ -4,7 +4,7 @@
 
 - MCP: `gori mcp --workspace DIR` serves the project bound to a directory, creating it on first use, so an app that starts agents can give each engagement folder one stable project whether or not it is a Git repository. `--install-*` records it too (#TBD).
 
-- Repeater: Follow redirect sends a 3xx's next hop from the tab one press at a time, and `gori run send -L` / `--max-redirs` and MCP `send_request{follow_redirects}` follow the chain, with no cookies or credentials carried to another origin and no scope waiver extended to it (#2038).
+- Repeater: Follow redirect sends a 3xx's next hop from the tab one press at a time, and `gori run send -L` / `--max-redirs` and MCP `send_request{follow_redirects}` follow the chain, with no cookies or credentials carried to another origin and no scope waiver extended to it. Follow redirect is offered from every pane of the tab, and undoing a hop that left the origin, or a Past sends… restore, puts the target back with the request (#2038, #2040).
 
 - TUI: single-line fields keep the cursor and nearby committed text visible during IME composition. A click that clears composition waits for the updated field before moving the caret (#2037).
 
