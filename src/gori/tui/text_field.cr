@@ -26,6 +26,7 @@ module Gori::Tui
 
     # The caret and selection paint actual glyphs over the field's trailing ellipsis.
     @last_painted = nil.as(Range(Int32, Int32)?)
+    @last_composing = false
 
     def initialize(@value : String = "")
       @caret = @value.size
@@ -296,6 +297,9 @@ module Gori::Tui
     def click_to_cursor(mx : Int32, my : Int32, selecting : Bool = false) : Bool
       @word_press = nil
       return false unless hit?(mx, my)
+      # A press can clear preedit before dispatch. Wait for the committed text's
+      # next paint before interpreting columns that still show composition.
+      return true if @last_composing
       @caret = caret
       hit = Screen.input_pointer(@value, @last_start, mx - @last_x, @last_w, @last_painted)
       to = hit.caret
@@ -307,7 +311,7 @@ module Gori::Tui
     # Double-click: take the word under the pointer. False when the press missed the field or
     # landed on whitespace / past the value, leaving the caret where the click put it.
     def select_word_at(mx : Int32, my : Int32) : Bool
-      return false unless hit?(mx, my)
+      return false if @last_composing || !hit?(mx, my)
       press = @word_press
       unless press && press[0] == mx && press[1] == my && press[2].same?(@value)
         click_to_cursor(mx, my)
@@ -345,6 +349,7 @@ module Gori::Tui
       # click is how the operator focuses it (see `hit?`).
       @last_x, @last_y, @last_w = x, y, width
       @last_painted = nil
+      @last_composing = focused && !@preedit.empty?
       unless focused
         @last_start = 0
         screen.text(x, y, @value, fg, bg, width: width)
@@ -355,7 +360,7 @@ module Gori::Tui
       # value, the caret and the band by the same offset, and says which.
       cx = caret
       sel = @sel.selection_span(@caret)
-      if @preedit.empty?
+      unless @last_composing
         first, last = sel || {cx, cx}
         @last_painted = first..{last - 1, cx}.max
       end
