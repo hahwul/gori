@@ -249,7 +249,7 @@ describe Gori::Repeater::Transform do
   end
 end
 
-# The review after #TBD: each example below failed on the first cut of the transform.
+# The review before #2041 merged: each example below failed on the first cut of the transform.
 describe "Gori::Repeater::Transform after review" do
   namespaced = Gori::Env::Syntax::Namespaced
 
