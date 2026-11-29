@@ -2005,6 +2005,7 @@ MCP stdio server. See the [MCP guide](/guide/mcp/) for tool details.
 | -------- | ------------- |
 | `--db=PATH` | Serve this database (overrides `--project`) |
 | `--project=NAME` | Serve a named project's database |
+| `--workspace=DIR` | Serve the project bound to DIR, Git repository or not, creating it on first use. A missing DIR is refused. Not combinable with the other selectors. See [Running from a host app](/guide/mcp/#running-from-a-host-app) |
 | `--use-active-project` | Ignore Git-workspace selection and serve the active TUI/MRU project |
 | `--no-project` | Start unbound even inside a Git workspace (agent picks via list/create/switch) |
 | `--insecure-upstream` | Skip upstream TLS verification for every tool that sends to a target (`send_request`, fuzz, `grpc_reflect`, session refresh, …). OAST servers are always verified; see [Custom CA Bundles](/guide/oast/#custom-ca-bundles) |
@@ -2022,7 +2023,7 @@ MCP stdio server. See the [MCP guide](/guide/mcp/) for tool details.
 | `--since=AGE` | With `--usage`: how far back to read, as `24h`, `7d` (the default) or `all` |
 | `--json` | With `--usage`: print the report as JSON |
 
-Several `--install-*` flags may be given in one run. Each named client is configured and reported separately, and one unwritable config does not stop the others. Every other flag on the command line (`--db`, `--project`, `--no-project`, `--use-active-project`, `--read-only`, `--tools`, `--pin-project`, `--insecure-upstream`, and the global `--config`) is written into the installed command, with paths made absolute (`--project` is recorded as the name). With no `--tools`, the command gets `--tools=@recon` and the install prints a line saying so; `--tools='*'` installs every tool. Existing config files are updated in place: other entries, tables and comments survive, permissions are preserved, and the replacement is atomic.
+Several `--install-*` flags may be given in one run. Each named client is configured and reported separately, and one unwritable config does not stop the others. Every other flag on the command line (`--db`, `--project`, `--workspace`, `--no-project`, `--use-active-project`, `--read-only`, `--tools`, `--pin-project`, `--insecure-upstream`, and the global `--config`) is written into the installed command, with paths made absolute (`--project` is recorded as the name). With no `--tools`, the command gets `--tools=@recon` and the install prints a line saying so; `--tools='*'` installs every tool. Existing config files are updated in place: other entries, tables and comments survive, permissions are preserved, and the replacement is atomic.
 
 The printed `Command:` quotes globs and arguments with spaces for copying into a shell; the installed argv is unchanged.
 

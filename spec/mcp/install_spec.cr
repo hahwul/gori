@@ -524,6 +524,15 @@ describe Gori::MCP::Install do
         ["mcp", "--project=eng", "--read-only", "--pin-project", recon])
     end
 
+    it "carries --workspace into the installed argv, absolute" do
+      # Dropped here, the installed server would bind whatever Git workspace the client
+      # happens to start in, or none, instead of the folder the operator named.
+      home = ENV["HOME"]? || Path.home.to_s
+      Gori::MCP::Install.build_args(workspace: "~/engagements/acme", pin_project: true).should eq(
+        ["mcp", "--workspace=#{File.join(home, "engagements", "acme")}", "--pin-project", recon])
+      Gori::MCP::Install.build_args(workspace: "").should eq(["mcp", recon])
+    end
+
     it "carries --config into the installed argv, absolute" do
       # The client spawns this command from a directory the user never chose, so a
       # relative --config would resolve against the wrong tree (or not at all).

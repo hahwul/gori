@@ -193,7 +193,7 @@ module Gori
                           read_only : Bool = false, insecure_upstream : Bool = false,
                           use_active_project : Bool = false, no_project : Bool = false,
                           config_path : String? = nil, tools_spec : String? = nil,
-                          pin_project : Bool = false) : Array(String)
+                          pin_project : Bool = false, workspace : String? = nil) : Array(String)
         args = ["mcp"]
         # expand_path throughout (not realpath): neither the db nor the config need exist yet,
         # and realpath raises File::NotFoundError on a fresh path and aborts the install. A
@@ -208,6 +208,7 @@ module Gori
         args << "--config=#{File.expand_path(config_path, home: true)}" if config_path && !config_path.empty?
         args << "--db=#{File.expand_path(db_path, home: true)}" if db_path && !db_path.empty?
         args << "--project=#{project}" if project && !project.empty?
+        args << "--workspace=#{File.expand_path(workspace, home: true)}" if workspace && !workspace.empty?
         # A tuple, not five `if`s: one more flag would put this method over ameba's complexity cap.
         { {"--no-project", no_project}, {"--read-only", read_only}, {"--insecure-upstream", insecure_upstream},
          {"--use-active-project", use_active_project}, {"--pin-project", pin_project} }.each { |flag, on| args << flag if on }
@@ -280,11 +281,11 @@ module Gori
                            read_only : Bool = false, insecure_upstream : Bool = false,
                            use_active_project : Bool = false, no_project : Bool = false,
                            settings_path : String? = nil, tools_spec : String? = nil,
-                           pin_project : Bool = false) : Array(Outcome)
+                           pin_project : Bool = false, workspace : String? = nil) : Array(Outcome)
         # Built once, outside the loop: every target writes the identical argv, and building
         # it here is what lets each Outcome carry exactly what was installed.
         args = build_args(db_path, project, read_only, insecure_upstream, use_active_project,
-          no_project, settings_path, tools_spec, pin_project)
+          no_project, settings_path, tools_spec, pin_project, workspace)
         targets.uniq.map do |target|
           Outcome.new(target, install_argv(target, exe_path, args), nil, args)
         rescue ex

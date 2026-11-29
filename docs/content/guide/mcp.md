@@ -37,13 +37,14 @@ The server speaks JSON-RPC 2.0 over stdio. STDOUT carries the protocol and STDER
 cd /path/to/my-repository && gori mcp # path-binds this Git workspace to its own gori project
 gori mcp --project my-engagement   # serve a named project's database
 gori mcp --db /path/to/project.db  # serve a specific database file
+gori mcp --workspace /path/to/dir  # path-bind any directory, Git or not, to its own project
 gori mcp --use-active-project      # explicitly serve the active TUI/MRU project
 gori mcp --no-project              # force unbound even inside a Git workspace
 ```
 
-With no explicit selector, gori discovers the nearest Git root and binds its canonical path to an isolated project. The binding prevents two repositories with the same directory name from sharing a database.
+With no explicit selector, gori discovers the nearest Git root and binds its canonical path to an isolated project. The binding prevents two repositories with the same directory name from sharing a database. `--workspace DIR` makes the same binding for a directory you name, whether or not it is a Git repository and wherever the client starts the server (see [Running from a host app](#running-from-a-host-app)).
 
-**Outside a Git workspace** (the common case when an AI client spawns MCP from a home or app directory), the server starts **unbound**. The MCP handshake and tool list succeed immediately, but traffic tools (`list_history`, `send_request`, …) return `NO_PROJECT` until the agent calls `list_projects`, `create_project` (auto-binds when unbound), or `switch_project`. Unbound mode never opens the active TUI or MRU project on its own. Pass `--use-active-project` for that (or `--project` / `--db` / `GORI_MCP_PROJECT` / `GORI_MCP_DB`).
+**Outside a Git workspace** (the common case when an AI client spawns MCP from a home or app directory), the server starts **unbound**. The MCP handshake and tool list succeed immediately, but traffic tools (`list_history`, `send_request`, …) return `NO_PROJECT` until the agent calls `list_projects`, `create_project` (auto-binds when unbound), or `switch_project`. Unbound mode never opens the active TUI or MRU project on its own. Pass `--use-active-project` for that (or `--project` / `--db` / `--workspace` / `GORI_MCP_PROJECT` / `GORI_MCP_DB`).
 
 A few tool families never need a project and work unbound: project management (`project_info`, `list_projects`, `create_project`, `switch_project`, `delete_project`, `export_project`, `import_project`, `diff_projects`), the pure-compute helpers (`decode`, `jwt_*`, `cookie_*`, `sequence_analyze`), the query-language reference (`ql_reference`, `ql_explain`), the global wordlist catalog (`list_wordlists`, `get_wordlist`, `save_wordlist`, `rename_wordlist`, `delete_wordlist`), and the ad-hoc OAST listener (`oast_presets`, `oast_payload`, `oast_start`, `oast_stop`, `oast_poll`). Everything else, including the persisted `oast_resume` / `oast_release`, answers `NO_PROJECT` until one is bound.
 
@@ -187,7 +188,22 @@ Codex and Grok use TOML with an `[mcp_servers.gori]` table, and Hermes uses YAML
 
 If a client starts MCP outside your repository directory, the server starts unbound and the agent can pick or create a project over tools. To pin a fixed engagement at install time instead, pass a selector, for example `gori mcp --project my-engagement --install-codex`.
 
-Every flag you pass alongside `--install-*` is written into the installed command: selectors (`--project`, `--db`, `--no-project`, `--use-active-project`), `--read-only`, `--tools`, `--pin-project`, `--insecure-upstream`, and `--config`. With no `--tools`, the command gets `--tools=@recon` and the install says so; pass `--tools='*'` for every tool. Paths are made absolute, because the client spawns the server from a working directory you did not choose.
+Every flag you pass alongside `--install-*` is written into the installed command: selectors (`--project`, `--db`, `--workspace`, `--no-project`, `--use-active-project`), `--read-only`, `--tools`, `--pin-project`, `--insecure-upstream`, and `--config`. With no `--tools`, the command gets `--tools=@recon` and the install says so; pass `--tools='*'` for every tool. Paths are made absolute, because the client spawns the server from a working directory you did not choose.
+
+## Running From a Host App {#running-from-a-host-app}
+
+An app that starts agent sessions itself, such as a control center, an editor plugin or a CI runner, can attach gori to each session without editing the agent's own config and without anyone picking a project. It passes the server command to the agent per session:
+
+```bash
+/absolute/path/to/gori mcp --workspace=/path/to/engagement --pin-project --tools=@recon
+```
+
+- `--workspace=DIR` binds DIR by its canonical path. The first start creates the project, named after DIR's basename, and every later start serves the same one, whatever directory the agent runs in. Renaming the project keeps the binding. A directory that does not exist is refused: the server starts unbound with the reason, or exits 1 under `--pin-project`. `--workspace` cannot be combined with `--db`, `--project`, `--use-active-project` or `--no-project`.
+- The project lives in `$GORI_HOME/projects/` like any other, so the operator opens it from the TUI's project picker, whose search also matches the bound path. The TUI and any number of servers can have it open at once. Nothing is written into DIR.
+- `--pin-project` keeps the agent on that project. `--tools` sets how much of the model's context the catalogue takes, and the startup log reports the count and size. `--read-only` removes the action tools.
+- A first start on a fresh machine asks nothing and makes no network call. It creates `$GORI_HOME` (`~/.gori`) with empty `projects/`, `wordlists/` and `protos/` directories, and no settings file or CA. STDOUT carries only JSON-RPC; logs go to STDERR.
+- `gori --version` prints `gori X.Y.Z`, and `gori mcp --help` lists the flags the binary accepts. An unknown flag exits 1 with `gori mcp: unknown option: --flag` on STDERR.
+- Everything gori keeps is under `$GORI_HOME`: `settings.json`, the CA in `ca/`, captured traffic in `projects/`, and logs. Deleting the binary leaves it, which is what an uninstall should do: the traffic and the CA the operator trusted are theirs. `gori run project delete` removes one project, and `gori run project prune` removes the empty ones whose bound directory is gone.
 
 ## Tools
 

@@ -1993,6 +1993,7 @@ MCP stdio 서버입니다. 도구 세부사항은 [MCP 가이드](/ko/guide/mcp/
 |--------|-------------|
 | `--db=PATH` | 이 데이터베이스를 제공 (`--project`보다 우선) |
 | `--project=NAME` | 이름이 지정된 프로젝트의 데이터베이스 제공 |
+| `--workspace=DIR` | DIR에 바인딩된 프로젝트 제공. Git 리포지토리가 아니어도 되며 처음 쓸 때 만듭니다. 없는 DIR은 거부. 다른 선택자와 함께 쓸 수 없음. [호스트 앱에서 실행하기](/ko/guide/mcp/#running-from-a-host-app) 참고 |
 | `--use-active-project` | Git 워크스페이스 선택을 무시하고 활성 TUI/MRU 프로젝트를 제공 |
 | `--no-project` | Git 워크스페이스 안에서도 unbound로 시작 (에이전트가 list/create/switch로 선택) |
 | `--insecure-upstream` | 대상에 요청을 보내는 모든 도구(`send_request`, fuzz, `grpc_reflect`, 세션 갱신 등)에서 업스트림 TLS 검증 생략. OAST 서버는 항상 검증합니다. [커스텀 CA 번들](/ko/guide/oast/#custom-ca-bundles) 참고 |
@@ -2010,7 +2011,7 @@ MCP stdio 서버입니다. 도구 세부사항은 [MCP 가이드](/ko/guide/mcp/
 | `--since=AGE` | `--usage`와 함께: 읽을 기간. `24h`, `7d`(기본값), `all` |
 | `--json` | `--usage`와 함께: 요약을 JSON으로 출력 |
 
-`--install-*`은 한 번에 여러 개 지정할 수 있습니다. 클라이언트마다 따로 설정하고 따로 보고하며, 하나가 실패해도 나머지는 계속 진행됩니다. 커맨드라인의 다른 플래그(`--db`, `--project`, `--no-project`, `--use-active-project`, `--read-only`, `--tools`, `--pin-project`, `--insecure-upstream`, 전역 `--config`)는 모두 설치되는 커맨드에 기록되고, 경로는 절대 경로로 바뀝니다(`--project`는 이름 그대로 기록). `--tools`를 주지 않으면 `--tools=@recon`이 기록되고 설치 출력이 그 사실을 한 줄로 알려 줍니다. 모든 도구는 `--tools='*'`로 설치합니다. 기존 설정 파일은 제자리에서 갱신됩니다. 다른 항목·테이블·주석은 유지되고, 권한도 보존되며, 교체는 원자적입니다.
+`--install-*`은 한 번에 여러 개 지정할 수 있습니다. 클라이언트마다 따로 설정하고 따로 보고하며, 하나가 실패해도 나머지는 계속 진행됩니다. 커맨드라인의 다른 플래그(`--db`, `--project`, `--workspace`, `--no-project`, `--use-active-project`, `--read-only`, `--tools`, `--pin-project`, `--insecure-upstream`, 전역 `--config`)는 모두 설치되는 커맨드에 기록되고, 경로는 절대 경로로 바뀝니다(`--project`는 이름 그대로 기록). `--tools`를 주지 않으면 `--tools=@recon`이 기록되고 설치 출력이 그 사실을 한 줄로 알려 줍니다. 모든 도구는 `--tools='*'`로 설치합니다. 기존 설정 파일은 제자리에서 갱신됩니다. 다른 항목·테이블·주석은 유지되고, 권한도 보존되며, 교체는 원자적입니다.
 
 출력되는 `Command:`는 셸에 복사할 수 있도록 글롭과 공백이 있는 인수를 따옴표로 묶습니다. 설치된 argv는 바뀌지 않습니다.
 

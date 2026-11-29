@@ -37,13 +37,14 @@ gori mcp
 cd /path/to/my-repository && gori mcp # path-binds this Git workspace to its own gori project
 gori mcp --project my-engagement   # serve a named project's database
 gori mcp --db /path/to/project.db  # serve a specific database file
+gori mcp --workspace /path/to/dir  # path-bind any directory, Git or not, to its own project
 gori mcp --use-active-project      # explicitly serve the active TUI/MRU project
 gori mcp --no-project              # force unbound even inside a Git workspace
 ```
 
-선택자를 지정하지 않으면 gori는 가장 가까운 Git 루트를 찾아 그 정규 경로를 격리된 프로젝트에 바인딩합니다. 이 바인딩 덕분에 디렉터리 이름이 같은 두 리포지토리가 데이터베이스를 공유하지 않습니다.
+선택자를 지정하지 않으면 gori는 가장 가까운 Git 루트를 찾아 그 정규 경로를 격리된 프로젝트에 바인딩합니다. 이 바인딩 덕분에 디렉터리 이름이 같은 두 리포지토리가 데이터베이스를 공유하지 않습니다. `--workspace DIR`은 지정한 디렉터리에 같은 바인딩을 만듭니다. Git 리포지토리가 아니어도 되고, 클라이언트가 서버를 어디서 띄우든 같습니다([호스트 앱에서 실행하기](#running-from-a-host-app) 참고).
 
-**Git 워크스페이스 밖**에서 뜨면(AI 클라이언트가 홈·앱 디렉터리에서 MCP를 띄우는 흔한 경우) 서버는 **unbound**로 시작합니다. MCP 핸드셰이크와 도구 목록은 바로 성공하지만, 트래픽 도구(`list_history`, `send_request` 등)는 에이전트가 `list_projects`, `create_project`(unbound일 때 자동 바인딩), 또는 `switch_project`를 호출하기 전까지 `NO_PROJECT`를 반환합니다. unbound 상태에서는 활성 TUI/MRU 프로젝트를 저절로 열지 않습니다. 열려면 `--use-active-project`(또는 `--project` / `--db` / `GORI_MCP_PROJECT` / `GORI_MCP_DB`)를 지정하세요.
+**Git 워크스페이스 밖**에서 뜨면(AI 클라이언트가 홈·앱 디렉터리에서 MCP를 띄우는 흔한 경우) 서버는 **unbound**로 시작합니다. MCP 핸드셰이크와 도구 목록은 바로 성공하지만, 트래픽 도구(`list_history`, `send_request` 등)는 에이전트가 `list_projects`, `create_project`(unbound일 때 자동 바인딩), 또는 `switch_project`를 호출하기 전까지 `NO_PROJECT`를 반환합니다. unbound 상태에서는 활성 TUI/MRU 프로젝트를 저절로 열지 않습니다. 열려면 `--use-active-project`(또는 `--project` / `--db` / `--workspace` / `GORI_MCP_PROJECT` / `GORI_MCP_DB`)를 지정하세요.
 
 프로젝트가 없어도 동작하는 도구 계열이 몇 가지 있습니다. 프로젝트 관리(`project_info`, `list_projects`, `create_project`, `switch_project`, `delete_project`, `export_project`, `import_project`, `diff_projects`), 순수 계산 헬퍼(`decode`, `jwt_*`, `cookie_*`, `sequence_analyze`), 쿼리 언어 레퍼런스(`ql_reference`, `ql_explain`), 전역 워드리스트 카탈로그(`list_wordlists`, `get_wordlist`, `save_wordlist`, `rename_wordlist`, `delete_wordlist`), 즉석 OAST 리스너(`oast_presets`, `oast_payload`, `oast_start`, `oast_stop`, `oast_poll`)입니다. 그 밖의 도구는 저장된 세션을 다루는 `oast_resume` / `oast_release`까지 포함해, 프로젝트가 바인딩되기 전까지 `NO_PROJECT`를 반환합니다.
 
@@ -186,7 +187,22 @@ Codex와 Grok은 `[mcp_servers.gori]` 테이블이 있는 TOML을, Hermes는 `mc
 
 클라이언트가 리포지토리 디렉터리 밖에서 MCP를 시작해도 서버는 unbound로 연결되며, 에이전트가 도구로 프로젝트를 고르거나 만들 수 있습니다. 설치 시점에 engagement 하나로 고정해 두려면 선택자를 넘기세요. 예: `gori mcp --project my-engagement --install-codex`.
 
-`--install-*`과 함께 넘긴 플래그는 모두 설치되는 커맨드에 기록됩니다. 선택자(`--project`, `--db`, `--no-project`, `--use-active-project`), `--read-only`, `--tools`, `--pin-project`, `--insecure-upstream`, `--config`가 해당합니다. `--tools`를 주지 않으면 `--tools=@recon`이 기록되고 설치 출력이 그렇다고 알려 줍니다. 모든 도구를 원하면 `--tools='*'`를 넘기세요. 클라이언트는 사용자가 고르지 않은 작업 디렉터리에서 서버를 실행하므로 경로는 절대 경로로 변환됩니다.
+`--install-*`과 함께 넘긴 플래그는 모두 설치되는 커맨드에 기록됩니다. 선택자(`--project`, `--db`, `--workspace`, `--no-project`, `--use-active-project`), `--read-only`, `--tools`, `--pin-project`, `--insecure-upstream`, `--config`가 해당합니다. `--tools`를 주지 않으면 `--tools=@recon`이 기록되고 설치 출력이 그렇다고 알려 줍니다. 모든 도구를 원하면 `--tools='*'`를 넘기세요. 클라이언트는 사용자가 고르지 않은 작업 디렉터리에서 서버를 실행하므로 경로는 절대 경로로 변환됩니다.
+
+## 호스트 앱에서 실행하기 {#running-from-a-host-app}
+
+에이전트 세션을 직접 띄우는 앱(컨트롤 센터, 에디터 플러그인, CI 러너 등)은 에이전트 설정 파일을 고치지 않고, 누가 프로젝트를 고르지 않아도 세션마다 gori를 붙일 수 있습니다. 세션마다 에이전트에 다음 서버 커맨드를 넘기면 됩니다.
+
+```bash
+/absolute/path/to/gori mcp --workspace=/path/to/engagement --pin-project --tools=@recon
+```
+
+- `--workspace=DIR`은 DIR을 정규 경로로 바인딩합니다. 처음 시작할 때 DIR의 basename을 이름으로 프로젝트를 만들고, 이후에는 에이전트가 어느 디렉터리에서 돌든 같은 프로젝트를 제공합니다. 프로젝트 이름을 바꿔도 바인딩은 유지됩니다. 존재하지 않는 디렉터리는 거부합니다. 서버는 이유를 담아 unbound로 시작하고, `--pin-project`면 1로 종료합니다. `--workspace`는 `--db`, `--project`, `--use-active-project`, `--no-project`와 함께 쓸 수 없습니다.
+- 프로젝트는 다른 프로젝트처럼 `$GORI_HOME/projects/`에 있으므로 운영자는 TUI 프로젝트 선택기에서 열 수 있고, 선택기 검색은 바인딩된 경로로도 찾습니다. TUI와 여러 서버가 동시에 열어도 됩니다. DIR에는 아무것도 쓰지 않습니다.
+- `--pin-project`는 에이전트를 그 프로젝트에 묶어 둡니다. `--tools`로 카탈로그가 모델 컨텍스트를 얼마나 쓸지 정하며, 개수와 크기는 시작 로그에 나옵니다. `--read-only`는 액션 도구를 뺍니다.
+- 새 머신에서 처음 시작해도 아무것도 묻지 않고 네트워크 호출도 하지 않습니다. `$GORI_HOME`(`~/.gori`)과 빈 `projects/`, `wordlists/`, `protos/` 디렉터리만 만들고, 설정 파일이나 CA는 만들지 않습니다. STDOUT에는 JSON-RPC만 나가고 로그는 STDERR로 갑니다.
+- `gori --version`은 `gori X.Y.Z`를 출력하고, `gori mcp --help`는 이 바이너리가 받는 플래그를 보여 줍니다. 모르는 플래그는 STDERR에 `gori mcp: unknown option: --flag`를 쓰고 1로 종료합니다.
+- gori가 보관하는 것은 모두 `$GORI_HOME` 아래에 있습니다. `settings.json`, `ca/`의 CA, `projects/`의 캡처 트래픽, 로그입니다. 바이너리를 지워도 이것들은 남으며, 제거는 그래야 맞습니다. 트래픽과 운영자가 신뢰한 CA는 운영자의 것입니다. `gori run project delete`는 프로젝트 하나를 지우고, `gori run project prune`은 바인딩된 디렉터리가 사라진 빈 프로젝트를 지웁니다.
 
 ## 도구 {#tools}
 
