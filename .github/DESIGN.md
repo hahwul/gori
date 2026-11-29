@@ -6693,3 +6693,33 @@ Sandbox gate. Nothing is stored: no flow, no head, no count, and one `gori.log` 
 An entry is an exact host or `*.domain` (subdomains only), validated on write and again on read,
 so a loose pattern can never take a target out of scope. Only the forward proxy's `CONNECT` is
 bypassed. Plain HTTP to such a host is captured and gated as before.
+
+### 2026-11-29: the Sandbox holds a rule to what it names, under every spelling an origin reads
+
+A review of the three entries above found the gate still narrower in its reading than the rules
+and the origins behind them. The refinements, each judgement only (P7 still forwards the bytes):
+
+- **An origin include means that origin.** A `string` rule is a substring match, so
+  `http://in-scope.test/api/` admitted `http://evil.test/?u=http://in-scope.test/api/` on plain
+  HTTP, the one transport whose `CONNECT` gate never ran. In the Sandbox an origin string is a
+  prefix of the URL, and any rule with a `pin` admits its host and port only
+  (`Rule#gate_admits?`). A regex is pinned only where the text after the host keeps it one name
+  (`/`, `$`, end of pattern, a group opening on those), so a wrong pin can only refuse more. A path
+  string and an unanchored regex still match anywhere; the docs say so. The History lens keeps
+  `matches?`, since it describes rows rather than deciding what leaves.
+- **More spellings, and not every one binds an include.** `ScopeUrl.judged` adds a literal
+  resolution (dot segments resolved, segments kept as spelled), a `#`-as-path reading, and a fully
+  decoded one (two rounds). Excludes are tested against all of them. An include must admit the
+  request as sent, as resolved (folded or literal, so `/m;v=1/` and `/%7Euser/` includes keep
+  matching), as `#`-as-path when there is a `#`, and as decoded only when decoding exposes dot
+  segments the plain resolution did not see. Requiring the decoded form always would refuse every
+  legitimate `%2F`.
+- **An address is its quad.** `IpFold` folds `inet_aton` forms and IPv4-mapped IPv6 in
+  `HostPattern.bare`, so every host matcher compares the address the resolver dials.
+- **`Host` is judged on HTTP/1 as `:authority` is on h2**, on every listener, only with the
+  Sandbox on.
+- **A blind relay needs a host rule.** `:admitted` (`connect_verdict`) licenses contacting a host;
+  relaying bytes no gate reads needs a host rule and no url-level exclude that could match there
+  (`Scope#blind_relay_allowed?`).
+- **Bypass entries carry a port** (443 unless named), refuse shared suffixes, dial without host
+  overrides, and do not survive a project import.

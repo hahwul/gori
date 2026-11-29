@@ -223,7 +223,9 @@ gori run capture --db=DB -p 0 -l 127.0.0.1 --format=jsonl --ready-file=/tmp/run/
 gori run shell --db=DB --print --format json --client=session-42
 ```
 
-자식 프로세스에 설정하고 지울 변수(`set`, `unset`)와 함께 프록시(`proxy`, 클라이언트 태그를 로그인으로 담음), CA 번들(`ca_bundle`: `$GORI_HOME/shell/` 아래의 시스템 루트 + gori 루트), gori 루트 단독(`ca_cert`), 변수로는 닿지 않는 것(`not_covered`: macOS의 1.27 이전 Go, Go와 루프백, `NODE_USE_ENV_PROXY`가 없는 Node, Java, certifi에 고정된 라이브러리)을 출력합니다. text 형식은 같은 내용의 `export` 줄입니다. 이 변수는 에이전트가 실행하는 명령에 설정하세요. 에이전트 프로세스 자체에 설정하면 에이전트의 모델 API 호출도 gori를 거치므로, 그 호스트는 우회 목록(아래)에 넣으세요.
+자식 프로세스에 설정하고 지울 변수(`set`, `unset`)와 함께 프록시(`proxy`, 클라이언트 태그를 로그인으로 담음), CA 번들(`ca_bundle`: `$GORI_HOME/shell/` 아래의 시스템 루트 + gori 루트), gori 루트 단독(`ca_cert`), 변수로는 닿지 않는 것(`not_covered`: macOS의 1.27 이전 Go, Go와 루프백, `NODE_USE_ENV_PROXY`가 없는 Node, Java, certifi에 고정된 라이브러리)을 출력합니다. text 형식은 같은 내용의 `export` 줄에, 대화형 gori 셸이 터미널의 원래 변수를 되돌릴 때 쓰는 `GORI_SHELL_ORIG_*` 기록이 더해진 것입니다. 이 기록은 변수를 그대로 복사하므로(비밀번호가 든 상속된 `HTTPS_PROXY` 등), 호스트는 export 줄을 적용하지 말고 이 기록을 뺀 JSON의 `set`과 `unset`으로 자식 환경을 만드세요. 이 변수는 에이전트가 실행하는 명령에 설정하세요. 에이전트 프로세스 자체에 설정하면 에이전트의 모델 API 호출도 gori를 거치므로, 그 호스트는 우회 목록(아래)에 넣으세요.
+
+`unset`에는 로컬 대상도 캡처되도록 항상 `NO_PROXY`와 `no_proxy`가 들어 있습니다. 그러면 자식이 보내는 모든 것이 루프백 트래픽까지 gori를 거칩니다. 로컬 모델 게이트웨이, 언어 서버, 호스트 자신의 로컬 API도 마찬가지입니다. 그런 트래픽을 캡처에서 빼야 하는 호스트는 `set`/`unset`을 적용한 다음 자식에 자기 `NO_PROXY`를 설정하세요(예: `NO_PROXY=127.0.0.1,localhost,::1`). Go는 어차피 루프백을 프록시하지 않습니다.
 
 ### 세션 구분
 
@@ -241,17 +243,19 @@ gori run shell --db=DB --print --format json --client=session-42
  "bypass_hosts": ["api.anthropic.com", "*.openai.com"]}
 ```
 
-`gori run project scope sync --db=DB --from scope.json`은 프로젝트의 스코프를 한 트랜잭션으로 이 문서와 똑같이 만들고, 두 번째 실행은 아무것도 바꾸지 않습니다. `--dry-run`으로 바뀔 내용을 먼저 보고, `--format json`은 `{"changed","added","removed","enabled","sandbox","bypass_hosts","scope"}`를 알려 줍니다. `scope add`가 거부할 규칙이나 이 gori가 모르는 키가 있는 문서는 통째로 거부합니다(종료 코드 1). `"sandbox": true`이면 프록시는 스코프가 허용하는 것만 전달합니다.
+`gori run project scope sync --db=DB --from scope.json`은 프로젝트의 스코프를 한 트랜잭션으로 이 문서와 똑같이 만들고, 두 번째 실행은 아무것도 바꾸지 않습니다. `--dry-run`으로 바뀔 내용을 먼저 보고, `--format json`은 `{"changed","dry_run","added","removed","enabled","sandbox","bypass_hosts","scope"}`를 알려 줍니다(쓰기 후 목록인 `scope`는 `--dry-run`에서 빠집니다). `scope add`가 거부할 규칙, 이 gori가 모르는 키, JSON 타입이 틀린 필드(`"kind": null`, `"type": 7`, 정수가 아닌 `id`)가 있는 문서는 통째로 거부하고(종료 코드 1) 아무것도 바꾸지 않습니다. `"sandbox": true`이면 프록시는 스코프가 허용하는 것만 전달합니다.
 
 - 차단된 HTTP/1.1 요청은 `403 Forbidden`, `X-Gori-Sandbox: blocked`, URL을 밝히는 한 줄 본문을 받습니다. 어떤 규칙도 허용할 수 없는 호스트나 포트로 향하는 `CONNECT`는 터널이 열리기 전에 같은 403을 받습니다. HTTP/2에서는 스트림을 리셋합니다.
 - host 규칙(`acme.test`, `*.acme.test`)은 모든 포트에서 그 호스트를 허용합니다. 포트를 적은 string·regex include는 그 포트만 허용합니다.
-- 스코프 안 요청이 오기 전에는 그 호스트에 패킷을 보내지 않습니다. 오리진을 적지 않은 경로 규칙(`/api/`)만 허용할 수도 있는 호스트는 요청이 통과하기 전에는 접속하지 않고 HTTP/1.1로 남습니다. 그런 호스트에서 h2를 쓰려면 규칙에 오리진을 적으세요(`https://host/path`, `^https://host/`).
-- exclude는 `..`, `%2e%2e`, `//`, `;` 매개변수, 역슬래시, userinfo, 명시한 기본 포트, 대소문자, 끝 점, IDN 표기에도 적용되고, include는 보낸 경로와 해석된 경로를 모두 허용해야 합니다. [샌드박스](/ko/guide/proxy/#sandbox) 참고.
+- 오리진을 적은 include는 그 오리진만 허용합니다. `scheme://host`로 시작하는 string은 URL의 접두사로 일치하며, 이 string과 `^https?://host/`(또는 `^https?://host:PORT/`)로 고정한 regex는 그 호스트만, 포트를 적었다면 그 포트만 허용합니다. 경로 string(`/api/`)과 고정하지 않은 regex(`api\.acme\.test/`)는 쿼리를 포함해 어느 호스트에서든 그 텍스트가 나오는 곳에 일치하므로, 샌드박스로 강제할 include에는 모두 오리진을 적으세요.
+- 요청은 gori가 접속하는 호스트뿐 아니라 담고 있는 `Host` 헤더로도 판정합니다(HTTP/2의 `:authority`와 같습니다). 그래서 스코프 안 주소에 `Host: other.test`를 실은 요청은 거부됩니다.
+- 스코프 안 요청이 오기 전에는 그 호스트에 패킷을 보내지 않습니다. 오리진을 적지 않은 경로 규칙(`/api/`)만 허용할 수도 있는 호스트는 요청이 통과하기 전에는 접속하지 않고 HTTP/1.1로 남습니다. 그런 호스트에서 h2를 쓰려면 규칙에 오리진을 적으세요(`https://host/path`, `^https://host/`). 블라인드 중계(TLS 패스스루 호스트, gori가 복호화하지 않는 `CONNECT`)는 host 규칙이 허용하고 그 호스트에 url 수준 exclude가 없을 때만 엽니다.
+- 요청은 오리진이 해석할 법한 방식으로도 판정합니다. 다음 표기 중 하나에라도 exclude가 일치하면 막습니다: 점 세그먼트(`/app/../admin`, `%2e%2e`), 빈 세그먼트(`//`), `;` 매개변수(`..;`), 역슬래시, 두 번까지 모두 디코딩한 퍼센트 이스케이프(`..%2Fadmin`, `..%5Cadmin`, `%252e%252e`), 경로 문자로 읽은 `#`, userinfo, 명시한 기본 포트, 대소문자, 끝 점, punycode로 바꾼 IDN, 어떤 표기로 쓴 IPv4 주소(`[::ffff:10.0.0.5]`, `167772165`, `0x0a000005`, `10.5`). include는 보낸 경로와 해석된 경로(제 표기 그대로든 접은 표기든)를 허용해야 하고, 디코딩이 `..`를 드러내면 디코딩한 경로도 허용해야 합니다. 허용된 경로 안의 `%2F`는 전처럼 허용됩니다. [샌드박스](/ko/guide/proxy/#sandbox) 참고.
 - include 규칙이 없으면 샌드박스는 모든 것을 막으며, `scope sync`가 경고합니다.
 
 ### 우회 호스트
 
-`bypass_hosts`에는 호스트 앱의 도구가 계속 써야 하는 트래픽, 보통 에이전트 CLI의 모델 API를 적습니다. 우회 호스트로 향하는 `CONNECT`는 샌드박스보다 먼저, TLS 가로채기 대신 불투명한 터널로 중계됩니다. 클라이언트는 오리진의 인증서를 그대로 보고, gori는 그 연결에 대해 프로젝트에 아무것도 저장하지 않습니다. 플로도, 헤더도, 본문도, 개수도 없습니다. 호스트마다 `gori.log`에 중계했다는 줄 하나만 남습니다. 항목은 정확한 호스트(`api.anthropic.com`은 그 이름에만 일치)나 `*.domain`(하위 도메인에만, 도메인 자체는 제외)이며 regex, 포트, 경로는 받지 않으므로, 느슨한 패턴 때문에 대상이 목록에 끼어드는 일이 없습니다. 우회되는 것은 포워드 프록시의 `CONNECT`뿐입니다. 그런 호스트로 가는 평문 HTTP 요청은 다른 요청처럼 캡처하고 게이트를 거칩니다. `gori run project scope`가 항목을 보여 주므로(`--format json`에서는 `bypass_hosts`) 호스트가 사람에게 표시할 수 있습니다. TUI는 아직 이 목록을 보여 주지 않습니다.
+`bypass_hosts`에는 호스트 앱의 도구가 계속 써야 하는 트래픽, 보통 에이전트 CLI의 모델 API를 적습니다. 우회 호스트로 향하는 `CONNECT`는 샌드박스보다 먼저, TLS 가로채기 대신 불투명한 터널로 중계됩니다. 클라이언트는 오리진의 인증서를 그대로 보고, gori는 그 연결에 대해 프로젝트에 아무것도 저장하지 않습니다. 플로도, 헤더도, 본문도, 개수도 없습니다. 호스트마다 `gori.log`에 중계했다는 줄 하나만 남습니다. 항목은 정확한 호스트(`api.anthropic.com`은 그 이름에만 일치)나 `*.domain`(하위 도메인에만, 도메인 자체는 제외)이고, 다른 포트를 적지 않으면(`gateway.example.test:8443`) 443 포트에만 적용되며, regex나 경로는 받지 않으므로 느슨한 패턴 때문에 대상이 목록에 끼어드는 일이 없습니다. 레지스트리 2단계(`*.co.uk`, `*.com.au`)나 하위 도메인이 남의 사이트인 공유 호스팅 접미사(`*.cloudfront.net`, `*.amazonaws.com`, `*.github.io` 등) 아래의 `*.` 항목은 거부합니다. 그런 곳은 정확한 호스트를 적으세요. 우회 터널은 호스트 오버라이드를 거치지 않고 `CONNECT` 호스트의 이름 그대로 접속합니다. 우회되는 것은 포워드 프록시의 `CONNECT`뿐입니다. **우회 호스트로 가는 평문 HTTP 요청은 헤더와 API 키까지 다른 요청처럼 캡처하고 게이트를 거치므로**, 모든 모델 제공자를 `https://` 엔드포인트로 지정하세요. 프로젝트를 가져오면 아카이브의 우회 목록은 버리고 그렇다고 알려 주므로, 목록은 언제나 이 머신에서 `scope sync`로만 생깁니다. `gori run project scope`가 항목을 보여 주므로(`--format json`에서는 `bypass_hosts`) 호스트가 사람에게 표시할 수 있습니다. TUI는 아직 이 목록을 보여 주지 않습니다.
 
 ### 증거와 재테스트
 
@@ -262,6 +266,7 @@ gori run shell --db=DB --print --format json --client=session-42
 ### 설치, 버전, 제거
 
 - 새 머신에서 처음 시작해도 아무것도 묻지 않고 네트워크 호출도 하지 않습니다. `gori mcp`는 `$GORI_HOME`(`~/.gori`)과 빈 `projects/`, `wordlists/`, `protos/` 디렉터리를 만듭니다. CA는 첫 캡처가 만듭니다. `gori mcp`의 STDOUT에는 JSON-RPC만 나가고 로그는 STDERR로 갑니다.
+- **버전 혼용:** 프로젝트를 처음 연 gori 0.10.0이 데이터베이스를 이전(스키마 V55)하며, 그 뒤로는 이전 gori가 그 데이터베이스를 거부합니다. 에이전트 설정이 아직 옛 설치를 가리키는 `gori mcp`를 포함해, 프로젝트를 여는 모든 gori가 0.10.0 이상이어야 합니다.
 - `gori --version`은 `gori X.Y.Z`를 출력합니다. `gori mcp --help`, `gori run capture --help`, `gori run shell --help`, `gori run project scope --help`가 이 바이너리가 받는 플래그를 보여 주므로, 호스트는 쓰기 전에 `--workspace=DIR`, `--ready-file`, `--client`, `sync`가 있는지 확인할 수 있습니다. 모르는 플래그는 STDERR에 `unknown option`을 쓰고 1로 종료합니다.
 - gori가 보관하는 것은 모두 `$GORI_HOME` 아래에 있습니다. `settings.json`, `ca/`의 CA, `projects/`의 캡처 트래픽, `shell/`의 CA 번들, 로그입니다. 바이너리를 지워도 이것들은 남으며, 제거는 그래야 맞습니다. 트래픽과 운영자가 신뢰한 CA는 운영자의 것입니다. `gori run project delete`는 프로젝트 하나를 지우고, `gori run project prune`은 바인딩된 디렉터리가 사라진 빈 프로젝트를 지웁니다.
 
