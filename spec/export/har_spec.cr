@@ -936,3 +936,23 @@ describe Gori::Import::Har do
       JSON
   end
 end
+
+describe "HAR export of a client tag (Gori::ClientTag)" do
+  it "names the tag on a tagged entry as _goriClientTag, and omits it otherwise" do
+    with_store do |store|
+      req = Gori::Store::CapturedRequest.new(created_at: 1_780_000_000_000_000_i64, scheme: "https",
+        host: "shop.test", port: 443, method: "GET", target: "/", http_version: "HTTP/1.1",
+        head: "GET / HTTP/1.1\r\nHost: shop.test\r\n\r\n".to_slice, source: Gori::FlowSource::Kind::Proxy)
+      req.client_tag = "agent-1"
+      id = store.insert_flow(req)
+      store.update_response(Gori::Store::CapturedResponse.new(flow_id: id, status: 200,
+        head: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_slice, body: nil, reason: "OK",
+        state: Gori::Store::FlowState::Complete, duration_us: 1_i64))
+      plain = capture_flow(store)
+      json, _ = export([store.get_flow(id).not_nil!, plain])
+      entries = JSON.parse(json)["log"]["entries"].as_a
+      entries[0]["_goriClientTag"].as_s.should eq("agent-1")
+      entries[1].as_h.has_key?("_goriClientTag").should be_false
+    end
+  end
+end

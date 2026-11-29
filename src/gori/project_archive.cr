@@ -920,6 +920,7 @@ module Gori
             # Flow reads, deletes and clears touch these: one missing raises "no such table" there.
             "intercept_originals"          => %w[flow_id request],
             "intercept_response_originals" => %w[flow_id response],
+            "flow_clients"                 => %w[flow_id tag],
             "flow_interims"                => %w[flow_id seq status head relayed omitted],
             "flow_live_chunks"             => %w[flow_id off bytes],
             "flow_event_times"             => %w[flow_id first times],

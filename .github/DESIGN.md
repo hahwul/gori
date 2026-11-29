@@ -6633,3 +6633,27 @@ Repeater tab's palette verbs (`repeater.change-method`, `repeater.body-to-*`) an
   Bracketed form names stay literal (no nesting is
   inferred from `user[name]`). The refusal is the new `PlanError::Reason::Transform`, since no
   existing reason meant "the operator's rewrite cannot be done".
+
+### 2026-11-29: a Basic proxy login is gori's to consume, and names the client
+
+A host that runs several agents or scripts against one capture needs to know which of them sent
+a flow. The client already has a standard way to say who it is to a proxy: the proxy login in
+`HTTPS_PROXY=http://<tag>:x@host:port`. gori reads its username as the flow's client tag
+(`Gori::ClientTag`, `flow_clients`, V55, QL `client:`) and asks for no password.
+
+- **The credential leaves the request on the forward-proxy hop.** A Basic `Proxy-Authorization`
+  is addressed to the proxy that receives it (RFC 9110 §11.7.2), so it is removed from the head
+  before the request is forwarded or recorded. P7 still holds: these are not operator bytes for
+  the target, they are the client's word to gori, and keeping them would put the password half
+  in the database and in front of the origin. Only Basic, and only where gori was addressed as a
+  forward proxy (no `@fixed_host`): any other scheme, and every request inside a tunnel or on a
+  reverse, transparent or SOCKS listener, keeps its bytes.
+- **A tunnel carries its CONNECT's tag.** The inner requests of a `CONNECT` never repeat the
+  login, so `ClientConn` wraps the tunnel's sink in a `TaggedSink`. That covers h1, h2, h2c and
+  a WebSocket upgrade without the tunnel's connections knowing tags exist.
+- **The tag is plain and bounded, and never repaired.** 1 to 64 of `A-Za-z0-9._-`, starting with
+  a letter or digit. Anything else is not stored at all (the login is still consumed), so a tag
+  is always something the client really sent and safe to print, query and export.
+- **A side table, not a `flows` column.** A column every History page reads would have to join
+  `idx_flows_list` (V37), which means rebuilding that index on large projects. A primary-key
+  probe (`Store::CLIENT_TAG`) keeps the list on the index, and the migration is one CREATE.

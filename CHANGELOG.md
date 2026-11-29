@@ -23,6 +23,7 @@
 - History: DNS-over-HTTPS bodies render as JSON, and `gori run history --since` / `--before-id` page by flow id (#1899, #1944)
 - TUI: a `/` filter on Target → Params, OAST callback times in local time, and `^P` finds actions by Burp Suite and Caido words such as `send to intruder` (#1938, #1944)
 - MCP: `gori mcp --workspace DIR` serves the project bound to any directory, creating it on first use (#2039)
+- Proxy: a client names itself with its proxy login (`HTTPS_PROXY=http://agent-1:x@127.0.0.1:8070`), and every flow it sends, through its tunnel too, carries that tag in `client:`, `gori run history`, capture jsonl, MCP and HAR; the login is never forwarded or stored (#TBD)
 - MCP: Preferences › AI has a checkbox per workbench tab, and an opt-in usage log that `gori mcp --usage` summarizes without recording argument values (#2014, #2015, #2030, #2031)
 - MCP: `race_requests`, `timing_requests` and `minimize_repeater` run as background jobs, `list_issues` exports Markdown and SARIF reports, and `get_flow` exports curl, Python, fetch, Go, httpie and CSRF PoCs (#1944, #1947)
 - MCP: a `--tools=@analysis` profile, `list_history{fields}`, engagement guidance on project binding, flow and issue counts in `list_projects`, and `sample_flow_id` in `list_sitemap` (#1911, #1916, #2021, #2022)

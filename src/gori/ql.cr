@@ -3,6 +3,7 @@ require "./filter_ast"
 require "./proto"        # Proto::Kind, used by the `proto:` term below
 require "./flow_source"  # FlowSource::Kind, used by the `src:` term below
 require "./cache_status" # CacheStatus::Signal, used by the `cache:` term below
+require "./client_tag"   # ClientTag.valid?, used by the `client:` term below
 
 module Gori
   # The query language (DESIGN.md §4): a Lucene/KQL-style boolean filter over the
@@ -486,7 +487,7 @@ module Gori
     # History's and Colormarker's completion pools, Colormarker's unknown-field refusal and the
     # docs all read it, so a field added to `field_cond` becomes offerable everywhere at once
     # instead of in the four hand-kept copies that used to drift.
-    FIELDS = %w[host port path url method scheme proto status size reqsize respsize dur header body ws rpc llm stub rewritten static src via scope cache
+    FIELDS = %w[host port path url method scheme proto status size reqsize respsize dur header body ws rpc llm stub rewritten static src via client scope cache
       req.header resp.header req.body resp.body]
 
     # The fields `~` compiles on. `method` and `scheme` are text columns like `host`, so a regex over
@@ -821,6 +822,7 @@ module Gori
       "static"      => "2xx image/font/media; not svg/css/js",
       "src"         => "who sent it — proxy repeater fuzzer … or gori",
       "via"         => "which gori surface sent it — tui cli mcp",
+      "client"      => "client tag its proxy login named — exact",
       "scope"       => "in / out — the project's scope rules",
       "cache"       => "hit / miss / dynamic / none — from headers",
       "req.header"  => "request head bytes only",
@@ -1013,6 +1015,7 @@ module Gori
       when "static"                              then flag_cond("static_asset", value)
       when "src"                                 then src_cond(value)
       when "via"                                 then via_cond(value)
+      when "client"                              then client_cond(value)
       when "scope"                               then scope_cond(value, scope)
       when "cache"                               then cache_cond(value)
       else
@@ -1121,6 +1124,15 @@ module Gori
     # positive match, so `-via:mcp` reads "everything the agent did not send" and keeps captures.
     private def self.via_cond(value : String) : {String, Array(DB::Any)}?
       FlowSource::Surface.parse?(value).try { |s| {"(source_surface IS NOT NULL AND source_surface = ?)", [s.token] of DB::Any} }
+    end
+
+    # client: selects flows by the client tag their proxy credential named (`Gori::ClientTag`,
+    # V55), exactly and case-sensitively — a tag is an identifier the host chose, not text. A value
+    # no tag could be compiles to the never-match clause, so a typo reads as "no flows", which is
+    # what it is. Untagged flows match no `client:` and every `-client:`.
+    private def self.client_cond(value : String) : {String, Array(DB::Any)}?
+      return {"0", [] of DB::Any} unless ClientTag.valid?(value)
+      {"id IN (SELECT flow_id FROM flow_clients WHERE tag = ?)", [value] of DB::Any}
     end
 
     # `via:`'s value vocabulary, for both completion backends (`SOURCE_VALUES`' reasoning).

@@ -21,6 +21,7 @@ gori에는 플로우를 걸러내는 작은 쿼리 언어(QL)가 있습니다. �
 | `proto` | 프로토콜: `http`, `ws`, `grpc`, `sse`. TLS 쪽은 `s`를 붙입니다(`https`, `wss`, `grpcs`, `sses`). `websocket`은 `ws`의 별칭입니다 |
 | `src` | 이 플로우가 어디서 왔는지([아래](#src-provenance)) |
 | `via` | `tui` / `cli` / `mcp`. 어느 gori 진입점이 보냈는지([아래](#via-surface)) |
+| `client` | 캡처된 플로의 프록시 로그인이 밝힌 클라이언트 태그. 정확히 일치([아래](#client-tag)) |
 | `status` | 응답 상태 코드 |
 | `size` | 요청 + 응답 전체 바이트 |
 | `reqsize` / `respsize` | 각 방향의 바이트 수 |
@@ -125,6 +126,21 @@ src:repeater via:tui                  내가 손으로 다시 보낸 것만
 
 프록시 캡처에는 진입점이 없으므로 어떤 `via:` 값에도 걸리지 않고, 부정형에는 늘 남습니다.
 gori가 진입점을 기록하기 전에 보낸 플로우도 마찬가지입니다.
+
+## 클라이언트: `client:` {#client-tag}
+
+`HTTPS_PROXY=http://agent-1:x@127.0.0.1:8070`처럼 gori에 프록시 로그인을 보내는 클라이언트는
+사용자 이름으로 자신을 밝히고, 그 클라이언트가 보낸 플로는 모두 그 태그와 함께 저장됩니다
+([클라이언트 태그](/ko/guide/proxy/#client-tags)). `client:`는 태그와 대소문자까지 정확히 일치하는
+플로를 찾습니다.
+
+```text
+client:agent-1                        그 클라이언트가 보낸 것
+-client:agent-1                       그 밖의 전부, 태그 없는 트래픽 포함
+```
+
+로그인을 보내지 않은 클라이언트의 플로나 gori가 태그를 기록하기 전에 캡처된 플로에는 태그가
+없습니다. 어떤 `client:` 값에도 맞지 않고, 부정 조건에는 항상 남습니다.
 
 ## 스코프: `scope:in` / `scope:out` {#scope-in-scope-out}
 

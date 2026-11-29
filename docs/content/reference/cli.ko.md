@@ -308,7 +308,7 @@ gori run history -q 'status:5xx' --limit 100 --format json
 
 같은 규칙이 민감한 헤더를 셀렉터로 지정한 `header:` 컬럼과 모든 `cookie:` 컬럼에도 적용됩니다. 이름을 지정한 쿠키의 값은 그 행이 이미 가리고 있는 `Cookie` 헤더의 일부이기 때문입니다. `regex:`, `jsonpath:`, `position:` 컬럼은 가리지 않습니다. 이 컬럼들은 메시지의 어느 바이트에서든 자격 증명을 뽑아낼 수 있습니다. `url`과 `target`의 일부인 쿼리 스트링 속 자격 증명과 `text` 목록도 가리지 않습니다. `--format har`은 문서를 다시 재생할 수 있도록 캡처된 메시지를 온전히 담습니다.
 
-각 행에는 `source`도 실립니다. 플로우의 출처(`proxy`, `repeater`, `fuzzer`, `discover`, `import` …)이며, 출처를 기록하기 전에 캡처된 플로우는 `null`입니다. 값이 있을 때 `source_surface`(`tui` / `cli` / `mcp`)와 `source_ref`도 함께 나옵니다. text 형식은 일반 캡처 트래픽이 아닌 행에 `[repeater]` 같은 칩을 찍습니다. [`src:`](/ko/reference/query-language/#src-provenance)로 필터링하며, MCP `list_history`와 `get_flow`도 같은 키를 냅니다.
+각 행에는 `source`도 실립니다. 플로우의 출처(`proxy`, `repeater`, `fuzzer`, `discover`, `import` …)이며, 출처를 기록하기 전에 캡처된 플로우는 `null`입니다. 값이 있을 때 `source_surface`(`tui` / `cli` / `mcp`)와 `source_ref`도 함께 나옵니다. text 형식은 일반 캡처 트래픽이 아닌 행에 `[repeater]` 같은 칩을 찍습니다. [`src:`](/ko/reference/query-language/#src-provenance)로 필터링하며, 프록시 로그인으로 자신을 밝힌 클라이언트의 플로에는 `client_tag`도 실립니다(text에서는 `[client NAME]` 칩, [클라이언트 태그](/ko/guide/proxy/#client-tags), QL `client:`). MCP `list_history`와 `get_flow`도 같은 키를 냅니다.
 
 `history delete -q QL`은 쿼리에 매칭되는 플로우를 전부 삭제하며 `--yes`가 필요합니다. `--yes` 없이 실행하면 몇 개가 지워질지 출력하고 거부합니다. QL이 모르는 필드를 쓴 쿼리(`methd:`)도 거부합니다. id도 `-q`도 없으면 거부합니다. 프로젝트를 비우려면 `history clear --yes`를 쓰세요.
 

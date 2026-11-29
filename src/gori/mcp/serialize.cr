@@ -308,6 +308,7 @@ module Gori
           j.field("source") { (k = row.source) ? j.string(k.token) : j.null }
           row.source_surface.try { |sf| j.field "source_surface", sf.token }
           row.source_ref.try { |r| j.field "source_ref", text(r) }
+          row.client_tag.try { |t| j.field "client_tag", t }
           # What gori has to say about this flow that its bytes cannot — a rule it could not
           # apply, a request the ORIGIN invented in a PUSH_PROMISE (`FlowRow#advisory`). An
           # array, and only when non-empty: a model has no reason to reason about `null` on
@@ -953,6 +954,7 @@ module Gori
           j.field("source") { (k = row.source) ? j.string(k.token) : j.null }
           row.source_surface.try { |sf| j.field "source_surface", sf.token }
           row.source_ref.try { |r| j.field "source_ref", text(r) }
+          row.client_tag.try { |t| j.field "client_tag", t }
           # See `flow_row`. On the detail projection this is the one the agent reading BYTES
           # as evidence needs: "Match&Replace was not applied to this head" and "the origin
           # invented this request" are both statements about how much the bytes below can be

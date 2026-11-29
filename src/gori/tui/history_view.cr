@@ -4398,7 +4398,11 @@ module Gori::Tui
         return "answered by gori — #{ref}"
       end
       src = row.source
-      return nil if src.nil? || src.proxy?
+      if src.nil? || src.proxy?
+        # A proxy capture says nothing here unless its client named itself (`Gori::ClientTag`),
+        # and then it says which one — the `client:` value, so it can be typed into the bar.
+        return row.client_tag.try { |t| "captured from client #{t}" }
+      end
       via = row.source_surface.try { |sf| " (#{sf.token})" } || ""
       # `#3` for a numeric session id, the string itself for anything else — an import's ref is
       # the FILE it was read out of, and `#partner.har` would read as an id it is not. The

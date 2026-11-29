@@ -25,6 +25,12 @@ Each flow records the full request and response: start line, headers, and body. 
   <figcaption>Open any flow with <kbd>Enter</kbd> to read the full request and response, with sub-tabs for headers, HTTP/2 frames, and raw bytes.</figcaption>
 </figure>
 
+### Client tags {#client-tags}
+
+When several programs share one capture, each can name itself with the username of a proxy login: `HTTPS_PROXY=http://agent-1:x@127.0.0.1:8070`. Every flow that client sends is stored with the tag `agent-1`, whether it is an absolute-form HTTP request or anything inside its `CONNECT` tunnel (HTTP/1.1, HTTP/2, a WebSocket). Filter on it with [`client:agent-1`](/reference/query-language/#client-tag). It shows in the flow detail strip, in `gori run history` (`[client agent-1]`, and `client_tag` under `--format json`), in `gori run capture` jsonl, in MCP `list_history` and `get_flow`, and as `_goriClientTag` in a HAR export. History has no column for it.
+
+gori asks for no password and checks none. The password half of the login is never read, stored or logged, and the `Proxy-Authorization` header that carries a Basic login is removed before the request is forwarded or recorded, since it is addressed to gori and not to the origin. A tag is 1 to 64 characters of `A-Z a-z 0-9 . _ -`, starting with a letter or digit. A login whose username is anything else is still removed, and the flow is stored untagged. A `Proxy-Authorization` with any scheme other than Basic is left in the request as before, and a client that sends no login is captured exactly as it always was.
+
 ## Intercept
 
 Press `i` to enable **Intercept**. When on, matching requests are held so you can forward, drop, or edit them before they continue. Responses are held too if you choose that direction, and a `status:` condition only matches responses. A filter bar at the top of the Intercept tab lets you choose the direction to catch and narrow what gets held with a query-language expression. While the `s` scope lens is on, only in-scope traffic is held, regardless of the condition. On this tab `c` cycles the catch direction (requests, the default / responses / all) and `/` edits the condition. Everywhere else `c` is the capture toggle. `↵` or `e` on a held row edits it. `⇥` opens it in READ, as the Repeater's editor does, where `i` or `↵` starts typing and `esc` steps back to READ, then to the queue. Turning intercept **off** releases everything still held with its original bytes, so an edit you had not yet forwarded is discarded.

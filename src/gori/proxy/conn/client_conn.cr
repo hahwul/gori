@@ -22,6 +22,8 @@ require "../pump"
 require "../ws/relay"
 require "../ws/handshake"
 require "../../flow_mapper"
+require "../../client_tag"
+require "../tagged_sink"
 require "../../alt_svc"
 require "../../dictionary_transport"
 require "../../sse"
@@ -218,6 +220,10 @@ module Gori::Proxy
       # request (#1898), or nil. Reset at the top of `handle_request`, ahead of every record site,
       # and attached by `capture_request`, so whichever path records the request carries it.
       @dictionary_note = nil.as(String?)
+      # The client tag THIS request's proxy credential named (`Gori::ClientTag`), or nil. Set by
+      # `consume_proxy_credential` per request on the forward-proxy hop and attached by
+      # `capture_request`; a CONNECT tunnel carries it on its sink instead (`TaggedSink`).
+      @request_client_tag = nil.as(String?)
       # The advisory THIS exchange's request record carried, assigned by every `capture_request`.
       # A response record that writes an advisory replaces the column (`Store#update_one`), so
       # `capture_response` puts this in front of it (#1905).
@@ -449,7 +455,7 @@ module Gori::Proxy
         return false
       end
 
-      req = Codec::Http1.parse_request_head(head)
+      req = consume_proxy_credential(Codec::Http1.parse_request_head(head))
       return handle_connect(req, now_us) if req.method.compare("CONNECT", case_insensitive: true) == 0
 
       started = Time.instant
@@ -2504,7 +2510,7 @@ module Gori::Proxy
         # those rules less applicable than on the TLS one; the asymmetry was a wiring gap, not
         # a decision (the surrounding comments enumerate the sandbox and `http2_disabled?`
         # gates and say nothing about rules or intercept).
-        H2::Relay.run(client, upstream, host, port, @sink,
+        H2::Relay.run(client, upstream, host, port, tunnel_sink,
           rewriter: @rewriter, interceptor: @interceptor, extractor: @extractor, scheme: "http")
       ensure
         upstream.close rescue nil
@@ -2916,11 +2922,18 @@ module Gori::Proxy
           refuse_non_tls_connect(req, host, port, peeked)
           return
         end
-        tls.intercept(host, port, PrefixIO.new(peeked, @io), @sink, dial_addr: dial_pin)
+        tls.intercept(host, port, PrefixIO.new(peeked, @io), tunnel_sink, dial_addr: dial_pin)
       else
         refuse_non_tls_connect(req, host, port, Bytes[first])
         return
       end
+    end
+
+    # The sink a CONNECT tunnel records through: the client tag its CONNECT named rides on every
+    # flow inside — h1, h2, h2c and a WebSocket upgrade alike — without the tunnel's own
+    # connections (`Tls::Tunnel`, `H2::Relay`) knowing tags exist.
+    private def tunnel_sink : FlowSink
+      (tag = @request_client_tag) ? TaggedSink.new(@sink, tag) : @sink
     end
 
     # `first` plus however many more bytes the routing decision needs, as one slice to compare
@@ -3268,7 +3281,26 @@ module Gori::Proxy
       end
       forget_request_rewrite
       @req_advisory = req.advisory
+      req.client_tag ||= @request_client_tag
       @sink.on_request(req)
+    end
+
+    # A Basic `Proxy-Authorization` on a request addressed to gori AS a forward proxy names the
+    # client (`Gori::ClientTag`) and is removed here, before anything forwards or records it: the
+    # credential is gori's (RFC 9110 §11.7.2), and its password half must never reach an origin or
+    # the database. Only on the forward-proxy hop — a CONNECT tunnel's inner requests, and a
+    # reverse/transparent/SOCKS listener's, were never addressed to gori as a proxy, so their
+    # bytes stay as sent (P7). Any other scheme is left in place, as it always was.
+    private def consume_proxy_credential(req : Codec::RawRequest) : Codec::RawRequest
+      @request_client_tag = nil
+      return req unless @fixed_host.nil? && !@listener_pinned
+      creds = req.headers.get_all("proxy-authorization").select { |v| ClientTag.basic?(v) }
+      return req if creds.empty?
+      @request_client_tag = creds.compact_map { |v| ClientTag.from_basic(v) }.first?
+      stripped = Codec::Http1.strip_header_lines(req.raw_head, "proxy-authorization") do |value|
+        ClientTag.basic?(String.new(value))
+      end
+      Codec::Http1.parse_request_head(stripped)
     end
 
     private def capture_response(resp : Store::CapturedResponse) : Nil
