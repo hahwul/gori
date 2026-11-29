@@ -189,7 +189,7 @@ class Gori::Tui::RepeaterView
     return "hex mode active — leave it first" if request_hex?
     return "not on a WebSocket, gRPC or decoded tab" unless send_history_kind?
     @target = entry.target
-    @redirect_slot_off = nil # a restored send ends a followed chain
+    forget_redirect_chain # a restored send ends a followed chain
     @tcx = @target.size
     @sni = entry.sni || ""
     @scx = @sni.size
@@ -233,7 +233,7 @@ class Gori::Tui::RepeaterView
     @dirty = false
     @req_hex_edit = nil # a fresh load/restore replaces the request → drop any hex buffer
     @scroll_req = 0
-    @redirect_slot_off = nil # and ends any followed redirect chain
+    forget_redirect_chain # and ends any followed redirect chain
   end
 
   # The target field seeded from a captured flow: its origin, caret at the end, and the
@@ -438,7 +438,7 @@ class Gori::Tui::RepeaterView
     @tls_preset = Settings.tls_preset_normalize(tls_preset)
     @http2 = http2
     @target = target
-    @redirect_slot_off = nil # a request put in from elsewhere ends a followed chain
+    forget_redirect_chain # a request put in from elsewhere ends a followed chain
     @tcx = @target.size
     @sni = sni
     @scx = @sni.size

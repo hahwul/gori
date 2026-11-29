@@ -16,6 +16,14 @@ class Gori::Tui::RepeaterView
   # `restore_send`, `apply_request_fields`). A plain `^R` never reads it.
   @redirect_slot_off : String? = nil
 
+  # What each hop that left the origin replaced, newest last: the request text, TARGET, the SNI
+  # override and the slot note as they were, and the TARGET the hop wrote. Undoing the hop's
+  # edit brings the old request back, credentials and all — and the editor's undo knows only
+  # the text, so without this the old `Cookie` came back under the FOREIGN target, one `^R`
+  # from being sent there. `redirect_undone` puts TARGET back with the request. Cleared when the
+  # tab is retargeted, like `@redirect_slot_off`.
+  @redirect_undo = [] of {String, String, String, String?, String}
+
   # Did a followed hop withhold the slot for the origin TARGET names now?
   def redirect_slot_withheld? : Bool
     (t = @redirect_slot_off) ? t == @target : false
@@ -73,12 +81,15 @@ class Gori::Tui::RepeaterView
 
   # Put `hop` into the tab: its request in the editor as ONE undoable edit (`replace_all`, as
   # Past sends… restores one), and — when it left the origin — its origin in TARGET with the SNI
-  # override cleared on a change of host. A same-origin hop keeps TARGET as typed, tokens and
+  # override cleared on a change of host (both put back when that edit is undone,
+  # `redirect_undone`). A same-origin hop keeps TARGET as typed, tokens and
   # all. `slot_withheld` says this hop goes without the session slot, which later presses on
   # the same TARGET keep (`redirect_slot_withheld?`).
   def apply_redirect_hop(hop : Repeater::Redirect::Hop, note : String?, slot_withheld : Bool = false) : Nil
     if hop.cross_origin
+      before = {request_text, @target, @sni, @redirect_slot_off}
       @target = hop.origin_target
+      @redirect_undo << {before[0], before[1], before[2], before[3], @target}
       @tcx = @target.size
       @target_field = :url
       unless (sent = @sent_request) && same_dial_host?(sent[0], hop.host)
@@ -90,6 +101,30 @@ class Gori::Tui::RepeaterView
     @dirty = true
     @redirect_note = note
     @redirect_slot_off = slot_withheld ? @target : nil
+  end
+
+  # After an undo in the request pane: when it stepped back over a hop that left the origin —
+  # the text is the request that hop replaced and TARGET is still the one it wrote — TARGET, the
+  # SNI override and the slot note go back with it, so the request and where it goes are again
+  # the pair the operator had. A TARGET edited since, or text that is not that request, is left
+  # alone.
+  def redirect_undone : Nil
+    return unless last = @redirect_undo.last?
+    text, target, sni, slot_off, hop_target = last
+    return unless @target == hop_target && request_text == text
+    @redirect_undo.pop
+    @target = target
+    @tcx = @target.size
+    @sni = sni
+    @scx = @sni.size
+    @redirect_slot_off = slot_off
+    @redirect_note = nil
+  end
+
+  # A retargeted tab (a request loaded, restored or synced in) has no hop to step back over.
+  def forget_redirect_chain : Nil
+    @redirect_slot_off = nil
+    @redirect_undo.clear
   end
 
   private def same_dial_host?(target : String, host : String) : Bool

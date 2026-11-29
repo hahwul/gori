@@ -62,7 +62,9 @@ class Gori::Tui::RepeaterView
     ed = req_editor
     before = ed.edits
     ed.undo
-    mark_req_edit if ed.edits != before
+    return if ed.edits == before
+    mark_req_edit
+    redirect_undone # a hop that left the origin takes TARGET back with its request
   end
 
   # Characters the last `edit_insert` replaced — see TextArea#last_replaced.

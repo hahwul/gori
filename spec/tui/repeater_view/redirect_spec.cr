@@ -101,6 +101,14 @@ describe "Repeater follow redirect" do
     end
   end
 
+  # The focus is in the REQUEST pane when a 3xx lands. A row tagged `section: :response` was in
+  # neither that pane's space menu nor its palette search, which is where the operator is.
+  it "is a tab-wide row, not a response-pane one" do
+    verb = Gori::Verbs.registry["repeater.follow-redirect"]
+    verb.section.should eq(:common)
+    verb.chords.should be_empty
+  end
+
   it "takes one hop as one undoable edit, sends it like ^R and says what it did not carry" do
     with_redirect_controller do |ctl, host|
       b = TabOrigin.new(["HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"])
@@ -125,9 +133,12 @@ describe "Repeater follow redirect" do
         v.send_history.last.target.should eq("http://127.0.0.1:#{b.port}")
         host.statuses.last.should contain("sent → 200")
         host.statuses.last.should contain("Cookie not carried")
-        # One ^Z brings the request it replaced back.
+        # One ^Z brings back the request it replaced AND where it went: the editor's undo knows
+        # only the text, and the old request (Cookie and all) under the hop's TARGET would be
+        # one ^R from going to the other origin.
         v.edit_undo
         v.request_text.should eq(request)
+        v.target.should eq("http://127.0.0.1:#{a.port}")
       ensure
         a.close
         b.close
