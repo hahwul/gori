@@ -124,9 +124,11 @@ private def with_sandbox_scope(&)
   path = File.tempname("gori-h2c-sbx", ".db")
   store = Gori::Store.open(path)
   scope = Gori::Scope.load(store)
-  # A STRING include (not a host one), so `sandbox_blocks_host?` lets the CONNECT through and
-  # the whole decision falls to the per-stream gate — the exact arrangement #731 is about.
-  scope.add("include", "string", "/allowed")
+  # A STRING include (not a host one), so the CONNECT is let through on the url-level rule and
+  # the whole decision falls to the per-stream gate — the exact arrangement #731 is about. It
+  # names its origin (`Scope::Rule.pin_of`), so the h2c relay may dial it before the first
+  # stream; an include that names no origin refuses the tunnel instead (below).
+  scope.add("include", "string", "http://127.0.0.1/allowed")
   scope.enable_sandbox
   begin
     yield Gori::Interceptor.new(scope)

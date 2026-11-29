@@ -2749,10 +2749,45 @@ describe Gori::Proxy::Server do
 
     resp.should contain("403 Forbidden")
     resp.should contain("X-Gori-Sandbox: blocked")
+    # …with a line a client can read, naming what was refused, so it stops retrying.
+    resp.should contain("Content-Type: text/plain; charset=utf-8")
+    resp.should end_with(Gori::Proxy::ClientConn.sandbox_block_body("http://evil.test/secret"))
+    resp.should contain("gori sandbox: http://evil.test/secret is outside this project's scope")
     # The blocked attempt is still recorded (visible in History) as an Aborted flow.
     sink.requests.first.host.should eq("evil.test")
     sink.responses.first.state.should eq(Gori::Store::FlowState::Aborted)
     sink.responses.first.error.should eq("blocked by sandbox (out of scope)")
+  end
+
+  it "sandbox refuses a CONNECT to a host outside the scope with a readable 403" do
+    store_path = File.tempname("gori-sbx-connect", ".db")
+    store = Gori::Store.open(store_path)
+    scope = Gori::Scope.load(store)
+    scope.add("include", "host", "acme.test")
+    scope.enable_sandbox
+    proxy = Gori::Proxy::Server.new("127.0.0.1", 0, RecordingSink.new(Channel(Nil).new(4)),
+      interceptor: Gori::Interceptor.new(scope))
+    proxy.start
+    client = TCPSocket.new("127.0.0.1", proxy.port)
+    client << "CONNECT evil.test:443 HTTP/1.1\r\nHost: evil.test:443\r\n\r\n"
+    client.flush
+    resp = client.gets_to_end
+    client.close
+    proxy.stop
+    store.close
+    delete_db_files(store_path)
+
+    resp.should start_with("HTTP/1.1 403 Forbidden")
+    resp.should contain("X-Gori-Sandbox: blocked")
+    resp.should contain("gori sandbox: evil.test:443 is outside this project's scope")
+  end
+
+  it "keeps a sandbox refusal's echo printable and bounded" do
+    body = Gori::Proxy::ClientConn.sandbox_block_body("http://a.test/\e[31m\r\nX: y" + "z" * 2000)
+    body.should_not contain('\e')
+    body.count('\n').should eq(1)
+    body.should contain("…")
+    body.size.should be < 700
   end
 
   it "sandbox blocks a request whose doubled-space request line hid the excluded path" do

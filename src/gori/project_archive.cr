@@ -100,6 +100,10 @@ module Gori
       end
     end
 
+    # `Scope::SETTING_BYPASS`, spelled here because this file loads before the Scope
+    # (spec/project_archive_spec.cr holds the two equal).
+    BYPASS_SETTING_KEY = "scope_bypass_hosts"
+
     record Inventory,
       flows : Int64,
       session_slots : Int32,
@@ -118,7 +122,8 @@ module Gori
       exec_decoder_tabs : Int32,
       exec_env_vars : Int32,
       local_file_paths : Array(String),
-      reset_grpc_descriptors : Bool do
+      reset_grpc_descriptors : Bool,
+      reset_bypass_hosts : Int32 = 0 do
       def summary : String
         "#{flows} #{flows == 1 ? "flow" : "flows"}, " \
         "#{session_slots} #{session_slots == 1 ? "session slot" : "session slots"}, " \
@@ -137,6 +142,10 @@ module Gori
                    "#{disabled_auto_refresh_slots == 1 ? "slot" : "slots"}"
         reset_probe_mode.try { |mode| sentence += "; and reset Probe mode from #{mode.label} to passive" }
         sentence += "; and clear the gRPC descriptor-set path, a local file read when the project opens" if reset_grpc_descriptors
+        if reset_bypass_hosts > 0
+          sentence += "; and drop #{reset_bypass_hosts} Sandbox bypass #{reset_bypass_hosts == 1 ? "host" : "hosts"}, " \
+                      "which would relay traffic unrecorded and unsandboxed"
+        end
         sentence
       end
 
@@ -812,7 +821,12 @@ module Gori
         reset_network_settings, reset_host_overrides, reset_global_overrides,
         disabled_auto_refresh_slots, reset_probe_mode,
         exec_repeaters, exec_fuzz_templates, exec_decoder_tabs, exec_env_vars,
-        local_file_paths(conn, tables), reset_grpc_descriptors)
+        local_file_paths(conn, tables), reset_grpc_descriptors, bypass_host_count(conn))
+    end
+
+    # How many Sandbox bypass entries the archive carries (`sanitize_import_database` drops them).
+    private def self.bypass_host_count(conn : DB::Connection) : Int32
+      json?(setting(conn, BYPASS_SETTING_KEY)).try(&.as_a?).try(&.size) || 0
     end
 
     # Every stored path a tab opens when run: a Fuzzer payload set of kind `file`
@@ -920,6 +934,7 @@ module Gori
             # Flow reads, deletes and clears touch these: one missing raises "no such table" there.
             "intercept_originals"          => %w[flow_id request],
             "intercept_response_originals" => %w[flow_id response],
+            "flow_clients"                 => %w[flow_id tag],
             "flow_interims"                => %w[flow_id seq status head relayed omitted],
             "flow_live_chunks"             => %w[flow_id off bytes],
             "flow_event_times"             => %w[flow_id first times],
@@ -1087,6 +1102,10 @@ module Gori
               # machine names, on this one, whatever file the operator never chose. Machine-local,
               # like the host overrides; the importer points it at their own descriptors.
               conn.exec("DELETE FROM settings WHERE key = ?", Protobuf::Schemas::SETTING_KEY)
+              # The Sandbox bypass list is authorization like probe mode: each entry takes a host out
+              # of capture AND out of the Sandbox, so an archive must not carry one into this
+              # install. The importer lists their own model hosts with `scope sync`.
+              conn.exec("DELETE FROM settings WHERE key = ?", BYPASS_SETTING_KEY)
               disable_slot_auto_refresh(conn)
             end
             conn.exec("DELETE FROM host_overrides") if table_exists?(conn, "host_overrides")

@@ -6633,3 +6633,93 @@ Repeater tab's palette verbs (`repeater.change-method`, `repeater.body-to-*`) an
   Bracketed form names stay literal (no nesting is
   inferred from `user[name]`). The refusal is the new `PlanError::Reason::Transform`, since no
   existing reason meant "the operator's rewrite cannot be done".
+
+### 2026-11-29: a Basic proxy login is gori's to consume, and names the client
+
+A host that runs several agents or scripts against one capture needs to know which of them sent
+a flow. The client already has a standard way to say who it is to a proxy: the proxy login in
+`HTTPS_PROXY=http://<tag>:x@host:port`. gori reads its username as the flow's client tag
+(`Gori::ClientTag`, `flow_clients`, V55, QL `client:`) and asks for no password.
+
+- **The credential leaves the request on the forward-proxy hop.** A Basic `Proxy-Authorization`
+  is addressed to the proxy that receives it (RFC 9110 §11.7.2), so it is removed from the head
+  before the request is forwarded or recorded. P7 still holds: these are not operator bytes for
+  the target, they are the client's word to gori, and keeping them would put the password half
+  in the database and in front of the origin. Only Basic, and only where gori was addressed as a
+  forward proxy (no `@fixed_host`): any other scheme, and every request inside a tunnel or on a
+  reverse, transparent or SOCKS listener, keeps its bytes.
+- **A tunnel carries its CONNECT's tag.** The inner requests of a `CONNECT` never repeat the
+  login, so `ClientConn` wraps the tunnel's sink in a `TaggedSink`. That covers h1, h2, h2c and
+  a WebSocket upgrade without the tunnel's connections knowing tags exist.
+- **The tag is plain and bounded, and never repaired.** 1 to 64 of `A-Za-z0-9._-`, starting with
+  a letter or digit. Anything else is not stored at all (the login is still consumed), so a tag
+  is always something the client really sent and safe to print, query and export.
+- **A side table, not a `flows` column.** A column every History page reads would have to join
+  `idx_flows_list` (V37), which means rebuilding that index on large projects. A primary-key
+  probe (`Store::CLIENT_TAG`) keeps the list on the index, and the migration is one CREATE.
+
+### 2026-11-29: the Sandbox judges ports, contact and spellings, not only hosts
+
+A host harness syncs an engagement's scope into gori and turns the Sandbox on, so a hole in the
+gate is a hole in the engagement. Three were found by such a host.
+
+- **A port is part of an include that names one.** Url-level includes are matched port-free
+  (`port_excluded?`), which made `^https://h:8443/` match nothing at all. The allowlist now also
+  sees the URL with its port on a non-default port (`Interceptor#gate_spellings`), so that rule
+  admits 8443 and only 8443. A rule without a port matches as before.
+- **No packet before a request is in scope.** The `CONNECT` gate let every host through when any
+  url-level include existed, and the TLS tunnel's ALPN probe then dialled it. `Scope#connect_verdict`
+  is now `:admitted` (a host rule, or an include whose text pins this origin and port,
+  `Rule.pin_of`), `:blocked`, or `:undecided` (only an unpinned path rule might match). An
+  undecided host gets no probe, no blind tunnel and no h2c relay. Its client stays on h1, whose
+  per-request gate runs before the dial. The cost is h2 for such hosts, and the fix is a host rule.
+- **Judge the spelling an origin resolves too.** `ScopeUrl.normal` folds dot segments, `%2e`,
+  `//`, `;params`, `\`, userinfo, a default port, host case, trailing dots and IDN. An exclude
+  matching either spelling blocks, and an include must admit both. This is judgement only: P7
+  still sends the operator's or client's bytes as written. The History scope lens (SQL) still
+  reads the stored spelling.
+
+### 2026-11-29: bypass hosts are relayed blind, ahead of the Sandbox, and only by exact name
+
+A host that points an AI agent's process at the capture puts the agent's own model API through
+it: its API key lands in the project database, and under the Sandbox the agent stops working.
+`NO_PROXY` cannot be relied on, because not every agent CLI honours it. TLS passthrough cannot
+either: it is global, it is matched after the Sandbox, and its dialect (`acme.test` covers every
+subdomain) is too loose for a list whose entries leave both capture and containment.
+
+So a project has `bypass_hosts` (`Scope::SETTING_BYPASS`, set with `scope sync`). A `CONNECT` to
+one is relayed as an opaque tunnel after the self-page and self-loop checks and before the
+Sandbox gate. Nothing is stored: no flow, no head, no count, and one `gori.log` line per host.
+An entry is an exact host or `*.domain` (subdomains only), validated on write and again on read,
+so a loose pattern can never take a target out of scope. Only the forward proxy's `CONNECT` is
+bypassed. Plain HTTP to such a host is captured and gated as before.
+
+### 2026-11-29: the Sandbox holds a rule to what it names, under every spelling an origin reads
+
+A review of the three entries above found the gate still narrower in its reading than the rules
+and the origins behind them. The refinements, each judgement only (P7 still forwards the bytes):
+
+- **An origin include means that origin.** A `string` rule is a substring match, so
+  `http://in-scope.test/api/` admitted `http://evil.test/?u=http://in-scope.test/api/` on plain
+  HTTP, the one transport whose `CONNECT` gate never ran. In the Sandbox an origin string is a
+  prefix of the URL, and any rule with a `pin` admits its host and port only
+  (`Rule#gate_admits?`). A regex is pinned only where the text after the host keeps it one name
+  (`/`, `$`, end of pattern, a group opening on those), so a wrong pin can only refuse more. A path
+  string and an unanchored regex still match anywhere; the docs say so. The History lens keeps
+  `matches?`, since it describes rows rather than deciding what leaves.
+- **More spellings, and not every one binds an include.** `ScopeUrl.judged` adds a literal
+  resolution (dot segments resolved, segments kept as spelled), a `#`-as-path reading, and a fully
+  decoded one (two rounds). Excludes are tested against all of them. An include must admit the
+  request as sent, as resolved (folded or literal, so `/m;v=1/` and `/%7Euser/` includes keep
+  matching), as `#`-as-path when there is a `#`, and as decoded only when decoding exposes dot
+  segments the plain resolution did not see. Requiring the decoded form always would refuse every
+  legitimate `%2F`.
+- **An address is its quad.** `IpFold` folds `inet_aton` forms and IPv4-mapped IPv6 in
+  `HostPattern.bare`, so every host matcher compares the address the resolver dials.
+- **`Host` is judged on HTTP/1 as `:authority` is on h2**, on every listener, only with the
+  Sandbox on.
+- **A blind relay needs a host rule.** `:admitted` (`connect_verdict`) licenses contacting a host;
+  relaying bytes no gate reads needs a host rule and no url-level exclude that could match there
+  (`Scope#blind_relay_allowed?`).
+- **Bypass entries carry a port** (443 unless named), refuse shared suffixes, dial without host
+  overrides, and do not survive a project import.

@@ -343,3 +343,52 @@ describe "gori run project scope update — nothing to change" do
     refusal.should be < body.index!("with_store(project)")
   end
 end
+
+describe "gori run project scope sync document" do
+  it "reads the shape `scope --format json` prints, ignoring its read-only facts" do
+    text = <<-JSON
+      {"enabled":false,"active_send_gate":true,"sandbox":true,
+       "rules":[{"id":3,"kind":"include","type":"host","pattern":" *.acme.test "},
+                {"kind":"exclude","type":"regex","pattern":"^https://a\\\\.test/admin"},
+                {"pattern":"plain.test"},{"pattern":"plain.test"}]}
+      JSON
+    doc = Gori::CLI::Run.parse_scope_doc(text)
+    doc = doc.as(Gori::CLI::Run::ScopeDoc)
+    doc.rules.should eq([{"include", "host", "*.acme.test"}, {"exclude", "regex", "^https://a\\.test/admin"},
+                         {"include", "host", "plain.test"}])
+    doc.sandbox.should be_true
+    doc.enabled.should be_false
+    Gori::CLI::Run.parse_scope_doc("{\"rules\":[]}").as(Gori::CLI::Run::ScopeDoc).sandbox.should be_nil
+    Gori::CLI::Run.parse_scope_doc("{\"rules\":[]}").as(Gori::CLI::Run::ScopeDoc).bypass.should be_nil
+    Gori::CLI::Run.parse_scope_doc("{\"rules\":[],\"bypass_hosts\":[\"api.anthropic.com\",\"*.openai.com\"]}")
+      .as(Gori::CLI::Run::ScopeDoc).bypass.should eq(["api.anthropic.com", "*.openai.com"])
+  end
+
+  it "refuses a document it cannot apply whole" do
+    {
+      "[1]"                                                                => "must be a JSON object",
+      "{\"rules\":[],\"redirects\":[\"x\"]}"                               => %(unknown key "redirects"),
+      "{\"rules\":[],\"bypass_hosts\":[\"api.*.test\"]}"                   => "bypass_hosts[0]: \"api.*.test\": only an exact host or *.domain",
+      "{\"rules\":[],\"bypass_hosts\":[\"api.test:0\"]}"                   => "bypass_hosts[0]: \"api.test:0\": a port is 1 to 65535",
+      "{\"rules\":[],\"bypass_hosts\":[\"*.co.uk\"]}"                      => "co.uk is a registry suffix",
+      "{\"rules\":[],\"bypass_hosts\":\"api.test\"}"                       => "bypass_hosts must be an array",
+      "{\"sandbox\":\"yes\",\"rules\":[]}"                                 => "sandbox must be true or false",
+      "{}"                                                                 => "rules must be an array",
+      "{\"rules\":[{\"pattern\":\"\"}]}"                                   => "rules[0]: pattern is required",
+      "{\"rules\":[{\"kind\":\"Include\",\"pattern\":\"a\"}]}"             => "rules[0]: invalid kind",
+      "{\"rules\":[{\"type\":\"glob\",\"pattern\":\"a\"}]}"                => "rules[0]: invalid type",
+      "{\"rules\":[{\"type\":\"regex\",\"pattern\":\"(\"}]}"               => "rules[0]:",
+      "{\"rules\":[{\"type\":\"host\",\"pattern\":\"https://a.test/x\"}]}" => "rules[0]:",
+      "{\"rules\":[{\"pattern\":\"a\",\"method\":\"GET\"}]}"               => %(rules[0]: unknown key "method"),
+      "not json"                                                           => "not JSON",
+      "{\"rules\":[{\"kind\":[\"exclude\"],\"pattern\":\"x.test\"}]}"      => "rules[0]: kind must be a string",
+      "{\"rules\":[{\"kind\":null,\"pattern\":\"x.test\"}]}"               => "rules[0]: kind must be a string",
+      "{\"rules\":[{\"type\":7,\"pattern\":\"x.test\"}]}"                  => "rules[0]: type must be a string",
+      "{\"rules\":[{\"pattern\":[\"x.test\"]}]}"                           => "rules[0]: pattern must be a string",
+      "{\"rules\":[{\"id\":\"3\",\"pattern\":\"x.test\"}]}"                => "rules[0]: id must be an integer",
+      "{\"rules\":[],\"active_send_gate\":\"no\"}"                         => "active_send_gate must be true or false",
+    }.each do |text, reason|
+      Gori::CLI::Run.parse_scope_doc(text).as(String).should contain(reason)
+    end
+  end
+end

@@ -141,6 +141,8 @@ module Gori
           # field-presence discipline as `advisory`.
           row.source_surface.try { |sf| j.field "source_surface", sf.token }
           row.source_ref.try { |r| json_captured(j, "source_ref", r) }
+          # The client tag its proxy credential named (`Gori::ClientTag`), only when there is one.
+          row.client_tag.try { |t| j.field "client_tag", t }
           # What gori has to say about this flow that its bytes cannot (`FlowRow#advisory`):
           # a rule that structurally could not run on it, a request the ORIGIN invented in a
           # PUSH_PROMISE. Emitted only when there is one, so a script keying off field
@@ -476,6 +478,8 @@ module Gori
           # capture is the norm, and a chip on every row teaches nothing. The lowercase token
           # is the `src:` value, so a reader can paste it straight into a query.
           row.source.try { |k| io << "  [" << k.token << ']' unless k.proxy? }
+          # The client tag its proxy credential named — the `client:` value, pasteable as is.
+          row.client_tag.try { |t| io << "  [client " << t << ']' }
           # Same reasoning as [stub] one line up: a text-mode reader scanning a list must be
           # able to SEE that gori has something to say about a row. The chip is a pointer —
           # `gori run show <id>` prints the sentences.

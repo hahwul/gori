@@ -1458,6 +1458,33 @@ describe Gori::ProjectArchive do
     end
   end
 
+  it "drops the Sandbox bypass hosts and says so, keeping the scope rules" do
+    Gori::ProjectArchive::BYPASS_SETTING_KEY.should eq(Gori::Scope::SETTING_BYPASS)
+    with_archive_project do |registry, project, store, root|
+      scope = Gori::Scope.load(store)
+      scope.sync([{"include", "host", "acme.test"}], sandbox: true, bypass: ["api.model.test", "*.acme.test"]).not_nil!
+      archive_path = export_archive(project, File.join(root, "bypass.gori"))
+
+      prepared = Gori::ProjectArchive.prepare_import(archive_path)
+      begin
+        prepared.inventory.reset_bypass_hosts.should eq(2)
+        Gori::ProjectArchive.disclosure(prepared.inventory).should contain("drop 2 Sandbox bypass hosts")
+        imported = prepared.import_into(registry, "Bypass copy")
+        copied = Gori::Store.open(imported.db_path)
+        begin
+          copied.setting(Gori::Scope::SETTING_BYPASS).should be_nil
+          fresh = Gori::Scope.load(copied)
+          fresh.bypass_hosts.should be_empty
+          fresh.rules.map(&.pattern).should eq(["acme.test"])
+        ensure
+          copied.close
+        end
+      ensure
+        prepared.close
+      end
+    end
+  end
+
   # #1585: an approval is authorization, never something a snapshot carries in.
   it "drops the hosts approved for agent sends" do
     with_archive_project do |registry, project, store, root|

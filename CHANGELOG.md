@@ -23,17 +23,25 @@
 - History: DNS-over-HTTPS bodies render as JSON, and `gori run history --since` / `--before-id` page by flow id (#1899, #1944)
 - TUI: a `/` filter on Target → Params, OAST callback times in local time, and `^P` finds actions by Burp Suite and Caido words such as `send to intruder` (#1938, #1944)
 - MCP: `gori mcp --workspace DIR` serves the project bound to any directory, creating it on first use (#2039)
+- Proxy: a client names itself with its proxy login (`HTTPS_PROXY=http://agent-1:x@127.0.0.1:8070`), and every flow it sends, through its tunnel too, carries that tag in `client:` and a new `client_tag` field in `gori run history`, capture jsonl and MCP (`_goriClientTag` in HAR); the login is never forwarded or stored (#2043)
+- `gori run` for host apps: `capture --ready-file` writes the listener's address once it is up (with `-p 0` for a free port), `shell --print --format json` and `--client` hand a program the environment for its children, and `project scope sync` replaces the scope from a JSON document in one transaction (#2043)
+- Bypass hosts: a project's `bypass_hosts` (exact hosts and `*.domain`, on port 443 unless an entry names one, set with `scope sync`) are relayed as blind tunnels ahead of the Sandbox and nothing about them is recorded, so an AI agent's own model API keeps working through a sandboxed capture; plain HTTP to them is still captured, and a project import drops the list (#2043)
 - MCP: Preferences › AI has a checkbox per workbench tab, and an opt-in usage log that `gori mcp --usage` summarizes without recording argument values (#2014, #2015, #2030, #2031)
 - MCP: `race_requests`, `timing_requests` and `minimize_repeater` run as background jobs, `list_issues` exports Markdown and SARIF reports, and `get_flow` exports curl, Python, fetch, Go, httpie and CSRF PoCs (#1944, #1947)
 - MCP: a `--tools=@analysis` profile, `list_history{fields}`, engagement guidance on project binding, flow and issue counts in `list_projects`, and `sample_flow_id` in `list_sitemap` (#1911, #1916, #2021, #2022)
 
 ### Changes
 
+- **Upgrade:** opening a project with 0.10.0 migrates its database to schema V55, after which an older gori refuses it, so every gori that opens the project (an old `gori mcp` in an agent's config, a second install) must be upgraded too (#2043)
+- Sandbox: rules are judged more strictly, so some requests that passed before are refused: an origin include (`https://h/p`, `^https://h/`) admits its own host and port only, a request is also judged by its `Host` header and by the path an origin resolves (`..`, `%2e`, `%2F`, `;`, `\`, `#`), a host only a path rule admits stays on HTTP/1.1 with no blind tunnel or h2c relay, and a TLS-passthrough host needs a host rule; an include that names a port now admits that port (#2043)
+- Proxy: a Basic `Proxy-Authorization` sent to gori as a forward proxy is removed before forwarding, so a client that logged in to an upstream proxy through gori now gets a 407 and the upstream's credentials belong in `network.upstream_proxy`; other schemes pass as before (#2043)
+- Hosts: host patterns everywhere (scope, TLS passthrough, upstream rules) compare an IDN name in punycode and an IPv4 address in any spelling (`[::ffff:10.0.0.5]`, `167772165`) as its dotted quad (#2043)
 - MCP: `gori mcp --install-*` writes `--tools=@recon` unless `--tools` is given (`--tools='*'` installs every tool), and `--install-agy` writes Antigravity's global config (#1943, #1944, #2017)
 - MCP: `jwt_encode` takes an asymmetric private key only as inline PEM, storing a request whose chain runs a local command asks the `exec` permission, and `list_history{count_only}` refuses a query with a dropped term unless `strict:false` (#2018, #2019)
 - History: "size" means request + response bytes in the TUI, CLI, MCP and `size:`; `respsize:` still filters on the response alone (#1943)
 - Proxy: a response a browser frames shorter than gori did is framed the browser's way and the connection closes behind it, and a `101` nobody asked for gets a 502 (#2018)
 - Scope: the Sandbox, scope gate and intercept judge a request by the origin gori actually dials, so a spoofed target or `:scheme` cannot pass an include or dodge an exclude (#2018)
+- Sandbox: a blocked HTTP/1.1 request gets a one-line body naming the URL and the reason, and `gori run capture` shuts down cleanly on SIGHUP too (exit 129), removing its status files (#2043)
 - `gori run`: an invalid `~` regex or a mistyped `probe`, `history` or `sitemap` verb is an error, `--strict` refuses a term QL would drop, every delete accepts `--yes`, and a refusal under `--json` prints the error object (#1942, #1944)
 - `gori run notes`: `--id N` and `--position N` name a note either way, and under `--json` an ambiguous `<n>` is refused (#1944)
 - Evidence: freezing an exchange an issue already holds with the same bytes writes no second copy (#1942, #1944)
@@ -41,6 +49,7 @@
 
 ### Fixes
 
+- Sandbox: an include that names a port admits that port only, a host only a path rule might admit is not contacted until a request passes it, an origin include no longer admits another host whose query carries its text on plain HTTP, and excludes hold against `..`, `%2e`, `%2F`, `%5C`, double encoding, `//`, `;`, `#`, userinfo, default-port, case, trailing-dot, IDN and IPv4 spellings (#2043)
 - Engine audit: oversized HTTP/2 header blocks, WebSocket hold floods, slow-drip response heads, wrong headers on reused HTTP/2 sends, and project env values that could add `§…§` positions or chain steps (#2018)
 - Crash and freeze sweep: very long grapheme clusters, non-UTF-8 editor buffers, damaged project archives, slow TLS handshakes, large HTTP/2 reset codes and numbers past Int64 no longer freeze or crash gori (#2029)
 - Proxy: streamed responses (`multipart/x-mixed-replace`, NDJSON, Connect, gRPC-Web) are no longer stalled by a body rule or the response intercept, and HTTP/2 bodies keep their Match & Replace rule (#1899, #1901, #1902, #1905–#1907)

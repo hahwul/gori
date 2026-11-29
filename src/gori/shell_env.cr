@@ -150,6 +150,7 @@ module Gori
     def self.build(authority : String, ca_cert_path : String, *,
                    env : Hash(String, String) = ENV.to_h,
                    keep_no_proxy : Bool = false,
+                   client_tag : String? = nil,
                    dir : String = Paths.shell_dir,
                    system_source : {String?, String?} = Proxy::Upstream.resolve_ca_source) : Result
       root = load_root(ca_cert_path)
@@ -187,7 +188,10 @@ module Gori
         end
       end
 
-      proxy = "http://#{authority}"
+      # A client tag rides as the proxy login's username (`Gori::ClientTag`), which every tool
+      # here sends on its CONNECT and absolute-form requests. The password is a placeholder:
+      # gori asks for none and never reads it. `GORI_PROXY` stays the bare address.
+      proxy = proxy_url(authority, client_tag)
       vars = [{MARKER_VAR, "1"}, {PROXY_VAR, authority}] of {String, String?}
       PROXY_VARS.each { |name| vars << {name, proxy} }
       if keep_no_proxy
@@ -209,6 +213,11 @@ module Gori
       end
       vars.concat(originals(env, keep_no_proxy))
       Result.new(vars, proxy, bundle, notes)
+    end
+
+    # The proxy URL the scheme variables carry, with the client tag as its login when there is one.
+    def self.proxy_url(authority : String, client_tag : String?) : String
+      client_tag ? "http://#{client_tag}:x@#{authority}" : "http://#{authority}"
     end
 
     # `GORI_SHELL_ORIG_<NAME>` for every variable the shell replaces or unsets that the terminal

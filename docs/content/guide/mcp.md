@@ -192,18 +192,84 @@ Every flag you pass alongside `--install-*` is written into the installed comman
 
 ## Running From a Host App {#running-from-a-host-app}
 
-An app that starts agent sessions itself, such as a control center, an editor plugin or a CI runner, can attach gori to each session without editing the agent's own config and without anyone picking a project. It passes the server command to the agent per session:
+An app that starts agent sessions itself, such as a control center, an editor plugin or a CI runner, can give each engagement one gori project and use it without anyone picking anything. This section is the contract such a host can rely on: the flags, files and JSON fields named here are kept stable, and new ones are added beside them rather than renamed.
+
+### The project
 
 ```bash
-/absolute/path/to/gori mcp --workspace=/path/to/engagement --pin-project --tools=@recon
+gori mcp --workspace=/path/to/engagement --pin-project --tools=@recon
 ```
 
 - `--workspace=DIR` binds DIR by its canonical path. The first start creates the project, named after DIR's basename, and every later start serves the same one, whatever directory the agent runs in. Renaming the project keeps the binding. A directory that does not exist is refused: the server starts unbound with the reason, or exits 1 under `--pin-project`. `--workspace` cannot be combined with `--db`, `--project`, `--use-active-project` or `--no-project`.
-- The project lives in `$GORI_HOME/projects/` like any other, so the operator opens it from the TUI's project picker, whose search also matches the bound path. The TUI and any number of servers can have it open at once. Nothing is written into DIR.
+- To find the project's database for the `gori run` commands below, run `gori run project list --query=DIR --format json` and take the row whose `workspace` is DIR's canonical path (the query is a substring match). It carries `db_path` and `id`. Pass `--db=<db_path>` to every command.
+- The project lives in `$GORI_HOME/projects/` like any other, so the operator opens it from the TUI's project picker, whose search also matches the bound path. The TUI, a capture and any number of MCP servers can have it open at once. Nothing is written into DIR.
 - `--pin-project` keeps the agent on that project. `--tools` sets how much of the model's context the catalogue takes, and the startup log reports the count and size. `--read-only` removes the action tools.
-- A first start on a fresh machine asks nothing and makes no network call. It creates `$GORI_HOME` (`~/.gori`) with empty `projects/`, `wordlists/` and `protos/` directories, and no settings file or CA. STDOUT carries only JSON-RPC; logs go to STDERR.
-- `gori --version` prints `gori X.Y.Z`, and `gori mcp --help` lists the flags the binary accepts. An unknown flag exits 1 with `gori mcp: unknown option: --flag` on STDERR.
-- Everything gori keeps is under `$GORI_HOME`: `settings.json`, the CA in `ca/`, captured traffic in `projects/`, and logs. Deleting the binary leaves it, which is what an uninstall should do: the traffic and the CA the operator trusted are theirs. `gori run project delete` removes one project, and `gori run project prune` removes the empty ones whose bound directory is gone.
+
+### Capturing the agents' own traffic
+
+One capture per project, started and stopped by the host:
+
+```bash
+gori run capture --db=DB -p 0 -l 127.0.0.1 --format=jsonl --ready-file=/tmp/run/gori-ready.json
+```
+
+- `-p 0` picks a free port. Once the listener is up, `--ready-file` holds `{"host","port","listening","ca","pid","db"}`, written atomically. Delete it before starting and wait for it to appear. STDOUT streams one JSON object per finished flow.
+- Stop it with SIGTERM (or SIGINT, or SIGHUP). It releases held requests, closes pending flows and removes the ready file and the project's capture status. It exits `130`, or `129` for SIGHUP. After SIGKILL both files remain and the next capture overwrites them, so check `pid` before trusting an old ready file.
+- If the project is already being captured (the operator's TUI, say), `gori run capture` exits 1 with `gori: not capturing — … close that instance first`. `gori run shell --db=DB --print` succeeds only while a capture is live, so a host can check first and reuse the running one.
+- Scope, Sandbox and bypass edits made while it runs (by the CLI, MCP or the TUI) apply within two seconds.
+
+### The environment for each child
+
+```bash
+gori run shell --db=DB --print --format json --client=session-42
+```
+
+prints the variables to set and unset for a child process (`set`, `unset`), with the proxy (`proxy`, carrying the client tag as its login), the CA bundle (`ca_bundle`: the system roots plus gori's root, under `$GORI_HOME/shell/`), gori's root alone (`ca_cert`), and what the variables cannot reach (`not_covered`: Go before 1.27 on macOS, Go and loopback, Node without `NODE_USE_ENV_PROXY`, Java, certifi-pinned libraries). The text form is the same as `export` lines plus `GORI_SHELL_ORIG_*` records an interactive gori shell uses to put the terminal's own variables back. Those records copy the variables verbatim (an inherited `HTTPS_PROXY` with a password, say), so a host builds each child's environment from the JSON `set` and `unset`, which leave them out, not by applying the export lines. Set these on the commands an agent runs. If they are set on the agent process itself, its own model API calls go through gori too: put those hosts on the bypass list (below).
+
+`unset` always lists `NO_PROXY` and `no_proxy`, so that local targets are captured too. Everything the child sends then goes through gori, its loopback traffic included: a local model gateway, a language server, the host's own local API. A host that must keep such traffic out of the capture sets its own `NO_PROXY` in the child after applying `set`/`unset` (for example `NO_PROXY=127.0.0.1,localhost,::1`), and remembers that Go never proxies loopback anyway.
+
+### Telling sessions apart
+
+Every flow a client sends is tagged with the username of its proxy login: `HTTPS_PROXY=http://session-42:x@127.0.0.1:PORT` (what `--client` writes). The tag is `client_tag` in `gori run history --format json`, capture jsonl, MCP `list_history` and `get_flow`, and `_goriClientTag` in HAR. Filter with `client:session-42`. The password is never read, and the `Proxy-Authorization` header is removed before the request is forwarded or stored. A tag is 1 to 64 of `A-Z a-z 0-9 . _ -`.
+
+### Scope and the Sandbox
+
+The scope is a JSON document, the same one `gori run project scope --format json` prints:
+
+```json
+{"sandbox": true,
+ "rules": [{"kind": "include", "type": "host",  "pattern": "*.shop.acme.test"},
+           {"kind": "include", "type": "regex", "pattern": "^https://api\\.acme\\.test:8443/"},
+           {"kind": "exclude", "type": "string", "pattern": "https://shop.acme.test/admin"}],
+ "bypass_hosts": ["api.anthropic.com", "*.openai.com"]}
+```
+
+`gori run project scope sync --db=DB --from scope.json` makes the project's scope exactly this, in one transaction, and a second run changes nothing. `--dry-run` shows the change first, and `--format json` reports `{"changed","dry_run","added","removed","enabled","sandbox","bypass_hosts","scope"}` (`scope`, the listing after the write, is absent under `--dry-run`). A document with a rule `scope add` would refuse, a key this gori does not know, or a field of the wrong JSON type (`"kind": null`, `"type": 7`, an `id` that is not an integer) is refused whole (exit 1) and changes nothing. With `"sandbox": true` the proxy forwards only what the scope allows:
+
+- A blocked HTTP/1.1 request gets `403 Forbidden`, `X-Gori-Sandbox: blocked` and a one-line body naming the URL. A `CONNECT` to a host or port no rule could admit gets the same 403 before any tunnel opens. On HTTP/2 the stream is reset.
+- A host rule (`acme.test`, `*.acme.test`) admits the host on every port. A string or regex include that names a port admits that port only.
+- An include that names its origin admits that origin only: a string that starts with `scheme://host` matches as a prefix of the URL, and it and a regex anchored as `^https?://host/` (or `^https?://host:PORT/`) admit that host, and that port when they name one. A path string (`/api/`) and an unanchored regex (`api\.acme\.test/`) match wherever their text appears, on any host and in the query too, so write the origin into every include the Sandbox enforces.
+- A request is judged under the `Host` header it carries as well as the host gori dials (as HTTP/2 is under `:authority`), so a `Host: other.test` on an in-scope address is refused.
+- No packet goes to a host before a request on it is in scope. A host that only a path rule with no origin in it (`/api/`) might admit is never dialled before a request passes, and stays on HTTP/1.1. Write rules with their origin (`https://host/path`, `^https://host/`) to keep h2 there. A blind relay (a TLS-passthrough host, a `CONNECT` gori does not decrypt) is allowed only to a host a host rule admits with no url-level exclude on it.
+- Each request is also judged the way an origin might resolve it. An exclude that matches any of these spellings blocks it: dot segments (`/app/../admin`, `%2e%2e`), empty segments (`//`), `;` parameters (`..;`), backslashes, every percent-escape decoded up to twice (`..%2Fadmin`, `..%5Cadmin`, `%252e%252e`), a `#` read as a path character, userinfo, an explicit default port, letter case, a trailing dot, IDN in punycode, and an IPv4 address in any spelling (`[::ffff:10.0.0.5]`, `167772165`, `0x0a000005`, `10.5`). An include must admit the path as sent and as resolved (in its own spelling or folded), and as decoded when decoding exposes `..`. A `%2F` inside an included path is admitted as before. See [Sandbox](/guide/proxy/#sandbox).
+- With no include rule the sandbox blocks everything, and `scope sync` warns.
+
+### Bypass hosts
+
+`bypass_hosts` names traffic a host's own tools must keep, typically an agent CLI's model API. A `CONNECT` to a bypass host is relayed as an opaque tunnel, before the Sandbox and instead of TLS interception: the client sees the origin's own certificate, and gori stores nothing about it. There is no flow, no header, no body and no count in the project. One `gori.log` line per host says it was relayed. An entry is an exact host (`api.anthropic.com` matches that name only) or `*.domain` (subdomains only, not the domain), on port 443 unless it names another (`gateway.example.test:8443`), with no regex or path, so a target cannot slip onto the list through a loose pattern. A `*.` entry under a registry's second level (`*.co.uk`, `*.com.au`) or a shared hosting suffix whose subdomains are other people's sites (`*.cloudfront.net`, `*.amazonaws.com`, `*.github.io`, …) is refused: list the exact hosts there. A bypass tunnel is dialled by the `CONNECT` host's own name, never through a host override. Only the forward proxy's `CONNECT` is bypassed. **A plain-HTTP request to a bypass host is captured and gated like any other**, headers and API key included, so point every model provider at its `https://` endpoint. A project import drops the archive's bypass list and says so, so the list only ever comes from `scope sync` on this machine. `gori run project scope` lists the entries (`bypass_hosts` under `--format json`), so a host can show them to the person. The TUI does not show the list yet.
+
+### Evidence and retest
+
+- The exact bytes of a flow: `gori run show ID --db=DB --format=raw` (or `har`, `json`). Bodies are stored up to 2 MiB a side. Flow ids are pruned by retention (100,000 flows by default) and by `history clear`.
+- A copy that survives: `gori run issues create -t TITLE --flow=ID --format json`, then `gori run evidence freeze --issue=N --ref=flow --ref-id=ID --format json`, which stores the exchange with a SHA-256 per message.
+- A retest: `gori run repeater create --flow=ID`, `gori run retest add --issue=N --repeater=R --assert=status:2xx`, then `gori run retest run --issue=N --format json`, which prints a `verdict` (`pass`, `fail`, …) and exits 0 only on a pass.
+
+### Install, version, uninstall
+
+- A first start on a fresh machine asks nothing and makes no network call. `gori mcp` creates `$GORI_HOME` (`~/.gori`) with empty `projects/`, `wordlists/` and `protos/` directories. The CA is created by the first capture. STDOUT of `gori mcp` carries only JSON-RPC; logs go to STDERR.
+- **Mixed versions:** the first gori 0.10.0 to open a project migrates its database (schema V55), and an older gori refuses that database from then on. Every gori that opens the project must be 0.10.0 or later, including a `gori mcp` an agent's config still points at an older install.
+- `gori --version` prints `gori X.Y.Z`. `gori mcp --help`, `gori run capture --help`, `gori run shell --help` and `gori run project scope --help` list the flags the binary accepts, so a host can check for `--workspace=DIR`, `--ready-file`, `--client` and `sync` before using them. An unknown flag exits 1 with `unknown option` on STDERR.
+- Everything gori keeps is under `$GORI_HOME`: `settings.json`, the CA in `ca/`, captured traffic in `projects/`, CA bundles in `shell/`, and logs. Deleting the binary leaves it, which is what an uninstall should do: the traffic and the CA the operator trusted are theirs. `gori run project delete` removes one project, and `gori run project prune` removes the empty ones whose bound directory is gone.
 
 ## Tools
 

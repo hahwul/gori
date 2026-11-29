@@ -88,6 +88,9 @@ module Gori
       # What Match&Replace changed on this request (#1589): `head`/`body` above are what went
       # upstream. Set by the proxy after the DTO is built, so not a constructor argument.
       property rewrite : Rewrite? = nil
+      # The client tag the request's proxy credential named (`Gori::ClientTag`, V55), or nil for
+      # a client that sent none. Set by the proxy's record funnel, so not a constructor argument.
+      property client_tag : String? = nil
 
       def initialize(@created_at, @scheme, @host, @port, @method, @target,
                      @http_version, @head, @body = nil,
@@ -327,6 +330,9 @@ module Gori
       # without a `show` per errored flow (#1680). nil unless filled by `Store#with_errors` or
       # `get_flow` — `SELECT_ROW` never reads it (see `with_errors`).
       getter error : String?
+      # The client tag the request's proxy credential named (`Gori::ClientTag`, V55), or nil
+      # when the client sent none — which is every flow before V55 and every untagged client.
+      getter client_tag : String?
 
       def initialize(@id, @created_at, @scheme, @method, @host, @port, @target,
                      @status, @size, @state, @response_size = nil, @duration_us = nil,
@@ -334,7 +340,7 @@ module Gori
                      @request_content_type = nil, @connect_protocol = nil,
                      @source = nil, @source_surface = nil, @source_ref = nil,
                      @intercept_edited_request = false, @rewritten_by = nil, @error = nil,
-                     *, @intercept_edited_response = false)
+                     *, @intercept_edited_response = false, @client_tag = nil)
       end
 
       # Either side holds the operator's bytes rather than its peer's: SRC's `EDIT`, the

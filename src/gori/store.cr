@@ -1871,6 +1871,7 @@ module Gori
       conn.exec("DELETE FROM js_ref_scans WHERE flow_id <= ?", cutoff)
       conn.exec("DELETE FROM intercept_originals WHERE flow_id <= ?", cutoff)
       conn.exec("DELETE FROM intercept_response_originals WHERE flow_id <= ?", cutoff)
+      conn.exec("DELETE FROM flow_clients WHERE flow_id <= ?", cutoff)
       conn.exec("DELETE FROM flow_interims WHERE flow_id <= ?", cutoff)
       conn.exec("DELETE FROM flow_live_chunks WHERE flow_id <= ?", cutoff)
       conn.exec("DELETE FROM flow_event_times WHERE flow_id <= ?", cutoff)
@@ -2275,6 +2276,10 @@ module Gori
       end
       # An Intercept edit already keeps the client's request (V44): the rules' hits only.
       write_rewrite(conn, id, RuleTarget::Request, req.rewrite, original: req.intercept_original.nil?)
+      # The client tag (V55), in the same transaction so a flow never reads untagged first.
+      if tag = req.client_tag
+        conn.exec("INSERT OR REPLACE INTO flow_clients (flow_id, tag) VALUES (?, ?)", id, tag)
+      end
       id
     end
 
@@ -2741,11 +2746,12 @@ module Gori
       source_ref = rs.read(String?)
       edited = rs.read(Int64) # `INTERCEPT_EDITED`: bit 0 the request, bit 1 the response
       rewritten_by = rs.read(String?).try(&.split(',').compact_map { |h| RuleRef.parse?(h) }.uniq!)
+      client_tag = rs.read(String?)
       FlowRow.new(id, created_at, scheme, method, host, port, target,
         status, total_size(req_size, resp_size), state, resp_size, duration_us, content_type,
         short_circuited, advisory, request_content_type, connect_protocol,
         source, source_surface, source_ref, edited & 1 != 0, rewritten_by,
-        intercept_edited_response: edited & 2 != 0)
+        intercept_edited_response: edited & 2 != 0, client_tag: client_tag)
     end
 
     # A row's request + response size. Each column fits Int64 but a foreign or hand-edited row

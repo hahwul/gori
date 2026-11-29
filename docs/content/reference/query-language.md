@@ -21,6 +21,7 @@ Match a field with `field:value` (substring or exact, depending on the field):
 | `proto` | Protocol: `http`, `ws`, `grpc`, `sse`. Suffix `s` for the TLS one (`https`, `wss`, `grpcs`, `sses`), and `websocket` is an alias of `ws` |
 | `src` | Where the flow came from ([below](#src-provenance)) |
 | `via` | `tui` / `cli` / `mcp`. Which gori surface sent it ([below](#via-surface)) |
+| `client` | The client tag a captured flow's proxy login named, matched exactly ([below](#client-tag)) |
 | `status` | Response status code |
 | `size` | Total request + response bytes |
 | `reqsize` / `respsize` | Per-side byte count |
@@ -125,6 +126,20 @@ src:repeater via:tui                  only the resends you made by hand
 
 A proxy capture has no surface, so it matches no `via:` value and every negation keeps it. A
 flow gori sent before it recorded the surface behaves the same way.
+
+## Client: `client:` {#client-tag}
+
+A client that sends gori a proxy login, `HTTPS_PROXY=http://agent-1:x@127.0.0.1:8070`, names
+itself with the username, and every flow it sends is stored with that tag
+([client tags](/guide/proxy/#client-tags)). `client:` matches the tag exactly, case included.
+
+```text
+client:agent-1                        what that client sent
+-client:agent-1                       everything else, untagged traffic included
+```
+
+A flow from a client that sent no login, or one captured before gori recorded tags, has no tag:
+it matches no `client:` value and every negation keeps it.
 
 ## Scope: `scope:in` / `scope:out` {#scope-in-scope-out}
 

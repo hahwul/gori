@@ -60,4 +60,35 @@ describe "proxy request head over the size cap" do
       proxy.stop
     end
   end
+
+  it "keeps the Basic proxy login out of the flow it records" do
+    sink = OversizedHeadSink.new
+    proxy = Gori::Proxy::Server.new("127.0.0.1", 0, sink)
+    proxy.start
+    begin
+      client = TCPSocket.new("127.0.0.1", proxy.port)
+      client.read_timeout = 5.seconds
+      big = "a" * (Gori::Proxy::Codec::Http1::MAX_HEAD_BYTES + 1024)
+      credential = Base64.strict_encode("agent-1:bigsekretpw")
+      spawn do
+        client << "GET http://api.test/x HTTP/1.1\r\nHost: api.test\r\nProxy-Authorization: Basic #{credential}\r\nX-Big: #{big}\r\n\r\n"
+        client.flush
+      rescue
+      end
+      ((client.gets rescue nil) || "").should start_with("HTTP/1.1 431")
+      client.close
+      select
+      when sink.responses.receive
+      when timeout(5.seconds)
+        fail "no flow was recorded for the oversized head"
+      end
+      rec = sink.requests.first
+      head = String.new(rec.head)
+      head.should_not contain(credential)
+      head.downcase.should_not contain("proxy-authorization")
+      rec.client_tag.should eq("agent-1")
+    ensure
+      proxy.stop
+    end
+  end
 end

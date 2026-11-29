@@ -20,6 +20,7 @@ module Gori
         every : Time::Span? = nil
         max : Int32? = nil
         ca_dir = Paths.default_ca_dir
+        ready_file : String? = nil
 
         parse_no_positionals(args, "gori run capture",
           "pass the project as --project NAME and the bind address as --listen/--port") do |p|
@@ -41,6 +42,10 @@ module Gori
           format_flag(p, [:text, :json, :jsonl], "Output: text (default) | jsonl (one object per flow, streamed) | json (one array, closed when the capture stops)") { |f| format = f }
           p.on("--for=DURATION", "Stop after DURATION (e.g. 30s, 5m, 1h)") { |v| every = parse_duration(v) }
           p.on("--max=N", "Stop after N completed flows") { |v| max = parse_count(v, "--max") }
+          p.on("--ready-file=PATH", "Once listening, write {host, port, listening, ca, pid, db} as JSON to PATH (atomically); removed on exit") do |v|
+            abort "gori run capture: --ready-file needs a path" if v.strip.empty?
+            ready_file = File.expand_path(v, home: true)
+          end
         end
 
         Paths.ensure_dirs
@@ -52,8 +57,22 @@ module Gori
         project = resolve_capture_project(project_name, db_path)
         config = Config.new(listen, port, project.db_path, ca_dir,
           insecure_upstream: insecure)
-        signaled = App.new(config).run_capture(project, format: format, max: max, every: every)
-        exit 130 if signaled
+        if (path = ready_file) && !Dir.exists?(File.dirname(path))
+          abort "gori run capture: --ready-file directory does not exist: #{File.dirname(path)}"
+        end
+        signal = App.new(config).run_capture(project, format: format, max: max, every: every, ready_file: ready_file)
+        # HUP keeps the status its default action gave (128 + 1); INT and TERM keep 130.
+        exit(capture_exit_status(signal)) if signal
+      end
+
+      # The exit status of a capture a signal stopped: 129 for HUP, as dying by it gave, and 130
+      # for INT/TERM, as documented. Windows has no HUP.
+      def self.capture_exit_status(signal : Signal) : Int32
+        {% if flag?(:win32) %}
+          130
+        {% else %}
+          signal == Signal::HUP ? 129 : 130
+        {% end %}
       end
     end
   end

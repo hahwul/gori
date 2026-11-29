@@ -2327,10 +2327,26 @@ module Gori
           SQL
       ]
 
+      # V55 — which client sent a flow, as its proxy credential named it (`Gori::ClientTag`). A
+      # side table rather than a `flows` column for V44's reason: NULL on every row a tagged client
+      # did not send, and a column read by every History page would also have to join
+      # `idx_flows_list` (V37) — rebuilding that index on a project with hundreds of thousands of
+      # flows. A primary-key probe costs a list read nothing it can see, and the migration is one
+      # CREATE on any project, however large. `tag` is indexed because `client:` filters on it.
+      V55 = [
+        <<-SQL,
+          CREATE TABLE IF NOT EXISTS flow_clients (
+            flow_id INTEGER PRIMARY KEY,
+            tag     TEXT    NOT NULL
+          )
+          SQL
+        "CREATE INDEX IF NOT EXISTS idx_flow_clients_tag ON flow_clients (tag)",
+      ]
+
       MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
                     V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33,
                     V34, V35, V36, V37, V38, V39, V40, V41, V42, V43, V44, V45, V46,
-                    V47, V48, V49, V50, V51, V52, V53, V54]
+                    V47, V48, V49, V50, V51, V52, V53, V54, V55]
 
       def self.migrate!(db : DB::Database, read_only : Bool = false) : Nil
         db.using_connection do |conn|

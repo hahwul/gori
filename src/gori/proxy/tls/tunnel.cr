@@ -388,7 +388,7 @@ module Gori::Proxy::Tls
     # is uniquely able to know and every later surface was reduced to guessing at (`H2Offer`).
     private def reflect_origin_h2(host : String, port : Int32,
                                   dial_addr : String? = nil) : {OpenSSL::SSL::Socket::Client?, Proxy::H2Offer}
-      if downgrade = h2_downgrade_reason(host)
+      if downgrade = h2_downgrade_reason(host, port)
         return {nil, downgrade}
       end
       # A cached h1-only origin is the same OBSERVATION as one made on this connection — it was
@@ -478,7 +478,16 @@ module Gori::Proxy::Tls
     # Returns the REASON (an `H2Offer` member) rather than a Bool, and nil for a candidate:
     # every one of these branches writes a `gori.log` line, and `ClientConn` has to be able to
     # say which one applied without re-deriving it from a rule table that has since changed.
-    private def h2_downgrade_reason(host : String) : Proxy::H2Offer?
+    private def h2_downgrade_reason(host : String, port : Int32) : Proxy::H2Offer?
+      # The probe IS a connection to the origin, and under the Sandbox a host admitted only
+      # because some url-level include might match one of its paths has not earned one yet: the
+      # client stays on h1, whose per-request gate runs before anything is dialled, so a
+      # request the sandbox refuses never puts a packet on the wire toward this host.
+      if (ic = @interceptor) && ic.sandbox_host_undecided?(host, port)
+        notice_downgrade(host, "the Sandbox admits it only through a url-level scope rule, so gori " \
+                               "does not contact it until a request passes that rule")
+        return Proxy::H2Offer::SandboxUndecided
+      end
       if Gori::Settings.http2_disabled?
         notice_downgrade(host, "HTTP/2 is switched off (settings network.http2; set it back to " \
                                "\"auto\" to keep h2)")

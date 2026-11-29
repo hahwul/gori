@@ -27,7 +27,7 @@ module Gori
       HISTORY_METADATA_FIELDS = %w[created_at created_at_iso scheme method host port target url status
         size response_size duration_us content_type]
       HISTORY_CONTEXT_FIELDS = %w[id state short_circuited intercept_edited rewritten rewritten_by
-        source source_surface source_ref advisory error columns]
+        source source_surface source_ref client_tag advisory error columns]
       HISTORY_FIELDS = HISTORY_METADATA_FIELDS + HISTORY_CONTEXT_FIELDS
       FLOW_FORMATS   = %w[json curl python fetch go httpie csrf]
 

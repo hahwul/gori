@@ -552,8 +552,44 @@ module Gori
     def sandbox_blocks?(scheme : String, host : String, target : String, port : Int32) : Bool
       return false unless @scope.sandbox?
       target = gate_target(scheme, host, target, port)
-      @scope.sandbox_blocks?(Gori::Url.gate_url(scheme, host, target), host) ||
+      @scope.sandbox_blocks_request?(gate_spellings(scheme, host, target, port), host, port) ||
         port_excluded?(scheme, host, target, port)
+    end
+
+    # The spellings the allowlist may see one request under. The port-free URL first, the one a
+    # url-level include has always been written in (see `port_excluded?`). On a non-default port
+    # also the URL WITH it, so an include that names a port (`^https://shop\.test:8443/`) admits
+    # that port and only that port; it can never match a port-free spelling. An absolute-form
+    # target already carries its port, so for it the port-free spelling is the one added.
+    private def gate_spellings(scheme : String, host : String, target : String, port : Int32) : Array(String)
+      base = Gori::Url.gate_url(scheme, host, target)
+      other =
+        if Gori::Url.absolute_form?(target)
+          Gori::Url.gate_url(scheme, host, Gori::Url.origin_path(target))
+        elsif port != (scheme == "https" ? 443 : 80)
+          Gori::Url.gate_url(scheme, host, target, port)
+        end
+      other.nil? || other == base ? [base] : [base, other]
+    end
+
+    # See `Scope#bypass?`.
+    def bypass_host?(host : String, port : Int32) : Bool
+      @scope.bypass?(host, port)
+    end
+
+    # See `Scope#blind_relay_allowed?`.
+    def blind_relay_allowed?(host : String, port : Int32) : Bool
+      @scope.blind_relay_allowed?(host, port)
+    end
+
+    # See `Scope#connect_verdict`.
+    def sandbox_host_undecided?(host : String, port : Int32) : Bool
+      @scope.sandbox_host_undecided?(host, port)
+    end
+
+    # The CONNECT gate: nothing on `host`:`port` could be in scope (`Scope#connect_verdict`).
+    def sandbox_blocks_connect?(host : String, port : Int32) : Bool
+      @scope.connect_verdict(host, port) == :blocked
     end
 
     # The target the gates judge, given the scheme/host/port gori resolved for this request:

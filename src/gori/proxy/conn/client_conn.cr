@@ -22,6 +22,8 @@ require "../pump"
 require "../ws/relay"
 require "../ws/handshake"
 require "../../flow_mapper"
+require "../../client_tag"
+require "../tagged_sink"
 require "../../alt_svc"
 require "../../dictionary_transport"
 require "../../sse"
@@ -61,6 +63,9 @@ module Gori::Proxy
     # The h2 ALPN probe to the origin never completed (unreachable, or a TLS/verify refusal),
     # so gori could not learn what it speaks and kept the client on h1.
     UpstreamUnreachable
+    # The Sandbox admits this host only through a url-level rule, so gori did not probe it
+    # (`Tls::Tunnel#h2_downgrade_reason`): no packet reaches it before a request passes.
+    SandboxUndecided
 
     # The sentence recorded on a flow when an h2/gRPC preface is refused on the h1 path. Only
     # the branches that actually write to `gori.log` mention it.
@@ -71,6 +76,7 @@ module Gori::Proxy
       in Cleartext           then "this connection has a cleartext leg that carried no ALPN — and ALPN, inside a TLS handshake, is the only way gori offers HTTP/2; gori does not serve h2c prior-knowledge here"
       in DisabledBySetting   then "HTTP/2 is switched off (settings network.http2; set it back to \"auto\" to keep h2) — gori.log has the matching \"h2 downgrade: <host> ...\" line"
       in UpstreamDeclined    then "the ORIGIN did not negotiate HTTP/2 (it chose HTTP/1.1 at ALPN), so gori did not offer h2 to this client either — gori does not translate between h2 and h1. Nothing on this proxy needs changing"
+      in SandboxUndecided    then "the Sandbox admits this host only through a url-level scope rule, so gori did not contact it to learn whether it speaks HTTP/2 and kept this client on HTTP/1.1 — gori.log has the matching \"h2 downgrade: <host> ...\" line. Add a host scope rule for it to keep h2"
       in UpstreamUnreachable then "gori's HTTP/2 ALPN probe to the origin did not complete (unreachable, or the upstream TLS handshake was refused), so it could not learn whether the origin speaks h2 and kept this client on HTTP/1.1"
       end
     end
@@ -218,6 +224,10 @@ module Gori::Proxy
       # request (#1898), or nil. Reset at the top of `handle_request`, ahead of every record site,
       # and attached by `capture_request`, so whichever path records the request carries it.
       @dictionary_note = nil.as(String?)
+      # The client tag THIS request's proxy credential named (`Gori::ClientTag`), or nil. Set by
+      # `consume_proxy_credential` per request on the forward-proxy hop and attached by
+      # `capture_request`; a CONNECT tunnel carries it on its sink instead (`TaggedSink`).
+      @request_client_tag = nil.as(String?)
       # The advisory THIS exchange's request record carried, assigned by every `capture_request`.
       # A response record that writes an advisory replaces the column (`Store#update_one`), so
       # `capture_response` puts this in front of it (#1905).
@@ -449,7 +459,7 @@ module Gori::Proxy
         return false
       end
 
-      req = Codec::Http1.parse_request_head(head)
+      req = consume_proxy_credential(Codec::Http1.parse_request_head(head))
       return handle_connect(req, now_us) if req.method.compare("CONNECT", case_insensitive: true) == 0
 
       started = Time.instant
@@ -577,9 +587,10 @@ module Gori::Proxy
       # We record the attempt as an aborted flow (visible in History) and answer the client
       # a distinct 403 so a sandbox block never reads like an upstream failure. The scope
       # URL is built lazily inside the interceptor, only while the sandbox is on.
-      if (ic = @interceptor) && ic.sandbox_blocks?(scheme, host, gate_target, port)
+      if (ic = @interceptor) && (ic.sandbox_blocks?(scheme, host, gate_target, port) ||
+         host_header_blocked?(ic, sent_req, scheme, host, port, gate_target))
         record_blocked_request(record_req, scheme, host, port, created_at)
-        write_sandbox_block
+        write_sandbox_block(Gori::Url.request_url(scheme, host, gate_target, port))
         return false
       end
 
@@ -2364,10 +2375,15 @@ module Gori::Proxy
     # and #492 step 4 had already put the per-STREAM blocking gate in them. So the sandbox now
     # reaches this tunnel exactly as it reaches the TLS h2 one, and the blanket refusal was
     # short-circuiting ahead of a gate that fails closed.
-    private def h2c_refusal(host : String) : String?
+    private def h2c_refusal(host : String, port : Int32) : String?
       # Silently relaying would make "force HTTP/1.1" quietly untrue for this path, which is
       # worse than a visible refusal.
-      "HTTP/2 is switched off (settings network.http2)" if Settings.http2_disabled?
+      return "HTTP/2 is switched off (settings network.http2)" if Settings.http2_disabled?
+      # The h2c relay dials before the first stream exists, so a host the Sandbox admits only
+      # through a url-level rule is refused rather than contacted (`Scope#sandbox_host_undecided?`).
+      if (ic = @interceptor) && ic.sandbox_host_undecided?(host, port)
+        "the Sandbox admits this host only through a url-level scope rule, and the h2c relay would contact it before any request could be checked"
+      end
     end
 
     # Refuse an h2c-in-CONNECT tunnel, VISIBLY (#731). Two of these refusals used to be a bare
@@ -2472,7 +2488,7 @@ module Gori::Proxy
     # that would have carried one are exactly what is being refused. Returns false so the
     # caller closes the socket — nothing else will, since ownership never passes to `run` here.
     def serve_h2c_prior_knowledge(host : String, port : Int32, client : IO) : Bool
-      if reason = h2c_refusal(host)
+      if reason = h2c_refusal(host, port)
         ::Log.warn do
           "h2c prior knowledge on a listener, for #{host}:#{port}: refused because #{reason}. " \
           "The client committed to HTTP/2 by sending the preface, so there is nothing to " \
@@ -2504,7 +2520,7 @@ module Gori::Proxy
         # those rules less applicable than on the TLS one; the asymmetry was a wiring gap, not
         # a decision (the surrounding comments enumerate the sandbox and `http2_disabled?`
         # gates and say nothing about rules or intercept).
-        H2::Relay.run(client, upstream, host, port, @sink,
+        H2::Relay.run(client, upstream, host, port, tunnel_sink,
           rewriter: @rewriter, interceptor: @interceptor, extractor: @extractor, scheme: "http")
       ensure
         upstream.close rescue nil
@@ -2817,39 +2833,55 @@ module Gori::Proxy
         return refuse_connect_on_pinned(req, fixed, host, port)
       end
 
-      return false if connect_answered_locally?(host, port)
+      bypass = !!@interceptor.try(&.bypass_host?(host, port))
+      return false if connect_answered_locally?(host, port, bypass)
 
-      if (tls = @tls) && !Settings.tls_passthrough?(host)
+      if (tls = @tls) && !Settings.tls_passthrough?(host) && !bypass
         intercept_tunnel(req, host, port, tls)
+      elsif !bypass && (ic = @interceptor) && !ic.blind_relay_allowed?(host, port)
+        # A blind tunnel carries requests no gate can read, so under the Sandbox it is opened
+        # only to a host a host rule admits outright (`Scope#blind_relay_allowed?`). A url-level
+        # rule — even one pinned to this host — cannot vouch for bytes gori will never see.
+        write_sandbox_block(Gori::BindAddress.authority(host, port))
       else
-        # `origin_scheme: "https"`: a CONNECT is the client asking for the tunnel an `https://`
-        # URL needs, and the MITM branch's own dial (`dial_tls_result`) already says so. The
-        # default `"http"` picked `HTTP_PROXY`, so an environment exporting only `HTTPS_PROXY`
-        # sent this — the one shape that proxy exists to carry — direct instead (#1114).
-        upstream, dial_error = Upstream.dial_result(host, port, overrides: @host_overrides,
-          pin: dial_pin, origin_scheme: "https", refuse_self: true)
-        @last_dial_error = dial_error
-        unless upstream
-          record_error(req, "https", host, port, created_at, upstream_error_message(host, port, nil))
-          write_gateway_error
-          return false
-        end
-        # begin/ensure so the dialed origin fd is freed even if the 200 reply
-        # write raises (client RST between CONNECT and our reply) or blind_tunnel
-        # itself raises — otherwise one upstream fd leaks per CONNECT-then-reset.
-        begin
-          @io.write("HTTP/1.1 200 Connection Established\r\n\r\n".to_slice)
-          @io.flush
-          # Blind CONNECT tunnel: relax both legs so an idle tunnel (IMAP IDLE, long-poll, a quiet
-          # TLS session) isn't reaped by the 30 s io_timeout; keepalive reaps a genuinely dead peer.
-          SocketTuning.relax(@io)
-          SocketTuning.relax(upstream)
-          Pump.blind_tunnel(@io, upstream)
-        ensure
-          upstream.close rescue nil
-        end
+        blind_connect(req, host, port, created_at, record: !bypass)
       end
       false # the connection has been consumed by the tunnel
+    end
+
+    # The blind half of a CONNECT: dial, answer 200, pump bytes both ways. `record: false` is a
+    # bypass host (`Scope#bypass?`), for which not even a failed dial leaves a flow.
+    private def blind_connect(req : Codec::RawRequest, host : String, port : Int32, created_at : Int64,
+                              *, record : Bool) : Nil
+      # `origin_scheme: "https"`: a CONNECT is the client asking for the tunnel an `https://`
+      # URL needs, and the MITM branch's own dial (`dial_tls_result`) already says so. The
+      # default `"http"` picked `HTTP_PROXY`, so an environment exporting only `HTTPS_PROXY`
+      # sent this — the one shape that proxy exists to carry — direct instead (#1114).
+      # A bypass host is dialled by its own name, never through a host override (project or
+      # global): the decision was made on that name, and an override would send the unrecorded,
+      # unsandboxed tunnel to whatever address the override names instead.
+      upstream, dial_error = Upstream.dial_result(host, port, overrides: @host_overrides,
+        pin: dial_pin, apply_host_overrides: record, origin_scheme: "https", refuse_self: true)
+      @last_dial_error = dial_error
+      unless upstream
+        record_error(req, "https", host, port, created_at, upstream_error_message(host, port, nil)) if record
+        write_gateway_error
+        return
+      end
+      # begin/ensure so the dialed origin fd is freed even if the 200 reply
+      # write raises (client RST between CONNECT and our reply) or blind_tunnel
+      # itself raises — otherwise one upstream fd leaks per CONNECT-then-reset.
+      begin
+        @io.write("HTTP/1.1 200 Connection Established\r\n\r\n".to_slice)
+        @io.flush
+        # Blind CONNECT tunnel: relax both legs so an idle tunnel (IMAP IDLE, long-poll, a quiet
+        # TLS session) isn't reaped by the 30 s io_timeout; keepalive reaps a genuinely dead peer.
+        SocketTuning.relax(@io)
+        SocketTuning.relax(upstream)
+        Pump.blind_tunnel(@io, upstream)
+      ensure
+        upstream.close rescue nil
+      end
     end
 
     # The MITM half of a CONNECT: answer 200, then peek to decide which of the three protocols
@@ -2904,7 +2936,7 @@ module Gori::Proxy
         # SANDBOX is not among them and no longer refuses this tunnel outright (#731): `intercept_h2c`
         # wires the interceptor into the relay, so `H2::StreamGate` blocks out-of-scope
         # streams here per stream, exactly as it does on the TLS h2 path.
-        if reason = h2c_refusal(host)
+        if reason = h2c_refusal(host, port)
           refuse_h2c(req, host, port, reason)
           return
         end
@@ -2916,11 +2948,28 @@ module Gori::Proxy
           refuse_non_tls_connect(req, host, port, peeked)
           return
         end
-        tls.intercept(host, port, PrefixIO.new(peeked, @io), @sink, dial_addr: dial_pin)
+        tls.intercept(host, port, PrefixIO.new(peeked, @io), tunnel_sink, dial_addr: dial_pin)
       else
         refuse_non_tls_connect(req, host, port, Bytes[first])
         return
       end
+    end
+
+    # One `gori.log` line per bypass host per connection's process lifetime: the only trace a
+    # bypassed tunnel leaves, by design (no flow, no bytes, no headers).
+    @@bypass_noticed = Set(String).new
+
+    private def note_bypass(host : String) : Nil
+      return if @@bypass_noticed.includes?(host) || @@bypass_noticed.size >= 256
+      @@bypass_noticed << host
+      ::Log.info { "bypass: relaying #{host} blind (project bypass hosts) — not decrypted, recorded or sandboxed" }
+    end
+
+    # The sink a CONNECT tunnel records through: the client tag its CONNECT named rides on every
+    # flow inside — h1, h2, h2c and a WebSocket upgrade alike — without the tunnel's own
+    # connections (`Tls::Tunnel`, `H2::Relay`) knowing tags exist.
+    private def tunnel_sink : FlowSink
+      (tag = @request_client_tag) ? TaggedSink.new(@sink, tag) : @sink
     end
 
     # `first` plus however many more bytes the routing decision needs, as one slice to compare
@@ -2946,7 +2995,7 @@ module Gori::Proxy
 
     # Everything decided BEFORE answering 200 to a CONNECT: cases gori handles or refuses
     # itself rather than opening a tunnel. True when the connection has been dealt with.
-    private def connect_answered_locally?(host : String, port : Int32) : Bool
+    private def connect_answered_locally?(host : String, port : Int32, bypass : Bool = false) : Bool
       # A RESERVED host — a proxy-configured client that browsed to `https://gori.proxy/`
       # (or was upgraded there by HTTPS-First). Answered locally under gori's own leaf: the
       # client won't trust it yet, which is exactly what it came here to fix, so the warning
@@ -2972,8 +3021,15 @@ module Gori::Proxy
       # e.g. only url/path rules narrow it — IS tunnelled and MITM'd, and the precise per-request
       # block then happens inside: `handle_request` below on h1, `H2::StreamGate` on the h2 relay
       # (#492 step 4). Answered before the 200 so the client sees the CONNECT itself refused.
-      if (ic = @interceptor) && ic.sandbox_blocks_host?(host)
-        write_sandbox_block
+      # A bypass host is the one exception (`Scope#bypass?`): the project named it as traffic a
+      # host's own tools must keep — an agent's model API — so it is relayed blind below, never
+      # decrypted, recorded or held to the scope. Exact hosts and `*.domain` only, by design.
+      if bypass
+        note_bypass(host)
+        return false
+      end
+      if (ic = @interceptor) && ic.sandbox_blocks_connect?(host, port)
+        write_sandbox_block(Gori::BindAddress.authority(host, port))
         return true
       end
 
@@ -3268,7 +3324,48 @@ module Gori::Proxy
       end
       forget_request_rewrite
       @req_advisory = req.advisory
+      req.client_tag ||= @request_client_tag
       @sink.on_request(req)
+    end
+
+    # HTTP/1's half of `H2::StreamGate#sandbox_blocked_url`: the Sandbox also judges the request
+    # under the authority its `Host` header names, when that is not the one gori dials. The bytes
+    # go out as sent (P7), and an origin behind a shared front end — a CDN, a virtual-hosting
+    # server, a reverse proxy — routes on `Host`, so `GET http://in-scope.test/` with
+    # `Host: other.test` (or `Host: other.test` inside a tunnel CONNECTed to `in-scope.test`)
+    # reached `other.test`'s site through an in-scope address. Every `Host` line is judged, since
+    # an origin may read any one of them; a `Host` without a port names the dialled one, as
+    # `:authority` does on h2. Only reached with the sandbox on (`sandbox_blocks?` is false
+    # otherwise), so nothing changes for a capture without it.
+    private def host_header_blocked?(ic : Gori::Interceptor, req : Codec::RawRequest, scheme : String,
+                                     host : String, port : Int32, target : String) : Bool
+      return false unless ic.sandbox_enabled?
+      dialled = HostPattern.normalize(host)
+      req.headers.get_all("host").any? do |value|
+        authority = value.strip
+        next false if authority.empty?
+        named, named_port = Upstream.split_host_port(authority, port)
+        next false if named_port == port && HostPattern.normalize(named) == dialled
+        ic.sandbox_blocks?(scheme, named, target, named_port)
+      end
+    end
+
+    # A Basic `Proxy-Authorization` on a request addressed to gori AS a forward proxy names the
+    # client (`Gori::ClientTag`) and is removed here, before anything forwards or records it: the
+    # credential is gori's (RFC 9110 §11.7.2), and its password half must never reach an origin or
+    # the database. Only on the forward-proxy hop — a CONNECT tunnel's inner requests, and a
+    # reverse/transparent/SOCKS listener's, were never addressed to gori as a proxy, so their
+    # bytes stay as sent (P7). Any other scheme is left in place, as it always was.
+    private def consume_proxy_credential(req : Codec::RawRequest) : Codec::RawRequest
+      @request_client_tag = nil
+      return req unless @fixed_host.nil? && !@listener_pinned
+      creds = req.headers.get_all("proxy-authorization").select { |v| ClientTag.basic?(v) }
+      return req if creds.empty?
+      @request_client_tag = creds.compact_map { |v| ClientTag.from_basic(v) }.first?
+      stripped = Codec::Http1.strip_header_lines(req.raw_head, "proxy-authorization") do |value|
+        ClientTag.basic?(String.new(value))
+      end
+      Codec::Http1.parse_request_head(stripped)
     end
 
     private def capture_response(resp : Store::CapturedResponse) : Nil
@@ -3334,7 +3431,11 @@ module Gori::Proxy
     # an RST that can reach the client before the 431 does — the reset this answer replaces — so
     # the tail is drained first, bounded in bytes and time (RFC 9112 §9.6, lingering close).
     private def refuse_oversized_head(result : Codec::Http1::HeadReadResult) : Nil
-      req = Codec::Http1.parse_request_head(result.bytes)
+      # Through `consume_proxy_credential` like every other head this records: a head too large to
+      # serve still carries the client's Basic proxy login, and its password must not reach the
+      # database because the request around it was refused. A cut-off credential line is still a
+      # Basic one (`strip_header_lines` reads a field that runs to the end of the bytes).
+      req = consume_proxy_credential(Codec::Http1.parse_request_head(result.bytes))
       host, port, scheme = begin
         h, p, sch, _ = resolve_forward(req)
         {h, p, sch}
@@ -3565,8 +3666,30 @@ module Gori::Proxy
     # Tell the client the sandbox refused this request — a distinct 403 + marker header so a
     # blocked flow reads differently from an upstream 502. The caller returns false, so @io
     # closes right after: no keep-alive on a blocked connection.
-    private def write_sandbox_block : Nil
-      @io.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\nX-Gori-Sandbox: blocked\r\n\r\n".to_slice)
+    # The sandbox's answer: a 403 marked `X-Gori-Sandbox: blocked`, with one plain-text line that
+    # names what was refused (the URL, or the `host:port` of a refused CONNECT) and why, so a
+    # client that reads bodies — an agent's `curl` — learns it hit the engagement boundary and not
+    # an origin, and stops retrying. `what` is client-chosen bytes, so only printable ASCII of it
+    # is echoed, capped; the line stays a statement gori makes, never something the client wrote.
+    def self.sandbox_block_body(what : String) : String
+      safe = what.each_char.select { |c| c.ascii? && !c.ascii_control? }.join
+      safe = "#{safe[0, SANDBOX_ECHO_MAX]}…" if safe.size > SANDBOX_ECHO_MAX
+      "gori sandbox: #{safe} is outside this project's scope, so gori did not send it. " \
+      "Retrying will not help; ask the operator to change the scope.\n"
+    end
+
+    SANDBOX_ECHO_MAX = 512
+
+    private def write_sandbox_block(what : String) : Nil
+      body = ClientConn.sandbox_block_body(what)
+      @io.write(String.build do |s|
+        s << "HTTP/1.1 403 Forbidden\r\n"
+        s << "Content-Type: text/plain; charset=utf-8\r\n"
+        s << "Content-Length: " << body.bytesize << "\r\n"
+        s << "Connection: close\r\n"
+        s << "X-Gori-Sandbox: blocked\r\n\r\n"
+        s << body
+      end.to_slice)
       @io.flush
     rescue
     end

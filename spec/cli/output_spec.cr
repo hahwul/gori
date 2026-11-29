@@ -291,3 +291,24 @@ describe "Gori::CLI::Output.bulk" do
     writer.try(&.close)
   end
 end
+
+describe "client tags in machine and text rows (Gori::ClientTag)" do
+  tagged = Gori::Store::FlowRow.new(7_i64, 1_i64, "https", "GET", "a.test", 443, "/x", 200, 10_i64,
+    Gori::Store::FlowState::Complete, client_tag: "agent-1")
+  plain = Gori::Store::FlowRow.new(8_i64, 1_i64, "https", "GET", "a.test", 443, "/y", 200, 10_i64,
+    Gori::Store::FlowState::Complete)
+
+  it "emits client_tag on a tagged row only, in the CLI and the MCP projections alike" do
+    cli = JSON.parse(JSON.build { |j| Gori::CLI::Output.flow_row_fields(j, tagged) })
+    cli["client_tag"].as_s.should eq("agent-1")
+    JSON.parse(JSON.build { |j| Gori::CLI::Output.flow_row_fields(j, plain) }).as_h.has_key?("client_tag").should be_false
+    mcp = JSON.parse(JSON.build { |j| Gori::MCP::Serialize.flow_row(j, tagged) })
+    mcp["client_tag"].as_s.should eq("agent-1")
+    JSON.parse(JSON.build { |j| Gori::MCP::Serialize.flow_row(j, plain) }).as_h.has_key?("client_tag").should be_false
+  end
+
+  it "names the tag in a text listing as the client: value" do
+    Gori::CLI::Output.flow_row_text(tagged).should contain("[client agent-1]")
+    Gori::CLI::Output.flow_row_text(plain).should_not contain("[client")
+  end
+end

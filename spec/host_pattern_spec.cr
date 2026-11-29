@@ -120,3 +120,24 @@ describe Gori::HostPattern do
     end
   end
 end
+
+describe "HostPattern internationalized names" do
+  it "matches a Unicode rule against the punycode a client sends, and the reverse" do
+    Gori::HostPattern::Compiled.new("shöp.test").matches?("xn--shp-tna.test").should be_true
+    Gori::HostPattern::Compiled.new("xn--shp-tna.test").matches?("SHÖP.test.").should be_true
+    Gori::HostPattern::Compiled.new("*.shöp.test").matches?("api.xn--shp-tna.test").should be_true
+    Gori::HostPattern.normalize("Shop.Test.").should eq("shop.test")
+  end
+end
+
+describe "HostPattern IPv4 spellings" do
+  it "matches an address rule against every spelling of that address, and a spelled rule against the quad" do
+    rule = Gori::HostPattern::Compiled.new("127.0.0.1")
+    ["[::ffff:127.0.0.1]", "::ffff:7f00:1", "2130706433", "0x7f000001", "127.1"].each do |host|
+      rule.matches?(host).should be_true
+    end
+    rule.matches?("127.0.0.2").should be_false
+    Gori::HostPattern::Compiled.new("[::ffff:10.0.0.5]").matches?("10.0.0.5").should be_true
+    Gori::HostPattern::Compiled.new("10.0.0.*").matches?("[::ffff:10.0.0.9]").should be_true
+  end
+end

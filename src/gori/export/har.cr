@@ -111,6 +111,10 @@ module Gori
       # its new project hands out), so a re-export carries the new id, not this one.
       FLOW_ID = "_goriFlowId"
 
+      # The client tag the flow's proxy credential named (`Gori::ClientTag`), on a tagged flow
+      # only. Import does not read it: it describes who sent the request into THIS capture.
+      CLIENT_TAG = "_goriClientTag"
+
       # gori records one round-trip duration, not a phase breakdown, so `send`/`receive`
       # are the spec's own "not applicable" (-1) rather than a fabricated 0, and `time`
       # stays equal to the sum of the non-negative timings as §timings requires.
@@ -324,6 +328,7 @@ module Gori
 
         j.object do
           j.field FLOW_ID, row.id
+          row.client_tag.try { |t| j.field CLIENT_TAG, t }
           j.field "startedDateTime", iso_micros(row.created_at)
           j.field "time", duration_ms(row.duration_us)
           j.field "request" do

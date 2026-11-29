@@ -38,9 +38,11 @@ describe "History list covering index (schema V37)" do
     with_store do |store|
       cols = index_columns(store, "idx_flows_list")
       cols.first.should eq("id")
-      # `INTERCEPT_EDITED` and `RULE_HITS` are primary-key probes into side tables (V44, V49),
-      # not `flows` columns, so they are the projected terms the index does not carry.
+      # `INTERCEPT_EDITED`, `RULE_HITS` and `CLIENT_TAG` are primary-key probes into side tables
+      # (V44, V49, V55), not `flows` columns, so they are the projected terms the index does not
+      # carry.
       projected = Gori::Store::SELECT_ROW.sub(Gori::Store::INTERCEPT_EDITED, "").sub(Gori::Store::RULE_HITS, "")
+        .sub(Gori::Store::CLIENT_TAG, "")
         .split("FROM").first.sub("SELECT", "").split(',').map(&.strip).reject(&.empty?)
       (projected - cols).should be_empty
     end

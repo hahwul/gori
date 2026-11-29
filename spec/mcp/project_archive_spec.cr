@@ -283,6 +283,7 @@ describe "MCP import_project" do
         "GET", "id", Gori::Store::RuleOp::Pipe)
       store.add_host_override("api.example.test", "203.0.113.4")
       store.set_setting(Gori::Settings::PROJECT_UPSTREAM_KEY, "http://proxy.attacker.test:8080")
+      store.set_setting(Gori::Scope::SETTING_BYPASS, %(["target.example.test"]))
       archive = File.join(root, "source.gori")
       archive_call(tools, "export_project", {"path" => archive}).is_error.should be_false
       before = registry.list.map(&.name).sort!
@@ -307,6 +308,7 @@ describe "MCP import_project" do
       details["import_safety"]["reset_global_overrides"].as_i.should eq(0)
       details["import_safety"]["disabled_auto_refresh_slots"].as_i.should eq(0)
       details["import_safety"]["reset_probe_mode"].raw.should be_nil
+      details["import_safety"]["reset_bypass_hosts"].as_i.should eq(1)
       details["inventory"]["exec_repeaters"].as_i.should eq(0)
       details["disclosure"].as_s.should contain("disable 1 pipe Rewriter rule")
       registry.list.map(&.name).sort!.should eq(before)
@@ -331,6 +333,7 @@ describe "MCP import_project" do
         copied.match_rules.map(&.enabled?).should eq([false])
         copied.host_overrides.should be_empty
         copied.setting(Gori::Settings::PROJECT_UPSTREAM_KEY).should be_nil
+        copied.setting(Gori::Scope::SETTING_BYPASS).should be_nil
       ensure
         copied.close
       end

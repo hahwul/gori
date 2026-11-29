@@ -14,12 +14,15 @@ module Gori
     # DISTINCT, which costs every list read a temp B-tree: `read_row` drops the rare repeat (a
     # rule whose target was edited mid-flow, recorded on both sides).
     RULE_HITS = "(SELECT group_concat(h.scope || '/' || h.rule_id) FROM flow_rule_hits h WHERE h.flow_id = flows.id)"
+    # The client tag a flow's proxy credential named (V55), or NULL. A primary-key probe, like
+    # `INTERCEPT_EDITED`.
+    CLIENT_TAG = "(SELECT c.tag FROM flow_clients c WHERE c.flow_id = flows.id)"
 
     SELECT_ROW = <<-SQL
       SELECT id, created_at, scheme, method, host, port, target, status,
              request_size, response_size, state, duration_us, content_type,
              short_circuited, advisory, request_content_type, connect_protocol,
-             source, source_surface, source_ref, #{INTERCEPT_EDITED}, #{RULE_HITS}
+             source, source_surface, source_ref, #{INTERCEPT_EDITED}, #{RULE_HITS}, #{CLIENT_TAG}
       FROM flows
       SQL
 
@@ -631,7 +634,7 @@ module Gori
         SELECT id, created_at, scheme, method, host, port, target, status,
                request_size, response_size, state, duration_us, content_type,
                short_circuited, advisory, request_content_type, connect_protocol,
-               source, source_surface, source_ref, #{INTERCEPT_EDITED}, #{RULE_HITS},
+               source, source_surface, source_ref, #{INTERCEPT_EDITED}, #{RULE_HITS}, #{CLIENT_TAG},
                http_version, request_head, #{request_body}, response_head, #{response_body},
                h2_conn_id, h2_stream_id, request_body_truncated, response_body_truncated, error,
                sni
@@ -847,6 +850,7 @@ module Gori
         c.exec("DELETE FROM js_ref_scans")
         c.exec("DELETE FROM intercept_originals")
         c.exec("DELETE FROM intercept_response_originals")
+        c.exec("DELETE FROM flow_clients")
         c.exec("DELETE FROM flow_interims")
         c.exec("DELETE FROM flow_live_chunks")
         c.exec("DELETE FROM flow_event_times")
@@ -880,6 +884,7 @@ module Gori
       conn.exec("DELETE FROM js_ref_scans WHERE flow_id IN (#{marks})", args: args)
       conn.exec("DELETE FROM intercept_originals WHERE flow_id IN (#{marks})", args: args)
       conn.exec("DELETE FROM intercept_response_originals WHERE flow_id IN (#{marks})", args: args)
+      conn.exec("DELETE FROM flow_clients WHERE flow_id IN (#{marks})", args: args)
       conn.exec("DELETE FROM flow_interims WHERE flow_id IN (#{marks})", args: args)
       conn.exec("DELETE FROM flow_live_chunks WHERE flow_id IN (#{marks})", args: args)
       conn.exec("DELETE FROM flow_event_times WHERE flow_id IN (#{marks})", args: args)

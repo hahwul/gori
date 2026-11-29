@@ -195,3 +195,48 @@ describe "gori run shell — which gori" do
     end
   end
 end
+
+describe "gori run shell --print --format json and --client" do
+  it "refuses json without --print, json with --shell, and a client tag outside the charset" do
+    Gori::CLI::Run.shell_host_flags_error(false, :json, nil, nil).not_nil!.should contain("--format json applies to --print")
+    Gori::CLI::Run.shell_host_flags_error(true, :json, "fish", nil).not_nil!.should contain("--shell does not apply")
+    Gori::CLI::Run.shell_host_flags_error(true, :text, nil, "bad tag").not_nil!.should contain("is not a client tag")
+    Gori::CLI::Run.shell_host_flags_error(true, :json, nil, "agent-1").should be_nil
+    Gori::CLI::Run.shell_host_flags_error(false, :text, nil, "agent-1").should be_nil
+  end
+
+  it "prints the same facts as the export lines, in stable fields" do
+    with_capture_project do |_project, ca, root|
+      target = Gori::CLI::Run::CaptureTarget.new("127.0.0.1", 8070, ca, "demo on 127.0.0.1:8070", ["a warning"])
+      result = Gori::ShellEnv.build(target.authority, ca, env: {} of String => String,
+        dir: File.join(root, "shell"), system_source: {nil, nil}, client_tag: "agent-1")
+      doc = JSON.parse(Gori::CLI::Run.shell_print_json(result, target, "agent-1"))
+      doc.as_h.keys.should eq(%w[proxy proxy_address client_tag ca_cert ca_bundle set unset notes not_covered capture])
+      doc["proxy"].as_s.should eq("http://agent-1:x@127.0.0.1:8070")
+      doc["proxy_address"].as_s.should eq("127.0.0.1:8070")
+      doc["client_tag"].as_s.should eq("agent-1")
+      doc["ca_bundle"].as_s.should eq(result.bundle_path)
+      set = doc["set"].as_h
+      set["HTTPS_PROXY"].as_s.should eq("http://agent-1:x@127.0.0.1:8070")
+      set["SSL_CERT_FILE"].as_s.should eq(result.bundle_path)
+      doc["unset"].as_a.map(&.as_s).should contain("NO_PROXY")
+      # Every variable the export lines would touch is in exactly one of the two.
+      (set.keys + doc["unset"].as_a.map(&.as_s)).sort!.should eq(result.vars.map(&.[0]).sort!)
+      doc["notes"].as_a.map(&.as_s).should contain("a warning")
+      doc["not_covered"].as_a.map(&.as_s).should eq(Gori::ShellEnv::CAVEATS)
+      JSON.parse(Gori::CLI::Run.shell_print_json(result, target, nil))["client_tag"].raw.should be_nil
+    end
+  end
+
+  it "leaves the terminal's own variables, an upstream proxy password among them, out of set" do
+    with_capture_project do |_project, ca, root|
+      target = Gori::CLI::Run::CaptureTarget.new("127.0.0.1", 8070, ca, "demo on 127.0.0.1:8070", [] of String)
+      env = {"HTTPS_PROXY" => "http://corpuser:corppw@corp.example:3128", "NO_PROXY" => "internal.example"}
+      result = Gori::ShellEnv.build(target.authority, ca, env: env, dir: File.join(root, "shell"), system_source: {nil, nil})
+      result.vars.any? { |(k, _)| k.starts_with?(Gori::ShellEnv::ORIG_PREFIX) }.should be_true # the export lines keep them
+      text = Gori::CLI::Run.shell_print_json(result, target, nil)
+      text.should_not contain("corppw")
+      JSON.parse(text)["set"].as_h.keys.none?(&.starts_with?(Gori::ShellEnv::ORIG_PREFIX)).should be_true
+    end
+  end
+end

@@ -3,6 +3,7 @@ require "socket"
 require "openssl"
 require "../settings"
 require "../host_overrides"
+require "../ip_fold"
 require "./socket_tuning"
 require "./resolver_cache"
 require "./socks5"
@@ -437,30 +438,7 @@ module Gori::Proxy
     # false positive here 502s legitimate traffic: every part must be numeric and in range, so a
     # hostname (`example.com`, `12345.com`) yields nil rather than an address.
     private def self.inet_aton_u32?(h : String) : UInt32?
-      return nil if h.empty?
-      parts = h.split('.')
-      return nil if parts.size > 4
-      vals = [] of UInt32
-      parts.each do |p|
-        return nil if p.empty?
-        v = if p.starts_with?("0x") || p.starts_with?("0X")
-              p[2..]?.presence.try(&.to_u32?(16))
-            elsif p.size > 1 && p.starts_with?('0')
-              p[1..].to_u32?(8)
-            else
-              p.to_u32?(10)
-            end
-        return nil unless v
-        vals << v
-      end
-      last = vals[-1]
-      lead = vals[0...(vals.size - 1)]
-      return nil if lead.any? { |v| v > 0xff }
-      # inet_aton: with n parts, the last one fills the low `4 - (n - 1)` bytes.
-      return nil if last.to_u64 > (1_u64 << (8 * (4 - lead.size))) - 1
-      acc = 0_u32
-      lead.each_with_index { |v, i| acc |= v << (8 * (3 - i)) }
-      acc | last
+      Gori::IpFold.inet_aton_u32?(h)
     end
 
     # `h` parsed as an IP literal, or nil when it is a hostname ("localhost",

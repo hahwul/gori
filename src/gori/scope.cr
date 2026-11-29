@@ -24,6 +24,11 @@ module Gori
     # the capture proxy forwards ONLY requests the scope allows and BLOCKS everything
     # else — so a test can only ever touch the range the operator explicitly permitted.
     SETTING_SANDBOX = "scope_sandbox"
+    # Bypass hosts: a JSON array of exact hosts and `*.domain` patterns whose CONNECT tunnels
+    # are relayed blind — never decrypted, never recorded, never gated by the sandbox. For the
+    # traffic a host app's own tools must keep (an AI agent's model API), not for targets.
+    SETTING_BYPASS = "scope_bypass_hosts"
+    BYPASS_MAX     = 64
 
     KINDS = ["include", "exclude"]
     TYPES = ["host", "string", "regex"]
@@ -40,8 +45,16 @@ module Gori
       # Host rules only (nil for string/regex): the shared host-pattern dialect, compiled
       # once here — see Gori::HostPattern, which the TLS passthrough list uses too.
       @host_pattern : HostPattern::Compiled?
+      # The {host, port} a url-level rule can only ever match on, when its pattern spells one
+      # out (`Rule.pin_of`); nil when it does not, or for a host rule.
+      getter pin : {String, Int32?}?
+      # A `string` rule that starts with `scheme://`: the Sandbox reads it as a PREFIX of the URL
+      # (`gate_admits?`), not as a substring that may sit in another host's query.
+      @origin_string : Bool
 
       def initialize(@id : Int64, @kind : String, @match_type : String, @pattern : String)
+        @pin = Rule.pin_of(@match_type, @pattern)
+        @origin_string = @match_type == "string" && !Rule.string_pin_authority(@pattern).nil?
         # The pattern is immutable (a Rule is rebuilt, never edited in place), so its
         # lowercased form — compared on every host/string match, once per rule per row
         # of a Scope-filtered reload and per host of a Sitemap reload — is computed ONCE
@@ -63,8 +76,71 @@ module Gori
                  end
       end
 
+      # The origin a string or regex rule is tied to, read off its own text: a `string` rule that
+      # spells `scheme://host[:port]/…` (a substring of the URL that contains the `://` can only
+      # match there), or a `regex` anchored as `^scheme://host[:port]` with the host written out
+      # (`\.` for its dots). The port is nil when the pattern names none — such a rule matches
+      # the port-free spelling of every port (`Interceptor#gate_spellings`). nil for anything
+      # gori cannot read that way, which the pre-handshake gates then treat as "might match any
+      # host" (`Scope#connect_verdict`).
+      def self.pin_of(match_type : String, pattern : String) : {String, Int32?}?
+        authority =
+          case match_type
+          when "string" then string_pin_authority(pattern)
+          when "regex"  then regex_pin_authority(pattern)
+          end
+        return nil if authority.nil? || authority.empty? || authority.includes?('@') || authority.includes?('*')
+        split_pin(authority)
+      end
+
+      # The authority a `scheme://host…` string spells. The scheme must be the start of the
+      # pattern: `x://h` inside a longer string could sit in another host's path or query.
+      protected def self.string_pin_authority(pattern : String) : String?
+        at = pattern.index("://") || return nil
+        return nil unless pattern[0, at].matches?(/\A[A-Za-z][A-Za-z0-9+.-]*\z/)
+        pattern[(at + 3)..].split(/[\/?#]/, 2).first
+      end
+
+      # What may follow the host (and port) for the regex to be tied to that host: a path slash
+      # (`/`, `\/`), `$`, the end of the pattern, or a group that opens on one of those
+      # (`(/|$)`, `(?:\/|$)`). Not `?`, `*`, `+`, `{`, `.` or `|`, any of which make the host
+      # text something other than one name (`a\.tests?` matches `a.test` too), and not a group
+      # opening on anything else (`(\.evil)?`).
+      REGEX_PIN = /\A\^(?:https\?|https|http|wss\?|wss|ws):\/\/((?:[A-Za-z0-9-]|\\\.)+)(?::(\d{1,5}))?(?:\/|\\\/|\$|\z|\((?:\?:)?(?:\/|\\\/|\$))/
+
+      # The authority of a regex anchored as `^scheme://host[:port]` with the host written out.
+      private def self.regex_pin_authority(pattern : String) : String?
+        m = pattern.match(REGEX_PIN) || return nil
+        host = m[1].gsub("\\.", ".")
+        (port = m[2]?) ? "#{host}:#{port}" : host
+      end
+
+      private def self.split_pin(authority : String) : {String, Int32?}?
+        host, _, port_text = authority.rpartition(':')
+        host, port_text = authority, "" if host.empty? || authority.starts_with?('[')
+        port = port_text.empty? ? nil : port_text.to_i?
+        return nil if host.empty? || (!port_text.empty? && (port.nil? || port > 65_535))
+        {HostPattern.normalize(host), port}
+      end
+
       def include? : Bool
         @kind == "include"
+      end
+
+      # Does this INCLUDE admit a request in the Sandbox? `matches?`, narrowed to what the rule
+      # names: an origin string (`https://shop.test/api/`) must be a PREFIX of the URL, and a rule
+      # tied to an origin (`pin`) admits that host — and that port, when it names one — only.
+      # Without both, `https://shop.test/api/` admitted `http://evil.test/?u=https://shop.test/api/`
+      # (the substring sits in the query) on plain HTTP, the one transport whose CONNECT gate
+      # (`Scope#connect_verdict`) never ran. `bare` is the dialled host, `HostPattern.normalize`d.
+      # The History lens keeps `matches?`: it describes captured rows, this decides what leaves.
+      def gate_admits?(url : String, host : String, url_down : String, bare : String, port : Int32?) : Bool
+        return false unless matches?(url, host, url_down, bare)
+        return false if @origin_string && !url_down.starts_with?(@pattern_down)
+        if pin = @pin
+          return false unless pin[0] == bare && (pin[1].nil? || pin[1] == port)
+        end
+        true
       end
 
       def exclude? : Bool
@@ -173,6 +249,8 @@ module Gori
     # excludes are all host rules never builds it. Swapped with @excludes in `assign_rules`.
     @url_excludes : Bool
 
+    @bypass = [] of String
+
     def initialize(@store : Store, @rules : Array(Rule), @enabled : Bool, @sandbox : Bool = false)
       @includes = @rules.select(&.include?)
       @excludes = @rules.select(&.exclude?)
@@ -209,8 +287,122 @@ module Gori
     end
 
     def self.load(store : Store) : Scope
-      new(store, load_rules(store), store.setting(SETTING_ENABLED) == "1",
-        store.setting(SETTING_SANDBOX) == "1")
+      rules, enabled, sandbox, bypass = snapshot(store)
+      scope = new(store, rules, enabled, sandbox)
+      scope.assign_bypass(bypass)
+      scope
+    end
+
+    SNAPSHOT_KEYS = [SETTING_ENABLED, SETTING_SANDBOX, SETTING_BYPASS]
+
+    # Rules, lens flag, sandbox flag and bypass list from ONE store read (`Store#scope_snapshot`).
+    protected def self.snapshot(store : Store) : {Array(Rule), Bool, Bool, Array(String)}
+      rows, settings = store.scope_snapshot(SNAPSHOT_KEYS)
+      rules = rows.map { |(id, kind, match_type, pattern)| Rule.new(id, kind, match_type, pattern) }
+      {rules, settings[SETTING_ENABLED]? == "1", settings[SETTING_SANDBOX]? == "1", parse_bypass(settings[SETTING_BYPASS]?)}
+    end
+
+    # The stored bypass list, every entry re-validated: a row a peer or a hand edit wrote that
+    # `bypass_pattern_error` refuses is dropped, never widened into something it did not say.
+    protected def self.load_bypass(store : Store) : Array(String)
+      parse_bypass(store.setting(SETTING_BYPASS))
+    end
+
+    protected def self.parse_bypass(raw : String?) : Array(String)
+      return [] of String unless raw
+      list = JSON.parse(raw).as_a?.try(&.compact_map(&.as_s?)) || return [] of String
+      list.select { |p| bypass_pattern_error(p).nil? }.map { |p| normalize_bypass(p) }.uniq!.first(BYPASS_MAX)
+    rescue JSON::ParseException
+      [] of String
+    end
+
+    # The port a bypass entry that names none relays: HTTPS, which is what a model API speaks.
+    BYPASS_DEFAULT_PORT = 443
+
+    # Second-level labels a country-code registry sells names under (`co.uk`, `com.au`, `ac.jp`,
+    # `gov.br`): `*.co.uk` is every British company, not one provider.
+    BYPASS_SHARED_SECOND_LEVEL = %w[ac co com edu go gob gov govt lg ltd me mil ne net nic nom or org plc sch]
+    # Hosting suffixes where every tenant owns a subdomain: a `*.` entry under one of them takes
+    # everyone's site out of the Sandbox. Exact hosts there are fine.
+    BYPASS_SHARED_HOSTING = %w[amazonaws.com cloudfront.net azurewebsites.net azureedge.net cloudapp.net
+      appspot.com run.app web.app firebaseapp.com herokuapp.com github.io gitlab.io pages.dev workers.dev
+      netlify.app vercel.app fly.dev onrender.com blogspot.com trycloudflare.com ngrok.io ngrok-free.app]
+
+    # Why `pattern` cannot be a bypass entry, or nil. Deliberately narrower than every other host
+    # dialect here: an EXACT host, or `*.` and a domain, each with an optional `:port`, and nothing
+    # else — no bare-domain-means-subdomains, no mid-pattern glob, no regex, no path — so a loose
+    # entry cannot quietly take a target out of capture and out of the sandbox. A `*.` domain needs
+    # two labels or more and must not be a shared suffix: a country registry's second level
+    # (`*.co.uk`, `*.com.au`) or a hosting suffix whose subdomains are other people's
+    # (`BYPASS_SHARED_HOSTING`). This is a guard against the obvious mistakes, not a public-suffix
+    # list.
+    def self.bypass_pattern_error(pattern : String) : String?
+      p = pattern.strip
+      return "a bypass host cannot be empty" if p.empty?
+      name, port = split_bypass(p)
+      if port && !(1..65_535).includes?(port)
+        return "#{p.inspect}: a port is 1 to 65535"
+      end
+      body = name.starts_with?("*.") ? name[2..] : name
+      return "#{p.inspect}: only an exact host or *.domain" if body.includes?('*')
+      unless body.matches?(/\A[A-Za-z0-9\p{L}](?:[A-Za-z0-9\p{L}-]*[A-Za-z0-9\p{L}])?(?:\.[A-Za-z0-9\p{L}](?:[A-Za-z0-9\p{L}-]*[A-Za-z0-9\p{L}])?)*\.?\z/)
+        return "#{p.inspect}: a host name and an optional :port only (no scheme, path or address brackets)"
+      end
+      name.starts_with?("*.") ? bypass_suffix_error(p, body) : nil
+    end
+
+    # Why `*.domain` is too wide a bypass entry (`bypass_pattern_error`), or nil.
+    private def self.bypass_suffix_error(entry : String, domain : String) : String?
+      labels = HostPattern.normalize(domain).split('.')
+      return "#{entry.inspect}: *. needs a domain of two labels or more" if labels.size < 2
+      d = labels.join('.')
+      if labels.size == 2 && labels[1].size == 2 && labels[0].in?(BYPASS_SHARED_SECOND_LEVEL)
+        return "#{entry.inspect}: #{d} is a registry suffix that other people's domains sit under; list exact hosts"
+      end
+      if BYPASS_SHARED_HOSTING.any? { |h| d == h || d.ends_with?(".#{h}") }
+        return "#{entry.inspect}: #{d} is shared hosting whose subdomains are other people's sites; list exact hosts"
+      end
+      nil
+    end
+
+    # `host[:port]` → {host, port or nil}. A trailing `:digits` is the port; anything else after a
+    # colon stays in the name, where `bypass_pattern_error` refuses it.
+    protected def self.split_bypass(pattern : String) : {String, Int32?}
+      if m = pattern.match(/\A(.+):(\d{1,6})\z/)
+        return {m[1], m[2].to_i}
+      end
+      {pattern, nil}
+    end
+
+    # The stored form: the host normalized (`HostPattern.normalize`), `:port` kept only when it is
+    # not the default 443.
+    def self.normalize_bypass(pattern : String) : String
+      name, port = split_bypass(pattern.strip)
+      host = name.starts_with?("*.") ? "*.#{HostPattern.normalize(name[2..])}" : HostPattern.normalize(name)
+      port && port != BYPASS_DEFAULT_PORT ? "#{host}:#{port}" : host
+    end
+
+    # The bypass list as stored, normalized.
+    def bypass_hosts : Array(String)
+      @mutex.synchronize { @bypass.dup }
+    end
+
+    # Is `host`:`port` on the bypass list: the host equal to an exact entry, or a subdomain of a
+    # `*.` one (not the domain itself), on the entry's port — 443 when it names none.
+    def bypass?(host : String, port : Int32) : Bool
+      @mutex.synchronize do
+        next false if @bypass.empty?
+        bare = HostPattern.normalize(host)
+        @bypass.any? do |entry|
+          name, entry_port = Scope.split_bypass(entry)
+          next false unless port == (entry_port || BYPASS_DEFAULT_PORT)
+          name.starts_with?("*.") ? bare.ends_with?(name[1..]) : bare == name
+        end
+      end
+    end
+
+    protected def assign_bypass(list : Array(String)) : Nil
+      @mutex.synchronize { @bypass = list }
     end
 
     protected def self.load_rules(store : Store) : Array(Rule)
@@ -298,8 +490,13 @@ module Gori
     # True when any EXCLUDE rule matches the url/host — the "always deny" gate an outbound
     # scanner (Discover) applies in every containment mode, INDEPENDENT of includes and the
     # display lens. (matches_url? requires includes; this asks only "is it carved out?".)
+    # An exclude is the operator's carve-out, so it wins under every spelling an origin might
+    # resolve (`ScopeUrl.judged`): `/app/../admin`, `/%2e%2e/admin`, `/x/..%2Fadmin`, `//admin`,
+    # `..;`, a userinfo or an explicit default port cannot walk around it.
     def excluded?(url : String, host : String) : Bool
-      !matching_exclude(url, host).nil?
+      return true unless matching_exclude(url, host).nil?
+      return false unless judged = ScopeUrl.judged(url)
+      judged.all.any? { |u| u != url && !matching_exclude(u, host).nil? }
     end
 
     # The first EXCLUDE rule that matches, or nil — `excluded?` with the rule a refusal names.
@@ -455,7 +652,109 @@ module Gori
     # exactly with the History row it would have been. Returns false when the sandbox is
     # off (nothing is ever blocked). One lock covers both the flag and the rule eval.
     def sandbox_blocks?(url : String, host : String) : Bool
-      @mutex.synchronize { @sandbox && !allowlisted_unlocked?(url, host) }
+      sandbox_blocks_request?([url], host)
+    end
+
+    # The per-request block decision over every spelling of ONE request. `spellings` are the
+    # ways the gate may write it (`Interceptor#sandbox_blocks?` adds the port-bearing one for a
+    # non-default port, so an include written for `host:8443` admits that port and no other);
+    # `port` is the port gori dials (read off the first spelling when nil). Each spelling is also
+    # judged as an origin might resolve it (`ScopeUrl.judged`).
+    #
+    # Blocked when an exclude matches ANY of those spellings. Otherwise allowed only when an
+    # include admits (`Rule#gate_admits?`) the request as sent AND as resolved — the folded or
+    # the literal resolution, so an include written with `;v=1` or `%7E` keeps matching its own
+    # spelling — AND, when the path holds a `#`, as a server that reads `#` as a path character
+    # resolves it, AND, when decoding every escape exposes dot segments the plain resolution did
+    # not see (`/api/..%2F..%2Fadmin`), as decoded. A legitimate `%2F` inside an included path
+    # exposes no dot segment and is judged as before. So a path that only LOOKS in scope
+    # (`/api/../admin` under an include for `/api/`) and one that dodges an exclude by spelling
+    # are both blocked.
+    def sandbox_blocks_request?(spellings : Array(String), host : String, port : Int32? = nil) : Bool
+      @mutex.synchronize do
+        return false unless @sandbox
+        return true if @includes.empty?
+        bare = HostPattern.normalize(host)
+        port ||= spellings.first?.try { |u| Url.authority_span(u).try { |span| Url.effective_port(u, span) } }
+        judged = spellings.map { |u| ScopeUrl.judged(u) || ScopeUrl::Judged.new(u, u, u, nil, nil, nil, nil, false) }
+        return true if judged.any? { |j| j.all.any? { |u| exclude_match_unlocked(u, host, url_down_unlocked(u), bare) } }
+        !include_admits_unlocked?(spellings, judged, host, bare, port)
+      end
+    end
+
+    # The include half of `sandbox_blocks_request?` (callers hold @mutex): every group of
+    # spellings that must be admitted has a member an include admits.
+    private def include_admits_unlocked?(spellings : Array(String), judged : Array(ScopeUrl::Judged),
+                                         host : String, bare : String, port : Int32?) : Bool
+      groups = [spellings, judged.flat_map { |j| [j.folded, j.literal] }]
+      groups << judged.flat_map { |j| [j.folded_kept, j.literal_kept].compact }
+      if judged.any?(&.decoded_exposes_dots)
+        groups << judged.compact_map(&.decoded)
+        groups << judged.compact_map(&.decoded_kept)
+      end
+      groups.all? do |urls|
+        urls.empty? && !urls.same?(spellings) ||
+          urls.any? { |u| d = url_down_unlocked(u); @includes.any?(&.gate_admits?(u, host, d, bare, port)) }
+      end
+    end
+
+    # The Sandbox's answer for a connection to `host`:`port` before any request on it exists
+    # (a CONNECT, a SOCKS5 CONNECT, a TLS tunnel about to probe its origin):
+    #
+    #   :admitted   a host rule admits the host, or a url-level include pinned to this host (and
+    #               to this port, when the rule names one — `Rule.pin_of`) does. Contacting the
+    #               origin is in scope.
+    #   :undecided  only a url-level include gori cannot tie to a host might match one of its
+    #               paths. The client may open the tunnel, but nothing is dialled until a request
+    #               on it passes the per-request gate (no ALPN probe, no blind tunnel, no h2c).
+    #   :blocked    nothing could admit any request to it: refuse before answering.
+    #
+    # The sandbox off is :admitted.
+    def connect_verdict(host : String, port : Int32) : Symbol
+      @mutex.synchronize do
+        next :admitted unless @sandbox
+        next :blocked unless host_allowlisted_unlocked?(host)
+        next :admitted if admitted_origin_unlocked?(host, port)
+        @includes.any? { |r| !r.host_type? && r.pin.nil? } ? :undecided : :blocked
+      end
+    end
+
+    # A host rule admits `host`, or an include pinned to it (and to `port`, when the pin has one).
+    private def admitted_origin_unlocked?(host : String, port : Int32) : Bool
+      bare = HostPattern.normalize(host)
+      @includes.any? do |r|
+        if pin = r.pin
+          pin[0] == bare && (pin[1].nil? || pin[1] == port)
+        else
+          r.host_type? && r.matches?("", host, "", bare)
+        end
+      end
+    end
+
+    # `connect_verdict` is :undecided.
+    def sandbox_host_undecided?(host : String, port : Int32) : Bool
+      connect_verdict(host, port) == :undecided
+    end
+
+    # May a connection to `host`:`port` be relayed BLIND — a TLS-passthrough host, a CONNECT with
+    # no MITM — when no gate will ever read a request on it? Always with the sandbox off. With it
+    # on, only when a HOST rule admits the host outright and no url-level exclude could carve
+    # something out of it (an unpinned one, or one pinned to this host and port): a blind tunnel
+    # carries every path, so a rule that admits some paths of a host, or refuses some, cannot
+    # vouch for it. `connect_verdict` :admitted alone is not enough — a pinned `https://h/api/`
+    # admits contacting `h`, not relaying `/admin` to it unread.
+    def blind_relay_allowed?(host : String, port : Int32) : Bool
+      @mutex.synchronize do
+        next true unless @sandbox
+        next false unless host_allowlisted_unlocked?(host)
+        bare = HostPattern.normalize(host)
+        next false unless @includes.any? { |r| r.host_type? && r.matches?("", host, "", bare) }
+        @excludes.none? do |r|
+          next false if r.host_type?
+          pin = r.pin
+          pin.nil? || (pin[0] == bare && (pin[1].nil? || pin[1] == port))
+        end
+      end
     end
 
     # Coarse HOST-level block for the pre-handshake gates (CONNECT, transparent SNI, reverse),
@@ -683,6 +982,63 @@ module Gori
       ok
     end
 
+    # What `sync` would change: the rules to add and to remove (as {kind, match_type, pattern}),
+    # and the flags that would move ({from, to}, nil when the document leaves one alone or it is
+    # already so). `none?` is the idempotent re-run.
+    record SyncDiff, add : Array({String, String, String}), remove : Array(Rule),
+      enabled : {Bool, Bool}? = nil, sandbox : {Bool, Bool}? = nil,
+      bypass : {Array(String), Array(String)}? = nil do
+      def none? : Bool
+        add.empty? && remove.empty? && enabled.nil? && sandbox.nil? && bypass.nil?
+      end
+    end
+
+    # The change that would make this scope exactly `rules`, with `enabled`/`sandbox` set when
+    # given. Rules are compared by their {kind, match_type, pattern} triple, so a re-run of the
+    # same document is no change at all; ids in a document are not read.
+    def sync_diff(rules : Array({String, String, String}), enabled : Bool? = nil, sandbox : Bool? = nil,
+                  bypass : Array(String)? = nil) : SyncDiff
+      current = rules_snapshot
+      wanted = rules.uniq
+      have = current.map { |r| {r.kind, r.match_type, r.pattern} }.to_set
+      add = wanted.reject { |w| have.includes?(w) }
+      remove = current.reject { |r| wanted.includes?({r.kind, r.match_type, r.pattern}) }
+      now_enabled, now_sandbox, now_bypass = @mutex.synchronize { {@enabled, @sandbox, @bypass.dup} }
+      wanted_bypass = bypass.try(&.map { |p| Scope.normalize_bypass(p) }.uniq!)
+      SyncDiff.new(add, remove,
+        enabled.try { |e| {now_enabled, e} unless e == now_enabled },
+        sandbox.try { |s| {now_sandbox, s} unless s == now_sandbox },
+        wanted_bypass.try { |b| {now_bypass, b} unless b.sort == now_bypass.sort })
+    end
+
+    # Replace the whole scope with `rules` (and the flags given) in one store transaction —
+    # see `Store#sync_scope_rules`. Every rule must already be valid (`Scope.valid?`, a member
+    # of KINDS); the caller validates the document and refuses it whole. Returns the diff that
+    # was applied, or nil when the store did not commit.
+    def sync(rules : Array({String, String, String}), enabled : Bool? = nil, sandbox : Bool? = nil,
+             bypass : Array(String)? = nil) : SyncDiff?
+      @write_mutex.synchronize do
+        diff = sync_diff(rules, enabled, sandbox, bypass)
+        return diff if diff.none?
+        settings = [] of {String, String}
+        diff.enabled.try { |(_, to)| settings << {SETTING_ENABLED, to ? "1" : "0"} }
+        diff.sandbox.try { |(_, to)| settings << {SETTING_SANDBOX, to ? "1" : "0"} }
+        diff.bypass.try { |(_, to)| settings << {SETTING_BYPASS, to.to_json} }
+        return nil unless @store.sync_scope_rules(rules.uniq, settings)
+        reload
+        diff.add.each { |(k, t, p)| ConfigLog.record(@store, "scope_add", "scope rule added — #{k} #{t} #{p.inspect}") }
+        diff.remove.each { |r| ConfigLog.record(@store, "scope_remove", "scope rule removed — #{r.kind} #{r.match_type} #{r.pattern.inspect}") }
+        diff.enabled.try { |(_, to)| ConfigLog.record(@store, "scope_lens", "scope lens turned #{to ? "on" : "off"}") }
+        diff.bypass.try do |(_, to)|
+          ConfigLog.record(@store, "scope_bypass", "bypass hosts set — #{to.empty? ? "none" : to.join(", ")}")
+        end
+        diff.sandbox.try do |(_, to)|
+          ConfigLog.record(@store, "sandbox", "sandbox turned #{to ? "ON — out-of-scope traffic is now blocked" : "off — out-of-scope traffic is no longer blocked"}")
+        end
+        diff
+      end
+    end
+
     # Returns whether the persisted enabled flag committed, exactly as `enable`/`disable`
     # below and `toggle_sandbox` above already do. It used to answer `Nil`, so its one caller
     # (`Runner#scope_toggle_lens`) had nothing to check and announced the new lens state over a
@@ -718,13 +1074,14 @@ module Gori
       # TIMER (the TUI data_version poll, headless capture's reload fiber), so doing them
       # under the hot-path lock stalled every proxied request on each tick for as long as
       # the store took to answer.
-      fresh = Scope.load_rules(@store)
-      enabled = @store.setting(SETTING_ENABLED) == "1"
-      sandbox = @store.setting(SETTING_SANDBOX) == "1"
+      # And as ONE read (`Scope.snapshot`): read one by one, a `scope sync` committing between them
+      # paired the old rules with the new sandbox flag or bypass list for a reload period.
+      fresh, enabled, sandbox, bypass = Scope.snapshot(@store)
       @mutex.synchronize do
         assign_rules(fresh)
         @enabled = enabled
         @sandbox = sandbox
+        @bypass = bypass
       end
     end
 

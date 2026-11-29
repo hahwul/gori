@@ -152,6 +152,7 @@ gori run <subcommand> [verb] [options]
 | `1` | 오류: 전송 실패, 열 수 없는 프로젝트, 적용되지 못한 변경, 또는 어떤 요청도 응답을 받지 못한 `fuzz` / `mine` / `discover` / `sequence` / `authorize` / `cache-deception` 실행(대상이 죽었거나 거부하는 것은 "결과 없음"과 다릅니다) |
 | `3` | 판정 게이트 발동: `run fuzz --fail-if-no-matches`가 완료했지만 매칭이 없음(그리고 `--stop-on` / `--stop-after-matches` 조건도 충족되지 않음), 또는 `run probe --fail-on=LEVEL`이 LEVEL 이상의 이슈를 보고함 |
 | `126` / `127` | `run shell -- CMD`가 CMD를 실행하지 못함(`126`) 또는 찾지 못함(`127`). CMD가 실행되면 CMD의 종료 코드를 그대로 돌려줍니다 |
+| `129` | SIGHUP으로 멈춘 `capture`. SIGTERM과 같은 방식으로 정리하고(상태 파일과 `--ready-file` 삭제) HUP으로 죽었을 때와 같은 상태 코드를 냅니다 |
 | `130` | SIGINT/SIGTERM으로 중단. `capture`(`--for`나 `--max`로 끝나면 `0`), `fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`, `repeater minimize`는 모아 둔 것을 먼저 내보낸 뒤 `130`으로 종료하므로, 스크립트의 `&& next-step`이 잘린 실행을 끝난 실행으로 오해하지 않습니다 |
 
 `--fail-if-no-matches` 없이 실행하면, 매칭이 없으면서 *동시에* 모든 전송이 실패한 fuzz는 `1`로 끝나므로, "결과 없음"과 "대상에 닿지도 못함"이 구분됩니다. 플래그를 주면 `3`이 우선합니다. 정지 조건이 충족된 실행은 두 규칙 모두에서 빠집니다. 시간 초과된 전송은 매칭되지 않은 오류 행으로 남으면서도 `--stop-on 'time:>=5000'`을 충족할 수 있습니다.
@@ -179,6 +180,9 @@ gori run capture --port 8070 --format json --for 5m
 | `--format=FMT` | `text`, `jsonl`(플로우마다 객체 하나, 스트리밍), 또는 `json`(배열 하나, 캡처가 멈출 때 닫힘) |
 | `--for=DURATION` | 예: `30s`, `5m`, `1h` 이후 중지 |
 | `--max=N` | 완료된 플로우 N개 이후 중지. 업그레이드된 터널은 닫힌 뒤에 셈 |
+| `--ready-file=PATH` | 리슨을 시작하면 `{"host","port","listening","ca","pid","db"}`를 PATH에 원자적으로 쓰고, 종료할 때 지움. 캡처를 띄우는 프로그램은 배너를 읽는 대신 이 파일을 기다리면 됩니다. `-p 0`은 빈 포트를 고르고, 파일에 그 포트가 적힙니다 |
+
+캡처는 SIGINT, SIGTERM, SIGHUP에서 깔끔하게 멈춥니다. 붙잡힌 요청을 풀고, 대기 중인 플로우를 닫고, 프로젝트의 캡처 상태 파일과 `--ready-file`을 지웁니다. SIGKILL 뒤에는 두 파일이 남지만 캡처 잠금은 프로세스와 함께 풀리므로, 다음 캡처는 정상으로 시작해 파일을 덮어씁니다. 오래된 ready 파일은 `pid`를 확인한 뒤에 믿으세요.
 
 ### run shell {#run-shell}
 
@@ -201,6 +205,10 @@ gori run shell --print --shell fish | source
 | `--print` | 셸을 띄우지 않고 `export` 줄을 출력 |
 | `--shell=SYNTAX` | `--print`의 문법: `sh` (Windows 외 기본값; `bash`, `zsh`도 가능), `fish`, 또는 `powershell` (`pwsh`도 가능; Windows 기본값) |
 | `--keep-no-proxy` | 물려받은 `NO_PROXY`를 지우지 않고 유지 |
+| `--client=TAG` | 프록시 변수에 `TAG`를 로그인 사용자 이름으로 넣어(`http://TAG:x@127.0.0.1:8070`) 이 셸이 보내는 모든 것에 [`client:TAG`](/ko/guide/proxy/#client-tags) 태그가 붙게 함. `A-Z a-z 0-9 . _ -`로 된 1~64자 |
+| `--format=FMT` | `--print`와 함께: `text`(export 줄, 기본값) 또는 `json` |
+
+`--print --format json`은 같은 환경을 객체 하나로 출력합니다. 클라이언트를 직접 띄우는 프로그램용입니다. `set`은 export 줄이 적용하는 순서이고 `unset`은 지우는 변수입니다. `set`에는 터미널의 원래 변수를 상속된 프록시 비밀번호까지 그대로 복사하는 `GORI_SHELL_ORIG_*` 기록이 빠져 있습니다. 이 기록은 대화형 gori 셸을 위한 것이지 프로그램이 만드는 자식 환경을 위한 것이 아닙니다. `notes`는 text 형식이 STDERR에 쓰는 경고, `not_covered`는 아래의 "다루지 못하는 것" 목록입니다. 필드: `proxy`, `proxy_address`, `client_tag`, `ca_cert`, `ca_bundle`, `set`, `unset`, `notes`, `not_covered`, `capture`.
 
 설정되는 것: `http_proxy`, `https_proxy`, `HTTP_PROXY`, `HTTPS_PROXY`는 gori를 가리키고, 로컬 대상도 캡처되도록 `NO_PROXY`/`no_proxy`는 지웁니다. `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO`, `AWS_CA_BUNDLE`, `PIP_CERT`, `CARGO_HTTP_CAINFO`, `DENO_CERT`, `NIX_SSL_CERT_FILE`는 `~/.gori/shell/` 아래 번들을 가리킵니다. 이 변수들 대부분은 도구의 신뢰 저장소에 추가하는 게 아니라 교체하기 때문에, 번들에는 터미널이 원래 신뢰하던 저장소(직접 설정한 `SSL_CERT_FILE`, 없으면 시스템 루트)와 gori 루트가 함께 들어 있습니다. 특정 도구에만 설정해 둔 CA 변수(예: `REQUESTS_CA_BUNDLE`)는 공용 번들 대신 그 파일에 gori 루트를 더한 별도 파일을 받습니다. `NODE_EXTRA_CA_CERTS`는 gori 루트를 추가하고, `NODE_USE_ENV_PROXY=1`은 Node의 프록시 지원을 켜고, `GODEBUG=x509sslcertoverrideplatform=1`은 macOS의 Go가 `SSL_CERT_FILE`을 읽게 합니다. `GORI_SHELL=1`과 `GORI_PROXY=HOST:PORT`는 프롬프트에서 쓸 수 있는 표식입니다:
 
@@ -308,7 +316,7 @@ gori run history -q 'status:5xx' --limit 100 --format json
 
 같은 규칙이 민감한 헤더를 셀렉터로 지정한 `header:` 컬럼과 모든 `cookie:` 컬럼에도 적용됩니다. 이름을 지정한 쿠키의 값은 그 행이 이미 가리고 있는 `Cookie` 헤더의 일부이기 때문입니다. `regex:`, `jsonpath:`, `position:` 컬럼은 가리지 않습니다. 이 컬럼들은 메시지의 어느 바이트에서든 자격 증명을 뽑아낼 수 있습니다. `url`과 `target`의 일부인 쿼리 스트링 속 자격 증명과 `text` 목록도 가리지 않습니다. `--format har`은 문서를 다시 재생할 수 있도록 캡처된 메시지를 온전히 담습니다.
 
-각 행에는 `source`도 실립니다. 플로우의 출처(`proxy`, `repeater`, `fuzzer`, `discover`, `import` …)이며, 출처를 기록하기 전에 캡처된 플로우는 `null`입니다. 값이 있을 때 `source_surface`(`tui` / `cli` / `mcp`)와 `source_ref`도 함께 나옵니다. text 형식은 일반 캡처 트래픽이 아닌 행에 `[repeater]` 같은 칩을 찍습니다. [`src:`](/ko/reference/query-language/#src-provenance)로 필터링하며, MCP `list_history`와 `get_flow`도 같은 키를 냅니다.
+각 행에는 `source`도 실립니다. 플로우의 출처(`proxy`, `repeater`, `fuzzer`, `discover`, `import` …)이며, 출처를 기록하기 전에 캡처된 플로우는 `null`입니다. 값이 있을 때 `source_surface`(`tui` / `cli` / `mcp`)와 `source_ref`도 함께 나옵니다. text 형식은 일반 캡처 트래픽이 아닌 행에 `[repeater]` 같은 칩을 찍습니다. [`src:`](/ko/reference/query-language/#src-provenance)로 필터링하며, 프록시 로그인으로 자신을 밝힌 클라이언트의 플로에는 `client_tag`도 실립니다(text에서는 `[client NAME]` 칩, [클라이언트 태그](/ko/guide/proxy/#client-tags), QL `client:`). MCP `list_history`와 `get_flow`도 같은 키를 냅니다.
 
 `history delete -q QL`은 쿼리에 매칭되는 플로우를 전부 삭제하며 `--yes`가 필요합니다. `--yes` 없이 실행하면 몇 개가 지워질지 출력하고 거부합니다. QL이 모르는 필드를 쓴 쿼리(`methd:`)도 거부합니다. id도 `-q`도 없으면 거부합니다. 프로젝트를 비우려면 `history clear --yes`를 쓰세요.
 
@@ -1856,6 +1864,9 @@ gori run project scope disable
 | `update <rule-id>` (`edit`) | 규칙의 `--kind` / `--type` / `--pattern` 변경. 생략한 필드는 그대로 유지. `--format json`은 `add`처럼 고친 규칙을 출력 |
 | `delete <rule-id>` (`rm`) | id로 규칙 제거 |
 | `enable` / `disable` | 스코프 필터링 적용 여부 토글. `--format json`은 `{"enabled":…}` 출력 |
+| `sync --from FILE\|-` | `--format json` 목록과 같은 모양의 문서로 스코프를 교체. `--dry-run`은 바뀔 내용만 출력하고 쓰지 않음 |
+
+`scope sync`는 규칙을 문서의 `rules`와 정확히 같게 만듭니다. 규칙은 `kind`/`type`/`pattern`으로 맞춰 보며(남는 규칙은 id를 유지하고, 문서의 `id`는 읽지 않음), 문서에 `sandbox`, `enabled`, `bypass_hosts`가 있으면 그 값으로 설정합니다. 한 트랜잭션으로 실행되므로 캡처가 중간 상태를 보는 일이 없고, 실행 중인 캡처는 2초 안에 적용합니다. 같은 문서를 다시 실행하면 아무것도 바뀌지 않습니다. `scope add`가 거부할 규칙, 목록에 없는 키, JSON 타입이 틀린 필드(`"kind": null`, `"type": 7`, 정수가 아닌 `id`)가 하나라도 있으면 문서 전체를 거부하고(종료 코드 `1`) 아무것도 바꾸지 않으므로, 더 새 gori용으로 쓴 문서가 반만 적용되지 않습니다. `bypass_hosts` 항목은 정확한 호스트나 `*.domain`이며 `:port`를 붙일 수 있습니다(없으면 443). `--format json`은 `{"changed","dry_run","added","removed","enabled","sandbox","bypass_hosts","scope"}`를 출력합니다. `enabled`/`sandbox`/`bypass_hosts`는 `{"from","to"}` 또는 `null`이고, `scope`는 쓴 뒤의 목록입니다(`--dry-run`에서는 없음). 어느 쪽이든 종료 코드는 `0`입니다.
 
 목록은 두 번째 줄도 출력합니다. 규칙이 하나라도 있으면 활성 여부와 관계없이 `Active-send gate: ON (N rules)`가 나오는데, 모든 액티브 전송(`send`, `repeater`, `fuzz`, `mine`, `discover`, MCP)이 `--allow-unscoped` 없이는 규칙상 스코프 밖인 대상을 거부하기 때문입니다. exclude 규칙은 `--allow-unscoped`에서도 `fuzz`, `mine`, `discover`를 막고, exclude 규칙만 있는 스코프에서는 모든 대상이 스코프 밖입니다(`scope add`가 그런 스코프를 만들면 경고합니다). `--format json`에서는 `active_send_gate`로, `sandbox`와 함께 실립니다. 규칙이 없으면 `gori run` 전송은 제한이 없고 MCP는 모든 전송을 거부합니다. 단, [Sandbox](#project-sandbox)가 켜져 있으면 `--allow-unscoped`와 관계없이 스코프 밖 전송을 모두 거부하며, 이 줄도 그렇게 표시합니다.
 
@@ -1875,6 +1886,8 @@ gori run project sandbox off             # 차단 중지
 | (default) / `status` | 게이트 상태 표시; `--format`은 `text` 또는 `json` |
 | `on` / `enable` | 스코프가 허용하지 않는 모든 요청 차단 |
 | `off` / `disable` | 차단 중지. 둘 다 `--format json`을 받으며 `status`처럼 `{"sandbox":…}`를 출력 |
+
+차단된 HTTP/1.1 요청은 `403 Forbidden`과 `X-Gori-Sandbox: blocked`, 그리고 URL(거부된 `CONNECT`라면 `host:port`)을 밝히고 프로젝트 스코프 밖이라고 말하는 한 줄짜리 `text/plain` 본문을 받으므로, 본문을 읽는 클라이언트는 재시도를 멈출 수 있습니다. HTTP/2에서는 전처럼 스트림을 취소합니다(`RST_STREAM`).
 
 > include 규칙이 없으면 샌드박스를 켤 때 규칙을 추가하기 전까지 **모든** 캡처 트래픽이 차단됩니다(`gori run project scope add …`). 이 명령은 경고 후 진행하므로 CI에서 컨테인먼트를 부트스트랩할 수 있습니다.
 
