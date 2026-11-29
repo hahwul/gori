@@ -1589,10 +1589,11 @@ module Gori::Tui
     # missing: it lives in its own slot (not `active_overlay`), so `apply_preedit_body` took
     # the composition for the tab body under the card.
     private def preedit_swallowed? : Bool
-      @space_menu_open || # the space menu has no text field
-        copy_as_shown? || # copy-as picker is mnemonic-only
-        send_to_shown? || # send-to picker, same
-        @goto_open        # ^G is digits-only
+      @overlay.confirm? ||  # confirmation takes input before the prompt behind it
+        @space_menu_open || # the space menu has no text field
+        copy_as_shown? ||   # copy-as picker is mnemonic-only
+        send_to_shown? ||   # send-to picker, same
+        @goto_open          # ^G is digits-only
     end
 
     private def apply_preedit(text : String) : Nil
@@ -3377,10 +3378,15 @@ module Gori::Tui
       unless layout.statusline.empty?
         Chrome.render_statusline(screen, layout.statusline, @statusline.segments, failed: @statusline.failed?)
       end
-      @palette.render(screen, layout.body) if @overlay.palette?
-      active_overlay.try(&.render(screen, layout.body)) # migrated modals (Overlay seam; gated on @overlay)
-      # The space menu + bottom prompts float over everything else (drawn last).
-      render_prompts(screen, layout)
+      # Confirmations take precedence over their underlying prompt in both keyboard
+      # dispatch and painting. The find row can share the confirmation's border row.
+      if @overlay.confirm?
+        render_prompts(screen, layout)
+        render_modal(screen, layout.body)
+      else
+        render_modal(screen, layout.body)
+        render_prompts(screen, layout)
+      end
 
       # Sync terminal hardware cursor to the focused input caret (if any view
       # called screen.cursor). This is critical for terminal IME preedit
@@ -3455,15 +3461,30 @@ module Gori::Tui
 
     SAFE_FRAME_HINT = "any key retries · 1-9 switch tab · ^D quit"
 
-    # The space menu (bottom-right popup) + the copy-as picker (centered) + the
-    # bottom-anchored input prompts, all drawn last and orthogonal to @overlay so
-    # they float over whatever's underneath (a tab body or the History detail).
+    private def render_modal(screen : Screen, body : Rect) : Nil
+      # Clear the previous layer even when the modal has become too small to draw its field.
+      if @overlay.palette?
+        screen.desired_cursor = nil
+        @palette.render(screen, body)
+      elsif overlay = active_overlay
+        screen.desired_cursor = nil
+        overlay.render(screen, body)
+      end
+    end
+
+    # The space menu, pickers and bottom input prompts float over their backdrop.
+    # A confirmation can cover an input prompt and takes the cursor in that case.
     private def render_prompts(screen : Screen, layout : Layout) : Nil
       unless @overlay.confirm?
-        @copy_picker.try(&.render(screen, layout.body)) if copy_as_shown?
-        @send_picker.try(&.render(screen, layout.body)) if send_to_shown?
+        if picker = prompt_picker
+          screen.desired_cursor = nil
+          picker.render(screen, layout.body)
+        end
         close_space_menu_moved_under
-        @space_menu.render(screen, layout.body) if @space_menu_open
+        if @space_menu_open
+          screen.desired_cursor = nil
+          @space_menu.render(screen, layout.body)
+        end
       end
       render_goto_prompt(screen, layout.status) if @goto_open
       render_search_prompt(screen, layout.status) if @search_open
