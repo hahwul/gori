@@ -37,9 +37,29 @@ module Gori
       {rules, settings}
     end
 
+    # The scope GENERATION: a counter in `settings` bumped, in the same transaction, by every
+    # write that changes the scope rules, the scope lens, the Sandbox or the bypass list. A host
+    # reads it after a `scope sync` and waits for a running capture to report it as applied
+    # (`.capture.status` / `--ready-file` `applied_generation`) instead of sleeping out the reload.
+    # Bumped by this build's writers only: a change made by an older gori reloads as before but
+    # leaves the number where it was.
+    SCOPE_GENERATION_KEY = "scope_generation"
+    # `Scope::SETTING_ENABLED`, `SETTING_SANDBOX`, `SETTING_BYPASS`, spelled here because the
+    # store loads before the Scope (spec/scope_spec.cr holds them equal).
+    SCOPE_GENERATION_SETTINGS = {"scope_enabled", "scope_sandbox", "scope_bypass_hosts"}
+    BUMP_SCOPE_GENERATION     = "INSERT INTO settings (key, value) VALUES ('#{SCOPE_GENERATION_KEY}', '1') " \
+                                "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)"
+
+    # The current scope generation (0 before any change by this build).
+    def scope_generation : Int64
+      setting(SCOPE_GENERATION_KEY).try(&.to_i64?) || 0_i64
+    end
+
     def add_scope_rule(kind : String, match_type : String, pattern : String) : Nil
       exec_task ->(c : DB::Connection) {
-        c.exec("INSERT OR IGNORE INTO scope_rules (kind, match_type, pattern) VALUES (?, ?, ?)", kind, match_type, pattern); nil
+        added = c.exec("INSERT OR IGNORE INTO scope_rules (kind, match_type, pattern) VALUES (?, ?, ?)", kind, match_type, pattern)
+        c.exec(BUMP_SCOPE_GENERATION) if added.rows_affected > 0
+        nil
       }
     end
 
@@ -56,39 +76,58 @@ module Gori
     # IGNORE turns the collision into a no-op, so nothing is poisoned and nothing unrelated is
     # lost; `changes()` inside the same transaction is what still reports it as not applied.
     def update_scope_rule(id : Int64, kind : String, match_type : String, pattern : String) : Bool
-      exec_row("UPDATE OR IGNORE scope_rules SET kind = ?, match_type = ?, pattern = ? WHERE id = ?", kind, match_type, pattern, id)
+      # The bump runs only when the UPDATE changed a row, so `changes()` (which `exec_task_row`
+      # reads after the closure) still answers for the edit itself.
+      exec_task_row ->(c : DB::Connection) {
+        changed = c.exec("UPDATE OR IGNORE scope_rules SET kind = ?, match_type = ?, pattern = ? WHERE id = ?", kind, match_type, pattern, id)
+        c.exec(BUMP_SCOPE_GENERATION) if changed.rows_affected > 0
+        nil
+      }
     end
 
     # Returns whether the write committed (false = store busy/locked/closing).
     def remove_scope_rule(id : Int64) : Bool
-      exec_ok("DELETE FROM scope_rules WHERE id = ?", id)
+      exec_task_ok ->(c : DB::Connection) {
+        c.exec(BUMP_SCOPE_GENERATION) if c.exec("DELETE FROM scope_rules WHERE id = ?", id).rows_affected > 0
+        nil
+      }
     end
 
     # Make the rule set exactly `rules` ({kind, match_type, pattern}) and set the given scope
     # settings, in ONE transaction (`gori run project scope sync`). A rule already present keeps
-    # its row and id; only the difference is written. A reader — a capture's 2 s reload, the TUI
-    # poll — sees the old set or the new one, never a scope part-way between, which matters
-    # because the Sandbox gates every captured request on it. True when it committed.
-    def sync_scope_rules(rules : Array({String, String, String}), settings : Array({String, String})) : Bool
+    # its row and id; only the difference is written. `rules` nil leaves the rules exactly as they
+    # are in the store at commit time — a peer's edit made meanwhile included — rather than
+    # rewriting them from a copy read earlier. A reader — a capture's 2 s reload, the TUI poll —
+    # sees the old scope or the new one, never one part-way between, which matters because the
+    # Sandbox gates every captured request on it. The generation moves once. True when it
+    # committed.
+    def sync_scope_rules(rules : Array({String, String, String})?, settings : Array({String, String})) : Bool
       exec_task_ok ->(c : DB::Connection) {
-        current = [] of {Int64, String, String, String}
-        c.query("SELECT id, kind, match_type, pattern FROM scope_rules") do |rs|
-          rs.each { current << {rs.read(Int64), rs.read(String), rs.read(String), rs.read(String)} }
-        end
-        wanted = rules.to_set
-        current.each do |(id, kind, type, pattern)|
-          c.exec("DELETE FROM scope_rules WHERE id = ?", id) unless wanted.includes?({kind, type, pattern})
-        end
-        have = current.map { |(_, kind, type, pattern)| {kind, type, pattern} }.to_set
-        rules.each do |rule|
-          next if have.includes?(rule)
-          c.exec("INSERT OR IGNORE INTO scope_rules (kind, match_type, pattern) VALUES (?, ?, ?)", *rule)
+        if wanted = rules
+          sync_rule_rows(c, wanted)
         end
         settings.each do |(key, value)|
           c.exec("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?", key, value, value)
         end
+        c.exec(BUMP_SCOPE_GENERATION)
         nil
       }
+    end
+
+    private def sync_rule_rows(c : DB::Connection, rules : Array({String, String, String})) : Nil
+      current = [] of {Int64, String, String, String}
+      c.query("SELECT id, kind, match_type, pattern FROM scope_rules") do |rs|
+        rs.each { current << {rs.read(Int64), rs.read(String), rs.read(String), rs.read(String)} }
+      end
+      wanted = rules.to_set
+      current.each do |(id, kind, type, pattern)|
+        c.exec("DELETE FROM scope_rules WHERE id = ?", id) unless wanted.includes?({kind, type, pattern})
+      end
+      have = current.map { |(_, kind, type, pattern)| {kind, type, pattern} }.to_set
+      rules.each do |rule|
+        next if have.includes?(rule)
+        c.exec("INSERT OR IGNORE INTO scope_rules (kind, match_type, pattern) VALUES (?, ?, ?)", *rule)
+      end
     end
   end
 end

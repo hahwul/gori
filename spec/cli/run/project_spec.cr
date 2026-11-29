@@ -373,7 +373,7 @@ describe "gori run project scope sync document" do
       "{\"rules\":[],\"bypass_hosts\":[\"*.co.uk\"]}"                      => "co.uk is a registry suffix",
       "{\"rules\":[],\"bypass_hosts\":\"api.test\"}"                       => "bypass_hosts must be an array",
       "{\"sandbox\":\"yes\",\"rules\":[]}"                                 => "sandbox must be true or false",
-      "{}"                                                                 => "rules must be an array",
+      "{}"                                                                 => "nothing to sync",
       "{\"rules\":[{\"pattern\":\"\"}]}"                                   => "rules[0]: pattern is required",
       "{\"rules\":[{\"kind\":\"Include\",\"pattern\":\"a\"}]}"             => "rules[0]: invalid kind",
       "{\"rules\":[{\"type\":\"glob\",\"pattern\":\"a\"}]}"                => "rules[0]: invalid type",
@@ -390,5 +390,31 @@ describe "gori run project scope sync document" do
     }.each do |text, reason|
       Gori::CLI::Run.parse_scope_doc(text).as(String).should contain(reason)
     end
+  end
+end
+
+describe "gori run project scope sync and bypass conflicts" do
+  # `abort` exits, so the wiring is read off the source, as for `scope update` above.
+  it "refuses a bypass entry an exclude names before anything is written, dry run or not" do
+    src = File.read(File.join(__DIR__, "..", "..", "..", "src", "gori", "cli", "run", "project.cr"))
+    body = src[src.index!("private def self.cmd_scope_sync")..]
+    src[/private def self\.scope_sync_conflict.*?\n      end/m].should contain("Scope.bypass_conflict(")
+    conflict = body.index!("scope_sync_conflict(doc, scope)")
+    conflict.should be < body.index!("scope.sync(")
+    conflict.should be < body.index!("scope.sync_diff(")
+  end
+end
+
+describe "gori run project scope sync partial documents" do
+  it "leaves out what a document leaves out, and refuses a document that names nothing" do
+    doc = Gori::CLI::Run.parse_scope_doc(%({"bypass_hosts": ["api.model.test"]})).as(Gori::CLI::Run::ScopeDoc)
+    doc.rules.should be_nil
+    doc.sandbox.should be_nil
+    doc.bypass.should eq(["api.model.test"])
+    Gori::CLI::Run.parse_scope_doc(%({"rules": []})).as(Gori::CLI::Run::ScopeDoc).rules.should eq([] of {String, String, String})
+    Gori::CLI::Run.parse_scope_doc("{}").as(String).should contain("nothing to sync")
+    Gori::CLI::Run.parse_scope_doc(%({"rules": null})).as(String).should contain("rules must be an array")
+    Gori::CLI::Run.parse_scope_doc(%({"rules": [], "generation": 4})).should be_a(Gori::CLI::Run::ScopeDoc)
+    Gori::CLI::Run.parse_scope_doc(%({"rules": [], "generation": "4"})).as(String).should contain("generation must be an integer")
   end
 end

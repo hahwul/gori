@@ -32,6 +32,7 @@ module Gori
     #             fragment is dropped, as nearly every server drops it.
     #   literal   the same path RESOLUTION with every surviving segment kept as the client spelled
     #             it — what an include written in that spelling (`/m;v=1/`, `/%7Euser/`) matches.
+    #             Its authority is folded like `folded`'s: a host is one name whatever its case.
     #   kept      `folded`/`literal` again with a `#` read as an ordinary path character, for the
     #             servers that do (a raw `#` in a request-target is invalid, so nothing legitimate
     #             depends on it); nil when the path holds no `#`.
@@ -91,14 +92,24 @@ module Gori
       path = full_decode(path) if decode
       resolved, dots = resolve_path(path, fold || decode)
       built = String.build do |io|
-        if fold || decode
-          write_folded_authority(io, url, span)
-        else
-          io.write(bytes[0, span.auth_end])
-        end
+        write_folded_authority(io, url, span)
         io << resolved << sep << query
       end
       Resolved.new(built, dots)
+    end
+
+    # `url` with only its authority folded (scheme and host lowercased, a userinfo and a default
+    # port dropped, IDN and IPv4 spellings folded) and everything after it exactly as sent, or nil
+    # when that is `url` itself. The "as sent" spelling a regex rule reads: hosts are
+    # case-insensitive, paths are not.
+    def self.fold_authority(url : String) : String?
+      return nil unless span = Url.authority_span(url)
+      bytes = url.to_slice
+      built = String.build do |io|
+        write_folded_authority(io, url, span)
+        io.write(bytes[span.auth_end, bytes.size - span.auth_end])
+      end
+      built == url ? nil : built
     end
 
     # Is there a `#` before the query (where it can change which path a `#`-literal server

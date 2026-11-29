@@ -12,6 +12,12 @@
 #
 # Override install root with GORI_INSTALL_PREFIX (default: /usr/local if
 # writable, else ~/.local). macOS keeps gori + lib/ under $PREFIX/opt/gori.
+#
+# The download is checked against the release's SHA256SUMS and the install
+# stops when it cannot be: no SHA256SUMS, no entry for the asset, or no
+# sha256sum/shasum here. GORI_INSTALL_ALLOW_UNVERIFIED=1 installs anyway, with a
+# warning, for someone who accepts an unverified binary (an old release that
+# predates SHA256SUMS, say). A checksum that does not match is always fatal.
 set -euo pipefail
 
 REPO="hahwul/gori"
@@ -244,9 +250,19 @@ fi
 
 # Integrity check against the release's SHA256SUMS, fetched over the same
 # download path — so it still works on the redirect tier, where no API digest is
-# available. Best-effort by design: releases published before SHA256SUMS existed
-# carry none, and refusing to install those would be a regression. A checksum
-# that IS present and does NOT match is always fatal.
+# available. Fails CLOSED: a release whose SHA256SUMS is missing or unreachable
+# (a release is published before its assets finish uploading, so there is a
+# window in which the binary exists and the sums do not) is not installed unless
+# GORI_INSTALL_ALLOW_UNVERIFIED=1. A checksum that IS present and does NOT match
+# is fatal either way.
+unverified() {
+  if [ "${GORI_INSTALL_ALLOW_UNVERIFIED:-}" = "1" ]; then
+    log "warning: $1 — installing UNVERIFIED because GORI_INSTALL_ALLOW_UNVERIFIED=1"
+  else
+    die "$1 — refusing to install an unverified binary. Retry in a few minutes (a new release may still be uploading), or set GORI_INSTALL_ALLOW_UNVERIFIED=1 to install anyway"
+  fi
+}
+
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | cut -d' ' -f1
@@ -263,7 +279,7 @@ if sums="$(curl -fsL "${DOWNLOAD_BASE}/${tag}/SHA256SUMS")"; then
   expected="$(printf '%s\n' "$sums" | awk -v want="$asset" \
     '{ n = $2; sub(/^\*/, "", n); if (n == want) { print $1; exit } }' || true)"
   if [ -z "$expected" ]; then
-    log "SHA256SUMS has no entry for ${asset} — skipping checksum verification"
+    unverified "SHA256SUMS for ${tag} has no entry for ${asset}"
   elif actual="$(sha256_of "${tmpdir}/${asset}")"; then
     if [ "$actual" = "$expected" ]; then
       log "sha256 verified"
@@ -271,10 +287,10 @@ if sums="$(curl -fsL "${DOWNLOAD_BASE}/${tag}/SHA256SUMS")"; then
       die "checksum mismatch for ${asset}: expected ${expected}, got ${actual} (download corrupted or tampered in transit)"
     fi
   else
-    log "no sha256sum/shasum on this system — skipping checksum verification"
+    unverified "no sha256sum or shasum on this system to check ${asset} with"
   fi
 else
-  log "no SHA256SUMS published for ${tag} — skipping checksum verification"
+  unverified "no SHA256SUMS could be fetched for ${tag}"
 fi
 
 bin_dir="${PREFIX}/bin"

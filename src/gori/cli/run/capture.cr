@@ -42,7 +42,7 @@ module Gori
           format_flag(p, [:text, :json, :jsonl], "Output: text (default) | jsonl (one object per flow, streamed) | json (one array, closed when the capture stops)") { |f| format = f }
           p.on("--for=DURATION", "Stop after DURATION (e.g. 30s, 5m, 1h)") { |v| every = parse_duration(v) }
           p.on("--max=N", "Stop after N completed flows") { |v| max = parse_count(v, "--max") }
-          p.on("--ready-file=PATH", "Once listening, write {host, port, listening, ca, pid, db} as JSON to PATH (atomically); removed on exit") do |v|
+          p.on("--ready-file=PATH", "Once listening, write {host, port, listening, ca, pid, db, applied_generation} as JSON to PATH (atomically, again when a scope reload applies a new generation); removed on exit") do |v|
             abort "gori run capture: --ready-file needs a path" if v.strip.empty?
             ready_file = File.expand_path(v, home: true)
           end

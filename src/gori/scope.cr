@@ -51,6 +51,17 @@ module Gori
       # A `string` rule that starts with `scheme://`: the Sandbox reads it as a PREFIX of the URL
       # (`gate_admits?`), not as a substring that may sit in another host's query.
       @origin_string : Bool
+      # What the Sandbox gates compare (`gate_admits?`, `gate_excludes?`): the pattern with an
+      # explicit DEFAULT port taken out of its origin (`Rule.without_default_port`), because the
+      # URL a gate judges never spells one (`Url.gate_url`, `ScopeUrl`) — so `http://h:80/` and
+      # `^https://h:443/` were rules nothing could match. The pin keeps the port, so the rule
+      # still admits that port only.
+      @gate_pattern_down : String
+      @gate_regex : Regex?
+      # An EXCLUDE regex as the gates run it: case-insensitive, the way a `string` exclude has
+      # always compared (`url_down`). A carve-out must hold against `/APP/PRIVATE` on an origin
+      # that folds case; on one that does not, blocking a differently-cased path is the safe miss.
+      @exclude_regex : Regex?
 
       def initialize(@id : Int64, @kind : String, @match_type : String, @pattern : String)
         @pin = Rule.pin_of(@match_type, @pattern)
@@ -74,6 +85,36 @@ module Gori
                      nil
                    end
                  end
+        gate_pattern = Rule.without_default_port(@match_type, @pattern)
+        @gate_pattern_down = gate_pattern.try(&.downcase) || @pattern_down
+        if @match_type == "regex"
+          @gate_regex = gate_pattern.try { |g| Regex.new(g) rescue nil } || @regex
+          @exclude_regex = (Regex.new(gate_pattern || @pattern, Regex::Options::IGNORE_CASE) rescue nil) if exclude?
+        end
+      end
+
+      # `pattern` with the scheme's default port removed from the origin it spells, or nil when
+      # it spells none or another port: `http://h:80/x` → `http://h/x`, `^https?://h:443/` →
+      # `^https?://h/` (443 is a default for one of the schemes the regex allows; the pin, which
+      # keeps 443, still holds it to that port).
+      def self.without_default_port(match_type : String, pattern : String) : String?
+        case match_type
+        when "string"
+          at = pattern.index("://") || return nil
+          return nil unless pattern[0, at].matches?(/\A[A-Za-z][A-Za-z0-9+.-]*\z/)
+          stop = pattern.index(/[\/?#]/, at + 3) || pattern.size
+          authority = pattern[(at + 3)...stop]
+          m = authority.match(/:(\d{1,5})\z/) || return nil
+          return nil unless m[1].to_i == Url.default_port(pattern[0, at].to_slice)
+          pattern[0, stop - m[0].size] + pattern[stop..]
+        when "regex"
+          m = pattern.match(REGEX_PIN) || return nil
+          port = m[2]?.try(&.to_i) || return nil
+          scheme = pattern[1...pattern.index!("://")]
+          schemes = scheme.ends_with?("s?") ? [scheme.rchop("?").rchop("s"), scheme.rchop("?")] : [scheme]
+          return nil unless schemes.any? { |sch| Url.default_port(sch.to_slice) == port }
+          pattern[0, m.begin(2) - 1] + pattern[m.end(2)..]
+        end
       end
 
       # The origin a string or regex rule is tied to, read off its own text: a `string` rule that
@@ -134,9 +175,18 @@ module Gori
       # (the substring sits in the query) on plain HTTP, the one transport whose CONNECT gate
       # (`Scope#connect_verdict`) never ran. `bare` is the dialled host, `HostPattern.normalize`d.
       # The History lens keeps `matches?`: it describes captured rows, this decides what leaves.
+      #
+      # A regex reads the URL the gate hands it, whose scheme and host `Scope` has already
+      # folded (`ScopeUrl::Judged#authority`); its path keeps its case, so a regex stays
+      # case-sensitive there by design.
       def gate_admits?(url : String, host : String, url_down : String, bare : String, port : Int32?) : Bool
-        return false unless matches?(url, host, url_down, bare)
-        return false if @origin_string && !url_down.starts_with?(@pattern_down)
+        ok = case @match_type
+             when "string"
+               @origin_string ? url_down.starts_with?(@gate_pattern_down) : url_down.includes?(@pattern_down)
+             when "regex" then regex_matches?(@gate_regex, url)
+             else              matches?(url, host, url_down, bare)
+             end
+        return false unless ok
         if pin = @pin
           return false unless pin[0] == bare && (pin[1].nil? || pin[1] == port)
         end
@@ -145,6 +195,26 @@ module Gori
 
       def exclude? : Bool
         @kind == "exclude"
+      end
+
+      # Does this EXCLUDE carve `url` out, as the Sandbox and the active-send gates judge it?
+      # `matches?`, with a default port in the rule's origin not standing in the way and a
+      # regex compared case-insensitively (`@exclude_regex`), like a string exclude.
+      def gate_excludes?(url : String, host : String, url_down : String, bare : String?) : Bool
+        case @match_type
+        when "string" then url_down.includes?(@gate_pattern_down) || url_down.includes?(@pattern_down)
+        when "regex"  then regex_matches?(@exclude_regex, url)
+        else               matches?(url, host, url_down, bare)
+        end
+      end
+
+      # `regex` against `url`, scrubbed; an exclude that cannot finish counts as matching and an
+      # include that cannot does not (see `matches?`).
+      private def regex_matches?(regex : Regex?, url : String) : Bool
+        return false unless regex
+        regex.matches?(url.scrub)
+      rescue
+        exclude?
       end
 
       def host_type? : Bool
@@ -250,6 +320,7 @@ module Gori
     @url_excludes : Bool
 
     @bypass = [] of String
+    @generation = 0_i64
 
     def initialize(@store : Store, @rules : Array(Rule), @enabled : Bool, @sandbox : Bool = false)
       @includes = @rules.select(&.include?)
@@ -287,19 +358,28 @@ module Gori
     end
 
     def self.load(store : Store) : Scope
-      rules, enabled, sandbox, bypass = snapshot(store)
+      rules, enabled, sandbox, bypass, generation = snapshot(store)
       scope = new(store, rules, enabled, sandbox)
-      scope.assign_bypass(bypass)
+      scope.assign_bypass(bypass, generation)
       scope
     end
 
-    SNAPSHOT_KEYS = [SETTING_ENABLED, SETTING_SANDBOX, SETTING_BYPASS]
+    SNAPSHOT_KEYS = [SETTING_ENABLED, SETTING_SANDBOX, SETTING_BYPASS, Store::SCOPE_GENERATION_KEY]
 
-    # Rules, lens flag, sandbox flag and bypass list from ONE store read (`Store#scope_snapshot`).
-    protected def self.snapshot(store : Store) : {Array(Rule), Bool, Bool, Array(String)}
+    # Rules, lens flag, sandbox flag, bypass list and scope generation (`Store#scope_generation`)
+    # from ONE store read (`Store#scope_snapshot`), so the generation a reload reports is the one
+    # the rules it installed were written under.
+    protected def self.snapshot(store : Store) : {Array(Rule), Bool, Bool, Array(String), Int64}
       rows, settings = store.scope_snapshot(SNAPSHOT_KEYS)
       rules = rows.map { |(id, kind, match_type, pattern)| Rule.new(id, kind, match_type, pattern) }
-      {rules, settings[SETTING_ENABLED]? == "1", settings[SETTING_SANDBOX]? == "1", parse_bypass(settings[SETTING_BYPASS]?)}
+      {rules, settings[SETTING_ENABLED]? == "1", settings[SETTING_SANDBOX]? == "1", parse_bypass(settings[SETTING_BYPASS]?),
+       settings[Store::SCOPE_GENERATION_KEY]?.try(&.to_i64?) || 0_i64}
+    end
+
+    # The scope generation this instance last loaded (`Store::SCOPE_GENERATION_KEY`): what a
+    # running capture reports as `applied_generation` once its reload has installed it.
+    def generation : Int64
+      @mutex.synchronize { @generation }
     end
 
     # The stored bypass list, every entry re-validated: a row a peer or a hand edit wrote that
@@ -388,21 +468,69 @@ module Gori
     end
 
     # Is `host`:`port` on the bypass list: the host equal to an exact entry, or a subdomain of a
-    # `*.` one (not the domain itself), on the entry's port — 443 when it names none.
+    # `*.` one (not the domain itself), on the entry's port — 443 when it names none. Never for a
+    # host an exclude names (a host exclude, or a url-level exclude pinned to this host and port):
+    # a bypass is an authorization to relay unread, and it does not override the operator's
+    # explicit carve-out. `scope sync` refuses that combination; this holds for a list set
+    # before it did.
     def bypass?(host : String, port : Int32) : Bool
       @mutex.synchronize do
         next false if @bypass.empty?
         bare = HostPattern.normalize(host)
-        @bypass.any? do |entry|
+        listed = @bypass.any? do |entry|
           name, entry_port = Scope.split_bypass(entry)
           next false unless port == (entry_port || BYPASS_DEFAULT_PORT)
           name.starts_with?("*.") ? bare.ends_with?(name[1..]) : bare == name
         end
+        listed && !@excludes.any? { |r| Scope.exclude_names_host?(r, host, bare, port) }
       end
     end
 
-    protected def assign_bypass(list : Array(String)) : Nil
-      @mutex.synchronize { @bypass = list }
+    # Does exclude `rule` name `host`:`port` outright: a host exclude that matches it, or a
+    # url-level exclude pinned to it (and to that port, when the pin has one)?
+    protected def self.exclude_names_host?(rule : Rule, host : String, bare : String, port : Int32) : Bool
+      if rule.host_type?
+        rule.matches?("", host, "", bare)
+      elsif pin = rule.pin
+        pin[0] == bare && (pin[1].nil? || pin[1] == port)
+      else
+        false
+      end
+    end
+
+    # Why the bypass list `bypass` (normalized entries) cannot stand beside the rules `rules`, or
+    # nil: an exclude that names a host an entry would relay (`exclude_names_host?`), or one under
+    # a `*.` entry. `scope sync` refuses such a document whole, naming both.
+    def self.bypass_conflict(rules : Array({String, String, String}), bypass : Array(String)) : String?
+      excludes = rules.select { |(kind, _, _)| kind == "exclude" }.map { |(k, t, p)| Rule.new(0_i64, k, t, p) }
+      bypass.each do |entry|
+        name, entry_port = split_bypass(entry)
+        port = entry_port || BYPASS_DEFAULT_PORT
+        hit = excludes.find do |r|
+          if name.starts_with?("*.")
+            domain = name[2..]
+            probe = "gori-bypass-probe.#{domain}"
+            under = ->(h : String) { h == domain || h.ends_with?(".#{domain}") }
+            exclude_names_host?(r, probe, probe, port) ||
+              (r.host_type? && under.call(HostPattern.bare(r.pattern.downcase))) ||
+              (!r.host_type? && (pin = r.pin) && under.call(pin[0]) && (pin[1].nil? || pin[1] == port))
+          else
+            exclude_names_host?(r, name, name, port)
+          end
+        end
+        if r = hit
+          return "bypass_hosts entry #{entry.inspect} would relay what exclude #{r.match_type} #{r.pattern.inspect} " \
+                 "carves out; remove one of them"
+        end
+      end
+      nil
+    end
+
+    protected def assign_bypass(list : Array(String), generation : Int64 = 0_i64) : Nil
+      @mutex.synchronize do
+        @bypass = list
+        @generation = generation
+      end
     end
 
     protected def self.load_rules(store : Store) : Array(Rule)
@@ -509,7 +637,7 @@ module Gori
         # the single-threaded scheduler (no -Dpreview_mt) nothing else can run inside it.
         url_down = url_down_unlocked(url)
         bare = HostPattern.normalize(host)
-        exclude_match_unlocked(url, host, url_down, bare)
+        exclude_match_unlocked(url, host, url_down, bare, gate: true)
       end
     end
 
@@ -528,14 +656,22 @@ module Gori
     #
     # The second url is built only when a url-level exclude exists, no exclude matched as
     # spelled, and the url is not already canonical, which is the ordinary case.
-    private def exclude_match_unlocked(url : String, host : String, url_down : String, bare : String) : Rule?
-      if rule = @excludes.find(&.matches?(url, host, url_down, bare))
+    #
+    # `gate: true` is the containment gates' reading (the Sandbox, `excluded?` for the active
+    # sends and Discover): `Rule#gate_excludes?`, so a regex exclude compares case-insensitively
+    # and a default port in the rule's origin does not stand in the way. `gate: false` is the
+    # live display lens (`in_scope_url?` and friends), which must keep agreeing with the SQL
+    # History lens row for row.
+    private def exclude_match_unlocked(url : String, host : String, url_down : String, bare : String,
+                                       gate : Bool = false) : Rule?
+      excludes = ->(r : Rule, u : String, d : String) { gate ? r.gate_excludes?(u, host, d, bare) : r.matches?(u, host, d, bare) }
+      if rule = @excludes.find { |r| excludes.call(r, url, url_down) }
         return rule
       end
       return nil unless @url_excludes
       return nil unless canonical = Scope.canonical_url(url)
       canonical_down = url_down_unlocked(canonical)
-      @excludes.find { |r| !r.host_type? && r.matches?(canonical, host, canonical_down, bare) }
+      @excludes.find { |r| !r.host_type? && excludes.call(r, canonical, canonical_down) }
     end
 
     # `url` in canonical form, or nil when it already is: the scheme lowercased, a userinfo
@@ -677,7 +813,7 @@ module Gori
         bare = HostPattern.normalize(host)
         port ||= spellings.first?.try { |u| Url.authority_span(u).try { |span| Url.effective_port(u, span) } }
         judged = spellings.map { |u| ScopeUrl.judged(u) || ScopeUrl::Judged.new(u, u, u, nil, nil, nil, nil, false) }
-        return true if judged.any? { |j| j.all.any? { |u| exclude_match_unlocked(u, host, url_down_unlocked(u), bare) } }
+        return true if judged.any? { |j| j.all.any? { |u| exclude_match_unlocked(u, host, url_down_unlocked(u), bare, gate: true) } }
         !include_admits_unlocked?(spellings, judged, host, bare, port)
       end
     end
@@ -686,14 +822,17 @@ module Gori
     # spellings that must be admitted has a member an include admits.
     private def include_admits_unlocked?(spellings : Array(String), judged : Array(ScopeUrl::Judged),
                                          host : String, bare : String, port : Int32?) : Bool
-      groups = [spellings, judged.flat_map { |j| [j.folded, j.literal] }]
+      # As sent, with the authority folded beside it (`ScopeUrl.fold_authority`), so a pinned
+      # regex include reads `http://SHOP.test/app` as the `shop.test` it is.
+      sent = spellings + spellings.compact_map { |u| ScopeUrl.fold_authority(u) }
+      groups = [sent, judged.flat_map { |j| [j.folded, j.literal] }]
       groups << judged.flat_map { |j| [j.folded_kept, j.literal_kept].compact }
       if judged.any?(&.decoded_exposes_dots)
         groups << judged.compact_map(&.decoded)
         groups << judged.compact_map(&.decoded_kept)
       end
       groups.all? do |urls|
-        urls.empty? && !urls.same?(spellings) ||
+        urls.empty? && !urls.same?(sent) ||
           urls.any? { |u| d = url_down_unlocked(u); @includes.any?(&.gate_admits?(u, host, d, bare, port)) }
       end
     end
@@ -996,13 +1135,15 @@ module Gori
     # The change that would make this scope exactly `rules`, with `enabled`/`sandbox` set when
     # given. Rules are compared by their {kind, match_type, pattern} triple, so a re-run of the
     # same document is no change at all; ids in a document are not read.
-    def sync_diff(rules : Array({String, String, String}), enabled : Bool? = nil, sandbox : Bool? = nil,
+    #
+    # `rules` nil leaves the rules alone (no add, no remove), the way a nil flag leaves its flag.
+    def sync_diff(rules : Array({String, String, String})?, enabled : Bool? = nil, sandbox : Bool? = nil,
                   bypass : Array(String)? = nil) : SyncDiff
       current = rules_snapshot
-      wanted = rules.uniq
+      wanted = rules.try(&.uniq)
       have = current.map { |r| {r.kind, r.match_type, r.pattern} }.to_set
-      add = wanted.reject { |w| have.includes?(w) }
-      remove = current.reject { |r| wanted.includes?({r.kind, r.match_type, r.pattern}) }
+      add = wanted ? wanted.reject { |w| have.includes?(w) } : [] of {String, String, String}
+      remove = wanted ? current.reject { |r| wanted.includes?({r.kind, r.match_type, r.pattern}) } : [] of Rule
       now_enabled, now_sandbox, now_bypass = @mutex.synchronize { {@enabled, @sandbox, @bypass.dup} }
       wanted_bypass = bypass.try(&.map { |p| Scope.normalize_bypass(p) }.uniq!)
       SyncDiff.new(add, remove,
@@ -1015,7 +1156,7 @@ module Gori
     # see `Store#sync_scope_rules`. Every rule must already be valid (`Scope.valid?`, a member
     # of KINDS); the caller validates the document and refuses it whole. Returns the diff that
     # was applied, or nil when the store did not commit.
-    def sync(rules : Array({String, String, String}), enabled : Bool? = nil, sandbox : Bool? = nil,
+    def sync(rules : Array({String, String, String})?, enabled : Bool? = nil, sandbox : Bool? = nil,
              bypass : Array(String)? = nil) : SyncDiff?
       @write_mutex.synchronize do
         diff = sync_diff(rules, enabled, sandbox, bypass)
@@ -1024,7 +1165,7 @@ module Gori
         diff.enabled.try { |(_, to)| settings << {SETTING_ENABLED, to ? "1" : "0"} }
         diff.sandbox.try { |(_, to)| settings << {SETTING_SANDBOX, to ? "1" : "0"} }
         diff.bypass.try { |(_, to)| settings << {SETTING_BYPASS, to.to_json} }
-        return nil unless @store.sync_scope_rules(rules.uniq, settings)
+        return nil unless @store.sync_scope_rules(rules.try(&.uniq), settings)
         reload
         diff.add.each { |(k, t, p)| ConfigLog.record(@store, "scope_add", "scope rule added — #{k} #{t} #{p.inspect}") }
         diff.remove.each { |r| ConfigLog.record(@store, "scope_remove", "scope rule removed — #{r.kind} #{r.match_type} #{r.pattern.inspect}") }
@@ -1076,12 +1217,13 @@ module Gori
       # the store took to answer.
       # And as ONE read (`Scope.snapshot`): read one by one, a `scope sync` committing between them
       # paired the old rules with the new sandbox flag or bypass list for a reload period.
-      fresh, enabled, sandbox, bypass = Scope.snapshot(@store)
+      fresh, enabled, sandbox, bypass, generation = Scope.snapshot(@store)
       @mutex.synchronize do
         assign_rules(fresh)
         @enabled = enabled
         @sandbox = sandbox
         @bypass = bypass
+        @generation = generation
       end
     end
 
@@ -1236,9 +1378,13 @@ module Gori
     # from the HOST side too, by a non-ASCII character whose Unicode lowercase IS ASCII (U+212A
     # KELVIN SIGN folds to `k`) sitting in a column an ASCII pattern reads. Deciding that per
     # ROW means the UDF on every row of every reload, for a host no DNS resolver would answer.
+    #
+    # An IPv4 ADDRESS pattern goes through the UDF too: the live gate folds every spelling of an
+    # address (`IpFold`: `2130706433`, `[::ffff:127.0.0.1]`), and the host column keeps the one
+    # the client sent, which a native `=` on the quad would not find.
     def self.sql_native_host?(pattern : String) : Bool
       pattern.ascii_only? && !pattern.includes?('{') && !pattern.includes?('}') &&
-        HostPattern.bare(pattern) == pattern
+        HostPattern.bare(pattern) == pattern && !pattern.matches?(/\A\d{1,3}(?:\.\d{1,3}){3}\z/)
     end
 
     # The pattern with its :PORT stripped AND surrounding brackets peeled, for the

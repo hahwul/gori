@@ -102,6 +102,25 @@ describe "HTTP/1 Sandbox: the Host header" do
   end
 end
 
+describe "HTTP/1 Sandbox: naming a Host-header refusal" do
+  it "names the Host header that was out of scope, not the in-scope URL it rode on" do
+    heads = [] of String
+    origin = start_recording_origin(heads)
+    with_sandbox_proxy([{"include", "host", "127.0.0.1"}]) do |proxy|
+      reply = exchange(proxy.port, "GET http://127.0.0.1:#{origin}/x HTTP/1.1\r\nHost: other.test\r\nConnection: close\r\n\r\n")
+      reply.should start_with("HTTP/1.1 403")
+      reply.should contain("gori sandbox: the Host header other.test (on a request to http://127.0.0.1:#{origin}/x) is outside")
+      heads.should be_empty
+    end
+  end
+
+  it "keeps the echo printable" do
+    body = Gori::Proxy::ClientConn.sandbox_block_body("http://a.test/", host_header: "evil\e[31m.test")
+    body.should_not contain('\e')
+    body.should contain("the Host header evil[31m.test")
+  end
+end
+
 describe "HTTP/1 Sandbox: an origin string include" do
   it "does not admit another host whose query carries the include's text" do
     heads = [] of String

@@ -180,7 +180,7 @@ gori run capture --port 8070 --format json --for 5m
 | `--format=FMT` | `text`, `jsonl`(플로우마다 객체 하나, 스트리밍), 또는 `json`(배열 하나, 캡처가 멈출 때 닫힘) |
 | `--for=DURATION` | 예: `30s`, `5m`, `1h` 이후 중지 |
 | `--max=N` | 완료된 플로우 N개 이후 중지. 업그레이드된 터널은 닫힌 뒤에 셈 |
-| `--ready-file=PATH` | 리슨을 시작하면 `{"host","port","listening","ca","pid","db"}`를 PATH에 원자적으로 쓰고, 종료할 때 지움. 캡처를 띄우는 프로그램은 배너를 읽는 대신 이 파일을 기다리면 됩니다. `-p 0`은 빈 포트를 고르고, 파일에 그 포트가 적힙니다 |
+| `--ready-file=PATH` | 리슨을 시작하면 `{"host","port","listening","ca","pid","db","applied_generation"}`를 PATH에 원자적으로 쓰고, 종료할 때 지움. 캡처를 띄우는 프로그램은 배너를 읽는 대신 이 파일을 기다리면 됩니다. `-p 0`은 빈 포트를 고르고, 파일에 그 포트가 적힙니다 |
 
 캡처는 SIGINT, SIGTERM, SIGHUP에서 깔끔하게 멈춥니다. 붙잡힌 요청을 풀고, 대기 중인 플로우를 닫고, 프로젝트의 캡처 상태 파일과 `--ready-file`을 지웁니다. SIGKILL 뒤에는 두 파일이 남지만 캡처 잠금은 프로세스와 함께 풀리므로, 다음 캡처는 정상으로 시작해 파일을 덮어씁니다. 오래된 ready 파일은 `pid`를 확인한 뒤에 믿으세요.
 
@@ -1866,7 +1866,7 @@ gori run project scope disable
 | `enable` / `disable` | 스코프 필터링 적용 여부 토글. `--format json`은 `{"enabled":…}` 출력 |
 | `sync --from FILE\|-` | `--format json` 목록과 같은 모양의 문서로 스코프를 교체. `--dry-run`은 바뀔 내용만 출력하고 쓰지 않음 |
 
-`scope sync`는 규칙을 문서의 `rules`와 정확히 같게 만듭니다. 규칙은 `kind`/`type`/`pattern`으로 맞춰 보며(남는 규칙은 id를 유지하고, 문서의 `id`는 읽지 않음), 문서에 `sandbox`, `enabled`, `bypass_hosts`가 있으면 그 값으로 설정합니다. 한 트랜잭션으로 실행되므로 캡처가 중간 상태를 보는 일이 없고, 실행 중인 캡처는 2초 안에 적용합니다. 같은 문서를 다시 실행하면 아무것도 바뀌지 않습니다. `scope add`가 거부할 규칙, 목록에 없는 키, JSON 타입이 틀린 필드(`"kind": null`, `"type": 7`, 정수가 아닌 `id`)가 하나라도 있으면 문서 전체를 거부하고(종료 코드 `1`) 아무것도 바꾸지 않으므로, 더 새 gori용으로 쓴 문서가 반만 적용되지 않습니다. `bypass_hosts` 항목은 정확한 호스트나 `*.domain`이며 `:port`를 붙일 수 있습니다(없으면 443). `--format json`은 `{"changed","dry_run","added","removed","enabled","sandbox","bypass_hosts","scope"}`를 출력합니다. `enabled`/`sandbox`/`bypass_hosts`는 `{"from","to"}` 또는 `null`이고, `scope`는 쓴 뒤의 목록입니다(`--dry-run`에서는 없음). 어느 쪽이든 종료 코드는 `0`입니다.
+`scope sync`는 문서에 있는 섹션을 정확히 그렇게 만들고, 빠진 섹션은 그대로 둡니다. 섹션은 `rules`(`kind`/`type`/`pattern`으로 맞춰 보며 남는 규칙은 id를 유지하고 문서의 `id`는 읽지 않음, `"rules": []`는 규칙을 지움), `sandbox`, `enabled`, `bypass_hosts`입니다. 하나도 없는 문서는 거부합니다. `rules`를 빼면 동기화가 커밋되는 순간 저장소에 있는 규칙을 그대로 두므로, `bypass_hosts`만 관리하는 스크립트가 그 사이 누가 더한 규칙을 덮어쓰지 않습니다. 한 트랜잭션으로 실행되므로 캡처가 중간 상태를 보는 일이 없고, 실행 중인 캡처는 2초 안에 적용합니다. 같은 문서를 다시 실행하면 아무것도 바뀌지 않습니다. `scope add`가 거부할 규칙, 목록에 없는 키, JSON 타입이 틀린 필드(`"kind": null`, `"type": 7`, 정수가 아닌 `id`나 `generation`), exclude가 가리키는 우회 항목이 하나라도 있으면 문서 전체를 거부하고(종료 코드 `1`) 아무것도 바꾸지 않으므로, 더 새 gori용으로 쓴 문서가 반만 적용되지 않습니다. `bypass_hosts` 항목은 정확한 호스트나 `*.domain`이며 `:port`를 붙일 수 있습니다(없으면 443). `--format json`은 `{"changed","dry_run","added","removed","enabled","sandbox","bypass_hosts","generation","scope"}`를 출력합니다. `enabled`/`sandbox`/`bypass_hosts`는 `{"from","to"}` 또는 `null`, `generation`은 쓴 뒤의 스코프 generation, `scope`는 쓴 뒤의 목록입니다(`--dry-run`에서는 없음). 스코프 규칙, 렌즈, 샌드박스, 우회 목록이 바뀔 때마다 generation이 1씩 오르며, 실행 중인 `capture`는 적용 중인 값을 `--ready-file`과 `.capture.status`의 `applied_generation`으로 알려 줍니다. 어느 쪽이든 종료 코드는 `0`입니다.
 
 목록은 두 번째 줄도 출력합니다. 규칙이 하나라도 있으면 활성 여부와 관계없이 `Active-send gate: ON (N rules)`가 나오는데, 모든 액티브 전송(`send`, `repeater`, `fuzz`, `mine`, `discover`, MCP)이 `--allow-unscoped` 없이는 규칙상 스코프 밖인 대상을 거부하기 때문입니다. exclude 규칙은 `--allow-unscoped`에서도 `fuzz`, `mine`, `discover`를 막고, exclude 규칙만 있는 스코프에서는 모든 대상이 스코프 밖입니다(`scope add`가 그런 스코프를 만들면 경고합니다). `--format json`에서는 `active_send_gate`로, `sandbox`와 함께 실립니다. 규칙이 없으면 `gori run` 전송은 제한이 없고 MCP는 모든 전송을 거부합니다. 단, [Sandbox](#project-sandbox)가 켜져 있으면 `--allow-unscoped`와 관계없이 스코프 밖 전송을 모두 거부하며, 이 줄도 그렇게 표시합니다.
 

@@ -1519,3 +1519,134 @@ describe "Sandbox: what an include and an exclude cover" do
     end
   end
 end
+
+describe "Sandbox: case and default ports in url-level rules" do
+  it "reads a pinned regex include against the host in lowercase, keeping the path's case" do
+    with_store do |store|
+      _, ic = sandbox_scope(store, [{"include", "regex", "^https?://shop\\.acme\\.test/app(?:[/?#]|$)"}])
+      ic.sandbox_blocks?("http", "SHOP.acme.test", "/app/x", 8080).should be_false
+      ic.sandbox_blocks?("http", "SHOP.acme.test", "http://SHOP.acme.test:8080/app/x", 8080).should be_false
+      ic.sandbox_blocks?("https", "Shop.Acme.Test.", "/app", 443).should be_false
+      ic.sandbox_blocks?("http", "shop.acme.test", "/APP/x", 80).should be_true # a regex is case-sensitive on the path
+    end
+  end
+
+  it "holds a regex exclude against every letter case of its path, as a string exclude does" do
+    with_store do |store|
+      scope, ic = sandbox_scope(store, [{"include", "host", "shop.acme.test"},
+                                        {"exclude", "regex", "^https?://shop\\.acme\\.test/app/private(?:[/?#;]|$)"},
+                                        {"exclude", "string", "https://shop.acme.test/Billing"}])
+      ic.sandbox_blocks?("http", "shop.acme.test", "/APP/PRIVATE/x", 80).should be_true
+      ic.sandbox_blocks?("http", "SHOP.acme.test", "/App/Private", 80).should be_true
+      ic.sandbox_blocks?("https", "shop.acme.test", "/billing/x", 443).should be_true
+      ic.sandbox_blocks?("http", "shop.acme.test", "/app/public", 80).should be_false
+      scope.excluded?("http://shop.acme.test/APP/PRIVATE", "shop.acme.test").should be_true
+    end
+  end
+
+  it "reads an explicit default port in an include's origin as the default" do
+    with_store do |store|
+      scope, ic = sandbox_scope(store, [{"include", "string", "http://dflt.test:80/"},
+                                        {"include", "regex", "^https://rx\\.test:443/"}])
+      ic.sandbox_blocks?("http", "dflt.test", "/", 80).should be_false
+      ic.sandbox_blocks?("http", "dflt.test", "http://dflt.test/x", 80).should be_false
+      ic.sandbox_blocks?("http", "dflt.test", "/", 8080).should be_true # the pin still names port 80
+      ic.sandbox_blocks?("https", "rx.test", "/y", 443).should be_false
+      ic.sandbox_blocks?("https", "rx.test", "/y", 8443).should be_true
+      scope.connect_verdict("rx.test", 443).should eq(:admitted)
+    end
+  end
+
+  it "folds a default port out of a rule's origin, and only a default one" do
+    Gori::Scope::Rule.without_default_port("string", "http://h.test:80/x").should eq("http://h.test/x")
+    Gori::Scope::Rule.without_default_port("string", "https://h.test:443").should eq("https://h.test")
+    Gori::Scope::Rule.without_default_port("string", "http://h.test:443/").should be_nil
+    Gori::Scope::Rule.without_default_port("string", "/api:80/").should be_nil
+    Gori::Scope::Rule.without_default_port("regex", "^https?://h\\.test:443/").should eq("^https?://h\\.test/")
+    Gori::Scope::Rule.without_default_port("regex", "^http://h\\.test:8080/").should be_nil
+  end
+
+  it "lets the History lens find every spelling of an address an IPv4 host rule names" do
+    with_store do |store|
+      flows = [{"127.0.0.1", "/a"}, {"2130706433", "/b"}, {"[::ffff:127.0.0.1]", "/c"}, {"127.0.0.2", "/d"}]
+      flows.each { |(h, t)| capture(store, h, t) }
+      scope = Gori::Scope.load(store)
+      scope.add("include", "host", "127.0.0.1")
+      scope.enable
+      sql = store.search(scope.filter, 50).map(&.host).sort!
+      mem = flows.select { |(h, t)| scope.in_scope_url?(url_of("http", h, t), h) }.map(&.[0]).sort!
+      sql.should eq(mem)
+      sql.should eq(["127.0.0.1", "2130706433", "[::ffff:127.0.0.1]"])
+    end
+  end
+end
+
+describe "Bypass hosts and excludes" do
+  it "never bypasses a host an exclude names, even on a list set before that was refused" do
+    with_store do |store|
+      scope = Gori::Scope.load(store)
+      scope.add("exclude", "host", "localhost").should be_true
+      scope.add("exclude", "string", "https://pinned.model.test/v1/files").should be_true
+      store.set_setting(Gori::Scope::SETTING_BYPASS, %(["localhost:47900", "pinned.model.test", "api.model.test"])).should be_true
+      scope.reload
+      scope.bypass?("localhost", 47900).should be_false
+      scope.bypass?("pinned.model.test", 443).should be_false
+      scope.bypass?("api.model.test", 443).should be_true
+    end
+  end
+
+  it "names the entry and the exclude that cannot stand together" do
+    rules = [{"exclude", "host", "localhost"}, {"include", "host", "target.test"}]
+    Gori::Scope.bypass_conflict(rules, ["localhost:47900"]).not_nil!.should contain(%("localhost:47900"))
+    Gori::Scope.bypass_conflict(rules, ["localhost:47900"]).not_nil!.should contain(%(exclude host "localhost"))
+    Gori::Scope.bypass_conflict([{"exclude", "host", "secret.model.test"}], ["*.model.test"]).should_not be_nil
+    Gori::Scope.bypass_conflict([{"exclude", "host", "model.test"}], ["api.model.test"]).should_not be_nil # a host rule covers subdomains
+    Gori::Scope.bypass_conflict([{"exclude", "regex", "^https://api\\.model\\.test/v1/files"}], ["api.model.test"]).should_not be_nil
+    Gori::Scope.bypass_conflict([{"exclude", "string", "/admin"}], ["api.model.test"]).should be_nil # a path exclude names no host
+    Gori::Scope.bypass_conflict([{"exclude", "host", "other.test"}], ["*.model.test", "api.x.test"]).should be_nil
+  end
+end
+
+describe "Scope generation" do
+  it "moves on every change to the rules, the lens, the Sandbox or the bypass list, and on nothing else" do
+    Gori::Store::SCOPE_GENERATION_SETTINGS.should eq({Gori::Scope::SETTING_ENABLED, Gori::Scope::SETTING_SANDBOX,
+                                                      Gori::Scope::SETTING_BYPASS})
+    with_store do |store|
+      scope = Gori::Scope.load(store)
+      g = -> { store.scope_generation }
+      start = g.call
+      scope.add("include", "host", "a.test").should be_true
+      after_add = g.call
+      after_add.should be > start
+      scope.add("include", "host", "a.test") # a duplicate changes nothing
+      g.call.should eq(after_add)
+      id = scope.rules.first.id
+      scope.update(id, "include", "host", "b.test").should be_true
+      g.call.should be > after_add
+      before_flags = g.call
+      scope.enable_sandbox
+      g.call.should be > before_flags
+      store.set_setting("unrelated_key", "1")
+      moved = g.call
+      scope.sync(nil, bypass: ["api.model.test"]).not_nil!
+      g.call.should eq(moved + 1)
+      scope.sync(nil, bypass: ["api.model.test"]).not_nil!.none?.should be_true # nothing to change: no bump
+      g.call.should eq(moved + 1)
+      scope.remove(id).should be_true
+      g.call.should eq(moved + 2)
+      Gori::Scope.load(store).generation.should eq(moved + 2)
+    end
+  end
+
+  it "leaves the rules alone, a peer's new rule included, when a sync names no rules" do
+    with_store do |store|
+      mine = Gori::Scope.load(store)
+      mine.add("include", "host", "a.test").should be_true
+      Gori::Scope.load(store).add("exclude", "host", "peer.a.test").should be_true # after `mine` loaded
+      mine.sync(nil, sandbox: true, bypass: ["api.model.test"]).not_nil!
+      Gori::Scope.load(store).rules.map(&.pattern).sort!.should eq(["a.test", "peer.a.test"])
+      mine.sync([] of {String, String, String}).not_nil!.remove.size.should be > 0 # present and empty clears
+      Gori::Scope.load(store).rules.should be_empty
+    end
+  end
+end

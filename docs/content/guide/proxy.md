@@ -29,7 +29,7 @@ Each flow records the full request and response: start line, headers, and body. 
 
 When several programs share one capture, each can name itself with the username of a proxy login: `HTTPS_PROXY=http://agent-1:x@127.0.0.1:8070`. Every flow that client sends is stored with the tag `agent-1`, whether it is an absolute-form HTTP request or anything inside its `CONNECT` tunnel (HTTP/1.1, HTTP/2, a WebSocket). Filter on it with [`client:agent-1`](/reference/query-language/#client-tag). It shows in the flow detail strip, in `gori run history` (`[client agent-1]`, and `client_tag` under `--format json`), in `gori run capture` jsonl, in MCP `list_history` and `get_flow`, and as `_goriClientTag` in a HAR export. History has no column for it.
 
-gori asks for no password and checks none. The password half of the login is never read, stored or logged, and the `Proxy-Authorization` header that carries a Basic login is removed before the request is forwarded or recorded, since it is addressed to gori and not to the origin. A tag is 1 to 64 characters of `A-Z a-z 0-9 . _ -`, starting with a letter or digit. A login whose username is anything else is still removed, and the flow is stored untagged. A `Proxy-Authorization` with any scheme other than Basic is left in the request as before, and a client that sends no login is captured exactly as it always was.
+gori asks for no password and checks none. The password half of the login is never read, stored or logged, and the `Proxy-Authorization` header that carries a Basic login is removed before the request is forwarded or recorded, since it is addressed to gori and not to the origin. A tag is 1 to 64 characters of `A-Z a-z 0-9 . _ -`, starting with a letter or digit. A login whose username is anything else is still removed, and the flow is stored untagged. A `Proxy-Authorization` with any scheme other than Basic is left in the request as before, and a client that sends no login is captured exactly as it always was. The login is read on HTTP/1.1 requests sent to gori as a proxy and on their `CONNECT` tunnels. A client that opens cleartext HTTP/2 to the listener with prior knowledge is not tagged, and gori relays that connection's headers, a `proxy-authorization` among them, as sent.
 
 ## Intercept
 
@@ -114,6 +114,16 @@ How the sandbox reads a rule, request by request:
 - **The `Host` header.** A request is judged under the authority its `Host` header names as well as the one gori dials, as an HTTP/2 stream is under `:authority`, so an in-scope address cannot carry a request to another virtual host.
 - **Blind relays.** A tunnel gori cannot read (a TLS-passthrough host, a `CONNECT` it does not decrypt) opens only to a host a host rule admits, with no string or regex exclude that could match on it.
 - **Spellings.** Each request is also judged the way an origin might resolve it: dot segments (`/app/../admin`, `%2e%2e`), empty segments (`//admin`), `;` parameters (`..;`), backslashes, every percent-escape decoded up to twice (`..%2Fadmin`, `..%5Cadmin`, `%252e%252e`), a `#` read as a path character, userinfo, an explicit default port, letter case and a trailing dot in the host, an IDN host in punycode, and an IPv4 address in any spelling the resolver accepts (`[::ffff:10.0.0.5]`, `167772165`, `0x0a000005`, `10.5`). An exclude that matches any of these spellings blocks the request. An include must admit the path as sent and as resolved, either folded or in its own spelling (so an include written as `/m;v=1/` or `/%7Euser/` keeps matching), and as decoded only when decoding exposes a `..`, so a `%2F` inside an included path is fine. The request still goes out as it was written.
+
+What each rule type compares, in the Sandbox and the other containment gates (the History scope lens is the same except where noted):
+
+| Rule | Host | Path and query | As an include | As an exclude |
+| --- | --- | --- | --- | --- |
+| `host` | case-insensitive, every IPv4 spelling folded | not read | admits the host on every port | refuses the host on every port |
+| `string` | case-insensitive | case-insensitive substring | `scheme://host…` is a prefix and admits that origin only; anything else matches anywhere in the URL | matches anywhere in the URL |
+| `regex` | read in lowercase (as stored, in the History lens) | **case-sensitive** for an include; write `(?i:…)` where the origin folds case | `^scheme://host/` admits that origin only; unanchored matches anywhere | compared case-insensitively in the gates (the History lens stays case-sensitive) |
+
+A default port written in a rule's origin (`http://h:80/`, `^https://h:443/`) means that port, and an IPv4 host rule matches every spelling of its address in History too.
 
 ### Request budget {#request-budget}
 

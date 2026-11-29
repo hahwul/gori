@@ -587,11 +587,20 @@ module Gori::Proxy
       # We record the attempt as an aborted flow (visible in History) and answer the client
       # a distinct 403 so a sandbox block never reads like an upstream failure. The scope
       # URL is built lazily inside the interceptor, only while the sandbox is on.
-      if (ic = @interceptor) && (ic.sandbox_blocks?(scheme, host, gate_target, port) ||
-         host_header_blocked?(ic, sent_req, scheme, host, port, gate_target))
-        record_blocked_request(record_req, scheme, host, port, created_at)
-        write_sandbox_block(Gori::Url.request_url(scheme, host, gate_target, port))
-        return false
+      if ic = @interceptor
+        if ic.sandbox_blocks?(scheme, host, gate_target, port)
+          record_blocked_request(record_req, scheme, host, port, created_at)
+          write_sandbox_block(Gori::Url.request_url(scheme, host, gate_target, port))
+          return false
+        end
+        # Refused for the `Host` it carries, not the URL gori dials: say so, or the client reads
+        # an in-scope URL named as out of scope and has nothing to fix.
+        if named = host_header_refusal(ic, sent_req, scheme, host, port, gate_target)
+          record_blocked_request(record_req, scheme, host, port, created_at,
+            "#{Gori::Outbound::SANDBOX_ERROR}: the Host header names #{ClientConn.printable(named)}")
+          write_sandbox_block(Gori::Url.request_url(scheme, host, gate_target, port), host_header: named)
+          return false
+        end
       end
 
       # Ambiguous/illegal request framing (CL+TE, non-final chunked, bad
@@ -3337,17 +3346,20 @@ module Gori::Proxy
     # an origin may read any one of them; a `Host` without a port names the dialled one, as
     # `:authority` does on h2. Only reached with the sandbox on (`sandbox_blocks?` is false
     # otherwise), so nothing changes for a capture without it.
-    private def host_header_blocked?(ic : Gori::Interceptor, req : Codec::RawRequest, scheme : String,
-                                     host : String, port : Int32, target : String) : Bool
-      return false unless ic.sandbox_enabled?
+    #
+    # Returns the `Host` value that was refused, or nil.
+    private def host_header_refusal(ic : Gori::Interceptor, req : Codec::RawRequest, scheme : String,
+                                    host : String, port : Int32, target : String) : String?
+      return nil unless ic.sandbox_enabled?
       dialled = HostPattern.normalize(host)
-      req.headers.get_all("host").any? do |value|
+      req.headers.get_all("host").each do |value|
         authority = value.strip
-        next false if authority.empty?
+        next if authority.empty?
         named, named_port = Upstream.split_host_port(authority, port)
-        next false if named_port == port && HostPattern.normalize(named) == dialled
-        ic.sandbox_blocks?(scheme, named, target, named_port)
+        next if named_port == port && HostPattern.normalize(named) == dialled
+        return authority if ic.sandbox_blocks?(scheme, named, target, named_port)
       end
+      nil
     end
 
     # A Basic `Proxy-Authorization` on a request addressed to gori AS a forward proxy names the
@@ -3657,10 +3669,11 @@ module Gori::Proxy
     # A request the sandbox refused never reaches upstream; record it as an Aborted flow
     # (like an intercept drop) so the operator still sees the blocked attempt (P4/P7). Body
     # is nil — we block before reading it and close the connection right after.
-    private def record_blocked_request(req, scheme, host, port, created_at) : Nil
+    private def record_blocked_request(req, scheme, host, port, created_at,
+                                       reason : String = Gori::Outbound::SANDBOX_ERROR) : Nil
       flow_id = capture_request(FlowMapper.request(req,
         scheme: scheme, host: host, port: port, created_at: created_at, body: nil, source: FlowSource::Kind::Proxy))
-      capture_response(FlowMapper.aborted_response(flow_id, Gori::Outbound::SANDBOX_ERROR))
+      capture_response(FlowMapper.aborted_response(flow_id, reason))
     end
 
     # Tell the client the sandbox refused this request — a distinct 403 + marker header so a
@@ -3671,17 +3684,29 @@ module Gori::Proxy
     # client that reads bodies — an agent's `curl` — learns it hit the engagement boundary and not
     # an origin, and stops retrying. `what` is client-chosen bytes, so only printable ASCII of it
     # is echoed, capped; the line stays a statement gori makes, never something the client wrote.
-    def self.sandbox_block_body(what : String) : String
-      safe = what.each_char.select { |c| c.ascii? && !c.ascii_control? }.join
-      safe = "#{safe[0, SANDBOX_ECHO_MAX]}…" if safe.size > SANDBOX_ECHO_MAX
-      "gori sandbox: #{safe} is outside this project's scope, so gori did not send it. " \
+    #
+    # `host_header` is the `Host` value a request was refused for when its URL was in scope
+    # (`host_header_refusal`): the line names that, beside the URL it rode on.
+    def self.sandbox_block_body(what : String, host_header : String? = nil) : String
+      subject = if named = host_header
+                  "the Host header #{printable(named)} (on a request to #{printable(what)})"
+                else
+                  printable(what)
+                end
+      "gori sandbox: #{subject} is outside this project's scope, so gori did not send it. " \
       "Retrying will not help; ask the operator to change the scope.\n"
+    end
+
+    # Client-chosen text as gori echoes it: printable ASCII only, capped at `SANDBOX_ECHO_MAX`.
+    def self.printable(text : String) : String
+      safe = text.each_char.select { |c| c.ascii? && !c.ascii_control? }.join
+      safe.size > SANDBOX_ECHO_MAX ? "#{safe[0, SANDBOX_ECHO_MAX]}…" : safe
     end
 
     SANDBOX_ECHO_MAX = 512
 
-    private def write_sandbox_block(what : String) : Nil
-      body = ClientConn.sandbox_block_body(what)
+    private def write_sandbox_block(what : String, host_header : String? = nil) : Nil
+      body = ClientConn.sandbox_block_body(what, host_header)
       @io.write(String.build do |s|
         s << "HTTP/1.1 403 Forbidden\r\n"
         s << "Content-Type: text/plain; charset=utf-8\r\n"
