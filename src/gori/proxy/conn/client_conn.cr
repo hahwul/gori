@@ -3428,7 +3428,11 @@ module Gori::Proxy
     # an RST that can reach the client before the 431 does — the reset this answer replaces — so
     # the tail is drained first, bounded in bytes and time (RFC 9112 §9.6, lingering close).
     private def refuse_oversized_head(result : Codec::Http1::HeadReadResult) : Nil
-      req = Codec::Http1.parse_request_head(result.bytes)
+      # Through `consume_proxy_credential` like every other head this records: a head too large to
+      # serve still carries the client's Basic proxy login, and its password must not reach the
+      # database because the request around it was refused. A cut-off credential line is still a
+      # Basic one (`strip_header_lines` reads a field that runs to the end of the bytes).
+      req = consume_proxy_credential(Codec::Http1.parse_request_head(result.bytes))
       host, port, scheme = begin
         h, p, sch, _ = resolve_forward(req)
         {h, p, sch}
