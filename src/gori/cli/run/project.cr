@@ -1073,26 +1073,35 @@ module Gori
         if unknown = doc.keys.find { |k| !k.in?(SCOPE_DOC_KEYS) }
           return "unknown key #{unknown.inspect} (this gori reads #{SCOPE_DOC_KEYS.join(", ")})"
         end
+        if err = scope_doc_read_only_error(doc)
+          return err
+        end
         enabled = scope_doc_flag(doc, "enabled")
         return enabled if enabled.is_a?(String)
-        gate = scope_doc_flag(doc, "active_send_gate") # read-only, but a wrong type is still a wrong document
-        return gate if gate.is_a?(String)
-        if (g = doc["generation"]?) && g.as_i64?.nil?
-          return "generation must be an integer (it is read-only and ignored)"
-        end
         sandbox = scope_doc_flag(doc, "sandbox")
         return sandbox if sandbox.is_a?(String)
         rules = scope_doc_rules(doc)
         return rules if rules.is_a?(String)
         bypass = scope_doc_bypass(doc)
         return bypass if bypass.is_a?(String)
-        if rules.nil? && enabled.nil? && sandbox.nil? && bypass.nil?
+        if {rules, enabled, sandbox, bypass}.all?(Nil)
           return "nothing to sync: name at least one of rules, enabled, sandbox, bypass_hosts " \
                  "(a section the document leaves out is left as it is)"
         end
         ScopeDoc.new(rules, enabled, sandbox, bypass)
       rescue ex : JSON::ParseException
         "not JSON: #{ex.message}"
+      end
+
+      # Why a read-only fact the listing carries (and a document may carry back) has the wrong
+      # type, or nil: they are ignored, but a wrong type is still a wrong document.
+      private def self.scope_doc_read_only_error(doc : Hash(String, JSON::Any)) : String?
+        gate = scope_doc_flag(doc, "active_send_gate")
+        return gate if gate.is_a?(String)
+        if (g = doc["generation"]?) && g.as_i64?.nil?
+          return "generation must be an integer (it is read-only and ignored)"
+        end
+        nil
       end
 
       # `rules`: nil when absent (left as is), else the rules, else why they are refused.
@@ -1201,9 +1210,7 @@ module Gori
         project = resolve_read_project(proj.name, proj.db)
         with_store(project, read_only: dry_run) do |store|
           scope = Scope.load(store)
-          bypass = doc.bypass.try(&.map { |b| Scope.normalize_bypass(b) }) || scope.bypass_hosts
-          rules = doc.rules || scope.rules.map { |r| {r.kind, r.match_type, r.pattern} }
-          if conflict = Scope.bypass_conflict(rules, bypass)
+          if conflict = scope_sync_conflict(doc, scope)
             abort "#{prefix}: #{conflict} — the document was refused and nothing changed"
           end
           diff =
@@ -1221,6 +1228,14 @@ module Gori
           end
           warn_scope_blackhole(scope, prefix) unless dry_run
         end
+      end
+
+      # The bypass/exclude conflict (`Scope.bypass_conflict`) the scope would have after `doc`:
+      # its sections where it has them, the current scope's where it leaves one out.
+      private def self.scope_sync_conflict(doc : ScopeDoc, scope : Scope) : String?
+        bypass = doc.bypass.try(&.map { |b| Scope.normalize_bypass(b) }) || scope.bypass_hosts
+        rules = doc.rules || scope.rules.map { |r| {r.kind, r.match_type, r.pattern} }
+        Scope.bypass_conflict(rules, bypass)
       end
 
       private def self.scope_sync_json(diff : Scope::SyncDiff, scope : Scope, dry_run : Bool) : String

@@ -568,16 +568,7 @@ module Gori
             rescue ex
               Log.error(exception: ex) { "rewriter rule reload failed" }
             end
-            begin
-              session.scope.reload
-              # Only after the reload has installed it: that is the moment `applied_generation`
-              # promises the capture is enforcing the new scope.
-              if session.note_scope_applied && (path = @ready_path)
-                write_ready_file(path, session)
-              end
-            rescue ex
-              Log.error(exception: ex) { "scope rule reload failed" }
-            end
+            reload_scope(session)
             begin
               # The per-project /etc/hosts is read on the SAME dial path as the two above and
               # is edited by the same external surfaces (`gori run project host-override`,
@@ -703,6 +694,18 @@ module Gori
     # for one file instead of scraping the banner, and never has to know where gori keeps a
     # project. Removed on every orderly exit. Returns the path written, or nil when it could
     # not be (a warning, never a reason to stop capturing).
+    # The reload loop's scope step, guarded on its own like the others there. Only once the reload
+    # has installed a generation is it reported as applied: that is the moment `applied_generation`
+    # promises the capture is enforcing it.
+    private def reload_scope(session : Session) : Nil
+      session.scope.reload
+      if session.note_scope_applied && (path = @ready_path)
+        write_ready_file(path, session)
+      end
+    rescue ex
+      Log.error(exception: ex) { "scope rule reload failed" }
+    end
+
     # The `--ready-file` path once written, so the reload loop can rewrite it.
     @ready_path : String? = nil
 

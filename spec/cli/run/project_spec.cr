@@ -398,7 +398,8 @@ describe "gori run project scope sync and bypass conflicts" do
   it "refuses a bypass entry an exclude names before anything is written, dry run or not" do
     src = File.read(File.join(__DIR__, "..", "..", "..", "src", "gori", "cli", "run", "project.cr"))
     body = src[src.index!("private def self.cmd_scope_sync")..]
-    conflict = body.index!("Scope.bypass_conflict(")
+    src[/private def self\.scope_sync_conflict.*?\n      end/m].should contain("Scope.bypass_conflict(")
+    conflict = body.index!("scope_sync_conflict(doc, scope)")
     conflict.should be < body.index!("scope.sync(")
     conflict.should be < body.index!("scope.sync_diff(")
   end
