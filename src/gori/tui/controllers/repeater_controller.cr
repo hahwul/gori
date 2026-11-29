@@ -997,6 +997,18 @@ module Gori::Tui
       @host.status(view.insert_graphql_multiply(GRAPHQL_MULTIPLY_COUNT, form))
     end
 
+    # `repeater.change-method` / `repeater.body-to-*`: one undoable rewrite of the draft, or the
+    # refusal on the status line with nothing changed (`RepeaterView#transform_request`).
+    def repeater_change_method : Nil
+      return unless view = current_view
+      @host.status(view.transform_request(change_method: true))
+    end
+
+    def repeater_convert_body(to : Repeater::Transform::Encoding) : Nil
+      return unless view = current_view
+      @host.status(view.transform_request(body_as: to))
+    end
+
     def repeater_auto_mark : Nil
       return unless view = current_view
       @host.status(keys(view.auto_mark))
@@ -3617,6 +3629,10 @@ module Gori::Tui
         # Unreachable from the TUI, where the value is only ever chosen by cycling the
         # known presets — but a tab restored from a project another version (or another
         # tool) wrote can carry any string, and this is the surface that has to say so.
+        "repeater: #{ex.message}"
+      in Repeater::PlanError::Reason::Transform
+        # Unreachable: the tab rewrites its draft with the palette verbs and never asks the
+        # plan to (`RepeaterView#transform_request`). Worded for the day something does.
         "repeater: #{ex.message}"
       end)
       nil

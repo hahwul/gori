@@ -212,7 +212,8 @@ module Gori
             %(ref_kind:"repeater" ref_id:#{repeater_id})
           elsif recorded_flow_id && flow_response_saved
             %(ref_kind:"flow" ref_id:#{recorded_flow_id})
-          end, skipped_stub: {plan.skipped_stub_rule, plan.skipped_stub_ref}, redirects: chain),
+          end, skipped_stub: {plan.skipped_stub_rule, plan.skipped_stub_ref}, redirects: chain,
+          transformed: plan.transformed),
           is_error: !final.ok?, event_flow_id: recorded_flow_id, event_note: send_event_note(built, result))
       rescue ex : Gori::Error
         # Bad input (missing/invalid url, illegal header, …) — return a clean
@@ -521,8 +522,8 @@ module Gori
 
       # The arguments that DEFINE the request bytes. A stored source carries every one of them
       # already, so naming one beside a source describes a second, different request.
-      # `verbatim`, `http2`, `sni`, `tls_preset`, `reframe_grpc`, `grpc_fields`, `timeout_ms`, `insecure` and
-      # `keep_request_line` are deliberately NOT here: each one modifies how the stored request
+      # `verbatim`, `http2`, `sni`, `tls_preset`, `reframe_grpc`, `grpc_fields`, `change_method`, `body_as`,
+      # `timeout_ms`, `insecure` and `keep_request_line` are deliberately NOT here: each one modifies how the stored request
       # is sent, which is exactly what a per-send override is for. (`keep_request_line` is read
       # only by the `flow_id` branch, as its own schema text says — it combines with a source
       # without describing a different request, which is the line this constant draws.)
@@ -934,6 +935,7 @@ module Gori
       # What made this send's bytes differ from the saved row, or nil (the CLI's `per_send_edits`).
       private def per_send_edit(h, applied_rules : Bool) : String?
         return "Match & Replace rewrote this send" if applied_rules
+        return "change_method/body_as rewrote this send" if bool_arg(h, "change_method", false) || present?(h, "body_as")
         "grpc_fields edited this send" unless str_list(h, "grpc_fields").empty?
       end
 
@@ -1147,10 +1149,14 @@ module Gori
                                    tls_preset : String? = nil, body_more : String? = nil,
                                    via : String? = nil, kept_repeater : {Int64, String}? = nil,
                                    freeze_ref : String? = nil, skipped_stub : {Int64?, String?} = {nil, nil},
-                                   redirects : Repeater::Redirect::Chain? = nil) : String
+                                   redirects : Repeater::Redirect::Chain? = nil,
+                                   transformed : Array(String)? = nil) : String
         JSON.build do |j|
           j.object do
             emit_scope(j, sc, slot: h2_fields.nil?)
+            # `change_method` / `body_as` only: what was rewritten before the send, so the caller
+            # knows `effective_request` is not the request it named. `gori run send`'s key.
+            CLI::Run.emit_transformed_json(j, transformed)
             # `follow_redirects` only — the CLI's `-L --json` shape (`CLI::Run.emit_redirects_json`).
             # The response fields below are the last real response's; `effective_request` and
             # `recorded_flow_id` stay the request the caller named.
@@ -1555,7 +1561,10 @@ module Gori
       # parsing, SNI, host overrides, the gated dialer); everything left here is MCP's own
       # argument parsing.
       private def build_send_plan(h, ob : Outbound) : {Repeater::Plan, Bool} | Result
+        transform = send_transform(h)
+        return transform if transform.is_a?(Result)
         opts, rewrote = present?(h, "h2_fields") ? {field_native_plan_options(h), false} : send_plan_options(h)
+        opts.transform = transform
         # After the source is resolved, so a flow, a saved session and a `raw` request all take
         # it — through the same `Protobuf::Edit.set` as `gori run repeater send --grpc-field`.
         unless (specs = str_list(h, "grpc_fields")).empty?
@@ -1571,7 +1580,31 @@ module Gori
         end
         {Repeater::Plan.build(opts, ob), rewrote}
       rescue ex : Repeater::PlanError
-        send_plan_error(ex, "url")
+        send_plan_error(ex, ex.reason.transform? ? transform_field(h) : "url")
+      end
+
+      # `change_method` / `body_as` → the transform `Plan.build` applies (`Repeater::Transform`),
+      # nil for none, or the refusal. `verbatim` (and `raw_base64`, which implies it) is refused
+      # beside them, as `gori run send --verbatim` is: "these bytes are the message" and "rewrite
+      # these bytes" cannot both hold. The rewritten body is always framed (`sync_length`).
+      private def send_transform(h) : Repeater::Transform::Spec? | Result
+        change_method = bool_arg(h, "change_method", false)
+        encoding = nil.as(Repeater::Transform::Encoding?)
+        if name = str(h, "body_as")
+          encoding = Repeater::Transform.parse_encoding(name) ||
+                     return err("invalid 'body_as' #{name.inspect} (expected #{Repeater::Transform::ENCODING_NAMES.keys.join(" | ")})",
+                       "INVALID_ARGUMENT", field: "body_as")
+        end
+        return nil unless change_method || encoding
+        if RequestBuilder.verbatim?(h)
+          return err("verbatim sends the bytes exactly as given, so it cannot combine with change_method/body_as, " \
+                     "which rewrite them. NOTHING was sent.", "INVALID_ARGUMENT", field: transform_field(h))
+        end
+        Repeater::Transform::Spec.new(change_method: change_method, body_as: encoding)
+      end
+
+      private def transform_field(h) : String
+        present?(h, "body_as") ? "body_as" : "change_method"
       end
 
       # MCP's wording for a builder refusal. Exhaustive on `Reason` so a new builder failure
@@ -1593,6 +1626,10 @@ module Gori
           ex.mint_refusal.try { |note| "#{note} — ask the operator to set it (a global env var stays out of project exports), or set it with set_env_var, or remove the token" } ||
             env_unresolved_error(detail)
         in Repeater::PlanError::Reason::TlsPreset then ex.message || "unknown tls_preset"
+        in Repeater::PlanError::Reason::Transform
+          # The reason can quote body text, which `RequestBuilder` already expanded on the
+          # `url`/`raw` path: masked like this tool's other errors that carry sent bytes.
+          "#{Env.mask_secrets(ex.message.to_s)} — NOTHING was sent"
         end
       end
 
@@ -1978,6 +2015,8 @@ module Gori
           s.field "body_mode", enumprop("response body to inline. Default: #{AUTO_BODY_BYTES} bytes when recorded or saved (rest via the `more` pointer to get_response_body_chunk), else full up to #{Serialize::MAX_TEXT}", BODY_MODES)
           s.field "max_body_bytes", intprop("cap inlined response-body bytes (clamped to 65536)")
           s.field "allow_unscoped", boolprop("REQUIRED to send to a target outside the project's scope, or when no scope is configured (refused by default)")
+          s.field "change_method", boolprop("rewrite before sending: GET/HEAD becomes a POST with the query as a form body, else a GET with a form body in the query. Reported in `transformed`")
+          s.field "body_as", enumprop("rewrite the body before sending (a body is converted before change_method; a bodyless request changes method first), replacing Content-Type/Length; refused when not convertible faithfully", Repeater::Transform::ENCODING_NAMES.keys)
           s.field "follow_redirects", intprop("follow up to N 3xx hops (default 0 = off, max #{Repeater::Redirect::MAX_LIMIT}); the response is the last one, `redirects` lists the hops. A hop to another origin drops Cookie/Authorization and needs scope (allow_unscoped does not carry)")
           s.field "name", strprop("name for the saved repeater (save_as_repeater only)")
           s.field "issue_id", intprop("issue to link to the saved repeater (save_as_repeater only)")

@@ -488,26 +488,41 @@ module Gori
         io.to_slice
       end
 
+      # {method, target} of the request line, read exactly as `replace_method` and
+      # `replace_request_target` find them, or nil when there is no line or it names no target.
+      # For a caller that rewrites the line from what it holds (`Transform.change_method`).
+      def self.method_and_target(wire : Bytes) : {String, String}?
+        _, line = first_request_line(wire) || return nil
+        spans = token_spans(line)
+        from, to, _ = target_span(line, spans) || return nil
+        return nil if from == to
+        {line.byte_slice(spans[0][0], spans[0][1] - spans[0][0]), line.byte_slice(from, to - from)}
+      end
+
       private def self.splice_request_target(wire : Bytes, at : Int32, line : String, target : String) : Bytes?
         spans = token_spans(line)
-        return nil if spans.empty?
-        version = spans.size >= 2 && line.byte_slice(spans.last[0], 5).compare("HTTP/", case_insensitive: true) == 0
-        from, to =
-          if version && spans.size == 2
-            {spans[1][0], spans[1][0]} # no target: insert in front of the version
-          elsif version
-            {spans[1][0], spans[-2][1]}
-          elsif spans.size >= 2
-            {spans[1][0], spans[-1][1]}
-          else
-            return nil # a bare method
-          end
-        insert = version && spans.size == 2 ? "#{target} " : target
+        from, to, before_version = target_span(line, spans) || return nil
+        insert = before_version ? "#{target} " : target
         io = IO::Memory.new(wire.size + insert.bytesize)
         io.write(wire[0, at + from])
         io << insert
         io.write(wire[(at + to)..])
         io.to_slice
+      end
+
+      # {from, to, no target yet} byte offsets of the target in `line` (see `replace_request_target`
+      # for the rule), or nil for a bare method. With a version but no target the span is empty,
+      # in front of the version.
+      private def self.target_span(line : String, spans : Array({Int32, Int32})) : {Int32, Int32, Bool}?
+        return nil if spans.empty?
+        version = spans.size >= 2 && line.byte_slice(spans.last[0], 5).compare("HTTP/", case_insensitive: true) == 0
+        if version && spans.size == 2
+          {spans[1][0], spans[1][0], true}
+        elsif version
+          {spans[1][0], spans[-2][1], false}
+        elsif spans.size >= 2
+          {spans[1][0], spans[-1][1], false}
+        end
       end
 
       # {start, end} byte offsets of each whitespace-separated token of `line`, by the same

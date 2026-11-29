@@ -6571,3 +6571,65 @@ holds the resolution helpers the Fuzzer's follower calls. The Fuzzer's own polic
   already expanded text the hop's seam would expand again (a consumed `$$`, a bound value that
   reads as a token), so there the resolved target is checked too. On the TUI the base is the
   draft, and the operator's own tokens in it resolve afresh on each hop.
+
+### 2026-11-29: a request transform is an explicit rewrite of a draft that refuses rather than approximates
+
+Changing a request between GET and POST, or re-encoding its body between form-urlencoded, JSON,
+multipart and XML, was retyped by hand. It is now one engine, `Repeater::Transform`, behind the
+Repeater tab's palette verbs (`repeater.change-method`, `repeater.body-to-*`) and behind
+`Plan.build` (`PlanOptions#transform`) for `gori run send --change-method/--body-as` and MCP
+`send_request{change_method, body_as}`.
+
+- **Operator-invoked, never implicit.** It changes bytes because the operator asked, like
+  pretty-print, so it is not the sanitizing P7 forbids. In the tab it is one undoable edit of the
+  draft. Headless it runs once in `Plan.build`, ahead of that builder's env pass and the send
+  seam's binding pass, and the surface reports it (`transformed`). With both asked, a request
+  with a body converts first and then changes method; a bodyless one changes method first, so
+  a GET can become a JSON POST in one call. `--verbatim` / `verbatim` is
+  refused beside it, since "send these bytes exactly" and "rewrite them" cannot both hold.
+- **Verbatim where the meaning does not change.** A query that becomes a body, or a form body
+  that becomes a query, moves byte for byte, `%zz` included. Every header it does not have to
+  touch keeps its line, spelling and terminator. `Content-Type` is rewritten on its own line.
+  `Content-Length` follows the tab's auto-CL toggle for both rewrites, so with it off the method
+  change leaves the header as the operator has it. Headless sends always frame it, and the plan
+  recounts it after its env pass when the transform changed the request, since the transform
+  wrote it before (a no-op leaves a hand-set length alone). Tokens and `§…§` markers are text the
+  form codec copies through, so they still expand at send.
+- **Marker provenance is an argument.** Whether `§…§` is a live marker is the caller's fact: the
+  tab passes its `markers_live?`, headless always passes false (it renders no markers). A live
+  marker is one payload position, opaque to the field splitter and the %-escape check; any other
+  `§` is an ordinary byte, split, encoded and decoded like the rest, and never refused.
+- **An escape stays data.** A source escape that decodes into something the send would act on (`%24ENV.X`,
+  `\u0024ENV.X`, `&#36;ENV.X`) is refused, not written raw: the source said the sigil was data.
+  A `$$` escape is not written either, because a path with no later expansion (evidence) would
+  send it as two bytes. Only a real token counts: a namespaced reference, an escape, a live
+  marker, or a bare `$name` that resolves to a value. A `$` that opens nothing (`price=%245`,
+  `&#36;5`, an unknown bare `$ss`) is data both ways and converts. A literal token in the source
+  stays a live token. Token liveness is provenance too, like a marker's: on a send that expands
+  nothing (an evidence replay, read off the plan's own `evidence` / `expand_*` flags) no token
+  counts, so a decoded `$id` is text there. The tab counts tokens on every tab, since even an
+  evidence tab expands the names its capture did not arrive with; a headless path where only the
+  seam pass is left (`gori run send`, MCP `url`/`raw`) still counts them, the refusing side. A
+  multipart part NAME may hold neither, since it sits in a quoted string a value could close,
+  and it is read as bytes, so a legacy-charset name stays byte-exact (JSON/XML refuse it).
+- **A moved body is judged where it lands, headless only.** When the method change moves a body
+  into the request-target, `Plan.build` checks it as it will go out: after its env pass,
+  `request_token_safe?`, no raw `#` (the rest would become a fragment), and no token the send
+  seam would still expand (`Transform.seam_token?`, the seam's own reader: a binding or a
+  generator, not a bare `$5`). The TUI allows both, since the operator reads the new target in
+  the editor before `^R`. On MCP a refusal is masked (`Env.mask_secrets`), because `url`/`raw`
+  expanded the body before the transform quoted it. The CLI quotes it as its other refusals do.
+- **Refuse, do not approximate.** The source encoding is the one `Content-Type` names, read with
+  pretty-print's families but dispatched on the media type's essence, not a substring. A body it
+  cannot convert faithfully is refused with a reason the surface shows as written: chunked or
+  compressed, unparseable, non-object JSON, a multipart part whose Content-Disposition is more
+  than `form-data` plus one plain `name` (a file, `filename*`, an escape, another parameter), a
+  multipart preamble or epilogue (the stdlib parser discards both), XML attributes, namespaces, mixed content, comments, an empty
+  object or array, a value JSON or XML cannot carry, a name XML cannot spell. XML's root name
+  is dropped, mirroring the `<root>` it writes, and a whitespace-only leaf reads as `""`
+  (`XmlMini`). A comment or processing instruction is looked for outside CDATA only. On a
+  GraphQL split tab the decoded pane follows a converted body that still reads as GraphQL and
+  the split ends when it does not, so a stale operation cannot be spliced back over it.
+  Bracketed form names stay literal (no nesting is
+  inferred from `user[name]`). The refusal is the new `PlanError::Reason::Transform`, since no
+  existing reason meant "the operator's rewrite cannot be done".

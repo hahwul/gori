@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Repeater: Change request method (GET ↔ POST) and Convert body to JSON / form-urlencoded / multipart / XML rewrite the request as one undoable edit, and `gori run send --change-method` / `--body-as` and MCP `send_request{change_method, body_as}` do the same before sending, refusing with the reason whatever they cannot convert faithfully (#2041).
+
 - MCP: `gori mcp --workspace DIR` serves the project bound to a directory, creating it on first use, so an app that starts agents can give each engagement folder one stable project whether or not it is a Git repository. `--install-*` records it too (#TBD).
 
 - Repeater: Follow redirect sends a 3xx's next hop from the tab one press at a time, and `gori run send -L` / `--max-redirs` and MCP `send_request{follow_redirects}` follow the chain, with no cookies or credentials carried to another origin and no scope waiver extended to it. Follow redirect is offered from every pane of the tab, and undoing a hop that left the origin, or a Past sends… restore, puts the target back with the request (#2038, #2040).

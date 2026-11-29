@@ -509,6 +509,26 @@ module Gori
         "repeater.graphql-multiply-alias", "GraphQL: multiply operation (aliased)", "Repeat this operation's top-level field under N aliases in one document, to test per-request rate-limit bypass",
         Verb::Scope::Repeater, [] of Verb::Chord,
         available: REPEATER_SESSION, section: :request, menu: :palette) { |ctx| ctx.repeater_graphql_multiply(alias_form: true); nil }
+      # Request transforms (`Repeater::Transform`, DESIGN.md §7, 2026-11-29): ONE undoable edit of
+      # the draft each, and a refusal toast that changes nothing. Palette-only like the GraphQL
+      # rewrites above, found by the words a Burp or Caido user types for them.
+      r.register Verb::Definition.new(
+        "repeater.change-method", "Change request method (GET ↔ POST)", "GET/HEAD becomes a POST with the query as a form body; any other method becomes a GET with a form body moved into the query",
+        Verb::Scope::Repeater, [] of Verb::Chord,
+        available: REPEATER_SESSION, section: :request, menu: :palette,
+        keywords: ["change request method", "convert", "toggle method"]) { |ctx| ctx.repeater_change_method; nil }
+      {
+        {"json", "JSON", Repeater::Transform::Encoding::Json},
+        {"form", "form-urlencoded", Repeater::Transform::Encoding::Form},
+        {"multipart", "multipart", Repeater::Transform::Encoding::Multipart},
+        {"xml", "XML", Repeater::Transform::Encoding::Xml},
+      }.each do |(slug, label, encoding)|
+        r.register Verb::Definition.new(
+          "repeater.body-to-#{slug}", "Convert body to #{label}", "Re-encode the request body as #{label}, replacing Content-Type (and Content-Length under auto-CL); refuses what it cannot convert faithfully",
+          Verb::Scope::Repeater, [] of Verb::Chord,
+          available: REPEATER_SESSION, section: :request, menu: :palette,
+          keywords: ["change body encoding", "content type converter", "convert"]) { |ctx| ctx.repeater_convert_body(encoding); nil }
+      end
 
       # Target-pane toggle (SNI override) — tagged :target so it fronts the space menu
       # when the TARGET field has focus (previously ctrl-only ⇒ invisible there).
