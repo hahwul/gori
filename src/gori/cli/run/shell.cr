@@ -233,6 +233,11 @@ module Gori
       # `--print --format json`: the same facts as the export lines, for a host that builds a
       # child process's environment itself. `set` is in apply order; `unset` names what to
       # remove. Field names are a contract (docs: Running From a Host App) — add, never rename.
+      #
+      # The `GORI_SHELL_ORIG_*` records the export lines carry are left out. They exist so an
+      # interactive gori shell can put the terminal's own variables back, and they hold those
+      # variables verbatim — an inherited `HTTPS_PROXY=http://user:password@corp:3128` among them —
+      # which a host applying `set` to every agent child would hand each child.
       def self.shell_print_json(result : ShellEnv::Result, target : CaptureTarget, client_tag : String?) : String
         JSON.build do |j|
           j.object do
@@ -241,7 +246,7 @@ module Gori
             j.field "client_tag", client_tag
             j.field "ca_cert", File.expand_path(target.ca_cert_path)
             j.field "ca_bundle", result.bundle_path
-            j.field("set") { j.object { result.vars.each { |(k, v)| j.field k, v if v } } }
+            j.field("set") { j.object { result.vars.each { |(k, v)| j.field k, v if v && !k.starts_with?(ShellEnv::ORIG_PREFIX) } } }
             j.field("unset") { j.array { result.vars.each { |(k, v)| j.string k unless v } } }
             j.field("notes") { j.array { (target.warnings + result.notes).each { |n| j.string n } } }
             j.field("not_covered") { j.array { ShellEnv::CAVEATS.each { |c| j.string c } } }

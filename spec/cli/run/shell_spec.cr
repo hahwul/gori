@@ -227,4 +227,16 @@ describe "gori run shell --print --format json and --client" do
       JSON.parse(Gori::CLI::Run.shell_print_json(result, target, nil))["client_tag"].raw.should be_nil
     end
   end
+
+  it "leaves the terminal's own variables, an upstream proxy password among them, out of set" do
+    with_capture_project do |_project, ca, root|
+      target = Gori::CLI::Run::CaptureTarget.new("127.0.0.1", 8070, ca, "demo on 127.0.0.1:8070", [] of String)
+      env = {"HTTPS_PROXY" => "http://corpuser:corppw@corp.example:3128", "NO_PROXY" => "internal.example"}
+      result = Gori::ShellEnv.build(target.authority, ca, env: env, dir: File.join(root, "shell"), system_source: {nil, nil})
+      result.vars.any? { |(k, _)| k.starts_with?(Gori::ShellEnv::ORIG_PREFIX) }.should be_true # the export lines keep them
+      text = Gori::CLI::Run.shell_print_json(result, target, nil)
+      text.should_not contain("corppw")
+      JSON.parse(text)["set"].as_h.keys.none?(&.starts_with?(Gori::ShellEnv::ORIG_PREFIX)).should be_true
+    end
+  end
 end

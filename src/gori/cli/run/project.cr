@@ -1068,6 +1068,8 @@ module Gori
         end
         enabled = scope_doc_flag(doc, "enabled")
         return enabled if enabled.is_a?(String)
+        gate = scope_doc_flag(doc, "active_send_gate") # read-only, but a wrong type is still a wrong document
+        return gate if gate.is_a?(String)
         sandbox = scope_doc_flag(doc, "sandbox")
         return sandbox if sandbox.is_a?(String)
         list = doc["rules"]?.try(&.as_a?) || return "rules must be an array (an empty one clears the scope)"
@@ -1107,15 +1109,25 @@ module Gori
         b.nil? ? "#{key} must be true or false" : b
       end
 
-      # One `rules` entry, validated exactly as `scope add` validates its flags.
+      # One `rules` entry, validated exactly as `scope add` validates its flags. A field that is
+      # present must have its type: `"kind": ["exclude"]` or `"kind": null` is refused, not read as
+      # the default `include` — a malformed carve-out must not land as an admission.
       private def self.parse_scope_doc_rule(entry : JSON::Any) : {String, String, String} | String
         rule = entry.as_h? || return "must be an object"
         if unknown = rule.keys.find { |k| !k.in?(SCOPE_RULE_KEYS) }
           return "unknown key #{unknown.inspect}"
         end
-        kind = rule["kind"]?.try(&.as_s?) || "include"
-        type = rule["type"]?.try(&.as_s?) || "host"
-        pattern = rule["pattern"]?.try(&.as_s?).try(&.strip)
+        if (id = rule["id"]?) && id.as_i64?.nil?
+          return "id must be an integer (it is read-only and ignored)"
+        end
+        {"kind", "type", "pattern"}.each do |key|
+          if (v = rule[key]?) && v.as_s?.nil?
+            return "#{key} must be a string"
+          end
+        end
+        kind = rule["kind"]?.try(&.as_s) || "include"
+        type = rule["type"]?.try(&.as_s) || "host"
+        pattern = rule["pattern"]?.try(&.as_s).try(&.strip)
         return "pattern is required" if pattern.nil? || pattern.empty?
         return "invalid kind #{kind.inspect} (include or exclude)" unless kind.in?(Scope::KINDS)
         return "invalid type #{type.inspect} (host, string or regex)" unless type.in?(Scope::TYPES)
@@ -1133,13 +1145,15 @@ module Gori
           p.banner = "Usage: gori run project scope sync --from FILE|- [--dry-run] [options]\n\n" \
                      "Replace the project's scope with a document shaped like `gori run project scope --format json`:\n" \
                      "{\"rules\": [{\"kind\": \"include\", \"type\": \"host\", \"pattern\": \"*.acme.test\"}, …],\n" \
-                     " \"sandbox\": true, \"enabled\": true}. Rules not in the document are removed, missing ones\n" \
-                     "added, in one transaction; `sandbox`/`enabled` are set only when present. Re-running the same\n" \
-                     "document changes nothing. A running capture applies the result within 2 seconds."
+                     " \"sandbox\": true, \"enabled\": true, \"bypass_hosts\": [\"api.model.test\", \"*.model.test:8443\"]}.\n" \
+                     "Rules not in the document are removed, missing ones added, in one transaction; `sandbox`,\n" \
+                     "`enabled` and `bypass_hosts` are set only when present. A document with a field of the wrong\n" \
+                     "type or an unknown key changes nothing. Re-running the same document changes nothing. A\n" \
+                     "running capture applies the result within 2 seconds."
           project_options(p, proj, "update")
           p.on("--from=SOURCE", "The document: a file, or - for stdin (required)") { |v| from = v }
           p.on("--dry-run", "Print what would change and write nothing") { dry_run = true }
-          format_flag(p, [:text, :json], "Output: text (default) | json — {changed, dry_run, added, removed, enabled, sandbox, scope}") { |f| format = f }
+          format_flag(p, [:text, :json], "Output: text (default) | json — {changed, dry_run, added, removed, enabled, sandbox, bypass_hosts, scope (not under --dry-run)}") { |f| format = f }
         end
         source = from
         abort "#{prefix}: --from FILE (or --from -) is required" unless source

@@ -381,6 +381,12 @@ describe "gori run project scope sync document" do
       "{\"rules\":[{\"type\":\"host\",\"pattern\":\"https://a.test/x\"}]}" => "rules[0]:",
       "{\"rules\":[{\"pattern\":\"a\",\"method\":\"GET\"}]}"               => %(rules[0]: unknown key "method"),
       "not json"                                                           => "not JSON",
+      "{\"rules\":[{\"kind\":[\"exclude\"],\"pattern\":\"x.test\"}]}"      => "rules[0]: kind must be a string",
+      "{\"rules\":[{\"kind\":null,\"pattern\":\"x.test\"}]}"               => "rules[0]: kind must be a string",
+      "{\"rules\":[{\"type\":7,\"pattern\":\"x.test\"}]}"                  => "rules[0]: type must be a string",
+      "{\"rules\":[{\"pattern\":[\"x.test\"]}]}"                           => "rules[0]: pattern must be a string",
+      "{\"rules\":[{\"id\":\"3\",\"pattern\":\"x.test\"}]}"                => "rules[0]: id must be an integer",
+      "{\"rules\":[],\"active_send_gate\":\"no\"}"                         => "active_send_gate must be true or false",
     }.each do |text, reason|
       Gori::CLI::Run.parse_scope_doc(text).as(String).should contain(reason)
     end
