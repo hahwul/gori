@@ -80,6 +80,21 @@ describe "gori mcp catalogue wording" do
   end
 end
 
+describe "gori mcp --workspace" do
+  it "runs beside --pin-project and the tool flags, which select nothing" do
+    Gori::CLI.mcp_workspace_conflict("/w", nil, nil, false, false).should be_nil
+    Gori::CLI.mcp_workspace_conflict(nil, "/x.db", "p", true, true).should be_nil
+    Gori::CLI.mcp_workspace_conflict("", "/x.db", nil, false, false).should be_nil
+  end
+
+  it "refuses every other selector, naming each one given" do
+    Gori::CLI.mcp_workspace_conflict("/w", "/x.db", nil, false, false)
+      .should eq("gori mcp: --workspace cannot be combined with --db")
+    Gori::CLI.mcp_workspace_conflict("/w", "/x.db", "p", true, true)
+      .should eq("gori mcp: --workspace cannot be combined with --db/--project/--use-active-project/--no-project")
+  end
+end
+
 describe "gori mcp --pin-project" do
   it "withholds only real tools, so the pin never aborts as a misspelled --tools term (#1508)" do
     Gori::CLI::MCP_PIN_EXCLUDES.each { |t| Gori::MCP::Tools::TOOL_NAMES.should contain(t) }

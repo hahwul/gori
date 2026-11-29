@@ -205,4 +205,134 @@ describe Gori::MCP::ProjectResolver do
       Dir.children(base).should_not contain("nope.db")
     end
   end
+
+  describe "--workspace" do
+    it "binds a directory that is not a Git workspace, and reuses the binding on later launches" do
+      with_isolated_gori_home do |base|
+        folder = File.join(base, "workspaces", "acme-corp")
+        Dir.mkdir_p(folder)
+
+        first = Gori::MCP::ProjectResolver.resolve(nil, nil, cwd: base, workspace: folder,
+          env_db: nil, env_project: nil)
+        first.bound?.should be_true
+        first.project_name.should eq("acme-corp")
+        first.workspace_root.should eq(File.realpath(folder))
+        first.source.should eq("workspace-created")
+        first.auto_created.should be_true
+        Gori::Store.open(first.db_path.not_nil!).close
+
+        again = Gori::MCP::ProjectResolver.resolve(nil, nil, cwd: base, workspace: folder,
+          env_db: nil, env_project: nil)
+        again.db_path.should eq(first.db_path)
+        again.project_id.should eq(first.project_id)
+        again.source.should eq("workspace-binding")
+        again.auto_created.should be_false
+      end
+    end
+
+    it "keeps the binding across a rename, since it is keyed on the path and not the name" do
+      with_isolated_gori_home do |base|
+        folder = File.join(base, "engagement")
+        Dir.mkdir_p(folder)
+        first = Gori::MCP::ProjectResolver.resolve(nil, nil, cwd: base, workspace: folder,
+          env_db: nil, env_project: nil)
+        Gori::Store.open(first.db_path.not_nil!).close
+        registry = Gori::ProjectRegistry.new(Gori::Paths.projects_dir)
+        registry.rename(registry.find(first.project_slug.not_nil!).not_nil!, "ACME external")
+
+        again = Gori::MCP::ProjectResolver.resolve(nil, nil, cwd: base, workspace: folder,
+          env_db: nil, env_project: nil)
+        again.db_path.should eq(first.db_path)
+        again.project_name.should eq("ACME external")
+      end
+    end
+
+    it "binds the named directory itself, not the Git workspace the process was started in" do
+      with_isolated_gori_home do |base|
+        repo = make_git_workspace(base, "target-repo")
+        folder = File.join(base, "workspace-folder")
+        Dir.mkdir_p(folder)
+
+        selected = Gori::MCP::ProjectResolver.resolve(nil, nil, cwd: repo, workspace: folder,
+          env_db: nil, env_project: nil)
+        selected.workspace_root.should eq(File.realpath(folder))
+        selected.project_name.should eq("workspace-folder")
+
+        # …and a directory INSIDE a repository is its own root, not the repository's.
+        nested = File.join(repo, "notes")
+        Dir.mkdir_p(nested)
+        inner = Gori::MCP::ProjectResolver.resolve(nil, nil, cwd: base, workspace: nested,
+          env_db: nil, env_project: nil)
+        inner.workspace_root.should eq(File.realpath(nested))
+      end
+    end
+
+    it "shares the binding a Git launch made for the same directory, under any spelling" do
+      with_isolated_gori_home do |base|
+        repo = make_git_workspace(base, "repo")
+        by_git = Gori::MCP::ProjectResolver.resolve(nil, nil, cwd: repo, env_db: nil, env_project: nil)
+        Gori::Store.open(by_git.db_path.not_nil!).close
+
+        spelled = File.join(repo, "..", "repo")
+        by_flag = Gori::MCP::ProjectResolver.resolve(nil, nil, cwd: base, workspace: spelled,
+          env_db: nil, env_project: nil)
+        by_flag.db_path.should eq(by_git.db_path)
+        by_flag.source.should eq("workspace-binding")
+      end
+    end
+
+    it "keys the binding on the canonical path: two same-named folders stay apart, a symlink does not" do
+      with_isolated_gori_home do |base|
+        first_dir = File.join(base, "a", "acme")
+        second_dir = File.join(base, "b", "acme")
+        Dir.mkdir_p(first_dir)
+        Dir.mkdir_p(second_dir)
+        link = File.join(base, "acme-link")
+        File.symlink(first_dir, link)
+
+        first = Gori::MCP::ProjectResolver.resolve(nil, nil, cwd: base, workspace: first_dir,
+          env_db: nil, env_project: nil)
+        Gori::Store.open(first.db_path.not_nil!).close
+        second = Gori::MCP::ProjectResolver.resolve(nil, nil, cwd: base, workspace: second_dir,
+          env_db: nil, env_project: nil)
+        second.db_path.should_not eq(first.db_path)
+        second.project_slug.should eq("acme-2")
+        second.workspace_root.should eq(File.realpath(second_dir))
+
+        via_link = Gori::MCP::ProjectResolver.resolve(nil, nil, cwd: base, workspace: link,
+          env_db: nil, env_project: nil)
+        via_link.db_path.should eq(first.db_path)
+        via_link.workspace_root.should eq(File.realpath(first_dir))
+        via_link.source.should eq("workspace-binding")
+      end
+    end
+
+    it "wins over GORI_MCP_DB / GORI_MCP_PROJECT, like every other command-line selector" do
+      with_isolated_gori_home do |base|
+        Gori::Paths.ensure_dirs
+        registry = Gori::ProjectRegistry.new(Gori::Paths.projects_dir)
+        other = registry.create("other")
+        Gori::Store.open(other.db_path).close
+        folder = File.join(base, "folder")
+        Dir.mkdir_p(folder)
+
+        selected = Gori::MCP::ProjectResolver.resolve(nil, nil, cwd: base, workspace: folder,
+          env_db: other.db_path, env_project: "other")
+        selected.workspace_root.should eq(File.realpath(folder))
+        selected.db_path.should_not eq(other.db_path)
+      end
+    end
+
+    it "refuses a directory that does not exist instead of creating a project for it" do
+      with_isolated_gori_home do |base|
+        missing = File.join(base, "no-such-folder")
+        expect_raises(Gori::MCP::ProjectResolver::Error, "--workspace directory does not exist: ") do
+          Gori::MCP::ProjectResolver.resolve(nil, nil, cwd: base, workspace: missing,
+            env_db: nil, env_project: nil)
+        end
+        Dir.exists?(missing).should be_false
+        Dir.children(Gori::Paths.projects_dir).reject(&.starts_with?('.')).should be_empty
+      end
+    end
+  end
 end

@@ -5,9 +5,11 @@ module Gori
   module MCP
     # Resolves the database an MCP process serves. Explicit CLI/env selectors win;
     # otherwise a process started inside a Git workspace gets a path-bound gori
-    # project. Non-workspace launches start *unbound* (no store) so the agent can
-    # list/create/switch projects over MCP — unless the active-TUI fallback was
-    # explicitly requested via --use-active-project.
+    # project. `--workspace DIR` asks for that same path binding for a directory the
+    # host names, Git or not, so an app that spawns agents can keep one project per
+    # engagement folder without anyone picking it. Non-workspace launches start
+    # *unbound* (no store) so the agent can list/create/switch projects over MCP —
+    # unless the active-TUI fallback was explicitly requested via --use-active-project.
     # This fail-safe prevents an agent in repository A from silently reading or
     # writing repository B's most-recently-used capture database.
     module ProjectResolver
@@ -28,6 +30,7 @@ module Gori
       end
 
       def self.resolve(db : String?, project : String?, *, cwd : String = Dir.current,
+                       workspace : String? = nil,
                        workspace_project : Bool = true,
                        allow_active_fallback : Bool = false,
                        env_db : String? = ENV["GORI_MCP_DB"]?,
@@ -41,6 +44,9 @@ module Gori
         if selected = project.try(&.presence)
           return select_project(selected, "--project", registry)
         end
+        if selected = workspace.try(&.presence)
+          return select_workspace(selected, registry)
+        end
         if selected = env_db.try(&.presence)
           return select_db(selected, "GORI_MCP_DB", registry)
         end
@@ -49,15 +55,7 @@ module Gori
         end
 
         if workspace_project && (root = find_workspace_root(cwd))
-          if existing = registry.find_by_workspace(root)
-            return from_project(existing, registry, "workspace-binding", root)
-          end
-
-          name = File.basename(root)
-          project_for_workspace = registry.create_for_workspace(name, root)
-          created = !File.exists?(project_for_workspace.db_path)
-          source = created ? "workspace-created" : "workspace-binding"
-          return from_project(project_for_workspace, registry, source, root, created)
+          return bind_workspace(root, registry)
         end
 
         return active_fallback(registry) if allow_active_fallback
@@ -80,6 +78,32 @@ module Gori
         nil
       rescue
         nil
+      end
+
+      # The project bound to *root*, created (named after its basename) when none is. Shared by
+      # the Git discovery above and `--workspace`, so a directory a host names and a repository
+      # gori found are one kind of binding: the same `.workspace` sidecar, the same sources,
+      # the same `prune` rule for an empty project whose directory is gone.
+      private def self.bind_workspace(root : String, registry : ProjectRegistry) : Selection
+        if existing = registry.find_by_workspace(root)
+          return from_project(existing, registry, "workspace-binding", root)
+        end
+
+        name = File.basename(root)
+        project_for_workspace = registry.create_for_workspace(name, root)
+        created = !File.exists?(project_for_workspace.db_path)
+        source = created ? "workspace-created" : "workspace-binding"
+        from_project(project_for_workspace, registry, source, root, created)
+      end
+
+      # `--workspace DIR`: DIR itself is the root, never a Git root above it, and it must exist.
+      # A missing directory is refused rather than bound, for `select_db`'s reason (#1667): the
+      # binding is keyed on the path, so a typo would start a fresh, empty project that no later
+      # launch with the right spelling would ever find.
+      private def self.select_workspace(path : String, registry : ProjectRegistry) : Selection
+        root = canonical(File.expand_path(path, home: true))
+        raise Error.new("--workspace directory does not exist: #{root}") unless Dir.exists?(root)
+        bind_workspace(root, registry)
       end
 
       private def self.select_db(path : String, source : String,

@@ -16,6 +16,7 @@ module Gori::CLI
   private def self.run_mcp(args : Array(String)) : Nil
     db_path = nil.as(String?)
     project = nil.as(String?)
+    workspace = nil.as(String?)
     insecure_upstream = false
     read_only = false
     tools_spec = nil.as(String?)
@@ -36,11 +37,13 @@ module Gori::CLI
       p.banner = "Usage: gori mcp [options]\n\n" \
                  "Start an MCP (Model Context Protocol) server over stdio. An AI client\n" \
                  "spawns this and talks JSON-RPC on stdin/stdout. With no --db/--project,\n" \
-                 "a Git workspace is path-bound to its own project. Outside a workspace\n" \
-                 "the server starts unbound so the agent can list/create/switch projects.\n" \
+                 "a Git workspace is path-bound to its own project (--workspace binds any\n" \
+                 "directory the same way). Outside a workspace the server starts unbound\n" \
+                 "so the agent can list/create/switch projects.\n" \
                  "Pass --use-active-project to serve the active TUI/MRU project instead."
       p.on("--db=PATH", "Serve this SQLite db (overrides --project)") { |v| db_path = v }
       p.on("--project=NAME", "Serve a named project's db") { |v| project = v }
+      p.on("--workspace=DIR", "Serve the project bound to DIR (Git or not), creating it on first use") { |v| workspace = v }
       p.on("--use-active-project", "Ignore the current Git workspace and serve the active TUI/MRU project") { use_active_project = true }
       p.on("--no-project", "Start unbound even inside a Git workspace (agent picks via list/create/switch)") { no_project = true }
       p.on("--insecure-upstream", "Skip upstream TLS verification for every tool that sends to a target (send_request, fuzz, grpc_reflect, session refresh, …); OAST servers are always verified") { insecure_upstream = true }
@@ -63,7 +66,7 @@ module Gori::CLI
     # A report, not a server: every serving and install flag beside it would be accepted and
     # then quietly discarded, which is the failure `install_targets` above was made a list for.
     if usage
-      serving = db_path || project || tools_spec || use_active_project || no_project ||
+      serving = db_path || project || workspace || tools_spec || use_active_project || no_project ||
                 insecure_upstream || read_only || pin_project || !install_targets.empty?
       abort "gori mcp: --usage prints a report and starts no server; it takes only --since and --json" if serving
       return run_mcp_usage(usage_since.try(&.itself) || MCP_USAGE_DEFAULT_SINCE, usage_json)
@@ -71,6 +74,9 @@ module Gori::CLI
       abort "gori mcp: --since and --json apply to --usage"
     end
 
+    if conflict = mcp_workspace_conflict(workspace, db_path, project, use_active_project, no_project)
+      abort conflict
+    end
     if use_active_project && (db_path.try(&.presence) || project.try(&.presence))
       abort "gori mcp: --use-active-project cannot be combined with --db/--project"
     end
@@ -121,12 +127,12 @@ module Gori::CLI
     unless install_targets.empty?
       # Settings.path_override is `--config`, already stripped from argv by CLI.run before
       # dispatch — so run_mcp never sees the flag and can only read it back from here.
-      if pin_project && !(db_path.try(&.presence) || project.try(&.presence) || use_active_project)
+      if pin_project && !(db_path.try(&.presence) || project.try(&.presence) || workspace.try(&.presence) || use_active_project)
         STDERR.puts "gori mcp: note: --pin-project pins whatever the client's working directory binds; " \
-                    "spawned outside a Git workspace the server will refuse to start. Pass --project or --db to pin a fixed project."
+                    "spawned outside a Git workspace the server will refuse to start. Pass --project, --db or --workspace to pin a fixed project."
       end
       ok = install_mcp_config(install_targets, db_path, project, read_only, insecure_upstream,
-        use_active_project, no_project, Settings.path_override, tools_spec, pin_project)
+        use_active_project, no_project, Settings.path_override, tools_spec, pin_project, workspace)
       exit(ok ? 0 : 1)
     end
 
@@ -191,7 +197,7 @@ module Gori::CLI
     selection, bind_error = if no_project
                               {MCP::ProjectResolver::Selection.new(nil, nil, nil, "unbound"), nil}
                             else
-                              resolve_mcp_project(db_path, project,
+                              resolve_mcp_project(db_path, project, workspace,
                                 workspace_project: !use_active_project,
                                 allow_active_fallback: use_active_project)
                             end
@@ -282,6 +288,22 @@ module Gori::CLI
     server.try(&.signalled).try { |s| exit 128 + s.value }
   end
 
+  # Why `--workspace` cannot run beside another selector, or nil when it can. Refused rather
+  # than ranked: `--db` quietly beating `--project` is old behaviour, but a host that passes
+  # `--workspace` is asking for the one project bound to a folder, and serving some other
+  # project instead is the silent rebind the binding exists to prevent.
+  def self.mcp_workspace_conflict(workspace : String?, db : String?, project : String?,
+                                  use_active_project : Bool, no_project : Bool) : String?
+    return nil unless workspace.try(&.presence)
+    others = [] of String
+    others << "--db" if db.try(&.presence)
+    others << "--project" if project.try(&.presence)
+    others << "--use-active-project" if use_active_project
+    others << "--no-project" if no_project
+    return nil if others.empty?
+    "gori mcp: --workspace cannot be combined with #{others.join("/")}"
+  end
+
   # The `--tools` help. No size in it: this text is compiled in, and every number ever
   # written here had drifted by the time #1137 measured it — the startup log weighs the
   # catalogue it is about to serve instead. The profile column is as wide as the longest
@@ -366,9 +388,9 @@ module Gori::CLI
                                       read_only : Bool, insecure_upstream : Bool,
                                       use_active_project : Bool, no_project : Bool,
                                       settings_path : String?, tools_spec : String? = nil,
-                                      pin_project : Bool = false) : Bool
+                                      pin_project : Bool = false, workspace : String? = nil) : Bool
     exe = MCP::Install.executable_path
-    outcomes = MCP::Install.install_all(targets, exe_path: exe, db_path: db_path, project: project,
+    outcomes = MCP::Install.install_all(targets, exe_path: exe, db_path: db_path, project: project, workspace: workspace,
       read_only: read_only, insecure_upstream: insecure_upstream,
       use_active_project: use_active_project, no_project: no_project,
       settings_path: settings_path, tools_spec: tools_spec, pin_project: pin_project)
@@ -424,9 +446,10 @@ module Gori::CLI
   # The rescue is deliberately blanket: `Paths.ensure_dirs` and the registry read can
   # raise `File::Error` too, and an unhandled backtrace is the same dead server with a
   # worse message.
-  private def self.resolve_mcp_project(db : String?, project : String?, *, workspace_project : Bool,
+  private def self.resolve_mcp_project(db : String?, project : String?, workspace : String?, *,
+                                       workspace_project : Bool,
                                        allow_active_fallback : Bool) : {MCP::ProjectResolver::Selection, String?}
-    {MCP::ProjectResolver.resolve(db, project, workspace_project: workspace_project,
+    {MCP::ProjectResolver.resolve(db, project, workspace: workspace, workspace_project: workspace_project,
       allow_active_fallback: allow_active_fallback), nil}
   rescue ex
     reason = ex.message.presence || ex.class.name
