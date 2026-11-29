@@ -159,6 +159,7 @@ Captured text in `text` output shows control and invisible characters by name (`
 | `1` | Error: a failed send, an unreadable project, a mutation that could not be applied, or a `fuzz` / `mine` / `discover` / `sequence` / `authorize` / `cache-deception` run in which no request got an answer (a dead or refusing target is not a clean "nothing found") |
 | `3` | A verdict gate tripped: `run fuzz --fail-if-no-matches` completed but nothing matched (and no `--stop-on` / `--stop-after-matches` condition was met), or `run probe --fail-on=LEVEL` reported an issue at or above LEVEL |
 | `126` / `127` | `run shell -- CMD` could not run CMD (`126`) or did not find it (`127`). Once CMD runs, the exit status is its own |
+| `129` | `capture` stopped by SIGHUP. It shuts down as it does on SIGTERM (status and `--ready-file` removed) and keeps the status dying by HUP gave |
 | `130` | Interrupted by SIGINT/SIGTERM. `capture` (which exits `0` when `--for` or `--max` ends it), `fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception` and `repeater minimize` flush what they collected first, then exit `130` so a scripted `&& next-step` does not treat a truncated run as a finished one |
 
 Without `--fail-if-no-matches`, a fuzz run that matched nothing *and* errored on every send still exits `1`, so "no findings" stays distinguishable from "never reached the target". With the flag, `3` wins. A run whose stop condition was met is exempt from both rules. A send that timed out can meet `--stop-on 'time:>=5000'` while it stays an unmatched error row.
@@ -186,6 +187,9 @@ gori run capture --port 8070 --format json --for 5m
 | `--format=FMT` | `text`, `jsonl` (one object per flow, streamed), or `json` (one array, closed when the capture stops) |
 | `--for=DURATION` | Stop after e.g. `30s`, `5m`, `1h` |
 | `--max=N` | Stop after N completed flows; upgraded tunnels count after they close |
+| `--ready-file=PATH` | Once listening, write `{"host","port","listening","ca","pid","db"}` to PATH atomically, and remove it on exit. For a program that starts the capture: wait for the file instead of reading the banner. `-p 0` picks a free port, and the file names it |
+
+A capture stops cleanly on SIGINT, SIGTERM and SIGHUP: held requests are released, pending flows are closed, and the project's capture status and the `--ready-file` are removed. After SIGKILL both files stay behind, but the capture lock goes with the process, so the next capture starts normally and overwrites them. Check `pid` before trusting an old ready file.
 
 ### run shell
 
@@ -208,6 +212,20 @@ The address comes from the gori capturing the project (its live port, even after
 | `--print` | Print `export` lines instead of starting a shell |
 | `--shell=SYNTAX` | Syntax for `--print`: `sh` (default off Windows; also `bash`, `zsh`), `fish`, or `powershell` (also `pwsh`; default on Windows) |
 | `--keep-no-proxy` | Keep the inherited `NO_PROXY` instead of unsetting it |
+| `--client=TAG` | Put `TAG` in the proxy variables as the login's username (`http://TAG:x@127.0.0.1:8070`), so everything this shell sends is tagged [`client:TAG`](/guide/proxy/#client-tags). 1 to 64 of `A-Z a-z 0-9 . _ -` |
+| `--format=FMT` | With `--print`: `text` (the export lines, default) or `json` |
+
+`--print --format json` prints the same environment as one object, for a program that starts the client itself:
+
+```json
+{"proxy": "http://agent-1:x@127.0.0.1:8070", "proxy_address": "127.0.0.1:8070", "client_tag": "agent-1",
+ "ca_cert": "/home/me/.gori/ca/root.crt.pem", "ca_bundle": "/home/me/.gori/shell/ca-bundle-….pem",
+ "set": {"GORI_SHELL": "1", "HTTPS_PROXY": "http://agent-1:x@127.0.0.1:8070", "SSL_CERT_FILE": "…", …},
+ "unset": ["NO_PROXY", "no_proxy"], "notes": [], "not_covered": ["Go on macOS built with …", …],
+ "capture": "acme on localhost:8070"}
+```
+
+`set` is in the order the export lines apply it, and `unset` names what they remove. `notes` are the warnings the text form prints on STDERR, and `not_covered` is the "Not covered" list below.
 
 What gets set: `http_proxy`, `https_proxy`, `HTTP_PROXY` and `HTTPS_PROXY` point at gori, and `NO_PROXY`/`no_proxy` are unset so local targets are captured too. `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO`, `AWS_CA_BUNDLE`, `PIP_CERT`, `CARGO_HTTP_CAINFO`, `DENO_CERT` and `NIX_SSL_CERT_FILE` point at a bundle under `~/.gori/shell/`. That bundle holds the store the terminal already trusted (your own `SSL_CERT_FILE`, else the system roots) plus gori's root, because most of these variables replace a tool's trust store rather than add to it. A CA variable you had set for one tool (say `REQUESTS_CA_BUNDLE`) gets its own file with gori's root added, rather than the shared one. `NODE_EXTRA_CA_CERTS` adds gori's root, `NODE_USE_ENV_PROXY=1` turns on Node's proxy support, and `GODEBUG=x509sslcertoverrideplatform=1` makes Go on macOS read `SSL_CERT_FILE`. `GORI_SHELL=1` and `GORI_PROXY=HOST:PORT` mark the shell for your prompt:
 
@@ -1868,6 +1886,15 @@ gori run project scope disable
 | `update <rule-id>` (`edit`) | Change a rule's `--kind` / `--type` / `--pattern`; a field you omit keeps its value. `--format json` prints the edited rule as `add` does |
 | `delete <rule-id>` (`rm`) | Remove a rule by id |
 | `enable` / `disable` | Toggle whether scope filtering is applied; `--format json` prints `{"enabled":…}` |
+| `sync --from FILE\|-` | Replace the scope with a document shaped like the `--format json` listing. `--dry-run` prints the change and writes nothing |
+
+`scope sync` makes the rules exactly the document's `rules`, matched by `kind`/`type`/`pattern` (a rule that stays keeps its id, and `id` in the document is not read), and sets `sandbox` and `enabled` when the document has them. It runs in one transaction, so a capture never sees half of it, and a running capture applies it within two seconds. Running the same document again changes nothing. A rule that `scope add` would refuse, or any key the listing does not have, refuses the whole document (exit `1`), so a document written for a newer gori is not half-applied. `--format json` prints `{"changed","dry_run","added","removed","enabled","sandbox","scope"}`. `enabled`/`sandbox` are `{"from","to"}` or `null`, and `scope` is the listing after the write. Either way the exit code is `0`.
+
+```bash
+gori run project scope --format json > scope.json   # edit, then:
+gori run project scope sync --from scope.json --dry-run
+gori run project scope sync --from scope.json --format json
+```
 
 The listing prints a second line, `Active-send gate: ON (N rules)`, whenever a rule exists, enabled or not, because every active send (`send`, `repeater`, `fuzz`, `mine`, `discover`, MCP) refuses a target the rules leave out of scope unless `--allow-unscoped`. An exclude rule still stops `fuzz`, `mine` and `discover` under `--allow-unscoped`, and a scope with only exclude rules leaves every target out of scope (`scope add` warns when it makes one). `--format json` carries it as `active_send_gate`, beside `sandbox`. With no rules, `gori run` sends are unrestricted and MCP refuses every send, unless the [Sandbox](#project-sandbox) is on. The Sandbox refuses every out-of-scope send, `--allow-unscoped` or not, and the line says so.
 
@@ -1887,6 +1914,8 @@ gori run project sandbox off             # stop blocking
 | (default) / `status` | Show the gate state; `--format` is `text` or `json` |
 | `on` / `enable` | Block every request the scope does not allow |
 | `off` / `disable` | Stop blocking. Both take `--format json`, which prints `{"sandbox":…}` as `status` does |
+
+A blocked HTTP/1.1 request gets `403 Forbidden` with `X-Gori-Sandbox: blocked` and a one-line `text/plain` body naming the URL (or the `host:port` of a refused `CONNECT`) and saying it is outside the project's scope, so a client that reads it can stop retrying. On HTTP/2 the stream is cancelled (`RST_STREAM`), as before.
 
 > With no include rule, turning the sandbox on blocks **all** captured traffic until you add one (`gori run project scope add …`). The command warns and proceeds, so it can bootstrap containment for CI.
 

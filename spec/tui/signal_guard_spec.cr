@@ -55,7 +55,7 @@ describe Gori::App::SignalGuard do
     rec.armed.should contain(Signal::INT)
     rec.armed.should contain(Signal::TERM)
     # HUP: an SSH drop kills gori while the tmux/screen session it ran in survives, so the
-    # surviving pane is the one left wrecked. Headless capture deliberately does NOT trap it.
+    # surviving pane is the one left wrecked.
     {% unless flag?(:win32) %}
       # Windows has no HUP
       rec.armed.should contain(Signal::HUP)
@@ -64,7 +64,9 @@ describe Gori::App::SignalGuard do
     # a strictly smaller set than the path that has less to lose.
     (Gori::App::CAPTURE_SIGNALS - Gori::App::TUI_SIGNALS).should be_empty
     {% unless flag?(:win32) %}
-      Gori::App::CAPTURE_SIGNALS.should_not contain(Signal::HUP)
+      # Headless capture winds down on HUP too, so its status and ready files go with it, and
+      # it still exits 129 (spec/cli/run/capture_spec.cr).
+      Gori::App::CAPTURE_SIGNALS.should contain(Signal::HUP)
     {% end %}
     # Arming alone must not fire anything — the terminal is still in use.
     rec.died.should be_empty

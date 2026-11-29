@@ -683,6 +683,54 @@ module Gori
       ok
     end
 
+    # What `sync` would change: the rules to add and to remove (as {kind, match_type, pattern}),
+    # and the flags that would move ({from, to}, nil when the document leaves one alone or it is
+    # already so). `none?` is the idempotent re-run.
+    record SyncDiff, add : Array({String, String, String}), remove : Array(Rule),
+      enabled : {Bool, Bool}? = nil, sandbox : {Bool, Bool}? = nil do
+      def none? : Bool
+        add.empty? && remove.empty? && enabled.nil? && sandbox.nil?
+      end
+    end
+
+    # The change that would make this scope exactly `rules`, with `enabled`/`sandbox` set when
+    # given. Rules are compared by their {kind, match_type, pattern} triple, so a re-run of the
+    # same document is no change at all; ids in a document are not read.
+    def sync_diff(rules : Array({String, String, String}), enabled : Bool? = nil, sandbox : Bool? = nil) : SyncDiff
+      current = rules_snapshot
+      wanted = rules.uniq
+      have = current.map { |r| {r.kind, r.match_type, r.pattern} }.to_set
+      add = wanted.reject { |w| have.includes?(w) }
+      remove = current.reject { |r| wanted.includes?({r.kind, r.match_type, r.pattern}) }
+      now_enabled, now_sandbox = @mutex.synchronize { {@enabled, @sandbox} }
+      SyncDiff.new(add, remove,
+        enabled.try { |e| {now_enabled, e} unless e == now_enabled },
+        sandbox.try { |s| {now_sandbox, s} unless s == now_sandbox })
+    end
+
+    # Replace the whole scope with `rules` (and the flags given) in one store transaction —
+    # see `Store#sync_scope_rules`. Every rule must already be valid (`Scope.valid?`, a member
+    # of KINDS); the caller validates the document and refuses it whole. Returns the diff that
+    # was applied, or nil when the store did not commit.
+    def sync(rules : Array({String, String, String}), enabled : Bool? = nil, sandbox : Bool? = nil) : SyncDiff?
+      @write_mutex.synchronize do
+        diff = sync_diff(rules, enabled, sandbox)
+        return diff if diff.none?
+        settings = [] of {String, String}
+        diff.enabled.try { |(_, to)| settings << {SETTING_ENABLED, to ? "1" : "0"} }
+        diff.sandbox.try { |(_, to)| settings << {SETTING_SANDBOX, to ? "1" : "0"} }
+        return nil unless @store.sync_scope_rules(rules.uniq, settings)
+        reload
+        diff.add.each { |(k, t, p)| ConfigLog.record(@store, "scope_add", "scope rule added — #{k} #{t} #{p.inspect}") }
+        diff.remove.each { |r| ConfigLog.record(@store, "scope_remove", "scope rule removed — #{r.kind} #{r.match_type} #{r.pattern.inspect}") }
+        diff.enabled.try { |(_, to)| ConfigLog.record(@store, "scope_lens", "scope lens turned #{to ? "on" : "off"}") }
+        diff.sandbox.try do |(_, to)|
+          ConfigLog.record(@store, "sandbox", "sandbox turned #{to ? "ON — out-of-scope traffic is now blocked" : "off — out-of-scope traffic is no longer blocked"}")
+        end
+        diff
+      end
+    end
+
     # Returns whether the persisted enabled flag committed, exactly as `enable`/`disable`
     # below and `toggle_sandbox` above already do. It used to answer `Nil`, so its one caller
     # (`Runner#scope_toggle_lens`) had nothing to check and announced the new lens state over a

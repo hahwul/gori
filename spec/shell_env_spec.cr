@@ -404,3 +404,16 @@ describe Gori::ShellEnv do
     end
   end
 end
+
+describe "ShellEnv client tag (Gori::ClientTag)" do
+  it "puts the tag in every proxy variable as the login's username, and keeps GORI_PROXY bare" do
+    with_shell_fixture do |root, ca, system|
+      result = Gori::ShellEnv.build("127.0.0.1:8070", ca, env: {} of String => String,
+        dir: File.join(root, "shell"), system_source: {system, nil}, client_tag: "agent-1")
+      Gori::ShellEnv::PROXY_VARS.each { |name| value(result, name).should eq("http://agent-1:x@127.0.0.1:8070") }
+      value(result, "GORI_PROXY").should eq("127.0.0.1:8070")
+      result.proxy_url.should eq("http://agent-1:x@127.0.0.1:8070")
+      build(root, ca, system).proxy_url.should eq("http://127.0.0.1:8070")
+    end
+  end
+end

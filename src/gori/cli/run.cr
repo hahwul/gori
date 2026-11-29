@@ -177,7 +177,7 @@ module Gori
       private VALUE_FLAGS = Set.new(%w[
         -b -d -f -H -l -n -o -p -q -r -s -t -v -w -X
         --alg --algorithm --assert --auto-reply --before-id --bind-from --body --body-as --body-file --browser
-        --brute --bucket --burp --ca-dir --case --category --cluster --code --color --column
+        --brute --bucket --burp --ca-dir --case --category --client --cluster --code --color --column
         --concurrency --containment --context --cookie --copy-header --curl --cvss --data
         --db --delay --description --detail --detail-file --device-port --direction --endpoint --export
         --extensions --extract --extractor --fail-on --fault --fc --fg --fh --field --fields
@@ -194,7 +194,7 @@ module Gori
         --payload-from --payload-from-locations --payload-from-max-flows
         --payload-from-max-values --payloads --port --position --postman --prefix --preset
         --project --provider --proxy --query --race --race-warmup --range --rate --raw
-        --raw-file --redact --ref --ref-id --refresh --refresh-before --regex-replace
+        --raw-file --ready-file --redact --ref --ref-id --refresh --refresh-before --regex-replace
         --region --remote-debugging-port --remove --repeater --request --request-file
         --request-raw --respond --response-file --retries --rm-header --role --rule --salt
         --samples --scope --secret --secrets --selector --serial --server --session --set

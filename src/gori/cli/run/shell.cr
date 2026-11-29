@@ -9,6 +9,7 @@ module Gori
       @[Subcommand("shell", help: [
         {"shell", "Open $SHELL (or run -- CMD) proxied through a live gori and trusting its CA"},
         {"shell --print", "Print the export lines instead: eval \"$(gori run shell --print)\""},
+        {"shell --print --format json", "The same environment as JSON, for a program that starts the client itself"},
       ])]
       private def self.cmd_shell(args : Array(String)) : Nil
         project_name : String? = nil
@@ -18,6 +19,8 @@ module Gori
         print = false
         syntax_name : String? = nil
         keep_no_proxy = false
+        client_tag : String? = nil
+        format = :text
         before = [] of String
         command = [] of String
 
@@ -37,6 +40,8 @@ module Gori
           p.on("--print", "Print export lines for eval instead of starting a shell") { print = true }
           p.on("--shell=SYNTAX", "Syntax for --print: sh (default off Windows; bash, zsh) | fish | powershell (default on Windows; pwsh)") { |v| syntax_name = v }
           p.on("--keep-no-proxy", "Keep the inherited NO_PROXY instead of unsetting it") { keep_no_proxy = true }
+          p.on("--client=TAG", "Name this client in its proxy login, so its flows carry client:TAG (1-64 of A-Z a-z 0-9 . _ -)") { |v| client_tag = v }
+          format_flag(p, [:text, :json], "With --print: text (export lines, default) | json (the same facts for a program)") { |f| format = f }
           p.on("-h", "--help", "Show this help") { puts p; exit 0 }
           p.invalid_option { |f| abort CLI.unknown_option_message("gori run shell", f, p, "(put the command after --: gori run shell -- CMD)") }
           p.missing_option { |f| abort "gori run shell: missing value for #{f}" }
@@ -46,7 +51,8 @@ module Gori
           end
         end
         parser.parse(args)
-        if msg = shell_usage_error(before, command, print, syntax_name, proxy, project_name, db_path)
+        if msg = shell_usage_error(before, command, print, syntax_name, proxy, project_name, db_path) ||
+                 shell_host_flags_error(print, format, syntax_name, client_tag)
           abort msg
         end
         syntax = syntax_name.try { |n| ShellEnv::Syntax.parse?(n) } || ShellEnv::Syntax.default
@@ -58,11 +64,15 @@ module Gori
 
         result =
           begin
-            ShellEnv.build(target.authority, target.ca_cert_path, keep_no_proxy: keep_no_proxy)
+            ShellEnv.build(target.authority, target.ca_cert_path, keep_no_proxy: keep_no_proxy, client_tag: client_tag)
           rescue ex : ShellEnv::Error
             abort "gori run shell: #{ex.message}"
           end
 
+        if print && format == :json
+          STDOUT.puts shell_print_json(result, target, client_tag)
+          return
+        end
         if print
           (target.warnings + result.notes).each { |w| STDERR.puts "gori run shell: #{w}" }
           STDOUT.print ShellEnv.render(result, syntax, header: shell_print_header(result, target))
@@ -203,6 +213,41 @@ module Gori
         "mint a root that has them, then re-trust it"
       rescue
         nil # a diagnostic that cannot run is not a reason to refuse the shell
+      end
+
+      # `--format` and `--client` against the rest of the command line: JSON is a `--print` form
+      # (the interactive shell prints nothing), and has no shell syntax to pick.
+      def self.shell_host_flags_error(print : Bool, format : Symbol, syntax_name : String?,
+                                      client_tag : String?) : String?
+        prefix = "gori run shell"
+        if format == :json
+          return "#{prefix}: --format json applies to --print" unless print
+          return "#{prefix}: --shell does not apply to --format json" if syntax_name
+        end
+        if (tag = client_tag) && !ClientTag.valid?(tag)
+          return "#{prefix}: --client #{tag.inspect} is not a client tag (1-64 of A-Z a-z 0-9 . _ -, starting with a letter or digit)"
+        end
+        nil
+      end
+
+      # `--print --format json`: the same facts as the export lines, for a host that builds a
+      # child process's environment itself. `set` is in apply order; `unset` names what to
+      # remove. Field names are a contract (docs: Running From a Host App) — add, never rename.
+      def self.shell_print_json(result : ShellEnv::Result, target : CaptureTarget, client_tag : String?) : String
+        JSON.build do |j|
+          j.object do
+            j.field "proxy", result.proxy_url
+            j.field "proxy_address", target.authority
+            j.field "client_tag", client_tag
+            j.field "ca_cert", File.expand_path(target.ca_cert_path)
+            j.field "ca_bundle", result.bundle_path
+            j.field("set") { j.object { result.vars.each { |(k, v)| j.field k, v if v } } }
+            j.field("unset") { j.array { result.vars.each { |(k, v)| j.string k unless v } } }
+            j.field("notes") { j.array { (target.warnings + result.notes).each { |n| j.string n } } }
+            j.field("not_covered") { j.array { ShellEnv::CAVEATS.each { |c| j.string c } } }
+            j.field "capture", target.label
+          end
+        end
       end
 
       # `--print`'s comment header: what was set, how to apply it, and what it cannot reach.

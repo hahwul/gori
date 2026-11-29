@@ -585,7 +585,7 @@ module Gori::Proxy
       # URL is built lazily inside the interceptor, only while the sandbox is on.
       if (ic = @interceptor) && ic.sandbox_blocks?(scheme, host, gate_target, port)
         record_blocked_request(record_req, scheme, host, port, created_at)
-        write_sandbox_block
+        write_sandbox_block(Gori::Url.request_url(scheme, host, gate_target, port))
         return false
       end
 
@@ -2986,7 +2986,7 @@ module Gori::Proxy
       # block then happens inside: `handle_request` below on h1, `H2::StreamGate` on the h2 relay
       # (#492 step 4). Answered before the 200 so the client sees the CONNECT itself refused.
       if (ic = @interceptor) && ic.sandbox_blocks_host?(host)
-        write_sandbox_block
+        write_sandbox_block(Gori::BindAddress.authority(host, port))
         return true
       end
 
@@ -3597,8 +3597,30 @@ module Gori::Proxy
     # Tell the client the sandbox refused this request — a distinct 403 + marker header so a
     # blocked flow reads differently from an upstream 502. The caller returns false, so @io
     # closes right after: no keep-alive on a blocked connection.
-    private def write_sandbox_block : Nil
-      @io.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\nX-Gori-Sandbox: blocked\r\n\r\n".to_slice)
+    # The sandbox's answer: a 403 marked `X-Gori-Sandbox: blocked`, with one plain-text line that
+    # names what was refused (the URL, or the `host:port` of a refused CONNECT) and why, so a
+    # client that reads bodies — an agent's `curl` — learns it hit the engagement boundary and not
+    # an origin, and stops retrying. `what` is client-chosen bytes, so only printable ASCII of it
+    # is echoed, capped; the line stays a statement gori makes, never something the client wrote.
+    def self.sandbox_block_body(what : String) : String
+      safe = what.each_char.select { |c| c.ascii? && !c.ascii_control? }.join
+      safe = "#{safe[0, SANDBOX_ECHO_MAX]}…" if safe.size > SANDBOX_ECHO_MAX
+      "gori sandbox: #{safe} is outside this project's scope, so gori did not send it. " \
+      "Retrying will not help; ask the operator to change the scope.\n"
+    end
+
+    SANDBOX_ECHO_MAX = 512
+
+    private def write_sandbox_block(what : String) : Nil
+      body = ClientConn.sandbox_block_body(what)
+      @io.write(String.build do |s|
+        s << "HTTP/1.1 403 Forbidden\r\n"
+        s << "Content-Type: text/plain; charset=utf-8\r\n"
+        s << "Content-Length: " << body.bytesize << "\r\n"
+        s << "Connection: close\r\n"
+        s << "X-Gori-Sandbox: blocked\r\n\r\n"
+        s << body
+      end.to_slice)
       @io.flush
     rescue
     end

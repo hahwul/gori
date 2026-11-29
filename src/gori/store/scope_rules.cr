@@ -38,5 +38,32 @@ module Gori
     def remove_scope_rule(id : Int64) : Bool
       exec_ok("DELETE FROM scope_rules WHERE id = ?", id)
     end
+
+    # Make the rule set exactly `rules` ({kind, match_type, pattern}) and set the given scope
+    # settings, in ONE transaction (`gori run project scope sync`). A rule already present keeps
+    # its row and id; only the difference is written. A reader — a capture's 2 s reload, the TUI
+    # poll — sees the old set or the new one, never a scope part-way between, which matters
+    # because the Sandbox gates every captured request on it. True when it committed.
+    def sync_scope_rules(rules : Array({String, String, String}), settings : Array({String, String})) : Bool
+      exec_task_ok ->(c : DB::Connection) {
+        current = [] of {Int64, String, String, String}
+        c.query("SELECT id, kind, match_type, pattern FROM scope_rules") do |rs|
+          rs.each { current << {rs.read(Int64), rs.read(String), rs.read(String), rs.read(String)} }
+        end
+        wanted = rules.to_set
+        current.each do |(id, kind, type, pattern)|
+          c.exec("DELETE FROM scope_rules WHERE id = ?", id) unless wanted.includes?({kind, type, pattern})
+        end
+        have = current.map { |(_, kind, type, pattern)| {kind, type, pattern} }.to_set
+        rules.each do |rule|
+          next if have.includes?(rule)
+          c.exec("INSERT OR IGNORE INTO scope_rules (kind, match_type, pattern) VALUES (?, ?, ?)", *rule)
+        end
+        settings.each do |(key, value)|
+          c.exec("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?", key, value, value)
+        end
+        nil
+      }
+    end
   end
 end

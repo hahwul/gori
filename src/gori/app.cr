@@ -65,23 +65,24 @@ module Gori
       "retention keeps the newest #{cap}. To keep them, #{capture ? "stop and " : ""}raise retention.max_flows in settings.json."
     end
 
-    # Signals headless `gori run capture` winds down on, rather than dying from.
-    CAPTURE_SIGNALS = [Signal::INT, Signal::TERM]
-
-    # Signals the interactive TUI must not be killed by outright. A superset of
-    # CAPTURE_SIGNALS by construction — every signal headless capture handles is handled
-    # here too, and HUP is the one the TUI adds. HUP is TUI-only because only this path
-    # leaves a terminal's line discipline altered: an SSH drop delivers HUP to a gori whose
-    # tmux/screen session OUTLIVES it, so the pane is handed back in raw mode with the
-    # alternate screen and SGR-1006 mouse reporting still on and only `reset` recovers it.
-    # `gori run capture` never touched the tty, so its exit-on-HUP costs at most a partial
-    # line — and trapping it there would silently turn a documented 129 into a 0.
+    # Signals headless `gori run capture` winds down on, rather than dying from. HUP is among
+    # them because a capture is often run unattended — by a host app, under a supervisor, in a
+    # session that closes — and dying by the default action left its `.capture.status` and its
+    # `--ready-file` behind, naming a listener that was gone. It still exits 129 (`CLI::Run`),
+    # so a script reading the status sees the same answer the default action gave.
     {% if flag?(:win32) %}
       # Windows has no HUP; a closed console window arrives as TERM (`win32_signal.cr`).
-      TUI_SIGNALS = CAPTURE_SIGNALS
+      CAPTURE_SIGNALS = [Signal::INT, Signal::TERM]
     {% else %}
-      TUI_SIGNALS = CAPTURE_SIGNALS + [Signal::HUP]
+      CAPTURE_SIGNALS = [Signal::INT, Signal::TERM, Signal::HUP]
     {% end %}
+
+    # Signals the interactive TUI must not be killed by outright: the same set. HUP matters most
+    # here, because only this path leaves a terminal's line discipline altered: an SSH drop
+    # delivers HUP to a gori whose tmux/screen session OUTLIVES it, so the pane is handed back in
+    # raw mode with the alternate screen and SGR-1006 mouse reporting still on and only `reset`
+    # recovers it.
+    TUI_SIGNALS = CAPTURE_SIGNALS
 
     # Restores the terminal when a DELIVERED signal would otherwise kill the TUI outright.
     #
@@ -288,7 +289,8 @@ module Gori
     # an optional wall-clock `every` duration, or an optional completed-flow `max`.
     # Returns true when shutdown came from INT/TERM (caller should exit 130), false
     # when `--for` / `--max` ended the run on purpose.
-    def run_capture(project : Project, format : Symbol, max : Int32?, every : Time::Span?) : Bool
+    def run_capture(project : Project, format : Symbol, max : Int32?, every : Time::Span?,
+                    ready_file : String? = nil) : Signal?
       setup_logging
       session =
         begin
@@ -314,12 +316,13 @@ module Gori
         exit 1
       end
       print_banner(session, max, every)
+      ready = ready_file.try { |path| write_ready_file(path, session) }
       IdleGc.start # hand the heap a capture burst grew back to the OS once the process is idle
       printer_done = Channel(Nil).new(1)
       spawn { capture_printer(session, format, max, printer_done) }
       reload_stop = spawn_reload_loop(session)
-      signaled = false
-      install_signal_traps { signaled = true }
+      signaled = nil.as(Signal?)
+      install_signal_traps { |sig| signaled = sig }
       if span = every
         # Wall-clock terminator: nudge the same shutdown channel the signal traps use.
         spawn do
@@ -333,6 +336,7 @@ module Gori
       # to make no further store calls — safe to close the store right after.
       reload_stop.send(nil) rescue nil
       session.close
+      ready.try { |path| File.delete?(path) rescue nil }
       # The printer owns the stream's last bytes (a `--format json` array's closing `]`), and
       # closing the session is what ends it: wait for it, so the process cannot exit with the
       # array still open. Bounded, so a printer stuck on a full pipe cannot hold the exit.
@@ -684,8 +688,40 @@ module Gori
     # buffered send from the signal fiber wakes it and the normal teardown (reload fiber stop,
     # then session.close) runs on the real stack. The interactive TUI cannot use this shape —
     # see SignalGuard.
-    private def install_signal_traps(&on_signal : ->) : Nil
-      CAPTURE_SIGNALS.each { |sig| sig.trap { on_signal.call; @shutdown.send(nil) rescue nil } }
+    private def install_signal_traps(&on_signal : Signal ->) : Nil
+      CAPTURE_SIGNALS.each { |sig| sig.trap { on_signal.call(sig); @shutdown.send(nil) rescue nil } }
+    end
+
+    # `gori run capture --ready-file PATH`: once the listener is up, the same facts as the
+    # project's `.capture.status` (`CaptureStatus`), plus this process's pid and the database,
+    # written atomically at a path the HOST chose — so a program that started the capture waits
+    # for one file instead of scraping the banner, and never has to know where gori keeps a
+    # project. Removed on every orderly exit. Returns the path written, or nil when it could
+    # not be (a warning, never a reason to stop capturing).
+    private def write_ready_file(path : String, session : Session) : String?
+      proxy = session.proxy
+      App.write_ready_file(path, proxy.host, proxy.port, @ca.ca_cert_path, session.project.db_path)
+      path
+    rescue ex
+      STDERR.puts "gori run capture: could not write --ready-file #{path}: #{ex.message}"
+      nil
+    end
+
+    # The `--ready-file` document, written atomically (a reader never sees half of it). Field
+    # names are a contract (docs: Running From a Host App): add, never rename.
+    def self.write_ready_file(path : String, host : String, port : Int32, ca_cert_path : String,
+                              db_path : String, pid : Int64 = Process.pid) : Nil
+      payload = JSON.build do |j|
+        j.object do
+          j.field "host", host
+          j.field "port", port
+          j.field "listening", true
+          j.field "ca", File.expand_path(ca_cert_path)
+          j.field "pid", pid
+          j.field "db", File.expand_path(db_path)
+        end
+      end
+      DurableFile.write(path, payload, perm: File::Permissions.new(0o644))
     end
 
     # The headless surfaces' one STDERR sink — terminal-safe and EPIPE-proof (`CLI::StderrLog`).

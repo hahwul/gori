@@ -1175,3 +1175,45 @@ describe Gori::QL do
     Gori::QL.and(a, Gori::QL::EMPTY).sql.should eq("host = ?")
   end
 end
+
+describe "Gori::Scope#sync" do
+  it "makes the scope exactly the document's, keeps the ids of rules that stay, and is idempotent" do
+    with_store do |store|
+      scope = Gori::Scope.load(store)
+      scope.add("include", "host", "acme.test")
+      scope.add("exclude", "string", "/logout")
+      kept = scope.rules.find!(&.pattern.==("acme.test")).id
+
+      wanted = [{"include", "host", "acme.test"}, {"include", "host", "*.shop.test"}]
+      diff = scope.sync(wanted, sandbox: true).not_nil!
+      diff.add.should eq([{"include", "host", "*.shop.test"}])
+      diff.remove.map(&.pattern).should eq(["/logout"])
+      diff.sandbox.should eq({false, true})
+      scope.rules.map { |r| {r.kind, r.match_type, r.pattern} }.sort!.should eq(wanted.sort)
+      scope.rules.find!(&.pattern.==("acme.test")).id.should eq(kept)
+      scope.sandbox?.should be_true
+
+      again = scope.sync(wanted, sandbox: true).not_nil!
+      again.none?.should be_true
+
+      # Another instance reading the same project sees the whole new set.
+      Gori::Scope.load(store).rules.size.should eq(2)
+      Gori::Scope.load(store).sandbox?.should be_true
+    end
+  end
+
+  it "previews a change without writing it, and leaves a flag the document omits alone" do
+    with_store do |store|
+      scope = Gori::Scope.load(store)
+      scope.enable_sandbox
+      diff = scope.sync_diff([{"include", "host", "a.test"}])
+      diff.add.size.should eq(1)
+      diff.sandbox.should be_nil
+      scope.rules.should be_empty
+      scope.sync([{"include", "host", "a.test"}]).not_nil!
+      scope.sandbox?.should be_true
+      scope.sync([] of {String, String, String}).not_nil!.remove.size.should eq(1)
+      scope.rules.should be_empty
+    end
+  end
+end
