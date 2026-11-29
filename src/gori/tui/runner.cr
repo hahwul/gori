@@ -3346,6 +3346,7 @@ module Gori::Tui
 
       unless Layout.usable?(w, h)
         screen.text(0, 0, "terminal too small (need ≥ 40×8)", Theme.red)
+        @term.hide_cursor
         flush_screen
         return
       end
@@ -3468,6 +3469,29 @@ module Gori::Tui
       render_search_prompt(screen, layout.status) if @search_open
       render_rename_prompt(screen, layout.status) if @rename_open
       render_tag_prompt(screen, layout.status) if @tag_edit_open
+    end
+
+    PROMPT_INPUT_MIN = 12
+
+    # Reserve a usable field before spending the rest of the row on hints.
+    def self.prompt_row_layout(row : Rect, label : String, hint : String) : {Rect, String}
+      label_w = Screen.draw_width(label)
+      room = {row.w - label_w, 0}.max
+      hint_room = {room - PROMPT_INPUT_MIN - 1, 0}.max
+      fitted = Chrome.fit_hints(hint, hint_room)
+      fitted = fitted.rchop(" …") if Screen.draw_width(fitted) > hint_room
+      input_x = row.x + label_w
+      return {Rect.new(input_x, row.y, room, 1), ""} if fitted.empty? || Screen.draw_width(fitted) > hint_room
+      {Rect.new(input_x, row.y, room - Screen.draw_width(fitted) - 1, 1), fitted}
+    end
+
+    private def render_status_prompt(screen : Screen, row : Rect, label : String, hint : String,
+                                     value : String, caret : Int32, preedit : String = "") : Nil
+      input, fitted = Runner.prompt_row_layout(row, label, hint)
+      screen.fill(row, Theme.panel)
+      screen.text(row.x, row.y, label, Theme.accent, Theme.panel, width: row.w)
+      screen.input_line(input.x, input.y, value, caret, preedit, Theme.text_bright, Theme.panel, width: input.w)
+      screen.text(input.right + 1, row.y, fitted, Theme.muted, Theme.panel) unless fitted.empty?
     end
 
     # Emit the frame: a full repaint right after a resize (the diff renderer would
@@ -4940,15 +4964,8 @@ module Gori::Tui
     end
 
     private def render_goto_prompt(screen : Screen, rect : Rect) : Nil
-      return if rect.w < 6
-      screen.fill(rect, Theme.panel)
-      prefix = "go to line: "
-      screen.text(rect.x, rect.y, prefix, Theme.accent, Theme.panel)
-      hint = "↵ jump · esc cancel" # mirror the find prompt so the keys are discoverable
-      x = rect.x + prefix.size
-      iw = {rect.right - x - hint.size - 2, 4}.max
-      screen.input_line(x, rect.y, @goto_buffer, @goto_buffer.size, "", Theme.text_bright, Theme.panel, width: iw)
-      screen.text({rect.right - hint.size - 1, x + iw}.max, rect.y, hint, Theme.muted, Theme.panel)
+      render_status_prompt(screen, rect, "go to line: ", "↵ jump · esc cancel",
+        @goto_buffer, @goto_buffer.size)
     end
 
     # --- Repeater sub-tab rename (bottom prompt, like ^G/^F) -------------------
@@ -5040,15 +5057,8 @@ module Gori::Tui
     end
 
     private def render_rename_prompt(screen : Screen, rect : Rect) : Nil
-      return if rect.w < 6
-      screen.fill(rect, Theme.panel)
-      prefix = "rename tab: "
-      screen.text(rect.x, rect.y, prefix, Theme.accent, Theme.panel)
-      hint = "↵ save · esc cancel · empty: auto"
-      x = rect.x + prefix.size
-      iw = {rect.right - x - hint.size - 2, 4}.max
-      screen.input_line(x, rect.y, @rename_buffer, @rename_cx, @rename_preedit, Theme.text_bright, Theme.panel, width: iw)
-      screen.text({rect.right - hint.size - 1, x + iw}.max, rect.y, hint, Theme.muted, Theme.panel)
+      render_status_prompt(screen, rect, "rename tab: ", "↵ save · esc cancel · empty: auto",
+        @rename_buffer, @rename_cx, @rename_preedit)
     end
 
     # --- Repeater sub-tab TAG editor (issue #121) ---------------------------------
@@ -5105,17 +5115,11 @@ module Gori::Tui
     end
 
     private def render_tag_prompt(screen : Screen, rect : Rect) : Nil
-      return if rect.w < 6
-      screen.fill(rect, Theme.panel)
       # The count is in the LABEL, not only in a toast after the fact: this prompt replaces
       # the tags on every target, so "×4" is the operator's notice before they press ↵.
       prefix = @tag_views.size > 1 ? "tags ×#{@tag_views.size}: " : "tags: "
-      screen.text(rect.x, rect.y, prefix, Theme.accent, Theme.panel)
-      hint = "↵ save · esc cancel · #tags space-separated"
-      x = rect.x + prefix.size
-      iw = {rect.right - x - hint.size - 2, 4}.max
-      screen.input_line(x, rect.y, @tag_buffer, @tag_cx, @tag_preedit, Theme.text_bright, Theme.panel, width: iw)
-      screen.text({rect.right - hint.size - 1, x + iw}.max, rect.y, hint, Theme.muted, Theme.panel)
+      render_status_prompt(screen, rect, prefix, "↵ save · esc cancel · #tags space-separated",
+        @tag_buffer, @tag_cx, @tag_preedit)
     end
 
     # --- Import path popup (palette → import.har/urls/oas/postman/insomnia/burp/wsdl) ---

@@ -295,19 +295,6 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     @search_replace = false
   end
 
-  FIND_INPUT_MIN = 12
-
-  # Give the input room before fitting the secondary hints into the rest of the row.
-  def self.find_row_layout(row : Rect, label : String, hint : String) : {Rect, String}
-    label_w = Screen.draw_width(label)
-    room = {row.w - label_w, 0}.max
-    hint_room = {room - FIND_INPUT_MIN - 1, 0}.max
-    fitted = Chrome.fit_hints(hint, hint_room)
-    fitted = fitted.rchop(" …") if Screen.draw_width(fitted) > hint_room
-    return {Rect.new(row.x + label_w, row.y, room, 1), ""} if fitted.empty? || Screen.draw_width(fitted) > hint_room
-    {Rect.new(row.x + label_w, row.y, room - Screen.draw_width(fitted) - 1, 1), fitted}
-  end
-
   private def render_search_prompt(screen : Screen, rect : Rect) : Nil
     if @search_replace
       top = Rect.new(rect.x, rect.y - 1, rect.w, 1)
@@ -320,7 +307,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   end
 
   private def draw_find_row(screen : Screen, row : Rect, label : String, hint : String, value : String, caret : Int32?) : Nil
-    input, fitted = Runner.find_row_layout(row, label, hint)
+    input, fitted = Runner.prompt_row_layout(row, label, hint)
     screen.fill(row, Theme.panel)
     screen.text(row.x, row.y, label, caret ? Theme.accent : Theme.muted, Theme.panel, width: row.w)
     if caret

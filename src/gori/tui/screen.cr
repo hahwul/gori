@@ -727,7 +727,9 @@ module Gori::Tui
                    fg : Color, bg : Color = Theme.bg, width : Int32? = nil,
                    colors : Array(Color)? = nil, sel : {Int32, Int32}? = nil,
                    prev_start : Int32? = nil) : Int32
-      cx = cx.clamp(0, value.size)
+      # Some callers move by codepoint. Split the rendered text only at a cluster
+      # boundary so neither the block caret nor the IME preedit breaks up a glyph.
+      cx = Screen.cluster_start(value, cx.clamp(0, value.size))
       right = x + (width || (@width - x))
       # Everything below indexes the visible slice; `colors` and `sel` index the whole value,
       # so they are shifted by `start` where they are read. `value[0..]` is `value` itself.
@@ -753,29 +755,7 @@ module Gori::Tui
       end
       # Block caret sits just after prefix+preedit, over the suffix's first cell
       # (or a space). The terminal's own IME UI anchors at the hardware cursor.
-      # draw_width, NOT display_width. `cx` is a CHARACTER index into `value` (see the
-      # clamp above), and this caret's inverse is Screen.column_for, which every click
-      # handler driving a field runs (read_cursor, repeater/fuzzer target, decoder chain).
-      # draw_width is that function's exact inverse, so caret and click agree by
-      # construction. display_width scored a zero-width char (U+200B, U+FEFF, a combining
-      # mark — all of which parse_printable accepts unfiltered) as 0 columns, leaving the
-      # block caret one column left of its glyph and painting over the neighbour; the
-      # per-codepoint column_width that replaced it then over-counted the other way on any
-      # cluster, which is the duplicate-glyph bug the collapse to draw_width fixes.
-      #
-      # `cx` here is NOT guaranteed to sit on a cluster boundary: the single-line cursors
-      # (ReadCursor#@cx, the views' own @tcx/@scx/@qcx, the decoder's
-      # chain_cx) still step per codepoint, unlike TextArea#@cx which now snaps. The
-      # residual on those, stated honestly: for "caféx", cx 4 and cx 5 both resolve
-      # to column 4, so one → is a dead keypress — but at cx 4 `caret_glyph` returns the
-      # bare combining mark and paints it at column 4, i.e. ON the cell where the `x`
-      # lives. So it is a misplaced glyph, not merely a dead press. It is still strictly
-      # better than before the collapse, where the caret ran off the end of the drawn text
-      # and stamped a DUPLICATE character past it; and it is unreachable by click, since
-      # column_for only ever returns cluster starts.
-      #
-      # TextField now resolves its presentation and discrete edit keys to cluster edges.
-      # Converting the remaining custom cursors needs their own edit-path audits.
+      # `draw_width` uses the same columns as `column_for` for click-to-caret mapping.
       caret_x = x + Screen.draw_width(prefix) + Screen.draw_width(preedit)
       caret_ch = preedit.empty? ? Screen.caret_glyph(value, cx) : ' '
       if caret_x < right
@@ -796,11 +776,11 @@ module Gori::Tui
     # right to keep it on screen. Walks by COLUMN width so a CJK value scrolls by columns —
     # specifically `draw_width`, the measure `input_line` places the caret with: under
     # display_width a zero-width char cost 0 here but >=1 there, so the window under-counted
-    # and let the caret run off the right edge. It steps `start` back one CHARACTER at a
-    # time, the unit `cx` and `value[start..]` are indexed in. Idempotent: a value already
+    # and let the caret run off the right edge. It steps `start` back one grapheme at a
+    # time, keeping the result a character index into `value`. Idempotent: a value already
     # windowed by it fits, so it answers 0 for that slice.
     def self.input_start(value : String, cx : Int32, preedit : String, width : Int32) : Int32
-      c = cx.clamp(0, value.size)
+      c = cluster_start(value, cx.clamp(0, value.size))
       used = draw_width(value[0, c]) + draw_width(preedit) + 1
       return 0 if used <= width
       used = draw_width(preedit) + 1 # the caret cell always stays visible
@@ -828,7 +808,7 @@ module Gori::Tui
     # caret ran left while the pointer moved right, and the band took text it never touched.
     def self.input_window(value : String, cx : Int32, preedit : String, width : Int32, prev : Int32) : Int32
       c = cx.clamp(0, value.size)
-      prev = prev.clamp(0, value.size)
+      prev = cluster_start(value, prev.clamp(0, value.size))
       return cluster_start(value, c) if c < prev
       fresh = input_start(value, c, preedit, width)
       return fresh if fresh > prev # the caret ran past the right edge
@@ -874,23 +854,19 @@ module Gori::Tui
       styled_run(x, y, str, 0, colors, fg, bg, x + (width || (@width - x)))
     end
 
-    # Draw `str` (whose first character is `value[offset]`) in same-colour runs, so a
-    # highlighted line still goes through the normal `text` path — one call per run
-    # rather than per character, which keeps wide-glyph handling and clipping intact.
+    # Clip the whole slice before styling. Syntax colours index source characters,
+    # but the first character's colour applies to its entire grapheme.
     private def styled_run(x : Int32, y : Int32, str : String, offset : Int32,
                            colors : Array(Color)?, fg : Color, bg : Color, right : Int32) : Int32
-      return text(x, y, str, fg, bg, width: {right - x, 0}.max) unless colors
+      right = {right, @width}.min
+      room = {right - x, 0}.max
+      return text(x, y, str, fg, bg, width: room) unless colors
       px = x
-      i = 0
-      while i < str.size
-        c = colors[offset + i]? || fg
-        j = i + 1
-        while j < str.size && (colors[offset + j]? || fg) == c
-          j += 1
-        end
-        px = text(px, y, str[i...j], c, bg, width: {right - px, 0}.max)
-        break if px >= right
-        i = j
+      fit(str, room).each_grapheme do |g|
+        glyph = g.to_s
+        cell(px, y, g.size == 1 ? glyph[0] : glyph, colors[offset]? || fg, bg)
+        px += Screen.grapheme_cols(glyph)
+        offset += g.size
       end
       px
     end
