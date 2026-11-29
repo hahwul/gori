@@ -359,12 +359,18 @@ describe "gori run project scope sync document" do
     doc.sandbox.should be_true
     doc.enabled.should be_false
     Gori::CLI::Run.parse_scope_doc("{\"rules\":[]}").as(Gori::CLI::Run::ScopeDoc).sandbox.should be_nil
+    Gori::CLI::Run.parse_scope_doc("{\"rules\":[]}").as(Gori::CLI::Run::ScopeDoc).bypass.should be_nil
+    Gori::CLI::Run.parse_scope_doc("{\"rules\":[],\"bypass_hosts\":[\"api.anthropic.com\",\"*.openai.com\"]}")
+      .as(Gori::CLI::Run::ScopeDoc).bypass.should eq(["api.anthropic.com", "*.openai.com"])
   end
 
   it "refuses a document it cannot apply whole" do
     {
       "[1]"                                                                => "must be a JSON object",
-      "{\"rules\":[],\"bypass_hosts\":[\"x\"]}"                            => %(unknown key "bypass_hosts"),
+      "{\"rules\":[],\"redirects\":[\"x\"]}"                               => %(unknown key "redirects"),
+      "{\"rules\":[],\"bypass_hosts\":[\"api.*.test\"]}"                   => "bypass_hosts[0]: \"api.*.test\": only an exact host or *.domain",
+      "{\"rules\":[],\"bypass_hosts\":[\"api.test:443\"]}"                 => "bypass_hosts[0]:",
+      "{\"rules\":[],\"bypass_hosts\":\"api.test\"}"                       => "bypass_hosts must be an array",
       "{\"sandbox\":\"yes\",\"rules\":[]}"                                 => "sandbox must be true or false",
       "{}"                                                                 => "rules must be an array",
       "{\"rules\":[{\"pattern\":\"\"}]}"                                   => "rules[0]: pattern is required",

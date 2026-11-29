@@ -191,18 +191,79 @@ Codex와 Grok은 `[mcp_servers.gori]` 테이블이 있는 TOML을, Hermes는 `mc
 
 ## 호스트 앱에서 실행하기 {#running-from-a-host-app}
 
-에이전트 세션을 직접 띄우는 앱(컨트롤 센터, 에디터 플러그인, CI 러너 등)은 에이전트 설정 파일을 고치지 않고, 누가 프로젝트를 고르지 않아도 세션마다 gori를 붙일 수 있습니다. 세션마다 에이전트에 다음 서버 커맨드를 넘기면 됩니다.
+에이전트 세션을 직접 띄우는 앱(컨트롤 센터, 에디터 플러그인, CI 러너 등)은 engagement마다 gori 프로젝트 하나를 두고, 누가 무엇을 고르지 않아도 그 프로젝트를 쓸 수 있습니다. 이 절은 그런 호스트가 기댈 수 있는 약속입니다. 여기 나오는 플래그, 파일, JSON 필드는 안정적으로 유지되며, 새 항목은 이름을 바꾸지 않고 옆에 추가합니다.
+
+### 프로젝트
 
 ```bash
-/absolute/path/to/gori mcp --workspace=/path/to/engagement --pin-project --tools=@recon
+gori mcp --workspace=/path/to/engagement --pin-project --tools=@recon
 ```
 
 - `--workspace=DIR`은 DIR을 정규 경로로 바인딩합니다. 처음 시작할 때 DIR의 basename을 이름으로 프로젝트를 만들고, 이후에는 에이전트가 어느 디렉터리에서 돌든 같은 프로젝트를 제공합니다. 프로젝트 이름을 바꿔도 바인딩은 유지됩니다. 존재하지 않는 디렉터리는 거부합니다. 서버는 이유를 담아 unbound로 시작하고, `--pin-project`면 1로 종료합니다. `--workspace`는 `--db`, `--project`, `--use-active-project`, `--no-project`와 함께 쓸 수 없습니다.
-- 프로젝트는 다른 프로젝트처럼 `$GORI_HOME/projects/`에 있으므로 운영자는 TUI 프로젝트 선택기에서 열 수 있고, 선택기 검색은 바인딩된 경로로도 찾습니다. TUI와 여러 서버가 동시에 열어도 됩니다. DIR에는 아무것도 쓰지 않습니다.
+- 아래 `gori run` 명령에 쓸 데이터베이스는 `gori run project list --query=DIR --format json`에서 `workspace`가 DIR의 정규 경로인 행을 고르면 됩니다(쿼리는 부분 일치). 그 행에 `db_path`와 `id`가 있습니다. 모든 명령에 `--db=<db_path>`를 넘기세요.
+- 프로젝트는 다른 프로젝트처럼 `$GORI_HOME/projects/`에 있으므로 운영자는 TUI 프로젝트 선택기에서 열 수 있고, 선택기 검색은 바인딩된 경로로도 찾습니다. TUI, 캡처, 여러 MCP 서버가 동시에 열어도 됩니다. DIR에는 아무것도 쓰지 않습니다.
 - `--pin-project`는 에이전트를 그 프로젝트에 묶어 둡니다. `--tools`로 카탈로그가 모델 컨텍스트를 얼마나 쓸지 정하며, 개수와 크기는 시작 로그에 나옵니다. `--read-only`는 액션 도구를 뺍니다.
-- 새 머신에서 처음 시작해도 아무것도 묻지 않고 네트워크 호출도 하지 않습니다. `$GORI_HOME`(`~/.gori`)과 빈 `projects/`, `wordlists/`, `protos/` 디렉터리만 만들고, 설정 파일이나 CA는 만들지 않습니다. STDOUT에는 JSON-RPC만 나가고 로그는 STDERR로 갑니다.
-- `gori --version`은 `gori X.Y.Z`를 출력하고, `gori mcp --help`는 이 바이너리가 받는 플래그를 보여 줍니다. 모르는 플래그는 STDERR에 `gori mcp: unknown option: --flag`를 쓰고 1로 종료합니다.
-- gori가 보관하는 것은 모두 `$GORI_HOME` 아래에 있습니다. `settings.json`, `ca/`의 CA, `projects/`의 캡처 트래픽, 로그입니다. 바이너리를 지워도 이것들은 남으며, 제거는 그래야 맞습니다. 트래픽과 운영자가 신뢰한 CA는 운영자의 것입니다. `gori run project delete`는 프로젝트 하나를 지우고, `gori run project prune`은 바인딩된 디렉터리가 사라진 빈 프로젝트를 지웁니다.
+
+### 에이전트 자체 트래픽 캡처
+
+프로젝트마다 캡처 하나를 호스트가 시작하고 멈춥니다.
+
+```bash
+gori run capture --db=DB -p 0 -l 127.0.0.1 --format=jsonl --ready-file=/tmp/run/gori-ready.json
+```
+
+- `-p 0`은 빈 포트를 고릅니다. 리스너가 뜨면 `--ready-file`에 `{"host","port","listening","ca","pid","db"}`가 원자적으로 기록됩니다. 시작 전에 파일을 지우고, 생기기를 기다리세요. STDOUT으로는 끝난 플로마다 JSON 객체 하나가 흘러나옵니다.
+- SIGTERM(또는 SIGINT, SIGHUP)으로 멈춥니다. 붙잡힌 요청을 풀고, 대기 중인 플로를 닫고, ready 파일과 프로젝트의 캡처 상태 파일을 지웁니다. 종료 코드는 `130`, SIGHUP이면 `129`입니다. SIGKILL 뒤에는 두 파일이 남고 다음 캡처가 덮어쓰므로, 오래된 ready 파일은 `pid`를 확인한 뒤에 믿으세요.
+- 이미 그 프로젝트를 캡처 중인 gori(예: 운영자의 TUI)가 있으면 `gori run capture`는 `gori: not capturing — … close that instance first`와 함께 1로 종료합니다. `gori run shell --db=DB --print`는 캡처가 살아 있을 때만 성공하므로, 호스트는 먼저 확인하고 실행 중인 캡처를 재사용할 수 있습니다.
+- 실행 중에 CLI, MCP, TUI가 바꾼 스코프, 샌드박스, 우회 목록은 2초 안에 적용됩니다.
+
+### 자식 프로세스 환경
+
+```bash
+gori run shell --db=DB --print --format json --client=session-42
+```
+
+자식 프로세스에 설정하고 지울 변수(`set`, `unset`)와 함께 프록시(`proxy`, 클라이언트 태그를 로그인으로 담음), CA 번들(`ca_bundle`: `$GORI_HOME/shell/` 아래의 시스템 루트 + gori 루트), gori 루트 단독(`ca_cert`), 변수로는 닿지 않는 것(`not_covered`: macOS의 1.27 이전 Go, Go와 루프백, `NODE_USE_ENV_PROXY`가 없는 Node, Java, certifi에 고정된 라이브러리)을 출력합니다. text 형식은 같은 내용의 `export` 줄입니다. 이 변수는 에이전트가 실행하는 명령에 설정하세요. 에이전트 프로세스 자체에 설정하면 에이전트의 모델 API 호출도 gori를 거치므로, 그 호스트는 우회 목록(아래)에 넣으세요.
+
+### 세션 구분
+
+클라이언트가 보내는 모든 플로에는 프록시 로그인의 사용자 이름이 태그로 붙습니다: `HTTPS_PROXY=http://session-42:x@127.0.0.1:PORT`(`--client`가 쓰는 값). 태그는 `gori run history --format json`, 캡처 jsonl, MCP `list_history`와 `get_flow`에서 `client_tag`, HAR에서 `_goriClientTag`이며 `client:session-42`로 거릅니다. 비밀번호는 읽지 않고, `Proxy-Authorization` 헤더는 전달하거나 저장하기 전에 지웁니다. 태그는 `A-Z a-z 0-9 . _ -`로 된 1~64자입니다.
+
+### 스코프와 샌드박스
+
+스코프는 `gori run project scope --format json`이 출력하는 것과 같은 JSON 문서입니다.
+
+```json
+{"sandbox": true,
+ "rules": [{"kind": "include", "type": "host",  "pattern": "*.shop.acme.test"},
+           {"kind": "include", "type": "regex", "pattern": "^https://api\\.acme\\.test:8443/"},
+           {"kind": "exclude", "type": "string", "pattern": "https://shop.acme.test/admin"}],
+ "bypass_hosts": ["api.anthropic.com", "*.openai.com"]}
+```
+
+`gori run project scope sync --db=DB --from scope.json`은 프로젝트의 스코프를 한 트랜잭션으로 이 문서와 똑같이 만들고, 두 번째 실행은 아무것도 바꾸지 않습니다. `--dry-run`으로 바뀔 내용을 먼저 보고, `--format json`은 `{"changed","added","removed","enabled","sandbox","bypass_hosts","scope"}`를 알려 줍니다. `scope add`가 거부할 규칙이나 이 gori가 모르는 키가 있는 문서는 통째로 거부합니다(종료 코드 1). `"sandbox": true`이면 프록시는 스코프가 허용하는 것만 전달합니다.
+
+- 차단된 HTTP/1.1 요청은 `403 Forbidden`, `X-Gori-Sandbox: blocked`, URL을 밝히는 한 줄 본문을 받습니다. 어떤 규칙도 허용할 수 없는 호스트나 포트로 향하는 `CONNECT`는 터널이 열리기 전에 같은 403을 받습니다. HTTP/2에서는 스트림을 리셋합니다.
+- host 규칙(`acme.test`, `*.acme.test`)은 모든 포트에서 그 호스트를 허용합니다. 포트를 적은 string·regex include는 그 포트만 허용합니다.
+- 스코프 안 요청이 오기 전에는 그 호스트에 패킷을 보내지 않습니다. 오리진을 적지 않은 경로 규칙(`/api/`)만 허용할 수도 있는 호스트는 요청이 통과하기 전에는 접속하지 않고 HTTP/1.1로 남습니다. 그런 호스트에서 h2를 쓰려면 규칙에 오리진을 적으세요(`https://host/path`, `^https://host/`).
+- exclude는 `..`, `%2e%2e`, `//`, `;` 매개변수, 역슬래시, userinfo, 명시한 기본 포트, 대소문자, 끝 점, IDN 표기에도 적용되고, include는 보낸 경로와 해석된 경로를 모두 허용해야 합니다. [샌드박스](/ko/guide/proxy/#sandbox) 참고.
+- include 규칙이 없으면 샌드박스는 모든 것을 막으며, `scope sync`가 경고합니다.
+
+### 우회 호스트
+
+`bypass_hosts`에는 호스트 앱의 도구가 계속 써야 하는 트래픽, 보통 에이전트 CLI의 모델 API를 적습니다. 우회 호스트로 향하는 `CONNECT`는 샌드박스보다 먼저, TLS 가로채기 대신 불투명한 터널로 중계됩니다. 클라이언트는 오리진의 인증서를 그대로 보고, gori는 그 연결에 대해 프로젝트에 아무것도 저장하지 않습니다. 플로도, 헤더도, 본문도, 개수도 없습니다. 호스트마다 `gori.log`에 중계했다는 줄 하나만 남습니다. 항목은 정확한 호스트(`api.anthropic.com`은 그 이름에만 일치)나 `*.domain`(하위 도메인에만, 도메인 자체는 제외)이며 regex, 포트, 경로는 받지 않으므로, 느슨한 패턴 때문에 대상이 목록에 끼어드는 일이 없습니다. 우회되는 것은 포워드 프록시의 `CONNECT`뿐입니다. 그런 호스트로 가는 평문 HTTP 요청은 다른 요청처럼 캡처하고 게이트를 거칩니다. `gori run project scope`가 항목을 보여 주므로(`--format json`에서는 `bypass_hosts`) 호스트가 사람에게 표시할 수 있습니다. TUI는 아직 이 목록을 보여 주지 않습니다.
+
+### 증거와 재테스트
+
+- 플로의 정확한 바이트: `gori run show ID --db=DB --format=raw`(또는 `har`, `json`). 본문은 한쪽에 2 MiB까지 저장됩니다. 플로 id는 보존 정책(기본 100,000개)과 `history clear`로 지워집니다.
+- 지워지지 않는 사본: `gori run issues create -t TITLE --flow=ID --format json` 다음 `gori run evidence freeze --issue=N --ref=flow --ref-id=ID --format json`. 메시지마다 SHA-256과 함께 교환을 저장합니다.
+- 재테스트: `gori run repeater create --flow=ID`, `gori run retest add --issue=N --repeater=R --assert=status:2xx`, 그리고 `gori run retest run --issue=N --format json`. `verdict`(`pass`, `fail` 등)를 출력하고 pass일 때만 0으로 종료합니다.
+
+### 설치, 버전, 제거
+
+- 새 머신에서 처음 시작해도 아무것도 묻지 않고 네트워크 호출도 하지 않습니다. `gori mcp`는 `$GORI_HOME`(`~/.gori`)과 빈 `projects/`, `wordlists/`, `protos/` 디렉터리를 만듭니다. CA는 첫 캡처가 만듭니다. `gori mcp`의 STDOUT에는 JSON-RPC만 나가고 로그는 STDERR로 갑니다.
+- `gori --version`은 `gori X.Y.Z`를 출력합니다. `gori mcp --help`, `gori run capture --help`, `gori run shell --help`, `gori run project scope --help`가 이 바이너리가 받는 플래그를 보여 주므로, 호스트는 쓰기 전에 `--workspace=DIR`, `--ready-file`, `--client`, `sync`가 있는지 확인할 수 있습니다. 모르는 플래그는 STDERR에 `unknown option`을 쓰고 1로 종료합니다.
+- gori가 보관하는 것은 모두 `$GORI_HOME` 아래에 있습니다. `settings.json`, `ca/`의 CA, `projects/`의 캡처 트래픽, `shell/`의 CA 번들, 로그입니다. 바이너리를 지워도 이것들은 남으며, 제거는 그래야 맞습니다. 트래픽과 운영자가 신뢰한 CA는 운영자의 것입니다. `gori run project delete`는 프로젝트 하나를 지우고, `gori run project prune`은 바인딩된 디렉터리가 사라진 빈 프로젝트를 지웁니다.
 
 ## 도구 {#tools}
 

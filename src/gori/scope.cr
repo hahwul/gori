@@ -24,6 +24,11 @@ module Gori
     # the capture proxy forwards ONLY requests the scope allows and BLOCKS everything
     # else — so a test can only ever touch the range the operator explicitly permitted.
     SETTING_SANDBOX = "scope_sandbox"
+    # Bypass hosts: a JSON array of exact hosts and `*.domain` patterns whose CONNECT tunnels
+    # are relayed blind — never decrypted, never recorded, never gated by the sandbox. For the
+    # traffic a host app's own tools must keep (an AI agent's model API), not for targets.
+    SETTING_BYPASS = "scope_bypass_hosts"
+    BYPASS_MAX     = 64
 
     KINDS = ["include", "exclude"]
     TYPES = ["host", "string", "regex"]
@@ -219,6 +224,8 @@ module Gori
     # excludes are all host rules never builds it. Swapped with @excludes in `assign_rules`.
     @url_excludes : Bool
 
+    @bypass = [] of String
+
     def initialize(@store : Store, @rules : Array(Rule), @enabled : Bool, @sandbox : Bool = false)
       @includes = @rules.select(&.include?)
       @excludes = @rules.select(&.exclude?)
@@ -255,8 +262,60 @@ module Gori
     end
 
     def self.load(store : Store) : Scope
-      new(store, load_rules(store), store.setting(SETTING_ENABLED) == "1",
+      scope = new(store, load_rules(store), store.setting(SETTING_ENABLED) == "1",
         store.setting(SETTING_SANDBOX) == "1")
+      scope.assign_bypass(load_bypass(store))
+      scope
+    end
+
+    # The stored bypass list, every entry re-validated: a row a peer or a hand edit wrote that
+    # `bypass_pattern_error` refuses is dropped, never widened into something it did not say.
+    protected def self.load_bypass(store : Store) : Array(String)
+      raw = store.setting(SETTING_BYPASS) || return [] of String
+      list = JSON.parse(raw).as_a?.try(&.compact_map(&.as_s?)) || return [] of String
+      list.select { |p| bypass_pattern_error(p).nil? }.map { |p| normalize_bypass(p) }.uniq!.first(BYPASS_MAX)
+    rescue JSON::ParseException
+      [] of String
+    end
+
+    # Why `pattern` cannot be a bypass entry, or nil. Deliberately narrower than every other host
+    # dialect here: an EXACT host, or `*.` and a domain of at least two labels, and nothing else
+    # — no bare-domain-means-subdomains, no mid-pattern glob, no regex, no port, no path — so a
+    # loose entry cannot quietly take a target out of capture and out of the sandbox.
+    def self.bypass_pattern_error(pattern : String) : String?
+      p = pattern.strip
+      return "a bypass host cannot be empty" if p.empty?
+      body = p.starts_with?("*.") ? p[2..] : p
+      return "#{p.inspect}: only an exact host or *.domain" if body.includes?('*')
+      unless body.matches?(/\A[A-Za-z0-9\p{L}](?:[A-Za-z0-9\p{L}-]*[A-Za-z0-9\p{L}])?(?:\.[A-Za-z0-9\p{L}](?:[A-Za-z0-9\p{L}-]*[A-Za-z0-9\p{L}])?)*\.?\z/)
+        return "#{p.inspect}: a host name only (no scheme, port, path or address brackets)"
+      end
+      return "#{p.inspect}: *. needs a domain of two labels or more" if p.starts_with?("*.") && !body.rstrip('.').includes?('.')
+      nil
+    end
+
+    def self.normalize_bypass(pattern : String) : String
+      p = pattern.strip
+      p.starts_with?("*.") ? "*.#{HostPattern.normalize(p[2..])}" : HostPattern.normalize(p)
+    end
+
+    # The bypass list as stored, normalized.
+    def bypass_hosts : Array(String)
+      @mutex.synchronize { @bypass.dup }
+    end
+
+    # Is `host` on the bypass list: equal to an exact entry, or a subdomain of a `*.` one (not the
+    # domain itself).
+    def bypass?(host : String) : Bool
+      @mutex.synchronize do
+        next false if @bypass.empty?
+        bare = HostPattern.normalize(host)
+        @bypass.any? { |p| p.starts_with?("*.") ? bare.ends_with?(p[1..]) : bare == p }
+      end
+    end
+
+    protected def assign_bypass(list : Array(String)) : Nil
+      @mutex.synchronize { @bypass = list }
     end
 
     protected def self.load_rules(store : Store) : Array(Rule)
@@ -797,43 +856,52 @@ module Gori
     # and the flags that would move ({from, to}, nil when the document leaves one alone or it is
     # already so). `none?` is the idempotent re-run.
     record SyncDiff, add : Array({String, String, String}), remove : Array(Rule),
-      enabled : {Bool, Bool}? = nil, sandbox : {Bool, Bool}? = nil do
+      enabled : {Bool, Bool}? = nil, sandbox : {Bool, Bool}? = nil,
+      bypass : {Array(String), Array(String)}? = nil do
       def none? : Bool
-        add.empty? && remove.empty? && enabled.nil? && sandbox.nil?
+        add.empty? && remove.empty? && enabled.nil? && sandbox.nil? && bypass.nil?
       end
     end
 
     # The change that would make this scope exactly `rules`, with `enabled`/`sandbox` set when
     # given. Rules are compared by their {kind, match_type, pattern} triple, so a re-run of the
     # same document is no change at all; ids in a document are not read.
-    def sync_diff(rules : Array({String, String, String}), enabled : Bool? = nil, sandbox : Bool? = nil) : SyncDiff
+    def sync_diff(rules : Array({String, String, String}), enabled : Bool? = nil, sandbox : Bool? = nil,
+                  bypass : Array(String)? = nil) : SyncDiff
       current = rules_snapshot
       wanted = rules.uniq
       have = current.map { |r| {r.kind, r.match_type, r.pattern} }.to_set
       add = wanted.reject { |w| have.includes?(w) }
       remove = current.reject { |r| wanted.includes?({r.kind, r.match_type, r.pattern}) }
-      now_enabled, now_sandbox = @mutex.synchronize { {@enabled, @sandbox} }
+      now_enabled, now_sandbox, now_bypass = @mutex.synchronize { {@enabled, @sandbox, @bypass.dup} }
+      wanted_bypass = bypass.try(&.map { |p| Scope.normalize_bypass(p) }.uniq!)
       SyncDiff.new(add, remove,
         enabled.try { |e| {now_enabled, e} unless e == now_enabled },
-        sandbox.try { |s| {now_sandbox, s} unless s == now_sandbox })
+        sandbox.try { |s| {now_sandbox, s} unless s == now_sandbox },
+        wanted_bypass.try { |b| {now_bypass, b} unless b.sort == now_bypass.sort })
     end
 
     # Replace the whole scope with `rules` (and the flags given) in one store transaction —
     # see `Store#sync_scope_rules`. Every rule must already be valid (`Scope.valid?`, a member
     # of KINDS); the caller validates the document and refuses it whole. Returns the diff that
     # was applied, or nil when the store did not commit.
-    def sync(rules : Array({String, String, String}), enabled : Bool? = nil, sandbox : Bool? = nil) : SyncDiff?
+    def sync(rules : Array({String, String, String}), enabled : Bool? = nil, sandbox : Bool? = nil,
+             bypass : Array(String)? = nil) : SyncDiff?
       @write_mutex.synchronize do
-        diff = sync_diff(rules, enabled, sandbox)
+        diff = sync_diff(rules, enabled, sandbox, bypass)
         return diff if diff.none?
         settings = [] of {String, String}
         diff.enabled.try { |(_, to)| settings << {SETTING_ENABLED, to ? "1" : "0"} }
         diff.sandbox.try { |(_, to)| settings << {SETTING_SANDBOX, to ? "1" : "0"} }
+        diff.bypass.try { |(_, to)| settings << {SETTING_BYPASS, to.to_json} }
         return nil unless @store.sync_scope_rules(rules.uniq, settings)
         reload
         diff.add.each { |(k, t, p)| ConfigLog.record(@store, "scope_add", "scope rule added — #{k} #{t} #{p.inspect}") }
         diff.remove.each { |r| ConfigLog.record(@store, "scope_remove", "scope rule removed — #{r.kind} #{r.match_type} #{r.pattern.inspect}") }
         diff.enabled.try { |(_, to)| ConfigLog.record(@store, "scope_lens", "scope lens turned #{to ? "on" : "off"}") }
+        diff.bypass.try do |(_, to)|
+          ConfigLog.record(@store, "scope_bypass", "bypass hosts set — #{to.empty? ? "none" : to.join(", ")}")
+        end
         diff.sandbox.try do |(_, to)|
           ConfigLog.record(@store, "sandbox", "sandbox turned #{to ? "ON — out-of-scope traffic is now blocked" : "off — out-of-scope traffic is no longer blocked"}")
         end
@@ -879,10 +947,12 @@ module Gori
       fresh = Scope.load_rules(@store)
       enabled = @store.setting(SETTING_ENABLED) == "1"
       sandbox = @store.setting(SETTING_SANDBOX) == "1"
+      bypass = Scope.load_bypass(@store)
       @mutex.synchronize do
         assign_rules(fresh)
         @enabled = enabled
         @sandbox = sandbox
+        @bypass = bypass
       end
     end
 

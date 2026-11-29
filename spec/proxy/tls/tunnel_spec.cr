@@ -828,3 +828,66 @@ describe "Sandbox: no packet to a host before a request on it is in scope" do
     end
   end
 end
+
+describe "Bypass hosts (Gori::Scope#bypass?)" do
+  it "relays a bypass host blind under the sandbox: the origin's own certificate, no flow" do
+    dir = File.tempname("gori-ca-bypass")
+    dbpath = File.tempname("gori-bypass", ".db")
+    seen = Channel(String).new(1)
+    store = Gori::Store.open(dbpath)
+    begin
+      origin_port = start_tls_origin("model api", seen, advertise_h2: false)
+      ca = CertAuthority.load_or_create(dir)
+      scope = Gori::Scope.load(store)
+      scope.add("include", "host", "target.test") # localhost is NOT in scope
+      scope.sync(scope.rules.map { |r| {r.kind, r.match_type, r.pattern} }, sandbox: true, bypass: ["localhost"]).not_nil!
+      ic = Gori::Interceptor.new(scope)
+      sink = RecordingSink.new(Channel(Nil).new(8))
+      proxy = Server.new("127.0.0.1", 0, sink, tls: Tunnel.new(ca, verify_upstream: false, interceptor: ic), interceptor: ic)
+      proxy.start
+
+      raw = TCPSocket.new("127.0.0.1", proxy.port)
+      raw << "CONNECT localhost:#{origin_port} HTTP/1.1\r\nHost: localhost:#{origin_port}\r\n\r\n"
+      raw.flush
+      String.new(Codec::Http1.read_head(raw).not_nil!).should contain("200")
+      ctx = OpenSSL::SSL::Context::Client.new
+      ctx.verify_mode = OpenSSL::SSL::VerifyMode::NONE
+      tls = OpenSSL::SSL::Socket::Client.new(raw, context: ctx, sync_close: true, hostname: "localhost")
+      # The leaf is the origin's ("origin.test"), not one gori minted for localhost.
+      tls.peer_certificate.subject.to_a.map(&.[1]).should contain("origin.test")
+      tls << "GET /v1/messages HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer sk-secret\r\nConnection: close\r\n\r\n"
+      tls.flush
+      tls.gets_to_end.should contain("model api")
+      tls.close rescue nil
+      seen.receive.should eq("GET /v1/messages HTTP/1.1")
+      proxy.stop
+      sink.requests.should be_empty # nothing recorded: no head, no credential, no flow
+    ensure
+      store.close
+      FileUtils.rm_rf(dir) if Dir.exists?(dir)
+      delete_db_files(dbpath)
+    end
+  end
+
+  it "still refuses a host that is not on the list" do
+    dbpath = File.tempname("gori-bypass-no", ".db")
+    store = Gori::Store.open(dbpath)
+    begin
+      scope = Gori::Scope.load(store)
+      scope.sync([{"include", "host", "target.test"}], sandbox: true, bypass: ["*.localhost"]).not_nil!
+      ic = Gori::Interceptor.new(scope)
+      proxy = Server.new("127.0.0.1", 0, RecordingSink.new(Channel(Nil).new(8)), interceptor: ic)
+      proxy.start
+      raw = TCPSocket.new("127.0.0.1", proxy.port)
+      raw << "CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\n\r\n" # *.localhost is not localhost
+      raw.flush
+      reply = raw.gets_to_end
+      raw.close
+      proxy.stop
+      reply.should start_with("HTTP/1.1 403")
+    ensure
+      store.close
+      delete_db_files(dbpath)
+    end
+  end
+end

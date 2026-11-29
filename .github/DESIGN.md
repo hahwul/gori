@@ -6678,3 +6678,18 @@ gate is a hole in the engagement. Three were found by such a host.
   matching either spelling blocks, and an include must admit both. This is judgement only: P7
   still sends the operator's or client's bytes as written. The History scope lens (SQL) still
   reads the stored spelling.
+
+### 2026-11-29: bypass hosts are relayed blind, ahead of the Sandbox, and only by exact name
+
+A host that points an AI agent's process at the capture puts the agent's own model API through
+it: its API key lands in the project database, and under the Sandbox the agent stops working.
+`NO_PROXY` cannot be relied on, because not every agent CLI honours it. TLS passthrough cannot
+either: it is global, it is matched after the Sandbox, and its dialect (`acme.test` covers every
+subdomain) is too loose for a list whose entries leave both capture and containment.
+
+So a project has `bypass_hosts` (`Scope::SETTING_BYPASS`, set with `scope sync`). A `CONNECT` to
+one is relayed as an opaque tunnel after the self-page and self-loop checks and before the
+Sandbox gate. Nothing is stored: no flow, no head, no count, and one `gori.log` line per host.
+An entry is an exact host or `*.domain` (subdomains only), validated on write and again on read,
+so a loose pattern can never take a target out of scope. Only the forward proxy's `CONNECT` is
+bypassed. Plain HTTP to such a host is captured and gated as before.

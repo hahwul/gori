@@ -2832,44 +2832,52 @@ module Gori::Proxy
         return refuse_connect_on_pinned(req, fixed, host, port)
       end
 
-      return false if connect_answered_locally?(host, port)
+      bypass = !!@interceptor.try(&.bypass_host?(host))
+      return false if connect_answered_locally?(host, port, bypass)
 
-      if (tls = @tls) && !Settings.tls_passthrough?(host)
+      if (tls = @tls) && !Settings.tls_passthrough?(host) && !bypass
         intercept_tunnel(req, host, port, tls)
-      elsif (ic = @interceptor) && ic.sandbox_host_undecided?(host, port)
+      elsif !bypass && (ic = @interceptor) && ic.sandbox_host_undecided?(host, port)
         # A blind tunnel carries requests no gate can read, so under the Sandbox it is opened
         # only to a host a host rule admits. A url-level rule cannot vouch for bytes gori will
         # never see.
         write_sandbox_block(Gori::BindAddress.authority(host, port))
       else
-        # `origin_scheme: "https"`: a CONNECT is the client asking for the tunnel an `https://`
-        # URL needs, and the MITM branch's own dial (`dial_tls_result`) already says so. The
-        # default `"http"` picked `HTTP_PROXY`, so an environment exporting only `HTTPS_PROXY`
-        # sent this — the one shape that proxy exists to carry — direct instead (#1114).
-        upstream, dial_error = Upstream.dial_result(host, port, overrides: @host_overrides,
-          pin: dial_pin, origin_scheme: "https", refuse_self: true)
-        @last_dial_error = dial_error
-        unless upstream
-          record_error(req, "https", host, port, created_at, upstream_error_message(host, port, nil))
-          write_gateway_error
-          return false
-        end
-        # begin/ensure so the dialed origin fd is freed even if the 200 reply
-        # write raises (client RST between CONNECT and our reply) or blind_tunnel
-        # itself raises — otherwise one upstream fd leaks per CONNECT-then-reset.
-        begin
-          @io.write("HTTP/1.1 200 Connection Established\r\n\r\n".to_slice)
-          @io.flush
-          # Blind CONNECT tunnel: relax both legs so an idle tunnel (IMAP IDLE, long-poll, a quiet
-          # TLS session) isn't reaped by the 30 s io_timeout; keepalive reaps a genuinely dead peer.
-          SocketTuning.relax(@io)
-          SocketTuning.relax(upstream)
-          Pump.blind_tunnel(@io, upstream)
-        ensure
-          upstream.close rescue nil
-        end
+        blind_connect(req, host, port, created_at, record: !bypass)
       end
       false # the connection has been consumed by the tunnel
+    end
+
+    # The blind half of a CONNECT: dial, answer 200, pump bytes both ways. `record: false` is a
+    # bypass host (`Scope#bypass?`), for which not even a failed dial leaves a flow.
+    private def blind_connect(req : Codec::RawRequest, host : String, port : Int32, created_at : Int64,
+                              *, record : Bool) : Nil
+      # `origin_scheme: "https"`: a CONNECT is the client asking for the tunnel an `https://`
+      # URL needs, and the MITM branch's own dial (`dial_tls_result`) already says so. The
+      # default `"http"` picked `HTTP_PROXY`, so an environment exporting only `HTTPS_PROXY`
+      # sent this — the one shape that proxy exists to carry — direct instead (#1114).
+      upstream, dial_error = Upstream.dial_result(host, port, overrides: @host_overrides,
+        pin: dial_pin, origin_scheme: "https", refuse_self: true)
+      @last_dial_error = dial_error
+      unless upstream
+        record_error(req, "https", host, port, created_at, upstream_error_message(host, port, nil)) if record
+        write_gateway_error
+        return
+      end
+      # begin/ensure so the dialed origin fd is freed even if the 200 reply
+      # write raises (client RST between CONNECT and our reply) or blind_tunnel
+      # itself raises — otherwise one upstream fd leaks per CONNECT-then-reset.
+      begin
+        @io.write("HTTP/1.1 200 Connection Established\r\n\r\n".to_slice)
+        @io.flush
+        # Blind CONNECT tunnel: relax both legs so an idle tunnel (IMAP IDLE, long-poll, a quiet
+        # TLS session) isn't reaped by the 30 s io_timeout; keepalive reaps a genuinely dead peer.
+        SocketTuning.relax(@io)
+        SocketTuning.relax(upstream)
+        Pump.blind_tunnel(@io, upstream)
+      ensure
+        upstream.close rescue nil
+      end
     end
 
     # The MITM half of a CONNECT: answer 200, then peek to decide which of the three protocols
@@ -2943,6 +2951,16 @@ module Gori::Proxy
       end
     end
 
+    # One `gori.log` line per bypass host per connection's process lifetime: the only trace a
+    # bypassed tunnel leaves, by design (no flow, no bytes, no headers).
+    @@bypass_noticed = Set(String).new
+
+    private def note_bypass(host : String) : Nil
+      return if @@bypass_noticed.includes?(host) || @@bypass_noticed.size >= 256
+      @@bypass_noticed << host
+      ::Log.info { "bypass: relaying #{host} blind (project bypass hosts) — not decrypted, recorded or sandboxed" }
+    end
+
     # The sink a CONNECT tunnel records through: the client tag its CONNECT named rides on every
     # flow inside — h1, h2, h2c and a WebSocket upgrade alike — without the tunnel's own
     # connections (`Tls::Tunnel`, `H2::Relay`) knowing tags exist.
@@ -2973,7 +2991,7 @@ module Gori::Proxy
 
     # Everything decided BEFORE answering 200 to a CONNECT: cases gori handles or refuses
     # itself rather than opening a tunnel. True when the connection has been dealt with.
-    private def connect_answered_locally?(host : String, port : Int32) : Bool
+    private def connect_answered_locally?(host : String, port : Int32, bypass : Bool = false) : Bool
       # A RESERVED host — a proxy-configured client that browsed to `https://gori.proxy/`
       # (or was upgraded there by HTTPS-First). Answered locally under gori's own leaf: the
       # client won't trust it yet, which is exactly what it came here to fix, so the warning
@@ -2999,6 +3017,13 @@ module Gori::Proxy
       # e.g. only url/path rules narrow it — IS tunnelled and MITM'd, and the precise per-request
       # block then happens inside: `handle_request` below on h1, `H2::StreamGate` on the h2 relay
       # (#492 step 4). Answered before the 200 so the client sees the CONNECT itself refused.
+      # A bypass host is the one exception (`Scope#bypass?`): the project named it as traffic a
+      # host's own tools must keep — an agent's model API — so it is relayed blind below, never
+      # decrypted, recorded or held to the scope. Exact hosts and `*.domain` only, by design.
+      if bypass
+        note_bypass(host)
+        return false
+      end
       if (ic = @interceptor) && ic.sandbox_blocks_connect?(host, port)
         write_sandbox_block(Gori::BindAddress.authority(host, port))
         return true

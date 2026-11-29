@@ -572,6 +572,11 @@ module Gori
       other.nil? || other == base ? [base] : [base, other]
     end
 
+    # See `Scope#bypass?`.
+    def bypass_host?(host : String) : Bool
+      @scope.bypass?(host)
+    end
+
     # See `Scope#connect_verdict`.
     def sandbox_host_undecided?(host : String, port : Int32) : Bool
       @scope.sandbox_host_undecided?(host, port)

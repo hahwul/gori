@@ -1316,3 +1316,47 @@ describe "Sandbox correctness for a host harness" do
     end
   end
 end
+
+describe "Gori::Scope bypass hosts" do
+  it "accepts an exact host or *.domain only" do
+    Gori::Scope.bypass_pattern_error("api.anthropic.com").should be_nil
+    Gori::Scope.bypass_pattern_error("*.openai.com").should be_nil
+    Gori::Scope.bypass_pattern_error("chatgpt.com.").should be_nil
+    Gori::Scope.bypass_pattern_error("localhost").should be_nil
+    {"", "*", "*.com", "api.*.com", "*api.com", "https://api.test", "api.test:443", "api.test/x",
+     "[::1]", "a b.test", "-bad.test", "^api\\.test$"}.each do |bad|
+      Gori::Scope.bypass_pattern_error(bad).should_not be_nil
+    end
+  end
+
+  it "matches an exact entry exactly, and a *. entry on subdomains only, folding case, dots and IDN" do
+    with_store do |store|
+      scope = Gori::Scope.load(store)
+      scope.sync([] of {String, String, String}, bypass: ["API.Anthropic.com.", "*.openai.com", "shöp.test"]).not_nil!
+      scope.bypass_hosts.should eq(["api.anthropic.com", "*.openai.com", "xn--shp-tna.test"])
+      scope.bypass?("api.anthropic.com").should be_true
+      scope.bypass?("API.ANTHROPIC.COM.").should be_true
+      scope.bypass?("x.api.anthropic.com").should be_false # exact means exact
+      scope.bypass?("anthropic.com").should be_false
+      scope.bypass?("api.openai.com").should be_true
+      scope.bypass?("openai.com").should be_false
+      scope.bypass?("evilopenai.com").should be_false
+      scope.bypass?("xn--shp-tna.test").should be_true
+      # Another reader (a running capture's reload) sees the same list.
+      Gori::Scope.load(store).bypass?("api.openai.com").should be_true
+      scope.sync([] of {String, String, String}, bypass: ["*.openai.com", "api.anthropic.com", "shöp.test"]).not_nil!.none?.should be_true
+      scope.sync([] of {String, String, String}).not_nil!.none?.should be_true # absent key: left as is
+      scope.sync([] of {String, String, String}, bypass: [] of String).not_nil!.bypass.should_not be_nil
+      scope.bypass_hosts.should be_empty
+    end
+  end
+
+  it "drops a stored entry the rule refuses rather than widening it" do
+    with_store do |store|
+      store.set_setting(Gori::Scope::SETTING_BYPASS, %(["ok.test", "*.com", "bad.*.test", 7, "*.good.test"])).should be_true
+      Gori::Scope.load(store).bypass_hosts.should eq(["ok.test", "*.good.test"])
+      store.set_setting(Gori::Scope::SETTING_BYPASS, "not json").should be_true
+      Gori::Scope.load(store).bypass_hosts.should be_empty
+    end
+  end
+end

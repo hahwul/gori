@@ -995,6 +995,9 @@ module Gori
           else
             puts "Scope filtering: #{scope.enabled? ? "ENABLED" : "DISABLED"}"
             puts scope_gate_line(scope)
+            unless (bypass = scope.bypass_hosts).empty?
+              puts "Bypass hosts (relayed blind: not decrypted, recorded or sandboxed): #{bypass.join(", ")}"
+            end
             if scope.rules.empty?
               puts "No scope rules configured."
             else
@@ -1043,6 +1046,7 @@ module Gori
           j.field "rules" do
             j.array { scope.rules.each { |r| scope_rule_json(j, r) } }
           end
+          j.field "bypass_hosts", scope.bypass_hosts
         end
       end
 
@@ -1051,9 +1055,10 @@ module Gori
       # `id` and `active_send_gate` are read-only facts that document carries and are ignored;
       # any OTHER key is refused rather than skipped, so a document written for a newer gori
       # that names something this one cannot enforce is not half-applied.
-      record ScopeDoc, rules : Array({String, String, String}), enabled : Bool?, sandbox : Bool?
+      record ScopeDoc, rules : Array({String, String, String}), enabled : Bool?, sandbox : Bool?,
+        bypass : Array(String)? = nil
 
-      SCOPE_DOC_KEYS  = %w[enabled active_send_gate sandbox rules]
+      SCOPE_DOC_KEYS  = %w[enabled active_send_gate sandbox rules bypass_hosts]
       SCOPE_RULE_KEYS = %w[id kind type pattern]
 
       def self.parse_scope_doc(text : String) : ScopeDoc | String
@@ -1072,9 +1077,27 @@ module Gori
           return "rules[#{i}]: #{rule}" if rule.is_a?(String)
           rules << rule
         end
-        ScopeDoc.new(rules.uniq, enabled, sandbox)
+        bypass = scope_doc_bypass(doc)
+        return bypass if bypass.is_a?(String)
+        ScopeDoc.new(rules.uniq, enabled, sandbox, bypass)
       rescue ex : JSON::ParseException
         "not JSON: #{ex.message}"
+      end
+
+      # `bypass_hosts`: nil when absent (left as is), else the list, else why it is refused.
+      private def self.scope_doc_bypass(doc : Hash(String, JSON::Any)) : Array(String) | String?
+        return nil unless v = doc["bypass_hosts"]?
+        list = v.as_a? || return "bypass_hosts must be an array of host names"
+        hosts = [] of String
+        list.each_with_index do |entry, i|
+          host = entry.as_s? || return "bypass_hosts[#{i}] must be a string"
+          if err = Scope.bypass_pattern_error(host)
+            return "bypass_hosts[#{i}]: #{err}"
+          end
+          hosts << host
+        end
+        return "bypass_hosts: at most #{Scope::BYPASS_MAX} entries" if hosts.size > Scope::BYPASS_MAX
+        hosts
       end
 
       # A flag a sync document may set: nil when absent, else its boolean, else why not.
@@ -1140,9 +1163,9 @@ module Gori
           scope = Scope.load(store)
           diff =
             if dry_run
-              scope.sync_diff(doc.rules, doc.enabled, doc.sandbox)
+              scope.sync_diff(doc.rules, doc.enabled, doc.sandbox, doc.bypass)
             else
-              scope.sync(doc.rules, doc.enabled, doc.sandbox) ||
+              scope.sync(doc.rules, doc.enabled, doc.sandbox, doc.bypass) ||
                 busy_abort(prefix, "scope NOT changed (project busy) — try again", store)
             end
           scope.reload unless dry_run
@@ -1165,6 +1188,7 @@ module Gori
             {"enabled" => diff.enabled, "sandbox" => diff.sandbox}.each do |key, move|
               j.field(key) { move ? j.object { j.field "from", move[0]; j.field "to", move[1] } : j.null }
             end
+            j.field("bypass_hosts") { (b = diff.bypass) ? j.object { j.field "from", b[0]; j.field "to", b[1] } : j.null }
             j.field("scope") { scope_doc_json(j, scope) } unless dry_run
           end
         end
@@ -1177,6 +1201,7 @@ module Gori
         on_off = ->(b : Bool) { b ? "on" : "off" }
         diff.enabled.try { |(a, b)| puts "  scope filtering: #{on_off.call(a)} -> #{on_off.call(b)}" }
         diff.sandbox.try { |(a, b)| puts "  sandbox: #{on_off.call(a)} -> #{on_off.call(b)}" }
+        diff.bypass.try { |(_, b)| puts "  bypass hosts: #{b.empty? ? "none" : b.join(", ")}" }
         puts "Scope #{dry_run ? "would change" : "changed"}: #{diff.add.size} added, #{diff.remove.size} removed."
       end
 

@@ -869,6 +869,8 @@ gori는 모든 HTTPS 연결을 가로채므로, 인증서를 피닝하는 클라
 
 스코프로는 안 됩니다. 스코프는 무엇을 기록하고 개입할지를 결정하며, 스코프 밖 호스트도 복호화됩니다. TLS에 손대지 않는 설정은 passthrough뿐입니다. 패턴 문법은 [`tls_passthrough` 레퍼런스](/ko/reference/config/#tls-passthrough)를 참고하세요.
 
+프로젝트에는 **우회 호스트**도 지정할 수 있습니다([`gori run project scope sync`](/ko/reference/cli/#project-scope)의 `bypass_hosts`). AI 에이전트의 모델 API처럼, 호스트 앱의 도구가 캡처를 거치면서도 계속 동작해야 하는 경우를 위한 것입니다. TLS 패스스루와 달리 목록은 프로젝트마다 있고, 정확한 호스트와 `*.domain`만 받으며, 샌드박스보다 먼저 중계되므로 스코프 밖이어도 연결됩니다. 아무것도 기록하지 않습니다. [호스트 앱에서 실행하기](/ko/guide/mcp/#running-from-a-host-app) 참고.
+
 우회된 호스트는 어디에도 플로우를 남기지 않으므로, 처음 중계되는 순간 상단 바에 노란 `bypass:N` 칩이 생깁니다. 칩을 클릭하거나 커맨드 팔레트에서 **TLS passthrough hosts**를 실행하면 목록이 열립니다. 호스트마다 매칭된 규칙, 처음 본 시각, 그동안의 연결 수가 함께 나옵니다. 설정이 전역이므로 이 목록도 프로젝트별이 아니라 세션 전체 기준입니다.
 
 ## origin이 프록시를 막을 때 {#tls-fingerprint}

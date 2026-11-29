@@ -870,6 +870,8 @@ List those hosts under **TLS passthrough** (Preferences â†’ **Network & Tabs** â
 
 Scope does not do this. Scope decides what is recorded and acted on, and an out-of-scope host is still decrypted. Passthrough is the only setting that leaves the TLS alone. See the [`tls_passthrough` reference](/reference/config/#tls-passthrough) for pattern syntax.
 
+A project can also name **bypass hosts** (`bypass_hosts` in [`gori run project scope sync`](/reference/cli/#project-scope)), for a host app whose own tools must keep working through the capture, such as an AI agent's model API. Unlike TLS passthrough, the list is per project, takes only exact hosts and `*.domain`, and is relayed before the Sandbox, so a bypass host is reached even when it is out of scope. Nothing is recorded for it. See [Running from a host app](/guide/mcp/#running-from-a-host-app).
+
 A bypassed host leaves no flow anywhere, so the top bar shows a yellow `bypass:N` chip the first time one is relayed. Click it (or run **TLS passthrough hosts** from the command palette) for the list: each host with the rule that matched, when it was first seen, and how many connections it covered. The list is session-wide, not per project, because the setting is global.
 
 ## When the Origin Blocks the Proxy {#tls-fingerprint}
