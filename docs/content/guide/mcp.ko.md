@@ -212,10 +212,10 @@ gori mcp --workspace=/path/to/engagement --pin-project --tools=@recon
 gori run capture --db=DB -p 0 -l 127.0.0.1 --format=jsonl --ready-file=/tmp/run/gori-ready.json
 ```
 
-- `-p 0`은 빈 포트를 고릅니다. 리스너가 뜨면 `--ready-file`에 `{"host","port","listening","ca","pid","db"}`가 원자적으로 기록됩니다. 시작 전에 파일을 지우고, 생기기를 기다리세요. STDOUT으로는 끝난 플로마다 JSON 객체 하나가 흘러나옵니다.
+- `-p 0`은 빈 포트를 고릅니다. 리스너가 뜨면 `--ready-file`에 `{"host","port","listening","ca","pid","db","applied_generation"}`가 원자적으로 기록됩니다. 시작 전에 파일을 지우고, 생기기를 기다리세요. STDOUT으로는 끝난 플로마다 JSON 객체 하나가 흘러나옵니다.
 - SIGTERM(또는 SIGINT, SIGHUP)으로 멈춥니다. 붙잡힌 요청을 풀고, 대기 중인 플로를 닫고, ready 파일과 프로젝트의 캡처 상태 파일을 지웁니다. 종료 코드는 `130`, SIGHUP이면 `129`입니다. SIGKILL 뒤에는 두 파일이 남고 다음 캡처가 덮어쓰므로, 오래된 ready 파일은 `pid`를 확인한 뒤에 믿으세요.
 - 이미 그 프로젝트를 캡처 중인 gori(예: 운영자의 TUI)가 있으면 `gori run capture`는 `gori: not capturing — … close that instance first`와 함께 1로 종료합니다. `gori run shell --db=DB --print`는 캡처가 살아 있을 때만 성공하므로, 호스트는 먼저 확인하고 실행 중인 캡처를 재사용할 수 있습니다.
-- 실행 중에 CLI, MCP, TUI가 바꾼 스코프, 샌드박스, 우회 목록은 2초 안에 적용됩니다.
+- 실행 중에 CLI, MCP, TUI가 바꾼 스코프, 샌드박스, 우회 목록은 2초 안에 적용됩니다. 언제 적용됐는지 알려면 `scope sync`(또는 `scope --format json`)가 출력하는 `generation`을 읽고, ready 파일과 프로젝트의 `.capture.status`에 있는 캡처의 `applied_generation`이 그 값 이상이 될 때까지 기다리세요. 두 파일은 리로드가 더 새 generation을 적용할 때마다 원자적으로 다시 기록됩니다. 0.10.1보다 오래된 gori가 바꾼 내용도 적용은 되지만 generation은 움직이지 않습니다.
 
 ### 자식 프로세스 환경
 
@@ -243,10 +243,11 @@ gori run shell --db=DB --print --format json --client=session-42
  "bypass_hosts": ["api.anthropic.com", "*.openai.com"]}
 ```
 
-`gori run project scope sync --db=DB --from scope.json`은 프로젝트의 스코프를 한 트랜잭션으로 이 문서와 똑같이 만들고, 두 번째 실행은 아무것도 바꾸지 않습니다. `--dry-run`으로 바뀔 내용을 먼저 보고, `--format json`은 `{"changed","dry_run","added","removed","enabled","sandbox","bypass_hosts","scope"}`를 알려 줍니다(쓰기 후 목록인 `scope`는 `--dry-run`에서 빠집니다). `scope add`가 거부할 규칙, 이 gori가 모르는 키, JSON 타입이 틀린 필드(`"kind": null`, `"type": 7`, 정수가 아닌 `id`)가 있는 문서는 통째로 거부하고(종료 코드 1) 아무것도 바꾸지 않습니다. `"sandbox": true`이면 프록시는 스코프가 허용하는 것만 전달합니다.
+`gori run project scope sync --db=DB --from scope.json`은 문서가 적은 섹션을 한 트랜잭션으로 정확히 그렇게 만들고, 두 번째 실행은 아무것도 바꾸지 않습니다. 문서가 빼놓은 섹션은 그대로 둡니다. `{"bypass_hosts": ["api.anthropic.com"]}`는 우회 목록만 바꾸고 규칙은 그 순간의 상태(운영자가 방금 고친 내용 포함) 그대로 두므로, 호스트가 스코프 전체를 읽고 고쳐 다시 쓸 필요가 없습니다. `"rules": []`는 비어 있되 적힌 것이므로 규칙을 지웁니다. 아무 섹션도 적지 않은 문서는 거부합니다. `--dry-run`으로 바뀔 내용을 먼저 보고, `--format json`은 `{"changed","dry_run","added","removed","enabled","sandbox","bypass_hosts","generation","scope"}`를 알려 줍니다(쓰기 후 목록인 `scope`는 `--dry-run`에서 빠지고, `generation`은 쓰기 후의 스코프 generation입니다). `scope add`가 거부할 규칙, 이 gori가 모르는 키, JSON 타입이 틀린 필드(`"kind": null`, `"type": 7`, 정수가 아닌 `id`나 `generation`), exclude가 가리키는 우회 항목(아래)이 있는 문서는 통째로 거부하고(종료 코드 1) 아무것도 바꾸지 않습니다. `"sandbox": true`이면 프록시는 스코프가 허용하는 것만 전달합니다.
 
-- 차단된 HTTP/1.1 요청은 `403 Forbidden`, `X-Gori-Sandbox: blocked`, URL을 밝히는 한 줄 본문을 받습니다. 어떤 규칙도 허용할 수 없는 호스트나 포트로 향하는 `CONNECT`는 터널이 열리기 전에 같은 403을 받습니다. HTTP/2에서는 스트림을 리셋합니다.
-- host 규칙(`acme.test`, `*.acme.test`)은 모든 포트에서 그 호스트를 허용합니다. 포트를 적은 string·regex include는 그 포트만 허용합니다.
+- 차단된 HTTP/1.1 요청은 `403 Forbidden`, `X-Gori-Sandbox: blocked`, URL을 밝히는 한 줄 본문을 받습니다. `Host` 헤더 때문에 거부됐다면 본문은 그 헤더를 밝힙니다(`the Host header other.test (on a request to http://in-scope.test/)`). 어떤 규칙도 허용할 수 없는 호스트나 포트로 향하는 `CONNECT`는 터널이 열리기 전에 같은 403을 받습니다. HTTP/2에서는 스트림을 리셋합니다.
+- host 규칙(`acme.test`, `*.acme.test`)은 모든 포트에서 그 호스트를 허용합니다. 포트를 적은 string·regex include는 그 포트만 허용합니다. 스킴의 기본 포트를 적은 것(`http://h:80/`, `^https://h:443/`)은 그 기본 포트를 뜻합니다.
+- 대소문자: 호스트 이름은 모든 규칙 종류에서 소문자로 비교합니다(regex는 스킴과 호스트를 소문자로 바꾼 URL을 읽습니다). regex **include**에서는 경로의 대소문자가 유지되므로 `^https://h/app/`는 `/APP/`를 허용하지 않습니다. 오리진이 대소문자를 구분하지 않으면 `(?i:…)`를 쓰세요. regex **exclude**는 어느 쪽 string 규칙과 마찬가지로 대소문자를 구분하지 않고 비교하므로, `/APP/PRIVATE`로 `/app/private` exclude를 피할 수 없습니다. [샌드박스](/ko/guide/proxy/#sandbox)의 표를 참고하세요.
 - 오리진을 적은 include는 그 오리진만 허용합니다. `scheme://host`로 시작하는 string은 URL의 접두사로 일치하며, 이 string과 `^https?://host/`(또는 `^https?://host:PORT/`)로 고정한 regex는 그 호스트만, 포트를 적었다면 그 포트만 허용합니다. 경로 string(`/api/`)과 고정하지 않은 regex(`api\.acme\.test/`)는 쿼리를 포함해 어느 호스트에서든 그 텍스트가 나오는 곳에 일치하므로, 샌드박스로 강제할 include에는 모두 오리진을 적으세요.
 - 요청은 gori가 접속하는 호스트뿐 아니라 담고 있는 `Host` 헤더로도 판정합니다(HTTP/2의 `:authority`와 같습니다). 그래서 스코프 안 주소에 `Host: other.test`를 실은 요청은 거부됩니다.
 - 스코프 안 요청이 오기 전에는 그 호스트에 패킷을 보내지 않습니다. 오리진을 적지 않은 경로 규칙(`/api/`)만 허용할 수도 있는 호스트는 요청이 통과하기 전에는 접속하지 않고 HTTP/1.1로 남습니다. 그런 호스트에서 h2를 쓰려면 규칙에 오리진을 적으세요(`https://host/path`, `^https://host/`). 블라인드 중계(TLS 패스스루 호스트, gori가 복호화하지 않는 `CONNECT`)는 host 규칙이 허용하고 그 호스트에 url 수준 exclude가 없을 때만 엽니다.
@@ -255,7 +256,7 @@ gori run shell --db=DB --print --format json --client=session-42
 
 ### 우회 호스트
 
-`bypass_hosts`에는 호스트 앱의 도구가 계속 써야 하는 트래픽, 보통 에이전트 CLI의 모델 API를 적습니다. 우회 호스트로 향하는 `CONNECT`는 샌드박스보다 먼저, TLS 가로채기 대신 불투명한 터널로 중계됩니다. 클라이언트는 오리진의 인증서를 그대로 보고, gori는 그 연결에 대해 프로젝트에 아무것도 저장하지 않습니다. 플로도, 헤더도, 본문도, 개수도 없습니다. 호스트마다 `gori.log`에 중계했다는 줄 하나만 남습니다. 항목은 정확한 호스트(`api.anthropic.com`은 그 이름에만 일치)나 `*.domain`(하위 도메인에만, 도메인 자체는 제외)이고, 다른 포트를 적지 않으면(`gateway.example.test:8443`) 443 포트에만 적용되며, regex나 경로는 받지 않으므로 느슨한 패턴 때문에 대상이 목록에 끼어드는 일이 없습니다. 레지스트리 2단계(`*.co.uk`, `*.com.au`)나 하위 도메인이 남의 사이트인 공유 호스팅 접미사(`*.cloudfront.net`, `*.amazonaws.com`, `*.github.io` 등) 아래의 `*.` 항목은 거부합니다. 그런 곳은 정확한 호스트를 적으세요. 우회 터널은 호스트 오버라이드를 거치지 않고 `CONNECT` 호스트의 이름 그대로 접속합니다. 우회되는 것은 포워드 프록시의 `CONNECT`뿐입니다. **우회 호스트로 가는 평문 HTTP 요청은 헤더와 API 키까지 다른 요청처럼 캡처하고 게이트를 거치므로**, 모든 모델 제공자를 `https://` 엔드포인트로 지정하세요. 프로젝트를 가져오면 아카이브의 우회 목록은 버리고 그렇다고 알려 주므로, 목록은 언제나 이 머신에서 `scope sync`로만 생깁니다. `gori run project scope`가 항목을 보여 주므로(`--format json`에서는 `bypass_hosts`) 호스트가 사람에게 표시할 수 있습니다. TUI는 아직 이 목록을 보여 주지 않습니다.
+`bypass_hosts`에는 호스트 앱의 도구가 계속 써야 하는 트래픽, 보통 에이전트 CLI의 모델 API를 적습니다. 우회 호스트로 향하는 `CONNECT`는 샌드박스보다 먼저, TLS 가로채기 대신 불투명한 터널로 중계됩니다. 클라이언트는 오리진의 인증서를 그대로 보고, gori는 그 연결에 대해 프로젝트에 아무것도 저장하지 않습니다. 플로도, 헤더도, 본문도, 개수도 없습니다. 호스트마다 로그에 중계했다는 줄 하나만 남습니다. TUI에서는 `gori.log`, `gori run capture`에서는 STDERR입니다. 항목은 정확한 호스트(`api.anthropic.com`은 그 이름에만 일치)나 `*.domain`(하위 도메인에만, 도메인 자체는 제외)이고, 다른 포트를 적지 않으면(`gateway.example.test:8443`) 443 포트에만 적용되며, regex나 경로는 받지 않으므로 느슨한 패턴 때문에 대상이 목록에 끼어드는 일이 없습니다. 레지스트리 2단계(`*.co.uk`, `*.com.au`)나 하위 도메인이 남의 사이트인 공유 호스팅 접미사(`*.cloudfront.net`, `*.amazonaws.com`, `*.github.io` 등) 아래의 `*.` 항목은 거부합니다. 그런 곳은 정확한 호스트를 적으세요. 우회 터널은 호스트 오버라이드를 거치지 않고 `CONNECT` 호스트의 이름 그대로 접속합니다. exclude가 우회 항목보다 우선합니다. `scope sync`는 exclude가 가리키는 호스트(host exclude, 또는 그 호스트에 고정된 string·regex exclude)를 중계하게 될 목록을 두 항목을 밝히며 거부하고, 이 검사가 생기기 전에 설정된 목록이라도 exclude가 가리키는 호스트는 블라인드로 중계하지 않습니다. 우회되는 것은 포워드 프록시의 `CONNECT`뿐입니다. **우회 호스트로 가는 평문 HTTP 요청은 헤더와 API 키까지 다른 요청처럼 캡처하고 게이트를 거치므로**, 모든 모델 제공자를 `https://` 엔드포인트로 지정하세요. 프로젝트를 가져오면 아카이브의 우회 목록은 버리고 그렇다고 알려 주므로, 목록은 언제나 이 머신에서 `scope sync`로만 생깁니다. `gori run project scope`가 항목을 보여 주므로(`--format json`에서는 `bypass_hosts`) 호스트가 사람에게 표시할 수 있습니다. TUI는 아직 이 목록을 보여 주지 않습니다.
 
 ### 증거와 재테스트
 

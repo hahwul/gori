@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Install: `install.sh` refuses to install when it cannot verify the download (no `SHA256SUMS`, no line for the asset, no `sha256sum`/`shasum`); `GORI_INSTALL_ALLOW_UNVERIFIED=1` installs anyway with a warning (#TBD)
+- Sandbox: a pinned regex include reads the host in lowercase, a regex exclude compares case-insensitively like a string one, a default port written in a rule's origin means that port, and an exclude wins over a bypass entry, which `scope sync` now refuses beside it (#TBD)
+- Sandbox: a request refused for its `Host` header names that header in the 403 body and the blocked flow, not the in-scope URL it rode on (#TBD)
+- `gori run project scope sync` leaves a section the document leaves out as it is, and a scope generation in `scope --format json` and `scope sync` lets a host wait for a capture's `applied_generation` (ready file, `.capture.status`) instead of sleeping (#TBD)
+- History: an IPv4 host scope rule finds every spelling of its address in the History lens, as the live gate already did (#TBD)
+
 ## v0.10.0
 
 ### New features
