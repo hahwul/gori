@@ -107,7 +107,7 @@
         in
         crystal.buildCrystalPackage {
           pname = "gori";
-          version = "0.9.4";
+          version = "0.10.0";
 
           inherit src;
 
