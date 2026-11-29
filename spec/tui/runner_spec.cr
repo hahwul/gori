@@ -46,6 +46,10 @@ private class RunnerSpecShell < Gori::Tui::Runner
     handle_key(ev)
   end
 
+  def feed(ev : Termisu::Event::Preedit) : Nil
+    handle(ev)
+  end
+
   def discover : Gori::Tui::DiscoverView
     discover_controller.view
   end
@@ -180,6 +184,63 @@ describe Gori::Tui::Runner do
 
       runner.paint(40, 8).contains?("draft").should be_true
       terminal.cursor.should_not be_nil
+    end
+  end
+
+  it "gives a visible or resized overlay ownership of the cursor" do
+    TuiContract.with_session("runner-overlay-cursor") do |session|
+      terminal = RunnerSpecTerminal.allocate
+      runner = RunnerSpecShell.new(session, terminal)
+      runner.focus_tab(:history)
+      runner.type("/host:example.test")
+      runner.paint(80, 24)
+      filter_cursor = terminal.cursor.not_nil!
+
+      runner.open_notifications
+      runner.paint(80, 24).contains?("NOTIFICATIONS").should be_true
+      terminal.cursor.should be_nil
+      runner.press(Termisu::Input::Key::Escape)
+      runner.paint(80, 24)
+      terminal.cursor.should eq(filter_cursor)
+
+      runner.open_palette
+      runner.paint(80, 24)
+      terminal.cursor.should_not be_nil
+      terminal.cursor.should_not eq(filter_cursor)
+
+      runner.paint(80, 9).contains?("palette too small").should be_true
+      terminal.cursor.should be_nil
+      runner.press(Termisu::Input::Key::Escape)
+      runner.paint(80, 9)
+      terminal.cursor.should_not be_nil
+    end
+  end
+
+  it "keeps the replace confirmation above the find row on a short terminal" do
+    TuiContract.with_session("runner-replace-cursor") do |session|
+      Gori::Notes.create(session.store, "needle here").should_not be_nil
+      terminal = RunnerSpecTerminal.allocate
+      runner = RunnerSpecShell.new(session, terminal)
+      runner.focus_tab(:notes)
+      runner.feed(TuiContract.ctrl('f'))
+      runner.type("needle")
+      runner.press(Termisu::Input::Key::Tab)
+      runner.type("replacement")
+      before = runner.paint(80, 12)
+      cursor = terminal.cursor.not_nil!
+      before.row(cursor[1]).should contain("replacement")
+
+      runner.press(Termisu::Input::Key::Enter)
+      runner.overlay.should eq(:confirm)
+      runner.feed(Termisu::Event::Preedit.new("한"))
+      frame = runner.paint(80, 12)
+      frame.row(cursor[1] - 1).should match(/╰─+╯/)
+      frame.contains?("한").should be_false
+      terminal.cursor.should be_nil
+
+      runner.press(Termisu::Input::Key::Escape)
+      runner.paint(80, 12).row(cursor[1]).should contain("replacement")
+      terminal.cursor.should eq(cursor)
     end
   end
 

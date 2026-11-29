@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- TUI: dialogs own the terminal cursor, including when a resize leaves too little room for their fields. The replace confirmation keeps its frame above the find row on short terminals.
+
 - TUI: highlighted filters and text carets keep combined characters intact. Narrow status prompts leave room for the input, and shrinking below the minimum size hides the cursor until the workbench fits again (#2035).
 
 - MCP / TUI: Preferences › AI › MCP features has a checkbox per workbench tab, and prompts list disabled tabs and permission groups. Independent checkbox edits are preserved across windows, and an invalid feature section leaves only Core tools available (#2030, #2031).
