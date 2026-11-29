@@ -194,4 +194,14 @@ describe "gori run send -L" do
       server.close
     end
   end
+
+  # Review finding 9. The send path ends in `exit`, so the wiring is pinned in the source, as
+  # the budget spec above pins its own: a hop's History row is stamped by the `before` hook,
+  # which runs before the hop goes out, never by the recorder that runs once it answered.
+  it "stamps a hop's History row with the time it went out" do
+    src = File.read(File.join(__DIR__, "..", "..", "..", "src", "gori", "cli", "run", "send.cr"))
+    src.should contain("hop_at = Time.utc.to_unix_ms * 1000_i64")
+    src.should contain("Repeater::Redirect.follow(plan, wire, result, limit, strict, nil, stamp)")
+    src.should contain("record_repeater_send_to_history(hop_plan, hop_wire, hop_result, hop_at, nil, project)")
+  end
 end

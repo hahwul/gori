@@ -30,6 +30,8 @@ end
 private class TabOrigin
   getter port : Int32
   getter seen = [] of String
+  # Settable after construction, for an answer that names this origin's own port.
+  property responses : Array(String)
 
   def initialize(@responses : Array(String))
     @server = TCPServer.new("127.0.0.1", 0)
@@ -151,6 +153,102 @@ describe "Repeater follow redirect" do
       ctl.repeater_follow_redirect
       host.statuses.last.should contain("expand")
       v.request_text.should eq(request)
+    end
+  end
+end
+
+private def found_at(location : String) : String
+  "HTTP/1.1 302 Found\r\nLocation: #{location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+end
+
+private TAB_OK = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+
+describe "Repeater follow redirect, a chain across presses" do
+  # Review finding 1: the slot stays off for the rest of a chain that left the site.
+  it "keeps the session slot off on a later hop inside the foreign origin" do
+    with_redirect_controller do |ctl, host|
+      slots = host.session.slots
+      slots.save([Gori::SessionSlot.new("admin", set_headers: [{"Authorization", "Bearer ADMIN-TOKEN"}])])
+      slots.activate("admin")
+      b = TabOrigin.new([found_at("/again"), TAB_OK])
+      a = TabOrigin.new([found_at("http://127.0.0.1:#{b.port}/one")])
+      begin
+        ctl.repeater_from_request("http://127.0.0.1:#{a.port}", "GET / HTTP/1.1\r\nHost: 127.0.0.1:#{a.port}\r\n\r\n", false, nil)
+        v = ctl.current_view.not_nil!
+        ctl.repeater_send
+        settle(ctl, v)
+        a.seen[0].should contain("ADMIN-TOKEN")
+        ctl.repeater_follow_redirect
+        settle(ctl, v)
+        ctl.repeater_follow_redirect
+        host.statuses.last.should contain("slot admin not carried")
+        settle(ctl, v)
+        b.seen.size.should eq(2)
+        b.seen.each(&.should_not(contain("ADMIN-TOKEN")))
+        # A plain ^R is an ordinary send: the slot the operator activated applies.
+        ctl.repeater_send
+        settle(ctl, v)
+        b.seen.last.should contain("ADMIN-TOKEN")
+      ensure
+        a.close
+        b.close
+        slots.activate(nil)
+      end
+    end
+  end
+
+  # Review finding 5: a hop is refused when the tab no longer matches the send it follows.
+  it "refuses when the target or the transport changed since the response" do
+    with_redirect_controller do |ctl, host|
+      a = TabOrigin.new([found_at("/next")])
+      begin
+        request = "GET / HTTP/1.1\r\nHost: 127.0.0.1:#{a.port}\r\n\r\n"
+        ctl.repeater_from_request("http://127.0.0.1:#{a.port}", request, false, nil)
+        v = ctl.current_view.not_nil!
+        ctl.repeater_send
+        settle(ctl, v)
+        v.target_insert('/')
+        ctl.repeater_follow_redirect
+        host.statuses.last.should contain("target changed since this response")
+        v.request_text.should eq(request)
+        v.target_backspace
+        v.toggle_http2
+        toggled = v.request_text # the toggle rewrites the version token itself
+        ctl.repeater_follow_redirect
+        host.statuses.last.should contain("transport")
+        v.request_text.should eq(toggled)
+        a.seen.size.should eq(1)
+      ensure
+        a.close
+      end
+    end
+  end
+
+  # Review finding 6: a templated Host is judged by the value it sends, and kept as typed.
+  it "judges a Host: $ENV.X line by its value and leaves it alone on a same-origin hop" do
+    with_redirect_controller do |ctl, _|
+      with_env_syntax(Gori::Env::Syntax::Namespaced) do
+        saved_env = Gori::Settings.project_env_vars
+        a = TabOrigin.new([TAB_OK])
+        begin
+          a.responses = [found_at("http://app.test:#{a.port}/next"), TAB_OK]
+          Gori::Settings.project_env_vars = [{"API", "app.test:#{a.port}"}]
+          request = "GET /start HTTP/1.1\r\nHost: $ENV.API\r\nCookie: sid=1\r\n\r\n"
+          ctl.repeater_from_request("http://127.0.0.1:#{a.port}", request, false, nil)
+          v = ctl.current_view.not_nil!
+          ctl.repeater_send
+          settle(ctl, v)
+          a.seen[0].should contain("Host: app.test:#{a.port}\r\n")
+          ctl.repeater_follow_redirect
+          v.target.should eq("http://127.0.0.1:#{a.port}")
+          v.request_text.should eq("GET /next HTTP/1.1\r\nHost: $ENV.API\r\nCookie: sid=1\r\n\r\n")
+          settle(ctl, v)
+          a.seen[1].should eq("GET /next HTTP/1.1\r\nHost: app.test:#{a.port}\r\nCookie: sid=1\r\n\r\n")
+        ensure
+          Gori::Settings.project_env_vars = saved_env
+          a.close
+        end
+      end
     end
   end
 end

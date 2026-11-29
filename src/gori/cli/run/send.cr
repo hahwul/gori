@@ -387,11 +387,17 @@ module Gori
           ob.waiver = nil
           elsewhere = ob
         end
-        Repeater::Redirect.follow(plan, wire, result, limit, strict) do |_, hop_plan, hop_wire, hop_result, _|
+        # The hop's row is stamped with the moment it went out, as the first send's `sent_at` is,
+        # not with the moment its answer came back.
+        hop_at = 0_i64
+        stamp = ->(_hop_plan : Repeater::Plan, _hop_wire : Bytes) : (Int64 | String)? do
+          hop_at = Time.utc.to_unix_ms * 1000_i64
+          nil
+        end
+        Repeater::Redirect.follow(plan, wire, result, limit, strict, nil, stamp) do |_, hop_plan, hop_wire, hop_result, _|
           next nil unless record_history
-          at = Time.utc.to_unix_ms * 1000_i64
-          case r = record_repeater_send_to_history(hop_plan, hop_wire, hop_result, at, nil, project)
-          in Int64 then r
+          case r = record_repeater_send_to_history(hop_plan, hop_wire, hop_result, hop_at, nil, project)
+          in Int64 then {r, true}
           in String
             STDERR.puts "gori run send: redirect hop: #{r}"
             nil

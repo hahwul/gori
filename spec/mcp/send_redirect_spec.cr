@@ -149,4 +149,25 @@ describe "MCP send_request follow_redirects" do
       store.count.should eq(0)
     end
   end
+
+  # Review finding 8: a cut body is paged from the last hop's row only when its response was
+  # read back off that row (`record_outbound_response`), not merely because a row exists.
+  it "points `more` at the last hop's row, through the recorder that reads it back" do
+    with_store do |store|
+      big = "x" * 20_000
+      a = MCPRedirectOrigin.new([found("/two"), "HTTP/1.1 200 OK\r\nContent-Length: #{big.size}\r\nConnection: close\r\n\r\n#{big}"])
+      begin
+        r = tools_for(store).call("send_request", JSON.parse(%({"url":"http://127.0.0.1:#{a.port}/",) +
+                                                             %("allow_unscoped":true,"follow_redirects":2})))
+        j = JSON.parse(r.text)
+        hop_flow = j["redirects"][0]["flow_id"].as_i64
+        j["body"]["more"].as_s.should contain("flow_id: #{hop_flow}")
+      ensure
+        a.close
+      end
+      src = File.read(File.join(__DIR__, "..", "..", "src", "gori", "mcp", "tools", "send.cr"))
+      src.should contain("{fid, record_outbound_response(fid, hop_result)}")
+      src.should contain("final_flow_saved = last.flow_id, last.response_saved")
+    end
+  end
 end

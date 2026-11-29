@@ -108,6 +108,28 @@ describe Gori::Repeater::Redirect do
       https.credentials_kept.should be_false
     end
 
+    # Review finding 4: the upgrade is judged on the DIAL host, not the `Host` header's name.
+    it "drops the credentials on an https upgrade that leaves a pinned address for the Host name" do
+      req = "GET /a HTTP/1.1\r\nHost: shop.example.com\r\nCookie: s=1\r\n\r\n"
+      hop = hop!(req, 301, "https://shop.example.com/", host: "10.0.0.5")
+      {hop.scheme, hop.host, hop.port}.should eq({"https", "shop.example.com", 443})
+      hop.credentials_kept.should be_false
+      hop.dropped.should eq(["Cookie"])
+      String.new(hop.request).should_not contain("Cookie")
+    end
+
+    # Review finding 6: a templated `Host` is compared by the value its env pass sends.
+    it "reads the addressed authority off the expanded request and leaves a token Host line alone" do
+      draft = "GET /a HTTP/1.1\r\nHost: $ENV.API\r\nCookie: s=1\r\n\r\n"
+      sent = "GET /a HTTP/1.1\r\nHost: app.test:8080\r\nCookie: s=1\r\n\r\n"
+      hop = RD.next_hop(draft.to_slice, "http", "10.0.0.5", 8080, resp(302, "http://app.test:8080/b"),
+        expanded: sent.to_slice).as(RD::Hop)
+      hop.cross_origin.should be_false
+      hop.credentials_kept.should be_true
+      {hop.host, hop.port}.should eq({"10.0.0.5", 8080})
+      String.new(hop.request).should eq("GET /b HTTP/1.1\r\nHost: $ENV.API\r\nCookie: s=1\r\n\r\n")
+    end
+
     it "reads the host the request addressed as the same origin on the dial port" do
       req = "GET /a HTTP/1.1\r\nHost: app.test:8080\r\nCookie: s=1\r\n\r\n"
       hop = hop!(req, 302, "http://APP.test:8080/b", host: "10.0.0.5", port: 8080)
@@ -126,6 +148,24 @@ describe Gori::Repeater::Redirect do
       hop!(req, 302, "../up").target.should eq("/up")
       # against the WIRE's target when the surface names it
       hop!(req, 302, "next", base: "/other/x").target.should eq("/other/next")
+    end
+
+    # Review finding 7: a wire base is expanded text the hop's own seam would expand again.
+    it "refuses a relative reference whose WIRE base carries token text, and allows the draft's own" do
+      with_env_syntax(Gori::Env::Syntax::Namespaced) do
+        tokened = "GET /a/$BIND.ID/page HTTP/1.1\r\nHost: a.test\r\n\r\n"
+        r = RD.next_hop(tokened.to_slice, "http", "a.test", 80, resp(302, "next"), "/a/$BIND.ID/page")
+        r.as(RD::Refusal).reason.should contain("expand")
+        # No base: the target is the operator's draft path, theirs to resolve.
+        hop!(tokened, 302, "next").target.should eq("/a/$BIND.ID/next")
+      end
+    end
+
+    # Review finding 2: the request line is found as the codec finds it.
+    it "keeps blank lines before the request line and rewrites the request line itself" do
+      led = "\r\nGET /a HTTP/1.1\r\nHost: example.com\r\n\r\n"
+      hop = hop!(led, 302, "/next", host: "example.com")
+      String.new(hop.request).should eq("\r\nGET /next HTTP/1.1\r\nHost: example.com\r\n\r\n")
     end
 
     it "keeps a relative reference on the dial origin even when Host spells no port" do

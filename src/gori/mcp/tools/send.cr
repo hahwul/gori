@@ -165,7 +165,7 @@ module Gori
           chain = follow_send_redirects(plan, h1_wire, result, follow, record_history)
           final = chain.final
           if last = chain.steps.reverse.find { |s| s.error.nil? }
-            final_flow_id, final_flow_saved = last.flow_id, !last.flow_id.nil?
+            final_flow_id, final_flow_saved = last.flow_id, last.response_saved
           end
         end
         per_send_edit = per_send_edit(h, applied_rules)
@@ -756,9 +756,11 @@ module Gori
           id = record_outbound_request(built, wire_request(hop_plan, built, hop_wire), hop_plan.http2?)
           id > 0 ? id : "could not record the hop in History (the project's writer is busy), so it was not sent"
         end : nil
+        # `record_outbound_response`, not the bare write: it reads the row back (so `more` is never
+        # pointed at a row still `Pending`) and rescues a store failure, which must not escape
+        # the chain after its requests went out.
         Repeater::Redirect.follow(plan, wire, result, limit, strict, cancel_signal, before) do |_, _, _, hop_result, id|
-          id.try { |fid| write_outbound_response(fid, hop_result) }
-          id
+          id.try { |fid| {fid, record_outbound_response(fid, hop_result)} }
         end
       end
 

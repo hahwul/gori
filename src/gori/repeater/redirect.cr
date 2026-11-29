@@ -79,39 +79,52 @@ module Gori::Repeater
     #
     # `request` is the bytes to rebuild the hop from — the DRAFT a surface sends (a Repeater
     # tab's editor text, `Plan#bytes`), whose `$BIND`/`$GEN` tokens the hop's own send resolves
-    # afresh. Its line terminators are kept, LF or CRLF. `base` is the request-target that was
-    # ANSWERED (the wire's, after the send seam), which a relative reference resolves against;
-    # it defaults to `request`'s own.
+    # afresh. Its line terminators are kept, LF or CRLF, and so are blank lines before the
+    # request line (found as the codec finds it, `Codec::Http1.request_line_start`).
+    #
+    # `base` is the request-target that was ANSWERED as it went out (the wire's, after the send
+    # seam), which a relative reference resolves against; it defaults to `request`'s own. A
+    # wire base is EXPANDED text: resolved into a target it is spliced back into a draft whose
+    # send seam expands it again (a consumed `$$` escape, a bound value that itself reads as a
+    # token), so such a target is refused when it carries token text (`token_refusal`).
+    #
+    # `expanded` is `request` after the surface's own env pass, when the draft still holds
+    # `$ENV` text (the Repeater tab): the authority the request ADDRESSED is read off it, so a
+    # `Host: $ENV.API` line is compared by the value it sends. The hop is still spliced into
+    # `request`, and a `Host` line whose authority does not move is never rewritten.
     def self.next_hop(request : Bytes, scheme : String, host : String, port : Int32,
-                      response : Proxy::Codec::RawResponse, base : String? = nil) : Hop | Refusal?
+                      response : Proxy::Codec::RawResponse, base : String? = nil,
+                      expanded : Bytes? = nil) : Hop | Refusal?
       loc = location(response)
       return loc unless loc.is_a?(String)
-      hop(request, scheme, host, port, response.status, loc, base)
+      hop(request, scheme, host, port, response.status, loc, base, expanded)
     end
 
     # `next_hop` for a status and `Location` already in hand.
     def self.hop(request : Bytes, scheme : String, host : String, port : Int32,
-                 status : Int32, location : String, base : String? = nil) : Hop | Refusal
+                 status : Int32, location : String, base : String? = nil,
+                 expanded : Bytes? = nil) : Hop | Refusal
       loc = location.strip
       if why = location_refusal(status, location, loc)
         return why
       end
-      lines = head_lines(request)
+      start = Proxy::Codec::Http1.request_line_start(request)
+      lines = head_lines(request, start)
       return Refusal.new(status, loc, "the request has no request line") if lines.empty?
       method, req_target, version = request_line(lines[0])
-      addressed = addressed_authority(lines, scheme, host, port)
+      addressed = addressed_authority(expanded.try { |e| head_lines(e) } || lines, scheme, host, port)
       a_host, a_port = authority_parts(addressed, scheme, host, port)
       dest = destination(status, loc, scheme, host, port, addressed, a_host, a_port, base || req_target)
       return dest if dest.is_a?(Refusal)
-      if why = splice_refusal(status, loc, dest)
+      if why = splice_refusal(status, loc, dest) || (token_refusal(status, loc, dest.target) if base)
         return why
       end
 
-      same_site = same_site?(dest, scheme, host, port, a_host)
+      same_site = same_site?(dest, scheme, host, port)
       new_method, drop_body = method_for(status, method)
       url = "#{dest.scheme}://#{dest.authority || addressed}#{dest.target}"
       line_target = req_target.includes?("://") ? url : dest.target
-      bytes, dropped = rebuild(request, lines, new_method, line_target, version, dest.authority,
+      bytes, dropped = rebuild(request, start, lines, new_method, line_target, version, dest.authority,
         drop_body, same_site)
       Hop.new(bytes, dest.scheme, dest.host, dest.port, dest.target, url, status, loc,
         !dest.same_origin, dropped, same_site)
@@ -123,15 +136,19 @@ module Gori::Repeater
       authority : String?, same_origin : Bool
 
     # A `Location` refused before it is resolved: empty, or remote text that a send seam would
-    # read as a token. The latter is checked on the `Location` and not on the resolved target:
-    # a relative reference keeps the operator's own base path, and a `$BIND.ID` the operator
-    # wrote there is theirs to resolve.
+    # read as a token. The resolved target is checked as well only when its base is the WIRE's
+    # (see `next_hop`). A base that is the draft's own (the Repeater tab) is the operator's
+    # path, and a `$BIND.ID` they wrote there is theirs to resolve.
     private def self.location_refusal(status : Int32, raw : String, loc : String) : Refusal?
       return Refusal.new(status, raw, "the #{status} has an empty Location") if loc.empty?
-      if Env.may_contain_tokens?(loc) || loc.includes?('§')
-        return Refusal.new(status, loc, "the Location carries text gori would expand as a token (#{Settings.env_prefix}…); follow it by hand")
-      end
-      nil
+      token_refusal(status, loc, loc)
+    end
+
+    # `text` — the `Location`, or a target resolved against a wire base — carries text the
+    # hop's send seam would expand.
+    private def self.token_refusal(status : Int32, loc : String, text : String) : Refusal?
+      return nil unless Env.may_contain_tokens?(text) || text.includes?('§')
+      Refusal.new(status, loc, "the Location carries text gori would expand as a token (#{Settings.env_prefix}…); follow it by hand")
     end
 
     private def self.destination(status : Int32, loc : String, scheme : String, host : String, port : Int32,
@@ -186,12 +203,13 @@ module Gori::Repeater
       nil
     end
 
-    # Same SITE keeps the credentials: the same origin, or the same host upgraded from http to
-    # https on the default ports.
-    private def self.same_site?(dest : Dest, scheme : String, host : String, port : Int32, a_host : String) : Bool
+    # Same SITE keeps the credentials: the same origin, or the DIAL host upgraded from http to
+    # https on the default ports. Not a match on the `Host` header's name alone: a request
+    # dialling a pinned address (`http://10.0.0.5`, `Host: shop.example.com`) upgraded to
+    # `https://shop.example.com` dials whatever that name resolves to, which is another site.
+    private def self.same_site?(dest : Dest, scheme : String, host : String, port : Int32) : Bool
       return true if dest.same_origin
-      scheme == "http" && dest.scheme == "https" && port == 80 && dest.port == 443 &&
-        (same_host?(dest.host, host) || same_host?(dest.host, a_host))
+      scheme == "http" && dest.scheme == "https" && port == 80 && dest.port == 443 && same_host?(dest.host, host)
     end
 
     # The method a hop goes out as, and whether its body is dropped (RFC 9110 §15.4): 303 asks
@@ -260,8 +278,14 @@ module Gori::Repeater
     # ── the chain a headless surface walks ──────────────────────────────────────────────
 
     # One followed hop and how it went: `result` is nil when the hop never left gori (scope,
-    # Sandbox or the request budget refused it). `flow_id` is the History row a surface wrote.
-    record Step, hop : Hop, result : Result?, error : String?, flow_id : Int64?, withheld_slot : String?
+    # Sandbox or the request budget refused it). `flow_id` is the History row a surface wrote,
+    # and `response_saved` whether the hop's response landed on it.
+    record Step, hop : Hop, result : Result?, error : String?, flow_id : Int64?, withheld_slot : String?,
+      response_saved : Bool = false
+
+    # What a surface's recorder reports for a hop: the History row, and whether the response
+    # landed on it.
+    alias Recorded = {Int64, Bool}
 
     # A walked chain: each hop, the LAST REAL RESPONSE (`final`, the caller's own answer when no
     # hop got one) and, when it ended before a non-redirect answer, why (`stopped`).
@@ -292,13 +316,14 @@ module Gori::Repeater
     # Outbound for a hop to an origin the CALLER did not name: a scope waiver covers the target
     # it was given for and never one the response chose, so a surface hands a gate without it.
     # The yield is the surface's recorder for each hop that went out: it gets the History row
-    # `before` wrote, if any, and returns the row to report. `before` runs on the hop's wire
+    # `before` wrote, if any, and returns the row and whether the response landed on it
+    # (`Recorded`). It must not raise: the hop already went out. `before` runs on the hop's wire
     # before it is sent, for a surface whose audit row must exist first (MCP): a String back is
     # why the hop must not go out, and ends the chain with it as the note.
     def self.follow(plan : Plan, wire : Bytes, first : Result, limit : Int32,
                     elsewhere : Proc(Gori::Outbound), cancel : Proc(Bool)? = nil,
                     before : Proc(Plan, Bytes, Int64 | String?)? = nil,
-                    & : Hop, Plan, Bytes, Result, Int64? -> Int64?) : Chain
+                    & : Hop, Plan, Bytes, Result, Int64? -> Recorded?) : Chain
       chain = Chain.new(first, limit.clamp(0, MAX_LIMIT))
       named = {plan.scheme, plan.host.downcase, plan.port}
       named_ob = plan.sender.outbound
@@ -348,15 +373,15 @@ module Gori::Repeater
           break
         end
         hop_result = hp.send_wire(hop_wire, cancel, admitted: true)
-        flow_id = yield hop, hp, hop_wire, hop_result, recorded
+        flow_id, saved = unpack(yield hop, hp, hop_wire, hop_result, recorded)
         if err = hop_result.error
           # The last good response stays the result, with the hop's failure as a NOTE: the
           # 3xx in hand is the caller's answer, and the hop is a request gori chose to make.
-          chain.add(Step.new(hop, hop_result, err, flow_id, withheld))
+          chain.add(Step.new(hop, hop_result, err, flow_id, withheld, saved))
           chain.stop("#{HOP_REFUSED}#{err}")
           break
         end
-        chain.add(Step.new(hop, hop_result, nil, flow_id, withheld))
+        chain.add(Step.new(hop, hop_result, nil, flow_id, withheld, saved))
         chain.final = hop_result
         current = hp
         request = hop.request
@@ -366,24 +391,36 @@ module Gori::Repeater
       chain
     end
 
+    # A recorder's answer as the step's {flow_id, response_saved}: nothing recorded is neither.
+    private def self.unpack(rec : Recorded?) : {Int64?, Bool}
+      rec ? {rec[0].as(Int64?), rec[1]} : {nil.as(Int64?), false}
+    end
+
     # Layer 1 on the hop's own Outbound, judged on the host the hop dials, then Layer 2 — asked
     # before the budget slot and the wire pass, so a refused hop mints nothing and runs no
     # session refresh. The sender asks both again on the wire.
+    #
+    # Layer 2 is the SWEEP rule (`sweep_block`: Sandbox and the exclude rules), not a send's. A
+    # hand-authored send passes an exclude because a person chose its target; nobody chose a
+    # chained hop's, the response did. So an exclude stops it even on the origin the caller
+    # named and under their waiver. The Repeater tab's single Follow press is a hand-authored
+    # send (the operator read the `Location` and chose it) and does not come here.
     def self.preflight_refusal(plan : Plan) : String?
       ob = plan.sender.outbound
       target = (b = plan.scope_requests.first?) ? Gori::Outbound.request_target(b) : "/"
       verdict = ob.check_request(plan.scheme, plan.host, target, plan.port)
       return ob.refusal(verdict) if verdict.blocked?
-      plan.refusal
+      ob.sweep_block(plan.scheme, plan.host, target, plan.port) || plan.refusal
     end
 
     # ── request rebuilding ──────────────────────────────────────────────────────────────
 
-    # The head's lines, each with its own terminator, up to and including the blank line.
-    private def self.head_lines(request : Bytes) : Array(Bytes)
+    # The head's lines from the request line on (`start`, default where the codec finds it),
+    # each with its own terminator, up to and including the blank line.
+    private def self.head_lines(request : Bytes, start : Int32 = Proxy::Codec::Http1.request_line_start(request)) : Array(Bytes)
       head = request[0, Env.head_body_boundary(request)]
       lines = [] of Bytes
-      i = 0
+      i = start
       while i < head.size
         nl = head.index(0x0a_u8, i)
         stop = nl ? nl + 1 : head.size
@@ -487,11 +524,13 @@ module Gori::Repeater
 
     # The hop's bytes: `request` with a new request line, `Host` rewritten when `authority` is
     # set, the credential lines removed unless `keep_credentials`, and the body plus its
-    # describing headers removed when `drop_body`. Every other line goes out as written.
-    private def self.rebuild(request : Bytes, lines : Array(Bytes), method : String, target : String,
-                             version : String?, authority : String?, drop_body : Bool,
+    # describing headers removed when `drop_body`. Every other line goes out as written, the
+    # blank lines before the request line (`start`) included.
+    private def self.rebuild(request : Bytes, start : Int32, lines : Array(Bytes), method : String,
+                             target : String, version : String?, authority : String?, drop_body : Bool,
                              keep_credentials : Bool) : {Bytes, Array(String)}
       io = IO::Memory.new(request.size + 64)
+      io.write(request[0, start])
       _, eol = split_eol(lines[0])
       io << method << ' ' << target
       io << ' ' << version if version

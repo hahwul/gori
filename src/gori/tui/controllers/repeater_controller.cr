@@ -2511,11 +2511,14 @@ module Gori::Tui
         @host.status("follow redirect: #{hop}")
         return
       end
-      slot = hop.credentials_kept ? nil : Gori::Env.active_slot_name
+      # Once a hop left the site without the slot, the hops after it on that origin go without
+      # it too — each is same-origin to the one before, which is not the origin the slot is for.
+      slot_off = !hop.credentials_kept || view.redirect_slot_withheld?
+      slot = slot_off ? Gori::Env.active_slot_name : nil
       withheld = hop.dropped + (slot ? ["slot #{slot}"] : [] of String)
       note = withheld.empty? ? nil : "#{withheld.join(", ")} not carried"
-      view.apply_redirect_hop(hop, note)
-      unless send_repeater_tab(tab, quiet: true, slot_overlay: hop.credentials_kept)
+      view.apply_redirect_hop(hop, note, slot_withheld: slot_off)
+      unless send_repeater_tab(tab, quiet: true, slot_overlay: !slot_off)
         view.redirect_note = nil # the send's own refusal is on the status line; nothing landed
         return
       end
