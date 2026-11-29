@@ -46,7 +46,7 @@ curl -fsSL -o gori.exe https://github.com/hahwul/gori/releases/latest/download/g
 
 The versioned names (`gori-v0.10.0-linux-x86_64`) stay published alongside them. Use those when you want to pin a build.
 
-Each release also publishes a `SHA256SUMS` listing every asset under both naming schemes. The installer and `gori update` check against it automatically. To verify a direct download yourself:
+Each release also publishes a `SHA256SUMS` listing every asset under both naming schemes. The installer and `gori update` check against it automatically. The installer prints `sha256 verified` when the check passed, and refuses to install when it cannot check: no `SHA256SUMS` (a release can be visible for a few minutes before its files finish uploading), no line for the asset, or no `sha256sum`/`shasum` on the machine. Set `GORI_INSTALL_ALLOW_UNVERIFIED=1` to install anyway, with a warning. A checksum that does not match is always refused. To verify a direct download yourself:
 
 ```bash
 curl -fsSL -O https://github.com/hahwul/gori/releases/latest/download/SHA256SUMS

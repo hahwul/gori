@@ -46,7 +46,7 @@ curl -fsSL -o gori.exe https://github.com/hahwul/gori/releases/latest/download/g
 
 버전이 붙은 이름(`gori-v0.10.0-linux-x86_64`)도 계속 게시되니, 특정 빌드에 고정하려면 그쪽을 쓰세요.
 
-각 릴리스에는 두 이름 체계를 모두 담은 `SHA256SUMS`도 함께 올라갑니다. 설치 스크립트와 `gori update`는 이 파일로 자동 검증합니다. 직접 받은 파일을 확인하려면:
+각 릴리스에는 두 이름 체계를 모두 담은 `SHA256SUMS`도 함께 올라갑니다. 설치 스크립트와 `gori update`는 이 파일로 자동 검증합니다. 설치 스크립트는 검증에 성공하면 `sha256 verified`를 출력하고, 검증할 수 없으면 설치하지 않습니다. `SHA256SUMS`가 없거나(릴리스는 파일 업로드가 끝나기 전 몇 분 동안 먼저 보일 수 있습니다), 그 에셋에 해당하는 줄이 없거나, 머신에 `sha256sum`/`shasum`이 없는 경우입니다. 그래도 설치하려면 `GORI_INSTALL_ALLOW_UNVERIFIED=1`을 설정하세요. 경고와 함께 설치합니다. 체크섬이 맞지 않으면 언제나 거부합니다. 직접 받은 파일을 확인하려면:
 
 ```bash
 curl -fsSL -O https://github.com/hahwul/gori/releases/latest/download/SHA256SUMS
