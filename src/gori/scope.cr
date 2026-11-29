@@ -51,6 +51,17 @@ module Gori
       # A `string` rule that starts with `scheme://`: the Sandbox reads it as a PREFIX of the URL
       # (`gate_admits?`), not as a substring that may sit in another host's query.
       @origin_string : Bool
+      # What the Sandbox gates compare (`gate_admits?`, `gate_excludes?`): the pattern with an
+      # explicit DEFAULT port taken out of its origin (`Rule.without_default_port`), because the
+      # URL a gate judges never spells one (`Url.gate_url`, `ScopeUrl`) — so `http://h:80/` and
+      # `^https://h:443/` were rules nothing could match. The pin keeps the port, so the rule
+      # still admits that port only.
+      @gate_pattern_down : String
+      @gate_regex : Regex?
+      # An EXCLUDE regex as the gates run it: case-insensitive, the way a `string` exclude has
+      # always compared (`url_down`). A carve-out must hold against `/APP/PRIVATE` on an origin
+      # that folds case; on one that does not, blocking a differently-cased path is the safe miss.
+      @exclude_regex : Regex?
 
       def initialize(@id : Int64, @kind : String, @match_type : String, @pattern : String)
         @pin = Rule.pin_of(@match_type, @pattern)
@@ -74,6 +85,36 @@ module Gori
                      nil
                    end
                  end
+        gate_pattern = Rule.without_default_port(@match_type, @pattern)
+        @gate_pattern_down = gate_pattern.try(&.downcase) || @pattern_down
+        if @match_type == "regex"
+          @gate_regex = gate_pattern.try { |g| Regex.new(g) rescue nil } || @regex
+          @exclude_regex = (Regex.new(gate_pattern || @pattern, Regex::Options::IGNORE_CASE) rescue nil) if exclude?
+        end
+      end
+
+      # `pattern` with the scheme's default port removed from the origin it spells, or nil when
+      # it spells none or another port: `http://h:80/x` → `http://h/x`, `^https?://h:443/` →
+      # `^https?://h/` (443 is a default for one of the schemes the regex allows; the pin, which
+      # keeps 443, still holds it to that port).
+      def self.without_default_port(match_type : String, pattern : String) : String?
+        case match_type
+        when "string"
+          at = pattern.index("://") || return nil
+          return nil unless pattern[0, at].matches?(/\A[A-Za-z][A-Za-z0-9+.-]*\z/)
+          stop = pattern.index(/[\/?#]/, at + 3) || pattern.size
+          authority = pattern[(at + 3)...stop]
+          m = authority.match(/:(\d{1,5})\z/) || return nil
+          return nil unless m[1].to_i == Url.default_port(pattern[0, at].to_slice)
+          pattern[0, stop - m[0].size] + pattern[stop..]
+        when "regex"
+          m = pattern.match(REGEX_PIN) || return nil
+          port = m[2]?.try(&.to_i) || return nil
+          scheme = pattern[1...pattern.index!("://")]
+          schemes = scheme.ends_with?("s?") ? [scheme.rchop("?").rchop("s"), scheme.rchop("?")] : [scheme]
+          return nil unless schemes.any? { |sch| Url.default_port(sch.to_slice) == port }
+          pattern[0, m.begin(2) - 1] + pattern[m.end(2)..]
+        end
       end
 
       # The origin a string or regex rule is tied to, read off its own text: a `string` rule that
@@ -134,9 +175,18 @@ module Gori
       # (the substring sits in the query) on plain HTTP, the one transport whose CONNECT gate
       # (`Scope#connect_verdict`) never ran. `bare` is the dialled host, `HostPattern.normalize`d.
       # The History lens keeps `matches?`: it describes captured rows, this decides what leaves.
+      #
+      # A regex reads the URL the gate hands it, whose scheme and host `Scope` has already
+      # folded (`ScopeUrl::Judged#authority`); its path keeps its case, so a regex stays
+      # case-sensitive there by design.
       def gate_admits?(url : String, host : String, url_down : String, bare : String, port : Int32?) : Bool
-        return false unless matches?(url, host, url_down, bare)
-        return false if @origin_string && !url_down.starts_with?(@pattern_down)
+        ok = case @match_type
+             when "string"
+               @origin_string ? url_down.starts_with?(@gate_pattern_down) : url_down.includes?(@pattern_down)
+             when "regex" then regex_matches?(@gate_regex, url)
+             else              matches?(url, host, url_down, bare)
+             end
+        return false unless ok
         if pin = @pin
           return false unless pin[0] == bare && (pin[1].nil? || pin[1] == port)
         end
@@ -145,6 +195,26 @@ module Gori
 
       def exclude? : Bool
         @kind == "exclude"
+      end
+
+      # Does this EXCLUDE carve `url` out, as the Sandbox and the active-send gates judge it?
+      # `matches?`, with a default port in the rule's origin not standing in the way and a
+      # regex compared case-insensitively (`@exclude_regex`), like a string exclude.
+      def gate_excludes?(url : String, host : String, url_down : String, bare : String?) : Bool
+        case @match_type
+        when "string" then url_down.includes?(@gate_pattern_down) || url_down.includes?(@pattern_down)
+        when "regex"  then regex_matches?(@exclude_regex, url)
+        else               matches?(url, host, url_down, bare)
+        end
+      end
+
+      # `regex` against `url`, scrubbed; an exclude that cannot finish counts as matching and an
+      # include that cannot does not (see `matches?`).
+      private def regex_matches?(regex : Regex?, url : String) : Bool
+        return false unless regex
+        regex.matches?(url.scrub)
+      rescue
+        exclude?
       end
 
       def host_type? : Bool
@@ -509,7 +579,7 @@ module Gori
         # the single-threaded scheduler (no -Dpreview_mt) nothing else can run inside it.
         url_down = url_down_unlocked(url)
         bare = HostPattern.normalize(host)
-        exclude_match_unlocked(url, host, url_down, bare)
+        exclude_match_unlocked(url, host, url_down, bare, gate: true)
       end
     end
 
@@ -528,14 +598,22 @@ module Gori
     #
     # The second url is built only when a url-level exclude exists, no exclude matched as
     # spelled, and the url is not already canonical, which is the ordinary case.
-    private def exclude_match_unlocked(url : String, host : String, url_down : String, bare : String) : Rule?
-      if rule = @excludes.find(&.matches?(url, host, url_down, bare))
+    #
+    # `gate: true` is the containment gates' reading (the Sandbox, `excluded?` for the active
+    # sends and Discover): `Rule#gate_excludes?`, so a regex exclude compares case-insensitively
+    # and a default port in the rule's origin does not stand in the way. `gate: false` is the
+    # live display lens (`in_scope_url?` and friends), which must keep agreeing with the SQL
+    # History lens row for row.
+    private def exclude_match_unlocked(url : String, host : String, url_down : String, bare : String,
+                                       gate : Bool = false) : Rule?
+      excludes = ->(r : Rule, u : String, d : String) { gate ? r.gate_excludes?(u, host, d, bare) : r.matches?(u, host, d, bare) }
+      if rule = @excludes.find { |r| excludes.call(r, url, url_down) }
         return rule
       end
       return nil unless @url_excludes
       return nil unless canonical = Scope.canonical_url(url)
       canonical_down = url_down_unlocked(canonical)
-      @excludes.find { |r| !r.host_type? && r.matches?(canonical, host, canonical_down, bare) }
+      @excludes.find { |r| !r.host_type? && excludes.call(r, canonical, canonical_down) }
     end
 
     # `url` in canonical form, or nil when it already is: the scheme lowercased, a userinfo
@@ -677,7 +755,7 @@ module Gori
         bare = HostPattern.normalize(host)
         port ||= spellings.first?.try { |u| Url.authority_span(u).try { |span| Url.effective_port(u, span) } }
         judged = spellings.map { |u| ScopeUrl.judged(u) || ScopeUrl::Judged.new(u, u, u, nil, nil, nil, nil, false) }
-        return true if judged.any? { |j| j.all.any? { |u| exclude_match_unlocked(u, host, url_down_unlocked(u), bare) } }
+        return true if judged.any? { |j| j.all.any? { |u| exclude_match_unlocked(u, host, url_down_unlocked(u), bare, gate: true) } }
         !include_admits_unlocked?(spellings, judged, host, bare, port)
       end
     end
@@ -686,14 +764,17 @@ module Gori
     # spellings that must be admitted has a member an include admits.
     private def include_admits_unlocked?(spellings : Array(String), judged : Array(ScopeUrl::Judged),
                                          host : String, bare : String, port : Int32?) : Bool
-      groups = [spellings, judged.flat_map { |j| [j.folded, j.literal] }]
+      # As sent, with the authority folded beside it (`ScopeUrl.fold_authority`), so a pinned
+      # regex include reads `http://SHOP.test/app` as the `shop.test` it is.
+      sent = spellings + spellings.compact_map { |u| ScopeUrl.fold_authority(u) }
+      groups = [sent, judged.flat_map { |j| [j.folded, j.literal] }]
       groups << judged.flat_map { |j| [j.folded_kept, j.literal_kept].compact }
       if judged.any?(&.decoded_exposes_dots)
         groups << judged.compact_map(&.decoded)
         groups << judged.compact_map(&.decoded_kept)
       end
       groups.all? do |urls|
-        urls.empty? && !urls.same?(spellings) ||
+        urls.empty? && !urls.same?(sent) ||
           urls.any? { |u| d = url_down_unlocked(u); @includes.any?(&.gate_admits?(u, host, d, bare, port)) }
       end
     end
@@ -1236,9 +1317,13 @@ module Gori
     # from the HOST side too, by a non-ASCII character whose Unicode lowercase IS ASCII (U+212A
     # KELVIN SIGN folds to `k`) sitting in a column an ASCII pattern reads. Deciding that per
     # ROW means the UDF on every row of every reload, for a host no DNS resolver would answer.
+    #
+    # An IPv4 ADDRESS pattern goes through the UDF too: the live gate folds every spelling of an
+    # address (`IpFold`: `2130706433`, `[::ffff:127.0.0.1]`), and the host column keeps the one
+    # the client sent, which a native `=` on the quad would not find.
     def self.sql_native_host?(pattern : String) : Bool
       pattern.ascii_only? && !pattern.includes?('{') && !pattern.includes?('}') &&
-        HostPattern.bare(pattern) == pattern
+        HostPattern.bare(pattern) == pattern && !pattern.matches?(/\A\d{1,3}(?:\.\d{1,3}){3}\z/)
     end
 
     # The pattern with its :PORT stripped AND surrounding brackets peeled, for the
