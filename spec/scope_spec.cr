@@ -1481,7 +1481,7 @@ describe "Sandbox: what an include and an exclude cover" do
     with_store do |store|
       scope, ic = sandbox_scope(store, [{"include", "string", "/api/"}, {"exclude", "host", "127.0.0.1"}])
       ["127.0.0.1", "[::ffff:127.0.0.1]", "::ffff:7f00:1", "[0:0:0:0:0:ffff:7f00:0001]", "2130706433",
-       "0x7f000001", "0177.0.0.1", "127.1"].each do |host|
+       "0x7f000001", "0177.1", "127.1"].each do |host|
         ic.sandbox_blocks?("http", host, "/api/x", 80).should be_true
         scope.connect_verdict(host, 443).should eq(:blocked)
       end

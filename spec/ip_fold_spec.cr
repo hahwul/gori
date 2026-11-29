@@ -6,12 +6,16 @@ describe Gori::IpFold do
       "127.0.0.1"                => "127.0.0.1",
       "2130706433"               => "127.0.0.1",
       "0x7f000001"               => "127.0.0.1",
-      "0177.0.0.1"               => "127.0.0.1",
+      "0177.1"                   => "127.0.0.1",
       "127.1"                    => "127.0.0.1",
       "::ffff:127.0.0.1"         => "127.0.0.1",
       "::FFFF:7f00:1"            => "127.0.0.1",
       "0:0:0:0:0:ffff:0a00:0005" => "10.0.0.5",
     }.each { |spelling, quad| Gori::IpFold.fold(spelling).should eq(quad) }
+  end
+
+  it "reads a four-part quad's leading zeros as the platform resolver does" do
+    Gori::IpFold.fold("0177.0.0.1").should eq(Gori::IpFold::OCTAL_QUAD ? "127.0.0.1" : "177.0.0.1")
   end
 
   it "leaves hostnames and other IPv6 addresses alone" do

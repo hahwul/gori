@@ -3,8 +3,8 @@ require "socket"
 module Gori
   # The IPv4 address a host spelling dials, when it is one — so a scope rule, a bypass entry and
   # a request compare the ADDRESS rather than one of its many spellings. The resolver every dial
-  # goes through reads more than the dotted quad (measured on this platform): a bare 32-bit
-  # decimal (`2130706433`), hex and octal parts (`0x7f000001`, `0177.0.0.1`), the short dotted
+  # goes through reads more than the dotted quad: a bare 32-bit
+  # decimal (`2130706433`), hex and octal parts (`0x7f000001`, `0177.1`), the short dotted
   # forms (`127.1`) and an IPv4-mapped IPv6 literal in any IPv6 spelling (`::ffff:127.0.0.1`,
   # `::ffff:7f00:1`, `0:0:0:0:0:ffff:7f00:0001`). Compared as text, every one of them walked past
   # an exclude written for `127.0.0.1`.
@@ -21,27 +21,26 @@ module Gori
         return mapped_v4(host) || host
       end
       return host unless numeric_candidate?(host)
-      v = inet_aton_u32?(host) || return host
+      v = inet_aton_u32?(host, octal_quad: OCTAL_QUAD) || return host
       dotted = dotted_quad(v)
       dotted == host ? host : dotted
     end
 
+    # Does the platform resolver read a leading zero in a FOUR-part dotted quad as octal? Linux
+    # does (`0177.0.0.1` is 127.0.0.1); Darwin and Windows read those fields as decimal
+    # (177.0.0.1). Every shorter form reads a leading zero as octal everywhere. The same split as
+    # `Settings`' environment NO_PROXY matcher, so the two agree on the address a dial reaches.
+    OCTAL_QUAD = {% if flag?(:linux) %}true{% else %}false{% end %}
+
     # `h` read as `inet_aton` reads it, folded to a u32 — or nil when it is not that grammar.
-    def self.inet_aton_u32?(h : String) : UInt32?
+    # `octal_quad: false` reads leading-zero fields of a four-part quad as decimal (`OCTAL_QUAD`).
+    def self.inet_aton_u32?(h : String, *, octal_quad : Bool = true) : UInt32?
       return nil if h.empty?
       parts = h.split('.')
       return nil if parts.size > 4
       vals = [] of UInt32
       parts.each do |p|
-        return nil if p.empty?
-        v = if p.starts_with?("0x") || p.starts_with?("0X")
-              p[2..]?.presence.try(&.to_u32?(16))
-            elsif p.size > 1 && p.starts_with?('0')
-              p[1..].to_u32?(8)
-            else
-              p.to_u32?(10)
-            end
-        return nil unless v
+        v = part_value(p, parts.size < 4 || octal_quad) || return nil
         vals << v
       end
       last = vals[-1]
@@ -52,6 +51,18 @@ module Gori
       acc = 0_u32
       lead.each_with_index { |v, i| acc |= v << (8 * (3 - i)) }
       acc | last
+    end
+
+    # One dotted part: hex after `0x`, octal after a leading zero when `octal` allows, else decimal.
+    private def self.part_value(p : String, octal : Bool) : UInt32?
+      return nil if p.empty?
+      if p.starts_with?("0x") || p.starts_with?("0X")
+        p[2..]?.presence.try(&.to_u32?(16))
+      elsif p.size > 1 && p.starts_with?('0') && octal
+        p[1..].to_u32?(8)
+      else
+        p.to_u32?(10)
+      end
     end
 
     # Only digits, dots and the letters a hex part can hold (`x` and `a`–`f`): anything else is a
