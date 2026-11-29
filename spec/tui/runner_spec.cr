@@ -2,8 +2,22 @@ require "../support/tui_contract"
 require "../support/history_search"
 
 private class RunnerSpecTerminal < Termisu
+  getter cursor : {Int32, Int32}?
+
   def size : {Int32, Int32}
     {100, 40}
+  end
+
+  def title=(title : String) : Nil
+  end
+
+  def set_cursor(x : Int32, y : Int32, visible : Bool? = true, blink : Bool? = nil,
+                 shape : Termisu::Terminal::Cursor::Shape? = nil) : Nil
+    @cursor = visible ? {x, y} : nil
+  end
+
+  def hide_cursor : Nil
+    @cursor = nil
   end
 end
 
@@ -57,6 +71,14 @@ private class RunnerSpecShell < Gori::Tui::Runner
 
   def resize_terminal(width : Int32, height : Int32) : Nil
     handle(Termisu::Event::Resize.new(width, height))
+  end
+
+  def paint(width : Int32, height : Int32) : MemoryBackend
+    backend = MemoryBackend.new(width, height)
+    @backend = backend
+    resize_terminal(width, height)
+    render
+    backend
   end
 
   def space_menu_level : Gori::Verb::Family?
@@ -115,6 +137,49 @@ describe Gori::Tui::Runner do
       example.run
     ensure
       Gori::Tui::TrafficEmptyState.registry = registry
+    end
+  end
+
+  it "keeps narrow rename and tags prompts inside the status row with room for the input" do
+    TuiContract.with_session("runner-narrow-prompts") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:repeater, :subtabs)
+      runner.repeater.repeater_from_request("http://localhost", runner_spec_request("/"), false, nil)
+      row = Gori::Tui::Layout.compute(40, 24, Gori::Settings.statusline_active?).status
+      runner.repeater_rename_subtab
+      runner.type("한글 rename")
+      rename = runner.paint(40, 24).row(row.y)
+      runner.press(Termisu::Input::Key::Escape)
+
+      runner.repeater_tag_subtab
+      runner.type("alpha beta")
+      tags = runner.paint(40, 24).row(row.y)
+
+      rename.should contain("한 글  rename")
+      tags.should contain("alpha beta")
+      {rename, tags}.each do |frame|
+        frame.should contain("↵ save")
+        frame[row.right..].should eq("  ")
+      end
+    end
+  end
+
+  it "hides the hardware cursor below the minimum size and restores it after growing" do
+    TuiContract.with_session("runner-resize-caret") do |session|
+      terminal = RunnerSpecTerminal.allocate
+      runner = RunnerSpecShell.new(session, terminal)
+      runner.focus_tab(:repeater, :subtabs)
+      runner.repeater.repeater_from_request("http://localhost", runner_spec_request("/"), false, nil)
+      runner.repeater_rename_subtab
+      runner.type("draft")
+      runner.paint(80, 24)
+      terminal.cursor.should_not be_nil
+
+      runner.paint(39, 7).row(0).should contain("terminal too small")
+      terminal.cursor.should be_nil
+
+      runner.paint(40, 8).contains?("draft").should be_true
+      terminal.cursor.should_not be_nil
     end
   end
 

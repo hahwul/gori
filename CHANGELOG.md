@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- TUI: highlighted filters and text carets keep combined characters intact. Narrow status prompts leave room for the input, and shrinking below the minimum size hides the cursor until the workbench fits again.
+
 - MCP / TUI: Preferences › AI › MCP features has a checkbox per workbench tab, and prompts list disabled tabs and permission groups. Independent checkbox edits are preserved across windows, and an invalid feature section leaves only Core tools available (#2030, #2031).
 
 - TUI: a response with one very long grapheme cluster (an emoji ZWJ chain or a run of joiners), `\uXXXX` decoding with `u`, a selection tint on a long non-ASCII line, a WebSocket frame packed with empty SignalR records, or a Sitemap folding thousands of query paths no longer freezes gori for seconds to hours; every hidden character is still revealed (#2029).

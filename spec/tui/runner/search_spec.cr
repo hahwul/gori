@@ -12,9 +12,9 @@ describe "find prompt layout" do
         {"find    › ", "no matches · tab edit find · ↑↓ step", "no matches"},
         {"replace › ", "↵ replace all · esc done", "replace all"},
       }.each do |(label, hint, essential)|
-        field, fitted = Runner.find_row_layout(row, label, hint)
+        field, fitted = Runner.prompt_row_layout(row, label, hint)
         fitted.should contain(essential)
-        field.w.should be >= Runner::FIND_INPUT_MIN
+        field.w.should be >= Runner::PROMPT_INPUT_MIN
         (field.right + 1 + Screen.draw_width(fitted)).should be <= row.right
         backend = MemoryBackend.new(width, 24)
         screen = Screen.new(backend)

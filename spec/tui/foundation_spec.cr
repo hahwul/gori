@@ -269,6 +269,42 @@ describe Gori::Tui::Screen do
     Screen.cluster_start(value, start).should eq(start)
   end
 
+  it "draws the caret on an intact grapheme even when a caller supplies an interior index" do
+    glyph = "👩‍💻"
+    backend = MemoryBackend.new(12, 1)
+    screen = Screen.new(backend)
+    screen.input_line(0, 0, "a#{glyph}b", 2, "", Theme.text)
+
+    screen.desired_cursor.should eq({1, 0})
+    backend.cluster_grid[0][1].should eq(glyph)
+    backend.bg_at(1, 0).should eq(Theme.accent)
+    backend.grid[0][3].should eq('b')
+  end
+
+  it "keeps a filter grapheme intact across a syntax color boundary" do
+    query = "(\u0301x)"
+    colors = Highlight.filter_query(query)
+    colors[0].should_not eq(colors[1])
+    backend = MemoryBackend.new(12, 1)
+    screen = Screen.new(backend)
+
+    screen.styled_text(0, 0, query, colors, Theme.text).should eq(3)
+    backend.cluster_grid[0][0].should eq("(\u0301")
+    backend.fg_at(0, 0).should eq(colors[0])
+    backend.grid[0][1].should eq('x')
+  end
+
+  it "clips a highlighted filter as one line, even when a color run ends at the edge" do
+    query = "(alpha)"
+    colors = Highlight.filter_query(query)
+    backend = MemoryBackend.new(12, 1)
+    screen = Screen.new(backend)
+
+    screen.styled_text(0, 0, query, colors, Theme.text, width: 6).should eq(6)
+    backend.row(0).should eq("(alph…      ")
+    backend.fg_at(1, 0).should eq(colors[1])
+  end
+
   it "input_line uses the named badge width for the caret and click inverse" do
     value = "ab\u{200B}cd" # ZWSP at index 2 is drawn as a six-column badge
     (0..value.size).each do |cx|
