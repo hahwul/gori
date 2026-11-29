@@ -42,6 +42,8 @@ module Gori
         grpc_fields = [] of String
         location = false
         max_redirs : Int32? = nil
+        change_method = false
+        body_as : String? = nil
         format = :text
 
         positional = parse_args(args, "gori run send") do |p|
@@ -88,6 +90,8 @@ module Gori
           p.on("-L", "--location", "Follow a 301/302/303/307/308 (curl's -L): 303, and a POST on 301/302, become a GET without the body; " \
                                    "a hop to another origin goes without Cookie/Authorization and must pass the scope without --allow-unscoped") { location = true }
           p.on("--max-redirs=N", "With -L: follow at most N redirects (default #{Repeater::Redirect::DEFAULT_LIMIT}, at most #{Repeater::Redirect::MAX_LIMIT})") { |v| max_redirs = parse_nonneg(v, "--max-redirs") }
+          p.on("--change-method", "Rewrite the request before sending: GET/HEAD becomes a POST with the query as a form body, any other method a GET with a form body moved into the query") { change_method = true }
+          p.on("--body-as=ENC", "Rewrite the request body before sending as #{Repeater::Transform::ENCODING_NAMES.keys.join(" | ")}, replacing Content-Type and Content-Length. With --change-method: a request with a body is converted first, a bodyless one changes method first") { |v| body_as = v }
           format_flag(p, [:text, :json], "Output: text (default) | json. For the #{RAW_ROUTE}", {:raw, RAW_ROUTE}) { |f| format = f }
         end
         refresh_verify_upstream(!insecure)
@@ -101,6 +105,8 @@ module Gori
           body, body_file, cookies, tls_preset)
         redirect_limit = send_redirect_limit!(location, max_redirs, grpc: !grpc_fields.empty?,
           sse_bounded: !sse.events.nil? || !sse.time.nil?)
+        transform = send_transform(change_method, body_as, verbatim)
+        send_arg_abort(transform.message) if transform.is_a?(SendArgError)
         if note = cookie_as_body_note(cookies, method, !body.nil? || !body_file.nil?)
           STDERR.puts "gori run send: #{note}"
         end
@@ -135,10 +141,12 @@ module Gori
             preserve_field_case: verbatim,
             origin: Repeater::Origin.new(built.scheme, built.host, built.port),
             sni: sni, tls_preset: tls_preset, http2: http2, verify: !insecure,
-            timeout: timeout, overrides: host_overrides, sse: sse.bound(Repeater::StreamBound::SEND)), outbound)
+            timeout: timeout, overrides: host_overrides, sse: sse.bound(Repeater::StreamBound::SEND),
+            transform: transform), outbound)
         rescue ex : Repeater::PlanError
           send_arg_abort(repeater_plan_error("gori run send", ex).lchop("gori run send: "))
         end
+        print_transformed(plan, format)
         # Before the scope gate and the History write, as MCP's `apply_rules` does, so the
         # request judged and recorded is the one the rules produced.
         applied_rules = false
@@ -149,6 +157,32 @@ module Gori
         send_and_report(plan, outbound, project, raw: !raw_content.nil?,
           record_history: record_history, save_as_repeater: save_as_repeater,
           format: format, cap: cap, applied_rules: applied_rules, redirect_limit: redirect_limit)
+      end
+
+      # `--change-method` / `--body-as` → the transform `Plan.build` applies, nil for none, or the
+      # refusal. `--verbatim` is refused beside them rather than quietly narrowed: its contract is
+      # "send what you typed EXACTLY", and these two exist to rewrite it. Headless sends always
+      # frame the rewritten body (`sync_length`): nothing here holds a hand-set Content-Length the
+      # operator could have meant to keep, and a stale one would desync a request nobody wrote.
+      def self.send_transform(change_method : Bool, body_as : String?, verbatim : Bool) : Repeater::Transform::Spec? | SendArgError
+        encoding = nil.as(Repeater::Transform::Encoding?)
+        if name = body_as
+          encoding = Repeater::Transform.parse_encoding(name) ||
+                     return SendArgError.new("--body-as #{name.inspect} is not one of #{Repeater::Transform::ENCODING_NAMES.keys.join(", ")}")
+        end
+        return nil unless change_method || encoding
+        if verbatim
+          return SendArgError.new("--verbatim sends the request exactly as written, so it cannot be combined with " \
+                                  "--change-method/--body-as, which rewrite it — drop one")
+        end
+        Repeater::Transform::Spec.new(change_method: change_method, body_as: encoding)
+      end
+
+      # What `--change-method` / `--body-as` did, on STDERR before the send, so the request that
+      # goes out is not mistaken for the one the flags described. JSON carries it as `transformed`.
+      private def self.print_transformed(plan : Repeater::Plan, format : Symbol) : Nil
+        return if format == :json
+        plan.transformed.try { |notes| STDERR.puts "gori run send: transformed: #{notes.join("; ")}" }
       end
 
       # `send_redirect_limit`, or the usage refusal.
@@ -356,7 +390,8 @@ module Gori
           tls_preset: sent_tls_preset(plan), history_write: history_write, cap: cap,
           prefix: "gori run send", applied_rules: applied_rules, via: via,
           saved_repeater_id: saved_repeater_id, repeater_write: repeater_write,
-          repeater_response_write: repeater_response_write, redirects: chain)
+          repeater_response_write: repeater_response_write, redirects: chain,
+          transformed: plan.transformed)
         if why = history_write.try(&.error)
           STDERR.puts "gori run send: #{why}#{project_write_warning_tail}"
         end

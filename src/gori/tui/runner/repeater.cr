@@ -199,6 +199,12 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     repeater_controller.repeater_graphql_multiply(alias_form)
   end
 
+  forward repeater_change_method : Nil, to: repeater_controller
+
+  def repeater_convert_body(to : Gori::Repeater::Transform::Encoding) : Nil
+    repeater_controller.repeater_convert_body(to)
+  end
+
   forward repeater_minimize : Nil,
     repeater_auto_mark : Nil,
     repeater_mark_word : Nil,

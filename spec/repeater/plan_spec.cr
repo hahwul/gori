@@ -608,3 +608,152 @@ describe "WebSocket compression plan (#1897)" do
     R::Plan.build(R::PlanOptions.new([request], target: "http://t.test"), ungated_outbound).ws_deflate?.should be_false
   end
 end
+
+# `PlanOptions#transform` (DESIGN.md §7, 2026-11-29): the seam `gori run send --change-method/
+# --body-as` and MCP `send_request{change_method, body_as}` share. The conversions themselves are
+# spec/repeater/transform_spec.cr; this is where and how often the plan applies one.
+describe "Plan.build with a transform" do
+  json_post = "POST /api HTTP/1.1\r\nHost: t.test\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"a\":\"$TOK x\"}"
+  spec = ->(change : Bool, as_ : R::Transform::Encoding?) { R::Transform::Spec.new(change_method: change, body_as: as_) }
+
+  it "converts the body first, then changes the method, once, ahead of env expansion" do
+    with_env_vars([{"TOK", "s3cr3t"}]) do
+      plan = R::Plan.build(R::PlanOptions.new([json_post.to_slice], default_target: "http://t.test",
+        transform: spec.call(true, R::Transform::Encoding::Form)), ungated_outbound)
+      # The token rode the conversion as text and expanded after it, in the query it moved into.
+      String.new(plan.bytes).should eq("GET /api?a=s3cr3t+x HTTP/1.1\r\nHost: t.test\r\n\r\n")
+      plan.transformed.not_nil!.size.should eq(2)
+      plan.transformed.not_nil!.first.should contain("from JSON to form-urlencoded")
+      # A post-assembly rewrite keeps the report: the request is still not the one named.
+      plan.with_requests([plan.bytes]).transformed.should eq(plan.transformed)
+    end
+  end
+
+  it "reports nothing when no transform was asked for" do
+    plan = R::Plan.build(R::PlanOptions.new([json_post.to_slice], default_target: "http://t.test",
+      expand_request: false, auto_content_length: false, transform: spec.call(false, nil)), ungated_outbound)
+    plan.transformed.should be_nil
+    String.new(plan.bytes).should eq(json_post)
+  end
+
+  it "refuses as PlanError::Reason::Transform with the engine's reason, and builds nothing" do
+    ex = expect_raises(R::PlanError) do
+      R::Plan.build(R::PlanOptions.new(["POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n[1]".to_slice],
+        default_target: "http://t.test", transform: spec.call(false, R::Transform::Encoding::Form)), ungated_outbound)
+    end
+    ex.reason.transform?.should be_true
+    ex.message.should eq("the JSON body is not an object at its top level")
+  end
+
+  it "refuses a send group, a WebSocket handshake and a field-native request" do
+    group = R::PlanOptions.new([json_post.to_slice, json_post.to_slice], default_target: "http://t.test",
+      transform: spec.call(true, nil))
+    expect_raises(R::PlanError, /send group/) { R::Plan.build(group, ungated_outbound) }
+    ws = "GET /ws HTTP/1.1\r\nHost: t.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".to_slice
+    expect_raises(R::PlanError, /WebSocket handshake/) do
+      R::Plan.build(R::PlanOptions.new([ws], default_target: "http://t.test", transform: spec.call(true, nil)), ungated_outbound)
+    end
+    expect_raises(R::PlanError, /h2_fields/) do
+      R::Plan.build(R::PlanOptions.new(h2_fields: FN_FIELDS, origin: R::Origin.new("http", "t.test", 80),
+        transform: spec.call(true, nil)), ungated_outbound)
+    end
+  end
+
+  # Headless, nobody reads the rewritten draft: a moved body is judged as it will go out.
+  it "refuses a moved body whose expanded token would break the request line" do
+    with_env_vars([{"PW", "correct horse\r\nX-Injected: 1"}]) do
+      req = "POST /login HTTP/1.1\r\nHost: t.test\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nu=a&p=$PW"
+      ex = expect_raises(R::PlanError) do
+        R::Plan.build(R::PlanOptions.new([req.to_slice], default_target: "http://t.test",
+          transform: spec.call(true, nil)), ungated_outbound)
+      end
+      ex.reason.transform?.should be_true
+      ex.message.to_s.should contain("would break the request line")
+    end
+  end
+
+  it "refuses a moved body that still holds a token the send seam would expand" do
+    with_env_syntax(Gori::Env::Syntax::Namespaced) do
+      req = "POST /a HTTP/1.1\r\nHost: t.test\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nid=$GEN.UUID"
+      expect_raises(R::PlanError, /token the send would expand inside the request line/) do
+        R::Plan.build(R::PlanOptions.new([req.to_slice], default_target: "http://t.test",
+          transform: spec.call(true, nil)), ungated_outbound)
+      end
+      # Without the move nothing changes: the same token stays in a body.
+      R::Plan.build(R::PlanOptions.new([req.to_slice], default_target: "http://t.test",
+        transform: spec.call(false, R::Transform::Encoding::Json)), ungated_outbound).bytes.should_not be_empty
+    end
+  end
+
+  # The transform framed its body before the env pass; with auto-CL off nothing else resyncs.
+  it "resyncs the Content-Length it wrote once a token in the body expands" do
+    with_env_vars([{"TOK", "s3cr3t"}]) do
+      req = "POST /api HTTP/1.1\r\nHost: t.test\r\nContent-Type: application/json\r\nContent-Length: 12\r\n\r\n{\"t\":\"$TOK\"}"
+      plan = R::Plan.build(R::PlanOptions.new([req.to_slice], default_target: "http://t.test",
+        auto_content_length: false, transform: spec.call(false, R::Transform::Encoding::Form)), ungated_outbound)
+      String.new(plan.bytes).should end_with("Content-Length: 8\r\n\r\nt=s3cr3t")
+    end
+  end
+
+  # A no-op wrote no length, so the operator's hand-set one is theirs.
+  it "leaves a hand-set Content-Length alone when the transform changed nothing" do
+    with_env_vars([{"TOK", "s3cr3t"}]) do
+      req = "POST /api HTTP/1.1\r\nHost: t.test\r\nContent-Type: application/json\r\nContent-Length: 3\r\n\r\n{\"t\":\"$TOK\"}"
+      plan = R::Plan.build(R::PlanOptions.new([req.to_slice], default_target: "http://t.test",
+        auto_content_length: false, transform: spec.call(false, R::Transform::Encoding::Json)), ungated_outbound)
+      String.new(plan.bytes).should contain("Content-Length: 3\r\n")
+      plan.transformed.not_nil!.first.should contain("already JSON")
+    end
+  end
+
+  # Headless renders no markers, so `§` is a byte there; and a bare `$5` is not a seam token.
+  it "treats `§` as a byte and a bare `$5` as data on a headless send" do
+    req = "POST /a HTTP/1.1\r\nHost: t.test\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\na=§1&b=§2&p=$5"
+    plan = R::Plan.build(R::PlanOptions.new([req.to_slice], default_target: "http://t.test",
+      transform: spec.call(false, R::Transform::Encoding::Json)), ungated_outbound)
+    String.new(plan.bytes).should end_with(%({"a":"§1","b":"§2","p":"$5"}))
+    moved = R::Plan.build(R::PlanOptions.new([req.to_slice], default_target: "http://t.test",
+      transform: spec.call(true, nil)), ungated_outbound)
+    String.new(moved.bytes).should start_with("GET /a?a=§1&b=§2&p=$5 HTTP/1.1")
+  end
+
+  # A send that expands nothing (an evidence replay) sends a decoded `$id` as text, so the
+  # transform must not refuse it; a draft, which would expand it, still does.
+  it "reads token liveness off the plan's own expansion flags" do
+    with_env_vars([{"id", "SECRET"}]) do
+      req = "POST /a HTTP/1.1\r\nHost: t.test\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nq=%24id"
+      evidence = R::Plan.build(R::PlanOptions.new([req.to_slice], default_target: "http://t.test",
+        evidence: true, expand_request: false, transform: spec.call(false, R::Transform::Encoding::Json)), ungated_outbound)
+      String.new(evidence.bytes).should end_with(%({"q":"$id"}))
+      expect_raises(R::PlanError, /would read as a live token/) do
+        R::Plan.build(R::PlanOptions.new([req.to_slice], default_target: "http://t.test",
+          transform: spec.call(false, R::Transform::Encoding::Json)), ungated_outbound)
+      end
+    end
+  end
+
+  it "puts the rewritten request on the wire" do
+    server = TCPServer.new("127.0.0.1", 0)
+    seen = Channel(String).new(1)
+    spawn do
+      if conn = server.accept?
+        buf = Bytes.new(4096)
+        n = conn.read(buf) rescue 0
+        seen.send(String.new(buf[0, n]))
+        conn << "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" rescue nil
+        conn.close
+      end
+    end
+    begin
+      plan = R::Plan.build(R::PlanOptions.new(["GET /p?a=1&b=%zz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_slice],
+        expand_request: false, auto_content_length: false,
+        origin: R::Origin.new("http", "127.0.0.1", server.local_address.port),
+        transform: spec.call(true, nil)), ungated_outbound)
+      plan.send.ok?.should be_true
+      seen.receive.should eq("POST /p HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/x-www-form-urlencoded\r\n" \
+                             "Content-Length: 9\r\n\r\na=1&b=%zz")
+    ensure
+      server.close
+    end
+  end
+end

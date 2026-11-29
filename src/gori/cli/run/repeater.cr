@@ -1389,6 +1389,8 @@ module Gori
             "#{prefix}: #{env_unresolved_error(detail, where)}"
         in Repeater::PlanError::Reason::TlsPreset
           "#{prefix}: #{ex.message}"
+        in Repeater::PlanError::Reason::Transform
+          "#{prefix}: cannot transform the request#{where}: #{ex.message}"
         end
       end
 
@@ -2819,7 +2821,8 @@ module Gori
                                             repeater_write : WriteOutcome? = nil,
                                             repeater_response_write : WriteOutcome? = nil,
                                             via : String? = nil,
-                                            redirects : Repeater::Redirect::Chain? = nil) : Nil
+                                            redirects : Repeater::Redirect::Chain? = nil,
+                                            transformed : Array(String)? = nil) : Nil
         # Text mode: the id goes to STDERR beside the other status lines, so a `> resp.txt`
         # redirect still captures exactly the response and nothing else.
         STDERR.puts "recorded to History as flow ##{recorded_flow_id}" if recorded_flow_id && format != :json
@@ -2832,7 +2835,8 @@ module Gori
             response_write: response_write, history_write: history_write, cap: cap,
             request_target: request_target, applied_rules: applied_rules,
             saved_repeater_id: saved_repeater_id, repeater_write: repeater_write,
-            repeater_response_write: repeater_response_write, via: via, redirects: redirects)
+            repeater_response_write: repeater_response_write, via: via, redirects: redirects,
+            transformed: transformed)
           # Stdout is the one object; the human at the terminal gets the failure too, as every
           # other `--json` refusal (`not_found_abort`) gives it on STDERR.
           STDERR.puts send_failed_line(prefix, result.error) unless result.ok?
@@ -3697,6 +3701,12 @@ module Gori
         end
       end
 
+      # `gori run send --change-method/--body-as` only: what was rewritten before the send
+      # (`Plan#transformed`), the key MCP `send_request` reports it under. Absent when nothing was.
+      def self.emit_transformed_json(j : JSON::Builder, transformed : Array(String)?) : Nil
+        j.field("transformed", transformed) if transformed
+      end
+
       private def self.repeater_json(result : Repeater::Result, diff : Array(Repeater::DiffLine)?,
                                      diff_capped : Bool = false, recorded_flow_id : Int64? = nil,
                                      tls_preset : String? = nil, *,
@@ -3709,10 +3719,12 @@ module Gori
                                      repeater_write : WriteOutcome? = nil,
                                      repeater_response_write : WriteOutcome? = nil,
                                      via : String? = nil,
-                                     redirects : Repeater::Redirect::Chain? = nil) : String
+                                     redirects : Repeater::Redirect::Chain? = nil,
+                                     transformed : Array(String)? = nil) : String
         JSON.build do |j|
           j.object do
             j.field "ok", result.ok?
+            emit_transformed_json(j, transformed)
             # `gori run send -L` only: the hops before the response below (`emit_redirects_json`).
             emit_redirects_json(j, redirects) if redirects
             # `gori run send` only: the egress the request took (`Proxy::Upstream.via`, #1625).

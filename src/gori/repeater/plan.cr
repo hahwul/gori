@@ -5,6 +5,7 @@ require "./engine"
 require "./flow_request"
 require "./grpc_fields"
 require "./sender"
+require "./transform"
 require "./ws_engine"
 
 module Gori::Repeater
@@ -66,6 +67,9 @@ module Gori::Repeater
       # unknown destination-rule preset verbatim, except that a per-send override has no
       # startup warning to catch it.
       TlsPreset
+      # The requested method change or body conversion (`PlanOptions#transform`) cannot be done
+      # faithfully. `message` is `Transform::Refused`'s reason, written to be shown as it is.
+      Transform
     end
 
     getter reason : Reason
@@ -283,6 +287,15 @@ module Gori::Repeater
     # ordinary `^R` path rather than `Plan#for_redirect` (DESIGN.md §7, 2026-11-29).
     property? slot_overlay : Bool
 
+    # An operator-requested rewrite of the request before anything else runs (`Transform`,
+    # DESIGN.md §7, 2026-11-29): change its method and/or convert its body. nil sends the
+    # request as built. Applied ONCE, in `build`, ahead of the env pass `build` runs and of the
+    # send seam's binding pass, so a token in a moved or converted value still expands (a
+    # surface that expanded its bytes itself — `gori run send`, MCP's `url`/`raw` — hands over
+    # expanded text). Refused on a send group, a WebSocket handshake and the field-native path,
+    # which have no single request text to rewrite.
+    property transform : Transform::Spec?
+
     def initialize(@requests : Array(Bytes) = [] of Bytes,
                    *,
                    @expand_request : Bool = true,
@@ -308,7 +321,8 @@ module Gori::Repeater
                    @refresh_layer : Gori::Bindings? = nil,
                    @sse : StreamBound? = nil,
                    @ws_deflate : Bool = false,
-                   @slot_overlay : Bool = true)
+                   @slot_overlay : Bool = true,
+                   @transform : Transform::Spec? = nil)
     end
   end
 
@@ -370,6 +384,11 @@ module Gori::Repeater
     # It is only meaningful on an https target — a plaintext leg has no ClientHello.
     getter tls_preset : String?
 
+    # What `PlanOptions#transform` did to the request, one sentence each (or why it changed
+    # nothing), so a surface can say the request that went out is not the one it named. nil when
+    # no transform was asked for.
+    getter transformed : Array(String)?
+
     # What `apply_rules` changed (`RequestRules.apply`), for the History row's rule provenance.
     property rewrite : Store::Rewrite? = nil
     # The short-circuit rule the live proxy would have ANSWERED this request with, which
@@ -383,7 +402,7 @@ module Gori::Repeater
                    @websocket : Bool, @sni : String?, @preserve_field_case : Bool = false,
                    @h2_fields : Array({String, String})? = nil, @h2_body : Bytes? = nil,
                    @reframe_grpc : Bool = false, @tls_preset : String? = nil,
-                   @ws_deflate : Bool = false)
+                   @ws_deflate : Bool = false, @transformed : Array(String)? = nil)
     end
 
     # The single request's wire bytes (the first, for a group).
@@ -525,7 +544,8 @@ module Gori::Repeater
         port: @port, http2: @http2,
         websocket: WsEngine.replayable?(String.new(requests.first)), sni: @sni,
         preserve_field_case: @preserve_field_case, h2_fields: @h2_fields, h2_body: @h2_body,
-        reframe_grpc: @reframe_grpc, tls_preset: @tls_preset, ws_deflate: @ws_deflate)
+        reframe_grpc: @reframe_grpc, tls_preset: @tls_preset, ws_deflate: @ws_deflate,
+        transformed: @transformed)
     end
 
     # The plan for a redirect hop off this one (`Redirect.follow`): the hop's bytes and dial
@@ -564,6 +584,7 @@ module Gori::Repeater
       scheme, host, port = resolve_origin(options)
 
       raise PlanError.new(PlanError::Reason::NoRequest, "no request to send") if options.requests.empty?
+      options, transformed = transform_requests(options)
       # The DRAFT-TIME policies — head CRLF normalization and `$KEY` substitution itself —
       # are off for evidence. See `PlanOptions#evidence?`.
       #
@@ -663,7 +684,72 @@ module Gori::Repeater
       new(sender: sender, requests: wires, scheme: scheme, host: host, port: port,
         http2: options.http2?, websocket: websocket, sni: sni, ws_deflate: options.ws_deflate?,
         preserve_field_case: options.preserve_field_case?,
-        reframe_grpc: options.reframe_grpc?, tls_preset: tls_preset)
+        reframe_grpc: options.reframe_grpc?, tls_preset: tls_preset, transformed: transformed)
+    end
+
+    # `options` with its one request rewritten by `PlanOptions#transform`, and what was done;
+    # `options` itself and nil when no transform was asked for. A refusal is a
+    # `PlanError::Reason::Transform` carrying `Transform::Refused`'s reason as written.
+    private def self.transform_requests(options : PlanOptions) : {PlanOptions, Array(String)?}
+      spec = options.transform
+      return {options, nil} unless spec && spec.requested?
+      if options.requests.size != 1
+        raise PlanError.new(PlanError::Reason::Transform,
+          "a send group holds several requests — change the method or body of one at a time")
+      end
+      text = String.new(options.requests.first)
+      if WsEngine.replayable?(text)
+        raise PlanError.new(PlanError::Reason::Transform,
+          "a WebSocket handshake has no method or body to change")
+      end
+      outcome = Transform.apply(text, spec.copy_with(tokens_live: tokens_expand?(options)))
+      outcome.moved.try { |moved| refuse_moved_into_target(moved, options) }
+      rewritten = options
+      rewritten.requests = [outcome.text.to_slice]
+      # The transform framed the body it wrote BEFORE this builder's env pass, so a token in it
+      # changes the length after. Resync where expansion changed it (the captured-flow policy,
+      # `FlowRequest.resync_content_length_if_body_changed`), even with auto-Content-Length off:
+      # the transform, not the operator, wrote that length. Only when it changed something: a
+      # no-op (a body already in that encoding) wrote no length, so a hand-set one is theirs.
+      rewritten.resync_cl_after_expansion = true if spec.sync_length && outcome.text != text
+      {rewritten, outcome.notes}
+    rescue ex : Transform::Refused
+      raise PlanError.new(PlanError::Reason::Transform, ex.message.to_s)
+    end
+
+    # Whether this send expands ANY token, read off the same flags the passes read: the env pass
+    # runs for a draft with `expand_request`, the send seam's binding/generator pass for a draft
+    # with `expand_bindings`, and for evidence only on the names it did not arrive with
+    # (`evidence_literals`; nil is the blanket skip). False only when no pass can run, so a
+    # `$name` decoded out of an escape is text there and the transform does not refuse it. A
+    # path where only one pass runs (`gori run send`, MCP `url`/`raw`: the env pass already ran
+    # in their builders) still counts tokens as live, the refusing side.
+    private def self.tokens_expand?(options : PlanOptions) : Bool
+      return options.expand_bindings? && !options.evidence_literals.nil? if options.evidence?
+      options.expand_request? || options.expand_bindings?
+    end
+
+    # A body the method change moved into the request-target, judged as it will go out. Headless,
+    # nobody reads the rewritten draft before it is sent, so the moved text is checked AFTER the
+    # env pass this builder will run over it: a value with whitespace or a CR/LF would break the
+    # request line or inject a header (`request_token_safe?`, the one home for that question). A
+    # token the SEND SEAM would still expand (`Transform.seam_token?`: a binding or a generator,
+    # read with the seam's own token reader, so a bare `$5` or an unknown `$name` is data) is
+    # refused too, since its value would land in the line with no check at all. The TUI allows
+    # both: the operator sees `GET /p?a=$PW` in the editor before `^R`, a target they typed.
+    private def self.refuse_moved_into_target(moved : String, options : PlanOptions) : Nil
+      draft = !options.evidence?
+      text = options.expand_request? && draft ? Env.expand(moved) : moved
+      unless Proxy::Codec::Http1.request_token_safe?(text)
+        raise PlanError.new(PlanError::Reason::Transform,
+          "the body moved into the query holds whitespace or control bytes once its tokens expand, " \
+          "which would break the request line")
+      end
+      if draft && options.expand_bindings? && Transform.seam_token?(text)
+        raise PlanError.new(PlanError::Reason::Transform,
+          "the body moved into the query holds a token the send would expand inside the request line — " \
+          "move it by hand, or keep the body")
+      end
     end
 
     # The request wires with `$KEY` expansion applied, or the originals when the surface says
@@ -719,6 +805,10 @@ module Gori::Repeater
     # field list is already the exact message.
     private def self.build_field_native(options : PlanOptions, outbound : Gori::Outbound,
                                         fields : Array({String, String})) : Plan
+      if options.transform.try(&.requested?)
+        raise PlanError.new(PlanError::Reason::Transform,
+          "a field-native HTTP/2 request (h2_fields) has no request text to change the method or body of")
+      end
       scheme, host, port = resolve_origin(options)
       unless scheme.in?("http", "https")
         raise PlanError.new(PlanError::Reason::UnsupportedScheme,

@@ -85,3 +85,109 @@ describe "RepeaterView marker send with an env value" do
     end
   end
 end
+
+# `repeater.change-method` / `repeater.body-to-*`: the tab's half of `Repeater::Transform` (the
+# conversions themselves are spec/repeater/transform_spec.cr).
+describe "RepeaterView#transform_request" do
+  json = "POST /api HTTP/1.1\nHost: a.test\nX-Trace: 1\nContent-Type: application/json\nContent-Length: 11\n\n{\"a\":\"1 2\"}"
+  to_form = Gori::Repeater::Transform::Encoding::Form
+
+  it "converts the body as one undoable edit, and undo restores the request exactly" do
+    view = RepeaterView.new
+    view.restore("https://a.test", json, false, true)
+    view.transform_request(body_as: to_form).should eq("converted the body from JSON to form-urlencoded — send it with ^R")
+    view.request_text.should eq("POST /api HTTP/1.1\nHost: a.test\nX-Trace: 1\n" \
+                                "Content-Type: application/x-www-form-urlencoded\nContent-Length: 5\n\na=1+2")
+    view.dirty?.should be_true
+    view.focus_pane(:request)
+    view.edit_undo
+    view.request_text.should eq(json)
+  end
+
+  it "frames the new body only under auto-Content-Length" do
+    view = RepeaterView.new
+    view.restore("https://a.test", json, false, false)
+    view.transform_request(body_as: to_form)
+    view.request_text.should contain("Content-Length: 11\n")
+  end
+
+  it "changes the method, the query into a body and back" do
+    view = RepeaterView.new
+    view.restore("https://a.test", "GET /s?q=a%20b HTTP/1.1\nHost: a.test\n\n", false, true)
+    view.transform_request(change_method: true)
+      .should eq("changed the method from GET to POST and moved the query into the body — send it with ^R")
+    view.request_text.should eq("POST /s HTTP/1.1\nHost: a.test\nContent-Type: application/x-www-form-urlencoded\n" \
+                                "Content-Length: 7\n\nq=a%20b")
+    view.transform_request(change_method: true)
+    view.request_text.should eq("GET /s?q=a%20b HTTP/1.1\nHost: a.test\n\n")
+  end
+
+  # Auto-Content-Length off means gori does not manage the length — for the method change too.
+  it "leaves Content-Length alone on a method change under auto-Content-Length off, and says so" do
+    view = RepeaterView.new
+    view.restore("https://a.test", "GET /s?q=1 HTTP/1.1\nHost: a.test\n\n", false, false)
+    view.transform_request(change_method: true).should contain("auto Content-Length is off")
+    view.request_text.should eq("POST /s HTTP/1.1\nHost: a.test\nContent-Type: application/x-www-form-urlencoded\n\nq=1")
+  end
+
+  # The tab is a draft the operator reads before ^R, so a token may ride into the query here.
+  it "moves a token into the query, where the editor shows it" do
+    view = RepeaterView.new
+    view.restore("https://a.test", "POST /l HTTP/1.1\nHost: a.test\nContent-Type: application/x-www-form-urlencoded\n\nu=a&p=$PW", false, true)
+    view.transform_request(change_method: true)
+    view.request_text.should eq("GET /l?u=a&p=$PW HTTP/1.1\nHost: a.test\n\n")
+  end
+
+  # The tab passes its own marker provenance: a capture whose `§` was never declared sends it as
+  # a byte, so the conversion splits and encodes it as one; a draft keeps a marker whole.
+  it "follows the tab's marker provenance" do
+    req = "POST /p HTTP/1.1\nHost: a.test\nContent-Type: application/x-www-form-urlencoded\n\na=§1&b=§2"
+    evidence = RepeaterView.new
+    evidence.restore("https://a.test", req, false, true, evidence: true)
+    evidence.literal_markers?.should be_true
+    evidence.transform_request(body_as: Gori::Repeater::Transform::Encoding::Json)
+    evidence.request_text.should end_with(%({"a":"§1","b":"§2"}))
+    draft = RepeaterView.new
+    draft.restore("https://a.test", req, false, true)
+    draft.transform_request(body_as: Gori::Repeater::Transform::Encoding::Json)
+    draft.request_text.should end_with(%({"a":"§1&b=§2"}))
+  end
+
+  it "keeps $ENV tokens and §markers§ as text, so they still expand at send" do
+    view = RepeaterView.new
+    view.restore("https://a.test", "POST /p HTTP/1.1\nHost: a.test\nContent-Type: application/x-www-form-urlencoded\n\n" \
+                                   "k=$ENV.KEY&m=§v§", false, true)
+    view.transform_request(body_as: Gori::Repeater::Transform::Encoding::Json)
+    view.request_text.should end_with(%({"k":"$ENV.KEY","m":"§v§"}))
+  end
+
+  it "shows a refusal on the status line and leaves the pane unchanged" do
+    req = "POST /p HTTP/1.1\nHost: a.test\nContent-Type: application/json\n\n[1]"
+    view = RepeaterView.new
+    view.restore("https://a.test", req, false, true)
+    view.transform_request(body_as: to_form).should eq("convert body: the JSON body is not an object at its top level")
+    view.transform_request(change_method: true).should eq("change method: the body is not form-urlencoded; convert it first")
+    view.request_text.should eq(req)
+    view.dirty?.should be_false
+  end
+
+  it "edits nothing for a conversion to the body's own encoding" do
+    view = RepeaterView.new
+    view.restore("https://a.test", json, false, true)
+    view.transform_request(body_as: Gori::Repeater::Transform::Encoding::Json)
+      .should eq("the body is already JSON — nothing to convert")
+    view.dirty?.should be_false
+  end
+
+  it "refuses a %%% group and hex mode" do
+    group = "POST /a HTTP/1.1\nHost: a\nContent-Type: application/json\n\n{}\n%%%\nGET /b HTTP/1.1\nHost: a\n\n"
+    view = RepeaterView.new
+    view.restore("https://a", group, false, true)
+    view.transform_request(change_method: true).should contain("%%%")
+    view.request_text.should eq(group)
+    hex = RepeaterView.new
+    hex.restore("https://a.test", json, false, true)
+    hex.toggle_request_hex.should be_true
+    hex.transform_request(change_method: true).should contain("hex mode")
+  end
+end

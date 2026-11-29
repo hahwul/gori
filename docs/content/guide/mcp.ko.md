@@ -104,7 +104,7 @@ gori mcp --read-only
 | `gori mcp` | 202 | ~202 KB | ~52k | 전부 (직접 실행할 때의 기본값) |
 | `--read-only` | 66 | ~57 KB | ~15k | 읽기 도구와 순수 연산; 실제 요청 전송 없음 |
 | `--tools=@analysis` | 5 | ~8 KB | ~2k | 시작할 때 바인딩한 캡처 분석; 프로젝트 전환·TUI 메시지 없음 |
-| `--tools=@recon` | 39 | ~41 KB | ~11k | 캡처를 읽고 파악, 패시브 스캔, 요청 재전송, 이슈·노트 기록 (`--install-*`의 기본값) |
+| `--tools=@recon` | 39 | ~47 KB | ~12k | 캡처를 읽고 파악, 패시브 스캔, 요청 재전송, 이슈·노트 기록 (`--install-*`의 기본값) |
 | `--tools=@recon --read-only` | 29 | ~34 KB | ~9k | `--read-only`가 끄는 도구를 뺀 `@recon` |
 | `--tools=@minimal` | 18 | ~22 KB | ~6k | History와 flow, 현재 TUI 컨텍스트를 읽고 오퍼레이터와 대화 |
 
@@ -281,7 +281,7 @@ Codex와 Grok은 `[mcp_servers.gori]` 테이블이 있는 TOML을, Hermes는 `mc
 
 | 도구 | 용도 |
 |------|---------|
-| `send_request` | HTTP 요청 전송 / 재전송(액티브; 기본적으로 History에 기록, `$ENV.KEY` 환경 토큰과 `$BIND.NAME` 바인딩을 확장, 요청하지 않는 한 민감한 응답 헤더 값을 가림). `reframe_grpc: true`는 전송되는 본문에 맞춰 단항 gRPC 메시지의 5바이트 길이 접두사를 다시 계산합니다. 기본값은 꺼짐이므로 편집된 메시지도 캡처 당시의 접두사 그대로 나갑니다. `grpc_fields: ["role=ROLE_ADMIN", "7:varint=1"]`는 이번 전송에서만 그 메시지에 필드를 설정하거나 추가하고(`.proto`가 있으면 선언된 이름, 없으면 필드 번호, `"-path"`는 그 필드를 지움) 접두사를 다시 계산합니다([필드 추가](/ko/guide/proxy/#proto-schema)). `follow_redirects: N`(기본 `0`, 최대 `20`)은 `gori run send -L`처럼 3xx 홉을 최대 N번 따라갑니다([리다이렉트 따라가기](/ko/reference/cli/#run-send-redirects)). 응답 필드는 마지막 응답의 것이고, `redirects`는 각 홉을, `redirects_stopped`는 체인이 일찍 끝난 이유를 담습니다. 다른 오리진으로 가는 홉은 `Cookie`/`Authorization` 없이 나가며 스코프를 스스로 통과해야 합니다. `allow_unscoped`는 내가 지정한 대상에만 적용되며, 모든 홉은 내 오리진 안에서도 제외 규칙을 따릅니다. 거부된 홉은 호출의 오류가 아니라 거기 남는 메모이며, 홉마다 나가기 전에 History에 기록됩니다 |
+| `send_request` | HTTP 요청 전송 / 재전송(액티브; 기본적으로 History에 기록, `$ENV.KEY` 환경 토큰과 `$BIND.NAME` 바인딩을 확장, 요청하지 않는 한 민감한 응답 헤더 값을 가림). `reframe_grpc: true`는 전송되는 본문에 맞춰 단항 gRPC 메시지의 5바이트 길이 접두사를 다시 계산합니다. 기본값은 꺼짐이므로 편집된 메시지도 캡처 당시의 접두사 그대로 나갑니다. `grpc_fields: ["role=ROLE_ADMIN", "7:varint=1"]`는 이번 전송에서만 그 메시지에 필드를 설정하거나 추가하고(`.proto`가 있으면 선언된 이름, 없으면 필드 번호, `"-path"`는 그 필드를 지움) 접두사를 다시 계산합니다([필드 추가](/ko/guide/proxy/#proto-schema)). `follow_redirects: N`(기본 `0`, 최대 `20`)은 `gori run send -L`처럼 3xx 홉을 최대 N번 따라갑니다([리다이렉트 따라가기](/ko/reference/cli/#run-send-redirects)). 응답 필드는 마지막 응답의 것이고, `redirects`는 각 홉을, `redirects_stopped`는 체인이 일찍 끝난 이유를 담습니다. 다른 오리진으로 가는 홉은 `Cookie`/`Authorization` 없이 나가며 스코프를 스스로 통과해야 합니다. `allow_unscoped`는 내가 지정한 대상에만 적용되며, 모든 홉은 내 오리진 안에서도 제외 규칙을 따릅니다. 거부된 홉은 호출의 오류가 아니라 거기 남는 메모이며, 홉마다 나가기 전에 History에 기록됩니다. `body_as: "form"`/`"json"`/`"multipart"`/`"xml"`과 `change_method: true`는 `gori run send --body-as`/`--change-method`처럼 요청을 보내기 전에 다시 씁니다(본문이 있으면 변환부터, 없으면 메서드부터 바꾸므로 `GET`을 JSON `POST`로 만들 수 있습니다)([메서드·본문 바꾸기](/reference/cli/#run-send-transform)). 무엇을 다시 썼는지는 `transformed`에 나오고, 충실하게 변환할 수 없으면 그 인자에서 거부되며 아무것도 보내지 않습니다. `verbatim`과는 함께 쓸 수 없습니다 |
 | `send_websocket` | 저장된 WebSocket Repeater 세션을 실행하고 응답을 수집 |
 | `ws_session_open` / `ws_session_send` | WebSocket 소켓을 계속 열어 둡니다. `ws_session_open`이 저장된 repeater로 한 번 접속하고(액티브, 스코프 게이트, `job_id` 반환), `ws_session_send`로 메시지를 하나씩 보내면서 서버가 밀어 주는 프레임을 봅니다. 고정 스크립트를 돌리고 끊는 `send_websocket`과 다릅니다. 서버 프레임은 `get_job{job_id, after}`로 읽고 `stop_job`으로 닫습니다. HTTP/1.1 전용이며, 세션은 프로젝트가 아니라 이 서버에만 살고 종료나 `switch_project` 시 닫힙니다. 선택적 하트비트 자동 응답(`engine_io:true`는 Engine.IO `2`→`3`에 응답). 동시에 최대 8개 |
 | `race_requests` | 저장된 HTTP Repeater 세션 둘 이상(`repeater_ids`)을 하나의 동기화된 레이스로 발사: HTTP/1.1 last-byte sync, 또는 `http2:true`로 HTTP/2 single-packet 공격. 모든 멤버는 같은 오리진과 전송을 공유해야 하며, 결과에 멤버별 세션 id, 타이밍, 가린 헤드와 본문이 담깁니다(본문은 응답 예산을 나눠 씀) |

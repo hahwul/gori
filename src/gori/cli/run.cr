@@ -176,7 +176,7 @@ module Gori
       # in another.
       private VALUE_FLAGS = Set.new(%w[
         -b -d -f -H -l -n -o -p -q -r -s -t -v -w -X
-        --alg --algorithm --assert --auto-reply --before-id --bind-from --body --body-file --browser
+        --alg --algorithm --assert --auto-reply --before-id --bind-from --body --body-as --body-file --browser
         --brute --bucket --burp --ca-dir --case --category --cluster --code --color --column
         --concurrency --containment --context --cookie --copy-header --curl --cvss --data
         --db --delay --description --detail --detail-file --device-port --direction --endpoint --export

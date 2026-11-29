@@ -488,6 +488,90 @@ class Gori::Tui::RepeaterView
     "multiplied into #{count} #{form.batch? ? "batched" : "aliased"} operations — send it with ^R"
   end
 
+  # `repeater.change-method` / `repeater.body-to-*` (DESIGN.md §7, 2026-11-29): rewrite this
+  # tab's request with `Repeater::Transform` — GET ↔ POST, or the body in another encoding — as
+  # ONE undoable edit. A refusal is the status line and changes nothing; so is a conversion to
+  # the encoding the body already has. The auto-Content-Length toggle decides whether the
+  # conversion frames the new body. Tokens and `§…§` markers are text to the transform and still
+  # expand at ^R. Returns the status.
+  def transform_request(change_method : Bool = false, body_as : Repeater::Transform::Encoding? = nil) : String
+    action = change_method ? "change method" : "convert body"
+    if refusal = transform_refusal
+      return "#{action}: #{refusal}"
+    end
+    graphql_split = @decode_kind == :graphql
+    # The ENVELOPE is the request on a GraphQL split tab, as for the introspection rewrite. A
+    # pending decoded edit is committed only once the rewrite is known to go ahead: committing
+    # resets the editor's undo, so a refusal decided after it would still have changed the tab.
+    if graphql_split && @decoded_dirty
+      spliced = splice_decoded_into(@editor.text)
+      if refusal = transform_dry_run(@auto_content_length ? sync_cl_text(spliced) : spliced, change_method, body_as)
+        return "#{action}: #{refusal}"
+      end
+    end
+    commit_decoded if graphql_split
+    before = @editor.wire_text
+    begin
+      # `markers_live?`: an evidence tab whose `§` the operator never declared sends it as a byte,
+      # so the transform must treat it as one too (split it, encode it, never refuse it). Tokens
+      # stay live (the default) on every tab: even an evidence tab expands the names its capture
+      # did not arrive with (`operator_env_vars`, `evidence_send_literals`), and a `$name` decoded
+      # out of `%24name` is exactly such a name.
+      outcome = Repeater::Transform.apply(before, change_method: change_method, body_as: body_as,
+        sync_length: @auto_content_length, markers_live: markers_live?)
+    rescue ex : Repeater::Transform::Refused
+      return "#{action}: #{ex.message}"
+    end
+    summary = outcome.notes.join(" · ")
+    return summary if outcome.text == before
+    @editor.replace_all(outcome.text, 0)
+    split_note = graphql_split ? follow_graphql_after_transform : nil
+    @dirty = true
+    "#{summary}#{split_note} — send it with ^R"
+  end
+
+  # After a transform on a GraphQL split tab: when the envelope still reads as GraphQL the split
+  # is refreshed (the DECODED pane and the splice target follow the new body, `refresh_decoded`);
+  # when it no longer does — the body is XML or multipart now — the split ENDS, so nothing can
+  # splice the stale decoded operation back over the converted body. Returns the status tail.
+  private def follow_graphql_after_transform : String?
+    tgt, head, body = envelope_parts
+    if Graphql.from_flow(tgt, head, body)
+      refresh_decoded
+      return nil
+    end
+    @decode_kind = nil
+    @graphql_location = :none
+    @req_pane = :envelope
+    @decoded_dirty = false
+    @decoded.set_text("")
+    " · no longer a GraphQL request, so the decoded pane is closed"
+  end
+
+  # The transform's refusal for `text`, or nil when it would go ahead. Line endings do not
+  # change its answer, so the LF form of a not-yet-committed envelope is enough to ask.
+  private def transform_dry_run(text : String, change_method : Bool,
+                                body_as : Repeater::Transform::Encoding?) : String?
+    Repeater::Transform.apply(text, change_method: change_method, body_as: body_as,
+      sync_length: @auto_content_length, markers_live: markers_live?)
+    nil
+  rescue ex : Repeater::Transform::Refused
+    ex.message
+  end
+
+  # Why this tab cannot be transformed, or nil: the kinds with no HTTP request text to rewrite,
+  # or whose rewrite would drop siblings — the GraphQL rewrites' gate, in the transform's words.
+  private def transform_refusal : String?
+    return "hex mode active — leave it first" if request_hex?
+    return "a WebSocket tab has no HTTP body or method to change" if ws_mode?
+    return "a gRPC tab sends protobuf, not a form, JSON, multipart or XML body" if @grpc_mode
+    return "a SAML tab — change the request in a tab of its own" if @decode_kind == :saml
+    if group_document?(@editor.wire_lines)
+      return "request holds a %%% separator, so the rewrite would drop every request after the first"
+    end
+    nil
+  end
+
   # Why this tab cannot take the introspection query, or nil. `ws_mode?`, not `@ws_mode`: a
   # handshake the operator switched to plain HTTP sends as one, so it rewrites as one.
   private def graphql_introspection_refusal : String?

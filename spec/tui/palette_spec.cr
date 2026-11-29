@@ -666,6 +666,28 @@ describe Gori::Tui::PaletteState, "Burp and Caido words" do
     end
   end
 
+  # The request transforms are palette-only, so these words are the only way to them.
+  it "finds the Repeater's request transforms by the other tool's words" do
+    repeater_request = Gori::Tui::ActionContext.new(Gori::Verb::Scope::Repeater, :request, true)
+    found = ->(q : String) do
+      ctx = FakeExecContext.new
+      ctx.current_tab = :repeater
+      palette = PaletteState.new(Gori::Verbs.registry)
+      palette.capture(repeater_request, ctx)
+      palette.reset(ctx)
+      q.each_char { |c| palette.append(c, ctx) }
+      palette.results.map(&.id)
+    end
+    found.call("change request method").first.should eq("repeater.change-method")
+    %w[repeater.body-to-json repeater.body-to-form repeater.body-to-multipart repeater.body-to-xml].each do |id|
+      found.call("change body encoding").should contain(id)
+      found.call("content type converter").should contain(id)
+      found.call("convert").should contain(id)
+    end
+    found.call("convert").should contain("repeater.change-method")
+    found.call("convert body to xml").first.should eq("repeater.body-to-xml")
+  end
+
   # The synonyms must not take gori's own names: each short prefix opens where it did before
   # they were added, from both contexts.
   it "leaves gori's own names and their prefixes where they were" do

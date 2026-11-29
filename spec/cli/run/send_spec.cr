@@ -205,3 +205,40 @@ describe "gori run send -L" do
     src.should contain("record_repeater_send_to_history(hop_plan, hop_wire, hop_result, hop_at, nil, project)")
   end
 end
+
+# `--change-method` / `--body-as` (DESIGN.md §7, 2026-11-29). The rewrite is `Plan.build`'s
+# (spec/repeater/plan_spec.cr) and `Repeater::Transform`'s; this surface owns the flags.
+describe "gori run send --change-method / --body-as" do
+  it "builds the transform the flags name, and none without them" do
+    Gori::CLI::Run.send_transform(false, nil, false).should be_nil
+    spec = Gori::CLI::Run.send_transform(true, "JSON", false).as(Gori::Repeater::Transform::Spec)
+    spec.change_method.should be_true
+    spec.body_as.should eq(Gori::Repeater::Transform::Encoding::Json)
+    spec.sync_length.should be_true
+    Gori::CLI::Run.send_transform(false, "xml", false).as(Gori::Repeater::Transform::Spec).change_method.should be_false
+  end
+
+  it "refuses an unknown encoding by name" do
+    Gori::CLI::Run.send_transform(false, "yaml", false).as(Gori::CLI::Run::SendArgError)
+      .message.should eq(%(--body-as "yaml" is not one of form, json, multipart, xml))
+  end
+
+  # `--verbatim` promises the bytes as typed; these two exist to rewrite them.
+  it "refuses either beside --verbatim, and leaves --verbatim alone without them" do
+    Gori::CLI::Run.send_transform(true, nil, true).as(Gori::CLI::Run::SendArgError).message.should contain("--verbatim")
+    Gori::CLI::Run.send_transform(false, "form", true).as(Gori::CLI::Run::SendArgError).message.should contain("drop one")
+    Gori::CLI::Run.send_transform(false, nil, true).should be_nil
+  end
+
+  it "reports what was rewritten as `transformed`, MCP's key, and nothing when nothing was" do
+    notes = ["converted the body from JSON to form-urlencoded"]
+    JSON.parse(JSON.build { |j| j.object { Gori::CLI::Run.emit_transformed_json(j, notes) } })["transformed"]
+      .as_a.map(&.as_s).should eq(notes)
+    JSON.build { |j| j.object { Gori::CLI::Run.emit_transformed_json(j, nil) } }.should eq("{}")
+    # The command's tail exits, so the wiring to the plan is pinned in the source.
+    src = File.read(File.join(__DIR__, "..", "..", "..", "src", "gori", "cli", "run", "send.cr"))
+    src.should contain("transform: transform), outbound)")
+    src.should contain("print_transformed(plan, format)")
+    src.should contain("transformed: plan.transformed)")
+  end
+end

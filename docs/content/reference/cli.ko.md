@@ -666,6 +666,8 @@ gori run send --url https://api.example.com --request-file req.http --headers-on
 | `-f`, `--request-file=FILE` · `-r`, `--request-raw=RAW` · `--request-stdin` | 요청을 조립하는 대신 이 원시 HTTP 요청을 전송. `-X`/`-H`/`-d`/`-b`/`--body-file`과 함께 쓰면 거부됩니다. 헤드의 단독 LF는 `--verbatim`이 아닌 한 CRLF로 승격됩니다 |
 | `--verbatim` | `-H`, `-d`, `-b` 또는 원시 요청에서 토큰을 확장하지 않고, 단독 LF도 승격하지 않으며, `-X`를 대문자로 바꾸지 않고, HTTP/2에서 필드 이름을 소문자화하지 않습니다. URL은 접속할 곳을 정하는 값이므로 여전히 확장됩니다 |
 | `--apply-rules` | MCP `send_request{apply_rules}`처럼 전송 전에 프로젝트의 활성 Match & Replace 규칙(요청 쪽)을 요청에 적용 |
+| `--change-method` | 전송 전에 요청을 다시 씀: `GET`/`HEAD`는 쿼리를 폼 본문으로 옮긴 `POST`가, 그 밖의 메서드는 폼 본문을 쿼리로 옮긴 `GET`이 됩니다. [메서드·본문 바꾸기](#run-send-transform) 참고 |
+| `--body-as=ENC` | 전송 전에 본문을 `form`, `json`, `multipart`, `xml` 중 하나로 다시 인코딩. 본문이 있으면 `--change-method`보다 먼저 변환하고, 본문이 없으면 메서드를 먼저 바꾸므로 `GET`을 JSON `POST`로 만들 수 있음 |
 | `--http2`, `--sni=HOST`, `--tls-preset=NAME`, `-k`, `--timeout=SEC`, `--sse-events`, `--sse-time`, `--slot=NAME`, `--allow-unscoped` | `repeater send`와 같음 |
 | `--record-history` | 요청과 응답을 History에 플로우로도 기록(`source: repeater`, `source_surface: cli`)하고 id를 출력. `repeater send`와 마찬가지로 기본값은 꺼짐 |
 | `--save-as-repeater` | 요청과 응답을 새 Repeater 세션으로 저장하고 id 출력 (`--format json`에서는 `saved_repeater_id`) |
@@ -680,6 +682,10 @@ gori run send --url https://api.example.com --request-file req.http --headers-on
 종료 코드는 교환 성공 여부를 알립니다. `404`나 `500`도 `0`으로 끝나므로(JSON에서는 `ok: true`) `status`를 확인하세요. `1`(`ok: false`)은 응답이 없었거나 gori가 응답을 프레이밍하거나 끝까지 읽지 못했다는 뜻입니다.
 
 WebSocket 핸드셰이크인 요청은 일반 요청으로 나가고 그 `101`이 응답이 되며, 명령은 이를 STDERR에 알립니다. 프레임을 주고받는 교환에는 세션이 필요합니다. `repeater create` 다음 `repeater send`를 쓰세요.
+
+#### 메서드·본문 바꾸기 {#run-send-transform}
+
+`--change-method`와 `--body-as`는 다른 플래그(또는 원시 요청)가 기술한 요청을 다시 쓴 뒤 보냅니다. Repeater의 **Change request method**, **Convert body to…**와 같은 동작입니다. `--body-as form --change-method`는 JSON `POST`를 필드가 쿼리에 들어간 `GET`으로 바꿉니다. 본문이 없는 요청은 메서드를 먼저 바꾸므로 `--change-method --body-as json`은 `GET`을 그 쿼리를 담은 JSON `POST`로 바꿉니다. 옮겨 가는 쿼리나 폼 본문은 쓴 그대로 옮겨지며, 잘못된 `%zz`도 마찬가지입니다. 헤드리스 전송은 `§…§` 마커를 렌더링하지 않으므로 여기서 `§`는 평범한 바이트입니다. 변환은 본문을 `Content-Type`으로 읽고, JSON으로 갈 때 폼 값을 퍼센트 디코딩하며, 반복된 이름은 배열로, 중첩된 JSON은 대괄호 이름(`user[name]=x`, `ids[]=1`)으로 쓰고, 숫자는 쓴 자릿수 그대로 둡니다. `Content-Type`은 제자리에서 바꾸고 새 본문은 `Content-Length`로 프레이밍하며, 본문 안의 `$ENV` 토큰이 펼쳐진 뒤 다시 셉니다. 나머지 헤더는 그대로 남습니다. 충실하게 변환할 수 없으면 이유와 함께 거부하고 아무것도 보내지 않습니다. chunked나 압축된 본문, 선언한 형식으로 파싱되지 않는 본문, 최상위가 객체가 아닌 JSON, `Content-Disposition`이 `form-data`와 평범한 `name` 하나를 넘는 multipart 파트(파일, `filename*`, 백슬래시 이스케이프, 그 밖의 파라미터), multipart preamble·epilogue, 속성이나 혼합 콘텐츠가 있는 XML, JSON이나 XML이 담을 수 없는 값이 그렇습니다. multipart 파트 이름 안의 토큰, 디코딩하면 토큰이 되는 이스케이프(`%24ENV.X`, `\u0024ENV.X`, `&#36;ENV.X`)도 마찬가지입니다. 쿼리로 옮겨 가는 본문은 실제로 나갈 모습으로 판단합니다. 펼쳐진 값이 요청 줄에 공백이나 줄바꿈을 넣거나, 날것의 `#`가 있어 나머지가 프래그먼트가 되거나, 전송 시 펼쳐질 토큰(`$BIND.X`, `$GEN.X`)이 남아 있으면 거부합니다. XML 루트 요소의 이름은 남지 않고, 공백만 든 잎 요소는 빈 값으로 읽힙니다. 무엇을 다시 썼는지는 STDERR(`transformed: …`)와 `--format json`의 `transformed`에 나옵니다. 요청을 쓴 그대로 보내는 `--verbatim`과 함께 쓰면 둘 다 거부됩니다.
 
 `send`, `repeater <flow-id>`, `repeater send`의 `--format json`은 원시 `head` 옆에 MCP `send_request`의 오류 계약을 싣습니다. 실패한 전송에는 `error_kind`(`connect`, `timeout`, `protocol`, `no_response`, `truncated_request`, `budget`, `busy`, `other`), `error_code`, `retryable`, `delivered`가 붙으므로, 스크립트는 `error` 문장을 매칭하지 않고도 거부된 연결과 타임아웃을 구분할 수 있습니다. 응답에는 `reason`, `http_version`, 파싱된 `headers`(`[{"name","value"}]`, 와이어 순서, UTF-8이 아닌 값에는 `value_lossy`/`value_base64`)가 붙습니다. `match_replace_applied: true`는 `--apply-rules`가 요청을 바꿨다는 뜻이고, `bounded`(`events` 또는 `time`)는 이벤트 스트림이 `--sse-events` / `--sse-time` 한도에서 멈췄다는 뜻입니다. 세 명령 모두 `--format raw`는 받지 않습니다. 그 형식은 [`show`](#run-show)에 있습니다. 응답을 바이트 그대로 보려면 `--record-history`로 보낸 뒤 출력된 플로우에 `show <flow-id> --format raw`를 실행하세요.
 

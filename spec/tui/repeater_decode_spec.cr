@@ -141,6 +141,38 @@ describe "RepeaterView split-decode (SAML/GraphQL)" do
       JSON.parse(body)["query"].as_s.should eq(Gori::Graphql::Introspection::LEGACY_QUERY)
     end
 
+    # Committing a decoded edit resets the editor's undo, so a refused transform must decide
+    # before it commits: the tab is left exactly as it was, the edit still pending.
+    it "refuses a request transform without committing a pending decoded edit" do
+      view = load_gql(gql_head, gql_body)
+      before = view.request_text
+      view.toggle_req_pane.should eq(:decoded)
+      move_to_line_end(view)
+      view.edit_insert('!')
+      view.transform_request(change_method: true).should eq("change method: the body is not form-urlencoded; convert it first")
+      view.request_text.should eq(before)
+    end
+
+    # A body converted to something that no longer reads as GraphQL ends the split, so a later
+    # decoded edit has nothing stale to splice back over the converted body.
+    it "ends the split when a conversion leaves no GraphQL to decode, and keeps it when one does" do
+      xml = load_gql(gql_head, gql_body)
+      xml.transform_request(body_as: Gori::Repeater::Transform::Encoding::Xml).should contain("decoded pane is closed")
+      xml.decode_mode?.should be_false
+      xml.req_pane.should eq(:envelope)
+      xml.toggle_req_pane
+      xml.req_pane.should eq(:envelope)
+      sent = String.new(xml.request_bytes)
+      sent.should contain("<query>query Q { a }</query>")
+      sent.should_not contain(%("query"))
+
+      form = load_gql(gql_head, %({"query":"query Q { a }"}))
+      form.transform_request(body_as: Gori::Repeater::Transform::Encoding::Form).should_not contain("closed")
+      form.decode_mode?.should be_true
+      form.toggle_req_pane.should eq(:decoded)
+      form.edit_buffer_text.should contain("query Q { a }")
+    end
+
     it "keeps captured header terminators when it commits a decoded edit first" do
       view = load_gql(gql_head, gql_body)
       view.toggle_req_pane.should eq(:decoded)
