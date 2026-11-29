@@ -1,0 +1,22 @@
+require "./spec_helper"
+
+describe Gori::IpFold do
+  it "folds every IPv4 spelling the resolver dials to the dotted quad" do
+    {
+      "127.0.0.1"                => "127.0.0.1",
+      "2130706433"               => "127.0.0.1",
+      "0x7f000001"               => "127.0.0.1",
+      "0177.0.0.1"               => "127.0.0.1",
+      "127.1"                    => "127.0.0.1",
+      "::ffff:127.0.0.1"         => "127.0.0.1",
+      "::FFFF:7f00:1"            => "127.0.0.1",
+      "0:0:0:0:0:ffff:0a00:0005" => "10.0.0.5",
+    }.each { |spelling, quad| Gori::IpFold.fold(spelling).should eq(quad) }
+  end
+
+  it "leaves hostnames and other IPv6 addresses alone" do
+    %w[example.com 12345.com cafe face.b00c localhost ::1 2001:db8::1 256.1.1.1 1.2.3.4.5].each do |host|
+      Gori::IpFold.fold(host).should eq(host)
+    end
+  end
+end

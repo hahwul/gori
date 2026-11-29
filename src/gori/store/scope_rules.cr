@@ -12,6 +12,31 @@ module Gori
       rules
     end
 
+    # The scope rules and the `keys` settings as ONE read: a single SELECT is one SQLite snapshot,
+    # so a reader (a capture's 2 s reload) never pairs the rules from before a `scope sync` with
+    # the sandbox flag or bypass list from after it. Settings absent from the table are absent
+    # from the hash.
+    def scope_snapshot(keys : Array(String)) : {Array({Int64, String, String, String}), Hash(String, String)}
+      rules = [] of {Int64, String, String, String}
+      settings = {} of String => String
+      marks = keys.map { "?" }.join(", ")
+      sql = "SELECT 0, id, kind, match_type, pattern FROM scope_rules " \
+            "UNION ALL SELECT 1, 0, key, value, '' FROM settings WHERE key IN (#{marks}) ORDER BY 1, 2"
+      @db.query(sql, args: keys.map(&.as(DB::Any))) do |rs|
+        rs.each do
+          table = rs.read(Int64)
+          id = rs.read(Int64)
+          a, b, c = rs.read(String?), rs.read(String?), rs.read(String?)
+          if table == 0
+            rules << {id, a || "", b || "", c || ""}
+          elsif a && b
+            settings[a] = b
+          end
+        end
+      end
+      {rules, settings}
+    end
+
     def add_scope_rule(kind : String, match_type : String, pattern : String) : Nil
       exec_task ->(c : DB::Connection) {
         c.exec("INSERT OR IGNORE INTO scope_rules (kind, match_type, pattern) VALUES (?, ?, ?)", kind, match_type, pattern); nil

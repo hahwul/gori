@@ -596,7 +596,7 @@ module Gori::Proxy
         # Here the client named the destination itself, so the name matched and the name dialled
         # are the same thing and a pin would be a second copy of it.
         note_passthrough_blackout(target)
-        return close_client(client) if passthrough_undecided?(target.host, target.port)
+        return close_client(client) if passthrough_refused?(target.host, target.port)
         return if relay_passthrough(target.host, target.port, client, client)
         # The origin was unreachable, so nothing was relayed and nothing was consumed. Fall back
         # to the ordinary wait rather than dropping — `serve_pinned_tls`'s reasoning, one branch
@@ -975,7 +975,7 @@ module Gori::Proxy
       # with a 403 here — the client expects TLS, not HTTP — so the connection is dropped.
       return close_client(client) if (ic = @interceptor) && ic.sandbox_blocks_connect?(host, port)
       if Settings.tls_passthrough?(host)
-        return close_client(client) if passthrough_undecided?(host, port)
+        return close_client(client) if passthrough_refused?(host, port)
         return if relay_passthrough(host, port, stream, client, dst.try(&.[0]))
         # The origin was unreachable, so nothing was relayed. Fall through and MITM instead of
         # dropping: the operator asked not to decrypt this host, not to lose the connection, and
@@ -1039,9 +1039,11 @@ module Gori::Proxy
     end
 
     # A blind relay carries requests no gate can read, so the Sandbox lets one through only to a
-    # host a rule admits outright (`Scope#connect_verdict`).
-    private def passthrough_undecided?(host : String, port : Int32) : Bool
-      !!@interceptor.try(&.sandbox_host_undecided?(host, port))
+    # host a HOST rule admits outright (`Scope#blind_relay_allowed?`), not to one only a url-level
+    # rule — pinned to it or not — admits some paths of.
+    private def passthrough_refused?(host : String, port : Int32) : Bool
+      ic = @interceptor
+      !ic.nil? && !ic.blind_relay_allowed?(host, port)
     end
 
     private def close_client(client : TCPSocket) : Nil

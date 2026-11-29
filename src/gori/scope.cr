@@ -48,9 +48,13 @@ module Gori
       # The {host, port} a url-level rule can only ever match on, when its pattern spells one
       # out (`Rule.pin_of`); nil when it does not, or for a host rule.
       getter pin : {String, Int32?}?
+      # A `string` rule that starts with `scheme://`: the Sandbox reads it as a PREFIX of the URL
+      # (`gate_admits?`), not as a substring that may sit in another host's query.
+      @origin_string : Bool
 
       def initialize(@id : Int64, @kind : String, @match_type : String, @pattern : String)
         @pin = Rule.pin_of(@match_type, @pattern)
+        @origin_string = @match_type == "string" && !Rule.string_pin_authority(@pattern).nil?
         # The pattern is immutable (a Rule is rebuilt, never edited in place), so its
         # lowercased form — compared on every host/string match, once per rule per row
         # of a Scope-filtered reload and per host of a Sitemap reload — is computed ONCE
@@ -91,13 +95,18 @@ module Gori
 
       # The authority a `scheme://host…` string spells. The scheme must be the start of the
       # pattern: `x://h` inside a longer string could sit in another host's path or query.
-      private def self.string_pin_authority(pattern : String) : String?
+      protected def self.string_pin_authority(pattern : String) : String?
         at = pattern.index("://") || return nil
         return nil unless pattern[0, at].matches?(/\A[A-Za-z][A-Za-z0-9+.-]*\z/)
         pattern[(at + 3)..].split(/[\/?#]/, 2).first
       end
 
-      REGEX_PIN = /\A\^(?:https\?|https|http|wss\?|wss|ws):\/\/((?:[A-Za-z0-9-]|\\\.)+)(?::(\d{1,5}))?(?:[\/(?$]|\z)/
+      # What may follow the host (and port) for the regex to be tied to that host: a path slash
+      # (`/`, `\/`), `$`, the end of the pattern, or a group that opens on one of those
+      # (`(/|$)`, `(?:\/|$)`). Not `?`, `*`, `+`, `{`, `.` or `|`, any of which make the host
+      # text something other than one name (`a\.tests?` matches `a.test` too), and not a group
+      # opening on anything else (`(\.evil)?`).
+      REGEX_PIN = /\A\^(?:https\?|https|http|wss\?|wss|ws):\/\/((?:[A-Za-z0-9-]|\\\.)+)(?::(\d{1,5}))?(?:\/|\\\/|\$|\z|\((?:\?:)?(?:\/|\\\/|\$))/
 
       # The authority of a regex anchored as `^scheme://host[:port]` with the host written out.
       private def self.regex_pin_authority(pattern : String) : String?
@@ -116,6 +125,22 @@ module Gori
 
       def include? : Bool
         @kind == "include"
+      end
+
+      # Does this INCLUDE admit a request in the Sandbox? `matches?`, narrowed to what the rule
+      # names: an origin string (`https://shop.test/api/`) must be a PREFIX of the URL, and a rule
+      # tied to an origin (`pin`) admits that host — and that port, when it names one — only.
+      # Without both, `https://shop.test/api/` admitted `http://evil.test/?u=https://shop.test/api/`
+      # (the substring sits in the query) on plain HTTP, the one transport whose CONNECT gate
+      # (`Scope#connect_verdict`) never ran. `bare` is the dialled host, `HostPattern.normalize`d.
+      # The History lens keeps `matches?`: it describes captured rows, this decides what leaves.
+      def gate_admits?(url : String, host : String, url_down : String, bare : String, port : Int32?) : Bool
+        return false unless matches?(url, host, url_down, bare)
+        return false if @origin_string && !url_down.starts_with?(@pattern_down)
+        if pin = @pin
+          return false unless pin[0] == bare && (pin[1].nil? || pin[1] == port)
+        end
+        true
       end
 
       def exclude? : Bool
@@ -262,16 +287,29 @@ module Gori
     end
 
     def self.load(store : Store) : Scope
-      scope = new(store, load_rules(store), store.setting(SETTING_ENABLED) == "1",
-        store.setting(SETTING_SANDBOX) == "1")
-      scope.assign_bypass(load_bypass(store))
+      rules, enabled, sandbox, bypass = snapshot(store)
+      scope = new(store, rules, enabled, sandbox)
+      scope.assign_bypass(bypass)
       scope
+    end
+
+    SNAPSHOT_KEYS = [SETTING_ENABLED, SETTING_SANDBOX, SETTING_BYPASS]
+
+    # Rules, lens flag, sandbox flag and bypass list from ONE store read (`Store#scope_snapshot`).
+    protected def self.snapshot(store : Store) : {Array(Rule), Bool, Bool, Array(String)}
+      rows, settings = store.scope_snapshot(SNAPSHOT_KEYS)
+      rules = rows.map { |(id, kind, match_type, pattern)| Rule.new(id, kind, match_type, pattern) }
+      {rules, settings[SETTING_ENABLED]? == "1", settings[SETTING_SANDBOX]? == "1", parse_bypass(settings[SETTING_BYPASS]?)}
     end
 
     # The stored bypass list, every entry re-validated: a row a peer or a hand edit wrote that
     # `bypass_pattern_error` refuses is dropped, never widened into something it did not say.
     protected def self.load_bypass(store : Store) : Array(String)
-      raw = store.setting(SETTING_BYPASS) || return [] of String
+      parse_bypass(store.setting(SETTING_BYPASS))
+    end
+
+    protected def self.parse_bypass(raw : String?) : Array(String)
+      return [] of String unless raw
       list = JSON.parse(raw).as_a?.try(&.compact_map(&.as_s?)) || return [] of String
       list.select { |p| bypass_pattern_error(p).nil? }.map { |p| normalize_bypass(p) }.uniq!.first(BYPASS_MAX)
     rescue JSON::ParseException
@@ -403,12 +441,13 @@ module Gori
     # True when any EXCLUDE rule matches the url/host — the "always deny" gate an outbound
     # scanner (Discover) applies in every containment mode, INDEPENDENT of includes and the
     # display lens. (matches_url? requires includes; this asks only "is it carved out?".)
-    # An exclude is the operator's carve-out, so it wins under the spelling an origin would
-    # resolve too (`ScopeUrl.normal`): `/app/../admin`, `/%2e%2e/admin`, `//admin`, `..;`, a
-    # userinfo or an explicit default port cannot walk around it.
+    # An exclude is the operator's carve-out, so it wins under every spelling an origin might
+    # resolve (`ScopeUrl.judged`): `/app/../admin`, `/%2e%2e/admin`, `/x/..%2Fadmin`, `//admin`,
+    # `..;`, a userinfo or an explicit default port cannot walk around it.
     def excluded?(url : String, host : String) : Bool
       return true unless matching_exclude(url, host).nil?
-      !!ScopeUrl.normal(url).try { |n| matching_exclude(n, host) }
+      return false unless judged = ScopeUrl.judged(url)
+      judged.all.any? { |u| u != url && !matching_exclude(u, host).nil? }
     end
 
     # The first EXCLUDE rule that matches, or nil — `excluded?` with the rule a refusal names.
@@ -570,22 +609,39 @@ module Gori
     # The per-request block decision over every spelling of ONE request. `spellings` are the
     # ways the gate may write it (`Interceptor#sandbox_blocks?` adds the port-bearing one for a
     # non-default port, so an include written for `host:8443` admits that port and no other);
-    # each is also judged as an origin would resolve it (`ScopeUrl.normal`). Allowed only when an
-    # include admits a spelling AND an include admits that request's resolved spelling, and no
-    # exclude matches any of them — so a path that only LOOKS in scope (`/api/../admin` under an
-    # include for `/api/`) and one that dodges an exclude by spelling are both blocked.
-    def sandbox_blocks_request?(spellings : Array(String), host : String) : Bool
+    # `port` is the port gori dials (read off the first spelling when nil). Each spelling is also
+    # judged as an origin might resolve it (`ScopeUrl.judged`).
+    #
+    # Blocked when an exclude matches ANY of those spellings. Otherwise allowed only when an
+    # include admits (`Rule#gate_admits?`) the request as sent AND as resolved — the folded or
+    # the literal resolution, so an include written with `;v=1` or `%7E` keeps matching its own
+    # spelling — AND, when the path holds a `#`, as a server that reads `#` as a path character
+    # resolves it, AND, when decoding every escape exposes dot segments the plain resolution did
+    # not see (`/api/..%2F..%2Fadmin`), as decoded. A legitimate `%2F` inside an included path
+    # exposes no dot segment and is judged as before. So a path that only LOOKS in scope
+    # (`/api/../admin` under an include for `/api/`) and one that dodges an exclude by spelling
+    # are both blocked.
+    def sandbox_blocks_request?(spellings : Array(String), host : String, port : Int32? = nil) : Bool
       @mutex.synchronize do
         return false unless @sandbox
         return true if @includes.empty?
         bare = HostPattern.normalize(host)
-        resolved = spellings.map { |u| ScopeUrl.normal(u) || u }
-        all = (spellings + resolved).uniq
-        return true if all.any? { |u| exclude_match_unlocked(u, host, url_down_unlocked(u), bare) }
+        port ||= spellings.first?.try { |u| Url.authority_span(u).try { |span| Url.effective_port(u, span) } }
+        judged = spellings.map { |u| ScopeUrl.judged(u) || ScopeUrl::Judged.new(u, u, u, nil, nil, nil, nil, false) }
+        return true if judged.any? { |j| j.all.any? { |u| exclude_match_unlocked(u, host, url_down_unlocked(u), bare) } }
         admitted = ->(urls : Array(String)) do
-          urls.any? { |u| d = url_down_unlocked(u); @includes.any?(&.matches?(u, host, d, bare)) }
+          urls.any? { |u| d = url_down_unlocked(u); @includes.any?(&.gate_admits?(u, host, d, bare, port)) }
         end
-        !(admitted.call(spellings) && admitted.call(resolved))
+        return true unless admitted.call(spellings)
+        return true unless admitted.call(judged.flat_map { |j| [j.folded, j.literal] })
+        kept = judged.flat_map { |j| [j.folded_kept, j.literal_kept].compact }
+        return true unless kept.empty? || admitted.call(kept)
+        if judged.any?(&.decoded_exposes_dots)
+          return true unless admitted.call(judged.compact_map(&.decoded))
+          decoded_kept = judged.compact_map(&.decoded_kept)
+          return true unless decoded_kept.empty? || admitted.call(decoded_kept)
+        end
+        false
       end
     end
 
@@ -625,6 +681,27 @@ module Gori
     # `connect_verdict` is :undecided.
     def sandbox_host_undecided?(host : String, port : Int32) : Bool
       connect_verdict(host, port) == :undecided
+    end
+
+    # May a connection to `host`:`port` be relayed BLIND — a TLS-passthrough host, a CONNECT with
+    # no MITM — when no gate will ever read a request on it? Always with the sandbox off. With it
+    # on, only when a HOST rule admits the host outright and no url-level exclude could carve
+    # something out of it (an unpinned one, or one pinned to this host and port): a blind tunnel
+    # carries every path, so a rule that admits some paths of a host, or refuses some, cannot
+    # vouch for it. `connect_verdict` :admitted alone is not enough — a pinned `https://h/api/`
+    # admits contacting `h`, not relaying `/admin` to it unread.
+    def blind_relay_allowed?(host : String, port : Int32) : Bool
+      @mutex.synchronize do
+        next true unless @sandbox
+        next false unless host_allowlisted_unlocked?(host)
+        bare = HostPattern.normalize(host)
+        next false unless @includes.any? { |r| r.host_type? && r.matches?("", host, "", bare) }
+        @excludes.none? do |r|
+          next false if r.host_type?
+          pin = r.pin
+          pin.nil? || (pin[0] == bare && (pin[1].nil? || pin[1] == port))
+        end
+      end
     end
 
     # Coarse HOST-level block for the pre-handshake gates (CONNECT, transparent SNI, reverse),
@@ -944,10 +1021,9 @@ module Gori
       # TIMER (the TUI data_version poll, headless capture's reload fiber), so doing them
       # under the hot-path lock stalled every proxied request on each tick for as long as
       # the store took to answer.
-      fresh = Scope.load_rules(@store)
-      enabled = @store.setting(SETTING_ENABLED) == "1"
-      sandbox = @store.setting(SETTING_SANDBOX) == "1"
-      bypass = Scope.load_bypass(@store)
+      # And as ONE read (`Scope.snapshot`): read one by one, a `scope sync` committing between them
+      # paired the old rules with the new sandbox flag or bypass list for a reload period.
+      fresh, enabled, sandbox, bypass = Scope.snapshot(@store)
       @mutex.synchronize do
         assign_rules(fresh)
         @enabled = enabled

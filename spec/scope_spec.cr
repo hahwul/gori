@@ -1360,3 +1360,142 @@ describe "Gori::Scope bypass hosts" do
     end
   end
 end
+
+describe "Sandbox: what an include and an exclude cover" do
+  it "holds an origin string include to its origin on every transport" do
+    with_store do |store|
+      scope, ic = sandbox_scope(store, [{"include", "string", "http://in-scope.test/api/"}])
+      ic.sandbox_blocks?("http", "in-scope.test", "/api/x", 80).should be_false
+      # The pattern sitting in another host's query is not that host in scope: origin-form with a
+      # `Host`, absolute-form, a tunnelled request and gori's own sends alike.
+      ic.sandbox_blocks?("http", "127.0.0.1", "/admin?u=http://in-scope.test/api/", 80).should be_true
+      ic.sandbox_blocks?("http", "127.0.0.1", "http://127.0.0.1/admin?u=http://in-scope.test/api/", 80).should be_true
+      ic.sandbox_blocks?("https", "evil.test", "/x?u=http://in-scope.test/api/", 443).should be_true
+      scope.sandbox_blocks?("http://evil.test/?u=http://in-scope.test/api/", "evil.test").should be_true
+      # …and a prefix of the URL, so another port's URL that merely starts the same way is not.
+      ic.sandbox_blocks?("http", "in-scope.test", "/api/x", 8080).should be_false # port-free rule
+    end
+  end
+
+  it "holds a pinned include to its port, and an anchored regex to its host" do
+    with_store do |store|
+      _, ic = sandbox_scope(store, [{"include", "string", "https://a.test:8443/"},
+                                    {"include", "regex", "^https://b\\.test/"},
+                                    {"include", "regex", "^https://c\\.test"}])
+      ic.sandbox_blocks?("https", "a.test", "/x", 8443).should be_false
+      ic.sandbox_blocks?("https", "a.test", "/x", 443).should be_true
+      ic.sandbox_blocks?("https", "b.test", "/x", 443).should be_false
+      ic.sandbox_blocks?("https", "c.test", "/x", 443).should be_false
+      # The regex text admits `c.test.evil.test` too; the Sandbox reads the name it pins.
+      ic.sandbox_blocks?("https", "c.test.evil.test", "/x", 443).should be_true
+    end
+  end
+
+  it "pins a regex only where the text after the host keeps it one name" do
+    Gori::Scope::Rule.pin_of("regex", "^https://a\\.test(?:/|$)").should eq({"a.test", nil})
+    Gori::Scope::Rule.pin_of("regex", "^https://a\\.test\\/").should eq({"a.test", nil})
+    Gori::Scope::Rule.pin_of("regex", "^https://a\\.test").should eq({"a.test", nil})
+    Gori::Scope::Rule.pin_of("regex", "^https://a\\.tests?/").should be_nil
+    Gori::Scope::Rule.pin_of("regex", "^https://a\\.test(\\.evil)?/").should be_nil
+    Gori::Scope::Rule.pin_of("regex", "^https://a\\.test|b/").should be_nil
+  end
+
+  it "leaves an unanchored regex include matching wherever its text appears, as documented" do
+    with_store do |store|
+      _, ic = sandbox_scope(store, [{"include", "regex", "in-scope\\.test/api/"}])
+      Gori::Scope::Rule.pin_of("regex", "in-scope\\.test/api/").should be_nil
+      ic.sandbox_blocks?("http", "evil.test", "/?u=in-scope.test/api/", 80).should be_false
+    end
+  end
+
+  it "lets no encoded slash, backslash or double encoding walk around an exclude" do
+    with_store do |store|
+      scope, ic = sandbox_scope(store, [{"include", "host", "shop.test"}, {"exclude", "string", "/admin"}])
+      ["/x/..%2Fadmin", "/x/..%2fadmin", "/x/%2e%2e%2fadmin", "/x/..%5Cadmin", "/x/%252e%252e/admin",
+       "/x/%252e%252e%252fadmin", "/%61dmin"].each do |target|
+        ic.sandbox_blocks?("http", "shop.test", target, 80).should be_true
+        scope.excluded?("http://shop.test#{target}", "shop.test").should be_true
+      end
+      ic.sandbox_blocks?("http", "shop.test", "/public/a%2Fb", 80).should be_false
+    end
+  end
+
+  it "keeps an encoded slash out of an include's resolved path, but not out of an ordinary one" do
+    with_store do |store|
+      _, ic = sandbox_scope(store, [{"include", "string", "/api/"}])
+      ic.sandbox_blocks?("http", "shop.test", "/api/..%2F..%2Fadmin", 80).should be_true
+      ic.sandbox_blocks?("http", "shop.test", "/api/%252e%252e/admin", 80).should be_true
+      ic.sandbox_blocks?("http", "shop.test", "/api/a%2Fb", 80).should be_false
+      ic.sandbox_blocks?("http", "shop.test", "/api/v1%2F..%2Fv2", 80).should be_false # still under /api/
+    end
+  end
+
+  it "admits an include written with ;params or escapes in its own spelling, and still refuses a walk out" do
+    with_store do |store|
+      _, ic = sandbox_scope(store, [{"include", "string", "/m;v=1/"}, {"include", "string", "/%7Euser/"},
+                                    {"include", "string", "/api/"}])
+      ic.sandbox_blocks?("http", "shop.test", "/m;v=1/x", 80).should be_false
+      ic.sandbox_blocks?("http", "shop.test", "/%7Euser/x", 80).should be_false
+      ic.sandbox_blocks?("http", "shop.test", "/api/x;jsessionid=AB", 80).should be_false
+      ic.sandbox_blocks?("http", "shop.test", "/api/x?next=../../admin", 80).should be_false
+      ic.sandbox_blocks?("http", "shop.test", "/m;v=1/../admin", 80).should be_true
+      ic.sandbox_blocks?("http", "shop.test", "/%7Euser/../../admin", 80).should be_true
+      ic.sandbox_blocks?("http", "shop.test", "/api/../admin", 80).should be_true
+    end
+  end
+
+  it "judges a # in the path both as a fragment and as a path character" do
+    with_store do |store|
+      _, ic = sandbox_scope(store, [{"include", "host", "shop.test"}, {"exclude", "string", "http://shop.test/admin"}])
+      ic.sandbox_blocks?("http", "shop.test", "/api/x#/../../admin", 80).should be_true
+      ic.sandbox_blocks?("http", "shop.test", "/api/x", 80).should be_false
+    end
+    with_store do |store|
+      _, ic = sandbox_scope(store, [{"include", "string", "/api/"}])
+      ic.sandbox_blocks?("http", "shop.test", "/api/x#/../../admin", 80).should be_true
+      ic.sandbox_blocks?("http", "shop.test", "/api/x?q=a#b", 80).should be_false
+    end
+  end
+
+  it "folds every spelling of an IPv4 address before a host rule compares it" do
+    with_store do |store|
+      scope, ic = sandbox_scope(store, [{"include", "string", "/api/"}, {"exclude", "host", "127.0.0.1"}])
+      ["127.0.0.1", "[::ffff:127.0.0.1]", "::ffff:7f00:1", "[0:0:0:0:0:ffff:7f00:0001]", "2130706433",
+       "0x7f000001", "0177.0.0.1", "127.1"].each do |host|
+        ic.sandbox_blocks?("http", host, "/api/x", 80).should be_true
+        scope.connect_verdict(host, 443).should eq(:blocked)
+      end
+      ic.sandbox_blocks?("http", "127.0.0.2", "/api/x", 80).should be_false
+    end
+  end
+
+  it "relays blind only to a host a host rule admits, with no url-level exclude on it" do
+    with_store do |store|
+      scope, _ = sandbox_scope(store, [{"include", "string", "https://pinned.test/api/"},
+                                       {"include", "host", "open.test"}, {"include", "host", "carved.test"},
+                                       {"exclude", "string", "https://carved.test/admin"}])
+      scope.connect_verdict("pinned.test", 443).should eq(:admitted)
+      scope.blind_relay_allowed?("pinned.test", 443).should be_false
+      scope.blind_relay_allowed?("open.test", 443).should be_true
+      scope.blind_relay_allowed?("carved.test", 443).should be_false
+      scope.blind_relay_allowed?("evil.test", 443).should be_false
+      scope.disable_sandbox
+      scope.blind_relay_allowed?("evil.test", 443).should be_true
+    end
+  end
+
+  it "reads rules and scope settings as one snapshot" do
+    with_store do |store|
+      scope = Gori::Scope.load(store)
+      scope.sync([{"include", "host", "a.test"}], enabled: true, sandbox: true, bypass: ["api.model.test"]).not_nil!
+      rows, settings = store.scope_snapshot(Gori::Scope::SNAPSHOT_KEYS)
+      rows.map { |r| {r[1], r[2], r[3]} }.should eq([{"include", "host", "a.test"}])
+      settings[Gori::Scope::SETTING_SANDBOX].should eq("1")
+      settings[Gori::Scope::SETTING_ENABLED].should eq("1")
+      fresh = Gori::Scope.load(store)
+      fresh.sandbox?.should be_true
+      fresh.enabled?.should be_true
+      fresh.bypass_hosts.should eq(["api.model.test"])
+    end
+  end
+end

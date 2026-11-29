@@ -891,3 +891,37 @@ describe "Bypass hosts (Gori::Scope#bypass?)" do
     end
   end
 end
+
+describe "Sandbox: blind relays" do
+  it "does not relay a TLS-passthrough host blind when only a pinned url rule admits it" do
+    dir = File.tempname("gori-ca-sbx-blind")
+    dbpath = File.tempname("gori-sbx-blind", ".db")
+    accepts = [0]
+    store = Gori::Store.open(dbpath)
+    prev = Gori::Settings.tls_passthrough
+    begin
+      origin_port = start_counting_h1_origin("secret", accepts)
+      Gori::Settings.tls_passthrough = ["localhost"]
+      scope = Gori::Scope.load(store)
+      scope.add("include", "string", "https://localhost:#{origin_port}/api/")
+      scope.enable_sandbox
+      ic = Gori::Interceptor.new(scope)
+      proxy = Server.new("127.0.0.1", 0, RecordingSink.new(Channel(Nil).new(8)),
+        tls: Tunnel.new(CertAuthority.load_or_create(dir), verify_upstream: false, interceptor: ic), interceptor: ic)
+      proxy.start
+      raw = TCPSocket.new("127.0.0.1", proxy.port)
+      raw << "CONNECT localhost:#{origin_port} HTTP/1.1\r\nHost: localhost:#{origin_port}\r\n\r\n"
+      raw.flush
+      reply = raw.gets_to_end
+      raw.close
+      proxy.stop
+      reply.should start_with("HTTP/1.1 403")
+      accepts[0].should eq(0)
+    ensure
+      Gori::Settings.tls_passthrough = prev
+      store.close
+      FileUtils.rm_rf(dir) if Dir.exists?(dir)
+      delete_db_files(dbpath)
+    end
+  end
+end

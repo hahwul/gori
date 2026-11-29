@@ -587,7 +587,8 @@ module Gori::Proxy
       # We record the attempt as an aborted flow (visible in History) and answer the client
       # a distinct 403 so a sandbox block never reads like an upstream failure. The scope
       # URL is built lazily inside the interceptor, only while the sandbox is on.
-      if (ic = @interceptor) && ic.sandbox_blocks?(scheme, host, gate_target, port)
+      if (ic = @interceptor) && (ic.sandbox_blocks?(scheme, host, gate_target, port) ||
+         host_header_blocked?(ic, sent_req, scheme, host, port, gate_target))
         record_blocked_request(record_req, scheme, host, port, created_at)
         write_sandbox_block(Gori::Url.request_url(scheme, host, gate_target, port))
         return false
@@ -2837,10 +2838,10 @@ module Gori::Proxy
 
       if (tls = @tls) && !Settings.tls_passthrough?(host) && !bypass
         intercept_tunnel(req, host, port, tls)
-      elsif !bypass && (ic = @interceptor) && ic.sandbox_host_undecided?(host, port)
+      elsif !bypass && (ic = @interceptor) && !ic.blind_relay_allowed?(host, port)
         # A blind tunnel carries requests no gate can read, so under the Sandbox it is opened
-        # only to a host a host rule admits. A url-level rule cannot vouch for bytes gori will
-        # never see.
+        # only to a host a host rule admits outright (`Scope#blind_relay_allowed?`). A url-level
+        # rule — even one pinned to this host — cannot vouch for bytes gori will never see.
         write_sandbox_block(Gori::BindAddress.authority(host, port))
       else
         blind_connect(req, host, port, created_at, record: !bypass)
@@ -3322,6 +3323,28 @@ module Gori::Proxy
       @req_advisory = req.advisory
       req.client_tag ||= @request_client_tag
       @sink.on_request(req)
+    end
+
+    # HTTP/1's half of `H2::StreamGate#sandbox_blocked_url`: the Sandbox also judges the request
+    # under the authority its `Host` header names, when that is not the one gori dials. The bytes
+    # go out as sent (P7), and an origin behind a shared front end — a CDN, a virtual-hosting
+    # server, a reverse proxy — routes on `Host`, so `GET http://in-scope.test/` with
+    # `Host: other.test` (or `Host: other.test` inside a tunnel CONNECTed to `in-scope.test`)
+    # reached `other.test`'s site through an in-scope address. Every `Host` line is judged, since
+    # an origin may read any one of them; a `Host` without a port names the dialled one, as
+    # `:authority` does on h2. Only reached with the sandbox on (`sandbox_blocks?` is false
+    # otherwise), so nothing changes for a capture without it.
+    private def host_header_blocked?(ic : Gori::Interceptor, req : Codec::RawRequest, scheme : String,
+                                     host : String, port : Int32, target : String) : Bool
+      return false unless ic.sandbox_enabled?
+      dialled = HostPattern.normalize(host)
+      req.headers.get_all("host").any? do |value|
+        authority = value.strip
+        next false if authority.empty?
+        named, named_port = Upstream.split_host_port(authority, port)
+        next false if named_port == port && HostPattern.normalize(named) == dialled
+        ic.sandbox_blocks?(scheme, named, target, named_port)
+      end
     end
 
     # A Basic `Proxy-Authorization` on a request addressed to gori AS a forward proxy names the

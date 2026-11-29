@@ -552,7 +552,7 @@ module Gori
     def sandbox_blocks?(scheme : String, host : String, target : String, port : Int32) : Bool
       return false unless @scope.sandbox?
       target = gate_target(scheme, host, target, port)
-      @scope.sandbox_blocks_request?(gate_spellings(scheme, host, target, port), host) ||
+      @scope.sandbox_blocks_request?(gate_spellings(scheme, host, target, port), host, port) ||
         port_excluded?(scheme, host, target, port)
     end
 
@@ -575,6 +575,11 @@ module Gori
     # See `Scope#bypass?`.
     def bypass_host?(host : String) : Bool
       @scope.bypass?(host)
+    end
+
+    # See `Scope#blind_relay_allowed?`.
+    def blind_relay_allowed?(host : String, port : Int32) : Bool
+      @scope.blind_relay_allowed?(host, port)
     end
 
     # See `Scope#connect_verdict`.

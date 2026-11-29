@@ -1,4 +1,5 @@
 require "./scope_url"
+require "./ip_fold"
 
 module Gori
   # The ONE host-pattern dialect, shared by Scope's `host` rules (Scope::Rule#host_match?),
@@ -35,9 +36,14 @@ module Gori
     # A GLOB pattern is matched against the UN-bared text (see `matches_bare?`), so a glob typed
     # with a trailing dot stays a rule that matches nothing — exactly as a bracketed glob does,
     # and `Scope.sql_native_host?` keeps the SQL lens agreeing with it either way.
+    #
+    # An IPv4 address is compared as the address it dials (`IpFold`): `2130706433`, `0x7f000001`,
+    # `127.1` and `[::ffff:127.0.0.1]` are all `127.0.0.1`, on both sides of the match, so an
+    # exclude written for the quad holds against every spelling the resolver accepts.
     def self.bare(host : String) : String
       h = (host.starts_with?('[') && host.ends_with?(']')) ? host[1...-1] : host
-      h.ends_with?('.') ? h.rstrip('.') : h
+      h = h.rstrip('.') if h.ends_with?('.')
+      IpFold.fold(h)
     end
 
     # `host` lowercased — returning `host` ITSELF when lowering it would change nothing.
