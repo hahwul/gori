@@ -9,6 +9,8 @@ abstract class Gori::Verb::ExecContext
   abstract def repeater_send : Nil                       # resend the (edited) request to the target
   abstract def repeater_stop : Nil                       # end the send in flight (an event stream keeps what arrived)
   abstract def repeater_stoppable? : Bool                # the Repeater is in front with an HTTP send in flight
+  abstract def repeater_follow_redirect : Nil            # take ONE hop off the last 3xx and send it like ^R
+  abstract def repeater_redirect_followable? : Bool      # the front tab's last answer is a 3xx with a Location
   abstract def repeater_toggle_ws_session : Nil          # open/close a persistent WebSocket session (#1630)
   abstract def repeater_toggle_ws_heartbeat : Nil        # answer Engine.IO heartbeats on the live session
   abstract def repeater_ws_send_binary : Nil             # send the MESSAGES cursor line as a binary (hex) frame

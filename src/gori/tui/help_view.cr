@@ -173,6 +173,7 @@ module Gori::Tui
         Item.new("{space:repeater.send-group}", "send group: %%%-split requests on one connection", "repeater.send-group"),
         Item.new("↹", "cycle target → request → response"),
         Item.new("⇧D", "response: toggle diff", "repeater.toggle-diff"),
+        Item.new("{space:repeater.follow-redirect}", "response: follow a 3xx one hop, sent like ^R (another site gets no Cookie/Authorization)", "repeater.follow-redirect"),
         Item.new("{repeater.toggle-pretty} · {repeater.toggle-unicode}", "response: pretty bodies · Unicode escapes"),
         Item.new("^X", "response: hex dump (pane-local)"),
         Item.new("⇧←/→", "response: scroll a long line sideways"),

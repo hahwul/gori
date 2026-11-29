@@ -1614,6 +1614,11 @@ module Gori::Tui
           probe_scan_repeater(id, result.head, result.body, result.duration_us, tab.flow_id, view)
         end
         note = record_note ? " · #{record_note}" : ""
+        # A followed redirect's "Cookie not carried", once, on the answer it produced.
+        if redirect = view.redirect_note
+          view.redirect_note = nil
+          note += " · #{redirect}"
+        end
         # Rides BOTH arms. On the error arm it is the more useful of the two, but a bare `400`
         # comes back through `ok?` — that is the whole shape #1075 describes — so the success
         # arm is where it actually earns its place.
@@ -2419,7 +2424,7 @@ module Gori::Tui
     # Send ONE session. Returns whether a round-trip was actually started, so the batch can
     # count. `quiet` suppresses the per-send "sending…" line, which in a batch would be N
     # toasts of which only the last survives.
-    private def send_repeater_tab(tab : RepeaterTab, quiet : Bool = false) : Bool
+    private def send_repeater_tab(tab : RepeaterTab, quiet : Bool = false, slot_overlay : Bool = true) : Bool
       return false unless (view = tab.view).loaded?
       view.commit_chain_pane                        # flush an in-progress CHAIN-pane edit so ^R can't send stale bytes (matches the SEND-chip click)
       view.sync_host_to_target_once                 # ^R defers past exit_target_insert!, so mirror a fresh ^N tab's target into Host here too (one-shot)
@@ -2447,7 +2452,8 @@ module Gori::Tui
       # The event-stream sink (#1631): a bound with no axis, so the stream reads until it ends
       # or `repeater_stop`, and the pane follows it meanwhile (`RepeaterView#live_tick`).
       live = Repeater::LiveBody.new
-      return false unless plan = repeater_plan(view, [wire], http2: view.http2?, sse: Repeater::StreamBound.new(live: live))
+      return false unless plan = repeater_plan(view, [wire], http2: view.http2?, sse: Repeater::StreamBound.new(live: live),
+                            slot_overlay: slot_overlay)
       save_repeater_tab(tab) # persist the request we're about to send (before it goes inflight)
       # The request half of the pair the drain is about to complete, digested HERE because the
       # drain runs a round-trip later and the tab may have been typed into since — which is
@@ -2486,6 +2492,39 @@ module Gori::Tui
       end
       current_view.try(&.live).try(&.stop)
       @host.status("stopping…", :busy)
+    end
+
+    # Follow redirect: ONE hop off the front tab's 3xx, then sent like `^R` (so Past sends…,
+    # History recording and the diff see it as any send). The hop replaces the request as one
+    # undoable edit and, when it leaves the origin, TARGET. A refusal changes nothing. A hop that
+    # leaves the site goes without the request's credential headers AND without the active session
+    # slot's overlay — a slot is the identity for the origin the operator named (DESIGN.md §7,
+    # 2026-11-29). In flight, the same answer `^R` gives.
+    def repeater_follow_redirect : Nil
+      return unless (tab = current_repeater_tab) && (view = tab.view).loaded?
+      if view.inflight?
+        @host.status("repeater already in flight…")
+        return
+      end
+      hop = view.redirect_hop
+      if hop.is_a?(String)
+        @host.status("follow redirect: #{hop}")
+        return
+      end
+      slot = hop.credentials_kept ? nil : Gori::Env.active_slot_name
+      withheld = hop.dropped + (slot ? ["slot #{slot}"] : [] of String)
+      note = withheld.empty? ? nil : "#{withheld.join(", ")} not carried"
+      view.apply_redirect_hop(hop, note)
+      unless send_repeater_tab(tab, quiet: true, slot_overlay: hop.credentials_kept)
+        view.redirect_note = nil # the send's own refusal is on the status line; nothing landed
+        return
+      end
+      @host.status("following #{hop.status} → #{hop.url}#{note.try { |n| " · #{n}" }}…", :busy)
+    end
+
+    # The front tab's last answer is a redirect the verb can take a hop off.
+    def redirect_followable? : Bool
+      !!current_view.try(&.redirect_followable?)
     end
 
     # A single HTTP send is in flight on the front sub-tab: the one `repeater_stop` can end. A
@@ -3533,7 +3572,8 @@ module Gori::Tui
     # `literals` overrides the view's own literal set for a multi-tab plan (`collect_race_members`).
     private def repeater_plan(view : RepeaterView, requests : Array(Bytes), *,
                               http2 : Bool = false, literals : Set(String)? = nil,
-                              sse : Repeater::StreamBound? = nil) : Repeater::Plan?
+                              sse : Repeater::StreamBound? = nil,
+                              slot_overlay : Bool = true) : Repeater::Plan?
       # `evidence:` is NOT the same knob as `expand_request: false`, which is why passing
       # only the latter left this tab substituting into a capture. `expand_request` says
       # "these bytes are already final"; the view had already run `Env.expand_wire` over
@@ -3558,7 +3598,7 @@ module Gori::Tui
         # The session's LIVE instance, not a fresh `HostOverrides.load` — the proxy reads
         # this one and the Project tab's HOST OVERRIDES pane edits it under a Mutex, so a
         # copy taken here would miss every edit made after the tab opened (#367).
-        overrides: @host.session.host_overrides, sse: sse), outbound)
+        overrides: @host.session.host_overrides, sse: sse, slot_overlay: slot_overlay), outbound)
     rescue ex : Repeater::PlanError
       @host.status(case ex.reason
       in Repeater::PlanError::Reason::NoRequest

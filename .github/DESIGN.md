@@ -6524,3 +6524,32 @@ every agent client.
 - **Inline checkboxes in Preferences › AI › MCP features.** Reuses `SettingsView`'s inline form
   engine (`bool: true, checkbox: true`) so both in-app Preferences and the ProjectPicker get it with
   zero extra modal plumbing, rendering `[✓] on` / `[ ] off` beside each tab's summary.
+
+### 2026-11-29: a Repeater redirect is the operator's request with a target the response chose
+
+Only the Fuzzer followed a 3xx (same origin, a minimal GET). The Repeater tab, `gori run send -L`
+and MCP `send_request{follow_redirects}` now follow one through `Repeater::Redirect`, which also
+holds the resolution helpers the Fuzzer's follower calls. The Fuzzer's own policy is unchanged.
+
+- **One hop per operator action in the TUI.** `repeater.follow-redirect` builds one hop off the
+  pane's 3xx, puts it in the tab as one undoable edit and sends it like `^R`, so Past sends…,
+  History and the diff treat it as a send. The tab has no automatic chain and no setting for
+  one. The headless surfaces walk a bounded chain (`--max-redirs` / the argument, default 5,
+  cap 20), and the last real response is the result.
+- **The hop is the operator's request.** Every line is kept as written. Only the request line
+  changes, plus `Host` when the authority moves and the body with its describing headers when the
+  method table drops it (303, and a POST on 301/302, become a bodyless GET; 307/308 keep both).
+- **Credentials do not cross origins.** A hop to another origin drops `Cookie`, `Authorization`
+  and `Proxy-Authorization` (curl's rule), the SNI override when the host changes, and the active
+  session slot's overlay (`Sender#slot_overlay?`), since a slot is the identity for the origin the
+  operator named. A same-host `http` → `https` upgrade on the default ports keeps them. Once off,
+  they stay off for the rest of the chain.
+- **A scope waiver does not extend to an origin the response chose.** `--allow-unscoped` /
+  `allow_unscoped` covers the target the caller gave. A hop anywhere else passes the surface's
+  gate without it, and its remedy offers no waiver. A refused hop ends the chain as a note (the
+  Fuzzer's `redirect hop refused:` prefix), never as the caller's request failing.
+- **Remote text is never expanded.** A `Location` is refused, not spliced, when it carries text
+  the send seam would read as a token (`Env.may_contain_tokens?`, the seam's own gate, or a `§`),
+  as well as when it would frame (`request_token_safe?`) or is not http(s). The TUI's hop is an
+  editor draft that `^R` expands, so the refusal is the one rule that holds on all three
+  surfaces. The operator's own tokens elsewhere in the request resolve afresh on each hop.

@@ -40,6 +40,8 @@ module Gori
         headers_only = false
         max_body : Int32? = nil
         grpc_fields = [] of String
+        location = false
+        max_redirs : Int32? = nil
         format = :text
 
         positional = parse_args(args, "gori run send") do |p|
@@ -83,6 +85,9 @@ module Gori
           p.on("--headers-only", HEADERS_ONLY_HELP) { headers_only = true }
           p.on("--max-body=BYTES", MAX_BODY_HELP) { |v| max_body = parse_count(v, "--max-body") }
           p.on("--grpc-field PATH=VALUE", GRPC_FIELD_HELP) { |v| grpc_fields << v }
+          p.on("-L", "--location", "Follow a 301/302/303/307/308 (curl's -L): 303, and a POST on 301/302, become a GET without the body; " \
+                                   "a hop to another origin goes without Cookie/Authorization and must pass the scope without --allow-unscoped") { location = true }
+          p.on("--max-redirs=N", "With -L: follow at most N redirects (default #{Repeater::Redirect::DEFAULT_LIMIT}, at most #{Repeater::Redirect::MAX_LIMIT})") { |v| max_redirs = parse_nonneg(v, "--max-redirs") }
           format_flag(p, [:text, :json], "Output: text (default) | json. For the #{RAW_ROUTE}", {:raw, RAW_ROUTE}) { |f| format = f }
         end
         refresh_verify_upstream(!insecure)
@@ -94,6 +99,8 @@ module Gori
         sources = request_sources(file: request_file, raw: request_raw, stdin: request_stdin)
         dial_url, header_pairs = send_checked_argv(url, positional, sources, method, headers,
           body, body_file, cookies, tls_preset)
+        redirect_limit = send_redirect_limit!(location, max_redirs, grpc: !grpc_fields.empty?,
+          sse_bounded: !sse.events.nil? || !sse.time.nil?)
         if note = cookie_as_body_note(cookies, method, !body.nil? || !body_file.nil?)
           STDERR.puts "gori run send: #{note}"
         end
@@ -138,9 +145,44 @@ module Gori
         plan, applied_rules = apply_request_rules(plan, project) if apply_rules
         abort_if_out_of_scope!(outbound, plan, "gori run send", format)
         abort_if_blocked!(plan, "gori run send", format)
+        refuse_redirect_handshake!(redirect_limit, plan, outbound)
         send_and_report(plan, outbound, project, raw: !raw_content.nil?,
           record_history: record_history, save_as_repeater: save_as_repeater,
-          format: format, cap: cap, applied_rules: applied_rules)
+          format: format, cap: cap, applied_rules: applied_rules, redirect_limit: redirect_limit)
+      end
+
+      # `send_redirect_limit`, or the usage refusal.
+      private def self.send_redirect_limit!(location : Bool, max_redirs : Int32?, *, grpc : Bool,
+                                            sse_bounded : Bool) : Int32?
+        limit = send_redirect_limit(location, max_redirs, grpc: grpc, sse_bounded: sse_bounded)
+        send_arg_abort(limit.message) if limit.is_a?(SendArgError)
+        limit
+      end
+
+      # `-L` on a request that turned out to be a WebSocket handshake, known only once built.
+      private def self.refuse_redirect_handshake!(limit : Int32?, plan : Repeater::Plan, outbound : Gori::Outbound) : Nil
+        return unless limit && plan.websocket?
+        outbound.close
+        send_arg_abort("-L/--location follows HTTP redirects — this request is a WebSocket handshake")
+      end
+
+      # `-L` / `--max-redirs` → the redirect limit to follow, nil when `-L` is off, or the
+      # refusal. HTTP only: a gRPC call and an event-stream bound are knobs a redirect has no
+      # use for, refused by name rather than ignored.
+      def self.send_redirect_limit(location : Bool, max_redirs : Int32?, *, grpc : Bool,
+                                   sse_bounded : Bool) : Int32? | SendArgError
+        unless location
+          return max_redirs ? SendArgError.new("--max-redirs applies only with -L/--location") : nil
+        end
+        return SendArgError.new("-L/--location follows HTTP redirects, not a gRPC call (--grpc-field)") if grpc
+        if sse_bounded
+          return SendArgError.new("-L/--location does not combine with --sse-events/--sse-time — an event-stream bound has no redirect to apply to")
+        end
+        n = max_redirs || Repeater::Redirect::DEFAULT_LIMIT
+        if n > Repeater::Redirect::MAX_LIMIT
+          return SendArgError.new("--max-redirs #{n} is over the cap of #{Repeater::Redirect::MAX_LIMIT}")
+        end
+        n
       end
 
       # The argv-only checks, in one place so every one of them runs before anything reads
@@ -270,7 +312,7 @@ module Gori
       private def self.send_and_report(plan : Repeater::Plan, outbound : Gori::Outbound, project : Project, *,
                                        raw : Bool, record_history : Bool, save_as_repeater : Bool,
                                        format : Symbol, cap : BodyCap,
-                                       applied_rules : Bool = false) : Nil
+                                       applied_rules : Bool = false, redirect_limit : Int32? = nil) : Nil
         # A handshake authored here goes out as an ORDINARY request: there is no session to hold
         # the frames a real exchange would send, so its 101 (or its refusal) is the answer. Said,
         # because a 101 with nothing after it reads like an exchange that happened.
@@ -287,32 +329,91 @@ module Gori
         STDERR.puts "gori run send: #{unterminated_head_note}" if raw && !plan.http2? && !Env.head_terminated?(wire)
         via = announce_send_via(plan, refused: !budget.nil?, format: format)
         result = budget ? Repeater::Engine.error(budget, Time.instant) : plan.send_wire(wire, admitted: true)
+        # Nor does it get a History flow, as on the TUI and MCP: the budget refused it before the socket.
+        # Recorded before any hop, so the rows read in the order they went out.
+        recorded = record_history && !budget ? record_repeater_send_to_history(plan, wire, result, sent_at, nil, project) : nil
+        first = result
+        chain, result = send_redirect_chain(plan, wire, result, redirect_limit, budget, project, record_history)
         outbound.close
 
         new_body, _ = decode_body(result.head, result.body)
-        # Nor does it get a History flow, as on the TUI and MCP: the budget refused it before the socket.
-        recorded = record_history && !budget ? record_repeater_send_to_history(plan, wire, result, sent_at, nil, project) : nil
         recorded_flow_id = recorded.as?(Int64)
         history_write = recorded.nil? ? nil : WriteOutcome.new(recorded.as?(String))
         repeater_write = nil.as(WriteOutcome?)
         repeater_response_write = nil.as(WriteOutcome?)
         saved_repeater_id = nil.as(Int64?)
         if save_as_repeater
-          saved = save_send_as_repeater(plan, plan.bytes, result, recorded_flow_id, project, "gori run send")
+          # The request the operator authored and ITS answer, not a hop's: a saved session is
+          # resent from the start, and pairing it with the last hop's response would store a
+          # pair that never happened.
+          saved = save_send_as_repeater(plan, plan.bytes, first, recorded_flow_id, project, "gori run send")
           saved_repeater_id = saved.id
           repeater_write = saved.save_write
           repeater_response_write = saved.response_write
         end
+        print_redirect_chain(chain, format)
         emit_repeater_result(result, new_body, nil, format, recorded_flow_id: recorded_flow_id,
           tls_preset: sent_tls_preset(plan), history_write: history_write, cap: cap,
           prefix: "gori run send", applied_rules: applied_rules, via: via,
           saved_repeater_id: saved_repeater_id, repeater_write: repeater_write,
-          repeater_response_write: repeater_response_write)
+          repeater_response_write: repeater_response_write, redirects: chain)
         if why = history_write.try(&.error)
           STDERR.puts "gori run send: #{why}#{project_write_warning_tail}"
         end
         report_unbound_slot_overlay("gori run send")
         exit 1 unless result.ok?
+      end
+
+      # The chain `-L` walked off `result` and its final answer, or no chain and `result` itself
+      # (no `-L`, or the budget refused the first send, so there is no answer to follow).
+      private def self.send_redirect_chain(plan : Repeater::Plan, wire : Bytes, result : Repeater::Result,
+                                           limit : Int32?, budget : String?, project : Project,
+                                           record_history : Bool) : {Repeater::Redirect::Chain?, Repeater::Result}
+        return {nil, result} unless limit && budget.nil?
+        chain = follow_send_redirects(plan, wire, result, limit, project, record_history)
+        {chain, chain.final}
+      end
+
+      # `-L`: walk the chain off the first answer (`Repeater::Redirect.follow`). A hop to an origin
+      # the operator did not name goes through a gate WITHOUT `--allow-unscoped` — the waiver was
+      # given for the URL on the command line — and with no waiver to offer in its remedy. Each
+      # hop that went out is recorded the way the first send is.
+      private def self.follow_send_redirects(plan : Repeater::Plan, wire : Bytes, result : Repeater::Result,
+                                             limit : Int32, project : Project,
+                                             record_history : Bool) : Repeater::Redirect::Chain
+        elsewhere = nil.as(Gori::Outbound?)
+        strict = -> : Gori::Outbound do
+          ob = project_outbound(project, false)
+          ob.waiver = nil
+          elsewhere = ob
+        end
+        Repeater::Redirect.follow(plan, wire, result, limit, strict) do |_, hop_plan, hop_wire, hop_result, _|
+          next nil unless record_history
+          at = Time.utc.to_unix_ms * 1000_i64
+          case r = record_repeater_send_to_history(hop_plan, hop_wire, hop_result, at, nil, project)
+          in Int64 then r
+          in String
+            STDERR.puts "gori run send: redirect hop: #{r}"
+            nil
+          end
+        end
+      ensure
+        elsewhere.try(&.close)
+      end
+
+      # One STDERR line per hop, before the final response: the redirect's status and the URL the
+      # hop requested, what it did not carry, and — when the chain ended early — why.
+      private def self.print_redirect_chain(chain : Repeater::Redirect::Chain?, format : Symbol) : Nil
+        return if chain.nil? || format == :json
+        chain.steps.each do |step|
+          hop = step.hop
+          line = "#{hop.status} → #{CLI::Output.term_safe(hop.url)}"
+          line += " (#{hop.dropped.join(", ")} not carried to another site)" unless hop.dropped.empty?
+          line += " (session slot #{step.withheld_slot} not applied)" if step.withheld_slot
+          line += " · flow ##{step.flow_id}" if step.flow_id
+          STDERR.puts line
+        end
+        chain.stopped.try { |why| STDERR.puts "redirect: #{CLI::Output.term_safe(why)}" }
       end
 
       # The bytes a send puts on the wire, or the draft when the budget refused it: a refused send

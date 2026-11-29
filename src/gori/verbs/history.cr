@@ -642,6 +642,16 @@ module Gori
         Verb::Scope::Repeater, [Verb::Chord.new("u")],
         available: in_repeater_read, intent: :unicode, section: :response) { |ctx| ctx.repeater_toggle_unicode_escapes; nil }
 
+      # Follow redirect (DESIGN.md §7, 2026-11-29): ONE hop off the response's 3xx, put into the
+      # tab and sent like `^R`. A response-pane row with a one-off letter and no chord; offered
+      # only while the answer in the pane is a redirect with a `Location`, so the gate is the
+      # verb's own availability rather than a refusal toast on every other response.
+      r.register Verb::Definition.new(
+        "repeater.follow-redirect", "Follow redirect",
+        "Take one hop off the response's 3xx: the same request re-targeted at its Location (303, and a POST on 301/302, become a bodyless GET; another site gets no Cookie/Authorization), sent like ^R",
+        Verb::Scope::Repeater, available: ->(ctx : Verb::ExecContext) { ctx.repeater_redirect_followable? },
+        mnemonic: 'F', section: :response, keywords: %w[redirect location 302 3xx]) { |ctx| ctx.repeater_follow_redirect; nil }
+
       # --- detail view ---
       # esc/q always leave. → walks forward through the panes (REQ→RES→FRAMES) and clamps at
       # the end; ← walks back and, at the FIRST pane, leaves for the list — which is what

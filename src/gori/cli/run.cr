@@ -172,7 +172,8 @@ module Gori
       # The flags that take the NEXT word as their value (`-q x`, `--query x`), whatever it
       # looks like: `-q --json` searches for "--json". Pinned to the parsers by
       # `spec/cli/run/json_refusals_spec.cr`. Left out: `-k`, `--count`, `--encode`,
-      # `--record-history` and `--regex`, which take a value in one subcommand and none in another.
+      # `--record-history`, `--regex` and `--location`, which take a value in one subcommand and none
+      # in another.
       private VALUE_FLAGS = Set.new(%w[
         -b -d -f -H -l -n -o -p -q -r -s -t -v -w -X
         --alg --algorithm --assert --auto-reply --before-id --bind-from --body --body-file --browser
@@ -184,9 +185,9 @@ module Gori
         --fr --from --from-db --from-flow --fs --ft --fw --graphql --grpc-field --hang --har --hash
         --head --header --hex --hook --host --id --identities --idle-ms --input --insomnia
         --interval --ip --issue --json-field --json-pointer --jsonpath --keep --key --kind
-        --level --limit --listen --location --locations --macro --macro-every --macro-expect
+        --level --limit --listen --locations --macro --macro-every --macro-expect
         --macro-on-failure --mark --match --max --max-body --max-bytes --max-depth
-        --max-endpoints --max-flows --max-requests --max-samples --mc --message
+        --max-endpoints --max-flows --max-redirs --max-requests --max-samples --mc --message
         --message-frame --method --mg --mh --ml --mode --mr --ms --mt --mw --name --note
         --note-position --notes --notes-file --null --numbers --oas --offset --op --opcode
         --order --origin --output --owner --pane --part --path --pattern --payload
