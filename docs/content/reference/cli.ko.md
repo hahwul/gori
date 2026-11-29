@@ -152,8 +152,10 @@ gori run <subcommand> [verb] [options]
 | `1` | 오류: 전송 실패, 열 수 없는 프로젝트, 적용되지 못한 변경, 또는 어떤 요청도 응답을 받지 못한 `fuzz` / `mine` / `discover` / `sequence` / `authorize` / `cache-deception` 실행(대상이 죽었거나 거부하는 것은 "결과 없음"과 다릅니다) |
 | `3` | 판정 게이트 발동: `run fuzz --fail-if-no-matches`가 완료했지만 매칭이 없음(그리고 `--stop-on` / `--stop-after-matches` 조건도 충족되지 않음), 또는 `run probe --fail-on=LEVEL`이 LEVEL 이상의 이슈를 보고함 |
 | `126` / `127` | `run shell -- CMD`가 CMD를 실행하지 못함(`126`) 또는 찾지 못함(`127`). CMD가 실행되면 CMD의 종료 코드를 그대로 돌려줍니다 |
+| `4` | 띄운 프로그램이 사라져서 멈춘 `capture`: `--parent-pid` 프로세스가 끝났거나, `--exit-on-stdin-close`에서 STDIN이 닫혔습니다. SIGTERM과 같은 방식으로 정리합니다 |
 | `129` | SIGHUP으로 멈춘 `capture`. SIGTERM과 같은 방식으로 정리하고(상태 파일과 `--ready-file` 삭제) HUP으로 죽었을 때와 같은 상태 코드를 냅니다 |
 | `130` | SIGINT/SIGTERM으로 중단. `capture`(`--for`나 `--max`로 끝나면 `0`), `fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`, `repeater minimize`는 모아 둔 것을 먼저 내보낸 뒤 `130`으로 종료하므로, 스크립트의 `&& next-step`이 잘린 실행을 끝난 실행으로 오해하지 않습니다 |
+| `141` | STDOUT을 읽던 쪽이 사라져서 멈춘 `capture`(다음 플로에서 파이프가 끊김). SIGTERM과 같은 방식으로 정리하고 SIGPIPE로 죽었을 때와 같은 상태 코드를 냅니다 |
 
 `--fail-if-no-matches` 없이 실행하면, 매칭이 없으면서 *동시에* 모든 전송이 실패한 fuzz는 `1`로 끝나므로, "결과 없음"과 "대상에 닿지도 못함"이 구분됩니다. 플래그를 주면 `3`이 우선합니다. 정지 조건이 충족된 실행은 두 규칙 모두에서 빠집니다. 시간 초과된 전송은 매칭되지 않은 오류 행으로 남으면서도 `--stop-on 'time:>=5000'`을 충족할 수 있습니다.
 
@@ -181,8 +183,10 @@ gori run capture --port 8070 --format json --for 5m
 | `--for=DURATION` | 예: `30s`, `5m`, `1h` 이후 중지 |
 | `--max=N` | 완료된 플로우 N개 이후 중지. 업그레이드된 터널은 닫힌 뒤에 셈 |
 | `--ready-file=PATH` | 리슨을 시작하면 `{"host","port","listening","ca","pid","db","applied_generation"}`를 PATH에 원자적으로 쓰고, 종료할 때 지움. 캡처를 띄우는 프로그램은 배너를 읽는 대신 이 파일을 기다리면 됩니다. `-p 0`은 빈 포트를 고르고, 파일에 그 포트가 적힙니다 |
+| `--parent-pid=PID` | 프로세스 PID가 끝나면 멈추고 `4`로 종료. 1초마다 확인합니다. 시작할 때 실행 중이 아닌 PID는 거부합니다 |
+| `--exit-on-stdin-close` | STDIN이 끝에 닿으면 멈추고 `4`로 종료. 반대쪽을 쥔 프로그램이 끝나면 곧바로 그렇게 됩니다. 이 플래그가 없으면 STDIN을 읽지 않으므로 `< /dev/null`로 시작한 캡처도 계속 돕니다 |
 
-캡처는 SIGINT, SIGTERM, SIGHUP에서 깔끔하게 멈춥니다. 붙잡힌 요청을 풀고, 대기 중인 플로우를 닫고, 프로젝트의 캡처 상태 파일과 `--ready-file`을 지웁니다. SIGKILL 뒤에는 두 파일이 남지만 캡처 잠금은 프로세스와 함께 풀리므로, 다음 캡처는 정상으로 시작해 파일을 덮어씁니다. 오래된 ready 파일은 `pid`를 확인한 뒤에 믿으세요.
+캡처는 SIGINT, SIGTERM, SIGHUP에서 깔끔하게 멈춥니다. 붙잡힌 요청을 풀고, 대기 중인 플로우를 닫고, 프로젝트의 캡처 상태 파일과 `--ready-file`을 지웁니다. STDOUT을 읽던 쪽이 사라졌을 때(출력할 다음 플로에서, 종료 코드 `141`)와, `--parent-pid`나 `--exit-on-stdin-close`를 주었다면 띄운 프로그램이 사라졌을 때(종료 코드 `4`)도 같은 방식으로 멈추고, 이유를 STDERR 한 줄로 알립니다. SIGKILL 뒤에는 두 파일이 남지만 캡처 잠금은 프로세스와 함께 풀리므로, 다음 캡처는 정상으로 시작해 파일을 덮어씁니다. 오래된 ready 파일은 `pid`를 확인한 뒤에 믿으세요.
 
 ### run shell {#run-shell}
 

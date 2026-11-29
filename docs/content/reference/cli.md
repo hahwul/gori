@@ -159,8 +159,10 @@ Captured text in `text` output shows control and invisible characters by name (`
 | `1` | Error: a failed send, an unreadable project, a mutation that could not be applied, or a `fuzz` / `mine` / `discover` / `sequence` / `authorize` / `cache-deception` run in which no request got an answer (a dead or refusing target is not a clean "nothing found") |
 | `3` | A verdict gate tripped: `run fuzz --fail-if-no-matches` completed but nothing matched (and no `--stop-on` / `--stop-after-matches` condition was met), or `run probe --fail-on=LEVEL` reported an issue at or above LEVEL |
 | `126` / `127` | `run shell -- CMD` could not run CMD (`126`) or did not find it (`127`). Once CMD runs, the exit status is its own |
+| `4` | `capture` stopped because the program that started it is gone: the `--parent-pid` process exited, or STDIN closed under `--exit-on-stdin-close`. It shuts down as it does on SIGTERM |
 | `129` | `capture` stopped by SIGHUP. It shuts down as it does on SIGTERM (status and `--ready-file` removed) and keeps the status dying by HUP gave |
 | `130` | Interrupted by SIGINT/SIGTERM. `capture` (which exits `0` when `--for` or `--max` ends it), `fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception` and `repeater minimize` flush what they collected first, then exit `130` so a scripted `&& next-step` does not treat a truncated run as a finished one |
+| `141` | `capture` stopped because the reader of its STDOUT went away (a broken pipe on the next flow). It shuts down as it does on SIGTERM and keeps the status dying by SIGPIPE gave |
 
 Without `--fail-if-no-matches`, a fuzz run that matched nothing *and* errored on every send still exits `1`, so "no findings" stays distinguishable from "never reached the target". With the flag, `3` wins. A run whose stop condition was met is exempt from both rules. A send that timed out can meet `--stop-on 'time:>=5000'` while it stays an unmatched error row.
 
@@ -188,8 +190,10 @@ gori run capture --port 8070 --format json --for 5m
 | `--for=DURATION` | Stop after e.g. `30s`, `5m`, `1h` |
 | `--max=N` | Stop after N completed flows; upgraded tunnels count after they close |
 | `--ready-file=PATH` | Once listening, write `{"host","port","listening","ca","pid","db","applied_generation"}` to PATH atomically, and remove it on exit. For a program that starts the capture: wait for the file instead of reading the banner. `-p 0` picks a free port, and the file names it |
+| `--parent-pid=PID` | Stop once process PID exits, checked every second, and exit `4`. A PID that is not running is refused at start |
+| `--exit-on-stdin-close` | Stop when STDIN reaches end of file, as it does at once when the program holding its other end exits, and exit `4`. Without the flag STDIN is not read, so a capture started with `< /dev/null` keeps running |
 
-A capture stops cleanly on SIGINT, SIGTERM and SIGHUP: held requests are released, pending flows are closed, and the project's capture status and the `--ready-file` are removed. After SIGKILL both files stay behind, but the capture lock goes with the process, so the next capture starts normally and overwrites them. Check `pid` before trusting an old ready file.
+A capture stops cleanly on SIGINT, SIGTERM and SIGHUP: held requests are released, pending flows are closed, and the project's capture status and the `--ready-file` are removed. It stops the same way when the reader of its STDOUT goes away (exit `141`, on the next flow it would print) and, with `--parent-pid` or `--exit-on-stdin-close`, when the program that started it is gone (exit `4`), saying why in one STDERR line. After SIGKILL both files stay behind, but the capture lock goes with the process, so the next capture starts normally and overwrites them. Check `pid` before trusting an old ready file.
 
 ### run shell
 

@@ -214,6 +214,8 @@ gori run capture --db=DB -p 0 -l 127.0.0.1 --format=jsonl --ready-file=/tmp/run/
 
 - `-p 0`은 빈 포트를 고릅니다. 리스너가 뜨면 `--ready-file`에 `{"host","port","listening","ca","pid","db","applied_generation"}`가 원자적으로 기록됩니다. 시작 전에 파일을 지우고, 생기기를 기다리세요. STDOUT으로는 끝난 플로마다 JSON 객체 하나가 흘러나옵니다.
 - SIGTERM(또는 SIGINT, SIGHUP)으로 멈춥니다. 붙잡힌 요청을 풀고, 대기 중인 플로를 닫고, ready 파일과 프로젝트의 캡처 상태 파일을 지웁니다. 종료 코드는 `130`, SIGHUP이면 `129`입니다. SIGKILL 뒤에는 두 파일이 남고 다음 캡처가 덮어쓰므로, 오래된 ready 파일은 `pid`를 확인한 뒤에 믿으세요.
+- 호스트가 죽거나 SIGKILL을 받아도 캡처가 남지 않게 하려면 `--parent-pid=$HOST_PID`를 주거나(1초마다 확인), 캡처의 STDIN으로 이어진 파이프를 열어 둔 채 `--exit-on-stdin-close`를 주세요(파이프가 닫히는 즉시 멈춥니다). 어느 쪽이든 SIGTERM과 같은 방식으로 멈추고, 두 파일을 지우고, 이유를 STDERR 한 줄로 알린 뒤 `4`로 종료합니다. 플래그가 없으면 둘 다 하지 않으므로 운영자가 직접 띄운 캡처는 영향을 받지 않습니다. STDOUT을 읽던 쪽이 사라진 캡처도 출력할 다음 플로에서 같은 방식으로 멈추고 `141`로 종료합니다.
+- 캡처가 도는 동안 STDOUT을 계속 읽으세요. 읽기를 멈춘 쪽이 프록시를 느리게 하지는 않지만, 스트림이 버퍼 너머로 밀린 동안 도착한 플로는 스트림에서 빠지고(History에는 모두 남습니다), STDOUT이 가득 찬 채 멈춘 캡처는 종료까지 2초쯤 더 걸립니다.
 - 이미 그 프로젝트를 캡처 중인 gori(예: 운영자의 TUI)가 있으면 `gori run capture`는 `gori: not capturing — … close that instance first`와 함께 1로 종료합니다. `gori run shell --db=DB --print`는 캡처가 살아 있을 때만 성공하므로, 호스트는 먼저 확인하고 실행 중인 캡처를 재사용할 수 있습니다.
 - 실행 중에 CLI, MCP, TUI가 바꾼 스코프, 샌드박스, 우회 목록은 2초 안에 적용됩니다. 언제 적용됐는지 알려면 `scope sync`(또는 `scope --format json`)가 출력하는 `generation`을 읽고, ready 파일과 프로젝트의 `.capture.status`에 있는 캡처의 `applied_generation`이 그 값 이상이 될 때까지 기다리세요. 두 파일은 리로드가 더 새 generation을 적용할 때마다 원자적으로 다시 기록됩니다. 0.10.1보다 오래된 gori가 바꾼 내용도 적용은 되지만 generation은 움직이지 않습니다.
 
@@ -268,7 +270,7 @@ gori run shell --db=DB --print --format json --client=session-42
 
 - 새 머신에서 처음 시작해도 아무것도 묻지 않고 네트워크 호출도 하지 않습니다. `gori mcp`는 `$GORI_HOME`(`~/.gori`)과 빈 `projects/`, `wordlists/`, `protos/` 디렉터리를 만듭니다. CA는 첫 캡처가 만듭니다. `gori mcp`의 STDOUT에는 JSON-RPC만 나가고 로그는 STDERR로 갑니다.
 - **버전 혼용:** 프로젝트를 처음 연 gori 0.10.0이 데이터베이스를 이전(스키마 V55)하며, 그 뒤로는 이전 gori가 그 데이터베이스를 거부합니다. 에이전트 설정이 아직 옛 설치를 가리키는 `gori mcp`를 포함해, 프로젝트를 여는 모든 gori가 0.10.0 이상이어야 합니다.
-- `gori --version`은 `gori X.Y.Z`를 출력합니다. `gori mcp --help`, `gori run capture --help`, `gori run shell --help`, `gori run project scope --help`가 이 바이너리가 받는 플래그를 보여 주므로, 호스트는 쓰기 전에 `--workspace=DIR`, `--ready-file`, `--client`, `sync`가 있는지 확인할 수 있습니다. 모르는 플래그는 STDERR에 `unknown option`을 쓰고 1로 종료합니다.
+- `gori --version`은 `gori X.Y.Z`를 출력합니다. `gori mcp --help`, `gori run capture --help`, `gori run shell --help`, `gori run project scope --help`가 이 바이너리가 받는 플래그를 보여 주므로, 호스트는 쓰기 전에 `--workspace=DIR`, `--ready-file`, `--parent-pid`, `--client`, `sync`가 있는지 확인할 수 있습니다. 모르는 플래그는 STDERR에 `unknown option`을 쓰고 1로 종료합니다.
 - gori가 보관하는 것은 모두 `$GORI_HOME` 아래에 있습니다. `settings.json`, `ca/`의 CA, `projects/`의 캡처 트래픽, `shell/`의 CA 번들, 로그입니다. 바이너리를 지워도 이것들은 남으며, 제거는 그래야 맞습니다. 트래픽과 운영자가 신뢰한 CA는 운영자의 것입니다. `gori run project delete`는 프로젝트 하나를 지우고, `gori run project prune`은 바인딩된 디렉터리가 사라진 빈 프로젝트를 지웁니다.
 
 ## 도구 {#tools}
