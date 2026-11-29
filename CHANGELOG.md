@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Repeater: Follow redirect sends a 3xx's next hop from the tab one press at a time, and `gori run send -L` / `--max-redirs` and MCP `send_request{follow_redirects}` follow the chain, with no cookies or credentials carried to another origin and no scope waiver extended to it (#2038).
+
 - TUI: single-line fields keep the cursor and nearby committed text visible during IME composition. A click that clears composition waits for the updated field before moving the caret (#2037).
 
 - TUI: dialogs own the terminal cursor, including when a resize leaves too little room for their fields. The replace confirmation keeps its frame above the find row on short terminals (#2036).

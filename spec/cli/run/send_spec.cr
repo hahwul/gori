@@ -140,3 +140,68 @@ describe "gori run send — a budget-refused send" do
     end
   end
 end
+
+# `-L` / `--max-redirs` (curl's letters, DESIGN.md §7 2026-11-29). The chain itself is the
+# engine's (spec/repeater/redirect_wire_spec.cr); this surface owns the flags and the JSON keys,
+# which it shares with MCP `send_request{follow_redirects}`.
+describe "gori run send -L" do
+  describe ".send_redirect_limit" do
+    it "is off without -L, the default limit with it, and --max-redirs within the cap" do
+      Gori::CLI::Run.send_redirect_limit(false, nil, grpc: false, sse_bounded: false).should be_nil
+      Gori::CLI::Run.send_redirect_limit(true, nil, grpc: false, sse_bounded: false).should eq(Gori::Repeater::Redirect::DEFAULT_LIMIT)
+      Gori::CLI::Run.send_redirect_limit(true, 0, grpc: false, sse_bounded: false).should eq(0)
+      Gori::CLI::Run.send_redirect_limit(true, 20, grpc: false, sse_bounded: false).should eq(20)
+    end
+
+    it "refuses --max-redirs without -L, past the cap, and beside a knob a redirect has no use for" do
+      Gori::CLI::Run.send_redirect_limit(false, 3, grpc: false, sse_bounded: false).as(Gori::CLI::Run::SendArgError)
+        .message.should contain("only with -L")
+      Gori::CLI::Run.send_redirect_limit(true, 21, grpc: false, sse_bounded: false).as(Gori::CLI::Run::SendArgError)
+        .message.should contain("cap of 20")
+      Gori::CLI::Run.send_redirect_limit(true, nil, grpc: true, sse_bounded: false).as(Gori::CLI::Run::SendArgError)
+        .message.should contain("gRPC")
+      Gori::CLI::Run.send_redirect_limit(true, nil, grpc: false, sse_bounded: true).as(Gori::CLI::Run::SendArgError)
+        .message.should contain("--sse-events")
+    end
+  end
+
+  it "reports each hop and why the chain stopped in the JSON object" do
+    server = TCPServer.new("127.0.0.1", 0)
+    port = server.local_address.port
+    spawn do
+      while conn = server.accept?
+        conn.read_timeout = 500.milliseconds
+        conn.read(Bytes.new(4096)) rescue nil
+        conn << "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" rescue nil
+        conn.close rescue nil
+      end
+    end
+    begin
+      plan = Gori::Repeater::Plan.build(Gori::Repeater::PlanOptions.new(
+        ["GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: a=1\r\n\r\n".to_slice], expand_request: false,
+        origin: Gori::Repeater::Origin.new("http", "127.0.0.1", port)), ungated_outbound)
+      wire = plan.wire_bytes
+      chain = Gori::Repeater::Redirect.follow(plan, wire, plan.send_wire(wire), 5, -> { ungated_outbound }) { nil }
+      j = JSON.parse(JSON.build { |b| b.object { Gori::CLI::Run.emit_redirects_json(b, chain) } })
+      hop = j["redirects"].as_a.first
+      hop["status"].as_i.should eq(302)
+      hop["location"].as_s.should eq("http://127.0.0.1:1/x")
+      hop["url"].as_s.should eq("http://127.0.0.1:1/x")
+      hop["dropped_headers"].as_a.map(&.as_s).should eq(["Cookie"])
+      hop["error"].as_s.should_not be_empty
+      j["redirects_stopped"].as_s.should start_with(Gori::Repeater::Redirect::HOP_REFUSED)
+    ensure
+      server.close
+    end
+  end
+
+  # Review finding 9. The send path ends in `exit`, so the wiring is pinned in the source, as
+  # the budget spec above pins its own: a hop's History row is stamped by the `before` hook,
+  # which runs before the hop goes out, never by the recorder that runs once it answered.
+  it "stamps a hop's History row with the time it went out" do
+    src = File.read(File.join(__DIR__, "..", "..", "..", "src", "gori", "cli", "run", "send.cr"))
+    src.should contain("hop_at = Time.utc.to_unix_ms * 1000_i64")
+    src.should contain("Repeater::Redirect.follow(plan, wire, result, limit, strict, nil, stamp)")
+    src.should contain("record_repeater_send_to_history(hop_plan, hop_wire, hop_result, hop_at, nil, project)")
+  end
+end

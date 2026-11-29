@@ -379,6 +379,19 @@ describe Gori::Tui::DecoderController do
   end
 
   describe "copy from the CHAIN pane" do
+    # The copied size is only reported with OSC 52 on, and the setting is process-wide: a spec
+    # that runs `gori run …` re-reads settings.json, which an earlier example may have saved
+    # with the clipboard off (`spec/tui/clipboard_spec.cr` pins it for the same reason).
+    around_each do |example|
+      prev = Gori::Settings.clipboard_osc52?
+      Gori::Settings.clipboard_osc52 = true
+      begin
+        example.run
+      ensure
+        Gori::Settings.clipboard_osc52 = prev
+      end
+    end
+
     it "copies the OUTPUT, as the chain footer's ^Y has always promised" do
       with_decoder_host do |host|
         dc = DecoderController.new(host)

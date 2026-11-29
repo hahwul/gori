@@ -66,6 +66,8 @@ module Gori
         body_cap, body_omit = body_opts
         issue_id = send_issue_id(h, save)
         return issue_id if issue_id.is_a?(Result)
+        follow = send_follow_redirects(h)
+        return follow if follow.is_a?(Result)
 
         # Layer 1's policy is chosen here (`Outbound.agent`) and handed to the builder — the
         # builder must never pick it, or MCP's strict "no scope ⇒ refuse" default would
@@ -77,6 +79,10 @@ module Gori
         built_plan = build_send_plan(h, ob)
         return built_plan if built_plan.is_a?(Result)
         plan, request_line_rewritten = built_plan
+        if follow > 0 && plan.websocket?
+          return err("'follow_redirects' follows HTTP redirects — this request is a WebSocket handshake",
+            "INVALID_ARGUMENT", field: "follow_redirects")
+        end
         # OPT-IN Match&Replace parity (before the scope gate + History write so the
         # recorded/effective request == the wire); byte-exact by default.
         plan, applied_rules = maybe_apply_request_rules(h, plan)
@@ -149,6 +155,19 @@ module Gori
         # After both: the request left, so a cancel still finalizes its History row (it stayed
         # Pending for good) and drains the overlay (the next send reported this one's names).
         return err("request cancelled", "CANCELLED") if cancelled?
+        # `follow_redirects`: the hops off this answer, each recorded like this send. `result`
+        # stays the answer to the request the caller named — the repeater write-back and the
+        # saved session pair with it — and `final` is the last real response, the one reported.
+        chain = nil.as(Repeater::Redirect::Chain?)
+        final = result
+        final_flow_id, final_flow_saved = recorded_flow_id, flow_response_saved
+        if follow > 0
+          chain = follow_send_redirects(plan, h1_wire, result, follow, record_history)
+          final = chain.final
+          if last = chain.steps.reverse.find { |s| s.error.nil? }
+            final_flow_id, final_flow_saved = last.flow_id, last.response_saved
+          end
+        end
         per_send_edit = per_send_edit(h, applied_rules)
         write_back_repeater_response(h, result, per_send_edit, sent_row_digest)
         # Audit trail on STDERR — never STDOUT (reserved for JSON-RPC).
@@ -168,10 +187,12 @@ module Gori
 
         # Chosen before the send, confirmed after it: when neither the History record nor the
         # saved repeater landed there is nowhere to page a cut body from, so it goes out whole.
-        body_more = body_auto ? send_body_more(flow_response_saved ? recorded_flow_id : nil,
-          repeater_response_saved ? repeater_id : nil) : nil
+        # After a followed chain the body is the LAST hop's, so only its own History row can page
+        # it; the saved repeater holds the first answer.
+        body_more = body_auto ? send_body_more(final_flow_saved ? final_flow_id : nil,
+          repeater_response_saved && !chain.try(&.steps.any?(&.error.nil?)) ? repeater_id : nil) : nil
         body_cap = Serialize::MAX_TEXT if body_auto && body_more.nil?
-        Result.new(send_result_json(result, recorded_flow_id, repeater_id,
+        Result.new(send_result_json(final, recorded_flow_id, repeater_id,
           include_sensitive_headers, sc, built, wire, http2, body_cap, body_omit, applied_rules, plan.h2_fields,
           request_line_rewritten, plan.websocket?, unbound_overlay,
           # h1 ONLY, and asked of `h1_wire` rather than of `wire`. A blank-line head
@@ -191,8 +212,8 @@ module Gori
             %(ref_kind:"repeater" ref_id:#{repeater_id})
           elsif recorded_flow_id && flow_response_saved
             %(ref_kind:"flow" ref_id:#{recorded_flow_id})
-          end, skipped_stub: {plan.skipped_stub_rule, plan.skipped_stub_ref}),
-          is_error: !result.ok?, event_flow_id: recorded_flow_id, event_note: send_event_note(built, result))
+          end, skipped_stub: {plan.skipped_stub_rule, plan.skipped_stub_ref}, redirects: chain),
+          is_error: !final.ok?, event_flow_id: recorded_flow_id, event_note: send_event_note(built, result))
       rescue ex : Gori::Error
         # Bad input (missing/invalid url, illegal header, …) — return a clean
         # actionable message instead of letting call()'s generic "tool error:"
@@ -706,6 +727,43 @@ module Gori
 
       # Resolve + validate the optional issue_id for a save-linked send. Returns
       # the id (or nil when absent), or an error Result the caller returns as-is.
+      # `follow_redirects`: how many 3xx hops to follow (0 = off), capped at
+      # `Repeater::Redirect::MAX_LIMIT`, or the refusal. HTTP only, so it is refused beside the
+      # arguments it cannot apply to rather than ignored — a field-native or gRPC send, and an
+      # event-stream bound. Read before anything is sent.
+      private def send_follow_redirects(h) : Int32 | Result
+        n = bounded_int_arg(h, "follow_redirects", 0_i64, min: 0_i64, max: Repeater::Redirect::MAX_LIMIT.to_i64).to_i
+        return 0 if n == 0
+        clash = {"h2_fields", "grpc_fields", "sse_max_events", "sse_max_ms"}.find { |k| present?(h, k) }
+        if clash
+          return err("'follow_redirects' follows HTTP redirects and does not combine with '#{clash}'",
+            "INVALID_ARGUMENT", field: "follow_redirects")
+        end
+        n
+      end
+
+      # The chain off `result` (`Repeater::Redirect.follow`). A hop to an origin the caller did
+      # not name is judged by the strict agent gate WITHOUT `allow_unscoped`: the waiver was
+      # given for the target in the call, never for one the response chose. Each hop is recorded
+      # to History BEFORE it goes out when the send itself is — the audit promise `record_history`
+      # makes for the first request holds for every hop, so a row that cannot be written stops
+      # the chain there.
+      private def follow_send_redirects(plan : Repeater::Plan, wire : Bytes, result : Repeater::Result,
+                                        limit : Int32, record_history : Bool) : Repeater::Redirect::Chain
+        strict = -> { outbound(false).tap(&.waiver=(nil)) }
+        before = record_history ? ->(hop_plan : Repeater::Plan, hop_wire : Bytes) do
+          built = RequestBuilder::Built.new(hop_plan.bytes, hop_plan.scheme, hop_plan.host, hop_plan.port)
+          id = record_outbound_request(built, wire_request(hop_plan, built, hop_wire), hop_plan.http2?)
+          id > 0 ? id : "could not record the hop in History (the project's writer is busy), so it was not sent"
+        end : nil
+        # `record_outbound_response`, not the bare write: it reads the row back (so `more` is never
+        # pointed at a row still `Pending`) and rescues a store failure, which must not escape
+        # the chain after its requests went out.
+        Repeater::Redirect.follow(plan, wire, result, limit, strict, cancel_signal, before) do |_, _, _, hop_result, id|
+          id.try { |fid| {fid, record_outbound_response(fid, hop_result)} }
+        end
+      end
+
       private def send_issue_id(h, save : Bool) : Int64? | Result
         issue_id = int(h, "issue_id")
         return err(id_error(h, "issue_id"), "INVALID_ARGUMENT", field: "issue_id") if issue_id.nil? && present?(h, "issue_id")
@@ -1088,10 +1146,15 @@ module Gori
                                    head_unterminated : Bool = false,
                                    tls_preset : String? = nil, body_more : String? = nil,
                                    via : String? = nil, kept_repeater : {Int64, String}? = nil,
-                                   freeze_ref : String? = nil, skipped_stub : {Int64?, String?} = {nil, nil}) : String
+                                   freeze_ref : String? = nil, skipped_stub : {Int64?, String?} = {nil, nil},
+                                   redirects : Repeater::Redirect::Chain? = nil) : String
         JSON.build do |j|
           j.object do
             emit_scope(j, sc, slot: h2_fields.nil?)
+            # `follow_redirects` only — the CLI's `-L --json` shape (`CLI::Run.emit_redirects_json`).
+            # The response fields below are the last real response's; `effective_request` and
+            # `recorded_flow_id` stay the request the caller named.
+            CLI::Run.emit_redirects_json(j, redirects) if redirects
             # The egress this send took — upstream proxy, environment proxy or direct, and the
             # setting that chose it (`Proxy::Upstream.via`, `gori run send`'s `via:`, #1625).
             j.field "via", via if via
@@ -1915,6 +1978,7 @@ module Gori
           s.field "body_mode", enumprop("response body to inline. Default: #{AUTO_BODY_BYTES} bytes when recorded or saved (rest via the `more` pointer to get_response_body_chunk), else full up to #{Serialize::MAX_TEXT}", BODY_MODES)
           s.field "max_body_bytes", intprop("cap inlined response-body bytes (clamped to 65536)")
           s.field "allow_unscoped", boolprop("REQUIRED to send to a target outside the project's scope, or when no scope is configured (refused by default)")
+          s.field "follow_redirects", intprop("follow up to N 3xx hops (default 0 = off, max #{Repeater::Redirect::MAX_LIMIT}); the response is the last one, `redirects` lists the hops. A hop to another origin drops Cookie/Authorization and needs scope (allow_unscoped does not carry)")
           s.field "name", strprop("name for the saved repeater (save_as_repeater only)")
           s.field "issue_id", intprop("issue to link to the saved repeater (save_as_repeater only)")
         end

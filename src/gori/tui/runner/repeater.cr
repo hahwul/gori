@@ -221,6 +221,12 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     current_tab == :repeater && repeater_controller.stoppable?
   end
 
+  forward repeater_follow_redirect : Nil, to: repeater_controller
+
+  def repeater_redirect_followable? : Bool
+    current_tab == :repeater && repeater_controller.redirect_followable?
+  end
+
   def repeater_ws_session_connected? : Bool
     current_tab == :repeater && repeater_controller.ws_session_connected?
   end

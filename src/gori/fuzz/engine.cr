@@ -8,6 +8,7 @@ require "../session_refresh/hook"
 require "../request_macro/lane"
 require "../scope"
 require "../repeater/conn_pool"
+require "../repeater/redirect"
 require "../repeater/h2_pool"
 require "../pacing"
 require "wait_group"
@@ -1895,15 +1896,13 @@ module Gori::Fuzz
       # is the canonical open-redirect answer. Resolved against the origin's scheme so the
       # same-origin check below decides: a cross-origin authority is dropped like any other,
       # while a same-origin `//host:port/next` is still followed, as this method promises.
-      loc = "#{o.scheme}:#{loc}" if loc.starts_with?("//")
+      # (`Repeater::Redirect.resolve` prefixes the scheme; the Repeater's follower shares it.)
       # A fragment is never part of a request-target (RFC 9112 §3.2.1); the `resolve` branch
       # below drops it via path + query, so this one must too.
-      return loc.partition('#')[0] if loc.starts_with?('/')
-      uri = (redirect_base(o, base, authority).resolve(loc) rescue nil)
+      return loc.partition('#')[0] if loc.starts_with?('/') && !loc.starts_with?("//")
+      uri = Repeater::Redirect.resolve(loc, o.scheme, authority, base)
       return nil unless uri && same_origin?(uri, o, authority)
-      p = uri.path
-      p = "/" if p.empty?
-      uri.query ? "#{p}?#{uri.query}" : p
+      Repeater::Redirect.request_target_of(uri)
     end
 
     # Scheme and host are case-insensitive (RFC 3986 §3.1, §3.2.2); `Location: HTTP://Host/`
@@ -1926,33 +1925,10 @@ module Gori::Fuzz
     end
 
     # `uri`'s host and port against `host`/`port`. `parse_target`'s bracket rule for an IPv6
-    # literal, in reverse, on both sides.
+    # literal, in reverse, on both sides. The resolution helpers live in `Repeater::Redirect`,
+    # which the Repeater's follower shares.
     private def same_authority?(uri : URI, sc : String, host : String, port : Int32) : Bool
-      unbracket(uri.host || "").downcase == unbracket(host).downcase && (uri.port || default_port(sc)) == port
-    end
-
-    private def unbracket(h : String) : String
-      h.starts_with?('[') && h.ends_with?(']') ? h[1..-2] : h
-    end
-
-    private def default_port(sc : String) : Int32
-      sc == "https" ? 443 : 80
-    end
-
-    # The absolute URI the last request went to, for `URI#resolve`. An origin-form target
-    # hangs off the authority the request addressed; an absolute-form one already is a URI;
-    # anything else (`*`, a garbled line) resolves from the root, which is the least
-    # surprising base there is.
-    private def redirect_base(o : Origin, target : String, authority : String) : URI
-      root = "#{o.scheme}://#{authority}/"
-      abs = if target.starts_with?('/')
-              "#{o.scheme}://#{authority}#{target}"
-            elsif target.includes?("://")
-              target
-            else
-              root
-            end
-      (URI.parse(abs) rescue nil) || URI.parse(root)
+      Repeater::Redirect.same_authority?(uri, sc, host, port)
     end
 
     private def emit_progress : Nil

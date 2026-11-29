@@ -2818,7 +2818,8 @@ module Gori
                                             saved_repeater_id : Int64? = nil,
                                             repeater_write : WriteOutcome? = nil,
                                             repeater_response_write : WriteOutcome? = nil,
-                                            via : String? = nil) : Nil
+                                            via : String? = nil,
+                                            redirects : Repeater::Redirect::Chain? = nil) : Nil
         # Text mode: the id goes to STDERR beside the other status lines, so a `> resp.txt`
         # redirect still captures exactly the response and nothing else.
         STDERR.puts "recorded to History as flow ##{recorded_flow_id}" if recorded_flow_id && format != :json
@@ -2831,7 +2832,7 @@ module Gori
             response_write: response_write, history_write: history_write, cap: cap,
             request_target: request_target, applied_rules: applied_rules,
             saved_repeater_id: saved_repeater_id, repeater_write: repeater_write,
-            repeater_response_write: repeater_response_write, via: via)
+            repeater_response_write: repeater_response_write, via: via, redirects: redirects)
           # Stdout is the one object; the human at the terminal gets the failure too, as every
           # other `--json` refusal (`not_found_abort`) gives it on STDERR.
           STDERR.puts send_failed_line(prefix, result.error) unless result.ok?
@@ -2865,6 +2866,35 @@ module Gori
             print_message_text(result.head, new_body, result.body, cap, SEND_EXACT_BYTES)
           end
         end
+      end
+
+      # A followed redirect chain — one emitter for `gori run send -L --json` and MCP
+      # `send_request{follow_redirects}`, so the keys stay in lockstep. `redirects` lists each
+      # hop: the redirect's `status` and `location`, the `url` the hop requested, the credential
+      # headers it did not carry to another site, the History row it was recorded as, the session
+      # slot it went out without, and its own failure. `redirects_stopped` says why the chain
+      # ended before a non-redirect answer, and is absent when it did not. The response fields
+      # beside them are the LAST real response's.
+      def self.emit_redirects_json(j : JSON::Builder, chain : Repeater::Redirect::Chain) : Nil
+        j.field "redirects" do
+          j.array do
+            chain.steps.each do |step|
+              hop = step.hop
+              j.object do
+                j.field "status", hop.status
+                CLI::Output.json_captured(j, "location", hop.location)
+                CLI::Output.json_captured(j, "url", hop.url)
+                j.field "cross_origin", hop.cross_origin
+                j.field "dropped_headers", hop.dropped
+                j.field("withheld_slot", step.withheld_slot) if step.withheld_slot
+                j.field("flow_id", step.flow_id) if step.flow_id
+                step.result.try { |r| r.response.try { |resp| j.field "response_status", resp.status } }
+                CLI::Output.json_captured(j, "error", step.error) if step.error
+              end
+            end
+          end
+        end
+        CLI::Output.json_captured(j, "redirects_stopped", chain.stopped) if chain.stopped
       end
 
       # `incomplete`, its reason, and which event-stream bound stopped the read (#1631) — one
@@ -3678,10 +3708,13 @@ module Gori
                                      saved_repeater_id : Int64? = nil,
                                      repeater_write : WriteOutcome? = nil,
                                      repeater_response_write : WriteOutcome? = nil,
-                                     via : String? = nil) : String
+                                     via : String? = nil,
+                                     redirects : Repeater::Redirect::Chain? = nil) : String
         JSON.build do |j|
           j.object do
             j.field "ok", result.ok?
+            # `gori run send -L` only: the hops before the response below (`emit_redirects_json`).
+            emit_redirects_json(j, redirects) if redirects
             # `gori run send` only: the egress the request took (`Proxy::Upstream.via`, #1625).
             j.field("via", via) if via
             # `--path` only: the request-target this send put on the wire (expanded), so a

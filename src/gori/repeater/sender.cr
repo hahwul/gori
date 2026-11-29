@@ -136,6 +136,13 @@ module Gori
       # `Env.layer` holds by the time a slow login answers. nil falls back to `Env.layer`.
       @refresh_layer : Gori::Bindings?
 
+      # Whether `wire` writes the active session slot's overlay (and runs its before-send
+      # refresh). Off ONLY for a redirect hop that left the site (`Plan#for_redirect`): a slot's
+      # headers are the identity the operator chose for the origin they named, and a `Location`
+      # the remote chose is not that origin — the credential rule a hop follows for the
+      # request's own `Cookie`/`Authorization` (`Redirect::CREDENTIAL_HEADERS`).
+      getter? slot_overlay : Bool
+
       def initialize(@outbound : Gori::Outbound, *, @scheme : String, @host : String, @port : Int32,
                      @verify : Bool, @http2 : Bool = false, @sni : String? = nil,
                      @timeout : Time::Span? = nil, @overrides : Gori::HostOverrides? = nil,
@@ -143,8 +150,22 @@ module Gori
                      @expand_bindings : Bool = true, @evidence_literals : Set(String)? = nil,
                      @reframe_grpc : Bool = false, tls_preset : String? = nil,
                      @refresh_slot : String? = nil, @refresh_layer : Gori::Bindings? = nil,
-                     @sse : StreamBound? = nil)
+                     @sse : StreamBound? = nil, @slot_overlay : Bool = true)
         @tls_preset = Settings.tls_preset_normalize(tls_preset)
+      end
+
+      # This sender's every setting — transport, verification, timeout, host overrides, TLS
+      # preset, the seam's flags — dialling another origin through `outbound`, for a redirect
+      # hop. Called by `Plan#for_redirect` alone, so `Plan` stays where every sender comes from.
+      # `sni` is the hop's, already decided there; the slot overlay only ever goes OFF here,
+      # never back on.
+      def retarget(outbound : Gori::Outbound, *, scheme : String, host : String, port : Int32,
+                   sni : String?, slot_overlay : Bool) : Sender
+        Sender.new(outbound, scheme: scheme, host: host, port: port, verify: @verify, http2: @http2,
+          sni: sni, timeout: @timeout, overrides: @overrides, preserve_field_case: @preserve_field_case,
+          evidence: @evidence, expand_bindings: @expand_bindings, evidence_literals: @evidence_literals,
+          reframe_grpc: @reframe_grpc, tls_preset: @tls_preset, refresh_slot: @refresh_slot,
+          refresh_layer: @refresh_layer, sse: @sse, slot_overlay: @slot_overlay && slot_overlay)
       end
 
       # The reason this request may not go out, or nil to proceed. ONE rule stops a deliberate
@@ -359,9 +380,10 @@ module Gori
       def wire(bytes : Bytes) : Bytes
         gen = generation
         refreshing = @refresh_slot
-        Gori::SessionRefresh.before_send(Gori::Env.active_slot_name) unless refreshing
+        overlay = !refreshing && @slot_overlay
+        Gori::SessionRefresh.before_send(Gori::Env.active_slot_name) if overlay
         bytes = expand_send(bytes, gen, refreshing) if resolve_bindings?
-        bytes = Gori::Env.overlay_slot(bytes, gen) unless refreshing
+        bytes = Gori::Env.overlay_slot(bytes, gen) if overlay
         @expand_bindings ? Gori::Env.client_hints(bytes, gen) : bytes
       end
 

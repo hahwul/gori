@@ -278,6 +278,11 @@ module Gori::Repeater
     # rather than read off `Env.layer`, which a project switch replaces mid-refresh.
     property refresh_layer : Gori::Bindings?
 
+    # Write the active session slot's overlay at the send seam (`Sender#slot_overlay?`). Off only
+    # for the Repeater tab's redirect hop that left the site, which the TUI sends through its
+    # ordinary `^R` path rather than `Plan#for_redirect` (DESIGN.md §7, 2026-11-29).
+    property? slot_overlay : Bool
+
     def initialize(@requests : Array(Bytes) = [] of Bytes,
                    *,
                    @expand_request : Bool = true,
@@ -302,7 +307,8 @@ module Gori::Repeater
                    @refresh_slot : String? = nil,
                    @refresh_layer : Gori::Bindings? = nil,
                    @sse : StreamBound? = nil,
-                   @ws_deflate : Bool = false)
+                   @ws_deflate : Bool = false,
+                   @slot_overlay : Bool = true)
     end
   end
 
@@ -522,6 +528,31 @@ module Gori::Repeater
         reframe_grpc: @reframe_grpc, tls_preset: @tls_preset, ws_deflate: @ws_deflate)
     end
 
+    # The plan for a redirect hop off this one (`Redirect.follow`): the hop's bytes and dial
+    # origin, through `outbound` (a scope waiver covers only the origin the caller named, so the
+    # chain hands a gate without it for any other), with every other setting this plan's sender
+    # had. Two things do not cross: an SNI override when the hop changes HOST — it named the
+    # certificate of the host the operator dialled — and, when the hop leaves the site, the
+    # active session slot's overlay (`Sender#slot_overlay?`).
+    #
+    # Built here and not through `build`: the hop's bytes are this plan's, already through every
+    # draft-time pass `build` would run (env expansion, Content-Length policy, the version line),
+    # and running them again would re-expand text the first pass produced.
+    def for_redirect(hop : Redirect::Hop, outbound : Gori::Outbound) : Plan
+      sni = hop.host.compare(@host, case_insensitive: true) == 0 ? @sni : nil
+      sender = @sender.retarget(outbound, scheme: hop.scheme, host: hop.host, port: hop.port,
+        sni: sni, slot_overlay: hop.credentials_kept)
+      Plan.new(sender: sender, requests: [hop.request], scheme: hop.scheme, host: hop.host,
+        port: hop.port, http2: @http2, websocket: false, sni: sni,
+        preserve_field_case: @preserve_field_case, reframe_grpc: @reframe_grpc,
+        tls_preset: @tls_preset)
+    end
+
+    # The active session slot this plan's send will NOT write (a hop that left the site), or nil.
+    def withheld_slot : String?
+      @sender.slot_overlay? ? nil : Env.active_slot_name
+    end
+
     def self.build(options : PlanOptions, outbound : Gori::Outbound) : Plan
       # Field-native is a separate assembly with no bytes to expand, re-frame or version-fix —
       # kept fully off the byte path below so an ordinary `--http2` send is byte-for-byte what
@@ -622,7 +653,7 @@ module Gori::Repeater
         evidence_literals: options.evidence_literals,
         reframe_grpc: options.reframe_grpc?, tls_preset: tls_preset,
         refresh_slot: options.refresh_slot, refresh_layer: options.refresh_layer,
-        sse: options.sse)
+        sse: options.sse, slot_overlay: options.slot_overlay?)
       # Unlike an unset `$NAME`, a registered `$GEN` token is unambiguously a reference, so one
       # that cannot mint (`$GEN.TOTP` with no secret, #1591) is refused here rather than sent
       # as text the origin would only answer with a failed login.
@@ -837,3 +868,5 @@ module Gori::Repeater
     end
   end
 end
+
+require "./redirect"
