@@ -11,6 +11,7 @@ require "./idle_gc"
 require "./proxy/tls/cert_authority"
 require "./cli/output"
 require "./capture_completion"
+require "./host_watch"
 require "./verb"
 require "./verbs/core"
 require "./verbs/history"
@@ -76,6 +77,19 @@ module Gori
     {% else %}
       CAPTURE_SIGNALS = [Signal::INT, Signal::TERM, Signal::HUP]
     {% end %}
+
+    # Why a headless capture stopped when neither a signal nor its own `--for` / `--max` did.
+    # Each one maps to its own exit status (`CLI::Run.capture_exit_status`).
+    enum CaptureStop
+      OutputClosed # STDOUT's reader went away (a broken pipe, or no STDOUT at all)
+      OutputFailed # STDOUT refused a write for another reason (a full disk)
+      HostGone     # `--parent-pid` exited, or STDIN closed under `--exit-on-stdin-close`
+    end
+
+    # How a capture ended: its cause (nil for `--for` / `--max`), and whether the printer was
+    # still stuck writing to a STDOUT nobody drains, in which case the exit must not flush it.
+    alias StopCause = Signal | CaptureStop
+    record CaptureEnd, cause : StopCause?, output_stuck : Bool
 
     # Signals the interactive TUI must not be killed by outright: the same set. HUP matters most
     # here, because only this path leaves a terminal's line discipline altered: an SSH drop
@@ -285,13 +299,15 @@ module Gori
     # Non-interactive capture into `project`. Binds the proxy (fatal on failure, as
     # capture is the whole point here), streams each completed/errored flow (`:text` = the
     # legacy line, `:jsonl` = one object per line, `:json` = one array, closed when the stream
-    # ends — see `capture_printer`), and runs until INT/TERM,
-    # an optional wall-clock `every` duration, or an optional completed-flow `max`.
-    # Returns true when shutdown came from INT/TERM (caller should exit 130), false
-    # when `--for` / `--max` ended the run on purpose.
+    # ends — see `capture_printer`), and runs until INT/TERM/HUP, an optional wall-clock
+    # `every` duration, an optional completed-flow `max`, a STDOUT whose reader went away, or —
+    # when asked — the host that started it going away (`parent_pid`, `stdin_close_exits`).
+    # The returned cause is nil when `--for` / `--max` ended the run on purpose.
     def run_capture(project : Project, format : Symbol, max : Int32?, every : Time::Span?,
-                    ready_file : String? = nil) : Signal?
+                    ready_file : String? = nil, parent_pid : Int64? = nil,
+                    stdin_close_exits : Bool = false) : CaptureEnd
       setup_logging
+      App.quiet_broken_stdio
       session =
         begin
           Session.open(@config, @ca, @registry, project)
@@ -309,28 +325,56 @@ module Gori
         Log.warn { App.over_retention_line(n, Settings.retention_flows) }
       end
       if err = session.bind_error
-        STDERR.puts "gori: not capturing — #{err}"
+        # `rescue nil`: with STDERR's reader gone the write raises, and `session.close` and the
+        # exit status behind it must still run.
+        STDERR.puts "gori: not capturing — #{err}" rescue nil
         # The lock is the project's, so --port cannot help that one.
-        STDERR.puts(session.capturing_lock_held? ? "  check --listen, or free the port (another program may hold it) or pass --port." : "  close that instance first.")
+        STDERR.puts(session.capturing_lock_held? ? "  check --listen, or free the port (another program may hold it) or pass --port." : "  close that instance first.") rescue nil
         session.close
         exit 1
       end
-      print_banner(session, max, every)
+      # Before the ready file exists: a host that sends TERM the moment it appears must reach
+      # the orderly stop, not the default action. A signal that lands this early is held in
+      # `@shutdown` and `serve_capture` stops at once.
+      install_signal_traps
+      begin
+        print_banner(session, max, every)
+      rescue IO::Error
+        # STDERR's reader is gone; the capture itself does not need it
+      end
+      own_parent = parent_pid.try { |pid| HostWatch.own_parent?(pid) } || false
+      serve_capture(session, format, max, every, ready_file, parent_pid: parent_pid,
+        own_parent: own_parent, stdin: stdin_close_exits ? STDIN : nil)
+    end
+
+    # The capture once its listener is up: the ready file, the printer, the reload loop, the
+    # host watches, then the orderly teardown on whichever stop comes first. Split from
+    # `run_capture` so a spec can drive it with its own session and `output`: `run_capture` also
+    # binds logging and installs process-wide signal traps.
+    def serve_capture(session : Session, format : Symbol, max : Int32?, every : Time::Span?,
+                      ready_file : String?, *, output : IO = STDOUT, parent_pid : Int64? = nil,
+                      own_parent : Bool = false, stdin : IO? = nil,
+                      parent_poll : Time::Span = HostWatch::POLL_INTERVAL,
+                      notices : IO = STDERR, printer_drain : Time::Span = 2.seconds) : CaptureEnd
+      @notices = notices
       ready = ready_file.try { |path| write_ready_file(path, session) }
       IdleGc.start # hand the heap a capture burst grew back to the OS once the process is idle
       printer_done = Channel(Nil).new(1)
-      spawn { capture_printer(session, format, max, printer_done) }
+      spawn { capture_printer(session, format, max, printer_done, output) }
       reload_stop = spawn_reload_loop(session)
-      signaled = nil.as(Signal?)
-      install_signal_traps { |sig| signaled = sig }
+      parent_stop = parent_pid.try do |pid|
+        HostWatch.watch_parent(pid, own_parent, parent_poll) { stop_capture(CaptureStop::HostGone, "process #{pid} (--parent-pid) exited") }
+      end
+      stdin.try { |io| HostWatch.watch_stdin(io) { stop_capture(CaptureStop::HostGone, "STDIN closed (--exit-on-stdin-close)") } }
       if span = every
         # Wall-clock terminator: nudge the same shutdown channel the signal traps use.
         spawn do
           sleep span
-          @shutdown.send(nil) rescue nil
+          stop_capture(nil)
         end
       end
       @shutdown.receive
+      parent_stop.try(&.close)
       # Unbuffered: this rendezvous only completes once the reload fiber is parked back
       # at `select` (never mid-reload), so by the time it returns the fiber is guaranteed
       # to make no further store calls — safe to close the store right after.
@@ -340,11 +384,47 @@ module Gori
       # The printer owns the stream's last bytes (a `--format json` array's closing `]`), and
       # closing the session is what ends it: wait for it, so the process cannot exit with the
       # array still open. Bounded, so a printer stuck on a full pipe cannot hold the exit.
+      stuck = false
       select
       when printer_done.receive
-      when timeout(2.seconds)
+      when timeout(printer_drain)
+        stuck = true
       end
-      signaled
+      CaptureEnd.new(@stop_cause, stuck)
+    end
+
+    # Crystal 1.22+ exits 141 from INSIDE a write to a broken STDOUT or STDERR pipe, so a capture
+    # whose host had died skipped its whole teardown on the next flow: the status and ready files
+    # stayed behind. Off, the write raises IO::Error, which the printer turns into an orderly
+    # stop. SIGPIPE itself cannot get there first: the runtime ignores it at startup. Crystal 1.21
+    # (shard.yml's floor) has neither the exit nor the setter.
+    def self.quiet_broken_stdio : Nil
+      {% if IO::FileDescriptor.has_method?(:exit_on_broken_pipe=) %}
+        STDOUT.exit_on_broken_pipe = false
+        STDERR.exit_on_broken_pipe = false
+      {% end %}
+    end
+
+    # The first stop wins: a TERM that arrives while `--max` is already winding the capture
+    # down does not turn a finished run into an interrupted one. Never blocks — it runs inside
+    # signal traps, and `@shutdown` holds one token. `why` is the one STDERR line a stop the
+    # host did not ask for gets.
+    @stop_cause : StopCause? = nil
+    @stopping = false
+    @notices : IO = STDERR
+
+    private def stop_capture(cause : StopCause?, why : String? = nil) : Nil
+      return if @stopping
+      @stopping = true
+      @stop_cause = cause
+      select
+      when @shutdown.send(nil)
+      else
+      end
+      # After the send, so a STDERR nobody drains cannot hold the stop back.
+      if why
+        @notices.puts "gori run capture: #{why}; stopping" rescue nil
+      end
     end
 
     # `open_and_run`, but answering a project that a compact or a delete is holding RIGHT NOW
@@ -436,7 +516,7 @@ module Gori
     end
 
     private def capture_printer(session : Session, format : Symbol, max : Int32?,
-                                done : Channel(Nil)) : Nil
+                                done : Channel(Nil), output : IO) : Nil
       printed = 0
       completion = CaptureCompletion.new
       # `json` is ONE array, as on every other command, and `jsonl` one object per line (#1386).
@@ -445,8 +525,8 @@ module Gori
       # `--max`, `--for`, a signal — so what a consumer collects is always one JSON document.
       array = format == :json
       if array
-        print '['
-        STDOUT.flush
+        output.print '['
+        output.flush
       end
       loop do
         event = session.flow_events.receive
@@ -455,11 +535,11 @@ module Gori
         # An upgraded flow emits an :updated event for its handshake and another :updated event
         # for each captured message. Count it only on the one completion event after the tunnel
         # closes; ordinary flows still count on their response update.
-        print_capture_row(session.store, row, format, first: printed.zero?)
-        STDOUT.flush # stream each flow promptly even when piped (block-buffered)
+        print_capture_row(output, session.store, row, format, first: printed.zero?)
+        output.flush # stream each flow promptly even when piped (block-buffered)
         printed += 1
         if max && printed >= max
-          @shutdown.send(nil) rescue nil # hit --max: ask the main fiber to wind down
+          stop_capture(nil) # hit --max: ask the main fiber to wind down
           break
         end
       end
@@ -470,15 +550,26 @@ module Gori
       # order), so a buffered event can race in and query a now-closed DB. That's
       # a clean shutdown, not an error — stop quietly instead of crashing the fiber
       # (which would drop the final lines).
-    rescue IO::Error
-      # STDOUT pipe closed (e.g. `gori run capture | head`): the consumer is gone,
-      # so there's nothing left to stream — wind the session down gracefully
-      # instead of letting the unhandled error take down the whole process.
-      @shutdown.send(nil) rescue nil
+    rescue ex : IO::Error
+      # STDOUT pipe closed (e.g. `gori run capture | head`, or a host that died): the consumer
+      # is gone, so there's nothing left to stream — wind the session down the way a signal
+      # does instead of letting the unhandled error take down the whole process.
+      if App.output_gone?(ex)
+        stop_capture(CaptureStop::OutputClosed, "STDOUT's reader went away")
+      else
+        stop_capture(CaptureStop::OutputFailed, "could not write to STDOUT: #{ex.os_error.try(&.message) || ex.message}")
+      end
       array = false # nobody is left to read a closing bracket
     ensure
-      close_capture_array if array
+      close_capture_array(output) if array
       done.send(nil) # buffered and never closed, so this cannot block or raise
+    end
+
+    # A write error that means nobody is reading: a broken pipe, or a STDOUT that was never open
+    # (no OS error, just a closed stream). A full disk is not that.
+    def self.output_gone?(ex : IO::Error) : Bool
+      return true unless err = ex.os_error
+      err == Errno::EPIPE || err.in?(WinError::ERROR_BROKEN_PIPE, WinError::ERROR_NO_DATA)
     end
 
     # One completed flow on the capture stream: an array element (comma-led after the first),
@@ -489,19 +580,19 @@ module Gori
       store.flow_row(event.id) if CaptureCompletion.may_count?(event)
     end
 
-    private def print_capture_row(store : Store, row : Store::FlowRow, format : Symbol, *, first : Bool) : Nil
+    private def print_capture_row(output : IO, store : Store, row : Store::FlowRow, format : Symbol, *, first : Bool) : Nil
       case format
       when :json
-        print ',' unless first
-        print CLI::Output.flow_row_json(store.with_errors([row]).first)
-      when :jsonl then puts CLI::Output.flow_row_json(store.with_errors([row]).first)
-      else             puts CLI::Output.flow_row_text(row)
+        output.print ',' unless first
+        output.print CLI::Output.flow_row_json(store.with_errors([row]).first)
+      when :jsonl then output.puts CLI::Output.flow_row_json(store.with_errors([row]).first)
+      else             output.puts CLI::Output.flow_row_text(row)
       end
     end
 
-    private def close_capture_array : Nil
-      puts ']'
-      STDOUT.flush
+    private def close_capture_array(output : IO) : Nil
+      output.puts ']'
+      output.flush
     rescue IO::Error
       # the reader is gone; there is nobody to close the document for
     end
@@ -684,8 +775,8 @@ module Gori
     # buffered send from the signal fiber wakes it and the normal teardown (reload fiber stop,
     # then session.close) runs on the real stack. The interactive TUI cannot use this shape —
     # see SignalGuard.
-    private def install_signal_traps(&on_signal : Signal ->) : Nil
-      CAPTURE_SIGNALS.each { |sig| sig.trap { on_signal.call(sig); @shutdown.send(nil) rescue nil } }
+    private def install_signal_traps : Nil
+      CAPTURE_SIGNALS.each { |sig| sig.trap { stop_capture(sig) } }
     end
 
     # `gori run capture --ready-file PATH`: once the listener is up, the same facts as the
@@ -715,7 +806,7 @@ module Gori
         applied_generation: session.scope.generation)
       @ready_path = path
     rescue ex
-      STDERR.puts "gori run capture: could not write --ready-file #{path}: #{ex.message}"
+      STDERR.puts "gori run capture: could not write --ready-file #{path}: #{ex.message}" rescue nil
       nil
     end
 

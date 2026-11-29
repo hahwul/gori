@@ -21,6 +21,8 @@ module Gori
         max : Int32? = nil
         ca_dir = Paths.default_ca_dir
         ready_file : String? = nil
+        parent_pid : Int64? = nil
+        stdin_close_exits = false
 
         parse_no_positionals(args, "gori run capture",
           "pass the project as --project NAME and the bind address as --listen/--port") do |p|
@@ -46,7 +48,10 @@ module Gori
             abort "gori run capture: --ready-file needs a path" if v.strip.empty?
             ready_file = File.expand_path(v, home: true)
           end
+          p.on("--parent-pid=PID", "Stop as on SIGTERM once process PID exits (checked every second; exit status #{HOST_GONE_EXIT})") { |v| parent_pid = parse_parent_pid(v) }
+          p.on("--exit-on-stdin-close", "Stop as on SIGTERM when STDIN reaches end of file, as it does when the program holding its other end exits (exit status #{HOST_GONE_EXIT})") { stdin_close_exits = true }
         end
+        parent_pid.try { |pid| refuse_dead_parent(pid) }
 
         Paths.ensure_dirs
         # The process-only override layer, not the persisted global: Session.open reads
@@ -60,19 +65,62 @@ module Gori
         if (path = ready_file) && !Dir.exists?(File.dirname(path))
           abort "gori run capture: --ready-file directory does not exist: #{File.dirname(path)}"
         end
-        signal = App.new(config).run_capture(project, format: format, max: max, every: every, ready_file: ready_file)
-        # HUP keeps the status its default action gave (128 + 1); INT and TERM keep 130.
-        exit(capture_exit_status(signal)) if signal
+        ended = App.new(config).run_capture(project, format: format, max: max, every: every, ready_file: ready_file,
+          parent_pid: parent_pid, stdin_close_exits: stdin_close_exits)
+        exit_capture(ended)
       end
 
-      # The exit status of a capture a signal stopped: 129 for HUP, as dying by it gave, and 130
-      # for INT/TERM, as documented. Windows has no HUP.
-      def self.capture_exit_status(signal : Signal) : Int32
-        {% if flag?(:win32) %}
-          130
-        {% else %}
-          signal == Signal::HUP ? 129 : 130
-        {% end %}
+      private def self.parse_parent_pid(value : String) : Int64
+        pid = value.strip.to_i64?
+        return pid if pid && pid > 0
+        abort "gori run capture: --parent-pid needs a process id (a positive integer), got #{CLI::Output.term_safe(value).inspect}"
+      end
+
+      # Before anything is opened: a typo, or a host that is already gone, must not leave a
+      # capture running for the first second, and "not running" says which pid was meant.
+      private def self.refuse_dead_parent(pid : Int64) : Nil
+        abort "gori run capture: --parent-pid #{pid} is not running" if HostWatch.gone?(pid, HostWatch.own_parent?(pid))
+      end
+
+      # Returns only for a run its own `--for` / `--max` ended, which exits 0 as before.
+      private def self.exit_capture(ended : App::CaptureEnd) : Nil
+        status = ended.cause.try { |cause| capture_exit_status(cause) } || 0
+        # A printer still parked on a full pipe holds STDOUT's buffer, and `exit` flushes it: with
+        # a reader that keeps the pipe open and never reads, the process would outlive its own
+        # teardown (listener closed, files removed) until that reader went away. Skip the flush,
+        # and the `at_exit` handlers with it: at worst a log line still queued is lost, where the
+        # flush would hang a host that waits for the exit after its SIGTERM.
+        Process.exit(status) if ended.output_stuck
+        exit(status) unless status.zero?
+      end
+
+      # `--parent-pid` exited or STDIN closed under `--exit-on-stdin-close`: the host that started
+      # the capture is gone. Not a 128+N status, because no signal was involved, and not 1, which
+      # says something failed.
+      HOST_GONE_EXIT = 4
+
+      # STDOUT's reader went away: the status a SIGPIPE death gives, which is what a broken pipe
+      # meant before the capture stopped in order, so a host reads the same answer.
+      OUTPUT_CLOSED_EXIT = 141
+
+      # The exit status of a capture that did not end by its own `--for` / `--max`: 129 for HUP, as
+      # dying by it gave, and 130 for INT/TERM, as documented (Windows has no HUP); 141 when its
+      # reader went away, 1 when STDOUT refused a write otherwise, 4 when its host went away.
+      def self.capture_exit_status(cause : Signal | App::CaptureStop) : Int32
+        case cause
+        in Signal
+          {% if flag?(:win32) %}
+            130
+          {% else %}
+            cause == Signal::HUP ? 129 : 130
+          {% end %}
+        in App::CaptureStop
+          case cause
+          in .output_closed? then OUTPUT_CLOSED_EXIT
+          in .output_failed? then 1
+          in .host_gone?     then HOST_GONE_EXIT
+          end
+        end
       end
     end
   end

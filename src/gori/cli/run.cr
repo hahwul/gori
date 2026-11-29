@@ -190,7 +190,7 @@ module Gori
         --max-endpoints --max-flows --max-redirs --max-requests --max-samples --mc --message
         --message-frame --method --mg --mh --ml --mode --mr --ms --mt --mw --name --note
         --note-position --notes --notes-file --null --numbers --oas --offset --op --opcode
-        --order --origin --output --owner --pane --part --path --pattern --payload
+        --order --origin --output --owner --pane --parent-pid --part --path --pattern --payload
         --payload-from --payload-from-locations --payload-from-max-flows
         --payload-from-max-values --payloads --port --position --postman --prefix --preset
         --project --provider --proxy --query --race --race-warmup --range --rate --raw
