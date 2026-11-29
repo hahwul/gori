@@ -6657,3 +6657,24 @@ a flow. The client already has a standard way to say who it is to a proxy: the p
 - **A side table, not a `flows` column.** A column every History page reads would have to join
   `idx_flows_list` (V37), which means rebuilding that index on large projects. A primary-key
   probe (`Store::CLIENT_TAG`) keeps the list on the index, and the migration is one CREATE.
+
+### 2026-11-29: the Sandbox judges ports, contact and spellings, not only hosts
+
+A host harness syncs an engagement's scope into gori and turns the Sandbox on, so a hole in the
+gate is a hole in the engagement. Three were found by such a host.
+
+- **A port is part of an include that names one.** Url-level includes are matched port-free
+  (`port_excluded?`), which made `^https://h:8443/` match nothing at all. The allowlist now also
+  sees the URL with its port on a non-default port (`Interceptor#gate_spellings`), so that rule
+  admits 8443 and only 8443. A rule without a port matches as before.
+- **No packet before a request is in scope.** The `CONNECT` gate let every host through when any
+  url-level include existed, and the TLS tunnel's ALPN probe then dialled it. `Scope#connect_verdict`
+  is now `:admitted` (a host rule, or an include whose text pins this origin and port,
+  `Rule.pin_of`), `:blocked`, or `:undecided` (only an unpinned path rule might match). An
+  undecided host gets no probe, no blind tunnel and no h2c relay. Its client stays on h1, whose
+  per-request gate runs before the dial. The cost is h2 for such hosts, and the fix is a host rule.
+- **Judge the spelling an origin resolves too.** `ScopeUrl.normal` folds dot segments, `%2e`,
+  `//`, `;params`, `\`, userinfo, a default port, host case, trailing dots and IDN. An exclude
+  matching either spelling blocks, and an include must admit both. This is judgement only: P7
+  still sends the operator's or client's bytes as written. The History scope lens (SQL) still
+  reads the stored spelling.

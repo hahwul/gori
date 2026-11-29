@@ -1,3 +1,5 @@
+require "./scope_url"
+
 module Gori
   # The ONE host-pattern dialect, shared by Scope's `host` rules (Scope::Rule#host_match?),
   # TLS passthrough, upstream rules and the project's Destination host gate. Shared
@@ -58,7 +60,11 @@ module Gori
     # `Compiled#matches?` does exactly this per pattern; hoisting it means the lowering and
     # the peel happen once per request rather than once per rule.
     def self.normalize(host : String) : String
-      bare(down(host))
+      h = bare(down(host))
+      # An internationalized name compares in its ASCII (punycode) form, the one a client puts in
+      # SNI and `Host`, so a rule typed in Unicode and a request in punycode — or the reverse —
+      # are one name. ASCII, the common case, is returned as it is.
+      h.ascii_only? ? h : ScopeUrl.ascii(h)
     end
 
     # One pattern with its derived forms precomputed: the lowercased text, its bracket-free
@@ -71,7 +77,7 @@ module Gori
       getter down : String
 
       def initialize(@raw : String)
-        @down = @raw.downcase
+        @down = ScopeUrl.ascii(@raw.downcase)
         @bare = HostPattern.bare(@down)
         # The subdomain suffix, built ONCE. `matches_bare?` used to interpolate `".#{@bare}"`
         # on every call, so a non-glob host rule minted a String per request it was tested

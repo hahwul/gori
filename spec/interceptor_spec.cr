@@ -539,7 +539,9 @@ describe "Interceptor scope gates over an ABSOLUTE-FORM target" do
   end
 
   # The resolved origin's own absolute target keeps its verbatim spelling for the include side,
-  # so an include written with the port (#884) still matches plaintext forward-proxy traffic.
+  # so an include written with the port (#884) still matches plaintext forward-proxy traffic —
+  # and an origin-form request on that port is now judged with its port too, so the same
+  # include admits it there and on no other port.
   it "keeps the verbatim spelling when the absolute target names the resolved origin" do
     with_store do |store|
       scope = Gori::Scope.load(store)
@@ -547,7 +549,9 @@ describe "Interceptor scope gates over an ABSOLUTE-FORM target" do
       scope.add("include", "regex", "^http://acme\\.test:8080/")
       scope.enable_sandbox
       ic.sandbox_blocks?("http", "acme.test", "http://acme.test:8080/x", 8080).should be_false
-      ic.sandbox_blocks?("http", "acme.test", "/x", 8080).should be_true
+      ic.sandbox_blocks?("http", "acme.test", "/x", 8080).should be_false
+      ic.sandbox_blocks?("http", "acme.test", "/x", 9090).should be_true
+      ic.sandbox_blocks?("http", "acme.test", "/x", 80).should be_true
     end
   end
 

@@ -63,6 +63,9 @@ module Gori::Proxy
     # The h2 ALPN probe to the origin never completed (unreachable, or a TLS/verify refusal),
     # so gori could not learn what it speaks and kept the client on h1.
     UpstreamUnreachable
+    # The Sandbox admits this host only through a url-level rule, so gori did not probe it
+    # (`Tls::Tunnel#h2_downgrade_reason`): no packet reaches it before a request passes.
+    SandboxUndecided
 
     # The sentence recorded on a flow when an h2/gRPC preface is refused on the h1 path. Only
     # the branches that actually write to `gori.log` mention it.
@@ -73,6 +76,7 @@ module Gori::Proxy
       in Cleartext           then "this connection has a cleartext leg that carried no ALPN — and ALPN, inside a TLS handshake, is the only way gori offers HTTP/2; gori does not serve h2c prior-knowledge here"
       in DisabledBySetting   then "HTTP/2 is switched off (settings network.http2; set it back to \"auto\" to keep h2) — gori.log has the matching \"h2 downgrade: <host> ...\" line"
       in UpstreamDeclined    then "the ORIGIN did not negotiate HTTP/2 (it chose HTTP/1.1 at ALPN), so gori did not offer h2 to this client either — gori does not translate between h2 and h1. Nothing on this proxy needs changing"
+      in SandboxUndecided    then "the Sandbox admits this host only through a url-level scope rule, so gori did not contact it to learn whether it speaks HTTP/2 and kept this client on HTTP/1.1 — gori.log has the matching \"h2 downgrade: <host> ...\" line. Add a host scope rule for it to keep h2"
       in UpstreamUnreachable then "gori's HTTP/2 ALPN probe to the origin did not complete (unreachable, or the upstream TLS handshake was refused), so it could not learn whether the origin speaks h2 and kept this client on HTTP/1.1"
       end
     end
@@ -2370,10 +2374,15 @@ module Gori::Proxy
     # and #492 step 4 had already put the per-STREAM blocking gate in them. So the sandbox now
     # reaches this tunnel exactly as it reaches the TLS h2 one, and the blanket refusal was
     # short-circuiting ahead of a gate that fails closed.
-    private def h2c_refusal(host : String) : String?
+    private def h2c_refusal(host : String, port : Int32) : String?
       # Silently relaying would make "force HTTP/1.1" quietly untrue for this path, which is
       # worse than a visible refusal.
-      "HTTP/2 is switched off (settings network.http2)" if Settings.http2_disabled?
+      return "HTTP/2 is switched off (settings network.http2)" if Settings.http2_disabled?
+      # The h2c relay dials before the first stream exists, so a host the Sandbox admits only
+      # through a url-level rule is refused rather than contacted (`Scope#sandbox_host_undecided?`).
+      if (ic = @interceptor) && ic.sandbox_host_undecided?(host, port)
+        "the Sandbox admits this host only through a url-level scope rule, and the h2c relay would contact it before any request could be checked"
+      end
     end
 
     # Refuse an h2c-in-CONNECT tunnel, VISIBLY (#731). Two of these refusals used to be a bare
@@ -2478,7 +2487,7 @@ module Gori::Proxy
     # that would have carried one are exactly what is being refused. Returns false so the
     # caller closes the socket — nothing else will, since ownership never passes to `run` here.
     def serve_h2c_prior_knowledge(host : String, port : Int32, client : IO) : Bool
-      if reason = h2c_refusal(host)
+      if reason = h2c_refusal(host, port)
         ::Log.warn do
           "h2c prior knowledge on a listener, for #{host}:#{port}: refused because #{reason}. " \
           "The client committed to HTTP/2 by sending the preface, so there is nothing to " \
@@ -2827,6 +2836,11 @@ module Gori::Proxy
 
       if (tls = @tls) && !Settings.tls_passthrough?(host)
         intercept_tunnel(req, host, port, tls)
+      elsif (ic = @interceptor) && ic.sandbox_host_undecided?(host, port)
+        # A blind tunnel carries requests no gate can read, so under the Sandbox it is opened
+        # only to a host a host rule admits. A url-level rule cannot vouch for bytes gori will
+        # never see.
+        write_sandbox_block(Gori::BindAddress.authority(host, port))
       else
         # `origin_scheme: "https"`: a CONNECT is the client asking for the tunnel an `https://`
         # URL needs, and the MITM branch's own dial (`dial_tls_result`) already says so. The
@@ -2910,7 +2924,7 @@ module Gori::Proxy
         # SANDBOX is not among them and no longer refuses this tunnel outright (#731): `intercept_h2c`
         # wires the interceptor into the relay, so `H2::StreamGate` blocks out-of-scope
         # streams here per stream, exactly as it does on the TLS h2 path.
-        if reason = h2c_refusal(host)
+        if reason = h2c_refusal(host, port)
           refuse_h2c(req, host, port, reason)
           return
         end
@@ -2985,7 +2999,7 @@ module Gori::Proxy
       # e.g. only url/path rules narrow it — IS tunnelled and MITM'd, and the precise per-request
       # block then happens inside: `handle_request` below on h1, `H2::StreamGate` on the h2 relay
       # (#492 step 4). Answered before the 200 so the client sees the CONNECT itself refused.
-      if (ic = @interceptor) && ic.sandbox_blocks_host?(host)
+      if (ic = @interceptor) && ic.sandbox_blocks_connect?(host, port)
         write_sandbox_block(Gori::BindAddress.authority(host, port))
         return true
       end

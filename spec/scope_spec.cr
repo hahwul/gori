@@ -1217,3 +1217,102 @@ describe "Gori::Scope#sync" do
     end
   end
 end
+
+private def sandbox_scope(store, rules : Array({String, String, String}))
+  scope = Gori::Scope.load(store)
+  rules.each { |(k, t, p)| scope.add(k, t, p).should be_true }
+  scope.enable_sandbox
+  {scope, Gori::Interceptor.new(scope)}
+end
+
+describe "Sandbox correctness for a host harness" do
+  it "admits a port an include names and no other, on HTTPS too" do
+    with_store do |store|
+      scope, ic = sandbox_scope(store, [{"include", "regex", "^https://shop\\.acme\\.test:8443/"}])
+      ic.sandbox_blocks?("https", "shop.acme.test", "/x", 8443).should be_false
+      ic.sandbox_blocks?("https", "shop.acme.test", "/x", 443).should be_true
+      ic.sandbox_blocks?("https", "shop.acme.test", "/x", 8080).should be_true
+      # Before any request: the CONNECT itself is refused on a port the rule does not name.
+      scope.connect_verdict("shop.acme.test", 8443).should eq(:admitted)
+      scope.connect_verdict("shop.acme.test", 443).should eq(:blocked)
+      scope.connect_verdict("other.test", 8443).should eq(:blocked)
+    end
+  end
+
+  it "keeps host-only rules port-agnostic, as they always were" do
+    with_store do |store|
+      scope, ic = sandbox_scope(store, [{"include", "host", "*.acme.test"}])
+      ic.sandbox_blocks?("https", "shop.acme.test", "/x", 8443).should be_false
+      ic.sandbox_blocks?("https", "shop.acme.test", "/x", 443).should be_false
+      scope.connect_verdict("shop.acme.test", 9999).should eq(:admitted)
+    end
+  end
+
+  it "does not let an unpinned url-level include justify contacting a host" do
+    with_store do |store|
+      scope, _ = sandbox_scope(store, [{"include", "string", "/api/"}])
+      scope.connect_verdict("anything.test", 443).should eq(:undecided)
+      scope.sandbox_host_undecided?("anything.test", 443).should be_true
+      scope2, _ = sandbox_scope(store, [{"include", "string", "https://shop.acme.test/api/"}])
+      scope2.connect_verdict("shop.acme.test", 443).should eq(:admitted)
+      scope2.connect_verdict("other.test", 443).should eq(:undecided) # the /api/ rule above still might
+    end
+  end
+
+  it "reads the origin a string or regex rule is tied to" do
+    Gori::Scope::Rule.pin_of("string", "https://Shop.Acme.test/api/").should eq({"shop.acme.test", nil})
+    Gori::Scope::Rule.pin_of("string", "https://shop.acme.test:8443").should eq({"shop.acme.test", 8443})
+    Gori::Scope::Rule.pin_of("string", "/api/https://x.test/").should be_nil
+    Gori::Scope::Rule.pin_of("string", "acme.test/api").should be_nil
+    Gori::Scope::Rule.pin_of("regex", "^https://shop\\.acme\\.test:8443/").should eq({"shop.acme.test", 8443})
+    Gori::Scope::Rule.pin_of("regex", "^https?://api\\.acme\\.test(/|$)").should eq({"api.acme.test", nil})
+    Gori::Scope::Rule.pin_of("regex", "^https://.*\\.acme\\.test/").should be_nil
+    Gori::Scope::Rule.pin_of("regex", "shop\\.acme\\.test").should be_nil
+    Gori::Scope::Rule.pin_of("host", "acme.test").should be_nil
+  end
+
+  it "folds host case, a trailing dot and IDN for every rule type" do
+    with_store do |store|
+      _, ic = sandbox_scope(store, [{"include", "host", "*.acme.test"},
+                                    {"exclude", "host", "admin.acme.test"},
+                                    {"exclude", "string", "https://shop.acme.test/admin"},
+                                    {"exclude", "regex", "^https://api\\.acme\\.test/secret"}])
+      ic.sandbox_blocks?("https", "Shop.ACME.test.", "/x", 443).should be_false
+      ic.sandbox_blocks?("https", "admin.acme.test.", "/x", 443).should be_true
+      ic.sandbox_blocks?("https", "ADMIN.acme.test", "/x", 443).should be_true
+      ic.sandbox_blocks?("https", "shop.acme.test.", "/admin", 443).should be_true
+      ic.sandbox_blocks?("https", "API.acme.test.", "/secret", 443).should be_true
+    end
+    with_store do |store|
+      _, ic = sandbox_scope(store, [{"include", "host", "shöp.test"}])
+      ic.sandbox_blocks?("https", "xn--shp-tna.test", "/x", 443).should be_false
+    end
+  end
+
+  it "lets no spelling walk around an exclude, or sneak past an include for another path" do
+    with_store do |store|
+      _, ic = sandbox_scope(store, [{"include", "host", "shop.acme.test"},
+                                    {"exclude", "string", "https://shop.acme.test/admin"}])
+      ["/app/../admin", "/%2e%2e/admin", "//admin", "/x/..;/admin", "/admin;x=1", "/ADMIN", "\\admin",
+       "https://shop.acme.test:443/admin", "https://u@shop.acme.test/admin"].each do |target|
+        ic.sandbox_blocks?("https", "shop.acme.test", target, 443).should be_true
+      end
+      ic.sandbox_blocks?("https", "shop.acme.test", "/public/x", 443).should be_false
+    end
+    with_store do |store|
+      _, ic = sandbox_scope(store, [{"include", "string", "https://shop.acme.test/api/"}])
+      ic.sandbox_blocks?("https", "shop.acme.test", "/api/users", 443).should be_false
+      ic.sandbox_blocks?("https", "shop.acme.test", "/api/../admin", 443).should be_true
+      ic.sandbox_blocks?("https", "shop.acme.test", "/api/%2e%2e/admin", 443).should be_true
+    end
+  end
+
+  it "applies the same exclude folding to gori's own sends" do
+    with_store do |store|
+      scope, _ = sandbox_scope(store, [{"include", "host", "shop.acme.test"},
+                                       {"exclude", "string", "https://shop.acme.test/admin"}])
+      scope.excluded?("https://shop.acme.test/app/../admin", "shop.acme.test").should be_true
+      scope.sandbox_blocks?("https://shop.acme.test//admin", "shop.acme.test").should be_true
+    end
+  end
+end

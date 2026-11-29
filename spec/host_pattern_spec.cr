@@ -120,3 +120,12 @@ describe Gori::HostPattern do
     end
   end
 end
+
+describe "HostPattern internationalized names" do
+  it "matches a Unicode rule against the punycode a client sends, and the reverse" do
+    Gori::HostPattern::Compiled.new("shöp.test").matches?("xn--shp-tna.test").should be_true
+    Gori::HostPattern::Compiled.new("xn--shp-tna.test").matches?("SHÖP.test.").should be_true
+    Gori::HostPattern::Compiled.new("*.shöp.test").matches?("api.xn--shp-tna.test").should be_true
+    Gori::HostPattern.normalize("Shop.Test.").should eq("shop.test")
+  end
+end

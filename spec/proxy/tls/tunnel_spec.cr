@@ -761,3 +761,70 @@ describe Gori::Proxy::Tls::Tunnel do
     end
   end
 end
+
+describe "Sandbox: no packet to a host before a request on it is in scope" do
+  it "opens no connection to an origin only an unpinned url-level rule might admit, and refuses its request" do
+    dir = File.tempname("gori-ca-sbx-nodial")
+    dbpath = File.tempname("gori-sbx-nodial", ".db")
+    accepts = [0]
+    store = Gori::Store.open(dbpath)
+    begin
+      origin_port = start_counting_h1_origin("secret", accepts)
+      ca = CertAuthority.load_or_create(dir)
+      scope = Gori::Scope.load(store)
+      scope.add("include", "string", "/only-this-path")
+      scope.enable_sandbox
+      ic = Gori::Interceptor.new(scope)
+      sink = RecordingSink.new(Channel(Nil).new(8))
+      proxy = Server.new("127.0.0.1", 0, sink, tls: Tunnel.new(ca, verify_upstream: false, interceptor: ic), interceptor: ic)
+      proxy.start
+
+      raw = TCPSocket.new("127.0.0.1", proxy.port)
+      raw << "CONNECT localhost:#{origin_port} HTTP/1.1\r\nHost: localhost:#{origin_port}\r\n\r\n"
+      raw.flush
+      String.new(Codec::Http1.read_head(raw).not_nil!).should contain("200")
+      ctx = OpenSSL::SSL::Context::Client.new
+      ctx.alpn_protocol = "h2" # an h2-capable client, which would normally trigger the origin probe
+      LibCrypto.x509_store_add_cert(LibSSL.ssl_ctx_get_cert_store(ctx.to_unsafe), Cert.read_pem(File.join(dir, "root.crt.pem")).handle)
+      tls = OpenSSL::SSL::Socket::Client.new(raw, context: ctx, sync_close: true, hostname: "localhost")
+      tls.alpn_protocol.should_not eq("h2")
+      tls << "GET /elsewhere HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+      tls.flush
+      reply = tls.gets_to_end
+      tls.close rescue nil
+      proxy.stop
+
+      reply.should start_with("HTTP/1.1 403")
+      reply.should contain("X-Gori-Sandbox: blocked")
+      accepts[0].should eq(0) # not even the ALPN probe reached the origin
+    ensure
+      store.close
+      FileUtils.rm_rf(dir) if Dir.exists?(dir)
+      delete_db_files(dbpath)
+    end
+  end
+
+  it "refuses a CONNECT to a port no rule could admit" do
+    dbpath = File.tempname("gori-sbx-port", ".db")
+    store = Gori::Store.open(dbpath)
+    begin
+      scope = Gori::Scope.load(store)
+      scope.add("include", "regex", "^https://localhost:8443/")
+      scope.enable_sandbox
+      ic = Gori::Interceptor.new(scope)
+      proxy = Server.new("127.0.0.1", 0, RecordingSink.new(Channel(Nil).new(8)), interceptor: ic)
+      proxy.start
+      raw = TCPSocket.new("127.0.0.1", proxy.port)
+      raw << "CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\n\r\n"
+      raw.flush
+      reply = raw.gets_to_end
+      raw.close
+      proxy.stop
+      reply.should start_with("HTTP/1.1 403")
+      reply.should contain("localhost:443 is outside this project's scope")
+    ensure
+      store.close
+      delete_db_files(dbpath)
+    end
+  end
+end

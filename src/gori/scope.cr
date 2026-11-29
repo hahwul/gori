@@ -40,8 +40,12 @@ module Gori
       # Host rules only (nil for string/regex): the shared host-pattern dialect, compiled
       # once here — see Gori::HostPattern, which the TLS passthrough list uses too.
       @host_pattern : HostPattern::Compiled?
+      # The {host, port} a url-level rule can only ever match on, when its pattern spells one
+      # out (`Rule.pin_of`); nil when it does not, or for a host rule.
+      getter pin : {String, Int32?}?
 
       def initialize(@id : Int64, @kind : String, @match_type : String, @pattern : String)
+        @pin = Rule.pin_of(@match_type, @pattern)
         # The pattern is immutable (a Rule is rebuilt, never edited in place), so its
         # lowercased form — compared on every host/string match, once per rule per row
         # of a Scope-filtered reload and per host of a Sitemap reload — is computed ONCE
@@ -61,6 +65,48 @@ module Gori
                      nil
                    end
                  end
+      end
+
+      # The origin a string or regex rule is tied to, read off its own text: a `string` rule that
+      # spells `scheme://host[:port]/…` (a substring of the URL that contains the `://` can only
+      # match there), or a `regex` anchored as `^scheme://host[:port]` with the host written out
+      # (`\.` for its dots). The port is nil when the pattern names none — such a rule matches
+      # the port-free spelling of every port (`Interceptor#gate_spellings`). nil for anything
+      # gori cannot read that way, which the pre-handshake gates then treat as "might match any
+      # host" (`Scope#connect_verdict`).
+      def self.pin_of(match_type : String, pattern : String) : {String, Int32?}?
+        authority =
+          case match_type
+          when "string" then string_pin_authority(pattern)
+          when "regex"  then regex_pin_authority(pattern)
+          end
+        return nil if authority.nil? || authority.empty? || authority.includes?('@') || authority.includes?('*')
+        split_pin(authority)
+      end
+
+      # The authority a `scheme://host…` string spells. The scheme must be the start of the
+      # pattern: `x://h` inside a longer string could sit in another host's path or query.
+      private def self.string_pin_authority(pattern : String) : String?
+        at = pattern.index("://") || return nil
+        return nil unless pattern[0, at].matches?(/\A[A-Za-z][A-Za-z0-9+.-]*\z/)
+        pattern[(at + 3)..].split(/[\/?#]/, 2).first
+      end
+
+      REGEX_PIN = /\A\^(?:https\?|https|http|wss\?|wss|ws):\/\/((?:[A-Za-z0-9-]|\\\.)+)(?::(\d{1,5}))?(?:[\/(?$]|\z)/
+
+      # The authority of a regex anchored as `^scheme://host[:port]` with the host written out.
+      private def self.regex_pin_authority(pattern : String) : String?
+        m = pattern.match(REGEX_PIN) || return nil
+        host = m[1].gsub("\\.", ".")
+        (port = m[2]?) ? "#{host}:#{port}" : host
+      end
+
+      private def self.split_pin(authority : String) : {String, Int32?}?
+        host, _, port_text = authority.rpartition(':')
+        host, port_text = authority, "" if host.empty? || authority.starts_with?('[')
+        port = port_text.empty? ? nil : port_text.to_i?
+        return nil if host.empty? || (!port_text.empty? && (port.nil? || port > 65_535))
+        {HostPattern.normalize(host), port}
       end
 
       def include? : Bool
@@ -298,8 +344,12 @@ module Gori
     # True when any EXCLUDE rule matches the url/host — the "always deny" gate an outbound
     # scanner (Discover) applies in every containment mode, INDEPENDENT of includes and the
     # display lens. (matches_url? requires includes; this asks only "is it carved out?".)
+    # An exclude is the operator's carve-out, so it wins under the spelling an origin would
+    # resolve too (`ScopeUrl.normal`): `/app/../admin`, `/%2e%2e/admin`, `//admin`, `..;`, a
+    # userinfo or an explicit default port cannot walk around it.
     def excluded?(url : String, host : String) : Bool
-      !matching_exclude(url, host).nil?
+      return true unless matching_exclude(url, host).nil?
+      !!ScopeUrl.normal(url).try { |n| matching_exclude(n, host) }
     end
 
     # The first EXCLUDE rule that matches, or nil — `excluded?` with the rule a refusal names.
@@ -455,7 +505,67 @@ module Gori
     # exactly with the History row it would have been. Returns false when the sandbox is
     # off (nothing is ever blocked). One lock covers both the flag and the rule eval.
     def sandbox_blocks?(url : String, host : String) : Bool
-      @mutex.synchronize { @sandbox && !allowlisted_unlocked?(url, host) }
+      sandbox_blocks_request?([url], host)
+    end
+
+    # The per-request block decision over every spelling of ONE request. `spellings` are the
+    # ways the gate may write it (`Interceptor#sandbox_blocks?` adds the port-bearing one for a
+    # non-default port, so an include written for `host:8443` admits that port and no other);
+    # each is also judged as an origin would resolve it (`ScopeUrl.normal`). Allowed only when an
+    # include admits a spelling AND an include admits that request's resolved spelling, and no
+    # exclude matches any of them — so a path that only LOOKS in scope (`/api/../admin` under an
+    # include for `/api/`) and one that dodges an exclude by spelling are both blocked.
+    def sandbox_blocks_request?(spellings : Array(String), host : String) : Bool
+      @mutex.synchronize do
+        return false unless @sandbox
+        return true if @includes.empty?
+        bare = HostPattern.normalize(host)
+        resolved = spellings.map { |u| ScopeUrl.normal(u) || u }
+        all = (spellings + resolved).uniq
+        return true if all.any? { |u| exclude_match_unlocked(u, host, url_down_unlocked(u), bare) }
+        admitted = ->(urls : Array(String)) do
+          urls.any? { |u| d = url_down_unlocked(u); @includes.any?(&.matches?(u, host, d, bare)) }
+        end
+        !(admitted.call(spellings) && admitted.call(resolved))
+      end
+    end
+
+    # The Sandbox's answer for a connection to `host`:`port` before any request on it exists
+    # (a CONNECT, a SOCKS5 CONNECT, a TLS tunnel about to probe its origin):
+    #
+    #   :admitted   a host rule admits the host, or a url-level include pinned to this host (and
+    #               to this port, when the rule names one — `Rule.pin_of`) does. Contacting the
+    #               origin is in scope.
+    #   :undecided  only a url-level include gori cannot tie to a host might match one of its
+    #               paths. The client may open the tunnel, but nothing is dialled until a request
+    #               on it passes the per-request gate (no ALPN probe, no blind tunnel, no h2c).
+    #   :blocked    nothing could admit any request to it: refuse before answering.
+    #
+    # The sandbox off is :admitted.
+    def connect_verdict(host : String, port : Int32) : Symbol
+      @mutex.synchronize do
+        next :admitted unless @sandbox
+        next :blocked unless host_allowlisted_unlocked?(host)
+        next :admitted if admitted_origin_unlocked?(host, port)
+        @includes.any? { |r| !r.host_type? && r.pin.nil? } ? :undecided : :blocked
+      end
+    end
+
+    # A host rule admits `host`, or an include pinned to it (and to `port`, when the pin has one).
+    private def admitted_origin_unlocked?(host : String, port : Int32) : Bool
+      bare = HostPattern.normalize(host)
+      @includes.any? do |r|
+        if pin = r.pin
+          pin[0] == bare && (pin[1].nil? || pin[1] == port)
+        else
+          r.host_type? && r.matches?("", host, "", bare)
+        end
+      end
+    end
+
+    # `connect_verdict` is :undecided.
+    def sandbox_host_undecided?(host : String, port : Int32) : Bool
+      connect_verdict(host, port) == :undecided
     end
 
     # Coarse HOST-level block for the pre-handshake gates (CONNECT, transparent SNI, reverse),

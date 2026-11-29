@@ -44,6 +44,7 @@
 
 ### Fixes
 
+- Sandbox: an include that names a port admits that port only (a `CONNECT` to another is refused), a host only a path rule might admit is not contacted until a request passes it, and excludes hold against `..`, `%2e%2e`, `//`, `;`, userinfo, default-port, case, trailing-dot and IDN spellings (#TBD)
 - Engine audit: oversized HTTP/2 header blocks, WebSocket hold floods, slow-drip response heads, wrong headers on reused HTTP/2 sends, and project env values that could add `§…§` positions or chain steps (#2018)
 - Crash and freeze sweep: very long grapheme clusters, non-UTF-8 editor buffers, damaged project archives, slow TLS handshakes, large HTTP/2 reset codes and numbers past Int64 no longer freeze or crash gori (#2029)
 - Proxy: streamed responses (`multipart/x-mixed-replace`, NDJSON, Connect, gRPC-Web) are no longer stalled by a body rule or the response intercept, and HTTP/2 bodies keep their Match & Replace rule (#1899, #1901, #1902, #1905–#1907)

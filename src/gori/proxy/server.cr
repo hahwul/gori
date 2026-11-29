@@ -511,7 +511,7 @@ module Gori::Proxy
                                "dial this proxy through itself", target)
         return false
       end
-      if (ic = @interceptor) && ic.sandbox_blocks_host?(target.host)
+      if (ic = @interceptor) && ic.sandbox_blocks_connect?(target.host, target.port)
         Socks5.refuse(client, Socks5::REP_NOT_ALLOWED, bind)
         socks5_refused(client, "the Sandbox excludes #{target.host} — no connection was made", target)
         return false
@@ -596,6 +596,7 @@ module Gori::Proxy
         # Here the client named the destination itself, so the name matched and the name dialled
         # are the same thing and a pin would be a second copy of it.
         note_passthrough_blackout(target)
+        return close_client(client) if passthrough_undecided?(target.host, target.port)
         return if relay_passthrough(target.host, target.port, client, client)
         # The origin was unreachable, so nothing was relayed and nothing was consumed. Fall back
         # to the ordinary wait rather than dropping — `serve_pinned_tls`'s reasoning, one branch
@@ -972,8 +973,9 @@ module Gori::Proxy
       # The sandbox refuses a host that CANNOT be in scope before any handshake, matching the
       # CONNECT path's gate (ClientConn#connect_answered_locally?). There is no way to answer
       # with a 403 here — the client expects TLS, not HTTP — so the connection is dropped.
-      return close_client(client) if (ic = @interceptor) && ic.sandbox_blocks_host?(host)
+      return close_client(client) if (ic = @interceptor) && ic.sandbox_blocks_connect?(host, port)
       if Settings.tls_passthrough?(host)
+        return close_client(client) if passthrough_undecided?(host, port)
         return if relay_passthrough(host, port, stream, client, dst.try(&.[0]))
         # The origin was unreachable, so nothing was relayed. Fall through and MITM instead of
         # dropping: the operator asked not to decrypt this host, not to lose the connection, and
@@ -1034,6 +1036,12 @@ module Gori::Proxy
         close_client(client)
       end
       true
+    end
+
+    # A blind relay carries requests no gate can read, so the Sandbox lets one through only to a
+    # host a rule admits outright (`Scope#connect_verdict`).
+    private def passthrough_undecided?(host : String, port : Int32) : Bool
+      !!@interceptor.try(&.sandbox_host_undecided?(host, port))
     end
 
     private def close_client(client : TCPSocket) : Nil

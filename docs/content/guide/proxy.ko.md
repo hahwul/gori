@@ -106,6 +106,12 @@ Match & Replace는 홀드보다 **먼저** 돌기 때문에, 편집기에는 규
 
 샌드박스는 gori가 직접 보내는 요청도 막습니다. Repeater, Fuzzer, Miner, `gori run`, MCP가 허용 목록 밖의 호스트로 보내는 요청은 `--allow-unscoped` / `allow_unscoped:true`로 스코프 검사를 면제받았더라도 거부됩니다. 사전 스코프 검사는 표면마다 다릅니다. MCP는 스코프에 들지 않는 대상을 모두 `SCOPE_BLOCKED`로 거부하며, 프로젝트에 스코프가 아직 없어도 마찬가지입니다. `gori run`은 설정된 스코프 밖의 대상을 거부합니다. TUI의 Repeater와 스윕에는 사전 검사가 없으므로 샌드박스와 exclude 규칙으로만 막을 수 있습니다. HTTPS는 요청 URL을 확인하기 위해 TLS 인터셉트에 의존합니다. 스코프에 들 수 없는 호스트는 `CONNECT` 단계에서 거부되고, 통과한 호스트의 요청은 하나씩 검사합니다. 이 검사는 HTTP/2에서도 스트림 단위로 동작하므로, 샌드박스 때문에 연결이 HTTP/1.1로 내려가지 않고 gRPC 클라이언트도 계속 동작합니다. `CONNECT` 안에 들어오는 평문 HTTP/2(h2c, 드묾)도 다른 HTTP/2 연결처럼 스트림 단위로 검사합니다. 터널은 열리고, 그 위에서 스코프를 벗어난 스트림만 개별적으로 취소됩니다.
 
+샌드박스가 요청마다 규칙을 읽는 방식:
+
+- **포트.** host 규칙은 모든 포트에서 그 호스트를 허용합니다. string·regex include는 포트 없는 URL과 비교하고, 기본 포트가 아니면 포트를 붙인 URL과도 비교하므로 `^https://shop\.acme\.test:8443/`는 8443 포트만 허용합니다. 어떤 규칙도 허용할 수 없는 포트로 향하는 `CONNECT`는 터널이 열리기 전에 거부합니다.
+- **스코프 안 요청이 오기 전에는 접속하지 않음.** 오리진이 적히지 않은 경로 규칙(`/api/`)만 허용할 수도 있는 호스트는 `CONNECT`는 통과하지만, 터널 위의 요청이 게이트를 통과하기 전까지 gori는 그 호스트에 접속하지 않습니다(HTTP/2를 쓰는지 알아보려는 접속도 하지 않음). 그런 호스트에서 클라이언트는 HTTP/1.1로 남고, 블라인드 터널(TLS 패스스루, h2c)은 거부합니다. `scheme://host`로 시작하는 string 규칙이나 `^https?://host`로 고정한 regex는 오리진을 적은 것으로 보고 host 규칙처럼 취급합니다.
+- **표기.** 각 요청은 오리진이 해석할 법한 형태로도 판단합니다. 점 세그먼트(`/app/../admin`, `%2e%2e`), 빈 세그먼트(`//admin`), `;` 매개변수(`..;`), 역슬래시, userinfo, 명시한 기본 포트, 호스트의 대소문자와 끝 점, punycode로 바꾼 IDN 호스트입니다. 어느 한 표기에라도 맞는 exclude가 있으면 막고, include는 두 표기 모두를 허용해야 합니다. 요청 자체는 쓰인 그대로 나갑니다.
+
 ### 요청 예산 {#request-budget}
 
 스코프가 gori가 *어디로* 보낼 수 있는지를 정한다면, **프로젝트 요청 예산**은 *얼마나* 보낼 수 있는지를 정합니다. `gori run project network set outbound_max_rps=10`과 `outbound_max_requests=5000`은 gori가 보내는 요청의 초당 수와 총량을 프로젝트의 모든 실행·표면·프로세스(Repeater, Fuzzer, Miner, Sequencer, Discover, Authorize, retest, 액티브 Probe, 프레임 주입, `gori run`, MCP)에 걸쳐 함께 제한합니다. 병렬 스윕과 에이전트가 동시에 돌아도 engagement에서 합의한 상한을 넘지 않습니다. 송신은 속도 슬롯을 기다립니다. 총량이 소진되면 실행은 `budget_exhausted`로 끝나며 거부된 송신은 재시도 가능한 네트워크 오류가 아니라 `BUDGET_EXHAUSTED`로 표시됩니다. 프록시를 거치는 클라이언트 트래픽은 세지도 지연시키지도 않습니다. [프로젝트별 오버라이드](/ko/reference/config/#per-project-overrides)를 참고하세요.
