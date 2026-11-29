@@ -2,330 +2,59 @@
 
 ## Unreleased
 
-- Repeater: Change request method (GET ↔ POST) and Convert body to JSON / form-urlencoded / multipart / XML rewrite the request as one undoable edit, and `gori run send --change-method` / `--body-as` and MCP `send_request{change_method, body_as}` do the same before sending, refusing with the reason whatever they cannot convert faithfully (#2041).
-
-- MCP: `gori mcp --workspace DIR` serves the project bound to a directory, creating it on first use, so an app that starts agents can give each engagement folder one stable project whether or not it is a Git repository. `--install-*` records it too (#TBD).
-
-- Repeater: Follow redirect sends a 3xx's next hop from the tab one press at a time, and `gori run send -L` / `--max-redirs` and MCP `send_request{follow_redirects}` follow the chain, with no cookies or credentials carried to another origin and no scope waiver extended to it. Follow redirect is offered from every pane of the tab, and undoing a hop that left the origin, or a Past sends… restore, puts the target back with the request (#2038, #2040).
-
-- TUI: single-line fields keep the cursor and nearby committed text visible during IME composition. A click that clears composition waits for the updated field before moving the caret (#2037).
-
-- TUI: dialogs own the terminal cursor, including when a resize leaves too little room for their fields. The replace confirmation keeps its frame above the find row on short terminals (#2036).
-
-- TUI: highlighted filters and text carets keep combined characters intact. Narrow status prompts leave room for the input, and shrinking below the minimum size hides the cursor until the workbench fits again (#2035).
-
-- MCP / TUI: Preferences › AI › MCP features has a checkbox per workbench tab, and prompts list disabled tabs and permission groups. Independent checkbox edits are preserved across windows, and an invalid feature section leaves only Core tools available (#2030, #2031).
-
-- TUI: a response with one very long grapheme cluster (an emoji ZWJ chain or a run of joiners), `\uXXXX` decoding with `u`, a selection tint on a long non-ASCII line, a WebSocket frame packed with empty SignalR records, or a Sitemap folding thousands of query paths no longer freezes gori for seconds to hours; every hidden character is still revealed (#2029).
-
-- TUI: editing a Repeater or Intercept buffer that holds non-UTF-8 bytes no longer crashes gori when a backspace, delete or cut joins a stray lead byte to a continuation byte, and a pasted find string of tens of thousands of characters is refused as too long (#2029).
-
-- TUI: leaving a project while Fuzzer, Miner, Sequencer or Discover runs still have requests in flight no longer leaks those runs, and a run started as the project closes is refused (#2029).
-
-- A damaged or crafted project archive (an unknown zip compression method, an impossible entry date, or a binary value in a text column) is refused at import with a reason, and a Fuzzer timeout, Miner calibration rounds or a session-slot refresh id out of range in an imported or foreign project no longer leaves it unopenable or sending thousands of extra requests (#2029).
-
-- Outbound HTTPS sends and the proxy's upstream dial give up on a TLS handshake dripped out slowly after three I/O timeouts, an OAST provider exchange is capped at 60 s, and a WebSocket replay over HTTP/2 stops waiting on an origin that keeps the connection busy without answering (#2029).
-
-- Repeater, Fuzzer and races over HTTP/2 keep the response, sibling results and WebSocket transcript already received when the origin resets with an error code of 2^31 or more, and name that code instead of reporting "Arithmetic overflow" (#2029).
-
-- A JSON-RPC, MCP or LLM call, or a Socket.IO, SignalR, Action Cable or SockJS frame, no longer drops out of the decoded view when it holds a number past Int64, and numbers keep the digits that were sent (#2029).
-
-- Cache status (QL `cache:`, History, `get_flow` and cache deception checks) is read from response heads with bare-LF line endings too, so a cached private page behind such a cache is no longer reported as served (#2029).
-
-- MCP: `discover_start` caps `timeout_ms` like every other tool, `update_repeater` refuses malformed `tags` before writing anything, an oversized `query` is INVALID_ARGUMENT instead of INTERNAL, and a number or boolean file path is refused instead of becoming a file named `true` (#2029).
-
-- Discover no longer ends a brute-force run on a confirmed hit whose extension is not valid UTF-8, and a `--db` path through a symlink loop or an unsearchable directory is refused as "cannot open PATH" instead of a backtrace (#2029).
-
-- TUI: empty multi-line overlay editors keep IME composition visible while typing, arrow keys in path cards no longer reopen a dismissed completion list or disarm overwrite prompts, filter pickers and cross-project search show text selection and honor `Home`/`End`, and the Settings card asks before discarding unsaved edits (#2028).
-
-- TUI: `discover.dismiss` (when findings exist) and `authorize.remove` ask before deleting, Authorize reports seeded requests hidden by `/` and allows passive mode to re-queue removed items, Repeater confirms duplicating hidden marked tabs and detaches closed Timing runs cleanly, `^F` refuses in Repeater Response hex mode, failure toasts persist in Notifications, and OAST, Colormarker, JWT and Cookie lists support `PageUp`/`PageDown`/`Home`/`End` (#2028).
-
-- TUI: quitting or leaving a project asks before forwarding held Intercept traffic unedited, `^P → Quit gori` confirms while background jobs are running, and `QUIT GORI` closes any open Space menu or picker first (#2027).
-
-- TUI: multi-column Space menus scroll on short terminals instead of dropping trailing rows, the 80-column top bar keeps capture-off, `sandbox` and `intercept` chips visible, the Active Scan card keeps its run controls on screen at 80×24, and `v` or `Space` opens full text for clipped notifications (#2027).
-
-- TUI: nine more editing cards (OAST provider, column, Sequencer config, custom colour, WS inject, Authorize identity, cURL paste, CA import and CVSS calculator) ask before discarding unsaved edits, bottom prompts and Fuzzer/OAST pickers ignore destructive pasted keys, and clicking or pressing Space on an invalid Save row shows what is missing (#2027).
-
-- TUI: History holds follow while focused in the preview pane (until the list reaches twice its row cap) and keeps single-pane detail scroll across Request/Response switches; Sitemap batch actions and Issues export ask before acting on hidden marks; Issues notes when an update hides a row under `/`; and Miner, Sequencer and Discover ask before `^R` clears existing results (#2027, #2029).
-
-- TUI: a paste at the project picker, the setup wizard or the tour is typed into their text fields and refused everywhere else, as it already was in the app; a paste on a picker project row could open the action menu and delete the project (#2026).
-
-- Intercept: forwarding or dropping from inside a held message's editor (`Ctrl-R`, `f` in READ, the space menu) acts on that message and its edits instead of the marked holds, and the hint and toast say the marks stay held (#2026).
-
-- Intercept: `Space` `>` `r` opens a held request in the Repeater, including an edit you have not forwarded, without forwarding or dropping it (#2026).
-
-- History: a response edited at Intercept is marked EDIT and keeps the origin's own response in ORIGINAL RESP, on HTTP/1.1 and HTTP/2, and the Match&Replace note points at the pane that holds the bytes a rule replaced (#2026).
-
-- TUI: with follow on, a verb run from the space menu, the palette or a confirm acts on the row it was opened over in History, Sequencer samples and Project activity. History keeps the selection even when a refresh would remove it from the filtered page (#2026).
-
-- History and Issues ask before a batch verb (`^R`, `y`, `Space H`, delete, Send to…, severity/status) acts on marks that are not on the list, with a separate cursor-row action and all choices visible on narrow terminals (#2026).
-
-- TUI: a tab's own key no longer falls through to a global one when its action can't run, so Evidence `c` on an empty list, `i` on an unlinked snapshot and Authorize `i` during a run say "not available" instead of stopping capture or holding all traffic (#2026).
-
-- Fuzzer: changing Mode or settings while a run calibrates or runs no longer changes that run, so a sniper run can no longer turn into a much larger cluster bomb after its confirm (#2026).
-
-- Fuzzer: `^R` pauses before replacing an unsaved run that had hits, and ↵ on that card runs (#2026).
-
-- A stopped or budget-cut Fuzzer, Miner or Sequencer run keeps its ending and planned total on screen (#2026).
-
-- JWT: the ENCODE alg badge follows a same-family alg typed in HEADER, and OUTPUT warns whenever the signed alg differs (#2026).
-
-- Issues: EDIT ISSUE saves only the fields you changed, so a severity or CVSS another session set while the form was open is kept, and Set CVSS no longer applies the calculator's untouched 0.0 placeholder to an unscored issue and names a severity the vector changes (#2026).
-
-- Project tab: a description draft can be saved over another session's edit (a second esc overwrites theirs; while that refusal is armed, `^W` takes theirs as one undoable edit, as in Issues notes), and leaving Project settings with one invalid field drops only that field and says so (#2026).
-
-- Rewriter, Colormarker and Probe rule lists say when a rule you just saved is hidden by the `/` filter instead of moving the cursor onto an unrelated rule, and under a filter the Rewriter and Colormarker counts read `enabled/shown · N total` (#2026).
-
-- Editors: ⌃Home/⌃End (⌥ on macOS) jump to the start or end of the whole text in READ mode and in read-only panes (#2026).
-
-- The Repeater/Fuzzer TARGET row and form fields scroll with the caret, hold still under a drag and show their selection (#2026).
-
-- TUI: a double-click no longer falls through a card it just closed or opened (#2026).
-
-- The Tabs and Hotkeys editors and Preferences ask before esc, `^P`, `↑` or a click-away discards unsaved edits (#2026).
-
-- At 80 columns each pane's hint keeps its send or run key (#2026).
-
-- MCP: `list_projects` rows carry each project's `flows` and `issues` counts, read for the returned page only, with `null` where the database could not be read (#2021).
-
-- MCP: `list_sitemap` entries carry `sample_flow_id`, the flow the TUI opens for that endpoint, and a query-folded entry carries `query_target_flow_ids`, one per `query_targets` entry, so `get_flow` can open it without a second query (#2022).
-
-- MCP: `list_history` with `count_only` refuses a query with a dropped term, since the count would be of a broader query; pass `strict:false` to count it anyway (#2019).
-
-- MCP: `ql_explain` no longer lists terms the query tools refuse as applied, and notes the exact `~` form of a `host:`, `path:` or `url:` substring term, including quoted values and terms inside boolean groups. The suggested exact form matches the complete target when it includes a query or fragment, and a field value typed after whitespace (`path~` then `^/login`) is reported as free text in `ql_explain`, MCP replies, `gori run` and the History and Sitemap empty states (#2020, #2024).
-
-- Proxy: a response a browser frames shorter than gori did (a non-chunked `Transfer-Encoding` with `Content-Length`, or a status line such as `HTTP/1.1  204` it reads as bodyless) is framed the browser's way and the connection closes behind it, so an origin can no longer answer a request it never received. A `101` nobody asked for gets a 502, and a rule or intercept edit that changes the method closes the client connection after the response (#2018).
-
-- Proxy: a request preceded by a blank line is read by its real request-line, so a `HEAD` no longer stalls waiting for a body, and `https://gori.proxy` reached through the SOCKS5 or transparent listener shows the setup page instead of being dialled by name (#2018).
-
-- HTTP/2: a header block that decodes past 256 KiB (a few hundred bytes of HPACK can) is no longer turned into an HTTP/1.1 head for rules, intercept or extraction, and where gori re-encodes heads its stream is reset, trailers included, so an origin can no longer stall the proxy with such blocks. A peer that overruns flow control on a connection with a body rule has the connection closed instead of buffered (#2018).
-
-- Scope: the Sandbox, the scope gate, intercept and HTTP/2 extract rules judge a request under the origin gori actually dials and the connection's own scheme, so a target without a leading slash, an absolute target naming another authority or a spoofed `:scheme` can no longer pass an include or dodge an exclude. A url-level exclude also holds when the origin is spelled differently (`ACME.test`, `HTTP://`, `:80`, `u@`, or with a port the rule did not write) (#2018).
-
-- WebSocket: a hold can no longer be stalled by a flood of tiny messages queued behind it; it releases past 4096 queued messages and holds at most 256 per direction. A continuation frame with no message in progress is recorded as opcode 0 and forwarded byte-exact (#2018).
-
-- Repeater/Fuzzer: HTTP/2 sends decode every header block on the connection, so a later response no longer comes back with the wrong headers, and an HTTP/1.1 send's response head phase is bounded at three times the timeout, so an origin dripping `103`s can no longer hold a send for minutes. A response with a non-chunked `Transfer-Encoding` and a `Content-Length` is read by its length (#2018).
-
-- Fuzzer/Repeater: a project env value in a `§…§` template is sent as its own bytes, so a `§` or `¦` in it no longer adds a position or a chain step, and it can no longer supply the step that runs a local command. A value that cannot be placed without changing the template is refused with the reason (#2018).
-
-- MCP: `create_repeater`, `update_repeater` and `create_repeaters` ask the `exec` permission before storing a request whose chain runs a local command, and preparing a Fuzzer tab no longer runs an `exec:` step (#2018).
-
-- Fuzzer: a saved tab whose mode, match/filter regex or payload set this gori cannot read keeps those values and refuses to run until they are set again, instead of running a different sweep (#2018).
-
-- Discover: a redirect whose `Location` carries a space or control byte is no longer followed; it used to be percent-encoded and fetched (#2018).
-
-- MCP: `gori mcp --install-agy` now writes Antigravity's global `~/.gemini/config/mcp_config.json` (used by Antigravity CLI, App, and IDE) instead of the CLI app-data directory, sets `timeoutSeconds: 600`, and preserves existing `timeoutSeconds` and per-tool `tools` overrides on reinstall (#2017).
-
-- MCP: an opt-in usage log (Preferences › AI › **MCP server** › Usage log, or `"mcp": {"usage_log": true}` in `settings.json`; off by default) records each tool call's name, argument names, outcome, reply size and duration in `~/.gori/mcp-usage.jsonl`, never an argument value, a reply, a host or a project name, and `gori mcp --usage` prints the summary (`--since`, `--json`) (#2014, #2015).
-
-- Concurrent imports and project creation now reserve their destination slug, preserving saved data and workspace bindings when names collide (#2007).
-
-- Project export preserves existing backups when the manifest exceeds the 64 KiB limit reported by export and import. Standalone database exports skip neighboring tags, and project imports roll back if archived tags cannot be saved (#1994, #2002, #2006).
-
-- Project compression also removes bodies from saved interception originals and unfinished event streams when their respective request or response bodies are selected (#1990).
-
-- Database paths containing characters such as `+`, `#`, or `%` now open the intended project for reads, writes and backups. Archive exports beside a database protect its SQLite files, capture lock and status, including alternate file names (#1986, #2000).
-
-- MCP: `jwt_encode` accepts asymmetric private keys only as inline PEM, so a read-only client cannot use a host file as a signing oracle; HMAC and inline-key signing remain available.
-
-- Probe: the request-smuggling rule adds the 0.CL-by-`Expect: 100-continue` desync (plain and obfuscated) as a High timing lead, sent as a complete POST so a conformant server answers fast and only a front-end/back-end split hangs; still off by default and behind unsafe (#1945).
-
-- Import GraphQL introspection JSON (`data.__schema` or top-level `__schema`) into unsent POST templates, one per query or mutation, with bounded selections and typed variables, including nullable recursive and OneOf inputs. Import works from the TUI, CLI and MCP and reports skipped operations and subscriptions (#1948, #2031).
-
-- GraphQL upload previews find the multipart boundary among adjacent media type parameters (#1968)
-
-- CBOR shows the correct UTC second for fractional timestamps before 1970 and in the last second of year 9999 (#1954)
-
-- MCP: `list_issues` exports Markdown and SARIF reports, and `get_flow` exports curl, Python, fetch, Go, httpie and CSRF PoCs, with credential and body redaction and read-only access. Reports page whole issues within 64 KiB and mark shortened evidence separately (#1947).
-
-- SARIF issue exports use less memory when many findings link to large captured bodies (#1999)
-
-- Markdown and SARIF issue reports mask credential headers even in malformed HTTP evidence and flag truncated request and response bodies. `gori run issues --export` protects the source database and its sidecars from being overwritten (#1966, #1987, #1989, #1996)
-
-- JWT: find HS256/HS384/HS512 signing secrets offline with `gori run jwt --crack` or MCP `jwt_crack`, using inline candidates, files or saved wordlists and reporting the candidates tried. MCP `jwt_crack` and `cookie_crack` stop between candidates when cancelled (#1946).
-
-- MessagePack labels invalid timestamp nanoseconds and retains the original timestamp bytes (#1958)
-
-- MCP: `race_requests`, `timing_requests` and `minimize_repeater` take `background:true`, which returns a `job_id` at once so other calls are answered while the run goes on; `get_job` returns the call's usual result and `stop_job` cancels it (#1944).
-
-- TUI: an upstream proxy that does not answer is named once on the status row and in Notifications, with the setting that chose it, instead of only inside each failed flow's detail (#1944).
-
-- TUI: `/` on the tab bar of a tab with no filter says so and points at `^P` before the next letters reach the global keys, a function key says gori binds none instead of doing nothing, and Comparer `←` diffs the requests and `→` the responses instead of both toggling (#1944).
-
-- TUI: the Target → Params list has a `/` filter over parameter name, location and endpoint (#1944).
-
-- TUI: long choice lists, including the Evidence issue picker, respond to Page Up, Page Down, Home, and End (#1960)
-
-- TUI: OAST callbacks show when they arrived in the local time History uses, as a TIME column on a wide enough pane and in the detail, which printed UTC (#1944).
-- `gori run history`: `--since ID` tails newer flows oldest first and `--before-id ID` pages older ones, as MCP `list_history` does, so a script continues from the last row's id (#1944).
-
-- Notes: deleting a note through MCP or the CLI keeps the active note selected when it survives and selects its neighbour when it is removed. Opening Notes in the TUI restores the selected note for projects created through any surface. Mixed legacy entries, duplicate IDs and exhausted counters keep each note separately addressable (#1949, #1992, #2008).
-
-- `gori run notes <n>`, `update`, `append` and `delete` refuse, under `--json`, an `<n>` that is also the id of a note at another position, so a script passing the id `--json` prints no longer reads or changes a different note; without `--json` `<n>` is the list position as before, and `--id N` and `--position N` name one or the other on all four (#1944).
-
-- MCP: `gori mcp --install-*` writes `--tools=@recon` when no `--tools` is given, so a fresh install loads about a fifth of the full catalogue's tool schemas; `--tools='*'` installs every tool, and a hand-run `gori mcp` is unchanged, as is an existing entry until it is reinstalled. The printed `Command:` quotes glob and spaced arguments for copying into a shell (#1943, #1944).
-
-- History: "size" means request + response bytes everywhere. The TUI SIZE column shows the total that `size:` filters on and the CLI and MCP print, and `--sort=largest` (MCP `sort:"largest"`) ranks by it; `respsize:` still filters on the response alone (#1943).
-
-- History: cleaning up a deleted or moved view preserves a newer selection from another session (#1978)
-
-- CBOR identifies text strings with invalid UTF-8 chunks and preserves their bytes (#1959)
-
-- TUI: when a History filter fills its loaded page, marking all and the delete confirmation say the marks cover only the loaded rows (#1943).
-
-- Large projects: a `body:` search returns its first page in milliseconds instead of reading every match first, `path:` and `proto:grpc` scans run up to 40% faster, and the retention sweep removes the oldest flows a bounded chunk at a time, so capture and the TUI no longer freeze while a project over its `retention.max_flows` cap is trimmed (#1942).
-
-- Opening a project that holds more flows than `retention.max_flows` now says how many the sweep will delete as capture runs and how to keep them, in the TUI and on the stderr of `gori run capture`, `import`, `discover` and `fuzz --record-history` (#1943, #1944).
-
-- TUI: pasting a large wordlist into a Fuzzer payload set, or a large body into an Intercept held request, no longer freezes the app, and a filtered History re-runs its whole query less often under capture (#1942).
-
-- `gori run`: an invalid `~` regex in a query is an error, as its help and MCP say, and `--strict` refuses a term QL would drop (#1942).
-
-- Regex searches and rules (`body~`, `llm:`, Rewriter, Probe and Fuzzer patterns) no longer drop real matches on a busy machine: their 50 ms budget counts the CPU gori spends, not time spent waiting for a core (#1944).
-
-- `gori run`: a mistyped `probe`, `history` or `sitemap` verb is refused instead of searched, `fuzz -w -` reads stdin, every delete accepts `--yes`, and under `--json` a not-found, pre-send, usage, unreadable request file or `intercept` refusal prints the error object (an `intercept` refusal also goes to stderr in text mode) and `project delete`/`repeater delete` say `ok` (#1942, #1944).
-
-- `gori run cache-deception` refuses a missing flow id with `NOT_FOUND` under `--json` before sending any request (#1944).
-
-- A settings factory reset also clears unknown fields saved inside rule, saved-view and Decoder chain libraries (#1950).
-
-- Settings saves preserve unreadable files and retry failed backups before replacing a damaged file. Edits merge with repaired settings and preserve other windows’ independent preferences and hotkey bindings, including the decision to turn off update checks (#1957, #1988, #2011).
-
-- Open sessions detect replaced settings files even when size and modification time stay the same (#1977)
-
-- TUI: startup warnings show at once instead of behind the greeting and stay in Notifications: a fallback port, capture off, a project dir gori cannot write (no longer blamed on another window), a corrupt settings.json under `--db`, and flows a crash left incomplete. Other action messages no longer wait behind a companion bubble either (#1942).
-
-- Fuzzer: the TUI completion line counts errors as the CLI does, and a run where every request failed ends as `all N failed` instead of a green ✓ (#1942).
-
-- TUI: an import that duplicates an earlier one, or did not commit every flow, says so on the status row ahead of the path and keeps the warning in Notifications (#1942).
-
-- TUI exports save the note or Sequencer report selected when the destination dialog opened. Report and archive exports recheck the approved destination before writing, and MCP OpenAPI exports protect SQLite and capture sidecar paths (#2004, #2010).
-
-- Replacing a private TUI export keeps its existing file permissions throughout the write. TUI exports protect the open project database and its sidecars from being overwritten (#1965, #1997)
-
-- Repeater: stopping a send reads as stopped instead of a red `Closed stream` error, and a response gori cut short names the cause (its read budget, its 8 MiB capture cap, an idle origin) instead of a bare `(stopped)` or `(incomplete)`. A send still waiting for its response says it is sending, for how long and how to stop it, instead of "not sent yet" (#1942, #1943).
-
-- TUI: the Intercept queue hint calls `/` the catch condition it sets, not a filter, and held response rows show status before the path so it remains visible on narrow screens. Coming back to Decoder lands on INPUT instead of typing into the chain, and the footer under a sub-tab filter being typed shows the filter's keys instead of strip letters that now type. The Issues list marks a resolved issue `res`, not `done` (#1942, #1943).
-
-- Creating an issue in the CLI or MCP identifies its live links and reports that the operation froze no evidence copies (#1038).
-
-- Evidence: freezing an exchange an issue already holds with the same bytes writes no second copy; the TUI and `gori run evidence freeze` name the existing copy and MCP `freeze_evidence` returns it with `already_frozen: true`, now named in the tool description. A source whose bytes changed still freezes a new copy (#1942, #1944).
-
-- Text evidence keeps complete UTF-8 characters at the display size limit in reports, the CLI, and the TUI evidence viewer (#1956, #1984)
-
-- Frozen evidence details distinguish a display limit from a capture that was already truncated. Markdown issue reports identify each frozen copy by ID and show how to reopen it in the same project (#1038, #1974)
-
-- Extract rules: a rule that re-binds the same value on every response no longer makes another rule's `extract_miss` warning repeat on most captured flows (#1942).
-
-- Proxy: capture keeps up under load. A new connection is answered during a sustained burst instead of waiting seconds for it to end, the streams of one HTTP/2 connection no longer wait for each other's database write, and a chatty WebSocket no longer waits for each message's (#1942).
-
-- Fuzzer: recording a run to History (`--record-history`, MCP `record_history`) commits its flows in chunks instead of two writes per request, so a recording sweep uses about a third of the CPU it did; a recorded row prints once its chunk lands, on the CLI and in MCP `fuzz_results` (#1942).
-
-- CLI: `gori run` and `gori mcp` start with about 30% less work, because Probe's passive rules are compiled on the first scan instead of at every launch, and an HTTPS send with `-k` no longer loads the CA bundle (#1942).
-
-- CLI: a `gori run` whose output file fills the disk now says so in one line and exits 1, instead of printing a backtrace (#1942).
-
-- The Project description editor keeps your draft when another session changes the saved text. Leaving insert mode lets you discard the draft and load the latest description (#1995).
-
-- In Notes, issue notes, and the project description, Ctrl or Alt with Home or End jumps to the start or end of the document in READ mode. Holding Shift extends the selection to that edge (#1963).
-
-- TUI: Tab in project tag fields completes only a visible suggestion, including after a resize. The tag editor keeps your draft when another session changes the saved tags (#1951, #2001).
-
-- Creating a named project stops if its display name cannot be read or saved. Retrying after repair uses the original project directory (#2005).
-
-- Project deletion and pruning report filesystem failures and leave the default pin in place after an incomplete delete. Switching the default and deleting a project now share a lock so concurrent commands preserve the selected project (#1991, #1993).
-
-- Project lists and automatic project selection now distinguish activity within the same second and break exact ties by directory name (#1952, #1964).
-
-- TUI: typed input is no longer lost or changed behind your back. A Repeater or Fuzzer TARGET being edited takes Ctrl-A/E/U/W itself and returns to READ when you leave it, issue and rule forms ask once before `esc` or a click outside discards an edit, `esc` in Project settings cancels the edit instead of saving it, and a Rewriter stub keeps its line endings when it is opened and closed (#1938, #1941).
-
-- TUI: Project ENV keeps edits open after a failed save, preserves keys another session claims while editing, and keeps the saved key selected when the list changes (#1976, #1979, #1982)
-
-- TUI: selections in long text fields stay inside the field, including at wide characters (#1955)
-
-- TUI: double-click selects the word under the pointer on either half of a wide character and on the last visible glyph of an active text field. Scrolled-off fields no longer capture the click (#1981, #1985)
-
-- Text fields move and delete a Unicode prepend character and its following text as one grapheme (#1969)
-
-- TUI: Find counts every occurrence and highlights and scrolls to the original text even when lowercasing changes its length, centred on an unwrapped line, a new History filter puts the cursor on the newest match, Issues export writes the marked or filtered issues and says which, and the `Space` menu shows all its rows again after the terminal grows (#1938, #1941, #2009).
-
-- Issue reports close unfinished top-level note code fences so later sections stay visible (#1972)
-
-- TUI: leaving a filter discards unfinished IME composition and keeps the applied query (#1962)
-
-- Filter completion preserves literal quotes, backslashes, and closing parentheses in suggested values (#1967)
-
-- Fuzzer: the payload card shows all eight types and refuses a bound that is not a number until a second `esc` closes it unapplied, the CONFIG card follows its cursor on a short terminal, a refused run stays in Notifications, and Tab on an empty processor chain lists the converters, which `esc` closes without dropping the chain (#1938, #1941).
-
-- Palette: `Ctrl-P` finds actions by Burp Suite and Caido words such as `replay`, `send to intruder`, `findings`, `httpql` and `preferences` (#1938).
-
-- Param Miner: every probe now carries a unique cache-busting query parameter so mining a cacheable endpoint is neither served a stale cached response nor poisoned into a shared cache; on by default, opt out with `gori run mine --no-cachebuster`, MCP `cachebuster:false`, or the TUI mine config overlay checkbox (#1930).
-
-- Source maps: an opt-in step fetches the `.map` a JS response points at (or parses an inline `data:` one), recovers the endpoints hidden in its original sources, and feeds them into the existing JS endpoint listing — via `unpack_sourcemap` (MCP), `gori run sitemap js --unpack`, and the History "Unpack source map" action (#1932).
-
-- Probe: the request-smuggling detector adds CL.0 and the HTTP/2 downgrade classes H2.CL and H2.TE. HTTP/2 flows are now probed with the downgrade variants, and CL.0 rides the aggressive differential confirm. Off by default (#1931).
-
-- Probe: CSP findings now account for CSP3 script element and event handler directives and the combined restrictions of multiple enforcing policies (#1937).
-
-- Probe: passive checks detect credentials in cross-origin Referer headers, cleartext SAML bearer assertions, and more GitLab token formats. Accepted cross-site WebSockets carrying cookies appear as informational findings (#1939).
-
-- TUI: unsaved issue drafts require a save or an explicit discard, simultaneous edits to a note are preserved as separate notes, and closing a note with links requires confirmation (#1929).
-
-- Issue notes preserve drafts and peer edits across concurrent saves and deletions. Closing an untouched editor keeps the latest stored text (#1980)
-
-- TUI: project-wide search restores its results and selection after viewing a flow, blocks opening hidden results and ignores stale body matches while the index catches up. Project-name search supports caret movement and click-to-edit, and the Comparer and link pickers find older flows and keep the filter open when it has no matches (#1929, #1953).
-
-- Fuzzy search stays responsive for long multilingual names (#1970)
-
-- Project workspace bindings preserve trailing spaces in directory names (#1961)
-
-- Creating a project by its renamed display name reopens it, and an ambiguous name leaves all matches untouched. Creation reports settings and tag write failures on Windows too, including when only the description was saved (#1973, #1983, #1998, #2003).
-
-- TUI: the command palette keeps the selected result visible in short terminals. If the palette or Space menu no longer fits, resize to resume or press Esc to close it (#1928).
-
-- TUI: History Copy uses URLs for marked flows, and selecting more than two flows leaves the current comparison intact. Notifications and Activity report when a linked result is gone (#1927).
-
-- TUI: leaving a project asks before discarding temporary JWT, Cookie and Comparer work. Short config forms scroll to the selected field, hidden forms cannot start a run, and Retest keeps its run and close keys visible (#1925).
-
-- TUI: Find keeps its input visible in narrow terminals and lets you click to move the caret. History cancels delayed detail opens when you leave the list and explains how to search from Hex view (#1926).
-
-- Ordinary file pickers complete catalog entries to usable paths (#1975)
-
-- Fuzzer: agents can prepare a sub-tab with `create_fuzzer` while Send traffic is off, and scripts can use `gori run fuzz create`; the operator reviews and runs the saved request, payloads, processors and WebSocket script in the TUI (#1910).
-
-- LLM targets: QL `llm:true` finds LLM API calls and `llm:claude` narrows by model name, and the Fuzzer's body regex also matches a streamed reply as reassembled text, so a word split across SSE deltas is found. **Copy as… › LLM transcript** and `gori run show --format transcript` write a call as Markdown for a report (#1912)
-
-- Probe: `llm_prompt_injection` also flags an MCP `tools/list` result whose tool description hides itself from the user (#1912)
-
-- Probe: passive OAuth checks flag successful password grants and token responses without `Cache-Control: no-store` (#1936).
-
-- Fuzzer: a run whose only payload sets are null payloads needs no `§…§` position and sends the request as it stands N times (`--null=20`), to read a hit rate off a target whose answer varies (#1912)
-
-- Session bindings: an extract rule whose condition reads `header:` or `body:` fires on a Repeater send, a slot's refresh step and a macro step, not only on proxied traffic (#1912)
-
-- Docs: the **Test an AI target** playbook covers LLM and MCP targets end to end, including an MCP session carried by a slot's refresh steps; it is also an MCP prompt (#1912)
-
-- MCP: project binding replies include engagement guidance, capped at 2,000 characters with the full text in `project_info`; handshake instructions point agents to it before acting (#1911).
-
-- MCP: `--tools=@analysis` serves five capture readers, and `list_history` can select row metadata with `fields` while retaining provenance and pagination context (#1916).
-
-- Eval: run capture-analysis tasks with Codex as well as Claude Code, with shared grading and separate agent/model reports (#1914).
-
-- Repeater/Fuzzer: scripted WebSocket sends can opt into permessage-deflate with independent messages; transcripts and Fuzzer matching use bounded decoded replies, while explicitly shaped frames, including saved Repeater seeds, stay verbatim. CLI text transcripts retain received frames on decode errors (#1897)
-
-- History: a DNS-over-HTTPS body (`application/dns-message`) renders as JSON in the detail pane, `gori run show --format json` and MCP `get_flow` (#1899)
-
-- Proxy: with a Match & Replace body rule, a body extract rule or the response intercept on its host, a chunked `multipart/x-mixed-replace` stream reaches the client at once, and a chunked NDJSON, Connect or gRPC-Web stream that has not ended after 5 seconds is released instead of stalling. On HTTP/2 an NDJSON body that declares its length is rewritten, and a stream a rule skipped says so on the flow (#1899, #1901, #1902)
-
-- Proxy: `network.strip_extended_connect` keeps a browser's WebSockets off HTTP/2, so per-message intercept and Match & Replace apply to them (#1896, #1903)
-
-- Proxy: `network.strip_available_dictionary` removes a request's `Available-Dictionary` so the origin answers in a coding gori decodes, and a `dcb`/`dcz` body's decode note names the dictionary and the setting (#1898, #1904)
-
-- Proxy: an HTTP/2 body still gets its Match & Replace rule when its empty final DATA frame arrives while another stream's spill waits for the client to read it (#1906)
-
-- Proxy: an HTTP/1.1 flow keeps its request advisory, such as a Match & Replace body rule skipped on a compressed request, when the response adds one of its own (#1905, #1907)
-
-- Docs: transparent mode says to block UDP 443 so an HTTP/3 client falls back to TCP (#1899)
+## v0.10.0
+
+### New features
+
+- Repeater: Follow redirect sends a 3xx's next hop one press at a time, with `gori run send -L` / `--max-redirs` and MCP `send_request{follow_redirects}`; no cookies, credentials or scope waiver cross to another origin (#2038, #2040)
+- Repeater: Change request method and Convert body to JSON, form-urlencoded, multipart or XML as one undoable edit, also as `gori run send --change-method` / `--body-as` and MCP `send_request{change_method, body_as}` (#2041)
+- GraphQL: import an introspection schema as one unsent request template per query and mutation, from the TUI, CLI and MCP (#1948, #2031)
+- JWT: find HS256/384/512 signing secrets offline with `gori run jwt --crack` or MCP `jwt_crack` (#1946)
+- Source maps: unpack the `.map` a JS response points at and list the endpoints hidden in its original sources (History action, `gori run sitemap js --unpack`, MCP `unpack_sourcemap`) (#1932)
+- LLM targets: QL `llm:` finds LLM API calls, the Fuzzer matches a streamed reply as reassembled text, **Copy as… › LLM transcript** writes a call as Markdown, and the **Test an AI target** playbook covers LLM and MCP targets (#1912)
+- Probe: request smuggling adds CL.0, H2.CL, H2.TE and the 0.CL `Expect: 100-continue` desync, still off by default (#1931, #1945)
+- Probe: passive checks for OAuth password grants and token responses without `no-store`, credentials in a cross-origin Referer, cleartext SAML assertions, cross-site WebSockets carrying cookies, CSP3 script directives, and an MCP tool description that hides from the user (#1912, #1936, #1937, #1939)
+- Fuzzer: a null-payload run repeats the request as it stands (`--null=20`), and an agent or script prepares a tab (`create_fuzzer`, `gori run fuzz create`) for the operator to review and run (#1910, #1912)
+- Param Miner: every probe carries a cache-busting parameter, so a shared cache is neither read nor poisoned; `--no-cachebuster` opts out (#1930)
+- WebSocket: scripted Repeater and Fuzzer sends can opt into permessage-deflate (#1897)
+- Intercept: a held request opens in the Repeater without being forwarded, and a response edited at Intercept is marked EDIT in History with the origin's response kept (#2026)
+- Proxy: `network.strip_extended_connect` keeps a browser's WebSockets off HTTP/2 and `network.strip_available_dictionary` keeps bodies in a coding gori decodes, so intercept and Match & Replace apply (#1896, #1898, #1903, #1904)
+- Session bindings: an extract rule with a `header:` or `body:` condition also fires on Repeater sends, slot refresh steps and macro steps (#1912)
+- History: DNS-over-HTTPS bodies render as JSON, and `gori run history --since` / `--before-id` page by flow id (#1899, #1944)
+- TUI: a `/` filter on Target → Params, OAST callback times in local time, and `^P` finds actions by Burp Suite and Caido words such as `send to intruder` (#1938, #1944)
+- MCP: `gori mcp --workspace DIR` serves the project bound to any directory, creating it on first use (#2039)
+- MCP: Preferences › AI has a checkbox per workbench tab, and an opt-in usage log that `gori mcp --usage` summarizes without recording argument values (#2014, #2015, #2030, #2031)
+- MCP: `race_requests`, `timing_requests` and `minimize_repeater` run as background jobs, `list_issues` exports Markdown and SARIF reports, and `get_flow` exports curl, Python, fetch, Go, httpie and CSRF PoCs (#1944, #1947)
+- MCP: a `--tools=@analysis` profile, `list_history{fields}`, engagement guidance on project binding, flow and issue counts in `list_projects`, and `sample_flow_id` in `list_sitemap` (#1911, #1916, #2021, #2022)
+
+### Changes
+
+- MCP: `gori mcp --install-*` writes `--tools=@recon` unless `--tools` is given (`--tools='*'` installs every tool), and `--install-agy` writes Antigravity's global config (#1943, #1944, #2017)
+- MCP: `jwt_encode` takes an asymmetric private key only as inline PEM, storing a request whose chain runs a local command asks the `exec` permission, and `list_history{count_only}` refuses a query with a dropped term unless `strict:false` (#2018, #2019)
+- History: "size" means request + response bytes in the TUI, CLI, MCP and `size:`; `respsize:` still filters on the response alone (#1943)
+- Proxy: a response a browser frames shorter than gori did is framed the browser's way and the connection closes behind it, and a `101` nobody asked for gets a 502 (#2018)
+- Scope: the Sandbox, scope gate and intercept judge a request by the origin gori actually dials, so a spoofed target or `:scheme` cannot pass an include or dodge an exclude (#2018)
+- `gori run`: an invalid `~` regex or a mistyped `probe`, `history` or `sitemap` verb is an error, `--strict` refuses a term QL would drop, every delete accepts `--yes`, and a refusal under `--json` prints the error object (#1942, #1944)
+- `gori run notes`: `--id N` and `--position N` name a note either way, and under `--json` an ambiguous `<n>` is refused (#1944)
+- Evidence: freezing an exchange an issue already holds with the same bytes writes no second copy (#1942, #1944)
+- Performance: a `body:` search returns its first page in milliseconds, capture keeps up under bursts, retention trims without freezing the TUI, a recorded fuzz run uses about a third of the CPU, and `gori run` / `gori mcp` start with about 30% less work (#1942)
+
+### Fixes
+
+- Engine audit: oversized HTTP/2 header blocks, WebSocket hold floods, slow-drip response heads, wrong headers on reused HTTP/2 sends, and project env values that could add `§…§` positions or chain steps (#2018)
+- Crash and freeze sweep: very long grapheme clusters, non-UTF-8 editor buffers, damaged project archives, slow TLS handshakes, large HTTP/2 reset codes and numbers past Int64 no longer freeze or crash gori (#2029)
+- Proxy: streamed responses (`multipart/x-mixed-replace`, NDJSON, Connect, gRPC-Web) are no longer stalled by a body rule or the response intercept, and HTTP/2 bodies keep their Match & Replace rule (#1899, #1901, #1902, #1905–#1907)
+- TUI: editing cards, forms and Preferences ask before discarding unsaved edits, batch actions ask before acting on marks hidden by a filter, and quitting asks before forwarding held Intercept traffic (#1925, #1929, #1938, #1941, #2026–#2028)
+- TUI: a paste can no longer trigger destructive keys, a tab's own key no longer falls through to stop capture or hold all traffic, and a verb run under follow acts on the row it was opened over (#2026, #2027)
+- TUI: IME composition, combined characters, wide-character selection and the terminal cursor behave in fields, dialogs and filters (#1955, #1962, #1969, #1981, #1985, #2028, #2035–#2037)
+- TUI: 80-column and short terminals keep run keys, status chips, Space menu rows and the palette selection on screen (#1926, #1928, #2026, #2027)
+- Fuzzer: changing Mode or settings mid-run no longer changes that run, a run where every request failed ends as `all N failed`, and a saved tab this gori cannot read refuses to run instead of running a different sweep (#1942, #2018, #2026)
+- Repeater: a stopped or cut-short send names its cause, and a send still waiting says so (#1942, #1943)
+- Regex searches and rules no longer drop real matches on a busy machine (#1944)
+- QL: `ql_explain` and empty states report dropped terms and stray field values accurately (#2020, #2024)
+- Projects and settings: concurrent sessions, imports, exports and deletes keep each other's data, exports cannot overwrite the open database, and settings saves survive damaged files (#1949–#2011)
+- Issues and evidence: reports mask credentials in malformed evidence, flag truncated bodies, identify frozen copies, and keep complete UTF-8 characters at the size limit (#1038, #1956, #1966, #1972, #1974, #1984, #1987, #1989, #1996, #1999)
+- Decoded views: CBOR and MessagePack edge cases and GraphQL upload previews (#1954, #1958, #1959, #1968)
 
 ## v0.9.4
 
