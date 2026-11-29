@@ -343,6 +343,32 @@ describe Gori::Tui::Screen do
     s2.desired_cursor.should eq({9, 0})
   end
 
+  it "reserves a cursor cell when IME composition is wider than the field" do
+    backend = MemoryBackend.new(8, 1)
+    screen = Screen.new(backend)
+    screen.cell(6, 0, '│', Theme.border)
+
+    screen.input_line(1, 0, "abc", 3, "가나다라마", Theme.text, width: 5)
+
+    backend.grid[0][3].should eq('…')
+    screen.desired_cursor.should eq({4, 0})
+    backend.bg_at(4, 0).should eq(Theme.accent)
+    backend.grid[0][6].should eq('│')
+  end
+
+  it "leaves the committed suffix intact beside an IME caret" do
+    backend = MemoryBackend.new(10, 1)
+    screen = Screen.new(backend)
+
+    screen.input_line(0, 0, "a한b", 1, "나", Theme.text)
+
+    screen.desired_cursor.should eq({3, 0})
+    backend.bg_at(3, 0).should eq(Theme.accent)
+    backend.cluster_grid[0][4].should eq("한")
+    backend.cont_grid[0][5].should be_true
+    backend.grid[0][6].should eq('b')
+  end
+
   it "text draws a named tab badge in ASCII and mixed paths" do
     b1 = MemoryBackend.new(10, 1)
     Screen.new(b1).text(0, 0, "a\tb", Theme.text)

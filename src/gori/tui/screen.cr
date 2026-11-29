@@ -730,7 +730,8 @@ module Gori::Tui
       # Some callers move by codepoint. Split the rendered text only at a cluster
       # boundary so neither the block caret nor the IME preedit breaks up a glyph.
       cx = Screen.cluster_start(value, cx.clamp(0, value.size))
-      right = x + (width || (@width - x))
+      right = {x + (width || (@width - x)), @width}.min
+      composing = !preedit.empty?
       # Everything below indexes the visible slice; `colors` and `sel` index the whole value,
       # so they are shifted by `start` where they are read. `value[0..]` is `value` itself.
       start = if prev = prev_start
@@ -744,20 +745,23 @@ module Gori::Tui
       suffix = value[cx..]
       px = x
       px = styled_run(px, y, prefix, start, colors, fg, bg, right) unless prefix.empty?
-      px = text(px, y, preedit, fg, bg, attr: Attribute::Underline, width: {right - px, 0}.max) unless preedit.empty?
+      # Composition gets its own caret cell before the committed suffix. Measure
+      # from the end of the painted preview, including when it was clipped.
+      caret_x = px
+      if composing
+        caret_x = text(px, y, preedit, fg, bg, attr: Attribute::Underline, width: {right - px - 1, 0}.max)
+        px = caret_x + 1
+      end
       styled_run(px, y, suffix, start + cx, colors, fg, bg, right) unless suffix.empty?
       # Only meaningful with no preedit in flight: composing text shifts every column right
       # of the caret, and a band measured against `value` would sit under the wrong glyphs.
-      if sel && preedit.empty?
+      if sel && !composing
         band_bg, band_fg = Screen.selection_band(bg)
         char_span_bg(x, y, value, (sel[0] - start).clamp(0, value.size),
           (sel[1] - start).clamp(0, value.size), band_bg, width: right - x, fg: band_fg)
       end
-      # Block caret sits just after prefix+preedit, over the suffix's first cell
-      # (or a space). The terminal's own IME UI anchors at the hardware cursor.
-      # `draw_width` uses the same columns as `column_for` for click-to-caret mapping.
-      caret_x = x + Screen.draw_width(prefix) + Screen.draw_width(preedit)
-      caret_ch = preedit.empty? ? Screen.caret_glyph(value, cx) : ' '
+      # The terminal's IME UI anchors at the hardware cursor.
+      caret_ch = composing ? ' ' : Screen.caret_glyph(value, cx)
       if caret_x < right
         # A wide caret glyph CLAIMS caret_x + 1 as a continuation cell during its own
         # write, so one landing on the field's last column would cross the right edge onto
@@ -774,16 +778,14 @@ module Gori::Tui
     # First visible character index of an `input_line` field `width` columns wide: 0 until
     # the caret (plus any preedit, plus the caret cell itself) would overflow, then far enough
     # right to keep it on screen. Walks by COLUMN width so a CJK value scrolls by columns —
-    # specifically `draw_width`, the measure `input_line` places the caret with: under
-    # display_width a zero-width char cost 0 here but >=1 there, so the window under-counted
-    # and let the caret run off the right edge. It steps `start` back one grapheme at a
-    # time, keeping the result a character index into `value`. Idempotent: a value already
-    # windowed by it fits, so it answers 0 for that slice.
+    # specifically `draw_width`, the same grapheme measure as the field's renderer.
+    # A zero-width char can have a visible badge in the field. The window steps
+    # `start` back one grapheme at a time and returns a character index into `value`.
+    # A value already windowed by it fits, so it answers 0 for that slice.
     def self.input_start(value : String, cx : Int32, preedit : String, width : Int32) : Int32
       c = cluster_start(value, cx.clamp(0, value.size))
-      used = draw_width(value[0, c]) + draw_width(preedit) + 1
-      return 0 if used <= width
-      used = draw_width(preedit) + 1 # the caret cell always stays visible
+      used = draw_width(preedit) + 1 # reserve a caret cell
+      return 0 if draw_width(value[0, c]) + used <= width
       start = c
       # Whole clusters, so the window never opens on a combining mark or a ZWJ tail.
       while start > 0

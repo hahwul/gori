@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- TUI: single-line fields keep the cursor and nearby committed text visible during IME composition. A click that clears composition waits for the updated field before moving the caret.
+
 - TUI: dialogs own the terminal cursor, including when a resize leaves too little room for their fields. The replace confirmation keeps its frame above the find row on short terminals (#2036).
 
 - TUI: highlighted filters and text carets keep combined characters intact. Narrow status prompts leave room for the input, and shrinking below the minimum size hides the cursor until the workbench fits again (#2035).

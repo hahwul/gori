@@ -42,6 +42,23 @@ describe Gori::Tui::TextField do
     backend.contains?("ab\uD55C").should be_true
   end
 
+  it "waits for a fresh frame before mapping a click that cancels IME composition" do
+    field = TextField.new("abc def")
+    field.move(-6)
+    field.set_preedit("한글")
+    screen = Screen.new(MemoryBackend.new(20, 1))
+    field.render(screen, 0, 0, 18, true, Theme.text, Theme.bg)
+
+    field.set_preedit("") # The runner cancels composition before dispatching the click.
+    field.click_to_cursor(3, 0).should be_true
+    field.caret.should eq(1)
+    field.select_word_at(3, 0).should be_false
+
+    field.render(screen, 0, 0, 18, true, Theme.text, Theme.bg)
+    field.click_to_cursor(3, 0).should be_true
+    field.caret.should eq(3)
+  end
+
   it "scrolls horizontally to keep the caret visible" do
     # The import card's field is at most 64 columns; an absolute path easily exceeds it.
     # Rendering always started at index 0, so past the width the tail, the caret and the
