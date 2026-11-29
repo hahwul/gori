@@ -64,14 +64,13 @@ module Gori
     # The spellings `Judged` describes, or nil when `url` has no authority.
     def self.judged(url : String) : Judged?
       folded = resolve(url, fold: true) || return nil
-      literal = resolve(url, fold: false).not_nil!
+      literal = resolve(url, fold: false) || return nil
       hash = fragment_in_path?(url)
       folded_kept = hash ? resolve(url, fold: true, keep_fragment: true).try(&.url) : nil
       literal_kept = hash ? resolve(url, fold: false, keep_fragment: true).try(&.url) : nil
       decoded = decoded_kept = nil
       exposes = false
-      if url.includes?('%')
-        d = resolve(url, fold: true, decode: true).not_nil!
+      if url.includes?('%') && (d = resolve(url, fold: true, decode: true))
         decoded = d.url
         exposes = d.dots > folded.dots
         decoded_kept = resolve(url, fold: true, keep_fragment: true, decode: true).try(&.url) if hash

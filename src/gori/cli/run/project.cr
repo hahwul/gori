@@ -1117,13 +1117,8 @@ module Gori
         if unknown = rule.keys.find { |k| !k.in?(SCOPE_RULE_KEYS) }
           return "unknown key #{unknown.inspect}"
         end
-        if (id = rule["id"]?) && id.as_i64?.nil?
-          return "id must be an integer (it is read-only and ignored)"
-        end
-        {"kind", "type", "pattern"}.each do |key|
-          if (v = rule[key]?) && v.as_s?.nil?
-            return "#{key} must be a string"
-          end
+        if err = scope_doc_rule_type_error(rule)
+          return err
         end
         kind = rule["kind"]?.try(&.as_s) || "include"
         type = rule["type"]?.try(&.as_s) || "host"
@@ -1132,6 +1127,14 @@ module Gori
         return "invalid kind #{kind.inspect} (include or exclude)" unless kind.in?(Scope::KINDS)
         return "invalid type #{type.inspect} (host, string or regex)" unless type.in?(Scope::TYPES)
         Scope.validation_error(type, pattern) || {kind, type, pattern}
+      end
+
+      # Why a field a rule entry carries has the wrong JSON type, or nil.
+      private def self.scope_doc_rule_type_error(rule : Hash(String, JSON::Any)) : String?
+        if (id = rule["id"]?) && id.as_i64?.nil?
+          return "id must be an integer (it is read-only and ignored)"
+        end
+        {"kind", "type", "pattern"}.find { |key| (v = rule[key]?) && v.as_s?.nil? }.try { |key| "#{key} must be a string" }
       end
 
       # `gori run project scope sync`: make the scope exactly a document's, in one transaction.

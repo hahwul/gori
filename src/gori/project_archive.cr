@@ -816,13 +816,17 @@ module Gori
         Env.parse_vars_json(raw).count { |(_, value)| exec_text?(value) }
       end || 0
       reset_grpc_descriptors = !setting(conn, Protobuf::Schemas::SETTING_KEY).try(&.strip.presence).nil?
-      reset_bypass_hosts = json?(setting(conn, BYPASS_SETTING_KEY)).try(&.as_a?).try(&.size) || 0
       Inventory.new(flows, slots, env_vars, upstream_credentials,
         disabled_pipe_rules, disabled_exec_probe_rules, disabled_body_file_stubs,
         reset_network_settings, reset_host_overrides, reset_global_overrides,
         disabled_auto_refresh_slots, reset_probe_mode,
         exec_repeaters, exec_fuzz_templates, exec_decoder_tabs, exec_env_vars,
-        local_file_paths(conn, tables), reset_grpc_descriptors, reset_bypass_hosts)
+        local_file_paths(conn, tables), reset_grpc_descriptors, bypass_host_count(conn))
+    end
+
+    # How many Sandbox bypass entries the archive carries (`sanitize_import_database` drops them).
+    private def self.bypass_host_count(conn : DB::Connection) : Int32
+      json?(setting(conn, BYPASS_SETTING_KEY)).try(&.as_a?).try(&.size) || 0
     end
 
     # Every stored path a tab opens when run: a Fuzzer payload set of kind `file`

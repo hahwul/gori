@@ -348,16 +348,19 @@ module Gori
       unless body.matches?(/\A[A-Za-z0-9\p{L}](?:[A-Za-z0-9\p{L}-]*[A-Za-z0-9\p{L}])?(?:\.[A-Za-z0-9\p{L}](?:[A-Za-z0-9\p{L}-]*[A-Za-z0-9\p{L}])?)*\.?\z/)
         return "#{p.inspect}: a host name and an optional :port only (no scheme, path or address brackets)"
       end
-      if name.starts_with?("*.")
-        labels = HostPattern.normalize(body).split('.')
-        return "#{p.inspect}: *. needs a domain of two labels or more" if labels.size < 2
-        domain = labels.join('.')
-        if labels.size == 2 && labels[1].size == 2 && labels[0].in?(BYPASS_SHARED_SECOND_LEVEL)
-          return "#{p.inspect}: #{domain} is a registry suffix that other people's domains sit under; list exact hosts"
-        end
-        if BYPASS_SHARED_HOSTING.any? { |h| domain == h || domain.ends_with?(".#{h}") }
-          return "#{p.inspect}: #{domain} is shared hosting whose subdomains are other people's sites; list exact hosts"
-        end
+      name.starts_with?("*.") ? bypass_suffix_error(p, body) : nil
+    end
+
+    # Why `*.domain` is too wide a bypass entry (`bypass_pattern_error`), or nil.
+    private def self.bypass_suffix_error(entry : String, domain : String) : String?
+      labels = HostPattern.normalize(domain).split('.')
+      return "#{entry.inspect}: *. needs a domain of two labels or more" if labels.size < 2
+      d = labels.join('.')
+      if labels.size == 2 && labels[1].size == 2 && labels[0].in?(BYPASS_SHARED_SECOND_LEVEL)
+        return "#{entry.inspect}: #{d} is a registry suffix that other people's domains sit under; list exact hosts"
+      end
+      if BYPASS_SHARED_HOSTING.any? { |h| d == h || d.ends_with?(".#{h}") }
+        return "#{entry.inspect}: #{d} is shared hosting whose subdomains are other people's sites; list exact hosts"
       end
       nil
     end
@@ -675,19 +678,23 @@ module Gori
         port ||= spellings.first?.try { |u| Url.authority_span(u).try { |span| Url.effective_port(u, span) } }
         judged = spellings.map { |u| ScopeUrl.judged(u) || ScopeUrl::Judged.new(u, u, u, nil, nil, nil, nil, false) }
         return true if judged.any? { |j| j.all.any? { |u| exclude_match_unlocked(u, host, url_down_unlocked(u), bare) } }
-        admitted = ->(urls : Array(String)) do
+        !include_admits_unlocked?(spellings, judged, host, bare, port)
+      end
+    end
+
+    # The include half of `sandbox_blocks_request?` (callers hold @mutex): every group of
+    # spellings that must be admitted has a member an include admits.
+    private def include_admits_unlocked?(spellings : Array(String), judged : Array(ScopeUrl::Judged),
+                                         host : String, bare : String, port : Int32?) : Bool
+      groups = [spellings, judged.flat_map { |j| [j.folded, j.literal] }]
+      groups << judged.flat_map { |j| [j.folded_kept, j.literal_kept].compact }
+      if judged.any?(&.decoded_exposes_dots)
+        groups << judged.compact_map(&.decoded)
+        groups << judged.compact_map(&.decoded_kept)
+      end
+      groups.all? do |urls|
+        urls.empty? && !urls.same?(spellings) ||
           urls.any? { |u| d = url_down_unlocked(u); @includes.any?(&.gate_admits?(u, host, d, bare, port)) }
-        end
-        return true unless admitted.call(spellings)
-        return true unless admitted.call(judged.flat_map { |j| [j.folded, j.literal] })
-        kept = judged.flat_map { |j| [j.folded_kept, j.literal_kept].compact }
-        return true unless kept.empty? || admitted.call(kept)
-        if judged.any?(&.decoded_exposes_dots)
-          return true unless admitted.call(judged.compact_map(&.decoded))
-          decoded_kept = judged.compact_map(&.decoded_kept)
-          return true unless decoded_kept.empty? || admitted.call(decoded_kept)
-        end
-        false
       end
     end
 
