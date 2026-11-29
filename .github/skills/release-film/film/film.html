@@ -1,0 +1,87 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>gori release film</title>
+<!-- The page render.js opens. It carries only the look; engine.js builds the words and the
+     timeline from the storyboard render.js serves at /storyboard.js. Fonts, the knot and the
+     wallpaper are the landing page's own files, served from docs/static. -->
+<style>
+@font-face { font-family: "Charis SIL"; src: url("/docs/static/fonts/charis-sil-400.woff2") format("woff2"); font-weight: 400; font-style: normal; }
+@font-face { font-family: "Charis SIL"; src: url("/docs/static/fonts/charis-sil-italic.woff2") format("woff2"); font-weight: 400; font-style: italic; }
+@font-face { font-family: "DotGothic16"; src: url("/docs/static/fonts/dotgothic16-latin.woff2") format("woff2"); font-weight: 400; font-style: normal; }
+:root {
+  /* the landing page's four inks (--art-0..3 in docs/static/css/style.css) and its type */
+  --art-0: #080a11; --art-1: #3a3d58; --art-2: #c8a860; --art-3: #f6f5f1;
+  --muted: #8d90a2; --line: rgba(246,245,241,.24);
+  --gild: linear-gradient(120deg, #f4e6b8 0%, #e6cf92 38%, #c8a860 72%, #e9d49c 100%);
+  --serif: "Charis SIL", Georgia, serif; --pixel: "DotGothic16", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--art-0); overflow: hidden; }
+#frame { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; overflow: hidden; background: var(--art-0); color: var(--art-3); }
+#frame > * { position: absolute; }
+canvas { left: 0; top: 0; width: 1920px; height: 1080px; image-rendering: pixelated; }
+
+/* the screen: a fixed window on the field's 4px grid; the terminal moves inside it */
+#screen { left: 208px; top: 160px; width: 1504px; height: 760px; overflow: hidden; background: #0a0a0b; outline: 1px solid var(--line); display: none; }
+#cam { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+#cam img { position: absolute; left: 0; top: 0; visibility: hidden; }
+.hl { position: absolute; background: rgba(200,168,96,.17); box-shadow: 0 0 0 1.5px var(--art-2); visibility: hidden; }
+
+/* chapters: the landing's centred words */
+#words { left: 0; top: 0; width: 1920px; height: 1080px; }
+.ch { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; visibility: hidden; }
+.k { margin: 0 0 30px; font-family: var(--pixel); font-size: 25px; letter-spacing: .22em; text-transform: uppercase; color: var(--art-2); white-space: pre; min-height: 31px; }
+h1, h2 { margin: 0; font-family: var(--serif); font-weight: 400; letter-spacing: -0.01em; line-height: 1.04; color: var(--art-3); }
+h1 { font-size: 138px; }
+h2 { font-size: 112px; }
+.ln { display: block; overflow: hidden; padding: 0 .12em .2em; margin-bottom: -.2em; }
+.li { display: block; }
+.ch em { font-style: italic; background: var(--gild); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; padding-right: .06em; }
+.word { margin: 392px 0 18px; font-family: var(--pixel); font-size: 60px; letter-spacing: .06em; white-space: pre; min-height: 72px; }
+.ch .k.under { margin: 0; }
+
+/* the Also list, set like the landing's tab list */
+#also .list { font-family: var(--pixel); text-align: left; width: 1240px; }
+#also .row { display: flex; align-items: baseline; height: 78px; white-space: pre; }
+#also .row i { width: 58px; font-style: normal; font-size: 40px; color: var(--art-2); }
+#also .row b { width: 470px; font-weight: 400; font-size: 40px; color: var(--art-3); }
+#also .row span { font-size: 27px; color: var(--muted); }
+
+/* the install line */
+.install { margin-top: 44px; padding: 18px 26px; border: 1px solid var(--line); background: rgba(8,10,17,.84); font-family: var(--pixel); font-size: 27px; white-space: pre; }
+.install::before { content: "$ "; color: var(--art-2); }
+.site { margin-top: 26px; font-family: var(--pixel); font-size: 22px; letter-spacing: .14em; color: var(--muted); white-space: pre; min-height: 28px; }
+
+/* persistent furniture: lockup, chapter label, rail, caption, keys */
+#lockup { left: 48px; top: 40px; height: 48px; display: flex; align-items: center; gap: 14px; }
+#lockup img { width: 46px; height: 46px; }
+#lockup em { font-family: var(--serif); font-size: 33px; font-style: italic; padding-right: .1em; background: var(--gild); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
+#where { left: 0; width: 1920px; top: 96px; margin: 0; text-align: center; }
+#rail { right: 34px; top: 0; height: 1080px; display: flex; flex-direction: column; justify-content: center; gap: 19px; align-items: flex-end;
+  font-family: var(--pixel); font-size: 15px; letter-spacing: .12em; text-transform: uppercase; color: #6a6d7e; }
+#rail span { display: flex; align-items: center; gap: 12px; }
+#rail span::after { content: ""; width: 12px; height: 1px; background: currentColor; }
+#rail span.on { color: var(--art-2); }
+#rail span.on::after { width: 26px; }
+#caps, #keys { left: 0; top: 0; width: 1920px; height: 1080px; }
+.cap, .keys { position: absolute; }
+.cap { left: 208px; top: 956px; margin: 0; font-family: var(--pixel); font-size: 32px; color: var(--art-3); white-space: pre; }
+.keys { right: 208px; top: 948px; display: flex; gap: 12px; align-items: center; font-family: var(--pixel); font-size: 27px; visibility: hidden; }
+.key { padding: 7px 15px 8px; border: 1px solid rgba(246,245,241,.5); letter-spacing: .06em; opacity: 0; }
+.typed { min-width: 20px; padding: 7px 4px 8px; color: var(--art-2); white-space: pre; }
+</style>
+
+<div id="frame">
+  <canvas id="field" width="480" height="270"></canvas>
+  <div id="screen"><div id="cam"></div></div>
+  <canvas id="veil" width="480" height="270"></canvas>
+  <div id="words"></div>
+  <div id="lockup"><img src="/docs/static/images/gori.svg" alt=""><em>gori</em></div>
+  <p class="k" id="where"></p>
+  <div id="rail"></div>
+  <div id="caps"></div>
+  <div id="keys"></div>
+</div>
+
+<script src="/storyboard.js"></script>
+<script src="engine.js"></script>
