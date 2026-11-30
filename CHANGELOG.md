@@ -8,6 +8,7 @@
 - Sandbox: a pinned regex include reads the host in lowercase, a regex exclude compares case-insensitively like a string one, a default port written in a rule's origin means that port, and an exclude wins over a bypass entry, which `scope sync` now refuses beside it (#2044)
 - Sandbox: a request refused for its `Host` header names that header in the 403 body and the blocked flow, not the in-scope URL it rode on (#2044)
 - `gori run project scope sync` leaves a section the document leaves out as it is, and a scope generation in `scope --format json` and `scope sync` lets a host wait for a capture's `applied_generation` (ready file, `.capture.status`) instead of sleeping (#2044)
+- `gori run` refuses duplicate `--project` and `--db` options regardless of flag order and preserves other option values that look like a target flag (#2048)
 - History: an IPv4 host scope rule finds every spelling of its address in the History lens, as the live gate already did (#2044)
 - `gori run capture` stops as on SIGTERM, removing its status and ready files, when its STDOUT reader goes away (exit `141`) and, with the new `--parent-pid` or `--exit-on-stdin-close`, when the host that started it is gone (exit `4`); a capture stopped with a full STDOUT now exits (#2045)
 

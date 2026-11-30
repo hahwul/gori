@@ -466,7 +466,7 @@ module Gori
           p.on("-o PATH", "--output=PATH", "Write the archive to PATH") { |v| output = v }
           p.on("--force", "Replace an existing destination file") { force = true }
           # The flag every other `gori run` command names its project with; same as <name>.
-          p.on("--project=NAME", "Project to export (same as <name>)") { |v| project_flag = v }
+          p.on("--project=NAME", "Project to export (same as <name>)") { |v| project_flag = once(project_flag, v, "--project") }
           format_flag(p, [:text, :json], "Output: text (default) | json") { |f| format = f }
         end
         if flag = project_flag

@@ -48,8 +48,8 @@ module Gori
                      "The cache is what every later flow on this target renders through — nothing\n" \
                      "re-fetches on its own.\n\n" \
                      "URL is the target origin: https://api.test:443 (the path is ignored)."
-          p.on("--project=NAME", "Project to use (#{DEFAULT_PROJECT_HELP})") { |v| project_name = v }
-          p.on("--db=PATH", "Explicit SQLite db file") { |v| db_path = v }
+          p.on("--project=NAME", "Project to use (#{DEFAULT_PROJECT_HELP})") { |v| project_name = once(project_name, v, "--project") }
+          p.on("--db=PATH", "Explicit SQLite db file") { |v| db_path = once(db_path, v, "--db") }
           p.on("--allow-unscoped", "Send even when the target is outside the project scope") { allow_unscoped = true }
           p.on("-k", "--insecure-upstream", "Do not verify the upstream TLS certificate") { insecure = true }
           p.on("--timeout=SECONDS", "Per-operation timeout (default: the project's io timeout)") do |v|
@@ -241,8 +241,8 @@ module Gori
                      "prints (scheme://host:port). Nothing else is touched — a descriptor-set FILE\n" \
                      "is unloaded by clearing the path in Project settings."
           yes_flag(p)
-          p.on("--project=NAME", "Project to use (#{DEFAULT_PROJECT_HELP})") { |v| project_name = v }
-          p.on("--db=PATH", "Explicit SQLite db file") { |v| db_path = v }
+          p.on("--project=NAME", "Project to use (#{DEFAULT_PROJECT_HELP})") { |v| project_name = once(project_name, v, "--project") }
+          p.on("--db=PATH", "Explicit SQLite db file") { |v| db_path = once(db_path, v, "--db") }
           p.on("--all", "Forget every cached reflection target") { all = true }
           format_flag(p, [:text, :json], %(Output: text (default) | json — {"ok":true,"deleted":true,"target":…} ) +
                                          %((--all: "count":N), or the NOT_FOUND / PROJECT_BUSY failure object)) { |f| format = f }

@@ -197,8 +197,8 @@ module Gori
           # The project's data into a GLOBAL list is an explicit act: it needs a named project, and
           # the sensitive opt-in is the same one `fuzz` and `mine` ask for.
           payload_from_flags(p, "gori run wordlist save", payload_from, "Save") { |spec| pf_specs << spec }
-          p.on("--project=NAME", "Project --payload-from reads") { |v| project_name = v }
-          p.on("--db=PATH", "Explicit SQLite db file --payload-from reads") { |v| db_path = v }
+          p.on("--project=NAME", "Project --payload-from reads") { |v| project_name = once(project_name, v, "--project") }
+          p.on("--db=PATH", "Explicit SQLite db file --payload-from reads") { |v| db_path = once(db_path, v, "--db") }
           format_flag(p, [:text, :json], "Output: text (default) | json") { |f| format = f }
         end
         name = positional.first? || abort "gori run wordlist save: expected a wordlist name"

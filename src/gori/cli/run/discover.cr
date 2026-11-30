@@ -40,8 +40,8 @@ module Gori
         leftover = parse_args(args, "gori run discover") do |p|
           p.banner = "Usage: gori run discover --target URL [options]"
           p.on("--target=URL", "Seed origin or path subtree to explore (required)") { |v| target_override = v }
-          p.on("--project=NAME", "Project for scope rules + storing findings") { |v| project_name = v }
-          p.on("--db=PATH", "Explicit SQLite db file") { |v| db_path = v }
+          p.on("--project=NAME", "Project for scope rules + storing findings") { |v| project_name = once(project_name, v, "--project") }
+          p.on("--db=PATH", "Explicit SQLite db file") { |v| db_path = once(db_path, v, "--db") }
           p.on("--max-depth=N", "Spider depth from the seed (default 4)") { |v| max_depth = parse_nonneg(v, "--max-depth") }
           p.on("--no-spider", "Disable link crawling (brute-force only)") { spider = false }
           p.on("--no-bruteforce", "Disable directory brute-forcing (crawl only)") { bruteforce = false }

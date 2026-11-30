@@ -35,8 +35,8 @@ module Gori
           p.on("--user", "setup: install gori's CA as a user certificate (default)") { user = true }
           p.on("--system", "setup: trust gori's CA in the system store, as root, until reboot") { system = true }
           p.on("--device-port=N", "The port the device dials on its 127.0.0.1 (default: gori's port; undo: read from the device)") { |v| port_arg = v }
-          p.on("--project=NAME", "setup: point at the gori capturing project NAME (#{DEFAULT_PROJECT_HELP})") { |v| project_name = v }
-          p.on("--db=PATH", "setup: point at the gori capturing this SQLite db file") { |v| db_path = v }
+          p.on("--project=NAME", "setup: point at the gori capturing project NAME (#{DEFAULT_PROJECT_HELP})") { |v| project_name = once(project_name, v, "--project") }
+          p.on("--db=PATH", "setup: point at the gori capturing this SQLite db file") { |v| db_path = once(db_path, v, "--db") }
           p.on("--proxy=HOST:PORT", "setup: use this gori address instead of looking up a live capture") { |v| proxy = v }
           p.on("--ca-dir=DIR", "setup: CA directory (default: the capturing gori's, else ~/.gori/ca)") { |v| ca_dir = v }
           p.on("--dry-run", "Print the adb commands without changing anything (the device is still read)") { dry_run = true }

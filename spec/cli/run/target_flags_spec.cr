@@ -70,6 +70,16 @@ end
 
 # Private resolvers, reopened for a bare-call wrapper (the whitebox trick every CLI spec uses).
 module Gori::CLI::Run
+  def self.project_and_view_for_spec(args : Array(String)) : {ProjectFlags, String?}
+    proj = ProjectFlags.new
+    view = nil
+    parse_args(args, "gori run history") do |p|
+      project_options(p, proj, "read")
+      p.on("--view=NAME", "Saved History view") { |v| view = v }
+    end
+    {proj, view}
+  end
+
   def self.resolve_read_project_for_spec(project_name : String?, db_path : String?) : Gori::Project
     resolve_read_project(project_name, db_path)
   end
@@ -289,19 +299,24 @@ describe "gori run — a target flag before the verbs" do
     Gori::CLI::Run.hoist_target_flags(%w[history --project]).should eq(%w[history --project])
   end
 
-  # The parser keeps the LAST of a repeated flag, and the hoist put the leading one first.
-  it "refuses a hoisted target flag the argv names again, in either spelling" do
-    Gori::CLI::Run.repeated_target_flag_error(%w[--project A history --project B])
-      .should eq("gori run: --project is given twice — pass it once")
-    Gori::CLI::Run.repeated_target_flag_error(%w[--project=A history --project=B]).should_not be_nil
-    Gori::CLI::Run.repeated_target_flag_error(%w[--db x history --db=y]).should_not be_nil
-    Gori::CLI::Run.repeated_target_flag_error(%w[--project A --project B history]).should_not be_nil
-    Gori::CLI::Run.repeated_target_flag_error(%w[history --project A ls --format=json --project B]).should_not be_nil
+  it "leaves option values that look like a target flag to the command parser" do
+    args = Gori::CLI::Run.hoist_target_flags(%w[--project alpha history --view --project --db=/tmp/g.db])
+    args.shift.should eq("history")
+    proj, view = Gori::CLI::Run.project_and_view_for_spec(args)
+    proj.name.should eq("alpha")
+    proj.db.should eq("/tmp/g.db")
+    view.should eq("--project")
   end
 
-  it "stays out of the way of one target flag, one of each, and another program's argv" do
-    Gori::CLI::Run.repeated_target_flag_error(%w[--project A history ls]).should be_nil
-    Gori::CLI::Run.repeated_target_flag_error(%w[history --project A --db b]).should be_nil
-    Gori::CLI::Run.repeated_target_flag_error(%w[shell --project p -- curl --project q]).should be_nil
+  it "uses the already assigned value when checking every target option for duplicates" do
+    root = File.join(__DIR__, "..", "..", "..", "src", "gori", "cli")
+    files = glob_files(File.join(root, "run"), "*.cr") << File.join(root, "run.cr")
+    unchecked = files.flat_map do |file|
+      File.read_lines(file).select do |line|
+        match = line.match(/p\.on\("(--project|--db)=[^\n]+?\{ \|v\| ([\w.]+) = /)
+        match && !line.includes?(%(#{match[2]} = once(#{match[2]}, v, "#{match[1]}")))
+      end
+    end
+    unchecked.should be_empty
   end
 end
