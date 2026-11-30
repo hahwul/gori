@@ -591,6 +591,16 @@ class Gori::Tui::Runner
     @paste_newline = PasteNewline.new
     dispatch_overlay_key(overlay, event)
   end
+
+  def dispatch_prompt_picker_for_spec(backend : Backend, picker : PlainPickerOverlay, event : Termisu::Event::Key) : Bool
+    @backend = backend
+    case picker
+    when CopyPicker then @copy_picker = picker
+    when SendPicker then @send_picker = picker
+    end
+    handle_prompt_picker_key(picker, event)
+    !prompt_picker.nil?
+  end
 end
 
 describe "Runner modal dispatch in an unusable terminal" do
@@ -612,6 +622,38 @@ describe "Runner modal dispatch in an unusable terminal" do
         runner.dispatch_modal_for_spec(render, dialog, skey(key))
         commits.should eq(1)
       end
+    end
+  end
+end
+
+describe "Runner prompt picker dispatch after a resize" do
+  it "ignores Enter and mnemonics while hidden, accepts Esc, and commits after growing again" do
+    copy = CopyPicker.new("COPY AS", [
+      CopyMenu::Option.new("URL", 'u', "http://example.test"),
+      CopyMenu::Option.new("Body", 'b', "sample"),
+    ])
+    send = SendPicker.new("Send selection to", "sample", SendMenu.destinations)
+    {
+      {copy, skey(Termisu::Input::Key::LowerB, 'b')},
+      {send, skey(Termisu::Input::Key::LowerJ, 'j')},
+    }.each do |(picker, mnemonic)|
+      runner = Runner.allocate
+      commits = 0
+      picker.on_commit = -> { commits += 1; true }
+      enter = skey(Termisu::Input::Key::Enter)
+      escape = skey(Termisu::Input::Key::Escape)
+      full = MemoryBackend.new(80, 24)
+      picker.render(Screen.new(full), Layout.compute(80, 24).body)
+      {MemoryBackend.new(80, 9), MemoryBackend.new(39, 24)}.each do |small|
+        runner.dispatch_prompt_picker_for_spec(small, picker, enter).should be_true
+        runner.dispatch_prompt_picker_for_spec(small, picker, mnemonic).should be_true
+        commits.should eq(0)
+        picker.selected.should eq(0)
+        runner.dispatch_prompt_picker_for_spec(small, picker, escape).should be_false
+      end
+      runner.dispatch_prompt_picker_for_spec(full, picker, mnemonic).should be_false
+      commits.should eq(1)
+      picker.selected.should be > 0
     end
   end
 end
