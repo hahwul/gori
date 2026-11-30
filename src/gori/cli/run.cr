@@ -164,7 +164,6 @@ module Gori
       def self.dispatch(args : Array(String)) : Nil
         route_logs_to_stderr
         self.json_stdout = json_requested?(args)
-        repeated_target_flag_error(args).try { |err| abort err }
         args = hoist_target_flags(args)
         dispatch_subcommand(args)
       end
@@ -238,37 +237,15 @@ module Gori
       # flags in any order there. In the run nothing else takes a value, so `--project X`
       # takes `X` unambiguously.
       def self.hoist_target_flags(args : Array(String)) : Array(String)
-        words, flags, _, rest = split_target_run(args)
-        words + flags + rest
-      end
-
-      # A target flag the leading run names twice, or names and the argv after it names again:
-      # the parser keeps the LAST one in silence, and the hoist made `gori run --project A
-      # history --project B` a command that reads B. Refused, as `--db` beside `--project` is
-      # (`two_targets_error`). Past `--` is another program's argv and is not looked at; before
-      # it, a value spelled exactly like the flag is refused too, the price of not parsing it.
-      def self.repeated_target_flag_error(args : Array(String)) : String?
-        _, _, names, rest = split_target_run(args)
-        return nil if names.empty?
-        rest = rest.take_while { |a| a != "--" }
-        repeated = names.find { |n| names.count(n) > 1 || rest.any? { |a| target_flag_name(a) == n } }
-        "gori run: #{repeated} is given twice — pass it once" if repeated
-      end
-
-      # `{the leading words, the target flags among them (with values), those flags' names,
-      # everything from the first other flag on}`.
-      private def self.split_target_run(args : Array(String)) : {Array(String), Array(String), Array(String), Array(String)}
         words = [] of String
         flags = [] of String
-        names = [] of String
         i = 0
         while i < args.size
           arg = args[i]
           if name = target_flag_name(arg)
-            names << name
             flags << arg
-            if arg == name
-              flags << args[i + 1] if i + 1 < args.size
+            if arg == name && (value = args[i + 1]?)
+              flags << value
               i += 1
             end
             i += 1
@@ -279,7 +256,7 @@ module Gori
             i += 1
           end
         end
-        {words, flags, names, args[i..]? || [] of String}
+        words + flags + args[i..]
       end
 
       private def self.target_flag_name(arg : String) : String?
@@ -2377,8 +2354,8 @@ module Gori
 
       # Register the pair, worded for what the command does to the project (`read`, `update`).
       private def self.project_options(p : OptionParser, proj : ProjectFlags, verb : String) : Nil
-        p.on("--project=NAME", "Project to #{verb} (#{DEFAULT_PROJECT_HELP})") { |v| proj.name = v }
-        p.on("--db=PATH", "Explicit SQLite db file to #{verb}") { |v| proj.db = v }
+        p.on("--project=NAME", "Project to #{verb} (#{DEFAULT_PROJECT_HELP})") { |v| proj.name = once(proj.name, v, "--project") }
+        p.on("--db=PATH", "Explicit SQLite db file to #{verb}") { |v| proj.db = once(proj.db, v, "--db") }
       end
 
       # `--sse-events=N` / `--sse-time=SEC` (#1631): when to stop reading an event-stream

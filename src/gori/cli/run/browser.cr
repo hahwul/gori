@@ -27,8 +27,8 @@ module Gori
                      "live → it refuses, unless --proxy names one.\n\n" \
                      "  gori run browser\n" \
                      "  gori run browser --remote-debugging-port 9222   # then: --cdp-endpoint http://127.0.0.1:9222\n"
-          p.on("--project=NAME", "Point at the gori capturing project NAME (#{DEFAULT_PROJECT_HELP})") { |v| project_name = v }
-          p.on("--db=PATH", "Point at the gori capturing this SQLite db file") { |v| db_path = v }
+          p.on("--project=NAME", "Point at the gori capturing project NAME (#{DEFAULT_PROJECT_HELP})") { |v| project_name = once(project_name, v, "--project") }
+          p.on("--db=PATH", "Point at the gori capturing this SQLite db file") { |v| db_path = once(db_path, v, "--db") }
           p.on("--proxy=HOST:PORT", "Use this proxy address instead of looking up a live capture") { |v| proxy = v }
           p.on("--ca-dir=DIR", "CA directory (default: the capturing gori's, else ~/.gori/ca)") { |v| ca_dir = v }
           p.on("--browser=ID", "Browser to open (default: the first detected)") { |v| browser_id = v }

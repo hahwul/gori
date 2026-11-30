@@ -528,8 +528,8 @@ module Gori
             abort "gori run repeater move: pass one of --up or --down" if dir == -1
             dir = 1
           end
-          p.on("--project=NAME", "Project to act on (#{DEFAULT_PROJECT_HELP})") { |v| project_name = v }
-          p.on("--db=PATH", "Explicit SQLite db file") { |v| db_path = v }
+          p.on("--project=NAME", "Project to act on (#{DEFAULT_PROJECT_HELP})") { |v| project_name = once(project_name, v, "--project") }
+          p.on("--db=PATH", "Explicit SQLite db file") { |v| db_path = once(db_path, v, "--db") }
           format_flag(p, [:text, :json], "Output: text (default) | json") { |f| format = f }
           # Through the helper IN the sink, not twenty lines below it: a bare
           # `positional = before + after` here reads fine and drops every token after the
@@ -601,8 +601,8 @@ module Gori
         parser = option_parser("gori run repeater delete") do |p|
           p.banner = "Usage: gori run repeater delete <repeater-id> [<repeater-id>…] --yes"
           p.on("-y", "--yes", "Confirm the deletion (required)") { yes = true }
-          p.on("--project=NAME", "Project to act on (#{DEFAULT_PROJECT_HELP})") { |v| project_name = v }
-          p.on("--db=PATH", "Explicit SQLite db file") { |v| db_path = v }
+          p.on("--project=NAME", "Project to act on (#{DEFAULT_PROJECT_HELP})") { |v| project_name = once(project_name, v, "--project") }
+          p.on("--db=PATH", "Explicit SQLite db file") { |v| db_path = once(db_path, v, "--db") }
           format_flag(p, [:text, :json], "Output: text (default) | json") { |f| format = f }
           p.unknown_args { |before, after| positional = before + after }
         end

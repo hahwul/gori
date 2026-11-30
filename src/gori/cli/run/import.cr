@@ -55,8 +55,8 @@ module Gori
           p.on("--graphql=PATH", "Import GraphQL introspection JSON (- reads stdin)") { |v| sources[:graphql] = v }
           p.on("--endpoint=URL", "Endpoint URL for --graphql request templates") { |v| endpoint = v }
           p.on("--curl=PATH", "Import curl commands from PATH, or from stdin when PATH is -") { |v| sources[:curl] = v }
-          p.on("--project=NAME", "Project to import into (#{DEFAULT_PROJECT_HELP})") { |v| project_name = v }
-          p.on("--db=PATH", "Explicit SQLite db file to import into (created if absent)") { |v| db_path = v }
+          p.on("--project=NAME", "Project to import into (#{DEFAULT_PROJECT_HELP})") { |v| project_name = once(project_name, v, "--project") }
+          p.on("--db=PATH", "Explicit SQLite db file to import into (created if absent)") { |v| db_path = once(db_path, v, "--db") }
           format_flag(p, [:text, :json], "Output: text (default) | json") { |f| format = f }
           p.unknown_args do |before, after|
             rest = before + after
