@@ -25,7 +25,7 @@ module Gori
         # the same normalization history/probe do. (Negation terms are NOT lifted out of argv
         # here the way they are there: a positional on this command is a flow id, not a query,
         # so a bare `-path:/x` is a usage error rather than a term to fold in.)
-        positional = parse_args(normalize_query_flag(args), "gori run authorize") do |p|
+        positional = parse_args(prepare_query_args(args, positional_negations: false)[1], "gori run authorize") do |p|
           p.banner = "Usage: gori run authorize [<flow-id>…] [options]\n\n" \
                      "Replay each selected flow under every IDENTITY — a header overlay standing in\n" \
                      "for an admin session, a low-privilege user, an anonymous client — and judge\n" \

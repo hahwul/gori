@@ -170,12 +170,14 @@ end
 describe "gori run --json — the refusals that printed nothing" do
   it "reads --json off argv before any parser runs, and never past --" do
     {
-      %w[history --limit 0 --json] => true,
-      %w[history --format=JSONL]   => true,
-      %w[history --format json]    => true,
-      %w[history --format text]    => false,
-      %w[capture -- curl --json]   => false,
-      %w[send -d x --format=har]   => false,
+      %w[history --limit 0 --json]   => true,
+      %w[history --format=JSONL]     => true,
+      %w[history --format json]      => true,
+      %w[history --format text]      => false,
+      %w[capture -- curl --json]     => false,
+      %w[history --view -- --json]   => true,
+      %w[history --view x -- --json] => false,
+      %w[send -d x --format=har]     => false,
       # Another flag's value, as OptionParser reads it: a search for "--json", not the flag.
       %w[history -q --json]             => false,
       %w[fuzz 3 --payloads --json]      => false,

@@ -28,8 +28,7 @@ module Gori
       private def self.cmd_sitemap_js(args : Array(String)) : Nil
         o = SitemapJsArgs.new
         parser = sitemap_js_parser(o)
-        args = normalize_query_flag(args)
-        neg_terms, opt_args = split_ql_negations(args)
+        neg_terms, opt_args = prepare_query_args(args)
         parser.parse(opt_args)
         query, dropped = Run.compose_history_query(o.query, o.positional, neg_terms)
         Run.warn_dropped_query_terms("sitemap js", dropped)

@@ -46,11 +46,8 @@ module Gori
         yes = false
         format = :text
 
-        # Same two pre-passes the listing runs, for the same reason: `-q` with a separate
-        # value, and QL negation terms ("-status:200"), which OptionParser would otherwise
-        # abort as unknown options before they could join the query.
-        args = normalize_query_flag(args)
-        neg_terms, opt_args = split_ql_negations(args)
+        # Use the same query argument rules as the listing.
+        neg_terms, opt_args = prepare_query_args(args)
         positional = parse_args(opt_args, "gori run history delete") do |p|
           p.banner = "Usage: gori run history delete <id>…\n" \
                      "       gori run history delete -q QL --yes\n\n" \
@@ -364,8 +361,7 @@ module Gori
         before_id = nil.as(Int64?)
         redaction = RedactFlags.new
 
-        args = normalize_query_flag(args)
-        neg_terms, opt_args = split_ql_negations(args)
+        neg_terms, opt_args = prepare_query_args(args)
         positional = parse_args(opt_args, "gori run history") do |p|
           p.banner = "Usage: gori run history [QL query] [options]   (alias: ls)\n\n" \
                      "Subcommands: history show <id> · history delete <id> · history clear --yes"

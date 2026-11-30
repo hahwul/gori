@@ -53,10 +53,8 @@ module Gori
         count_only = false
         lenient = false
 
-        # The two pre-passes `history` runs: `-q` with a separate value, and negated terms
-        # (`-status:fp`), which OptionParser would otherwise abort as unknown options.
-        args = normalize_query_flag(args)
-        neg_terms, opt_args = split_ql_negations(args)
+        # Use the same query argument rules as History.
+        neg_terms, opt_args = prepare_query_args(args)
         positional = parse_args(opt_args, "gori run issues") do |p|
           p.banner = "Usage: gori run issues [query] [options]\n\n" \
                      "The query is the TUI's / bar: status:open sev:>=high host:api cvss:>=7 -status:fp\n" \

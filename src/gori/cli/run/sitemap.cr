@@ -168,8 +168,7 @@ module Gori
         lenient = false
         strict = false
 
-        args = normalize_query_flag(args)
-        neg_terms, opt_args = split_ql_negations(args)
+        neg_terms, opt_args = prepare_query_args(args)
         positional = parse_args(opt_args, "gori run sitemap") do |p|
           p.banner = "Usage: gori run sitemap [QL query] [options]\n\n" \
                      "Print the deduplicated host → path endpoint tree built from the captured flows.\n" \
