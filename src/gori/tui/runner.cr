@@ -1693,12 +1693,13 @@ module Gori::Tui
       # over a prompt/menu) takes every key ahead of the picker/prompt layer behind it.
       unless @overlay.confirm?
         return handle_space_menu_key(ev) if @space_menu_open # the space menu is modal while up
-        return handle_copy_as_key(ev) if copy_as_shown?      # the copy-as picker is modal while up
-        return handle_send_to_key(ev) if send_to_shown?      # the send-to picker is modal while up
-        return handle_goto_key(ev) if @goto_open             # the ^G line prompt
-        return handle_search_key(ev) if @search_open         # the ^F find prompt
-        return handle_rename_key(ev) if @rename_open         # the sub-tab rename prompt
-        return handle_tag_edit_key(ev) if @tag_edit_open     # the Repeater tag editor
+        if picker = prompt_picker
+          return handle_prompt_picker_key(picker, ev)
+        end
+        return handle_goto_key(ev) if @goto_open         # the ^G line prompt
+        return handle_search_key(ev) if @search_open     # the ^F find prompt
+        return handle_rename_key(ev) if @rename_open     # the sub-tab rename prompt
+        return handle_tag_edit_key(ev) if @tag_edit_open # the Repeater tag editor
       end
       # ^G "go to line" / ^F "find" — both open a bottom prompt for the focused
       # multi-line view (editors move the cursor, read-only panes scroll). Modifier
@@ -2626,13 +2627,19 @@ module Gori::Tui
     # but closing drops only the picker's own slot — @overlay is left exactly as it was,
     # so the Repeater body or History detail drill-in underneath is undisturbed and the
     # user returns precisely where they invoked it.
-    private def handle_copy_as_key(ev : Termisu::Event::Key) : Nil
-      cp = @copy_picker
-      return close_copy_picker unless cp
-      case cp.handle_key(ev)
-      when :cancel then close_copy_picker
-      when :commit then close_copy_picker if cp.commit
+    private def handle_prompt_picker_key(picker : Overlay, ev : Termisu::Event::Key) : Nil
+      # A resize can hide the picker while its selection and mnemonics are still live.
+      # Use the current layout before dispatch, so only Esc works while it is hidden.
+      return unless ev.key.escape? || overlay_commit_visible?(picker, ev)
+      case picker.handle_key(ev)
+      when :cancel then close_prompt_picker
+      when :commit then close_prompt_picker if picker.commit
       end
+    end
+
+    private def close_prompt_picker : Nil
+      close_copy_picker
+      close_send_picker
     end
 
     # Always consumes the click (returns true) so it never leaks to the pane below —
@@ -2689,16 +2696,6 @@ module Gori::Tui
         true
       }
       @send_picker = sp
-    end
-
-    # Prompt-tier dispatch, same as the copy-as picker above.
-    private def handle_send_to_key(ev : Termisu::Event::Key) : Nil
-      sp = @send_picker
-      return close_send_picker unless sp
-      case sp.handle_key(ev)
-      when :cancel then close_send_picker
-      when :commit then close_send_picker if sp.commit
-      end
     end
 
     # Always consumes the click (returns true) so it never leaks to the pane below —
