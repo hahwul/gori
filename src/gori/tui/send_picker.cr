@@ -67,8 +67,13 @@ module Gori::Tui
     private def draw_row(screen : Screen, box : Rect, ry : Int32, idx : Int32, active : Bool, bg : Color) : Nil
       d = @destinations[idx]
       screen.text(box.x + 3, ry, d.key.to_s, Theme.accent, bg, Attribute::Bold)
-      screen.text(box.x + 6, ry, d.label, active ? Theme.text_bright : Theme.text, bg, Attribute::Bold)
-      screen.text(box.right - Screen.draw_width(d.hint) - 2, ry, d.hint, Theme.muted, bg)
+      label_x = box.x + 6
+      right = box.right - 2
+      label_end = screen.text(label_x, ry, d.label, active ? Theme.text_bright : Theme.text, bg,
+        Attribute::Bold, width: right - label_x)
+      # Reserve the label first. Long hints truncate within the remaining columns.
+      hint_x = {label_end + 1, right - Screen.draw_width(d.hint)}.max
+      screen.text(hint_x, ry, d.hint, Theme.muted, bg, width: right - hint_x)
     end
 
     # The card's own heading, with the shared payload's size appended once

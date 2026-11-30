@@ -47,6 +47,40 @@ describe Gori::Tui::SendPicker do
     backend.contains?("Decoder").should be_true
     backend.contains?("decode / encode input").should be_true
   end
+
+  it "keeps every destination and its mnemonic readable on a 40-column terminal" do
+    destinations = SendMenu.destinations
+    picker = SendPicker.new("Send selection to", "sample", destinations)
+    backend = MemoryBackend.new(40, 24)
+    area = Layout.compute(40, 24).body
+    picker.render(Screen.new(backend), area)
+    box = picker.overlay_box(area).not_nil!
+
+    destinations.each_with_index do |destination, i|
+      row = backend.row(box.y + 1 + i)
+      row[box.x + 3].should eq(destination.key)
+      row[box.x + 6, destination.label.size].should eq(destination.label)
+      row[box.right - 1].should eq('│')
+    end
+    backend.row(box.bottom - 2).should contain("decode / verify")
+    backend.row(box.bottom - 2).should contain("…")
+  end
+
+  it "uses terminal columns when reserving space for a wide label" do
+    destination = SendMenu::Destination.new("한글🙂", 'd', :decoder, "a long description that needs to fit")
+    picker = SendPicker.new("Send selection to", "sample", [destination])
+    backend = MemoryBackend.new(40, 24)
+    area = Layout.compute(40, 24).body
+    picker.render(Screen.new(backend), area)
+    box = picker.overlay_box(area).not_nil!
+    row = backend.row(box.y + 1)
+    x = box.x + 6
+
+    row[x].should eq('한')
+    row[x + 2].should eq('글')
+    row[x + 4].should eq('🙂')
+    row[x + 7, 6].should eq("a long")
+  end
 end
 
 describe Gori::Tui::SendMenu do
