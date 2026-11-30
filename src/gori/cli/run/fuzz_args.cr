@@ -11,7 +11,7 @@ module Gori
         # optionally signed — so negative ranges (common in offset/ID fuzzing) work.
         # .scrub before the match: argv is unvalidated OS bytes and PCRE2 raises
         # "Regex match error: UTF-8 error" rather than failing to match, which escaped to
-        # `main` (see `split_ql_negations` in ../run.cr). U+FFFD matches no digit class, so a
+        # `main` (see `prepare_query_args` in ../run.cr). U+FFFD matches no digit class, so a
         # junk byte still ends at the abort below, with the raw `v` in the message.
         m = range_part.scrub.match(/\A(-?\d+)-(-?\d+)\z/)
         from = m.try(&.[1].to_i64?)

@@ -55,8 +55,7 @@ module Gori
         persist = false
         persist_failed = false
 
-        args = normalize_query_flag(args)
-        neg_terms, opt_args = split_ql_negations(args)
+        neg_terms, opt_args = prepare_query_args(args)
         positional = parse_args(opt_args, "gori run probe") do |p|
           p.banner = "Usage: gori run probe [QL query] [options]\n\n" \
                      "Scan captured History flows AND Repeater responses for issues —\n" \
@@ -99,7 +98,7 @@ module Gori
         # `probe --query='host:x' '-path:/drop'` scanned 2 flows where the positional form scanned
         # 1, and the summary line below printed the TRUNCATED query, so the widening was invisible
         # in the output. A negation is not even the operator's second spelling of an argument —
-        # `split_ql_negations` reclassified it out of argv on their behalf.
+        # `prepare_query_args` reclassified it out of argv on their behalf.
         query, dropped = Run.compose_history_query(query, positional, neg_terms)
         Run.warn_dropped_query_terms("probe", dropped)
         # `--format=json delete 5` lands here because reserved verbs are recognised only

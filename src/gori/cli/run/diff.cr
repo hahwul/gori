@@ -52,7 +52,7 @@ module Gori
           format_flag(p, [:text, :json, :markdown], "Output: text (default) | json | md (a retest report section)") { |f| format = f }
           p.unknown_args { |before, after| abort_diff_positional(before + after, p) }
         end
-        parser.parse(normalize_query_flag(args))
+        parser.parse(prepare_query_args(args, positional_negations: false)[1])
 
         abort "gori run diff: need a baseline side — pass --from NAME (or --from-db PATH)\n#{parser}" if from_name.nil? && from_db.nil?
         Run.refuse_unknown_query_fields("diff", query, lenient)

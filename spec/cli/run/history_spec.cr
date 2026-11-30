@@ -51,6 +51,17 @@ end
 # specs of private `self.` methods (a bare call from within the same type is permitted;
 # only an explicit-receiver call from outside is not).
 module Gori::CLI::Run
+  def self.history_query_args_for_spec(args : Array(String))
+    negations, options = prepare_query_args(args)
+    view : String? = nil
+    query : String? = nil
+    positional = parse_args(options, "gori run history") do |p|
+      p.on("--view=NAME", "Saved view") { |v| view = v }
+      p.on("-qQL", "--query=QL", "Filter") { |v| query = v }
+    end
+    {view, query, positional, negations}
+  end
+
   def self.show_json_for_spec(detail : Store::FlowDetail, req : Bool, resp : Bool,
                               ws_msgs : Array(Store::WsMessage) = [] of Store::WsMessage,
                               interims : Store::Interims? = nil) : String
@@ -89,6 +100,38 @@ module Gori::CLI::Run
     io = IO::Memory.new
     print_decoded_text(detail, req, resp, io: io)
     io.to_s
+  end
+end
+
+describe "gori run history — query argument boundaries" do
+  it "passes flag-shaped view names to OptionParser unchanged" do
+    ["-path:/drop", "-qhost:example.test", "--"].each do |name|
+      view, query, positional, negations = Gori::CLI::Run.history_query_args_for_spec(
+        ["--view", name, "-q", "host:example.test", "-path:/hidden"])
+      view.should eq(name)
+      query.should eq("host:example.test")
+      positional.should be_empty
+      negations.should eq(["-path:/hidden"])
+    end
+  end
+
+  it "keeps flag-shaped arguments after the separator positional and byte-exact" do
+    view, query, positional, negations = Gori::CLI::Run.history_query_args_for_spec(
+      %w[--view saved -- -qhost:example.test -path:/drop])
+    view.should eq("saved")
+    query.should be_nil
+    positional.should eq(%w[-qhost:example.test -path:/drop])
+    negations.should be_empty
+  end
+
+  it "accepts the existing short and long query spellings for a negated value" do
+    value = "-path:/drop"
+    [["-q", value], ["-q#{value}"], ["-q=#{value}"], ["--query", value], ["--query=#{value}"]].each do |args|
+      _, query, positional, negations = Gori::CLI::Run.history_query_args_for_spec(args)
+      query.should eq(value)
+      positional.should be_empty
+      negations.should be_empty
+    end
   end
 end
 

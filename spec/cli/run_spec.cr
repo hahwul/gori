@@ -1160,7 +1160,7 @@ describe "gori run --bind-from — Layer-1 scope gate on the SEED's host" do
   end
 end
 
-# `split_ql_negations` pulls `-field:value` out of argv before OptionParser can abort it as an
+# `prepare_query_args` pulls `-field:value` out of argv before OptionParser can abort it as an
 # unknown option — so a negation term is a filter the CLI reclassified on the operator's behalf,
 # not a positional they chose. `query ||= (positional + neg_terms).join` threw those terms away
 # whenever `--query` was also given, silently BROADENING the result set (measured: with 3 flows,

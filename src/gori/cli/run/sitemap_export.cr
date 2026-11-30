@@ -20,8 +20,7 @@ module Gori
         yaml = false
         lenient = false
 
-        args = normalize_query_flag(args)
-        neg_terms, opt_args = split_ql_negations(args)
+        neg_terms, opt_args = prepare_query_args(args)
         positional = parse_args(opt_args, "gori run sitemap export") do |p|
           p.banner = "Usage: gori run sitemap export [QL query] [options]\n\n" \
                      "Write the captured API as an OpenAPI 3.0.3 document on stdout: templated paths\n" \

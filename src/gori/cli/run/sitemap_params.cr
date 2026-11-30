@@ -18,8 +18,7 @@ module Gori
         format = :text
         lenient = false
 
-        args = normalize_query_flag(args)
-        neg_terms, opt_args = split_ql_negations(args)
+        neg_terms, opt_args = prepare_query_args(args, extra_value_flag: "--location")
         positional = parse_args(opt_args, "gori run sitemap params") do |p|
           p.banner = "Usage: gori run sitemap params [QL query] [options]\n\n" \
                      "List every parameter name the captured requests carry, per endpoint: where it\n" \

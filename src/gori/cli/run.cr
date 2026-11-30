@@ -206,13 +206,13 @@ module Gori
 
       # Whether argv asks for JSON, read before any parser runs: `--limit 0 --json` refuses
       # inside `--limit`'s handler, before `format_flag` has seen `--json`. `format_flag` still
-      # settles it once the flag is parsed. Never past `--`, which is another program's argv,
-      # and never a word another flag takes as its value (`--payloads --json`).
+      # settles it once the flag is parsed. Stop at a standalone `--` and skip tokens another
+      # flag takes as its value (`--payloads --json` or `--view --`).
       def self.json_requested?(args : Array(String)) : Bool
-        words = args.take_while { |a| a != "--" }
         i = 0
-        while a = words[i]?
-          f = a == "--format" ? words[i + 1]?.to_s : a.starts_with?("--format=") ? a.lchop("--format=") : nil
+        while a = args[i]?
+          break if a == "--"
+          f = a == "--format" ? args[i + 1]?.to_s : a.starts_with?("--format=") ? a.lchop("--format=") : nil
           return true if a == "--json" || f.try(&.downcase.in?("json", "jsonl"))
           i += a == "--format" || VALUE_FLAGS.includes?(a) ? 2 : 1
         end
@@ -1904,7 +1904,7 @@ module Gori
       # `--query` wins over a POSITIONAL query — but NOT over a negation term, and the difference
       # is provenance. A positional is a second spelling of the same argument, so letting the
       # explicit flag win is a choice. A `-path:/b` is not: OptionParser would have aborted it as
-      # an unknown option, so `split_ql_negations` reclassified it out of argv on the operator's
+      # an unknown option, so `prepare_query_args` reclassified it out of argv on the operator's
       # behalf — and the old `query ||= (positional + neg_terms).join` then threw it away
       # whenever `--query` was also given. Measured with 3 flows: `history 'host:x' '-path:/b'`
       # returned the two that match, `history --query='host:x' '-path:/b'` returned all three.
@@ -2095,52 +2095,51 @@ module Gori
         "so QL would drop it#{hint} (omit --strict to run leniently)"
       end
 
-      # QL negation terms ("-field:value" / "-field~rx") begin with '-', so OptionParser
-      # aborts them as unknown options before the positional-query join ever runs. Pull
-      # them out first so they join the query like any other positional term. A single-
-      # letter short flag ("-n50", "-k") has no ':'/'~' after the name, so it's untouched.
-      private def self.split_ql_negations(args : Array(String)) : {Array(String), Array(String)}
-        neg = [] of String
-        rest = [] of String
-        # Classify on a scrubbed copy: argv comes from the OS unvalidated, and PCRE2 raises
-        # "Regex match error: UTF-8 error" on a non-UTF-8 subject — `gori run history $'\xff'`
-        # backtraced out of `main`, since `CLI.run` does not rescue
-        # ArgumentError. Same remedy as `read_token_list` in ./run/sequence.cr. `scrub` returns
-        # self for valid UTF-8, and it is `a` (not `a.scrub`) that is kept, so the operator's
-        # query bytes reach QL exactly as typed.
-        # Dotted field names (`-resp.body:x`, `-req.header:Cookie`) are the documented
-        # QL spelling. `[A-Za-z]+` stops at the first `.`, so those stayed in argv and
-        # OptionParser aborted them as unknown options — the positional form the
-        # splitter was written for, and the one the TUI bar / docs teach.
-        args.each { |a| a.scrub.matches?(/\A-[A-Za-z]+(?:\.[A-Za-z]+)*[:~]/) ? (neg << a) : (rest << a) }
-        {neg, rest}
-      end
-
-      # A short `-q` value that itself starts with '-' (e.g. `-q '-method:POST'`)
-      # confuses OptionParser: it reads "-method:POST" as another flag rather than
-      # -q's value, and the query is silently dropped. `--query=VALUE` doesn't have
-      # this problem (OptionParser only splits on the first '='), so rewrite every
-      # `-q`/`-qVALUE`/`-q=VALUE`/`-q VALUE` form into `--query=VALUE` up front.
-      private def self.normalize_query_flag(args : Array(String)) : Array(String)
-        out = [] of String
+      # Rewrite query options and collect positional negations before OptionParser sees them.
+      # Work only on standalone arguments: a view name can be "-path:/x", and an argument
+      # after a separator belongs to the positional list. Required options consume the next
+      # token verbatim, even when that token looks like a flag or a separator.
+      private def self.prepare_query_args(args : Array(String), positional_negations : Bool = true,
+                                          extra_value_flag : String? = nil) : {Array(String), Array(String)}
+        negations = [] of String
+        options = [] of String
         i = 0
-        while i < args.size
-          a = args[i]
-          if a == "-q" || a == "--query"
-            if v = args[i + 1]?
-              out << "--query=#{v}"; i += 2
+        while arg = args[i]?
+          i += 1
+          if arg == "--"
+            options << arg
+            options.concat(args[i..])
+            break
+          end
+          if query_value_option?(arg, extra_value_flag) && (value = args[i]?)
+            i += 1
+            if arg.in?("-q", "--query")
+              options << "--query=#{value}"
             else
-              out << a; i += 1
+              options << arg << value
             end
-          elsif a.starts_with?("-q=")
-            out << "--query=#{a[3..]}"; i += 1
-          elsif a.starts_with?("-q") && a.size > 2
-            out << "--query=#{a[2..]}"; i += 1
+          elsif arg.starts_with?("-q") && arg != "-q"
+            options << "--query=#{arg.lchop("-q").lchop('=')}"
+          elsif positional_negations && positional_query_negation?(arg)
+            negations << arg
           else
-            out << a; i += 1
+            options << arg
           end
         end
-        out
+        {negations, options}
+      end
+
+      private def self.query_value_option?(arg : String, extra_value_flag : String?) : Bool
+        # These query parsers also accept short bundles such as probe's `-aq QL`. The
+        # value belongs to the final option only when there are no attached characters.
+        arg == "--format" || arg == extra_value_flag || VALUE_FLAGS.includes?(arg) ||
+          arg.scrub.matches?(/\A-[ak]+[nq]\z/)
+      end
+
+      # Match on a scrubbed copy: PCRE2 raises on invalid UTF-8, but the query keeps the
+      # original bytes. Dotted fields (`-resp.body:x`) are part of the positional syntax.
+      private def self.positional_query_negation?(arg : String) : Bool
+        arg.scrub.matches?(/\A-[A-Za-z]+(?:\.[A-Za-z]+)*[:~]/)
       end
 
       # Refuse the positionals a LIST command was handed. A `list` takes none, but every
@@ -2296,7 +2295,7 @@ module Gori
 
       # "30s" / "5m" / "1h" / bare seconds → a Time::Span.
       private def self.parse_duration(v : String) : Time::Span
-        # .scrub for the same reason as `split_ql_negations` above: `--for $'\xff'` is a
+        # .scrub for the same reason as `prepare_query_args` above: `--for $'\xff'` is a
         # PCRE2 UTF-8 error, not a match failure, and it escaped to `main`. A scrubbed byte
         # is U+FFFD, which no digit class accepts, so junk still lands on the abort below —
         # which keeps printing the raw `v` the operator typed.
