@@ -116,7 +116,9 @@ module Gori::Tui
     end
 
     def overlay_box(area : Rect) : Rect?
-      area.card?(52, row_count + 5, 34, 6) # h: title + summary + gap + rows + border
+      # The choices are one plan and have no scroll window. Show every row or the resize hint.
+      height = row_count + 5
+      area.card?(52, height, 34, height)
     end
 
     def render(screen : Screen, area : Rect) : Nil
@@ -130,9 +132,7 @@ module Gori::Tui
       screen.text(box.x + 2, box.y + 1, summary, Theme.text_bright, Theme.panel, Attribute::Bold, width: box.w - 4)
       first = box.y + 3
       row_count.times do |i|
-        py = first + i
-        break if py >= box.bottom
-        draw_row(screen, box, i, py)
+        draw_row(screen, box, i, first + i)
       end
     end
 
@@ -159,7 +159,7 @@ module Gori::Tui
     end
 
     def row_at(box : Rect, mx : Int32, my : Int32) : Int32?
-      return nil unless box.contains?(mx, my)
+      return nil unless box.inset(1, 1).contains?(mx, my)
       i = my - (box.y + 3)
       (0 <= i < row_count) ? i : nil
     end

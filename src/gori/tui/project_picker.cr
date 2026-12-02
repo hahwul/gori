@@ -1672,7 +1672,10 @@ module Gori::Tui
       @preedit = ""
       if key.escape? || ev.ctrl_c?
         close_compact
-      elsif key.up?
+        return nil
+      end
+      return nil unless compact_box(ov)
+      if key.up?
         ov.move(-1)
       elsif key.down?
         ov.move(1)
@@ -1741,6 +1744,11 @@ module Gori::Tui
       @mode = :list
       @compact = nil
       @compact_project = nil
+    end
+
+    private def compact_box(ov : CompactOverlay) : Rect?
+      w, h = @backend.size
+      ov.overlay_box(Rect.new(0, 0, w, h))
     end
 
     private def set_flash(msg : String, *, ok : Bool) : Nil
@@ -1945,7 +1953,7 @@ module Gori::Tui
       when :settings            then handle_preferences_mouse(w, h, mx, my)
       when :theme               then handle_theme_mouse(w, h, mx, my)
       when :space               then handle_space_mouse(w, h, mx, my)
-      when :compress            then handle_compress_mouse(w, h, mx, my)
+      when :compress            then handle_compress_mouse(mx, my)
       when :global_search       then handle_global_search_mouse(w, h, mx, my)
       when :archive_export_path then handle_archive_export_click(w, h, mx, my)
       when :archive_import_path then handle_archive_import_click(w, h, mx, my)
@@ -1984,10 +1992,10 @@ module Gori::Tui
 
     # Click a compress-popup row to focus + toggle it (or open the confirm on the
     # Compress row); a click outside the card dismisses, like the other overlays.
-    private def handle_compress_mouse(w : Int32, h : Int32, mx : Int32, my : Int32) : Project | Symbol?
+    private def handle_compress_mouse(mx : Int32, my : Int32) : Project | Symbol?
       ov = @compact
       return nil if ov.nil?
-      box = ov.overlay_box(Rect.new(0, 0, w, h))
+      box = compact_box(ov)
       if box.nil? || !box.contains?(mx, my)
         close_compact
         return nil
@@ -2033,7 +2041,7 @@ module Gori::Tui
       when :settings                           then @preferences.wheel(delta)
       when :theme                              then (@theme_card.move_field(delta); preview_theme)
       when :space                              then @space_selected = (@space_selected + delta.sign).clamp(0, space_entries.size - 1)
-      when :compress                           then @compact.try(&.move(delta.sign))
+      when :compress                           then @compact.try { |ov| ov.move(delta.sign) if compact_box(ov) }
       when :global_search                      then @search.try(&.wheel(delta, search_area))
       when :archive_export_path                then @archive_export_overlay.try(&.move(delta))
       when :archive_import_path                then @archive_import_overlay.try(&.move(delta))

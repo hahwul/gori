@@ -4,6 +4,7 @@
 
 - TUI: Copy as and Send selection to wait for a visible picker before accepting Enter or a shortcut after a resize (#2046)
 - Send selection to keeps every destination name and shortcut readable on narrow terminals by shortening the descriptions (#2047)
+- Project compression shows every option before accepting input and ignores clicks on the card border (#2051)
 
 - Install: `install.sh` refuses to install when it cannot verify the download (no `SHA256SUMS`, no line for the asset, no `sha256sum`/`shasum`); `GORI_INSTALL_ALLOW_UNVERIFIED=1` installs anyway with a warning (#2044)
 - Sandbox: a pinned regex include reads the host in lowercase, a regex exclude compares case-insensitively like a string one, a default port written in a rule's origin means that port, and an exclude wins over a bypass entry, which `scope sync` now refuses beside it (#2044)
