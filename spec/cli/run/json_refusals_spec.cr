@@ -246,6 +246,20 @@ describe "gori run --json — the refusals that printed nothing" do
     JsonRefusals.method("repeater.cr", "cmd_repeater_send").should contain("usage_abort(\"gori run repeater send: missing")
   end
 
+  it "returns structured notes refusals for bad arguments, missing confirmation and a missing readback" do
+    {
+      {"cmd_notes", "usage_abort(\"gori run notes: unknown subcommand"},
+      {"cmd_notes_create", "usage_abort(\"gori run notes create: pass the text"},
+      {"cmd_notes_create", "usage_abort(\"gori run notes create: no note text"},
+      {"cmd_notes_update", "usage_abort(\"gori run notes update: pass --position N or --id ID"},
+      {"cmd_notes_delete", %(usage_abort("gori run notes delete: \#{err}", store: store))},
+      {"note_created_output", "not_found_abort(\"gori run notes create\""},
+    }.each do |method, call|
+      JsonRefusals.method("notes.cr", method).should contain(call)
+    end
+    JsonRefusals.method("notes.cr", "apply_note_update").scan("not_found_abort(\"gori run notes update\"").size.should eq(2)
+  end
+
   it "says ok in the project and repeater delete replies" do
     JsonRefusals.method("project.cr", "cmd_project_delete").should contain(%(j.field "ok", true))
     File.read(File.join(JsonRefusals::ROOT, "repeater.cr")).should contain(%("ok"        => failed.empty?))

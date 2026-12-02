@@ -25,8 +25,8 @@ module Gori
           # note number)" — non-zero, so never the silent no-op class, but it never told the
           # operator that notes has verbs and `remove` is not one, unlike its issues/links siblings.
           if (s = sub) && verb_token?(s) && !s.each_char.all?(&.ascii_number?)
-            abort "gori run notes: unknown subcommand '#{s}' (create, update/append, delete/rm, list) — " \
-                  "or pass a note number"
+            usage_abort("gori run notes: unknown subcommand '#{CLI::Output.term_safe(s)}' " \
+                        "(create, update/append, delete/rm, list) — or pass a note number")
           end
           cmd_notes_read(args)
         end
@@ -89,10 +89,10 @@ module Gori
         end
 
         # Same refusal as `notes update`: `--text x extra words` saved "x" and dropped the rest.
-        abort "gori run notes create: pass the text as --text or as positional words, not both" if text && !positional.empty?
+        usage_abort("gori run notes create: pass the text as --text or as positional words, not both") if text && !positional.empty?
         body = text || (positional.empty? ? nil : positional.join(' '))
         body ||= read_stdin_fallback(STDIN, "gori run notes", "note text") unless STDIN.tty?
-        abort "gori run notes create: no note text (use --text, positional args, or pipe via STDIN)" if body.nil? || body.empty?
+        usage_abort("gori run notes create: no note text (use --text, positional args, or pipe via STDIN)") if body.nil? || body.empty?
 
         with_store(resolve_read_project(proj.name, proj.db)) do |store|
           # `Notes.create` — the READ, the merge and the write in one transaction. Reading the
@@ -140,7 +140,7 @@ module Gori
           format_flag(p, [:text, :json], "Output: text (default) | json") { |f| format = f }
         end
 
-        abort "gori run notes update: pass --position N or --id ID, not both" if note_id && position
+        usage_abort("gori run notes update: pass --position N or --id ID, not both") if note_id && position
         # With --id there is no <n>, so a word left over would be read as the text: `update 3
         # --id 7` would overwrite note 7 with "3". Refused, as `notes delete` refuses the pair.
         usage_abort("gori run notes update: pass <n> or --id ID, not both (with --id, give the text as --text or on STDIN)") if note_id && !positional.empty?
@@ -174,14 +174,13 @@ module Gori
         when .busy?
           busy_abort("gori run notes update", "project is busy (write did not commit) — try again", store)
         when .missing?
-          abort_closing(store, "gori run notes update: note (id #{id}) was deleted before it could be updated")
+          not_found_abort("gori run notes update", "note (id #{id}) was deleted before it could be updated", format, store)
         end
         after = Notes.load(store)
         idx = after.notes.index { |e| e.id == id }
         if format == :json
-          # A peer deleted it between the commit and this read: JSON refuses rather than print a
-          # sentence where a script expects an object (`note_created_output`'s rule).
-          i = idx || abort_closing(store, "gori run notes update: note (id #{id}) was updated, but it was gone before it could be read back")
+          # A peer deleted it between the commit and this read. Say that the update committed.
+          i = idx || not_found_abort("gori run notes update", "note (id #{id}) was updated, but it was gone before it could be read back", format, store)
           puts CLI::Output.note_object_json(i, after.notes[i], current: after.cur == i, with_text: true)
         else
           puts "#{note_ref(idx, id)} #{append ? "appended to" : "updated"}."
@@ -194,13 +193,12 @@ module Gori
       # (#1117) is the note's row from `gori run notes --format json` — the listing view, so
       # no `text`: the caller just supplied it — with `id` the stable id and `index` the
       # position the text sentence names. A note a peer deleted in that instant has no row,
-      # and where text degrades to the id, JSON refuses rather than print an object whose
-      # `index` the listing could never show.
+      # so text reports the id alone and JSON reports a failed readback after the write.
       private def self.note_created_output(doc : Notes::Doc, new_id : Int64, format : Symbol,
                                            store : Store? = nil) : String
         idx = doc.notes.index { |n| n.id == new_id }
         if format == :json
-          i = idx || abort_closing(store, "gori run notes create: note (id #{new_id}) was created, but it was gone before it could be read back")
+          i = idx || not_found_abort("gori run notes create", "note (id #{new_id}) was created, but it was gone before it could be read back", format, store)
           CLI::Output.note_object_json(i, doc.notes[i], current: doc.cur == i, with_text: false)
         else
           "#{note_ref(idx, new_id)} created."
@@ -294,7 +292,7 @@ module Gori
           # POSITION, so the note this refusal names would no longer be the note the second
           # handle deletes. One handle is what keeps the name honest.
           if err = note_delete_confirmation_error(n, target, yes)
-            abort_closing(store, "gori run notes delete: #{err}")
+            usage_abort("gori run notes delete: #{err}", store: store)
           end
           target_id = target.id
           case Notes.delete(store, target_id)
