@@ -1941,13 +1941,14 @@ module Gori::Tui
     end
 
     private def handle_picker_mouse(ev : Termisu::Event::Mouse) : Project | Symbol?
-      return nil unless ev.press? || ev.wheel?
-      w, h = @backend.size
-      mx, my = ev.x - 1, ev.y - 1
       if ev.wheel?
         return nil unless ev.button.wheel_up? || ev.button.wheel_down?
         return picker_wheel(ev.button.wheel_up? ? -3 : 3)
       end
+      # Click handlers can confirm actions such as project deletion. Only a left press activates them.
+      return nil unless ev.button.left? && ev.press?
+      w, h = @backend.size
+      mx, my = ev.x - 1, ev.y - 1
       case @mode
       when :confirm             then handle_confirm_mouse(w, h, mx, my)
       when :settings            then handle_preferences_mouse(w, h, mx, my)
