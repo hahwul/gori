@@ -40,7 +40,7 @@ module Gori
       sub, subargs = split_subcommand(argv)
 
       # Global version (alone, or against a top-level subcommand) — see global_version_flag?.
-      if global_version_flag?(subargs)
+      if global_version_flag?(sub, subargs)
         puts "gori #{VERSION}"
         return
       end
@@ -146,17 +146,14 @@ module Gori
     # `gori ca --pem -v`) reached that subcommand's parser and aborted with "unknown option",
     # while `--help` in the very same position still worked because every parser owns `-h`.
     #
-    # KNOWN RESIDUAL, and why it is the right trade: a `-v` that is the VALUE of a top-level
-    # flag (`gori run --project -v`) is still read as the flag, because telling a value from a
-    # flag needs to know which flags take values — that lives in each subcommand's OptionParser,
-    # which is not built yet at this layer. It only misfires on input that is already invalid
-    # (`gori run --project x` is not a subcommand either), whereas the alternative broke a
-    # documented, working invocation. Every NESTED case — the ones that actually bit — stays
-    # excluded, because a nested verb is a bare word and ends the scan.
-    private def self.global_version_flag?(subargs : Array(String)) : Bool
-      subargs.each do |arg|
+    # `run` allows target selectors before the nested verb. Their values can look like flags,
+    # so skip them to find the verb. A standalone `--` also ends the scan.
+    private def self.global_version_flag?(sub : String?, subargs : Array(String)) : Bool
+      i = 0
+      while arg = subargs[i]?
         return true if VERSION_FLAGS.includes?(arg)
-        return false unless arg.starts_with?('-')
+        return false if arg == "--" || !arg.starts_with?('-')
+        i += sub == "run" && Run::TARGET_FLAGS.includes?(arg) ? 2 : 1
       end
       false
     end
