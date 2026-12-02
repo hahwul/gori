@@ -12,7 +12,7 @@
 - `gori run` refuses duplicate `--project` and `--db` options regardless of flag order and preserves other option values that look like a target flag (#2048)
 - History: an IPv4 host scope rule finds every spelling of its address in the History lens, as the live gate already did (#2044)
 - `gori run capture` stops as on SIGTERM, removing its status and ready files, when its STDOUT reader goes away (exit `141`) and, with the new `--parent-pid` or `--exit-on-stdin-close`, when the host that started it is gone (exit `4`); a capture stopped with a full STDOUT now exits (#2045)
-- `gori run` preserves option values that look like query terms or `--` and keeps the arguments after a standalone `--` positional (#2049)
+- `gori run` preserves option values that look like query terms or `--`, keeps arguments after a standalone `--` positional, and no longer takes a project or database name such as `-v` as a request for the version (#2049, #2050)
 
 ## v0.10.0
 

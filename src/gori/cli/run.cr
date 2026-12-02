@@ -161,6 +161,8 @@ module Gori
       # `open_store`, and the write that did not commit (`busy_abort`).
       class_property? json_stdout : Bool = false
 
+      TARGET_FLAGS = {"--project", "--db"}
+
       def self.dispatch(args : Array(String)) : Nil
         route_logs_to_stderr
         self.json_stdout = json_requested?(args)
@@ -260,7 +262,7 @@ module Gori
       end
 
       private def self.target_flag_name(arg : String) : String?
-        {"--project", "--db"}.find { |f| arg == f || arg.starts_with?("#{f}=") }
+        TARGET_FLAGS.find { |f| arg == f || arg.starts_with?("#{f}=") }
       end
 
       # STDOUT on these commands is DATA — a flow listing, a sitemap tree, `--format json` being

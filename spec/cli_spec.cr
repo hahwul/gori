@@ -10,8 +10,8 @@ module Gori::CLI
   # Mirrors what CLI.run does: split off the top-level subcommand, then ask about the tail. Kept
   # at full-argv granularity so these cases read as real command lines.
   def self.global_version_flag_for_spec(argv : Array(String)) : Bool
-    _, subargs = split_subcommand(argv)
-    global_version_flag?(subargs)
+    sub, subargs = split_subcommand(argv)
+    global_version_flag?(sub, subargs)
   end
 
   # `gori settings` helpers. Only the PURE ones are reachable: the guards themselves end in
@@ -139,14 +139,18 @@ describe "gori — global version flag" do
     Gori::CLI.global_version_flag_for_spec(["run", "issues", "create", "-v", "x"]).should be_false
   end
 
-  # KNOWN RESIDUAL, pinned so it is a decision and not a surprise: a `-v` that is the VALUE of a
-  # top-level flag still reads as the flag, because telling a value from a flag needs to know
-  # which flags take values, and that lives in each subcommand's OptionParser. Accepted because
-  # it only misfires on input that is already invalid (`gori run --project x` is not a
-  # subcommand either), whereas excluding it broke `gori mcp --read-only --version` above.
-  it "still misreads a version flag used as a top-level flag's value" do
-    Gori::CLI.global_version_flag_for_spec(["run", "--project", "-v"]).should be_true
-    Gori::CLI.global_version_flag_for_spec(["tui", "--db", "-v"]).should be_true
+  it "skips run target selector values before the nested command" do
+    Gori::CLI.global_version_flag_for_spec(%w[run --project -v history --help]).should be_false
+    Gori::CLI.global_version_flag_for_spec(%w[run --db --version history]).should be_false
+    Gori::CLI.global_version_flag_for_spec(%w[run --project -V]).should be_false
+    Gori::CLI.global_version_flag_for_spec(%w[run --project work history -v]).should be_false
+    Gori::CLI.global_version_flag_for_spec(%w[run --project work --version]).should be_true
+    Gori::CLI.global_version_flag_for_spec(%w[run --db=work.db --version]).should be_true
+  end
+
+  it "stops at a standalone separator before a version flag" do
+    Gori::CLI.global_version_flag_for_spec(%w[run -- --version]).should be_false
+    Gori::CLI.global_version_flag_for_spec(%w[run --db -- --version]).should be_true
   end
 
   it "is false when there is no version flag at all" do
