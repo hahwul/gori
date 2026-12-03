@@ -303,7 +303,7 @@ module Gori::Tui
       elsif ev.ctrl? && key.lower_w?
         decoder_close
       elsif ev.ctrl_z? || editing_motion?(ev)
-        # Undo and ⌥/⌃ word motion belong to the focused editor, not the keymap.
+        # Route editing motion and undo to the pane. READ input defers undo to the keymap.
         return route_pane_keys(ev, c)
       elsif ev.ctrl? || ev.alt?
         # Every OTHER modified chord defers to the central keymap, so it is rebindable — the
@@ -821,7 +821,7 @@ module Gori::Tui
       selecting = ev.shift?
       growing = selecting || editor_line_held? # vertical arms only: see RepeaterController
       case
-      when key.enter? then return false # editor.insert-enter
+      when key.enter?, ev.ctrl_z? then return false # editor.insert-enter / editor.undo
       when nav_up?(ev)
         # A ⇧↑ on the first line extends the selection to its start rather than leaving the
         # pane (same for ⇧↓ below): a selection in progress is never a focus gesture.

@@ -218,6 +218,7 @@ describe "the JWT and Cookie workbench controllers" do
         cur_of(ctl).input_mode.should eq(InputMode::Read)
         host.focus_requests.should be_empty
         # READ-mode undo restores the buffer AND re-runs the decode over it.
+        ctl.handle_body_key(wkey(Termisu::Input::Key::LowerZ, Termisu::Input::Modifier::Ctrl)).should be_false
         ctl.editor_undo.should be_true
         cur_of(ctl).input.text.should eq(t.seed)
         cur_of(ctl).decoded.should eq(before)

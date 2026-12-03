@@ -96,6 +96,27 @@ describe "Gori::Tui::NotesController — ^1-9 from the editor" do
   end
 end
 
+describe "Notes undo input" do
+  it "passes Ctrl+Z to the READ keymap and still undoes directly in INSERT" do
+    with_notes_controller do |controller|
+      view = controller.view
+      view.replace_current("before")
+      view.exit_insert!
+      view.replace_matches("before", "after").should eq(1)
+      undo = Termisu::Event::Key.new(Termisu::Input::Key::LowerZ, Termisu::Input::Modifier::Ctrl)
+
+      controller.handle_body_key(undo).should be_false
+      controller.editor_undo.should be_true
+      view.current_text.should eq("before")
+
+      view.enter_insert!
+      view.insert('!')
+      controller.handle_body_key(undo).should be_true
+      view.current_text.should eq("before")
+    end
+  end
+end
+
 # Bulk paste opt-in (TabController#accepts_bulk_paste?). Notes was the one multi-line editor
 # still taking a paste keystroke by keystroke — the Repeater and Fuzzer opted in when the bulk
 # path landed — and it is the tab a response body or a whole writeup gets pasted into.

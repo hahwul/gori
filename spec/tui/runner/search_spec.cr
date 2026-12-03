@@ -30,6 +30,7 @@ end
 private class FindPromptRunner < Runner
   getter search_cx : Int32
   getter search_replace_cx : Int32
+  property match_buffer = TextArea.new
 
   def prepare(value : String, caret : Int32, *, replace : Bool = false) : Nil
     @backend = MemoryBackend.new(40, 24)
@@ -57,8 +58,34 @@ private class FindPromptRunner < Runner
     handle(ev)
   end
 
+  def press(key : Termisu::Input::Key) : Nil
+    handle_search_key(Termisu::Event::Key.new(key))
+  end
+
+  private def search_match_count : Int32
+    @match_buffer.match_count(@search_buffer)
+  end
+
   private def handle_mouse(ev : Termisu::Event::Mouse) : Nil
     dispatch_click(Layout.compute(40, 24), ev.x - 1, ev.y - 1)
+  end
+end
+
+describe "find and replace feedback" do
+  it "names a replacement refusal inside the visible prompt" do
+    {
+      {"needle", "needle\xFF", "invalid UTF-8"},
+      {"a" * 60_000, "sample", "find too long"},
+    }.each do |(query, text, message)|
+      runner = FindPromptRunner.allocate
+      runner.prepare(query, 0, replace: true)
+      runner.match_buffer = TextArea.new(text)
+      runner.press(Termisu::Input::Key::Enter)
+      runner.paint.should contain(message)
+
+      runner.press(Termisu::Input::Key::Left)
+      runner.paint.should contain("replace all")
+    end
   end
 end
 
