@@ -92,6 +92,53 @@ private class PairRunner < Runner
   end
 end
 
+private class MouseButtonRunner < PairRunner
+  getter events = [] of Symbol
+
+  def feed(button : Termisu::Event::Mouse::Button, motion : Bool = false) : Nil
+    handle_mouse(Termisu::Event::Mouse.new(11, 11, button, motion: motion))
+  end
+
+  private def handle_right_click(layout : Layout, mx : Int32, my : Int32) : Nil
+    @events << :right
+  end
+
+  private def handle_wheel(layout : Layout, mx : Int32, my : Int32, dir : Int32) : Nil
+    @events << :wheel
+  end
+
+  private def dispatch_drag(layout : Layout, mx : Int32, my : Int32) : Nil
+    @events << :drag
+  end
+
+  private def finish_drag : Nil
+    @events << :release
+  end
+end
+
+describe "Runner mouse buttons" do
+  it "only activates a modal action with a left press" do
+    runner = MouseButtonRunner.allocate
+    runner.prepare
+    runner.menu_open = true
+    runner.script(:commit)
+    runner.feed(:middle)
+    runner.feed(:button4)
+    runner.feed(:button5)
+    runner.feed(:none)
+    runner.feed(:right)
+    runner.feed(:wheel_down)
+    runner.feed(:left, motion: true)
+    runner.feed(:release)
+    runner.events.should eq([:right, :wheel, :drag, :release])
+    runner.clicks.should eq(0)
+
+    runner.feed(:left)
+    runner.clicks.should eq(1)
+    runner.toast.should eq("status set")
+  end
+end
+
 describe "Runner double-click over a modal change" do
   it "swallows the press that pairs with one that committed a card, and keeps its toast" do
     r = PairRunner.allocate

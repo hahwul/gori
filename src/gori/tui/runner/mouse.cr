@@ -34,7 +34,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       handle_right_click(layout, mx, my)
     else
       @quit_armed = false
-      press_left(layout, mx, my) # left (middle treated as left); clears the toast unless swallowed
+      press_left(layout, mx, my) if ev.button.left?
     end
   end
 
