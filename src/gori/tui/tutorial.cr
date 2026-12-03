@@ -677,8 +677,8 @@ module Gori::Tui
       # The too-small screen paints no overlay, INS or footer, so esc there leaves at once,
       # whatever is open underneath: the first press used to close an overlay nobody could
       # see (#1381). Nothing on that screen is a lesson worth guarding with a second press.
-      if key.escape? && too_small?
-        @running = false
+      if too_small?
+        @running = false if key.escape?
         return
       end
 
@@ -1393,7 +1393,7 @@ module Gori::Tui
     end
 
     private def handle_mouse(ev : Termisu::Event::Mouse) : Nil
-      return unless ev.press? && !ev.wheel?
+      return unless ev.button.left? && ev.press? && !too_small?
       @esc_armed = false          # a click is intent to stay (see #handle_escape)
       mx, my = ev.x - 1, ev.y - 1 # termisu mouse coords are 1-based
 
