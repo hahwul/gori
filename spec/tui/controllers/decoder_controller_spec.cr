@@ -76,6 +76,21 @@ describe "DecoderController#decoder_from_text" do
   end
 end
 
+describe "DecoderController undo in READ" do
+  it "lets the keymap undo an input replacement" do
+    with_decoder_controller do |ctl|
+      ctl.decoder_from_text("before")
+      ctl.input_replace_matches("before", "after").should eq(1)
+      ctl.input_area.text.should eq("after")
+
+      ctrl_z = Termisu::Event::Key.new(Termisu::Input::Key::LowerZ, Termisu::Input::Modifier::Ctrl)
+      ctl.handle_body_key(ctrl_z).should be_false
+      ctl.editor_undo.should be_true
+      ctl.input_area.text.should eq("before")
+    end
+  end
+end
+
 # CHAIN has no READ mode, so a re-entry that kept it there turned the next letter into a chain
 # edit (L#3). A resume lands on INPUT, in READ.
 describe "DecoderController#focus_resume" do

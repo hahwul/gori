@@ -3,6 +3,8 @@
 # rendering). Both are bottom prompts, not overlays: `goto_target` / `replace_target?`
 # name which view the shell is driving, and the prompts themselves render from runner.cr.
 class Gori::Tui::Runner < Gori::Verb::ExecContext
+  @search_replace_problem : String? = nil
+
   # Which focused multi-line view ^G/^F jumps, or nil if the context has none. The
   # detail drill-in is shell state (@overlay); the rest is each controller's call.
   private def goto_target : Symbol?
@@ -118,6 +120,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # every match (behind a confirm) instead of stepping. ↑/↓ step in both modes.
   private def handle_search_key(ev : Termisu::Event::Key) : Nil
     return if refuse_prompt_paste?(ev)
+    @search_replace_problem = nil
     key = ev.key
     if key.escape?
       close_search
@@ -188,19 +191,13 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # "delete every match", so it's worded that way rather than rejected.
   private def request_replace_confirm : Nil
     return unless replace_target?
-    # Nothing to confirm with an empty query or zero hits — and no toast to explain it,
-    # because the prompt covers the status row. The find row above already says so: it
-    # shows a blank count for an empty query and "no matches" for a fruitless one.
+    # With an empty query or zero hits the find row already describes the result.
     return if @search_buffer.empty?
     n = search_match_count
-    # -1 = the buffer is not valid UTF-8, so a PCRE cannot run over it (see
-    # `TextArea#searchable?`). Named rather than folded into "no matches": this is the
-    # ordinary shape of a Repeater tab seeded from a captured upload, and silence would
-    # read as "your query is not in there".
-    return status("replace: the find text is too long to match — shorten it") if n == TextArea::QUERY_TOO_LONG
+    # The replace prompt covers the status row, so put the refusal beside its input.
     if n < 0
-      return status("replace: this buffer holds bytes that are not valid UTF-8 — " \
-                    "search and replace can't run over it (^F highlighting still works)")
+      @search_replace_problem = n == TextArea::QUERY_TOO_LONG ? "find too long · shorten the query" : "invalid UTF-8 · find-only still works"
+      return
     end
     return if n == 0
     q, r = @search_buffer, @search_replace_buffer
@@ -210,7 +207,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
           else
             "Replace #{n} occurrence#{plural} of “#{q}” with “#{r}”?"
           end
-    confirm("REPLACE ALL", "#{msg}\nOne undo step — ^Z puts it back.",
+    undo = editor_read_mode? ? Hotkeys.binding_label(@session.registry, "editor.undo", "Undo") : "^Z"
+    confirm("REPLACE ALL", "#{msg}\nOne undo step — #{undo} puts it back.",
       confirm_label: r.empty? ? "delete" : "replace", danger: true) do
       run_replace(q, r)
     end
@@ -282,6 +280,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     @search_hits = [] of {Int32, Int32}
     @search_idx = 0
     @search_replace = false
+    @search_replace_problem = nil
     @search_replace_buffer = ""
     @search_replace_cx = 0
     @search_open = true
@@ -293,20 +292,23 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     @search_input_hit = nil
     @search_preedit = ""
     @search_replace = false
+    @search_replace_problem = nil
   end
 
   private def render_search_prompt(screen : Screen, rect : Rect) : Nil
     if @search_replace
       top = Rect.new(rect.x, rect.y - 1, rect.w, 1)
       draw_find_row(screen, top, "find    › ", find_hint("tab edit find · ↑↓ step"), @search_buffer, nil)
-      draw_find_row(screen, rect, "replace › ", "↵ replace all · esc done", @search_replace_buffer, @search_replace_cx)
+      problem = @search_replace_problem
+      draw_find_row(screen, rect, "replace › ", problem || "↵ replace all · esc done",
+        @search_replace_buffer, @search_replace_cx, warning: !problem.nil?)
     else
       hint = replace_target? ? "tab replace · ↑↓/↵ step · esc done" : "↑↓/↵ step · esc done"
       draw_find_row(screen, rect, "find › ", find_hint(hint), @search_buffer, @search_cx)
     end
   end
 
-  private def draw_find_row(screen : Screen, row : Rect, label : String, hint : String, value : String, caret : Int32?) : Nil
+  private def draw_find_row(screen : Screen, row : Rect, label : String, hint : String, value : String, caret : Int32?, *, warning : Bool = false) : Nil
     input, fitted = Runner.prompt_row_layout(row, label, hint)
     screen.fill(row, Theme.panel)
     screen.text(row.x, row.y, label, caret ? Theme.accent : Theme.muted, Theme.panel, width: row.w)
@@ -318,7 +320,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     else
       screen.text(input.x, input.y, value, Theme.text, Theme.panel, width: input.w)
     end
-    color = fitted.starts_with?("no matches") ? Theme.yellow : Theme.muted
+    color = warning || fitted.starts_with?("no matches") ? Theme.yellow : Theme.muted
     screen.text(input.right + 1, row.y, fitted, color, Theme.panel) unless fitted.empty?
   end
 

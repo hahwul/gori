@@ -291,7 +291,7 @@ module Gori::Tui
       if strip_chord(ev, c)
         # ^P / ^1-9 / ^N / ^W — answered before any pane sees the key.
       elsif ev.ctrl_z? || editing_motion?(ev)
-        # Undo and ⌥/⌃ word motion belong to the focused editor, not the keymap.
+        # Route editing motion and undo to the pane. READ input defers undo to the keymap.
         return route_pane(ev, c)
       elsif ev.ctrl? || ev.alt?
         # Every OTHER modified chord defers to the central keymap, so it is rebindable — the
@@ -353,7 +353,7 @@ module Gori::Tui
       selecting = ev.shift?
       growing = selecting || editor_line_held? # vertical arms only: see RepeaterController
       case
-      when key.enter? then return false # editor.insert-enter
+      when key.enter?, ev.ctrl_z? then return false # editor.insert-enter / editor.undo
       when nav_up?(ev)              then input_step(s, -1, growing)
       when nav_down?(ev)            then input_step(s, 1, growing)
       when editor_read_sideways(ev) then nil                                         # ←/→ h/l, ⌥ by word

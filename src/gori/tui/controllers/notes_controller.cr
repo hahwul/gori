@@ -124,7 +124,7 @@ module Gori::Tui
       selecting = ev.shift?
       growing = selecting || editor_line_held? # vertical arms only: see RepeaterController
       case
-      when key.enter? then return false # editor.insert-enter
+      when key.enter?, ev.ctrl_z? then return false # editor.insert-enter / editor.undo
       when nav_up?(ev)
         if @notes.at_top? && !growing # ⇧↑ / a held `⇧V` grows in place, never leaves
           save_notes
