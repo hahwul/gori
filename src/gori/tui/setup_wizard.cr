@@ -648,7 +648,7 @@ module Gori::Tui
     # --- mouse ---------------------------------------------------------------
 
     private def handle_mouse(ev : Termisu::Event::Mouse) : Nil
-      return unless ev.press? || ev.wheel?
+      return unless ev.wheel? || (ev.button.left? && ev.press?)
       return unless fits?(*@backend.size) # same reason handle_key bails: nothing is on screen to hit
       @esc_armed = false                  # a click or a scroll is intent to stay (see handle_escape)
       mx, my = ev.x - 1, ev.y - 1         # termisu mouse coords are 1-based
