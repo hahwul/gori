@@ -659,6 +659,32 @@ describe "Runner prompt picker dispatch after a resize" do
 end
 
 describe "modal submission visibility" do
+  it "keeps library shortcuts inert while the selected row is hidden after a resize" do
+    picker = LibraryPicker.new("SAVED", [LibraryPicker::Row.new(0, "alpha", "spec")], "chain")
+    actions = [] of {Symbol, Int32}
+    picker.on_delete = ->(i : Int32) { actions << {:delete, i}; nil }
+    picker.on_edit = ->(i : Int32) { actions << {:edit, i}; nil }
+    picker.on_refresh = ->(i : Int32) { actions << {:refresh, i}; nil }
+    keys = {Termisu::Input::Key::LowerX, Termisu::Input::Key::LowerE, Termisu::Input::Key::LowerR}
+    runner = Runner.allocate
+    full = MemoryBackend.new(80, 24)
+    picker.render(Screen.new(full), Layout.compute(80, 24).body)
+
+    # Update the live dimensions without drawing a new frame, as a resize and a key
+    # can arrive in the same input batch.
+    {MemoryBackend.new(80, 9), MemoryBackend.new(39, 24)}.each do |small|
+      keys.each do |key|
+        runner.dispatch_modal_for_spec(small, picker, Termisu::Event::Key.new(key, Termisu::Input::Modifier::Ctrl))
+      end
+    end
+    actions.should be_empty
+
+    keys.each do |key|
+      runner.dispatch_modal_for_spec(full, picker, Termisu::Event::Key.new(key, Termisu::Input::Modifier::Ctrl))
+    end
+    actions.should eq([{:delete, 0}, {:edit, 0}, {:refresh, 0}])
+  end
+
   it "refuses Enter and Space when the card cannot be drawn, while Esc can return a draft" do
     ov = DiscoverConfigOverlay.new(DiscoverSeed.new([{"/", "http://h.test/"}], "h.test"))
     small = Layout.compute(80, 12).body
