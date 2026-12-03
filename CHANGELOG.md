@@ -6,6 +6,7 @@
 - Send selection to keeps every destination name and shortcut readable on narrow terminals by shortening the descriptions (#2047)
 - Project compression shows every option before accepting input and ignores clicks on the card border (#2051)
 - The project picker and main TUI require a left click to activate confirmation buttons (#2053, #2054)
+- Go to tab and other searchable pickers can show and select results in terminals with only five rows available for the card (#2055)
 
 - Install: `install.sh` refuses to install when it cannot verify the download (no `SHA256SUMS`, no line for the asset, no `sha256sum`/`shasum`); `GORI_INSTALL_ALLOW_UNVERIFIED=1` installs anyway with a warning (#2044)
 - Sandbox: a pinned regex include reads the host in lowercase, a regex exclude compares case-insensitively like a string one, a default port written in a rule's origin means that port, and an exclude wins over a bypass entry, which `scope sync` now refuses beside it (#2044)

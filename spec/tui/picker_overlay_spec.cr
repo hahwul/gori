@@ -14,8 +14,7 @@ include Gori::Tui
 # 6 rows shorter and offset from OverlayHarness::DEFAULT_AREA (the whole screen).
 private PROD_BODY = Gori::Tui::Rect.new(2, 4, 76, 18)
 
-# Small enough that EVERY C4 card bails out of overlay_box with nil. The filter pickers
-# floor at w<30/h<8 and the prompt-tier ones at w<18/h<5, so this clears the lower bound.
+# Too short for a filter row, a result row and their frame, and too narrow for the plain pickers.
 private NO_ROOM = Gori::Tui::Rect.new(0, 0, 20, 4)
 
 private def flow_rows : Array(Gori::Store::FlowRow)
@@ -28,7 +27,18 @@ end
 private def every_picker : Array(PickerOverlay)
   [
     FlowPicker.new(flow_rows, :a),
-    SubtabPicker.new("FIND SUB-TAB", [SubtabPicker::Row.new(0, "a", "b")]),
+    SubtabPicker.new("FIND SUB-TAB", [
+      SubtabPicker::Row.new(0, "first", "a"),
+      SubtabPicker::Row.new(1, "second", "b"),
+    ]),
+    TabGotoPicker.new([
+      TabGotoPicker::Row.new(:project, "Project", 1),
+      TabGotoPicker::Row.new(:history, "History", 2),
+    ]),
+    LibraryPicker.new("SAVED", [
+      LibraryPicker::Row.new(0, "first", "a"),
+      LibraryPicker::Row.new(1, "second", "b"),
+    ], "chain"),
     LinkPicker.new([LinkPicker::Row.new(Gori::Store::LinkOwnerKind::Issue, 1_i64,
       "#1 [high] t", "t", "h.test · open")]),
     LinksOverlay.new(Gori::Store::LinkOwnerKind::Issue, 1_i64),
@@ -195,6 +205,38 @@ describe Gori::Tui::PlainPickerOverlay do
 end
 
 describe Gori::Tui::FilterPickerOverlay do
+  it "draws and activates the scrolled result in an 80×12 terminal with a statusline" do
+    area = Layout.compute(80, 12, statusline: true).body
+    enter = Termisu::Event::Key.new(Termisu::Input::Key::Enter)
+    every_picker.select(FilterPickerOverlay).each do |ov|
+      ov.set_selected(0)
+      ov.move(1)
+      backend = MemoryBackend.new(80, 12)
+      ov.render(Screen.new(backend), area)
+
+      box = ov.overlay_box(area)
+      box.should_not be_nil, "#{ov.class} should fit in the five-row body"
+      box = box.not_nil!
+      box.h.should eq(area.h)
+      y = box.y + FilterPickerOverlay::LIST_OFFSET
+      backend.grid[y][box.x + 1].should eq('▎'), "#{ov.class} should draw the selection"
+      Runner.overlay_commit_visible?(ov, enter, area).should be_true
+      ov.row_at(box, box.x + 3, y).should eq(1)
+      ov.handle_click(area, box.x + 3, box.bottom - 1).should eq(:stay)
+      ov.handle_click(area, box.x + 3, y).should eq(:commit)
+      ov.selected.should eq(1)
+    end
+  end
+
+  it "rejects Enter when the body is too short for any result row" do
+    area = Layout.compute(80, 11, statusline: true).body
+    enter = Termisu::Event::Key.new(Termisu::Input::Key::Enter)
+    every_picker.select(FilterPickerOverlay).each do |ov|
+      ov.overlay_box(area).should be_nil
+      Runner.overlay_commit_visible?(ov, enter, area).should be_false
+    end
+  end
+
   it "reports :stay for a filter keystroke and :commit/:cancel only for ↵/esc" do
     # The raw vocabulary, not the harness's collapsed :open/:closed — a filter key that
     # leaked :commit would apply the modal on every character typed.

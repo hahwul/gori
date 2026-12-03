@@ -152,6 +152,7 @@ module Gori::Tui
     # The row the list starts on, measured from the card's top — the filter bar takes
     # row +1 and the divider row +2.
     LIST_OFFSET = 3
+    MIN_CARD_H  = LIST_OFFSET + 2 # one result row plus the bottom border
 
     # The filter is a `TextField` (the `RowFilter` shape), so the bar answers every key a
     # card's field does — ⌃/⌥←→ by word, Home/End, Delete, ⌥⌫, ^Z — where it used to be
@@ -264,12 +265,17 @@ module Gori::Tui
       96
     end
 
-    # A centred card filling the body height, `card_max_w` wide at most — a stable height, so
-    # it does not resize as the filter narrows. nil when there isn't room to draw.
+    # Leave a row above and below when there is room. In a short body, keep room
+    # for the filter, divider and one result before spending rows on margins.
+    private def filter_card_height(area : Rect) : Int32
+      {area.h, {area.h - 2, MIN_CARD_H}.max}.min
+    end
+
+    # Stable as the filter narrows. nil if the card cannot show an entire result row.
     def overlay_box(area : Rect) : Rect?
       w = {area.w - 4, card_max_w}.min
-      h = area.h - 2
-      return nil if w < 30 || h < 8
+      h = filter_card_height(area)
+      return nil if w < 30 || h < MIN_CARD_H
       area.center(w, h)
     end
 
