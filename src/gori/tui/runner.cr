@@ -2238,8 +2238,9 @@ module Gori::Tui
     end
 
     private def overlay_commit_visible?(ov : Overlay, ev : Termisu::Event::Key) : Bool
-      w, h = @backend.size
-      Layout.usable?(w, h) && Runner.overlay_commit_visible?(ov, ev, Layout.compute(w, h, statusline_active?).body)
+      return true if ev.key.escape?
+      return false unless body = command_body
+      Runner.overlay_commit_visible?(ov, ev, body)
     end
 
     private def overlay_accepts_key?(ov : Overlay, ev : Termisu::Event::Key) : Bool
@@ -2250,9 +2251,10 @@ module Gori::Tui
         refuse_modal_paste(ev)
         return false
       end
-      # Library shortcuts act on the selected row inside handle_key, before the commit guard.
-      # A resize can hide that row between the last frame and this key.
-      !ov.is_a?(LibraryPicker) || ev.key.escape? || overlay_commit_visible?(ov, ev)
+      # Some cards save or delete directly in handle_key. Use live geometry before dispatch,
+      # since a resize and a key can arrive in the same batch. Confirm dialogs also need to
+      # receive their cancel keys; their :commit outcome still checks visibility below.
+      ov.is_a?(ConfirmDialog) || overlay_commit_visible?(ov, ev)
     end
 
     # :stay stays open; :cancel closes; :commit runs the injected commit closure and
