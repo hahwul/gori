@@ -70,6 +70,13 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   PASTE_REFUSED = "paste ignored — nothing focused takes text (i edits the pane, ↵ its fields)"
   PASTE_CUT     = "paste stopped at the line break — the rest would have run as commands"
 
+  # Keep tracking the end marker so a resize back cannot turn the rest into input.
+  private def stop_hidden_paste : Nil
+    @paste_buf = nil
+    @paste_dropped = true
+    @toast = "paste stopped — terminal too small"
+  end
+
   # A pasted ↵ can commit the one-line field it was typed into (a `/` query bar, the Repeater
   # TARGET row, a prompt) and hand the focus back to a keymap: the rest of the clipboard would
   # then run as that tab's commands. Asked after every pasted key; the rest is dropped.

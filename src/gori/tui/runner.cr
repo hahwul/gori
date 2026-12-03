@@ -1501,11 +1501,8 @@ module Gori::Tui
     @preedit_live = false
 
     #
-    # Returns false only for an event a paste IN PROGRESS absorbed without touching anything on
-    # screen — a key buffered for the bulk insert or dropped by a refused paste, the LF half of
-    # a pasted CRLF, a click swallowed mid-paste — so the run loop does not re-render an
-    # unchanged frame per pasted key. Every paste transition, and everything outside a paste,
-    # answers true as before.
+    # Returns false when a key or mouse event is absorbed without changing the visible frame.
+    # During bracketed paste this avoids a frame for every buffered or refused keystroke.
     private def handle(ev : Termisu::Event::Any) : Bool
       # A key retires the reduced frame (see `absorb_tick_error`): the next render is the
       # real one, and if it fails again the reduced frame simply comes back. Keys only —
@@ -1542,14 +1539,17 @@ module Gori::Tui
         # minutes old — the ordinary way to paste is to go copy something and come back, and a
         # clock left at that keypress declared the paste stalled on its own opening tick.
         @paste_stall.opened(Time.instant)
-        # An editor pane in READ is OPENED rather than refused — see `arm_editor_for_paste`,
-        # which runs first precisely so both questions below see the mode it just set.
-        arm_editor_for_paste
-        if begin_bulk_paste?
-          @paste_buf = String::Builder.new
-        elsif paste_runs_as_commands?
-          @paste_dropped = true
-          @toast = PASTE_REFUSED
+        if terminal_usable?
+          # Open a READ editor before deciding whether it can take the paste in bulk or by key.
+          arm_editor_for_paste
+          if begin_bulk_paste?
+            @paste_buf = String::Builder.new
+          elsif paste_runs_as_commands?
+            @paste_dropped = true
+            @toast = PASTE_REFUSED
+          end
+        else
+          stop_hidden_paste
         end
       elsif was_pasting && !@paste_newline.pasting?
         close_paste
@@ -1558,6 +1558,7 @@ module Gori::Tui
       case ev
       when Termisu::Event::Key
         return false if drop_pasted_key?
+        return false if discard_hidden_key?(ev)
         return false if buffer_bulk_paste(ev)
         handle_key(ev)
         cut_paste_at_commands
@@ -1579,10 +1580,30 @@ module Gori::Tui
         # and flag the next frame to full-repaint since the diff would leave stale cells.
         @backend.resize(ev.width, ev.height)
         @resized = true
+        suspend_hidden_input unless terminal_usable?
       when Termisu::Event::Preedit
-        apply_preedit(ev.text)
+        apply_preedit(ev.text) if terminal_usable?
       end
       true
+    end
+
+    private def terminal_usable? : Bool
+      Layout.usable?(*@backend.size)
+    end
+
+    private def discard_hidden_key?(ev : Termisu::Event::Key) : Bool
+      return false if terminal_usable? || ev.key.escape? || Runner.quit_chord_claimed?(ev, modal: false)
+      @quit_armed = false
+      true
+    end
+
+    private def suspend_hidden_input : Nil
+      @editor_op = nil
+      @quit_armed = false
+      @dragging = false
+      @last_press = nil
+      apply_preedit("") if @preedit_live
+      stop_hidden_paste if @paste_newline.pasting? && !@paste_dropped
     end
 
     # The surfaces with no text field that own the keys while up — the IME's composing text
