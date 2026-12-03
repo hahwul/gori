@@ -23,6 +23,8 @@ private class PreeditRunner < Gori::Tui::Runner
   end
 
   def feed(event : Termisu::Event::Any) : Nil
+    # The recording backend has fixed dimensions. A real backend resizes in place.
+    @backend = MemoryBackend.new(event.width, event.height) if event.is_a?(Termisu::Event::Resize)
     handle(event)
   end
 
@@ -103,5 +105,59 @@ describe "Runner preedit lifecycle" do
     view.read_edit_buffer[0].@preedit.should eq("ㅎ")
     runner.feed(Termisu::Event::Preedit.new(""))
     view.read_edit_buffer[0].@preedit.should eq("")
+  end
+end
+
+describe "Runner input in an undersized terminal" do
+  it "pauses typing and composition until the editor is visible again" do
+    view = Gori::Tui::NotesView.new
+    view.enter_insert!
+    runner = PreeditRunner.allocate
+    runner.prepare(view)
+    runner.feed(Termisu::Event::Preedit.new("ㅎ"))
+
+    runner.feed(Termisu::Event::Resize.new(80, 7))
+    runner.feed(Termisu::Event::Preedit.new("ㄴ"))
+    runner.feed(Termisu::Event::Key.new(Termisu::Input::Key::Unknown, char: '한'))
+    view.read_edit_buffer[0].@preedit.should be_empty
+    view.current_text.should be_empty
+
+    runner.feed(Termisu::Event::Resize.new(40, 8))
+    runner.feed(Termisu::Event::Key.new(Termisu::Input::Key::Unknown, char: '한'))
+    view.current_text.should eq("한")
+  end
+
+  it "keeps a pasted tail out of the editor even if the terminal grows before PasteEnd" do
+    [false, true].each do |start_visible|
+      view = Gori::Tui::NotesView.new
+      view.enter_insert! if start_visible
+      runner = PreeditRunner.allocate
+      runner.prepare(view)
+      narrow = Termisu::Event::Resize.new(39, 24)
+      runner.feed(narrow) unless start_visible
+      runner.feed(Termisu::Event::Key.new(Termisu::Input::Key::PasteStart))
+      runner.feed(Termisu::Event::Key.new(Termisu::Input::Key::LowerX, char: 'x'))
+      runner.feed(narrow) if start_visible
+      runner.feed(Termisu::Event::Resize.new(80, 24))
+      runner.feed(Termisu::Event::Key.new(Termisu::Input::Key::LowerY, char: 'y'))
+      runner.feed(Termisu::Event::Key.new(Termisu::Input::Key::PasteEnd))
+
+      view.current_text.should be_empty
+      view.insert_mode?.should eq(start_visible)
+      runner.feed(Termisu::Event::Key.new(Termisu::Input::Key::PasteStart))
+      runner.feed(Termisu::Event::Key.new(Termisu::Input::Key::LowerZ, char: 'z'))
+      runner.feed(Termisu::Event::Key.new(Termisu::Input::Key::PasteEnd))
+      view.current_text.should eq("z")
+    end
+  end
+
+  it "still lets Escape leave INSERT while the terminal is undersized" do
+    view = Gori::Tui::NotesView.new
+    view.enter_insert!
+    runner = PreeditRunner.allocate
+    runner.prepare(view)
+    runner.feed(Termisu::Event::Resize.new(80, 7))
+    runner.feed(Termisu::Event::Key.new(Termisu::Input::Key::Escape))
+    view.insert_mode?.should be_false
   end
 end

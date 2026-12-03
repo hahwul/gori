@@ -21,6 +21,7 @@
 - `gori run notes --json` returns JSON errors for conflicting inputs, missing text or delete confirmation, and concurrent note deletion (#2052)
 - Dialogs hidden by a resize ignore shortcuts that act on unseen rows, and Escape can still close them (#2056, #2058)
 - Find and replace explains blocked replacements and shows the current Undo key. Ctrl+Z works in READ for Notes, Decoder, JWT, and Cookie (#2060)
+- The TUI pauses editing and commands while the terminal is smaller than 40×8. Escape and the quit shortcuts remain available (#2061)
 
 ## v0.10.0
 
