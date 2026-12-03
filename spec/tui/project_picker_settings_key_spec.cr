@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "../support/memory_backend"
 
 private alias Picker = Gori::Tui::ProjectPicker
 private alias Key = Termisu::Input::Key
@@ -6,6 +7,68 @@ private alias Mod = Termisu::Input::Modifier
 
 private def key(k : Key, mods : Mod = Mod::None, char : Char? = nil) : Termisu::Event::Key
   Termisu::Event::Key.new(k, mods, char)
+end
+
+private class PickerThemeView < Gori::Tui::SettingsView
+  getter saves = 0
+
+  def save : String
+    @saves += 1
+    "saved"
+  end
+end
+
+private class PreferencesProjectPicker < Picker
+  getter mode : Symbol
+
+  def prepare : Nil
+    @backend = MemoryBackend.new(80, 9)
+    @preferences = Gori::Tui::PreferencesView.new(Set{:theme})
+    @preferences.open(:theme)
+    @theme_card = PickerThemeView.new
+    @mode = :settings
+  end
+
+  def resize(height : Int32) : Nil
+    @backend = MemoryBackend.new(80, height)
+  end
+
+  def press(key : Key) : Nil
+    event = Termisu::Event::Key.new(key)
+    @mode == :theme ? handle_theme(event) : handle_preferences(event)
+  end
+
+  def theme_saves : Int32
+    @theme_card.as(PickerThemeView).saves
+  end
+end
+
+describe "ProjectPicker settings visibility" do
+  it "waits for a visible preferences form before opening the theme list" do
+    picker = PreferencesProjectPicker.allocate
+    picker.prepare
+    picker.press(Key::Enter)
+    picker.mode.should eq(:settings)
+
+    picker.resize(24)
+    picker.press(Key::Enter)
+    picker.mode.should eq(:theme)
+  end
+
+  it "keeps the theme preview unsaved after shrinking and still handles Escape" do
+    picker = PreferencesProjectPicker.allocate
+    picker.prepare
+    picker.resize(24)
+    picker.press(Key::Enter)
+    picker.mode.should eq(:theme)
+
+    picker.resize(6)
+    picker.press(Key::Enter)
+    picker.theme_saves.should eq(0)
+    picker.mode.should eq(:theme)
+    picker.press(Key::Escape)
+    picker.mode.should eq(:settings)
+  end
 end
 
 describe "ProjectPicker.settings_key?" do

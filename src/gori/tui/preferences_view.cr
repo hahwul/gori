@@ -360,7 +360,7 @@ module Gori::Tui
       box = overlay_box(area)
       # Too small for the grouped form. The modal still HOLDS input, so it must not render
       # nothing — that reads as a frozen app. Say why and how to get out instead.
-      return render_too_small(screen, area) if box.w < 24 || box.h < 10
+      return render_too_small(screen, area) if box.empty?
       Frame.card(screen, box, "PREFERENCES", border: Theme.border_focus)
       strip = Rect.new(box.x + 2, box.y + 2, box.w - 4, 1)
       # `bg: Theme.panel`: the strip sits inside the card, not on the canvas — the default
@@ -393,10 +393,9 @@ module Gori::Tui
     # Public because PreferencesOverlay exposes it as the shell's click-away hit-test.
     def overlay_box(area : Rect) : Rect
       w = {area.w - 4, 82}.min
-      # Never exceed the area — on a short terminal h drops below the render guard
-      # (box.h < 10) and the modal simply doesn't draw, rather than spilling the card over
-      # the tab bar / status rows.
       h = {tallest_group + 6 + longest_hint_rows({w - 4, 1}.max), area.h - 2}.min
+      # Expose only interactive geometry. A smaller terminal draws the fallback notice.
+      return Rect.new(area.x, area.y, 0, 0) if w < 24 || h < 10
       area.center(w, h)
     end
 
@@ -495,7 +494,7 @@ module Gori::Tui
       # pushed the cue PAST the card whenever the label did not fit — `screen.text` clips at
       # the screen, not at the card, so the row overwrote the right border and lost the cue
       # entirely. A 43-character :action label does that under ~61 columns, well above the
-      # `box.w < 24` render guard.
+      # minimum preferences width.
       cx = {content.right - Screen.draw_width(cue), lx + 1}.max
       screen.text(lx, y, label, focused ? Theme.text_bright : Theme.text, bg, width: {cx - lx - 1, 1}.max)
       # Theme row: preview the CURRENT theme inline — its name + a swatch of its palette —

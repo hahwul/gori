@@ -659,6 +659,51 @@ describe "Runner prompt picker dispatch after a resize" do
 end
 
 describe "modal submission visibility" do
+  it "ignores direct delete shortcuts while a host editor is hidden" do
+    overrides = Gori::Settings.hostname_overrides
+    Gori::Settings.hostname_overrides = [{"resize.test", "127.0.0.1"}]
+    hosts = HostsOverlay.new
+    saves = 0
+    hosts.on_save = -> { saves += 1; true }
+    runner = Runner.allocate
+    full = MemoryBackend.new(80, 24)
+    hosts.render(Screen.new(full), Layout.compute(80, 24).body)
+    delete = skey(Termisu::Input::Key::LowerD, 'd')
+
+    runner.dispatch_modal_for_spec(MemoryBackend.new(80, 9), hosts, delete)
+    hosts.to_overrides.should eq([{"resize.test", "127.0.0.1"}])
+    saves.should eq(0)
+
+    runner.dispatch_modal_for_spec(full, hosts, delete)
+    hosts.to_overrides.should be_empty
+    saves.should eq(1)
+  ensure
+    Gori::Settings.hostname_overrides = overrides if overrides
+  end
+
+  it "refuses actions in the preferences fallback card until the form is drawn" do
+    prefs = PreferencesOverlay.new(:reset_all)
+    resets = [] of Symbol
+    prefs.on_reset = ->(section : Symbol) { resets << section; nil }
+    runner = Runner.allocate
+    enter = skey(Termisu::Input::Key::Enter)
+
+    runner.dispatch_modal_for_spec(MemoryBackend.new(80, 12), prefs, enter)
+    resets.should be_empty
+
+    runner.dispatch_modal_for_spec(MemoryBackend.new(80, 24), prefs, enter)
+    resets.should eq([:reset_all])
+  end
+
+  it "returns the draft on Escape even below the shell's minimum size" do
+    editor = DiscoverHeadersOverlay.new([{"X-Test", "sample"}])
+    commits = 0
+    editor.on_commit = -> { commits += 1; false }
+    Runner.allocate.dispatch_modal_for_spec(MemoryBackend.new(39, 7), editor,
+      skey(Termisu::Input::Key::Escape))
+    commits.should eq(1)
+  end
+
   it "keeps library shortcuts inert while the selected row is hidden after a resize" do
     picker = LibraryPicker.new("SAVED", [LibraryPicker::Row.new(0, "alpha", "spec")], "chain")
     actions = [] of {Symbol, Int32}

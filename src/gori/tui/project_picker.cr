@@ -782,6 +782,7 @@ module Gori::Tui
     # pre-project). ^C still quits the picker.
     private def handle_preferences(ev : Termisu::Event::Key) : Project | Symbol?
       return :quit if ev.ctrl_c?
+      return nil unless ev.key.escape? || settings_visible?(@preferences)
       @preedit = "" # a committed key ends any in-progress IME composition (the modal owns its own)
       outcome = @preferences.handle_key(ev)
       case outcome.kind
@@ -814,6 +815,7 @@ module Gori::Tui
     private def handle_theme(ev : Termisu::Event::Key) : Project | Symbol?
       key = ev.key
       return :quit if ev.ctrl_c?
+      return nil unless key.escape? || settings_visible?(@theme_card)
       if key.escape?
         Theme.apply(@theme_restore) # drop the live preview
         @resized = true
@@ -832,6 +834,11 @@ module Gori::Tui
         preview_theme
       end
       nil
+    end
+
+    private def settings_visible?(view : PreferencesView | SettingsView) : Bool
+      w, h = @backend.size
+      !view.overlay_box(Rect.new(0, 0, w, h)).empty?
     end
 
     # Live-apply the highlighted theme so the whole picker previews it before committing.
