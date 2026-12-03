@@ -93,7 +93,9 @@ end
 # of spec/tui/paste_arms_editor_spec.cr).
 describe "Runner — the rest of a paste after a refusal" do
   it "refuses the whole remainder once a modal holds a pasted key back" do
-    body = runner_body("private def dispatch_overlay_key(ov : Overlay, ev : Termisu::Event::Key) : Nil")
+    dispatch = runner_body("private def dispatch_overlay_key(ov : Overlay, ev : Termisu::Event::Key) : Nil")
+    dispatch.index!("return unless overlay_accepts_key?(ov, ev)").should be < dispatch.index!("ov.handle_key(ev)")
+    body = runner_body("private def overlay_accepts_key?(ov : Overlay, ev : Termisu::Event::Key) : Bool")
     guard = body[/if @paste_newline\.pasting\? && !ov\.takes_pasted\?\(ev\).*?return/m]?
     guard.should_not be_nil
     guard.not_nil!.should contain("refuse_modal_paste(ev)")

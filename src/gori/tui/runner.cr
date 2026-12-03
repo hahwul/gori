@@ -2242,16 +2242,24 @@ module Gori::Tui
       Layout.usable?(w, h) && Runner.overlay_commit_visible?(ov, ev, Layout.compute(w, h, statusline_active?).body)
     end
 
-    # :stay stays open; :cancel closes; :commit runs the injected commit closure and
-    # closes iff it returns true (a validation failure keeps the form up).
-    private def dispatch_overlay_key(ov : Overlay, ev : Termisu::Event::Key) : Nil
+    private def overlay_accepts_key?(ov : Overlay, ev : Termisu::Event::Key) : Bool
       # Pasted keystrokes reach a modal one at a time; the modal says which it takes
       # (`Overlay#takes_pasted?`). The refusal is named ONCE per paste, on the first key
       # held back, so a long clipboard does not toast a hundred times.
       if @paste_newline.pasting? && !ov.takes_pasted?(ev)
         refuse_modal_paste(ev)
-        return
+        return false
       end
+      # Library shortcuts act on the selected row inside handle_key, before the commit guard.
+      # A resize can hide that row between the last frame and this key.
+      !ov.is_a?(LibraryPicker) || ev.key.escape? || overlay_commit_visible?(ov, ev)
+    end
+
+    # :stay stays open; :cancel closes; :commit runs the injected commit closure and
+    # closes iff it returns true (a validation failure keeps the form up).
+    private def dispatch_overlay_key(ov : Overlay, ev : Termisu::Event::Key) : Nil
+      return unless overlay_accepts_key?(ov, ev)
+
       case ov.handle_key(ev)
       when :cancel then close_active_overlay(ov)
       when :commit
