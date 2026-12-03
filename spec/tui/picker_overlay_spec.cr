@@ -248,6 +248,21 @@ describe Gori::Tui::FilterPickerOverlay do
     ov.handle_key(Termisu::Event::Key.new(Termisu::Input::Key::Escape)).should eq(:cancel)
   end
 
+  it "keeps a filter with no selectable rows open so the query can be corrected" do
+    every_picker.select(FilterPickerOverlay).reject(LinkPicker).each do |picker|
+      harness = OverlayHarness.new(picker)
+      harness.type("zzzz")
+      picker.entry_count.should eq(0), "#{picker.class} unexpectedly matched the query"
+      harness.press(Termisu::Input::Key::Enter).should eq(:open)
+      harness.commits.should eq(0)
+      picker.query.should eq("zzzz")
+
+      4.times { harness.press(Termisu::Input::Key::Backspace) }
+      harness.press(Termisu::Input::Key::Enter).should eq(:closed)
+      harness.commits.should eq(1)
+    end
+  end
+
   it "leaves the keys to the status row instead of repeating them in the card" do
     # The empty filter bar used to print the picker's whole `hint`, which the shell draws in
     # the status row for the open modal: one sentence, twice on one screen.
