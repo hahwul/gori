@@ -127,10 +127,10 @@ module Gori::Tui
     # nil when there isn't room to draw.
     def overlay_box(area : Rect) : Rect?
       w = {area.w - 4, WIDE_W}.min
-      # Shrinks to the content, but never below the floor the card needs to be legible (a
-      # filter bar, a divider, and rows worth scrolling) — a two-row list is still a card.
-      h = {area.h - 2, {@rows.size + 5, 8}.max}.min
-      return nil if w < 24 || h < 8
+      # Keep the usual height for the catalog when it fits and scroll through one row at a time
+      # in a short terminal.
+      h = {filter_card_height(area), {@rows.size + 5, 8}.max}.min
+      return nil if w < 24 || h < MIN_CARD_H
       area.center(w, h)
     end
 
