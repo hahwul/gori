@@ -201,6 +201,7 @@ module Gori::Tui
       # Home/End (and Shift+Home/End) belong to the filter text field whenever there is text
       # to move/select across; on an empty filter they still jump the list via nav_key.
       key = ev.key
+      return :stay if key.enter? && entry_count.zero?
       if (key.home? || key.end?) && (!@field.value.empty? || ev.shift?)
         @field.handle_edit_key(ev)
         return :stay

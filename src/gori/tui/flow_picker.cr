@@ -108,11 +108,6 @@ module Gori::Tui
       "type to filter · ↑/↓ select · ↵ choose · esc cancel"
     end
 
-    def handle_key(ev : Termisu::Event::Key) : Symbol
-      return :stay if ev.key.enter? && @filtered.empty?
-      super
-    end
-
     # Recompute the visible rows from the precomputed haystacks: every whitespace-
     # separated term must appear (case-insensitive). Resets the cursor to the top.
     protected def refilter : Nil
