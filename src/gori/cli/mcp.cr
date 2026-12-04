@@ -8,12 +8,16 @@ module Gori::CLI
   MCP_PIN_EXCLUDES = %w[list_projects switch_project create_project delete_project
     import_project export_project diff_projects]
 
+  # The global --config and version scans skip separate values of these options.
+  private MCP_VALUE_OPTIONS = %w[--db --project --workspace --tools --since]
+
   # `gori mcp` starts a Model Context Protocol server over stdio (JSON-RPC 2.0):
   # an AI client (Claude Desktop / Claude Code) spawns it and queries gori's
   # captured data + drives repeaters. STDOUT is the protocol channel, so EVERYTHING
   # else (logs, the resolved-db banner, errors) goes to STDERR.
 
-  private def self.run_mcp(args : Array(String)) : Nil
+  private def self.run_mcp(args : Array(String), *,
+                           on_arg_error : Proc(String, NoReturn) = ->(message : String) { abort(message) }) : Nil
     db_path = nil.as(String?)
     project = nil.as(String?)
     workspace = nil.as(String?)
@@ -33,7 +37,7 @@ module Gori::CLI
     usage_since = nil.as(String?)
     usage_json = false
 
-    parser = option_parser("gori mcp") do |p|
+    parser = option_parser("gori mcp", on_error: on_arg_error) do |p|
       p.banner = "Usage: gori mcp [options]\n\n" \
                  "Start an MCP (Model Context Protocol) server over stdio. An AI client\n" \
                  "spawns this and talks JSON-RPC on stdin/stdout. With no --db/--project,\n" \
@@ -41,14 +45,22 @@ module Gori::CLI
                  "directory the same way). Outside a workspace the server starts unbound\n" \
                  "so the agent can list/create/switch projects.\n" \
                  "Pass --use-active-project to serve the active TUI/MRU project instead."
-      p.on("--db=PATH", "Serve this SQLite db (overrides --project)") { |v| db_path = v }
-      p.on("--project=NAME", "Serve a named project's db") { |v| project = v }
-      p.on("--workspace=DIR", "Serve the project bound to DIR (Git or not), creating it on first use") { |v| workspace = v }
+      p.on("--db=PATH", "Serve this SQLite db (overrides --project)") do |v|
+        db_path = mcp_option_value("--db", v, db_path, on_arg_error)
+      end
+      p.on("--project=NAME", "Serve a named project's db") do |v|
+        project = mcp_option_value("--project", v, project, on_arg_error)
+      end
+      p.on("--workspace=DIR", "Serve the project bound to DIR (Git or not), creating it on first use") do |v|
+        workspace = mcp_option_value("--workspace", v, workspace, on_arg_error)
+      end
       p.on("--use-active-project", "Ignore the current Git workspace and serve the active TUI/MRU project") { use_active_project = true }
       p.on("--no-project", "Start unbound even inside a Git workspace (agent picks via list/create/switch)") { no_project = true }
       p.on("--insecure-upstream", "Skip upstream TLS verification for every tool that sends to a target (send_request, fuzz, grpc_reflect, session refresh, …); OAST servers are always verified") { insecure_upstream = true }
       p.on("--read-only", "Disable action tools (send_request, create/update_issue); serve the project without a writer") { read_only = true }
-      p.on("--tools=SPEC", mcp_tools_help) { |v| tools_spec = v }
+      p.on("--tools=SPEC", mcp_tools_help) do |v|
+        tools_spec = mcp_option_value("--tools", v.strip, tools_spec, on_arg_error)
+      end
       p.on("--pin-project", "Keep the server on the project it starts with: withhold #{MCP_PIN_EXCLUDES.join(", ")}") { pin_project = true }
       p.on("--install-agy", "Install gori as an MCP server in Antigravity (~/.gemini/config/mcp_config.json)") { install_targets << "agy" }
       p.on("--install-codex", "Install gori as an MCP server in Codex (~/.codex/config.toml)") { install_targets << "codex" }
@@ -58,10 +70,14 @@ module Gori::CLI
       p.on("--install-hermes", "Install gori as an MCP server in Hermes ($HERMES_HOME, default ~/.hermes/config.yaml)") { install_targets << "hermes" }
       p.on("--install-pi", "Install gori as an MCP server in Pi ($PI_CODING_AGENT_DIR, default ~/.pi/agent/mcp.json; requires an MCP adapter)") { install_targets << "pi" }
       p.on("--usage", "Print what the usage log recorded and exit, starting no server (the log is off by default: Preferences › AI › MCP server, or mcp.usage_log in settings.json)") { usage = true }
-      p.on("--since=AGE", "With --usage: how far back to read: 24h, 7d (default: #{MCP_USAGE_DEFAULT_SINCE}), or all") { |v| usage_since = v }
+      p.on("--since=AGE", "With --usage: how far back to read: 24h, 7d (default: #{MCP_USAGE_DEFAULT_SINCE}), or all") do |v|
+        usage_since = mcp_option_value("--since", v, usage_since, on_arg_error)
+      end
       p.on("--json", "With --usage: print the report as JSON") { usage_json = true }
     end
-    parser.parse(args)
+    if error = extra_args_error("mcp", stray_args(parser, args), parser)
+      on_arg_error.call(error)
+    end
 
     # A report, not a server: every serving and install flag beside it would be accepted and
     # then quietly discarded, which is the failure `install_targets` above was made a list for.
@@ -91,10 +107,10 @@ module Gori::CLI
     tool_filter = nil.as(MCP::ToolFilter?)
     # An install with no `--tools` writes the default profile, so that is the spec checked here:
     # the refusals below must judge the server the client will actually spawn.
-    tools_spec = tools_spec.try(&.presence) || MCP::Install::DEFAULT_TOOLS unless install_targets.empty?
+    tools_spec ||= MCP::Install::DEFAULT_TOOLS unless install_targets.empty?
     # The pin rides on the spec as subtractions; a pin alone is a leading subtraction, which
     # starts from the whole catalogue (`ToolFilter.parse`).
-    filter_spec = tools_spec.try(&.strip).presence
+    filter_spec = tools_spec
     filter_flags = nil.as(String?)
     if pin_project
       filter_flags = [filter_spec.try { |s| "--tools=#{s}" }, "--pin-project"].compact.join(' ')
@@ -382,6 +398,13 @@ module Gori::CLI
       usable = MCP::Tools::PROJECT_BINDERS.select { |n| advertised.includes?(n) }
       Log.info { "mcp: unbound (no project); use #{usable.join(" / ")} (actions=#{!read_only})" }
     end
+  end
+
+  private def self.mcp_option_value(flag : String, value : String, previous : String?,
+                                    on_error : Proc(String, NoReturn)) : String
+    on_error.call("gori mcp: #{flag} may only be specified once") if previous
+    on_error.call("gori mcp: #{flag} needs a non-empty value") if value.empty?
+    value
   end
 
   private def self.install_mcp_config(targets : Array(String), db_path : String?, project : String?,

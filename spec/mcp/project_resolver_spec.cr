@@ -193,6 +193,27 @@ describe Gori::MCP::ProjectResolver do
     end
   end
 
+  it "resolves a quoted home-relative database path for both explicit and environment selectors" do
+    with_isolated_gori_home do
+      db = File.tempfile("gori-mcp-resolver-", ".db", dir: Path.home.to_s)
+      db.close
+      begin
+        path = "~/#{File.basename(db.path)}"
+        expected = File.expand_path(db.path)
+        explicit = Gori::MCP::ProjectResolver.resolve(path, nil,
+          workspace_project: false, env_db: nil, env_project: nil)
+        explicit.db_path.should eq(expected)
+        explicit.source.should eq("--db")
+        env = Gori::MCP::ProjectResolver.resolve(nil, nil,
+          workspace_project: false, env_db: path, env_project: nil)
+        env.db_path.should eq(expected)
+        env.source.should eq("GORI_MCP_DB")
+      ensure
+        db.delete
+      end
+    end
+  end
+
   it "refuses a --db (or GORI_MCP_DB) file that does not exist instead of creating it (#1667)" do
     with_isolated_gori_home do |base|
       missing = File.join(base, "nope.db")

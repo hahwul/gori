@@ -108,7 +108,7 @@ module Gori
 
       private def self.select_db(path : String, source : String,
                                  registry : ProjectRegistry) : Selection
-        expanded = File.expand_path(path)
+        expanded = File.expand_path(path, home: true)
         parent = File.dirname(expanded)
         raise Error.new("#{source} directory does not exist: #{parent}") unless Dir.exists?(parent)
         # A missing file is refused too, read-only or not (#1667): `Store.open` would create and

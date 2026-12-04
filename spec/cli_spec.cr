@@ -156,6 +156,14 @@ describe "gori — global version flag" do
     Gori::CLI.global_version_flag_for_spec(%w[run --db=work.db --version]).should be_true
   end
 
+  it "skips MCP option values before looking for the version flag" do
+    Gori::CLI.global_version_flag_for_spec(%w[mcp --db --version]).should be_false
+    Gori::CLI.global_version_flag_for_spec(%w[mcp --project -V]).should be_false
+    Gori::CLI.global_version_flag_for_spec(%w[mcp --workspace -- --version]).should be_true
+    Gori::CLI.global_version_flag_for_spec(%w[mcp --project work --version]).should be_true
+    Gori::CLI.global_version_flag_for_spec(%w[mcp --no-project -- --version]).should be_false
+  end
+
   it "stops at a standalone separator before a version flag" do
     Gori::CLI.global_version_flag_for_spec(%w[run -- --version]).should be_false
     Gori::CLI.global_version_flag_for_spec(%w[run --db -- --version]).should be_true
@@ -193,6 +201,15 @@ describe "gori run — --config argument boundaries" do
     with_config_value = %w[run decoder base64-encode --input --config]
     Gori::CLI.extract_config_for_spec(%w[--config=profile.json] + with_config_value)
       .should eq({with_config_value, "profile.json"})
+  end
+
+  it "preserves --config as an MCP option value" do
+    %w[--db --project --workspace --tools --since].each do |flag|
+      args = ["mcp", flag, "--config=literal"]
+      Gori::CLI.extract_config_for_spec(args).should eq({args, nil})
+    end
+    Gori::CLI.extract_config_for_spec(%w[mcp --db -- --config profile.json])
+      .should eq({["mcp", "--db", "--"], "profile.json"})
   end
 
   it "leaves --config after a real -- separator with the command that owns it" do
