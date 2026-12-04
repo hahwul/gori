@@ -205,6 +205,7 @@ module Gori
             j.field "attempted", result.attempted
             j.field "skipped", result.skipped
             j.field "notes", result.notes unless result.notes.empty?
+            result.shortfall_note.try { |note| j.field "partial", note }
           end
         end
       end

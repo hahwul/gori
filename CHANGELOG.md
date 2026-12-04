@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `gori run import` refuses repeated source flags, returns JSON errors for invalid inputs when requested, and accepts a UTF-8 BOM before curl commands (#2066)
+- `gori run import` refuses repeated source flags, returns JSON errors for invalid inputs, and accepts a UTF-8 BOM before curl commands. Partial imports warn when retrying the whole source would add flows again (#2066, #2068)
 - TUI: Copy as and Send selection to wait for a visible picker before accepting Enter or a shortcut after a resize (#2046)
 - Send selection to keeps every destination name and shortcut readable on narrow terminals by shortening the descriptions (#2047)
 - Project compression shows every option before accepting input and ignores clicks on the card border (#2051)

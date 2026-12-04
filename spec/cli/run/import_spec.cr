@@ -93,6 +93,15 @@ describe "gori run import" do
     json["skipped"].as_i.should eq(0)
   end
 
+  it "includes the retry warning in JSON only when an import is short" do
+    json = JSON.parse(Gori::CLI::Run.import_result_json_for_spec(:har, "d.har",
+      Gori::Import::Result.new(count: 1, attempted: 4)))
+    json["partial"].as_s.should contain("Re-importing the whole source would add them again")
+    complete = JSON.parse(Gori::CLI::Run.import_result_json_for_spec(:har, "d.har",
+      Gori::Import::Result.new(count: 4, attempted: 4)))
+    complete["partial"]?.should be_nil
+  end
+
   it "mirrors the TUI toast wording, with a skipped clause only when > 0" do
     clean = Gori::CLI::Run.import_result_text_for_spec(:oas, "api.json", Gori::Import::Result.new(count: 1))
     clean.should eq("imported 1 flow from OpenAPI · api.json")

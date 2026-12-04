@@ -48,12 +48,26 @@ end
 # as a smaller success. Every surface reads these two fields (`shortfall_note` is the one
 # home for the wording; MCP emits the same facts as `attempted` + `partial`).
 describe "Import::Result shortfall" do
-  it "says how many did not commit, and how to retry" do
-    r = Gori::Import::Result.new(count: 1200, skipped: 0, attempted: 5000)
-    r.short?.should be_true
-    note = r.shortfall_note.should_not be_nil
-    note.should contain("3800 of 5000")
-    note.should contain("re-run")
+  it "warns a retry would duplicate flows when the store closes after the first chunk" do
+    chunk_store do |store|
+      chunk = Gori::Import::IMPORT_CHUNK
+      total = chunk + 3
+      pairs = (0...total).map { |i| pair(i) }
+      committed, attempted = Gori::Import.insert_all(store, pairs,
+        progress: ->(done : Int32, _total : Int32?) { store.close if done == chunk })
+
+      {committed, attempted}.should eq({chunk, total})
+      note = Gori::Import::Result.new(committed, 0, attempted).shortfall_note.should_not be_nil
+      note.should contain("3 of #{total} did NOT commit")
+      note.should contain("#{chunk} flows already committed")
+      note.should contain("Re-importing the whole source would add them again")
+    end
+  end
+
+  it "suggests a retry when no flows committed" do
+    note = Gori::Import::Result.new(count: 0, attempted: 4).shortfall_note.should_not be_nil
+    note.should contain("4 of 4 did NOT commit")
+    note.should contain("re-run the import")
   end
 
   it "stays silent when everything committed" do

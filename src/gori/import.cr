@@ -33,7 +33,12 @@ module Gori
       # surfaces print this line and a fourth (MCP) emits the same facts as JSON.
       def shortfall_note : String?
         return nil unless short?
-        "#{attempted - count} of #{attempted} did NOT commit (store busy or unwritable) — re-run the import to retry them"
+        summary = "#{attempted - count} of #{attempted} did NOT commit (store busy or unwritable)"
+        if count > 0
+          "#{summary} — #{Gori.plural(count, "flow")} already committed. Re-importing the whole source would add them again"
+        else
+          "#{summary} — re-run the import to retry them"
+        end
       end
     end
 
