@@ -329,6 +329,46 @@ describe Gori::MCP::Server do
     end
   end
 
+  describe "request parameters" do
+    it "reports a malformed params object or metadata on both request paths" do
+      with_store do |store|
+        {
+          %({"jsonrpc":"2.0","id":"bad","method":"ping","params":false})              => "params",
+          %({"jsonrpc":"2.0","id":"bad","method":"tools/list","params":["cursor"]})   => "params",
+          %({"jsonrpc":"2.0","id":"bad","method":"initialize","params":"2025-06-18"}) => "params",
+          %({"jsonrpc":"2.0","id":"bad","method":"tools/list","params":{"_meta":[]}}) => "params._meta",
+        }.each do |line, field|
+          good = %({"jsonrpc":"2.0","id":1,"method":"ping","params":null})
+          responses = mcp_drive(store, line, good)
+          responses.size.should eq(2)
+          error = responses.find! { |r| r["id"] == "bad" }["error"]
+          error["code"].as_i.should eq(-32602)
+          error["message"].as_s.should contain("'#{field}' must be an object")
+          responses.find! { |r| r["id"] == 1 }["result"].as_h.should be_empty
+        end
+      end
+    end
+
+    it "reports malformed parameters per batch member and stays silent for notifications" do
+      with_store do |store|
+        notification = %({"jsonrpc":"2.0","method":"notifications/initialized","params":[]})
+        batch = "[" + {
+          notification,
+          %({"jsonrpc":"2.0","id":1,"method":"ping","params":[]}),
+          %({"jsonrpc":"2.0","id":2,"method":"ping","params":{"_meta":null}}),
+        }.join(',') + "]"
+        responses = mcp_drive(store, notification, batch)
+        responses.size.should eq(1)
+        members = responses[0].as_a
+        members.size.should eq(2)
+        members[0]["id"].as_i.should eq(1)
+        members[0]["error"]["code"].as_i.should eq(-32602)
+        members[1]["id"].as_i.should eq(2)
+        members[1]["result"].as_h.should be_empty
+      end
+    end
+  end
+
   # SUPPORTED_VERSIONS advertises 2025-03-26 — the one MCP revision that REQUIRES receiving
   # JSON-RPC batches (2025-06-18 removed batching again). A batch used to come back as a
   # single `Invalid Request` at id null, so a client tracking one promise per request in the

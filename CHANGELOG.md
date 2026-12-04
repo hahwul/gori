@@ -24,6 +24,7 @@
 - `gori run` returns JSON errors for unrecognized command names, shared option and positional argument errors, and invalid Decoder arguments. Argument errors honor the last output format option (#2063, #2064)
 - Dialogs hidden by a resize ignore shortcuts that act on unseen rows, and Escape can still close them (#2056, #2058)
 - Find and replace explains blocked replacements and shows the current Undo key. Ctrl+Z works in READ for Notes, Decoder, JWT, and Cookie (#2060)
+- MCP reports an invalid-params error for arrays or scalars in request parameters or metadata, including on the standalone ping path (#2071)
 - The TUI pauses editing and commands while the terminal is smaller than 40×8. Escape and the quit shortcuts remain available (#2061)
 
 ## v0.10.0
