@@ -268,7 +268,7 @@ module Gori
       # must stop.
       private record EraGate, version : String?, refused : Bool
 
-      # Reads the era off one request's `_meta` and enforces it.
+      # Validates the parameter object, then enforces the era declared in its `_meta`.
       #
       # `2026-07-28` moved version, identity and capabilities INTO every request, so this is
       # what the handshake used to do, done per call. Four outcomes:
@@ -285,6 +285,10 @@ module Gori
       #     client probing us needs: a recognised modern error means "modern server, pick
       #     another version" and explicitly NOT "fall back to initialize".
       private def era_of(id : JSON::Any, method : String, params : JSON::Any?) : EraGate
+        if problem = params_error(params)
+          write_error(id, -32602, problem)
+          return EraGate.new(nil, true)
+        end
         meta = obj_field(params, "_meta")
         # ABSENT is the legacy era. PRESENT is a client speaking the modern one, whatever it
         # managed to put in the slot — so a non-string there is a malformed MODERN request,
@@ -534,6 +538,7 @@ module Gori
       end
 
       private def handle_notification(method : String, params : JSON::Any?) : Nil
+        return if params_error(params)
         case method
         when "notifications/initialized"
           @initialized = true
@@ -1310,6 +1315,18 @@ module Gori
           else                     j.object { j.field("value") { j.raw(text) } }
           end
         end
+      end
+
+      # MCP uses named parameters. Accept null the same way as an omitted optional field,
+      # as some clients serialize absent values explicitly.
+      private def params_error(params : JSON::Any?) : String?
+        if params && !params.raw.nil? && !params.as_h?
+          return "'params' must be an object (got #{json_type_of(params)})"
+        end
+        if (meta = obj_field(params, "_meta")) && !meta.raw.nil? && !meta.as_h?
+          return "'params._meta' must be an object (got #{json_type_of(meta)})"
+        end
+        nil
       end
 
       # Field of a JSON object that may be nil/non-object — never raises.
