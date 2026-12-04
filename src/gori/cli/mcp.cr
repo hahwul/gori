@@ -213,9 +213,7 @@ module Gori::CLI
     selection, bind_error = if no_project
                               {MCP::ProjectResolver::Selection.new(nil, nil, nil, "unbound"), nil}
                             else
-                              resolve_mcp_project(db_path, project, workspace,
-                                workspace_project: !use_active_project,
-                                allow_active_fallback: use_active_project)
+                              resolve_mcp_project(db_path, project, workspace, use_active_project: use_active_project)
                             end
     project_name = selection.project_name
     project_slug = selection.project_slug
@@ -470,10 +468,8 @@ module Gori::CLI
   # raise `File::Error` too, and an unhandled backtrace is the same dead server with a
   # worse message.
   private def self.resolve_mcp_project(db : String?, project : String?, workspace : String?, *,
-                                       workspace_project : Bool,
-                                       allow_active_fallback : Bool) : {MCP::ProjectResolver::Selection, String?}
-    {MCP::ProjectResolver.resolve(db, project, workspace: workspace, workspace_project: workspace_project,
-      allow_active_fallback: allow_active_fallback), nil}
+                                       use_active_project : Bool) : {MCP::ProjectResolver::Selection, String?}
+    {MCP::ProjectResolver.resolve(db, project, workspace: workspace, use_active_project: use_active_project), nil}
   rescue ex
     reason = ex.message.presence || ex.class.name
     Log.error { "mcp: #{reason}; starting unbound" }

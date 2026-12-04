@@ -135,7 +135,7 @@ describe Gori::MCP::ProjectResolver do
     end
   end
 
-  it "uses the active TUI project when workspace selection is explicitly disabled" do
+  it "uses the active TUI project even with a Git workspace and inherited selectors" do
     with_isolated_gori_home do |base|
       Gori::Paths.ensure_dirs
       registry = Gori::ProjectRegistry.new(Gori::Paths.projects_dir)
@@ -144,12 +144,14 @@ describe Gori::MCP::ProjectResolver do
       store.close
       Gori::Paths.write_active_project(active.db_path)
       workspace = make_git_workspace(base, "repo")
+      other = registry.create("environment")
 
-      selected = Gori::MCP::ProjectResolver.resolve(nil, nil, cwd: workspace,
-        workspace_project: false, allow_active_fallback: true,
-        env_db: nil, env_project: nil)
-      selected.db_path.should eq(active.db_path)
-      selected.source.should eq("active-tui")
+      [{other.db_path, nil}, {nil, other.name}].each do |(db, name)|
+        selected = Gori::MCP::ProjectResolver.resolve(nil, nil, cwd: workspace,
+          use_active_project: true, env_db: db, env_project: name)
+        selected.db_path.should eq(active.db_path)
+        selected.source.should eq("active-tui")
+      end
     end
   end
 
@@ -185,11 +187,33 @@ describe Gori::MCP::ProjectResolver do
       Dir.mkdir_p(plain_dir)
 
       selected = Gori::MCP::ProjectResolver.resolve(nil, nil, cwd: plain_dir,
-        workspace_project: false, allow_active_fallback: true,
+        use_active_project: true,
         env_db: nil, env_project: nil)
       selected.bound?.should be_true
       selected.db_path.should eq(active.db_path)
       selected.source.should eq("active-tui")
+    end
+  end
+
+  it "retains a project's workspace when selecting its database or the active marker" do
+    with_isolated_gori_home do |base|
+      workspace = make_git_workspace(base, "engagement")
+      Gori::Paths.ensure_dirs
+      registry = Gori::ProjectRegistry.new(Gori::Paths.projects_dir)
+      project = registry.create_for_workspace("engagement", File.realpath(workspace))
+      Gori::Store.open(project.db_path).close
+      Gori::Paths.write_active_project(project.db_path)
+
+      selections = [
+        Gori::MCP::ProjectResolver.resolve(project.db_path, nil, env_db: nil, env_project: nil),
+        Gori::MCP::ProjectResolver.resolve(nil, nil, env_db: project.db_path, env_project: nil),
+        Gori::MCP::ProjectResolver.resolve(nil, nil, use_active_project: true, env_db: nil, env_project: nil),
+      ]
+      selections.map(&.source).should eq(["--db", "GORI_MCP_DB", "active-tui"])
+      selections.each do |selection|
+        selection.workspace_root.should eq(File.realpath(workspace))
+        selection.project_id.should eq(registry.id_of(project))
+      end
     end
   end
 
