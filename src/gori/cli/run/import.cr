@@ -15,22 +15,9 @@ module Gori
         project_name : String? = nil
         format = :text
         endpoint : String? = nil
-        # One entry per source flag, in the order they appear in --help. Adding a format
-        # means a row here, a bullet in the banner ABOVE the flags, and a `p.on` below —
-        # the banner spells every flag out by hand, so three edits, not two.
-        sources = {
-          :har      => nil.as(String?),
-          :urls     => nil.as(String?),
-          :oas      => nil.as(String?),
-          :postman  => nil.as(String?),
-          :insomnia => nil.as(String?),
-          :burp     => nil.as(String?),
-          :wsdl     => nil.as(String?),
-          :graphql  => nil.as(String?),
-          :curl     => nil.as(String?),
-        }
+        sources = [] of {Symbol, String}
 
-        parser = option_parser("gori run import") do |p|
+        positional = parse_args(args, "gori run import") do |p|
           p.banner = "Usage: gori run import (--har PATH | --urls PATH | --oas PATH | --postman PATH | --insomnia PATH | --burp PATH | --wsdl PATH | --graphql PATH | --curl PATH) [options]\n\n" \
                      "Bulk-import flows into the project's History. Exactly one source is required:\n" \
                      "  --har       a browser/proxy HAR (HTTP Archive) export\n" \
@@ -45,32 +32,32 @@ module Gori
                      "  --curl      curl commands — one flow per request\n\n" \
                      "Every source reads stdin when its PATH is `-` (`pbpaste | gori run import --curl -`,\n" \
                      "`generator | gori run import --urls -`); stdin must be a pipe or a redirect."
-          p.on("--har=PATH", "Import a HAR (HTTP Archive) export (- reads stdin)") { |v| sources[:har] = v }
-          p.on("--urls=PATH", "Import a URL list (one URL per line) (- reads stdin)") { |v| sources[:urls] = v }
-          p.on("--oas=PATH", "Import OpenAPI 3.x or Swagger 2.0 (JSON or YAML; local refs only) (- reads stdin)") { |v| sources[:oas] = v }
-          p.on("--postman=PATH", "Import a Postman Collection v2 export (- reads stdin)") { |v| sources[:postman] = v }
-          p.on("--insomnia=PATH", "Import an Insomnia v4 JSON export (- reads stdin)") { |v| sources[:insomnia] = v }
-          p.on("--burp=PATH", "Import a Burp Suite item export (XML) (- reads stdin)") { |v| sources[:burp] = v }
-          p.on("--wsdl=PATH", "Import a WSDL 1.1 service description (SOAP 1.1/1.2) (- reads stdin)") { |v| sources[:wsdl] = v }
-          p.on("--graphql=PATH", "Import GraphQL introspection JSON (- reads stdin)") { |v| sources[:graphql] = v }
-          p.on("--endpoint=URL", "Endpoint URL for --graphql request templates") { |v| endpoint = v }
-          p.on("--curl=PATH", "Import curl commands from PATH, or from stdin when PATH is -") { |v| sources[:curl] = v }
+          p.on("--har=PATH", "Import a HAR (HTTP Archive) export (- reads stdin)") { |v| sources << {:har, v} }
+          p.on("--urls=PATH", "Import a URL list (one URL per line) (- reads stdin)") { |v| sources << {:urls, v} }
+          p.on("--oas=PATH", "Import OpenAPI 3.x or Swagger 2.0 (JSON or YAML; local refs only) (- reads stdin)") { |v| sources << {:oas, v} }
+          p.on("--postman=PATH", "Import a Postman Collection v2 export (- reads stdin)") { |v| sources << {:postman, v} }
+          p.on("--insomnia=PATH", "Import an Insomnia v4 JSON export (- reads stdin)") { |v| sources << {:insomnia, v} }
+          p.on("--burp=PATH", "Import a Burp Suite item export (XML) (- reads stdin)") { |v| sources << {:burp, v} }
+          p.on("--wsdl=PATH", "Import a WSDL 1.1 service description (SOAP 1.1/1.2) (- reads stdin)") { |v| sources << {:wsdl, v} }
+          p.on("--graphql=PATH", "Import GraphQL introspection JSON (- reads stdin)") { |v| sources << {:graphql, v} }
+          p.on("--endpoint=URL", "Endpoint URL for --graphql request templates") { |v| endpoint = once(endpoint, v, "--endpoint") }
+          p.on("--curl=PATH", "Import curl commands from PATH, or from stdin when PATH is -") { |v| sources << {:curl, v} }
           p.on("--project=NAME", "Project to import into (#{DEFAULT_PROJECT_HELP})") { |v| project_name = once(project_name, v, "--project") }
           p.on("--db=PATH", "Explicit SQLite db file to import into (created if absent)") { |v| db_path = once(db_path, v, "--db") }
           format_flag(p, [:text, :json], "Output: text (default) | json") { |f| format = f }
-          p.unknown_args do |before, after|
-            rest = before + after
-            abort "gori run import: unexpected argument#{rest.size == 1 ? "" : "s"} #{rest.join(" ").inspect} — pass the file via a source flag, e.g. --har PATH" unless rest.empty?
-          end
         end
-        parser.parse(args)
+        if error = no_positional_error(positional, "gori run import", "pass the file via a source flag, e.g. --har PATH")
+          usage_abort error
+        end
 
-        kind, path = import_source(sources)
+        source = import_source(sources)
+        usage_abort "gori run import: #{source}" if source.is_a?(String)
+        kind, path = source
         validate_import_endpoint(kind, endpoint)
         # Read BEFORE `open_store`, like `repeater create --request-stdin`: a pipe that never
         # ends must not hold the project's open-lock while it waits.
         curl_text = if kind == :curl
-                      read_input_file(path, "gori run import", stdin: true, noun: "curl command", flag: "--curl -")
+                      read_input_file(path, "gori run import", stdin: true, noun: "curl command", flag: "--curl -").lchop('\u{FEFF}')
                     end
         # `-` for every OTHER source too (#1386): it was `--curl` alone, so `generator | gori run
         # import --urls -` looked for a file called `-`. Those importers read a PATH (a HAR is
@@ -96,19 +83,20 @@ module Gori
             Import.import_file(store, kind, path, Gori::FlowSource::Surface::Cli, endpoint: endpoint)
           end
         rescue ex : Gori::Error
-          abort "gori run import: #{CLI::Output.term_line(ex.message.to_s)}"
+          ex
         ensure
           store.close
           spool.try { |spooled| File.delete?(spooled) }
         end
 
+        usage_abort "gori run import: #{CLI::Output.term_line(result.message.to_s)}" if result.is_a?(Gori::Error)
         emit_import_result(kind, path, result, format)
         exit 1 if result.short?
       end
 
       private def self.validate_import_endpoint(kind : Symbol, endpoint : String?) : Nil
-        abort "gori run import: --graphql requires --endpoint URL" if kind == :graphql && endpoint.to_s.empty?
-        abort "gori run import: --endpoint applies only to --graphql" if endpoint && kind != :graphql
+        usage_abort "gori run import: --graphql requires --endpoint URL" if kind == :graphql && endpoint.to_s.empty?
+        usage_abort "gori run import: --endpoint applies only to --graphql" if endpoint && kind != :graphql
       end
 
       # A spooled stdin, imported under `ref: "stdin"` — the way `Import.import_text` names its
@@ -128,7 +116,7 @@ module Gori
         noun = "#{Import.label(kind)} input"
         if err = stdin_terminal_error(io, what: "gori run import", noun: noun,
              hint: stdin_pipe_hint("gori run import", flag: "--#{kind} -"))
-          abort err
+          usage_abort err
         end
         # Created before the copy, so a copy that fails part-way (ENOSPC, EIO on stdin) is
         # removed by the rescue below: the block form closes but does not delete it, and the
@@ -142,7 +130,7 @@ module Gori
         end
         if File.size(path).zero?
           File.delete?(path)
-          abort "gori run import: stdin gave no bytes for --#{kind} -"
+          usage_abort "gori run import: stdin gave no bytes for --#{kind} -"
         end
         return path unless kind == :oas && !json_document?(path)
         yaml = "#{path}.yaml"
@@ -150,7 +138,7 @@ module Gori
         yaml
       rescue ex : IO::Error
         path.try { |p| File.delete?(p) }
-        abort "gori run import: cannot read stdin: #{ex.message}"
+        usage_abort "gori run import: cannot read stdin: #{ex.message}"
       end
 
       # Whether the file's first non-whitespace byte opens a JSON object or array.
@@ -165,18 +153,12 @@ module Gori
       end
 
       # Exactly one source flag. Zero or two+ is a clean usage error.
-      private def self.import_source(sources : Hash(Symbol, String?)) : {Symbol, String}
-        chosen = [] of {Symbol, String}
-        sources.each { |kind, path| chosen << {kind, path} if path }
-        case chosen.size
-        when 0 then abort "gori run import: a source is required — pass one of #{import_flags(sources)}"
-        when 1 then chosen.first
-        else        abort "gori run import: pass exactly one source (got #{chosen.map(&.[0]).join(", ")})"
+      private def self.import_source(sources : Array({Symbol, String})) : {Symbol, String} | String
+        case sources.size
+        when 0 then "a source is required — pass one of #{Import::LABELS.keys.map { |kind| "--#{kind} PATH" }.join(", ")}"
+        when 1 then sources.first
+        else        "pass exactly one source (got #{sources.map { |kind, _| "--#{kind}" }.join(", ")})"
         end
-      end
-
-      private def self.import_flags(sources : Hash(Symbol, String?)) : String
-        sources.keys.map { |k| "--#{k} PATH" }.join(", ")
       end
 
       # Import WRITES flows, so an explicit --db is create-or-reopened (like capture /
@@ -189,7 +171,7 @@ module Gori
         # WRITE. Same question, same refusal, said before either branch is taken.
         refuse_two_targets(project_name, db_path, "gori run import")
         if path = db_path
-          explicit_db_error(path, "gori run import").try { |message| abort message }
+          explicit_db_error(path, "gori run import").try { |message| usage_abort message }
           return Project.new(File.basename(File.dirname(path)), path)
         end
         resolve_read_project(project_name, nil)
@@ -206,7 +188,7 @@ module Gori
       # Mirrors the TUI Import toast wording (runner.cr#apply_import) so the CLI and TUI
       # describe the same import the same way. Both read `Import.label`.
       private def self.import_result_text(kind : Symbol, path : String, result : Import::Result) : String
-        s = "imported #{Gori.plural(result.count, "flow")} from #{Import.label(kind)} · #{path == "-" ? "stdin" : path}"
+        s = "imported #{Gori.plural(result.count, "flow")} from #{Import.label(kind)} · #{path == "-" ? "stdin" : CLI::Output.term_line(path)}"
         s += " (#{result.skipped} #{result.skipped == 1 ? "entry" : "entries"} skipped)" if result.skipped > 0
         result.shortfall_note.try { |note| s += " — #{note}" }
         s

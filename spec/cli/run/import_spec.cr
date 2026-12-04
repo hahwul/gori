@@ -2,12 +2,12 @@ require "../../spec_helper"
 require "json"
 
 # `gori run import` — which source flag was given, and how the result is reported. The
-# abort paths (zero / two+ sources) call `exit`, so they can't be exercised in-process.
+# source decision is exercised without exiting the spec process.
 
 # Private CLI glue — reopen the module for thin bare-call wrappers (same whitebox trick
 # the other CLI specs use).
 module Gori::CLI::Run
-  def self.import_source_for_spec(sources : Hash(Symbol, String?)) : {Symbol, String}
+  def self.import_source_for_spec(sources : Array({Symbol, String})) : {Symbol, String} | String
     import_source(sources)
   end
 
@@ -24,27 +24,28 @@ module Gori::CLI::Run
   end
 end
 
-private def only(kind : Symbol, path : String) : Hash(Symbol, String?)
-  sources = {} of Symbol => String?
-  Gori::Import::LABELS.each_key { |k| sources[k] = nil }
-  sources[kind] = path
-  sources
-end
-
 describe "gori run import" do
   it "maps each source flag to its {kind, path}" do
     {har: "a.har", urls: "urls.txt", oas: "api.yaml",
      postman: "c.postman_collection.json", insomnia: "i.json", burp: "items.xml",
      wsdl: "service.wsdl", graphql: "schema.json", curl: "-"}.each do |kind, path|
-      Gori::CLI::Run.import_source_for_spec(only(kind, path)).should eq({kind, path})
+      Gori::CLI::Run.import_source_for_spec([{kind, path}]).should eq({kind, path})
     end
+  end
+
+  it "requires exactly one source occurrence, including when a flag is repeated" do
+    Gori::CLI::Run.import_source_for_spec([] of {Symbol, String}).as(String).should contain("a source is required")
+    Gori::CLI::Run.import_source_for_spec([{:urls, "first.txt"}, {:urls, "second.txt"}])
+      .should eq("pass exactly one source (got --urls, --urls)")
+    Gori::CLI::Run.import_source_for_spec([{:har, "first.har"}, {:urls, "second.txt"}])
+      .should eq("pass exactly one source (got --har, --urls)")
   end
 
   it "covers every kind Import.import_file dispatches on" do
     # A parser reachable from the TUI but not from `gori run import` is a wiring miss; the
     # flag table and the label table are edited in different files.
     Gori::Import::LABELS.each_key do |kind|
-      Gori::CLI::Run.import_source_for_spec(only(kind, "f")).should eq({kind, "f"})
+      Gori::CLI::Run.import_source_for_spec([{kind, "f"}]).should eq({kind, "f"})
     end
   end
 
@@ -99,6 +100,15 @@ describe "gori run import" do
     skipped.should eq("imported 5 flows from URLs · u.txt (2 entries skipped)")
   end
 
+  it "keeps a source filename on one terminal line while preserving it in JSON" do
+    result = Gori::Import::Result.new(count: 1)
+    path = "export\nfilename.txt"
+    text = Gori::CLI::Run.import_result_text_for_spec(:urls, path, result)
+    text.should_not contain('\n')
+    text.should contain("filename.txt")
+    JSON.parse(Gori::CLI::Run.import_result_json_for_spec(:urls, path, result))["path"].as_s.should eq(path)
+  end
+
   it "singularises both counts independently" do
     one = Gori::CLI::Run.import_result_text_for_spec(:har, "d.har", Gori::Import::Result.new(count: 1, skipped: 1))
     one.should eq("imported 1 flow from HAR · d.har (1 entry skipped)")
@@ -140,7 +150,7 @@ end
 describe "gori run import refusal output" do
   it "prints the refusal and the notes terminal-safe" do
     code = File.read(File.join(__DIR__, "..", "..", "..", "src", "gori", "cli", "run", "import.cr"))
-    code.should contain("abort \"gori run import: \#{CLI::Output.term_line(ex.message.to_s)}\"")
+    code.should contain("usage_abort \"gori run import: \#{CLI::Output.term_line(result.message.to_s)}\"")
     code.should contain("note: \#{CLI::Output.term_line(n)}")
   end
 end
