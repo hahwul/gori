@@ -80,6 +80,41 @@ describe "gori mcp catalogue wording" do
   end
 end
 
+module Gori::CLI
+  class McpArgumentErrorForSpec < Exception
+  end
+
+  def self.mcp_args_for_spec(args : Array(String)) : Nil
+    run_mcp(args, on_arg_error: ->(message : String) { raise McpArgumentErrorForSpec.new(message) })
+  end
+end
+
+describe "gori mcp arguments" do
+  it "refuses stray positional arguments before and after the separator" do
+    [%w[project-name --no-project], %w[--no-project -- project-name]].each do |args|
+      expect_raises(Gori::CLI::McpArgumentErrorForSpec, %(takes no arguments (got "project-name"))) do
+        Gori::CLI.mcp_args_for_spec(args)
+      end
+    end
+  end
+
+  it "refuses empty option values before running the server" do
+    %w[--db --project --workspace --tools --since].each do |flag|
+      expect_raises(Gori::CLI::McpArgumentErrorForSpec, "#{flag} needs a non-empty value") do
+        Gori::CLI.mcp_args_for_spec([flag, "", "unexpected-positional"])
+      end
+    end
+  end
+
+  it "refuses repeated project selectors in either option form" do
+    %w[--db --project --workspace].each do |flag|
+      expect_raises(Gori::CLI::McpArgumentErrorForSpec, "#{flag} may only be specified once") do
+        Gori::CLI.mcp_args_for_spec(["#{flag}=first", flag, "second", "unexpected-positional"])
+      end
+    end
+  end
+end
+
 describe "gori mcp --workspace" do
   it "runs beside --pin-project and the tool flags, which select nothing" do
     Gori::CLI.mcp_workspace_conflict("/w", nil, nil, false, false).should be_nil

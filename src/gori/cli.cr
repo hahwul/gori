@@ -146,14 +146,16 @@ module Gori
     # `gori ca --pem -v`) reached that subcommand's parser and aborted with "unknown option",
     # while `--help` in the very same position still worked because every parser owns `-h`.
     #
-    # `run` allows target selectors before the nested verb. Their values can look like flags,
-    # so skip them to find the verb. A standalone `--` also ends the scan.
+    # Skip the values of run target selectors and MCP options, even when they look like
+    # flags. A standalone `--` ends the scan.
     private def self.global_version_flag?(sub : String?, subargs : Array(String)) : Bool
       i = 0
       while arg = subargs[i]?
         return true if VERSION_FLAGS.includes?(arg)
         return false if arg == "--" || !arg.starts_with?('-')
-        i += sub == "run" && Run::TARGET_FLAGS.includes?(arg) ? 2 : 1
+        takes_value = (sub == "run" && Run::TARGET_FLAGS.includes?(arg)) ||
+                      (sub == "mcp" && MCP_VALUE_OPTIONS.includes?(arg))
+        i += takes_value ? 2 : 1
       end
       false
     end
@@ -187,9 +189,13 @@ module Gori
           next
         end
         rest << arg
-        # A required run option owns its next token, even if that token looks like
-        # --config or --. Keep it intact for the subcommand's parser.
-        if rest.first? == "run" && Run.option_value_follows?(arg, rest, command_index: 1) && (value = argv[i + 1]?)
+        # A required option owns its next token, even if it looks like --config or --.
+        takes_value = case rest.first?
+                      when "run" then Run.option_value_follows?(arg, rest, command_index: 1)
+                      when "mcp" then MCP_VALUE_OPTIONS.includes?(arg)
+                      else            false
+                      end
+        if takes_value && (value = argv[i + 1]?)
           rest << value
           i += 1
         end
