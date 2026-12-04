@@ -17,6 +17,20 @@ private def refusal_for(args : Array(String), with_unknown_args : Bool) : String
 end
 
 describe "unknown options and subcommands (#1389)" do
+  it "lets run route parser failures without losing the diagnostic" do
+    parser = Gori::CLI.option_parser("gori run history", "gori run history: ",
+      on_error: ->(message : String) { raise ArgumentError.new(message) }) do |p|
+      p.on("--limit=N", "Maximum number of flows") { }
+    end
+    expect_raises(ArgumentError, "gori run history: missing value for --limit") do
+      parser.parse(["--limit"])
+    end
+    error = expect_raises(ArgumentError, /gori run history: unknown option: --lmit/) do
+      parser.parse(["--lmit", "3"])
+    end
+    error.message.not_nil!.should contain("did you mean --limit?")
+  end
+
   it "names the nearest flag and --help, not the usage — with or without an unknown_args handler" do
     [true, false].each do |with_unknown_args|
       msg = refusal_for(["--fomat", "json"], with_unknown_args)

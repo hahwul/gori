@@ -40,7 +40,7 @@ module Gori
         when "listen"            then oast_listen(filtered[1..], project_name, db_path)
         when nil, "-h", "--help" then oast_help
         else
-          abort unknown_verb_message("gori run oast", sub, %w[listen presets providers list resume release])
+          usage_abort unknown_verb_message("gori run oast", sub, %w[listen presets providers list resume release])
         end
       end
 

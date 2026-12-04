@@ -334,7 +334,7 @@ module Gori
             # A short refusal on STDERR (#1389), not the ~80-line help on STDOUT: a typo'd
             # `gori run histroy` exited 1 having written the whole help into the pipe a script
             # was reading, with no word about which subcommand was meant.
-            abort unknown_verb_message("gori run", sub, SUBCOMMAND_NAMES)
+            usage_abort unknown_verb_message("gori run", sub, SUBCOMMAND_NAMES)
           end
         end
 
@@ -359,7 +359,7 @@ module Gori
 
       # The refusal for a subcommand or verb nobody registered (#1389): one line naming the typo,
       # the nearest real name when there is one, and where the list is. Said on STDERR by the
-      # caller's `abort`, so nothing reaches a pipe reading STDOUT.
+      # caller's refusal handler, which also writes a structured error when requested.
       def self.unknown_verb_message(prefix : String, word : String, candidates : Enumerable(String)) : String
         msg = "#{prefix}: unknown subcommand '#{CLI::Output.term_safe(word)}'"
         if near = nearest_name(word, candidates)
@@ -562,7 +562,7 @@ module Gori
       # starts with, and `parse_args` has already joined the two halves.
       private def self.refuse_extra_positionals(all : Array(String), prefix : String, what : String) : Array(String)
         if msg = extra_positional_error(all, prefix, what)
-          abort msg
+          usage_abort msg
         end
         all
       end
@@ -603,7 +603,7 @@ module Gori
                                             & : OptionParser ->) : Nil
         positional = parse_args(args, prefix) { |p| yield p }
         if msg = no_positional_error(positional, prefix, hint)
-          abort msg
+          usage_abort msg
         end
       end
 
@@ -2403,7 +2403,7 @@ module Gori
       # usage, or to sink `unknown_args` its own way). `CLI.option_parser`, with the prefix
       # on the missing-value refusal as every `gori run` message carries it.
       private def self.option_parser(prefix : String, & : OptionParser ->) : OptionParser
-        CLI.option_parser(prefix, "#{prefix}: ") { |p| yield p }
+        CLI.option_parser(prefix, "#{prefix}: ", on_error: ->(message : String) { usage_abort(message) }) { |p| yield p }
       end
 
       # A sender's way to the exact response bytes, which only `show` prints (`--format raw`).

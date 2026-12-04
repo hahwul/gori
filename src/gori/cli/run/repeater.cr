@@ -97,7 +97,7 @@ module Gori
         # A word in subcommand position is a typo'd subcommand, not a flow id: `repeater bogus`
         # said "invalid flow id 'bogus'". A number (or `#5`) still reaches the flow-id parse.
         if sub && verb_word?(sub)
-          abort unknown_verb_message("gori run repeater", sub, REPEATER_SUBCOMMANDS.keys)
+          usage_abort unknown_verb_message("gori run repeater", sub, REPEATER_SUBCOMMANDS.keys)
         end
 
         cmd_repeater_single(args)

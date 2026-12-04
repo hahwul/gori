@@ -40,7 +40,7 @@ module Gori
           if (s = sub) && s.starts_with?('-')
             cmd_intercept_list(args)
           else
-            abort unknown_verb_message("gori run intercept", s || "",
+            usage_abort unknown_verb_message("gori run intercept", s || "",
               %w[list get forward drop edit enable disable filter direction inject])
           end
         end
