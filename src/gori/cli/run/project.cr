@@ -82,7 +82,7 @@ module Gori
         if sub.starts_with?('-')
           cmd_project_list(args)
         else
-          abort unknown_verb_message("gori run project", sub,
+          usage_abort unknown_verb_message("gori run project", sub,
             %w[list create rename describe tag switch use export import delete rm prune scope sandbox env host-override network net])
         end
       end

@@ -43,8 +43,8 @@ module Gori
           p.on("--client=TAG", "Name this client in its proxy login, so its flows carry client:TAG (1-64 of A-Z a-z 0-9 . _ -)") { |v| client_tag = v }
           format_flag(p, [:text, :json], "With --print: text (export lines, default) | json (the same facts for a program)") { |f| format = f }
           p.on("-h", "--help", "Show this help") { puts p; exit 0 }
-          p.invalid_option { |f| abort CLI.unknown_option_message("gori run shell", f, p, "(put the command after --: gori run shell -- CMD)") }
-          p.missing_option { |f| abort "gori run shell: missing value for #{f}" }
+          p.invalid_option { |f| usage_abort CLI.unknown_option_message("gori run shell", f, p, "(put the command after --: gori run shell -- CMD)") }
+          p.missing_option { |f| usage_abort "gori run shell: missing value for #{f}" }
           p.unknown_args do |b, a|
             before = b
             command = a

@@ -33,15 +33,15 @@ module Gori
           format_flag(p, [:text, :json], "Output: text (default) | json (per-step detail)") { |f| format = f }
         end
 
-        abort "gori run decoder: missing <chain> (e.g. 'base64-decode'; see 'gori run decoder list')" if positional.empty?
-        abort "gori run decoder: too many arguments (expected <chain> [input])" if positional.size > 2
+        usage_abort "gori run decoder: missing <chain> (e.g. 'base64-decode'; see 'gori run decoder list')" if positional.empty?
+        usage_abort "gori run decoder: too many arguments (expected <chain> [input])" if positional.size > 2
         chain = positional[0]
-        (msg = decoder_empty_chain_error(chain)) && abort(msg)
+        (msg = decoder_empty_chain_error(chain)) && usage_abort(msg)
 
-        (msg = decoder_input_twice_error(input_flag, positional[1]?)) && abort(msg)
+        (msg = decoder_input_twice_error(input_flag, positional[1]?)) && usage_abort(msg)
         input_str = input_flag || positional[1]?
         input_str ||= read_stdin_fallback(STDIN, "gori run decoder", "input") unless STDIN.tty?
-        abort "gori run decoder: no input (pass it as an argument, --input, or via STDIN)" if input_str.nil?
+        usage_abort "gori run decoder: no input (pass it as an argument, --input, or via STDIN)" if input_str.nil?
 
         result = Decoder.run(Decoder.shared_registry, input_str.to_slice, chain)
 
