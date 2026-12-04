@@ -65,7 +65,7 @@ describe Gori::MCP::ProjectResolver do
       created = registry.create("marked")
       Gori::Paths.write_active_project(File.join(real, "projects", "marked", Gori::Project::DB_FILE))
       selection = Gori::MCP::ProjectResolver.resolve(nil, nil,
-        workspace_project: false, allow_active_fallback: true, env_db: nil, env_project: nil)
+        use_active_project: true, env_db: nil, env_project: nil)
       selection.source.should eq("active-tui")
       selection.project_name.should eq("marked")
       selection.db_path.should eq(created.db_path)

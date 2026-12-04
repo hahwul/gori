@@ -3,9 +3,9 @@ require "../project_registry"
 
 module Gori
   module MCP
-    # Resolves the database an MCP process serves. Explicit CLI/env selectors win;
-    # otherwise a process started inside a Git workspace gets a path-bound gori
-    # project. `--workspace DIR` asks for that same path binding for a directory the
+    # Resolves the database an MCP process serves. CLI selectors take precedence over
+    # environment selectors. Without a selector, a process started inside a Git workspace
+    # gets a path-bound gori project. `--workspace DIR` asks for the same binding for a directory the
     # host names, Git or not, so an app that spawns agents can keep one project per
     # engagement folder without anyone picking it. Non-workspace launches start
     # *unbound* (no store) so the agent can list/create/switch projects over MCP —
@@ -32,7 +32,7 @@ module Gori
       def self.resolve(db : String?, project : String?, *, cwd : String = Dir.current,
                        workspace : String? = nil,
                        workspace_project : Bool = true,
-                       allow_active_fallback : Bool = false,
+                       use_active_project : Bool = false,
                        env_db : String? = ENV["GORI_MCP_DB"]?,
                        env_project : String? = ENV["GORI_MCP_PROJECT"]?) : Selection
         Paths.ensure_dirs
@@ -47,6 +47,8 @@ module Gori
         if selected = workspace.try(&.presence)
           return select_workspace(selected, registry)
         end
+        return active_fallback(registry) if use_active_project
+
         if selected = env_db.try(&.presence)
           return select_db(selected, "GORI_MCP_DB", registry)
         end
@@ -57,8 +59,6 @@ module Gori
         if workspace_project && (root = find_workspace_root(cwd))
           return bind_workspace(root, registry)
         end
-
-        return active_fallback(registry) if allow_active_fallback
 
         # Unbound: MCP handshake succeeds; traffic tools refuse until switch/create.
         # Never silently adopt the active TUI / MRU project without an explicit opt-in.
@@ -123,9 +123,8 @@ module Gori
         # `db_path` equals it. Handing on a differently-spelled path to the same file left the
         # served project unmarked in the listing and — the half that matters — outside the
         # "cannot delete the project this server is currently serving" guard.
-        Selection.new(project.try(&.db_path) || expanded, project.try(&.name),
-          project.try { |candidate| registry.slug_of(candidate) }, source,
-          project_id: project.try { |candidate| registry.id_of(candidate) })
+        return from_project(project, registry, source) if project
+        Selection.new(expanded, nil, nil, source)
       end
 
       # The registry project whose database IS this path — compared through the filesystem, not
@@ -151,9 +150,8 @@ module Gori
             # spelling: the marker is written by whichever gori last opened a project, under
             # whatever form of `$GORI_HOME` that process was given.
             project_for_path = find_project_for_db(registry, path)
-            return Selection.new(project_for_path.try(&.db_path) || path, project_for_path.try(&.name),
-              project_for_path.try { |candidate| registry.slug_of(candidate) }, "active-tui",
-              project_id: project_for_path.try { |candidate| registry.id_of(candidate) })
+            return from_project(project_for_path, registry, "active-tui") if project_for_path
+            return Selection.new(path, nil, nil, "active-tui")
           end
         end
         if mru = ProjectRegistry.default_of(registry.list)
