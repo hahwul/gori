@@ -156,9 +156,8 @@ module Gori
     # capturing instance (SQLite WAL; #752).
     module Run
       # A broken STDOUT pipe (`gori run … | head`) is answered once, in `CLI.run`.
-      # Did this invocation ask for JSON on stdout? `format_flag` — the one parser every
-      # `--format` goes through — keeps it, for a refusal raised where no `format` is in reach:
-      # `open_store`, and the write that did not commit (`busy_abort`).
+      # The requested error output for the invocation, even if a callback fails before
+      # OptionParser reaches the last format option.
       class_property? json_stdout : Bool = false
 
       TARGET_FLAGS = {"--project", "--db"}
@@ -172,9 +171,8 @@ module Gori
 
       # The flags that take the NEXT word as their value (`-q x`, `--query x`), whatever it
       # looks like: `-q --json` searches for "--json". Pinned to the parsers by
-      # `spec/cli/run/json_refusals_spec.cr`. Left out: `-k`, `--count`, `--encode`,
-      # `--record-history`, `--regex` and `--location`, which take a value in one subcommand and none
-      # in another.
+      # `spec/cli/run/json_refusals_spec.cr`. Options whose arity depends on the command
+      # are handled separately below.
       private VALUE_FLAGS = Set.new(%w[
         -b -d -f -H -l -n -o -p -q -r -s -t -v -w -X
         --alg --algorithm --assert --auto-reply --before-id --bind-from --body --body-as --body-file --browser
@@ -182,12 +180,12 @@ module Gori
         --concurrency --containment --context --cookie --copy-header --curl --cvss --data
         --db --delay --description --detail --detail-file --device-port --direction --endpoint --export
         --extensions --extract --extractor --fail-on --fault --fc --fg --fh --field --fields
-        --file --filter --find-context --find-from --find-max --fl --flow --for --form-key
+        --file --filter --find --find-context --find-from --find-max --fl --flow --for --form-key
         --fr --from --from-db --from-flow --fs --ft --fw --graphql --grpc-field --hang --har --hash
         --head --header --hex --hook --host --id --identities --idle-ms --input --insomnia
         --interval --ip --issue --json-field --json-pointer --jsonpath --keep --key --kind
         --level --limit --listen --locations --macro --macro-every --macro-expect
-        --macro-on-failure --mark --match --max --max-body --max-bytes --max-depth
+        --macro-on-failure --map-dir --mark --match --max --max-body --max-bytes --max-depth
         --max-endpoints --max-flows --max-redirs --max-requests --max-samples --mc --message
         --message-frame --method --mg --mh --ml --mode --mr --ms --mt --mw --name --note
         --note-position --notes --notes-file --null --numbers --oas --offset --op --opcode
@@ -206,23 +204,59 @@ module Gori
         --verdict --view --warmup --when --wordlist --ws-match --wsdl
       ])
 
-      def self.option_value_follows?(arg : String) : Bool
-        arg == "--format" || VALUE_FLAGS.includes?(arg)
+      private VALUE_OPTION_PATHS = {
+        "-k"               => [%w[project scope add], %w[project scope update], %w[project scope edit]],
+        "--count"          => [%w[sequence], %w[seq], %w[repeater timing]],
+        "--encode"         => [%w[fuzz]],
+        "--location"       => [%w[sitemap params]],
+        "--record-history" => [%w[fuzz]],
+        "--regex"          => [%w[sequence], %w[seq]],
+      }
+      private SHORT_SWITCHES = Set{"-L", "-a", "-h", "-k", "-y"}
+
+      def self.option_value_follows?(arg : String, argv : Array(String), *, command_index : Int32 = 0) : Bool
+        return true if value_flag?(arg, argv, command_index)
+        return false unless arg.starts_with?('-') && !arg.starts_with?("--") && arg.ascii_only? && arg.bytesize > 2
+
+        # A required short option ends a bundle. Anything after it is its inline value.
+        arg[1..].each_char_with_index do |char, index|
+          flag = "-#{char}"
+          return index + 2 == arg.bytesize if value_flag?(flag, argv, command_index)
+          return false unless SHORT_SWITCHES.includes?(flag)
+        end
+        false
       end
 
-      # Whether argv asks for JSON, read before any parser runs: `--limit 0 --json` refuses
-      # inside `--limit`'s handler, before `format_flag` has seen `--json`. `format_flag` still
-      # settles it once the flag is parsed. Stop at a standalone `--` and skip tokens another
-      # flag takes as its value (`--payloads --json` or `--view --`).
+      private def self.value_flag?(arg : String, argv : Array(String), command_index : Int32) : Bool
+        return true if arg == "--format" || VALUE_FLAGS.includes?(arg)
+        return false unless paths = VALUE_OPTION_PATHS[arg]?
+
+        # Target selectors can appear before or between the command words.
+        words = hoist_target_flags(argv[command_index..])
+        return false if words.first? == "fuzz" && words[1]?.in?("list", "show", "delete")
+        paths.any? { |path| words.first(path.size) == path }
+      end
+
+      # The last recognized format wins, including for an argument error that interrupts
+      # parsing. Stop at a standalone `--` and skip tokens another flag takes as its value.
       def self.json_requested?(args : Array(String)) : Bool
+        json = false
         i = 0
         while a = args[i]?
           break if a == "--"
-          f = a == "--format" ? args[i + 1]?.to_s : a.starts_with?("--format=") ? a.lchop("--format=") : nil
-          return true if a == "--json" || f.try(&.downcase.in?("json", "jsonl"))
-          i += option_value_follows?(a) ? 2 : 1
+          value = if a == "--format"
+                    args[i + 1]?
+                  elsif a.starts_with?("--format=")
+                    a.lchop("--format=")
+                  end
+          if a == "--json"
+            json = true
+          elsif value && (format = format_name(value))
+            json = format.in?(:json, :jsonl)
+          end
+          i += option_value_follows?(a, args) ? 2 : 1
         end
-        false
+        json
       end
 
       # A usage refusal: the line on STDERR, and under `--json` the failed-call object on stdout
@@ -2339,9 +2373,8 @@ module Gori
       # one format, naming where it does exist (`RAW_ROUTE`).
       private def self.format_flag(p : OptionParser, allowed : Array(Symbol), help : String,
                                    refused : {Symbol, String}? = nil, &set : Symbol ->) : Nil
-        pick = ->(f : Symbol) { self.json_stdout = f.in?(:json, :jsonl); set.call(f) }
-        p.on("--format=FMT", help) { |v| pick.call(parse_format(v, allowed, refused)) }
-        p.on("--json", "Same as --format=json") { pick.call(:json) } if allowed.includes?(:json)
+        p.on("--format=FMT", help) { |v| set.call(parse_format(v, allowed, refused)) }
+        p.on("--json", "Same as --format=json") { set.call(:json) } if allowed.includes?(:json)
       end
 
       # `-y`/`--yes` on a delete that asks for no confirmation: accepted and ignored, so a script
@@ -2410,31 +2443,34 @@ module Gori
       RAW_ROUTE = "exact response bytes: add --record-history, then `gori run show <flow-id> --format raw`"
 
       private def self.parse_format(v : String, allowed : Array(Symbol), refused : {Symbol, String}? = nil) : Symbol
-        sym = case v.downcase
-              when "text"                         then :text
-              when "json"                         then :json
-              when "jsonl"                        then :jsonl
-              when "raw"                          then :raw
-              when "har"                          then :har
-              when "curl"                         then :curl
-              when "python"                       then :python
-              when "fetch"                        then :fetch
-              when "go"                           then :go
-              when "httpie"                       then :httpie
-              when "csrf", "csrf-poc", "csrf_poc" then :csrf
-              when "transcript"                   then :transcript
-              when "paths"                        then :paths
-              when "markdown", "md"               then :markdown
-              when "sarif"                        then :sarif
-              when "names"                        then :names
-              when "urls"                         then :urls
-              else                                     usage_abort "gori run: unknown --format '#{v}'"
-              end
+        sym = format_name(v) || usage_abort "gori run: unknown --format '#{v}'"
         unless allowed.includes?(sym)
           note = refused.try { |(f, n)| " — #{n}" if f == sym }
           usage_abort "gori run: --format #{v} not valid here (use #{allowed.join("|")})#{note}"
         end
         sym
+      end
+
+      private def self.format_name(v : String) : Symbol?
+        case v.downcase
+        when "text"                         then :text
+        when "json"                         then :json
+        when "jsonl"                        then :jsonl
+        when "raw"                          then :raw
+        when "har"                          then :har
+        when "curl"                         then :curl
+        when "python"                       then :python
+        when "fetch"                        then :fetch
+        when "go"                           then :go
+        when "httpie"                       then :httpie
+        when "csrf", "csrf-poc", "csrf_poc" then :csrf
+        when "transcript"                   then :transcript
+        when "paths"                        then :paths
+        when "markdown", "md"               then :markdown
+        when "sarif"                        then :sarif
+        when "names"                        then :names
+        when "urls"                         then :urls
+        end
       end
 
       private def self.display_body(head : Bytes?, body : Bytes?) : Bytes?

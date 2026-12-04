@@ -189,7 +189,7 @@ module Gori
         rest << arg
         # A required run option owns its next token, even if that token looks like
         # --config or --. Keep it intact for the subcommand's parser.
-        if rest.first? == "run" && Run.option_value_follows?(arg) && (value = argv[i + 1]?)
+        if rest.first? == "run" && Run.option_value_follows?(arg, rest, command_index: 1) && (value = argv[i + 1]?)
           rest << value
           i += 1
         end

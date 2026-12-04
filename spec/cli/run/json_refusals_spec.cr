@@ -16,6 +16,14 @@ module Gori::CLI::Run
   def self.value_flags_for_spec : Set(String)
     VALUE_FLAGS
   end
+
+  def self.context_value_flags_for_spec : Set(String)
+    VALUE_OPTION_PATHS.keys.to_set
+  end
+
+  def self.short_switches_for_spec : Set(String)
+    SHORT_SWITCHES
+  end
 end
 
 module JsonRefusals
@@ -179,12 +187,37 @@ describe "gori run --json — the refusals that printed nothing" do
       %w[history --view x -- --json] => false,
       %w[send -d x --format=har]     => false,
       # Another flag's value, as OptionParser reads it: a search for "--json", not the flag.
-      %w[history -q --json]             => false,
-      %w[fuzz 3 --payloads --json]      => false,
-      %w[history --query --format json] => false,
-      %w[history -k --json]             => true,
-      %w[issues --count --json]         => true,
-      %w[history -q x --json]           => true,
+      %w[history -q --json]               => false,
+      %w[fuzz 3 --payloads --json]        => false,
+      %w[history --query --format json]   => false,
+      %w[history -k --json]               => true,
+      %w[issues --count --json]           => true,
+      %w[history -q x --json]             => true,
+      %w[history --json --format=text]    => false,
+      %w[show 1 --json --format raw]      => false,
+      %w[history --format=text --json]    => true,
+      %w[history --json --format nope]    => true,
+      %w[history --json -q --format=text] => true,
+    }.each do |argv, want|
+      Gori::CLI::Run.json_requested?(argv).should eq(want), failure_message: argv.join(' ')
+    end
+  end
+
+  it "keeps format-like values out of the format scan in each command's option syntax" do
+    {
+      %w[show 1 --json --find --format=text]            => true,
+      %w[sequence --json --regex --format=text]         => true,
+      %w[probe rules add --regex --json]                => true,
+      %w[seq --count --json]                            => false,
+      %w[repeater --project demo timing --count --json] => false,
+      %w[fuzz create --encode --json]                   => false,
+      %w[fuzz --record-history --json]                  => false,
+      %w[jwt --encode --json]                           => true,
+      %w[send --location --json]                        => true,
+      %w[sitemap params --location --json]              => false,
+      %w[project scope --project demo edit -k --json]   => false,
+      %w[send -kH --json]                               => false,
+      %w[send -kHinline --json]                         => true,
     }.each do |argv, want|
       Gori::CLI::Run.json_requested?(argv).should eq(want), failure_message: argv.join(' ')
     end
@@ -197,14 +230,18 @@ describe "gori run --json — the refusals that printed nothing" do
     plain = Set(String).new
     # Forward slashes: `Dir.glob` reads a backslash as an escape, so a Windows-joined pattern matched nothing.
     (Dir.glob("#{Path[JsonRefusals::ROOT].to_posix}/**/*.cr") << "#{JsonRefusals::ROOT}.cr").each do |path|
-      File.read(path).scan(/p\.on\(([^)]*)/) do |m|
-        m[1].scan(/"(-[A-Za-z]|--[a-z0-9-]+)([= ]?[A-Z<\[]?)/) do |f|
+      # Only the leading strings that spell options. A description can itself start
+      # with a flag followed by punctuation or prose, such as "--find: …".
+      File.read(path).scan(/p\.on\(\s*("-[A-Za-z0-9-]+(?:[= ]?[A-Z<\[][^\"]*)?"(?:,\s*"-[A-Za-z0-9-]+(?:[= ]?[A-Z<\[][^\"]*)?")*)/) do |m|
+        m[1].scan(/"(-[A-Za-z]|--[a-z0-9-]+)([^\"]*)"/) do |f|
           (f[2].empty? ? plain : valued) << f[1]
         end
       end
     end
     want = valued - plain - Set{"--format"}
     Gori::CLI::Run.value_flags_for_spec.should eq(want)
+    Gori::CLI::Run.context_value_flags_for_spec.should eq(valued & plain)
+    Gori::CLI::Run.short_switches_for_spec.should eq(plain.select { |flag| flag.size == 2 }.to_set)
   end
 
   it "routes each not-found through not_found_abort" do

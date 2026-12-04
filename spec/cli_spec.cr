@@ -178,6 +178,9 @@ describe "gori run — --config argument boundaries" do
       %w[run decoder base64-encode --input --config=literal.json],
       %w[run history -q --config=literal.json],
       %w[run --project --config history],
+      %w[run show 1 --find --config=literal.json],
+      %w[run sequence --regex --config=literal.json],
+      %w[run send -kH --config=literal.json],
     }.each do |args|
       Gori::CLI.extract_config_for_spec(args).should eq({args, nil})
     end
