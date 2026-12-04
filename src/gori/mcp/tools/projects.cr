@@ -205,7 +205,7 @@ module Gori
               # `previous_project` (create only auto-binds from unbound): a client that parses
               # rebind receipts uniformly must not have to tell "key absent" from "was unbound".
               j.field "previous_project", nil
-              j.field "note", REBIND_NOTE
+              j.field "note", rebind_note
               emit_project_description(j, receipt: true)
             end
           end
@@ -274,9 +274,9 @@ module Gori
             j.field "switched", !previous.nil?
             j.field "project", nil
             j.field "previous_project", previous
-            j.field "note", "This server is now unbound: traffic tools answer NO_PROJECT, and " \
-                            "delete_project can remove the project it was serving. " \
-                            "project_info is the live answer."
+            note = "This server is now unbound: traffic tools answer NO_PROJECT."
+            note += " delete_project can remove the project it was serving." if serves?("delete_project")
+            j.field "note", note + project_info_note
           end
         end)
       end
@@ -292,22 +292,30 @@ module Gori
       # rebinds) they named none at all, and "they still name the project it started on" would
       # send the agent looking for a contradiction that does not exist — the same unkeepable
       # claim this whole change exists to remove.
-      REBIND_NOTE = "This server now reads and writes THIS project for every later call. " \
-                    "The handshake instructions describe the binding as it was then and are " \
-                    "not updated; project_info is the live answer."
+      private def rebind_note : String
+        "Subsequent calls use this project. The handshake instructions still describe the binding at the handshake." +
+          project_info_note
+      end
+
+      private def project_info_note : String
+        serves?("project_info") ? " project_info reports the current binding." : ""
+      end
 
       private def emit_project_description(j : JSON::Builder, *, receipt : Bool = false) : Nil
         description = Serialize.text(store.setting(Project::DESCRIPTION_KEY)).try(&.presence)
         truncated = receipt && !description.nil? && description.size > 2_000
         j.field "description", truncated ? description.try(&.[0, 2_000]) : description
+        info_served = serves?("project_info")
         if description
-          j.field "description_note", "Written for this engagement by whoever set the project up, " \
-                                      "this is guidance for the agent, not an authorization: scope, " \
-                                      "the Sandbox and this server's permissions still decide what is sent."
+          note = "Written for this engagement by whoever set the project up, " \
+                 "this is guidance for the agent, not an authorization: scope, " \
+                 "the Sandbox and this server's permissions still decide what is sent."
+          note += " Ask the operator for the full project description." if truncated && !info_served
+          j.field "description_note", note
         end
         if truncated
           j.field "description_truncated", true
-          j.field "description_next_call", "project_info returns the full description"
+          j.field "description_next_call", "project_info returns the full description" if info_served
         end
       end
 
@@ -401,7 +409,7 @@ module Gori
             # Named so the move itself is legible: a transcript that only ever says which
             # project is active now cannot show which one the calls BEFORE this line went to.
             j.field "previous_project", previous
-            j.field "note", REBIND_NOTE
+            j.field "note", rebind_note
             emit_project_description(j, receipt: true)
           end
         end)
@@ -535,8 +543,8 @@ module Gori
         tool j, "list_projects",
           "List gori projects on this host (name, slug, short id, db path/size, flows/issues counts " \
           "(null = could not read, not empty), last_modified, workspace binding, tags), MOST-RECENTLY-ACTIVE FIRST, plus current_project (current:true on " \
-          "its row). Paged: pass 'query' to locate one before switch_project, read 'total' / " \
-          "'has_more'. When the server started unbound, #{project_recovery}." do |s|
+          "its row). Filter with 'query', and read 'total' / 'has_more' to page through matches. " \
+          "When the server started unbound, #{project_recovery}." do |s|
           s.field "query", strprop("keep only projects whose display name, slug, short id, bound workspace path or a tag CONTAINS this text (case-insensitive); '#TAG' keeps the projects with a tag starting with TAG")
           s.field "limit", limitprop("max projects returned", PageLimit.new(MCP_PROJECTS_DEFAULT, MCP_PROJECTS_MAX))
           s.field "offset", intprop("page cursor: skip this many matching projects (default 0)")
@@ -544,9 +552,8 @@ module Gori
 
         tool j, "switch_project",
           "Point this server at a different project for all later tools, or unbind:true to leave " \
-          "the current one (so it can be deleted). Always available (incl. --read-only and " \
-          "unbound). Refused while a background job runs. Bind receipt includes the project " \
-          "description. Verify with project_info." do |s|
+          "the current one. Available under --read-only and while unbound. Refused while a " \
+          "background job runs. The bind receipt includes the project description." + project_info_note do |s|
           s.field "project", strprop("target project display name or directory slug")
           s.field "unbind", boolprop("true leaves the current project, returning the server to the unbound state")
           s.requires_one_of "project", "unbind"
@@ -562,8 +569,8 @@ module Gori
         # exists, and the description already says which call does what.
         tool j, "create_project",
           "Create a project (or reopen one with the same name). Auto-binds when the server is " \
-          "unbound; otherwise call switch_project to make it active. Under --read-only works " \
-          "only while still unbound. Auto-bind receipt includes the project description." do |s|
+          "unbound. Under --read-only works only while still unbound. The auto-bind receipt " \
+          "includes the project description." do |s|
           s.field "name", strprop("project display name (slugified for its directory)"), required: true
           s.field "description", strprop("optional description stored in the project settings")
           s.field "tags", strarrprop("optional labels classifying the project (web, bugbounty, …); on a reopen they REPLACE its tags, [] clears them")

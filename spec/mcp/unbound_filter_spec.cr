@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "../support/mcp_harness"
 
 # An UNBOUND server whose catalogue was narrowed by `--tools` (#1136, #1142).
 #
@@ -130,6 +131,40 @@ describe "MCP unbound server with a filtered catalogue" do
       described["list_projects"].should contain(recovery)
       described["project_info"].should contain("(bound:false), #{recovery}")
       described["switch_project"].should_not contain("create_project")
+    end
+  end
+
+  it "keeps project descriptions and receipts usable when follow-up tools are filtered out" do
+    unbound_tools("list_projects,switch_project", allow_actions: false) do |tools|
+      description = "가" * 2_001
+      Gori::ProjectRegistry.new(Gori::Paths.projects_dir).create("Sample", description)
+      described = JSON.parse(JSON.build { |j| tools.list(j) }).as_a
+        .to_h { |tool| {tool["name"].as_s, tool["description"].as_s} }
+      described["switch_project"].should_not contain("project_info")
+
+      previous_layer = Gori::Env.layer
+      begin
+        receipt = mcp_ok_json(tools, "switch_project", %({"project":"Sample"}))
+        receipt["note"].as_s.should_not contain("project_info")
+        receipt["description"].as_s.should eq(description[0, 2_000])
+        receipt["description_truncated"].as_bool.should be_true
+        receipt["description_next_call"]?.should be_nil
+        receipt["description_note"].as_s.should contain("operator")
+
+        unbound = mcp_ok_json(tools, "switch_project", %({"unbind":true}))
+        unbound["note"].as_s.should_not contain("project_info")
+        unbound["note"].as_s.should_not contain("delete_project")
+      ensure
+        tools.call("switch_project", JSON.parse(%({"unbind":true}))) if tools.current_store
+        Gori::Env.layer = previous_layer
+      end
+    end
+
+    unbound_tools("list_projects,create_project") do |tools|
+      described = JSON.parse(JSON.build { |j| tools.list(j) }).as_a
+        .to_h { |tool| {tool["name"].as_s, tool["description"].as_s} }
+      described["list_projects"].should_not contain("before switch_project")
+      described["create_project"].should_not contain("call switch_project")
     end
   end
 end
