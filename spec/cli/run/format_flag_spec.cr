@@ -15,6 +15,21 @@ module Gori::CLI::Run
     parser.parse(args)
     format
   end
+
+  def self.json_mode_during_validation_for_spec(args : Array(String)) : Bool?
+    previous = json_stdout?
+    begin
+      self.json_stdout = json_requested?(args)
+      observed = nil
+      parse_args(args, "gori run history") do |p|
+        format_flag(p, [:text, :json, :jsonl], "Output") { }
+        p.on("--limit=N", "Validate count") { observed = json_stdout? }
+      end
+      observed
+    ensure
+      self.json_stdout = previous
+    end
+  end
 end
 
 # `sitemap export` offers no `json`/`text` pair (openapi | openapi-yaml), so there is nothing for
@@ -31,15 +46,12 @@ describe "gori run --format / --json (#1386)" do
     Gori::CLI::Run.format_flag_for_spec(["--format", "md"], [:text, :markdown]).should eq(:markdown)
   end
 
-  # A refusal raised where no `format` is in reach (`open_store`, `busy_abort`) reads this.
-  it "remembers whether the invocation asked for JSON on stdout, last flag winning" do
-    Gori::CLI::Run.format_flag_for_spec(["--json"], [:text, :json])
-    Gori::CLI::Run.json_stdout?.should be_true
-    Gori::CLI::Run.format_flag_for_spec(["--json", "--format", "text"], [:text, :json])
-    Gori::CLI::Run.json_stdout?.should be_false
-    Gori::CLI::Run.format_flag_for_spec(["--format", "jsonl"], [:text, :jsonl])
-    Gori::CLI::Run.json_stdout?.should be_true
-    Gori::CLI::Run.json_stdout = false
+  it "uses the last requested format even in an earlier validation callback" do
+    Gori::CLI::Run.json_mode_during_validation_for_spec(%w[--format text --limit 0 --json]).should be_true
+    Gori::CLI::Run.json_mode_during_validation_for_spec(%w[--json --limit 0 --format text]).should be_false
+    Gori::CLI::Run.json_mode_during_validation_for_spec(%w[--format text --limit 0 --format=JSONL]).should be_true
+    Gori::CLI::Run.format_flag_for_spec(%w[--json --format text], [:text, :json]).should eq(:text)
+    Gori::CLI::Run.format_flag_for_spec(%w[--format text --json], [:text, :json]).should eq(:json)
   end
 
   it "registers no --json where --format offers no json" do
@@ -55,7 +67,7 @@ describe "gori run --format / --json (#1386)" do
       next if FORMAT_FLAG_EXEMPT.includes?(File.basename(path))
       File.read_lines(path).each_with_index do |line, i|
         next if line.lstrip.starts_with?('#')
-        next if line.includes?("pick.call(parse_format(v, allowed, refused))") # `format_flag` itself
+        next if line.includes?("set.call(parse_format(v, allowed, refused))") # `format_flag` itself
         bare << "#{path.sub(root, "src/gori/cli")}:#{i + 1}" if line.includes?(".on(\"--format")
       end
     end
