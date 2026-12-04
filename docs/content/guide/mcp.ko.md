@@ -52,7 +52,7 @@ gori mcp --no-project              # force unbound even inside a Git workspace
 
 `project_info`를 제공하는 프로필에서는 데이터를 사용하기 전에 이 도구를 호출하세요. `bound`, 선택된 프로젝트, 데이터베이스 경로, 워크스페이스 루트, 선택 출처, 프로젝트 `description` 전문(프로젝트를 설정하면서 저장한 작업 지침), 프로젝트 `tags`를 보고합니다. 설명이 있고 `project_info`를 제공하면 핸드셰이크 instructions가 행동 전에 읽으라고 안내합니다. 설명 본문은 instructions에 캐시하지 않고 호출할 때 읽습니다.
 
-`switch_project`와 자동 바인딩하는 `create_project`도 `description`을 돌려주며, 설명이 없으면 `null`입니다. 이 바인딩 응답에는 최대 2,000자만 담고, 잘리면 `description_truncated:true`와 `description_next_call`로 전문을 읽을 `project_info`를 안내합니다. 바인딩을 바꾸지 않는 `create_project`는 이 필드를 생략합니다. 설명이 `null`이 아니면 `description_note`가 함께 붙습니다. 프로젝트를 설정한 사람이 이 작업을 위해 남긴 지침이며 권한을 부여하는 것은 아니라는 뜻입니다. 무엇을 보낼 수 있는지는 여전히 스코프, Sandbox, 서버 권한이 결정합니다.
+`switch_project`와 자동 바인딩하는 `create_project`도 `description`을 돌려주며, 설명이 없으면 `null`입니다. 이 바인딩 응답에는 최대 2,000자만 담습니다. 설명이 잘리면 `description_truncated:true`를 반환합니다. 도구 목록에 `project_info`가 있으면 `description_next_call`로 안내하고, 없으면 운영자에게 전문을 요청하라고 안내합니다. 바인딩을 바꾸지 않는 `create_project`는 이 필드를 생략합니다. 설명이 `null`이 아니면 `description_note`가 함께 붙습니다. 프로젝트를 설정한 사람이 이 작업을 위해 남긴 지침이며 권한을 부여하는 것은 아니라는 뜻입니다. 무엇을 보낼 수 있는지는 여전히 스코프, Sandbox, 서버 권한이 결정합니다.
 
 **`instructions`에 적힌 프로젝트는 핸드셰이크 시점의 바인딩입니다.** 이 텍스트는 한 번만 전달되고 갱신되지 않으므로, `switch_project` 이후에도 예전 바인딩을 설명합니다. 이후 호출의 읽기와 쓰기는 새 프로젝트로 갑니다. 현재 바인딩은 `project_info`로 확인합니다. `switch_project`와 자동 바인딩하는 `create_project`는 같은 정정을 결과에 담고, 직전 바인딩도 `previous_project`로 돌려줍니다.
 
