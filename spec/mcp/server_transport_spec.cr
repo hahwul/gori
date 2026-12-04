@@ -146,19 +146,15 @@ describe Gori::MCP::Server do
       end
     end
 
-    # One line that is not valid UTF-8 used to END the process: the JSON parse failed (as
-    # it should), and the id recovery that answers such a line ran a regex over it — PCRE2
-    # refuses a non-UTF-8 subject and raises `ArgumentError`, which nothing on the way out
-    # of `run` caught. The client lost every later answer over one byte it never saw.
     it "answers a line whose bytes are not valid UTF-8 and keeps serving" do
       with_store do |store|
-        bad = "\xff\xfe" + %({"jsonrpc":"2.0","id":9,"method":"ping"})
-        bad.valid_encoding?.should be_false # guard the guard: the fixture must really be invalid
+        bad = %({"jsonrpc":"2.0","id":9,"method":"ping","params":) + "\xff\xfe}"
+        bad.valid_encoding?.should be_false
         out = mcp_drive(store, bad, INIT)
         out.size.should eq(2)
-        out[0]["error"]["code"].as_i.should eq(-32700) # answered, correlated…
+        out[0]["error"]["code"].as_i.should eq(-32700)
         out[0]["id"].as_i.should eq(9)
-        out[1]["result"]["serverInfo"]["name"].as_s.should eq("gori") # …and the session lived on
+        out[1]["result"]["serverInfo"]["name"].as_s.should eq("gori")
       end
     end
 
@@ -377,9 +373,8 @@ describe Gori::MCP::Server do
     it "answers an unparseable batch at id null, not at its first member's id" do
       with_store do |store|
         # `1e400` is legal JSON that Crystal's Float64 parser refuses, so the whole LINE
-        # fails to parse. recover_id scrapes the first `"id"` it sees — in a batch that id
-        # belongs to member 1, and answering the batch under it resolves exactly one of the
-        # client's promises while every other member hangs.
+        # fails to parse. In a batch the first id belongs to member 1, and answering the
+        # whole batch under it resolves only one of the client's promises.
         batch = %([{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"limit":1e400}},) +
                 %({"jsonrpc":"2.0","id":2,"method":"ping"}])
         out = mcp_drive(store, batch)
@@ -472,12 +467,40 @@ describe Gori::MCP::Server do
     it "recovers no id from a longer or fractional number than it can echo" do
       with_store do |store|
         [%({"jsonrpc":"2.0","id":12345678901234567890,"method":"ping"}),
+         %({"jsonrpc":"2.0","id":1abc,"method":"x"),
          %({"jsonrpc":"2.0","id":1.5,"method":"x","params":{bad),
          %({"jsonrpc":"2.0","id":1.5,"x":{"id":3},"method":"x","params":{bad)].each do |line|
           out = mcp_drive(store, line)
           out.size.should eq(1)
           out[0]["id"].raw.should be_nil
         end
+      end
+    end
+
+    it "recovers the top-level id regardless of field order, nesting or JSON escapes" do
+      with_store do |store|
+        lines = {
+          %({"jsonrpc":"2.0","trace":{"id":77},"id":44,"method":"tools/list","params":{bad),
+          %({"jsonrpc":"2.0","method":"tools/list","id":"method","params":{bad),
+          %({"jsonrpc":"2.0","id":"req\\u002d3","method":"tools/list","params":{bad),
+        }
+        out = mcp_drive(store, *lines)
+        out.map(&.["error"]["code"].as_i).should eq([-32700, -32700, -32700])
+        out.map(&.["id"].raw).should eq([44_i64, "method", "req-3"])
+      end
+    end
+
+    it "does not recover an id from a nested field or an ambiguous duplicate" do
+      with_store do |store|
+        lines = {
+          %({"jsonrpc":"2.0","trace":{"id":77},"method":"tools/list","params":{bad),
+          %({"jsonrpc":"2.0","id":44,"id":55,"method":"tools/list","params":{bad),
+          %({"jsonrpc":"2.0","id":44,"id":55abc,"method":"tools/list"),
+          "invalid " + %({"jsonrpc":"2.0","id":77,"method":"ping"}),
+        }
+        out = mcp_drive(store, *lines)
+        out.map(&.["error"]["code"].as_i).should eq([-32700, -32700, -32700, -32700])
+        out.each(&.["id"].raw.should(be_nil))
       end
     end
 

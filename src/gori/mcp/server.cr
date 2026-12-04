@@ -164,14 +164,8 @@ module Gori
       # backlog is empty. The rescue is the session's structural guarantee: ONE request can
       # never end it.
       #
-      # `handle_message` already rescues per message, but the steps around it — the JSON
-      # parse, the id recovery — were guarded only against `JSON::ParseException`, and
-      # anything else escaped `run` (which catches IO::Error alone) as an unhandled
-      # exception that killed the whole server. A single stdin line holding a byte that is
-      # not valid UTF-8 did exactly that: `recover_id`'s regex made PCRE2 raise
-      # `ArgumentError`, and the client lost the server mid-session over one malformed byte
-      # it could not even see. A dropped line costs the client one answer; a dead process
-      # costs it every answer after it.
+      # The reader handles parsing errors before dispatch. The worker still guards each
+      # queued write and dispatch so a failure cannot stop it from draining the queue.
       private def work_loop(work : Channel(Proc(Nil)), drained : Channel(Nil)) : Nil
         while job = work.receive?
           # Drained, not run, once the client is gone: a queued `create_*` would otherwise
@@ -1428,40 +1422,33 @@ module Gori
         j.field("id") { id ? id.to_json(j) : j.null }
       end
 
-      # A TOP-LEVEL `"id"` scraped out of a line the JSON parser refused, so a parse error can
-      # still be correlated by the client that sent it. Deliberately textual and deliberately
-      # narrow: the line is by definition not parseable, so there is no structure to walk. The
-      # anchor is `{"jsonrpc":…,"id":…` — the id must appear before `"method"`/`"params"`,
-      # which is where every client this speaks to puts it, and which keeps an `"id"` nested
-      # inside a tool ARGUMENT (get_flow's own `id`, an issue id, …) from being mistaken for
-      # the envelope's. Nil when nothing matches: a wrong id is worse than none.
+      # Recover a complete, top-level id from the readable part of a failed frame.
+      # Walking the object keeps argument ids and batch members out of the response.
       private def recover_id(line : String) : JSON::Any?
-        # A line that OPENS as an array is a BATCH, and its first `"id"` belongs to the first
-        # MEMBER — there is no envelope id to recover. Answering the whole unparseable batch
-        # under that one id resolves exactly one of the client's pending promises and strands
-        # every other member: the same hang batch support exists to prevent, arrived at from
-        # the other side. A batch parse error is answered at id null, which is also what
-        # JSON-RPC asks for when the request cannot be read.
-        return nil if line.lstrip.starts_with?('[')
-        # PCRE2 REFUSES a subject that is not valid UTF-8 — it raises `ArgumentError`, and
-        # this method is reached from inside the JSON-parse rescue, which is precisely
-        # where a line carrying a stray 0xFF arrives. That raise used to leave `run`
-        # unhandled and take the server down. Scrub for the id scan only: the id is a
-        # short ASCII token, so U+FFFD anywhere in the line cannot change which one we
-        # find, and nothing here reaches the caller's payload.
-        line = line.scrub unless line.valid_encoding?
-        head = line[0, {line.index(%("method")) || line.size, line.index(%("params")) || line.size}.min]
-        # Read at the FIRST `"id"` only, and a number whole: a fractional or out-of-range id
-        # read as its prefix (`1.5` as 1), or a scan that moved on to a nested `"id"`, resolves
-        # some other request the client is waiting on. `to_i64?` decides the range.
-        at = head.index(%("id")) || return
-        m = head[at..].match(/\A"id"\s*:\s*(?:(-?\d+)(?![\d.eE])|"([^"\\]{0,128})")/)
-        return nil unless m
-        if n = m[1]?
-          n.to_i64?.try { |i| JSON::Any.new(i) }
-        else
-          m[2]?.try { |s| JSON::Any.new(s) }
+        id = nil
+        seen_id = false
+        pull = JSON::PullParser.new(line)
+        return nil unless pull.kind.begin_object?
+        pull.read_begin_object
+        until pull.kind.end_object?
+          # A duplicate key makes the first id ambiguous even if its second value is malformed.
+          is_id = pull.string_value == "id"
+          return nil if is_id && seen_id
+          pull.read_object_key
+          if is_id
+            seen_id = true
+            case pull.kind
+            when .int?
+              id = pull.raw_value.to_i64?.try { |number| JSON::Any.new(number) }
+            when .string?
+              id = JSON::Any.new(pull.string_value) if pull.string_value.valid_encoding?
+            end
+          end
+          pull.skip
         end
+        id
+      rescue JSON::ParseException
+        id
       end
 
       # Last line of defence for the transport's UTF-8 contract. Every emit site that
