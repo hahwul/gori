@@ -7,6 +7,14 @@ require "file_utils"
 # `global_version_flag?` is private; expose it the way the other CLI specs expose theirs
 # (spec/cli/run/links_spec.cr does the same for resolve_link_ends / parse_id).
 module Gori::CLI
+  def self.extract_config_for_spec(argv : Array(String)) : {Array(String), String?}
+    previous = Settings.path_override
+    Settings.path_override = nil
+    {extract_config_flag(argv), Settings.path_override}
+  ensure
+    Settings.path_override = previous
+  end
+
   # Mirrors what CLI.run does: split off the top-level subcommand, then ask about the tail. Kept
   # at full-argv granularity so these cases read as real command lines.
   def self.global_version_flag_for_spec(argv : Array(String)) : Bool
@@ -160,6 +168,33 @@ describe "gori — global version flag" do
     Gori::CLI.global_version_flag_for_spec(["--verbose"]).should be_false
     Gori::CLI.global_version_flag_for_spec(["-vv"]).should be_false
     Gori::CLI.global_version_flag_for_spec(["run", "decoder", "--input", "-vsomething"]).should be_false
+  end
+end
+
+describe "gori run — --config argument boundaries" do
+  it "preserves --config as the value of a run option" do
+    {
+      %w[run decoder base64-encode --input --config],
+      %w[run decoder base64-encode --input --config=literal.json],
+      %w[run history -q --config=literal.json],
+      %w[run --project --config history],
+    }.each do |args|
+      Gori::CLI.extract_config_for_spec(args).should eq({args, nil})
+    end
+  end
+
+  it "extracts a genuine --config even after an option whose value is --" do
+    with_separator_value = %w[run decoder base64-encode --input -- --json]
+    Gori::CLI.extract_config_for_spec(%w[run decoder base64-encode --input -- --config profile.json --json])
+      .should eq({with_separator_value, "profile.json"})
+    with_config_value = %w[run decoder base64-encode --input --config]
+    Gori::CLI.extract_config_for_spec(%w[--config=profile.json] + with_config_value)
+      .should eq({with_config_value, "profile.json"})
+  end
+
+  it "leaves --config after a real -- separator with the command that owns it" do
+    args = %w[run shell -- helper --config=child.json]
+    Gori::CLI.extract_config_for_spec(args).should eq({args, nil})
   end
 end
 
