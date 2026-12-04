@@ -445,9 +445,9 @@ module Gori
             abort "gori run project export: could not write archive: #{ex.message}"
           end
           if format == :json
-            puts archive_json(registry, project, destination)
+            puts archive_json(registry, project, destination, File.info?(destination).try(&.size))
           else
-            puts "Project #{terminal_project_name(project.name, quoted: true)} exported to #{destination}."
+            puts "Project #{terminal_project_name(project.name, quoted: true)} exported to #{CLI::Output.term_line(destination)}."
           end
         ensure
           prepared.close
@@ -463,7 +463,7 @@ module Gori
         positional = parse_args(args, "gori run project export") do |p|
           p.banner = "Usage: gori run project export <name> | --project NAME -o PATH [--force] [--format json]\n\n" \
                      "Snapshot a project database into one portable .gori archive."
-          p.on("-o PATH", "--output=PATH", "Write the archive to PATH") { |v| output = v }
+          p.on("-o PATH", "--output=PATH", "Write the archive to PATH") { |v| output = once(output, v, "-o/--output") }
           p.on("--force", "Replace an existing destination file") { force = true }
           # The flag every other `gori run` command names its project with; same as <name>.
           p.on("--project=NAME", "Project to export (same as <name>)") { |v| project_flag = once(project_flag, v, "--project") }
@@ -475,7 +475,10 @@ module Gori
         end
         abort "gori run project export: missing <name>" if positional.empty?
         abort "gori run project export: too many arguments (expected one <name>)" if positional.size > 1
-        output_path = output.try(&.strip.presence) || abort "gori run project export: missing -o PATH"
+        output_path = output
+        unless output_path && !output_path.strip.empty?
+          usage_abort "gori run project export: missing -o PATH"
+        end
         # `import` reads `-` as stdin, so `-o -` reads as stdout; it wrote a file named `-`.
         abort "gori run project export: -o - is not supported (the archive is a file); name a path" if output_path == "-"
         {positional.first, output_path, force, format}
@@ -516,7 +519,7 @@ module Gori
             abort "gori run project import: could not register project: #{ex.message}"
           end
           if format == :json
-            puts archive_json(registry, project, Path[positional.first].expand(home: true).to_s)
+            puts archive_json(registry, project, Path[positional.first].expand(home: true).to_s, prepared.archive_bytes)
           else
             puts "Project #{terminal_project_name(project.name, quoted: true)} imported (#{project.db_path})."
           end
@@ -527,7 +530,7 @@ module Gori
 
       # `project export|import --format json`: the project (as `project create` names it) and
       # the archive written or read, with its size.
-      def self.archive_json(registry : ProjectRegistry, project : Project, archive : String) : String
+      def self.archive_json(registry : ProjectRegistry, project : Project, archive : String, bytes : Int64?) : String
         JSON.build do |j|
           j.object do
             j.field "name", project.name
@@ -535,7 +538,7 @@ module Gori
             j.field "slug", registry.slug_of(project)
             j.field "db_path", project.db_path
             j.field "path", archive
-            j.field "bytes", File.size(archive)
+            j.field "bytes", bytes
           end
         end
       end

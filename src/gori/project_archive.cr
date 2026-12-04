@@ -205,9 +205,10 @@ module Gori
     class PreparedImport
       getter manifest : Manifest
       getter inventory : Inventory
+      getter archive_bytes : Int64
 
       def initialize(@workdir : String, @database_path : String, @manifest : Manifest,
-                     @inventory : Inventory)
+                     @inventory : Inventory, @archive_bytes : Int64)
         @closed = false
       end
 
@@ -484,7 +485,8 @@ module Gori
 
     def self.prepare_import(path : String) : PreparedImport
       source = Path[path].expand(home: true).to_s
-      raise Gori::Error.new("project archive does not exist: #{source}") unless File.file?(source)
+      info = File.info?(source)
+      raise Gori::Error.new("project archive does not exist: #{source}") unless info && info.file?
       workdir = private_tempdir("gori-import")
       database = File.join(workdir, Project::DB_FILE)
       success = false
@@ -495,7 +497,7 @@ module Gori
         validate_manifest_database!(manifest, version, inventory)
         sanitize_import_database(database)
         refuse_missing_keys!(database)
-        prepared = PreparedImport.new(workdir, database, manifest, inventory)
+        prepared = PreparedImport.new(workdir, database, manifest, inventory, info.size)
         success = true
         prepared
       rescue ex : Gori::Error
