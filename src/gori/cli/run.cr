@@ -206,6 +206,10 @@ module Gori
         --verdict --view --warmup --when --wordlist --ws-match --wsdl
       ])
 
+      def self.option_value_follows?(arg : String) : Bool
+        arg == "--format" || VALUE_FLAGS.includes?(arg)
+      end
+
       # Whether argv asks for JSON, read before any parser runs: `--limit 0 --json` refuses
       # inside `--limit`'s handler, before `format_flag` has seen `--json`. `format_flag` still
       # settles it once the flag is parsed. Stop at a standalone `--` and skip tokens another
@@ -216,7 +220,7 @@ module Gori
           break if a == "--"
           f = a == "--format" ? args[i + 1]?.to_s : a.starts_with?("--format=") ? a.lchop("--format=") : nil
           return true if a == "--json" || f.try(&.downcase.in?("json", "jsonl"))
-          i += a == "--format" || VALUE_FLAGS.includes?(a) ? 2 : 1
+          i += option_value_follows?(a) ? 2 : 1
         end
         false
       end
