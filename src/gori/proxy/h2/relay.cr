@@ -45,7 +45,7 @@ module Gori::Proxy::H2
 
     def run : Nil
       conn_id = @sink.on_h2_open(@host, @port, "h2")
-      assembler = Assembler.new(@sink, @host, @port, conn_id)
+      assembler = Assembler.new(@sink, @host, @port, conn_id, scheme: @scheme)
       begin
         # The client preface (RFC 7540 §3.5) precedes any frame; forward verbatim.
         @upstream.write(Frame.read_preface(@client))

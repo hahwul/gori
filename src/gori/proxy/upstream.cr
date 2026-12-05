@@ -744,8 +744,10 @@ module Gori::Proxy
     # fd-leak `dial_tls_result` guards on the origin leg.
     private def self.proxy_tls_socket(tcp : TCPSocket, route : Settings::UpstreamRoute,
                                       io_timeout : Time::Span) : {IO?, DialError?}
-      ssl = OpenSSL::SSL::Socket::Client.new(tcp, context: proxy_tls_context,
-        sync_close: true, hostname: route.host)
+      ssl = bounded_handshake(tcp, nil, io_timeout) do
+        OpenSSL::SSL::Socket::Client.new(tcp, context: proxy_tls_context,
+          sync_close: true, hostname: route.host)
+      end
       ssl.sync = true
       {ssl, nil}
     rescue ex
@@ -792,9 +794,8 @@ module Gori::Proxy
                                      io_timeout : Time::Span) : DialError
       label = proxy_label(route)
       if ex.is_a?(IO::TimeoutError)
-        return DialError.new(DialErrorKind::Proxy,
-          "#{label}: the TLS handshake did not complete within " \
-          "#{io_timeout.total_seconds.round(1)}s — the origin was never contacted")
+        timeout = ex.is_a?(HandshakeTimeout) ? ex.message : "the TLS handshake did not complete within #{io_timeout.total_seconds.round(1)}s"
+        return DialError.new(DialErrorKind::Proxy, "#{label}: #{timeout} — the origin was never contacted")
       end
       cause = exception_cause(ex)
       if cause.includes?("certificate verify failed")
@@ -1020,53 +1021,63 @@ module Gori::Proxy
     MAX_CONNECT_LINE    = 8 * 1024
     MAX_CONNECT_HEADERS = 64 * 1024
 
-    # Read the proxy's CONNECT reply: a 2xx status line, then drain headers to the
-    # blank line so the socket sits at the tunnel start. nil when the tunnel is open. A reply
-    # that blows past the line/section caps (an endless line with no CRLF, or endless
-    # headers — a memory-DoS shape) fails the CONNECT rather than pinning memory or
-    # proceeding onto a desynced tunnel.
-    #
-    # The status used to be parsed into a Bool and thrown away, which encoded the belief that
-    # "the tunnel is not open" is all a caller needs. It is not: 407, 403 and 502 have three
-    # different fixes and NONE of them is on the origin host, which is the only thing the
-    # collapsed message ever named.
+    # Drain each informational response before reading the final CONNECT reply. A 2xx
+    # opens the tunnel immediately after its blank line, leaving its first bytes unread.
     private def self.connect_refusal(sock : IO, route : Settings::UpstreamRoute,
                                      authority : String) : DialError?
+      label = proxy_label(route)
+      interims = 0
+      loop do
+        status = read_connect_status(sock, label, authority)
+        return status if status.is_a?(DialError)
+        parts = status.chomp.split(' ', 3)
+        code = parts.size >= 2 ? (parts[1].to_i? || 0) : 0
+        case code
+        when 200..299
+          return nil
+        when 100, 102..199
+          interims += 1
+          if interims > Store::Interims::MAX_RUN
+            return DialError.new(DialErrorKind::Proxy, "#{label} sent too many informational CONNECT replies")
+          end
+        else
+          return DialError.new(DialErrorKind::Proxy,
+            "#{label} refused CONNECT #{authority}: #{status_text(status)}#{connect_hint(code, route)}")
+        end
+      end
+    end
+
+    # Read one complete response head. Keep the line and section caps for each reply.
+    private def self.read_connect_status(sock : IO, label : String, authority : String) : String | DialError
       status = sock.gets('\n', MAX_CONNECT_LINE)
       unless status
         return DialError.new(DialErrorKind::Proxy,
-          "#{proxy_label(route)} closed the connection without answering CONNECT #{authority}")
+          "#{label} closed the connection before a final reply to CONNECT #{authority}")
       end
       # `gets` with a limit hands an over-long line back in pieces, so a piece is a LINE only
       # when the one before it ended in LF: the CRLF closing an exactly-limit-long header came
       # back alone and read as the blank terminator, opening a tunnel on an incomplete reply.
       unless status.ends_with?('\n')
-        return DialError.new(DialErrorKind::Proxy, status.bytesize >= MAX_CONNECT_LINE ? "#{proxy_label(route)} sent an oversized CONNECT status line (> #{MAX_CONNECT_LINE} bytes)" : "#{proxy_label(route)} sent an incomplete CONNECT reply before the terminating blank line: #{status_text(status)}")
+        detail = if status.bytesize >= MAX_CONNECT_LINE
+                   "#{label} sent an oversized CONNECT status line (> #{MAX_CONNECT_LINE} bytes)"
+                 else
+                   "#{label} sent an incomplete CONNECT reply before the terminating blank line: #{status_text(status)}"
+                 end
+        return DialError.new(DialErrorKind::Proxy, detail)
       end
-      parts = status.chomp.split(' ', 3)
-      code = parts.size >= 2 ? (parts[1].to_i? || 0) : 0
       read = 0
-      headers_complete = false
       at_line_start = true
       while line = sock.gets('\n', MAX_CONNECT_LINE)
         read += line.bytesize
         if read > MAX_CONNECT_HEADERS
           return DialError.new(DialErrorKind::Proxy,
-            "#{proxy_label(route)} sent an oversized CONNECT reply header section (> #{MAX_CONNECT_HEADERS} bytes)")
+            "#{label} sent an oversized CONNECT reply header section (> #{MAX_CONNECT_HEADERS} bytes)")
         end
-        if at_line_start && line.chomp.empty?
-          headers_complete = true
-          break
-        end
+        return status if at_line_start && line.chomp.empty?
         at_line_start = line.ends_with?('\n')
       end
-      unless headers_complete
-        return DialError.new(DialErrorKind::Proxy,
-          "#{proxy_label(route)} sent an incomplete CONNECT reply before the terminating blank line: #{status_text(status)}")
-      end
-      return nil if (code // 100) == 2
       DialError.new(DialErrorKind::Proxy,
-        "#{proxy_label(route)} refused CONNECT #{authority}: #{status_text(status)}#{connect_hint(code, route)}")
+        "#{label} sent an incomplete CONNECT reply before the terminating blank line: #{status_text(status)}")
     end
 
     # The proxy's status line, made safe to put in an error string / log line: it is remote

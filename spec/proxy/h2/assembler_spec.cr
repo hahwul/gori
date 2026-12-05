@@ -1079,20 +1079,20 @@ describe Gori::Proxy::H2::Assembler do
     assembler.feed("out", headers_frame(1_u32, Frame::END_HEADERS, connect_block))
     refusal = Gori::Proxy::H2::HPACK::Encoder.new.encode([{":status", "400"}])
     assembler.feed("in", headers_frame(1_u32, Frame::END_HEADERS | Frame::END_STREAM, refusal))
+    # The refusal is a complete HTTP response before the client half-closes.
+    sink.responses.map(&.status).should eq([400])
     # The client has not half-closed yet — it sends one more block on the same stream, exactly
     # as it may (RFC 9113 §5.1: the request half is open until END_STREAM).
+    assembler.feed("out", data_frame(1_u32, 0_u8, "still finishing"))
     late = Gori::Proxy::H2::HPACK::Encoder.new.encode([{"x-late", "1"}])
     assembler.feed("out", headers_frame(1_u32, Frame::END_HEADERS | Frame::END_STREAM, late))
+    assembler.finalize_all("h2 connection closed")
 
     sink.requests.size.should eq(1)
     sink.requests.first.method.should eq("CONNECT")
     sink.requests.first.target.should eq("/chat")
-    # The refusal is answered where it arrives — a refused upgrade's error body is an ordinary
-    # response and does not wait for a half-close that may never come. The client's own
-    # half-close then rewrites the SAME row (`update_response` is last-write-wins), which is the
-    # shape the accepted-socket spec above already documents.
-    sink.responses.map(&.status).uniq.should eq([400])
-    sink.responses.map(&.flow_id).uniq.size.should eq(1)
+    sink.responses.map(&.status).should eq([400])
+    sink.responses.first.flow_id.should eq(1_i64)
   end
 
   # The 2xx control for the spec above: an ACCEPTED extended CONNECT was always one flow, and

@@ -297,6 +297,55 @@ describe Gori::Proxy::Upstream do
       end
     end
 
+    it "waits for the final CONNECT reply after informational responses" do
+      proxy = TCPServer.new("127.0.0.1", 0)
+      spawn do
+        conn = proxy.accept
+        Gori::Proxy::Codec::Http1.read_head(conn)
+        conn << "HTTP/1.1 103 Early Hints\r\nLink: </example>; rel=preload\r\n\r\n" \
+                "HTTP/1.1 102 Processing\r\n\r\n" \
+                "HTTP/1.1 200 Connection Established\r\n\r\ntunnel bytes"
+        conn.flush
+      rescue IO::Error
+      ensure
+        conn.try(&.close)
+      end
+
+      previous = Gori::Settings.upstream_proxy
+      Gori::Settings.upstream_proxy = "127.0.0.1:#{proxy.local_address.port}"
+      sock, err = Gori::Proxy::Upstream.dial_result("example.test", 443, io_timeout: 2.seconds)
+      err.should be_nil
+      sock.not_nil!.gets_to_end.should eq("tunnel bytes")
+    ensure
+      sock.try(&.close)
+      Gori::Settings.upstream_proxy = previous if previous
+      proxy.try(&.close)
+    end
+
+    it "bounds the number of informational CONNECT replies it will drain" do
+      proxy = TCPServer.new("127.0.0.1", 0)
+      spawn do
+        conn = proxy.accept
+        Gori::Proxy::Codec::Http1.read_head(conn)
+        conn << ("HTTP/1.1 102 Processing\r\n\r\n" * (Gori::Store::Interims::MAX_RUN + 1))
+        conn << "HTTP/1.1 200 Connection Established\r\n\r\n"
+        conn.flush
+      rescue IO::Error
+      ensure
+        conn.try(&.close)
+      end
+
+      previous = Gori::Settings.upstream_proxy
+      Gori::Settings.upstream_proxy = "127.0.0.1:#{proxy.local_address.port}"
+      sock, err = Gori::Proxy::Upstream.dial_result("example.test", 443, io_timeout: 2.seconds)
+      sock.should be_nil
+      err.not_nil!.detail.not_nil!.should contain("too many informational CONNECT replies")
+    ensure
+      sock.try(&.close)
+      Gori::Settings.upstream_proxy = previous if previous
+      proxy.try(&.close)
+    end
+
     it "fails a 2xx CONNECT reply that reaches EOF before its header terminator" do
       proxy = TCPServer.new("127.0.0.1", 0)
       pport = proxy.local_address.port
@@ -516,6 +565,25 @@ describe Gori::Proxy::Upstream do
   # an upgrade that quietly started sending a ClientHello to those proxies would take every one
   # of them offline.
   describe "TLS upstream proxy (http+tls)" do
+    it "bounds the TLS handshake to the proxy in wall-clock time" do
+      previous = Gori::Settings.upstream_proxy
+      start_tls_origin do |origin_port|
+        with_dripping_relay(origin_port, 16, 50.milliseconds) do |proxy_port|
+          with_proxy_tls_policy(insecure: true) do
+            Gori::Settings.upstream_proxy = "http+tls://localhost:#{proxy_port}"
+            sock, err = Gori::Proxy::Upstream.dial_result("example.test", 443, io_timeout: 500.milliseconds)
+            sock.try(&.close)
+            sock.should be_nil
+            err.not_nil!.kind.should eq(Gori::Proxy::Upstream::DialErrorKind::Proxy)
+            err.not_nil!.detail.not_nil!.should contain("did not complete within 1.5s")
+            err.not_nil!.detail.not_nil!.should contain("the origin was never contacted")
+          end
+        end
+      end
+    ensure
+      Gori::Settings.upstream_proxy = previous if previous
+    end
+
     it "keeps `https://` meaning a PLAINTEXT CONNECT proxy — no ClientHello is sent" do
       proxy = TCPServer.new("127.0.0.1", 0)
       pport = proxy.local_address.port

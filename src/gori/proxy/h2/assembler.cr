@@ -158,6 +158,8 @@ module Gori::Proxy::H2
         !(@flow_id.nil? && @flow_id_future.nil?)
       end
 
+      property? response_finalized = false
+
       # Authority recorded before the request head is forwarded, so a response rewrite cannot
       # race the assembler's later projection.
       property request_authority : String? = nil
@@ -240,7 +242,8 @@ module Gori::Proxy::H2
 
     # A flow's `created_at` is not the connection's open time: see `Stream#created_at`, which
     # each request stamps for itself.
-    def initialize(@sink : FlowSink, @host : String, @port : Int32, @conn_id : Int64 = 0_i64)
+    def initialize(@sink : FlowSink, @host : String, @port : Int32, @conn_id : Int64 = 0_i64,
+                   *, @scheme : String = "https")
       @mutex = Mutex.new
       @streams = {} of UInt32 => Stream
       # Ids this connection already finished (RST, completion, an Intercept drop), most recent
@@ -301,7 +304,7 @@ module Gori::Proxy::H2
         headers = @streams[stream_id]?.try(&.req.headers)
         next nil unless headers
         RequestRef.new(HeadCodec.pseudo(headers, ":method") || "GET", HeadCodec.pseudo(headers, ":path") || "/",
-          HeadCodec.pseudo(headers, ":scheme") || "https", HeadCodec.pseudo(headers, ":authority") || @host)
+          HeadCodec.pseudo(headers, ":scheme") || @scheme, HeadCodec.pseudo(headers, ":authority") || @host)
       end
     end
 
@@ -874,7 +877,7 @@ module Gori::Proxy::H2
       note_head_truncated(stream, stream.req, "request")
       method = HeadCodec.pseudo(headers, ":method") || "GET"
       path = HeadCodec.pseudo(headers, ":path") || "/"
-      scheme = HeadCodec.pseudo(headers, ":scheme") || "https"
+      scheme = HeadCodec.pseudo(headers, ":scheme") || @scheme
       authority = HeadCodec.pseudo(headers, ":authority") || @host
       host, port = Upstream.split_host_port(authority, @port)
       cap = stream.req.body
@@ -903,7 +906,10 @@ module Gori::Proxy::H2
     end
 
     private def emit_response(stream : Stream, *, state : Store::FlowState = Store::FlowState::Complete,
-                              error : String? = nil) : Nil
+                              error : String? = nil, final : Bool = true) : Nil
+      # A refused extended CONNECT can have a response before the client half-closes.
+      # Later client frames and connection teardown should keep that final projection.
+      return if stream.response_finalized?
       flow_id = stream.flow_id
       return unless flow_id # request not yet projected (rare interleaving) — drop
       headers = stream.resp.headers.not_nil!
@@ -937,6 +943,7 @@ module Gori::Proxy::H2
         captured.event_times = cap.event_times
       end
       project_response(stream, captured)
+      stream.response_finalized = final
     end
 
     # An Intercept original whose hold covered the head only, completed with the body that passed
@@ -1118,7 +1125,7 @@ module Gori::Proxy::H2
       # the tunnel starts. Otherwise the flow sits Pending for the socket's whole life while its
       # transcript fills in underneath it. `finalize_stream`/`emit_ready` write the row again
       # with the final state and the full duration; `update_response` is last-write-wins.
-      emit_response(stream)
+      emit_response(stream, final: false)
     end
 
     # An interim answer does not decide whether extended CONNECT opened the tunnel.
