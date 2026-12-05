@@ -41,6 +41,7 @@
 - MCP reports an invalid-params error for arrays or scalars in request parameters or metadata, including on the standalone ping path (#2071)
 - `gori mcp` shuts down when writing a response fails even if the client keeps stdin open (#2075)
 - The MCP usage text report adds session counts for profiles shown under the same label (#2080)
+- The MCP usage report counts only delivered tool catalogues and marks tool results in a failed batch as undelivered (#2089)
 - The TUI pauses editing and commands while the terminal is smaller than 40×8. Escape and the quit shortcuts remain available (#2061)
 
 ## v0.10.0
