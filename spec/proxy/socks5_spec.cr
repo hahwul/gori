@@ -333,7 +333,7 @@ describe Gori::Proxy::Socks5 do
   end
 
   it "refuses a version that is not 5 without reading past that byte" do
-    result, written = negotiate(Bytes[4, 1, 0]) # SOCKS4
+    result, written = negotiate(Bytes[4]) # SOCKS4, with the next byte still in flight
     result.target.should be_nil
     result.refusal.to_s.should contain("version 4")
     written.empty?.should be_true
@@ -347,6 +347,13 @@ describe Gori::Proxy::Socks5 do
       written[2].should eq(5_u8) # after the [5,0] selection
       written[3].should eq(Socks5::REP_CMD_NOT_SUPPORTED)
     end
+  end
+
+  it "reports a truncated port before replying to an unsupported command" do
+    result, written = negotiate(GREETING + Bytes[5, Socks5::CMD_UDP_ASSOCIATE, 0, 1, 127, 0, 0, 1, 0])
+    result.target.should be_nil
+    result.refusal.to_s.should contain("before sending the SOCKS5 destination port")
+    written.should eq(Bytes[5, 0])
   end
 
   it "refuses an address type RFC 1928 does not define" do
@@ -372,6 +379,10 @@ describe Gori::Proxy::Socks5 do
     silent = Socks5.negotiate(StallingIO.new(Bytes.empty), nil)
     silent.silent?.should be_true
     silent.timed_out?.should be_true
+
+    partial_greeting = Socks5.negotiate(StallingIO.new(Bytes[5]), nil)
+    partial_greeting.silent?.should be_false
+    partial_greeting.refusal.to_s.should contain("part-way through the SOCKS5 handshake")
     silent.refusal.to_s.should contain("no greeting")
 
     partial = Socks5.negotiate(StallingIO.new(GREETING), nil)
@@ -573,6 +584,32 @@ describe "socks5 listener" do
       done.receive
 
       sink.responses.first.error.to_s.should contain("CONNECT only")
+    end
+  end
+
+  it "waits for a fragmented UDP ASSOCIATE request before replying" do
+    with_socks5_listener do |proxy, _sink, _done, _dir|
+      TCPSocket.open("127.0.0.1", proxy.port) do |sock|
+        sock.read_timeout = 5.seconds
+        sock.write(GREETING)
+        sock.flush
+        selection = Bytes.new(2)
+        sock.read_fully(selection)
+        selection.should eq(Bytes[5, 0])
+
+        # The destination port arrives in a later write.
+        sock.write(Bytes[5, Socks5::CMD_UDP_ASSOCIATE, 0, 1, 127, 0, 0, 1])
+        sock.flush
+        sock.read_timeout = 200.milliseconds
+        expect_raises(IO::TimeoutError) { sock.read_byte }
+
+        sock.write(Bytes[0, 0])
+        sock.flush
+        sock.read_timeout = 5.seconds
+        reply = Bytes.new(10)
+        sock.read_fully(reply)
+        reply[1].should eq(Socks5::REP_CMD_NOT_SUPPORTED)
+      end
     end
   end
 

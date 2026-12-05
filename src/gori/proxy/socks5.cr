@@ -125,21 +125,23 @@ module Gori::Proxy
     # caller as one `IO::TimeoutError` and were filed as the first, so a client that had sent a
     # greeting and a method list was recorded as never having spoken.
     def self.negotiate(io : IO, bind : Socket::IPAddress?) : Negotiation
-      greeting =
+      version =
         begin
-          read_exactly(io, 2)
+          io.read_byte
         rescue IO::TimeoutError
           return Negotiation.new(nil, "the client opened a connection to this SOCKS5 listener " \
                                       "and sent no greeting", silent: true, timed_out: true)
         end
-      unless greeting
+      unless version
         return Negotiation.new(nil, "the client closed before sending a SOCKS5 greeting", silent: true)
       end
-      unless greeting[0] == VERSION
+      unless version == VERSION
         return refused("this is a SOCKS5 listener and the connection opened with version " \
-                       "#{greeting[0]}, not 5. Nothing was read past that byte")
+                       "#{version}, not 5. Nothing was read past that byte")
       end
-      methods = read_exactly(io, greeting[1].to_i)
+      method_count = io.read_byte
+      return refused("the client closed before sending the SOCKS5 method count") unless method_count
+      methods = read_exactly(io, method_count.to_i)
       return refused("the client closed in the middle of its SOCKS5 method list") unless methods
       unless methods.includes?(AUTH_NONE)
         # Not a refusal REPLY: the client has not sent a request yet, and §3 answers a greeting
@@ -153,9 +155,7 @@ module Gori::Proxy
       io.flush
       request(io, bind)
     rescue IO::TimeoutError
-      # PAST the greeting, so this client is not silent: it opened a SOCKS5 handshake and then
-      # stopped part-way through one. On the record like every other refusal where the client
-      # actually said something.
+      # The version byte arrived, so the client started a handshake before the timeout.
       refused("the client stopped part-way through the SOCKS5 handshake and sent no more")
     end
 
@@ -164,16 +164,22 @@ module Gori::Proxy
       head = read_exactly(io, 4)
       return refused("the client closed before sending a SOCKS5 request") unless head
       return refused("the SOCKS5 request named version #{head[0]}, not 5") unless head[0] == VERSION
-      if unserved = unserved_request(io, head, bind)
-        return unserved
+      atyp = head[3]
+      # An undefined address type has no length to drain before replying.
+      unless atyp.in?(ATYP_IPV4, ATYP_IPV6, ATYP_DOMAIN)
+        refuse(io, REP_ATYP_NOT_SUPPORTED, bind)
+        return refused("the SOCKS5 request used address type #{atyp}, which RFC 1928 does " \
+                       "not define — its length is unknown, so nothing further could be read")
       end
-      host = read_address(io, head[3])
+      host = read_address(io, atyp)
       # A known type that would not read: the client stopped mid-address. Distinct from the
       # refusal above, and it must stay distinct — "your client hung up" and "gori does not
       # speak that" send an operator to two different places.
       return refused("the client closed in the middle of the SOCKS5 destination address") if host.nil?
       port_bytes = read_exactly(io, 2)
       return refused("the client closed before sending the SOCKS5 destination port") unless port_bytes
+      # Drain the full request before replying so its remaining bytes cannot reset the reply.
+      return refuse_command(io, head[1], bind) unless head[1] == CMD_CONNECT
       port = (port_bytes[0].to_i << 8) | port_bytes[1].to_i
       if host.empty? || port == 0
         refuse(io, REP_GENERAL_FAILURE, bind)
@@ -190,31 +196,15 @@ module Gori::Proxy
         return refused("the SOCKS5 request named a destination carrying a byte no host can " \
                        "hold (space, CR, LF, NUL or DEL): #{host.inspect}")
       end
-      Negotiation.new(Target.new(host, port, named: head[3] == ATYP_DOMAIN), nil)
+      Negotiation.new(Target.new(host, port, named: atyp == ATYP_DOMAIN), nil)
     end
 
-    # The two things about a request gori settles before reading a byte more of it: whether it
-    # can read the address at all, and whether it serves the command. Non-nil means the refusal
-    # has gone out and the caller is done with this connection.
-    private def self.unserved_request(io : IO, head : Bytes, bind : Socket::IPAddress?) : Negotiation?
-      # The address type comes FIRST, because it is what decides how many bytes the rest of the
-      # request occupies. An undefined one leaves the stream unreadable — there is no length to
-      # skip — so nothing after this point can be trusted, including the drain the command
-      # refusal below would otherwise do.
-      unless head[3] == ATYP_IPV4 || head[3] == ATYP_IPV6 || head[3] == ATYP_DOMAIN
-        refuse(io, REP_ATYP_NOT_SUPPORTED, bind)
-        return refused("the SOCKS5 request used address type #{head[3]}, which RFC 1928 does " \
-                       "not define — its length is unknown, so nothing further could be read")
-      end
-      return nil if head[1] == CMD_CONNECT
-      # The address is still read off the socket before the refusal goes out, or the reply lands
-      # in the middle of a request the client is still sending.
-      read_address(io, head[3])
+    private def self.refuse_command(io : IO, command : UInt8, bind : Socket::IPAddress?) : Negotiation
       refuse(io, REP_CMD_NOT_SUPPORTED, bind)
-      named = case head[1]
+      named = case command
               when CMD_BIND          then "BIND"
               when CMD_UDP_ASSOCIATE then "UDP ASSOCIATE"
-              else                        "command #{head[1]}"
+              else                        "command #{command}"
               end
       refused("gori's SOCKS5 listener serves CONNECT only, and this request asked for " \
               "#{named}. BIND needs a socket opened on the client's behalf and UDP ASSOCIATE " \

@@ -22,6 +22,7 @@
 - Upstream proxies: CONNECT waits for the final HTTP reply after interim responses, and TLS handshakes to the proxy have a wall-clock limit (#2082)
 - HTTP/2 capture records the transport scheme for an ordinary cleartext CONNECT and stores each refused WebSocket response once (#2082)
 - The HTTP/1.1 proxy opens a fresh upstream connection when it sees that the previous TCP connection closed before the next request was sent (#2083)
+- The SOCKS5 listener distinguishes an incomplete greeting from a silent connection and reads the full destination before replying to unsupported commands.
 - `gori run project scope sync` leaves a section the document leaves out as it is, and a scope generation in `scope --format json` and `scope sync` lets a host wait for a capture's `applied_generation` (ready file, `.capture.status`) instead of sleeping (#2044)
 - `gori run` refuses duplicate `--project` and `--db` options regardless of flag order and preserves other option values that look like a target flag (#2048)
 - History: an IPv4 host scope rule finds every spelling of its address in the History lens, as the live gate already did (#2044)
