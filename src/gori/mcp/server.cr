@@ -68,6 +68,7 @@ module Gori
         # a batch it was never part of.
         @batch = nil.as(Array(String)?)
         @batch_fiber = nil.as(Fiber?)
+        @batch_usage = nil.as(Array(Proc(Bool, Nil))?)
         # Two fibers write to `@output`, and a large payload can yield mid-write on a pipe
         # whose buffer is full — without this, a `ping` answered by the reader could land
         # INSIDE a half-written tool response and break the frame for the rest of the session.
@@ -422,19 +423,23 @@ module Gori
         return write_error(nil, -32600, "Invalid Request: empty batch") if items.empty?
 
         collected = [] of String
+        batch_usage = [] of Proc(Bool, Nil) if @usage_log
         @batch = collected
         @batch_fiber = Fiber.current
+        @batch_usage = batch_usage
         begin
           items.each { |item| handle_message(item) }
         ensure
           @batch = nil
           @batch_fiber = nil
+          @batch_usage = nil
         end
 
         # All-notification batches get no response at all — sending `[]` back is explicitly
         # forbidden, and a client that reads one as a malformed frame drops the connection.
         return if collected.empty?
-        send("[#{collected.join(',')}]")
+        delivered = send("[#{collected.join(',')}]")
+        batch_usage.try &.each(&.call(delivered))
       end
 
       # What is wrong with this message's JSON-RPC envelope, or nil when nothing is.
@@ -1038,7 +1043,7 @@ module Gori
             "tools/list: unknown cursor #{cursor.to_json} — this server returns the whole " \
             "catalogue in one page and never issues a nextCursor")
         end
-        write_result(id, era) do |j|
+        written = write_result(id, era) do |j|
           j.field("tools") { @tools.list(j) }
           # Cache hints are REQUIRED on a modern `tools/list`. A flat constant is honest only
           # because the catalogue cannot move: it is a function of `--read-only` and `--tools`
@@ -1050,8 +1055,12 @@ module Gori
             j.field "cacheScope", Protocol::CACHE_SCOPE
           end
         end
-        # After the answer, never before it: measuring the catalogue builds it a second time.
-        note_usage_list
+        if @usage_log
+          record_usage_delivery(written) do |delivered|
+            # Measuring the catalogue builds it a second time. Only do it after delivery.
+            note_usage_list if delivered
+          end
+        end
       end
 
       # The docs playbooks (#1596, `Prompts`). One page and no `nextCursor`, so a cursor is
@@ -1194,6 +1203,15 @@ module Gori
         usage(&.list(JSON.build { |j| @tools.list(j) }.bytesize, @tools.served_count))
       end
 
+      # A buffered reply counts as delivered only once the entire batch reaches stdout.
+      private def record_usage_delivery(delivered : Bool, &record : Bool -> Nil) : Nil
+        if delivered && (batch_usage = @batch_usage) && @batch_fiber == Fiber.current
+          batch_usage << record
+        else
+          record.call(delivered)
+        end
+      end
+
       # One line for a call that reached a tool: its name, the declared arguments it named,
       # the code it was answered with and the size of that answer — `result.text`, which is
       # what the model reads, not the frame around it. See `UsageLog` for what is never written.
@@ -1203,8 +1221,11 @@ module Gori
           named, extra = @tools.usage_args(name, args)
           field = result.field.try { |f| f if @tools.declares_arg?(name, f) }
           outcome = UsageLog.outcome(result.is_error, result.error_code, result.text)
-          log.call(name, named, extra, outcome, field, result.text.bytesize,
-            elapsed.total_milliseconds.to_i64, delivered)
+          bytes = result.text.bytesize
+          ms = elapsed.total_milliseconds.to_i64
+          record_usage_delivery(delivered) do |sent|
+            log.call(name, named, extra, outcome, field, bytes, ms, sent)
+          end
         end
       end
 

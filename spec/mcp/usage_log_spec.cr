@@ -446,6 +446,41 @@ describe Gori::MCP::UsageLog do
         row["undelivered"].as_bool.should be_true
       end
     end
+
+    it "records each delivered catalogue and tool result in a legacy batch" do
+      with_usage_file do |path|
+        batch = "[#{rpc(1, "tools/list")},#{call(2, "ql_reference")},#{rpc(3, "tools/list")}]"
+        replies = drive_with_usage(path, batch, tools: "ql_reference")
+        replies.size.should eq(1)
+        replies.first.as_a.map(&.["id"].as_i).should eq([1, 2, 3])
+        rows = usage_rows(path)
+        rows.map(&.["t"].as_s).should eq(["s", "l", "c", "l"])
+        rows[2].as_h.has_key?("undelivered").should be_false
+      end
+    end
+
+    it "omits a catalogue whose response could not be written" do
+      with_usage_file do |path|
+        input = IO::Memory.new(rpc(1, "tools/list") + "\n")
+        Gori::MCP::Server.new(nil, allow_actions: false, verify_upstream: true,
+          usage_log: Gori::MCP::UsageLog.new(path), input: input, output: UsageBrokenPipe.new).run
+
+        File.exists?(path).should be_false
+      end
+    end
+
+    it "accounts for a failed write of the entire legacy batch" do
+      with_usage_file do |path|
+        input = IO::Memory.new("[#{rpc(1, "tools/list")},#{call(2, "ql_reference")}]\n")
+        Gori::MCP::Server.new(nil, allow_actions: false, verify_upstream: true,
+          usage_log: Gori::MCP::UsageLog.new(path), input: input, output: UsageBrokenPipe.new).run
+
+        rows = usage_rows(path)
+        rows.map(&.["t"].as_s).should eq(["s", "c"])
+        rows.last["tool"].as_s.should eq("ql_reference")
+        rows.last["undelivered"].as_bool.should be_true
+      end
+    end
   end
 
   describe Gori::MCP::UsageLog::Summary do
