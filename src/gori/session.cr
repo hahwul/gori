@@ -316,6 +316,7 @@ module Gori
                    @listener_errors : Array(String) = [] of String)
       @intercept_token = Random::Secure.hex(8)
       @listeners_applied = Settings.listeners.dup
+      @retired_listeners = [] of Proxy::Server
       @colormarker = Colormarker.load(@store)
       scope = @scope
       @refresher = SessionRefresh::Runner.new(@store, @bindings, -> { Outbound.interactive(scope) },
@@ -412,6 +413,8 @@ module Gori
       up_before = @extra_listeners.select(&.server.listening?).map { |e| authority_of(e.server) }
 
       # Phase 1 — every stop, BEFORE any start, so a listener that kept its address can rebind.
+      # A retired listener can still own clients that capture-off or session close must stop.
+      @retired_listeners.select!(&.active_clients?)
       pending = desired.dup
       keep = [] of ExtraListener
       @extra_listeners.each do |e|
@@ -421,6 +424,7 @@ module Gori
           keep << e
         else
           e.server.stop(drop_clients: false) rescue nil
+          @retired_listeners << e.server if e.server.active_clients?
         end
       end
 
@@ -525,6 +529,8 @@ module Gori
 
     private def stop_extra_listeners : Nil
       @extra_listeners.each { |e| e.server.stop rescue nil }
+      @retired_listeners.each { |server| server.stop rescue nil }
+      @retired_listeners.clear
     end
 
     # Flip upstream TLS verification live (settings:network toggle). Updates the runtime
