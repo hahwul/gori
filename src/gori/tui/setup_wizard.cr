@@ -582,6 +582,11 @@ module Gori::Tui
     # failed finish followed by Esc would have `skip` persist the committed values under the
     # one keystroke that promises not to.
     private def finish : Nil
+      # A repaired profile needs a fresh merge baseline. The staged choices live in the wizard.
+      if Settings.save_blocked_by_load?
+        Settings.load
+        @theme_baseline = Theme.canonical(Settings.theme) unless Settings.save_blocked_by_load?
+      end
       prev_host, prev_port = Settings.bind_host, Settings.bind_port
       prev_theme, prev_modifier = Settings.theme, Settings.command_modifier
       prev_companion, prev_motion = Settings.companion?, Settings.companion_motion
