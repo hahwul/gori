@@ -61,6 +61,19 @@ describe "gori mcp --usage" do
       lines[3].should eq("catalogue  45.5kB per tools/list")
     end
 
+    it "adds session counts when profiles have the same display label" do
+      summary = usage_summary do |path|
+        a = Gori::MCP::UsageLog.new(path, "aaaa")
+        a.session(Gori::MCP::UsageLog::Session.new("codex", nil, nil, 1, true))
+        b = Gori::MCP::UsageLog.new(path, "bbbb")
+        b.session(Gori::MCP::UsageLog::Session.new("codex", nil, "*", 1, true))
+      end
+
+      text = Gori::CLI.mcp_usage_text(summary, "all", true)
+      text.lines[2].should eq("profile    * (read-only) 2")
+      summary.profiles.size.should eq(2)
+    end
+
     it "lists each tool, most-called first, with its commonest error and arguments" do
       lines = Gori::CLI.mcp_usage_text(recorded, "7d", true).lines
       head = lines.index!(&.starts_with?("TOOL"))
