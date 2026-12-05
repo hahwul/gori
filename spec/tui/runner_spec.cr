@@ -440,6 +440,42 @@ describe Gori::Tui::Runner do
     end
   end
 
+  it "keeps Go to flow open for invalid or missing ids" do
+    TuiContract.with_session("runner-go-to-flow-refusal") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:project)
+      runner.open_flow_goto
+      runner.type("0")
+      runner.press(Termisu::Input::Key::Enter)
+      runner.overlay.should eq(:name_prompt)
+      runner.active_tab.should eq(:project)
+      runner.toast.should eq("flow id must be a positive integer")
+
+      runner.press(Termisu::Input::Key::Escape)
+      runner.open_flow_goto
+      runner.type(Int64::MAX.to_s)
+      runner.press(Termisu::Input::Key::Enter)
+      runner.overlay.should eq(:name_prompt)
+      runner.active_tab.should eq(:project)
+      runner.toast.should eq("flow ##{Int64::MAX} is not in this project")
+    end
+  end
+
+  it "opens an existing id in History through Go to flow" do
+    TuiContract.with_session("runner-go-to-flow-live") do |session|
+      id = runner_spec_flow(session.store, "/goto")
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:project)
+      runner.open_flow_goto
+      runner.type(id.to_s)
+      runner.press(Termisu::Input::Key::Enter)
+
+      runner.overlay.should eq(:detail)
+      runner.active_tab.should eq(:history)
+      runner.history.view.detail_flow_id.should eq(id)
+    end
+  end
+
   it "keeps Notifications open for a deleted session and still jumps to a live one" do
     TuiContract.with_session("runner-notification") do |session|
       runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)

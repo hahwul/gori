@@ -103,6 +103,10 @@ class FakeExecContext < Gori::Verb::ExecContext
     rec(:open_tab_goto)
   end
 
+  def open_flow_goto : Nil
+    rec(:open_flow_goto)
+  end
+
   def repeater_toggle_http2 : Nil
     rec(:repeater_toggle_http2)
   end
