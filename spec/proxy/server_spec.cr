@@ -2025,6 +2025,50 @@ describe Gori::Proxy::Server do
     resp.error.not_nil!.should contain("upstream closed before")
   end
 
+  it "forwards and records a buffered response when the origin times out mid-body" do
+    previous_timeout = Gori::Settings.project_io_timeout_secs
+    Gori::Settings.project_io_timeout_secs = 1
+    origin = TCPServer.new("127.0.0.1", 0)
+    origin_port = origin.local_address.port
+    release = Channel(Nil).new
+    wire = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\na SECRET"
+    spawn do
+      if conn = origin.accept?
+        conn.read_timeout = 5.seconds
+        Gori::Proxy::Codec::Http1.read_head(conn)
+        conn << wire
+        conn.flush
+        release.receive?
+      end
+    rescue IO::Error
+    ensure
+      conn.try(&.close)
+    end
+
+    done = Channel(Nil).new(1)
+    sink = RecordingSink.new(done)
+    proxy = Gori::Proxy::Server.new("127.0.0.1", 0, sink, rewriter: BodyRewriter.new)
+    proxy.start
+    client = TCPSocket.new("127.0.0.1", proxy.port)
+    client.read_timeout = 5.seconds
+    client << "GET /slow HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\n\r\n"
+    client.flush
+
+    client.gets_to_end.should eq(wire)
+    receive_within(done, 5, "the timed-out response to be recorded")
+    response = sink.responses.first
+    response.status.should eq(200)
+    response.body.should eq("a SECRET".to_slice)
+    response.state.should eq(Gori::Store::FlowState::Aborted)
+    response.error.should eq("upstream timed out before response body complete")
+  ensure
+    Gori::Settings.project_io_timeout_secs = previous_timeout
+    release.try(&.close)
+    client.try(&.close)
+    proxy.try(&.stop)
+    origin.try(&.close)
+  end
+
   it "forwards a cut-short response as received when a body rule would match it" do
     done = Channel(Nil).new(1)
     origin = TCPServer.new("127.0.0.1", 0)

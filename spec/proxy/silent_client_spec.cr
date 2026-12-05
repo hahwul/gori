@@ -144,6 +144,45 @@ describe "a client that connects and says nothing" do
   end
 end
 
+describe "a client that stops sending during an upload" do
+  it "keeps the forwarded upload prefix and interim response when the client read times out" do
+    origin = TCPServer.new("127.0.0.1", 0)
+    origin_port = origin.local_address.port
+    seen = Channel(Bytes).new(1)
+    interim = "HTTP/1.1 100 Continue\r\n\r\n"
+    spawn do
+      conn = origin.accept
+      conn.read_timeout = 5.seconds
+      Gori::Proxy::Codec::Http1.read_head(conn)
+      conn << interim
+      conn.flush
+      prefix = Bytes.new(5)
+      conn.read_fully(prefix)
+      seen.send(prefix)
+    rescue IO::Error
+    ensure
+      conn.try(&.close)
+    end
+
+    sink = RecSink.new
+    client = TimingOutClient.new("POST /upload HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\n" \
+                                 "Expect: 100-continue\r\nContent-Length: 100\r\n\r\nshort")
+    Gori::Proxy::ClientConn.new(client, "http", sink,
+      h2_offer: Gori::Proxy::H2Offer::Cleartext, client_tls: false).run
+
+    received = receive_within(seen, 5, "the origin to receive the upload prefix")
+    received.should eq("short".to_slice)
+    String.new(client.written.to_slice).should start_with(interim)
+    sink.requests.first.body.should eq(received)
+    sink.requests.first.body_size.should eq(5_i64)
+    sink.responses.first.state.should eq(Gori::Store::FlowState::Error)
+    sink.responses.first.error.not_nil!.should contain("while forwarding request body")
+    sink.responses.first.interims.not_nil!.heads.map(&.head).should eq([interim.to_slice])
+  ensure
+    origin.try(&.close)
+  end
+end
+
 # Test seam, in the `Gori::CLI::Run.spec_oast_wait_or_stop` shape: `peek_first` /
 # `peek_transparent_first` are private and the wait they answer is
 # `SocketTuning::CLIENT_IO_TIMEOUT`, a 30 s constant `Server#serve_connection` arms on the

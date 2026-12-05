@@ -700,6 +700,7 @@ module Gori::Proxy
       early_head_failure = nil.as(Codec::Http1::HeadReadResult?)
       early_interims = nil.as(Store::Interims?)
       send_body = true
+      forwarding_body = false
       client_gone = false
       upstream, reused, sent = acquire_and_send(host, port, dial_tls?(scheme), retryable) do |up|
         up.write(sent_head)
@@ -709,14 +710,18 @@ module Gori::Proxy
           early_head, early_head_failure, send_body, client_gone = settle_expectation(up, early_interims)
         end
         if send_body
+          forwarding_body = !req_framing.none?
           req_complete = stream_body(@io, up, req_framing, req_len, req_capture)
           up.flush
         end
         true
       end
+      interims = early_interims.try { |i| i unless i.empty? }
       unless upstream && sent
         release_upstream
-        record_error(record_req, scheme, host, port, created_at, upstream_error_message(host, port, upstream))
+        # The body pump can fail on either leg. Keep the bytes it already forwarded.
+        error = forwarding_body ? "connection failed while forwarding request body" : upstream_error_message(host, port, upstream)
+        record_error(record_req, scheme, host, port, created_at, error, interims: interims, body_capture: req_capture)
         write_gateway_error
         return false
       end
@@ -726,8 +731,7 @@ module Gori::Proxy
         # `skip_interim_responses`), with any 1xx the origin had already answered with.
         release_upstream
         record_error(record_req, scheme, host, port, created_at,
-          "connection closed while answering Expect: 100-continue",
-          interims: early_interims.try { |i| i unless i.empty? })
+          "connection closed while answering Expect: 100-continue", interims: interims)
         return false
       end
       req_body = req_framing.none? ? nil : req_capture.to_slice
@@ -736,8 +740,7 @@ module Gori::Proxy
         body_truncated: req_capture.truncated?, body_size: req_capture.total, source: FlowSource::Kind::Proxy))
       unless req_complete # client cut the request body short — don't reuse the connection
         release_upstream
-        capture_response(FlowMapper.error_response(flow_id, "client truncated request body",
-          interims: early_interims.try { |i| i unless i.empty? }))
+        capture_response(FlowMapper.error_response(flow_id, "client truncated request body", interims: interims))
         return false
       end
       keep = handle_response(upstream, req, flow_id, started, host, port, scheme,
@@ -1904,8 +1907,8 @@ module Gori::Proxy
     # share a lock: a spill writes to the client, and a blocked write there yields.
     private class SpillBuffer < IO
       getter? spilled = false
-      getter? released = false  # spilled by the wait, not by the ceiling
-      property? aborted = false # a raise after the spill (see `buffer_response_body`)
+      getter? released = false # spilled by the wait, not by the ceiling
+      property transfer_error : String?
       getter capture = Codec::CaptureBuffer.new(0)
       @lock = Mutex.new
       @settled : Channel(Nil)?
@@ -1985,11 +1988,14 @@ module Gori::Proxy
       def to_slice : Bytes
         @mem.to_slice
       end
+
+      def incomplete_reason : String
+        @transfer_error || "upstream closed before response body complete"
+      end
     end
 
-    # Reads a response body into a `SpillBuffer` and says whether it completed. Once it has
-    # spilled, a raise is the client leaving (or the origin resetting) mid-response, which the
-    # streaming path records as Aborted rather than unwinding, so it is reported incomplete here.
+    # Reads a response body into a `SpillBuffer` and says whether it completed. A transport
+    # failure leaves the received prefix available to the caller, just as an early EOF does.
     private def buffer_response_body(upstream : IO, sent_resp_head : Bytes,
                                      framing : Codec::BodyFraming, len : Int64,
                                      wait : Time::Span? = nil,
@@ -2003,8 +2009,14 @@ module Gori::Proxy
       rescue ex
         # Settled first: a release under way has to finish before `spilled?` means anything.
         buf.settle
-        raise ex unless buf.spilled?
-        buf.aborted = true
+        raise ex unless buf.spilled? || ex.is_a?(IO::Error | OpenSSL::SSL::Error)
+        buf.transfer_error = if buf.spilled?
+                               "connection closed mid-response"
+                             elsif ex.is_a?(IO::TimeoutError)
+                               "upstream timed out before response body complete"
+                             else
+                               "upstream read failed before response body complete"
+                             end
         false
       end
       buf.settle
@@ -2055,13 +2067,7 @@ module Gori::Proxy
                    "#{MAX_REWRITE_BODY}-byte ceiling gori buffers a body to rewrite, so it was " \
                    "forwarded byte-exact as the origin sent it."
                  end
-      error = if complete
-                nil
-              elsif buf.aborted?
-                "connection closed mid-response"
-              else
-                "upstream closed before response body complete"
-              end
+      error = complete ? nil : buf.incomplete_reason
       record_streamed_response(sent_resp, framing, buf.capture, flow_id, ttfb, started,
         state: complete ? Store::FlowState::Complete : Store::FlowState::Aborted,
         error: error, advisory: advisory)
@@ -2117,7 +2123,7 @@ module Gori::Proxy
       sent_resp = Codec::Http1.parse_response_head(sent_resp_head) # head may have been re-framed
       stored, trunc, size = capped(fwd_body)
       state = resp_complete ? Store::FlowState::Complete : Store::FlowState::Aborted
-      error = resp_complete ? nil : "upstream closed before response body complete"
+      error = resp_complete ? nil : buf.incomplete_reason
       begin
         @io.write(sent_resp_head)
         @io.write(fwd_body) if fwd_body
@@ -2305,29 +2311,30 @@ module Gori::Proxy
       if delivered
         # The operator's bytes are what the client got, so they are what a binding must agree
         # with (P4) — and a DROPPED response never reaches here at all, because the client never
-        # received it. `decision.bytes` is a complete message, so its body half is already the
-        # entity (the editor synced Content-Length); an empty one is a body we have, not a body
-        # gori withheld, hence `Bytes.empty` rather than nil.
+        # received it. The body half of the decision contains the bytes available to the client,
+        # including a partial body if the origin closed early. `Bytes.empty` represents a
+        # delivered response with no body bytes.
         observe_delivered(extract_ref_for(sent_req, host, port, scheme, sent_resp.status, flow_id),
           out_head, out_body || Bytes.empty)
-        captured = FlowMapper.response(sent_resp,
-          flow_id: flow_id, body: stored, ttfb_us: ttfb, duration_us: duration,
-          body_truncated: trunc, body_size: size, advisory: response_advisory(advisory),
-          interims: @interims)
-      else
-        captured = FlowMapper.response(sent_resp,
-          flow_id: flow_id, body: stored, ttfb_us: ttfb, duration_us: duration,
-          body_truncated: trunc, body_size: size, advisory: response_advisory(advisory),
-          state: Store::FlowState::Aborted, error: "connection closed while forwarding held response",
-          interims: @interims)
       end
+      complete = delivered && resp_complete
+      error = if !delivered
+                "connection closed while forwarding held response"
+              elsif !resp_complete
+                buf.incomplete_reason
+              end
+      captured = FlowMapper.response(sent_resp,
+        flow_id: flow_id, body: stored, ttfb_us: ttfb, duration_us: duration,
+        body_truncated: trunc, body_size: size, advisory: response_advisory(advisory),
+        state: complete ? Store::FlowState::Complete : Store::FlowState::Aborted, error: error,
+        interims: @interims)
       captured.intercept_original = original
       capture_response(captured)
       # Reuse the upstream iff we read the WHOLE body cleanly AND the origin kept its
       # side alive. Origin side keys on sent_req (what the origin received); the CLIENT
       # keep-alive (return value) uses the edited resp.
       update_upstream_reuse(resp_complete && origin_keep_alive?(sent_req, resp, resp_framing))
-      return false unless delivered && resp_complete
+      return false unless complete
       # The human may have edited the held response into conflicting framing (CL+TE); the
       # response was already forwarded + recorded above, so recompute the client-side framing
       # defensively — a raw response_framing raise here would unwind to run's blanket rescue
@@ -3430,9 +3437,13 @@ module Gori::Proxy
     end
 
     private def record_error(req, scheme, host, port, created_at, message, *,
-                             intercept_original : Bytes? = nil, interims : Store::Interims? = nil) : Nil
+                             intercept_original : Bytes? = nil, interims : Store::Interims? = nil,
+                             body_capture : Codec::CaptureBuffer? = nil) : Nil
+      body_capture = nil if body_capture.try(&.total) == 0
       flow_id = capture_request(FlowMapper.request(req,
-        scheme: scheme, host: host, port: port, created_at: created_at, body: nil, source: FlowSource::Kind::Proxy,
+        scheme: scheme, host: host, port: port, created_at: created_at, body: body_capture.try(&.to_slice),
+        body_truncated: body_capture.try(&.truncated?) || false, body_size: body_capture.try(&.total),
+        source: FlowSource::Kind::Proxy,
         intercept_original: intercept_original))
       capture_response(FlowMapper.error_response(flow_id, message, interims: interims))
     end

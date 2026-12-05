@@ -26,6 +26,7 @@
 - HTTP/2 capture records the transport scheme for an ordinary cleartext CONNECT and stores each refused WebSocket response once (#2082)
 - The HTTP/1.1 proxy opens a fresh upstream connection when it sees that the previous TCP connection closed before the next request was sent (#2083)
 - The SOCKS5 listener distinguishes an incomplete greeting from a silent connection and reads the full destination before replying to unsupported commands (#2084)
+- Interrupted HTTP/1.1 uploads retain the forwarded prefix and interim responses in History. Buffered responses that end early retain their partial bytes and appear as aborted (#2086)
 - `gori run project scope sync` leaves a section the document leaves out as it is, and a scope generation in `scope --format json` and `scope sync` lets a host wait for a capture's `applied_generation` (ready file, `.capture.status`) instead of sleeping (#2044)
 - `gori run` refuses duplicate `--project` and `--db` options regardless of flag order and preserves other option values that look like a target flag (#2048)
 - History: an IPv4 host scope rule finds every spelling of its address in the History lens, as the live gate already did (#2044)
