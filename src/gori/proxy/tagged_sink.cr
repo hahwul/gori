@@ -11,6 +11,10 @@ module Gori::Proxy
     def initialize(@inner : FlowSink, @tag : String)
     end
 
+    def capture_owner : FlowSink
+      @inner.capture_owner
+    end
+
     def on_request(req : Store::CapturedRequest) : Int64
       req.client_tag ||= @tag
       @inner.on_request(req)

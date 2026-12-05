@@ -6,6 +6,12 @@ module Gori::Proxy
   # calling Store directly) keeps ClientConn testable with a recording double
   # and is the seam where intercept (P4) and extra notification could later hook.
   abstract class FlowSink
+    # The underlying sink that owns this connection's flow IDs. Capture wrappers
+    # share it with the listener so a project can find its live WebSocket relays.
+    def capture_owner : FlowSink
+      self
+    end
+
     # Persist a just-received request (Pending) and return its flow id.
     abstract def on_request(req : Store::CapturedRequest) : Int64
     # Fill in the response (or error) for an existing flow.

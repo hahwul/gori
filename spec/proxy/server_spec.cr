@@ -632,6 +632,80 @@ describe Gori::Proxy::Server do
     sink.responses.size.should eq(3)
   end
 
+  it "drops connections waiting for a slot when capture stops" do
+    seen = Channel(String).new(4)
+    done = Channel(Nil).new(4)
+    origin_port = start_keepalive_origin("ok", seen)
+    sink = RecordingSink.new(done)
+    proxy = Gori::Proxy::Server.new("127.0.0.1", 0, sink, max_connections: 1)
+    proxy.start
+
+    keep = TCPSocket.new("127.0.0.1", proxy.port)
+    keep.read_timeout = 5.seconds
+    keep << "GET /active HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\n\r\n"
+    keep.flush
+    read_until(keep, "ok").should contain("200 OK")
+    receive_within(done, 5, "the active flow to finish")
+
+    queued = TCPSocket.new("127.0.0.1", proxy.port)
+    queued.read_timeout = 5.seconds
+    queued << "GET /queued HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\n\r\n"
+    queued.flush
+    # Let the accept fiber see the queued connection while the active one still owns the slot.
+    sleep 20.milliseconds
+
+    proxy.stop
+
+    hung_up?(keep).should be_true
+    hung_up?(queued).should be_true
+    sink.requests.map(&.target).should eq(["/active"])
+  ensure
+    proxy.try(&.stop)
+    keep.try(&.close)
+    queued.try(&.close)
+  end
+
+  it "drops connections waiting on the old listener when rebinding at capacity" do
+    seen = Channel(String).new(4)
+    done = Channel(Nil).new(4)
+    origin_port = start_keepalive_origin("ok", seen)
+    sink = RecordingSink.new(done)
+    proxy = Gori::Proxy::Server.new("127.0.0.1", 0, sink, max_connections: 1)
+    proxy.start
+
+    keep = TCPSocket.new("127.0.0.1", proxy.port)
+    keep.read_timeout = 5.seconds
+    keep << "GET /active HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\n\r\n"
+    keep.flush
+    read_until(keep, "ok").should contain("200 OK")
+    receive_within(done, 5, "the active flow to finish")
+
+    queued = TCPSocket.new("127.0.0.1", proxy.port)
+    queued.read_timeout = 1.second
+    sleep 20.milliseconds
+    proxy.rebind("127.0.0.1", 0)
+
+    hung_up?(queued).should be_true
+    keep << "GET /continued HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\n\r\n"
+    keep.flush
+    read_until(keep, "ok").should contain("200 OK")
+    receive_within(done, 5, "the existing connection to finish another flow")
+    keep.close
+
+    fresh = TCPSocket.new("127.0.0.1", proxy.port)
+    fresh.read_timeout = 5.seconds
+    fresh << "GET /new HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\n\r\n"
+    fresh.flush
+    read_until(fresh, "ok").should contain("200 OK")
+    receive_within(done, 5, "the new listener to finish a flow")
+    sink.requests.map(&.target).should eq(["/active", "/continued", "/new"])
+  ensure
+    proxy.try(&.stop)
+    keep.try(&.close)
+    queued.try(&.close)
+    fresh.try(&.close)
+  end
+
   it "rewrites an absolute-form (forward-proxy) target to origin-form upstream" do
     seen = Channel(String).new(1)
     done = Channel(Nil).new(1)

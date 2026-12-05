@@ -31,6 +31,13 @@ module Gori::Proxy
     # backlog applies natural backpressure instead.
     MAX_CONNECTIONS = 2048
 
+    private record Listener, socket : TCPServer, stopped : Channel(Nil) do
+      def close : Nil
+        stopped.close
+        socket.close rescue nil
+      end
+    end
+
     # A TRANSPARENT server serves clients that believe they are talking to the origin: there is
     # no CONNECT and no absolute-form target, so the destination is derived per connection (Host
     # header for cleartext, TLS SNI for HTTPS). `target_port` is the upstream port to use when
@@ -67,8 +74,7 @@ module Gori::Proxy
                    @transparent : Bool = false, @target_port : Int32 = 0,
                    @origin : {String, String, Int32}? = nil, @rewrite_host : Bool = false,
                    @extractor : ResponseExtract? = nil, @socks5 : Bool = false)
-      @server = nil.as(TCPServer?)
-      @running = false
+      @listener = nil.as(Listener?)
       @slots = Channel(Nil).new(max_connections) # counting semaphore: send=acquire, receive=release
       # Per-LISTENER, not per-process: two transparent listeners on one host can legitimately get
       # different answers (one behind a redirect rule, one dialled directly), and folding them
@@ -128,12 +134,15 @@ module Gori::Proxy
     # ephemeral one, so a second gori instance binds its own port instead of
     # failing (the caller reports the resolved `port`).
     def start(fallback : Bool = false) : Nil
-      server = bind_listener(fallback)
+      start_listener(bind_listener(fallback))
+    end
+
+    private def start_listener(server : TCPServer) : Nil
       @port = server.local_address.port # resolve ephemeral (port 0) to the real one
-      @server = server
+      listener = Listener.new(server, Channel(Nil).new)
+      @listener = listener
       Upstream.register_listener(server)
-      @running = true
-      spawn(name: "gori-proxy-accept") { accept_loop(server) }
+      spawn(name: "gori-proxy-accept") { accept_loop(listener) }
     end
 
     private def bind_listener(fallback : Bool) : TCPServer
@@ -167,9 +176,9 @@ module Gori::Proxy
     # the configuration they were accepted with" (`Session#reconcile_listeners!`); `rebind`
     # never comes here at all.
     def stop(drop_clients : Bool = true) : Nil
-      @running = false
-      @server.try(&.close) rescue nil
-      @server = nil
+      listener = @listener
+      @listener = nil
+      listener.try(&.close)
       return unless drop_clients
       @clients.each do |client|
         client.close_read rescue nil
@@ -184,44 +193,36 @@ module Gori::Proxy
     # proxy isn't currently listening (capture off) it just records the new bind so
     # the next `start` uses it.
     def rebind(host : String, port : Int32) : Nil
-      unless @running
+      unless listener = @listener
         @host = host
         @port = port
         return
       end
       new_server = TCPServer.new(host, port) # raises before we touch the old listener
-      @server.try(&.close) rescue nil        # old accept loop's accept? returns nil → it exits
+      listener.close
       @host = host
-      @port = new_server.local_address.port
-      @server = new_server
-      Upstream.register_listener(new_server)
-      spawn(name: "gori-proxy-accept") { accept_loop(new_server) }
+      start_listener(new_server)
     end
 
     def listening? : Bool
-      @running
+      !@listener.nil?
     end
 
-    private def accept_loop(server : TCPServer) : Nil
-      while @running
-        client =
-          begin
-            server.accept?
-          rescue IO::Error
-            # A transient accept error must NOT kill the accept loop and wedge the whole proxy
-            # (an unrescued raise silently stops the only fiber that accepts new connections, and
-            # nothing restarts it — @running stays true but no connection is ever accepted again).
-            # Reachable without an attacker: EMFILE/ENFILE once open fds near the OS limit (gori
-            # sets no RLIMIT_NOFILE, and the @slots cap of MAX_CONNECTIONS sits far above the
-            # default ~256/1024), or a hostile connect-then-RST → ECONNABORTED. On persistent
-            # EMFILE the pending connection stays in the backlog and accept keeps raising at once,
-            # so back off briefly (else a bare retry busy-spins) then retry — the loop self-recovers
-            # once fds free / the flood subsides. A clean close (stop/rebind) still surfaces as nil.
-            sleep 10.milliseconds
-            next
-          end
-        break unless client # nil ⇒ listener closed (stop / rebind) ⇒ exit the loop cleanly
-        @slots.send(nil)    # acquire a slot — blocks (pausing accept) when MAX_CONNECTIONS are in flight
+    private def accept_loop(listener : Listener) : Nil
+      loop do
+        # Wait for capacity before taking a socket out of the backlog. Stop and rebind
+        # can wake this wait even when all connection slots are still occupied.
+        select
+        when listener.stopped.receive?
+          break
+        when @slots.send(nil)
+        end
+        client = accept_client(listener)
+        if client.nil? || listener.stopped.closed?
+          client.try(&.close) rescue nil
+          @slots.receive
+          break
+        end
         # Hand the socket to a per-connection method so the spawned fiber closes
         # over that method's `client` PARAMETER (a fresh binding per call), NOT
         # the `client` loop variable. The loop variable is reassigned by the next
@@ -231,6 +232,18 @@ module Gori::Proxy
         # here would capture the LATER socket — multiple fibers racing one socket
         # while the earlier connections are abandoned and reset. (P-correctness.)
         serve_connection(client)
+      end
+    end
+
+    private def accept_client(listener : Listener) : TCPSocket?
+      until listener.stopped.closed?
+        begin
+          return listener.socket.accept?
+        rescue IO::Error
+          # A transient accept error (such as EMFILE or ECONNABORTED) must leave the
+          # listener running. Back off so persistent errors cannot spin the scheduler.
+          sleep 10.milliseconds
+        end
       end
     end
 
