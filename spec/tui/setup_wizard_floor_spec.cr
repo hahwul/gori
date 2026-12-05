@@ -15,6 +15,7 @@ describe Gori::Tui::SetupWizard do
     SW.run_bind_note(nil, nil).should be_nil
     SW.run_bind_note(nil, 18911).should eq("this run: :18911 (-p) · these set the default")
     SW.run_bind_note("0.0.0.0", 18911).should eq("this run: 0.0.0.0:18911 (-l -p) · these set the default")
+    SW.run_bind_note("::1", 18911).should eq("this run: [::1]:18911 (-l -p) · these set the default")
     SW.run_bind_note("0.0.0.0", nil).should eq("this run: 0.0.0.0 (-l) · these set the default")
   end
 

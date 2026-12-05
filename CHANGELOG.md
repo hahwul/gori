@@ -15,6 +15,7 @@
 - Setup and tutorial controls require a left click, and the tutorial keeps the current lesson while the terminal is too small to draw it (#2059)
 - Skipping the setup wizard preserves the existing settings file and creates one on first launch when needed (#2074)
 - The setup wizard can retry saving after the settings file has been repaired (#2078)
+- The setup wizard uses brackets around IPv6 addresses shown with a port (#2088)
 
 - Install: `install.sh` refuses to install when it cannot verify the download (no `SHA256SUMS`, no line for the asset, no `sha256sum`/`shasum`); `GORI_INSTALL_ALLOW_UNVERIFIED=1` installs anyway with a warning (#2044)
 - Sandbox: a pinned regex include reads the host in lowercase, a regex exclude compares case-insensitively like a string one, a default port written in a rule's origin means that port, and an exclude wins over a bypass entry, which `scope sync` now refuses beside it (#2044)
