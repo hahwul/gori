@@ -103,6 +103,51 @@ describe Gori::Session, "#reconcile_listeners! (#508)" do
     end
   end
 
+  it "stops a removed listener's surviving connection when capture is turned off" do
+    port = free_ports(1).first
+    origin = TCPServer.new("127.0.0.1", 0)
+    origin_port = origin.local_address.port
+    spawn do
+      if conn = origin.accept?
+        while Gori::Proxy::Codec::Http1.read_head(conn)
+          conn << "HTTP/1.1 204 No Content\r\n\r\n"
+          conn.flush
+        end
+      end
+    rescue IO::Error
+    ensure
+      conn.try(&.close)
+    end
+
+    with_reconcile_session(%([{"host": "127.0.0.1", "port": #{port}}])) do |session, cfg|
+      TCPSocket.open("127.0.0.1", port) do |client|
+        client.read_timeout = 2.seconds
+        request = "GET / HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\n\r\n"
+        client << request
+        client.flush
+        Gori::Proxy::Codec::Http1.read_head(client).should eq("HTTP/1.1 204 No Content\r\n\r\n".to_slice)
+
+        rewrite(cfg, "[]")
+        session.reconcile_listeners!.not_nil!.removed.should eq(1)
+        client << request
+        client.flush
+        Gori::Proxy::Codec::Http1.read_head(client).should eq("HTTP/1.1 204 No Content\r\n\r\n".to_slice)
+
+        session.toggle_capture.should be_false
+        closed = begin
+          client.read_byte.nil?
+        rescue IO::TimeoutError
+          false
+        rescue IO::Error
+          true
+        end
+        closed.should be_true
+      end
+    end
+  ensure
+    origin.try(&.close)
+  end
+
   # The requirement the issue is most explicit about: a diff, not stop-all/start-all. Asserted on
   # the SERVER OBJECT rather than on `accepts?`, because a socket that went down and came back up
   # inside one reconcile would still pass a connect test having dropped every connection on it.

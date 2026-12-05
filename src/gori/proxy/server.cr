@@ -208,6 +208,10 @@ module Gori::Proxy
       !@listener.nil?
     end
 
+    def active_clients? : Bool
+      !@clients.empty?
+    end
+
     private def accept_loop(listener : Listener) : Nil
       loop do
         # Wait for capacity before taking a socket out of the backlog. Stop and rebind
