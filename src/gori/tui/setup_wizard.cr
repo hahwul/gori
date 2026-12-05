@@ -25,8 +25,8 @@ module Gori::Tui
   #
   # Edits are STAGED in wizard-local fields and committed to Settings only on
   # finish, so "skip" (Esc) is coherent: it reverts the live theme preview to the
-  # baseline, leaves Settings untouched, and persists once (materializing
-  # settings.json so the wizard never auto-launches again).
+  # baseline, leaves Settings untouched, and creates settings.json if needed so
+  # the wizard does not auto-launch again.
   class SetupWizard
     # Miss Ring's stand in the COMPANION step's card: the sprite plus a column of plate either
     # side, held off the card's right border.
@@ -293,7 +293,7 @@ module Gori::Tui
       @preedit = "" # any committed key ends an in-progress IME composition
       key = ev.key
       if ev.ctrl_c?
-        skip # ^C exits the wizard at once (revert preview, persist defaults)
+        skip # ^C exits the wizard at once and reverts the preview
         return
       end
       if key.escape?
@@ -318,8 +318,7 @@ module Gori::Tui
 
     # esc skips the wizard — on a DELIBERATE second press.
     #
-    # One press used to do it, and `skip` is not a dismissal: it writes settings.json with
-    # the defaults, which is the first-run gate, so on that path the wizard never comes back.
+    # On first run, `skip` creates settings.json, so the wizard never comes back automatically.
     # Yet the press that lands here is very often not a request to leave — it is the
     # "cancel this edit" reflex in a text field (the BIND step opens with the caret in one),
     # or the "go back" esc the rest of gori teaches. A wizard that four screens of setup can
@@ -611,9 +610,7 @@ module Gori::Tui
       Settings.companion_motion = prev_motion
       # Held on REVIEW: the staged choices live on in this object's own fields, so ↵ retries
       # the write once the user has unblocked it (a full disk, a read-only --config path).
-      # "esc DISCARD", not "esc leave": Esc runs `skip`, which saves the rolled-back values, so
-      # leaving from here throws every answer away. Saying "leave" invited reading it as
-      # "dismiss this error" and losing four screens of work to a keystroke that looked inert.
+      # "esc discard" makes it clear that leaving from here drops the staged answers.
       #
       # This string is FOOTER-ONLY and never reaches a caller: `finish` leaves @running true, so
       # the loop can exit only through a successful finish (which nils it) or `skip` (which
@@ -621,9 +618,8 @@ module Gori::Tui
       @save_error = "save failed: could not write #{Settings.path} · ↵ retry · esc discard"
     end
 
-    # Exit without committing: revert the live theme preview to the baseline, leave
-    # Settings untouched, but persist once so settings.json exists (the first-run
-    # gate depends on the file, not its contents).
+    # Exit without committing: revert the live theme preview to the baseline and
+    # create settings.json if needed, since its existence gates the first-run wizard.
     private def skip : Nil
       Theme.apply(@theme_baseline)
       @resized = true
@@ -632,7 +628,7 @@ module Gori::Tui
       # the file not appearing is exactly what makes the first-run wizard re-open next launch.
       # Unprefixed: this is the ONE string `run` can return, and each caller frames it for where
       # it lands ("gori: setup wizard: …" on STDERR, "setup wizard: …" on the picker).
-      @save_error = Settings.save ? nil : "could not write #{Settings.path}"
+      @save_error = Settings.save(only_if_missing: true) ? nil : "could not write #{Settings.path}"
       @running = false
     end
 
