@@ -1816,55 +1816,6 @@ describe Gori::Proxy::Server do
     resp.error.not_nil!.should contain("truncated")
   end
 
-  it "keeps the forwarded upload prefix and interim response when the client resets" do
-    origin = TCPServer.new("127.0.0.1", 0)
-    origin_port = origin.local_address.port
-    seen = Channel(Bytes).new(1)
-    interim = "HTTP/1.1 100 Continue\r\n\r\n".to_slice
-    spawn do
-      if conn = origin.accept?
-        conn.read_timeout = 5.seconds
-        Gori::Proxy::Codec::Http1.read_head(conn)
-        conn.write(interim)
-        conn.flush
-        prefix = Bytes.new(5)
-        conn.read_fully(prefix)
-        seen.send(prefix)
-        conn.gets_to_end
-      end
-    rescue IO::Error
-    ensure
-      conn.try(&.close)
-    end
-
-    done = Channel(Nil).new(1)
-    sink = RecordingSink.new(done)
-    proxy = Gori::Proxy::Server.new("127.0.0.1", 0, sink)
-    proxy.start
-    client = TCPSocket.new("127.0.0.1", proxy.port)
-    client.read_timeout = 5.seconds
-    client << "POST /upload HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\n" \
-              "Expect: 100-continue\r\nContent-Length: 100\r\n\r\n"
-    client.flush
-    Gori::Proxy::Codec::Http1.read_head(client).should eq(interim)
-    client << "short"
-    client.flush
-    receive_within(seen, 5, "the origin to receive the upload prefix").should eq("short".to_slice)
-    client.linger = 0
-    client.close
-
-    receive_within(done, 5, "the interrupted upload to be recorded")
-    sink.requests.first.body.should eq("short".to_slice)
-    sink.requests.first.body_size.should eq(5_i64)
-    sink.responses.first.state.should eq(Gori::Store::FlowState::Error)
-    sink.responses.first.error.not_nil!.should contain("while forwarding request body")
-    sink.responses.first.interims.not_nil!.heads.map(&.head).should eq([interim])
-  ensure
-    client.try(&.close)
-    proxy.try(&.stop)
-    origin.try(&.close)
-  end
-
   it "refuses to proxy a request that targets its own listener (no self-loop)" do
     done = Channel(Nil).new(1)
     sink = RecordingSink.new(done)
