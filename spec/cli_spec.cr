@@ -1,6 +1,9 @@
 require "./spec_helper"
 require "file_utils"
 
+private class TuiArgumentErrorForSpec < Exception
+end
+
 # Top-level `gori` dispatch (src/gori/cli.cr). Only the pure argv helpers are exercised
 # here — CLI.run itself starts a TUI / server or calls `exit`, so it is not spec-callable.
 #
@@ -20,6 +23,15 @@ module Gori::CLI
   def self.global_version_flag_for_spec(argv : Array(String)) : Bool
     sub, subargs = split_subcommand(argv)
     global_version_flag?(sub, subargs)
+  end
+
+  def self.global_help_flag_for_spec(argv : Array(String)) : Bool
+    sub, subargs = split_subcommand(argv)
+    global_help_flag?(sub, subargs)
+  end
+
+  def self.run_tui_for_spec(args : Array(String)) : Nil
+    run_tui(args, on_arg_error: ->(message : String) { raise TuiArgumentErrorForSpec.new(message) })
   end
 
   # `gori settings` helpers. Only the PURE ones are reachable: the guards themselves end in
@@ -176,6 +188,39 @@ describe "gori — global version flag" do
     Gori::CLI.global_version_flag_for_spec(["--verbose"]).should be_false
     Gori::CLI.global_version_flag_for_spec(["-vv"]).should be_false
     Gori::CLI.global_version_flag_for_spec(["run", "decoder", "--input", "-vsomething"]).should be_false
+  end
+end
+
+describe "gori tui — startup arguments" do
+  it "keeps flag-like option values on both TUI entrypoints" do
+    {[] of String, ["tui"]}.each do |prefix|
+      %w[-l --listen -p --port --db --ca-dir].each do |option|
+        args = prefix + [option, "--version"]
+        Gori::CLI.global_version_flag_for_spec(args).should be_false
+        Gori::CLI.global_version_flag_for_spec(args + ["--version"]).should be_true
+
+        args = prefix + [option, "--config=literal"]
+        Gori::CLI.extract_config_for_spec(args).should eq({args, nil})
+      end
+      args = prefix + %w[--db -- --config profile.json]
+      Gori::CLI.extract_config_for_spec(args).should eq({prefix + %w[--db --], "profile.json"})
+    end
+  end
+
+  it "shows top-level help only for a standalone help flag" do
+    Gori::CLI.global_help_flag_for_spec(%w[--db --help]).should be_false
+    Gori::CLI.global_help_flag_for_spec(%w[-- --help]).should be_false
+    Gori::CLI.global_help_flag_for_spec(%w[--db project.db --help]).should be_true
+    Gori::CLI.global_help_flag_for_spec(%w[tui --help]).should be_false
+  end
+
+  it "names unexpected arguments and points to --db for opening a database" do
+    {["my project.db"], ["--", "my project.db"]}.each do |args|
+      err = expect_raises(TuiArgumentErrorForSpec, %(unexpected argument(s): "my project.db")) do
+        Gori::CLI.run_tui_for_spec(args)
+      end
+      err.message.not_nil!.should contain("--db PATH")
+    end
   end
 end
 
