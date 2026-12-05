@@ -790,7 +790,9 @@ module Gori
     #
     # `factory_reset` is passed by `reset_to_factory` alone and only changes how the 3-way
     # merge treats a section this process did not have to touch — see `merge_with_disk`.
-    def self.save(factory_reset : Bool = false) : Bool
+    # `only_if_missing` lets a skipped setup initialize a fresh file.
+    def self.save(factory_reset : Bool = false, *, only_if_missing : Bool = false) : Bool
+      return true if only_if_missing && File.file?(path)
       # The last load only got HALF this file in, so what is in memory is the operator's
       # sections down to the raise and factory defaults after it. Writing that back is the
       # #594 loss with a different door: the merge cannot recover a section it never read
@@ -814,6 +816,8 @@ module Gori
       # read/merge/replace and is shared by symlink aliases of the same --config target.
       File.open("#{Paths.canonical_file(path)}.write.lock", "a", perm: 0o600) do |lock|
         return false unless OpenLock.acquire_exclusive(lock)
+        # Another gori may have created the file while we were waiting for the lock.
+        return true if only_if_missing && File.file?(path)
         save_locked(factory_reset)
       end
     rescue
