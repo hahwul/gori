@@ -10,6 +10,10 @@ private class SettingsWizard < Gori::Tui::SetupWizard
     @backend = MemoryBackend.new(100, 32)
     @port = "0"
   end
+
+  def screen_text : String
+    @backend.as(MemoryBackend).grid.map(&.join).join('\n')
+  end
 end
 
 private def with_wizard_settings(&)
@@ -64,6 +68,24 @@ describe Gori::Tui::SetupWizard do
       run_wizard_and_skip(first_run: true).should be_nil
 
       File.read(path).should eq(contents)
+    end
+  end
+
+  it "shows the IPv6 address and port separately in the review" do
+    with_wizard_settings do |path|
+      File.write(path, %({"network":{"bind_host":"::1","bind_port":0}}))
+      Gori::Settings.load
+      wizard = SettingsWizard.new(first_run: false)
+      enter = Termisu::Event::Key.new(Termisu::Input::Key::Enter)
+      escape = Termisu::Event::Key.new(Termisu::Input::Key::Escape)
+      steps = Array(ScriptedTerminal::Step).new(4, enter)
+      steps << -> do
+        wizard.screen_text.should match(/Proxy default +\[::1\]:0/)
+        nil
+      end
+      ScriptedTerminal.load(steps, [escape] of Termisu::Event::Any)
+
+      wizard.run.should be_nil
     end
   end
 

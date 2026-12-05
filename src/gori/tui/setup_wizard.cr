@@ -10,6 +10,7 @@ require "./tutorial"
 require "./viewport"
 require "./paste_gate"
 require "./line_edit"
+require "../bind_address"
 require "../settings"
 
 module Gori::Tui
@@ -950,7 +951,8 @@ module Gori::Tui
     def self.run_bind_note(host : String?, port : Int32?) : String?
       return nil unless host || port
       flags = [host ? "-l" : nil, port ? "-p" : nil].compact.join(" ")
-      "this run: #{host}#{port ? ":#{port}" : ""} (#{flags}) · these set the default"
+      address = port ? BindAddress.authority(host || "", port) : host
+      "this run: #{address} (#{flags}) · these set the default"
     end
 
     # The two network hints have fixed rows. At 40 columns, show the meaning of each
@@ -1109,7 +1111,7 @@ module Gori::Tui
       y = box.y + REVIEW_RECAP_ROW
       recap_labels = ["Proxy default", "Theme", "Editor keys", "Miss Ring", "Shortcuts", "HTTPS"]
       vx = ix + recap_labels.max_of { |l| Screen.draw_width(l) } + 2 # +2 = min visible gap before the value column
-      recap(screen, box, ix, vx, y, "Proxy default", "#{effective_ip}:#{@port.strip}"); y += 1
+      recap(screen, box, ix, vx, y, "Proxy default", BindAddress.authority(effective_ip, @port.strip.to_i)); y += 1
       recap(screen, box, ix, vx, y, "Theme", @theme_name); y += 1
       # The palette entry's name alone, no chord: the Shortcuts row below can change which
       # modifier opens the palette before finish, and a chord read here would go stale.
