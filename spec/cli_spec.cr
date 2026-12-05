@@ -1,9 +1,6 @@
 require "./spec_helper"
 require "file_utils"
 
-private class TuiArgumentErrorForSpec < Exception
-end
-
 # Top-level `gori` dispatch (src/gori/cli.cr). Only the pure argv helpers are exercised
 # here — CLI.run itself starts a TUI / server or calls `exit`, so it is not spec-callable.
 #
@@ -30,8 +27,9 @@ module Gori::CLI
     global_help_flag?(sub, subargs)
   end
 
-  def self.run_tui_for_spec(args : Array(String)) : Nil
-    run_tui(args, on_arg_error: ->(message : String) { raise TuiArgumentErrorForSpec.new(message) })
+  def self.tui_argument_error_for_spec(args : Array(String)) : String?
+    parser = OptionParser.new { |p| p.on("--db=PATH", "Open a database") { } }
+    tui_argument_error(parser, args)
   end
 
   # `gori settings` helpers. Only the PURE ones are reachable: the guards themselves end in
@@ -216,11 +214,11 @@ describe "gori tui — startup arguments" do
 
   it "names unexpected arguments and points to --db for opening a database" do
     {["my project.db"], ["--", "my project.db"]}.each do |args|
-      err = expect_raises(TuiArgumentErrorForSpec, %(unexpected argument(s): "my project.db")) do
-        Gori::CLI.run_tui_for_spec(args)
-      end
-      err.message.not_nil!.should contain("--db PATH")
+      error = Gori::CLI.tui_argument_error_for_spec(args).not_nil!
+      error.should contain(%(unexpected argument(s): "my project.db"))
+      error.should contain("--db PATH")
     end
+    Gori::CLI.tui_argument_error_for_spec(["--db", "my project.db"]).should be_nil
   end
 end
 
