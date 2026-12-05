@@ -380,9 +380,12 @@ module Gori::Proxy
     # worth one redial+resend.
     private def acquire_upstream(host : String, port : Int32, tls : Bool) : {IO?, Bool}
       if (up = @upstream) && @up_host == host && @up_port == port && @up_tls == tls
-        return {up, true}
+        # A pending TCP EOF proves the origin closed before the new request was sent.
+        # Dialing below is then the first send, including for requests we cannot replay.
+        # Only probe plain TCP here, where the check consumes no bytes.
+        return {up, true} unless up.is_a?(TCPSocket) && SocketResidue.state(up).closed?
       end
-      release_upstream # different origin (forward-proxy) or none yet — dial fresh
+      release_upstream # closed socket, different origin, or no connection yet
       up = open_upstream(host, port, tls)
       if up
         @upstream = up
