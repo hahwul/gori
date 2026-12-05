@@ -804,7 +804,7 @@ module Gori
       # where a parse fails, not where a read does). In a directory the operator still owns —
       # a settings.json a `sudo gori` left root-owned — the rename below lands on top of a file
       # gori never opened. `reset_to_factory` asks the same question for the same reason.
-      return false if @@load_partial || @@load_unreadable
+      return false if save_blocked_by_load?
       Paths.ensure_dirs
       # With --config / $GORI_CONFIG the file can live outside GORI_HOME, whose directory
       # ensure_dirs above does not create. The temp+rename below would fail on a missing
@@ -822,6 +822,10 @@ module Gori
       end
     rescue
       false
+    end
+
+    def self.save_blocked_by_load? : Bool
+      @@load_partial || @@load_unreadable
     end
 
     private def self.save_locked(factory_reset : Bool) : Bool
@@ -1880,7 +1884,7 @@ module Gori
       # fails, not where a read does. Deliberately NOT `load_degraded?`, whose third case (a
       # `serialize` that raised AFTER every section applied) leaves memory whole and a reset
       # perfectly safe.
-      return ResetResult::Refused if @@load_partial || @@load_unreadable
+      return ResetResult::Refused if save_blocked_by_load?
       reset_sections
       save(factory_reset: true) ? ResetResult::Saved : ResetResult::Applied
     end

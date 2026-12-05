@@ -2,7 +2,9 @@ require "../spec_helper"
 require "../support/memory_backend"
 require "../support/scripted_terminal"
 
-private class CancelWizard < Gori::Tui::SetupWizard
+private class SettingsWizard < Gori::Tui::SetupWizard
+  getter save_error : String?
+
   def initialize(*, first_run : Bool)
     super(ScriptedTerminal.allocate, first_run: first_run)
     @backend = MemoryBackend.new(100, 32)
@@ -26,7 +28,7 @@ end
 private def run_wizard_and_skip(*, first_run : Bool) : String?
   escape = Termisu::Event::Key.new(Termisu::Input::Key::Escape)
   ScriptedTerminal.load([] of ScriptedTerminal::Step, [escape] of Termisu::Event::Any)
-  CancelWizard.new(first_run: first_run).run
+  SettingsWizard.new(first_run: first_run).run
 end
 
 describe Gori::Tui::SetupWizard do
@@ -62,6 +64,31 @@ describe Gori::Tui::SetupWizard do
       run_wizard_and_skip(first_run: true).should be_nil
 
       File.read(path).should eq(contents)
+    end
+  end
+
+  it "saves staged choices after the operator repairs an unreadable profile" do
+    with_wizard_settings do |path|
+      Dir.mkdir(path)
+      Gori::Settings.load
+      wizard = SettingsWizard.new(first_run: false)
+      enter = Termisu::Event::Key.new(Termisu::Input::Key::Enter)
+      escape = Termisu::Event::Key.new(Termisu::Input::Key::Escape)
+      steps = Array(ScriptedTerminal::Step).new(5, enter)
+      steps << -> do
+        wizard.save_error.should_not be_nil
+        Dir.delete(path)
+        File.write(path, %({"env":{"syntax":"bare"},"network":{"bind_port":8123},"update":{"check_enabled":false}}))
+        nil
+      end
+      steps << enter
+      ScriptedTerminal.load(steps, [escape] of Termisu::Event::Any)
+
+      wizard.run.should be_nil
+
+      saved = JSON.parse(File.read(path))
+      saved["network"]["bind_port"].as_i.should eq(0)
+      saved["update"]["check_enabled"].as_bool.should be_false
     end
   end
 end
