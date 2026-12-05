@@ -81,20 +81,19 @@ end
 
 # Idle-closing origin: serves ONE keep-alive response per connection then closes,
 # simulating a server whose keep-alive idle timeout fired between requests.
-private def start_idle_closing_origin(body : String) : {Int32, ConnCounter}
+private def start_idle_closing_origin(body : String, closed : Channel(Nil)? = nil) : {TCPServer, ConnCounter}
   origin = TCPServer.new("127.0.0.1", 0)
-  port = origin.local_address.port
   conns = ConnCounter.new
   spawn do
     while conn = origin.accept?
       conns.inc
-      spawn ka_once_then_close(conn, body)
+      spawn ka_once_then_close(conn, body, closed)
     end
   end
-  {port, conns}
+  {origin, conns}
 end
 
-private def ka_once_then_close(conn : TCPSocket, body : String) : Nil
+private def ka_once_then_close(conn : TCPSocket, body : String, closed : Channel(Nil)?) : Nil
   head = Gori::Proxy::Codec::Http1.read_head(conn)
   return if head.nil?
   # keep-alive headers (no Connection: close) but the socket is dropped right
@@ -103,6 +102,7 @@ private def ka_once_then_close(conn : TCPSocket, body : String) : Nil
   conn.flush
 ensure
   conn.close rescue nil
+  closed.try(&.send(nil))
 end
 
 # HTTP/1.0 origin: replies "HTTP/1.0 200" with NO Connection header (HTTP/1.0
@@ -215,7 +215,8 @@ describe "Gori::Proxy concurrency & upstream reuse" do
   end
 
   it "transparently redials when a reused upstream went stale (idle keep-alive closed)" do
-    port, conns = start_idle_closing_origin("retry-ok")
+    origin, conns = start_idle_closing_origin("retry-ok")
+    port = origin.local_address.port
     sink = CountingSink.new
     proxy = Gori::Proxy::Server.new("127.0.0.1", 0, sink)
     proxy.start
@@ -240,34 +241,76 @@ describe "Gori::Proxy concurrency & upstream reuse" do
 
     conns.get.should eq(2) # one per request — the stale reuse forced a fresh dial
     sink.response_count.should eq(2)
+  ensure
+    origin.try(&.close)
   end
 
-  it "does NOT auto-retry a body-less POST on a stale reused upstream (no double-submit)" do
-    port, conns = start_idle_closing_origin("post-ok")
+  it "dials a fresh upstream before sending a POST when the parked origin has closed" do
+    closed = Channel(Nil).new(2)
+    origin, conns = start_idle_closing_origin("post-ok", closed)
+    port = origin.local_address.port
     sink = CountingSink.new
     proxy = Gori::Proxy::Server.new("127.0.0.1", 0, sink)
     proxy.start
 
     client = TCPSocket.new("127.0.0.1", proxy.port)
     client.sync = true
+    client.read_timeout = 5.seconds
 
-    # POST #1 (body-less): served on connection 1, which the origin then closes.
-    client << "POST /p1 HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\nContent-Length: 0\r\n\r\n"
+    client << "GET /first HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\n\r\n"
     client.flush
     read_one_response(client).should contain("post-ok")
+    receive_within(closed, 5, "the idle origin to close")
 
-    # POST #2 (body-less): the parked upstream is stale. A POST is NOT a safe
-    # method, so the proxy must NOT silently repeater it — no fresh dial happens.
-    client << "POST /p2 HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\nContent-Length: 0\r\n\r\n"
+    client << "POST /second HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\nContent-Length: 0\r\n\r\n"
     client.flush
-    resp2 = read_one_response(client) # 502 or connection close — never a replayed success
-    client.close
+    read_one_response(client).should contain("post-ok")
+    conns.get.should eq(2)
+  ensure
+    client.try(&.close)
+    proxy.try(&.stop)
+    origin.try(&.close)
+  end
 
-    sleep 0.05.seconds
-    proxy.stop
+  it "does not resend a POST after it reached a reused origin that then closed" do
+    origin = TCPServer.new("127.0.0.1", 0)
+    port = origin.local_address.port
+    received = Channel(Bytes?).new(1)
+    spawn do
+      conn = origin.accept
+      Gori::Proxy::Codec::Http1.read_head(conn)
+      conn << "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfirst"
+      conn.flush
+      received.send(Gori::Proxy::Codec::Http1.read_head(conn))
+      conn.close
+      # A fresh dial can succeed, so an accidental replay has a distinct result.
+      if replay = origin.accept?
+        Gori::Proxy::Codec::Http1.read_head(replay)
+        replay << "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nreplayed"
+        replay.flush
+      end
+    rescue IO::Error
+    ensure
+      conn.try(&.close)
+      replay.try(&.close)
+    end
 
-    resp2.should_not contain("post-ok") # the POST was not double-submitted
-    conns.get.should eq(1)              # POST #2 did not trigger a fresh origin dial
+    proxy = Gori::Proxy::Server.new("127.0.0.1", 0, CountingSink.new)
+    proxy.start
+    client = TCPSocket.new("127.0.0.1", proxy.port)
+    client.read_timeout = 5.seconds
+    client << "GET /first HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\n\r\n"
+    client.flush
+    read_one_response(client).should contain("first")
+
+    client << "POST /second HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\n\r\n"
+    client.flush
+    read_one_response(client).should be_empty
+    String.new(receive_within(received, 5, "the origin to receive the POST").not_nil!).should start_with("POST /second ")
+  ensure
+    client.try(&.close)
+    proxy.try(&.stop)
+    origin.try(&.close)
   end
 
   it "does not reuse an HTTP/1.0 origin connection (origin-side keep-alive)" do
