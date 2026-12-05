@@ -1,5 +1,6 @@
 require "../spec_helper"
 require "../support/memory_backend"
+require "../support/scripted_terminal"
 
 include Gori::Tui
 
@@ -10,6 +11,73 @@ describe "ProjectPicker.initial_selection" do
 
   it "opens on + New project when there is nothing to reopen" do
     ProjectPicker.initial_selection(0).should eq(0)
+  end
+end
+
+private class ResizedProjectPicker < ProjectPicker
+  def initialize(registry : Gori::ProjectRegistry, width : Int32, height : Int32)
+    super(ScriptedTerminal.allocate, registry)
+    resize(width, height)
+  end
+
+  def resize(width : Int32, height : Int32) : Nil
+    @backend = MemoryBackend.new(width, height)
+  end
+
+  def screen_text : String
+    @backend.as(MemoryBackend).grid.map(&.join).join('\n')
+  end
+
+  private def start_update_check : Nil
+  end
+end
+
+describe "ProjectPicker on a small terminal" do
+  it "shows a resize message and waits before opening the selected project" do
+    root = File.tempname("gori-picker-small")
+    begin
+      registry = Gori::ProjectRegistry.new(root)
+      registry.create("demo")
+      picker = ResizedProjectPicker.new(registry, 80, 8)
+      enter = Termisu::Event::Key.new(Termisu::Input::Key::Enter)
+      escape = Termisu::Event::Key.new(Termisu::Input::Key::Escape)
+      resized = false
+      steps = [enter, -> do
+        picker.screen_text.should contain("terminal too small for the project picker")
+        picker.resize(80, 13)
+        resized = true
+        nil
+      end, enter] of ScriptedTerminal::Step
+      ScriptedTerminal.load(steps, [escape] of Termisu::Event::Any)
+
+      picker.run.try(&.name).should eq("demo")
+      resized.should be_true
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
+
+  it "keeps both the temporary project label and save status visible at 40 columns" do
+    root = File.tempname("gori-picker-narrow")
+    begin
+      registry = Gori::ProjectRegistry.new(root)
+      picker = ResizedProjectPicker.new(registry, 40, 13)
+      escape = Termisu::Event::Key.new(Termisu::Input::Key::Escape)
+      ScriptedTerminal.load([] of ScriptedTerminal::Step, [escape] of Termisu::Event::Any)
+
+      picker.run.should be_nil
+      picker.screen_text.should match(/~ Temp project +not saved/)
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
+
+  it "reserves a row for open errors beneath the project card" do
+    (13..24).each do |height|
+      box, rows = ProjectPicker.card_metrics(80, height)
+      rows.should be >= 1
+      box.bottom.should be <= height - 3
+    end
   end
 end
 

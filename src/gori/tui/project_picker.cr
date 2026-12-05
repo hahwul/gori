@@ -10,6 +10,7 @@ require "../project_search"
 require "../update"
 require "../fuzzy"
 require "./geometry"
+require "./layout"
 require "./screen"
 require "./text_field"
 require "./fmt"
@@ -58,6 +59,9 @@ module Gori::Tui
   # ProjectSearchOverlay). A chord for the same reason: every printable key is already the
   # name filter's.
   class ProjectPicker
+    # The plain header, one project row and the footer and notice rows must fit together.
+    MIN_HEIGHT = 13
+
     # Throttle flock + status-file probes so the 50 ms poll loop doesn't hammer
     # the filesystem on every visible project row every frame.
     RUNNING_PROBE_TTL = 400.milliseconds
@@ -323,6 +327,11 @@ module Gori::Tui
     end
 
     private def dispatch_event(ev : Termisu::Event::Any) : Project | Symbol?
+      unless ev.is_a?(Termisu::Event::Resize) || fits?(*@backend.size)
+        return :quit if ev.is_a?(Termisu::Event::Key) && ev.ctrl_c?
+        return nil unless ev.is_a?(Termisu::Event::Key) && ev.key.escape?
+      end
+
       case ev
       when Termisu::Event::Resize
         # termisu already resized its buffer to these dims; re-fit the backend grids in
@@ -2252,6 +2261,12 @@ module Gori::Tui
       screen = Screen.new(@backend)
       w, h = screen.width, screen.height
       screen.fill(Rect.new(0, 0, w, h), Theme.bg)
+      unless fits?(w, h)
+        screen.text(0, 0, "terminal too small for the project picker", Theme.red, Theme.bg)
+        screen.text(0, 1, "resize to continue · Ctrl+C quits", Theme.muted, Theme.bg)
+        present(screen)
+        return
+      end
       draw_starfield(screen, w, h)
       cw = {w - 4, MENU_WIDTH}.min
       cx = {(w - cw) // 2, 0}.max
@@ -2272,6 +2287,14 @@ module Gori::Tui
         @search.try(&.render(screen, Rect.new(0, 0, w, h))) if @mode == :global_search
         render_busy(screen, w, h) if BUSY_LABELS.has_key?(@mode)
       end
+      present(screen)
+    end
+
+    private def fits?(w : Int32, h : Int32) : Bool
+      Layout.usable?(w, h) && h >= MIN_HEIGHT
+    end
+
+    private def present(screen : Screen) : Nil
       # Sync the terminal hardware cursor to the focused caret so the terminal's
       # own IME composition UI (jamo/candidate popup) anchors at the right cell —
       # same as the Runner does for the in-app fields. When no field is focused
@@ -2315,17 +2338,19 @@ module Gori::Tui
       cx = {(w - cw) // 2, 0}.max
       actions = 3
       bh = brand_h(w, h) # rows reserved above the card for the brand block
-      # The taller art block sits low enough that a naive centering would let the
-      # card bottom reach the hint row (h-2), so claw back 2 extra rows when it's
-      # shown to keep a clear gap. (Base header path stays h-5-2-… unchanged.)
-      bottom_gap = art_shown?(w, h) ? 2 : 0
-      res_rows = (h - bh - 2 - 2 - actions - 1 - bottom_gap).clamp(1, 8) # bh: brand block · 2: card borders
-      card_h = actions + 1 + res_rows + 2
+      # Keep the notice (h-3) and footer (h-2) below the card, even with one project row.
+      art = art_shown?(w, h)
+      footer_rows = 3
+      card_chrome = actions + 1 + 2 # divider and borders
+      max_rows = h - bh - footer_rows - card_chrome
+      res_rows = (max_rows - (art ? 1 : 0)).clamp(1, 8)
+      card_h = card_chrome + res_rows
       # Bias the hero slightly above centre when the art shows, but keep at least
       # one blank row above it so it never slams flush against the top edge.
-      lift = art_shown?(w, h) ? ART_LIFT : 0
-      floor = art_shown?(w, h) ? 1 : 0
-      top = {(h - (bh + card_h)) // 2 - lift, floor}.max
+      lift = art ? ART_LIFT : 0
+      floor = art ? 1 : 0
+      last_top = {h - bh - card_h - footer_rows, floor}.max
+      top = ((h - (bh + card_h)) // 2 - lift).clamp(floor, last_top)
       {Rect.new(cx, top + bh, cw, card_h), res_rows}
     end
 
@@ -2351,7 +2376,7 @@ module Gori::Tui
 
       # action rows — selection indices 0=New, 1=Temp, 2=Search
       picker_row(screen, box, 0, "+ New project", "")
-      picker_row(screen, box, 1, "~ Temp project", "ephemeral · not saved")
+      picker_row(screen, box, 1, "~ Temp project", "ephemeral · not saved", short_meta: "not saved")
       render_search_row(screen, box)
 
       # divider with the result count embedded (mirrors how a card title rides the
@@ -2755,14 +2780,16 @@ module Gori::Tui
 
     # One action/result row inside the picker card: selection band + ▎ bar, label
     # left, meta right. Row `idx` 0/1 are New/Temp (Search is its own renderer).
-    private def picker_row(screen : Screen, box : Rect, idx : Int32, label : String, meta : String) : Nil
+    private def picker_row(screen : Screen, box : Rect, idx : Int32, label : String, meta : String, *, short_meta : String = "") : Nil
       y = box.y + 1 + idx
       selected = idx == @selected
       bg = selected ? Theme.accent_bg : Theme.panel
       screen.fill(Rect.new(box.x + 1, y, box.w - 2, 1), bg) if selected
       screen.cell(box.x + 1, y, selected ? '▎' : ' ', Theme.accent, bg)
       screen.text(box.x + 3, y, label, selected ? Theme.text_bright : Theme.text, bg)
-      screen.text(box.right - meta.size - 2, y, meta, Theme.muted, bg) unless meta.empty?
+      available = box.w - Screen.display_width(label) - 6 # padding and a gap after the label
+      meta = short_meta if Screen.display_width(meta) > available
+      screen.text(box.right - Screen.display_width(meta) - 2, y, meta, Theme.muted, bg) unless meta.empty?
     end
 
     # The search row (index 2): typing filters only when this row is selected.
