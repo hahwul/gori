@@ -119,9 +119,8 @@ module Gori::Proxy::H2
   #   * every method that mutates gate state is named `*_locked`, runs under `@mutex`, and
   #     RETURNS the opposite direction's work as data (a list of stream ids) instead of doing
   #     it. No `*_locked` method may touch `@peer`.
-  #   * `run_cross` and `refund_swallowed` are the only places that touch `@peer`, and both run
-  #     after `@mutex` has been released. `write_cross_rst` and `write_cross_window_update` take
-  #     their own gate's lock and nothing else.
+  #   * Cross-leg calls run after `@mutex` has been released. `write_cross_rst`,
+  #     `write_cross_window_update` and `cancel_held_response` take their own gate's lock.
   #   * they are PAIRED: every path that can settle a slot must run both, or the cross-leg work
   #     it produced sits until something else happens to trigger them. `accept` and `wait_for`
   #     are the two such paths.
@@ -311,7 +310,14 @@ module Gori::Proxy::H2
 
     # Feed one frame off the wire. Never blocks on a human.
     def accept(frame : Frame::Header) : Nil
-      run_cross(@mutex.synchronize { accept_locked(frame) })
+      cross, reset = @mutex.synchronize { accept_locked(frame) }
+      if reset
+        # The reset is already on the wire. Cancel the response hold before the assembler
+        # sees the reset and finalizes the stream, without holding both gate locks.
+        @peer.try(&.cancel_held_response(reset.stream_id))
+        @assembler.feed(@direction, reset)
+      end
+      run_cross(cross)
       answer_stubs
       run_flow
       refund_swallowed
@@ -572,10 +578,11 @@ module Gori::Proxy::H2
 
     # --- pump side (locked) --------------------------------------------------
 
-    private def accept_locked(frame : Frame::Header) : Array(CrossRst)
-      return NO_CROSS if @closed
+    private def accept_locked(frame : Frame::Header) : {Array(CrossRst), Frame::Header?}
+      return {NO_CROSS, nil} if @closed
       check_waiting_locked
       cross = NO_CROSS
+      reset = nil.as(Frame::Header?)
       # Every header block goes through `@heads` even for a deferred stream: the per-direction
       # HPACK decoder must advance in ARRIVAL order, so a block cannot wait in a Slot undecoded
       # and be decoded later out of sequence. That holds for a REFUSED stream too — its later
@@ -599,29 +606,41 @@ module Gori::Proxy::H2
           write(f, nil)
           next
         end
-        slot = @slots[f.stream_id]?
-        if @refused.includes?(f.stream_id)
-          # Swallowed, not written: the far leg never saw this stream open. Deliberately not
-          # captured either — `write` is what logs a frame and P7 logs what gori actually wrote.
-          # But the sender's CONNECTION window was still charged for these bytes and nothing
-          # downstream will ever credit them back, so they are counted here and refunded once
-          # `accept` is out of the lock. See `refund_swallowed`.
-          @swallowed += f.payload.size if f.frame_type == Frame::Type::Data
-        elsif @stubbed.includes?(f.stream_id)
-          stub_frame_locked(f)
-        elsif fc && own_frame_locked(f)
-          # an owned stream's DATA or reset, or a reset behind DATA waiting for the window
-        elsif slot.nil?
-          deliver(f, pre)
-        elsif f.frame_type == Frame::Type::RstStream
-          cross = cross + abandon_locked(slot, f)
-        else
-          park(slot, f, pre)
-          after_park(slot)
-        end
+        resets, client_reset = route_stream_frame_locked(f, pre, fc)
+        cross = cross + resets unless resets.empty?
+        reset = client_reset if client_reset
       end
       check_overrun_locked(frame)
-      take_deferred_cross(cross)
+      {take_deferred_cross(cross), reset}
+    end
+
+    private def route_stream_frame_locked(frame : Frame::Header, pre : Assembler::HeadBlock?,
+                                          flow : Flow?) : {Array(CrossRst), Frame::Header?}
+      slot = @slots[frame.stream_id]?
+      if @refused.includes?(frame.stream_id)
+        # The far leg never saw this stream open. Only the sender's connection window
+        # was charged for these bytes, so refund it after releasing the gate lock.
+        @swallowed += frame.payload.size if frame.frame_type == Frame::Type::Data
+      elsif @stubbed.includes?(frame.stream_id)
+        stub_frame_locked(frame)
+      elsif forwarded_client_reset?(frame, slot)
+        write(frame, pre, project: false) unless flow && own_frame_locked(frame, project_reset: false)
+        return {NO_CROSS, frame}
+      elsif flow && own_frame_locked(frame)
+        # An owned stream's DATA or reset, or a reset behind DATA waiting for credit.
+      elsif slot.nil?
+        deliver(frame, pre)
+      elsif frame.frame_type == Frame::Type::RstStream
+        return {abandon_locked(slot, frame), nil}
+      else
+        park(slot, frame, pre)
+        after_park(slot)
+      end
+      {NO_CROSS, nil}
+    end
+
+    private def forwarded_client_reset?(frame : Frame::Header, slot : Slot?) : Bool
+      @ordered && slot.nil? && frame.frame_type == Frame::Type::RstStream && frame.payload.size == 4
     end
 
     # The two ways a hold still WAITING for its body gives that wait up (PR #6, #11). Such a
@@ -678,18 +697,37 @@ module Gori::Proxy::H2
     # leg that actually has the stream open: a deferred REQUEST never reached the origin, and
     # RST_STREAM on an idle stream is itself a connection error (RFC 9113 §6.4).
     private def abandon_locked(slot : Slot, frame : Frame::Header) : Array(CrossRst)
+      discard_cancelled_hold_locked(slot, "stream reset by the peer while held at intercept")
+      write(frame, nil) unless @ordered
+      drain_locked
+    end
+
+    protected def cancel_held_response(stream_id : UInt32) : Nil
+      # The proxy runs on one scheduler thread. Skip the lock when this gate has no
+      # hold for the reset stream, as it may be writing a different stream.
+      return unless @slots.has_key?(stream_id)
+      @mutex.synchronize do
+        return if @closed
+        slot = @slots[stream_id]? || return
+        if (fc = @flow) && (own = fc.owned[stream_id]?)
+          forget_owned(fc, own)
+        end
+        discard_cancelled_hold_locked(slot, "stream reset by the client before the buffered response was forwarded")
+      end
+      refund_swallowed
+    end
+
+    private def discard_cancelled_hold_locked(slot : Slot, reason : String) : Nil
       slot.item.try { |it| @interceptor.forward(it.id) }
       slot.item = nil
       if b = slot.pending
         project(b)
-        @assembler.drop_stream(slot.stream_id, "stream reset by the peer while held at intercept")
+        @assembler.drop_stream(slot.stream_id, reason)
       end
       # The parked frames are dropped on the floor here, and their DATA was charged to the
       # sender's connection window just as the refused-branch DATA was. See `refund_swallowed`.
       charge_swallowed(slot)
       remove(slot)
-      write(frame, nil) unless @ordered
-      drain_locked
     end
 
     # Buffer one frame behind a deferred head. The ceiling is `check_ceiling`'s, deliberately
@@ -1200,7 +1238,7 @@ module Gori::Proxy::H2
     # head held verbatim going out as the client sent it (`Slot#verbatim?`), which no owed table
     # size update may lead.
     private def write(frame : Frame::Header, pre : Assembler::HeadBlock?, observe : Bool = true,
-                      verbatim : Bool = false) : Nil
+                      verbatim : Bool = false, project : Bool = true) : Nil
       frame = lead_locked(frame) unless verbatim
       @dst.write(frame.wire_bytes)
       @dst.flush
@@ -1214,7 +1252,7 @@ module Gori::Proxy::H2
       # BEFORE `feed`, and see `Relay#emit` for why: a bodiless response head completes the
       # exchange inside `feed`, which deletes the stream the extractor needs to scope on.
       @extract.try(&.observe(frame, pre)) if observe
-      @assembler.feed(@direction, frame, pre)
+      @assembler.feed(@direction, frame, pre) if project
     end
 
     # The frame about to be written, led by the peer's table size updates the far decoder is still

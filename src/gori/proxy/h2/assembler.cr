@@ -1027,6 +1027,12 @@ module Gori::Proxy::H2
       flow_id = stream.flow_id
       return unless flow_id # never saw request headers — nothing to project
       reason = extended_connect_note(stream, reason)
+      # A final head normally moves the preceding interim out of `headers`. When
+      # the stream ends first, file it here so it cannot become the final status.
+      if (head = stream.resp.headers) && interim_status?(head)
+        record_interim(stream.resp, head)
+        stream.resp.headers = nil
+      end
       if stream.resp.headers
         if stream.resp.ended?
           emit_response(stream)
@@ -1035,7 +1041,8 @@ module Gori::Proxy::H2
         end
       else
         duration_us = (Time.instant - stream.started_at).total_microseconds.to_i64
-        project_response(stream, FlowMapper.aborted_response(flow_id, reason, duration_us: duration_us))
+        project_response(stream, FlowMapper.aborted_response(flow_id, reason,
+          duration_us: duration_us, interims: stream.resp.interims))
       end
       notify_tunnel_complete(stream)
     end

@@ -361,6 +361,26 @@ describe Gori::Proxy::H2::Assembler do
     String.new(resp.body.not_nil!).should eq("partial")
   end
 
+  it "keeps interim responses when a stream is cancelled before the final response" do
+    sink = RecSink.new
+    assembler = Gori::Proxy::H2::Assembler.new(sink, "example.com", 443)
+    enc = Gori::Proxy::H2::HPACK::Encoder.new
+    assembler.feed("out", headers_frame(1_u32, Frame::END_HEADERS | Frame::END_STREAM,
+      enc.encode([{":method", "GET"}, {":scheme", "https"}, {":authority", "example.com"}, {":path", "/"}])))
+    assembler.feed("in", headers_frame(1_u32, Frame::END_HEADERS, enc.encode([{":status", "100"}])))
+    assembler.feed("in", headers_frame(1_u32, Frame::END_HEADERS,
+      enc.encode([{":status", "103"}, {"link", "</site.css>; rel=preload"}])))
+    assembler.feed("out", Frame::Header.new(Frame::Type::RstStream.value, 0_u8, 1_u32, Bytes[0, 0, 0, 8]))
+
+    sink.responses.size.should eq(1)
+    response = sink.responses.first
+    response.state.should eq(Gori::Store::FlowState::Aborted)
+    response.status.should eq(0)
+    interims = response.interims.not_nil!.heads
+    interims.map(&.status).should eq([100, 103])
+    String.new(interims.last.head).should contain("link: </site.css>; rel=preload")
+  end
+
   it "finalizes an in-flight stream when the connection closes (no permanent Pending)" do
     sink = RecSink.new
     assembler = Gori::Proxy::H2::Assembler.new(sink, "example.com", 443)

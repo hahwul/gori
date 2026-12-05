@@ -394,6 +394,33 @@ describe Gori::Proxy::H2::StreamGate do
     end
   end
 
+  it "cancels a held response when the client resets its stream" do
+    with_ic do |ic|
+      ic.set_direction(Gori::Interceptor::Direction::ResponseOnly)
+      rig = Rig.new(ic)
+      rig.c2s.accept(headers(1_u32, rig.enc_out.encode(request("/cancelled"))))
+      rig.s2c.accept(headers(1_u32, rig.enc_in.encode(response("200")), Frame::END_HEADERS))
+      rig.s2c.accept(data(1_u32, "body", Frame::END_STREAM))
+      item = ic.pending.first
+      rig.to_client.should be_empty
+
+      rig.c2s.accept(Frame::Header.new(Frame::Type::RstStream.value, 0_u8, 1_u32, Bytes[0, 0, 0, 8]))
+
+      ic.pending.should be_empty
+      ic.forward(item.id).should be_false
+      rig.to_client.should be_empty
+      rig.to_origin.map(&.frame_type).should eq([Frame::Type::Headers, Frame::Type::RstStream, Frame::Type::WindowUpdate])
+      rst = rig.to_origin.select(&.frame_type.== Frame::Type::RstStream)
+      rst.map(&.stream_id).should eq([1_u32])
+      updates = rig.to_origin.select(&.frame_type.== Frame::Type::WindowUpdate)
+      updates.map(&.stream_id).should eq([0_u32])
+      IO::ByteFormat::BigEndian.decode(UInt32, updates.first.payload).should eq(4_u32)
+      rig.sink.responses.size.should eq(1)
+      rig.sink.responses.first.status.should eq(200)
+      rig.sink.responses.first.state.should eq(Gori::Store::FlowState::Aborted)
+    end
+  end
+
   it "sends an edited head to the origin through the same re-encode path a rule takes" do
     with_ic do |ic|
       rig = Rig.new(ic)

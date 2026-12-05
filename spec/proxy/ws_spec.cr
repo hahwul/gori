@@ -1880,7 +1880,49 @@ private class ResettingIO < IO
   end
 end
 
+private class FailedWebSocketDestination < IO
+  def initialize(@src : IO)
+  end
+
+  def read(slice : Bytes) : Int32
+    @src.read(slice)
+  end
+
+  def write(slice : Bytes) : Nil
+    raise IO::Error.new("simulated failure writing to the client")
+  end
+
+  def close : Nil
+    @src.close
+  end
+end
+
 describe "Gori::Proxy::WS::Relay teardown, FIN vs RST" do
+  it "refuses injection after a relay write fails" do
+    leg = Gori::Proxy::WS::Leg.new("in", FailedWebSocketDestination.new(IO::Memory.new), mask: false)
+    expect_raises(IO::Error) { leg.write(UNMASKED_YO, true) }
+    leg.inject(Gori::Proxy::WS::OP_TEXT, "after failure".to_slice, 20.milliseconds).should eq(Gori::Proxy::WS::Live::CLOSED)
+  end
+
+  [nil, WsRewriter.new(to_client: {"hello", "hi"})].each do |rewriter|
+    it "identifies the destination when a WebSocket write fails with #{rewriter ? "a rewrite rule" : "plain forwarding"}" do
+      cs_r, cs_w = IO.pipe
+      ss_r, ss_w = IO.pipe
+      client = FailedWebSocketDestination.new(cs_r)
+      upstream = IO::Stapled.new(ss_r, IO::Memory.new, sync_close: true)
+      ss_w.write(Gori::Proxy::WS.encode(Gori::Proxy::WS::OP_TEXT, "hello".to_slice, mask: false))
+
+      sink = WsSink.new
+      Gori::Proxy::WS::Relay.run(client, upstream, 12_i64, sink, rewriter, WS_CTX)
+
+      sink.messages.size.should eq(1)
+      sink.messages.first[2].should contain("writing a WebSocket frame to the client failed")
+    ensure
+      cs_w.try(&.close)
+      ss_w.try(&.close)
+    end
+  end
+
   # A frame, then the origin's socket RESET. The frame's own row is untouched (it really did
   # arrive); what is added is the sentence saying HOW the socket ended, on the flow's own
   # `ws_messages` stream so `gori run show`, the WS pane, MCP `get_flow` and an export all
