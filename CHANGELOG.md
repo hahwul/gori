@@ -18,7 +18,7 @@
 - Install: `install.sh` refuses to install when it cannot verify the download (no `SHA256SUMS`, no line for the asset, no `sha256sum`/`shasum`); `GORI_INSTALL_ALLOW_UNVERIFIED=1` installs anyway with a warning (#2044)
 - Sandbox: a pinned regex include reads the host in lowercase, a regex exclude compares case-insensitively like a string one, a default port written in a rule's origin means that port, and an exclude wins over a bypass entry, which `scope sync` now refuses beside it (#2044)
 - Sandbox: a request refused for its `Host` header names that header in the 403 body and the blocked flow, not the in-scope URL it rode on (#2044)
-- Proxy: stopping or rebinding a listener drops connections still waiting for a slot. Capture-off also drops connections on listeners removed or replaced during capture (#2081)
+- Proxy: stopping or rebinding a listener drops connections still waiting for a slot. Capture-off also drops connections on listeners removed or replaced during capture (#2081, #2085)
 - Live WebSocket injection works through a CONNECT tunnel with a client tag (#2081)
 - Upstream proxies: CONNECT waits for the final HTTP reply after interim responses, and TLS handshakes to the proxy have a wall-clock limit (#2082)
 - HTTP/2 capture records the transport scheme for an ordinary cleartext CONNECT and stores each refused WebSocket response once (#2082)
