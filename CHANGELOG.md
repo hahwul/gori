@@ -29,6 +29,7 @@
 - Find and replace explains blocked replacements and shows the current Undo key. Ctrl+Z works in READ for Notes, Decoder, JWT, and Cookie (#2060)
 - MCP project tool descriptions and bind receipts only suggest follow-up calls that the server advertises (#2073)
 - MCP reports an invalid-params error for arrays or scalars in request parameters or metadata, including on the standalone ping path (#2071)
+- `gori mcp` shuts down when writing a response fails even if the client keeps stdin open (#2075)
 - The TUI pauses editing and commands while the terminal is smaller than 40×8. Escape and the quit shortcuts remain available (#2061)
 
 ## v0.10.0
