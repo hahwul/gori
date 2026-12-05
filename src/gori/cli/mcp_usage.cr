@@ -125,7 +125,8 @@ module Gori::CLI
     io << " · " << Gori.plural(summary.calls, "call") << '\n'
     io << "clients    " << usage_tally(summary.clients) << '\n'
     unless summary.profiles.empty?
-      profiles = summary.profiles.transform_keys { |p| usage_profile(p) }
+      profiles = Hash(String, Int32).new(0)
+      summary.profiles.each { |profile, sessions| profiles[usage_profile(profile)] += sessions }
       io << "profile    " << usage_tally(profiles) << '\n'
     end
     if size = MCP::UsageLog::Summary.median(summary.catalogue_bytes)
