@@ -46,7 +46,7 @@ module Gori
       end
 
       # Top-level help when no explicit subcommand is given
-      if argv.any? { |a| a == "-h" || a == "--help" } && sub.nil?
+      if global_help_flag?(sub, subargs)
         print_main_help
         return
       end
@@ -104,7 +104,9 @@ module Gori
       abort "gori: #{ex.message.presence || ex.class}"
     end
 
-    private VERSION_FLAGS = {"-v", "-V", "--version"}
+    private VERSION_FLAGS     = {"-v", "-V", "--version"}
+    private HELP_FLAGS        = {"-h", "--help"}
+    private TUI_VALUE_OPTIONS = %w[-l --listen -p --port --db --ca-dir]
 
     # A write the filesystem refused for want of space (Windows reports its own codes).
     # Public for the spec: `abort` is not spec-able.
@@ -145,19 +147,33 @@ module Gori
     # flag sitting after a top-level subcommand's own flag (`gori mcp --read-only --version`,
     # `gori ca --pem -v`) reached that subcommand's parser and aborted with "unknown option",
     # while `--help` in the very same position still worked because every parser owns `-h`.
-    #
-    # Skip the values of run target selectors and MCP options, even when they look like
-    # flags. A standalone `--` ends the scan.
     private def self.global_version_flag?(sub : String?, subargs : Array(String)) : Bool
+      leading_flag?(sub, subargs, VERSION_FLAGS)
+    end
+
+    private def self.global_help_flag?(sub : String?, subargs : Array(String)) : Bool
+      sub.nil? && leading_flag?(sub, subargs, HELP_FLAGS)
+    end
+
+    # A required option owns its next token, even when it looks like a global flag.
+    # A standalone `--` ends the scan.
+    private def self.leading_flag?(sub : String?, subargs : Array(String), flags : Tuple) : Bool
       i = 0
       while arg = subargs[i]?
-        return true if VERSION_FLAGS.includes?(arg)
+        return true if flags.includes?(arg)
         return false if arg == "--" || !arg.starts_with?('-')
-        takes_value = (sub == "run" && Run::TARGET_FLAGS.includes?(arg)) ||
-                      (sub == "mcp" && MCP_VALUE_OPTIONS.includes?(arg))
-        i += takes_value ? 2 : 1
+        i += top_level_option_value_follows?(sub, arg) ? 2 : 1
       end
       false
+    end
+
+    private def self.top_level_option_value_follows?(sub : String?, arg : String) : Bool
+      case sub
+      when "run"      then Run::TARGET_FLAGS.includes?(arg)
+      when "mcp"      then MCP_VALUE_OPTIONS.includes?(arg)
+      when "tui", nil then TUI_VALUE_OPTIONS.includes?(arg)
+      else                 false
+      end
     end
 
     # Pull `--config PATH` / `--config=PATH` out of argv, point Settings at it, and return the
@@ -190,11 +206,9 @@ module Gori
         end
         rest << arg
         # A required option owns its next token, even if it looks like --config or --.
-        takes_value = case rest.first?
-                      when "run" then Run.option_value_follows?(arg, rest, command_index: 1)
-                      when "mcp" then MCP_VALUE_OPTIONS.includes?(arg)
-                      else            false
-                      end
+        first = rest.first
+        sub = first.starts_with?('-') ? nil : first
+        takes_value = sub == "run" ? Run.option_value_follows?(arg, rest, command_index: 1) : top_level_option_value_follows?(sub, arg)
         if takes_value && (value = argv[i + 1]?)
           rest << value
           i += 1
@@ -225,7 +239,8 @@ module Gori
     end
 
     # Runs the TUI.
-    private def self.run_tui(args : Array(String)) : Nil
+    private def self.run_tui(args : Array(String), *,
+                             on_arg_error : Proc(String, NoReturn) = ->(message : String) { abort(message) }) : Nil
       Settings.load # persisted bind/upstream are the defaults; CLI flags override below
       listen = Settings.bind_host
       port = Settings.bind_port
@@ -245,7 +260,7 @@ module Gori
         p.on("-lHOST", "--listen=HOST", "Listen address (default #{Settings.bind_host})") { |v| listen = v; listen_flag = v }
         p.on("-pPORT", "--port=PORT", "Listen port (default #{Settings.bind_port})") do |v|
           parsed = v.to_i?
-          abort "gori: invalid --port '#{v}' (expected 0-65535)" unless parsed && 0 <= parsed <= 65535
+          on_arg_error.call("gori: invalid --port '#{v}' (expected 0-65535)") unless parsed && 0 <= parsed <= 65535
           port = parsed
           port_flag = parsed
         end
@@ -255,10 +270,14 @@ module Gori
         p.on("-h", "--help", "Show this help") { puts p; exit 0 }
         p.on("-v", "--version", "Show version") { puts "gori #{VERSION}"; exit 0 }
         p.on("-V", "Show version") { puts "gori #{VERSION}"; exit 0 }
-        p.invalid_option { |flag| abort CLI.unknown_option_message("gori tui", flag, p) }
-        p.missing_option { |flag| abort "missing value for #{flag}" }
+        p.invalid_option { |flag| on_arg_error.call(CLI.unknown_option_message("gori tui", flag, p)) }
+        p.missing_option { |flag| on_arg_error.call("missing value for #{flag}") }
       end
-      parser.parse(args)
+      rest = stray_args(parser, args)
+      unless rest.empty?
+        on_arg_error.call("gori tui: unexpected argument(s): #{rest.map(&.inspect).join(", ")}\n" \
+                          "Use --db PATH to open a database, or run 'gori tui --help' for options.")
+      end
 
       Paths.ensure_dirs
       # Publish the bind override into its OWN runtime layer, NOT into Settings.bind_host /
