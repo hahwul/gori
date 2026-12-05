@@ -1505,9 +1505,10 @@ module Gori
         end
         true
       rescue ex : IO::Error
-        # The client is gone (broken pipe). Stop writing and let the run loop end
-        # cleanly instead of unwinding an unhandled exception out of a handler.
+        # A worker or courier can lose stdout while the reader waits for a line.
+        # Close stdin to wake the reader and let the normal shutdown run.
         @closed = true
+        @input.close rescue nil
         Log.info { "mcp: output stream closed (#{ex.message})" }
         false
       end

@@ -146,6 +146,29 @@ describe Gori::MCP::Server do
       end
     end
 
+    it "ends the session when the response pipe breaks with stdin still open" do
+      input, client_writer = IO.pipe
+      client_reader, output = IO.pipe
+      client_reader.close
+      server = Gori::MCP::Server.new(allow_actions: false, verify_upstream: true, input: input, output: output)
+      done = Channel(Nil).new(1)
+      spawn do
+        server.run
+      ensure
+        done.send(nil)
+      end
+      client_writer.puts(INIT)
+      stopped = select
+      when done.receive then true
+      when timeout(3.seconds) then false
+      end
+      stopped.should be_true
+    ensure
+      client_writer.try(&.close)
+      input.try(&.close)
+      output.try(&.close)
+    end
+
     it "answers a line whose bytes are not valid UTF-8 and keeps serving" do
       with_store do |store|
         bad = %({"jsonrpc":"2.0","id":9,"method":"ping","params":) + "\xff\xfe}"
