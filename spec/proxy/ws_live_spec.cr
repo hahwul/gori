@@ -487,6 +487,20 @@ describe Gori::Proxy::WS::Live do
     end
   end
 
+  it "exposes a tagged relay through its project sink for injection and cleanup" do
+    sink = LiveSink.new
+    tagged = Gori::Proxy::TaggedSink.new(sink, "client-7")
+    flow_id = 417_i64
+    with_relay(tagged, flow_id) do |r|
+      WS::Live.find(LiveSink.new, flow_id).should be_nil
+      inject(sink, flow_id, "out", WS::OP_TEXT, "tagged").should be_nil
+      String.new(read_frame(r.ts_r).payload).should eq("tagged")
+      sink.rows.should eq([{"out", 1, "tagged", true}])
+    end
+    WS::Live.find(sink, flow_id).should be_nil
+    WS::Live.find(tagged, flow_id).should be_nil
+  end
+
   it "records an injected frame as an ordinary message on a sink that keeps no origin" do
     sink = PlainSink.new
     sink.on_ws_injected(1_i64, "out", 1, "kept".to_slice)

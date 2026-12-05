@@ -216,8 +216,8 @@ module Gori::Proxy::WS
 
   # The live h1 WebSocket relays of this process, by sink and flow id (#1630). `Relay.run`
   # registers its two legs and the handshake's `Context` and removes them in `ensure`, so a
-  # flow is here exactly while its socket is open. Keyed by the sink as well as the flow id
-  # because flow ids are per project: two projects' relays never meet here.
+  # flow is here exactly while its socket is open. The key uses the sink that owns the
+  # flow id so a tagged tunnel shares its project's registry without sharing it with others.
   module Live
     record Entry, sink : FlowSink, flow_id : Int64, ctx : Context, out_leg : Leg, in_leg : Leg do
       def leg(direction : String) : Leg
@@ -256,20 +256,24 @@ module Gori::Proxy::WS
 
     @@entries = {} of {UInt64, Int64} => Entry
 
+    private def self.key(sink : FlowSink, flow_id : Int64) : {UInt64, Int64}
+      {sink.capture_owner.object_id, flow_id}
+    end
+
     def self.register(entry : Entry) : Nil
-      @@entries[{entry.sink.object_id, entry.flow_id}] = entry
+      @@entries[key(entry.sink, entry.flow_id)] = entry
     end
 
     # Remove `entry`, and only it: a later relay that reused the key keeps its own.
     def self.unregister(entry : Entry) : Nil
       entry.out_leg.close
       entry.in_leg.close
-      key = {entry.sink.object_id, entry.flow_id}
+      key = key(entry.sink, entry.flow_id)
       @@entries.delete(key) if @@entries[key]?.try(&.out_leg).same?(entry.out_leg)
     end
 
     def self.find(sink : FlowSink, flow_id : Int64) : Entry?
-      @@entries[{sink.object_id, flow_id}]?
+      @@entries[key(sink, flow_id)]?
     end
 
     # The sentence for a WebSocket this process cannot inject into, read off the flow's stored
@@ -316,7 +320,7 @@ module Gori::Proxy::WS
       end
       return shape.reason if shape.is_a?(Spent)
       begin
-        sink.on_ws_injected(flow_id, direction, opcode.to_i, payload.dup, shape)
+        entry.sink.on_ws_injected(flow_id, direction, opcode.to_i, payload.dup, shape)
       rescue
         # The frame is on the wire; a capture write that fails must not report it as unsent.
       end
