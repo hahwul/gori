@@ -64,6 +64,24 @@ private class TimingOutClient < IO
   end
 end
 
+private class LocalReply < Gori::Proxy::HeadRewriter
+  def initialize(@fault : Gori::Store::FaultKind?)
+  end
+
+  def rewrite_request(head : Bytes, host : String) : Bytes
+    head
+  end
+
+  def rewrite_response(head : Bytes, host : String) : Bytes
+    head
+  end
+
+  def short_circuit(head : Bytes, host : String) : Stub?
+    return Stub.new(Bytes.empty, Bytes.empty, 0, 1_i64, fault: @fault) if @fault
+    Stub.new("HTTP/1.1 200 OK\r\n".to_slice, "reply".to_slice, 200, 1_i64)
+  end
+end
+
 private def serve_one(conn : TCPSocket, body : String) : Nil
   while head = Gori::Proxy::Codec::Http1.read_head(conn)
     break if head.empty?
@@ -145,6 +163,43 @@ describe "a client that connects and says nothing" do
 end
 
 describe "a client that stops sending during an upload" do
+  [nil, Gori::Store::FaultKind::Close].each do |fault|
+    it "records a partial upload before a local #{fault ? "fault" : "response"} when the client read times out" do
+      sink = RecSink.new
+      client = TimingOutClient.new("POST /upload HTTP/1.1\r\nHost: example.test\r\n" \
+                                   "Content-Length: 100\r\n\r\nshort")
+      Gori::Proxy::ClientConn.new(client, "http", sink, rewriter: LocalReply.new(fault),
+        h2_offer: Gori::Proxy::H2Offer::Cleartext, client_tls: false).run
+
+      client.written.bytesize.should eq(0)
+      sink.requests.size.should eq(1)
+      sink.requests.first.body.should eq("short".to_slice)
+      sink.responses.size.should eq(1)
+      sink.responses.first.state.should eq(Gori::Store::FlowState::Error)
+      sink.responses.first.error.not_nil!.should contain("timed out before request body complete")
+    end
+  end
+
+  it "records a partial buffered upload when the client read times out" do
+    with_store do |store|
+      interceptor = Gori::Interceptor.new(Gori::Scope.load(store))
+      interceptor.toggle
+      interceptor.set_direction(Gori::Interceptor::Direction::RequestOnly)
+      sink = RecSink.new
+      client = TimingOutClient.new("POST /upload HTTP/1.1\r\nHost: example.test\r\n" \
+                                   "Content-Length: 100\r\n\r\nshort")
+      Gori::Proxy::ClientConn.new(client, "http", sink, interceptor: interceptor,
+        h2_offer: Gori::Proxy::H2Offer::Cleartext, client_tls: false).run
+
+      interceptor.pending.should be_empty
+      sink.requests.size.should eq(1)
+      sink.requests.first.body.should eq("short".to_slice)
+      sink.responses.size.should eq(1)
+      sink.responses.first.state.should eq(Gori::Store::FlowState::Error)
+      sink.responses.first.error.not_nil!.should contain("timed out before request body complete")
+    end
+  end
+
   it "keeps the forwarded upload prefix and interim response when the client read times out" do
     origin = TCPServer.new("127.0.0.1", 0)
     origin_port = origin.local_address.port

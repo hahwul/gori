@@ -721,7 +721,9 @@ module Gori::Proxy
         release_upstream
         # The body pump can fail on either leg. Keep the bytes it already forwarded.
         error = forwarding_body ? "connection failed while forwarding request body" : upstream_error_message(host, port, upstream)
-        record_error(record_req, scheme, host, port, created_at, error, interims: interims, body_capture: req_capture)
+        captured = req_capture.total > 0 ? req_capture.to_slice : nil
+        record_error(record_req, scheme, host, port, created_at, error, interims: interims,
+          body: captured, body_truncated: req_capture.truncated?, body_size: captured ? req_capture.total : nil)
         write_gateway_error
         return false
       end
@@ -831,11 +833,20 @@ module Gori::Proxy
           "connection closed while answering Expect: 100-continue")
         return {nil, false}
       end
-      buffered, body_complete = Codec::Body.read_complete(@io, req_framing, req_len)
-      unless body_complete
-        record_error(record_req, scheme, host, port, created_at, "client truncated request body")
+      return {nil, true} if req_framing.none?
+
+      capture = Codec::Body.presized_capture(req_framing, req_len)
+      buffered = nil.as(Bytes?)
+      error = request_body_read_error do
+        buffered, complete = Codec::Body.read_complete(@io, req_framing, req_len, capture: capture)
+        complete
       end
-      {buffered, body_complete}
+      return {buffered, true} unless error
+
+      stored, truncated, size = capped(capture.bytesize > 0 ? capture.to_slice : nil)
+      record_error(record_req, scheme, host, port, created_at, error,
+        body: stored, body_truncated: truncated, body_size: size)
+      {nil, false}
     end
 
     # The intercept-hold request path: buffer the body, let the human edit/drop
@@ -931,13 +942,8 @@ module Gori::Proxy
           "connection closed while answering Expect: 100-continue")
         return false
       end
-      stored, trunc, size, body_complete = drain_request_body(req_framing, req_len)
-      unless body_complete
-        # Nothing was answered, so this is not a short-circuited flow — record it as the
-        # truncation it is (mirrors the hold / body-rewrite paths).
-        record_error(record_req, scheme, host, port, created_at, "client truncated request body")
-        return false
-      end
+      stored, trunc, size, body_complete = drain_request_body(record_req, scheme, host, port, created_at, req_framing, req_len)
+      return false unless body_complete
 
       # Recorded BEFORE the answer, so a request held by a rule's delay shows in History as
       # pending while it waits, the way a fault's does (`serve_fault`).
@@ -1021,11 +1027,8 @@ module Gori::Proxy
                             req_framing : Codec::BodyFraming, req_len : Int64) : Bool
       # A withheld body is not read at all: `None` records it as absent, as before.
       framing = expect_continue?(req) ? Codec::BodyFraming::None : req_framing
-      stored, trunc, size, body_complete = drain_request_body(framing, req_len)
-      unless body_complete
-        record_error(record_req, scheme, host, port, created_at, "client truncated request body")
-        return false
-      end
+      stored, trunc, size, body_complete = drain_request_body(record_req, scheme, host, port, created_at, framing, req_len)
+      return false unless body_complete
       flow_id = capture_request(FlowMapper.request(record_req,
         scheme: scheme, host: host, port: port, created_at: created_at,
         body: stored, body_truncated: trunc, body_size: size, short_circuited: true,
@@ -3428,21 +3431,39 @@ module Gori::Proxy
     # than that. Buffering the whole entity first, as this path did, let a client grow the heap
     # by whatever it chose to send — nothing bounds a chunked upload — while all the path needs
     # is to get past the bytes. Returns {stored, truncated, size, complete}.
-    private def drain_request_body(framing : Codec::BodyFraming, len : Int64) : {Bytes?, Bool, Int64?, Bool}
+    private def drain_request_body(req : Codec::RawRequest, scheme : String, host : String, port : Int32, created_at : Int64,
+                                   framing : Codec::BodyFraming, len : Int64) : {Bytes?, Bool, Int64?, Bool}
       return {nil, false, nil, true} if framing.none?
       capture = Codec::CaptureBuffer.new(Settings.capture_max, capture_hint(framing, len))
-      complete = Codec::Body.stream(@io, Codec::DiscardIO.new, framing, len, capture)
+      error = request_body_read_error do
+        Codec::Body.stream(@io, Codec::DiscardIO.new, framing, len, capture)
+      end
       trunc = capture.truncated?
-      {capture.to_slice, trunc, trunc ? capture.total : nil, complete}
+      size = trunc ? capture.total : nil
+      if error
+        # The rule never answered. Capture the interrupted upload as a request error.
+        body = capture.total > 0 ? capture.to_slice : nil
+        record_error(req, scheme, host, port, created_at, error,
+          body: body, body_truncated: trunc, body_size: size)
+        return {nil, false, nil, false}
+      end
+      {capture.to_slice, trunc, size, true}
+    end
+
+    private def request_body_read_error(& : -> Bool) : String?
+      yield ? nil : "client truncated request body"
+    rescue IO::TimeoutError
+      "client timed out before request body complete"
+    rescue IO::Error | OpenSSL::SSL::Error
+      "client read failed before request body complete"
     end
 
     private def record_error(req, scheme, host, port, created_at, message, *,
                              intercept_original : Bytes? = nil, interims : Store::Interims? = nil,
-                             body_capture : Codec::CaptureBuffer? = nil) : Nil
-      body_capture = nil if body_capture.try(&.total) == 0
+                             body : Bytes? = nil, body_truncated : Bool = false, body_size : Int64? = nil) : Nil
       flow_id = capture_request(FlowMapper.request(req,
-        scheme: scheme, host: host, port: port, created_at: created_at, body: body_capture.try(&.to_slice),
-        body_truncated: body_capture.try(&.truncated?) || false, body_size: body_capture.try(&.total),
+        scheme: scheme, host: host, port: port, created_at: created_at,
+        body: body, body_truncated: body_truncated, body_size: body_size,
         source: FlowSource::Kind::Proxy,
         intercept_original: intercept_original))
       capture_response(FlowMapper.error_response(flow_id, message, interims: interims))
