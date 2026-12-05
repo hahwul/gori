@@ -32,6 +32,10 @@ module Gori::CLI
     tui_argument_error(parser, args)
   end
 
+  def self.tui_path_option_for_spec(option : String, value : String) : String
+    tui_path_option(option, value)
+  end
+
   # `gori settings` helpers. Only the PURE ones are reachable: the guards themselves end in
   # `abort`, which calls `exit` and is not catchable, so each of these is the decision the
   # abort is made on rather than the abort itself.
@@ -219,6 +223,18 @@ describe "gori tui — startup arguments" do
       error.should contain("--db PATH")
     end
     Gori::CLI.tui_argument_error_for_spec(["--db", "my project.db"]).should be_nil
+  end
+
+  it "rejects empty paths and resolves home-relative paths with spaces" do
+    %w[--db --ca-dir].each do |option|
+      expect_raises(Gori::Error, "#{option} needs a path") do
+        Gori::CLI.tui_path_option_for_spec(option, "")
+      end
+      Gori::CLI.tui_path_option_for_spec(option, "~/path with spaces")
+        .should eq(File.join(Path.home.to_s, "path with spaces"))
+      Gori::CLI.tui_path_option_for_spec(option, "./project link/../settings.db")
+        .should eq("./project link/../settings.db")
+    end
   end
 end
 

@@ -263,8 +263,11 @@ module Gori
           port = parsed
           port_flag = parsed
         end
-        p.on("--db=PATH", "SQLite database path (opens it directly, skipping the project picker)") { |v| db_path = v; db_explicit = true }
-        p.on("--ca-dir=PATH", "Directory for the root CA") { |v| ca_dir = v }
+        p.on("--db=PATH", "SQLite database path (opens it directly, skipping the project picker)") do |v|
+          db_path = tui_path_option("--db", v)
+          db_explicit = true
+        end
+        p.on("--ca-dir=PATH", "Directory for the root CA") { |v| ca_dir = tui_path_option("--ca-dir", v) }
         p.on("--insecure-upstream", "Do not verify upstream TLS certificates") { insecure = true }
         p.on("-h", "--help", "Show this help") { puts p; exit 0 }
         p.on("-v", "--version", "Show version") { puts "gori #{VERSION}"; exit 0 }
@@ -295,6 +298,14 @@ module Gori
       # is about to wipe — hand it to the TUI so it reaches the operator on the picker.
       App.new(config).run_tui(open_db_path: db_explicit ? db_path : nil,
         settings_warning: Settings.load_warning)
+    end
+
+    private def self.tui_path_option(option : String, value : String) : String
+      raise Error.new("#{option} needs a path") if value.empty?
+      if value == "~" || value.starts_with?("~/") || (Path[value].windows? && value.starts_with?("~\\"))
+        return File.expand_path(value, home: true)
+      end
+      value
     end
 
     private def self.tui_argument_error(parser : OptionParser, args : Array(String)) : String?
