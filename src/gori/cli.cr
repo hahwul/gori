@@ -239,8 +239,7 @@ module Gori
     end
 
     # Runs the TUI.
-    private def self.run_tui(args : Array(String), *,
-                             on_arg_error : Proc(String, NoReturn) = ->(message : String) { abort(message) }) : Nil
+    private def self.run_tui(args : Array(String)) : Nil
       Settings.load # persisted bind/upstream are the defaults; CLI flags override below
       listen = Settings.bind_host
       port = Settings.bind_port
@@ -260,7 +259,7 @@ module Gori
         p.on("-lHOST", "--listen=HOST", "Listen address (default #{Settings.bind_host})") { |v| listen = v; listen_flag = v }
         p.on("-pPORT", "--port=PORT", "Listen port (default #{Settings.bind_port})") do |v|
           parsed = v.to_i?
-          on_arg_error.call("gori: invalid --port '#{v}' (expected 0-65535)") unless parsed && 0 <= parsed <= 65535
+          abort "gori: invalid --port '#{v}' (expected 0-65535)" unless parsed && 0 <= parsed <= 65535
           port = parsed
           port_flag = parsed
         end
@@ -270,13 +269,11 @@ module Gori
         p.on("-h", "--help", "Show this help") { puts p; exit 0 }
         p.on("-v", "--version", "Show version") { puts "gori #{VERSION}"; exit 0 }
         p.on("-V", "Show version") { puts "gori #{VERSION}"; exit 0 }
-        p.invalid_option { |flag| on_arg_error.call(CLI.unknown_option_message("gori tui", flag, p)) }
-        p.missing_option { |flag| on_arg_error.call("missing value for #{flag}") }
+        p.invalid_option { |flag| abort CLI.unknown_option_message("gori tui", flag, p) }
+        p.missing_option { |flag| abort "missing value for #{flag}" }
       end
-      rest = stray_args(parser, args)
-      unless rest.empty?
-        on_arg_error.call("gori tui: unexpected argument(s): #{rest.map(&.inspect).join(", ")}\n" \
-                          "Use --db PATH to open a database, or run 'gori tui --help' for options.")
+      if error = tui_argument_error(parser, args)
+        abort error
       end
 
       Paths.ensure_dirs
@@ -298,6 +295,13 @@ module Gori
       # is about to wipe — hand it to the TUI so it reaches the operator on the picker.
       App.new(config).run_tui(open_db_path: db_explicit ? db_path : nil,
         settings_warning: Settings.load_warning)
+    end
+
+    private def self.tui_argument_error(parser : OptionParser, args : Array(String)) : String?
+      rest = stray_args(parser, args)
+      return nil if rest.empty?
+      "gori tui: unexpected argument(s): #{rest.map(&.inspect).join(", ")}\n" \
+      "Use --db PATH to open a database, or run 'gori tui --help' for options."
     end
 
     # `gori settings` prints the path to the persisted settings file (settings.json
