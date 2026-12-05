@@ -63,6 +63,8 @@ module Gori::Proxy::WS
       Eof
       # The read raised: a transport reset, a broken pipe, an unreadable socket.
       Reset
+      # The source's frame could not be written to the destination leg.
+      WriteFailed
     end
 
     # One direction's outcome, tagged with WHICH direction it was — `run` needs the pairing
@@ -319,16 +321,17 @@ module Gori::Proxy::WS
     #
     # A gate's destination is the OTHER direction's source: `out`'s destination is the
     # upstream leg, which the `in` pump reads, and `in`'s is the client, which `out` reads.
-    # So a direction's destination is known unreachable exactly when the OPPOSITE direction
-    # ended without a CLOSE frame — a peer that sent one is closing on purpose and is still
-    # reading, which is why the CLOSE path (`Relay::CLOSE_TIMEOUT`'s decision window) keeps
-    # forwarding and keeps writing its `ws_messages` row.
+    # A failed write names the destination directly. Otherwise an abnormal end belongs to
+    # the source, which is the other direction's destination. A peer that sent CLOSE may
+    # still be reading during the reply window.
     private def self.destination_dead?(observed : Array(DirectionEnd), direction : String) : Bool
       other = direction == "out" ? "in" : "out"
-      observed.any? { |e| e.direction == other && !e.clean? }
+      observed.any? do |e|
+        e.ending.write_failed? ? e.direction == direction : e.direction == other && !e.clean?
+      end
     end
 
-    # A peer that RESET the socket, said on the flow's own `ws_messages` stream — the seam
+    # A transport reset or failed write, on the flow's own `ws_messages` stream — the seam
     # `AssemblingPump#warn_teardown_loss` and the `Sec-WebSocket-Extensions` advisory already
     # use, so it travels to History's WS pane, `gori run show`, MCP `get_flow` and an export
     # rather than to a `gori.log` only an operator who knew to tail it ever reads.
@@ -338,8 +341,7 @@ module Gori::Proxy::WS
     # looking at a `101 / complete / empty transcript` flow is asking exactly whether the peer
     # hung up normally or something killed the socket, and nothing on disk could answer.
     #
-    # Only the RESET earns a row, and the sentence says so, so its ABSENCE is readable rather
-    # than ambiguous. A WebSocket that ends on a FIN with no CLOSE frame is the ordinary way
+    # A WebSocket that ends on a FIN with no CLOSE frame is the ordinary way
     # one dies in the field — a closed tab, a dropped network, a restarted origin — and
     # annotating those would put a `[gori]` row on a large fraction of every capture to say
     # "nothing unusual happened", which is exactly how the anomalous row stops being noticed.
@@ -356,8 +358,8 @@ module Gori::Proxy::WS
         record_teardown_note(sink, flow_id, "gori closed this socket: an injected frame could not " \
                                             "finish writing #{Live.side(leg.direction)}")
       end
-      reset = observed.find { |e| e.ending.reset? && !e.echo } || return
-      record_teardown_note(sink, flow_id, teardown_sentence(reset))
+      failure = observed.find { |e| (e.ending.reset? || e.ending.write_failed?) && !e.echo } || return
+      record_teardown_note(sink, flow_id, teardown_sentence(failure))
     end
 
     private def self.record_teardown_note(sink : FlowSink, flow_id : Int64, note : String) : Nil
@@ -371,6 +373,10 @@ module Gori::Proxy::WS
     # `out` reads the client and `in` reads the server, so the peer named here is the one
     # whose bytes stopped arriving.
     private def self.teardown_sentence(e : DirectionEnd) : String
+      if e.ending.write_failed?
+        destination = e.direction == "out" ? "the server" : "the client"
+        return "writing a WebSocket frame to #{destination} failed and the relay closed the connection"
+      end
       peer = e.direction == "out" ? "the client" : "the server"
       "#{peer} ended this WebSocket with a transport-level RESET and no CLOSE frame — " \
       "something killed the socket rather than closing it (RFC 6455 §7.1.1). A peer that " \
@@ -520,6 +526,8 @@ module Gori::Proxy::WS
         end
       end
       ending
+    rescue Leg::WriteFailure
+      Ending::WriteFailed
     rescue
       Ending::Reset # the read RAISED: a transport reset, not the peer's FIN
     ensure
@@ -706,6 +714,8 @@ module Gori::Proxy::WS
           end
         end
         ending
+      rescue Leg::WriteFailure
+        Ending::WriteFailed
       rescue
         Ending::Reset # the read RAISED: a transport reset, not the peer's FIN
       ensure
@@ -1386,9 +1396,9 @@ module Gori::Proxy::WS
       # header and its body. An injector sees it busy and waits (bounded) instead.
       forwarded = dst.hold do |io|
         ok = begin
-          io.write(h.bytes)
-          streamed = WS.stream_payload(src, io, h.len, scratch)
-          io.flush
+          Leg.relay_write { io.write(h.bytes) }
+          streamed = WS.stream_payload(src, h.len, scratch) { |chunk| Leg.relay_write { io.write(chunk) } }
+          Leg.relay_write { io.flush }
           streamed
         rescue ex
           dst.close

@@ -19,6 +19,9 @@ module Gori::Proxy::WS
   # single-threaded scheduler `@busy` is exact: it is set and cleared under the lock with no
   # yield between taking the lock and setting it, so "not busy" means `lock` will not block.
   class Leg
+    class WriteFailure < IO::Error
+    end
+
     getter direction : String
     getter? mid_message = false
     getter? closed = false
@@ -42,7 +45,22 @@ module Gori::Proxy::WS
     # message state alone. A CLOSE always goes out as a write of its own (both pumps forward
     # it alone, and an inject is one frame), so its first header byte is enough to see it.
     def write(bytes : Bytes, fin : Bool? = nil) : Nil
-      hold { |io| emit(io, bytes, fin) }
+      hold do |io|
+        Leg.relay_write { emit(io, bytes, fin) }
+      rescue ex : WriteFailure
+        # An incomplete frame could already be on the wire. Refuse injects before
+        # releasing the lock, even if the pump has yet to report its ending.
+        close
+        raise ex
+      end
+    end
+
+    # Tag writes on the relay path so a pump can distinguish a failed destination
+    # from a reset while reading its source. Injection handles its own timeout.
+    def self.relay_write(& : -> Nil) : Nil
+      yield
+    rescue ex : IO::Error | OpenSSL::SSL::Error
+      raise WriteFailure.new(ex.message, cause: ex)
     end
 
     # Run `block` with this socket held: for a write that is more than one `write` call

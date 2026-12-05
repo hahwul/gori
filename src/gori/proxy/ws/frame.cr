@@ -481,12 +481,16 @@ module Gori::Proxy::WS
   # than MAX_FRAME byte-exact (P7) instead of aborting the tunnel. Returns false if
   # the peer died mid-payload (truncated frame). `scratch` is a reused copy buffer.
   def self.stream_payload(src : IO, dst : IO, len : UInt64, scratch : Bytes) : Bool
+    stream_payload(src, len, scratch) { |chunk| dst.write(chunk) }
+  end
+
+  def self.stream_payload(src : IO, len : UInt64, scratch : Bytes, & : Bytes -> Nil) : Bool
     left = len
     while left > 0
       want = left < scratch.size ? left.to_i : scratch.size
       read = src.read(scratch[0, want])
       return false if read == 0 # truncated mid-payload
-      dst.write(scratch[0, read])
+      yield scratch[0, read]
       left -= read
     end
     true
