@@ -78,12 +78,13 @@ end
 
 # Everything an h2c client sends before it expects an answer: preface, SETTINGS, one HEADERS
 # carrying a complete request.
-private def send_h2c_request(client : IO, authority : String, path : String = "/") : Nil
+private def send_h2c_request(client : IO, authority : String, path : String = "/", method : String = "GET") : Nil
   client.write(Frame::PREFACE)
   client.write(Frame::Header.new(Frame::Type::Settings.value, 0_u8, 0_u32, Bytes.empty).to_bytes)
-  req = HPACK::Encoder.new.encode([
-    {":method", "GET"}, {":path", path}, {":scheme", "http"}, {":authority", authority},
-  ])
+  fields = [{":method", method}]
+  fields.concat([{":path", path}, {":scheme", "http"}]) unless method == "CONNECT"
+  fields << {":authority", authority}
+  req = HPACK::Encoder.new.encode(fields)
   client.write(Frame::Header.new(Frame::Type::Headers.value,
     Frame::END_HEADERS | Frame::END_STREAM, 1_u32, req).to_bytes)
   client.flush
@@ -148,6 +149,21 @@ describe "h2c prior knowledge on a listener (#737)" do
         sink.requests.first.http_version.should eq("HTTP/2")
         sink.requests.first.target.should eq("/")
         sink.responses.first.status.should eq(200)
+      end
+    end
+
+    it "captures ordinary CONNECT with the cleartext transport scheme" do
+      origin_port = start_h2c_origin("connect-ok")
+      with_reverse_h2c({"http", "127.0.0.1", origin_port}) do |proxy, sink|
+        TCPSocket.open("127.0.0.1", proxy.port) do |client|
+          client.read_timeout = 5.seconds
+          send_h2c_request(client, "declared.test:80", method: "CONNECT")
+          read_h2c_response(client).should eq({true, "connect-ok"})
+        end
+
+        await_capture(sink)
+        sink.requests.first.method.should eq("CONNECT")
+        sink.requests.first.scheme.should eq("http")
       end
     end
 
