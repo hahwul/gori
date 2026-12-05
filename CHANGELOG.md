@@ -23,6 +23,7 @@
 - `gori run capture` stops as on SIGTERM, removing its status and ready files, when its STDOUT reader goes away (exit `141`) and, with the new `--parent-pid` or `--exit-on-stdin-close`, when the host that started it is gone (exit `4`); a capture stopped with a full STDOUT now exits (#2045)
 - `gori run` preserves option values that look like query terms or flags such as `--` and `--config`, including after bundled short options, keeps arguments after a standalone `--` positional, and respects version flag boundaries (#2049, #2050, #2062, #2064)
 - `gori tui` rejects unexpected positional arguments and preserves option values that look like global flags (#2076)
+- `gori tui` rejects empty `--db` and `--ca-dir` values and resolves quoted `~/` paths for both options (#2079)
 - `gori run notes --json` returns JSON errors for conflicting inputs, missing text or delete confirmation, and concurrent note deletion (#2052)
 - `gori mcp` preserves option values that look like global flags and reports empty, repeated, or unexpected arguments before starting or writing an install configuration. Quoted `~/` database paths work in direct launches as well as install configurations (#2070)
 - Project archive export preserves the requested filename and refuses duplicate output options. Import can report success after the validated source archive is moved (#2067)
