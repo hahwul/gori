@@ -1418,13 +1418,13 @@ module Gori::Proxy
         # A 101 Switching Protocols turns the connection into a bidirectional tunnel of the
         # upgraded protocol — it is NOT more HTTP. Ownership of the upstream transfers to the
         # relay/tunnel (which cross-closes on teardown); detach it from the reuse slot so
-        # `run`'s ensure won't also touch it. A WebSocket upgrade gets the frame-aware relay
+        # `run`'s ensure won't also close it. Keep the raw socket registered for listener
+        # shutdown until the relay returns. A WebSocket upgrade gets the frame-aware relay
         # (captures messages, P6/P7); any OTHER upgrade (h2c, or a proprietary protocol) gets
         # a blind byte tunnel. Either way we must NOT fall through to keep-alive/reuse:
         # parsing the post-upgrade bytes as the next HTTP response (upstream) or request
         # (client) would desync both directions and corrupt the tunnel.
         @upstream = nil
-        @client_socket.try(&.gori_proxy_upstream = nil)
         @up_host = nil
         @up_port = 0
         # Entering a long-lived bidirectional tunnel: relax both legs' timeouts so an idle
@@ -1456,6 +1456,7 @@ module Gori::Proxy
             record_opaque_upgrade(flow_id, resp, req, host, sent_req.target, moved)
           end
         ensure
+          @client_socket.try(&.gori_proxy_upstream = nil)
           # A 101 is printed/countable only when its tunnel ends. The sink waits for the frame
           # writes queued above first, so this follows the complete captured transcript.
           @sink.on_tunnel_complete(flow_id)

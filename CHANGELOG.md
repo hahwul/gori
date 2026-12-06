@@ -32,7 +32,7 @@
 - WebSocket History identifies the destination of a failed write, and the relay blocks further injection on that leg (#2090)
 - History marks HTTP/2 streams excluded by a peer's GOAWAY while the connection drains eligible streams (#2092)
 - Blind TCP tunnels let replies through after a peer shuts down writes and close both sides when the remaining direction stalls (#2092)
-- Stopping capture clears held HTTP/1.1 exchanges, closes their upstream connections, and releases tunnels that are still draining. Requests already buffered for the next exchange stay unsent (#2093)
+- Stopping capture clears held HTTP/1.1 exchanges and WebSocket messages and closes their upstream connections, even during a tunnel drain or WebSocket closing handshake. Buffered HTTP/1.1 requests stay unsent (#2093)
 - `gori run project scope sync` leaves a section the document leaves out as it is, and a scope generation in `scope --format json` and `scope sync` lets a host wait for a capture's `applied_generation` (ready file, `.capture.status`) instead of sleeping (#2044)
 - `gori run` refuses duplicate `--project` and `--db` options regardless of flag order and preserves other option values that look like a target flag (#2048)
 - History: an IPv4 host scope rule finds every spelling of its address in the History lens, as the live gate already did (#2044)

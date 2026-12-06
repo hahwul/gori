@@ -206,51 +206,35 @@ module Gori::Proxy::WS
       # the upstream leg.
       out_gate = ws_gate(interceptor, out_leg, flow_id, sink, ctx, "out", mask: true)
       in_gate = ws_gate(interceptor, in_leg, flow_id, sink, ctx, "in", mask: false)
+      socket = SocketTuning.underlying_socket(client).as?(TCPSocket)
+      stop = socket.try(&.gori_proxy_stop_signal) || Channel(Nil).new
       # Built HERE and not inside the pump fiber, for the same reason `settle` is called from
       # this method: what a pump is WITHHOLDING can only reach the peer while the sockets are
       # still open, and on a gated socket the pump's own `ensure` is reached only AFTER the
       # two `close` calls below. See `AssemblingPump#flush_at_teardown`.
-      out_pump = assembling_pump(client, out_leg, "out", flow_id, sink, out_rw, ctx, out_gate, mask: true)
-      in_pump = assembling_pump(upstream, in_leg, "in", flow_id, sink, in_rw, ctx, in_gate, mask: false)
+      out_pump = assembling_pump(client, out_leg, "out", flow_id, sink, out_rw, ctx, out_gate, stop, mask: true)
+      in_pump = assembling_pump(upstream, in_leg, "in", flow_id, sink, in_rw, ctx, in_gate, stop, mask: false)
 
       done = Channel(DirectionEnd).new(2) # each pump's payload: HOW that direction ended
       # client→server: RFC 6455 §5.3 requires every such frame to be masked, so a re-emitted
       # one carries a fresh key of gori's.
       spawn do
-        e = run_direction(client, out_leg, "out", flow_id, sink, out_pump, out_gate)
+        e = run_direction(client, out_leg, "out", flow_id, sink, out_pump, out_gate, stop)
         done.send(DirectionEnd.new("out", e, echo: out_leg.killed? || in_leg.killed?))
       end
       spawn do
-        e = run_direction(upstream, in_leg, "in", flow_id, sink, in_pump, in_gate)
+        e = run_direction(upstream, in_leg, "in", flow_id, sink, in_pump, in_gate, stop)
         done.send(DirectionEnd.new("in", e, echo: out_leg.killed? || in_leg.killed?))
       end
 
-      # The first direction to end tells us how to tear down:
-      #   - abnormal end (EOF / reset / truncated frame): the peer is gone — close both
-      #     sockets NOW so the other pump's blocked read unblocks (raises → rescued → sends
-      #     done). Without this a half-open peer pins the surviving pump fiber + socket
-      #     forever.
-      #   - clean end (it just forwarded a CLOSE frame): that's only HALF the RFC 6455
-      #     closing handshake — the peer's REPLYING close frame is very likely still in
-      #     flight on the OTHER direction. Closing immediately here is exactly the race that
-      #     used to drop it (the local "forward, then break" is near-instant; the peer's
-      #     reply needs a real round trip). Give the other pump a bounded window
-      #     (CLOSE_TIMEOUT) to relay that reply before tearing down.
-      first = done.receive
-      # Only the endings observed BEFORE the two `close` calls below are the PEERS'. The one
-      # reaped afterwards is gori's own teardown unblocking a parked read, and attributing
-      # that to a peer would be the diagnostic inventing traffic facts.
-      observed = [first]
-      second_pending = true
-      if first.clean?
-        select
-        when second = done.receive
-          second_pending = false # other side finished within the window (reply relayed, or its own end)
-          observed << second
-        when timeout(CLOSE_TIMEOUT)
-          # peer never replied — give up waiting; the pump below is reaped after closing.
-          warn_close_deadline(out_gate, in_gate)
-        end
+      observed = observe_peer_endings(done, stop, out_gate, in_gate)
+      # Refuse new injection while the connection tears down. On capture stop the listener
+      # has shut down both raw legs, so close them here to wake both pumps even on Windows.
+      out_leg.close
+      in_leg.close
+      if stop.closed?
+        close_and_reap(client, upstream, done, 2 - observed.size)
+        return
       end
       # Every write below happens BEFORE the two `close` calls, and this tunnel's socket
       # timeouts were cleared on the way in (`SocketTuning.relax` in ClientConn) so an idle
@@ -272,12 +256,6 @@ module Gori::Proxy::WS
       # never sees it, so the writes below must not queue on its leg without a bound either.
       out_leg.teardown!
       in_leg.teardown!
-      # No inject starts from here on. `Live.unregister` closes the legs too, but only after the
-      # yields below, and an inject in that window wrote into a peer already gone and was
-      # acked, or failed past its start and kept its budget slot. The teardown writes go
-      # through `Leg#hold`, which `close` does not gate.
-      out_leg.close
-      in_leg.close
       # Resolve both hold queues BEFORE the sockets go. `MessageGate#close` runs from the
       # pump's `ensure`, which is only reached because the two lines below unblocked its
       # read — so a message released there is written to a socket that is already gone. This
@@ -294,15 +272,48 @@ module Gori::Proxy::WS
       out_pump.try(&.flush_at_teardown)
       in_pump.try(&.flush_at_teardown)
       record_teardown(sink, flow_id, observed, {out_leg, in_leg}.find(&.killed?))
-      client.close rescue nil
-      upstream.close rescue nil
-      # Every path above consumes exactly one of the two `done` sends before this point
-      # except the "still waiting" case, so reap the outstanding one now (closing the
-      # sockets just unblocked its pending read) — `run` must never return with a pump
-      # fiber still alive.
-      done.receive if second_pending
+      close_and_reap(client, upstream, done, 2 - observed.size)
     ensure
       live.try { |e| Live.unregister(e) }
+    end
+
+    private def self.close_and_reap(client : IO, upstream : IO, done : Channel(DirectionEnd), outstanding : Int32) : Nil
+      client.close rescue nil
+      upstream.close rescue nil
+      outstanding.times { done.receive }
+    end
+
+    private def self.observe_peer_endings(done : Channel(DirectionEnd), stop : Channel(Nil),
+                                          out_gate : MessageGate?, in_gate : MessageGate?) : Array(DirectionEnd)
+      # The first direction to end tells us how to tear down:
+      #   - abnormal end (EOF / reset / truncated frame): the peer is gone — close both
+      #     sockets NOW so the other pump's blocked read unblocks (raises → rescued → sends
+      #     done). Without this a half-open peer pins the surviving pump fiber + socket
+      #     forever.
+      #   - clean end (it just forwarded a CLOSE frame): that's only HALF the RFC 6455
+      #     closing handshake — the peer's REPLYING close frame is very likely still in
+      #     flight on the OTHER direction. Closing immediately here is exactly the race that
+      #     used to drop it (the local "forward, then break" is near-instant; the peer's
+      #     reply needs a real round trip). Give the other pump a bounded window
+      #     (CLOSE_TIMEOUT) to relay that reply before tearing down.
+      first = select
+      when ending = done.receive
+        ending
+      when stop.receive?
+        return [] of DirectionEnd
+      end
+      observed = [first]
+      if first.clean?
+        select
+        when second = done.receive
+          observed << second
+        when stop.receive?
+        when timeout(CLOSE_TIMEOUT)
+          # peer never replied — give up waiting; the pump below is reaped after closing.
+          warn_close_deadline(out_gate, in_gate) unless stop.closed?
+        end
+      end
+      observed
     end
 
     # The handshake's advisory as a `ws_messages` row, ahead of any frame. What it reports is
@@ -420,15 +431,15 @@ module Gori::Proxy::WS
     # and it carries no state across frames, so it needs no object.
     private def self.assembling_pump(src : IO, dst : Leg, direction : String, flow_id : Int64,
                                      sink : FlowSink, rewriter : HeadRewriter?, ctx : Context,
-                                     gate : MessageGate?, mask : Bool) : AssemblingPump?
+                                     gate : MessageGate?, stop : Channel(Nil), mask : Bool) : AssemblingPump?
       return nil unless rewriter || gate
-      AssemblingPump.new(src, dst, direction, flow_id, sink, rewriter, ctx, gate, mask)
+      AssemblingPump.new(src, dst, direction, flow_id, sink, rewriter, ctx, gate, stop, mask)
     end
 
     # One direction's loop, on whichever pump `assembling_pump` chose.
     private def self.run_direction(src : IO, dst : Leg, direction : String, flow_id : Int64,
                                    sink : FlowSink, assembling : AssemblingPump?,
-                                   gate : MessageGate?) : Ending
+                                   gate : MessageGate?, stop : Channel(Nil)) : Ending
       return pump(src, dst, direction, flow_id, sink) unless assembling
       # The direction ended (cleanly or not). Hand every still-held message back to the
       # Interceptor so no ghost queue row survives the socket and no wait fiber leaks —
@@ -441,10 +452,10 @@ module Gori::Proxy::WS
       ending = begin
         assembling.run
       rescue ex
-        gate.try(&.close(settle_first: false))
+        gate.try(&.close(settle_first: false, capture_stopped: stop.closed?))
         raise ex
       end
-      gate.try(&.close)
+      gate.try(&.close(capture_stopped: stop.closed?))
       ending
     end
 
@@ -684,7 +695,7 @@ module Gori::Proxy::WS
 
       def initialize(@src : IO, @dst : Leg, @direction : String, @flow_id : Int64,
                      @sink : FlowSink, @rewriter : HeadRewriter?, @ctx : Context,
-                     @gate : MessageGate?, @mask : Bool)
+                     @gate : MessageGate?, @stop : Channel(Nil), @mask : Bool)
         @scratch = Bytes.new(STREAM_CHUNK)
       end
 
@@ -739,7 +750,7 @@ module Gori::Proxy::WS
         # would have put it out has run, and `@torn_down` has disabled the `ensure`'s — so the
         # direction ends here instead, leaving the bytes on the peer's socket rather than
         # swallowing them into a buffer nobody will flush.
-        return Step::Stop if @torn_down
+        return Step::Stop if @torn_down || @stop.closed?
         @in_frame = true
         unless h.data?
           return Step::Stop unless forward_control(h)
@@ -811,6 +822,10 @@ module Gori::Proxy::WS
         # write, so after a raise there is nothing left to count.
         owed_controls = @parked.size
         owed_bytes = @passthrough ? 0 : @buffer.size
+        if @stop.closed?
+          warn_teardown_loss(owed_controls, owed_bytes)
+          return
+        end
         begin
           bypass("the socket is closing") { flush_withheld }
         rescue

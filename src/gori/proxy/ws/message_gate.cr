@@ -323,16 +323,22 @@ module Gori::Proxy::WS
     # queued behind it.
     # `settle_first: false` is the raising path: the yield loop must not run while an
     # exception unwinds (see `Relay.run_direction`).
-    def close(settle_first : Bool = true) : Nil
-      settle("the socket closed with the message still held") if settle_first
+    # An explicit capture stop cancels the queue instead of delivering it at teardown.
+    def close(settle_first : Bool = true, capture_stopped : Bool = false) : Nil
+      settle("the socket closed with the message still held") if settle_first && !capture_stopped
       slots = @mutex.synchronize do
-        fail_open_locked("the socket closed with the message still held")
+        fail_open_locked("the socket closed with the message still held") unless capture_stopped
         q = @queue
         @queue = [] of Slot
         @queued_cost = 0_i64
         @held_items = 0
         @closed = true
         q
+      end
+      if capture_stopped
+        slots.each { |s| s.item.try { |it| @interceptor.drop(it.id) } }
+        note("capture stopped and discarded #{slots.size} queued message(s)") unless slots.empty?
+        return
       end
       @stranded += slots.count(&.item)
       slots.each { |s| s.item.try { |it| @interceptor.forward(it.id) } }
