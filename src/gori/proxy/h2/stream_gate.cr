@@ -1278,7 +1278,7 @@ module Gori::Proxy::H2
     # a frame: these bytes never went on the wire.
     private def project(block : HeadRewrite::Block) : Nil
       last = block.frames.size - 1
-      block.frames.each_with_index { |f, i| @assembler.feed(@direction, projected(f), i == last ? block.pre : nil) }
+      block.frames.each_with_index { |f, i| @assembler.feed(@direction, projected(f), i == last ? block.pre : nil, relayed: false) }
     end
 
     # The frame as the PROJECTION should see it. In the RESPONSE direction END_STREAM is

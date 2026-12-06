@@ -12,12 +12,15 @@ private ORIGIN_PORT = 443
 
 private class FrameLogSink < Gori::Proxy::FlowSink
   getter frames = [] of {String, UInt8, Bytes}
+  getter responses = Channel(Gori::Store::CapturedResponse).new(4)
+  @flow_id = 0_i64
 
   def on_request(req : Gori::Store::CapturedRequest) : Int64
-    1_i64
+    @flow_id += 1
   end
 
   def on_response(resp : Gori::Store::CapturedResponse) : Nil
+    @responses.send(resp)
   end
 
   def on_ws_message(flow_id : Int64, direction : String, opcode : Int32, payload : Bytes,
@@ -108,6 +111,61 @@ end
 describe Gori::Proxy::H2::Relay do
   {false, true}.each do |gated|
     describe gated ? "with an interceptor (gated pump)" : "without an interceptor (plain pump)" do
+      it "records the request the origin excluded while its earlier stream drains" do
+        with_store do |store|
+          browser, client_side = stream_pair
+          origin, upstream_side = stream_pair
+          browser.read_timeout = origin.read_timeout = 5.seconds
+          sink = FrameLogSink.new
+          ic = gated ? Gori::Interceptor.new(Gori::Scope.load(store)) : nil
+          done = Channel(Nil).new(1)
+          spawn do
+            Gori::Proxy::H2::Relay.run(client_side, upstream_side, ORIGIN_HOST, ORIGIN_PORT, sink, interceptor: ic)
+            done.send(nil)
+          end
+
+          browser.write(Frame::PREFACE)
+          browser.flush
+          origin.read_fully(Bytes.new(Frame::PREFACE.size))
+          enc = Gori::Proxy::H2::HPACK::Encoder.new
+          [1_u32, 3_u32].each do |id|
+            headers = enc.encode([{":method", "GET"}, {":scheme", "https"}, {":authority", ORIGIN_HOST}, {":path", "/#{id}"}])
+            request = Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS | Frame::END_STREAM, id, headers).to_bytes
+            browser.write(request)
+            browser.flush
+            read_frame_bytes(origin).should eq(request)
+          end
+
+          goaway = Frame::Header.new(Frame::Type::Goaway.value, 0_u8, 0_u32, Bytes[0, 0, 0, 1, 0, 0, 0, 0]).to_bytes
+          origin.write(goaway)
+          origin.flush
+          read_frame_bytes(browser).should eq(goaway)
+          excluded = receive_within(sink.responses, 3, "the excluded stream to be recorded")
+          excluded.flow_id.should eq(2_i64)
+          excluded.state.should eq(Gori::Store::FlowState::Aborted)
+          excluded.error.not_nil!.should contain("origin's GOAWAY")
+
+          response = Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS | Frame::END_STREAM, 1_u32, Bytes[0x88]).to_bytes
+          origin.write(response)
+          origin.flush
+          read_frame_bytes(browser).should eq(response)
+          earlier = receive_within(sink.responses, 3, "the earlier stream to finish")
+          earlier.flow_id.should eq(1_i64)
+          earlier.state.should eq(Gori::Store::FlowState::Complete)
+          browser.close
+          origin.close
+          receive_within(done, 5, "the relay to end")
+          select
+          when sink.responses.receive
+            fail "a GOAWAY stream was recorded again at connection close"
+          else
+          end
+        ensure
+          browser.try(&.close)
+          origin.try(&.close)
+        end
+      end
+
       it "withholds the extended CONNECT offer from every origin SETTINGS frame when the switch is on" do
         ex = relay_exchange(strip: true, gated: gated)
         ex.client_saw[0].should eq(settings_bytes(entries({0x1_u16, 4096_u32}, {0x4_u16, 1_048_576_u32})))
