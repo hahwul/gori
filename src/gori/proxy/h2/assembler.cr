@@ -175,6 +175,8 @@ module Gori::Proxy::H2
       # from the connection's own open time — the same mistake `started_at` above avoids.
       getter created_at : Int64 = (Time.utc - Time::UNIX_EPOCH).total_microseconds.to_i64
       property resp_first_at : Time::Instant? = nil
+      # Some gates project a held, refused or stubbed request without sending its head.
+      property? request_relayed = false
       # The stream whose PUSH_PROMISE invented this request, when the client never sent it.
       # A pushed flow was indistinguishable in History / QL / the Sitemap from one the client
       # made — the origin authoring rows in an operator's evidence — so the projection says so
@@ -258,6 +260,9 @@ module Gori::Proxy::H2
       # Extended CONNECT streams currently being read, against `WsCapture::MAX_STREAMS`.
       @ws_captures = 0
     end
+
+    @origin_last_stream : UInt32? = nil
+    @client_last_stream : UInt32? = nil
 
     # Decode one COMPLETE header block with this connection's per-direction decoder,
     # advancing it exactly once. Only the rewrite path calls this — see `HeadBlock` for
@@ -430,17 +435,55 @@ module Gori::Proxy::H2
 
     # Feed one frame. `direction` is "out" (client→server) or "in". `pre` is set only by a
     # caller that already decoded this frame's header block (see `HeadBlock`).
-    def feed(direction : String, frame : Frame::Header, pre : HeadBlock? = nil) : Nil
-      return if frame.stream_id == 0 # connection-level (SETTINGS/PING/...) — not a stream
+    def feed(direction : String, frame : Frame::Header, pre : HeadBlock? = nil, *, relayed : Bool = true) : Nil
+      if frame.stream_id == 0
+        if frame.frame_type == Frame::Type::Goaway && frame.payload.size >= 8
+          last_id = IO::ByteFormat::BigEndian.decode(UInt32, frame.payload) & 0x7fffffff_u32
+          @mutex.synchronize { record_goaway(direction == "in", last_id) }
+        end
+        return
+      end
       @mutex.synchronize do
         fresh = !@streams.has_key?(frame.stream_id)
-        feed_locked(direction, frame, pre)
+        feed_locked(direction, frame, pre, relayed)
       rescue Gori::Error | IndexError | OverflowError
         # malformed/hostile HPACK or framing (bad pad length, overflowing integer,
         # oversized/truncated block): skip the decoded projection. The raw frame log
         # is the truth (P7) and the live relay already forwarded the bytes.
         abandon_head(direction == "out", frame.stream_id) if fresh
       end
+    end
+
+    # GOAWAY names the last stream the sender may have processed (RFC 9113 §6.8).
+    # The origin limits client-initiated odd ids; the client limits server-pushed even ids.
+    # Both pumps keep relaying frames so eligible streams can finish and raw capture stays exact.
+    private def record_goaway(origin : Bool, last_id : UInt32) : Nil
+      if origin
+        return if (prior = @origin_last_stream) && prior <= last_id
+        @origin_last_stream = last_id
+      else
+        return if (prior = @client_last_stream) && prior <= last_id
+        @client_last_stream = last_id
+      end
+      @streams.keys.each do |id|
+        retire_excluded_stream(id, @streams[id]) if id.odd? == origin
+      end
+    end
+
+    private def last_stream_for(id : UInt32) : UInt32?
+      id.odd? ? @origin_last_stream : @client_last_stream
+    end
+
+    private def retire_excluded_stream(id : UInt32, stream : Stream) : Bool
+      last_id = last_stream_for(id)
+      # The opposite pump can see GOAWAY before this pump projects the request's head.
+      # Leave that entry in place so the completed head can still be captured and retired.
+      return false unless last_id && id > last_id && stream.request_relayed?
+      @streams.delete(id)
+      note_closed(id)
+      peer = id.odd? ? "origin" : "client"
+      finalize_stream(id, stream, "the #{peer}'s GOAWAY excluded this stream (last stream ID #{last_id})")
+      true
     end
 
     # A HEADERS that opened `stream_id` failed to frame or decode, so the entry it allocated
@@ -455,7 +498,7 @@ module Gori::Proxy::H2
       note_closed(stream_id) if request
     end
 
-    private def feed_locked(direction : String, frame : Frame::Header, pre : HeadBlock?) : Nil
+    private def feed_locked(direction : String, frame : Frame::Header, pre : HeadBlock?, relayed : Bool) : Nil
       request = direction == "out"
       # An untracked block (`skip_block`) ends at its END_HEADERS CONTINUATION; any other frame
       # on its stream abandons it. A frame on another stream leaves it: a stub's synthetic answer
@@ -468,7 +511,7 @@ module Gori::Proxy::H2
       # frame.stream_id's slot, so handle it before the lookup below — otherwise it would
       # allocate an unused Stream for the associated id.
       if frame.frame_type == Frame::Type::PushPromise
-        handle_push_promise(direction, frame, request ? @req_decoder : @resp_decoder, pre)
+        handle_push_promise(direction, frame, request ? @req_decoder : @resp_decoder, pre, relayed)
         return
       end
 
@@ -479,7 +522,8 @@ module Gori::Proxy::H2
         # tracking slot, or a cheap flood of them exhausts MAX_LIVE_STREAMS and blinds capture
         # for the rest of the connection (#412). The raw frame log stays the truth (P7).
         return unless frame.frame_type == Frame::Type::Headers
-        if @closed.includes?(frame.stream_id) || @streams.size >= MAX_LIVE_STREAMS
+        last_id = request ? nil : last_stream_for(frame.stream_id)
+        if @closed.includes?(frame.stream_id) || @streams.size >= MAX_LIVE_STREAMS || (last_id && frame.stream_id > last_id)
           # A late head (a stream id is never reused, RFC 9113 §5.1.1) or one past the cap
           # projects nothing. A REQUEST past the cap is written off, so the origin's answer
           # cannot open an entry nothing would ever emit; only the client picks those ids.
@@ -517,7 +561,7 @@ module Gori::Proxy::H2
         if frame.end_headers?
           side.awaiting_continuation = false
           finish_header_block(side, decoder, pre)
-          head_complete(frame.stream_id, stream, request)
+          return unless head_complete(frame.stream_id, stream, request, relayed)
         else
           side.awaiting_continuation = true # a CONTINUATION may now legally follow
         end
@@ -531,7 +575,7 @@ module Gori::Proxy::H2
         if frame.end_headers?
           side.awaiting_continuation = false
           finish_header_block(side, decoder, pre)
-          head_complete(frame.stream_id, stream, request)
+          return unless head_complete(frame.stream_id, stream, request, relayed)
         end
         # END_STREAM is illegal on CONTINUATION (RFC 7540 §6.10) but a hostile peer
         # can set it; mirror HEADERS/DATA so the request still emits and the stream
@@ -778,7 +822,7 @@ module Gori::Proxy::H2
     # server's HPACK context (the response decoder). v1 handles the END_HEADERS
     # case (no CONTINUATION across a PUSH_PROMISE).
     private def handle_push_promise(direction : String, frame : Frame::Header, decoder : HPACK::Decoder,
-                                    pre : HeadBlock?) : Nil
+                                    pre : HeadBlock?, relayed : Bool) : Nil
       return unless direction == "in" # push is server-initiated only
       promised_id, block = parse_push_promise(frame)
       # Decoded before any refusal below, which still has to advance the server's dynamic table.
@@ -803,13 +847,14 @@ module Gori::Proxy::H2
       return if promised.req.headers # already promised
       promised.req.headers = fields
       promised.req.ended = true
+      promised.request_relayed = relayed
       promised.pushed_by = frame.stream_id
       # As DATA on the flow row, not only as the `X-Gori-Pushed` line inside the projected
       # head: History, QL, the Sitemap and every JSON feed read the row, and a row the ORIGIN
       # authored must not be indistinguishable there from one the client sent.
       promised.advise("server push: this request was invented by the origin in a " \
                       "PUSH_PROMISE on stream #{frame.stream_id} — the client never sent it")
-      emit_request(promised_id, promised)
+      emit_request(promised_id, promised) unless retire_excluded_stream(promised_id, promised)
     end
 
     # PUSH_PROMISE payload: optional pad length, 4-byte promised stream id
@@ -1052,10 +1097,16 @@ module Gori::Proxy::H2
     # A header block just finished. Two things hang off that moment for an extended CONNECT,
     # and only for one: the request head is where the socket is RECOGNISED, and the response
     # head is where the origin's answer decides whether there is a socket at all.
-    private def head_complete(stream_id : UInt32, stream : Stream, request : Bool) : Nil
-      return open_ws_capture(stream_id, stream) if request
-      answer_ws_capture(stream)
-      arm_live_capture(stream)
+    private def head_complete(stream_id : UInt32, stream : Stream, request : Bool, relayed : Bool) : Bool
+      if request
+        stream.request_relayed = true if relayed
+        return false if retire_excluded_stream(stream_id, stream)
+        open_ws_capture(stream_id, stream)
+      else
+        answer_ws_capture(stream)
+        arm_live_capture(stream)
+      end
+      true
     end
 
     # An event-stream response's DATA goes to a `LiveCapture` (#1631), which appends it to the

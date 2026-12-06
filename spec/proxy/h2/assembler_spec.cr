@@ -15,6 +15,12 @@ private def data_frame(stream : UInt32, flags : UInt8, body : String) : Frame::H
   Frame::Header.new(Frame::Type::Data.value, flags, stream, body.to_slice)
 end
 
+private def goaway_frame(last_stream_id : UInt32) : Frame::Header
+  payload = Bytes.new(8)
+  IO::ByteFormat::BigEndian.encode(last_stream_id, payload)
+  Frame::Header.new(Frame::Type::Goaway.value, 0_u8, 0_u32, payload)
+end
+
 # An RFC 8441 extended CONNECT head — `:method CONNECT` with a `:protocol` pseudo-header,
 # which is how a WebSocket is opened over HTTP/2. Encoded rather than hard-coded because
 # `:protocol` is not in the HPACK static table.
@@ -396,6 +402,48 @@ describe Gori::Proxy::H2::Assembler do
     sink.responses.size.should eq(1)
     sink.responses.first.state.should eq(Gori::Store::FlowState::Aborted)
     String.new(sink.responses.first.body.not_nil!).should eq("chunk1")
+  end
+
+  it "records an excluded request whose header block was still being projected at GOAWAY" do
+    sink = RecSink.new
+    assembler = Gori::Proxy::H2::Assembler.new(sink, "example.com", 443)
+    assembler.feed("out", headers_frame(3_u32, Frame::END_STREAM, STATIC_GET[0, 1]))
+    assembler.feed("in", goaway_frame(1_u32))
+    assembler.feed("in", goaway_frame(5_u32)) # a later GOAWAY cannot reopen the stream
+    assembler.feed("out", Frame::Header.new(Frame::Type::Continuation.value, Frame::END_HEADERS, 3_u32, STATIC_GET[1..]))
+    assembler.finalize_all("h2 connection closed")
+
+    sink.requests.map(&.h2_stream_id).should eq([3_i64])
+    sink.responses.size.should eq(1)
+    sink.responses.first.error.not_nil!.should contain("last stream ID 1")
+  end
+
+  it "applies a client's GOAWAY to server pushes and lets its own request finish" do
+    sink = RecSink.new
+    assembler = Gori::Proxy::H2::Assembler.new(sink, "example.com", 443)
+    assembler.feed("out", headers_frame(3_u32, Frame::END_HEADERS | Frame::END_STREAM, STATIC_GET))
+    assembler.feed("in", push_promise(3_u32, 2_u32, STATIC_GET))
+    assembler.feed("out", goaway_frame(0_u32))
+
+    sink.responses.size.should eq(1)
+    pushed = sink.responses.first
+    pushed.state.should eq(Gori::Store::FlowState::Aborted)
+    pushed.error.not_nil!.should contain("client's GOAWAY")
+    assembler.feed("in", headers_frame(3_u32, Frame::END_HEADERS | Frame::END_STREAM, Bytes[0x88]))
+    sink.responses.map(&.state).should eq([Gori::Store::FlowState::Aborted, Gori::Store::FlowState::Complete])
+  end
+
+  it "lets a local reply complete above the origin's GOAWAY limit" do
+    sink = RecSink.new
+    assembler = Gori::Proxy::H2::Assembler.new(sink, "example.com", 443)
+    assembler.feed("in", goaway_frame(1_u32))
+    assembler.note_short_circuit(3_u32, "local reply")
+    assembler.feed("out", headers_frame(3_u32, Frame::END_HEADERS | Frame::END_STREAM, STATIC_GET), relayed: false)
+    assembler.feed("in", headers_frame(3_u32, Frame::END_HEADERS | Frame::END_STREAM, Bytes[0x88]))
+
+    sink.responses.size.should eq(1)
+    sink.responses.first.state.should eq(Gori::Store::FlowState::Complete)
+    sink.responses.first.status.should eq(200)
   end
 
   it "skips a PADDED DATA frame whose pad length exceeds the payload (no garbage projection)" do
