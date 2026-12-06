@@ -585,6 +585,41 @@ describe Gori::Proxy::Server do
     tunnel.close
   end
 
+  it "relays a CONNECT reply produced after the client shuts down writes" do
+    listener = TCPServer.new("127.0.0.1", 0)
+    upstream_port = listener.local_address.port
+    received = Channel(String).new(1)
+    spawn do
+      origin = listener.accept
+      origin.read_timeout = 5.seconds
+      received.send(origin.gets_to_end)
+      origin << "tunnel reply"
+      origin.flush
+      origin.close_write
+    rescue IO::Error
+    ensure
+      origin.try(&.close)
+    end
+
+    sink = RecordingSink.new(Channel(Nil).new(1))
+    proxy = Gori::Proxy::Server.new("127.0.0.1", 0, sink)
+    proxy.start
+    client = TCPSocket.new("127.0.0.1", proxy.port)
+    client.read_timeout = 5.seconds
+    client << "CONNECT 127.0.0.1:#{upstream_port} HTTP/1.1\r\nHost: 127.0.0.1:#{upstream_port}\r\n\r\n"
+    client.flush
+    read_until(client, "\r\n\r\n").should contain("200 Connection Established")
+    client << "tunnel request"
+    client.flush
+    client.close_write
+    receive_within(received, 5, "the tunneled request followed by FIN").should eq("tunnel request")
+    client.gets_to_end.should eq("tunnel reply")
+  ensure
+    client.try(&.close)
+    proxy.try(&.stop)
+    listener.try(&.close)
+  end
+
   it "stop(drop_clients: false) leaves accepted connections running (listener reconcile)" do
     seen = Channel(String).new(4)
     done = Channel(Nil).new(4)

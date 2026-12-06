@@ -30,6 +30,8 @@
 - History keeps partial HTTP/1.1 uploads when a client stops sending a body being read for Intercept, a body rewrite, or a local reply (#2090)
 - HTTP/2 keeps interim responses on cancelled streams and clears held responses when the client cancels (#2090)
 - WebSocket History identifies the destination of a failed write, and the relay blocks further injection on that leg (#2090)
+- History marks HTTP/2 streams excluded by a peer's GOAWAY while the connection drains eligible streams.
+- Blind TCP tunnels let replies through after a peer shuts down writes and close both sides when the remaining direction stalls.
 - `gori run project scope sync` leaves a section the document leaves out as it is, and a scope generation in `scope --format json` and `scope sync` lets a host wait for a capture's `applied_generation` (ready file, `.capture.status`) instead of sleeping (#2044)
 - `gori run` refuses duplicate `--project` and `--db` options regardless of flag order and preserves other option values that look like a target flag (#2048)
 - History: an IPv4 host scope rule finds every spelling of its address in the History lens, as the live gate already did (#2044)
