@@ -26,6 +26,15 @@ private class RecordingSink < Gori::Proxy::FlowSink
   end
 end
 
+private class StopAfterResponse < RecordingSink
+  property stop : Proc(Nil)?
+
+  def on_response(resp : Gori::Store::CapturedResponse) : Nil
+    super
+    @stop.try(&.call) if responses.size == 1
+  end
+end
+
 # A fixed Match&Replace rewriter for exercising the ClientConn head-rewrite hook
 # without a Store/Rules engine.
 private class StubRewriter < Gori::Proxy::HeadRewriter
@@ -618,6 +627,164 @@ describe Gori::Proxy::Server do
     client.try(&.close)
     proxy.try(&.stop)
     listener.try(&.close)
+  end
+
+  it "abandons a held request on a reused connection when the listener stops" do
+    with_store do |store|
+      interceptor = Gori::Interceptor.new(Gori::Scope.load(store))
+      origin = TCPServer.new("127.0.0.1", 0)
+      origin_port = origin.local_address.port
+      ended = Channel(Bool).new(1)
+      spawn do
+        conn = origin.accept
+        conn.read_timeout = 5.seconds
+        Gori::Proxy::Codec::Http1.read_head(conn)
+        conn << "HTTP/1.1 204 No Content\r\n\r\n"
+        conn.flush
+        ended.send(conn.read_byte.nil?)
+      rescue IO::Error
+        ended.send(false)
+      ensure
+        conn.try(&.close)
+      end
+
+      done = Channel(Nil).new(2)
+      sink = RecordingSink.new(done)
+      proxy = Gori::Proxy::Server.new("127.0.0.1", 0, sink, interceptor: interceptor)
+      proxy.start
+      client = TCPSocket.new("127.0.0.1", proxy.port)
+      client.read_timeout = 5.seconds
+      client << "GET /first HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\n\r\n"
+      client.flush
+      Gori::Proxy::Codec::Http1.read_head(client).should eq("HTTP/1.1 204 No Content\r\n\r\n".to_slice)
+      receive_within(done, 3, "the first response to be captured")
+
+      interceptor.toggle
+      client << "POST /held HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\nContent-Length: 4\r\n\r\nbody"
+      client.flush
+      deadline = Time.instant + 3.seconds
+      while interceptor.pending.empty? && Time.instant < deadline
+        sleep 10.milliseconds
+      end
+      item = interceptor.pending.first
+
+      proxy.stop
+      receive_within(done, 3, "the held request to be aborted")
+      receive_within(ended, 3, "the parked upstream to close without another request").should be_true
+      interceptor.pending.should be_empty
+      interceptor.forward(item.id).should be_false
+      sink.requests.last.body.should eq("body".to_slice)
+      sink.responses.last.state.should eq(Gori::Store::FlowState::Aborted)
+      sink.responses.last.error.should eq("capture stopped while holding the request at intercept")
+    ensure
+      interceptor.try { |ic| ic.pending.each { |pending| ic.drop(pending.id) } }
+      client.try(&.close)
+      proxy.try(&.stop)
+      origin.try(&.close)
+    end
+  end
+
+  it "leaves a pipelined request unsent if the listener stops after the first response" do
+    origin = TCPServer.new("127.0.0.1", 0)
+    origin_port = origin.local_address.port
+    next_head = Channel(Bytes?).new(1)
+    spawn do
+      conn = origin.accept
+      conn.read_timeout = 5.seconds
+      Gori::Proxy::Codec::Http1.read_head(conn)
+      conn << "HTTP/1.1 204 No Content\r\n\r\n"
+      conn.flush
+      next_head.send(Gori::Proxy::Codec::Http1.read_head(conn))
+    ensure
+      conn.try(&.close)
+    end
+
+    sink = StopAfterResponse.new(Channel(Nil).new(2))
+    proxy = Gori::Proxy::Server.new("127.0.0.1", 0, sink)
+    sink.stop = -> { proxy.stop }
+    proxy.start
+    client = TCPSocket.new("127.0.0.1", proxy.port)
+    client.read_timeout = 5.seconds
+    client << "GET /first HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\n\r\n" \
+              "GET /buffered HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\n\r\n"
+    client.flush
+    Gori::Proxy::Codec::Http1.read_head(client).should eq("HTTP/1.1 204 No Content\r\n\r\n".to_slice)
+    receive_within(next_head, 3, "the upstream to close").should be_nil
+    sink.requests.map(&.target).should eq(["/first"])
+  ensure
+    client.try(&.close)
+    proxy.try(&.stop)
+    origin.try(&.close)
+  end
+
+  it "finishes a pending exchange when the listener stops while the origin is silent" do
+    listener = TCPServer.new("127.0.0.1", 0)
+    origin_port = listener.local_address.port
+    seen = Channel(Nil).new(1)
+    ended = Channel(Bool).new(1)
+    spawn do
+      origin = listener.accept
+      origin.read_timeout = 5.seconds
+      Gori::Proxy::Codec::Http1.read_head(origin)
+      seen.send(nil)
+      ended.send(origin.read_byte.nil?)
+    rescue IO::Error
+      ended.send(false)
+    ensure
+      origin.try(&.close)
+    end
+
+    done = Channel(Nil).new(1)
+    sink = RecordingSink.new(done)
+    proxy = Gori::Proxy::Server.new("127.0.0.1", 0, sink)
+    proxy.start
+    client = TCPSocket.new("127.0.0.1", proxy.port)
+    client << "GET /waiting HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\n\r\n"
+    client.flush
+    receive_within(seen, 3, "the origin to receive the request")
+
+    proxy.stop
+    receive_within(done, 3, "the pending exchange to finish")
+    receive_within(ended, 3, "the silent upstream to close").should be_true
+    sink.responses.first.state.should eq(Gori::Store::FlowState::Error)
+    sink.responses.first.error.should eq("proxy stopped before response")
+  ensure
+    client.try(&.close)
+    proxy.try(&.stop)
+    listener.try(&.close)
+  end
+
+  {false, true}.each do |already_draining|
+    it "reaps an idle CONNECT tunnel when stopped #{already_draining ? "during" : "before"} the half-close drain" do
+      listener = TCPServer.new("127.0.0.1", 0)
+      upstream_port = listener.local_address.port
+      proxy = Gori::Proxy::Server.new("127.0.0.1", 0, RecordingSink.new(Channel(Nil).new(1)), max_connections: 1)
+      proxy.start
+      client = TCPSocket.new("127.0.0.1", proxy.port)
+      client.read_timeout = 5.seconds
+      client << "CONNECT 127.0.0.1:#{upstream_port} HTTP/1.1\r\nHost: 127.0.0.1:#{upstream_port}\r\n\r\n"
+      client.flush
+      origin = listener.accept
+      origin.read_timeout = 5.seconds
+      read_until(client, "\r\n\r\n").should contain("200 Connection Established")
+
+      if already_draining
+        client.close_write
+        origin.gets_to_end.should be_empty
+      end
+      proxy.stop
+
+      deadline = Time.instant + 3.seconds
+      while proxy.active_clients? && Time.instant < deadline
+        sleep 10.milliseconds
+      end
+      proxy.active_clients?.should be_false
+    ensure
+      client.try(&.close)
+      origin.try(&.close)
+      proxy.try(&.stop)
+      listener.try(&.close)
+    end
   end
 
   it "stop(drop_clients: false) leaves accepted connections running (listener reconcile)" do

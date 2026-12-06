@@ -11,6 +11,8 @@ module Gori
   # bytes pass straight through as the truth (P7); connection-level context
   # (scheme/host/port/tls) is supplied by the proxy, which already resolved it.
   module FlowMapper
+    PROXY_STOP_ERROR = "proxy stopped before response"
+
     def self.request(req : Proxy::Codec::RawRequest, *,
                      scheme : String, host : String, port : Int32, created_at : Int64,
                      body : Bytes? = nil, sni : String? = nil,

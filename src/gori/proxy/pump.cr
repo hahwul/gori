@@ -1,5 +1,4 @@
-require "socket"
-require "./prefix_io"
+require "./socket_tuning"
 
 module Gori::Proxy
   # Raw bidirectional byte pumps. Used for the CONNECT blind tunnel (when TLS
@@ -41,20 +40,33 @@ module Gori::Proxy
       b_to_a = Transfer.new
       spawn relay(a, b, a_to_b, done)
       spawn relay(b, a, b_to_a, done)
-      first = done.receive
-      drained = false
-      if first.eof? && (left = raw_tcp(a)) && (right = raw_tcp(b))
-        from_a = first.same?(a_to_b)
-        if finish_writing(from_a ? right : left)
-          drained = drain(done, from_a ? b_to_a : a_to_b, half_close_idle)
-        end
-      end
-      # A failed copy, an opaque transport (e.g. TLS), or an idle half-closed peer
-      # still closes both legs to unblock and reap a copy parked in read or write.
+      finished = if (left = raw_tcp(a)) && (right = raw_tcp(b))
+                   wait_for_raw_tunnel(left, right, a_to_b, b_to_a, done, half_close_idle)
+                 else
+                   done.receive
+                   1
+                 end
+      # Closing both legs wakes any copy still parked in read or write.
       a.close rescue nil
       b.close rescue nil
-      done.receive unless drained
+      (2 - finished).times { done.receive }
       {a_to_b: a_to_b.bytes, b_to_a: b_to_a.bytes}
+    end
+
+    # Return how many copies finished before both legs need to close. On Windows, a TCP
+    # shutdown can leave a queued read parked, so also wait for the explicit stop signal.
+    private def self.wait_for_raw_tunnel(left : TCPSocket, right : TCPSocket, a_to_b : Transfer, b_to_a : Transfer,
+                                         done : Channel(Transfer), idle : Time::Span) : Int32
+      stop = left.gori_proxy_stop_signal
+      select
+      when first = done.receive
+        return 1 unless first.eof? && !stop.closed?
+        from_left = first.same?(a_to_b)
+        return 1 unless finish_writing(from_left ? right : left)
+        drain(done, from_left ? b_to_a : a_to_b, idle, stop) ? 2 : 1
+      when stop.receive?
+        0
+      end
     end
 
     private def self.relay(src : IO, dst : IO, transfer : Transfer, done : Channel(Transfer)) : Nil
@@ -78,7 +90,7 @@ module Gori::Proxy
 
     # A watchdog also covers a read or write already parked when the FIN arrived.
     # Observe delivery only during the drain. Each forwarded chunk renews the idle window.
-    private def self.drain(done : Channel(Transfer), active : Transfer, idle : Time::Span) : Bool
+    private def self.drain(done : Channel(Transfer), active : Transfer, idle : Time::Span, stop : Channel(Nil)) : Bool
       active.last_delivery = Time.instant
       while last_delivery = active.last_delivery
         remaining = idle - (Time.instant - last_delivery)
@@ -86,6 +98,8 @@ module Gori::Proxy
         select
         when done.receive
           return true
+        when stop.receive?
+          return false
         when timeout(remaining)
         end
       end
