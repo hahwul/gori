@@ -111,6 +111,55 @@ private def read_message(io : IO) : {UInt8, String}
 end
 
 describe Gori::Proxy::WS::MessageGate do
+  {false, true}.each do |closing|
+    it "discards a held WebSocket message when capture stops #{closing ? "during CLOSE" : "on an open socket"}" do
+      with_interceptor("proto:ws") do |ic|
+        ic.set_direction(Gori::Interceptor::Direction::RequestOnly)
+        listener = TCPServer.new("127.0.0.1", 0)
+        origin_port = listener.local_address.port
+        sink = HoldSink.new
+        proxy = Gori::Proxy::Server.new("127.0.0.1", 0, sink, interceptor: ic)
+        proxy.start
+        client = TCPSocket.new("127.0.0.1", proxy.port)
+        client.read_timeout = 5.seconds
+        client << "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\nConnection: Upgrade\r\n" \
+                  "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n" \
+                  "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        client.flush
+        origin = listener.accept
+        origin.read_timeout = 5.seconds
+        Gori::Proxy::Codec::Http1.read_head(origin).should_not be_nil
+        origin << "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" \
+                  "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+        origin.flush
+        String.new(Gori::Proxy::Codec::Http1.read_head(client).not_nil!).should start_with("HTTP/1.1 101 ")
+
+        client.write(masked(WS::OP_TEXT, "held".to_slice))
+        client.flush
+        wait_until("the message to be held") { ic.pending_count == 1 }
+        item = ic.pending.first
+
+        if closing
+          origin.write(WS.encode(WS::OP_CLOSE, Bytes.new(0), mask: false))
+          origin.flush
+          read_message(client).should eq({WS::OP_CLOSE, ""})
+        end
+        proxy.stop
+        wait_until("the upgraded connection to close") { !proxy.active_clients? }
+        origin.read_byte.should be_nil
+        ic.pending_count.should eq(0)
+        ic.forward(item.id).should be_false
+        data_rows(sink).none? { |(direction, _, _)| direction == "out" }.should be_true
+        notice_rows(sink).any? { |(_, _, text)| text.includes?("capture stopped and discarded 1 queued message(s)") }.should be_true
+      ensure
+        client.try(&.close)
+        origin.try(&.close)
+        proxy.try(&.stop)
+        listener.try(&.close)
+      end
+    end
+  end
+
   it "keeps PING/PONG and the opposite direction flowing while a message is held" do
     r = rig
     sink = HoldSink.new
