@@ -181,8 +181,9 @@ module Gori::Proxy
       listener.try(&.close)
       return unless drop_clients
       @clients.each do |client|
-        client.close_read rescue nil
-        client.close_write rescue nil
+        client.gori_proxy_stop_signal.close
+        SocketTuning.shutdown(client)
+        client.gori_proxy_upstream.try { |upstream| SocketTuning.shutdown(upstream) }
       end
     end
 

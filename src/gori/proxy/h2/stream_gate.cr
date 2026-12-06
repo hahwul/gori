@@ -1163,8 +1163,8 @@ module Gori::Proxy::H2
                             reason : String = @ordered ? DROP_REQUEST_REASON : DROP_RESPONSE_REASON) : Array(CrossRst)
       if b = slot.pending
         project(b)
-        # A dropped REQUEST carries its buffered body into History the way h1's
-        # `record_dropped_request` does. A dropped RESPONSE deliberately does not: feeding its
+        # A dropped REQUEST carries its buffered body into History, as on HTTP/1.1.
+        # A dropped RESPONSE deliberately does not: feeding its
         # DATA would let the assembler emit the exchange COMPLETE and delete the stream, and
         # the abort marker below would then find nothing to mark.
         slot.frames.each { |(f, pre)| @assembler.feed(@direction, f, pre) } if @ordered

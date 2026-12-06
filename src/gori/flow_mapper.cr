@@ -104,15 +104,15 @@ module Gori
       )
     end
 
-    # A flow the human deliberately dropped via Intercept (P4). Recorded as
-    # Aborted so it's visible in History distinct from upstream errors.
+    # An exchange ended before delivery, such as an Intercept drop or capture stop.
+    # Keep any partial response head the caller already read.
     def self.aborted_response(flow_id : Int64, message : String, *,
                               ttfb_us : Int64? = nil, duration_us : Int64? = nil,
-                              interims : Store::Interims? = nil) : Store::CapturedResponse
+                              interims : Store::Interims? = nil, head : Bytes = Bytes.new(0)) : Store::CapturedResponse
       Store::CapturedResponse.new(
         flow_id: flow_id,
         status: 0,
-        head: Bytes.new(0),
+        head: head,
         body: nil,
         ttfb_us: ttfb_us,
         duration_us: duration_us,

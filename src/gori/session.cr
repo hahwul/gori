@@ -619,9 +619,9 @@ module Gori
       # The values themselves die with the object — nothing wrote them anywhere.
       Env.layer = nil if Env.layer.same?(@bindings)
       @refresher.uninstall
-      @interceptor.release_all # unblock held fibers FIRST so they can write final rows
       @proxy.stop
       stop_extra_listeners
+      @interceptor.release_all # settle any decisions still queued after the listeners stopped
       # Only the capturer owns the Pending rows: they are project-wide, and a view-only instance
       # closing would turn the capturer's in-flight flows into errors (the open path gates the
       # orphan sweep the same way).

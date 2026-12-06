@@ -3,6 +3,20 @@ require "openssl"
 require "./prefix_io"
 require "./socket_residue"
 
+class TCPSocket
+  property gori_proxy_upstream : ::Socket? = nil
+
+  # Listener shutdown also has to wake fibers waiting for a decision or a drain deadline.
+  # TLS and prefix wrappers share the signal on the accepted socket underneath them.
+  def gori_proxy_stop_signal : Channel(Nil)
+    @gori_proxy_stop_signal ||= Channel(Nil).new
+  end
+
+  def gori_proxy_stopped? : Bool
+    @gori_proxy_stop_signal.try(&.closed?) || false
+  end
+end
+
 module Gori::Proxy
   # Centralizes read/write timeouts and TCP keepalive for the proxy's client and upstream
   # legs. A per-read timeout while reading a request head/body or writing a response defeats
@@ -33,6 +47,12 @@ module Gori::Proxy
     KEEPALIVE_IDLE     = 60 # seconds idle before the first probe
     KEEPALIVE_INTERVAL = 15 # seconds between probes
     KEEPALIVE_COUNT    =  4 # unacked probes before the fd errors
+
+    # Wake both directions while leaving the fd and any TLS wrapper to their owner.
+    def self.shutdown(socket : ::Socket) : Nil
+      socket.close_read rescue nil
+      socket.close_write rescue nil
+    end
 
     # The underlying Socket for `io`, unwrapping the TLS (OpenSSL::SSL::Socket) and PrefixIO
     # wrappers the proxy stacks. nil when it can't be resolved (never raises — callers no-op).

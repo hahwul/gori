@@ -1,5 +1,4 @@
-require "socket"
-require "./prefix_io"
+require "./socket_tuning"
 
 module Gori::Proxy
   # Raw bidirectional byte pumps. Used for the CONNECT blind tunnel (when TLS
@@ -45,8 +44,9 @@ module Gori::Proxy
       drained = false
       if first.eof? && (left = raw_tcp(a)) && (right = raw_tcp(b))
         from_a = first.same?(a_to_b)
-        if finish_writing(from_a ? right : left)
-          drained = drain(done, from_a ? b_to_a : a_to_b, half_close_idle)
+        stop = left.gori_proxy_stop_signal
+        if !stop.closed? && finish_writing(from_a ? right : left)
+          drained = drain(done, from_a ? b_to_a : a_to_b, half_close_idle, stop)
         end
       end
       # A failed copy, an opaque transport (e.g. TLS), or an idle half-closed peer
@@ -78,7 +78,7 @@ module Gori::Proxy
 
     # A watchdog also covers a read or write already parked when the FIN arrived.
     # Observe delivery only during the drain. Each forwarded chunk renews the idle window.
-    private def self.drain(done : Channel(Transfer), active : Transfer, idle : Time::Span) : Bool
+    private def self.drain(done : Channel(Transfer), active : Transfer, idle : Time::Span, stop : Channel(Nil)) : Bool
       active.last_delivery = Time.instant
       while last_delivery = active.last_delivery
         remaining = idle - (Time.instant - last_delivery)
@@ -86,6 +86,8 @@ module Gori::Proxy
         select
         when done.receive
           return true
+        when stop.receive?
+          return false
         when timeout(remaining)
         end
       end

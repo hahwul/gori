@@ -763,7 +763,7 @@ module Gori
     end
 
     # Queue a message WITHOUT waiting for the decision, handing back the Item to wait on (nil
-    # = not held, forward as-is). h1 has no use for this: its hold IS the connection fiber, so
+    # = not held, forward as-is). The h1 connection waits for the decision or listener stop;
     # blocking there costs exactly the one request it is holding. The h2 relay runs ONE pump
     # fiber per direction for every stream on the connection, so the fiber that waits for a
     # human cannot be the one reading frames (#492 step 3, D1) — it enqueues here and blocks

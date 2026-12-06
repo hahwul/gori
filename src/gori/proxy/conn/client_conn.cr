@@ -348,12 +348,16 @@ module Gori::Proxy
       end
     end
 
+    @client_socket : TCPSocket? = nil
+
     def run : Nil
-      loop do
+      socket = SocketTuning.underlying_socket(@io)
+      @client_socket = socket.as?(TCPSocket)
+      until client_stopped?
         # Re-arm the client read/write timeout at the START of every keep-alive request, so a
         # prior request that RELAXED the socket for a streamed (SSE/chunked) response then kept
         # the connection alive can't carry that relaxed (untimed) state into the next request.
-        SocketTuning.arm(@io, SocketTuning::CLIENT_IO_TIMEOUT)
+        SocketTuning.arm(socket, SocketTuning::CLIENT_IO_TIMEOUT)
         break unless handle_request
       end
     rescue
@@ -361,6 +365,10 @@ module Gori::Proxy
     ensure
       release_upstream
       @io.close rescue nil
+    end
+
+    private def client_stopped? : Bool
+      @client_socket.try(&.gori_proxy_stopped?) || false
     end
 
     # How much of an unparseable start-line the advisory quotes. The "line" can be a body
@@ -379,6 +387,7 @@ module Gori::Proxy
     # Returns {connection, reused?} — `reused` tells the caller a stale EOF is
     # worth one redial+resend.
     private def acquire_upstream(host : String, port : Int32, tls : Bool) : {IO?, Bool}
+      return {nil, false} if client_stopped?
       if (up = @upstream) && @up_host == host && @up_port == port && @up_tls == tls
         # A pending TCP EOF proves the origin closed before the new request was sent.
         # Dialing below is then the first send, including for requests we cannot replay.
@@ -388,7 +397,12 @@ module Gori::Proxy
       release_upstream # closed socket, different origin, or no connection yet
       up = open_upstream(host, port, tls)
       if up
+        if client_stopped?
+          up.close rescue nil
+          return {nil, false}
+        end
         @upstream = up
+        @client_socket.try { |client| client.gori_proxy_upstream = SocketTuning.underlying_socket(up) }
         @up_host = host
         @up_port = port
         @up_tls = tls
@@ -399,6 +413,7 @@ module Gori::Proxy
     private def release_upstream : Nil
       @upstream_lf_framed = false
       @upstream.try(&.close) rescue nil
+      @client_socket.try(&.gori_proxy_upstream = nil)
       @upstream = nil
       @up_host = nil
       @up_port = 0
@@ -447,7 +462,8 @@ module Gori::Proxy
       # Standalone, not trailing this line: `crystal tool format` re-indents a comment BLOCK that
       # follows a trailing comment to that comment's column, `--check`-clean — which is how the
       # block below sat at column 22 in main.
-      return false if head.nil?
+      # Bytes already in Crystal's read buffer can still be read after socket shutdown.
+      return false if head.nil? || client_stopped?
       @saw_request = true
 
       # A non-HTTP protocol reached the HTTP parser on a BINARY preface (MQTT, a raw TLS
@@ -880,12 +896,12 @@ module Gori::Proxy
         sent_req = Codec::Http1.parse_request_head(sent_head)
       end
       held = build_message(sent_head, buffered)
-      decision = ic.hold_request(held,
+      item = ic.enqueue_request(held,
         method: sent_req.method, target: sent_req.target,
         host: host, port: port, scheme: scheme)
-      if decision.action.drop?
-        record_dropped_request(record_req, scheme, host, port, created_at, buffered)
-        write_intercept_drop
+      decision = wait_for_held_message(ic, item, held)
+      unless decision && decision.action.forward?
+        abort_held_request(record_req, scheme, host, port, created_at, buffered, capture_stopped: decision.nil?)
         return false
       end
       # forward the decision bytes BYTE-EXACT (P7): re-parse the sent head for capture.
@@ -919,6 +935,29 @@ module Gori::Proxy
         intercept_original: original))
       handle_response(upstream, req, flow_id, started, host, port, scheme,
         reused: reused, sent_head: sent_head, can_retry: retryable, sent_req: sent_req)
+    end
+
+    # A socket shutdown cannot wake a fiber parked on an Intercept decision. Select on
+    # the listener's explicit stop signal and give it priority over a queued decision.
+    private def wait_for_held_message(ic : Gori::Interceptor, item : Gori::Interceptor::Item?, raw : Bytes) : Gori::Interceptor::Decision?
+      stop = @client_socket.try(&.gori_proxy_stop_signal)
+      decision = if item && stop
+                   select
+                   when value = item.reply.receive
+                     value
+                   when stop.receive?
+                     nil
+                   end
+                 elsif item
+                   item.reply.receive
+                 else
+                   Gori::Interceptor::Decision.new(Gori::Interceptor::Action::Forward, raw)
+                 end
+      if stop.try(&.closed?)
+        ic.drop(item.id) if item
+        return nil
+      end
+      decision
     end
 
     # Answer a request from a short-circuit rule and record the flow. No upstream is acquired
@@ -1385,6 +1424,7 @@ module Gori::Proxy
         # parsing the post-upgrade bytes as the next HTTP response (upstream) or request
         # (client) would desync both directions and corrupt the tunnel.
         @upstream = nil
+        @client_socket.try(&.gori_proxy_upstream = nil)
         @up_host = nil
         @up_port = 0
         # Entering a long-lived bidirectional tunnel: relax both legs' timeouts so an idle
@@ -1515,6 +1555,12 @@ module Gori::Proxy
     private def record_response_head_failure(flow_id : Int64,
                                              result : Codec::Http1::HeadReadResult,
                                              empty_message : String = "no response from upstream") : Nil
+      if client_stopped?
+        head = result.bytes.empty? ? Bytes.new(0) : result.bytes
+        capture_response(FlowMapper.aborted_response(flow_id, "capture stopped before the upstream response",
+          head: head, interims: @interims))
+        return
+      end
       message = result.state == Codec::Http1::HeadReadResult::State::Empty ? empty_message : result.failure_message("response head",
         deadline: SocketTuning::HEAD_DEADLINE)
       capture_response(FlowMapper.error_response(flow_id, message, head: result.bytes, interims: @interims))
@@ -2160,7 +2206,7 @@ module Gori::Proxy
     private def read_response_head(upstream : IO, host : String, port : Int32, tls : Bool,
                                    reused : Bool, sent_head : Bytes, can_retry : Bool) : {Codec::Http1::HeadReadResult, IO}
       result = safe_read_head(upstream)
-      if result.retryable_empty_read? && reused && can_retry
+      if result.retryable_empty_read? && reused && can_retry && !client_stopped?
         release_upstream
         fresh, _ = acquire_upstream(host, port, tls)
         if fresh
@@ -2275,14 +2321,16 @@ module Gori::Proxy
       # Labelled from `sent_req`, the request the hold gate matched: after an edit at the request
       # hold, the client's `req` names a method that never went out (#1433).
       held = build_message(sent_resp_head, body)
-      decision = ic.hold_response(held,
+      item = ic.enqueue_response(held,
         flow_id: flow_id, method: sent_req.method, target: "#{resp.status} #{resp.reason}",
         host: host, port: port, scheme: scheme, request_target: sent_req.target)
+      decision = wait_for_held_message(ic, item, held)
       duration = (Time.instant - started).total_microseconds.to_i64
-      if decision.action.drop?
-        capture_response(FlowMapper.aborted_response(flow_id, Gori::Interceptor::DROP_RESPONSE_REASON,
+      if decision.nil? || decision.action.drop?
+        reason = decision ? Gori::Interceptor::DROP_RESPONSE_REASON : "capture stopped while holding the response at intercept"
+        capture_response(FlowMapper.aborted_response(flow_id, reason,
           ttfb_us: ttfb, duration_us: duration, interims: @interims))
-        write_intercept_drop
+        write_intercept_drop if decision
         release_upstream
         return false
       end
@@ -3685,14 +3733,15 @@ module Gori::Proxy
       "#{noun} #{hex}#{more} (#{ascii.inspect})"
     end
 
-    # A dropped request never reaches upstream; record it as an Aborted flow so
-    # the human sees the attempt + decision (P4/P7).
-    private def record_dropped_request(req, scheme, host, port, created_at, body) : Nil
+    # Record a held request that never reached upstream as Aborted (P4/P7).
+    private def abort_held_request(req, scheme, host, port, created_at, body, *, capture_stopped : Bool) : Nil
       stored, trunc, size = capped(body)
       flow_id = capture_request(FlowMapper.request(req,
         scheme: scheme, host: host, port: port, created_at: created_at,
         body: stored, body_truncated: trunc, body_size: size, source: FlowSource::Kind::Proxy))
-      capture_response(FlowMapper.aborted_response(flow_id, Gori::Interceptor::DROP_REQUEST_REASON))
+      reason = capture_stopped ? "capture stopped while holding the request at intercept" : Gori::Interceptor::DROP_REQUEST_REASON
+      capture_response(FlowMapper.aborted_response(flow_id, reason))
+      write_intercept_drop unless capture_stopped
     end
 
     private def write_intercept_drop : Nil

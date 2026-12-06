@@ -52,7 +52,7 @@ end
 
 # One response held and forwarded as `edit` gives (nil = unedited): what the client read and what
 # the sink was handed for the flow.
-private def held_response_round(edit : String?, declared_length : Int32 = 6) : {String, Gori::Store::CapturedResponse}
+private def held_response_round(edit : String?, declared_length : Int32 = 6, stop : Bool = false) : {String, Gori::Store::CapturedResponse}
   with_held_response_store do |store|
     ic = Gori::Interceptor.new(Gori::Scope.load(store))
     ic.toggle
@@ -78,11 +78,18 @@ private def held_response_round(edit : String?, declared_length : Int32 = 6) : {
       client << "GET /r HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\nConnection: close\r\n\r\n"
       client.flush
       item = next_pending(ic, Gori::Interceptor::Kind::Response)
-      ic.forward(item.id, edit ? edit.to_slice : item.raw)
+      if stop
+        proxy.stop
+      else
+        ic.forward(item.id, edit ? edit.to_slice : item.raw)
+      end
       got = client.gets_to_end
       client.close
-      {got, receive_within(sink.responses, what: "the recorded response")}
+      captured = receive_within(sink.responses, 3, "the recorded response")
+      ic.pending.should be_empty
+      {got, captured}
     ensure
+      ic.pending.each { |pending| ic.drop(pending.id) }
       proxy.stop
       origin.close rescue nil
     end
@@ -113,6 +120,13 @@ describe "intercept held response" do
     resp.body.should eq("origin".to_slice)
     resp.state.should eq(Gori::Store::FlowState::Aborted)
     resp.error.should eq("upstream closed before response body complete")
+  end
+
+  it "records the held response as aborted when the listener stops" do
+    got, resp = held_response_round(nil, stop: true)
+    got.should be_empty
+    resp.state.should eq(Gori::Store::FlowState::Aborted)
+    resp.error.should eq("capture stopped while holding the response at intercept")
   end
 
   it "labels the response with the EDITED request's method" do
