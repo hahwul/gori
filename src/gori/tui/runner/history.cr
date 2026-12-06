@@ -76,6 +76,36 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
 
   forward history_query : Nil, to: history_controller
 
+  # A flow id is an object selector, not a QL field (#1369). Keep the prompt separate from
+  # History's `/` bar. Resolve the detail while the card is still open, then perform the
+  # cross-tab hop from on_close: the generic modal dispatcher would otherwise erase :detail
+  # after a successful commit. A refusal leaves the card open so the id can be corrected.
+  def open_flow_goto : Nil
+    prompt = NamePromptOverlay.new("GO TO FLOW", "Open a flow in this project", "",
+      action: "open", noun: "flow id")
+    opening = false
+    prompt.on_commit = -> {
+      id = prompt.name.to_i64?
+      if !id || id <= 0
+        prompt.error = "enter a positive integer"
+        false
+      elsif history_controller.view.open_detail_id(id, @session.store)
+        opening = true
+        true
+      else
+        prompt.error = "flow ID not found"
+        false
+      end
+    }
+    prompt.on_close = -> {
+      if opening
+        goto_tab(:history)
+        @overlay = OverlayKind::Detail
+      end
+    }
+    open_overlay(prompt)
+  end
+
   # `v` — see runner/views.cr for the picker and the whole view-editing surface.
   def history_view_pick : Nil
     open_history_view_picker

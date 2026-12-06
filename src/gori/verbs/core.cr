@@ -386,6 +386,14 @@ module Gori
         Verb::Scope::Global, [Verb::Chord.new("0")],
         category: Verb::Category::Navigation) { |ctx| ctx.open_tab_goto; nil }
 
+      # An id selects one stored object rather than filtering History, so this stays out of
+      # QL's `/` bar. It is a precise, occasional navigation action and needs no new global
+      # chord; Global actions already live in the palette rather than a tab's space menu.
+      r.register Verb::Definition.new(
+        "nav.goto-flow", "Go to flow…", "Open a captured flow by ID in History",
+        Verb::Scope::Global, category: Verb::Category::Navigation,
+        keywords: %w[history id request response]) { |ctx| ctx.open_flow_goto; nil }
+
       # ⇧1-⇧9 / ⇧0 are the same family one level down: the sub-tab strip. Registered ONCE
       # here rather than forked across the seven controllers that own a strip — the shell
       # already routes `subtab_jump` to whichever controller is active, exactly as

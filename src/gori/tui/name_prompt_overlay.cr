@@ -83,7 +83,8 @@ module Gori::Tui
     end
 
     def overlay_box(area : Rect) : Rect?
-      area.card?(72, 9, 34, 7)
+      # At 40 terminal columns, the layout inset and card margin leave 32 columns.
+      area.card?(72, 9, 32, 7)
     end
 
     def render(screen : Screen, area : Rect) : Nil

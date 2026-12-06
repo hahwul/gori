@@ -137,10 +137,12 @@ end
 describe Gori::Tui::Runner do
   around_each do |example|
     registry = Gori::Tui::TrafficEmptyState.registry
+    suppressed = Gori::Tui::TrafficEmptyState.suppressed?
     begin
       example.run
     ensure
       Gori::Tui::TrafficEmptyState.registry = registry
+      Gori::Tui::TrafficEmptyState.suppressed = suppressed
     end
   end
 
@@ -437,6 +439,43 @@ describe Gori::Tui::Runner do
       runner.comparer.slot(:a).not_nil!.flow_id.should eq(ids[0])
       runner.comparer.slot(:b).not_nil!.flow_id.should eq(ids[1])
       runner.toast.not_nil!.should contain("mark exactly 2")
+    end
+  end
+
+  it "shows Go to flow errors and accepts a corrected ID at 40 columns" do
+    TuiContract.with_session("runner-go-to-flow") do |session|
+      id = runner_spec_flow(session.store, "/goto")
+      terminal = RunnerSpecTerminal.allocate
+      runner = RunnerSpecShell.new(session, terminal)
+      runner.focus_tab(:project)
+      runner.paint(40, 24)
+      runner.feed(TuiContract.ctrl('p'))
+      runner.type("go to flow")
+      runner.press(Termisu::Input::Key::Enter)
+      runner.overlay.should eq(:name_prompt)
+      runner.paint(40, 24)
+      terminal.cursor.should_not be_nil
+
+      runner.type("0")
+      runner.press(Termisu::Input::Key::Enter)
+      runner.overlay.should eq(:name_prompt)
+      runner.active_tab.should eq(:project)
+      runner.paint(40, 24).contains?("enter a positive integer").should be_true
+
+      runner.feed(TuiContract.ctrl('u'))
+      runner.type(Int64::MAX.to_s)
+      runner.press(Termisu::Input::Key::Enter)
+      runner.overlay.should eq(:name_prompt)
+      runner.active_tab.should eq(:project)
+      runner.paint(40, 24).contains?("flow ID not found").should be_true
+
+      runner.feed(TuiContract.ctrl('u'))
+      runner.type(id.to_s)
+      runner.paint(40, 24).contains?("flow ID not found").should be_false
+      runner.press(Termisu::Input::Key::Enter)
+      runner.overlay.should eq(:detail)
+      runner.active_tab.should eq(:history)
+      runner.history.view.detail_flow_id.should eq(id)
     end
   end
 
