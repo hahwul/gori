@@ -40,19 +40,32 @@ module Gori::Proxy
       b_to_a = Transfer.new
       spawn relay(a, b, a_to_b, done)
       spawn relay(b, a, b_to_a, done)
-      first = done.receive
+      left = raw_tcp(a)
+      right = raw_tcp(b)
+      stop = left.gori_proxy_stop_signal if left && right
+      # A TCP shutdown can leave an already queued read parked on Windows.
+      # Watch the listener stop while both copies are still running, too.
+      first = if stop
+                select
+                when transfer = done.receive
+                  transfer
+                when stop.receive?
+                  nil
+                end
+              else
+                done.receive
+              end
       drained = false
-      if first.eof? && (left = raw_tcp(a)) && (right = raw_tcp(b))
+      if first && first.eof? && left && right && stop && !stop.closed?
         from_a = first.same?(a_to_b)
-        stop = left.gori_proxy_stop_signal
-        if !stop.closed? && finish_writing(from_a ? right : left)
+        if finish_writing(from_a ? right : left)
           drained = drain(done, from_a ? b_to_a : a_to_b, half_close_idle, stop)
         end
       end
-      # A failed copy, an opaque transport (e.g. TLS), or an idle half-closed peer
-      # still closes both legs to unblock and reap a copy parked in read or write.
+      # Closing both legs wakes any copy still parked in read or write.
       a.close rescue nil
       b.close rescue nil
+      done.receive unless first
       done.receive unless drained
       {a_to_b: a_to_b.bytes, b_to_a: b_to_a.bytes}
     end
