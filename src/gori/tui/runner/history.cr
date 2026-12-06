@@ -81,23 +81,19 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # cross-tab hop from on_close: the generic modal dispatcher would otherwise erase :detail
   # after a successful commit. A refusal leaves the card open so the id can be corrected.
   def open_flow_goto : Nil
-    prompt = NamePromptOverlay.new("GO TO FLOW", "Open one captured request/response in History", "",
+    prompt = NamePromptOverlay.new("GO TO FLOW", "Open a flow in this project", "",
       action: "open", noun: "flow id")
     opening = false
     prompt.on_commit = -> {
-      if id = prompt.name.to_i64?
-        if id <= 0
-          @toast = "flow id must be a positive integer"
-          false
-        elsif history_controller.view.open_detail_id(id, @session.store)
-          opening = true
-          true
-        else
-          @toast = "flow ##{id} is not in this project"
-          false
-        end
+      id = prompt.name.to_i64?
+      if !id || id <= 0
+        prompt.error = "enter a positive integer"
+        false
+      elsif history_controller.view.open_detail_id(id, @session.store)
+        opening = true
+        true
       else
-        @toast = "flow id must be a positive integer"
+        prompt.error = "flow ID not found"
         false
       end
     }

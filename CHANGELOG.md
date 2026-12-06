@@ -49,7 +49,7 @@
 - The MCP usage text report adds session counts for profiles shown under the same label (#2080)
 - The MCP usage report counts only delivered tool catalogues and marks tool results in a failed batch as undelivered (#2089)
 - The TUI pauses editing and commands while the terminal is smaller than 40×8. Escape and the quit shortcuts remain available (#2061)
-- TUI: Go to flow… opens a captured flow by ID in History from the command palette (#2065)
+- Go to flow… opens a captured flow by ID in History from the TUI command palette. The prompt stays open when the ID is invalid or missing (#2065)
 
 ## v0.10.0
 
