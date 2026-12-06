@@ -11,6 +11,8 @@ module Gori
   # bytes pass straight through as the truth (P7); connection-level context
   # (scheme/host/port/tls) is supplied by the proxy, which already resolved it.
   module FlowMapper
+    PROXY_STOP_ERROR = "proxy stopped before response"
+
     def self.request(req : Proxy::Codec::RawRequest, *,
                      scheme : String, host : String, port : Int32, created_at : Int64,
                      body : Bytes? = nil, sni : String? = nil,
@@ -104,15 +106,15 @@ module Gori
       )
     end
 
-    # An exchange ended before delivery, such as an Intercept drop or capture stop.
-    # Keep any partial response head the caller already read.
+    # A flow the human deliberately dropped via Intercept (P4). Recorded as
+    # Aborted so it's visible in History distinct from upstream errors.
     def self.aborted_response(flow_id : Int64, message : String, *,
                               ttfb_us : Int64? = nil, duration_us : Int64? = nil,
-                              interims : Store::Interims? = nil, head : Bytes = Bytes.new(0)) : Store::CapturedResponse
+                              interims : Store::Interims? = nil) : Store::CapturedResponse
       Store::CapturedResponse.new(
         flow_id: flow_id,
         status: 0,
-        head: head,
+        head: Bytes.new(0),
         body: nil,
         ttfb_us: ttfb_us,
         duration_us: duration_us,

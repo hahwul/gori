@@ -40,34 +40,33 @@ module Gori::Proxy
       b_to_a = Transfer.new
       spawn relay(a, b, a_to_b, done)
       spawn relay(b, a, b_to_a, done)
-      left = raw_tcp(a)
-      right = raw_tcp(b)
-      stop = left.gori_proxy_stop_signal if left && right
-      # A TCP shutdown can leave an already queued read parked on Windows.
-      # Watch the listener stop while both copies are still running, too.
-      first = if stop
-                select
-                when transfer = done.receive
-                  transfer
-                when stop.receive?
-                  nil
-                end
-              else
-                done.receive
-              end
-      drained = false
-      if first && first.eof? && left && right && stop && !stop.closed?
-        from_a = first.same?(a_to_b)
-        if finish_writing(from_a ? right : left)
-          drained = drain(done, from_a ? b_to_a : a_to_b, half_close_idle, stop)
-        end
-      end
+      finished = if (left = raw_tcp(a)) && (right = raw_tcp(b))
+                   wait_for_raw_tunnel(left, right, a_to_b, b_to_a, done, half_close_idle)
+                 else
+                   done.receive
+                   1
+                 end
       # Closing both legs wakes any copy still parked in read or write.
       a.close rescue nil
       b.close rescue nil
-      done.receive unless first
-      done.receive unless drained
+      (2 - finished).times { done.receive }
       {a_to_b: a_to_b.bytes, b_to_a: b_to_a.bytes}
+    end
+
+    # Return how many copies finished before both legs need to close. On Windows, a TCP
+    # shutdown can leave a queued read parked, so also wait for the explicit stop signal.
+    private def self.wait_for_raw_tunnel(left : TCPSocket, right : TCPSocket, a_to_b : Transfer, b_to_a : Transfer,
+                                         done : Channel(Transfer), idle : Time::Span) : Int32
+      stop = left.gori_proxy_stop_signal
+      select
+      when first = done.receive
+        return 1 unless first.eof? && !stop.closed?
+        from_left = first.same?(a_to_b)
+        return 1 unless finish_writing(from_left ? right : left)
+        drain(done, from_left ? b_to_a : a_to_b, idle, stop) ? 2 : 1
+      when stop.receive?
+        0
+      end
     end
 
     private def self.relay(src : IO, dst : IO, transfer : Transfer, done : Channel(Transfer)) : Nil

@@ -1557,7 +1557,7 @@ module Gori::Proxy
                                              empty_message : String = "no response from upstream") : Nil
       if client_stopped?
         head = result.bytes.empty? ? Bytes.new(0) : result.bytes
-        capture_response(FlowMapper.aborted_response(flow_id, "capture stopped before the upstream response",
+        capture_response(FlowMapper.error_response(flow_id, FlowMapper::PROXY_STOP_ERROR,
           head: head, interims: @interims))
         return
       end

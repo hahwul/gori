@@ -744,10 +744,10 @@ describe Gori::Proxy::Server do
     receive_within(seen, 3, "the origin to receive the request")
 
     proxy.stop
-    receive_within(done, 3, "the pending exchange to be aborted")
+    receive_within(done, 3, "the pending exchange to finish")
     receive_within(ended, 3, "the silent upstream to close").should be_true
-    sink.responses.first.state.should eq(Gori::Store::FlowState::Aborted)
-    sink.responses.first.error.should eq("capture stopped before the upstream response")
+    sink.responses.first.state.should eq(Gori::Store::FlowState::Error)
+    sink.responses.first.error.should eq("proxy stopped before response")
   ensure
     client.try(&.close)
     proxy.try(&.stop)
