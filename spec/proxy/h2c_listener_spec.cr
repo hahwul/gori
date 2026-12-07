@@ -131,6 +131,66 @@ end
 
 describe "h2c prior knowledge on a listener (#737)" do
   describe "reverse listener" do
+    {false, true}.each do |release_queue|
+      it "settles active and held HTTP/2 streams when capture stops#{release_queue ? " and the session releases Intercept" : ""}" do
+        with_store do |store|
+          listener = TCPServer.new("127.0.0.1", 0)
+          origin_port = listener.local_address.port
+          sink = RecSink.new
+          ic = Gori::Interceptor.new(Gori::Scope.load(store))
+          ic.toggle
+          ic.set_filter("path:/held")
+          proxy = Gori::Proxy::Server.new("127.0.0.1", 0, sink,
+            origin: {"http", "127.0.0.1", origin_port}, interceptor: ic)
+          proxy.start
+          client = TCPSocket.new("127.0.0.1", proxy.port)
+          client.read_timeout = 5.seconds
+          send_h2c_request(client, "declared.test", "/active")
+          origin = listener.accept
+          origin.read_timeout = 5.seconds
+          Frame.read_preface(origin).should eq(Frame::PREFACE)
+          Frame.read(origin).not_nil!.frame_type.should eq(Frame::Type::Settings)
+          Frame.read(origin).not_nil!.stream_id.should eq(1_u32)
+          settings = Frame::Header.new(Frame::Type::Settings.value, 0_u8, 0_u32, Bytes.empty)
+          origin.write(settings.to_bytes)
+          origin.flush
+          Frame.read(client).not_nil!.frame_type.should eq(Frame::Type::Settings)
+
+          held = HPACK::Encoder.new.encode([{":method", "POST"}, {":scheme", "http"},
+                                            {":authority", "declared.test"}, {":path", "/held"}, {"content-length", "5"}])
+          client.write(Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS, 3_u32, held).to_bytes)
+          client.write(Frame::Header.new(Frame::Type::Data.value, Frame::END_STREAM, 3_u32, "hello".to_slice).to_bytes)
+          client.flush
+          deadline = Time.instant + 3.seconds
+          while ic.pending_count == 0 && Time.instant < deadline
+            sleep 1.millisecond
+          end
+          item = ic.pending.first
+
+          proxy.stop
+          ic.release_all if release_queue
+          deadline = Time.instant + 3.seconds
+          while proxy.active_clients? && Time.instant < deadline
+            sleep 1.millisecond
+          end
+          proxy.active_clients?.should be_false
+          Frame.read(origin).should be_nil
+          ic.pending_count.should eq(0)
+          ic.forward(item.id).should be_false
+          sink.requests.map(&.target).should eq(["/active", "/held"])
+          sink.requests.last.body.should eq("hello".to_slice)
+          sink.responses.map(&.state).should eq([Gori::Store::FlowState::Aborted, Gori::Store::FlowState::Aborted])
+          sink.responses.map(&.error).should contain("held at intercept when capture stopped")
+          sink.responses.map(&.error).should contain("capture stopped during the h2 connection")
+        ensure
+          proxy.try(&.stop)
+          client.try(&.close)
+          origin.try(&.close)
+          listener.try(&.close)
+        end
+      end
+    end
+
     it "relays a prior-knowledge h2 connection to the declared origin and captures it" do
       origin_port = start_h2c_origin("reverse-h2c-ok")
       with_reverse_h2c({"http", "127.0.0.1", origin_port}) do |proxy, sink|

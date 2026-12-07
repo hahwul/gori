@@ -264,7 +264,7 @@ module Gori::Proxy::H2
                    @assembler : Assembler, @host : String, @port : Int32,
                    @interceptor : Gori::Interceptor, @heads : HeadRewrite,
                    @extract : Extract? = nil, @body_rewriter : Proxy::HeadRewriter? = nil,
-                   @scheme : String = "https")
+                   @scheme : String = "https", *, @stop : Channel(Nil)? = nil)
       # `@scheme` is the connection's TRANSPORT scheme, never a stream's `:scheme`. The bytes go
       # over this one connection whatever the peer spells there, so a gate that judged the
       # pseudo-header let `HTTPS`, `http` or a string carrying an in-scope URL prefix pick the
@@ -331,28 +331,29 @@ module Gori::Proxy::H2
     # h1 cannot do this: its hold IS the connection fiber, so a dead client leaves the row in
     # the queue until a human acts.
     def close : Nil
+      capture_stopped = @stop.try(&.closed?)
       slots = @mutex.synchronize do
         # Discard a still-buffered (no-END_HEADERS) block on the REQUEST leg when the sandbox is
         # on: it was never scope-tested, so writing it to the peer is a bypass. `undecodable`'s
         # own gate (`@ordered && sandbox_enabled?`) is the condition. `drain` writes it verbatim
         # otherwise (P7). Discarding cannot raise, so the rest of `close` still runs.
-        @heads.drain(discard: @ordered && @interceptor.sandbox_enabled?) { |f, pre| write(f, pre) rescue nil }
+        unless capture_stopped
+          @heads.drain(discard: @ordered && @interceptor.sandbox_enabled?) { |f, pre| write(f, pre) rescue nil }
+        end
         @closed = true
         vals = @slots.values
         @slots.clear
         @opens.clear
         vals
       end
+      ending = capture_stopped ? "capture stopped" : "the h2 connection closed"
       slots.each do |slot|
-        if b = slot.pending
-          project(b)
-          owned = @flow.try(&.owned.has_key?(slot.stream_id))
-          @assembler.drop_stream(slot.stream_id, owned ? "its body was still buffered for a Match&Replace body rule when the h2 connection closed" : "held at intercept when the h2 connection closed")
-        end
-        # Resolves the queue row, bumps the revision so the TUI redraws, and unblocks the wait
-        # fiber — which then finds `@closed` and discards the decision. The Decision value is
-        # irrelevant here, which is why this reuses `forward` instead of adding a synonym.
-        slot.item.try { |it| @interceptor.forward(it.id) }
+        project_held(slot)
+        owned = @flow.try(&.owned.has_key?(slot.stream_id))
+        reason = owned ? "its body was still buffered for a Match&Replace body rule" : "held at intercept"
+        @assembler.drop_stream(slot.stream_id, "#{reason} when #{ending}") if slot.pending
+        # Clear the queue row and wake the wait fiber, which sees the closed gate.
+        slot.item.try { |it| @interceptor.drop(it.id) }
       end
     end
 
@@ -579,7 +580,7 @@ module Gori::Proxy::H2
     # --- pump side (locked) --------------------------------------------------
 
     private def accept_locked(frame : Frame::Header) : {Array(CrossRst), Frame::Header?}
-      return {NO_CROSS, nil} if @closed
+      return {NO_CROSS, nil} if @closed || @stop.try(&.closed?)
       check_waiting_locked
       cross = NO_CROSS
       reset = nil.as(Frame::Header?)
@@ -720,10 +721,8 @@ module Gori::Proxy::H2
     private def discard_cancelled_hold_locked(slot : Slot, reason : String) : Nil
       slot.item.try { |it| @interceptor.forward(it.id) }
       slot.item = nil
-      if b = slot.pending
-        project(b)
-        @assembler.drop_stream(slot.stream_id, reason)
-      end
+      project_held(slot)
+      @assembler.drop_stream(slot.stream_id, reason) if slot.pending
       # The parked frames are dropped on the floor here, and their DATA was charged to the
       # sender's connection window just as the refused-branch DATA was. See `refund_swallowed`.
       charge_swallowed(slot)
@@ -989,7 +988,9 @@ module Gori::Proxy::H2
 
     private def resolve_locked(item : Gori::Interceptor::Item, block : HeadRewrite::Block,
                                decision : Gori::Interceptor::Decision) : Array(CrossRst)
-      return NO_CROSS if @closed
+      # Session#close can wake a decision fiber before the socket pumps have closed the gate.
+      # Keep its slot here so the gate still projects the held request when it shuts down.
+      return NO_CROSS if @closed || @stop.try(&.closed?)
       slot = @slots[block.stream_id]?
       # Already abandoned (peer RST), failed open, or torn down: the decision arrived too late
       # and there is nothing left to apply it to.
@@ -1161,14 +1162,7 @@ module Gori::Proxy::H2
     # are discarding.
     private def drop_locked(slot : Slot,
                             reason : String = @ordered ? DROP_REQUEST_REASON : DROP_RESPONSE_REASON) : Array(CrossRst)
-      if b = slot.pending
-        project(b)
-        # A dropped REQUEST carries its buffered body into History, as on HTTP/1.1.
-        # A dropped RESPONSE deliberately does not: feeding its
-        # DATA would let the assembler emit the exchange COMPLETE and delete the stream, and
-        # the abort marker below would then find nothing to mark.
-        slot.frames.each { |(f, pre)| @assembler.feed(@direction, f, pre) } if @ordered
-      end
+      project_held(slot)
       @assembler.drop_stream(slot.stream_id, reason)
       write(rst_frame(slot.stream_id), nil) unless @ordered
       # A drop is a refusal too, and it leaves the same opening: the slot is gone from `@slots`,
@@ -1279,6 +1273,15 @@ module Gori::Proxy::H2
     private def project(block : HeadRewrite::Block) : Nil
       last = block.frames.size - 1
       block.frames.each_with_index { |f, i| @assembler.feed(@direction, projected(f), i == last ? block.pre : nil, relayed: false) }
+    end
+
+    # Retain the request body and trailers that arrived behind a held head. On the response
+    # side, feeding the parked END_STREAM would mark the undelivered exchange complete.
+    private def project_held(slot : Slot) : Nil
+      return unless block = slot.pending
+      project(block)
+      return unless @ordered
+      slot.frames.each { |(frame, pre)| @assembler.feed(@direction, frame, pre, relayed: false) }
     end
 
     # The frame as the PROJECTION should see it. In the RESPONSE direction END_STREAM is

@@ -1099,29 +1099,38 @@ describe Gori::Proxy::H2::StreamGate do
 
   # ---- teardown and abandonment ----------------------------------------------
 
-  it "releases a held item and projects the attempt when the connection closes" do
+  it "keeps an intercepted upload in History when the connection closes" do
     with_ic do |ic|
       rig = Rig.new(ic)
-      rig.c2s.accept(headers(1_u32, rig.enc_out.encode(request("/held"))))
+      rig.c2s.accept(headers(1_u32, rig.enc_out.encode(post_len("/held", 5)), Frame::END_HEADERS))
+      rig.c2s.accept(data(1_u32, "hello", Frame::END_STREAM))
       settle
       ic.pending_count.should eq(1)
 
       rig.c2s.close
       settle
-      ic.pending_count.should eq(0)                        # no ghost queue row
-      rig.sink.requests.map(&.target).should eq(["/held"]) # the attempt is still visible
+      ic.pending_count.should eq(0)
+      rig.sink.requests.map(&.target).should eq(["/held"])
+      rig.sink.requests.first.body.should eq("hello".to_slice)
+      rig.sink.responses.first.state.should eq(Gori::Store::FlowState::Aborted)
+      rig.to_origin.should be_empty
+      rig.sink.frames.should be_empty
     end
   end
 
   it "abandons a hold the peer resets, without forwarding an RST for a stream the origin never saw" do
     with_ic do |ic|
       rig = Rig.new(ic)
-      rig.c2s.accept(headers(1_u32, rig.enc_out.encode(request("/held"))))
+      rig.c2s.accept(headers(1_u32, rig.enc_out.encode(post_len("/held", 5)), Frame::END_HEADERS))
+      rig.c2s.accept(data(1_u32, "hel"))
       settle
       rig.c2s.accept(Frame::Header.new(Frame::Type::RstStream.value, 0_u8, 1_u32, Bytes.new(4)))
       settle
       ic.pending_count.should eq(0)
       rig.to_origin.should be_empty
+      rig.sink.requests.first.body.should eq("hel".to_slice)
+      rig.sink.responses.first.state.should eq(Gori::Store::FlowState::Aborted)
+      rig.sink.frames.reject { |(_, _, stream)| stream == 0_u32 }.should be_empty
     end
   end
 
