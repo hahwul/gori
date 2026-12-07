@@ -7,6 +7,7 @@ require "./connect_offer"
 require "../head_rewriter"
 require "../extractor"
 require "../sink"
+require "../socket_tuning"
 require "../../interceptor"
 
 module Gori::Proxy::H2
@@ -30,6 +31,8 @@ module Gori::Proxy::H2
   # One connection-level frame is not relayed as read when the operator asks: the origin's
   # SETTINGS frame, minus its extended CONNECT offer (`next_frame`, #1896).
   class Relay
+    @stop : Channel(Nil)?
+
     # `scheme` is the TRANSPORT's ("https" over the TLS tunnel, "http" for h2c), which is what
     # the gates judge a stream's URL on (`StreamGate#@scheme`).
     def self.run(client : IO, upstream : IO, host : String, port : Int32, sink : FlowSink,
@@ -41,28 +44,58 @@ module Gori::Proxy::H2
     def initialize(@client : IO, @upstream : IO, @host : String, @port : Int32, @sink : FlowSink,
                    @rewriter : Proxy::HeadRewriter? = nil, @interceptor : Gori::Interceptor? = nil,
                    @extractor : Proxy::ResponseExtract? = nil, @scheme : String = "https")
+      @client_socket = SocketTuning.underlying_socket(@client).as?(TCPSocket)
+      @stop = @client_socket.try(&.gori_proxy_stop_signal)
     end
 
     def run : Nil
       conn_id = @sink.on_h2_open(@host, @port, "h2")
       assembler = Assembler.new(@sink, @host, @port, conn_id, scheme: @scheme)
       begin
+        return if capture_stopped?
+        @client_socket.try { |socket| socket.gori_proxy_upstream = SocketTuning.underlying_socket(@upstream) }
         # The client preface (RFC 7540 §3.5) precedes any frame; forward verbatim.
-        @upstream.write(Frame.read_preface(@client))
+        preface = Frame.read_preface(@client)
+        return if capture_stopped?
+        @upstream.write(preface)
         @upstream.flush
 
         out_gate, in_gate = gates(conn_id, assembler)
         done = Channel(Nil).new(2)
         spawn { pump(@client, @upstream, conn_id, "out", assembler, out_gate); done.send(nil) }
         spawn { pump(@upstream, @client, conn_id, "in", assembler, in_gate); done.send(nil) }
-        2.times { done.receive }
+        await_pumps(done)
       rescue
         # handshake/preface failure: nothing decodable to relay
       ensure
         # Flush any stream still open at connection close (never got END_STREAM on
         # both halves) so it doesn't sit Pending forever. Runs after BOTH pumps have closed
         # their gates, so a stream held at teardown has already been projected.
-        assembler.finalize_all("h2 connection closed")
+        @client_socket.try(&.gori_proxy_upstream = nil)
+        assembler.finalize_all(capture_stopped? ? "capture stopped during the h2 connection" : "h2 connection closed")
+      end
+    end
+
+    private def capture_stopped? : Bool
+      @stop.try(&.closed?) || false
+    end
+
+    private def await_pumps(done : Channel(Nil)) : Nil
+      2.times do |finished|
+        if stop = @stop
+          select
+          when done.receive
+          when stop.receive?
+            # The listener shut down both raw sockets. Close the relay transports to wake
+            # reads that can still be parked on Windows, then let both pumps settle their gates.
+            @client.close rescue nil
+            @upstream.close rescue nil
+            (2 - finished).times { done.receive }
+            return
+          end
+        else
+          done.receive
+        end
       end
     end
 
@@ -82,9 +115,9 @@ module Gori::Proxy::H2
       return {nil, nil} unless ic
       body = @rewriter if @rewriter.try { |rw| rw.rewrites_body_for_host?(@host) || rw.short_circuits_for_host?(@host) }
       out_gate = StreamGate.new("out", @upstream, conn_id, @sink, assembler, @host, @port, ic,
-        HeadRewrite.new("out", @rewriter, assembler, @host, !body.nil?), body_rewriter: body, scheme: @scheme)
+        HeadRewrite.new("out", @rewriter, assembler, @host, !body.nil?), body_rewriter: body, scheme: @scheme, stop: @stop)
       in_gate = StreamGate.new("in", @client, conn_id, @sink, assembler, @host, @port, ic,
-        HeadRewrite.new("in", @rewriter, assembler, @host, !body.nil?), extract_for(assembler), body, @scheme)
+        HeadRewrite.new("in", @rewriter, assembler, @host, !body.nil?), extract_for(assembler), body, @scheme, stop: @stop)
       out_gate.peer = in_gate
       in_gate.peer = out_gate
       {out_gate, in_gate}
@@ -105,7 +138,7 @@ module Gori::Proxy::H2
     private def pump_gated(src : IO, gate : StreamGate, origin : Bool) : Nil
       loop do
         frame = next_frame(src, origin)
-        break if frame.nil? # clean EOF at a frame boundary
+        break if frame.nil? || capture_stopped?
         gate.accept(frame)
       end
     rescue
@@ -149,7 +182,7 @@ module Gori::Proxy::H2
       begin
         loop do
           frame = next_frame(src, origin)
-          break if frame.nil? # clean EOF at a frame boundary
+          break if frame.nil? || capture_stopped?
           if heads
             heads.accept(frame) { |f, pre| emit(dst, conn_id, direction, assembler, f, pre, extract) }
           else
@@ -163,8 +196,8 @@ module Gori::Proxy::H2
         # rather than swallowing frames the peer did send (P7). The write can itself fail
         # (this path is usually reached BECAUSE the peer went away), which is fine: the
         # capture and the projection are what still matter here.
-        if h = heads
-          h.drain { |f, pre| emit(dst, conn_id, direction, assembler, f, pre, extract) rescue nil }
+        unless capture_stopped?
+          heads.try(&.drain { |f, pre| emit(dst, conn_id, direction, assembler, f, pre, extract) rescue nil })
         end
       end
     end
