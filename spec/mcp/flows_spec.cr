@@ -315,11 +315,31 @@ describe Gori::MCP::Server do
         page = mcp_tool_payload(mcp_drive(store, rows)[0])
         page["flows"].as_a.should be_empty
         page["query_hint"].as_s.should contain("`path~^/login`")
-        page["ignored_terms_note"].as_s.should contain("DIFFERENT query")
+        note = page["ignored_terms_note"].as_s
+        note.should contain("DIFFERENT query")
+        note.should_not contain("BROADER")
+        # count_only still refuses this query. Opting into the drop must not call it broader.
+        counted = %({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"list_history","arguments":{"query":"path~\\n^/login","count_only":true,"strict":false}}})
+        count_note = mcp_tool_payload(mcp_drive(store, counted)[0])["ignored_terms_note"].as_s
+        count_note.should contain("DIFFERENT query")
+        count_note.should_not contain("BROADER")
         strict = %({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_history","arguments":{"query":"path~\\n^/login","strict":true}}})
         mcp_drive(store, strict)[0]["result"]["content"][0]["text"].as_s.should contain("`path~^/login`")
         broad = %({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_history","arguments":{"query":"status:>=bogus host:a.test"}}})
-        mcp_tool_payload(mcp_drive(store, broad)[0])["ignored_terms_note"].as_s.should_not contain("DIFFERENT")
+        broad_note = mcp_tool_payload(mcp_drive(store, broad)[0])["ignored_terms_note"].as_s
+        broad_note.should contain("BROADER")
+        broad_note.should_not contain("DIFFERENT")
+        # A lone empty field still widens. Calling every empty field different would misname it.
+        lone = %({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_history","arguments":{"query":"path~ host:a.test"}}})
+        lone_note = mcp_tool_payload(mcp_drive(store, lone)[0])["ignored_terms_note"].as_s
+        lone_note.should contain("BROADER")
+        lone_note.should_not contain("DIFFERENT")
+        # One split consumed, a second empty field left: different, and still broader.
+        mixed = %({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"list_history","arguments":{"query":"path~ ^/a method:GET path~"}}})
+        mixed_note = mcp_tool_payload(mcp_drive(store, mixed)[0])["ignored_terms_note"].as_s
+        mixed_note.should contain("DIFFERENT")
+        mixed_note.should contain("BROADER")
+        mixed_note.index("DIFFERENT").not_nil!.should be < mixed_note.index("BROADER").not_nil!
       end
     end
 

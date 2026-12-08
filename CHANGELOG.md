@@ -6,6 +6,7 @@
 - MCP parse errors use the top-level request ID when it can be recovered, including when it follows the method or contains JSON escapes (#2069)
 - MCP: the handshake tells the agent to call `operator_messages` at the start of a turn in the opening text, so a client that keeps only a prefix still sees it (#2105)
 - MCP reads and evidence JSON set `sensitive_headers_redacted` only when a header value was replaced, and note that the flag covers heads. A secret that lives only in a body stays as captured (#2106)
+- MCP list replies name a newline-split field, such as `path~` with its value on the next line, as a different query, and say BROADER only when a dropped term actually widens the result (#2107)
 - `gori run import` refuses repeated source flags, returns JSON errors for invalid inputs, and accepts a UTF-8 BOM before curl commands. Partial imports warn when retrying the whole source would add flows again (#2066, #2068)
 - TUI: Copy as and Send selection to wait for a visible picker before accepting Enter or a shortcut after a resize (#2046)
 - Send selection to keeps every destination name and shortcut readable on narrow terminals by shortening the descriptions (#2047)

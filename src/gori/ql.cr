@@ -724,8 +724,8 @@ module Gori
     end
 
     # Is this dropped term a known field written with no value (`path~`, `-host:`)? Such a term
-    # may be the front half of a split value, the one drop that does not broaden. For a surface
-    # that has the dropped terms but not the query (`emit_ignored_terms`).
+    # may be the front half of a split value, the one drop that does not broaden. A surface
+    # that can see the whole query uses `broadening_drops`, which tells the two apart.
     def self.empty_field_term?(source : String) : Bool
       term = FilterAst.terms(FilterAst.parse(source)).first? || return false
       return false unless s = split_field(term.text)

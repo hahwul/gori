@@ -273,7 +273,7 @@ module Gori
               j.field(tailing ? "next_since" : "next_before_id", last.id)
             end
             emit_cut(j, cut)
-            emit_ignored_terms(j, dropped)
+            emit_ignored_terms(j, dropped, query)
             emit_query_hint(j, query) if rows.empty?
             j.field("flows") { raw_rows(j, parts) }
           end
@@ -338,7 +338,7 @@ module Gori
             j.field "count", count
             j.field "scope_configured", false if scope_unconfigured
             j.field "limit_ignored", true if present?(h, "limit")
-            emit_ignored_terms(j, ignored)
+            emit_ignored_terms(j, ignored, str(h, "query"))
             emit_query_hint(j, str(h, "query")) if count.zero?
           end
         end)
@@ -448,7 +448,7 @@ module Gori
                 scope_unconfigured ? "in_scope:true with no scope rules configured excludes every flow — #{add_scope_rule_hint}, or drop in_scope" : "#{filtered_out.size} of the ids exist but were excluded by 'query'/'view'/'in_scope'/'hide_static' — " \
                                                                                                                                                      "drop the narrowing to see them"
             end
-            emit_ignored_terms(j, ignored)
+            emit_ignored_terms(j, ignored, query)
             j.field("flows") { raw_rows(j, parts) }
           end
         end)

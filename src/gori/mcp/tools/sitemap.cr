@@ -21,7 +21,11 @@ module Gori
         limit, offset = pg.limit, pg.offset
         # `tag:` is the sitemap's own field, not QL's (`Sitemap.split_tag_terms`, the cut the TUI
         # bar and `gori run sitemap` make): only the QL half is compiled, refused or reported.
-        terms = Sitemap.split_tag_terms(str(h, "query") || "")
+        # The note sees the query as typed, not this residual. `FilterAst.partition` rejoins
+        # what is left with spaces, so a `tag:` between an empty field and its value would
+        # hide the split or invent one (#2107).
+        query = str(h, "query")
+        terms = Sitemap.split_tag_terms(query || "")
         dropped = [] of String
         filter = ql_filter_or_error(h, terms.ql, dropped)
         return filter if filter.is_a?(Result)
@@ -35,7 +39,7 @@ module Gori
         unrequested = bool_arg(h, "include_unrequested", false)
         untested = bool_arg(h, "untested", false)
         if bool_arg(h, "collapse_transport", false)
-          return collapse_clash(unrequested, untested) || collapsed_sitemap(filter, pg, dropped, terms)
+          return collapse_clash(unrequested, untested) || collapsed_sitemap(filter, pg, dropped, terms, query)
         end
         tags = store.sitemap_tags
         coverage = Sitemap::Coverage.load(store)
@@ -67,7 +71,7 @@ module Gori
             # By `scanned`, not `returned`: `offset` pages raw rows, and a folded entry is several.
             emit_more(j, has_more, offset + rows.size)
             emit_cut(j, cut)
-            emit_ignored_terms(j, dropped)
+            emit_ignored_terms(j, dropped, query)
             emit_tag_capped(j, tag_capped)
             # Endpoints captured JavaScript references and no request reached (#1243). NOT
             # entries: an entry is a captured transport key with counts, and these have none —
@@ -75,7 +79,7 @@ module Gori
             emit_unrequested(j, parts.sum(&.bytesize)) if unrequested
             # The query as typed, not the tag-stripped residual: `FilterAst.partition` rejoins
             # what is left with spaces, so the words either side of a `tag:` would read as one run.
-            emit_query_hint(j, str(h, "query")) if entries.empty?
+            emit_query_hint(j, query) if entries.empty?
             emit_untested_note(j, untested, entries.empty?, offset, filter, terms, tags)
             j.field("entries") { raw_rows(j, parts) }
           end
@@ -424,7 +428,8 @@ module Gori
       # collapse_transport:true. Its `tag:` terms prune the HOST-level tree, the one these
       # host-keyed rows make.
       private def collapsed_sitemap(filter : QL::Filter, pg : Page,
-                                    dropped : Array(String), terms : Sitemap::TagTerms) : Result
+                                    dropped : Array(String), terms : Sitemap::TagTerms,
+                                    query : String?) : Result
         limit, offset = pg.limit, pg.offset
         tag_capped = false
         if terms.filtering?
@@ -449,7 +454,7 @@ module Gori
             emit_clamp(j, pg.req_off, pg.offset, pg.req_lim, pg.limit)
             emit_more(j, has_more, offset + parts.size)
             emit_cut(j, cut)
-            emit_ignored_terms(j, dropped)
+            emit_ignored_terms(j, dropped, query)
             emit_tag_capped(j, tag_capped)
             j.field("entries") { raw_rows(j, parts) }
           end
@@ -513,7 +518,7 @@ module Gori
           j.object do
             j.field("params") { raw_rows(j, parts) }
             emit_page(j, pg, page.size, rows.size, cut: cut)
-            emit_ignored_terms(j, dropped)
+            emit_ignored_terms(j, dropped, query)
             j.field "flows_scanned", report.flows_scanned
             # The flow cap, not the page: parameters on OLDER flows are absent from `total`.
             j.field "truncated", report.truncated
@@ -552,6 +557,7 @@ module Gori
       @[Tool("export_openapi", read_only: false, feature: "target")]
       private def export_openapi(h) : Result
         ignored = [] of String
+        query = str(h, "query")
         filter = openapi_filter(h, ignored)
         return filter if filter.is_a?(Result)
         source = current_db_path.try { |db| Project.new(@project_name || "", db) }
@@ -575,14 +581,14 @@ module Gori
         max_bytes = clamp(optional_int_arg(h, "max_bytes"), destination ? OPENAPI_MAX_BYTES : OPENAPI_INLINE_BYTES, OPENAPI_MAX_BYTES)
         doc, dropped = Export::OpenApi.fit(result.doc, max_bytes)
         result.report.paths_dropped = dropped
-        return Result.new(openapi_json(doc, result.report, yaml, choice, ignored)) unless destination
+        return Result.new(openapi_json(doc, result.report, yaml, choice, ignored, query)) unless destination
         text = yaml ? Export::OpenApi.to_yaml(doc) : Export::OpenApi.to_json(doc)
         begin
           ProjectArchive.write_export_file(destination, text, source, perm: File::Permissions.new(0o644))
         rescue ex : Gori::Error | File::Error | IO::Error
           return err("could not write the OpenAPI document: #{ex.message}", "INVALID_ARGUMENT", field: "output_path")
         end
-        Result.new(openapi_json(doc, result.report, yaml, choice, ignored, written: {destination.path, text.bytesize}))
+        Result.new(openapi_json(doc, result.report, yaml, choice, ignored, query, written: {destination.path, text.bytesize}))
       end
 
       # The inline document's default size cap, and the ceiling either way. Inline is the reply
@@ -710,7 +716,7 @@ module Gori
       # `written` is {path, bytes} when the document went to a file instead of into the reply.
       private def openapi_json(doc : JSON::Any, report : Export::OpenApi::Report, yaml : Bool,
                                choice : Redact::Policy::Choice?, ignored : Array(String),
-                               written : {String, Int32}? = nil) : String
+                               query : String?, written : {String, Int32}? = nil) : String
         paths = doc["paths"]?.try(&.as_h?) || {} of String => JSON::Any
         JSON.build do |j|
           j.object do
@@ -735,7 +741,7 @@ module Gori
             end
             j.field "notes", notes
             j.field "examples_redacted", report.redacted if choice
-            emit_ignored_terms(j, ignored)
+            emit_ignored_terms(j, ignored, query)
           end
         end
       end

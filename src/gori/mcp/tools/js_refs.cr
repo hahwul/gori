@@ -89,7 +89,7 @@ module Gori
             j.field "write_failures", r.write_failures
             j.field "truncated", r.truncated
             j.field "note", js_scan_note(r) if js_scan_note(r)
-            emit_ignored_terms(j, dropped)
+            emit_ignored_terms(j, dropped, str(h, "query"))
           end
         end)
       end

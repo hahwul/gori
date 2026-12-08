@@ -52,24 +52,38 @@ module Gori
         filter
       end
 
-      EMPTY_TERM_NOTE = ". A field with no value (`path~`) may be one whose value was typed after " \
-                        "whitespace: then that value is a separate free-text term and the result is a " \
-                        "DIFFERENT query, not a broader one (ql_explain says which)"
-
       # The terms `ql_filter_or_error` dropped, as two fields on a read tool's reply — the list,
       # and the sentence that says what it means. Written only when there is something to say,
       # so a clean query's reply is byte-for-byte what it was.
-      private def emit_ignored_terms(j : JSON::Builder, dropped : Array(String)) : Nil
+      #
+      # `query` is the one the caller typed, not a tag-stripped residual: `QL.broadening_drops`
+      # and `QL.split_value_hint` read that string, the same rule `ql_explain` and `gori run`
+      # share (#2107). BROADER only when a dropped term still widens the query. A value split
+      # onto the next token leaves free text, so the result is a different query — the wording
+      # `ql_count_dropped_error` uses. A lone `path~` has no following word and still broadens.
+      # Required, and nil only when the caller was given no query: a stand-in empty string
+      # would hide a split and call it BROADER.
+      private def emit_ignored_terms(j : JSON::Builder, dropped : Array(String), query : String?) : Nil
         return if dropped.empty?
         j.field("ignored_terms") { j.array { dropped.each { |t| j.string t } } }
-        # This has the dropped terms and not the query (several callers build the reply far from
-        # it), so an empty `path~` is named by shape and the note says MAY: it is a split value
-        # only when a word followed it, and `ql_explain` is the call that can tell.
-        split = dropped.any? { |t| QL.empty_field_term?(t) }
+        typed = query || ""
+        hint = QL.split_value_hint(typed)
+        broadens = !QL.broadening_drops(dropped, typed).empty?
+        relation =
+          if hint && broadens
+            "a DIFFERENT query than the one asked (#{hint}). A separate dropped term still makes " \
+            "the result BROADER than the query asks for"
+          elsif hint
+            "a DIFFERENT query than the one asked (#{hint})"
+          elsif broadens
+            "BROADER than the query asks for"
+          else
+            "not the query that was written"
+          end
         j.field "ignored_terms_note",
           "these query terms were unrecognized or invalid and were DROPPED, so the result is " \
-          "BROADER than the query asks for — fix them (ql_explain shows why), or pass strict:true " \
-          "to refuse such a query instead#{split ? EMPTY_TERM_NOTE : ""}"
+          "#{relation} — fix them (ql_explain shows why), or pass strict:true " \
+          "to refuse such a query instead"
       end
 
       # Refuse a query naming a `field:`/`field~` QL does not implement, instead of running the
