@@ -15,9 +15,9 @@ module Gori::Proxy
   # and appending on it would hold that event back until the next one. A timed stream knows an
   # event ended from its arrivals, so a blank line split across two writes still counts; a
   # compressed one has no events to see, so any write that is not chunk framing (which ends in
-  # a line end) counts. What is appended is a prefix of what is stored, so the capture cap caps
-  # it too: once the buffer is full nothing more is pending and the appends stop. The final
-  # response write carries the whole body and drops the chunks (`CapturedResponse#live?`).
+  # a line end) counts. Reaching the capture cap publishes the last stored bytes immediately,
+  # even mid-event, subject to the same backoff after a refused append. The final response
+  # write carries the whole body and drops the chunks (`CapturedResponse#live?`).
   #
   # ponytail: an event that lands within FLUSH_EVERY of an append and is followed by silence,
   # or a compressed write whose last byte happens to be a line end, waits for the stream's next
@@ -51,16 +51,17 @@ module Gori::Proxy
     def write(slice : Bytes) : Nil
       before = stored
       super
+      captured = stored
       # Only what was stored: an event past the capture cap is not in the body to pair with.
-      if (arrivals = @arrivals) && (mem = @mem) && stored > before
-        arrivals.feed(mem.to_slice[before, stored - before])
+      if (arrivals = @arrivals) && (mem = @mem) && captured > before
+        arrivals.feed(mem.to_slice[before, captured - before])
       end
-      pending = stored - @flushed
+      pending = captured - @flushed
       return if pending == 0
       at = @flushed_at
       due = if @backoff
               at.nil? || Time.instant - at >= FLUSH_EVERY
-            elsif pending >= FLUSH_BYTES
+            elsif pending >= FLUSH_BYTES || captured == @limit
               true
             else
               ended?(slice) && (at.nil? || Time.instant - at >= FLUSH_EVERY)

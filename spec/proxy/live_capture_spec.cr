@@ -86,21 +86,32 @@ describe Gori::Proxy::LiveCapture do
     sink.appends.last[1].bytesize.should eq(Gori::Proxy::LiveCapture::FLUSH_BYTES + 1)
   end
 
-  it "stops appending at the capture cap" do
+  it "appends the final captured prefix as soon as it reaches the cap" do
     sink = LiveSink.new
     cap = live_capture(sink, limit: 32)
     cap.write("data: aaaaaaaaaa\n\n".to_slice)
-    cap.write("data: bbbbbbbbbb\n\n".to_slice)
-    cap.truncated?.should be_true
-    sleep Gori::Proxy::LiveCapture::FLUSH_EVERY + 20.milliseconds
-    cap.write("data: cccccccccc\n\n".to_slice)
-    sink.body.should eq(String.new(cap.to_slice))
-    sink.body.bytesize.should eq(32)
+    cap.write("data: bbbbbbbb".to_slice)
+    sink.appends.last.should eq({18_i64, "data: bbbbbbbb", false})
+    cap.truncated?.should be_false
     appended = sink.appends.size
-    sleep Gori::Proxy::LiveCapture::FLUSH_EVERY + 20.milliseconds
-    cap.write("data: dddddddddd\n\n".to_slice)
-    cap.write(Bytes.new(Gori::Proxy::LiveCapture::FLUSH_BYTES, 'e'.ord.to_u8))
+    cap.write("bbbb\n\n".to_slice)
+    cap.truncated?.should be_true
     sink.appends.size.should eq(appended)
+    sink.body.should eq(String.new(cap.to_slice))
+  end
+
+  it "retries a refused final append after backoff without needing an event end" do
+    sink = LiveSink.new
+    cap = live_capture(sink, limit: 6)
+    sink.refuse = 1
+    cap.write("data: partial".to_slice)
+    sink.refuse.should eq(0)
+    cap.write(" more".to_slice)
+    sink.appends.should eq([{0_i64, "", true}])
+    sleep Gori::Proxy::LiveCapture::FLUSH_EVERY + 20.milliseconds
+    cap.write(" data".to_slice)
+    sink.appends.last.should eq({0_i64, "data: ", false})
+    sink.times.should be_empty
   end
 
   it "resends a dropped append inside the next one, leaving no gap" do
