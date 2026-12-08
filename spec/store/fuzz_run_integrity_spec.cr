@@ -79,8 +79,10 @@ describe "Gori::Store fuzz parent/status transactions" do
   it "cleans a temporary run in bounded committed batches" do
     with_two_fuzz_stores do |first, _second|
       run = first.insert_fuzz_run(nil, "http://cleanup", "sniper", 5_i64, status: "saving")
-      rows = Array.new(5) do |i|
-        Gori::Store::FuzzResultWrite.new(i.to_i64, %(["p#{i}"]), nil, 200, 100_i64,
+      other = first.insert_fuzz_run(nil, "http://other", "sniper", 1_i64)
+      first.insert_fuzz_results(other, [integrity_row]).should be_true
+      rows = [4_i64, 2_i64, 0_i64, 2_i64, 1_i64].map_with_index do |idx, i|
+        Gori::Store::FuzzResultWrite.new(idx, %(["p#{i}"]), nil, 200, 100_i64,
           1, 1, 1_i64, nil, false, false, nil, Bytes.new(100, i.to_u8))
       end
       first.insert_fuzz_results(run, rows).should be_true
@@ -92,14 +94,21 @@ describe "Gori::Store fuzz parent/status transactions" do
       batch.deleted_results.should eq(2_i64)
       first.get_fuzz_run(run).should_not be_nil
       first.fuzz_result_count(run).should eq(3_i64)
+      first.fuzz_result_summaries(run).map(&.idx).should eq([2_i64, 2_i64, 4_i64])
 
-      first.cleanup_fuzz_run_batch(run, row_limit: 2, byte_limit: 10_000_i64).done.should be_false
+      batch = first.cleanup_fuzz_run_batch(run, row_limit: 2, byte_limit: 250_i64)
+      batch.ok.should be_true
+      batch.done.should be_false
+      batch.deleted_results.should eq(1_i64)
+      first.get_fuzz_result(run, 2_i64).not_nil!.request.should eq(Bytes.new(100, 3_u8))
+
       last = first.cleanup_fuzz_run_batch(run, row_limit: 2, byte_limit: 10_000_i64)
       last.ok.should be_true
       last.done.should be_true
-      last.deleted_results.should eq(1_i64)
+      last.deleted_results.should eq(2_i64)
       first.get_fuzz_run(run).should be_nil
       first.fuzz_result_count(run).should eq(0_i64)
+      first.fuzz_result_count(other).should eq(1_i64)
     end
   end
 end

@@ -305,13 +305,15 @@ module Gori
         else
           ids = [] of Int64
           bytes = 0_i64
+          # The (run_id, idx) index ends with the rowid, so SQLite can stop at LIMIT
+          # without sorting the remaining results of the run for every batch.
           c.query("SELECT id, 128 + LENGTH(payloads) + " \
                   "COALESCE(LENGTH(error), 0) + COALESCE(LENGTH(extracted), 0) + " \
                   "COALESCE(LENGTH(request), 0) + COALESCE(LENGTH(response_head), 0) + " \
                   "COALESCE(LENGTH(response_body), 0) + COALESCE(LENGTH(chain_error), 0) + " \
                   "COALESCE(LENGTH(grpc_message), 0) + COALESCE(LENGTH(wire), 0) + " \
                   "COALESCE(LENGTH(extracts), 0) " \
-                  "FROM fuzz_results WHERE run_id = ? ORDER BY id LIMIT ?", id, row_limit) do |rs|
+                  "FROM fuzz_results WHERE run_id = ? ORDER BY idx, id LIMIT ?", id, row_limit) do |rs|
             rs.each do
               row_id = rs.read(Int64)
               row_bytes = rs.read(Int64)
@@ -324,7 +326,9 @@ module Gori
           deleted = 0_i64
           unless ids.empty?
             placeholders = Array.new(ids.size, "?").join(',')
-            c.exec("DELETE FROM fuzz_results WHERE run_id = ? AND id IN (#{placeholders})",
+            # Look up the selected rowids directly. SQLite may otherwise choose the
+            # run index and scan the rest of the run to delete these few rows.
+            c.exec("DELETE FROM fuzz_results NOT INDEXED WHERE run_id = ? AND id IN (#{placeholders})",
               args: [id.as(DB::Any)] + ids.map(&.as(DB::Any)))
             deleted = c.scalar("SELECT changes()").as(Int64)
           end
