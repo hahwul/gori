@@ -305,6 +305,8 @@ module Gori::Tui
       # after a freeze made from this detail; a peer's freeze shows on the next open.
       @detail_frozen = 0
       @detail_ws = nil.as(Array(Store::WsMessage)?)
+      @ws_message_lines = nil.as(Array(Highlight::Line)?)
+      @ws_message_theme = Theme.revision
       @detail_frames = nil.as(Array(Store::H2Frame)?)
       @detail_ws_total = 0 # full message count (≥ loaded; drives the "older not loaded" note)
       @detail_frames_total = 0
@@ -1979,6 +1981,7 @@ module Gori::Tui
       drop_detail_cache
       @detail_frames = nil # release the h2-frame / ws-message payload arrays (can be MiB)
       @detail_ws = nil
+      @ws_message_lines = nil
       @detail_frames_total = 0
       @detail_ws_total = 0
       @ws_narrow = nil
@@ -2006,25 +2009,9 @@ module Gori::Tui
 
     # Load @detail's WS/h2 logs as a bounded most-recent window + record full counts.
     # Reads @detail (both callers set it first); a frame/message-less flow → nil.
-    private def load_detail_logs(store : Store) : Nil
+    private def load_detail_logs(store : Store, *, refresh_ws : Bool = false) : Nil
       detail = @detail
-      # The transcript is offered because gori CAPTURED one, not because the flow was a 101
-      # (#742). `ws_messages` is written for an RFC 8441 extended CONNECT too (#733), which is
-      # answered `200` and never 101 — so the status gate that used to stand here decoded a
-      # WebSocket over h2 and then hid every frame of it. There is no predicate to keep in
-      # step now: the row count IS the question, and it is the count this pane needs anyway.
-      total = detail ? store.count_ws_messages(detail.row.id) : 0
-      if detail && total > 0
-        # ponytail: a narrowed live socket re-scans its whole transcript on every refresh;
-        # page from a high-water mark if a busy socket ever makes that stall.
-        match = @ws_narrow.try { |q| QL.ws_message_cond(q, regex: false) }
-        @detail_ws = store.ws_messages(detail.row.id, DETAIL_LOG_CAP, match)
-        @detail_ws_total = match ? store.count_ws_messages(detail.row.id, match) : total
-        @ws_narrow_of = total
-      else
-        @detail_ws = nil
-        @detail_ws_total = 0
-      end
+      load_detail_ws(store, detail.row.id, refresh_ws) if detail
       if detail && (cid = detail.h2_conn_id)
         @detail_frames = store.h2_frames(cid, DETAIL_LOG_CAP, include_payload: false)
         @detail_frames_total = store.count_h2_frames(cid)
@@ -2042,6 +2029,34 @@ module Gori::Tui
       # render time — no table), so here we only flag whether to offer the pane.
       @detail_sse = !!(detail && sse_response?(detail))
       decode_protocols(detail)
+    end
+
+    private def load_detail_ws(store : Store, flow_id : Int64, refresh : Bool) : Nil
+      # The captured transcript is what offers the pane. An HTTP/2 extended CONNECT
+      # can have WebSocket messages with status 200 (#733, #742).
+      previous = @detail_ws if refresh
+      cursor = previous.try(&.last?).try { |last| {last.id, @detail_ws_total} }
+      match = @ws_narrow.try { |q| QL.ws_message_cond(q, regex: false) }
+      window = store.ws_history_window(flow_id, DETAIL_LOG_CAP, match, cursor: cursor)
+      if window.append && previous
+        append_detail_ws(previous, window.messages) unless window.messages.empty?
+      else
+        @detail_ws = window.total > 0 ? window.messages : nil
+        @ws_message_lines = nil
+      end
+      @detail_ws_total = window.matches
+      @ws_narrow_of = window.total
+    end
+
+    private def append_detail_ws(previous : Array(Store::WsMessage), added : Array(Store::WsMessage)) : Nil
+      overflow = Math.max(previous.size + added.size - DETAIL_LOG_CAP, 0)
+      @detail_ws = previous[overflow..].concat(added)
+      if (lines = @ws_message_lines) && @ws_message_theme == Theme.revision
+        lines.shift(overflow) if overflow > 0
+        added.each { |message| lines << ws_message_line(message) }
+      else
+        @ws_message_lines = nil
+      end
     end
 
     # The response is a Server-Sent Events stream (drives the EVENTS pane). Scans
@@ -2157,7 +2172,7 @@ module Gori::Tui
       @detail = fresh
       @detail_read_at = now
       @detail_stale = false
-      load_detail_logs(store)
+      load_detail_logs(store, refresh_ws: true)
       drop_detail_cache # content changed → rebuild (windowed) on next render
       @detail_hex_bytes = nil
       @detail_scroll = @detail_scroll.clamp(0, detail_scroll_max) # content may have shrunk
@@ -5069,7 +5084,10 @@ module Gori::Tui
     # prepend a visible note so nothing is hidden silently (this is a wire-inspection
     # tool). `shown` is the loaded window size; `total` the full count in SQLite.
     private def log_head(lines : Array(String), total : Int32, shown : Int32, what : String) : Array(Highlight::Line)
-      head = wrap(lines)
+      with_log_window_note(wrap(lines), total, shown, what)
+    end
+
+    private def with_log_window_note(head : Array(Highlight::Line), total : Int32, shown : Int32, what : String) : Array(Highlight::Line)
       if total > shown
         head.unshift(Highlight::Line.new) # blank separator beneath the note
         head.unshift([Highlight::Span.new(
@@ -5196,45 +5214,39 @@ module Gori::Tui
     # this was the third renderer of the same rows, and the one an operator actually reads
     # while working a socket. The facts are V7's; only this pane could not see them.
     #
-    # No `term_safe` pass, and NOT because reveal covers it — `b` is inert on this pane
-    # (`reveal_lines` has no raw bytes behind a synthetic log, which is why `reveal_active?`
-    # stops offering the chip here). It is unnecessary: `Screen#cell` maps every control byte
-    # to a space of its own, so nothing a peer sends can move the terminal's cursor, and `wrap`
-    # scrubs invalid UTF-8 on the way in. An operator who needs the exact octets reads them from
-    # `gori run show --format json|raw` or MCP `get_flow`, which carry them base64 when they are
-    # not text — scrubbing them into the line here would only hide that they were ever there.
-    private def ws_lines(msgs : Array(Store::WsMessage)) : Array(String)
-      return ["(no websocket messages)"] if msgs.empty?
-      msgs.map do |m|
-        arrow = m.direction == "out" ? "→" : "←"
-        arrow = m.direction == "out" ? "⇢" : "⇠" if m.injected? # gori wrote it (#1630)
-        note = m.shape_note
-        prefix = note.empty? ? arrow : "#{arrow} #{note}"
-        line = if m.control?
-                 "#{prefix} #{m.control_detail}"
-               elsif m.text?
-                 # NOT scrubbed here, deliberately: a text-opcode frame is text because the peer SAID
-                 # so, and a captured one may hold invalid UTF-8 — but `wrap`, the one seam every
-                 # line in this pane passes through, already scrubs. Doing it twice would put the
-                 # invariant in two places and leave the next reader unsure which one owns it.
-                 "#{prefix} #{String.new(m.payload)}"
-               else
-                 "#{prefix} «binary #{m.payload.size}b»"
-               end
-        m.injected? ? "#{line}  [injected]" : line
+    # `Screen#cell` renders control bytes as spaces. Scrub invalid UTF-8 when building the
+    # display line. `gori run show --format json|raw` and MCP `get_flow` expose the captured bytes.
+    private def ws_message_line(m : Store::WsMessage) : Highlight::Line
+      injected = m.injected?
+      arrow = m.direction == "out" ? "→" : "←"
+      arrow = m.direction == "out" ? "⇢" : "⇠" if injected # gori wrote it (#1630)
+      note = m.shape_note
+      prefix = note.empty? ? arrow : "#{arrow} #{note}"
+      suffix = injected ? "  [injected]" : ""
+      capacity = m.text? ? prefix.bytesize + 1 + m.payload.size + suffix.bytesize : 64
+      line = String.build(capacity) do |io|
+        io << prefix << ' '
+        if m.control?
+          io << m.control_detail
+        elsif m.text?
+          io.write(m.payload)
+        else
+          io << "«binary " << m.payload.size << "b»"
+        end
+        io << suffix
       end
+      [Highlight::Span.new(line.scrub, injected ? Theme.accent : Theme.text)] of Highlight::Span
     end
 
-    # The MESSAGES pane's lines, an injected row in the accent colour (#1630). `ws_lines` is one
-    # line per message, so the rows are the last `msgs.size` lines under `log_head`'s note.
+    # Memoize the rows separately so live refreshes can update the notes independently.
     private def ws_pane_lines(msgs : Array(Store::WsMessage)) : Array(Highlight::Line)
-      head = log_head(ws_lines(msgs), @detail_ws_total, msgs.size, "messages")
-      base = head.size - msgs.size
-      msgs.each_with_index do |m, i|
-        next unless m.injected?
-        head[base + i] = head[base + i].map(&.copy_with(fg: Theme.accent))
+      if @ws_message_theme != Theme.revision
+        @ws_message_theme = Theme.revision
+        @ws_message_lines = nil
       end
-      head
+      lines = @ws_message_lines ||= msgs.map { |message| ws_message_line(message) }
+      head = lines.empty? ? wrap(["(no websocket messages)"]) : lines.dup
+      with_log_window_note(head, @detail_ws_total, msgs.size, "messages")
     end
 
     # --- decoded-protocol panes (SAML / JWT / GRAPHQL / PARAMS) --------------

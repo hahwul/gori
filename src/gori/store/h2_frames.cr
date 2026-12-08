@@ -79,15 +79,45 @@ module Gori
     WS_MESSAGE_COLS = "id, flow_id, repeater_id, created_at, direction, opcode, payload, " \
                       "fin, rsv, masked, mask_key, frames, declared_len, origin"
 
-    private def read_ws_messages(q : String, args : Array(DB::Any)) : Array(WsMessage)
+    private def read_ws_messages(q : String, args : Array(DB::Any), db : DB::Database | DB::Connection = @db) : Array(WsMessage)
       msgs = [] of WsMessage
-      @db.query(q, args: args) do |rs|
+      db.query(q, args: args) do |rs|
         rs.each do
           msgs << WsMessage.new(rs.read(Int64), rs.read(Int64), rs.read(Int64?), rs.read(Int64),
             rs.read(String), rs.read(Int32), rs.read(Bytes), Store.read_ws_shape(rs), rs.read(String?))
         end
       end
       msgs
+    end
+
+    record WsHistoryWindow, messages : Array(WsMessage), total : Int32, matches : Int32, append : Bool
+
+    # History keeps the newest window. If its count and the rows after its last ID agree,
+    # only those new rows need to cross the SQLite boundary. Read both in one snapshot.
+    def ws_history_window(flow_id : Int64, limit : Int32, match : QL::SqlTerm? = nil,
+                          *, cursor : {Int64, Int32}? = nil) : WsHistoryWindow
+      where, args = ws_where(flow_id, match)
+      @db.transaction do |tx|
+        conn = tx.connection
+        total = conn.scalar("SELECT COUNT(*) FROM ws_messages WHERE flow_id = ?", flow_id).as(Int64).to_i
+        matches = match ? conn.scalar("SELECT COUNT(*) FROM ws_messages WHERE #{where}", args: args).as(Int64).to_i : total
+        if cursor && matches > 0
+          last_id, previous_count = cursor
+          added = matches - previous_count
+          if 0 <= added < limit
+            delta = ws_history_tail(conn, "#{where} AND id > ?", args + [last_id] of DB::Any, limit)
+            next WsHistoryWindow.new(delta, total, matches, true) if delta.size == added
+          end
+        end
+        rows = matches == 0 ? [] of WsMessage : ws_history_tail(conn, where, args, limit)
+        WsHistoryWindow.new(rows, total, matches, false)
+      end || raise DB::Error.new("WebSocket History read was rolled back")
+    end
+
+    private def ws_history_tail(conn : DB::Connection, where : String, args : Array(DB::Any), limit : Int32) : Array(WsMessage)
+      # The flow index supplies the newest rows first. Reverse only the selected rows.
+      read_ws_messages("SELECT #{WS_MESSAGE_COLS} FROM ws_messages WHERE #{where} ORDER BY id DESC LIMIT ?",
+        args + [limit.to_i64] of DB::Any, conn).reverse!
     end
 
     # The flow's captured WS message log. With `limit`, returns the MOST RECENT
