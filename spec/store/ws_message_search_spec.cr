@@ -25,6 +25,26 @@ describe "Gori::Store#ws_messages with a match" do
       store.count_ws_messages(id, match).should eq(2)
       store.count_ws_messages(id).should eq(33)
       store.ws_messages(id, 5).size.should eq(5) # no match = the window, unchanged
+
+      window = store.ws_history_window(id, 2, match)
+      window.messages.map { |m| String.new(m.payload) }.should eq(["hit-old", "HIT-new"])
+      cursor = {window.messages.last.id, window.matches}
+      store.insert_ws_message(id, "in", 1, "more noise".to_slice)
+      idle = store.ws_history_window(id, 2, match, cursor: cursor)
+      idle.append.should be_true
+      idle.messages.should be_empty
+      idle.total.should eq(34)
+
+      store.insert_ws_message(id, "in", 1, "hit-next".to_slice)
+      delta = store.ws_history_window(id, 2, match, cursor: cursor)
+      delta.append.should be_true
+      delta.messages.map { |m| String.new(m.payload) }.should eq(["hit-next"])
+      delta.matches.should eq(3)
+
+      store.insert_ws_message(id, "in", 1, "hit-tail".to_slice)
+      replacement = store.ws_history_window(id, 2, match, cursor: cursor)
+      replacement.append.should be_false
+      replacement.messages.map { |m| String.new(m.payload) }.should eq(["hit-next", "hit-tail"])
     end
   end
 end

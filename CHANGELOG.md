@@ -35,6 +35,7 @@
 - WebSocket History identifies the destination of a failed write, and the relay blocks further injection on that leg (#2090)
 - History marks HTTP/2 streams excluded by a peer's GOAWAY while the connection drains eligible streams (#2092)
 - History reads only frame metadata for HTTP/2 logs, reducing memory use when opening a long capture (#492)
+- WebSocket History reads recent messages in index order and reuses loaded messages and display lines during live refreshes (#1588)
 - Blind TCP tunnels let replies through after a peer shuts down writes and close both sides when the remaining direction stalls (#2092)
 - Stopping capture clears held HTTP/1.1 exchanges and WebSocket messages and closes their upstream connections, even during a tunnel drain or WebSocket closing handshake. Buffered HTTP/1.1 requests stay unsent (#2093, #2094)
 - Stopping capture closes both sides of an open HTTP/2 connection and clears its Intercept holds. History keeps buffered upload bytes when a held stream is cancelled or its connection closes (#2095)

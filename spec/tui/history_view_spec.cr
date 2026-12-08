@@ -1882,7 +1882,14 @@ describe Gori::Tui::HistoryView do
       view = HistoryView.new
       view.reload(store)
       view.open_detail(store).should be_true
-      3.times { view.toggle_pane }
+      2.times { view.toggle_pane }
+      view.render_detail(Screen.new(MemoryBackend.new(120, 16)), Rect.new(0, 0, 120, 16))
+      rows = view.@detail_ws.not_nil!
+      retained_line = view.@ws_message_lines.not_nil![1]
+
+      view.refresh_detail(store).should be_true
+      view.@detail_ws.not_nil!.same?(rows).should be_true
+      view.toggle_pane # MESSAGES → SOCKET.IO
 
       backend = MemoryBackend.new(120, 16)
       view.render_detail(Screen.new(backend), Rect.new(0, 0, 120, 16))
@@ -1891,6 +1898,9 @@ describe Gori::Tui::HistoryView do
       # One more frame: the window slides off the oldest row, and its SIZE does not move.
       store.insert_ws_message(id, "out", 1, %(42["evtLAST",{}]).to_slice)
       view.refresh_detail(store)
+      view.@detail_ws.not_nil!.first.payload.to_unsafe.should eq(rows[1].payload.to_unsafe)
+      view.@ws_message_lines.not_nil!.first.same?(retained_line).should be_true
+      view.@ws_message_lines.not_nil!.size.should eq(HistoryView::DETAIL_LOG_CAP)
 
       after = MemoryBackend.new(120, 16)
       view.render_detail(Screen.new(after), Rect.new(0, 0, 120, 16))
@@ -4345,7 +4355,19 @@ describe "Gori::Tui::HistoryView MESSAGES narrow" do
       view.toggle_ws_narrow(store).should eq("messages: 1 of #{HistoryView::DETAIL_LOG_CAP + 2} match “NEEDLE”")
       view.detail_search_lines("needle-oldest").size.should eq(1)
 
-      view.toggle_ws_narrow(store).should eq("messages: showing all #{HistoryView::DETAIL_LOG_CAP + 2}")
+      store.insert_ws_message(id, "in", 1, "unrelated-new".to_slice)
+      store.insert_ws_message(id, "in", 1, "needle-new".to_slice)
+      view.refresh_detail(store).should be_true
+      view.detail_search_lines("needle-new").size.should eq(1)
+      view.detail_search_lines("unrelated-new").should be_empty
+      copied = view.detail_copy_all
+      copied.should contain("needle-oldest")
+      copied.should contain("needle-new")
+      copied.should_not contain("unrelated-new")
+      view.@detail_ws_total.should eq(2)
+      view.@ws_narrow_of.should eq(HistoryView::DETAIL_LOG_CAP + 4)
+
+      view.toggle_ws_narrow(store).should eq("messages: showing all #{HistoryView::DETAIL_LOG_CAP + 4}")
       view.detail_search_lines("needle-oldest").should be_empty # outside the newest window again
 
       # The query belongs to the flow it was typed on: reopened, the narrow asks for a new one.
