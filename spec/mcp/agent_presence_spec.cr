@@ -288,6 +288,91 @@ describe "get_current_context TUI liveness" do
       end
     end
   end
+
+  # An old row under a live window is the operator sitting still. The same row after the
+  # window exits is the last recording, and the row stays (#2108).
+  it "names an old row with no window as the last recording, and keeps the row" do
+    with_registry do |reg, _root|
+      project = reg.create("target")
+      store = Gori::Store.open(project.db_path)
+      old = Time.utc.to_unix_ms - 120_000
+      store.set_setting(Gori::Store::UI_STATE_KEY,
+        %({"active_tab":"history","selected_flow_id":134,"recorded_at":#{old}}))
+      store.close
+      tools = tools_for(project)
+      begin
+        ctx = context_of(tools)
+        ctx["available"].as_bool.should be_true
+        ctx["tui"]["live"].as_bool.should be_false
+        ctx["tui"]["windows"].as_i.should eq(0)
+        ctx["selected_flow_id"].as_i64.should eq(134)
+        note = ctx["freshness_note"].as_s
+        note.should contain("last recording")
+        note.should contain("not a live selection")
+        note.should_not contain("sitting")
+      ensure
+        tools.release_presence
+      end
+    end
+  end
+
+  it "keeps the idle sentence when a window is attached to an old row" do
+    with_registry do |reg, _root|
+      project = reg.create("target")
+      store = Gori::Store.open(project.db_path)
+      old = Time.utc.to_unix_ms - 120_000
+      store.set_setting(Gori::Store::UI_STATE_KEY,
+        %({"active_tab":"history","selected_flow_id":134,"recorded_at":#{old}}))
+      store.close
+      tools = tools_for(project)
+      window = announce_window(project.db_path)
+      begin
+        ctx = context_of(tools)
+        ctx["available"].as_bool.should be_true
+        ctx["tui"]["live"].as_bool.should be_true
+        note = ctx["freshness_note"].as_s
+        note.should contain("sitting on this one")
+        note.should_not contain("last recording")
+      ensure
+        window.close
+        tools.release_presence
+      end
+    end
+  end
+
+  it "says nothing about freshness while the row is still recent" do
+    with_registry do |reg, _root|
+      project = reg.create("target")
+      store = Gori::Store.open(project.db_path)
+      recent = Time.utc.to_unix_ms - 5_000
+      store.set_setting(Gori::Store::UI_STATE_KEY,
+        %({"active_tab":"history","recorded_at":#{recent}}))
+      store.close
+      tools = tools_for(project)
+      begin
+        ctx = context_of(tools)
+        ctx["tui"]["live"].as_bool.should be_false
+        ctx["age_seconds"].as_i64.should be < 60
+        ctx["freshness_note"]?.should be_nil
+      ensure
+        tools.release_presence
+      end
+    end
+  end
+
+  it "does not call a row detached when it cannot see the marker directory" do
+    with_store do |store|
+      old = Time.utc.to_unix_ms - 120_000
+      store.set_setting(Gori::Store::UI_STATE_KEY,
+        %({"active_tab":"history","selected_flow_id":7,"recorded_at":#{old}}))
+      tools = Gori::MCP::Tools.new(store, true, false)
+      ctx = JSON.parse(tools.call("get_current_context", JSON.parse("{}")).text)
+      ctx["available"].as_bool.should be_true
+      ctx["tui"]["unknown"].as_bool.should be_true
+      ctx["selected_flow_id"].as_i64.should eq(7)
+      ctx["freshness_note"]?.should be_nil
+    end
+  end
 end
 
 # `reply_to_operator` says whether a TUI window could show its reply, in get_current_context's
