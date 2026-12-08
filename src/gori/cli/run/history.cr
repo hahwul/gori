@@ -1120,7 +1120,7 @@ module Gori
         end
         head, stored, truncated = show_find_source(d, request)
         view = MCP::Serialize.page_view(head, stored, request: request, raw: f.raw?,
-          include_sensitive: f.include_sensitive?) { |h, s| Proxy::Codec::ContentDecode.decode(h, s) }
+          include_sensitive: f.include_sensitive?) { |h, s| Proxy::Codec::ContentDecode.decode_full(h, s) }
         page = begin
           BodyFind.run(view.bytes, pattern, f.from, f.max, f.context)
         rescue ex : ArgumentError

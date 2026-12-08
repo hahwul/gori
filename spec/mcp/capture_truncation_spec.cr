@@ -73,6 +73,81 @@ describe "get_response_body_chunk completeness" do
 
   # A repeater response is a send this process made and kept whole — nothing capped it on the
   # way in, so it must not inherit the warning.
+  it "does not call an unsupported coding a decoded body" do
+    with_store do |store|
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "acme.test", port: 443,
+        method: "GET", target: "/dump", http_version: "HTTP/1.1",
+        head: "GET /dump HTTP/1.1\r\nHost: acme.test\r\n\r\n".to_slice,
+        source: Gori::FlowSource::Kind::Proxy))
+      store.update_response(Gori::Store::CapturedResponse.new(
+        flow_id: id, status: 200,
+        head: "HTTP/1.1 200 OK\r\nContent-Encoding: compress\r\n\r\n".to_slice,
+        body: "hello".to_slice, body_truncated: false))
+
+      page = chunk(tools_for(store), %({"flow_id":#{id},"offset":0,"limit":64}))
+      page["representation"].as_s.should eq("raw")
+      page["text"].as_s.should eq("hello")
+      page["total_bytes"].as_i.should eq(5)
+      page["decode_note"].as_s.should contain("unsupported")
+      page["complete"].as_bool.should be_true
+      page.as_h.has_key?("decode_truncated").should be_false
+
+      found = chunk(tools_for(store), %({"flow_id":#{id},"find":"hello"}))
+      found["representation"].as_s.should eq("raw")
+      found["matches"][0]["offset"].as_i.should eq(0)
+    end
+  end
+
+  it "keeps complete false when a gzip stream stops early" do
+    full = IO::Memory.new
+    Compress::Gzip::Writer.open(full, &.print("HELLO-GZIP-BODY-" * 4))
+    cut = full.to_slice[0, 20]
+    with_store do |store|
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "acme.test", port: 443,
+        method: "GET", target: "/dump", http_version: "HTTP/1.1",
+        head: "GET /dump HTTP/1.1\r\nHost: acme.test\r\n\r\n".to_slice,
+        source: Gori::FlowSource::Kind::Proxy))
+      store.update_response(Gori::Store::CapturedResponse.new(
+        flow_id: id, status: 200,
+        head: "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n".to_slice,
+        body: cut, body_truncated: false))
+
+      page = chunk(tools_for(store), %({"flow_id":#{id},"offset":0,"limit":64}))
+      page["representation"].as_s.should eq("decoded")
+      page["text"].as_s.should start_with("HELLO-GZI")
+      page["decode_note"].as_s.should contain("stream truncated")
+      page["complete"].as_bool.should be_false
+      page["decode_truncated"].as_bool.should be_true
+      page["decode_truncated_warning"].as_s.should contain("raw:true")
+      page.as_h.has_key?("source_truncated").should be_false
+      page["next_offset"].raw.should be_nil
+    end
+  end
+
+  it "still completes a gzip body whose stream finished" do
+    full = IO::Memory.new
+    Compress::Gzip::Writer.open(full, &.print("HELLO-GZIP-BODY"))
+    with_store do |store|
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "acme.test", port: 443,
+        method: "GET", target: "/dump", http_version: "HTTP/1.1",
+        head: "GET /dump HTTP/1.1\r\nHost: acme.test\r\n\r\n".to_slice,
+        source: Gori::FlowSource::Kind::Proxy))
+      store.update_response(Gori::Store::CapturedResponse.new(
+        flow_id: id, status: 200,
+        head: "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n".to_slice,
+        body: full.to_slice, body_truncated: false))
+
+      page = chunk(tools_for(store), %({"flow_id":#{id},"offset":0,"limit":64}))
+      page["representation"].as_s.should eq("decoded")
+      page["text"].as_s.should eq("HELLO-GZIP-BODY")
+      page["complete"].as_bool.should be_true
+      page.as_h.has_key?("decode_truncated").should be_false
+    end
+  end
+
   it "does not claim a cut on a repeater response" do
     with_store do |store|
       rid = store.insert_repeater("https://acme.test", "GET / HTTP/1.1\r\nHost: acme.test\r\n\r\n".to_slice,

@@ -751,8 +751,8 @@ module Gori
         decode_note, head_omitted, trailers_omitted = view.decode_note, view.head_omitted?, view.trailers_omitted?
         total = bytes.size.to_i64
         # The decoded view is capped at ContentDecode::MAX_OUT (decompression-bomb ceiling).
-        # At the cap, `complete:true` at the end would falsely imply the whole body — flag it
-        # so a caller knows more decoded data may exist and can page the wire bytes with raw:true.
+        # Hitting it, or a stream that ends early, is not the whole body: `decode_complete`
+        # is false and `complete` stays false with it. `decode_capped` names the ceiling.
         decode_capped = !decoded.nil? && decoded.size >= Proxy::Codec::ContentDecode::MAX_OUT
         if pattern = options.find
           return find_in_body(options, pattern, view, decode_capped, source_truncated)
@@ -841,7 +841,8 @@ module Gori
             # of a blob the capture cap already cut is not having the whole body — the same
             # distinction `decode_capped` above draws for the decompression ceiling, applied
             # to the cut that happens first and discards far more.
-            j.field "complete", next_offset >= total && !source_truncated
+            j.field "complete", next_offset >= total && !source_truncated && view.decode_complete
+            emit_decode_truncated(j, view, decode_capped)
             j.field "next_offset", next_offset < total ? next_offset : nil
             if source_truncated
               j.field "source_truncated", true
@@ -922,6 +923,7 @@ module Gori
             j.field "head_omitted", true if view.head_omitted?
             j.field "trailers_omitted", true if view.trailers_omitted?
             j.field "decode_capped", true if decode_capped
+            emit_decode_truncated(j, view, decode_capped)
             j.field "source_truncated", true if source_truncated
             j.field "returned", parts.size
             j.field("matches") { raw_rows(j, parts) }
@@ -935,11 +937,23 @@ module Gori
         err("invalid 'find' regex: #{ex.message}", "INVALID_ARGUMENT", field: "find")
       end
 
+      # A coding that came off only part-way. The decode-cap warning already covers the ceiling;
+      # this names a stream that ended early, which `complete:true` used to hide.
+      private def emit_decode_truncated(j : JSON::Builder, view : Serialize::PageView, decode_capped : Bool) : Nil
+        return if view.decode_complete
+        j.field "decode_truncated", true
+        return if decode_capped
+        j.field "decode_truncated_warning",
+          "decoding stopped before the end of the stream (see decode_note), so this range is not " \
+          "the whole body. Page the stored bytes with raw:true to see exactly what was captured"
+      end
+
       # The last response body `get_response_body_chunk` decoded: {head, stored bytes, decoded,
-      # decode note}. One entry, because an agent pages ONE body front to back — and every page
-      # used to inflate the whole thing again (up to ContentDecode::MAX_OUT, 32 MiB) to slice
-      # 64 KiB out of it: 257 pages over a 16 MiB gzip body cost 1.1 s, nearly all of it decode.
-      @body_chunk_memo : {Bytes?, Bytes, Bytes?, String?}? = nil
+      # decode note, clean end}. One entry, because an agent pages ONE body front to back — and
+      # every page used to inflate the whole thing again (up to ContentDecode::MAX_OUT, 32 MiB)
+      # to slice 64 KiB out of it: 257 pages over a 16 MiB gzip body cost 1.1 s, nearly all of
+      # it decode.
+      @body_chunk_memo : {Bytes?, Bytes, Bytes?, String?, Bool}? = nil
 
       # `ContentDecode.decode`, reusing the memo when the head and stored bytes are the SAME
       # BYTES it was computed from. Keyed on content, not on a flow id, on purpose: ids are not
@@ -948,15 +962,15 @@ module Gori
       # its request. A content key cannot serve bytes of any flow but the one just read, and
       # decode is deterministic, so a hit is exactly what a fresh decode would return. The
       # compare is a memcmp over bytes this call has already read, cheap next to an inflate.
-      private def decode_for_chunk(head : Bytes?, stored : Bytes) : {Bytes?, String?}
+      private def decode_for_chunk(head : Bytes?, stored : Bytes) : {Bytes?, String?, Bool}
         if (memo = @body_chunk_memo) && memo[0] == head && memo[1] == stored
-          return {memo[2], memo[3]}
+          return {memo[2], memo[3], memo[4]}
         end
-        decoded, note = Proxy::Codec::ContentDecode.decode(head, stored)
+        decoded, note, complete = Proxy::Codec::ContentDecode.decode_full(head, stored)
         # Only a body that decoding changed is worth holding: for an identity body the page is
         # sliced from `stored` directly and there is nothing to save.
-        @body_chunk_memo = decoded ? {head, stored, decoded, note} : nil
-        {decoded, note}
+        @body_chunk_memo = decoded ? {head, stored, decoded, note, complete} : nil
+        {decoded, note, complete}
       end
 
       # The bytes this chunk pages over: {head-for-decoding, payload}.
@@ -1151,8 +1165,11 @@ module Gori
           "offsets continue the inline view (a request part is exact stored bytes). Returns " \
           "text or base64 + next_offset/complete; a past-the-end offset is clamped and flagged. " \
           "Exactly one of flow_id / repeater_id. " \
-          "`complete:true` = the WHOLE body; on a message the capture cap cut it stays false " \
-          "with `source_truncated`: those bytes exist nowhere — re-send, do not page further." do |s|
+          "`complete:true` = the WHOLE body. It stays false when the capture cap cut the " \
+          "message (`source_truncated`: those bytes exist nowhere — re-send, do not page " \
+          "further) and when decompression stops early (`decode_truncated`: a cut stream or " \
+          "the output ceiling). An unsupported coding is `representation:\"raw\"` plus `decode_note`, " \
+          "not a decoded body." do |s|
           s.field "flow_id", intprop("History flow id")
           s.field "repeater_id", intprop("Repeater workbench database id")
           s.requires_one_of "flow_id", "repeater_id"
