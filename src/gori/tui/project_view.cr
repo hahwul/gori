@@ -123,6 +123,7 @@ module Gori::Tui
       # was drawn (`hit?`) and inverts its own clicks. An EDIT draws this field ON the row it
       # edits; an ADD still takes the first list line.
       @ov_field = TextField.new
+      @ov_initial = ""
 
       # ACTIVITY pane: a materialized PAGE of the #124 event feed, not a live object. The
       # cursor is anchored to an event ID rather than a row index — the list is newest-first and
@@ -171,6 +172,7 @@ module Gori::Tui
       # One field for the three sub-modes (add / edit / prefix), which are mutually exclusive —
       # the same shape as `EnvOverlay`. See `@ov_field` for why a TextField and not a triple.
       @env_field = TextField.new
+      @env_initial = ""
 
       # PROJECT SETTINGS pane: two policy toggles plus project network/proxy fields and the
       # target's protobuf schema. Authentication belongs to the project proxy pin, not global
@@ -1727,7 +1729,8 @@ module Gori::Tui
     def ov_add_start : Nil
       @ov_adding = true
       @ov_edit_id = nil
-      @ov_field.set("")
+      @ov_initial = ""
+      @ov_field.set(@ov_initial)
     end
 
     # Open the editor ON the selected override's row, pre-filled "IP host" (edit-in-place).
@@ -1736,7 +1739,8 @@ module Gori::Tui
       return unless entry
       @ov_adding = true
       @ov_edit_id = entry.id
-      @ov_field.set("#{entry.ip} #{entry.host}")
+      @ov_initial = "#{entry.ip} #{entry.host}"
+      @ov_field.set(@ov_initial)
     end
 
     # Whether the open row is an EDIT of an existing entry (false for an add, or when closed).
@@ -1862,7 +1866,8 @@ module Gori::Tui
       @env_adding = true
       @env_edit_idx = nil
       @env_edit_key = nil
-      @env_field.set("")
+      @env_initial = ""
+      @env_field.set(@env_initial)
     end
 
     # Open the editor ON the selected var's row, pre-filled "KEY VALUE" (edit-in-place).
@@ -1874,7 +1879,8 @@ module Gori::Tui
       @env_adding = true
       @env_edit_idx = @env_sel
       @env_edit_key = key
-      @env_field.set("#{key} #{val}")
+      @env_initial = "#{key} #{val}"
+      @env_field.set(@env_initial)
     end
 
     def cancel_env_add : Nil
@@ -1889,7 +1895,8 @@ module Gori::Tui
     def env_prefix_edit_start : Nil
       cancel_env_add
       @env_prefix_editing = true
-      @env_field.set(Settings.env_prefix)
+      @env_initial = Settings.env_prefix
+      @env_field.set(@env_initial)
     end
 
     def cancel_env_prefix_edit : Nil
@@ -1910,6 +1917,13 @@ module Gori::Tui
     # The open ENV row's field (add/edit/prefix), nil while none is open — see `ov_field`.
     def env_field : TextField?
       @env_field if @env_adding || @env_prefix_editing
+    end
+
+    # The exit guard preserves text still in an inline editor. Opening a prefilled
+    # field alone does not leave anything to save or discard.
+    def inline_edit_dirty? : Bool
+      (@ov_adding && @ov_field.value != @ov_initial) ||
+        ((@env_adding || @env_prefix_editing) && @env_field.value != @env_initial)
     end
 
     # Keep the field and list intact until the controller persists the validated row.

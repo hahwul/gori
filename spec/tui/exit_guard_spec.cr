@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "../support/tui_contract"
 
 private class ExitCommitProbe
   property? saved = true
@@ -26,9 +27,13 @@ private class SaveExitHarness
   getter? stopped = false
   getter errors = [] of String
   property discard : Proc(Nil)?
-  {% for name in %w[notes project repeater fuzzer miner sequencer issues decoder rewriter] %}
+  getter project_controller : ExitCommitProbe | Gori::Tui::ProjectController
+  {% for name in %w[notes repeater fuzzer miner sequencer issues decoder rewriter] %}
     getter {{ name.id }}_controller = ExitCommitProbe.new
   {% end %}
+
+  def initialize(@project_controller = ExitCommitProbe.new)
+  end
 
   def exit_to(outcome : Symbol) : Nil
     finish_exit(outcome)
@@ -48,6 +53,55 @@ private class SaveExitHarness
 end
 
 describe Gori::Tui::ExitGuard do
+  it "keeps the project open with changed inline overrides, env variables and prefix" do
+    TuiContract.with_session("project-draft-exit") do |session|
+      project = Gori::Tui::ProjectController.new(TuiContract::Host.new(session))
+      project.on_enter
+      view = project.view
+
+      view.focus_pane(:overrides)
+      project.hostov_add_entry
+      view.ov_field.not_nil!.insert('1')
+      shell = SaveExitHarness.new(project)
+      shell.exit_to(:quit)
+      shell.outcome.should eq(:running)
+      shell.discard.should_not be_nil
+      view.ov_field.not_nil!.value.should eq("1")
+      view.cancel_ov_add
+
+      view.focus_pane(:env)
+      project.env_add_var
+      view.env_field.not_nil!.insert('K')
+      shell = SaveExitHarness.new(project)
+      shell.exit_to(:back)
+      shell.outcome.should eq(:running)
+      view.env_field.not_nil!.value.should eq("K")
+      view.cancel_env_add
+
+      prefix = Gori::Settings.env_prefix
+      view.env_prefix_edit_start
+      view.env_field.not_nil!.insert('!')
+      shell = SaveExitHarness.new(project)
+      shell.exit_to(:quit)
+      shell.outcome.should eq(:running)
+      view.env_field.not_nil!.value.should eq("#{prefix}!")
+      Gori::Settings.env_prefix.should eq(prefix)
+    end
+  end
+
+  it "allows exit when an inline editor contains only its original value" do
+    TuiContract.with_session("project-clean-exit") do |session|
+      project = Gori::Tui::ProjectController.new(TuiContract::Host.new(session))
+      project.on_enter
+      project.view.focus_pane(:env)
+      project.view.env_prefix_edit_start
+      shell = SaveExitHarness.new(project)
+      shell.exit_to(:back)
+      shell.outcome.should eq(:back)
+      shell.discard.should be_nil
+    end
+  end
+
   it "keeps both exit paths open on a failed save, then exits after retry succeeds" do
     [:quit, :back].each do |outcome|
       shell = SaveExitHarness.new
