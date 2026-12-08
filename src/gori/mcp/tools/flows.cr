@@ -640,8 +640,9 @@ module Gori
         end
         include_sensitive = bool_arg(h, "include_sensitive", false)
         detail, _, redaction = redact_flow(detail, [] of Store::WsMessage, include_sensitive)
-        wire = Serialize.redact_head(String.new(Repeater::FlowRequest.export_head(detail)), include_sensitive) +
-               String.new(detail.request_body || Bytes.empty)
+        export_head = String.new(Repeater::FlowRequest.export_head(detail))
+        redacted_head, headers_redacted = Redact.redact_head_with_status(export_head, include_sensitive)
+        wire = redacted_head + String.new(detail.request_body || Bytes.empty)
         row = detail.row
         target = Repeater::FlowRequest.build_target(row.scheme, row.host, row.port)
         document = case format
@@ -658,7 +659,7 @@ module Gori
             j.field "id", row.id
             j.field "format", format
             emit_export_document(j, document, detail.request_body_truncated?)
-            j.field "sensitive_headers_redacted", true unless include_sensitive
+            Serialize.emit_sensitive_headers(j, headers_redacted)
             Serialize.emit_redaction_note(j, redaction)
             j.field "note", "WebSocket upgrade handshake only; no message transcript" if detail.websocket?
           end

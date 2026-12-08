@@ -102,7 +102,16 @@ module Gori
             j.field "document", document
             j.field "evidence_truncated", evidence_cut
             emit_page(j, pg, returned, total, cut: returned < page.size)
-            j.field "sensitive_headers_redacted", true unless include_sensitive
+            # The document redacts the heads `report_flow` already projected. The size
+            # search caches every flow it loaded, including ones the cap then dropped, so
+            # the flag looks only at the issues that stayed (#2106).
+            header_heads = [] of Bytes?
+            included.each do |issue|
+              flow = issue.flow_id.try { |id| flows[id]? }
+              next unless flow
+              header_heads << flow.request_head << flow.response_head
+            end
+            Serialize.emit_sensitive_headers(j, Serialize.header_bytes_redacted?(include_sensitive, header_heads))
             j.field "redaction_profile", matcher.profile.name if matcher
           end
         end)

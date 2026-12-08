@@ -283,17 +283,22 @@ module Gori
 
         # The page under REPLY_ROWS_BUDGET (#1649), by hand rather than through `fit_rows`: a
         # session's serializer counts its redactions into `tally`, and the one row rendered past
-        # the budget is dropped, so its counts are rolled back with it.
+        # the budget is dropped, so its counts are rolled back with it. The header mark is the
+        # same walk: the envelope flag is written after it, and only when a value was replaced.
         budget = RowBudget.new
+        headers = Serialize::HeaderMark.new
         paginated_repeaters.each do |r|
           saved = tally.try(&.snapshot)
+          saved_headers = headers.snapshot
           part = JSON.build do |rj|
             emit_repeater_session(rj, r, include_content, include_sensitive,
               tui_index: tui_index[r.id]?,
-              response_body_cap: body_ids.includes?(r.id) ? body_cap : nil, tally: tally)
+              response_body_cap: body_ids.includes?(r.id) ? body_cap : nil, tally: tally,
+              headers: headers)
           end
           next if budget.add(part)
           tally.try { |t| saved.try { |s| t.restore(s) } }
+          headers.restore(saved_headers)
           break
         end
         sessions = budget.parts
@@ -321,13 +326,13 @@ module Gori
                 end
               end
               if include_content && (repeater = ui["repeater"]?)
-                emit_tui_repeater(j, repeater, include_sensitive, tally)
+                emit_tui_repeater(j, repeater, include_sensitive, tally, headers)
               elsif ui["repeater"]?
                 j.field "tui_repeater_available", true
               end
             end
             j.field "content_included", include_content
-            j.field "sensitive_headers_redacted", !include_sensitive if include_content
+            Serialize.emit_sensitive_headers(j, headers.redacted?) if include_content
             j.field "total_count", total_count
             j.field "offset", pg.offset
             j.field "limit", pg.limit
@@ -363,7 +368,8 @@ module Gori
                                         include_sensitive : Bool = false,
                                         tui_index : Int32? = nil,
                                         response_body_cap : Int32? = nil,
-                                        tally : BodyTally? = nil) : Nil
+                                        tally : BodyTally? = nil,
+                                        headers : Serialize::HeaderMark? = nil) : Nil
         j.object do
           # `id` is the name every repeater tool takes it under (`update_repeater{id}`, and what
           # `create_repeater` returns); `db_id` is the older spelling, kept beside it so a caller
@@ -408,6 +414,7 @@ module Gori
               request = clean
               more = nil # the chunk tool pages the stored, unredacted bytes
             end
+            headers.try &.consider(include_sensitive, request)
             emit_capped_text(j, "request", Serialize.redact_head(request, include_sensitive),
               raw: r.request, include_sensitive: include_sensitive, read_more: more)
             # What the credential headers are WIRED to, with the credentials still withheld —
@@ -482,6 +489,7 @@ module Gori
             end
             j.field "last_size", r.response_body_size if r.response_body_size
             if include_content
+              headers.try &.consider(include_sensitive, String.new(head).scrub)
               j.field "last_response_head", Serialize.redact_head_opt(Serialize.head_text(head), include_sensitive)
               # A response head comes straight off a remote socket — the least trustworthy
               # source on this surface for UTF-8 validity — and `head_text` scrubs it. Same
@@ -627,14 +635,15 @@ module Gori
       # response head) — it would bypass redaction if emitted as-is. Rebuild the object here,
       # running redact_head over those two text fields; every other field (summary, status,
       # ws payloads-as-body, timings) passes through unchanged. With include_sensitive the blob
-      # is emitted verbatim, matching the sessions policy and the sensitive_headers_redacted flag.
+      # is emitted verbatim, matching the sessions policy. The header mark records whether a
+      # request or upgrade head in the snapshot had a value replaced (#2106).
       private def emit_tui_repeater(j : JSON::Builder, repeater : JSON::Any, include_sensitive : Bool,
-                                    tally : BodyTally?) : Nil
+                                    tally : BodyTally?, headers : Serialize::HeaderMark) : Nil
         if include_sensitive
           j.field "tui_repeater", repeater
           return
         end
-        j.field("tui_repeater") { redact_tui_repeater(j, repeater, nil, tally) }
+        j.field("tui_repeater") { redact_tui_repeater(j, repeater, nil, tally, headers) }
       end
 
       # Re-emit the repeater snapshot with redaction. The raw-HTTP-text fields
@@ -644,18 +653,19 @@ module Gori
       # top-level-only pass would miss the nested request and leak its headers. Everything
       # else passes through verbatim.
       private def redact_tui_repeater(j : JSON::Builder, value : JSON::Any, key : String?,
-                                      tally : BodyTally?) : Nil
+                                      tally : BodyTally?, headers : Serialize::HeaderMark) : Nil
         if (key == "request" || key == "upgrade_request") && (s = value.as_s?)
           s = tally.try { |t| redacted_wire(s, t) } || s
+          headers.consider(false, s)
           j.string Serialize.redact_head(s, false)
         elsif key == "messages" && (s = value.as_s?) && (t = tally) && (result = t.matcher.body(s.to_slice)).redacted?
           # The WebSocket tab's outgoing-frame editor, sanitized as the stored frames are.
           t.ws_frames += result.count
           j.string result.text
         elsif obj = value.as_h?
-          j.object { obj.each { |k, v| j.field(k) { redact_tui_repeater(j, v, k, tally) } } }
+          j.object { obj.each { |k, v| j.field(k) { redact_tui_repeater(j, v, k, tally, headers) } } }
         elsif arr = value.as_a?
-          j.array { arr.each { |v| redact_tui_repeater(j, v, nil, tally) } }
+          j.array { arr.each { |v| redact_tui_repeater(j, v, nil, tally, headers) } }
         else
           value.to_json(j)
         end

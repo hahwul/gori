@@ -1255,7 +1255,7 @@ module Gori
                   end
                 end
               end
-              j.field "sensitive_headers_redacted", redacted
+              Serialize.emit_sensitive_headers(j, redacted)
             end
             j.field "duration_us", result.duration_us
             # `incomplete: true` alone said only THAT the body was short, never why, so an

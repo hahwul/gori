@@ -978,7 +978,15 @@ module Gori
           emit_interims(j, interims, include_sensitive) if interims
           j.field "response_head", redact_head_opt(head_text(detail.response_head), include_sensitive)
           emit_head_base64(j, "response_head", detail.response_head, include_sensitive)
-          j.field "sensitive_headers_redacted", true unless include_sensitive
+          # Originals and interims are heads this object redacts with the same rule, wherever
+          # they are emitted. The flag names every one of them (#2106).
+          header_heads = [] of Bytes?
+          header_heads << detail.request_head << detail.response_head
+          originals.each { |_, head, _| header_heads << head }
+          if interim = interims
+            interim.heads.each { |h| header_heads << h.head }
+          end
+          emit_sensitive_headers(j, header_bytes_redacted?(include_sensitive, header_heads))
           emit_redaction_note(j, redaction)
           emit_body(j, "response_body", "target", detail.response_head, detail.response_body,
             detail.response_body_truncated?, body_cap, body_omit, include_sensitive,
@@ -1433,7 +1441,7 @@ module Gori
           j.object do
             evidence_meta(j, m)
             j.field "hashes_cover", "the stored bytes (head + body) — a flow's wire form, a Repeater tab's saved request; a redacted head or body does not reproduce them"
-            j.field "sensitive_headers_redacted", true unless include_sensitive
+            emit_sensitive_headers(j, header_bytes_redacted?(include_sensitive, [ev.request_head, ev.response_head]))
             emit_redaction_note(j, redaction)
             j.field "request_head", redact_head_opt(head_text(ev.request_head), include_sensitive)
             emit_head_base64(j, "request_head", ev.request_head, include_sensitive)
@@ -1657,6 +1665,54 @@ module Gori
         j.field "#{field_name}_lossy", true
         return unless include_sensitive
         j.field "#{field_name}_base64", Base64.strict_encode(head)
+      end
+
+      # #2106: true only when a header VALUE was replaced. The note is the other half of the
+      # same fact — the flag covers heads, and a body is a different channel. Absent on both
+      # when nothing was replaced, so a secret that lives only in a body is not described as
+      # removed. `send_request` and the stored-flow projections share this, so they cannot
+      # drift about what the flag means.
+      SENSITIVE_HEADERS_NOTE = "sensitive_headers_redacted covers HEADS only. " \
+                               "Bodies stay as captured unless body_redaction says otherwise."
+
+      def self.emit_sensitive_headers(j : JSON::Builder, redacted : Bool) : Nil
+        return unless redacted
+        j.field "sensitive_headers_redacted", true
+        j.field "sensitive_headers_note", SENSITIVE_HEADERS_NOTE
+      end
+
+      # `redact_head_with_status`'s bool: a sensitive field had its value withheld, including
+      # an obs-fold continuation and a credential sitting where the start line should be.
+      # A name that is merely present after redaction still counts — the value was replaced.
+      def self.header_values_redacted?(include_sensitive : Bool, texts : Array(String)) : Bool
+        return false if include_sensitive
+        texts.any? { |t| Redact.redact_head_with_status(t, false)[1] }
+      end
+
+      def self.header_bytes_redacted?(include_sensitive : Bool, heads : Array(Bytes?)) : Bool
+        texts = [] of String
+        heads.each { |h| texts << String.new(h).scrub if h }
+        header_values_redacted?(include_sensitive, texts)
+      end
+
+      # Set while a projection walks the heads it will emit. One object, because the envelope
+      # flag is written after those walks and a `Bool` cannot be passed out of them.
+      class HeaderMark
+        getter? redacted = false
+
+        def consider(include_sensitive : Bool, *texts : String) : Nil
+          return if @redacted
+          @redacted = Serialize.header_values_redacted?(include_sensitive, texts.to_a)
+        end
+
+        # A row rendered past the reply budget is dropped, and so is the header it withheld.
+        def snapshot : Bool
+          @redacted
+        end
+
+        def restore(value : Bool) : Nil
+          @redacted = value
+        end
       end
 
       # The `body_redaction` field, present only on a projection that actually went through a

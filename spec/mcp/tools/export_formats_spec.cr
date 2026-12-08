@@ -47,8 +47,11 @@ describe "MCP report and request-code formats" do
         payload["document"].as_s.should_not be_empty
         %w[header-secret folded-secret cookie-secret api-secret].each { |secret| payload.to_json.should_not contain(secret) }
         payload["truncated"].should be_false
+        payload["sensitive_headers_redacted"].as_bool.should be_true
+        payload["sensitive_headers_note"].as_s.should contain("HEADS only")
         raw = exported(tools, "get_flow", %({"id":#{id},"format":"#{format}","include_sensitive":true}))
         raw["document"].as_s.should eq(expected_code(format, wire, "https://export.test"))
+        raw.as_h.has_key?("sensitive_headers_redacted").should be_false
       end
       # Exporting is a projection, including the default head redaction.
       String.new(store.get_flow(id).not_nil!.request_head).should contain("header-secret")

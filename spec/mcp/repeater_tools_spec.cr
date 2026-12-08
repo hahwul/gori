@@ -232,11 +232,13 @@ describe Gori::MCP::Server do
         text.should_not contain("sid=abc")
         text.should contain("[REDACTED]")
         redacted["sensitive_headers_redacted"].as_bool.should be_true
+        redacted["sensitive_headers_note"].as_s.should contain("HEADS only")
 
         # include_sensitive:true passes the raw request through (matches the sessions[] policy).
         call2 = %({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_repeater_context","arguments":{"include_content":true,"include_sensitive":true}}})
         raw = mcp_tool_payload(mcp_drive(store, call2, project_name: "demo", project_slug: "demo")[0])
         raw["tui_repeater"]["active"]["request"].as_s.should contain("s3cr3t")
+        raw.as_h.has_key?("sensitive_headers_redacted").should be_false
       end
     end
   end

@@ -135,6 +135,8 @@ describe Gori::MCP::Server do
         flow_id = payload["recorded_flow_id"].as_i64
         payload["headers"].as_a.find { |header| header["name"].as_s == "Set-Cookie" }.not_nil!["value"].as_s.should eq("session=[REDACTED]")
         payload["sensitive_headers_redacted"].as_bool.should be_true
+        payload["sensitive_headers_note"].as_s.should contain("HEADS only")
+        payload["body"].to_json.should contain("hello")
         detail = store.get_flow(flow_id).not_nil!
         detail.row.target.should eq("/audit")
         detail.row.status.should eq(200)
