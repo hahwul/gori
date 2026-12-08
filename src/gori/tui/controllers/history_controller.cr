@@ -773,24 +773,26 @@ module Gori::Tui
     # exit, but paying a full exit and re-entry for every row. The crumb's `12/123` is this
     # verb's affordance — a position readout is what makes "there is a next one" visible.
     #
-    # Carries the pane you were reading (`open_detail` resets it), and does nothing at the
-    # ends of the list: `move` clamps, so a step that changed no row must not re-open the
-    # same flow and throw away its scroll position.
+    # Carries the pane you were reading. Clicking the open flow's rail row, or stepping
+    # past the ends of the list, keeps the current detail and its scroll position.
     def detail_step_item(delta : Int32) : Nil
-      return unless @host.overlay == :detail
+      return if delta.zero? || @host.overlay != :detail
       # Anchored on the flow the detail HAS OPEN, not on the list cursor: live capture
       # advances the cursor under follow while the drill-in stays put, so stepping from
       # `selected_index` walks away from whatever the tail happens to be showing.
       here = @history.detail_row_index || return
       target = here + delta
-      # Clamp and bail BEFORE touching the list: `select_row` re-seeds the ⇧-range mark
-      # anchor and drops the preview even when the index does not move, so a ⇧N at the end
-      # of the list would silently destroy a mark range the operator had built.
-      return if target < 0 || target >= @history.row_count
+      return if target < 0
+      id = @history.row_id_at(target) || return
       pane = @history.detail_pane
       strip = @history.detail_strip_focus?
+      # The displayed row may have been deleted since the list loaded. Only a successful
+      # open should move the list cursor, reset its mark anchor and drop the preview.
+      unless @history.open_detail_id(id, @host.session.store)
+        @host.status("flow no longer available")
+        return
+      end
       @history.select_row(target)
-      open_detail
       @history.set_detail_pane_public(pane)
       # …and the LEVEL, not just the pane. `open_detail_id` lands every open on the chip
       # strip, so a step out of a response body used to put ↑/↓ back on pane-switching — and
