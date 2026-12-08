@@ -579,21 +579,18 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       @space_menu.move(step) unless @space_menu.box(layout.body).empty?
       return
     end
-    # Through handle_wheel, not move, so these two honour the same Overlay hook the
-    # five @active_overlay modals get (the base routes it to move by default).
-    return @copy_picker.try(&.handle_wheel(step)) if copy_as_shown?
-    return @send_picker.try(&.handle_wheel(step)) if send_to_shown?
-    return wheel_overlay(step, layout.body) if modal_overlay?
+    picker = prompt_picker
+    return wheel_overlay(step, layout.body, picker) if picker || modal_overlay?
     return unless layout.body.contains?(mx, my)
     # Pass the pointer + body rect so a multi-pane tab (Project) scrolls the pane
     # under the cursor; single-target tabs ignore the coords (base delegates to handle_wheel).
     @tabs[@active_tab]?.try(&.handle_wheel_at(step, mx, my, layout.body))
   end
 
-  # Wheel inside a centered modal scrolls its list (no movement for the button modals).
-  private def wheel_overlay(step : Int32, area : Rect) : Nil
-    if ov = active_overlay # migrated modals scroll themselves
-      ov.handle_wheel(step)
+  # Use live geometry so a wheel event after a resize can't move an unseen selection.
+  private def wheel_overlay(step : Int32, area : Rect, picker : Overlay?) : Nil
+    if ov = picker || active_overlay
+      ov.handle_wheel(step) if ov.overlay_box(area).try { |box| !box.empty? }
       return
     end
     @palette.move(step) if @overlay.palette? && !@palette.overlay_box(area).empty?

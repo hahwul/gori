@@ -116,6 +116,47 @@ private class MouseButtonRunner < PairRunner
   end
 end
 
+private class WheelPickerRunner < PairRunner
+  def show_picker(picker : PlainPickerOverlay) : Nil
+    case picker
+    when CopyPicker then @copy_picker = picker
+    when SendPicker then @send_picker = picker
+    else                 show(picker)
+    end
+  end
+
+  def wheel(height : Int32) : Nil
+    layout = Layout.compute(80, height)
+    handle_wheel(layout, layout.body.x, layout.body.y, 1)
+  end
+end
+
+describe "Runner wheel over a picker after a resize" do
+  it "keeps hidden pickers on the same row and scrolls again when they fit" do
+    pickers = {
+      ChoicePicker.for_status(0),
+      CopyPicker.new("COPY AS", [CopyMenu::Option.new("URL", 'u', "http://example.test"),
+                                 CopyMenu::Option.new("Body", 'b', "sample")]),
+      SendPicker.new("Send selection to", "sample", SendMenu.destinations),
+    }
+    runners = pickers.map do |picker|
+      runner = WheelPickerRunner.allocate
+      runner.prepare
+      runner.show_picker(picker)
+      full = MemoryBackend.new(80, 24)
+      picker.render(Screen.new(full), Layout.compute(80, 24).body)
+      picker.overlay_box(Layout.compute(80, 9).body).should be_nil
+      runner
+    end
+
+    runners.each(&.wheel(9))
+    pickers.map(&.selected).should eq({0, 0, 0})
+
+    runners.each(&.wheel(24))
+    pickers.map(&.selected).should eq({3, 1, 3})
+  end
+end
+
 describe "Runner mouse buttons" do
   it "only activates a modal action with a left press" do
     runner = MouseButtonRunner.allocate

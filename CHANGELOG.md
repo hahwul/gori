@@ -45,7 +45,7 @@
 - `gori mcp` preserves option values that look like global flags and reports empty, repeated, or unexpected arguments before starting or writing an install configuration. Quoted `~/` database paths work in direct launches as well as install configurations (#2070)
 - Project archive export preserves the requested filename and refuses duplicate output options. Import can report success after the validated source archive is moved (#2067)
 - `gori run` returns JSON errors for unrecognized command names, shared option and positional argument errors, and invalid Decoder arguments. Argument errors honor the last output format option (#2063, #2064)
-- Dialogs hidden by a resize ignore shortcuts that act on unseen rows, and Escape can still close them (#2056, #2058)
+- Dialogs hidden by a resize ignore shortcuts and mouse-wheel input that would act on unseen rows. Escape can still close them (#2056, #2058, #2100)
 - Find and replace explains blocked replacements and shows the current Undo key. Ctrl+Z works in READ for Notes, Decoder, JWT, and Cookie (#2060)
 - MCP project tool descriptions and bind receipts only suggest follow-up calls that the server advertises (#2073)
 - MCP reports an invalid-params error for arrays or scalars in request parameters or metadata, including on the standalone ping path (#2071)
