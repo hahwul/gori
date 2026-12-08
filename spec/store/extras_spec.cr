@@ -76,6 +76,11 @@ describe "Gori::Store h2 raw frame log (v5)" do
       win = store.h2_frames(conn, 3)                                      # bounded to the latest 3
       win.map { |f| String.new(f.payload) }.should eq(["f7", "f8", "f9"]) # newest tail, ascending
       store.h2_frames(conn).size.should eq(10)                            # nil limit = all (unchanged)
+
+      metadata = store.h2_frames(conn, 3, include_payload: false)
+      metadata.map(&.id).should eq(win.map(&.id))
+      metadata.map(&.length).should eq([2, 2, 2])
+      metadata.all?(&.payload.empty?).should be_true
     end
   end
 
