@@ -37,6 +37,7 @@
 - Live SSE captures show the last stored bytes in History as soon as the capture limit is reached, even mid-event (#1631)
 - Restoring saved Fuzz runs and saving runs from the temporary spool avoid repeatedly scanning earlier result rows (#897)
 - Closing a project during a Fuzz result save releases the temporary database and removes its files once the last read finishes (#1573)
+- Cleaning up large temporary Fuzz runs uses the existing result indexes to find and delete each batch without scanning the remaining rows (#897)
 - `gori run project scope sync` leaves a section the document leaves out as it is, and a scope generation in `scope --format json` and `scope sync` lets a host wait for a capture's `applied_generation` (ready file, `.capture.status`) instead of sleeping (#2044)
 - `gori run` refuses duplicate `--project` and `--db` options regardless of flag order and preserves other option values that look like a target flag (#2048)
 - History: an IPv4 host scope rule finds every spelling of its address in the History lens, as the live gate already did (#2044)
