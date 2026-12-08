@@ -2,8 +2,8 @@ require "./spec_helper"
 
 private alias GW = Gori::GraphqlWs
 
-private def frame(payload : String, direction = "out", opcode = 1) : Gori::Store::WsMessage
-  Gori::Store::WsMessage.new(0_i64, 1_i64, nil, 0_i64, direction, opcode, payload.to_slice)
+private def frame(payload : String, direction = "out", opcode = 1, message_id = 0_i64) : Gori::Store::WsMessage
+  Gori::Store::WsMessage.new(message_id, 1_i64, nil, 0_i64, direction, opcode, payload.to_slice)
 end
 
 private def sub_frame(id = "1", type = "subscribe") : String
@@ -113,6 +113,40 @@ describe Gori::GraphqlWs do
     it "stops parsing after the examine cap when frames carry a non-document query field" do
       msgs = Array.new(GW::MAX_EXAMINE + 500) { frame(%({"query":"free text, no selection set"})) }
       GW.from_messages(msgs).should be_empty # none is an op; the point is it returns, bounded
+    end
+  end
+
+  describe GW::Transcript do
+    it "reuses the operation and recalculates its position as the window slides" do
+      transcript = GW::Transcript.new
+      first = frame(sub_frame(id: "old"), message_id: 1_i64)
+      retained = frame(sub_frame(id: "retained"), message_id: 2_i64)
+      tail = frame(sub_frame(id: "new"), message_id: 3_i64)
+      original = transcript.decode([first, retained])
+      transcript.discard(first.id)
+      moved = transcript.decode([retained, tail])
+
+      moved.map(&.id).should eq(["retained", "new"])
+      moved.map(&.index).should eq([1, 2])
+      moved.first.op.query.same?(original.last.op.query).should be_true
+      transcript.@scans.has_key?(first.id).should be_false
+
+      transcript.clear
+      replacement = frame(sub_frame(id: "replacement"), message_id: 2_i64)
+      transcript.decode([replacement]).first.id.should eq("replacement")
+    end
+
+    it "charges cached parse misses to the current window's examine limit" do
+      transcript = GW::Transcript.new
+      msgs = Array.new(GW::MAX_EXAMINE) do |i|
+        frame(%({"query":"free text"}), message_id: i.to_i64 + 1)
+      end
+      msgs << frame(sub_frame, message_id: GW::MAX_EXAMINE.to_i64 + 1)
+
+      transcript.decode(msgs).should be_empty
+      transcript.decode(msgs).should be_empty
+      transcript.discard(msgs.first.id)
+      transcript.decode(msgs[1..]).map(&.index).should eq([GW::MAX_EXAMINE])
     end
   end
 

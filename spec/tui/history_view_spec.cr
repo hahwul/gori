@@ -1735,10 +1735,7 @@ describe Gori::Tui::HistoryView do
     end
   end
 
-  # The WS transcript re-decodes only when its message COUNT grows (a busy socket left open
-  # would otherwise re-parse its whole frame log on every refresh poll). The cache must still
-  # pick up a NEW subscription frame — proving it invalidates on growth, not that it goes stale.
-  it "picks up a new subscription frame on refresh (count-keyed cache invalidates)" do
+  it "picks up a new subscription frame while reusing the previous operation" do
     with_store do |store|
       id = add_flow(store, "GET", "/graphql", 101)
       store.insert_ws_message(id, "out", 1,
@@ -1752,11 +1749,13 @@ describe Gori::Tui::HistoryView do
       backend = MemoryBackend.new(100, 16)
       view.render_detail(Screen.new(backend), Rect.new(0, 0, 100, 16))
       backend.contains?("subscription A").should be_true
+      first_query = view.@detail_graphql_ws.first.op.query
 
       # A second operation arrives; a refresh poke must rebuild the transcript pane.
       store.insert_ws_message(id, "out", 1,
         %({"id":"2","type":"subscribe","payload":{"query":"subscription B { b }"}}).to_slice)
       view.refresh_detail(store)
+      view.@detail_graphql_ws.first.op.query.same?(first_query).should be_true
 
       backend2 = MemoryBackend.new(100, 16)
       view.render_detail(Screen.new(backend2), Rect.new(0, 0, 100, 16))
