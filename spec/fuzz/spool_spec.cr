@@ -208,7 +208,7 @@ describe Gori::Fuzz::Spool do
     end
   end
 
-  it "keeps the database open while each_result readers are parked inside it" do
+  it "closes the database after the last parked each_result reader leaves" do
     with_spool_root do |root|
       spool = Gori::Fuzz::Spool.new(root)
       runs = Array.new(2) do
@@ -220,6 +220,7 @@ describe Gori::Fuzz::Spool do
         run
       end
       store = spool.@store.not_nil!
+      directory = spool.directory.not_nil!
 
       parked = Channel(Nil).new
       release = Channel(Nil).new
@@ -247,9 +248,17 @@ describe Gori::Fuzz::Spool do
       2.times { parked.receive }
       spool.close
       store.closed?.should be_false
-      2.times { release.send(nil) }
-      2.times { done.receive.should eq([1_i64, 2_i64]) }
-      store.close
+      release.send(nil)
+      done.receive.should eq([1_i64, 2_i64])
+      spool.close
+      store.closed?.should be_false
+      still_on_disk = Dir.exists?(directory)
+      release.send(nil)
+      done.receive.should eq([1_i64, 2_i64])
+      store.closed?.should be_true
+      still_on_disk.should be_true
+      Dir.exists?(directory).should be_false
+      spool.directory.should be_nil
     end
   end
 
