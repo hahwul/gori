@@ -4,6 +4,7 @@
 
 - `gori mcp --use-active-project` takes precedence over inherited project selectors. Selecting a registered database by its path or the active TUI marker retains its workspace in `project_info` (#2072)
 - MCP parse errors use the top-level request ID when it can be recovered, including when it follows the method or contains JSON escapes (#2069)
+- MCP: the handshake tells the agent to call `operator_messages` at the start of a turn in the opening text, so a client that keeps only a prefix still sees it (#2105)
 - `gori run import` refuses repeated source flags, returns JSON errors for invalid inputs, and accepts a UTF-8 BOM before curl commands. Partial imports warn when retrying the whole source would add flows again (#2066, #2068)
 - TUI: Copy as and Send selection to wait for a visible picker before accepting Enter or a shortcut after a resize (#2046)
 - Send selection to keeps every destination name and shortcut readable on narrow terminals by shortening the descriptions (#2047)
