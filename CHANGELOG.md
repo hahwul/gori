@@ -35,6 +35,7 @@
 - Stopping capture clears held HTTP/1.1 exchanges and WebSocket messages and closes their upstream connections, even during a tunnel drain or WebSocket closing handshake. Buffered HTTP/1.1 requests stay unsent (#2093, #2094)
 - Stopping capture closes both sides of an open HTTP/2 connection and clears its Intercept holds. History keeps buffered upload bytes when a held stream is cancelled or its connection closes (#2095)
 - Live SSE captures show the last stored bytes in History as soon as the capture limit is reached, even mid-event (#1631)
+- Restoring saved Fuzz runs and saving runs from the temporary spool avoid repeatedly scanning earlier result rows (#897)
 - `gori run project scope sync` leaves a section the document leaves out as it is, and a scope generation in `scope --format json` and `scope sync` lets a host wait for a capture's `applied_generation` (ready file, `.capture.status`) instead of sleeping (#2044)
 - `gori run` refuses duplicate `--project` and `--db` options regardless of flag order and preserves other option values that look like a target flag (#2048)
 - History: an IPv4 host scope rule finds every spelling of its address in the History lens, as the live gate already did (#2044)
@@ -46,7 +47,7 @@
 - `gori mcp` preserves option values that look like global flags and reports empty, repeated, or unexpected arguments before starting or writing an install configuration. Quoted `~/` database paths work in direct launches as well as install configurations (#2070)
 - Project archive export preserves the requested filename and refuses duplicate output options. Import can report success after the validated source archive is moved (#2067)
 - `gori run` returns JSON errors for unrecognized command names, shared option and positional argument errors, and invalid Decoder arguments. Argument errors honor the last output format option (#2063, #2064)
-- Dialogs hidden by a resize ignore shortcuts that act on unseen rows, and Escape can still close them (#2056, #2058)
+- Dialogs hidden by a resize ignore shortcuts and mouse-wheel input that would act on unseen rows. Escape can still close them (#2056, #2058, #2100)
 - Find and replace explains blocked replacements and shows the current Undo key. Ctrl+Z works in READ for Notes, Decoder, JWT, and Cookie (#2060)
 - MCP project tool descriptions and bind receipts only suggest follow-up calls that the server advertises (#2073)
 - MCP reports an invalid-params error for arrays or scalars in request parameters or metadata, including on the standalone ping path (#2071)
@@ -55,7 +56,7 @@
 - The MCP usage report counts only delivered tool catalogues and marks tool results in a failed batch as undelivered (#2089)
 - The TUI pauses editing and commands while the terminal is smaller than 40×8. Escape and the quit shortcuts remain available (#2061)
 - Go to flow… opens a captured flow by ID in History from the TUI command palette. The prompt stays open when the ID is invalid or missing (#2065)
-- Restoring saved Fuzz runs and saving runs from the temporary spool avoid repeatedly scanning earlier result rows (#897)
+- History keeps the reading position when the open flow's row is clicked again and reports when a neighboring flow was deleted before it could open (#2099)
 
 ## v0.10.0
 
