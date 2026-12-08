@@ -110,7 +110,8 @@ module Gori
         end
         Result.new(probe_scan_json(groups, ids.size, repeater_n, active, allow_unscoped,
           scope_configured, capped, unsafe, aggressive, limit, affected_limit, scan_errors,
-          oob_inert: oob_inert_rules(store, rules, active), persist: persist, dropped: dropped))
+          oob_inert: oob_inert_rules(store, rules, active), persist: persist, dropped: dropped,
+          query: str(h, "query")))
       end
 
       # `persist:true`'s writer, nil for a report-only scan, or the --read-only refusal.
@@ -594,11 +595,13 @@ module Gori
                                   affected_limit : Int32, scan_errors : Int32 = 0,
                                   oob_inert : Array(String) = [] of String,
                                   persist : Probe::Scan::Persist? = nil,
-                                  dropped : Array(String) = [] of String) : String
+                                  dropped : Array(String) = [] of String,
+                                  *,
+                                  query : String?) : String
         JSON.build do |j|
           j.object do
             j.field "flows_scanned", flows_scanned
-            emit_ignored_terms(j, dropped)
+            emit_ignored_terms(j, dropped, query)
             j.field "repeaters_scanned", repeater_n
             # Only present when something was skipped: coverage is INCOMPLETE, so a clean-looking
             # empty result must not be read as "nothing found".

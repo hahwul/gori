@@ -65,6 +65,11 @@ describe Gori::MCP::Server do
           end
           dirty = run.call("status:abc method:POST")
           dirty["ignored_terms"]?.try(&.as_a.map(&.as_s)).should eq(["status:abc"]), "#{label} did not name the dropped term"
+          dirty["ignored_terms_note"].as_s.should contain("BROADER"), "#{label} did not say the drop broadens"
+          split = run.call("path~\n^/login")
+          split_note = split["ignored_terms_note"].as_s
+          split_note.should contain("DIFFERENT"), "#{label} did not name the split"
+          split_note.should_not contain("BROADER"), "#{label} called a split broader"
           clean = run.call("method:POST")
           clean["ignored_terms"]?.should be_nil, "#{label} warned about a clean query"
           clean["ignored_terms_note"]?.should be_nil

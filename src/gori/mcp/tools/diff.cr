@@ -90,7 +90,7 @@ module Gori
             if all && issues && issues.size < all.size
               j.field "issues_unshown_ids", all[issues.size..].map(&.["id"])
             end
-            emit_ignored_terms(j, opts.dropped)
+            emit_ignored_terms(j, opts.dropped, opts.query)
           end
         end)
       end
@@ -102,16 +102,18 @@ module Gori
         page : Page,
         issues : Bool,
         in_scope : Bool,
-        dropped : Array(String)
+        dropped : Array(String),
+        query : String?
 
       private def diff_options(h) : DiffOptions | Result
         dropped = [] of String
-        filter = diff_filter(h, str(h, "query"), dropped)
+        query = str(h, "query")
+        filter = diff_filter(h, query, dropped)
         return filter if filter.is_a?(Result)
         verdicts = diff_verdicts(h)
         return verdicts if verdicts.is_a?(Result)
         DiffOptions.new(filter, verdicts, page_args(h, DIFF_LIMIT),
-          bool_arg(h, "issues", true), bool_arg(h, "in_scope", false), dropped)
+          bool_arg(h, "issues", true), bool_arg(h, "in_scope", false), dropped, query)
       end
 
       # NOT `ql_filter_or_error`, for two reasons that are really one: that helper reads the
@@ -138,8 +140,8 @@ module Gori
         return ql_error(q) if QL.reject_empty?(q, filter)
         bad = QL.invalid_regex_terms(q)
         return ql_invalid_regex_error(q, bad) unless bad.empty?
-        # Named on the reply like every other query tool's (`emit_ignored_terms`): a dropped term
-        # diffs more endpoints than asked.
+        # Named on the reply like every other query tool's (`emit_ignored_terms`), which
+        # says whether the drop widened the diff or split into a different query.
         dropped.concat(QL.analyze(q, scope: QL::SCOPE_SHAPE_ONLY).ignored)
         filter
       end

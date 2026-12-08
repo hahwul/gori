@@ -124,8 +124,13 @@ describe "MCP diff_projects" do
       begin
         dirty = drive_diff(newer, store, %({"from":"q1","query":"status:abc path:/a"}))
         dirty["ignored_terms"].as_a.map(&.as_s).should eq(["status:abc"])
+        dirty["ignored_terms_note"].as_s.should contain("BROADER")
         dirty["counts"]?.should_not be_nil
         drive_diff(newer, store, %({"from":"q1","query":"path:/a"}))["ignored_terms"]?.should be_nil
+        split = drive_diff(newer, store, %({"from":"q1","query":"path~\\n^/login"}))
+        split_note = split["ignored_terms_note"].as_s
+        split_note.should contain("DIFFERENT")
+        split_note.should_not contain("BROADER")
       ensure
         store.close
       end
