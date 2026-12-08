@@ -690,7 +690,8 @@ module Gori
       end
 
       # When the view last MOVED, and — only when it needs explaining — what an old timestamp
-      # under a live window actually means.
+      # means: the operator is idle under a live window, or this is the last recording once
+      # that window is gone.
       private def emit_recorded_at(j : JSON::Builder, parsed : JSON::Any,
                                    windows : Array(AgentPresence::Entry)?) : Nil
         rec = parsed["recorded_at"]?.try(&.as_i64?)
@@ -708,13 +709,19 @@ module Gori
         j.field "age_seconds", age
         # The marker and this timestamp answer DIFFERENT questions and neither corrects the
         # other: one says a window is attached, the other says when the view last MOVED — and
-        # the TUI records only on change. So a live window over an old row means the operator
-        # has not moved, which is the opposite of stale. Said as a note; `age_seconds` itself
-        # is never massaged.
-        return unless age > STILL_WATCHING_SECONDS && windows && !windows.empty?
-        j.field "freshness_note",
-          "a gori TUI is attached right now, and this row is old only because the TUI records " \
-          "when the view MOVES — the operator has been sitting on this one, not away from it"
+        # the TUI records only on change. A live window over an old row means the operator
+        # has not moved. The same old row with no window is the recording that TUI left.
+        # `windows` nil cannot tell, so it claims neither. `age_seconds` is never massaged,
+        # and the row stays (#2108).
+        return unless age > STILL_WATCHING_SECONDS
+        if windows && !windows.empty?
+          j.field "freshness_note",
+            "a gori TUI is attached right now, and this row is old only because the TUI records " \
+            "when the view MOVES — the operator has been sitting on this one, not away from it"
+        elsif windows
+          j.field "freshness_note",
+            "no gori TUI is attached, so this is the last recording a window left, not a live selection"
+        end
       end
 
       # Why there is no view to report. A window that is attached but has not published one
@@ -848,8 +855,9 @@ module Gori
           "`marked_subtabs` are CHIP NUMBERS that shift as sessions change: #{subtab_resolution}. " \
           "`marks_elsewhere` = other tabs holding marks. " \
           "`tui.live`/`tui.windows` = attached TUIs (sharing ONE state row); `tui.unknown` = " \
-          "cannot tell. `age_seconds` = since the view last MOVED (old = operator idle, not " \
-          "stale). `available:false` = no TUI view yet." { }
+          "cannot tell. `age_seconds` = since the view last MOVED. Old while a TUI is attached " \
+          "means the operator is idle, not away; old with `tui.live:false` is the last " \
+          "recording, not a live selection. `available:false` = no recorded TUI view yet." { }
 
         tool j, "get_repeater_context",
           "The Repeater workbench sessions, metadata only unless include_content. Each reports " \

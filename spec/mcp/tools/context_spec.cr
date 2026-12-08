@@ -40,6 +40,9 @@ describe "MCP get_current_context description" do
         listed = JSON.parse(JSON.build { |j| tools.list(j) }).as_a
         desc = listed.find! { |t| t["name"] == "get_current_context" }["description"].as_s
         desc.should contain("marked_subtabs")
+        desc.should contain("idle, not away")
+        desc.should contain("last recording")
+        desc.should_not contain("old = operator idle")
         if disabled.empty?
           desc.should contain("resolve via get_repeater_context")
         else
