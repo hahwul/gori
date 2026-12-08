@@ -1,8 +1,125 @@
 require "../spec_helper"
 require "../support/memory_backend"
+require "../support/scripted_terminal"
 
-# The picker owns a live Termisu, so archive-mode coverage follows the source-reading
-# convention used by the adjacent project-picker specs.
+private class ArchiveProjectPicker < Gori::Tui::ProjectPicker
+  property? fail_list_refresh = false
+
+  def initialize(registry : Gori::ProjectRegistry)
+    super(ScriptedTerminal.allocate, registry)
+    @memory = MemoryBackend.new(120, 34)
+    @backend = @memory
+  end
+
+  def review(path : String) : Nil
+    prepare_archive_import(path)
+  end
+
+  def frame : MemoryBackend
+    render
+    @memory
+  end
+
+  def mode : Symbol
+    @mode
+  end
+
+  def feed(event : Termisu::Event::Any) : Gori::Project | Symbol?
+    handle_event(event)
+  end
+
+  def resize(w : Int32, h : Int32) : Nil
+    @memory = MemoryBackend.new(w, h)
+    @backend = @memory
+    feed(Termisu::Event::Resize.new(w, h))
+  end
+
+  def close : Nil
+    close_archive_import
+  end
+
+  private def reload_projects : Nil
+    raise IO::Error.new("registry unavailable") if fail_list_refresh?
+    super
+  end
+end
+
+private def with_picker_archive(&)
+  root = File.tempname("gori-picker-archive")
+  source = Gori::ProjectRegistry.new(File.join(root, "source")).create("Review demo")
+  snapshot = Gori::ProjectArchive.prepare_export(source)
+  begin
+    path = snapshot.write(File.join(root, "review.gori"))
+    registry = Gori::ProjectRegistry.new(File.join(root, "target"))
+    registry.create("Existing project")
+    picker = ArchiveProjectPicker.new(registry)
+    begin
+      yield picker, path, registry
+    ensure
+      picker.close
+    end
+  ensure
+    snapshot.close
+    FileUtils.rm_rf(root)
+  end
+end
+
+private def approve_picker_archive : Termisu::Event::Key
+  Termisu::Event::Key.new(Termisu::Input::Key::LowerY, char: 'y')
+end
+
+describe "project archive review and import in ProjectPicker" do
+  it "returns to the list and opens the imported project with a mouse click" do
+    with_picker_archive do |picker, path, registry|
+      picker.review(path)
+      picker.frame.contains?("IMPORT PROJECT").should be_true
+      picker.feed(approve_picker_archive)
+      picker.feed(Termisu::Event::Key.new(Termisu::Input::Key::Enter))
+      registry.list.map(&.name).should contain("Review demo")
+
+      frame = picker.frame
+      frame.contains?("Importing project …").should be_false
+      w, h = frame.size
+      box, _ = Gori::Tui::ProjectPicker.card_metrics(w, h)
+      row = (box.y + 5...box.bottom - 1).find! { |y| frame.row(y).includes?("Review demo") }
+      project = picker.feed(Termisu::Event::Mouse.new(box.x + 4, row + 1, :left)).as(Gori::Project)
+      project.name.should eq("Review demo")
+    end
+  end
+
+  it "waits for the full archive disclosure to fit again after a resize" do
+    with_picker_archive do |picker, path, _registry|
+      picker.review(path)
+      picker.frame.contains?("IMPORT PROJECT").should be_true
+      picker.resize(40, 13)
+      # The answer can arrive before the picker has redrawn for the new size.
+      picker.feed(approve_picker_archive)
+
+      picker.mode.should eq(:confirm)
+      picker.frame.contains?("resize to review the archive").should be_true
+      picker.resize(120, 34)
+      picker.frame
+      picker.feed(approve_picker_archive)
+      picker.frame.contains?("Name the new project").should be_true
+    end
+  end
+
+  it "reports a successful import when refreshing the list fails afterwards" do
+    with_picker_archive do |picker, path, registry|
+      picker.review(path)
+      picker.frame
+      picker.feed(approve_picker_archive)
+      picker.fail_list_refresh = true
+      picker.feed(Termisu::Event::Key.new(Termisu::Input::Key::Enter))
+
+      registry.list.map(&.name).should contain("Review demo")
+      picker.mode.should eq(:list)
+      picker.frame.contains?("could not refresh the project list").should be_true
+    end
+  end
+end
+
+# Pin the picker entry points that dispatch through the archive overlays.
 
 private def picker_archive_code(*parts : String) : String
   File.read(File.join(__DIR__, "..", "..", "src", "gori", *parts))
