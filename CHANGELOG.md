@@ -34,6 +34,7 @@
 - Blind TCP tunnels let replies through after a peer shuts down writes and close both sides when the remaining direction stalls (#2092)
 - Stopping capture clears held HTTP/1.1 exchanges and WebSocket messages and closes their upstream connections, even during a tunnel drain or WebSocket closing handshake. Buffered HTTP/1.1 requests stay unsent (#2093, #2094)
 - Stopping capture closes both sides of an open HTTP/2 connection and clears its Intercept holds. History keeps buffered upload bytes when a held stream is cancelled or its connection closes (#2095)
+- Live SSE captures show the last stored bytes in History as soon as the capture limit is reached, even mid-event (#1631)
 - `gori run project scope sync` leaves a section the document leaves out as it is, and a scope generation in `scope --format json` and `scope sync` lets a host wait for a capture's `applied_generation` (ready file, `.capture.status`) instead of sleeping (#2044)
 - `gori run` refuses duplicate `--project` and `--db` options regardless of flag order and preserves other option values that look like a target flag (#2048)
 - History: an IPv4 host scope rule finds every spelling of its address in the History lens, as the live gate already did (#2044)

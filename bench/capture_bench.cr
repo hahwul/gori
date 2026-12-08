@@ -118,6 +118,17 @@ def run_sse_live(wire : Bytes, timed : Bool = false) : Bytes
   cap.to_slice
 end
 
+SSE_WITHOUT_EVENT_END = Bytes.new(16 * 1024, 'x'.ord.to_u8)
+
+# A stream that fills the capture mid-event and keeps delivering data without another event end.
+def run_sse_past_cap : Int64
+  arrivals = Gori::Sse::Arrivals.new(chunked: false)
+  cap = Gori::Proxy::LiveCapture.new(32, 0_i64, LIVE_SINK, LIVE_HEAD, arrivals)
+  cap.write("data: one\n\n".to_slice)
+  1024.times { cap.write(SSE_WITHOUT_EVENT_END) }
+  cap.total
+end
+
 puts "CaptureBuffer / Body.stream isolated (ips):"
 puts "(hint) = presized to Content-Length; (nohint) = old default-growth path"
 Benchmark.ips do |x|
@@ -133,4 +144,5 @@ Benchmark.ips do |x|
   x.report("chunked SSE 64K (plain)") { run_chunked(SSE_WIRE) }
   x.report("chunked SSE 64K (live)") { run_sse_live(SSE_WIRE) }
   x.report("chunked SSE 64K (live, timed)") { run_sse_live(SSE_WIRE, timed: true) }
+  x.report("SSE 16M past capture cap") { run_sse_past_cap }
 end
