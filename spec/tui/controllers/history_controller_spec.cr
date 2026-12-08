@@ -159,6 +159,60 @@ private def hm_flow(store : Gori::Store, host : String, target : String) : Int64
     source: Gori::FlowSource::Kind::Proxy))
 end
 
+describe "HistoryController detail navigation" do
+  it "keeps the reading position when the open flow's rail row is clicked again" do
+    TuiContract.with_session("history-detail-current-rail-row") do |session|
+      store = session.store
+      hm_flow(store, "h.test", "/other")
+      current = hm_flow(store, "h.test", "/current")
+      ctl = HistoryController.new(DetailUpHost.new(session))
+      ctl.view.reload(store)
+      settle_history(ctl)
+      ctl.view.open_detail_id(current, store).should be_true
+      ctl.view.set_detail_focus(:body)
+      ctl.view.detail_read.move_to(1, 3)
+
+      area = TuiContract::AREA
+      rail = ctl.view.rail_rect(area.inset(1, 1)).not_nil!
+      ctl.handle_click(area, rail.x, rail.y + ctl.view.rail_cursor).should be_true
+
+      ctl.view.detail_flow_id.should eq(current)
+      {ctl.view.detail_read.cy, ctl.view.detail_read.cx}.should eq({1, 3})
+      ctl.view.detail_strip_focus?.should be_false
+    end
+  end
+
+  it "keeps the current flow and selection when a step targets a deleted flow" do
+    TuiContract.with_session("history-detail-deleted-neighbor") do |session|
+      store = session.store
+      previous = hm_flow(store, "h.test", "/previous")
+      deleted = hm_flow(store, "h.test", "/deleted")
+      current = hm_flow(store, "h.test", "/current")
+      host = DetailUpHost.new(session)
+      ctl = HistoryController.new(host)
+      ctl.view.reload(store)
+      settle_history(ctl)
+      ctl.view.open_detail_id(current, store).should be_true
+      ctl.view.set_detail_focus(:body)
+      ctl.view.detail_read.move_to(1, 3)
+      store.delete_flow(deleted).should be_true
+
+      ctl.detail_step_item(1)
+
+      ctl.view.detail_flow_id.should eq(current)
+      ctl.view.selected_id.should eq(current)
+      {ctl.view.detail_read.cy, ctl.view.detail_read.cx}.should eq({1, 3})
+      ctl.view.detail_strip_focus?.should be_false
+      host.statuses.last.should contain("flow no longer available")
+
+      ctl.detail_step_item(2)
+      ctl.view.detail_flow_id.should eq(previous)
+      ctl.view.selected_id.should eq(previous)
+      ctl.view.detail_strip_focus?.should be_false
+    end
+  end
+end
+
 private def hm_filter(ctl : HistoryController, store : Gori::Store, query : String) : Nil
   ctl.view.set_query(query)
   ctl.view.reload(store)

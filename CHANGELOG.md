@@ -54,6 +54,7 @@
 - The MCP usage report counts only delivered tool catalogues and marks tool results in a failed batch as undelivered (#2089)
 - The TUI pauses editing and commands while the terminal is smaller than 40×8. Escape and the quit shortcuts remain available (#2061)
 - Go to flow… opens a captured flow by ID in History from the TUI command palette. The prompt stays open when the ID is invalid or missing (#2065)
+- History keeps the reading position when the open flow's row is clicked again and reports when a neighboring flow was deleted before it could open (#2099)
 
 ## v0.10.0
 
