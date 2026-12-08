@@ -2421,6 +2421,9 @@ describe Gori::Tui::HistoryView do
       view = HistoryView.new
       view.reload(store)
       view.open_detail(store).should be_true
+      frames = view.@detail_frames.not_nil!
+      frames.map(&.length).should eq([18, 3])
+      frames.all?(&.payload.empty?).should be_true
       view.toggle_pane # request -> response
       view.toggle_pane # response -> frames (h2)
 

@@ -2026,7 +2026,7 @@ module Gori::Tui
         @detail_ws_total = 0
       end
       if detail && (cid = detail.h2_conn_id)
-        @detail_frames = store.h2_frames(cid, DETAIL_LOG_CAP)
+        @detail_frames = store.h2_frames(cid, DETAIL_LOG_CAP, include_payload: false)
         @detail_frames_total = store.count_h2_frames(cid)
       else
         @detail_frames = nil

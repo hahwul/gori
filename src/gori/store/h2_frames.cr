@@ -47,12 +47,12 @@ module Gori
     # The connection's raw frame log. With `limit`, returns the MOST RECENT `limit`
     # frames (still ascending for display) so the detail view can bound memory on a
     # pathological connection — the caller shows a count-based "older not loaded"
-    # note (see count_h2_frames). nil limit = all (the prior behaviour).
-    def h2_frames(conn_id : Int64, limit : Int32? = nil) : Array(H2Frame)
+    # note (see count_h2_frames). nil limit = all. A metadata-only read leaves payloads empty.
+    def h2_frames(conn_id : Int64, limit : Int32? = nil, *, include_payload : Bool = true) : Array(H2Frame)
       list = [] of H2Frame
-      cols = "id, conn_id, created_at, direction, stream_id, type, flags, length, payload"
+      cols = "id, conn_id, created_at, direction, stream_id, type, flags, length, #{include_payload ? "payload" : "X''"}"
       q, args = if lim = limit
-                  {"SELECT * FROM (SELECT #{cols} FROM h2_frames WHERE conn_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id",
+                  {"SELECT #{cols} FROM h2_frames WHERE conn_id = ? ORDER BY id DESC LIMIT ?",
                    [conn_id, lim.to_i64] of DB::Any}
                 else
                   {"SELECT #{cols} FROM h2_frames WHERE conn_id = ? ORDER BY id", [conn_id] of DB::Any}
@@ -64,7 +64,8 @@ module Gori
             rs.read(Int64), rs.read(Int32), rs.read(Int32), rs.read(Int32), rs.read(Bytes))
         end
       end
-      list
+      # The index supplies the newest rows directly. Reverse them without a SQLite sort.
+      limit ? list.reverse! : list
     end
 
     def count_h2_frames(conn_id : Int64) : Int32
