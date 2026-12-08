@@ -2774,6 +2774,37 @@ describe Gori::Proxy::Server do
     resp.advisory.not_nil!.should contain("NOT applied")
   end
 
+  # The read that crosses the ceiling is already off the origin when the spill writes the
+  # buffered prefix to the client. A client that has gone fails that write. History still
+  # counts the crossing read: the prefix alone is at most the ceiling, so a recorded size
+  # at or under it means those bytes were dropped.
+  it "keeps the read that crosses the rewrite ceiling when the client has gone" do
+    seen_body = Channel(String).new(1)
+    done = Channel(Nil).new(1)
+    cap = Gori::Proxy::ClientConn::MAX_REWRITE_BODY
+    big = "x" * (cap + 64)
+    origin_port = start_body_origin(big, seen_body, chunked: true)
+
+    sink = RecordingSink.new(done)
+    proxy = Gori::Proxy::Server.new("127.0.0.1", 0, sink, rewriter: BodyRewriter.new)
+    proxy.start
+
+    client = TCPSocket.new("127.0.0.1", proxy.port)
+    client << "GET /big HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\nConnection: close\r\n\r\n"
+    client.flush
+    client.close
+
+    receive_within(done, what: "the aborted spilled response")
+    proxy.stop
+    seen_body.receive
+
+    resp = sink.responses.first
+    resp.state.should eq(Gori::Store::FlowState::Aborted)
+    resp.body_size.not_nil!.should be > cap
+    resp.body_truncated?.should be_true
+    resp.advisory.not_nil!.should contain("NOT applied")
+  end
+
   it "leaves a request body over MAX_REWRITE_BODY byte-exact (rule no-ops, no unbounded buffer)" do
     seen_body = Channel(String).new(1)
     done = Channel(Nil).new(1)

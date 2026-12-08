@@ -1971,7 +1971,10 @@ module Gori::Proxy
         @lock.synchronize do
           unless @spilled
             return @mem.write(slice) if @mem.bytesize + slice.size <= MAX_REWRITE_BODY
-            spill
+            # This read is already off the upstream. Capture it with the prefix, before
+            # either is written to the client, and do not write it again below.
+            spill(slice)
+            return
           end
           @capture.write(slice)
           raise IO::Error.new("client write failed while the buffer was released") if @broken
@@ -2015,16 +2018,19 @@ module Gori::Proxy
         end
       end
 
-      private def spill : Nil
+      private def spill(crossing : Bytes? = nil) : Nil
         @spilled = true
         prefix = @mem.to_slice
         @mem = IO::Memory.new(0)
         @capture = Codec::CaptureBuffer.new(Settings.capture_max)
         # The capture first: what gori received belongs in History even when the client that
-        # was waiting for it has already gone.
+        # was waiting for it has already gone. `crossing` is the read that went past the
+        # ceiling, already off the upstream, so it is part of what was received.
         @capture.write(prefix)
+        @capture.write(crossing) if crossing
         @client.write(@head)
         @client.write(prefix)
+        @client.write(crossing) if crossing
       end
 
       def read(slice : Bytes) : Int32

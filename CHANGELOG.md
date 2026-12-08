@@ -32,7 +32,7 @@
 - HTTP/2 capture records the transport scheme for an ordinary cleartext CONNECT and stores each refused WebSocket response once (#2082)
 - The HTTP/1.1 proxy opens a fresh upstream connection when it sees that the previous TCP connection closed before the next request was sent (#2083)
 - The SOCKS5 listener distinguishes an incomplete greeting from a silent connection and reads the full destination before replying to unsupported commands (#2084)
-- Interrupted HTTP/1.1 uploads retain the forwarded prefix and interim responses in History. Buffered responses that end early retain their partial bytes and appear as aborted (#2086)
+- Interrupted HTTP/1.1 uploads retain the forwarded prefix and interim responses in History. Buffered responses that end early retain their partial bytes and appear as aborted, including the read that crosses the rewrite ceiling when the client is already gone (#2086)
 - History keeps partial HTTP/1.1 uploads when a client stops sending a body being read for Intercept, a body rewrite, or a local reply (#2090)
 - HTTP/2 keeps interim responses on cancelled streams and clears held responses when the client cancels (#2090)
 - WebSocket History identifies the destination of a failed write, and the relay blocks further injection on that leg (#2090)
