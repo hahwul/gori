@@ -173,7 +173,7 @@ module Gori
       # carrying a credential withheld unless `include_sensitive`, then a response decoded
       # unless `raw` — `decode` is the caller's (MCP memoizes it across pages).
       record PageView, bytes : Bytes, decoded : Bool, decode_note : String?, head_omitted : Bool,
-        trailers_omitted : Bool do
+        trailers_omitted : Bool, decode_complete : Bool do
         def decoded? : Bool
           decoded
         end
@@ -200,7 +200,7 @@ module Gori
       end
 
       def self.page_view(head : Bytes?, stored : Bytes, *, request : Bool, raw : Bool, include_sensitive : Bool,
-                         & : Bytes?, Bytes -> {Bytes?, String?}) : PageView
+                         & : Bytes?, Bytes -> {Bytes?, String?, Bool}) : PageView
         head_omitted = false
         trailers_omitted = false
         unless include_sensitive
@@ -209,9 +209,19 @@ module Gori
         end
         # A REQUEST part is stored wire bytes, not a content-encoded response entity: there is
         # nothing to decode and decoding would be a lie about what is on disk.
-        decoded, decode_note = (raw || request) ? {nil, nil} : yield(head, stored)
+        # The third value is `decode_full`'s clean end-of-stream. A failed coding still returns
+        # the entity (`applied?` is false); that view is the captured bytes, so it is complete
+        # exactly when the capture is. A coding that came off only part-way is not.
+        decoded, decode_note, decode_complete =
+          if raw || request
+            {nil, nil, true}
+          else
+            yield(head, stored)
+          end
+        applied = Proxy::Codec::ContentDecode.applied?(decoded, decode_note)
         # A decoded view never carried the trailers, so it has nothing to say about them.
-        PageView.new(decoded || stored, !decoded.nil?, decode_note, head_omitted, trailers_omitted && decoded.nil?)
+        PageView.new(decoded || stored, applied, decode_note, head_omitted, trailers_omitted && !applied,
+          applied ? decode_complete : true)
       end
 
       # A `part:"request"` payload is head+body wire bytes, and `get_response_body_chunk` pages

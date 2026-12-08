@@ -299,6 +299,11 @@ describe Gori::Proxy::Codec::ContentDecode do
     Gori::Proxy::Codec::ContentDecode.decode_failed?("de-chunked · decoded: gzip").should be_false
     Gori::Proxy::Codec::ContentDecode.decode_failed?("decoded: br (stream truncated)").should be_false
     Gori::Proxy::Codec::ContentDecode.decode_failed?(nil).should be_false
+    # A non-nil slice from a failed coding is the captured entity, not a document.
+    plain = "hello".to_slice
+    Gori::Proxy::Codec::ContentDecode.applied?(plain, "compressed: compress — decode unsupported").should be_false
+    Gori::Proxy::Codec::ContentDecode.applied?(plain, "decoded: gzip (stream truncated)").should be_true
+    Gori::Proxy::Codec::ContentDecode.applied?(nil, nil).should be_false
   end
 
   # The truncated-body case is the one a capture cap produces every day, and it was silently

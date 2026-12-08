@@ -142,6 +142,20 @@ describe "MCP repeater last_response_body" do
     end
   end
 
+  it "does not call an unsupported coding a decoded body" do
+    with_store_env do |store|
+      id = store.insert_repeater("https://api.test", "GET /a HTTP/1.1\r\n\r\n".to_slice, false, true, nil, 0)
+      store.update_repeater_response(id,
+        "HTTP/1.1 200 OK\r\nContent-Encoding: compress\r\n\r\n".to_slice,
+        "hello".to_slice, nil, 1_i64, request_sha256: nil)
+      s = call_json(store, "get_repeater_context",
+        %({"id":#{id},"include_response_body":true}))["sessions"][0]
+      s["last_response_body"].as_s.should eq("hello")
+      s["last_response_body_representation"].as_s.should eq("raw")
+      s["last_response_body_decode_note"].as_s.should contain("unsupported")
+    end
+  end
+
   it "caps the body and names the cursor that serves the rest" do
     with_store_env do |store|
       id = store.insert_repeater("https://api.test", "GET /a HTTP/1.1\r\n\r\n".to_slice, false, true, nil, 0)

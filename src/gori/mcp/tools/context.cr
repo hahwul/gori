@@ -524,7 +524,10 @@ module Gori
           return
         end
 
-        decoded, note = Proxy::Codec::ContentDecode.decode(head, body)
+        decoded, note, _ = Proxy::Codec::ContentDecode.decode_full(head, body)
+        # Same rule as the pager: a failed coding returns the captured entity, which is not
+        # a decoded document. The note still says why.
+        applied = Proxy::Codec::ContentDecode.applied?(decoded, note)
         bytes = decoded || body
         more = %(get_response_body_chunk(repeater_id: #{r.id}, part: "response", offset: …))
         if t = tally
@@ -534,7 +537,7 @@ module Gori
         text = String.new(bytes)
         emit_capped_text(j, "last_response_body", text,
           raw: bytes, include_sensitive: include_sensitive, read_more: more, cap: cap)
-        j.field "last_response_body_representation", decoded ? "decoded" : "raw"
+        j.field "last_response_body_representation", applied ? "decoded" : "raw"
         j.field "last_response_body_origin", "target" # as `emit_body` labels it (#1586)
         j.field "last_response_body_decode_note", note if note
         # `emit_capped_text` names a cursor only when it CUT. A body that fits but is not

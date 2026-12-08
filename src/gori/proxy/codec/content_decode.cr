@@ -324,6 +324,13 @@ module Gori::Proxy::Codec
       last.starts_with?("compressed: ") || last.starts_with?("decode error")
     end
 
+    # Whether `decode` / `decode_full` actually undid a coding. A failed layer still returns
+    # the entity as it stood, so `decoded` is non-nil for `Content-Encoding: compress` and for
+    # a gzip header that produced nothing. That slice is the captured body, not a document.
+    def self.applied?(decoded : Bytes?, note : String?) : Bool
+      !decoded.nil? && !decode_failed?(note)
+    end
+
     private def self.gunzip(data : Bytes, max_out : Int32) : {Bytes, Bool}
       read_all(Compress::Gzip::Reader.new(IO::Memory.new(data)), max_out)
     end
