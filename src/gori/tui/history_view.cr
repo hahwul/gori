@@ -337,6 +337,7 @@ module Gori::Tui
       # subscriptions-transport-ws). A subscription's document never touches a request body,
       # so the same pane has to be fed from the transcript for a WebSocket flow.
       @detail_graphql_ws = [] of GraphqlWs::Frame
+      @graphql_ws_transcript = GraphqlWs::Transcript.new
       # WHICH transcript window @detail_graphql_ws / @detail_ws_proto were last built from, so
       # a 101 detail left open during a live socket re-parses only when the window actually
       # MOVED, not on every refresh poke. {-1, -1} = never built / a different flow.
@@ -1995,6 +1996,7 @@ module Gori::Tui
       @detail_jwts = [] of Jwt::Found
       @detail_graphql = nil
       @detail_graphql_ws = [] of GraphqlWs::Frame
+      @graphql_ws_transcript.clear
       @detail_ws_proto = [] of WsProto::Frame
       @ws_subprotocols = [] of String
       @ws_proto_label = nil
@@ -2043,6 +2045,7 @@ module Gori::Tui
       else
         @detail_ws = window.total > 0 ? window.messages : nil
         @ws_message_lines = nil
+        @graphql_ws_transcript.clear
       end
       @detail_ws_total = window.matches
       @ws_narrow_of = window.total
@@ -2050,6 +2053,7 @@ module Gori::Tui
 
     private def append_detail_ws(previous : Array(Store::WsMessage), added : Array(Store::WsMessage)) : Nil
       overflow = Math.max(previous.size + added.size - DETAIL_LOG_CAP, 0)
+      overflow.times { |index| @graphql_ws_transcript.discard(previous[index].id) }
       @detail_ws = previous[overflow..].concat(added)
       if (lines = @ws_message_lines) && @ws_message_theme == Theme.revision
         lines.shift(overflow) if overflow > 0
@@ -2104,16 +2108,14 @@ module Gori::Tui
         @ws_decode_key = {-1, -1_i64} # the flow changed → force the transcript panes to rebuild
         @ws_proto_label = nil
       end
-      # The WS GraphQL pane is the one derived from a GROWING source, so it alone tracks the
-      # transcript length: a busy socket left open re-parses its frames only when the window
-      # actually gained rows, not on every poll. `load_detail_logs` fills @detail_ws before
-      # this runs, so the count here is the same window the MESSAGES pane shows.
+      # The transcript-derived panes track the MESSAGES window. When it moves, the GraphQL
+      # projection reuses its scans for retained messages and updates their frame numbers.
       ws = @detail_ws || [] of Store::WsMessage
       key = {ws.size, ws.last?.try(&.id) || -1_i64}
       # Not while the MESSAGES pane is narrowed: these panes decode the socket, not the matches,
       # so they keep the full window they were built from (a narrow always starts from one).
       if @ws_decode_key != key && @ws_narrow.nil?
-        @detail_graphql_ws = GraphqlWs.from_messages(ws)
+        @detail_graphql_ws = @graphql_ws_transcript.decode(ws)
         @detail_ws_proto = WsProto.from_messages(ws, @ws_subprotocols)
         @ws_decode_key = key
         # The chip label is decided ONCE per opened flow, on the first rebuild that decodes

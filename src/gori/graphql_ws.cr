@@ -37,12 +37,8 @@ module Gori
     MAX_FRAMES  =  500            # cap the ops one transcript contributes to a pane
     MAX_EXAMINE = 4000            # cap the frames JSON-PARSED before giving up (see from_messages)
 
-    # The ASCII substring every GraphQL frame carries, case-folded: a `"query":` document, or
-    # a persisted query (`persistedQuery` — its `Query` matches case-insensitively). A frame
-    # without it cannot be an operation, so the byte scan below skips its `JSON.parse` — which
-    # matters because this runs on the WHOLE transcript, every refresh poll, for an open 101
-    # detail (a busy socket's frame log grows without bound). `next`/`data` result frames,
-    # `ping`, `connection_ack` and an unrelated JSON protocol all lack it and cost only the scan.
+    # Case-insensitive byte prefilter for `query` and `persistedQuery`. It lets most
+    # result frames skip JSON parsing.
     QUERY_NEEDLE = "query".to_slice
 
     # One frame that carries an operation. `index` is 1-based within the message list the
@@ -54,6 +50,39 @@ module Gori
       id : String?,       # the subscription id both subprotocols correlate on
       op : Graphql::Op
 
+    alias ParsedFrame = {String?, String?, Graphql::Op}
+
+    class Scan
+      getter? examined : Bool
+      getter operation : ParsedFrame?
+
+      def initialize(@examined : Bool, @operation : ParsedFrame? = nil)
+      end
+    end
+
+    private SKIPPED = Scan.new(false)
+    private MISS    = Scan.new(true)
+
+    # Caches scans by stored message ID across appends to one History window.
+    # Discard rows dropped from the front and clear when replacing the window.
+    class Transcript
+      @scans = {} of Int64 => Scan
+
+      def decode(msgs : Array(Store::WsMessage)) : Array(Frame)
+        GraphqlWs.from_messages(msgs) do |message|
+          @scans.fetch(message.id) { @scans[message.id] = GraphqlWs.scan_payload(message.payload) }
+        end
+      end
+
+      def discard(message_id : Int64) : Nil
+        @scans.delete(message_id)
+      end
+
+      def clear : Nil
+        @scans = {} of Int64 => Scan
+      end
+    end
+
     # The operations a 101 flow's transcript carries, in order. Empty ⇒ the flow is not
     # GraphQL-over-WebSocket and no pane is offered.
     #
@@ -61,26 +90,35 @@ module Gori
     # (the handshake advisory, the ping-flood marker), not a frame a peer sent — decoding one
     # would report gori's diagnostics as the application's traffic.
     def from_messages(msgs : Array(Store::WsMessage)) : Array(Frame)
+      from_messages(msgs) { |message| scan_payload(message.payload) }
+    end
+
+    # :nodoc:
+    def from_messages(msgs : Array(Store::WsMessage), &scan : Store::WsMessage -> Scan) : Array(Frame)
       frames = [] of Frame
-      examined = 0 # frames actually JSON-parsed — the cost this backstops
+      examined = 0
       msgs.each_with_index do |m, i|
         break if frames.size >= MAX_FRAMES || examined >= MAX_EXAMINE
         next unless m.text? && !m.notice?
         next if m.payload.empty? || m.payload.size > MAX_FRAME
-        # The byte prefilter FIRST, so a transcript of thousands of non-GraphQL frames costs a
-        # cheap scan each and no parse. A frame full of `"query"` that never parses as an op
-        # (a chat message carrying a `query` field) is bounded by the examine counter, so a
-        # hostile / dense transcript cannot pin the render loop reparsing on every poll.
-        next unless AsciiBytes.contains_ci?(m.payload, QUERY_NEEDLE)
-        examined += 1
-        parsed = from_frame(m.payload) || next
+        result = scan.call(m)
+        # Count cached parse attempts against the current window's limit too.
+        examined += 1 if result.examined?
+        parsed = result.operation || next
         frames << Frame.new(i + 1, m.direction, parsed[0], parsed[1], parsed[2])
       end
       frames
     end
 
+    # :nodoc:
+    def scan_payload(payload : Bytes) : Scan
+      return SKIPPED unless AsciiBytes.contains_ci?(payload, QUERY_NEEDLE)
+      parsed = from_frame(payload) || return MISS
+      Scan.new(true, parsed)
+    end
+
     # {type, id, op} for a frame that carries an operation, else nil.
-    def from_frame(payload : Bytes) : {String?, String?, Graphql::Op}?
+    def from_frame(payload : Bytes) : ParsedFrame?
       json = JSON.parse(String.new(payload).scrub)
       h = json.as_h? || return nil
       if inner = h["payload"]?
