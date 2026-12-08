@@ -586,7 +586,7 @@ module Gori::Tui
     # list. See HistoryController#detail_step_item for why the step exists at all. Nothing to
     # persist here — this detail is read-only.
     def probe_step_item(delta : Int32) : Nil
-      return unless @probe.detail_open?
+      return if delta.zero? || !@probe.detail_open?
       # Anchored on the finding the detail HAS OPEN, and clamped BEFORE the list is touched —
       # see IssuesController#issue_step_item for both.
       here = @probe.detail_row_index || return
@@ -596,7 +596,7 @@ module Gori::Tui
       # Not `move`: `move` routes to the PREVIEW pane whenever that side holds focus, and its
       # focus survives opening the detail. A step would scroll a hidden pane. By FINDING, not
       # list row: a group row is not something the detail can show.
-      @probe.open_finding(@host.session.store, target)
+      return @host.status("finding no longer available") unless @probe.open_finding(@host.session.store, target)
       @probe.focus_desc! if desc
     end
 

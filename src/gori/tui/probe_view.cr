@@ -544,10 +544,11 @@ module Gori::Tui
     # its own row, or its group's while that is folded. The step walks findings, never groups.
     def open_finding(store : Store, idx : Int32) : Bool
       f = @findings[idx]? || return false
+      return false unless open_issue(store, f.id)
       @selected = row_index(ProbeRow.new(f)) || @selected
       @preview_scroll = 0
       @preview_focus = :list
-      open_issue(store, f.id)
+      true
     end
 
     private def open_issue(store : Store, id : Int64) : Bool

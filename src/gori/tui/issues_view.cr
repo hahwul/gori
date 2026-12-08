@@ -207,7 +207,11 @@ module Gori::Tui
     end
 
     def selected_id : Int64?
-      @issues[@selected]?.try(&.id)
+      row_id_at(@selected)
+    end
+
+    def row_id_at(idx : Int32) : Int64?
+      @issues[idx]?.try(&.id)
     end
 
     def empty? : Bool

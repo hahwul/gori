@@ -25,6 +25,50 @@ private def with_probe_controller(&)
 end
 
 describe ProbeController do
+  it "keeps the selected URL when the current finding's rail row is clicked" do
+    with_probe_controller do |ctl, _host, session|
+      store = session.store
+      {"/one", "/two"}.each do |path|
+        store.upsert_probe_issue(Gori::Probe::Detection.new("sample", "test", "x.test",
+          "https://x.test#{path}", "Sample finding", Gori::Store::Severity::High))
+      end
+      store.upsert_probe_issue(Gori::Probe::Detection.new("other", "test", "x.test",
+        "https://x.test/other", "Other finding", Gori::Store::Severity::Low))
+      ctl.view.reload(store)
+      ctl.view.open_finding(store, 0).should be_true
+      ctl.view.detail_move(1, selecting: false)
+      url = ctl.view.affected_url.not_nil!
+      url.should eq("https://x.test/two")
+
+      area = TuiContract::AREA
+      rail = ctl.view.rail_rect(BodyChrome.content_rect(area, strip: true)).not_nil!
+      ctl.handle_click(area, rail.x, rail.y + ctl.view.rail_cursor).should be_true
+
+      ctl.view.affected_url.should eq(url)
+    end
+  end
+
+  it "keeps the current finding and list selection when a neighboring finding was deleted" do
+    with_probe_controller do |ctl, host, session|
+      store = session.store
+      {Gori::Store::Severity::High, Gori::Store::Severity::Low}.each do |severity|
+        store.upsert_probe_issue(Gori::Probe::Detection.new(severity.label, "test", "x.test",
+          "https://x.test/", "Sample finding", severity))
+      end
+      ctl.view.reload(store)
+      ctl.view.open_finding(store, 0).should be_true
+      current = ctl.view.detail_issue.not_nil!.id
+      deleted = store.probe_issues.map(&.id).reject(current).first
+      store.delete_probe_issue(deleted).should be_true
+
+      ctl.probe_step_item(1)
+
+      ctl.view.detail_issue.not_nil!.id.should eq(current)
+      ctl.view.selected_issue.not_nil!.id.should eq(current)
+      host.statuses.last.should contain("finding no longer available")
+    end
+  end
+
   # A dismissed finding leaves the open-only list at once, so the toast names the way back:
   # the show-closed lens, then the key that re-opens it — both from the live keymap.
   it "says how to get a dismissed finding back" do
