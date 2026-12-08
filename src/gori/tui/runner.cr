@@ -1662,6 +1662,9 @@ module Gori::Tui
 
     private def handle_key(ev : Termisu::Event::Key) : Nil
       @detail_pin = nil # see history_target_flow_id — the pin lives for one event only
+      # A key can move focus or open a card mid-drag. End the mouse gesture here so
+      # later motion and release cannot extend or copy a selection in the old pane.
+      @dragging = false
       # An armed `d` / `y` is spent by THIS key, whatever takes it: the quit arm, `^G`/`^F`/`^B`
       # or a prompt that returns before the check below must not leave it armed, or a later
       # single `d` would delete a line.

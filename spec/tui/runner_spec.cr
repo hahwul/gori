@@ -111,6 +111,17 @@ private class RunnerSpecShell < Gori::Tui::Runner
   end
 end
 
+private class RunnerDragSpecShell < RunnerSpecShell
+  def feed(ev : Termisu::Event::Mouse) : Nil
+    handle_mouse(ev)
+  end
+
+  # Only one press starts the drag. Leave double-clicks to the mouse routing specs.
+  private def tab_double_click(layout : Gori::Tui::Layout, mx : Int32, my : Int32) : Bool
+    false
+  end
+end
+
 private def runner_spec_request(path : String) : String
   "GET #{path} HTTP/1.1\r\nHost: localhost\r\nX-Review: synthetic\r\n\r\n"
 end
@@ -144,6 +155,44 @@ describe Gori::Tui::Runner do
       Gori::Tui::TrafficEmptyState.registry = registry
       Gori::Tui::TrafficEmptyState.suppressed = suppressed
     end
+  end
+
+  it "ends a text drag before the keyboard opens the palette" do
+    drag_mode = Gori::Settings.mouse_drag
+    clipboard = Gori::Settings.clipboard_osc52?
+    Gori::Settings.mouse_drag = "copy"
+    Gori::Settings.clipboard_osc52 = false
+    Gori::Tui::Register.clear
+
+    TuiContract.with_session("runner-drag-then-palette") do |session|
+      runner = RunnerDragSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:notes)
+      runner.notes_new
+      runner.type("Review note")
+      runner.press(Termisu::Input::Key::Enter)
+      runner.type("draft text")
+      runner.press(Termisu::Input::Key::Escape)
+      frame = runner.paint(100, 40)
+      row = (0...40).find! { |y| frame.row(y).includes?("draft text") }
+      x = frame.row(row).index!("draft text") + 1
+      y = row + 1
+
+      runner.feed(Termisu::Event::Mouse.new(x, y, :left))
+      runner.feed(Termisu::Event::Mouse.new(x + 5, y, :left, motion: true))
+      runner.read_selection_text.should eq("draft")
+      runner.feed(TuiContract.ctrl('p'))
+      runner.overlay.should eq(:palette)
+
+      runner.feed(Termisu::Event::Mouse.new(x + 8, y, :left, motion: true))
+      runner.feed(Termisu::Event::Mouse.new(x + 8, y, :release))
+
+      runner.read_selection_text.should eq("draft")
+      Gori::Tui::Register.text.should be_nil
+    end
+  ensure
+    Gori::Settings.mouse_drag = drag_mode if drag_mode
+    Gori::Settings.clipboard_osc52 = clipboard unless clipboard.nil?
+    Gori::Tui::Register.clear
   end
 
   it "keeps narrow rename and tags prompts inside the status row with room for the input" do

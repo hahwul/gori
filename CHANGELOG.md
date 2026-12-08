@@ -48,6 +48,7 @@
 - Project archive export preserves the requested filename and refuses duplicate output options. Import can report success after the validated source archive is moved (#2067)
 - `gori run` returns JSON errors for unrecognized command names, shared option and positional argument errors, and invalid Decoder arguments. Argument errors honor the last output format option (#2063, #2064)
 - Dialogs hidden by a resize ignore shortcuts and mouse-wheel input that would act on unseen rows. Escape can still close them (#2056, #2058, #2100)
+- A keyboard action ends an in-progress mouse drag so it cannot change the selection or copy text from the previous pane (#2104)
 - Find and replace explains blocked replacements and shows the current Undo key. Ctrl+Z works in READ for Notes, Decoder, JWT, and Cookie (#2060)
 - MCP project tool descriptions and bind receipts only suggest follow-up calls that the server advertises (#2073)
 - MCP reports an invalid-params error for arrays or scalars in request parameters or metadata, including on the standalone ping path (#2071)
