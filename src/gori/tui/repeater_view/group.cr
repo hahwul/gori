@@ -16,10 +16,23 @@ class Gori::Tui::RepeaterView
   # about pipelining, not about minimize.
   PIPELINE_SEP = Repeater::Minimize::GROUP_SEP
 
-  # A group send is meaningful only in plain HTTP text mode (hex / gRPC / WS / decode /
-  # MARK have their own byte semantics), over HTTP/1.1 (send_pipeline is an h1 primitive).
+  # A group send is meaningful only in plain HTTP text mode (hex / gRPC / WS / decode
+  # have their own byte semantics), over HTTP/1.1 (send_pipeline is an h1 primitive).
+  # Live §…§ markers are not this bool: folding them in would replace their sentence with
+  # the mode toast. `group_marker_refusal` owns that sentence.
   def group_sendable? : Bool
     !@req_hex_edit && group_framing_applies?
+  end
+
+  # Why a `%%%` group send refuses while LIVE §…§ markers are present, or nil to proceed.
+  #
+  # `pipeline_requests` goes straight to `finalize_wire(expanded_text_to_bytes(…))` and
+  # never reaches `render_marked`, so the markers would leave as their own literal bytes.
+  # Keyed on `markers_active?`, not a raw `Fuzz::Template.marker_regions` scan: a `§` that
+  # arrived as captured evidence is data and stays inert until the operator declares markers.
+  def group_marker_refusal : String?
+    return nil unless markers_active?
+    "send group does not render §…§ markers — remove them, or ^R to send one request with the chains applied"
   end
 
   # The modes in which a lone `%%%` line means "group" at all — `group_sendable?` minus the
