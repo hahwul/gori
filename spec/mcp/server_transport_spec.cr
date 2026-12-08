@@ -689,12 +689,123 @@ describe Gori::MCP::Server do
         p["response_head"].as_s.should contain("Set-Cookie: sid=[REDACTED]")
         p["response_head"].as_s.should_not contain("sid=xyz")
         p["sensitive_headers_redacted"].as_bool.should be_true
+        p["sensitive_headers_note"].as_s.should contain("HEADS only")
 
         rawc = %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_flow","arguments":{"id":#{id},"include_sensitive":true}}})
         raw = mcp_tool_payload(mcp_drive(store, rawc)[0])
         raw["request_head"].as_s.should contain("Bearer topsecret")
         raw["request_head"].as_s.should contain("sid=abc")
         raw.as_h.has_key?("sensitive_headers_redacted").should be_false
+        raw.as_h.has_key?("sensitive_headers_note").should be_false
+      end
+    end
+
+    # #2106: the flag used to be true whenever include_sensitive was omitted, so a dotenv
+    # body read as "secrets were removed".
+    it "leaves a body secret unmarked when no header value was replaced (#2106)" do
+      with_store do |store|
+        id = store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_i64, scheme: "https", host: "shop.demo.test", port: 443,
+          method: "GET", target: "/.env", http_version: "HTTP/1.1",
+          head: "GET /.env HTTP/1.1\r\nHost: shop.demo.test\r\n\r\n".to_slice,
+          body: nil, source: Gori::FlowSource::Kind::Proxy))
+        store.update_response(Gori::Store::CapturedResponse.new(
+          flow_id: id, status: 200,
+          head: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n".to_slice,
+          body: "DB_PASSWORD=hunter2\nMAIL_PASSWORD=x\n".to_slice))
+
+        p = mcp_tool_payload(mcp_drive(store, %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_flow","arguments":{"id":#{id}}}}))[0])
+        p.as_h.has_key?("sensitive_headers_redacted").should be_false
+        p.as_h.has_key?("sensitive_headers_note").should be_false
+        p.as_h.has_key?("body_redaction").should be_false
+        p["response_body"]["text"].as_s.should contain("DB_PASSWORD=hunter2")
+        p["response_body"]["text"].as_s.should contain("MAIL_PASSWORD=x")
+      end
+    end
+
+    it "keeps a body secret when a header value was replaced (#2106)" do
+      with_store do |store|
+        id = store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_i64, scheme: "https", host: "h.test", port: 443,
+          method: "GET", target: "/", http_version: "HTTP/1.1",
+          head: "GET / HTTP/1.1\r\nHost: h.test\r\nCookie: sid=abc\r\n\r\n".to_slice,
+          body: nil, source: Gori::FlowSource::Kind::Proxy))
+        store.update_response(Gori::Store::CapturedResponse.new(
+          flow_id: id, status: 200,
+          head: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n".to_slice,
+          body: "DB_PASSWORD=hunter2\n".to_slice))
+
+        p = mcp_tool_payload(mcp_drive(store, %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_flow","arguments":{"id":#{id}}}}))[0])
+        p["request_head"].as_s.should contain("Cookie: [REDACTED]")
+        p["request_head"].as_s.should_not contain("sid=abc")
+        p["sensitive_headers_redacted"].as_bool.should be_true
+        p["sensitive_headers_note"].as_s.should contain("body_redaction")
+        p["response_body"]["text"].as_s.should contain("DB_PASSWORD=hunter2")
+      end
+    end
+
+    it "sets the header flag when only an interim head withheld a cookie (#2106)" do
+      with_store do |store|
+        id = store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_i64, scheme: "https", host: "h.test", port: 443,
+          method: "GET", target: "/", http_version: "HTTP/1.1",
+          head: "GET / HTTP/1.1\r\nHost: h.test\r\n\r\n".to_slice,
+          body: nil, source: Gori::FlowSource::Kind::Proxy))
+        interims = Gori::Store::Interims.new
+        interims.add(103, "HTTP/1.1 103 Early Hints\r\nSet-Cookie: sid=early\r\n\r\n".to_slice)
+        store.update_response(Gori::Store::CapturedResponse.new(
+          flow_id: id, status: 200,
+          head: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n".to_slice,
+          body: "plain".to_slice, interims: interims))
+
+        p = mcp_tool_payload(mcp_drive(store, %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_flow","arguments":{"id":#{id}}}}))[0])
+        p["response_head"].as_s.should_not contain("[REDACTED]")
+        p["interim"][0]["head"].as_s.should contain("sid=[REDACTED]")
+        p["interim"][0]["head"].as_s.should_not contain("sid=early")
+        p["sensitive_headers_redacted"].as_bool.should be_true
+        p["response_body"]["text"].as_s.should eq("plain")
+      end
+    end
+
+    it "omits the header flag on a report whose flow has only a body secret (#2106)" do
+      with_store do |store|
+        id = store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_i64, scheme: "https", host: "shop.demo.test", port: 443,
+          method: "GET", target: "/.env", http_version: "HTTP/1.1",
+          head: "GET /.env HTTP/1.1\r\nHost: shop.demo.test\r\n\r\n".to_slice,
+          body: nil, source: Gori::FlowSource::Kind::Proxy))
+        store.update_response(Gori::Store::CapturedResponse.new(
+          flow_id: id, status: 200,
+          head: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n".to_slice,
+          body: "DB_PASSWORD=hunter2\n".to_slice))
+        store.insert_issue("dotenv", Gori::Store::Severity::High, "shop.demo.test", id)
+        store.insert_issue("orphan", Gori::Store::Severity::Info, "shop.demo.test", nil)
+        authed = store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_i64, scheme: "https", host: "shop.demo.test", port: 443,
+          method: "GET", target: "/session", http_version: "HTTP/1.1",
+          head: "GET /session HTTP/1.1\r\nHost: shop.demo.test\r\nCookie: sid=abc\r\n\r\n".to_slice,
+          body: nil, source: Gori::FlowSource::Kind::Proxy))
+        store.update_response(Gori::Store::CapturedResponse.new(
+          flow_id: authed, status: 200,
+          head: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n".to_slice,
+          body: "visible-body".to_slice))
+        store.insert_issue("session", Gori::Store::Severity::High, "shop.demo.test", authed)
+        tools = tools_for(store)
+
+        body_only = mcp_ok_json(tools, "list_issues", %({"format":"markdown","query":"dotenv"}))
+        body_only.as_h.has_key?("sensitive_headers_redacted").should be_false
+        body_only.as_h.has_key?("sensitive_headers_note").should be_false
+        body_only["document"].as_s.should contain("DB_PASSWORD=hunter2")
+
+        none = mcp_ok_json(tools, "list_issues", %({"format":"markdown","query":"orphan"}))
+        none.as_h.has_key?("sensitive_headers_redacted").should be_false
+        none["document"].as_s.should contain("orphan")
+
+        withheld = mcp_ok_json(tools, "list_issues", %({"format":"markdown","query":"session"}))
+        withheld["sensitive_headers_redacted"].as_bool.should be_true
+        withheld["sensitive_headers_note"].as_s.should contain("HEADS only")
+        withheld["document"].as_s.should_not contain("sid=abc")
+        withheld["document"].as_s.should contain("visible-body")
       end
     end
 
@@ -706,6 +817,7 @@ describe Gori::MCP::Server do
         call = %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_repeater_context","arguments":{"id":#{rid},"include_content":true}}})
         p = mcp_tool_payload(mcp_drive(store, call)[0])
         p["sensitive_headers_redacted"].as_bool.should be_true
+        p["sensitive_headers_note"].as_s.should contain("HEADS only")
         sess = p["sessions"][0]
         sess["request"].as_s.should contain("Authorization: [REDACTED]")
         sess["request"].as_s.should_not contain("topsecret")
@@ -713,6 +825,20 @@ describe Gori::MCP::Server do
         rawc = %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_repeater_context","arguments":{"id":#{rid},"include_content":true,"include_sensitive":true}}})
         raw = mcp_tool_payload(mcp_drive(store, rawc)[0])
         raw["sessions"][0]["request"].as_s.should contain("Bearer topsecret")
+        raw.as_h.has_key?("sensitive_headers_redacted").should be_false
+      end
+    end
+
+    it "omits the header flag when a repeater session withheld nothing (#2106)" do
+      with_store do |store|
+        rid = store.insert_repeater(target: "https://h.test",
+          request: "GET / HTTP/1.1\r\nHost: h.test\r\n\r\n".to_slice,
+          http2: false, auto_cl: true, flow_id: nil, position: 0, sni: nil)
+        call = %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_repeater_context","arguments":{"id":#{rid},"include_content":true}}})
+        p = mcp_tool_payload(mcp_drive(store, call)[0])
+        p["sessions"][0]["request"].as_s.should contain("Host: h.test")
+        p.as_h.has_key?("sensitive_headers_redacted").should be_false
+        p.as_h.has_key?("sensitive_headers_note").should be_false
       end
     end
   end
