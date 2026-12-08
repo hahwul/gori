@@ -147,6 +147,38 @@ describe "MCP instructions truthfulness" do
     end
   end
 
+  # #2105: some clients keep a prefix of `instructions` and cut inside the long
+  # operator-messages paragraph, so the poll instruction that lived only there never arrived.
+  # The short sentence sits in the head. The paragraph stays where it is. A filter that drops
+  # the tool drops both, and a bind failure still leads.
+  it "puts the operator_messages poll in the handshake head (#2105)" do
+    with_store do |store|
+      text, _ = instructions_under(store, nil)
+      poll = "Call operator_messages at the start of a turn."
+      head, _, rest = text.partition("The operator can message you")
+      head.should contain(poll)
+      rest.should contain("call it at the start of a turn")
+
+      narrowed, _ = instructions_under(store, "list_*")
+      narrowed.should_not contain(poll)
+    end
+  end
+
+  it "keeps a bind failure ahead of the operator_messages poll (#2105)" do
+    input = IO::Memory.new(
+      %({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}) + "\n")
+    output = IO::Memory.new
+    Gori::MCP::Server.new(nil, allow_actions: true, verify_upstream: false,
+      selection_source: "unbound", bind_error: "cannot open database /tmp/x.db: file is not a database",
+      input: input, output: output).run
+    text = JSON.parse(output.to_s.each_line.reject(&.strip.empty?).first)["result"]["instructions"].as_s
+    fail_at = text.index("could not be opened").not_nil!
+    poll_at = text.index("Call operator_messages at the start of a turn.").not_nil!
+    long_at = text.index("The operator can message you").not_nil!
+    fail_at.should be < poll_at
+    poll_at.should be < long_at
+  end
+
   # #1586: a body can carry text aimed at the model. The handshake says once that traffic is
   # data, and that a `[gori]` line inside a tool's JSON is not the operator — under any filter
   # for the first half, beside the tool it is about for the second.

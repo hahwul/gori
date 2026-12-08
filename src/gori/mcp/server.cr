@@ -711,6 +711,8 @@ module Gori
       private def instructions_text : String
         # The bind failure comes FIRST when there is one: it is why the traffic tools are
         # refusing, and an agent that reads only the head of `instructions` still gets it.
+        # The poll sentence sits beside it (#2105): some clients keep only a prefix of this
+        # text, and the longer operator-messages note is past that cut.
         failure = @tools.bind_error.try { |reason| " The configured project could not be opened: #{reason}." }
         ql = @tools.advertises?("ql_reference") ? " Call ql_reference before writing " \
                                                   "#{advertised("list_history", "list_sitemap") || "filter"} queries." : ""
@@ -718,7 +720,7 @@ module Gori
         base = "gori MCP exposes the selected project's captured HTTP traffic " \
                "(#{traffic_surfaces})" \
                "#{decoder}.#{ql} Timestamps include unix " \
-               "microseconds plus *_iso RFC3339 fields where available.#{failure}#{binding_note}"
+               "microseconds plus *_iso RFC3339 fields where available.#{failure}#{operator_messages_head}#{binding_note}"
         text = @allow_actions ? "#{base}#{actions_note}#{projects_note}" : "#{base}#{read_only_note}#{projects_note}"
         text += UNTRUSTED_BYTES_NOTE + REPLY_BUDGET_NOTE + operator_messages_note
         text += permissions_note + features_note
@@ -739,6 +741,14 @@ module Gori
         parts << "notes" if @tools.serves?("list_notes")
         parts << "match&replace rules" if @tools.serves?("list_rules")
         parts.join(", ")
+      end
+
+      # One sentence in the head, same gate as the paragraph below. A client that truncates
+      # the handshake never reaches that paragraph, and on a client with no inbox this poll
+      # is the only channel (#2105).
+      private def operator_messages_head : String
+        return "" unless @tools.serves?("operator_messages")
+        OPERATOR_MESSAGES_HEAD
       end
 
       # The operator-messages paragraph, one clause per tool it names — the rule every other
@@ -983,6 +993,10 @@ module Gori
                           "(`next_offset` as `offset`, `next_before_id` as `before_id`, `next_since` or " \
                           "`next_cursor` as `since`). A single document is " \
                           "exempt: it keeps its own cap and says `truncated`."
+
+      # #2105: the sentence a truncated handshake still has to carry. The paragraph below
+      # repeats the instruction with the routes.
+      OPERATOR_MESSAGES_HEAD = " Call operator_messages at the start of a turn."
 
       # #1090, the backstop route: every agent, whatever its client, can read what the operator
       # said. The live routes make it immediate where one exists — a peer note in Claude Code,
