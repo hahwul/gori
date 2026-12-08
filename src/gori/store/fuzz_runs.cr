@@ -389,8 +389,10 @@ module Gori
         keyset = ""
         args = [run_id] of DB::Any
         if idx = after_idx
-          keyset = "AND (idx > ? OR (idx = ? AND id > ?)) "
-          args << idx << idx << after_id
+          # SQLite can seek to this range on (run_id, idx). The OR form can rescan the
+          # run's prefix for every batch. id breaks ties when several rows share an idx.
+          keyset = "AND (idx, id) > (?, ?) "
+          args << idx << after_id
         end
         args << batch_size
         @db.query("SELECT #{columns} FROM fuzz_results WHERE run_id = ?#{matched} " \

@@ -306,15 +306,17 @@ describe "Gori::Store fuzz persistence" do
 
   it "provides scalar-only pages and bounded full/scalar iterators" do
     with_store do |store|
-      run = store.insert_fuzz_run(nil, "http://rows", "sniper", 5_i64, status: "saving")
+      run = store.insert_fuzz_run(nil, "http://rows", "sniper", 7_i64, status: "saving")
       store.insert_fuzz_results(run, [
         fuzz_write(4_i64, Bytes[4], matched: true),
         fuzz_write(1_i64, Bytes[1]),
         fuzz_write(3_i64, Bytes[3], matched: true),
         fuzz_write(0_i64, Bytes[0]),
+        fuzz_write(3_i64, Bytes[30]),
         fuzz_write(2_i64, Bytes[2]),
+        fuzz_write(3_i64, Bytes[31], matched: true),
       ]).should be_true
-      store.finish_fuzz_run(run, 5_i64, 2_i64, 0_i64, "done").should be_true
+      store.finish_fuzz_run(run, 7_i64, 3_i64, 0_i64, "done").should be_true
 
       summaries = store.fuzz_result_summaries(run, limit: 2, offset: 1)
       summaries.map(&.idx).should eq([1_i64, 2_i64])
@@ -326,12 +328,12 @@ describe "Gori::Store fuzz persistence" do
 
       full = [] of Gori::Store::FuzzResultRecord
       store.each_fuzz_result(run, batch_size: 2) { |row| full << row }
-      full.map(&.idx).should eq([0_i64, 1_i64, 2_i64, 3_i64, 4_i64])
-      full.map(&.request).should eq([Bytes[0], Bytes[1], Bytes[2], Bytes[3], Bytes[4]])
+      full.map(&.idx).should eq([0_i64, 1_i64, 2_i64, 3_i64, 3_i64, 3_i64, 4_i64])
+      full.map(&.request).should eq([Bytes[0], Bytes[1], Bytes[2], Bytes[3], Bytes[30], Bytes[31], Bytes[4]])
 
       scalar = [] of Gori::Store::FuzzResultRecord
       store.each_fuzz_result_summary(run, batch_size: 1, matched_only: true) { |row| scalar << row }
-      scalar.map(&.idx).should eq([3_i64, 4_i64])
+      scalar.map(&.id).should eq(full.select(&.matched?).map(&.id))
       scalar.each { |row| row.request.should be_nil }
       expect_raises(ArgumentError) { store.each_fuzz_result(run, batch_size: 0) { |_| } }
     end
