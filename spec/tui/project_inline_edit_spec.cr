@@ -83,6 +83,18 @@ private def backspace(ctl : ProjectController, n : Int32) : Nil
 end
 
 describe "Project HOST OVERRIDES inline edit" do
+  it "keeps the draft when reselecting the current sub-tab" do
+    with_overrides do |ctl, _host, _session|
+      ctl.hostov_add_entry
+      type(ctl, "10.0.0.3 c.test")
+
+      ctl.jump_subtab(ProjectView::PANES.index(:overrides).not_nil!)
+
+      ctl.view.ov_adding?.should be_true
+      ctl.view.ov_field.not_nil!.value.should eq("10.0.0.3 c.test")
+    end
+  end
+
   it "a double-click turns the entry's own row into the editor, and the list holds still" do
     with_overrides do |ctl, _host, _session|
       a_row = row_of(ctl, "a.test")

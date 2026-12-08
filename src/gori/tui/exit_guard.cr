@@ -10,7 +10,7 @@ module Gori::Tui
         @quit_armed = false
         status("#{failed.join(", ")} NOT saved — kept the project open; retry exiting or copy your edits", :error)
         action = outcome == :quit ? "quit" : "leave"
-        confirm("UNSAVED EDITS", "#{failed.join(", ")} could not be saved.\nDiscard these edits and #{action}?",
+        confirm("UNSAVED EDITS", "Unsaved edits in #{failed.join(", ")}.\nDiscard these edits and #{action}?",
           confirm_label: "discard", danger: true) do
           stop_all_jobs
           @outcome = outcome
@@ -21,7 +21,7 @@ module Gori::Tui
     private def commit_pending_edits : Array(String)
       [
         {"Notes", notes_controller.commit},
-        {"Project", project_controller.commit},
+        {"Project", project_controller.commit_on_exit},
         {"Repeater", repeater_controller.save_all},
         {"Fuzzer", fuzzer_controller.save_all},
         {"Miner", miner_controller.save_all},

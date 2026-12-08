@@ -161,6 +161,7 @@ module Gori::Tui
 
     def jump_subtab(idx : Int32) : Nil
       return unless pane = ProjectView::PANES[idx]?
+      return if pane == @project_view.pane
       settle_subtab
       @project_view.focus_pane(pane)
       settle_activity_entry
@@ -568,6 +569,10 @@ module Gori::Tui
       saved = save
       commit_project_settings(on_leave: false) # a refused exit must leave the pending fields editable
       saved && !@project_view.settings_dirty? && !@project_view.protos_dirty?
+    end
+
+    def commit_on_exit : Bool
+      commit && !@project_view.inline_edit_dirty?
     end
 
     # True while an inline add/edit row (HOST OVERRIDES or ENV) is composing — the
