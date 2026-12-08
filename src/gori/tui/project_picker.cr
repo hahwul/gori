@@ -879,11 +879,19 @@ module Gori::Tui
       # a resize below MIN_H after arming let `y` run `rm_rf` on a project with nothing on screen.
       # One ladder, both call sites — the way `affirmative?` is already shared.
       return cancel_confirm if ev.ctrl_c?
+      w, h = @backend.size
+      return nil unless ev.key.escape? || ev.key.n? || confirmation_visible?(dlg, Rect.new(0, 0, w, h))
       case dlg.handle_key(ev)
       when :commit then commit_confirmed
       when :cancel then cancel_confirm
       end
       nil
+    end
+
+    # Archives require the full disclosure before proceeding. Use live geometry because a
+    # resize and an answer can arrive in the same event batch, before the dialog redraws.
+    private def confirmation_visible?(dialog : ConfirmDialog, area : Rect) : Bool
+      !@confirm_kind.in?(:archive_export, :archive_import_review) || dialog.message_fits?(area)
     end
 
     # Runs the action the shared ConfirmDialog was opened for — delete wipes the
@@ -1616,16 +1624,8 @@ module Gori::Tui
       return close_archive_import unless prepared
       @mode = :importing_archive
       render
-      begin
-        project = prepared.import_into(@registry, overlay.name)
-        close_archive_import
-        @project_query.set("")
-        @results_scroll = 0
-        reload_projects
-        if index = filtered_projects.index { |candidate| candidate.dir == project.dir }
-          @selected = index + 3
-        end
-        set_flash("imported project #{project.name.inspect} — #{prepared.inventory.summary}", ok: true)
+      project = begin
+        prepared.import_into(@registry, overlay.name)
       rescue ex : Gori::Error | File::Error | IO::Error
         # Keep the name field open so an existing project collision can be fixed in place —
         # and say why ON the card: the list's flash row is not drawn while it is up.
@@ -1633,7 +1633,23 @@ module Gori::Tui
         @archive_name_overlay = overlay
         @mode = :archive_import_name
         overlay.error = "import failed: #{ex.message}"
+        return
       end
+
+      close_archive_import
+      @mode = :list
+      @project_query.set("")
+      @results_scroll = 0
+      begin
+        reload_projects
+      rescue ex : IO::Error
+        set_flash("imported project #{project.name.inspect} — could not refresh the project list: #{ex.message}", ok: false)
+        return
+      end
+      if index = filtered_projects.index { |candidate| candidate.dir == project.dir }
+        @selected = index + 3
+      end
+      set_flash("imported project #{project.name.inspect} — #{prepared.inventory.summary}", ok: true)
     end
 
     private def close_archive_export : Nil
@@ -2077,7 +2093,9 @@ module Gori::Tui
     private def handle_confirm_mouse(w : Int32, h : Int32, mx : Int32, my : Int32) : Nil
       dlg = @confirm
       return if dlg.nil?
-      case dlg.handle_click(Rect.new(0, 0, w, h), mx, my)
+      area = Rect.new(0, 0, w, h)
+      return unless confirmation_visible?(dlg, area)
+      case dlg.handle_click(area, mx, my)
       when :commit then commit_confirmed
       when :cancel then cancel_confirm
       end
@@ -2279,7 +2297,7 @@ module Gori::Tui
         render_archive_overlay(screen, w, h)
       else
         render_list(screen, cx, cw, w, h)
-        @confirm.try(&.render(screen, Rect.new(0, 0, w, h))) if @mode == :confirm
+        render_confirmation(screen, Rect.new(0, 0, w, h)) if @mode == :confirm
         @preferences.render(screen, Rect.new(0, 0, w, h)) if @mode == :settings
         @theme_card.render(screen, Rect.new(0, 0, w, h)) if @mode == :theme
         render_space_menu(screen, w, h) if @mode == :space
@@ -2288,6 +2306,15 @@ module Gori::Tui
         render_busy(screen, w, h) if BUSY_LABELS.has_key?(@mode)
       end
       present(screen)
+    end
+
+    private def render_confirmation(screen : Screen, area : Rect) : Nil
+      return unless dlg = @confirm
+      if confirmation_visible?(dlg, area)
+        dlg.render(screen, area)
+      else
+        Overlay.too_small(screen, area, "resize to review the archive", "esc cancel")
+      end
     end
 
     private def fits?(w : Int32, h : Int32) : Bool
