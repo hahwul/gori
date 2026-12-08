@@ -33,6 +33,23 @@ end
 # An event stream's body while the proxy is still relaying it lives in `flow_live_chunks`
 # (V50, #1631): `get_flow` reads it, the final write deletes it, abandon folds it.
 describe "Store live chunks (V50)" do
+  it "caps the live body at the requested byte offset across chunks" do
+    with_store do |store|
+      id = store.insert_flow(lc_request)
+      first = Bytes[0xff, 0x00, 0x61]
+      second = Bytes.new(256 * 1024, 0x62_u8)
+      store.append_live(id, 0_i64, first, lc_head(id)).should be_true
+      store.append_live(id, first.size.to_i64, second, nil).should be_true
+      store.flush
+
+      store.get_flow(id, body_max: 3).not_nil!.response_body.should eq(first)
+      store.get_flow(id, body_max: 5).not_nil!.response_body.should eq(Bytes[0xff, 0x00, 0x61, 0x62, 0x62])
+      body = store.get_flow(id).not_nil!.response_body.not_nil!
+      body[0, first.size].should eq(first)
+      body[first.size..].should eq(second)
+    end
+  end
+
   it "shows the head and the events so far on a Pending flow, then the canonical body alone" do
     events = Channel(Gori::Store::FlowEvent).new(16)
     path = File.tempname("gori-spec", ".db")

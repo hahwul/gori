@@ -695,7 +695,9 @@ module Gori
     protected def self.live_body(db : DB::Database | DB::Connection, flow_id : Int64, max : Int32? = nil) : Bytes?
       io = IO::Memory.new
       limit = (max || Int32::MAX).to_i64
-      db.query_each("SELECT off, bytes FROM flow_live_chunks WHERE flow_id = ? AND off < ? ORDER BY off",
+      # Cut a chunk that crosses the preview limit before the SQLite driver copies its BLOB.
+      chunk = max ? "CASE WHEN LENGTH(bytes) > ?2 - off THEN substr(bytes, 1, ?2 - off) ELSE bytes END" : "bytes"
+      db.query_each("SELECT off, #{chunk} FROM flow_live_chunks WHERE flow_id = ?1 AND off < ?2 ORDER BY off",
         flow_id, limit) do |rs|
         break unless rs.read(Int64) == io.size
         io.write(rs.read(Bytes))
