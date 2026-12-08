@@ -26,6 +26,7 @@ module Gori
       CLEANUP_DEADLINE = 2.seconds
 
       getter directory : String?
+      @close_after_readers : Proc(Nil)? = nil
 
       def initialize(@root : String = File.join(Paths.home_dir, "spool"))
         @directory = nil.as(String?)
@@ -73,29 +74,27 @@ module Gori
         return if @closed
         @closed = true
         @cleanup_cancelled = true
-        drained = @runs.map(&.close).all?
-        deadline = Time.instant + CLEANUP_DEADLINE
-        while @cleanup_workers > 0 && Time.instant < deadline
-          sleep 1.millisecond
+        begin
+          writers_drained = @runs.map(&.close).all?
+          deadline = Time.instant + CLEANUP_DEADLINE
+          while @cleanup_workers > 0 && Time.instant < deadline
+            sleep 1.millisecond
+          end
+          drained = writers_drained && @cleanup_workers == 0
+          unless drained
+            ::Log.warn { "fuzz spool abandoned its open database after a writer or cleanup worker timed out" }
+          end
+        ensure
+          store, @store = @store, nil
+          directory, @directory = @directory, nil
+          # A save can park inside the spool's SQLite statement on the project's write queue.
+          # Its last reader owns teardown until that statement has been released.
+          if drained && @readers > 0
+            @close_after_readers = -> { close_and_remove(store, directory) }
+          else
+            close_and_remove(drained ? store : nil, directory)
+          end
         end
-        # Only when nothing is inside the database any more. Past the deadline a writer or a
-        # reaper batch is still there, and closing SQLite under it raises in a fiber whose
-        # only recovery is a log line. The tree is unlinked below either way: POSIX keeps the
-        # open files alive until that fiber lets go, and nothing else can reach them.
-        # A reader counts too: `each_result` runs its caller's block inside an open statement,
-        # and a save fiber parks there on the project's queue. Closing SQLite would finalize
-        # that statement under it, and its resume steps a freed one: SIGSEGV, not a raise.
-        if drained && @cleanup_workers == 0 && @readers == 0
-          @store.try(&.close)
-        else
-          ::Log.warn { "fuzz spool closed while a writer or reader was still inside; its database is unlinked, not closed" }
-        end
-      ensure
-        if directory = @directory
-          FileUtils.rm_rf(directory)
-        end
-        @store = nil
-        @directory = nil
       end
 
       class Run
@@ -168,7 +167,17 @@ module Gori
           yield
         ensure
           @readers -= 1
+          if @readers == 0 && (close = @close_after_readers)
+            @close_after_readers = nil
+            close.call
+          end
         end
+      end
+
+      private def close_and_remove(store : Store?, directory : String?) : Nil
+        store.try(&.close)
+      ensure
+        FileUtils.rm_rf(directory) if directory
       end
 
       private def start_cleanup(run_id : Int64) : Nil
