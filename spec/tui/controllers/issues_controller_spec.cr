@@ -4,6 +4,69 @@ require "file_utils"
 include Gori::Tui
 
 describe Gori::Tui::IssuesController do
+  it "keeps the issue notes draft open when the current rail row is clicked" do
+    TuiContract.with_session("issues-current-rail-row") do |session|
+      store = session.store
+      id = store.insert_issue("Current issue", Gori::Store::Severity::High, nil, nil)
+      store.insert_issue("Other issue", Gori::Store::Severity::Low, nil, nil)
+      ctl = IssuesController.new(TuiContract::Host.new(session))
+      ctl.view.reload(store)
+      ctl.issues_open
+      ctl.view.enter_notes_insert!
+      ctl.view.notes_insert('x')
+
+      area = TuiContract::AREA
+      rail = ctl.view.rail_rect(area.inset(1, 1)).not_nil!
+      ctl.handle_click(area, rail.x, rail.y + ctl.view.rail_cursor).should be_true
+
+      ctl.view.detail_issue.not_nil!.id.should eq(id)
+      ctl.view.notes_insert_mode?.should be_true
+      ctl.view.notes_dirty?.should be_true
+      ctl.view.notes_copy_all.should eq("x")
+      store.get_issue(id).not_nil!.notes.should be_empty
+    end
+  end
+
+  it "opens the original neighbor when saving notes refreshes and reorders the list" do
+    TuiContract.with_session("issues-notes-save-reorders") do |session|
+      store = session.store
+      current = store.insert_issue("Current issue", Gori::Store::Severity::High, nil, nil)
+      target = store.insert_issue("Next issue", Gori::Store::Severity::Low, nil, nil)
+      ctl = IssuesController.new(TuiContract::Host.new(session))
+      ctl.view.reload(store)
+      ctl.issues_open
+      ctl.view.enter_notes_insert!
+      ctl.view.notes_insert('x')
+      store.insert_issue("Issue added by a peer", Gori::Store::Severity::Medium, nil, nil)
+
+      ctl.issue_step_item(1)
+
+      store.get_issue(current).not_nil!.notes.should eq("x")
+      ctl.view.detail_issue.not_nil!.id.should eq(target)
+      ctl.view.selected_id.should eq(target)
+      ctl.view.notes_focused?.should be_true
+    end
+  end
+
+  it "keeps the current issue when a neighboring row has since been deleted" do
+    TuiContract.with_session("issues-deleted-neighbor") do |session|
+      store = session.store
+      current = store.insert_issue("Current issue", Gori::Store::Severity::High, nil, nil)
+      deleted = store.insert_issue("Deleted issue", Gori::Store::Severity::Low, nil, nil)
+      host = TuiContract::Host.new(session)
+      ctl = IssuesController.new(host)
+      ctl.view.reload(store)
+      ctl.issues_open
+      store.delete_issue(deleted).should be_true
+
+      ctl.issue_step_item(1)
+
+      ctl.view.detail_issue.not_nil!.id.should eq(current)
+      ctl.view.selected_id.should eq(current)
+      host.statuses.last.should contain("issue no longer available")
+    end
+  end
+
   it "refuses to replace the active database or write a missing journal" do
     TuiContract.with_session("issues-export-db") do |session|
       id = session.store.insert_issue("keep this issue", Gori::Store::Severity::Low, "a.test", nil)

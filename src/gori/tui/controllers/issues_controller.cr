@@ -1040,20 +1040,18 @@ module Gori::Tui
     # screen, and stepping off it would drop the paragraph the operator was just warned
     # about. Same rule the sub-tab strip follows: save the outgoing one FIRST.
     def issue_step_item(delta : Int32) : Nil
-      return unless @issues.detail_open?
-      # Anchored on the issue the detail HAS OPEN, and clamped BEFORE the list is touched:
-      # `select_index` re-seeds the ⇧-range mark anchor even when the index does not move,
-      # so a step at either end would quietly destroy a range the operator had built.
+      return if delta.zero? || !@issues.detail_open?
       here = @issues.detail_row_index || return
       target = here + delta
-      return if target < 0 || target >= @issues.row_count
-      return unless prepare_detail_departure
+      return if target < 0
+      # Saving the outgoing notes can reload and reorder the list. Carry the issue id
+      # across the save so the step still opens the row the operator chose.
+      id = @issues.row_id_at(target) || return
       notes = @issues.notes_focused?
-      # `select_index`, not `move`: `move` routes to the PREVIEW pane whenever that side holds
-      # focus, and its focus survives opening the detail (the preview is not drawn there, so
-      # nothing resets it). A step would then scroll a pane nobody can see.
-      @issues.select_index(target)
-      issues_open
+      return unless prepare_detail_departure
+      return @host.status("issue no longer available") unless @issues.open_detail_id(id, @host.session.store)
+      # Reset list-preview focus and the mark anchor only after a successful open.
+      @issues.detail_row_index.try { |idx| @issues.select_index(idx) }
       # The LEVEL survives the step, as the pane does on History: `open_detail` lands every
       # open on RELATED, which is right for a fresh drill-in and wrong for a step taken while
       # reading the notes.
