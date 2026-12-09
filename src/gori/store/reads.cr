@@ -339,14 +339,17 @@ module Gori
         args << actor
       end
       if query && !query.empty?
-        # The same predicate History's `msg:`/`host:` compile to, over the three text columns a
-        # row is identified by. `payload` is deliberately out: it duplicates the tool name the
+        # The same predicate History's `msg:`/`host:` compile to, over the text a row is
+        # identified by. `payload` is deliberately out: it duplicates the tool name the
         # message already names, and including it would make an `agent` needle match every row.
-        # `actor` joins the haystack with a COALESCE: it is nullable, and SQLite's `||` makes the
-        # whole concatenation NULL if any operand is, which would drop every un-actored row from
-        # a text search that has nothing to do with the actor.
+        # `actor` and `actor_label` join with COALESCE: both are nullable, and SQLite's `||`
+        # makes the whole concatenation NULL if any operand is, which would drop every
+        # unlabeled row from a text search that has nothing to do with the actor. The label
+        # is the client name the detail band shows (`claude-code pid 4242`); the row chip
+        # only has room for the surface word, so `/` is the way to find one client.
         cond, qargs = QL.contains_cond(
-          "source || ' ' || kind || ' ' || message || ' ' || COALESCE(actor, '')", query)
+          "source || ' ' || kind || ' ' || message || ' ' || " \
+          "COALESCE(actor, '') || ' ' || COALESCE(actor_label, '')", query)
         conds << cond
         qargs.each { |a| args << a }
       end
