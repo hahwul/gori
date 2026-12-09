@@ -220,7 +220,9 @@ module Gori
                                unsure : Proc(Nil)? = nil, dir : String? = nil, & : String ->) : Nil
       return unless markable?(db_path)
       dir ||= dir_for(db_path, kind)
-      return unless Dir.exists?(dir)
+      # A missing marker directory is normal. A file or broken link at that path
+      # blocks discovery, so let the directory read report the error to the caller.
+      return unless File.info?(dir, follow_symlinks: false)
       Dir.each_child(dir) do |child|
         # Dot-prefixed names are in-flight temp files (see `announce`) — not ours to judge
         # or sweep, their writer still has them.
