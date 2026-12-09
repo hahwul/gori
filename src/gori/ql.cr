@@ -707,13 +707,69 @@ module Gori
       split_value_terms(query).first?.try { |(empty, rest)| split_value_message(empty, rest) }
     end
 
-    # The dropped terms that really broaden `query`: `ignored` with one occurrence taken out per
-    # `split_value_terms` pair, so the same empty term dropped again elsewhere still counts. The
-    # one rule `ql_explain` and `gori run`'s warning both read, so they cannot disagree about it.
+    # The dropped terms that really broaden `query`: a drop widens only inside a positive AND
+    # (or a negated OR), never inside a positive OR or a negated AND — and one occurrence is
+    # taken out per `split_value_terms` pair, since its split value survives as free text. The
+    # one rule `ql_explain`, MCP read replies, and `gori run`'s warning all read.
     def self.broadening_drops(ignored : Array(String), query : String) : Array(String)
-      left = ignored.dup
+      return [] of String if ignored.empty?
+      ast = FilterAst.parse(query)
+      left = ast ? broadening_in_ast(ast, ignored.to_set) : ignored.dup
       split_value_terms(query).each { |(empty, _)| left.index(empty).try { |i| left.delete_at(i) } }
       left
+    end
+
+    private def self.broadening_in_ast(ast : FilterAst::Node, dropped : Set(String)) : Array(String)
+      result = [] of String
+      if ast_survives?(ast, dropped)
+        collect_broadening_drops(ast, dropped, false, result)
+      else
+        collect_dropped_leaves(ast, dropped, result)
+      end
+      result
+    end
+
+    private def self.ast_survives?(node : FilterAst::Node, dropped : Set(String)) : Bool
+      case node
+      when FilterAst::TermNode                   then !dropped.includes?(node.term.source)
+      when FilterAst::NotNode                    then ast_survives?(node.child, dropped)
+      when FilterAst::AndNode, FilterAst::OrNode then node.children.any? { |c| ast_survives?(c, dropped) }
+      else                                            false
+      end
+    end
+
+    private def self.collect_dropped_leaves(node : FilterAst::Node, dropped : Set(String), result : Array(String)) : Nil
+      case node
+      when FilterAst::TermNode
+        result << node.term.source if dropped.includes?(node.term.source)
+      when FilterAst::NotNode
+        collect_dropped_leaves(node.child, dropped, result)
+      when FilterAst::AndNode, FilterAst::OrNode
+        node.children.each { |c| collect_dropped_leaves(c, dropped, result) }
+      end
+    end
+
+    private def self.collect_broadening_drops(node : FilterAst::Node, dropped : Set(String),
+                                              negated : Bool, result : Array(String)) : Nil
+      case node
+      when FilterAst::NotNode
+        collect_broadening_drops(node.child, dropped, !negated, result)
+      when FilterAst::AndNode
+        collect_group_drops(node.children, dropped, negated, !negated, result)
+      when FilterAst::OrNode
+        collect_group_drops(node.children, dropped, negated, negated, result)
+      end
+    end
+
+    private def self.collect_group_drops(children : Array(FilterAst::Node), dropped : Set(String),
+                                         negated : Bool, drop_broadens : Bool, result : Array(String)) : Nil
+      children.each do |child|
+        if ast_survives?(child, dropped)
+          collect_broadening_drops(child, dropped, negated, result)
+        elsif drop_broadens
+          collect_dropped_leaves(child, dropped, result)
+        end
+      end
     end
 
     # Why a query that RAN might have come back empty for the way it was typed: a comparison
