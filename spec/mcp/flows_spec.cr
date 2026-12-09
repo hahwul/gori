@@ -340,6 +340,11 @@ describe Gori::MCP::Server do
         mixed_note.should contain("DIFFERENT")
         mixed_note.should contain("BROADER")
         mixed_note.index("DIFFERENT").not_nil!.should be < mixed_note.index("BROADER").not_nil!
+        # Dropping an OR branch narrows the query, so it must not be described as BROADER.
+        narrow = %({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"list_history","arguments":{"query":"host:a.test OR status:bad"}}})
+        narrow_note = mcp_tool_payload(mcp_drive(store, narrow)[0])["ignored_terms_note"].as_s
+        narrow_note.should_not contain("BROADER")
+        narrow_note.should contain("not the query that was written")
       end
     end
 

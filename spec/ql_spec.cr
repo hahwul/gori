@@ -1766,6 +1766,20 @@ describe "Gori::QL.split_value_terms" do
       Gori::QL.split_value_terms(q).should be_empty, q
     end
   end
+
+  it "classifies drops inside OR and NOT by whether removing them widens or narrows the query" do
+    # Positive AND and negated OR widen when a dropped branch disappears.
+    Gori::QL.broadening_drops(["status:bad"], "host:a status:bad").should eq(["status:bad"])
+    Gori::QL.broadening_drops(["status:bad"], "NOT (host:a OR status:bad)").should eq(["status:bad"])
+    Gori::QL.broadening_drops(["status:bad", "status:worse"], "host:a (status:bad OR status:worse)")
+      .should eq(["status:bad", "status:worse"])
+    Gori::QL.broadening_drops(["status:bad"], "host:a NOT status:bad").should eq(["status:bad"])
+
+    # Positive OR and negated AND narrow when a dropped branch disappears.
+    Gori::QL.broadening_drops(["status:bad"], "host:a OR status:bad").should be_empty
+    Gori::QL.broadening_drops(["status:bad"], "NOT (host:a status:bad)").should be_empty
+    Gori::QL.broadening_drops(["status:bad"], "host:a OR NOT status:bad").should be_empty
+  end
 end
 
 describe "Gori::QL.substring_terms" do
