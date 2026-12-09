@@ -102,12 +102,6 @@ module Gori
     # deadline, never sets it (a pattern's own `(?C)` reaches the same callback), and with
     # nothing armed it continues. Why time and not `match_limit`, and the measurements: DESIGN.md
     # §7 "2026-10-11: operator- and agent-authored regexes are budgeted by time".
-    #
-    # ponytail: the ceiling is the budget plus one start position's work (up to STRIDE_MAX of them
-    # on a sharp fast-to-slow turn, see `on_callout`), each kept to ~25 ms under JIT by PCRE2's
-    # default per-start match_limit. It is per armed call, so a SQL `body~` over N rows can still
-    # spend N budgets on a pathological pattern; remember tripped patterns and skip them if that
-    # shows up in practice.
     BUDGET = 50.milliseconds
     # On top of BUDGET, per MiB of subject, so a legitimate gsub over a large body (a Replace runs
     # on up to 16 MiB) is not cut short while a pathological 64 KiB one still stops near BUDGET.

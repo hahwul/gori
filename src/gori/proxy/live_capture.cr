@@ -19,11 +19,6 @@ module Gori::Proxy
   # even mid-event, subject to the same backoff after a refused append. The final response
   # write carries the whole body and drops the chunks (`CapturedResponse#live?`).
   #
-  # ponytail: an event that lands within FLUSH_EVERY of an append and is followed by silence,
-  # or a compressed write whose last byte happens to be a line end, waits for the stream's next
-  # write (an SSE heartbeat, usually); a timer fiber per stream is the upgrade if that wait
-  # matters.
-  #
   # `arrivals` times each event the stored bytes complete (`Sse::Arrivals`), so History shows
   # when each one landed; the times ride the same appends, and the final write carries all of
   # them (`event_times`). nil for a compressed stream, which is relayed untimed.

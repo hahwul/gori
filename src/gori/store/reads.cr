@@ -1210,9 +1210,6 @@ module Gori
     # planner scans that index and never touches a row (`spec/store/sitemap_index_spec.cr`
     # pins the plan). Release build: 6 ms at 20k flows, 41 ms at 100k, against 33 ms / 362 ms
     # for the same read off the table.
-    # ponytail: a whole-index scan, since no index leads with `source`. If a 1M-flow project
-    # makes it hurt, a partial index on (source, scheme, host, port, method, target) WHERE
-    # source <> 'proxy' seeks only gori's own rows and leaves proxy capture writes untouched.
     def endpoint_coverage : Array(CoverageEntry)
       rows = [] of CoverageEntry
       @db.query(COVERAGE_SQL) do |rs|

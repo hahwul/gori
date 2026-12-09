@@ -27,8 +27,7 @@ module Gori
       # Keepalive rows one session records: a server PING/PONG, a heartbeat an auto-reply
       # matched, and that reply. The scripted engine's MAX_CONTROL_MESSAGES, for its reason: an
       # origin pinging every few seconds would otherwise push every data row out of the ring.
-      # Past it they are still answered, only counted (`keepalive_unrecorded`).
-      # ponytail: a lifetime cap, not a window; a rolling one if a session must show late pings.
+      # Past it they are still answered, only counted (`keepalive_unrecorded`). A lifetime cap.
       MAX_KEEPALIVE_ROWS = WsEngine::MAX_CONTROL_MESSAGES
 
       # A heartbeat answered for the operator: an inbound TEXT message whose payload is

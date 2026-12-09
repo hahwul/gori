@@ -229,9 +229,8 @@ module Gori::Tui
     # Boxes the host wants to know are EMPTY. While set, `inked?` turns true the first time a
     # non-blank glyph is drawn inside one. Miss Ring stands in the body's corner only when the
     # tab drew nothing there (Runner#render). Fills and spaces do not count: a selection band
-    # or a panel colour under her is not something she hides.
-    # ponytail: a glyph later painted over with a space still counts — she yields a frame she
-    # need not have. Track per cell if a view ever draws and then clears that corner.
+    # or a panel colour under her is not something she hides. A glyph later painted over with
+    # a space still counts, so she can yield a frame she need not have.
     property watch : Array(Rect)? = nil
     getter? inked : Bool = false
 

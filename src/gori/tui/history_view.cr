@@ -3908,8 +3908,6 @@ module Gori::Tui
     # past the pane's border): show a window of them that always holds the active pane, so
     # ←/→ still walks every pane and the strip follows. A chip that is not drawn is not in the
     # layout either, so a click cannot land on one.
-    # ponytail: the split layout is left alone, it only exists on a pane wide enough for both
-    # halves' chips; window each half the same way if a pane ever grows more of them.
     # A windowed strip (`fit_detail_chips`) says which way the hidden panes are.
     private def draw_chip_overflow(screen : Screen, rect : Rect, layout : Array({Symbol, Int32, Int32})) : Nil
       return if split_detail?(rect) || layout.empty?

@@ -825,10 +825,6 @@ module Gori
     # so operationName/variables/extensions survive; an `application/graphql` body (field names
     # are unquoted, so it never parses as JSON) IS the document. The copies are identical — a
     # per-copy value (the actual brute force) is the substitution follow-up.
-    #
-    # ponytail: naive top-level brace scan (strings, `#` comments and `()`/`{}` nesting handled,
-    # nothing deeper) over a single top-level field. Upgrade to a real selection-set parser only
-    # if a measured query defeats it or a multi-field top level needs multiplying.
     private def multiply_alias(body : String, content_type : String?, count : Int32) : String
       refusal = "the alias form needs a single-field GraphQL operation it can brace-match"
       if MediaType.essence(content_type) == "application/x-www-form-urlencoded"
@@ -957,9 +953,7 @@ module Gori
 
     # Index just past a GraphQL string literal starting at `i` (`b[i]` is `"`), handling the
     # `"""block"""` form and `\`-escapes; nil on an unterminated string so the caller refuses
-    # rather than scanning off the end. ponytail: a block string treats `\` as escaping the
-    # next byte, which is slightly loose, but a `{`/`}` inside a query string is what matters
-    # and both forms skip it.
+    # rather than scanning off the end. A block string treats `\` as escaping the next byte.
     private def skip_string(b : Bytes, i : Int32) : Int32?
       if b[i + 1]?.try(&.unsafe_chr) == '"' && b[i + 2]?.try(&.unsafe_chr) == '"'
         j = i + 3

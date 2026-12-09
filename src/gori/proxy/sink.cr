@@ -106,8 +106,8 @@ module Gori::Proxy
 
     def on_response_deferred(resp : Store::CapturedResponse) : Nil
       return if resp.flow_id <= 0
-      # ponytail: a size cutoff, not a byte budget. A big body waits for its commit as before, so
-      # queued writes hold at most DEFER_MAX each; a per-connection in-flight budget if this bites.
+      # A size cutoff, not a byte budget. A big body waits for its commit, so queued writes
+      # hold at most DEFER_MAX each.
       return @store.update_response(resp) if (resp.body.try(&.size) || 0) > DEFER_MAX
       @store.update_response_deferred(resp)
     end

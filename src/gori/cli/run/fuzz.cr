@@ -1011,8 +1011,6 @@ module Gori
         # The flush right after the stop: a second Ctrl-C `exit`s past every ensure below, and
         # the answered rows still in the batch were then neither recorded nor printed. Safe
         # beside the loop's own flush, which takes the batch's arrays before it commits.
-        # ponytail: a main fiber parked mid-write on a full stdout pipe can interleave with
-        # these rows; a shared write lock would close that.
         interrupted = Run.install_interrupt_trap("fuzz-interrupt",
           "interrupted — stopping and emitting what completed…") do
           engine.stop

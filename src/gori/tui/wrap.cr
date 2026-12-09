@@ -467,14 +467,12 @@ module Gori::Tui
       end
     end
 
-    # ponytail: a ^F jump on a line drawn WITHOUT wrap pans to its match only below this many
+    # A ^F jump on a line drawn WITHOUT wrap pans to its match only below this many
     # chars; past it the caret lands on the line start (the match is still counted and its
     # line reached), as before #1938. Panning there is O(column): caret-follow's `row_col`
     # walks the line from char 0 and every frame's `Highlight.slice_left` re-walks every column
     # scrolled off. Measured on a non-ASCII JSON line, one History detail step (jump + frame):
     # release ≈ 20 ms at 50k chars, 38 ms at 100k, 610 ms at 1.6M; a debug build is ~10× that.
-    # Upgrade path: resume `row_col` and `slice_left` from a checkpoint, as wrap mode does with
-    # `ClusterMarks`, and drop the ceiling.
     FIND_PAN_MAX_CHARS = 50_000
 
     # The char index a ^F jump seats the caret at on a wrap-off line (`FIND_PAN_MAX_CHARS`).
