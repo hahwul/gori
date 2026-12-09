@@ -99,10 +99,13 @@ module Gori
       # recorded, the origin it dialled — says so here, so the operator's feed can link to the
       # flow instead of reading "send_request ok" with no pointer. Carried on the Result rather
       # than re-parsed out of `text`, which can be megabytes.
+      # A deferred poll gives its operator-note claim to the server. The server
+      # records delivery after a successful flush and releases the claim on every exit.
       record Result, text : String, is_error : Bool = false,
         error_code : String? = nil, field : String? = nil,
         retryable : Bool = false, details : JSON::Any? = nil,
-        event_flow_id : Int64? = nil, event_note : String? = nil
+        event_flow_id : Int64? = nil, event_note : String? = nil,
+        operator_note : PendingNote? = nil
       # `part` is "response" (the default, and everything this tool ever served) or "request".
       # The request cursor exists because `get_repeater_context` is the ONLY read-back of a
       # repeater's request and it caps at MCP_REPEATER_REQUEST_MAX — so bytes past the cap
@@ -419,7 +422,7 @@ module Gori
                      @workspace_root : String? = nil, @project_id : String? = nil,
                      @bind_error : String? = nil, @tool_filter : ToolFilter? = nil,
                      denied_permissions : Set(String)? = nil, asked_permissions : Set(String)? = nil,
-                     disabled_features : Set(String)? = nil)
+                     disabled_features : Set(String)? = nil, @defer_operator_delivery : Bool = false)
         # A copy, never the caller's set: a later mutation there must not reach this server.
         @denied_permissions = denied_permissions.try(&.dup) || Set(String).new
         # Never both: a group the operator switched off is off, whatever else asked for it.
@@ -488,6 +491,7 @@ module Gori
         # to ten seconds; the tool call the agent makes in that window would find the message
         # unclaimed and carry it a second time. An id in here is "somebody is already on it".
         @in_flight_messages = Set(Int64).new
+        @buffered_message_ids = nil.as(Set(Int64)?)
       end
 
       # Operator messages a route in this process carried while the store could not record it
@@ -1781,9 +1785,11 @@ module Gori
       #   authorize _start  of what the client asked for. The same holds for race_requests,
       #                     timing_requests and minimize_repeater under `background:true`:
       #                     their run polls the job's `stop_job` in place of this predicate.
-      def call(name : String, args : JSON::Any, cancelled : Proc(Bool)? = nil) : Result
+      def call(name : String, args : JSON::Any, cancelled : Proc(Bool)? = nil,
+               buffered_notes : Array(PendingNote)? = nil) : Result
         @cancelled = cancelled
         @calling = name
+        @buffered_message_ids = buffered_message_ids(buffered_notes) if buffered_notes && name == "operator_messages"
         h = args.as_h? || EMPTY_HASH
         # WHAT the name is, before WHETHER a project is bound. These two answers belong to
         # different layers — `UNKNOWN_TOOL` is a protocol error the transport turns into
@@ -1856,6 +1862,7 @@ module Gori
         log_agent_action(name, result) if @allow_actions && agent_action?(name, h)
         result
       rescue ex : Gori::Error
+        result.try(&.operator_note).try { |note| release_operator_note(note) }
         # `Gori::Error` is caller-facing by convention across this codebase — every argument
         # validator (`bool_arg`, `bounded_int_arg`, `base64_str`, the WS frame parser) raises
         # it with a sentence naming the field. Letting the blanket rescue below code it
@@ -1865,6 +1872,7 @@ module Gori
         # typed path (`err(…, "INVALID_ARGUMENT")`) has always come back correctly.
         err(ex.message || "invalid arguments for '#{name}'", "INVALID_ARGUMENT")
       rescue ex
+        result.try(&.operator_note).try { |note| release_operator_note(note) }
         Log.warn(exception: ex) { "tool #{name} failed" }
         err("tool error: #{ex.message}", "INTERNAL")
       ensure
@@ -1872,6 +1880,7 @@ module Gori
         # predicate would answer the NEXT tool's poll with a previous caller's cancellation.
         @cancelled = nil
         @calling = nil
+        @buffered_message_ids = nil
         @calling_digest = nil
         @call_approved = Set(String).new
         @call_hosts = Set(String).new
