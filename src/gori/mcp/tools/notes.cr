@@ -83,42 +83,46 @@ module Gori
         new_id = Notes.create(store, text)
         return busy("note NOT saved (store busy or unwritable); nothing was persisted") unless new_id
 
-        Result.new({id: new_id, message: "Note created successfully"}.to_json)
+        with_event(Result.new({id: new_id, message: "Note created successfully"}.to_json), note_feed(new_id, text))
       end
 
       @[Tool("update_note", gated: true, agent_action: true, permission: "write", open_world: false, feature: "notes")]
       private def update_note(h) : Result
         id = required_id(h, "id")
         text = str(h, "text")
-        return Result.new("missing 'text' parameter", is_error: true) unless text
+        return with_event(Result.new("missing 'text' parameter", is_error: true), "note #{id}") unless text
         # As create_note and `gori run notes update` refuse it; delete_note removes a note.
-        return err("'text' is empty — a note needs a body (delete_note removes one)", "INVALID_ARGUMENT", field: "text") if text.empty?
+        return with_event(err("'text' is empty — a note needs a body (delete_note removes one)", "INVALID_ARGUMENT", field: "text"), "note #{id}") if text.empty?
 
         # The id is looked up INSIDE the write transaction — see `create_note`. That is also
         # what makes `Missing` trustworthy: it is "not in the set this write is amending",
         # not "not in a copy we read some milliseconds ago".
         case Notes.update(store, id, text)
         when .missing?
-          return not_found("no note with id #{id}")
+          return with_event(not_found("no note with id #{id}"), "note #{id}")
         when .busy?
-          return busy("note NOT updated (store busy or unwritable); it is unchanged")
+          return with_event(busy("note NOT updated (store busy or unwritable); it is unchanged"), note_feed(id, text))
         end
 
-        Result.new({id: id, message: "Note updated successfully"}.to_json)
+        with_event(Result.new({id: id, message: "Note updated successfully"}.to_json), note_feed(id, text))
       end
 
       @[Tool("delete_note", gated: true, agent_action: true, permission: "write", open_world: false, feature: "notes")]
       private def delete_note(h) : Result
         id = required_id(h, "id")
+        # The title is read before the delete. The write itself still decides whether the
+        # id was in the set it amended; this line is only the feed's label.
+        entry = Notes.load(store).notes.find { |n| n.id == id }
+        note = entry ? note_feed(id, entry.text) : "note #{id}"
 
         case Notes.delete(store, id)
         when .missing?
-          return not_found("no note with id #{id}")
+          return with_event(not_found("no note with id #{id}"), "note #{id}")
         when .busy?
-          return busy("note NOT deleted (store busy or unwritable); it is unchanged")
+          return with_event(busy("note NOT deleted (store busy or unwritable); it is unchanged"), note)
         end
 
-        Result.new({id: id, message: "Note deleted successfully"}.to_json)
+        with_event(Result.new({id: id, message: "Note deleted successfully"}.to_json), note)
       end
 
       # The note's display title, scrubbed for the JSON-RPC wire. `one_line` rather than
@@ -128,6 +132,33 @@ module Gori
       # client renders inline.
       private def note_title(entry : Notes::NoteEntry) : String
         Issues::Export.one_line(Notes.title(entry.text) || "")[0, NOTE_TITLE_MAX].presence || "Untitled"
+      end
+
+      # The first line only. A note body can be a pasted response, and the feed is not
+      # where that text belongs. `Notes.title` splits on `\n` only, so a CR or a
+      # Unicode line separator would otherwise carry the body into the row.
+      # `with_event` caps and masks what this returns.
+      private def note_feed(id : Int64, text : String) : String
+        title = Issues::Export.one_line(Notes.title(note_first_line(text)) || "")
+        title.empty? ? "note #{id}" : "note #{id} #{title}"
+      end
+
+      # Enough prefix for `Notes.title` to skip blank lines and an empty heading.
+      # The feed keeps 160 characters of whatever line that is. A pasted body
+      # after the break is not copied.
+      private def note_first_line(text : String) : String
+        String.build do |io|
+          used = 0
+          text.each_char do |ch|
+            break if used >= 1024
+            io << (note_line_break?(ch) ? '\n' : ch)
+            used += ch.bytesize
+          end
+        end
+      end
+
+      private def note_line_break?(ch : Char) : Bool
+        ch == '\r' || ch == '\n' || ch == '\u{2028}' || ch == '\u{2029}'
       end
 
       # The tools/list schemas for the note tools, kept beside the handlers that

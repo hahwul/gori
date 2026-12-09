@@ -105,6 +105,25 @@ describe "Store#events_recent" do
     end
   end
 
+  # The detail band prefixes `actor_label` (the client name). The row chip only fits the
+  # surface word, so `/` is how an operator finds one client. `payload` stays out of the
+  # haystack: it repeats the tool name, and a needle that hits only there must match nothing.
+  # A NULL label must not nullify the concatenation, or the unlabeled row below would vanish
+  # from a search for its own message.
+  it "matches actor_label and ignores payload" do
+    events_store do |store|
+      store.insert_event("agent", "agent_action", "info", "create_issue ok",
+        payload: "payload-only-needle", actor: "mcp", actor_label: "claude-code pid 4242")
+      store.insert_event("probe", "scan_complete", "info", "unlabeled row message")
+      store.flush
+
+      store.events_recent(50, query: "claude-code").rows.map(&.message).should eq(["create_issue ok"])
+      store.events_recent(50, query: "4242").rows.map(&.actor_label).should eq(["claude-code pid 4242"])
+      store.events_recent(50, query: "payload-only-needle").rows.should be_empty
+      store.events_recent(50, query: "unlabeled row").rows.map(&.source).should eq(["probe"])
+    end
+  end
+
   # A non-ASCII needle takes the `gori_ci_contains` UDF arm of QL.contains_cond rather than the
   # native LIKE; SQLite's own `lower()` is ASCII-only, so this row is unreachable without it.
   it "matches a non-ASCII needle case-insensitively" do

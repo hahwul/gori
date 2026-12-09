@@ -358,13 +358,15 @@ module Gori
           position = position.clamp(0_i64, ids.size.to_i64)
           ids.insert(position.to_i, id)
           unless store.set_repeater_positions(ids)
-            return busy("repeater ##{id} created, but NOT moved to position #{position} (store busy or unwritable); move it with move_repeater")
+            return with_event(busy("repeater ##{id} created, but NOT moved to position #{position} (store busy or unwritable); move it with move_repeater"),
+              repeater_feed(id, masked_target, "not moved"), flow_id)
           end
         end
 
         if issue_id && !link_issue_repeater(issue_id, id)
-          return busy("repeater ##{id} created but its issue link NOT written (store busy or unwritable); " \
-                      "retry with update_issue(id: #{issue_id}, repeater_id: #{id})")
+          return with_event(busy("repeater ##{id} created but its issue link NOT written (store busy or unwritable); " \
+                                 "retry with update_issue(id: #{issue_id}, repeater_id: #{id})"),
+            repeater_feed(id, masked_target, "issue link not written"), flow_id)
         end
 
         # Checked, like the row insert above: the reply names the session's `name` and its
@@ -374,7 +376,8 @@ module Gori
         # was created; a retry of the whole call would otherwise mint a second session.
         if name && !name.empty?
           unless store.set_repeater_name(id, name)
-            return busy("repeater ##{id} exists (with any issue link this call made), but its NAME was NOT saved (store busy or unwritable); set it with update_repeater")
+            return with_event(busy("repeater ##{id} exists (with any issue link this call made), but its NAME was NOT saved (store busy or unwritable); set it with update_repeater"),
+              repeater_feed(id, masked_target, "name not saved"), flow_id)
           end
         end
 
@@ -383,7 +386,8 @@ module Gori
         # create as one outcome.
         if tags
           unless store.set_repeater_tags(id, tags)
-            return busy("repeater ##{id} exists (with any issue link and name this call made), but its TAGS were NOT saved (store busy or unwritable); set them with update_repeater")
+            return with_event(busy("repeater ##{id} exists (with any issue link and name this call made), but its TAGS were NOT saved (store busy or unwritable); set them with update_repeater"),
+              repeater_feed(id, masked_target, "tags not saved"), flow_id)
           end
         end
 
@@ -391,13 +395,14 @@ module Gori
         ws_count = ws_messages.try(&.size)
         if (messages = ws_messages) && !messages.empty?
           unless store.update_repeater_ws_messages(id, messages)
-            return busy("repeater ##{id} exists (with any issue link this call made), but its WS FRAMES were NOT saved (store busy or unwritable); it holds none — set them with update_repeater")
+            return with_event(busy("repeater ##{id} exists (with any issue link this call made), but its WS FRAMES were NOT saved (store busy or unwritable); it holds none — set them with update_repeater"),
+              repeater_feed(id, masked_target, "ws frames not saved"), flow_id)
           end
         end
 
         summary = repeater_summary(request)
 
-        Result.new(JSON.build { |j|
+        with_event(Result.new(JSON.build { |j|
           j.object do
             j.field "id", id
             j.field "name", name || ""
@@ -434,10 +439,11 @@ module Gori
               j.field "note", CLI::Run.ws_notice_dropped_note(notice_rows_dropped)
             end
           end
-        })
+        }), repeater_feed(id, name.try(&.presence) || masked_target), flow_id)
       rescue ex : Gori::Error
         # A bad `request_base64` is caller input, not a server fault — return the message
         # instead of letting call()'s generic "tool error:" wrapper swallow it.
+        # This fires before a session exists, so the feed stays the bare failure.
         Result.new(ex.message || "invalid repeater arguments", is_error: true)
       end
 
@@ -609,22 +615,22 @@ module Gori
         return Result.new("missing or invalid required 'id'", is_error: true) unless id
 
         existing = store.get_repeater(id)
-        return not_found("no repeater with id #{id}") unless existing
+        return with_event(not_found("no repeater with id #{id}"), repeater_feed(id)) unless existing
 
         target = str(h, "target") || existing.target
         request = base64_str(h, "request_base64") || str(h, "request") || String.new(existing.request)
         # An explicitly-passed empty string is truthy in Crystal, so guard it here to
         # mirror create_repeater's invariant — a blank target/request can't be sent.
-        return Result.new("target must not be empty", is_error: true) if target.empty?
-        return Result.new("request must not be empty", is_error: true) if request.empty?
+        return with_event(Result.new("target must not be empty", is_error: true), repeater_feed(id)) if target.empty?
+        return with_event(Result.new("request must not be empty", is_error: true), repeater_feed(id)) if request.empty?
         # Only a target this call names: a rename must not fail over the row's stored one.
         if present?(h, "target") && (why = Repeater::Plan.target_error(target))
-          return err("invalid 'target': #{why}", "INVALID_ARGUMENT", field: "target")
+          return with_event(err("invalid 'target': #{why}", "INVALID_ARGUMENT", field: "target"), repeater_feed(id, target))
         end
 
         # Only a request this call writes: renaming a tab the operator armed is not arming it.
         if request != String.new(existing.request) && marker_chain_runs_commands?(request) && (denied = exec_refusal)
-          return denied
+          return with_event(denied, repeater_feed(id, target))
         end
 
         http2 = bool_arg(h, "http2", existing.http2?)
@@ -639,7 +645,7 @@ module Gori
         # tab's fingerprint. `present?` (not `.presence`) so an explicit `""` can CLEAR it.
         tls_preset = present?(h, "tls_preset") ? tls_preset_arg(h) : existing.tls_preset
         if err = Settings.tls_preset_error(tls_preset)
-          return Result.new(err, is_error: true)
+          return with_event(Result.new(err, is_error: true), repeater_feed(id, target))
         end
 
         # Masked for the REPLY only. `target`/`sni` are stored as authored (`create_repeater`) —
@@ -667,7 +673,7 @@ module Gori
                  ws_http_only: ws_http_only,
                  tls_preset: tls_preset
                )
-          return busy("repeater NOT updated (store busy or unwritable); it is unchanged")
+          return with_event(busy("repeater NOT updated (store busy or unwritable); it is unchanged"), repeater_feed(id, target))
         end
 
         # These three are checked, but NOT with :466's wording: by the time they run the
@@ -677,7 +683,8 @@ module Gori
         # write as one outcome (the rule `create_repeater`'s pre-insert parse states above).
         if present?(h, "name")
           unless store.set_repeater_name(id, name)
-            return busy("request updated, but the NAME was NOT saved (store busy or unwritable) — the row keeps its previous name, and any tags/ws frames in this call were not attempted; retry")
+            return with_event(busy("request updated, but the NAME was NOT saved (store busy or unwritable) — the row keeps its previous name, and any tags/ws frames in this call were not attempted; retry"),
+              repeater_feed(id, masked_target, "name not saved"))
           end
         end
 
@@ -685,7 +692,8 @@ module Gori
         # long session navigable. An explicit blank clears them.
         if tags_given
           unless store.set_repeater_tags(id, tags)
-            return busy("request updated, but the TAGS were NOT saved (store busy or unwritable) — the row keeps its previous tags, and any ws frames in this call were not attempted; retry")
+            return with_event(busy("request updated, but the TAGS were NOT saved (store busy or unwritable) — the row keeps its previous tags, and any ws frames in this call were not attempted; retry"),
+              repeater_feed(id, masked_target, "tags not saved"))
           end
         end
 
@@ -695,7 +703,8 @@ module Gori
           # That write opens with `DELETE FROM ws_messages`, so a rollback leaves the session
           # on its PREVIOUS frames — reporting a `ws_out_message_count` for it would send the
           # old bytes on the next send while the caller believed the new ones were stored.
-          return busy("request updated, but the WS FRAMES were NOT saved (store busy or unwritable) — the session still holds its previous frames; retry")
+          return with_event(busy("request updated, but the WS FRAMES were NOT saved (store busy or unwritable) — the session still holds its previous frames; retry"),
+            repeater_feed(id, masked_target, "ws frames not saved"))
         end
 
         summary = repeater_summary(request)
@@ -703,7 +712,7 @@ module Gori
         rewired = ws_msgs || target != existing.target || sni != existing.sni || request != String.new(existing.request)
         disarmed = rewired ? disarm_slots_refreshing(id) : [] of String
 
-        Result.new(JSON.build { |j|
+        with_event(Result.new(JSON.build { |j|
           j.object do
             j.field "id", id
             j.field "name", name || ""
@@ -731,8 +740,10 @@ module Gori
               j.field "derived_from_flow_note", Repeater::DraftMarkers.derived_from_flow_note(id, fid)
             end
           end
-        })
+        }), repeater_feed(id, name.try(&.presence) || masked_target))
       rescue ex : Gori::Error
+        # Argument parsing, before the write. The session id is not on this path's sentence:
+        # a refused frame list has not touched the row.
         Result.new(ex.message || "invalid repeater arguments", is_error: true)
       end
 
@@ -743,7 +754,7 @@ module Gori
 
         ordered = store.repeaters_meta
         existing = store.get_repeater(id)
-        return not_found("no repeater with id #{id}") unless existing
+        return with_event(not_found("no repeater with id #{id}"), repeater_feed(id)) unless existing
 
         # Read BEFORE the delete — it is the number the tab HAD, and it is the whole point of
         # echoing it: a caller that acted on "tab 6" needs the reply to name the object that
@@ -751,7 +762,8 @@ module Gori
         was = repeater_tui_index(id, ordered)
         owners = store.link_owners(Store::LinkRefKind::Repeater, id)
 
-        return busy("repeater NOT deleted (store busy or unwritable); it is unchanged") unless store.delete_repeater(id)
+        note = repeater_feed(id, existing.name || existing.target)
+        return with_event(busy("repeater NOT deleted (store busy or unwritable); it is unchanged"), note) unless store.delete_repeater(id)
 
         # Renumber the survivors densely. `position` had no writer other than the insert, so a
         # close used to leave a gap that the next `create_repeater` collided with; now that
@@ -759,7 +771,7 @@ module Gori
         rest = ordered.reject { |r| r.id == id }
         store.set_repeater_positions(rest.map(&.id))
 
-        Result.new(JSON.build do |j|
+        with_event(Result.new(JSON.build do |j|
           j.object do
             j.field "success", true
             j.field "id", id
@@ -775,7 +787,7 @@ module Gori
             j.field "remaining", rest.size
             emit_unlinked(j, owners)
           end
-        end)
+        end), note)
       end
 
       # How many sessions one bulk call may create. A `flow_ids` list is the OpenAPI-import
@@ -824,6 +836,31 @@ module Gori
         Repeater::SubtabFilter::Subject.listing_summary(request)
       end
 
+      # Id, then the short failure, then the label the strip paints. A cap then keeps
+      # the outcome. The stored request is the session, not this sentence.
+      private def repeater_feed(id : Int64, label : String? = nil, extra : String? = nil) : String
+        head = extra ? "repeater #{id}; #{extra}" : "repeater #{id}"
+        text = label.try(&.strip.presence)
+        text ? "#{head} #{text}" : head
+      end
+
+      # "created 2 repeaters 4, 5; failed 1". A long selection keeps the first few
+      # ids and the count.
+      private def repeaters_outcome(verb : String, ids : Array(Int64), failed : String? = nil) : String
+        n = ids.size
+        noun = n == 1 ? "repeater" : "repeaters"
+        list = feed_ids(ids)
+        head = list.empty? ? "#{verb} #{n} #{noun}" : "#{verb} #{n} #{noun} #{list}"
+        failed ? "#{head}; #{failed}" : head
+      end
+
+      # An empty list is an argument error before any session is named, so it stays
+      # the bare failure. A list that names ids says which sessions were refused.
+      private def noted_bulk_refusal(sel : Result, ids : Array(Int64)) : Result
+        return sel if ids.empty?
+        with_event(sel, "repeaters #{feed_ids(ids)}")
+      end
+
       # The ids named in `key`, refused as a set when any of them is unknown.
       # Returns the ordered rows to act on, or the Result that refuses.
       #
@@ -865,18 +902,19 @@ module Gori
       @[Tool("move_repeater", gated: true, agent_action: true, permission: "write", open_world: false, feature: "repeater")]
       private def move_repeater(h) : Result
         id = required_id(h, "id")
+        note = "repeater #{id}"
 
         rows = store.repeaters_mcp
         from = repeater_tui_index(id, rows)
-        return not_found("no repeater with id #{id}") unless from
+        return with_event(not_found("no repeater with id #{id}"), note) unless from
 
         has_to = present?(h, "to_index")
         dir_s = str(h, "direction").try(&.strip.downcase).presence
 
         if has_to && dir_s
-          return err("pass 'to_index' or 'direction', not both — they are two answers to one question " \
-                     "and choosing one silently is how a tab lands somewhere nobody asked for",
-            "INVALID_ARGUMENT", field: "to_index")
+          return with_event(err("pass 'to_index' or 'direction', not both — they are two answers to one question " \
+                                "and choosing one silently is how a tab lands somewhere nobody asked for",
+            "INVALID_ARGUMENT", field: "to_index"), note)
         end
 
         target =
@@ -885,27 +923,27 @@ module Gori
             # REFUSED, not clamped. A clamp would move the tab somewhere other than where the
             # call named, report success, and leave the caller's model of the strip wrong.
             unless 1 <= to <= rows.size
-              return err("'to_index' #{to} is outside this workbench — tab numbers are 1-based and there " \
-                         "#{rows.size == 1 ? "is 1 session" : "are #{rows.size} sessions"} (1-#{rows.size})",
-                "INVALID_ARGUMENT", field: "to_index")
+              return with_event(err("'to_index' #{to} is outside this workbench — tab numbers are 1-based and there " \
+                                    "#{rows.size == 1 ? "is 1 session" : "are #{rows.size} sessions"} (1-#{rows.size})",
+                "INVALID_ARGUMENT", field: "to_index"), note)
             end
             to.to_i32
           elsif dir_s
             step = case dir_s
                    when "up"   then -1
                    when "down" then 1
-                   else             return err("invalid 'direction' (expected #{MOVE_DIRS.join("|")})",
-                     "INVALID_ARGUMENT", field: "direction")
+                   else             return with_event(err("invalid 'direction' (expected #{MOVE_DIRS.join("|")})",
+                     "INVALID_ARGUMENT", field: "direction"), note)
                    end
             t = from + step
             if t < 1 || t > rows.size
-              return err("repeater #{id} is already at the #{step < 0 ? "start" : "end"} of the workbench " \
-                         "(tab #{from} of #{rows.size})", "INVALID_ARGUMENT", field: "direction")
+              return with_event(err("repeater #{id} is already at the #{step < 0 ? "start" : "end"} of the workbench " \
+                                    "(tab #{from} of #{rows.size})", "INVALID_ARGUMENT", field: "direction"), note)
             end
             t
           else
-            return err("pass one of 'to_index' (the 1-based tab number to move it to) or " \
-                       "'direction' (#{MOVE_DIRS.join("|")})", "INVALID_ARGUMENT", field: "to_index")
+            return with_event(err("pass one of 'to_index' (the 1-based tab number to move it to) or " \
+                                  "'direction' (#{MOVE_DIRS.join("|")})", "INVALID_ARGUMENT", field: "to_index"), note)
           end
 
         moved = target != from
@@ -914,12 +952,12 @@ module Gori
           ids.delete_at(from - 1)
           ids.insert(target - 1, id)
           unless store.set_repeater_positions(ids)
-            return busy("repeater NOT moved (store busy or unwritable) — the workbench order is unchanged")
+            return with_event(busy("repeater NOT moved (store busy or unwritable) — the workbench order is unchanged"), note)
           end
           rows = store.repeaters_mcp
         end
 
-        Result.new(JSON.build do |j|
+        with_event(Result.new(JSON.build do |j|
           j.object do
             j.field "id", id
             j.field "name", rows.find { |r| r.id == id }.try(&.name) || ""
@@ -931,7 +969,7 @@ module Gori
             j.field "moved", moved
             emit_repeater_order(j, rows)
           end
-        end)
+        end), "repeater #{id} tab #{from} -> #{target}")
       end
 
       # Seed a Repeater tab from each of several captured flows — the last hop of the
@@ -952,16 +990,16 @@ module Gori
             "INVALID_ARGUMENT", field: "flow_ids")
         end
         if flow_ids.size > MCP_REPEATER_BULK_MAX
-          return err("#{flow_ids.size} flows is over the #{MCP_REPEATER_BULK_MAX}-session cap for one bulk call — " \
-                     "split it, so a short result is never mistaken for a complete one",
-            "INVALID_ARGUMENT", field: "flow_ids")
+          return with_event(err("#{flow_ids.size} flows is over the #{MCP_REPEATER_BULK_MAX}-session cap for one bulk call — " \
+                                "split it, so a short result is never mistaken for a complete one",
+            "INVALID_ARGUMENT", field: "flow_ids"), "flows #{feed_ids(flow_ids)}")
         end
         missing = flow_ids.reject { |fid| store.flow_row(fid) }
         unless missing.empty?
-          return err("no flow with id #{missing.join(", ")} — NOTHING was created. Check list_history " \
-                     "(a pruned or cleared flow is gone, and its id can come back on a different flow)",
+          return with_event(err("no flow with id #{missing.join(", ")} — NOTHING was created. Check list_history " \
+                                "(a pruned or cleared flow is gone, and its id can come back on a different flow)",
             "NOT_FOUND", field: "flow_ids",
-            details: JSON.parse({"missing" => missing}.to_json))
+            details: JSON.parse({"missing" => missing}.to_json)), "flows #{feed_ids(flow_ids)}")
         end
 
         keep_request_line = bool_arg(h, "keep_request_line", false)
@@ -1023,7 +1061,10 @@ module Gori
         end
 
         rows = store.repeaters_mcp
-        Result.new(JSON.build do |j|
+        created_ids = created.map(&.[1])
+        failed_note = failed.empty? ? nil : "failed #{failed.size}"
+        jump = created.size == 1 && store.flow_row(created[0][0]) ? created[0][0] : nil
+        with_event(Result.new(JSON.build do |j|
           j.object do
             j.field "created_count", created.size
             j.field("created") do
@@ -1056,7 +1097,7 @@ module Gori
             end
             j.field "tags", tags if tags
           end
-        end)
+        end), repeaters_outcome("created", created_ids, failed_note), jump)
       rescue ex : Gori::Error
         Result.new(ex.message || "invalid repeater arguments", is_error: true)
       end
@@ -1070,17 +1111,19 @@ module Gori
       # then pass the ids it returned.
       @[Tool("delete_repeaters", gated: true, agent_action: true, permission: "write", open_world: false, feature: "repeater")]
       private def delete_repeaters(h) : Result
+        ids = id_list_arg(h, "ids")
         sel = repeater_bulk_selection(h, "ids")
-        return sel if sel.is_a?(Result)
+        return noted_bulk_refusal(sel, ids) if sel.is_a?(Result)
         targets, rows = sel
 
         unless bool_arg(h, "confirm", false)
           n = targets.size
-          return err("refusing to delete #{n} repeater session#{n == 1 ? "" : "s"} without confirm:true — " \
-                     "this cannot be undone: a session's request bytes, its stored WebSocket frames and any " \
-                     "issue link pointing at it go with it",
+          return with_event(err("refusing to delete #{n} repeater session#{n == 1 ? "" : "s"} without confirm:true — " \
+                                "this cannot be undone: a session's request bytes, its stored WebSocket frames and any " \
+                                "issue link pointing at it go with it",
             "CONFIRM_REQUIRED", field: "confirm",
-            details: JSON.parse({"repeaters" => n, "ids" => targets.map(&.id)}.to_json))
+            details: JSON.parse({"repeaters" => n, "ids" => targets.map(&.id)}.to_json)),
+            "repeaters #{feed_ids(targets.map(&.id))} not deleted")
         end
 
         deleted = [] of {Int64, String?, Int32?, Array({Store::LinkOwnerKind, Int64})}
@@ -1101,8 +1144,9 @@ module Gori
         # `was_tui_index` above relative to a different strip.
         store.set_repeater_positions(survivors.map(&.id))
         survivors = store.repeaters_mcp
+        failed_note = failed.empty? ? nil : "failed #{feed_ids(failed)}"
 
-        Result.new(JSON.build do |j|
+        with_event(Result.new(JSON.build do |j|
           j.object do
             j.field "deleted_count", deleted.size
             j.field("deleted") do
@@ -1126,7 +1170,7 @@ module Gori
             j.field "remaining", survivors.size
             emit_repeater_order(j, survivors)
           end
-        end)
+        end), repeaters_outcome("deleted", deleted.map { |(rid, _, _, _)| rid }, failed_note))
       rescue ex : Gori::Error
         Result.new(ex.message || "invalid repeater arguments", is_error: true)
       end
@@ -1139,18 +1183,20 @@ module Gori
       # reviewable. Everything this writes is a caption the strip paints.
       @[Tool("update_repeaters", gated: true, agent_action: true, permission: "write", open_world: false, feature: "repeater")]
       private def update_repeaters(h) : Result
+        ids = id_list_arg(h, "ids")
         sel = repeater_bulk_selection(h, "ids")
-        return sel if sel.is_a?(Result)
+        return noted_bulk_refusal(sel, ids) if sel.is_a?(Result)
         targets, _rows = sel
+        named = "repeaters #{feed_ids(targets.map(&.id))}"
 
         has_set = present?(h, "tags_set")
         set_tags = has_set ? repeater_tags_arg(h, "tags_set") : nil
         add = Repeater::Tags.parse(str(h, "tags_add").try { |t| Env.mask_secrets(t) })
         remove = Repeater::Tags.parse(str(h, "tags_remove").try { |t| Env.mask_secrets(t) })
         if has_set && !(add.empty? && remove.empty?)
-          return err("pass 'tags_set' or 'tags_add'/'tags_remove', not both — one replaces the tag set " \
-                     "and the others edit it, and applying both in some order is a rule nobody could predict",
-            "INVALID_ARGUMENT", field: "tags_set")
+          return with_event(err("pass 'tags_set' or 'tags_add'/'tags_remove', not both — one replaces the tag set " \
+                                "and the others edit it, and applying both in some order is a rule nobody could predict",
+            "INVALID_ARGUMENT", field: "tags_set"), named)
         end
         # "" is absent, as in create_repeaters: an empty affix would only materialise the label.
         prefix = str(h, "name_prefix").try { |v| v.empty? ? nil : Env.mask_secrets(v) }
@@ -1158,9 +1204,9 @@ module Gori
         renaming = !(prefix.nil? && suffix.nil?)
 
         unless has_set || renaming || !add.empty? || !remove.empty?
-          return err("nothing to change — pass at least one of tags_set, tags_add, tags_remove, " \
-                     "name_prefix, name_suffix",
-            "INVALID_ARGUMENT", field: "tags_add")
+          return with_event(err("nothing to change — pass at least one of tags_set, tags_add, tags_remove, " \
+                                "name_prefix, name_suffix",
+            "INVALID_ARGUMENT", field: "tags_add"), named)
         end
 
         updated = [] of {Int64, String?, String?, Bool}
@@ -1192,7 +1238,9 @@ module Gori
         end
 
         rows = store.repeaters_mcp
-        Result.new(JSON.build do |j|
+        updated_ids = updated.map(&.[0])
+        failed_note = failed.empty? ? nil : "failed #{feed_ids(failed.map(&.[0]))}"
+        with_event(Result.new(JSON.build do |j|
           j.object do
             j.field "updated_count", updated.size
             j.field("updated") do
@@ -1224,7 +1272,7 @@ module Gori
                               "updated DID commit, so retry only the failed ids"
             end
           end
-        end)
+        end), repeaters_outcome("updated", updated_ids, failed_note))
       rescue ex : Gori::Error
         Result.new(ex.message || "invalid repeater arguments", is_error: true)
       end

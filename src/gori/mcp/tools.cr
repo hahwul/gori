@@ -1981,6 +1981,41 @@ module Gori
         Log.warn(exception: ex) { "event feed: failed to log agent action #{name}" }
       end
 
+      # One line for the activity row. A title, a filter, or an intercept label can be a
+      # document, and the feed is the index, not the document. Control characters collapse
+      # so a multi-line title stays one sentence. Empty is absent: `""` is truthy, and
+      # `log_agent_action` would then write "tool ok:" with nothing after the colon.
+      # Secrets take the same mask the reply uses.
+      EVENT_NOTE_MAX = 160
+
+      # `note` replaces a sentence already on the result. `flow_id` is the History row Enter
+      # opens, and only when that flow is still there — a missing id toasts "pruned".
+      private def with_event(result : Result, note : String?, flow_id : Int64? = nil) : Result
+        phrase = event_phrase(note) || result.event_note
+        fid = flow_id || result.event_flow_id
+        return result if phrase.nil? && fid.nil?
+        result.copy_with(event_note: phrase, event_flow_id: fid)
+      end
+
+      private def event_phrase(note : String?) : String?
+        return nil unless note
+        collapsed = note.scrub.gsub(/[[:cntrl:]]+/, " ").strip
+        return nil if collapsed.empty?
+        masked = Env.mask_secrets(collapsed)
+        return nil if masked.empty?
+        masked.size > EVENT_NOTE_MAX ? masked[0, EVENT_NOTE_MAX] : masked
+      end
+
+      # The first few ids of a bulk write, then a count, so the row names the objects
+      # without listing a hundred of them.
+      private def feed_ids(ids : Array(Int64)) : String
+        return "" if ids.empty?
+        shown = ids.size > 6 ? ids[0, 6] : ids
+        more = ids.size - shown.size
+        list = shown.join(", ")
+        more > 0 ? "#{list}, … (#{ids.size})" : list
+      end
+
       # Guarantees every error Result carries a stable `error_code`. Explicitly
       # coded errors (and all success results) pass through untouched; an uncoded
       # plain-message error defaults to INVALID_ARGUMENT — the residual bucket is
