@@ -1634,16 +1634,17 @@ end
 private class MemRig
   getter c2s : Gori::Proxy::H2::StreamGate
   getter s2c : Gori::Proxy::H2::StreamGate
+  getter sink : BodySink
   getter client = IO::Memory.new
   getter enc_out = HPACK::Encoder.new
   getter enc_in = HPACK::Encoder.new
 
   def initialize(rules : Gori::Rules, ic : Gori::Interceptor)
-    sink = BodySink.new
-    assembler = Gori::Proxy::H2::Assembler.new(sink, "api.example.com", 443)
-    @c2s = Gori::Proxy::H2::StreamGate.new("out", IO::Memory.new, 1_i64, sink, assembler, "api.example.com", 443, ic,
+    @sink = BodySink.new
+    assembler = Gori::Proxy::H2::Assembler.new(@sink, "api.example.com", 443)
+    @c2s = Gori::Proxy::H2::StreamGate.new("out", IO::Memory.new, 1_i64, @sink, assembler, "api.example.com", 443, ic,
       Gori::Proxy::H2::HeadRewrite.new("out", rules, assembler, "api.example.com", true), body_rewriter: rules)
-    @s2c = Gori::Proxy::H2::StreamGate.new("in", @client, 1_i64, sink, assembler, "api.example.com", 443, ic,
+    @s2c = Gori::Proxy::H2::StreamGate.new("in", @client, 1_i64, @sink, assembler, "api.example.com", 443, ic,
       Gori::Proxy::H2::HeadRewrite.new("in", rules, assembler, "api.example.com", true), nil, rules)
     @c2s.peer = @s2c
     @s2c.peer = @c2s
@@ -1716,6 +1717,42 @@ describe "H2::StreamGate body rules against a sender that ignores flow control" 
       blast_until_refused(rig, 3).should be_nil
       rig.s2c.accept(Frame::Header.new(Frame::Type::Data.value, 0_u8, 1_u32, Bytes.new(16383, 0x41_u8)))
       rig.written_data.should eq(65_535)
+    end
+  end
+
+  it "retains arrived request body bytes in History when capture stops during a body rule buffer" do
+    with_rules do |rules, ic|
+      rules.add(REQ, BODY, "secret", "x", host: "api.example.com")
+      rig = MemRig.new(rules, ic)
+      headers = [
+        {":method", "POST"}, {":scheme", "https"}, {":authority", "api.example.com"},
+        {":path", "/upload"}, {"content-length", "10"},
+      ]
+      rig.c2s.accept(Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS, 1_u32, rig.enc_out.encode(headers)))
+      rig.c2s.accept(Frame::Header.new(Frame::Type::Data.value, 0_u8, 1_u32, "hello".to_slice))
+      rig.c2s.close
+
+      rig.sink.requests.size.should eq(1)
+      rig.sink.requests.first.body.should eq("hello".to_slice)
+      rig.sink.responses.first.state.should eq(Gori::Store::FlowState::Aborted)
+    end
+  end
+
+  it "retains arrived request body bytes in History when the client resets a body-rule stream" do
+    with_rules do |rules, ic|
+      rules.add(REQ, BODY, "secret", "x", host: "api.example.com")
+      rig = MemRig.new(rules, ic)
+      headers = [
+        {":method", "POST"}, {":scheme", "https"}, {":authority", "api.example.com"},
+        {":path", "/upload"}, {"content-length", "10"},
+      ]
+      rig.c2s.accept(Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS, 1_u32, rig.enc_out.encode(headers)))
+      rig.c2s.accept(Frame::Header.new(Frame::Type::Data.value, 0_u8, 1_u32, "hello".to_slice))
+      rig.c2s.accept(Frame::Header.new(Frame::Type::RstStream.value, 0_u8, 1_u32, Bytes[0, 0, 0, 8]))
+
+      rig.sink.requests.size.should eq(1)
+      rig.sink.requests.first.body.should eq("hello".to_slice)
+      rig.sink.responses.first.state.should eq(Gori::Store::FlowState::Aborted)
     end
   end
 end

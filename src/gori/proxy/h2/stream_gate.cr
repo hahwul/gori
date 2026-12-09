@@ -1281,6 +1281,10 @@ module Gori::Proxy::H2
       return unless block = slot.pending
       project(block)
       return unless @ordered
+      if own = @flow.try(&.owned[slot.stream_id]?)
+        own.arrived.each { |frame| @assembler.feed(@direction, frame, nil, relayed: false) }
+        own.after.each { |(frame, pre)| @assembler.feed(@direction, frame, pre, relayed: false) }
+      end
       slot.frames.each { |(frame, pre)| @assembler.feed(@direction, frame, pre, relayed: false) }
     end
 

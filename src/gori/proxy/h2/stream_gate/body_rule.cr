@@ -751,16 +751,17 @@ class Gori::Proxy::H2::StreamGate
   # The sender reset an owned stream. Its unsent credit is owed back; the RST reaches the far
   # end only if the far end has the stream open.
   private def abandon_owned_locked(fc : Flow, own : Owned, rst : Frame::Header, *, project_reset : Bool) : Array(CrossRst)
-    forget_owned(fc, own)
     if slot = own.slot
       remove(slot)
-      if b = slot.pending
-        project(b)
+      if slot.pending
+        project_held(slot)
         @assembler.drop_stream(own.stream_id, "stream reset by the peer while its body was buffered for a Match&Replace body rule")
       end
+      forget_owned(fc, own)
       write(rst, nil, project: project_reset) unless @ordered
       return drain_locked
     end
+    forget_owned(fc, own)
     write(rst, nil, project: project_reset)
     NO_CROSS
   end
