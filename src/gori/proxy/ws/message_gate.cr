@@ -140,7 +140,8 @@ module Gori::Proxy::WS
     end
 
     def initialize(@direction : String, @dst : Leg, @flow_id : Int64, @sink : FlowSink,
-                   @interceptor : Gori::Interceptor, @ctx : Context, @mask : Bool)
+                   @interceptor : Gori::Interceptor, @ctx : Context, @mask : Bool,
+                   @stop : Channel(Nil)? = nil)
       @mutex = Mutex.new
       @queue = [] of Slot
       # Sum of `Slot#cost` over `@queue`, kept in step with every push and shift: `submit`
@@ -181,14 +182,16 @@ module Gori::Proxy::WS
     def submit(opcode : UInt8, payload : Bytes, raw : WS::RawFrames?,
                shape : WS::Shape = WS::Shape::DEFAULT, *, holdable : Bool = true) : Nil
       @mutex.synchronize do
-        return if @closed
+        return if stopped?
         held = holdable && holds?(payload)
         if !held && @queue.empty?
           # Nothing is waiting, so this message goes out now and the peer's own interleave is
           # still reproducible — its fragments and any control frame that sat between them,
           # in arrival order. That is the case an armed-but-non-matching socket is in for
-          # every message, and it must be indistinguishable from an unarmed one.
-          write_message(opcode, payload, raw.try(&.interleaved), shape)
+          # every message, and it must be indistinguishable from an unarmed one, including
+          # letting Leg::WriteFailure propagate to the pump.
+          @dst.write(raw.try(&.interleaved) || WS.encode(opcode, payload, mask: @mask, fin: true), true)
+          @sink.on_ws_message(@flow_id, @direction, opcode.to_i, payload.dup, shape) unless @dst_dead
           return
         end
         # From here the message waits — for a human, or for the messages queued ahead of it.
@@ -241,7 +244,7 @@ module Gori::Proxy::WS
     # message, and a PONG parked behind a hold is how the peer's ping timer closes the socket.
     def write_control(bytes : Bytes) : Nil
       @mutex.synchronize do
-        return if @closed
+        return if stopped?
         @dst.write(bytes)
       end
     end
@@ -260,7 +263,10 @@ module Gori::Proxy::WS
     # yields to it instead.
     def bypass(reason : String, & : -> Nil) : Nil
       settle(reason)
-      @mutex.synchronize { yield }
+      @mutex.synchronize do
+        return if stopped?
+        yield
+      end
     end
 
     # Force the queue out, in order, and wait (bounded) for any decision already in flight.
@@ -293,7 +299,11 @@ module Gori::Proxy::WS
     def settle(reason : String, destination_dead : Bool = false) : Nil
       @mutex.synchronize { @dst_dead = true } if destination_dead
       BYPASS_SETTLE_TURNS.times do
-        drained = @mutex.synchronize { fail_open_locked(reason); @queue.empty? || @closed }
+        drained = @mutex.synchronize do
+          return if stopped?
+          fail_open_locked(reason)
+          @queue.empty? || @closed
+        end
         break if drained
         Fiber.yield
       end
@@ -325,9 +335,11 @@ module Gori::Proxy::WS
     # exception unwinds (see `Relay.run_direction`).
     # An explicit capture stop cancels the queue instead of delivering it at teardown.
     def close(settle_first : Bool = true, capture_stopped : Bool = false) : Nil
-      settle("the socket closed with the message still held") if settle_first && !capture_stopped
+      settle("the socket closed with the message still held") if settle_first && !(capture_stopped || !!@stop.try(&.closed?))
+      stopping = false
       slots = @mutex.synchronize do
-        fail_open_locked("the socket closed with the message still held") unless capture_stopped
+        stopping = capture_stopped || !!@stop.try(&.closed?)
+        fail_open_locked("the socket closed with the message still held") unless stopping
         q = @queue
         @queue = [] of Slot
         @queued_cost = 0_i64
@@ -335,7 +347,7 @@ module Gori::Proxy::WS
         @closed = true
         q
       end
-      if capture_stopped
+      if stopping
         slots.each { |s| s.item.try { |it| @interceptor.drop(it.id) } }
         note("capture stopped and discarded #{slots.size} queued message(s)") unless slots.empty?
         return
@@ -373,9 +385,13 @@ module Gori::Proxy::WS
       end
     end
 
+    private def stopped? : Bool
+      @closed || !!@stop.try(&.closed?)
+    end
+
     private def resolve_locked(item : Gori::Interceptor::Item, slot : Slot,
                                decision : Gori::Interceptor::Decision) : Nil
-      return if @closed
+      return if stopped?
       # Already failed open past the ceiling, or torn down: the decision arrived too late and
       # there is nothing left to apply it to.
       return unless slot.item == item
@@ -489,7 +505,7 @@ module Gori::Proxy::WS
     # Release the whole queue, forwarding undecided messages unedited and IN ORDER. Reached
     # from the byte ceiling and from `bypass`; both are involuntary, so both fail open.
     private def fail_open_locked(reason : String) : Nil
-      return if @queue.empty?
+      return if @queue.empty? || stopped?
       warn_fail_open(reason)
       @queue.each do |slot|
         next if slot.ready?

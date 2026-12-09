@@ -916,6 +916,31 @@ describe Gori::Proxy::WS::MessageGate do
     end
     r.shutdown
   end
+
+  it "discards a held message when stop closes before release_all wakes wait_for" do
+    dst = IO::Memory.new
+    sink = HoldSink.new
+    stop = Channel(Nil).new
+    with_interceptor("proto:ws") do |ic|
+      gate = WS::MessageGate.new("out", WS::Leg.new("out", dst, mask: true), 40_i64, sink, ic, HOLD_CTX, mask: true, stop: stop)
+      gate.submit(WS::OP_TEXT, "held-at-stop".to_slice, nil)
+      wait_until("the hold") { ic.pending_count == 1 }
+
+      # Session#close closes stop and immediately calls release_all before pump teardown runs gate.close.
+      stop.close
+      ic.release_all
+      Fiber.yield
+
+      dst.size.should eq(0)
+      data_rows(sink).should be_empty
+
+      gate.close
+      dst.size.should eq(0)
+      data_rows(sink).should be_empty
+      notice_rows(sink).map(&.[](2)).should eq(
+        ["[gori] client→server: capture stopped and discarded 1 queued message(s)"])
+    end
+  end
 end
 
 # A Match & Replace lens that only rewrites the client → server direction.
