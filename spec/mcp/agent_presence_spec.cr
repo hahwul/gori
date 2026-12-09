@@ -34,6 +34,35 @@ private def live(db_path : String)
 end
 
 describe "MCP agent presence" do
+  it "never writes an attached batch note's receipt to the project the batch switches to" do
+    with_registry do |reg, _root|
+      from = reg.create("batch source")
+      target = reg.create("batch destination")
+      store = Gori::Store.open(from.db_path)
+      other = Gori::Store.open(target.db_path)
+      output = IO::Memory.new
+      batch = %([{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"project_info"}},) +
+              %({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"switch_project","arguments":{"project":"batch destination"}}}]) + "\n"
+      server = Gori::MCP::Server.new(store, allow_actions: true, verify_upstream: false,
+        db_path: from.db_path, input: IO::Memory.new(batch), output: output)
+      begin
+        id = store.post_agent_message("message for the source project", "all", nil)
+        other.post_agent_message("existing destination message", "all", nil).should eq(id)
+
+        server.run
+
+        result = JSON.parse(output.to_s).as_a
+        result[0]["result"]["content"][1]["text"].as_s.should contain("message for the source project")
+        result[1]["result"]["isError"].as_bool.should be_false
+        other.agent_deliveries_after(id, 10).rows.should be_empty
+      ensure
+        server.current_store.try(&.close)
+        store.close
+        other.close
+      end
+    end
+  end
+
   it "lays a marker for the session and clears it on release" do
     with_registry do |reg, root|
       project = reg.create("target")

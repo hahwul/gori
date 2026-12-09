@@ -69,6 +69,7 @@
 - `gori mcp` shuts down when writing a response fails even if the client keeps stdin open (#2075)
 - The MCP usage text report adds session counts for profiles shown under the same label (#2080)
 - The MCP usage report counts only delivered tool catalogues and marks tool results in a failed batch as undelivered (#2089)
+- MCP records operator messages carried by a batched tool result after the batch reply is written and flushed (#2129)
 - The TUI pauses editing and commands while the terminal is smaller than 40×8. Escape and the quit shortcuts remain available (#2061)
 - Go to flow… opens a captured flow by ID in History from the TUI command palette. The prompt stays open when the ID is invalid or missing (#2065)
 - History, Issues, and Probe keep the current detail when its row is clicked again or a neighboring row disappears. Issues opens the chosen neighbor even when saving notes reorders the list (#2099, #2102)

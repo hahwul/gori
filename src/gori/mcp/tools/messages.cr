@@ -16,7 +16,8 @@ module Gori
       # One tool result's worth of operator messages: the text to attach, the ids it covers,
       # and where the cursor lands once it has actually gone out. Nothing here is marked yet —
       # `commit_operator_note` does that, after the frame is on the wire.
-      record PendingNote, text : String, ids : Array(Int64), cursor : Int64
+      record PendingNote, text : String, ids : Array(Int64), cursor : Int64,
+        feed : Int64, label : String
 
       # #1090 layer four, the half the agent does not have to remember. Whatever the operator
       # said that no confirmed route has carried rides back on the NEXT gori tool result —
@@ -33,22 +34,23 @@ module Gori
       # without being asked, so it is where the message goes.
       #
       # It marks NOTHING: the carry is confirmed only when the response is actually emitted,
-      # and this method cannot see that — `Server#handle_tools_call` calls
+      # and this method cannot see that — the server calls
       # `commit_operator_note` once it has. The one thing it does move is the cursor on the
       # path where it returns `nil`, and only there; see below for why that is not the same
       # thing as marking.
       #
       # `nil` when there is nothing to say, which is the overwhelmingly common case and costs
       # one `MAX(id)` scalar (the courier's idle gate, for the same reason).
-      def pending_operator_note(tool : String) : PendingNote?
+      def pending_operator_note(tool : String, *, buffered : PendingNote? = nil) : PendingNote?
         # The poll tool answers with these itself, and has already marked them.
         return nil if tool == "operator_messages"
         s = @store
         return nil unless s
+        start = operator_note_start(buffered)
         high = s.last_event_id
-        return nil if high <= @messages_cursor
+        return nil if high <= start
         pid = Process.pid.to_i64
-        page = s.agent_messages_after(@messages_cursor, pid, TOOL_RESULT_MESSAGES)
+        page = s.agent_messages_after(start, pid, TOOL_RESULT_MESSAGES)
         fresh = unclaimed(s, page, pid)
         # The oldest row another route in this process is still handing over. A claim is
         # TEMPORARY — that route may fail, and then this layer owes the message again — so it
@@ -58,11 +60,11 @@ module Gori
         # session's messages must not strand this session's behind it (the courier's rule).
         cursor =
           if page.full
-            {@messages_cursor, page.scanned_max}.max
+            {start, page.scanned_max}.max
           else
-            {@messages_cursor, page.scanned_max, high}.max
+            {start, page.scanned_max, high}.max
           end
-        cursor = {@messages_cursor, {cursor, held - 1}.min}.max if held
+        cursor = {start, {cursor, held - 1}.min}.max if held
         if fresh.empty?
           # Nothing is going out, so there is nothing a failed emit could have to take back:
           # the cursor moves HERE or it never moves at all. It used to be computed and then
@@ -72,15 +74,15 @@ module Gori
           # tool call on the surface then paid a `kind = 'agent_message'` walk of the whole feed
           # (there is no index on `kind`) instead of the one scalar this method advertises:
           # 0.96ms against 0.005ms over a 50k-row feed, and it grows with the project.
-          @messages_cursor = cursor
+          @messages_cursor = cursor if start == @messages_cursor
           return nil
         end
         # Announce them to the rest of the process BEFORE the frame is built. Emitting a
         # response yields (`send` takes the write lock and flushes), and the courier's next
         # tick lands in that gap: with no claim it would find these rows unclaimed — the
         # delivery row that answers for them is not written until `commit_operator_note` — and
-        # write the same line to the session's inbox socket as well. `release_operator_note`
-        # gives them back from `Server#handle_tools_call`'s `ensure`, on every exit.
+        # write the same line to the session's inbox socket as well. The server keeps these
+        # claims through the response flush and calls `release_operator_note` on every exit.
         claimed = fresh = fresh.select { |m| claim_message(m.id) }
         return nil if fresh.empty?
         lines = fresh.map { |m| OperatorNote.frame_message(m, Serialize.text(m.text)) }
@@ -88,7 +90,7 @@ module Gori
         # not ask for: if it does not say so here, nothing does, and the rest waits for a tool
         # call that may never come.
         lines << "[gori] More operator messages are waiting — call operator_messages to read them." if page.full
-        PendingNote.new(lines.join("\n"), fresh.map(&.id), cursor)
+        PendingNote.new(lines.join("\n"), fresh.map(&.id), cursor, @feed_generation, session_label)
       rescue ex
         # This rides on someone else's tool call. A store error here costs the note, never the
         # answer the agent asked for — and the message stays in the feed for the poll tool.
@@ -97,6 +99,13 @@ module Gori
         # claimed here: a held id is a message this process would never carry again.
         claimed.try &.each { |m| release_message(m.id) }
         nil
+      end
+
+      # A later result can carry the next page of the same feed. Only a successful
+      # flush moves the real cursor past a buffered note.
+      private def operator_note_start(buffered : PendingNote?) : Int64
+        return @messages_cursor unless buffered && buffered.feed == @feed_generation
+        {@messages_cursor, buffered.cursor}.max
       end
 
       # Give back what `pending_operator_note` claimed, whatever happened to the response. From
@@ -117,13 +126,14 @@ module Gori
       # One rescue PER ROW: a store that fails partway must not retire the rows it did write
       # while the caller concludes nothing landed. The agent already has all of them.
       def commit_operator_note(note : PendingNote) : Nil
-        @messages_cursor = {@messages_cursor, note.cursor}.max
+        # A later batch member can close this note's project. Its receipt must not reach
+        # the new project's cursor or event log, where the numeric IDs can be reused.
         s = @store
-        return unless s
-        label = session_label
+        return unless s && !s.closed? && note.feed == @feed_generation
+        @messages_cursor = {@messages_cursor, note.cursor}.max
         pid = Process.pid.to_i64
         note.ids.each do |id|
-          mark_carried(s, id, AgentDelivery::VIA_TOOL_RESULT, label, pid)
+          mark_carried(s, id, AgentDelivery::VIA_TOOL_RESULT, note.label, pid)
         rescue ex
           Log.warn(exception: ex) { "mcp: could not record a tool-result delivery for message #{id}" }
         end
