@@ -187,18 +187,17 @@ module Gori::Tui
     # to enter INS once for every later visit to that chip to land in the editor again.
     private def settle_subtab : Nil
       settle_pane_modes
+      @project_view.activity_filter_cancel
       @project_view.cancel_ov_add
       @project_view.cancel_env_add
       @project_view.cancel_env_prefix_edit
     end
 
-    # Settle non-inline-draft pane modes before moving focus to the sub-tab strip, so strip
-    # focus never sits over a live INS editor, an open `/` activity bar, or dirty settings.
+    # Persist settings and leave Description INS mode before focusing the sub-tab strip.
     private def settle_pane_modes : Nil
       commit_project_settings(on_leave: true)
       save
       @project_view.exit_desc_insert!
-      @project_view.activity_filter_cancel
     end
 
     def render_body(screen : Screen, rect : Rect, focus : Symbol) : Nil
@@ -240,6 +239,7 @@ module Gori::Tui
       if chip = @project_view.strip_chip_at(rect, mx, my)
         if chip == @project_view.pane
           settle_pane_modes
+          reload_activity if @project_view.activity_filter_cancel
         else
           jump_subtab(ProjectView::PANES.index(chip) || 0)
         end
