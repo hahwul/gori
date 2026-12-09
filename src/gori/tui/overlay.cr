@@ -390,6 +390,7 @@ module Gori::Tui
 
     # Pointer moved with the button held. Extends the selection to (mx, my).
     def handle_drag(area : Rect, mx : Int32, my : Int32) : Nil
+      return unless overlay_box(area).try { |box| !box.empty? }
       text_fields.each { |f| break if f.click_to_cursor(mx, my, selecting: true) }
     end
 
@@ -407,6 +408,7 @@ module Gori::Tui
     # off to a form (`AuthorizeIdentitiesOverlay`, `ColumnsOverlay`) needs `:cancel` to do
     # that, which is why this is a Symbol and not the Bool the tab tier answers with.
     def handle_double_click(area : Rect, mx : Int32, my : Int32) : Symbol
+      return :pass unless overlay_box(area).try { |box| !box.empty? }
       text_fields.each { |f| return :stay if f.select_word_at(mx, my) }
       :pass
     end

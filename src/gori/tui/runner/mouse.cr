@@ -31,6 +31,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       finish_drag
     elsif ev.button.right?
       @quit_armed = false
+      @dragging = false
       handle_right_click(layout, mx, my)
     else
       @quit_armed = false
@@ -100,7 +101,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # "copy" means on each tab — and the wording of the toast that confirms it — cannot drift
   # from the keyboard path.
   private def finish_drag : Nil
-    if @dragging && Settings.mouse_drag_copy? && active_overlay.nil? && read_selection_active?
+    if @dragging && Settings.mouse_drag_copy? && active_overlay.nil? &&
+       !pointer_capture_elsewhere? && !@overlay.palette? && read_selection_active?
       @quit_armed = false
       read_copy
     end
@@ -181,6 +183,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     # An overlay hit-tests its own card, so the shell asks only whether it opts in — it owns
     # no geometry inside the modal to test against.
     if ov = active_overlay
+      return false unless ov.overlay_box(layout.body).try { |box| !box.empty? }
       return ov.supports_drag?
     end
     return false if modal_overlay? # palette / more menu: capture without dragging
@@ -194,6 +197,10 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
 
   private def dispatch_drag(layout : Layout, mx : Int32, my : Int32) : Nil
     return unless @dragging
+    if pointer_capture_elsewhere? || @overlay.palette?
+      @dragging = false
+      return
+    end
     # Re-resolved per motion rather than captured at the press: a modal that opened mid-drag
     # must take the motion from the tab underneath it, not let the tab keep extending a
     # selection the operator can no longer see.

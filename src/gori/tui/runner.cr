@@ -1535,6 +1535,7 @@ module Gori::Tui
       # funnel, rather than by a view that would have to guess from the shape of the
       # keystrokes: take it in bulk, deliver it as typing, or refuse it.
       if !was_pasting && @paste_newline.pasting?
+        @dragging = false
         # Start the stall clock HERE. It must not inherit the last keypress, which may be
         # minutes old — the ordinary way to paste is to go copy something and come back, and a
         # clock left at that keypress declared the paste stalled on its own opening tick.
@@ -1580,6 +1581,7 @@ module Gori::Tui
         # and flag the next frame to full-repaint since the diff would leave stale cells.
         @backend.resize(ev.width, ev.height)
         @resized = true
+        @dragging = false
         suspend_hidden_input unless terminal_usable?
       when Termisu::Event::Preedit
         apply_preedit(ev.text) if terminal_usable?

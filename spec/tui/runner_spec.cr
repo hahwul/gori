@@ -116,6 +116,10 @@ private class RunnerDragSpecShell < RunnerSpecShell
     handle_mouse(ev)
   end
 
+  def feed(ev : Termisu::Event::Resize) : Nil
+    handle(ev)
+  end
+
   # Only one press starts the drag. Leave double-clicks to the mouse routing specs.
   private def tab_double_click(layout : Gori::Tui::Layout, mx : Int32, my : Int32) : Bool
     false
@@ -186,6 +190,52 @@ describe Gori::Tui::Runner do
       runner.feed(Termisu::Event::Mouse.new(x + 8, y, :left, motion: true))
       runner.feed(Termisu::Event::Mouse.new(x + 8, y, :release))
 
+      runner.read_selection_text.should eq("draft")
+      Gori::Tui::Register.text.should be_nil
+    end
+  ensure
+    Gori::Settings.mouse_drag = drag_mode if drag_mode
+    Gori::Settings.clipboard_osc52 = clipboard unless clipboard.nil?
+    Gori::Tui::Register.clear
+  end
+
+  it "ends a text drag on terminal resize and right-click" do
+    drag_mode = Gori::Settings.mouse_drag
+    clipboard = Gori::Settings.clipboard_osc52?
+    Gori::Settings.mouse_drag = "copy"
+    Gori::Settings.clipboard_osc52 = false
+    Gori::Tui::Register.clear
+
+    TuiContract.with_session("runner-drag-cancel-events") do |session|
+      runner = RunnerDragSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:notes)
+      runner.notes_new
+      runner.type("Review note")
+      runner.press(Termisu::Input::Key::Enter)
+      runner.type("draft text")
+      runner.press(Termisu::Input::Key::Escape)
+      frame = runner.paint(100, 40)
+      row = (0...40).find! { |y| frame.row(y).includes?("draft text") }
+      x = frame.row(row).index!("draft text") + 1
+      y = row + 1
+
+      # Start drag, then resize while still usable: drag must end without extending or copying.
+      runner.feed(Termisu::Event::Mouse.new(x, y, :left))
+      runner.feed(Termisu::Event::Mouse.new(x + 5, y, :left, motion: true))
+      runner.read_selection_text.should eq("draft")
+      runner.feed(Termisu::Event::Resize.new(90, 35, 100, 40))
+      runner.feed(Termisu::Event::Mouse.new(x + 8, y, :left, motion: true))
+      runner.feed(Termisu::Event::Mouse.new(x + 8, y, :release))
+      runner.read_selection_text.should eq("draft")
+      Gori::Tui::Register.text.should be_nil
+
+      # Start drag again, then right-click: drag must end without copying on release.
+      runner.paint(100, 40)
+      runner.feed(Termisu::Event::Mouse.new(x, y, :left))
+      runner.feed(Termisu::Event::Mouse.new(x + 5, y, :left, motion: true))
+      runner.feed(Termisu::Event::Mouse.new(x, y, :right))
+      runner.feed(Termisu::Event::Mouse.new(x + 8, y, :left, motion: true))
+      runner.feed(Termisu::Event::Mouse.new(x + 8, y, :release))
       runner.read_selection_text.should eq("draft")
       Gori::Tui::Register.text.should be_nil
     end

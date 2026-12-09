@@ -367,9 +367,9 @@ module Gori::Tui
         elsif @mode == :global_search
           @search.try(&.set_preedit(ev.text))
         elsif @mode == :archive_export_path
-          @archive_export_overlay.try(&.set_preedit(ev.text))
+          @archive_export_overlay.try { |ov| ov.set_preedit(ev.text) if overlay_visible?(ov) }
         elsif @mode == :archive_import_path
-          @archive_import_overlay.try(&.set_preedit(ev.text))
+          @archive_import_overlay.try { |ov| ov.set_preedit(ev.text) if overlay_visible?(ov) }
         elsif @mode == :archive_import_name
           @archive_name_overlay.try(&.set_preedit(ev.text))
         elsif @mode == :list
@@ -396,8 +396,8 @@ module Gori::Tui
       case @mode
       when :list, :new, :rename, :global_search then true
       when :settings                            then @preferences.takes_pasted?(ev)
-      when :archive_export_path                 then !!@archive_export_overlay.try(&.takes_pasted?(ev))
-      when :archive_import_path                 then !!@archive_import_overlay.try(&.takes_pasted?(ev))
+      when :archive_export_path                 then !!@archive_export_overlay.try { |ov| overlay_visible?(ov) && ov.takes_pasted?(ev) }
+      when :archive_import_path                 then !!@archive_import_overlay.try { |ov| overlay_visible?(ov) && ov.takes_pasted?(ev) }
       when :archive_import_name                 then !!@archive_name_overlay.try(&.takes_pasted?(ev))
       else                                           false
       end
@@ -1473,10 +1473,26 @@ module Gori::Tui
       @mode = :archive_export_path
     end
 
+    private def overlay_visible?(overlay : Overlay) : Bool
+      w, h = @backend.size
+      !!overlay.overlay_box(Rect.new(0, 0, w, h)).try { |box| !box.empty? }
+    end
+
+    private def move_visible_overlay(overlay : Overlay?, delta : Int32) : Nil
+      overlay.try { |ov| ov.move(delta) if overlay_visible?(ov) }
+    end
+
     private def handle_archive_export_path(ev : Termisu::Event::Key) : Project | Symbol?
       overlay = @archive_export_overlay
       return nil unless overlay
       @preedit = ""
+      unless overlay_visible?(overlay)
+        if ev.key.escape?
+          close_archive_export
+          @mode = :list
+        end
+        return nil
+      end
       case overlay.handle_key(ev)
       when :cancel
         close_archive_export
@@ -1552,6 +1568,13 @@ module Gori::Tui
       overlay = @archive_import_overlay
       return nil unless overlay
       @preedit = ""
+      unless overlay_visible?(overlay)
+        if ev.key.escape?
+          close_archive_import
+          @mode = :list
+        end
+        return nil
+      end
       case overlay.handle_key(ev)
       when :cancel
         close_archive_import
@@ -2076,8 +2099,8 @@ module Gori::Tui
       when :space                              then @space_selected = (@space_selected + delta.sign).clamp(0, space_entries.size - 1)
       when :compress                           then @compact.try { |ov| ov.move(delta.sign) if compact_box(ov) }
       when :global_search                      then @search.try(&.wheel(delta, search_area))
-      when :archive_export_path                then @archive_export_overlay.try(&.move(delta))
-      when :archive_import_path                then @archive_import_overlay.try(&.move(delta))
+      when :archive_export_path                then move_visible_overlay(@archive_export_overlay, delta)
+      when :archive_import_path                then move_visible_overlay(@archive_import_overlay, delta)
       when :confirm                            then @confirm.try(&.handle_wheel(delta))
       when :new, :rename, :archive_import_name then nil # nothing to scroll
       when .in?(BUSY_LABELS.keys)              then nil # a blocking step owns the loop
