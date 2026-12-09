@@ -1076,9 +1076,17 @@ module Gori
       #
       # A Connect call (#1632) is deframed here too: a stream's envelope, or a unary protobuf
       # body as its one message — `request_head` is what names a unary call.
+      #
+      # `gori run show` calls this too (`label_origin: false`, no message or byte cap). The
+      # caps and the `origin` label are the agent reply; the frames, the schema lens and the
+      # framing sentence are one projection, which is how the two surfaces stopped describing
+      # one body differently.
       def self.emit_grpc_messages(j : JSON::Builder, field_name : String, request_head : Bytes?,
                                   head : Bytes?, body : Bytes?,
-                                  target : String? = nil, request : Bool = true) : Nil
+                                  target : String? = nil, request : Bool = true, *,
+                                  label_origin : Bool = true,
+                                  message_limit : Int32? = GRPC_MSGS_MAX,
+                                  bytes_cap : Int32? = GRPC_BYTES_MAX) : Nil
         return if head.nil? || body.nil? || body.empty?
         ct = MediaType.of(head)
         # `scan_wire` underneath: grpc-web-text carries the frames base64-encoded, and any body
@@ -1088,9 +1096,12 @@ module Gori
         msgs, residual = Proxy::H2::Grpc.scan_call(request_head, head, body) || return
         return if msgs.empty? && residual == 0
         binding = Protobuf::Schemas.resolve(target, request: request)
+        shown = message_limit ? msgs.first(message_limit) : msgs
         j.field field_name do
           j.object do
-            j.field "origin", request ? "client" : "target" # as `emit_body` labels it (#1586)
+            # As `emit_body` labels it (#1586). `gori run show` leaves it off: the request and
+            # response objects already say which side a body is.
+            j.field "origin", request ? "client" : "target" if label_origin
             j.field "count", msgs.size
             if b = binding
               j.field "schema_method", b.method.path
@@ -1098,9 +1109,8 @@ module Gori
             end
             if residual > 0
               j.field "residual_bytes", residual
-              # ONE author for the sentence (`Grpc.framing_error`) — it was hand-copied here and
-              # into `CLI::Run::History`, which is how two surfaces come to describe one body
-              # differently.
+              # ONE author for the sentence (`Grpc.framing_error`). `gori run show` emits it
+              # from this method, so the two surfaces describe one body the same way.
               j.field "framing_error", Proxy::H2::Grpc.framing_error(residual)
             end
             # The CALL's outcome when grpc-web put it in this body. Native gRPC ends in HTTP/2
@@ -1113,14 +1123,14 @@ module Gori
               j.field "grpc_status_name", Proxy::H2::Grpc.status_name(gs)
               j.field "grpc_message", text(gm) if gm
             end
-            j.field "truncated", true if msgs.size > GRPC_MSGS_MAX
+            j.field "truncated", true if message_limit && msgs.size > message_limit
             # One output budget for the whole body, not one per message (`Protobuf::JsonBudget`).
             budget = Protobuf::JsonBudget.new
             encoding = Proxy::H2::Grpc.encoding(head)
-            plains = Proxy::H2::Grpc.payloads(msgs.first(GRPC_MSGS_MAX), encoding)
+            plains = Proxy::H2::Grpc.payloads(shown, encoding)
             j.field "messages" do
               j.array do
-                msgs.first(GRPC_MSGS_MAX).each_with_index do |m, i|
+                shown.each_with_index do |m, i|
                   plain = plains[i]
                   j.object do
                     j.field "index", i
@@ -1146,7 +1156,7 @@ module Gori
                       # Honour the 0x01 flag: a compressed payload that did not inflate (an
                       # unknown codec, a corrupt stream, a bomb) is not a protobuf message.
                       j.field "note", "compressed payload — not decoded as protobuf: #{plain}"
-                      emit_grpc_bytes(j, m.data)
+                      emit_grpc_bytes(j, m.data, bytes_cap)
                     elsif m.json
                       # A Connect `+json` payload or end-stream message: JSON text, not protobuf.
                       emit_connect_json(j, plain)
@@ -1189,10 +1199,15 @@ module Gori
         end
       end
 
-      private def self.emit_grpc_bytes(j : JSON::Builder, data : Bytes) : Nil
-        cut = data.size > GRPC_BYTES_MAX
-        j.field "bytes", Base64.strict_encode(cut ? data[0, GRPC_BYTES_MAX] : data)
-        j.field "bytes_truncated", true if cut
+      # `cap` nil emits every byte and no `bytes_truncated` (`gori run show`). A cap is the
+      # agent reply: the base64 stops at `cap` and says so.
+      private def self.emit_grpc_bytes(j : JSON::Builder, data : Bytes, cap : Int32?) : Nil
+        if cap && data.size > cap
+          j.field "bytes", Base64.strict_encode(data[0, cap])
+          j.field "bytes_truncated", true
+        else
+          j.field "bytes", Base64.strict_encode(data)
+        end
       end
 
       WS_MSGS_MAX    =  500 # cap WS messages serialised for an LLM client

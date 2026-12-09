@@ -1774,117 +1774,14 @@ module Gori
           ws_messages: ws_msgs, paired: req && resp)
       end
 
-      # Schema-less protobuf tree for an application/grpc body. Framed by
-      # `Proxy::H2::Grpc.messages`, then each non-trailer / non-compressed payload
-      # is decoded by `Gori::Protobuf`. Compressed payloads stay opaque (not
-      # protobuf until inflated); grpc-web trailer frames become header maps.
-      # Omitted entirely when the head is not gRPC — so ordinary HTTP flows stay free of an
-      # empty shell. A gRPC head whose body does NOT frame is a different thing and is now
-      # reported: the guard used to be `msgs.empty?`, so a deliberately-wrong length prefix
-      # (one of the standard gRPC parser tests) made the whole object VANISH, which reads
-      # identically to "this flow is not gRPC". A trailing partial frame went the same way,
-      # with no count of what was left over. The raw body was stored correctly either way
-      # (P7) — this was only the report the operator reads.
-      #
-      # `target`/`request` opt into the `.proto` lens (#823) when the project has a descriptor
-      # set loaded: the flow's `/package.Service/Method` names the message type, and each
-      # payload then carries a `schema` object ALONGSIDE its raw `protobuf` tree — never
-      # instead of it. With no schema loaded the output is byte-identical to before.
-      #
-      # A Connect call (#1632) is deframed here too: a stream's envelope, or a unary protobuf
-      # body as its one message — `request_head` is what names a unary call.
+      # The gRPC framing view. One projection, `MCP::Serialize.emit_grpc_messages`: this
+      # surface leaves off the agent `origin` label and does not cap messages or opaque
+      # bytes. A bad length prefix still reports (`framing_error`) rather than vanishing.
       private def self.emit_grpc_messages_json(j : JSON::Builder, request_head : Bytes?,
                                                head : Bytes?, body : Bytes?,
                                                target : String? = nil, request : Bool = true) : Nil
-        return if head.nil? || body.nil? || body.empty?
-        ct = MediaType.of(head)
-        # `scan_wire` underneath: grpc-web-text carries the frames base64-encoded on the wire,
-        # and any body may sit under a `Content-Encoding`.
-        msgs, residual = Proxy::H2::Grpc.scan_call(request_head, head, body) || return
-        return if msgs.empty? && residual == 0
-        binding = Protobuf::Schemas.resolve(target, request: request)
-        j.field "grpc_messages" do
-          j.object do
-            j.field "count", msgs.size
-            if b = binding
-              j.field "schema_method", b.method.path
-              j.field "schema_message", b.type.full_name
-            end
-            if residual > 0
-              j.field "residual_bytes", residual
-              # ONE author for the sentence (`Grpc.framing_error`): it was hand-copied here and
-              # into `Mcp::Serialize`, which is how two surfaces come to describe one body
-              # differently.
-              j.field "framing_error", Proxy::H2::Grpc.framing_error(residual)
-            end
-            # The CALL's outcome when grpc-web put it in this body. Native gRPC ends in HTTP/2
-            # trailers, which are already in the head this projection sits beside; grpc-web has
-            # none, so without this the one fact that separates a granted call from a denied one
-            # (the HTTP status is 200 for both) was reachable only by hand-parsing a trailer
-            # frame's `headers` map further down.
-            gs, gm = Proxy::H2::Grpc.trailer_status(ct, msgs)
-            if gs
-              j.field "grpc_status", gs
-              j.field "grpc_status_name", Proxy::H2::Grpc.status_name(gs)
-              j.field "grpc_message", gm.scrub if gm
-            end
-            # One output budget for the whole body, not one per message (`Protobuf::JsonBudget`).
-            budget = Protobuf::JsonBudget.new
-            encoding = Proxy::H2::Grpc.encoding(head)
-            plains = Proxy::H2::Grpc.payloads(msgs, encoding)
-            j.field "messages" do
-              j.array do
-                msgs.each_with_index do |m, i|
-                  plain = plains[i]
-                  j.object do
-                    j.field "index", i
-                    j.field "compressed", m.compressed
-                    j.field "trailer", m.trailer
-                    j.field "size", m.data.size
-                    j.field "end_stream", true if m.end_stream
-                    # The codec a compressed message was inflated with, and what it inflated to
-                    # (#1629) — the same projection the TUI and MCP `get_flow` make.
-                    if m.compressed && !m.trailer
-                      j.field "encoding", encoding if encoding
-                      j.field "inflated_size", plain.size if plain.is_a?(Bytes)
-                    end
-                    if m.trailer
-                      # grpc-web TRAILER frame: ASCII headers, not protobuf.
-                      j.field "headers" do
-                        j.object do
-                          Proxy::H2::Grpc.trailer_headers(m.data).each do |k, v|
-                            j.field k, v.scrub
-                          end
-                        end
-                      end
-                    elsif plain.is_a?(String)
-                      # Honour the 0x01 flag: a compressed payload that did not inflate (an
-                      # unknown codec, a corrupt stream, a bomb) is not a protobuf message.
-                      j.field "note", "compressed payload — not decoded as protobuf: #{plain}"
-                      j.field "bytes", Base64.strict_encode(m.data)
-                    elsif m.json
-                      # A Connect `+json` payload or end-stream message: JSON text, not protobuf.
-                      MCP::Serialize.emit_connect_json(j, plain)
-                    else
-                      decoded = Protobuf.decode(plain)
-                      j.field "protobuf" do
-                        decoded.to_json(j, budget)
-                      end
-                      # The lens, beside the raw tree and never over it (P7): `protobuf` stays
-                      # the octet-level report that names every reading a payload fits, and
-                      # `schema` is what one `.proto` says about the same bytes.
-                      if b = binding
-                        j.field "schema" do
-                          Protobuf::Lens.emit_json(j, decoded, b.schema, b.type)
-                        end
-                      end
-                    end
-                  end
-                end
-              end
-            end
-          end
-        end
+        MCP::Serialize.emit_grpc_messages(j, "grpc_messages", request_head, head, body,
+          target, request, label_origin: false, message_limit: nil, bytes_cap: nil)
       end
 
       # A Connect call (#1632) and its outcome — the same `connect` object as MCP `get_flow`:
