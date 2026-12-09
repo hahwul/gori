@@ -370,9 +370,8 @@ class Gori::Tui::RepeaterView
 
   # The (seeded line, pane line) index pairs that are the SAME line, in order: the common
   # prefix and suffix (one edit is one contiguous hunk, so that is usually the whole answer)
-  # plus a longest common subsequence of what is left between them.
-  # ponytail: O(n·m) table over the middle, skipped past 250k cells (a wholesale paste), where
-  # the middle then splices as one hunk by position. Myers diff if that ever matters.
+  # plus a longest common subsequence of what is left between them. The middle's O(n·m)
+  # table is skipped past 250k cells, and that span splices as one hunk.
   def self.ws_line_matches(a : Array(String), b : Array(String)) : Array({Int32, Int32})
     pre = 0
     while pre < a.size && pre < b.size && a[pre] == b[pre]

@@ -1204,9 +1204,9 @@ module Gori
         # paged — an offset over the whole set then skipped and repeated rows. Below this mark
         # nothing can land any more, so `fuzz_results` pages only that part until the job ends.
         getter done_prefix = 0_i64
-        # Completed indices past `done_prefix`: about the concurrency window.
-        # ponytail: a result the engine loses (a worker that raised) stalls the mark and this set
-        # grows by every later index until the job ends; track the lost index if that path matters.
+        # Completed indices past `done_prefix`: about the concurrency window. A result the
+        # engine loses (a worker that raised) stalls the mark, and this set grows by every
+        # later index until the job ends.
         @done_ahead = Set(Int64).new
 
         def note_done(index : Int64) : Nil
@@ -3183,7 +3183,6 @@ module Gori
       # ~2.6 bytes a token, so the 64 KB this once was sat on the cap itself, and 6 of 64 eval
       # runs had a 65,364-character list_history reply refused on their first call. 40 KB is
       # 20k tokens even at 2 bytes a token.
-      # ponytail: one constant for every client; a `gori mcp` flag if a roomier client wants it.
       REPLY_ROWS_BUDGET = 40 * 1024
 
       # Each of `rows` serialized on its own, as many as fit REPLY_ROWS_BUDGET, in order. Always

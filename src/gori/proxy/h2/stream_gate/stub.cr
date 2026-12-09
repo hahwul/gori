@@ -38,10 +38,9 @@ class Gori::Proxy::H2::StreamGate
   @stubs = {} of UInt32 => Stubbed
   # Every stream a stub answered. The origin never saw them open, so nothing the client sends on
   # one may reach it (RFC 9113 §5.1: a frame on an idle stream is a connection error).
-  # ponytail: past MAX_REFUSED_STREAMS the lowest id is forgotten. A frame the client still
-  # sends on it then reaches the origin, a §5.1 connection error if the origin never opened a
-  # higher stream; failing closed like `@refused` would end the connection every 4096 stubs.
-  # Track the highest id actually forwarded if that ever shows up in practice.
+  # Past MAX_REFUSED_STREAMS the lowest id is forgotten. A frame the client still sends on it
+  # then reaches the origin, a §5.1 connection error if the origin never opened a higher stream.
+  # Failing closed like `@refused` would end the connection every 4096 stubs.
   @stubbed = Set(UInt32).new
   # Stubbed requests whose body is in, for `answer_stubs` to answer outside the lock.
   @answers = [] of UInt32
@@ -111,9 +110,9 @@ class Gori::Proxy::H2::StreamGate
     ids.try &.each do |id|
       stub = @mutex.synchronize { @stubs[id]? }.try(&.stub)
       next unless stub
-      # ponytail: no MAX_HELD_CONNECTIONS cap — a held stream is one fiber on a connection the
-      # client already multiplexes, bounded only by the client honouring the origin's
-      # SETTINGS_MAX_CONCURRENT_STREAMS (forwarded to it, though these streams never reach it).
+      # A held stream is one fiber on a connection the client already multiplexes, bounded only
+      # by the client honouring the origin's SETTINGS_MAX_CONCURRENT_STREAMS (forwarded to it,
+      # though these streams never reach it).
       if stub.delay || stub.fault
         spawn { answer_stub(id) }
       else

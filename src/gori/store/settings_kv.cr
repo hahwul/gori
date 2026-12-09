@@ -56,9 +56,8 @@ module Gori
       [] of String
     end
 
-    # Add one grant; whether it is now stored.
-    # ponytail: read-modify-write, so two servers granting at once can lose one grant (it is
-    # asked again — the closed direction); a table with a unique key if that ever matters.
+    # Add one grant; whether it is now stored. Two servers granting at once can drop one;
+    # the loser is asked again.
     def add_mcp_host_grant(grant : String) : Bool
       grants = mcp_host_grants
       return true if grants.includes?(grant)

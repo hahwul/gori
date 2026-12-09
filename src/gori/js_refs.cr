@@ -663,7 +663,6 @@ module Gori
 
     # Exact on the reference's origin, or — for a template — any captured path on that origin it
     # names (`path_matches?`), which is where the tree lands the reference too.
-    # ponytail: a templated reference scans every captured path; index by origin if that shows.
     private def requested?(s : Store::JsRefSighting, captured : Set(OriginPath)) : Bool
       return true if captured.includes?({s.scheme, s.host, s.port, s.path})
       return false unless s.path.includes?(EXPR)

@@ -25,8 +25,7 @@ class Gori::Tui::RepeaterView
   @ws_live_start = Time.utc # when the session opened — the transcript's `ss.mmm` and `open <dur>` origin
   @ws_live_at : Time::Instant? = nil
   # MESSAGES line index → the `ss.mmm` it was sent at, for the `✓ ss.mmm` right-edge marker.
-  # ponytail: keyed by line index, so an edit that reorders lines leaves a stale mark; reset on
-  # each connect, which is when it matters. Good enough for a live compose-and-send loop.
+  # Keyed by line index, so an edit that reorders lines leaves a stale mark. Reset on each connect.
   @ws_sent_marks = {} of Int32 => String
 
   # The open (or just-closed, still-showing) session, or nil in scripted mode.

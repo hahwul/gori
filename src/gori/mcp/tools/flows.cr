@@ -302,9 +302,9 @@ module Gori
       # What a `list_history` wait watches: the flow id high-water mark, which every capture
       # moves. A filtered tail also needs `data_version`, since a flow inserted at request
       # time can start matching `status:`/`body:` only once its response is written (an
-      # update, which moves no id). ponytail: `data_version` is per pooled connection, so a
-      # read off another connection can cost a spare re-read of the tail, or miss one change
-      # until the next; a missed wake ends as the empty page, and the cursor keeps the row.
+      # update, which moves no id). `data_version` is per pooled connection, so a read off
+      # another connection can cost a spare re-read of the tail, or miss one change until the
+      # next. A missed wake ends as the empty page, and the cursor keeps the row.
       private def history_mark(filtered : Bool) : {Int64?, Int64}
         {store.flow_id_high_water, filtered ? store.data_version : 0_i64}
       end
