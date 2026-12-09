@@ -1042,14 +1042,26 @@ module Gori::Proxy
     # environment was bypassed for exactly the traffic it exists to carry (#1114).
     private def relay_passthrough(host : String, port : Int32, stream : IO,
                                   client : TCPSocket, pin : String? = nil) : Bool
+      if client.gori_proxy_stopped?
+        close_client(client)
+        return true
+      end
       upstream = Upstream.dial(host, port, overrides: @host_overrides, pin: pin, origin_scheme: "https",
         refuse_self: true)
+      if client.gori_proxy_stopped?
+        upstream.try { |u| u.close rescue nil }
+        close_client(client)
+        return true
+      end
       return false unless upstream
       begin
+        client.gori_proxy_upstream = SocketTuning.underlying_socket(upstream)
+        return true if client.gori_proxy_stopped?
         SocketTuning.relax(stream)
         SocketTuning.relax(upstream)
         Pump.blind_tunnel(stream, upstream)
       ensure
+        client.gori_proxy_upstream = nil
         upstream.close rescue nil
         close_client(client)
       end

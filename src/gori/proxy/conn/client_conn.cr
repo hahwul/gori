@@ -2937,6 +2937,7 @@ module Gori::Proxy
       # A bypass host is dialled by its own name, never through a host override (project or
       # global): the decision was made on that name, and an override would send the unrecorded,
       # unsandboxed tunnel to whatever address the override names instead.
+      return if client_stopped?
       upstream, dial_error = Upstream.dial_result(host, port, overrides: @host_overrides,
         pin: dial_pin, apply_host_overrides: record, origin_scheme: "https", refuse_self: true)
       @last_dial_error = dial_error
@@ -2949,6 +2950,8 @@ module Gori::Proxy
       # write raises (client RST between CONNECT and our reply) or blind_tunnel
       # itself raises — otherwise one upstream fd leaks per CONNECT-then-reset.
       begin
+        @client_socket.try { |client| client.gori_proxy_upstream = SocketTuning.underlying_socket(upstream) }
+        return if client_stopped?
         @io.write("HTTP/1.1 200 Connection Established\r\n\r\n".to_slice)
         @io.flush
         # Blind CONNECT tunnel: relax both legs so an idle tunnel (IMAP IDLE, long-poll, a quiet
@@ -2957,6 +2960,7 @@ module Gori::Proxy
         SocketTuning.relax(upstream)
         Pump.blind_tunnel(@io, upstream)
       ensure
+        @client_socket.try(&.gori_proxy_upstream = nil)
         upstream.close rescue nil
       end
     end
