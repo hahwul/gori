@@ -3458,4 +3458,37 @@ describe Gori::Proxy::Server do
     # The operator's own outcome, which the surfaces tell apart from an upstream error (#1378).
     Gori::Interceptor.dropped?(sink.responses.first.error).should be_true
   end
+
+  it "closes an active blind CONNECT upstream when capture stops" do
+    origin = TCPServer.new("127.0.0.1", 0)
+    origin_port = origin.local_address.port
+    upstream_closed = Channel(Bool).new(1)
+    spawn do
+      conn = origin.accept
+      conn.read_timeout = 5.seconds
+      upstream_closed.send(conn.read_byte.nil?)
+    rescue IO::Error
+      upstream_closed.send(true)
+    ensure
+      conn.try(&.close)
+    end
+
+    sink = RecordingSink.new(Channel(Nil).new(1))
+    proxy = Gori::Proxy::Server.new("127.0.0.1", 0, sink)
+    proxy.start
+
+    client = TCPSocket.new("127.0.0.1", proxy.port)
+    client.read_timeout = 5.seconds
+    client << "CONNECT 127.0.0.1:#{origin_port} HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\n\r\n"
+    client.flush
+    Gori::Proxy::Codec::Http1.read_head(client).should eq("HTTP/1.1 200 Connection Established\r\n\r\n".to_slice)
+
+    proxy.stop
+    receive_within(upstream_closed, 3, "blind CONNECT upstream to close on capture stop").should be_true
+    hung_up?(client).should be_true
+  ensure
+    client.try(&.close)
+    proxy.try(&.stop)
+    origin.try(&.close)
+  end
 end

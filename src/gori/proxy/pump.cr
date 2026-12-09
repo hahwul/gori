@@ -43,8 +43,7 @@ module Gori::Proxy
       finished = if (left = raw_tcp(a)) && (right = raw_tcp(b))
                    wait_for_raw_tunnel(left, right, a_to_b, b_to_a, done, half_close_idle)
                  else
-                   done.receive
-                   1
+                   wait_for_tunnel(a, done)
                  end
       # Closing both legs wakes any copy still parked in read or write.
       a.close rescue nil
@@ -64,6 +63,20 @@ module Gori::Proxy
         from_left = first.same?(a_to_b)
         return 1 unless finish_writing(from_left ? right : left)
         drain(done, from_left ? b_to_a : a_to_b, idle, stop) ? 2 : 1
+      when stop.receive?
+        0
+      end
+    end
+
+    private def self.wait_for_tunnel(a : IO, done : Channel(Transfer)) : Int32
+      stop = SocketTuning.underlying_socket(a).as?(TCPSocket).try(&.gori_proxy_stop_signal)
+      unless stop
+        done.receive
+        return 1
+      end
+      select
+      when done.receive
+        1
       when stop.receive?
         0
       end

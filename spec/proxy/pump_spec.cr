@@ -71,4 +71,26 @@ describe Gori::Proxy::Pump do
     client.try(&.close)
     origin.try(&.close)
   end
+
+  it "stops a non-raw tunnel when the client socket stop signal closes" do
+    client, client_side = stream_pair
+    b_r, b_w = IO.pipe
+    c_r, c_w = IO.pipe
+    other = IO::Stapled.new(b_r, c_w, sync_close: true)
+    done = Channel(Counts).new(1)
+    spawn do
+      done.send(Gori::Proxy::Pump.blind_tunnel(Gori::Proxy::PrefixIO.new(Bytes.empty, client_side), other))
+    end
+
+    # Wait until both relay fibers are parked, then fire only the stop signal.
+    Fiber.yield
+    client_side.gori_proxy_stop_signal.close
+
+    receive_within(done, 3, "the non-raw blind tunnel to stop on signal").should eq({a_to_b: 0_i64, b_to_a: 0_i64})
+  ensure
+    client.try(&.close)
+    client_side.try(&.close)
+    b_w.try(&.close)
+    c_r.try(&.close)
+  end
 end
