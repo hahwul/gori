@@ -109,6 +109,24 @@ private class CompressProjectPicker < ProjectPicker
   def press(key : Termisu::Input::Key) : Nil
     handle_compress(Termisu::Event::Key.new(key))
   end
+
+  def set_list_mode : Nil
+    @mode = :list
+  end
+
+  def dispatch(ev : Termisu::Event::Any) : Gori::Project | Symbol?
+    dispatch_event(ev)
+  end
+
+  def set_confirm_review(dlg : Gori::Tui::ConfirmDialog) : Nil
+    @mode = :confirm
+    @confirm_kind = :archive_import_review
+    @confirm = dlg
+  end
+
+  def footer_confirm_hint(w : Int32, h : Int32) : String
+    confirm_hint(w, h)
+  end
 end
 
 describe "ProjectPicker compression after a resize" do
@@ -137,5 +155,25 @@ describe "ProjectPicker compression after a resize" do
     picker.resize(10)
     picker.press(Termisu::Input::Key::Escape)
     picker.mode.should eq(:list)
+  end
+
+  it "ignores Escape on a hidden list when the terminal is too small" do
+    picker = CompressProjectPicker.allocate
+    picker.prepare
+    picker.set_list_mode
+    picker.resize(10)
+    picker.dispatch(Termisu::Event::Key.new(Termisu::Input::Key::Escape)).should be_nil
+    picker.dispatch(Termisu::Event::Key.new(Termisu::Input::Key::LowerC, Termisu::Input::Modifier::Ctrl)).should eq(:quit)
+  end
+
+  it "shows only the cancel hint while an archive confirmation dialog is hidden by a resize" do
+    picker = CompressProjectPicker.allocate
+    picker.prepare
+    message = (1..12).map { |i| "line #{i}" }.join('\n')
+    dlg = Gori::Tui::ConfirmDialog.new("IMPORT PROJECT", message,
+      confirm_label: "continue", cancel_label: "cancel", danger: false)
+    picker.set_confirm_review(dlg)
+    picker.footer_confirm_hint(40, 13).should eq("n/esc cancel")
+    picker.footer_confirm_hint(120, 34).should contain("continue")
   end
 end

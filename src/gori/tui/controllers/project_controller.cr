@@ -186,12 +186,18 @@ module Gori::Tui
     # DESCRIPTION editor to READ mode. @desc_mode is sticky, so without this you'd only have
     # to enter INS once for every later visit to that chip to land in the editor again.
     private def settle_subtab : Nil
-      commit_project_settings(on_leave: true)
-      save
-      @project_view.exit_desc_insert!
+      settle_pane_modes
       @project_view.cancel_ov_add
       @project_view.cancel_env_add
       @project_view.cancel_env_prefix_edit
+    end
+
+    # Settle non-inline-draft pane modes before moving focus to the sub-tab strip, so strip
+    # focus never sits over a live INS editor, an open `/` activity bar, or dirty settings.
+    private def settle_pane_modes : Nil
+      commit_project_settings(on_leave: true)
+      save
+      @project_view.exit_desc_insert!
       @project_view.activity_filter_cancel
     end
 
@@ -232,7 +238,11 @@ module Gori::Tui
       # chip click reads as a body click unless it's claimed here. It lands on the STRIP, not
       # in the card — clicking "Description" selects the sub-tab, it doesn't open the editor.
       if chip = @project_view.strip_chip_at(rect, mx, my)
-        jump_subtab(ProjectView::PANES.index(chip) || 0)
+        if chip == @project_view.pane
+          settle_pane_modes
+        else
+          jump_subtab(ProjectView::PANES.index(chip) || 0)
+        end
         @host.request_focus(:subtabs)
         return true
       end
