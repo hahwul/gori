@@ -391,6 +391,30 @@ describe "get_current_context TUI liveness" do
       ctx["freshness_note"]?.should be_nil
     end
   end
+
+  it "reports unknown presence when the marker directory is occupied by a file" do
+    with_registry do |reg, _root|
+      project = reg.create("target")
+      store = Gori::Store.open(project.db_path)
+      old = Time.utc.to_unix_ms - 120_000
+      store.set_setting(Gori::Store::UI_STATE_KEY,
+        %({"active_tab":"history","selected_flow_id":9,"recorded_at":#{old}}))
+      store.close
+      marker_dir = Gori::AgentPresence.dir_for(project.db_path, Gori::AgentPresence::KIND_TUI)
+      File.write(marker_dir, "not a marker directory")
+
+      tools = tools_for(project)
+      begin
+        ctx = context_of(tools)
+        ctx["tui"]["unknown"]?.should eq(JSON::Any.new(true))
+        ctx["tui"]["live"]?.should be_nil
+        ctx["selected_flow_id"].as_i64.should eq(9)
+        ctx["freshness_note"]?.should be_nil
+      ensure
+        tools.release_presence
+      end
+    end
+  end
 end
 
 # `reply_to_operator` says whether a TUI window could show its reply, in get_current_context's

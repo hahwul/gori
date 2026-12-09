@@ -389,6 +389,19 @@ end
 
 # The reach answer `reply_to_operator` and `gori run notify` share (#1323).
 describe Gori::AgentPresence, ".tui_windows? / .tui_json" do
+  it "reports unknown when a file occupies the window marker directory" do
+    with_project do |_registry, project|
+      db_path = project.db_path
+      Gori::AgentPresence.tui_windows?(db_path).should eq(0)
+
+      marker_dir = Gori::AgentPresence.dir_for(db_path, Gori::AgentPresence::KIND_TUI)
+      File.write(marker_dir, "not a marker directory")
+
+      Gori::AgentPresence.tui_windows?(db_path).should be_nil
+      Gori::AgentPresence.count(db_path, kind: Gori::AgentPresence::KIND_TUI).should eq(0)
+    end
+  end
+
   it "cannot tell without a path, and says so rather than guessing 0" do
     Gori::AgentPresence.tui_windows?(nil).should be_nil
     Gori::AgentPresence.tui_windows?("").should be_nil
