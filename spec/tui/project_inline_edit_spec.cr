@@ -95,6 +95,23 @@ describe "Project HOST OVERRIDES inline edit" do
     end
   end
 
+  it "exits Description INS mode and saves when clicking the active Description chip" do
+    with_overrides do |ctl, _host, session|
+      ctl.jump_subtab(ProjectView::PANES.index(:desc).not_nil!)
+      ctl.view.enter_desc_insert!
+      type(ctl, "scope notes")
+      ctl.view.desc_insert_mode?.should be_true
+
+      frame = TuiContract.render(ctl)
+      chip_row = (0...RECT.h).find! { |y| frame.row(y).includes?("Description") }
+      chip_x = frame.row(chip_row).index!("Description") + 1
+      ctl.handle_click(RECT, chip_x, chip_row).should be_true
+
+      ctl.view.desc_insert_mode?.should be_false
+      session.store.setting(Gori::Tui::ProjectView::DESC_KEY).should eq("scope notes")
+    end
+  end
+
   it "a double-click turns the entry's own row into the editor, and the list holds still" do
     with_overrides do |ctl, _host, _session|
       a_row = row_of(ctl, "a.test")

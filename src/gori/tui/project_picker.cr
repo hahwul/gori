@@ -329,7 +329,7 @@ module Gori::Tui
     private def dispatch_event(ev : Termisu::Event::Any) : Project | Symbol?
       unless ev.is_a?(Termisu::Event::Resize) || fits?(*@backend.size)
         return :quit if ev.is_a?(Termisu::Event::Key) && ev.ctrl_c?
-        return nil unless ev.is_a?(Termisu::Event::Key) && ev.key.escape?
+        return nil unless @mode != :list && ev.is_a?(Termisu::Event::Key) && ev.key.escape?
       end
 
       case ev
@@ -2113,6 +2113,11 @@ module Gori::Tui
       end
     end
 
+    private def confirm_hint(w : Int32, h : Int32) : String
+      dlg = @confirm || return ""
+      confirmation_visible?(dlg, Rect.new(0, 0, w, h)) ? dlg.hint : "n/esc cancel"
+    end
+
     private def handle_confirm_mouse(w : Int32, h : Int32, mx : Int32, my : Int32) : Nil
       dlg = @confirm
       return if dlg.nil?
@@ -2506,7 +2511,7 @@ module Gori::Tui
                  # The dialog's own keys. It fell through to the :space arm below and sat
                  # under the action menu's mnemonics (`o open   e rename …`), none of which
                  # a confirmation answers.
-                 @confirm.try(&.hint) || ""
+                 confirm_hint(w, h)
                when label = BUSY_LABELS[@mode]?
                  # Every blocking mode, off the one table — :measuring used to fall through
                  # to the :space arm below and label its busy card with the action menu's
