@@ -250,4 +250,25 @@ describe "Runner double-click outside a card that just asked about a discard" do
     r.discarded?.should be_false
     ov.hint.should contain("esc again discards") # the question is still on the line
   end
+
+  it "ignores drag and double-click on a text-field modal hidden by a resize" do
+    ov = Gori::Tui::NamePromptOverlay.new("RENAME", "Enter name", initial: "alpha beta", action: "save", noun: "name")
+    full = Layout.compute(80, 24).body
+    small = Layout.compute(80, 7).body
+    ov.render(Screen.new(MemoryBackend.new(80, 24)), full)
+    ov.overlay_box(small).should be_nil
+
+    field = ov.text_fields.first
+    # Stale geometry from the 80x24 render sits on the field; click at its old coords after resize.
+    gx = field.@last_x + 1
+    gy = field.@last_y
+    ov.handle_double_click(small, gx, gy).should eq(:pass)
+    field.selection?.should be_false
+    ov.handle_drag(small, gx + 4, gy)
+    field.selection?.should be_false
+
+    # Visible geometry still selects normally.
+    ov.handle_double_click(full, gx, gy).should eq(:stay)
+    field.selection?.should be_true
+  end
 end

@@ -137,8 +137,8 @@ describe "project archive modes in ProjectPicker" do
     event.should contain("when :archive_export_path then handle_archive_export_path(ev)")
     event.should contain("when :archive_import_path then handle_archive_import_path(ev)")
     event.should contain("when :archive_import_name then handle_archive_import_name(ev)")
-    event.should contain("@archive_export_overlay.try(&.set_preedit(ev.text))")
-    event.should contain("@archive_import_overlay.try(&.set_preedit(ev.text))")
+    event.should contain("@archive_export_overlay.try { |ov| ov.set_preedit(ev.text) if overlay_visible?(ov) }")
+    event.should contain("@archive_import_overlay.try { |ov| ov.set_preedit(ev.text) if overlay_visible?(ov) }")
     event.should contain("@archive_name_overlay.try(&.set_preedit(ev.text))")
     run = picker_archive_method(source, "run")
     run.should contain("@prepared_export.try(&.close)")
@@ -151,8 +151,8 @@ describe "project archive modes in ProjectPicker" do
     name_click.should contain("close_archive_import")
     name_click.should contain("@mode = :list")
     wheel = picker_archive_method(source, "picker_wheel")
-    wheel.should match(/when :archive_export_path\s+then @archive_export_overlay\.try\(&\.move\(delta\)\)/)
-    wheel.should match(/when :archive_import_path\s+then @archive_import_overlay\.try\(&\.move\(delta\)\)/)
+    wheel.should match(/when :archive_export_path\s+then move_visible_overlay\(@archive_export_overlay, delta\)/)
+    wheel.should match(/when :archive_import_path\s+then move_visible_overlay\(@archive_import_overlay, delta\)/)
     render = picker_archive_method(source, "render")
     render.should contain("render_archive_overlay(screen, w, h)")
     archive_render = picker_archive_method(source, "render_archive_overlay")
@@ -180,6 +180,16 @@ describe "project archive modes in ProjectPicker" do
     cancel.should contain("close_archive_export if @confirm_kind == :archive_export")
     cancel.should contain("close_archive_import if @confirm_kind == :archive_import_review")
     picker_archive_method(source, "close_archive_import").should contain("@prepared_import.try(&.close)")
+  end
+
+  it "ignores non-Escape keys and wheel events on hidden archive overlays" do
+    source = picker_archive_code("tui", "project_picker.cr")
+    picker_archive_method(source, "handle_archive_export_path").should contain("unless overlay_visible?(overlay)")
+    picker_archive_method(source, "handle_archive_import_path").should contain("unless overlay_visible?(overlay)")
+    # At 42x24 ProjectPicker fits (min 40x13), while ExportOverlay/ImportOverlay need >= 44 cols.
+    narrow = Gori::Tui::Rect.new(0, 0, 42, 24)
+    Gori::Tui::ExportOverlay.new(:project_archive, "/tmp/demo.gori").overlay_box(narrow).should be_nil
+    Gori::Tui::ImportOverlay.new(:project_archive).overlay_box(narrow).should be_nil
   end
 
   it "exposes import from the empty Search row and export/import from project actions" do
