@@ -1755,4 +1755,42 @@ describe "H2::StreamGate body rules against a sender that ignores flow control" 
       rig.sink.responses.first.state.should eq(Gori::Store::FlowState::Aborted)
     end
   end
+
+  # Stream 1 is still waiting for its body, so stream 3's finished body sits in `sends`
+  # (not `arrived`) until the earlier stream can release. Resetting it must keep those bytes.
+  it "retains a finished body-rule request queued behind an earlier stream" do
+    with_rules do |rules, ic|
+      rules.add(REQ, BODY, "secret", "x", host: "api.example.com")
+      rig = MemRig.new(rules, ic)
+      rig.c2s.accept(Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS, 1_u32,
+        rig.enc_out.encode(post("/first", 10, "api.example.com"))))
+      rig.c2s.accept(Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS, 3_u32,
+        rig.enc_out.encode(post("/upload", 6, "api.example.com"))))
+      rig.c2s.accept(Frame::Header.new(Frame::Type::Data.value, Frame::END_STREAM, 3_u32, "secret".to_slice))
+      rig.c2s.accept(Frame::Header.new(Frame::Type::RstStream.value, 0_u8, 3_u32, Bytes[0, 0, 0, 8]))
+
+      upload = rig.sink.requests.find { |r| r.target == "/upload" }.not_nil!
+      upload.body.should eq("x".to_slice)
+      String.new(upload.head).should contain("content-length: 1")
+      rig.sink.responses.size.should eq(1)
+      rig.sink.responses.first.state.should eq(Gori::Store::FlowState::Aborted)
+    end
+  end
+
+  it "retains an unrewritten finished body queued behind an earlier stream when capture stops" do
+    with_rules do |rules, ic|
+      rules.add(REQ, BODY, "secret", "x", host: "api.example.com")
+      rig = MemRig.new(rules, ic)
+      rig.c2s.accept(Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS, 1_u32,
+        rig.enc_out.encode(post("/first", 10, "api.example.com"))))
+      rig.c2s.accept(Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS, 3_u32,
+        rig.enc_out.encode(post("/upload", 5, "api.example.com"))))
+      rig.c2s.accept(Frame::Header.new(Frame::Type::Data.value, Frame::END_STREAM, 3_u32, "hello".to_slice))
+      rig.c2s.close
+
+      upload = rig.sink.requests.find { |r| r.target == "/upload" }.not_nil!
+      upload.body.should eq("hello".to_slice)
+      String.new(upload.head).should contain("content-length: 5")
+    end
+  end
 end
