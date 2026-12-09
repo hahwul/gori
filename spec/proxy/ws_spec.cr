@@ -1923,6 +1923,28 @@ describe "Gori::Proxy::WS::Relay teardown, FIN vs RST" do
     end
   end
 
+  it "identifies the destination when a WebSocket write fails through an armed hold gate" do
+    cs_r, cs_w = IO.pipe
+    ss_r, ss_w = IO.pipe
+    client = FailedWebSocketDestination.new(cs_r)
+    upstream = IO::Stapled.new(ss_r, IO::Memory.new, sync_close: true)
+    ss_w.write(Gori::Proxy::WS.encode(Gori::Proxy::WS::OP_TEXT, "hello".to_slice, mask: false))
+
+    sink = WsSink.new
+    with_store do |store|
+      ic = Gori::Interceptor.new(Gori::Scope.load(store))
+      ic.toggle
+      ic.set_filter("proto:ws body:hold-only")
+      Gori::Proxy::WS::Relay.run(client, upstream, 13_i64, sink, nil, WS_CTX, ic)
+    end
+
+    sink.messages.size.should eq(1)
+    sink.messages.first[2].should contain("writing a WebSocket frame to the client failed")
+  ensure
+    cs_w.try(&.close)
+    ss_w.try(&.close)
+  end
+
   # A frame, then the origin's socket RESET. The frame's own row is untouched (it really did
   # arrive); what is added is the sentence saying HOW the socket ended, on the flow's own
   # `ws_messages` stream so `gori run show`, the WS pane, MCP `get_flow` and an export all

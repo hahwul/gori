@@ -204,10 +204,10 @@ module Gori::Proxy::WS
       # One gate per DIRECTION: a direction is one ordering domain, and the gate writes to
       # that direction's destination socket. client→server is "out", so its destination is
       # the upstream leg.
-      out_gate = ws_gate(interceptor, out_leg, flow_id, sink, ctx, "out", mask: true)
-      in_gate = ws_gate(interceptor, in_leg, flow_id, sink, ctx, "in", mask: false)
       socket = SocketTuning.underlying_socket(client).as?(TCPSocket)
       stop = socket.try(&.gori_proxy_stop_signal) || Channel(Nil).new
+      out_gate = ws_gate(interceptor, out_leg, flow_id, sink, ctx, "out", stop, mask: true)
+      in_gate = ws_gate(interceptor, in_leg, flow_id, sink, ctx, "in", stop, mask: false)
       # Built HERE and not inside the pump fiber, for the same reason `settle` is called from
       # this method: what a pump is WITHHOLDING can only reach the peer while the sockets are
       # still open, and on a gated socket the pump's own `ensure` is reached only AFTER the
@@ -420,10 +420,10 @@ module Gori::Proxy::WS
     # This direction's hold gate, or nil when the catch condition does not arm one.
     private def self.ws_gate(interceptor : Gori::Interceptor?, dst : Leg, flow_id : Int64,
                              sink : FlowSink, ctx : Context, direction : String,
-                             mask : Bool) : MessageGate?
+                             stop : Channel(Nil), mask : Bool) : MessageGate?
       return nil unless ic = interceptor
       return nil unless ic.arms_ws_hold?(ctx.host, to_server: direction == "out")
-      MessageGate.new(direction, dst, flow_id, sink, ic, ctx, mask: mask)
+      MessageGate.new(direction, dst, flow_id, sink, ic, ctx, mask: mask, stop: stop)
     end
 
     # This direction's assembling pump, or nil when neither a `part: ws` rule nor a hold is
