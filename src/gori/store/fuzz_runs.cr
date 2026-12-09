@@ -307,12 +307,13 @@ module Gori
           bytes = 0_i64
           # The (run_id, idx) index ends with the rowid, so SQLite can stop at LIMIT
           # without sorting the remaining results of the run for every batch.
-          c.query("SELECT id, 128 + LENGTH(payloads) + " \
-                  "COALESCE(LENGTH(error), 0) + COALESCE(LENGTH(extracted), 0) + " \
-                  "COALESCE(LENGTH(request), 0) + COALESCE(LENGTH(response_head), 0) + " \
-                  "COALESCE(LENGTH(response_body), 0) + COALESCE(LENGTH(chain_error), 0) + " \
-                  "COALESCE(LENGTH(grpc_message), 0) + COALESCE(LENGTH(wire), 0) + " \
-                  "COALESCE(LENGTH(extracts), 0) " \
+          # SQLite LENGTH counts characters in TEXT, while this budget counts bytes.
+          c.query("SELECT id, 128 + OCTET_LENGTH(payloads) + " \
+                  "COALESCE(OCTET_LENGTH(error), 0) + COALESCE(OCTET_LENGTH(extracted), 0) + " \
+                  "COALESCE(OCTET_LENGTH(request), 0) + COALESCE(OCTET_LENGTH(response_head), 0) + " \
+                  "COALESCE(OCTET_LENGTH(response_body), 0) + COALESCE(OCTET_LENGTH(chain_error), 0) + " \
+                  "COALESCE(OCTET_LENGTH(grpc_message), 0) + COALESCE(OCTET_LENGTH(wire), 0) + " \
+                  "COALESCE(OCTET_LENGTH(extracts), 0) " \
                   "FROM fuzz_results WHERE run_id = ? ORDER BY idx, id LIMIT ?", id, row_limit) do |rs|
             rs.each do
               row_id = rs.read(Int64)

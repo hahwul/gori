@@ -111,4 +111,22 @@ describe "Gori::Store fuzz parent/status transactions" do
       first.fuzz_result_count(other).should eq(1_i64)
     end
   end
+
+  it "counts multibyte text toward a temporary run's cleanup byte limit" do
+    with_two_fuzz_stores do |first, _second|
+      run = first.insert_fuzz_run(nil, "http://cleanup", "sniper", 2_i64)
+      rows = Array.new(2) do |i|
+        Gori::Store::FuzzResultWrite.new(i.to_i64, %(["가가"]), nil, 200, 1_i64,
+          1, 1, 1_i64, nil, false, false, nil)
+      end
+      first.insert_fuzz_results(run, rows).should be_true
+      first.finish_fuzz_run(run, 2_i64, 0_i64, 0_i64, "done").should be_true
+
+      batch = first.cleanup_fuzz_run_batch(run, row_limit: 2, byte_limit: 270_i64)
+      batch.ok.should be_true
+      batch.deleted_results.should eq(1_i64)
+      batch.done.should be_false
+      first.fuzz_result_summaries(run).map(&.idx).should eq([1_i64])
+    end
+  end
 end
