@@ -749,9 +749,18 @@ module Gori
           j.object do
             if windows.nil?
               # Not `live:false`: "I cannot see" and "nobody is there" are different, and only
-              # one of them is safe to act on.
+              # one of them is safe to act on. Nil has two causes (`live_tui_windows`): no
+              # database path, or a path `AgentPresence.live?` cannot judge (in-memory, or a
+              # marker open/lock that failed for a reason other than a live holder). The note
+              # has to name the one that happened. Reusing the no-path sentence for both told
+              # an in-memory server that it had no database path (#2132).
               j.field "unknown", true
-              j.field "note", "this server has no database path to look beside, so it cannot tell whether a TUI is open"
+              path = @db_path
+              j.field "note", if path.nil? || path.empty?
+                "this server has no database path to look beside, so it cannot tell whether a TUI is open"
+              else
+                "this server cannot tell whether a TUI is open: the database path cannot hold a presence marker, or a marker could not be read"
+              end
               next
             end
             j.field "live", !windows.empty?

@@ -369,6 +369,7 @@ describe "get_current_context TUI liveness" do
       ctx = JSON.parse(tools.call("get_current_context", JSON.parse("{}")).text)
       ctx["available"].as_bool.should be_true
       ctx["tui"]["unknown"].as_bool.should be_true
+      ctx["tui"]["note"].as_s.should contain("no database path")
       ctx["selected_flow_id"].as_i64.should eq(7)
       ctx["freshness_note"]?.should be_nil
     end
@@ -384,6 +385,8 @@ describe "get_current_context TUI liveness" do
       ctx = JSON.parse(tools.call("get_current_context", JSON.parse("{}")).text)
       ctx["available"].as_bool.should be_true
       ctx["tui"]["unknown"].as_bool.should be_true
+      ctx["tui"]["note"].as_s.should_not contain("no database path")
+      ctx["tui"]["note"].as_s.should contain("cannot hold a presence marker")
       ctx["selected_flow_id"].as_i64.should eq(9)
       ctx["freshness_note"]?.should be_nil
     end
