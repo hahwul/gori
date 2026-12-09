@@ -1228,13 +1228,13 @@ module Gori
               # message — including "do not retry this, report it" (see emit_send_error_code).
               emit_send_error_code(j, kind, result.delivered?)
             end
+            redacted = false
             if response = result.response
               j.field "status", response.status
               # The status line and every header come straight off the REMOTE socket —
               # the least trustworthy source on this surface for JSON-RPC UTF-8 validity.
               j.field "reason", Serialize.text(response.reason)
               j.field "http_version", Serialize.text(response.version)
-              redacted = false
               j.field "headers" do
                 j.array do
                   response.headers.each do |header|
@@ -1255,7 +1255,6 @@ module Gori
                   end
                 end
               end
-              Serialize.emit_sensitive_headers(j, redacted)
             end
             j.field "duration_us", result.duration_us
             # `incomplete: true` alone said only THAT the body was short, never why, so an
@@ -1264,7 +1263,9 @@ module Gori
             # named them since round 3; this is the same classifier, not a second one — and,
             # with `bounded` (#1631), the same emitter.
             CLI::Run.emit_incomplete_json(j, result)
-            Serialize.emit_body(j, "body", "target", result.head, result.body, false, body_cap, body_omit, more: body_more)
+            trailers_redacted = Serialize.emit_body(j, "body", "target", result.head, result.body, false,
+              body_cap, body_omit, include_sensitive: include_sensitive_headers, more: body_more)
+            Serialize.emit_sensitive_headers(j, redacted || trailers_redacted)
           end
         end
       end

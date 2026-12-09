@@ -841,6 +841,30 @@ describe Gori::MCP::Server do
         p.as_h.has_key?("sensitive_headers_note").should be_false
       end
     end
+
+    it "sets sensitive_headers_redacted when get_flow redacts a chunked trailer" do
+      with_store do |store|
+        fid = store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_i64, scheme: "https", host: "h.test", port: 443,
+          method: "GET", target: "/chunked", http_version: "HTTP/1.1",
+          head: "GET /chunked HTTP/1.1\r\nHost: h.test\r\n\r\n".to_slice,
+          source: Gori::FlowSource::Kind::Proxy))
+        store.update_response(Gori::Store::CapturedResponse.new(
+          flow_id: fid, status: 200,
+          head: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: Authorization\r\n\r\n".to_slice,
+          body: "5\r\nhello\r\n0\r\nAuthorization: Bearer trailer-secret\r\n\r\n".to_slice))
+
+        call = %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_flow","arguments":{"id":#{fid}}}})
+        p = mcp_tool_payload(mcp_drive(store, call)[0])
+        p["sensitive_headers_redacted"].as_bool.should be_true
+        p["response_body"]["trailers"][0]["value"].as_s.should eq("[REDACTED]")
+
+        raw_call = %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_flow","arguments":{"id":#{fid},"include_sensitive":true}}})
+        raw = mcp_tool_payload(mcp_drive(store, raw_call)[0])
+        raw.as_h.has_key?("sensitive_headers_redacted").should be_false
+        raw["response_body"]["trailers"][0]["value"].as_s.should eq("Bearer trailer-secret")
+      end
+    end
   end
 end
 

@@ -144,6 +144,38 @@ describe Gori::MCP::Server do
       end
     end
 
+    it "tracks and reveals sensitive chunked trailers with include_sensitive_headers" do
+      with_store do |store|
+        server = TCPServer.new("127.0.0.1", 0)
+        port = server.local_address.port
+        spawn do
+          2.times do
+            conn = server.accept? || break
+            begin
+              Gori::Proxy::Codec::Http1.read_head(conn)
+              conn << "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-Api-Key\r\nConnection: close\r\n\r\n" \
+                      "5\r\nhello\r\n0\r\nX-Api-Key: secret-trailer\r\n\r\n"
+              conn.flush
+            ensure
+              conn.close rescue nil
+            end
+          end
+        ensure
+          server.close rescue nil
+        end
+
+        call = %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_request","arguments":{"url":"http://127.0.0.1:#{port}/trailers","allow_unscoped":true}}})
+        payload = mcp_tool_payload(mcp_drive(store, call, verify_upstream: false)[0])
+        payload["sensitive_headers_redacted"].as_bool.should be_true
+        payload["body"]["trailers"][0]["value"].as_s.should eq("[REDACTED]")
+
+        raw_call = %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_request","arguments":{"url":"http://127.0.0.1:#{port}/trailers","allow_unscoped":true,"include_sensitive_headers":true}}})
+        raw = mcp_tool_payload(mcp_drive(store, raw_call, verify_upstream: false)[0])
+        raw.as_h.has_key?("sensitive_headers_redacted").should be_false
+        raw["body"]["trailers"][0]["value"].as_s.should eq("secret-trailer")
+      end
+    end
+
     # #1631: an event stream used to be read to the idle timeout and come back "incomplete".
     it "stops an event stream at sse_max_events as a bounded success" do
       with_store do |store|
