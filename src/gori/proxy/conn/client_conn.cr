@@ -1958,6 +1958,7 @@ module Gori::Proxy
     private class SpillBuffer < IO
       getter? spilled = false
       getter? released = false # spilled by the wait, not by the ceiling
+      getter? head_delivered = false
       property transfer_error : String?
       getter capture = Codec::CaptureBuffer.new(0)
       @lock = Mutex.new
@@ -2029,6 +2030,7 @@ module Gori::Proxy
         @capture.write(prefix)
         @capture.write(crossing) if crossing
         @client.write(@head)
+        @head_delivered = true
         @client.write(prefix)
         @client.write(crossing) if crossing
       end
@@ -2111,7 +2113,8 @@ module Gori::Proxy
                                         started : Time::Instant, extract_ref : ExtractRef?) : Bool
       sent_resp = Codec::Http1.parse_response_head(sent_resp_head)
       # A released buffer observed its head when it went out (`SpillBuffer#release_after`).
-      observe_delivered(extract_ref, sent_resp_head, nil, status: sent_resp.status) unless buf.released?
+      # A crossing spill whose client write failed before the head went out never delivered it (P4).
+      observe_delivered(extract_ref, sent_resp_head, nil, status: sent_resp.status) if buf.head_delivered? && !buf.released?
       advisory = if !@rewriter.try(&.rewrites_response_body_for_host?(host))
                    nil
                  elsif buf.released?
