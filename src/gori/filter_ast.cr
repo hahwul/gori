@@ -36,14 +36,15 @@ module Gori
       getter text : String
       getter source : String
       getter? negate : Bool
+      getter source_start : Int32
 
-      def initialize(@text : String, @source : String, @negate : Bool = false)
+      def initialize(@text : String, @source : String, @negate : Bool = false, @source_start : Int32 = -1)
       end
 
       # `NOT` applied to a single term: flip the flag rather than nest, so
       # `NOT host:a` and `-host:a` compile to the identical leaf.
       def negated : Term
-        Term.new(@text, @source, !@negate)
+        Term.new(@text, @source, !@negate, @source_start)
       end
     end
 
@@ -140,7 +141,7 @@ module Gori
         text = String.build { |io| chars[lead, chars.size - lead - trail].each { |c| io << c[0] } }
         unless text.empty?
           acc << Lexeme.new(word_tok(text, quoted_any),
-            word_term(text, raw[lead, word_len], chars[lead][1]),
+            word_term(text, raw[lead, word_len], chars[lead][1], at + lead),
             at + lead, word_len)
         end
 
@@ -206,11 +207,11 @@ module Gori
     # must still negate. This is the single place negation is decided — `word_spans`
     # paints from the Term it produces rather than re-deriving the rule, so the colour
     # cannot drift from the parse.
-    private def self.word_term(text : String, source : String, lead_quoted : Bool) : Term
+    private def self.word_term(text : String, source : String, lead_quoted : Bool, start : Int32) : Term
       if !lead_quoted && text.starts_with?('-') && text.size > 1
-        Term.new(text[1..], source, true)
+        Term.new(text[1..], source, true, start)
       else
-        Term.new(text, source, false)
+        Term.new(text, source, false, start)
       end
     end
 
