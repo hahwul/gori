@@ -1906,4 +1906,12 @@ describe "Gori::QL.broadening_drops" do
     Gori::QL.broadening_drops(["path~", "path~"], "path~ ^/a method:GET path~").should eq(["path~"])
     Gori::QL.broadening_drops(["status:>=x"], "status:>=x host:a").should eq(["status:>=x"])
   end
+
+  it "does not hide a widening drop when an identical split term is under negation" do
+    query = "host:a AND path~ AND NOT (path~ ^/a)"
+    ignored = Gori::QL.analyze(query).ignored
+    ignored.should eq(["path~", "path~"])
+    Gori::QL.split_value_terms(query).should eq([{"path~", "^/a"}])
+    Gori::QL.broadening_drops(ignored, query).should eq(["path~"])
+  end
 end

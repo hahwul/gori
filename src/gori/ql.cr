@@ -676,12 +676,16 @@ module Gori
     # and a quoted or negated word was typed on purpose. Pairs only words the operator typed as
     # one run (`FilterAst.adjacent_runs`), so `path~ OR x` and a quoted `"path~ x"` pair nothing.
     def self.split_value_terms(query : String) : Array({String, String})
-      pairs = [] of {String, String}
+      split_value_pairs(query).map { |(empty, rest)| {empty.source, rest.source} }
+    end
+
+    private def self.split_value_pairs(query : String) : Array({FilterAst::Term, FilterAst::Term})
+      pairs = [] of {FilterAst::Term, FilterAst::Term}
       FilterAst.adjacent_runs(query).each { |run| split_value_pairs(run, pairs) }
       pairs
     end
 
-    private def self.split_value_pairs(run : Array(FilterAst::Term), pairs : Array({String, String})) : Nil
+    private def self.split_value_pairs(run : Array(FilterAst::Term), pairs : Array({FilterAst::Term, FilterAst::Term})) : Nil
       run.each_cons_pair do |t, nxt|
         # With its operator: `status~` is a field QL knows and drops under `~`, so the joined
         # `status~5..` would be dropped too and the hint would recommend a second dead query.
@@ -692,7 +696,7 @@ module Gori
         # query: `status: >= 400` joins to `status:>=`, which is dropped too.
         joined = "#{t.text}#{nxt.text}"
         next unless term_to_sql(FilterAst::Term.new(joined, joined), scope: SCOPE_SHAPE_ONLY)
-        pairs << {t.source, nxt.source}
+        pairs << {t, nxt}
       end
     end
 
@@ -708,19 +712,19 @@ module Gori
     end
 
     # The dropped terms that really broaden `query`: a drop widens only inside a positive AND
-    # (or a negated OR), never inside a positive OR or a negated AND — and one occurrence is
-    # taken out per `split_value_terms` pair, since its split value survives as free text. The
-    # one rule `ql_explain`, MCP read replies, and `gori run`'s warning all read.
+    # (or a negated OR). A split field's value survives as free text, so exclude that field
+    # by its position in the source. The same empty term can occur under another polarity.
     def self.broadening_drops(ignored : Array(String), query : String) : Array(String)
       return [] of String if ignored.empty?
-      ast = FilterAst.parse(query)
-      left = ast ? broadening_in_ast(ast, ignored.to_set) : ignored.dup
-      split_value_terms(query).each { |(empty, _)| left.index(empty).try { |i| left.delete_at(i) } }
-      left
+      ast = FilterAst.parse(query) || return ignored.dup
+      split_starts = split_value_pairs(query).map { |(empty, _)| empty.source_start }.to_set
+      broadening_in_ast(ast, ignored.to_set).compact_map do |term|
+        term.source unless split_starts.includes?(term.source_start)
+      end
     end
 
-    private def self.broadening_in_ast(ast : FilterAst::Node, dropped : Set(String)) : Array(String)
-      result = [] of String
+    private def self.broadening_in_ast(ast : FilterAst::Node, dropped : Set(String)) : Array(FilterAst::Term)
+      result = [] of FilterAst::Term
       if ast_survives?(ast, dropped)
         collect_broadening_drops(ast, dropped, false, result)
       else
@@ -738,10 +742,10 @@ module Gori
       end
     end
 
-    private def self.collect_dropped_leaves(node : FilterAst::Node, dropped : Set(String), result : Array(String)) : Nil
+    private def self.collect_dropped_leaves(node : FilterAst::Node, dropped : Set(String), result : Array(FilterAst::Term)) : Nil
       case node
       when FilterAst::TermNode
-        result << node.term.source if dropped.includes?(node.term.source)
+        result << node.term if dropped.includes?(node.term.source)
       when FilterAst::NotNode
         collect_dropped_leaves(node.child, dropped, result)
       when FilterAst::AndNode, FilterAst::OrNode
@@ -750,7 +754,7 @@ module Gori
     end
 
     private def self.collect_broadening_drops(node : FilterAst::Node, dropped : Set(String),
-                                              negated : Bool, result : Array(String)) : Nil
+                                              negated : Bool, result : Array(FilterAst::Term)) : Nil
       case node
       when FilterAst::NotNode
         collect_broadening_drops(node.child, dropped, !negated, result)
@@ -762,7 +766,7 @@ module Gori
     end
 
     private def self.collect_group_drops(children : Array(FilterAst::Node), dropped : Set(String),
-                                         negated : Bool, drop_broadens : Bool, result : Array(String)) : Nil
+                                         negated : Bool, drop_broadens : Bool, result : Array(FilterAst::Term)) : Nil
       children.each do |child|
         if ast_survives?(child, dropped)
           collect_broadening_drops(child, dropped, negated, result)

@@ -8,7 +8,7 @@
 - MCP parse errors use the top-level request ID when it can be recovered, including when it follows the method or contains JSON escapes (#2069)
 - MCP: the handshake tells the agent to call `operator_messages` at the start of a turn in the opening text, so a client that keeps only a prefix still sees it (#2105)
 - MCP reads and evidence JSON set `sensitive_headers_redacted` only when a header value was replaced, and note that the flag covers heads. A secret that lives only in a body stays as captured (#2106)
-- MCP list replies and `count_only` refusals name a newline-split field, such as `path~` with its value on the next line, as a different query, and say BROADER only when a dropped term actually widens the result. A dropped OR branch is not called broader (#2107)
+- MCP list replies and `count_only` refusals explain when whitespace splits a field from its value. Query diagnostics still warn about separate widening drops when they have the same spelling as the split field (#2107, #2131)
 - MCP `get_current_context` identifies old selections from detached TUI windows as the last recording. Unavailable presence markers, including a file at the expected marker directory, report unknown TUI presence (#2108, #2132)
 - MCP `get_response_body_chunk` and a Repeater response preview call a body decoded only when a coding actually came off. `complete` stays false when that decode stops early, including a cut gzip stream and the decode cap.
 - `gori run import` refuses repeated source flags, returns JSON errors for invalid inputs, and accepts a UTF-8 BOM before curl commands. Partial imports warn when retrying the whole source would add flows again (#2066, #2068)
