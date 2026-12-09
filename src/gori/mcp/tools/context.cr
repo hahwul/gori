@@ -696,7 +696,7 @@ module Gori
       private def live_tui_windows : Array(AgentPresence::Entry)?
         path = @db_path
         return nil if path.nil? || path.empty?
-        AgentPresence.live(path, kind: AgentPresence::KIND_TUI)
+        AgentPresence.live?(path, kind: AgentPresence::KIND_TUI)
       end
 
       # When the view last MOVED, and — only when it needs explaining — what an old timestamp

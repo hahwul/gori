@@ -149,6 +149,20 @@ module Gori
       [] of Entry
     end
 
+    # `live`, for a caller that ACTS on the answer: nil when this process cannot tell (an
+    # in-memory database, a directory it cannot read, a flock that fails for any reason but
+    # contention) rather than the empty list `live` falls back to for a render loop.
+    def self.live?(db_path : String, kind : String = KIND_MCP, dir : String? = nil) : Array(Entry)?
+      return nil unless markable?(db_path)
+      entries = [] of Entry
+      unsure = false
+      each_live(db_path, kind, -> { unsure = true; nil }, dir: dir) { |path| entries << parse_entry(path, kind) }
+      return nil if unsure
+      entries.sort_by { |e| e.attached_at.try(&.to_unix_ms) || Int64::MAX }
+    rescue
+      nil
+    end
+
     # How many attachments are live, WITHOUT reading or parsing any marker body. The project
     # picker only needs the count for its `mcp×N` chip, and it probes every project every
     # render cadence — a File.read + JSON.parse per contended marker there is wasted work on
