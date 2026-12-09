@@ -2023,16 +2023,18 @@ module Gori::Tui
     end
 
     private def handle_archive_export_click(w : Int32, h : Int32, mx : Int32, my : Int32) : Nil
-      outcome = @archive_export_overlay.try(&.handle_click(Rect.new(0, 0, w, h), mx, my))
-      if outcome == :cancel
+      overlay = @archive_export_overlay
+      return unless overlay && overlay_visible?(overlay)
+      if overlay.handle_click(Rect.new(0, 0, w, h), mx, my) == :cancel
         close_archive_export
         @mode = :list
       end
     end
 
     private def handle_archive_import_click(w : Int32, h : Int32, mx : Int32, my : Int32) : Nil
-      outcome = @archive_import_overlay.try(&.handle_click(Rect.new(0, 0, w, h), mx, my))
-      if outcome == :cancel
+      overlay = @archive_import_overlay
+      return unless overlay && overlay_visible?(overlay)
+      if overlay.handle_click(Rect.new(0, 0, w, h), mx, my) == :cancel
         close_archive_import
         @mode = :list
       end
