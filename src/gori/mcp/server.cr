@@ -69,6 +69,7 @@ module Gori
         @batch = nil.as(Array(String)?)
         @batch_fiber = nil.as(Fiber?)
         @batch_usage = nil.as(Array(Proc(Bool, Nil))?)
+        @batch_notes = nil.as(Array(Tools::PendingNote)?)
         # Two fibers write to `@output`, and a large payload can yield mid-write on a pipe
         # whose buffer is full — without this, a `ping` answered by the reader could land
         # INSIDE a half-written tool response and break the frame for the rest of the session.
@@ -424,22 +425,28 @@ module Gori
 
         collected = [] of String
         batch_usage = [] of Proc(Bool, Nil) if @usage_log
+        batch_notes = [] of Tools::PendingNote
         @batch = collected
         @batch_fiber = Fiber.current
         @batch_usage = batch_usage
+        @batch_notes = batch_notes
         begin
           items.each { |item| handle_message(item) }
         ensure
           @batch = nil
           @batch_fiber = nil
           @batch_usage = nil
+          @batch_notes = nil
         end
 
         # All-notification batches get no response at all — sending `[]` back is explicitly
         # forbidden, and a client that reads one as a malformed frame drops the connection.
         return if collected.empty?
         delivered = send("[#{collected.join(',')}]")
+        batch_notes.each { |note| @tools.commit_operator_note(note) } if delivered
         batch_usage.try &.each(&.call(delivered))
+      ensure
+        batch_notes.try &.each { |note| @tools.release_operator_note(note) }
       end
 
       # What is wrong with this message's JSON-RPC envelope, or nil when nothing is.
@@ -1186,13 +1193,9 @@ module Gori
         # that vanished mid-call left the message marked delivered and behind the cursor — the
         # ring saying "got it" for a line nothing ever carried. The side effect follows the
         # emit, as every guard in this codebase follows its refusal (#724).
-        pending = @tools.pending_operator_note(name)
-        begin
-          delivered = emit_tool_result(id, era, result, pending)
-          note_usage_call(name, args, result, elapsed, delivered)
-        ensure
-          @tools.release_operator_note(pending) if pending
-        end
+        pending = @tools.pending_operator_note(name, buffered: @batch_notes.try(&.last?))
+        delivered = emit_tool_result(id, era, result, pending)
+        note_usage_call(name, args, result, elapsed, delivered)
       end
 
       # The one door to the usage log (`Settings.mcp_usage_log?`, off by default; nil here
@@ -1249,11 +1252,11 @@ module Gori
         end
       end
 
-      # The result frame, plus the operator note riding beside it. Split from
-      # `handle_tools_call` so the claim those pending ids hold has one `ensure` to be given
-      # back from, whatever this does.
+      # The result frame and its operator note. A buffered note keeps its claim until
+      # the batch exits. Every other claim is released here.
       private def emit_tool_result(id : JSON::Any, era : String?, result : Tools::Result,
                                    pending : Tools::PendingNote?) : Bool
+        deferred = false
         emitted = write_result(id, era) do |j|
           j.field("content") do
             j.array do
@@ -1272,8 +1275,18 @@ module Gori
           end
           j.field "isError", result.is_error
         end
-        @tools.commit_operator_note(pending) if pending && emitted
+        if pending && emitted
+          if (notes = @batch_notes) && @batch_fiber == Fiber.current
+            # Retain the claim while other members run and until the array is flushed.
+            notes << pending
+            deferred = true
+          else
+            @tools.commit_operator_note(pending)
+          end
+        end
         emitted
+      ensure
+        @tools.release_operator_note(pending) if pending && !deferred
       end
 
       # `params.arguments` as the object the tools layer reads, or nil when it is a shape that
@@ -1375,9 +1388,8 @@ module Gori
         any.try(&.as_h?).try(&.[key]?)
       end
 
-      # `true` when the frame actually went out — a cancelled request and a closed stream both
-      # answer `false`. Every caller but one ignores it; `handle_tools_call` must not retire an
-      # operator message onto a response that was never emitted.
+      # `true` when the frame was written or accepted into a batch. A cancelled request
+      # or closed stream answers `false`. Batch receipts wait for the outer frame's write.
       #
       # The block writes the result's FIELDS; the envelope is this method's, because the
       # envelope is where the two eras differ. `era` non-nil means the request named a

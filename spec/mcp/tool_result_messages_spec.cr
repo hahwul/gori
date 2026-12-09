@@ -19,7 +19,69 @@ private def deliveries(store, since = 0_i64) : Array(Gori::AgentDelivery)
   store.agent_deliveries_after(since, 100).rows
 end
 
+private class OperatorNoteOutput < IO::Memory
+  def flush : Nil
+    raise IO::Error.new("broken pipe")
+  end
+end
+
+private OPERATOR_NOTE_BATCH = %([{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"project_info"}},) +
+                              %({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"project_info"}}]) + "\n"
+
 describe "MCP operator messages on a tool result" do
+  it "keeps a batch note pending when the batch flush fails" do
+    with_store do |store|
+      reader = tools_for(store)
+      output = OperatorNoteOutput.new
+      server = Gori::MCP::Server.new(store, allow_actions: true, verify_upstream: false,
+        input: IO::Memory.new(OPERATOR_NOTE_BATCH), output: output)
+      id = store.post_agent_message("check the project name", "all", nil)
+
+      server.run
+
+      output.to_s.should contain("check the project name")
+      deliveries(store, id).should be_empty
+      reader.pending_operator_note("list_history").not_nil!.ids.should eq([id])
+    end
+  end
+
+  it "carries a note only once in a successful batch and records its delivery" do
+    with_store do |store|
+      output = IO::Memory.new
+      server = Gori::MCP::Server.new(store, allow_actions: true, verify_upstream: false,
+        input: IO::Memory.new(OPERATOR_NOTE_BATCH), output: output)
+      id = store.post_agent_message("check the project name", "all", nil)
+
+      server.run
+
+      results = JSON.parse(output.to_s).as_a
+      results.map(&.["result"].["content"].as_a.size).should eq([2, 1])
+      receipts = deliveries(store, id).select { |delivery| delivery.message_id == id }
+      receipts.map(&.via).should eq([Gori::AgentDelivery::VIA_TOOL_RESULT])
+      receipts.first.ok.should be_true
+    end
+  end
+
+  it "carries successive pages on different results in the same batch" do
+    with_store do |store|
+      output = IO::Memory.new
+      server = Gori::MCP::Server.new(store, allow_actions: true, verify_upstream: false,
+        input: IO::Memory.new(OPERATOR_NOTE_BATCH), output: output)
+      ids = (1..7).map { |n| store.post_agent_message("batch message #{n}", "all", nil) }
+
+      server.run
+
+      results = JSON.parse(output.to_s).as_a
+      first = results[0]["result"]["content"][1]["text"].as_s
+      second = results[1]["result"]["content"][1]["text"].as_s
+      first.should contain("batch message 5")
+      second.should_not contain("batch message 5")
+      second.should contain("batch message 6")
+      second.should contain("batch message 7")
+      deliveries(store, ids.first).map(&.message_id).should eq(ids)
+    end
+  end
+
   it "carries a pending message back on the next tool call, once, and records the route" do
     with_store do |store|
       tools = tools_for(store)
