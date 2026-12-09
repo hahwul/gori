@@ -302,4 +302,53 @@ describe "proxy — extraction and the response body buffer (P6)" do
       head_arrives_before_body?(rules, bindings).should be_false
     end
   end
+
+  it "does not extract head bindings when a spilled response fails writing its head to the client (P4)" do
+    with_project do |rules, bindings|
+      bindings.add("SESSION", "", Gori::ExtractKind::Cookie, "sid").should be_nil
+      bindings.add("CSRF", "", Gori::ExtractKind::Regex, "tok=(\\w+)").should be_nil
+
+      cap = Gori::Proxy::ClientConn::MAX_REWRITE_BODY
+      big = "x" * (cap + 64)
+      origin = TCPServer.new("127.0.0.1", 0)
+      origin_port = origin.local_address.port
+      spawn do
+        if conn = origin.accept?
+          begin
+            Gori::Proxy::Codec::Http1.read_head(conn)
+            conn << "HTTP/1.1 200 OK\r\nSet-Cookie: sid=undelivered\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            conn << "#{big.bytesize.to_s(16)}\r\n#{big}\r\n0\r\n\r\n"
+            conn.flush
+          rescue
+          ensure
+            conn.close rescue nil
+          end
+        end
+      end
+
+      req_io = IO::Memory.new("GET /big HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\nConnection: close\r\n\r\n")
+      failing_client = IO::Stapled.new(req_io, FailingClientWriteIO.new)
+      done = Channel(Nil).new(1)
+      sink = RecordingSink.new(done)
+      conn = Gori::Proxy::ClientConn.new(failing_client, "http", sink, rewriter: rules, extractor: bindings,
+        h2_offer: Gori::Proxy::H2Offer::Cleartext, client_tls: false)
+      conn.run
+
+      receive_within(done, what: "the aborted spilled response")
+      origin.close rescue nil
+
+      sink.responses.first.state.should eq(Gori::Store::FlowState::Aborted)
+      bindings.values["SESSION"]?.should be_nil
+    end
+  end
+end
+
+private class FailingClientWriteIO < IO
+  def read(slice : Bytes) : Int32
+    0
+  end
+
+  def write(slice : Bytes) : Nil
+    raise IO::Error.new("client already gone")
+  end
 end
