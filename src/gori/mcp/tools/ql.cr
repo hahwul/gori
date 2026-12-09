@@ -56,19 +56,16 @@ module Gori
       # and the sentence that says what it means. Written only when there is something to say,
       # so a clean query's reply is byte-for-byte what it was.
       #
-      # `query` is the one the caller typed, not a tag-stripped residual: `QL.broadening_drops`
-      # and `QL.split_value_hint` read that string, the same rule `ql_explain` and `gori run`
-      # share (#2107). BROADER only when a dropped term still widens the query. A value split
-      # onto the next token leaves free text, so the result is a different query — the wording
-      # `ql_count_dropped_error` uses. A lone `path~` has no following word and still broadens.
-      # Required, and nil only when the caller was given no query: a stand-in empty string
-      # would hide a split and call it BROADER.
+      # `query` is the one the caller typed, not a tag-stripped residual: `dropped_term_shape`
+      # reads that string, the same rule `ql_explain` and `gori run` share (#2107). BROADER
+      # only when a dropped term still widens the query. A value split onto the next token
+      # leaves free text, so the result is a different query. A lone `path~` has no following
+      # word and still broadens. Required, and nil only when the caller was given no query:
+      # a stand-in empty string would hide a split and call it BROADER.
       private def emit_ignored_terms(j : JSON::Builder, dropped : Array(String), query : String?) : Nil
         return if dropped.empty?
         j.field("ignored_terms") { j.array { dropped.each { |t| j.string t } } }
-        typed = query || ""
-        hint = QL.split_value_hint(typed)
-        broadens = !QL.broadening_drops(dropped, typed).empty?
+        hint, broadens = dropped_term_shape(dropped, query)
         relation =
           if hint && broadens
             "a DIFFERENT query than the one asked (#{hint}). A separate dropped term still makes " \
@@ -84,6 +81,14 @@ module Gori
           "these query terms were unrecognized or invalid and were DROPPED, so the result is " \
           "#{relation} — fix them (ql_explain shows why), or pass strict:true " \
           "to refuse such a query instead"
+      end
+
+      # The split hint, and whether a remaining drop still widens. `emit_ignored_terms` and
+      # `ql_count_dropped_error` both speak from this, so a count refusal cannot go back to
+      # calling every drop BROADER while the row note names the polarity.
+      private def dropped_term_shape(dropped : Array(String), query : String?) : {String?, Bool}
+        typed = query || ""
+        {QL.split_value_hint(typed), !QL.broadening_drops(dropped, typed).empty?}
       end
 
       # Refuse a query naming a `field:`/`field~` QL does not implement, instead of running the
@@ -151,16 +156,25 @@ module Gori
           details: JSON.parse({"ignored" => a.ignored, "invalid_regex" => a.invalid_regex, "applied" => a.applied}.to_json))
       end
 
-      # A count refuses the widened number by default (see `ql_filter_or_error`). It names the
-      # opt-in rather than leave `strict:false` for the caller to find, and carries the split-value
-      # hint, since the one case where a dropped term NARROWS is the one a count hides best.
+      # A count refuses a dropped term by default (see `ql_filter_or_error`). It names the
+      # opt-in rather than leave `strict:false` for the caller to find. The relation is the
+      # same four-way `emit_ignored_terms` uses: a split is DIFFERENT, a widening drop is
+      # BROADER, both can be true, and a drop that narrows (an OR branch) is neither.
       private def ql_count_dropped_error(query : String, a : QL::TermAnalysis) : Result
-        # "Broader" only when it is: a value split onto the next token leaves free text behind,
-        # which narrows as often as it widens.
-        hint = QL.split_value_hint(query)
-        what = hint ? "a DIFFERENT query than the one asked (#{hint})" : "a BROADER query than the one asked"
+        hint, broadens = dropped_term_shape(a.ignored, query)
+        relation =
+          if hint && broadens
+            "the count would be of a DIFFERENT query than the one asked (#{hint}). A separate " \
+            "dropped term still makes the count BROADER than the query asks for"
+          elsif hint
+            "the count would be of a DIFFERENT query than the one asked (#{hint})"
+          elsif broadens
+            "the count would be of a BROADER query than the one asked"
+          else
+            "the count would not be of the query that was written"
+          end
         err("count_only refused: query term(s) #{a.ignored.join(", ")} are unrecognized or invalid " \
-            "and would be DROPPED, so the count would be of #{what} " \
+            "and would be DROPPED, so #{relation} " \
             "— fix them (ql_explain shows why), or pass strict:false to count with them dropped",
           "QUERY_SYNTAX", field: "query",
           details: JSON.parse({"ignored" => a.ignored, "applied" => a.applied}.to_json))
