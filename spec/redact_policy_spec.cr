@@ -1,5 +1,6 @@
 require "./spec_helper"
 require "../src/gori/redact/policy"
+require "file_utils"
 
 # `Settings.redaction_*` is process-wide state that every other example in the suite reads
 # through `Redact::Policy`, so each example here puts back exactly what it found — and the
@@ -9,6 +10,10 @@ private def with_global(profiles = [] of Gori::Redact::Profile, active = "", def
   prev_active = Gori::Settings.redaction_active
   prev_default = Gori::Settings.redaction_default?
   prev_salt = Gori::Redact.salt
+  prev_path = Gori::Settings.path_override
+  config_dir = File.tempname("gori-redact-policy")
+  Dir.mkdir_p(config_dir)
+  Gori::Settings.path_override = File.join(config_dir, "settings.json")
   Gori::Settings.redaction_profiles = profiles
   Gori::Settings.redaction_active = active
   Gori::Settings.redaction_default = default
@@ -19,6 +24,8 @@ private def with_global(profiles = [] of Gori::Redact::Profile, active = "", def
     Gori::Settings.redaction_active = prev_active
     Gori::Settings.redaction_default = prev_default
     Gori::Redact.salt = prev_salt
+    Gori::Settings.path_override = prev_path
+    FileUtils.rm_rf(config_dir)
   end
 end
 
@@ -155,12 +162,15 @@ describe Gori::Redact::Policy do
     end
 
     it "arms the engine, so the matcher it hands back can mint a placeholder" do
+      shared_path = Gori::Settings.path
+      shared_config = File.read(shared_path) if File.exists?(shared_path)
       with_global(default: true) do
         Gori::Redact.salt = ""
         Gori::Redact::Policy.resolve(nil).matcher.should_not be_nil
         Gori::Redact.salt.should_not be_empty
         Gori::Redact.placeholder("x").should start_with "[REDACTED:"
       end
+      (File.read(shared_path) if File.exists?(shared_path)).should eq(shared_config)
     end
   end
 

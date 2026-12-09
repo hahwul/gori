@@ -50,10 +50,14 @@ describe "live SSE body parity across MCP get_flow and gori run show (#1631)" do
     end
   end
 
-  it "reports each event's arrival as t_ms on both surfaces, open and after close" do
+  it "keeps each event's arrival as t_ms after applying a redaction profile" do
     path = File.tempname("gori-spec", ".db")
     store = Gori::Store.open(path)
+    previous_salt = Gori::Redact.salt
     begin
+      Gori::Redact.salt = "sse-parity-test"
+      Gori::Redact::Policy.write_project_scope(store,
+        Gori::Redact::Policy::ProjectScope.new(active: "default", default: true)).should be_true
       id = store.insert_flow(Gori::Store::CapturedRequest.new(
         created_at: 1_000_i64, scheme: "http", host: "live.test", port: 80, method: "GET",
         target: "/events", http_version: "HTTP/1.1",
@@ -69,8 +73,11 @@ describe "live SSE body parity across MCP get_flow and gori run show (#1631)" do
       expect = [0_i64, 412_i64]
 
       mcp = mcp_ok_json(tools_for(store), "get_flow", %({"id":#{id}}))
+      mcp["body_redaction"]["profile"].as_s.should_not be_empty
       t_ms.call(mcp["sse_events"]).should eq(expect)
-      cli = Gori::CLI::Run.live_show_json_for_spec(store.get_flow(id).not_nil!)
+      matcher = Gori::Redact::Policy.ambient(store).not_nil!
+      detail, _ = Gori::Redact::Wire.flow(store.get_flow(id).not_nil!, matcher)
+      cli = Gori::CLI::Run.live_show_json_for_spec(detail)
       t_ms.call(cli["sse_events"]).should eq(expect)
 
       final = Gori::Store::CapturedResponse.new(flow_id: id, status: 200, head: head_bytes,
@@ -80,8 +87,14 @@ describe "live SSE body parity across MCP get_flow and gori run show (#1631)" do
       store.update_response(final)
       expect << 1000_i64
       t_ms.call(mcp_ok_json(tools_for(store), "get_flow", %({"id":#{id}}))["sse_events"]).should eq(expect)
+
+      pattern = Gori::Redact::Profile.new("sse-lines", patterns: ["data: one\n\n"])
+      detail, report = Gori::Redact::Wire.flow(store.get_flow(id).not_nil!, Gori::Redact::Matcher.new(pattern))
+      report.response.result.redacted?.should be_true
+      detail.event_times.should be_nil
       t_ms.call(Gori::CLI::Run.live_show_json_for_spec(store.get_flow(id).not_nil!)["sse_events"]).should eq(expect)
     ensure
+      Gori::Redact.salt = previous_salt
       store.close
       delete_db_files(path)
     end

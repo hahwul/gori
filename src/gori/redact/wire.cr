@@ -287,6 +287,8 @@ module Gori
           detail.h2_conn_id, detail.h2_stream_id,
           detail.request_body_truncated?, detail.response_body_truncated?,
           detail.error, detail.sni)
+        # Arrivals are indexed by event. A response replacement can change event boundaries.
+        clean.event_times = detail.event_times unless res.result.redacted? || res.result.withheld?
         {clean, Report.new(matcher.profile, req, res, matcher.pattern_errors)}
       end
     end

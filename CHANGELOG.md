@@ -44,7 +44,7 @@
 - Blind TCP tunnels let replies through after a peer shuts down writes and close both sides when the remaining direction stalls (#2092)
 - Stopping capture clears held HTTP/1.1 exchanges and WebSocket messages and closes their upstream connections, even during a tunnel drain or WebSocket closing handshake. Buffered HTTP/1.1 requests stay unsent (#2093, #2094)
 - Stopping capture closes both sides of an open HTTP/2 connection and clears its Intercept holds. History keeps buffered upload bytes when a held stream is cancelled or its connection closes, including a body-rule request that already finished and is still queued behind an earlier stream (#2095)
-- Live SSE captures show the last stored bytes in History as soon as the capture limit is reached, even mid-event. Previews copy only the requested response prefix (#1631)
+- Live SSE captures show the last stored bytes in History as soon as the capture limit is reached, even mid-event, and previews copy only the requested response prefix. Redaction preserves event arrival times when it leaves the response body intact (#1631)
 - Restoring saved Fuzz runs and saving runs from the temporary spool avoid repeatedly scanning earlier result rows (#897)
 - Closing a project during a Fuzz result save releases the temporary database and removes its files once the last read finishes (#1573)
 - Cleaning up large temporary Fuzz runs uses indexed batches and counts multibyte text toward each batch's byte budget (#897, #2109)
