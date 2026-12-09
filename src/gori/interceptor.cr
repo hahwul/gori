@@ -253,12 +253,14 @@ module Gori
         label(m, t, size: bytes.size)
       end
 
-      # The first line of `bytes`, in either line-ending spelling (the intercept editor's
-      # text is LF-joined, a CLI `--raw-file` usually CRLF). Decodes only that line: a held
-      # head may run to 256 KiB and its body further.
+      # The first line of `bytes`, in any line-ending spelling (CRLF, LF, or bare CR).
+      # Stopping at `\r` as well as `\n` keeps a CR-only edited response/request from
+      # promoting the following header (e.g. Set-Cookie / Authorization) into the label
+      # when the start line carries only a version or method token. Decodes only that line:
+      # a held head may run to 256 KiB and its body further.
       private def start_line(bytes : Bytes) : String
-        nl = bytes.index('\n'.ord.to_u8) || bytes.size
-        String.new(bytes[0, nl]).rstrip('\r')
+        stop = bytes.index { |b| b == '\n'.ord.to_u8 || b == '\r'.ord.to_u8 } || bytes.size
+        String.new(bytes[0, stop])
       end
     end
 

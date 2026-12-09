@@ -90,13 +90,13 @@ module Gori
       @[Tool("intercept_forward", gated: true, agent_action: true, permission: "intercept", feature: "intercept")]
       private def intercept_forward(h) : Result
         id = required_id(h, "item_id")
-        enqueue_intercept("forward", item_id: id)
+        enqueue_intercept("forward", item_id: id, held_flow_id: held_flow_id_before_send(id))
       end
 
       @[Tool("intercept_drop", gated: true, agent_action: true, permission: "intercept", feature: "intercept")]
       private def intercept_drop(h) : Result
         id = required_id(h, "item_id")
-        enqueue_intercept("drop", item_id: id)
+        enqueue_intercept("drop", item_id: id, held_flow_id: held_flow_id_before_send(id))
       end
 
       @[Tool("intercept_forward_edit", gated: true, agent_action: true, permission: "intercept", feature: "intercept")]
@@ -128,7 +128,8 @@ module Gori
         sync = !ws && bool_arg(h, "update_content_length", true)
         bytes = sync ? Fuzz::ContentLength.sync_edit(edited) : edited
         enqueue_intercept("forward_edit", item_id: id, bytes: bytes,
-          extra: {"content_length_synced" => JSON::Any.new(sync && bytes != edited)})
+          extra: {"content_length_synced" => JSON::Any.new(sync && bytes != edited)},
+          held_flow_id: row.try(&.flow_id))
       end
 
       # The replacement wire message.
@@ -307,7 +308,7 @@ module Gori
                  end
         # The injected receipt is size and direction ("TEXT 12B out on flow #N"), never the frame.
         note = ws_inject_ack_note(flow_id, outcome.status, detail)
-        with_event(result, note, flow_id)
+        with_event(result, note, live_flow_id(flow_id))
       end
 
       private def ws_inject_ack_note(flow_id : Int64, status : String, detail : String) : String
@@ -335,7 +336,7 @@ module Gori
                                 "check the flow's messages (get_flow) before retrying, it may still have gone out",
                              "NOT_CONFIRMED", retryable: false), "not confirmed"}
                          end
-        with_event(result, "flow #{flow_id} #{status}", flow_id)
+        with_event(result, "flow #{flow_id} #{status}", live_flow_id(flow_id))
       end
 
       # Send one command to the live capturing instance and wait for its ack
@@ -348,16 +349,26 @@ module Gori
       # itself the defect.
       private def enqueue_intercept(verb : String, *, item_id : Int64? = nil, bytes : Bytes? = nil,
                                     arg : String? = nil,
-                                    extra : Hash(String, JSON::Any)? = nil) : Result
+                                    extra : Hash(String, JSON::Any)? = nil,
+                                    held_flow_id : Int64? = nil) : Result
         outcome = store.send_intercept_command(verb, item_id: item_id, bytes: bytes, arg: arg)
-        # The hold's flow, when it is still in History. Toggle and filter name no item.
-        jump = item_id ? live_flow_id(held_row_for_edit(item_id).try(&.flow_id)) : nil
         if outcome.is_a?(Store::InterceptAck)
+          jump = outcome.status.in?("no_such_item", "stale") ? nil : live_flow_id(held_flow_id)
           return with_event(intercept_ack_result(outcome.status, outcome.detail, extra),
             intercept_feed_note(verb, item_id, arg, outcome.status, outcome.detail), jump)
         end
+        jump = outcome.not_live? ? nil : live_flow_id(held_flow_id)
         with_event(intercept_enqueue_failure(outcome),
           intercept_feed_note(verb, item_id, arg, intercept_failure_word(outcome), nil), jump)
+      end
+
+      # Read the hold's flow BEFORE the command runs: once the capturing TUI drains a
+      # forward/drop/edit, its same-tick snapshot republish deletes the row from
+      # `intercept_held`, so looking it up after `send_intercept_command` returns nil.
+      private def held_flow_id_before_send(item_id : Int64) : Int64?
+        bridge = store.intercept_bridge_state
+        return nil unless bridge && bridge.live?
+        store.intercept_held_item(bridge, item_id).try(&.flow_id)
       end
 
       private def intercept_enqueue_failure(outcome : Store::InterceptSendFailure) : Result
@@ -386,10 +397,10 @@ module Gori
                                       status : String, detail : String?) : String
         who = intercept_feed_who(verb, item_id, arg)
         return "#{who} #{status}" if verb == "set_filter" || detail.nil? || detail.empty?
-        # The ack label is one start line. A response edit with no LF makes that
-        # line the whole message (`Item#start_line`), CR and all, and collapsing
-        # those breaks would keep the cookie and the body. Stop at the first one.
-        label = detail.split(/[\r\n]/, 2).first? || ""
+        # The ack label is one start line. Scrub before splitting with PCRE2 so an
+        # invalid-UTF-8 byte on a captured/edited start line (P7) never raises after
+        # the message was already forwarded or dropped. Stop at the first line break.
+        label = detail.scrub.split(/[\r\n]/, 2).first?.try(&.strip) || ""
         return "#{who} #{status}" if label.empty?
         "#{who} #{status}: #{label}"
       end

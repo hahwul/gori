@@ -158,7 +158,8 @@ module Gori
       end
 
       private def note_line_break?(ch : Char) : Bool
-        ch == '\r' || ch == '\n' || ch == '\u{2028}' || ch == '\u{2029}'
+        ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f' ||
+          ch == '\u{0085}' || ch == '\u{2028}' || ch == '\u{2029}'
       end
 
       # The tools/list schemas for the note tools, kept beside the handlers that
