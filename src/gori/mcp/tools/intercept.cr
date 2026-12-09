@@ -104,7 +104,8 @@ module Gori
         id = required_id(h, "item_id")
         row = held_row_for_edit(id)
         edited = intercept_edit_bytes(h, row)
-        return edited if edited.is_a?(Result)
+        # The item is known. The replacement bytes are not a feed sentence.
+        return with_event(edited, "item #{id}", live_flow_id(row.try(&.flow_id))) if edited.is_a?(Result)
         # Bytes are LITERAL — no Env.expand_wire, so a remote agent's $SECRET references are
         # never expanded into forwarded traffic; and no smuggling guard, because byte-exact
         # forwarding of arbitrary edits is the whole point of an intercept editor in a security
@@ -210,7 +211,7 @@ module Gori
         # filter`), never in `Interceptor#set_filter`: the TUI bar applies the condition on every
         # keystroke, so a refusal there would reject conditions mid-word.
         if bad = Gori::InterceptFilter.refusal(q)
-          return err(bad, "INVALID_ARGUMENT", field: "query")
+          return with_event(err(bad, "INVALID_ARGUMENT", field: "query"), q.empty? ? "filter cleared" : "filter #{q}")
         end
         bridge = store.intercept_bridge_state
         dir = bridge.try { |b| Interceptor::Direction.from_arg?(b.direction) }
@@ -232,7 +233,8 @@ module Gori
           return err("missing required 'direction' (#{INTERCEPT_DIRECTIONS.join(" | ")})", "INVALID_ARGUMENT", field: "direction")
         end
         unless dir = Interceptor::Direction.from_arg?(raw)
-          return err("invalid 'direction' #{raw.inspect} (expected #{INTERCEPT_DIRECTIONS.join(" | ")})", "INVALID_ARGUMENT", field: "direction")
+          return with_event(err("invalid 'direction' #{raw.inspect} (expected #{INTERCEPT_DIRECTIONS.join(" | ")})", "INVALID_ARGUMENT", field: "direction"),
+            "direction #{raw}")
         end
         filter = store.intercept_bridge_state.try(&.filter) || ""
         enqueue_intercept("set_direction", arg: dir.arg, extra: direction_note_extra(filter, dir))
@@ -248,26 +250,27 @@ module Gori
         flow_id = required_id(h, "flow_id")
         direction = str(h, "direction").try(&.strip).presence || "out"
         unless direction.in?("out", "in")
-          return err("invalid 'direction' #{direction.inspect} (expected out | in)", "INVALID_ARGUMENT", field: "direction")
+          return with_event(err("invalid 'direction' #{direction.inspect} (expected out | in)", "INVALID_ARGUMENT", field: "direction"),
+            "flow #{flow_id}")
         end
         kind = str(h, "opcode").try(&.strip.downcase).presence || "text"
         opcode = Proxy::WS::Live::OPCODES[kind]?
         unless opcode
-          return err("invalid 'opcode' #{kind.inspect} (expected #{Proxy::WS::Live::OPCODES.keys.join(" | ")})",
-            "INVALID_ARGUMENT", field: "opcode")
+          return with_event(err("invalid 'opcode' #{kind.inspect} (expected #{Proxy::WS::Live::OPCODES.keys.join(" | ")})",
+            "INVALID_ARGUMENT", field: "opcode"), "flow #{flow_id}")
         end
         payload = ws_inject_payload(h)
-        return payload if payload.is_a?(Result)
+        return with_event(payload, "flow #{flow_id}") if payload.is_a?(Result)
         flow = store.get_flow(flow_id)
-        return not_found("flow #{flow_id} not found") unless flow
+        return with_event(not_found("flow #{flow_id} not found"), "flow #{flow_id}") unless flow
         if refusal = Proxy::WS::Live.flow_refusal(String.new(flow.request_head))
-          return err(refusal, "INVALID_ARGUMENT", field: "flow_id")
+          return with_event(err(refusal, "INVALID_ARGUMENT", field: "flow_id"), "flow #{flow_id}", flow_id)
         end
         row = flow.row
         ob = outbound(bool_arg(h, "allow_unscoped", false))
         sc = ob.check_request(row.scheme, row.host, row.target, row.port)
-        return scope_blocked(sc, field: "flow_id", passes_exclude: ob.send_passes_exclude?) if sc.blocked?
-        ws_inject_result(store.send_ws_inject(flow_id, direction, opcode, payload), row.host)
+        return with_event(scope_blocked(sc, field: "flow_id", passes_exclude: ob.send_passes_exclude?), "flow #{flow_id}", flow_id) if sc.blocked?
+        ws_inject_result(store.send_ws_inject(flow_id, direction, opcode, payload), row.host, flow_id)
       end
 
       # Exactly one of `payload` (literal text, no token expansion) or `payload_base64`
@@ -284,35 +287,55 @@ module Gori
         end
       end
 
-      private def ws_inject_result(outcome : Store::InterceptAck | Store::InterceptSendFailure, host : String) : Result
-        if outcome.is_a?(Store::InterceptAck)
-          detail = outcome.detail || ""
-          case outcome.status
-          when "injected"
-            return Result.new({status: "injected", detail: detail}.to_json)
-          when "refused"
-            return sandbox_blocked(detail, host, "flow_id") if detail == Outbound::SANDBOX_ERROR
-            return budget_refused(detail) if Outbound.budget_refusal?(detail)
-            return err(detail, "REFUSED", field: "flow_id")
-          when "stale"
-            return err(detail, "SESSION_CHANGED")
-          else
-            return err("ws_inject #{outcome.status}: #{detail}", "INTERNAL")
-          end
-        end
-        case outcome
-        in .not_live?
-          busy("no live capturing gori instance holds this socket — injection needs the project's TUI " \
-               "capturing (a headless capture cannot inject)")
-        in .not_enqueued?
-          busy("could not enqueue the inject (store write dropped); retry")
-        in .not_confirmed?
-          # Not retryable: a write that started before the deadline may still land, so a blind
-          # retry can inject twice (`Live::EXPIRED` keeps one that had not started from going out).
-          err("inject not confirmed within #{Store.ws_inject_ack_budget_ms}ms — the capturing instance may be busy; " \
-              "check the flow's messages (get_flow) before retrying, it may still have gone out",
-            "NOT_CONFIRMED", retryable: false)
-        end
+      private def ws_inject_result(outcome : Store::InterceptAck | Store::InterceptSendFailure,
+                                   host : String, flow_id : Int64) : Result
+        return ws_inject_ack(outcome, host, flow_id) if outcome.is_a?(Store::InterceptAck)
+        ws_inject_unconfirmed(outcome, flow_id)
+      end
+
+      private def ws_inject_ack(outcome : Store::InterceptAck, host : String, flow_id : Int64) : Result
+        detail = outcome.detail || ""
+        result = case outcome.status
+                 when "injected"
+                   Result.new({status: "injected", detail: detail}.to_json)
+                 when "refused"
+                   ws_inject_refused(detail, host)
+                 when "stale"
+                   err(detail, "SESSION_CHANGED")
+                 else
+                   err("ws_inject #{outcome.status}: #{detail}", "INTERNAL")
+                 end
+        # The injected receipt is size and direction ("TEXT 12B out on flow #N"), never the frame.
+        note = ws_inject_ack_note(flow_id, outcome.status, detail)
+        with_event(result, note, flow_id)
+      end
+
+      private def ws_inject_ack_note(flow_id : Int64, status : String, detail : String) : String
+        return "flow #{flow_id} injected #{detail}" if status == "injected" && !detail.empty?
+        "flow #{flow_id} #{status}"
+      end
+
+      private def ws_inject_refused(detail : String, host : String) : Result
+        return sandbox_blocked(detail, host, "flow_id") if detail == Outbound::SANDBOX_ERROR
+        return budget_refused(detail) if Outbound.budget_refusal?(detail)
+        err(detail, "REFUSED", field: "flow_id")
+      end
+
+      private def ws_inject_unconfirmed(outcome : Store::InterceptSendFailure, flow_id : Int64) : Result
+        result, status = case outcome
+                         in .not_live?
+                           {busy("no live capturing gori instance holds this socket — injection needs the project's TUI " \
+                                 "capturing (a headless capture cannot inject)"), "not live"}
+                         in .not_enqueued?
+                           {busy("could not enqueue the inject (store write dropped); retry"), "not enqueued"}
+                         in .not_confirmed?
+                           # Not retryable: a write that started before the deadline may still land, so a blind
+                           # retry can inject twice (`Live::EXPIRED` keeps one that had not started from going out).
+                           {err("inject not confirmed within #{Store.ws_inject_ack_budget_ms}ms — the capturing instance may be busy; " \
+                                "check the flow's messages (get_flow) before retrying, it may still have gone out",
+                             "NOT_CONFIRMED", retryable: false), "not confirmed"}
+                         end
+        with_event(result, "flow #{flow_id} #{status}", flow_id)
       end
 
       # Send one command to the live capturing instance and wait for its ack
@@ -327,7 +350,17 @@ module Gori
                                     arg : String? = nil,
                                     extra : Hash(String, JSON::Any)? = nil) : Result
         outcome = store.send_intercept_command(verb, item_id: item_id, bytes: bytes, arg: arg)
-        return intercept_ack_result(outcome.status, outcome.detail, extra) if outcome.is_a?(Store::InterceptAck)
+        # The hold's flow, when it is still in History. Toggle and filter name no item.
+        jump = item_id ? live_flow_id(held_row_for_edit(item_id).try(&.flow_id)) : nil
+        if outcome.is_a?(Store::InterceptAck)
+          return with_event(intercept_ack_result(outcome.status, outcome.detail, extra),
+            intercept_feed_note(verb, item_id, arg, outcome.status, outcome.detail), jump)
+        end
+        with_event(intercept_enqueue_failure(outcome),
+          intercept_feed_note(verb, item_id, arg, intercept_failure_word(outcome), nil), jump)
+      end
+
+      private def intercept_enqueue_failure(outcome : Store::InterceptSendFailure) : Result
         case outcome
         in .not_live?
           busy("no live capturing gori instance is draining intercept commands (open the project's TUI with intercept on)")
@@ -337,6 +370,44 @@ module Gori
           err("intercept command not confirmed within #{Store.intercept_ack_budget_ms}ms — the capturing instance may be busy; retry",
             "NOT_CONFIRMED", retryable: true)
         end
+      end
+
+      private def intercept_failure_word(outcome : Store::InterceptSendFailure) : String
+        case outcome
+        in .not_live?      then "not live"
+        in .not_enqueued?  then "not enqueued"
+        in .not_confirmed? then "not confirmed"
+        end
+      end
+
+      # Item id and the ack's short label (method, host, path, a hold count). The filter
+      # query is already in the first half. Held bytes never are.
+      private def intercept_feed_note(verb : String, item_id : Int64?, arg : String?,
+                                      status : String, detail : String?) : String
+        who = intercept_feed_who(verb, item_id, arg)
+        return "#{who} #{status}" if verb == "set_filter" || detail.nil? || detail.empty?
+        "#{who} #{status}: #{detail}"
+      end
+
+      private def intercept_feed_who(verb : String, item_id : Int64?, arg : String?) : String
+        case verb
+        when "forward", "drop", "forward_edit"
+          "item #{item_id}"
+        when "toggle"
+          "intercept #{arg == "true" ? "on" : "off"}"
+        when "set_filter"
+          arg.nil? || arg.empty? ? "filter cleared" : "filter #{arg}"
+        when "set_direction"
+          "direction #{arg}"
+        else
+          verb
+        end
+      end
+
+      # Enter opens this flow only while History still has it.
+      private def live_flow_id(flow_id : Int64?) : Int64?
+        return nil unless flow_id
+        store.flow_row(flow_id) ? flow_id : nil
       end
 
       private def intercept_ack_result(status : String, detail : String?,

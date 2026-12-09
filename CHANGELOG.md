@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Agent actions on issues, notes, repeater sessions, intercept, and frozen evidence name the object in the activity feed, and a row that names a flow still in History opens that flow.
 - Activity search finds the client name recorded on an event, the same name the detail band shows.
 - `gori mcp --use-active-project` takes precedence over inherited project selectors. Selecting a registered database by its path or the active TUI marker retains its workspace in `project_info` (#2072)
 - MCP parse errors use the top-level request ID when it can be recovered, including when it follows the method or contains JSON escapes (#2069)

@@ -21,19 +21,19 @@ module Gori
       @[Tool("freeze_evidence", gated: true, agent_action: true, permission: "write", open_world: false, destructive: false, feature: "evidence")]
       private def freeze_evidence(h) : Result
         issue_id = required_id(h, "issue_id")
-        return not_found("no issue with id #{issue_id}") unless store.get_issue(issue_id)
+        return with_event(not_found("no issue with id #{issue_id}"), "issue #{issue_id}") unless store.get_issue(issue_id)
         kind_s = str(h, "ref_kind").try(&.strip.downcase).presence
-        return err("missing required 'ref_kind' (flow|repeater)", "INVALID_ARGUMENT", field: "ref_kind") unless kind_s
+        return with_event(err("missing required 'ref_kind' (flow|repeater)", "INVALID_ARGUMENT", field: "ref_kind"), "issue #{issue_id}") unless kind_s
         kind = Store::LinkRefKind.parse(kind_s)
         unless kind && Evidence.freezable?(kind)
-          return err("invalid ref_kind '#{kind_s}' (flow|repeater — a fuzz or miner session has no single exchange to freeze)",
-            "INVALID_ARGUMENT", field: "ref_kind")
+          return with_event(err("invalid ref_kind '#{kind_s}' (flow|repeater — a fuzz or miner session has no single exchange to freeze)",
+            "INVALID_ARGUMENT", field: "ref_kind"), "issue #{issue_id}")
         end
         ref_id = required_id(h, "ref_id")
         link = bool_arg(h, "link", true)
 
         snap = Evidence.snapshot_for(store, kind, ref_id)
-        return not_found(snap) if snap.is_a?(String)
+        return with_event(not_found(snap), "issue #{issue_id} #{kind_s} #{ref_id}") if snap.is_a?(String)
         # The one pairing that breaks this tool's own promise, refused by name (#1038). An
         # agent has no tab to look at, so the TUI's "ask and let the operator decide" has no
         # counterpart here — `allow_drift:true` is the deliberate override. CONFIRM_REQUIRED,
@@ -41,20 +41,23 @@ module Gori
         # `delete_flows`, a large retest), because nothing in the CALL is wrong: the project
         # is in a state this write would misrepresent, and the field named is the way past it.
         if drift = Evidence.drift_refusal(snap, bool_arg(h, "allow_drift", false), "allow_drift:true")
-          return err(drift, "CONFIRM_REQUIRED", field: "allow_drift")
+          return with_event(err(drift, "CONFIRM_REQUIRED", field: "allow_drift"), "issue #{issue_id} #{kind_s} #{ref_id}")
         end
 
         id, status = store.freeze_evidence(issue_id, snap, link: link)
         case status
-        in .issue_gone? then return not_found("issue #{issue_id} was deleted before the copy was written")
+        in .issue_gone? then return with_event(not_found("issue #{issue_id} was deleted before the copy was written"), "issue #{issue_id}")
         in .quota?
-          return err("evidence quota reached (#{store.evidence_bytes} of #{Evidence::QUOTA_BYTES} bytes used) — delete a frozen copy first",
-            "QUOTA_EXCEEDED")
-        in .busy?            then return busy("nothing frozen (store busy or unwritable)")
+          return with_event(err("evidence quota reached (#{store.evidence_bytes} of #{Evidence::QUOTA_BYTES} bytes used) — delete a frozen copy first",
+            "QUOTA_EXCEEDED"), "issue #{issue_id}")
+        in .busy?            then return with_event(busy("nothing frozen (store busy or unwritable)"), "issue #{issue_id}")
         in .ok?, .duplicate? then nil
         end
         meta = store.get_evidence_meta(id)
-        Result.new(JSON.build do |j|
+        # A flow ref is the History row Enter opens. The frozen bytes stay in the copy,
+        # never in this sentence.
+        frozen = status.duplicate? ? "already frozen" : nil
+        with_event(Result.new(JSON.build do |j|
           j.object do
             j.field "frozen", true
             # Said, as `link_evidence` says `already_linked`: the issue already held these exact
@@ -70,7 +73,7 @@ module Gori
               j.field "id", id
             end
           end
-        end)
+        end), evidence_feed(id, [issue_id], frozen), evidence_flow_jump(kind, ref_id))
       end
 
       # `issue_id` is OPTIONAL: without it this is the project-wide archive the TUI's
@@ -131,9 +134,10 @@ module Gori
       private def delete_evidence(h) : Result
         id = required_id(h, "id")
         meta = store.get_evidence_meta(id)
-        return not_found("no frozen evidence with id #{id}") unless meta
-        return busy("frozen evidence NOT deleted (store busy or unwritable); it is unchanged") unless store.delete_evidence(id)
-        Result.new({"deleted" => true, "id" => id, "issue_ids" => meta.issue_ids}.to_json)
+        return with_event(not_found("no frozen evidence with id #{id}"), "evidence #{id}") unless meta
+        note = evidence_feed(id, meta.issue_ids)
+        return with_event(busy("frozen evidence NOT deleted (store busy or unwritable); it is unchanged"), note) unless store.delete_evidence(id)
+        with_event(Result.new({"deleted" => true, "id" => id, "issue_ids" => meta.issue_ids}.to_json), note)
       end
 
       @[Tool("link_evidence", gated: true, agent_action: true, permission: "write", open_world: false, destructive: false, feature: "evidence")]
@@ -141,12 +145,13 @@ module Gori
         id = required_id(h, "id")
         issue_id = required_id(h, "issue_id")
         meta = store.get_evidence_meta(id)
-        return not_found("no frozen evidence with id #{id}") unless meta
-        return not_found("no issue with id #{issue_id}") unless store.get_issue(issue_id)
+        return with_event(not_found("no frozen evidence with id #{id}"), "evidence #{id}") unless meta
+        note = evidence_feed(id, [issue_id])
+        return with_event(not_found("no issue with id #{issue_id}"), note) unless store.get_issue(issue_id)
         # Said, as `gori run evidence link` says it, so a no-op reads apart from a new link.
         already = meta.issue_ids.includes?(issue_id)
-        return busy("evidence link NOT written (store busy or either row disappeared)") unless store.link_evidence(id, issue_id)
-        Result.new({"linked" => true, "id" => id, "issue_id" => issue_id, "already_linked" => already}.to_json)
+        return with_event(busy("evidence link NOT written (store busy or either row disappeared)"), note) unless store.link_evidence(id, issue_id)
+        with_event(Result.new({"linked" => true, "id" => id, "issue_id" => issue_id, "already_linked" => already}.to_json), note)
       end
 
       @[Tool("unlink_evidence", gated: true, agent_action: true, permission: "write", open_world: false, feature: "evidence")]
@@ -154,11 +159,26 @@ module Gori
         id = required_id(h, "id")
         issue_id = required_id(h, "issue_id")
         meta = store.get_evidence_meta(id)
-        return not_found("no frozen evidence with id #{id}") unless meta
-        return not_found("evidence #{id} is not linked to issue #{issue_id}") unless meta.issue_ids.includes?(issue_id)
-        return busy("evidence link NOT removed (store busy or link disappeared)") unless store.unlink_evidence(id, issue_id)
-        Result.new({"unlinked" => true, "id" => id, "issue_id" => issue_id,
-                    "orphaned" => store.get_evidence_meta(id).try(&.orphaned?) || false}.to_json)
+        return with_event(not_found("no frozen evidence with id #{id}"), "evidence #{id}") unless meta
+        note = evidence_feed(id, [issue_id])
+        return with_event(not_found("evidence #{id} is not linked to issue #{issue_id}"), note) unless meta.issue_ids.includes?(issue_id)
+        return with_event(busy("evidence link NOT removed (store busy or link disappeared)"), note) unless store.unlink_evidence(id, issue_id)
+        with_event(Result.new({"unlinked" => true, "id" => id, "issue_id" => issue_id,
+                               "orphaned" => store.get_evidence_meta(id).try(&.orphaned?) || false}.to_json), note)
+      end
+
+      # Enter opens a flow ref only while History still has that row.
+      private def evidence_flow_jump(kind : Store::LinkRefKind?, ref_id : Int64) : Int64?
+        return nil unless kind.try(&.flow?)
+        store.flow_row(ref_id) ? ref_id : nil
+      end
+
+      # "evidence 4 on issue 2" or, when the copy was the one this issue already held,
+      # "evidence 4 on issue 2 already frozen". No bytes.
+      private def evidence_feed(id : Int64, issue_ids : Array(Int64), extra : String? = nil) : String
+        issues = feed_ids(issue_ids)
+        head = issues.empty? ? "evidence #{id}" : "evidence #{id} on #{issue_ids.size == 1 ? "issue" : "issues"} #{issues}"
+        extra ? "#{head} #{extra}" : head
       end
 
       private def list_evidence_tools(j : JSON::Builder) : Nil

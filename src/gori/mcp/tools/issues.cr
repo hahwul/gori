@@ -216,18 +216,19 @@ module Gori
         return busy("failed to persist issue (store busy or unwritable)") if id == 0
         if repeater_id && !link_issue_repeater(id, repeater_id)
           # The issue IS stored, so the answer names it: a retry of the create would file a
-          # duplicate.
-          return busy("issue #{id} created but its repeater link NOT written (store busy or unwritable); " \
-                      "retry with update_issue(id: #{id}, repeater_id: #{repeater_id})")
+          # duplicate. The feed names it too — the reply's paragraph does not reach the row.
+          return with_event(busy("issue #{id} created but its repeater link NOT written (store busy or unwritable); " \
+                                 "retry with update_issue(id: #{id}, repeater_id: #{repeater_id})"),
+            issue_feed(id, masked_title, "repeater link not written"), flow_id)
         end
-        Result.new(JSON.build do |j|
+        with_event(Result.new(JSON.build do |j|
           j.object do
             j.field "id", id
             j.field "flow_id", flow_id if flow_id
             j.field "repeater_id", repeater_id if repeater_id
             j.field "copies_frozen", 0
           end
-        end)
+        end), issue_feed(id, masked_title), flow_id)
       end
 
       # Link the issue to the repeater; false only when no such link exists afterwards
@@ -241,32 +242,34 @@ module Gori
       @[Tool("update_issue", gated: true, agent_action: true, permission: "write", open_world: false, feature: "issues")]
       private def update_issue(h) : Result
         id = required_id(h, "id")
-        return not_found("no issue with id #{id}") unless store.get_issue(id)
+        issue = store.get_issue(id)
+        return with_event(not_found("no issue with id #{id}"), "issue #{id}") unless issue
         # A blank severity/status means "leave unchanged"; only a present,
         # non-blank, unrecognised value is an error.
         sev_s = str(h, "severity")
         if err = bad_severity(sev_s)
-          return err
+          return with_event(err, issue_feed(id, issue.title))
         end
         stat_s = str(h, "status")
         if err = bad_status(stat_s)
-          return err
+          return with_event(err, issue_feed(id, issue.title))
         end
 
         cvss, clear_cvss = cvss_arg(h)
         if err = bad_cvss(cvss)
-          return err
+          return with_event(err, issue_feed(id, issue.title))
         end
 
         title = str(h, "title").try { |t| Env.mask_secrets(t) }
-        return Result.new("title must not be empty", is_error: true) if title && title.strip.empty?
+        return with_event(Result.new("title must not be empty", is_error: true), issue_feed(id, issue.title)) if title && title.strip.empty?
         notes = str(h, "notes").try { |n| Env.mask_secrets(n) }
         severity = severity_from(sev_s) || (cvss ? Gori::Cvss.severity_for(cvss) : nil)
         status = status_from(stat_s)
         repeater_id = int(h, "repeater_id")
-        return Result.new(id_error(h, "repeater_id"), is_error: true) if repeater_id.nil? && present?(h, "repeater_id")
+        feed = issue_feed(id, title || issue.title)
+        return with_event(Result.new(id_error(h, "repeater_id"), is_error: true), feed) if repeater_id.nil? && present?(h, "repeater_id")
         if repeater_id && !store.get_repeater(repeater_id)
-          return not_found("no repeater with id #{repeater_id}")
+          return with_event(not_found("no repeater with id #{repeater_id}"), feed)
         end
         # `host` / `flow_id` (#1686), read like `cvss`: null (or an empty host) clears it. A new
         # seed flow is checked as create_issue checks it.
@@ -274,9 +277,9 @@ module Gori
         host = host.try { |hst| Env.mask_secrets(hst) }
         flow_id = int(h, "flow_id")
         clear_flow = h["flow_id"]?.try(&.raw.nil?) || false
-        return Result.new("invalid 'flow_id' (expected an integer)", is_error: true) if flow_id.nil? && present?(h, "flow_id")
+        return with_event(Result.new("invalid 'flow_id' (expected an integer)", is_error: true), feed) if flow_id.nil? && present?(h, "flow_id")
         if flow_id && !store.flow_row(flow_id)
-          return not_found("no flow with id #{flow_id}")
+          return with_event(not_found("no flow with id #{flow_id}"), feed)
         end
 
         # Don't claim updated:true on a no-op. With no resolvable field the store
@@ -285,23 +288,26 @@ module Gori
         fields = !(title.nil? && severity.nil? && notes.nil? && status.nil? && cvss.nil? && !clear_cvss &&
                    host.nil? && !clear_host && flow_id.nil? && !clear_flow)
         if !fields && repeater_id.nil?
-          return nothing_to_change_refusal("update_issue") || err("nothing to change — this call sets no field", "INVALID_ARGUMENT")
+          return with_event(nothing_to_change_refusal("update_issue") || err("nothing to change — this call sets no field", "INVALID_ARGUMENT"), feed)
         end
 
         if fields
-          return busy("issue NOT updated (store busy or unwritable); it is unchanged") unless store.update_issue(id, title: title, severity: severity, notes: notes, status: status, cvss: cvss, clear_cvss: clear_cvss,
-                                                                                                host: host, clear_host: clear_host, flow_id: flow_id, clear_flow: clear_flow)
+          return with_event(busy("issue NOT updated (store busy or unwritable); it is unchanged"), feed) unless store.update_issue(id, title: title, severity: severity, notes: notes, status: status, cvss: cvss, clear_cvss: clear_cvss,
+                                                                                                                  host: host, clear_host: clear_host, flow_id: flow_id, clear_flow: clear_flow)
         end
         if repeater_id && !link_issue_repeater(id, repeater_id)
-          return busy("repeater link NOT written (store busy or unwritable); try again")
+          return with_event(busy("repeater link NOT written (store busy or unwritable); try again"),
+            issue_feed(id, title || issue.title, "repeater link not written"), fields ? flow_id : nil)
         end
-        Result.new(JSON.build do |j|
+        # Jump only when THIS call pointed the issue at a flow that is still in History.
+        # A rename of an issue that already had one does not.
+        with_event(Result.new(JSON.build do |j|
           j.object do
             j.field "id", id
             j.field "updated", true
             j.field "repeater_id", repeater_id if repeater_id
           end
-        end)
+        end), feed, flow_id)
       end
 
       # Remove an issue outright (the TUI Issues tab's delete). Distinct from status
@@ -310,9 +316,21 @@ module Gori
       @[Tool("delete_issue", gated: true, agent_action: true, permission: "write", open_world: false, feature: "issues")]
       private def delete_issue(h) : Result
         id = required_id(h, "id")
-        return not_found("no issue with id #{id}") unless store.get_issue(id)
-        return busy("issue NOT deleted (store busy or unwritable); it is unchanged") unless store.delete_issue(id)
-        Result.new({id: id, deleted: true}.to_json)
+        issue = store.get_issue(id)
+        return with_event(not_found("no issue with id #{id}"), "issue #{id}") unless issue
+        # No jump: the issue is what the call removed, and Enter would open a flow the
+        # row no longer claims.
+        note = issue_feed(id, issue.title)
+        return with_event(busy("issue NOT deleted (store busy or unwritable); it is unchanged"), note) unless store.delete_issue(id)
+        with_event(Result.new({id: id, deleted: true}.to_json), note)
+      end
+
+      # Id first, then a short failure, then the title, so a cap keeps the part that says
+      # which issue and what did not land. The notes body is not a feed sentence.
+      private def issue_feed(id : Int64, title : String?, extra : String? = nil) : String
+        head = extra ? "issue #{id}; #{extra}" : "issue #{id}"
+        label = title.try(&.strip.presence)
+        label ? "#{head} #{label}" : head
       end
 
       # The tools/list schemas for the issue tools, kept beside the handlers that
