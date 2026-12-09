@@ -148,6 +148,28 @@ describe "get_response_body_chunk completeness" do
     end
   end
 
+  it "keeps representation decoded and complete false when an outer layer decoded before an unsupported inner coding" do
+    with_store do |store|
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "acme.test", port: 443,
+        method: "GET", target: "/layered", http_version: "HTTP/1.1",
+        head: "GET /layered HTTP/1.1\r\nHost: acme.test\r\n\r\n".to_slice,
+        source: Gori::FlowSource::Kind::Proxy))
+      store.update_response(Gori::Store::CapturedResponse.new(
+        flow_id: id, status: 200,
+        head: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Encoding: compress\r\n\r\n".to_slice,
+        body: "a\r\nhello".to_slice, body_truncated: false))
+
+      page = chunk(tools_for(store), %({"flow_id":#{id},"offset":0,"limit":64}))
+      page["representation"].as_s.should eq("decoded")
+      page["text"].as_s.should eq("hello")
+      page["decode_note"].as_s.should contain("de-chunked (stream truncated)")
+      page["decode_note"].as_s.should contain("compressed: compress")
+      page["complete"].as_bool.should be_false
+      page["decode_truncated"].as_bool.should be_true
+    end
+  end
+
   it "does not claim a cut on a repeater response" do
     with_store do |store|
       rid = store.insert_repeater("https://acme.test", "GET / HTTP/1.1\r\nHost: acme.test\r\n\r\n".to_slice,

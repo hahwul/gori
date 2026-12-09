@@ -302,8 +302,18 @@ describe Gori::Proxy::Codec::ContentDecode do
     # A non-nil slice from a failed coding is the captured entity, not a document.
     plain = "hello".to_slice
     Gori::Proxy::Codec::ContentDecode.applied?(plain, "compressed: compress — decode unsupported").should be_false
+    Gori::Proxy::Codec::ContentDecode.applied?(plain, "de-chunked · compressed: compress — decode unsupported").should be_true
     Gori::Proxy::Codec::ContentDecode.applied?(plain, "decoded: gzip (stream truncated)").should be_true
     Gori::Proxy::Codec::ContentDecode.applied?(nil, nil).should be_false
+  end
+
+  it "decodes a valid empty RFC 1950 zlib stream cleanly" do
+    empty_zlib = IO::Memory.new
+    Compress::Zlib::Writer.open(empty_zlib) { }
+    decoded, note, clean = decode_full(head("HTTP/1.1 200 OK", "Content-Encoding: deflate"), empty_zlib.to_slice)
+    decoded.should eq(Bytes.empty)
+    note.should eq("decoded: deflate")
+    clean.should be_true
   end
 
   # The truncated-body case is the one a capture cap produces every day, and it was silently
