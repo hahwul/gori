@@ -60,7 +60,7 @@
 - Project archive export preserves the requested filename and refuses duplicate output options. Import can report success after the validated source archive is moved (#2067)
 - `gori run` returns JSON errors for unrecognized command names, shared option and positional argument errors, and invalid Decoder arguments. Argument errors honor the last output format option (#2063, #2064)
 - Dialogs hidden by a resize ignore shortcuts and mouse-wheel input that would act on unseen rows. Escape can still close them (#2056, #2058, #2100)
-- A keyboard action ends an in-progress mouse drag so it cannot change the selection or copy text from the previous pane (#2104)
+- Key presses and window resizes end mouse drags and pending double-clicks. Clicking while a text prompt is hidden preserves its draft (#2104, #2126)
 - Project keeps inline drafts when the current sub-tab is selected again and asks before discarding them on exit (#2112)
 - Clicking the active Project Activity tab closes the text filter and restores the full activity feed (#2130)
 - Find and replace explains blocked replacements and shows the current Undo key. Ctrl+Z works in READ for Notes, Decoder, JWT, and Cookie (#2060)
