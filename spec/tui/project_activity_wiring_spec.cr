@@ -1,5 +1,5 @@
 require "../spec_helper"
-require "../support/fake_host"
+require "../support/tui_contract"
 require "file_utils"
 
 # The CONTROLLER wiring for the ACTIVITY pane (#864) — which key reaches which reload.
@@ -58,6 +58,26 @@ describe "ACTIVITY pane controller wiring" do
       ctl.handle_body_key(esc).should be_true
       ctl.view.activity_filtered?.should be_false
       # THE assertion: the rows came back, which only a reload can do.
+      ctl.view.activity_rows.size.should eq(3)
+    end
+  end
+
+  it "re-queries when clicking the active Activity chip closes the text filter" do
+    with_activity do |ctl, store|
+      seed(store)
+      ctl.activity_find
+      "extract".each_char { |char| ctl.handle_activity_query_key(TuiContract.plain(char)) }
+      ctl.activity_querying?.should be_true
+      ctl.view.activity_rows.size.should eq(1)
+
+      rect = TuiContract::AREA
+      frame = TuiContract.render(ctl)
+      chip_y = (0...rect.h).find! { |y| frame.row(y).includes?("Activity") }
+      chip_x = frame.row(chip_y).index!("Activity") + 1
+      ctl.handle_click(rect, chip_x, chip_y).should be_true
+
+      ctl.activity_querying?.should be_false
+      ctl.view.activity_filtered?.should be_false
       ctl.view.activity_rows.size.should eq(3)
     end
   end
