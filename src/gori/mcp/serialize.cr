@@ -981,28 +981,29 @@ module Gori
           # said a cut happened and nothing said how big — the difference between paging the
           # rest (there is none) and re-sending under a larger cap. `FlowDetail` already
           # recovers the wire size by subtracting the head from the row total.
-          emit_body(j, "request_body", "client", detail.request_head, detail.request_body,
+          req_trailers = emit_body(j, "request_body", "client", detail.request_head, detail.request_body,
             detail.request_body_truncated?, body_cap, body_omit, include_sensitive,
             source_size: detail.request_body_truncated? ? detail.request_wire_body_size : nil,
             more: body_more.try(&.[0]))
           emit_interims(j, interims, include_sensitive) if interims
           j.field "response_head", redact_head_opt(head_text(detail.response_head), include_sensitive)
           emit_head_base64(j, "response_head", detail.response_head, include_sensitive)
-          # Originals and interims are heads this object redacts with the same rule, wherever
-          # they are emitted. The flag names every one of them (#2106).
+          emit_redaction_note(j, redaction)
+          resp_trailers = emit_body(j, "response_body", "target", detail.response_head, detail.response_body,
+            detail.response_body_truncated?, body_cap, body_omit, include_sensitive,
+            source_size: detail.response_body_truncated? ? detail.response_wire_body_size : nil,
+            more: body_more.try(&.[1]))
+          orig_trailers = emit_originals(j, originals, body_cap, body_omit, include_sensitive)
+          # Originals, interims, and chunked trailers are header fields this object redacts with
+          # the same rule wherever they are emitted. The flag names every one of them (#2106).
           header_heads = [] of Bytes?
           header_heads << detail.request_head << detail.response_head
           originals.each { |_, head, _| header_heads << head }
           if interim = interims
             interim.heads.each { |h| header_heads << h.head }
           end
-          emit_sensitive_headers(j, header_bytes_redacted?(include_sensitive, header_heads))
-          emit_redaction_note(j, redaction)
-          emit_body(j, "response_body", "target", detail.response_head, detail.response_body,
-            detail.response_body_truncated?, body_cap, body_omit, include_sensitive,
-            source_size: detail.response_body_truncated? ? detail.response_wire_body_size : nil,
-            more: body_more.try(&.[1]))
-          emit_originals(j, originals, body_cap, body_omit, include_sensitive)
+          emit_sensitive_headers(j,
+            header_bytes_redacted?(include_sensitive, header_heads) || req_trailers || resp_trailers || orig_trailers)
           emit_sse_events(j, detail)
           emit_ws_messages(j, ws_msgs, ws_total || ws_msgs.size, ws_socket_total)
           emit_grpc_messages(j, "request_grpc_messages", detail.request_head, detail.request_head,
@@ -1021,14 +1022,16 @@ module Gori
       # `request_original_head` / `response_original_body` …, present only for a side a rule or an
       # Intercept edit changed, under the same header redaction as the stored heads above.
       def self.emit_originals(j : JSON::Builder, originals : Array(Original), body_cap : Int32,
-                              body_omit : Bool, include_sensitive : Bool) : Nil
+                              body_omit : Bool, include_sensitive : Bool) : Bool
+        trailers_redacted = false
         originals.each do |side, head, body|
           j.field "#{side}_original_head", redact_head_opt(head_text(head), include_sensitive)
           emit_head_base64(j, "#{side}_original_head", head, include_sensitive)
           next unless body
-          emit_body(j, "#{side}_original_body", side == "request" ? "client" : "target", head, body,
+          trailers_redacted ||= emit_body(j, "#{side}_original_body", side == "request" ? "client" : "target", head, body,
             false, body_cap, body_omit, include_sensitive)
         end
+        trailers_redacted
       end
 
       # The interim 1xx responses the origin sent before `response_head` (`Store::Interims`),
@@ -1451,16 +1454,17 @@ module Gori
           j.object do
             evidence_meta(j, m)
             j.field "hashes_cover", "the stored bytes (head + body) — a flow's wire form, a Repeater tab's saved request; a redacted head or body does not reproduce them"
-            emit_sensitive_headers(j, header_bytes_redacted?(include_sensitive, [ev.request_head, ev.response_head]))
             emit_redaction_note(j, redaction)
             j.field "request_head", redact_head_opt(head_text(ev.request_head), include_sensitive)
             emit_head_base64(j, "request_head", ev.request_head, include_sensitive)
-            emit_body(j, "request_body", "client", ev.request_head, ev.request_body, m.request_truncated?,
+            req_trailers = emit_body(j, "request_body", "client", ev.request_head, ev.request_body, m.request_truncated?,
               body_cap, body_omit, include_sensitive)
             j.field "response_head", redact_head_opt(head_text(ev.response_head), include_sensitive)
             emit_head_base64(j, "response_head", ev.response_head, include_sensitive)
-            emit_body(j, "response_body", "target", ev.response_head, ev.response_body, m.response_truncated?,
+            resp_trailers = emit_body(j, "response_body", "target", ev.response_head, ev.response_body, m.response_truncated?,
               body_cap, body_omit, include_sensitive)
+            emit_sensitive_headers(j,
+              header_bytes_redacted?(include_sensitive, [ev.request_head, ev.response_head]) || req_trailers || resp_trailers)
           end
         end
       end
@@ -1762,10 +1766,10 @@ module Gori
                          wire_truncated : Bool, cap : Int32 = MAX_TEXT, omit : Bool = false,
                          include_sensitive : Bool = false, source_size : Int64? = nil,
                          source_truncated : Bool = false, preserve_empty : Bool = false,
-                         more : String? = nil) : Nil
+                         more : String? = nil) : Bool
         if body.nil? || (body.empty? && !preserve_empty)
           j.field field_name, nil
-          return
+          return false
         end
         # Decode/de-chunk only one byte beyond what can be emitted. That byte is enough to
         # distinguish an exact-cap body from an amplified preview, without inflating a 20 MiB
@@ -1789,6 +1793,7 @@ module Gori
         valid = s.valid_encoding?
         decoded_applied = !decoded.nil? && !Proxy::Codec::ContentDecode.decode_failed?(note)
         decode_truncated = !decode_complete || (decoded_applied && cut)
+        trailers_redacted = false
         j.field field_name do
           j.object do
             j.field "origin", origin
@@ -1816,9 +1821,10 @@ module Gori
             j.field "note", note if note
             # Finding trailers requires walking to the 0-chunk. Once the preview cap stopped
             # the chunk walk, doing that second full-body pass defeats the bound.
-            emit_trailers(j, head, body, include_sensitive) unless cut || source_truncated
+            trailers_redacted = emit_trailers(j, head, body, include_sensitive) unless cut || source_truncated
           end
         end
+        trailers_redacted
       end
 
       # The chunked message's TRAILER fields, beside the de-chunked body rather than folded
@@ -1828,9 +1834,10 @@ module Gori
       # announcement was echoed — which reads as "the origin sent none". Whether a target
       # treats a trailer as a header is itself a test, so they stay a separate list.
       def self.emit_trailers(j : JSON::Builder, head : Bytes?, body : Bytes?,
-                             include_sensitive : Bool = false) : Nil
+                             include_sensitive : Bool = false) : Bool
         trailers = Proxy::Codec::ContentDecode.trailers(head, body)
-        return if trailers.empty?
+        return false if trailers.empty?
+        redacted = false
         j.field "trailers" do
           j.array do
             trailers.each do |(name, value)|
@@ -1839,6 +1846,7 @@ module Gori
                 if Redact.sensitive_header?(name) && !include_sensitive
                   # Base64 is encoding, not redaction: do not emit an exact alternate beside
                   # the redacted trailer value.
+                  redacted = true
                   j.field "value", "[REDACTED]"
                 else
                   # A trailer value is remote bytes like any response header — same lossy
@@ -1849,6 +1857,7 @@ module Gori
             end
           end
         end
+        redacted
       end
 
       # A string that came off the wire, emitted so the caller can always recover the exact

@@ -58,6 +58,31 @@ describe "MCP frozen evidence" do
     end
   end
 
+  it "sets sensitive_headers_redacted when get_evidence redacts a chunked trailer" do
+    with_store do |store|
+      fid = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "acme.test", port: 443,
+        method: "GET", target: "/chunked", http_version: "HTTP/1.1",
+        head: "GET /chunked HTTP/1.1\r\nHost: acme.test\r\n\r\n".to_slice,
+        source: Gori::FlowSource::Kind::Proxy))
+      store.update_response(Gori::Store::CapturedResponse.new(
+        flow_id: fid, status: 200,
+        head: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: Authorization\r\n\r\n".to_slice,
+        body: "2\r\nok\r\n0\r\nAuthorization: Bearer frozen-secret\r\n\r\n".to_slice))
+      iid = store.insert_issue("trailer finding", Gori::Store::Severity::Low, "acme.test", nil)
+      tools = tools_for(store)
+      eid = mcp_ok_json(tools, "freeze_evidence", %({"issue_id":#{iid},"ref_kind":"flow","ref_id":#{fid}}))["evidence"]["id"].as_i64
+
+      full = mcp_ok_json(tools, "get_evidence", %({"id":#{eid}}))
+      full["sensitive_headers_redacted"].as_bool.should be_true
+      full["response_body"]["trailers"][0]["value"].as_s.should eq("[REDACTED]")
+
+      raw = mcp_ok_json(tools, "get_evidence", %({"id":#{eid},"include_sensitive":true}))
+      raw["sensitive_headers_redacted"]?.should be_nil
+      raw["response_body"]["trailers"][0]["value"].as_s.should eq("Bearer frozen-secret")
+    end
+  end
+
   # A second freeze of the same bytes is not an error and not a second row (L#7).
   it "answers a re-freeze of the same bytes with the existing copy and a note" do
     with_store do |store|
