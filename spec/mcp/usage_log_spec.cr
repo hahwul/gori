@@ -481,6 +481,37 @@ describe Gori::MCP::UsageLog do
         rows.last["undelivered"].as_bool.should be_true
       end
     end
+
+    it "omits an UNKNOWN_TOOL refusal whose error response could not be written" do
+      with_usage_file do |path|
+        input = IO::Memory.new(call(1, "no_such_tool") + "\n")
+        Gori::MCP::Server.new(nil, allow_actions: false, verify_upstream: true,
+          usage_log: Gori::MCP::UsageLog.new(path), input: input, output: UsageBrokenPipe.new).run
+
+        File.exists?(path).should be_false
+      end
+    end
+
+    it "records UNKNOWN_TOOL refusals in batch order after delivery" do
+      with_usage_file do |path|
+        batch = "[#{rpc(1, "tools/list")},#{call(2, "no_such_tool")}]"
+        drive_with_usage(path, batch, tools: "ql_reference")
+        rows = usage_rows(path)
+        rows.map(&.["t"].as_s).should eq(["s", "l", "c"])
+        rows[2]["result"].as_s.should eq("UNKNOWN_TOOL")
+      end
+    end
+
+    it "defers the session line in a legacy batch until delivery so initialize names the client" do
+      with_usage_file do |path|
+        init = %({"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"late-client","version":"1.0"}}})
+        batch = "[#{call(1, "ql_reference")},#{init}]"
+        drive_with_usage(path, batch, tools: "ql_reference")
+        rows = usage_rows(path)
+        rows.map(&.["t"].as_s).should eq(["s", "c"])
+        rows[0]["client"].as_s.should eq("late-client")
+      end
+    end
   end
 
   describe Gori::MCP::UsageLog::Summary do

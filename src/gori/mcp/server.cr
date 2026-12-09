@@ -1167,8 +1167,13 @@ module Gori
         # stops being is a tool RESULT. Read before the operator note, so a message the
         # operator sent is not spent on a call that never reached a tool.
         if result.is_error && result.error_code == "UNKNOWN_TOOL"
-          usage(&.refused(name, Tools::TOOL_NAMES.includes?(name)))
-          return write_error(id, -32602, result.text)
+          delivered = write_error(id, -32602, result.text)
+          if @usage_log
+            record_usage_delivery(delivered) do |sent|
+              usage(&.refused(name, Tools::TOOL_NAMES.includes?(name))) if sent
+            end
+          end
+          return
         end
         # #1090: anything the operator said that no route has carried rides back HERE, beside
         # the tool's own answer — a second content block, never mixed into the first, so
@@ -1231,13 +1236,14 @@ module Gori
       # what the model reads, not the frame around it. See `UsageLog` for what is never written.
       private def note_usage_call(name : String, args : JSON::Any, result : Tools::Result,
                                   elapsed : Time::Span, delivered : Bool) : Nil
-        usage do |log|
-          named, extra = @tools.usage_args(name, args)
-          field = result.field.try { |f| f if @tools.declares_arg?(name, f) }
-          outcome = UsageLog.outcome(result.is_error, result.error_code, result.text)
-          bytes = result.text.bytesize
-          ms = elapsed.total_milliseconds.to_i64
-          record_usage_delivery(delivered) do |sent|
+        return unless @usage_log
+        record_usage_delivery(delivered) do |sent|
+          usage do |log|
+            named, extra = @tools.usage_args(name, args)
+            field = result.field.try { |f| f if @tools.declares_arg?(name, f) }
+            outcome = UsageLog.outcome(result.is_error, result.error_code, result.text)
+            bytes = result.text.bytesize
+            ms = elapsed.total_milliseconds.to_i64
             log.call(name, named, extra, outcome, field, bytes, ms, sent)
           end
         end
@@ -1423,8 +1429,8 @@ module Gori
       end
 
       private def write_error(id : JSON::Any?, code : Int32, message : String,
-                              data : Proc(JSON::Builder, Nil)? = nil) : Nil
-        return if cancelled?(id)
+                              data : Proc(JSON::Builder, Nil)? = nil) : Bool
+        return false if cancelled?(id)
         send(JSON.build do |j|
           j.object do
             j.field "jsonrpc", "2.0"
