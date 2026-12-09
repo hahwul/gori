@@ -1784,28 +1784,10 @@ module Gori
           target, request, label_origin: false, message_limit: nil, bytes_cap: nil)
       end
 
-      # A Connect call (#1632) and its outcome — the same `connect` object as MCP `get_flow`:
-      # `code`/`message` when it failed, from a unary error body or a stream's end-stream
-      # message. For unary Connect, only the request's `connect-protocol-version` says the flow
-      # is an RPC at all.
+      # The Connect call outcome. One projection, `MCP::Serialize.emit_connect` — not
+      # `emit_connect_json`, which is one message body's text.
       private def self.emit_connect_json(j : JSON::Builder, detail : Store::FlowDetail) : Nil
-        return unless Proxy::H2::Connect.call?(detail.request_head)
-        j.field "connect" do
-          j.object do
-            streaming = Proxy::H2::Connect.streaming?(MediaType.of(detail.request_head))
-            j.field "streaming", streaming
-            # A stream cut before its end-stream message has no outcome — and must not read as
-            # one that ended cleanly. false too for one answered with no stream at all.
-            if streaming
-              j.field "end_stream", !!Proxy::H2::Connect.end_stream?(detail.response_head, detail.response_body)
-            end
-            if o = Proxy::H2::Connect.outcome(detail.request_head, detail.row.status,
-                 detail.response_head, detail.response_body)
-              j.field "code", o.code.scrub
-              j.field "message", o.message.try(&.scrub) if o.message
-            end
-          end
-        end
+        MCP::Serialize.emit_connect(j, detail)
       end
 
       # "→ out" (client→server) / "← in" (server→client). Text frames print their

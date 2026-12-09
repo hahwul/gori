@@ -1179,6 +1179,7 @@ module Gori
       # error body or a stream's end-stream message. Like grpc-web's in-body status, it is the
       # one fact that separates a denied call from a granted one — and for unary Connect,
       # only the request's `connect-protocol-version` says the flow is an RPC at all.
+      # `gori run show` calls this method, so the two surfaces share one object.
       def self.emit_connect(j : JSON::Builder, detail : Store::FlowDetail) : Nil
         return unless Proxy::H2::Connect.call?(detail.request_head)
         j.field "connect" do
