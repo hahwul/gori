@@ -1535,7 +1535,7 @@ module Gori::Tui
       # funnel, rather than by a view that would have to guess from the shape of the
       # keystrokes: take it in bulk, deliver it as typing, or refuse it.
       if !was_pasting && @paste_newline.pasting?
-        @dragging = false
+        cancel_pointer_gesture
         # Start the stall clock HERE. It must not inherit the last keypress, which may be
         # minutes old — the ordinary way to paste is to go copy something and come back, and a
         # clock left at that keypress declared the paste stalled on its own opening tick.
@@ -1581,7 +1581,7 @@ module Gori::Tui
         # and flag the next frame to full-repaint since the diff would leave stale cells.
         @backend.resize(ev.width, ev.height)
         @resized = true
-        @dragging = false
+        cancel_pointer_gesture
         suspend_hidden_input unless terminal_usable?
       when Termisu::Event::Preedit
         apply_preedit(ev.text) if terminal_usable?
@@ -1602,8 +1602,6 @@ module Gori::Tui
     private def suspend_hidden_input : Nil
       @editor_op = nil
       @quit_armed = false
-      @dragging = false
-      @last_press = nil
       apply_preedit("") if @preedit_live
       stop_hidden_paste if @paste_newline.pasting? && !@paste_dropped
     end
@@ -1664,9 +1662,8 @@ module Gori::Tui
 
     private def handle_key(ev : Termisu::Event::Key) : Nil
       @detail_pin = nil # see history_target_flow_id — the pin lives for one event only
-      # A key can move focus or open a card mid-drag. End the mouse gesture here so
-      # later motion and release cannot extend or copy a selection in the old pane.
-      @dragging = false
+      # A key can change the pane or card. End a drag or click pair from the old view.
+      cancel_pointer_gesture
       # An armed `d` / `y` is spent by THIS key, whatever takes it: the quit arm, `^G`/`^F`/`^B`
       # or a prompt that returns before the check below must not leave it armed, or a later
       # single `d` would delete a line.
@@ -2329,6 +2326,7 @@ module Gori::Tui
     PASTE_MODAL_IGNORED = "paste ignored — this card answers keys you press, not a clipboard"
 
     private def dispatch_overlay_click(ov : Overlay, area : Rect, mx : Int32, my : Int32) : Nil
+      return unless ov.overlay_box(area).try { |box| !box.empty? }
       apply_overlay_outcome(ov, ov.handle_click(area, mx, my))
     end
 

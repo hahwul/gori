@@ -31,7 +31,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       finish_drag
     elsif ev.button.right?
       @quit_armed = false
-      @dragging = false
+      cancel_pointer_gesture
       handle_right_click(layout, mx, my)
     else
       @quit_armed = false
@@ -73,6 +73,12 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # Recorded rather than re-derived, so a tier added to `dispatch_click` tomorrow is covered
   # without a second copy of its precedence here.
   @click_reached_body = false
+
+  private def cancel_pointer_gesture : Nil
+    @dragging = false
+    @last_press = nil
+    @modal_pressed = false
+  end
 
   # Button up. Under `settings:mouse` Drag release = "select + copy" this also puts the band
   # the drag just built on the clipboard — the primary-selection gesture a terminal gives you

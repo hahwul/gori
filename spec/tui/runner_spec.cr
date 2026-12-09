@@ -112,6 +112,10 @@ private class RunnerSpecShell < Gori::Tui::Runner
 end
 
 private class RunnerDragSpecShell < RunnerSpecShell
+  def show_modal(overlay : Gori::Tui::Overlay) : Nil
+    open_overlay(overlay)
+  end
+
   def feed(ev : Termisu::Event::Mouse) : Nil
     handle_mouse(ev)
   end
@@ -158,6 +162,39 @@ describe Gori::Tui::Runner do
     ensure
       Gori::Tui::TrafficEmptyState.registry = registry
       Gori::Tui::TrafficEmptyState.suppressed = suppressed
+    end
+  end
+
+  it "reopens the palette when the same chip is clicked after Escape" do
+    TuiContract.with_session("runner-click-after-escape") do |session|
+      runner = RunnerDragSpecShell.new(session, RunnerSpecTerminal.allocate)
+      frame = runner.paint(100, 40)
+      x = frame.row(1).index!('⌘') + 1
+      click = Termisu::Event::Mouse.new(x, 2, :left)
+
+      runner.feed(click)
+      runner.overlay.should eq(:palette)
+      runner.press(Termisu::Input::Key::Escape)
+      runner.overlay.should eq(:none)
+      runner.feed(click)
+      runner.overlay.should eq(:palette)
+    end
+  end
+
+  it "preserves a modal draft when a click lands while the card is hidden" do
+    TuiContract.with_session("runner-hidden-modal-click") do |session|
+      runner = RunnerDragSpecShell.new(session, RunnerSpecTerminal.allocate)
+      prompt = Gori::Tui::NamePromptOverlay.new("RENAME", "Enter a name", initial: "", action: "save", noun: "name")
+      runner.show_modal(prompt)
+      runner.paint(80, 24)
+      runner.type("draft name")
+      runner.paint(80, 10)
+      prompt.overlay_box(Gori::Tui::Layout.compute(80, 10).body).should be_nil
+
+      runner.feed(Termisu::Event::Mouse.new(2, 5, :left))
+      runner.overlay.should eq(:name_prompt)
+      runner.paint(80, 24)
+      prompt.name.should eq("draft name")
     end
   end
 
