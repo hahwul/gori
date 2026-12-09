@@ -8,7 +8,8 @@ module Gori
       NOTES_LIMIT = PageLimit.new(100, 500)
 
       # Characters of a note's first line a `title` carries; get_note has the text whole.
-      NOTE_TITLE_MAX = 200
+      NOTE_TITLE_MAX  =  200
+      private NOTE_FEED_BYTES = 1024
 
       @[Tool("list_notes", feature: "notes")]
       private def list_notes(h) : Result
@@ -137,10 +138,14 @@ module Gori
       # The first line only. A note body can be a pasted response, and the feed is not
       # where that text belongs. `Notes.title` splits on `\n` only, so a CR or a
       # Unicode line separator would otherwise carry the body into the row.
-      # `with_event` caps and masks what this returns.
+      # Omit the title if the raw preview contains a secret. Keeping only the ID also
+      # preserves the first-line boundary when a matched secret itself contains a break.
       private def note_feed(id : Int64, text : String) : String
-        title = Issues::Export.one_line(Notes.title(note_first_line(text)) || "")
-        title.empty? ? "note #{id}" : "note #{id} #{title}"
+        label = "note #{id}"
+        prefix = text.byte_slice(0, NOTE_FEED_BYTES)
+        return label if Env.mask_secrets(text, source_bytes: NOTE_FEED_BYTES) != prefix
+        title = Issues::Export.one_line(Notes.title(note_first_line(prefix)) || "")
+        title.empty? ? label : "#{label} #{title}"
       end
 
       # Enough prefix for `Notes.title` to skip blank lines and an empty heading.
@@ -148,11 +153,8 @@ module Gori
       # after the break is not copied.
       private def note_first_line(text : String) : String
         String.build do |io|
-          used = 0
           text.each_char do |ch|
-            break if used >= 1024
             io << (note_line_break?(ch) ? '\n' : ch)
-            used += ch.bytesize
           end
         end
       end

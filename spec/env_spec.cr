@@ -224,6 +224,12 @@ describe Gori::Env do
     Gori::Env.mask_secrets("x=secret!", vars, "$").should eq("x=$SHORT!")
   end
 
+  it "masks values that start inside the source preview and end beyond it" do
+    vars = {"TOKEN" => "secret-value"}
+    Gori::Env.mask_secrets("abc secret-value then more", vars, "$", source_bytes: 7).should eq("abc $TOKEN")
+    Gori::Env.mask_secrets("abc secret-value then more", vars, "$", source_bytes: 4).should eq("abc ")
+  end
+
   # Persistence path used by `gori run project env set|delete` (and the Project tab).
   it "save_project / load_project round-trips and upserts by key" do
     path = File.tempname("gori-env", ".db")
