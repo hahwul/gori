@@ -519,6 +519,29 @@ describe Gori::MCP::Server do
       end
     end
 
+    it "keeps both original bodies when a request trailer is redacted" do
+      with_store do |store|
+        client = "POST /r HTTP/1.1\r\nHost: rw.test\r\nTransfer-Encoding: chunked\r\n\r\n" \
+                 "6\r\nclient\r\n0\r\nCookie: sid=fixture\r\n\r\n"
+        id = store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_000_i64, scheme: "http", host: "rw.test", port: 80, method: "POST",
+          target: "/r", http_version: "HTTP/1.1", head: "POST /r HTTP/1.1\r\nHost: rw.test\r\n\r\n".to_slice,
+          source: Gori::FlowSource::Kind::Proxy, intercept_original: client.to_slice))
+        response = Gori::Store::CapturedResponse.new(flow_id: id, status: 200,
+          head: "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n".to_slice, body: "edited".to_slice)
+        response.intercept_original = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\norigin".to_slice
+        store.update_response(response)
+        store.flush
+
+        payload = mcp_ok_json(tools_for(store), "get_flow", {id: id}.to_json)
+        request_body = payload["request_original_body"]
+        request_body["text"].as_s.should eq("client")
+        request_body["trailers"][0]["value"].as_s.should eq("[REDACTED]")
+        payload["sensitive_headers_redacted"].as_bool.should be_true
+        payload["response_original_body"]?.try(&.["text"].as_s).should eq("origin")
+      end
+    end
+
     # An imported archive's global rule cannot be named here (`rule_id` 0), but the flow was
     # still rewritten: `rewritten_by: []` alone reads as "no rule changed it".
     it "says a flow was rewritten when no rule that did it can be named" do

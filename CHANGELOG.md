@@ -7,7 +7,7 @@
 - `gori mcp --use-active-project` takes precedence over inherited project selectors. Selecting a registered database by its path or the active TUI marker retains its workspace in `project_info` (#2072)
 - MCP parse errors use the top-level request ID when it can be recovered, including when it follows the method or contains JSON escapes (#2069)
 - MCP: the handshake tells the agent to call `operator_messages` at the start of a turn in the opening text, so a client that keeps only a prefix still sees it (#2105)
-- MCP reads and evidence JSON set `sensitive_headers_redacted` only when a header value was replaced, and note that the flag covers heads. A secret that lives only in a body stays as captured (#2106)
+- MCP reads and evidence JSON set `sensitive_headers_redacted` when a header or trailer value is replaced. Redacting a trailer in the original request preserves the original response body in `get_flow` (#2106, #2125)
 - MCP list replies and `count_only` refusals explain when whitespace splits a field from its value. Query diagnostics still warn about separate widening drops when they have the same spelling as the split field (#2107, #2131)
 - MCP `get_current_context` identifies old selections from detached TUI windows as the last recording. Unavailable presence markers, including a file at the expected marker directory, report unknown TUI presence (#2108, #2132)
 - MCP `get_response_body_chunk` and a Repeater response preview call a body decoded only when a coding actually came off. `complete` stays false when that decode stops early, including a cut gzip stream and the decode cap.

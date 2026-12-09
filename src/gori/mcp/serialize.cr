@@ -1028,8 +1028,9 @@ module Gori
           j.field "#{side}_original_head", redact_head_opt(head_text(head), include_sensitive)
           emit_head_base64(j, "#{side}_original_head", head, include_sensitive)
           next unless body
-          trailers_redacted ||= emit_body(j, "#{side}_original_body", side == "request" ? "client" : "target", head, body,
+          redacted = emit_body(j, "#{side}_original_body", side == "request" ? "client" : "target", head, body,
             false, body_cap, body_omit, include_sensitive)
+          trailers_redacted ||= redacted
         end
         trailers_redacted
       end
