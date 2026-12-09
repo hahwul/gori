@@ -373,6 +373,21 @@ describe "get_current_context TUI liveness" do
       ctx["freshness_note"]?.should be_nil
     end
   end
+
+  it "reports unknown presence for an in-memory database instead of claiming no TUI is attached" do
+    Gori::AgentPresence.live?(":memory:", kind: Gori::AgentPresence::KIND_TUI).should be_nil
+    with_store do |store|
+      old = Time.utc.to_unix_ms - 120_000
+      store.set_setting(Gori::Store::UI_STATE_KEY,
+        %({"active_tab":"history","selected_flow_id":9,"recorded_at":#{old}}))
+      tools = Gori::MCP::Tools.new(store, true, false, db_path: ":memory:")
+      ctx = JSON.parse(tools.call("get_current_context", JSON.parse("{}")).text)
+      ctx["available"].as_bool.should be_true
+      ctx["tui"]["unknown"].as_bool.should be_true
+      ctx["selected_flow_id"].as_i64.should eq(9)
+      ctx["freshness_note"]?.should be_nil
+    end
+  end
 end
 
 # `reply_to_operator` says whether a TUI window could show its reply, in get_current_context's
