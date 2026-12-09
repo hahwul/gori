@@ -1277,12 +1277,21 @@ module Gori::Proxy::H2
 
     # Retain the request body and trailers that arrived behind a held head. On the response
     # side, feeding the parked END_STREAM would mark the undelivered exchange complete.
+    #
+    # A body rule that already finished (or spilled) has moved its DATA from `arrived` into
+    # `sends` and cleared `arrived`, while the head can still be queued behind an earlier
+    # stream (`head_out` stays false, so nothing in `sends` has been written). Project those
+    # frames too. When the rule rewrote the body it stored the matching length on
+    # `slot.decided`; the original `pending` head would describe a different body.
     private def project_held(slot : Slot) : Nil
-      return unless block = slot.pending
+      own = @ordered ? @flow.try(&.owned[slot.stream_id]?) : nil
+      block = (own.try { |o| o.sends.empty? ? nil : slot.decided }) || slot.pending
+      return unless block
       project(block)
       return unless @ordered
-      if own = @flow.try(&.owned[slot.stream_id]?)
+      if own
         own.arrived.each { |frame| @assembler.feed(@direction, frame, nil, relayed: false) }
+        own.sends.each { |(frame, _)| @assembler.feed(@direction, frame, nil, relayed: false) }
         own.after.each { |(frame, pre)| @assembler.feed(@direction, frame, pre, relayed: false) }
       end
       slot.frames.each { |(frame, pre)| @assembler.feed(@direction, frame, pre, relayed: false) }
