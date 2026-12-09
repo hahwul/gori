@@ -112,8 +112,8 @@ module Gori
         id = required_id(h, "id")
         # The title is read before the delete. The write itself still decides whether the
         # id was in the set it amended; this line is only the feed's label.
-        title = Notes.load(store).notes.find { |n| n.id == id }.try { |entry| note_title(entry) }
-        note = title ? "note #{id} #{title}" : "note #{id}"
+        entry = Notes.load(store).notes.find { |n| n.id == id }
+        note = entry ? note_feed(id, entry.text) : "note #{id}"
 
         case Notes.delete(store, id)
         when .missing?
@@ -135,10 +135,30 @@ module Gori
       end
 
       # The first line only. A note body can be a pasted response, and the feed is not
-      # where that text belongs. `with_event` caps and masks what this returns.
+      # where that text belongs. `Notes.title` splits on `\n` only, so a CR or a
+      # Unicode line separator would otherwise carry the body into the row.
+      # `with_event` caps and masks what this returns.
       private def note_feed(id : Int64, text : String) : String
-        title = Issues::Export.one_line(Notes.title(text) || "")
+        title = Issues::Export.one_line(Notes.title(note_first_line(text)) || "")
         title.empty? ? "note #{id}" : "note #{id} #{title}"
+      end
+
+      # Enough prefix for `Notes.title` to skip blank lines and an empty heading.
+      # The feed keeps 160 characters of whatever line that is. A pasted body
+      # after the break is not copied.
+      private def note_first_line(text : String) : String
+        String.build do |io|
+          used = 0
+          text.each_char do |ch|
+            break if used >= 1024
+            io << (note_line_break?(ch) ? '\n' : ch)
+            used += ch.bytesize
+          end
+        end
+      end
+
+      private def note_line_break?(ch : Char) : Bool
+        ch == '\r' || ch == '\n' || ch == '\u{2028}' || ch == '\u{2029}'
       end
 
       # The tools/list schemas for the note tools, kept beside the handlers that

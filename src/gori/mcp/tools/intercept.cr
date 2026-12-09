@@ -386,7 +386,12 @@ module Gori
                                       status : String, detail : String?) : String
         who = intercept_feed_who(verb, item_id, arg)
         return "#{who} #{status}" if verb == "set_filter" || detail.nil? || detail.empty?
-        "#{who} #{status}: #{detail}"
+        # The ack label is one start line. A response edit with no LF makes that
+        # line the whole message (`Item#start_line`), CR and all, and collapsing
+        # those breaks would keep the cookie and the body. Stop at the first one.
+        label = detail.split(/[\r\n]/, 2).first? || ""
+        return "#{who} #{status}" if label.empty?
+        "#{who} #{status}: #{label}"
       end
 
       private def intercept_feed_who(verb : String, item_id : Int64?, arg : String?) : String

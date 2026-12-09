@@ -75,6 +75,16 @@ describe "MCP agent event notes" do
       made.message.should contain("Visible title")
       made.message.should_not contain("BODYMARKER")
 
+      mcp_ok_json(tools, "create_note", {"text" => "Visible\rBODYMARKER"}.to_json)
+      cr = agent_event(store, "create_note")
+      cr.message.should contain("Visible")
+      cr.message.should_not contain("BODYMARKER")
+
+      mcp_ok_json(tools, "create_note", {"text" => "Visible\u{2028}BODYMARKER"}.to_json)
+      sep = agent_event(store, "create_note")
+      sep.message.should contain("Visible")
+      sep.message.should_not contain("BODYMARKER")
+
       missing = tools.call("delete_note", JSON.parse(%({"id":999})))
       missing.error_code.should eq("NOT_FOUND")
       agent_event(store, "delete_note").message.should contain("note 999")
