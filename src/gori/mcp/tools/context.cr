@@ -524,7 +524,7 @@ module Gori
           return
         end
 
-        decoded, note, _ = Proxy::Codec::ContentDecode.decode_full(head, body)
+        decoded, note, decode_complete = Proxy::Codec::ContentDecode.decode_full(head, body)
         # Same rule as the pager: a failed coding returns the captured entity, which is not
         # a decoded document. The note still says why.
         applied = Proxy::Codec::ContentDecode.applied?(decoded, note)
@@ -537,13 +537,20 @@ module Gori
         text = String.new(bytes)
         emit_capped_text(j, "last_response_body", text,
           raw: bytes, include_sensitive: include_sensitive, read_more: more, cap: cap)
+        emit_repeater_response_meta(j, text, applied, note, decode_complete, more, cap)
+      end
+
+      private def emit_repeater_response_meta(j : JSON::Builder, text : String, applied : Bool,
+                                              note : String?, decode_complete : Bool,
+                                              more : String?, cap : Int32) : Nil
         j.field "last_response_body_representation", applied ? "decoded" : "raw"
         j.field "last_response_body_origin", "target" # as `emit_body` labels it (#1586)
         j.field "last_response_body_decode_note", note if note
+        decode_truncated = applied && !decode_complete
+        j.field "last_response_body_decode_truncated", true if decode_truncated
         # `emit_capped_text` names a cursor only when it CUT. A body that fits but is not
-        # UTF-8 was still altered — scrubbed — and the caller needs the same pointer to read
-        # the bytes as bytes.
-        if more && !text.valid_encoding? && text.bytesize <= cap
+        # UTF-8 — or whose decode stopped early — still needs the same pointer to read raw bytes.
+        if more && (!text.valid_encoding? || decode_truncated) && text.bytesize <= cap
           j.field "last_response_body_read_more", more
         end
       end

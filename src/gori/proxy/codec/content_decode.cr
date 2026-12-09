@@ -324,11 +324,14 @@ module Gori::Proxy::Codec
       last.starts_with?("compressed: ") || last.starts_with?("decode error")
     end
 
-    # Whether `decode` / `decode_full` actually undid a coding. A failed layer still returns
-    # the entity as it stood, so `decoded` is non-nil for `Content-Encoding: compress` and for
-    # a gzip header that produced nothing. That slice is the captured body, not a document.
+    # Whether `decode` / `decode_full` actually undid at least one coding. A single failed
+    # layer still returns the entity as it stood (`Content-Encoding: compress` or a gzip header
+    # that produced nothing), which is the captured body, not a document. When an outer layer
+    # DID come off (e.g. `Transfer-Encoding: chunked` or an outer `gzip`) before an inner layer
+    # failed, the returned bytes are transformed rather than raw wire bytes.
     def self.applied?(decoded : Bytes?, note : String?) : Bool
-      !decoded.nil? && !decode_failed?(note)
+      return false if decoded.nil? || note.nil?
+      note.split(" · ").any? { |seg| seg.starts_with?("de-chunked") || seg.starts_with?("decoded: ") }
     end
 
     private def self.gunzip(data : Bytes, max_out : Int32) : {Bytes, Bool}
@@ -343,7 +346,7 @@ module Gori::Proxy::Codec
       rescue
         {Bytes.empty, false}
       end
-      return zlib unless zlib[0].empty?
+      return zlib if zlib[1] || !zlib[0].empty?
       read_all(Compress::Deflate::Reader.new(IO::Memory.new(data)), max_out)
     end
 

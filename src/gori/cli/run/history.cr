@@ -1126,7 +1126,7 @@ module Gori
         rescue ex : ArgumentError
           abort "gori run show: invalid --find regex: #{ex.message}"
         end
-        capped = view.decoded? && view.bytes.size >= Proxy::Codec::ContentDecode::MAX_OUT
+        capped = !view.decode_complete && view.decoded? && view.bytes.size >= Proxy::Codec::ContentDecode::MAX_OUT
         if json
           io.puts show_find_json(d.row.id, request, pattern, f.from, view, page, capped, truncated)
         else
@@ -1162,6 +1162,14 @@ module Gori
             j.field "head_omitted", true if view.head_omitted?
             j.field "trailers_omitted", true if view.trailers_omitted?
             j.field "decode_capped", true if capped
+            unless view.decode_complete
+              j.field "decode_truncated", true
+              unless capped
+                j.field "decode_truncated_warning",
+                  "decoding stopped before the end of the stream (see decode_note), so this range is not " \
+                  "the whole body. Re-run with --find-raw to search the stored bytes"
+              end
+            end
             j.field "source_truncated", true if truncated
             j.field "returned", page.matches.size
             j.field "matches" do
@@ -1193,9 +1201,14 @@ module Gori
           resume = page.next_offset.try { |n| " (--find-from=#{n} retries after the last match shown)" }
           STDERR.puts "gori run show: #{BodyFind::STOPPED}#{resume}"
         end
+        show_find_view_notes(view, truncated, capped)
+      end
+
+      private def self.show_find_view_notes(view : MCP::Serialize::PageView, truncated : Bool, capped : Bool) : Nil
         STDERR.puts "gori run show: the request head carries a credential and was not searched (--include-sensitive searches it)" if view.head_omitted?
         STDERR.puts "gori run show: the chunked trailers carry a credential and were not searched (--include-sensitive searches them)" if view.trailers_omitted?
         STDERR.puts "gori run show: the decoded body is capped at #{Proxy::Codec::ContentDecode::MAX_OUT} bytes; --find-raw searches the wire bytes" if capped
+        STDERR.puts "gori run show: decoding stopped before the end of the stream; --find-raw searches the stored bytes" if !view.decode_complete && !capped
         STDERR.puts "gori run show: the capture cap cut this body; the rest was never stored" if truncated
       end
 

@@ -190,4 +190,19 @@ describe "MCP repeater last_response_body" do
       got["response_bodies_omitted_note"].as_s.should contain("narrow")
     end
   end
+
+  it "flags a truncated decoded repeater response body in get_repeater_context" do
+    full = IO::Memory.new
+    Compress::Gzip::Writer.open(full, &.print("HELLO-GZIP-REPEATER-BODY-" * 8))
+    cut = full.to_slice[0, 20]
+    with_store_env do |store|
+      rid = store.insert_repeater("https://api.test/cut", "GET /cut HTTP/1.1\r\n\r\n".to_slice, false, true, nil, 0)
+      store.update_repeater_response(rid, "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n".to_slice, cut, nil, 1_i64, request_sha256: nil)
+      got = call_json(store, "get_repeater_context", %({"id":#{rid},"include_response_body":true}))
+      sess = got["sessions"][0]
+      sess["last_response_body_representation"].as_s.should eq("decoded")
+      sess["last_response_body_decode_truncated"].as_bool.should be_true
+      sess["last_response_body_read_more"].as_s.should contain("get_response_body_chunk")
+    end
+  end
 end

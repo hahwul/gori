@@ -753,7 +753,7 @@ module Gori
         # The decoded view is capped at ContentDecode::MAX_OUT (decompression-bomb ceiling).
         # Hitting it, or a stream that ends early, is not the whole body: `decode_complete`
         # is false and `complete` stays false with it. `decode_capped` names the ceiling.
-        decode_capped = !decoded.nil? && decoded.size >= Proxy::Codec::ContentDecode::MAX_OUT
+        decode_capped = !view.decode_complete && !decoded.nil? && decoded.size >= Proxy::Codec::ContentDecode::MAX_OUT
         if pattern = options.find
           return find_in_body(options, pattern, view, decode_capped, source_truncated)
         end
