@@ -345,6 +345,20 @@ describe Gori::MCP::Server do
         narrow_note = mcp_tool_payload(mcp_drive(store, narrow)[0])["ignored_terms_note"].as_s
         narrow_note.should_not contain("BROADER")
         narrow_note.should contain("not the query that was written")
+        # The count refusal is the same four-way relation, not "BROADER unless a split hint".
+        narrow_count = %({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"list_history","arguments":{"query":"host:a.test OR status:bad","count_only":true}}})
+        narrow_refusal = mcp_drive(store, narrow_count)[0]["result"]["content"][0]["text"].as_s
+        narrow_refusal.should_not contain("BROADER")
+        narrow_refusal.should contain("not be of the query that was written")
+        broad_count = %({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"list_history","arguments":{"query":"status:>=bogus host:a.test","count_only":true}}})
+        broad_refusal = mcp_drive(store, broad_count)[0]["result"]["content"][0]["text"].as_s
+        broad_refusal.should contain("BROADER")
+        broad_refusal.should_not contain("DIFFERENT")
+        mixed_count = %({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"list_history","arguments":{"query":"path~ ^/a method:GET path~","count_only":true}}})
+        mixed_refusal = mcp_drive(store, mixed_count)[0]["result"]["content"][0]["text"].as_s
+        mixed_refusal.should contain("DIFFERENT")
+        mixed_refusal.should contain("BROADER")
+        mixed_refusal.index("DIFFERENT").not_nil!.should be < mixed_refusal.index("BROADER").not_nil!
       end
     end
 
