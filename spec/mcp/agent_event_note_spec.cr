@@ -11,6 +11,29 @@ private def agent_event(store, tool : String) : Gori::Store::EventRow
 end
 
 describe "MCP agent event notes" do
+  it "keeps configured secret values out of activity previews before normalizing titles" do
+    with_store_env do |store|
+      tools = tools_for(store)
+      fixture = "fixture-left\tfixture-right"
+      Gori::Env.set_project_var(store, "ACTIVITY_FIXTURE", fixture).should be_true
+
+      issue_id = store.insert_issue("Issue #{fixture}", Gori::Store::Severity::High, nil, nil)
+      mcp_ok_json(tools, "delete_issue", {"id" => issue_id}.to_json)
+      issue = agent_event(store, "delete_issue").message
+      issue.should contain("Issue")
+      issue.should_not contain("fixture-left")
+
+      text = "# Note #{fixture}\nUnrelated body"
+      created = mcp_ok_json(tools, "create_note", {"text" => text}.to_json)
+      id = created["id"].as_i64
+      entry = Gori::Notes.load(store).notes.find! { |row| row.id == id }
+      entry.text.should eq(text)
+      note = agent_event(store, "create_note").message
+      note.should contain("note #{entry.id}")
+      note.should_not contain("fixture-left")
+    end
+  end
+
   it "names an issue, caps a long title, and jumps only to a flow this call set" do
     with_store do |store|
       tools = tools_for(store)

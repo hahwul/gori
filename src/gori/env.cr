@@ -2293,20 +2293,22 @@ module Gori
     # OWN spelling, so a bound `$BIND.SESSION` and an env `$ENV.SESSION` holding different values
     # are not both printed as one name. A table passed explicitly is read as the ENV layer's,
     # which is what every existing caller means and what the bare grammar has.
+    # A source byte limit excludes matches that start beyond the preview. A value that
+    # starts inside it can still match past the limit, so the preview never keeps half a value.
     def self.mask_secrets(text : String, vars : Hash(String, String)? = nil,
                           prefix : String = Settings.env_prefix,
-                          syntax : Syntax = Settings.env_syntax) : String
-      return text if prefix.empty?
+                          syntax : Syntax = Settings.env_syntax, *, source_bytes : Int32 = text.bytesize) : String
+      n = source_bytes.clamp(0, text.bytesize)
+      return text.byte_slice(0, n) if prefix.empty?
       candidates = mask_candidates(vars, syntax)
-      return text if candidates.empty?
+      return text.byte_slice(0, n) if candidates.empty?
 
       bytes = text.to_slice
-      n = bytes.size
       buf = IO::Memory.new(n)
       i = 0
       while i < n
         hit = candidates.find do |(_, vbytes)|
-          i + vbytes.size <= n && vbytes.each_with_index.all? { |b, j| bytes[i + j] == b }
+          i + vbytes.size <= bytes.size && vbytes.each_with_index.all? { |b, j| bytes[i + j] == b }
         end
         if hit
           buf << spell(hit[0], syntax, prefix)
