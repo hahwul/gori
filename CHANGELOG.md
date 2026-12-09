@@ -17,7 +17,7 @@
 - Project compression shows every option before accepting input and ignores clicks on the card border (#2051)
 - The project picker and main TUI require a left click to activate confirmation buttons (#2053, #2054)
 - The project picker waits for enough room before opening a project, and keeps its notice and temporary project label readable on small terminals (#2087)
-- The project picker returns to the list after importing an archive and waits for the full archive disclosure to fit after a resize (#2111)
+- The project picker returns to the list after importing an archive, waits for the full archive disclosure to fit, and preserves hidden import and export paths when clicked after a resize (#2111, #2126)
 - Go to tab and other searchable pickers can show and select results in terminals with only five rows available for the card (#2055)
 - Searchable pickers keep the filter open when Enter is pressed with no selectable results (#2057)
 - Setup and tutorial controls require a left click, and the tutorial keeps the current lesson while the terminal is too small to draw it (#2059)

@@ -15,6 +15,14 @@ private class ArchiveProjectPicker < Gori::Tui::ProjectPicker
     prepare_archive_import(path)
   end
 
+  def open_archive_path(kind : Symbol, project : Gori::Project) : Nil
+    kind == :import ? start_archive_import : start_archive_export(project)
+  end
+
+  def archive_path : String?
+    @archive_import_overlay.try(&.path) || @archive_export_overlay.try(&.path)
+  end
+
   def frame : MemoryBackend
     render
     @memory
@@ -36,6 +44,7 @@ private class ArchiveProjectPicker < Gori::Tui::ProjectPicker
 
   def close : Nil
     close_archive_import
+    close_archive_export
   end
 
   private def reload_projects : Nil
@@ -69,6 +78,31 @@ private def approve_picker_archive : Termisu::Event::Key
 end
 
 describe "project archive review and import in ProjectPicker" do
+  [:import, :export].each do |kind|
+    it "preserves the #{kind} path when a click lands while the card is hidden" do
+      with_picker_archive do |picker, _path, registry|
+        picker.open_archive_path(kind, registry.list.first)
+        picker.frame
+        initial = picker.archive_path.not_nil!
+        picker.feed(Termisu::Event::Key.new(Termisu::Input::Key::LowerX, char: 'x'))
+        draft = picker.archive_path.not_nil!
+        draft.should eq("#{initial}x")
+        mode = picker.mode
+
+        click = Termisu::Event::Mouse.new(1, 1, :left)
+        picker.resize(41, 15)
+        picker.feed(click)
+        picker.mode.should eq(mode)
+
+        picker.resize(120, 34)
+        picker.frame
+        picker.archive_path.should eq(draft)
+        picker.feed(click)
+        picker.mode.should eq(:list)
+      end
+    end
+  end
+
   it "returns to the list and opens the imported project with a mouse click" do
     with_picker_archive do |picker, path, registry|
       picker.review(path)
