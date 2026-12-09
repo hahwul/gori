@@ -762,7 +762,7 @@ module Gori
         was = repeater_tui_index(id, ordered)
         owners = store.link_owners(Store::LinkRefKind::Repeater, id)
 
-        note = repeater_feed(id, existing.name || existing.target)
+        note = repeater_feed(id, existing.name.try(&.presence) || existing.target)
         return with_event(busy("repeater NOT deleted (store busy or unwritable); it is unchanged"), note) unless store.delete_repeater(id)
 
         # Renumber the survivors densely. `position` had no writer other than the insert, so a
@@ -875,19 +875,19 @@ module Gori
             "INVALID_ARGUMENT", field: key)
         end
         if ids.size > MCP_REPEATER_BULK_MAX
-          return err("#{ids.size} ids is over the #{MCP_REPEATER_BULK_MAX}-session cap for one bulk call — " \
-                     "split it, so a short result is never mistaken for a complete one",
-            "INVALID_ARGUMENT", field: key)
+          return noted_bulk_refusal(err("#{ids.size} ids is over the #{MCP_REPEATER_BULK_MAX}-session cap for one bulk call — " \
+                                        "split it, so a short result is never mistaken for a complete one",
+            "INVALID_ARGUMENT", field: key), ids)
         end
         rows = store.repeaters_mcp
         by_id = rows.index_by(&.id)
         missing = ids.reject { |i| by_id.has_key?(i) }
         unless missing.empty?
-          return err("no repeater with id #{missing.join(", ")} — NOTHING was changed. " \
-                     "Ids are per-project and a deleted session's id is never reissued, so re-read them " \
-                     "from get_repeater_context rather than replaying a remembered list",
+          return noted_bulk_refusal(err("no repeater with id #{missing.join(", ")} — NOTHING was changed. " \
+                                        "Ids are per-project and a deleted session's id is never reissued, so re-read them " \
+                                        "from get_repeater_context rather than replaying a remembered list",
             "NOT_FOUND", field: key,
-            details: JSON.parse({"missing" => missing}.to_json))
+            details: JSON.parse({"missing" => missing}.to_json)), ids)
         end
         {ids.map { |i| by_id[i] }, rows}
       end
@@ -1111,9 +1111,8 @@ module Gori
       # then pass the ids it returned.
       @[Tool("delete_repeaters", gated: true, agent_action: true, permission: "write", open_world: false, feature: "repeater")]
       private def delete_repeaters(h) : Result
-        ids = id_list_arg(h, "ids")
         sel = repeater_bulk_selection(h, "ids")
-        return noted_bulk_refusal(sel, ids) if sel.is_a?(Result)
+        return sel if sel.is_a?(Result)
         targets, rows = sel
 
         unless bool_arg(h, "confirm", false)
@@ -1183,9 +1182,8 @@ module Gori
       # reviewable. Everything this writes is a caption the strip paints.
       @[Tool("update_repeaters", gated: true, agent_action: true, permission: "write", open_world: false, feature: "repeater")]
       private def update_repeaters(h) : Result
-        ids = id_list_arg(h, "ids")
         sel = repeater_bulk_selection(h, "ids")
-        return noted_bulk_refusal(sel, ids) if sel.is_a?(Result)
+        return sel if sel.is_a?(Result)
         targets, _rows = sel
         named = "repeaters #{feed_ids(targets.map(&.id))}"
 

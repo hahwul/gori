@@ -1999,7 +1999,7 @@ module Gori
 
       private def event_phrase(note : String?) : String?
         return nil unless note
-        collapsed = note.scrub.gsub(/[[:cntrl:]]+/, " ").strip
+        collapsed = note.scrub.gsub(/(?:[[:cntrl:]]|\x{2028}|\x{2029})+/, " ").strip
         return nil if collapsed.empty?
         masked = Env.mask_secrets(collapsed)
         return nil if masked.empty?

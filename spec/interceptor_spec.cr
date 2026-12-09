@@ -1110,6 +1110,11 @@ describe "Gori::Interceptor::Item#edited_label (#1430)" do
         .should eq("POST 127.0.0.1:19201 -> 403 Forbidden")
       resp.edited_label("HTTP/1.1  404 Not Found\r\n\r\n".to_slice).should eq("POST 127.0.0.1:19201 -> 404 Not Found")
       resp.edited_label("HTTP/1.1\r\n\r\n".to_slice).should eq("POST 127.0.0.1:19201 -> 200 OK")
+      # CR-only edits must stop at `\r` so headers and bodies never leak into the label.
+      resp.edited_label("HTTP/1.1 403 Forbidden\rSet-Cookie: s=secret\r\rbody".to_slice)
+        .should eq("POST 127.0.0.1:19201 -> 403 Forbidden")
+      resp.edited_label("HTTP/1.1\rSet-Cookie: s=secret\r\rbody".to_slice)
+        .should eq("POST 127.0.0.1:19201 -> 200 OK")
     end
   end
 
@@ -1132,6 +1137,7 @@ describe "Gori::Interceptor::Item#edited_label (#1430)" do
         host: "127.0.0.1", port: 19201, scheme: "http").not_nil!
       req.edited_label("\r\nHost: h\r\n\r\n".to_slice).should eq("GET 127.0.0.1:19201/held")
       req.edited_label("POST\r\n\r\n".to_slice).should eq("POST 127.0.0.1:19201/held")
+      req.edited_label("POST\rAuthorization: Bearer secret\r\rbody".to_slice).should eq("POST 127.0.0.1:19201/held")
       req.edited_label(Bytes.empty).should eq("GET 127.0.0.1:19201/held")
       # A doubled space or a tab between tokens is still a target, not an absent one.
       req.edited_label("DELETE  /changed HTTP/1.1\r\n\r\n".to_slice).should eq("DELETE 127.0.0.1:19201/changed")

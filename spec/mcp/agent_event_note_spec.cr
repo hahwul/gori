@@ -58,6 +58,12 @@ describe "MCP agent event notes" do
       (note.size <= 160).should be_true
       note.should contain("issue #{capped["id"]}")
       note.should_not contain("TAILMARKER")
+
+      mcp_ok_json(tools, "create_issue", {"title" => "uni\u{2028}sep\u{2029}end"}.to_json)
+      uni = agent_event(store, "create_issue").message
+      uni.should contain("uni sep end")
+      uni.should_not contain("\u{2028}")
+      uni.should_not contain("\u{2029}")
     end
   end
 
@@ -84,6 +90,13 @@ describe "MCP agent event notes" do
       sep = agent_event(store, "create_note")
       sep.message.should contain("Visible")
       sep.message.should_not contain("BODYMARKER")
+
+      ["\u{0085}", "\v", "\f"].each do |brk|
+        mcp_ok_json(tools, "create_note", {"text" => "Visible#{brk}BODYMARKER"}.to_json)
+        ev = agent_event(store, "create_note")
+        ev.message.should contain("Visible")
+        ev.message.should_not contain("BODYMARKER")
+      end
 
       missing = tools.call("delete_note", JSON.parse(%({"id":999})))
       missing.error_code.should eq("NOT_FOUND")
@@ -136,6 +149,14 @@ describe "MCP agent event notes" do
       refused_ev.flow_id.should be_nil
       refused_ev.message.should contain(id.to_s)
       refused_ev.message.should contain("not deleted")
+
+      # Clearing a repeater's name persists `""`, which is truthy in Crystal; deleting it
+      # must still fall back to its target rather than logging a bare id.
+      mcp_ok_json(tools, "update_repeater", {"id" => seeded["id"], "name" => ""}.to_json)
+      mcp_ok_json(tools, "delete_repeater", {"id" => seeded["id"]}.to_json)
+      deleted = agent_event(store, "delete_repeater")
+      deleted.message.should contain("repeater #{seeded["id"]}")
+      deleted.message.should contain("acme.test")
     end
   end
 
@@ -191,6 +212,81 @@ describe "MCP agent event notes" do
       ws.flow_id.should be_nil
       ws.message.should contain("flow 9")
       ws.message.should_not contain("PAYLOADMARKER")
+    end
+  end
+
+  it "keeps a settled intercept hold's flow jump and survives invalid UTF-8 or blank ack labels" do
+    with_store do |store|
+      tools = tools_for(store)
+      fid = mcp_seed_flow(store, "acme.test", "GET", "/held", 200)
+      token = "sess-live"
+      store.set_intercept_bridge({
+        "capturing" => true, "enabled" => true, "direction" => "both", "filter" => "",
+        "session_token" => token, "heartbeat_ms" => Time.utc.to_unix_ms,
+      }.to_json)
+
+      seed_held = ->(item_id : Int64, flow_id : Int64?) do
+        store.publish_intercept_held(token, [
+          Gori::Store::HeldRow.new(token, item_id, "response", "GET", "acme.test", 443, "https",
+            "200 OK", "HTTP/1.1 200 OK\r\n\r\n".to_slice, 0_i64, flow_id),
+        ])
+      end
+
+      ack_next = ->(after_id : Int64, status : String, detail : String, clear_held : Bool) do
+        spawn do
+          120.times do
+            if row = store.intercept_commands_after(after_id, 10).first?
+              # Mirror `Tui::Runner`: removing the settled hold from `intercept_held` happens
+              # in the same tick as the ack, before `send_intercept_command` observes it.
+              store.publish_intercept_held(token, [] of Gori::Store::HeldRow) if clear_held
+              store.ack_intercept_command(row.id, status, detail)
+              break
+            end
+            sleep 5.milliseconds
+          end
+        end
+      end
+
+      # 1. Forwarded hold keeps its History flow jump even after `intercept_held` is cleared.
+      seed_held.call(11_i64, fid)
+      ack_next.call(0_i64, "forwarded", "GET acme.test/held -> 200 OK", true)
+      res = tools.call("intercept_forward", JSON.parse(%({"item_id":11})))
+      res.is_error.should be_false
+      ev = agent_event(store, "intercept_forward")
+      ev.flow_id.should eq(fid)
+      ev.message.should contain("item 11 forwarded: GET acme.test/held -> 200 OK")
+
+      # 2. Invalid UTF-8 bytes in the ack detail (P7) do not raise PCRE2 ArgumentError and
+      #    still log the audit event and History jump.
+      last_cmd = store.intercept_commands_after(0_i64, 10).last.id
+      seed_held.call(12_i64, fid)
+      bad_detail = String.new(Bytes[0x50, 0x55, 0x54, 0x20, 0x2f, 0xff, 0x0d, 0x0a, 0x53, 0x45, 0x43, 0x52, 0x45, 0x54])
+      ack_next.call(last_cmd, "edited", bad_detail, true)
+      edit_res = tools.call("intercept_forward_edit",
+        JSON.parse({"item_id" => 12, "raw" => "HTTP/1.1 200 OK\r\n\r\n"}.to_json))
+      edit_res.is_error.should be_false
+      edit_ev = agent_event(store, "intercept_forward_edit")
+      edit_ev.flow_id.should eq(fid)
+      edit_ev.message.should contain("item 12 edited: PUT /")
+      edit_ev.message.should_not contain("SECRET")
+
+      # 3. Whitespace-only first line before a break leaves no dangling colon.
+      last_cmd = store.intercept_commands_after(0_i64, 10).last.id
+      seed_held.call(13_i64, fid)
+      ack_next.call(last_cmd, "dropped", "   \r\nCookie: secret", true)
+      drop_res = tools.call("intercept_drop", JSON.parse(%({"item_id":13})))
+      drop_res.is_error.should be_false
+      drop_ev = agent_event(store, "intercept_drop")
+      drop_ev.flow_id.should eq(fid)
+      drop_ev.message.should eq("intercept_drop ok: item 13 dropped")
+
+      # 4. A stale or no_such_item ack does not attach a flow jump.
+      last_cmd = store.intercept_commands_after(0_i64, 10).last.id
+      seed_held.call(14_i64, fid)
+      ack_next.call(last_cmd, "stale", "previous capture session", false)
+      stale_res = tools.call("intercept_forward", JSON.parse(%({"item_id":14})))
+      stale_res.error_code.should eq("SESSION_CHANGED")
+      agent_event(store, "intercept_forward").flow_id.should be_nil
     end
   end
 end
