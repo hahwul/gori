@@ -56,7 +56,7 @@ module Gori
           selection_source: selection_source, workspace_root: workspace_root,
           project_id: project_id, bind_error: bind_error, tool_filter: tool_filter,
           denied_permissions: denied_permissions, asked_permissions: asked_permissions,
-          disabled_features: disabled_features)
+          disabled_features: disabled_features, defer_operator_delivery: true)
         @initialized = false
         # Set when the output pipe breaks (client vanished mid-write): the loop then
         # stops rather than thrashing on a dead stream or raising an unhandled error.
@@ -1163,7 +1163,7 @@ module Gori
         return write_error(id, -32602,
           "tools/call: 'arguments' must be an object (or a JSON-encoded one)") unless args
         started = Time.instant
-        result = @tools.call(name, args, cancelled: cancel_probe(id))
+        result = @tools.call(name, args, cancelled: cancel_probe(id), buffered_notes: @batch_notes)
         elapsed = Time.instant - started
         # "Protocol Errors indicate issues with the request structure itself that models are
         # less likely to be able to fix: Unknown tool …" — the spec names this one and gives
@@ -1193,7 +1193,8 @@ module Gori
         # that vanished mid-call left the message marked delivered and behind the cursor — the
         # ring saying "got it" for a line nothing ever carried. The side effect follows the
         # emit, as every guard in this codebase follows its refusal (#724).
-        pending = @tools.pending_operator_note(name, buffered: @batch_notes.try(&.last?))
+        buffered = @batch_notes.try(&.reverse_each.find(&.cursor))
+        pending = result.operator_note || @tools.pending_operator_note(name, buffered: buffered)
         delivered = emit_tool_result(id, era, result, pending)
         note_usage_call(name, args, result, elapsed, delivered)
       end
@@ -1261,7 +1262,7 @@ module Gori
           j.field("content") do
             j.array do
               j.object { j.field "type", "text"; j.field "text", result.text }
-              if p = pending
+              if (p = pending) && !p.text.empty?
                 j.object { j.field "type", "text"; j.field "text", p.text }
               end
             end

@@ -13,11 +13,10 @@ module Gori
       # the note says when it is holding some back.
       TOOL_RESULT_MESSAGES = 5
 
-      # One tool result's worth of operator messages: the text to attach, the ids it covers,
-      # and where the cursor lands once it has actually gone out. Nothing here is marked yet —
-      # `commit_operator_note` does that, after the frame is on the wire.
-      record PendingNote, text : String, ids : Array(Int64), cursor : Int64,
-        feed : Int64, label : String
+      # One tool result's worth of operator messages. A note can carry extra text
+      # beside the result, or describe messages that the poll result itself includes.
+      record PendingNote, text : String, ids : Array(Int64), cursor : Int64?,
+        feed : Int64, label : String, via : String = AgentDelivery::VIA_TOOL_RESULT
 
       # #1090 layer four, the half the agent does not have to remember. Whatever the operator
       # said that no confirmed route has carried rides back on the NEXT gori tool result —
@@ -42,7 +41,7 @@ module Gori
       # `nil` when there is nothing to say, which is the overwhelmingly common case and costs
       # one `MAX(id)` scalar (the courier's idle gate, for the same reason).
       def pending_operator_note(tool : String, *, buffered : PendingNote? = nil) : PendingNote?
-        # The poll tool answers with these itself, and has already marked them.
+        # The poll tool carries its own messages and delivery record.
         return nil if tool == "operator_messages"
         s = @store
         return nil unless s
@@ -105,7 +104,7 @@ module Gori
       # flush moves the real cursor past a buffered note.
       private def operator_note_start(buffered : PendingNote?) : Int64
         return @messages_cursor unless buffered && buffered.feed == @feed_generation
-        {@messages_cursor, buffered.cursor}.max
+        {@messages_cursor, buffered.cursor || @messages_cursor}.max
       end
 
       # Give back what `pending_operator_note` claimed, whatever happened to the response. From
@@ -130,10 +129,12 @@ module Gori
         # the new project's cursor or event log, where the numeric IDs can be reused.
         s = @store
         return unless s && !s.closed? && note.feed == @feed_generation
-        @messages_cursor = {@messages_cursor, note.cursor}.max
+        if cursor = note.cursor
+          @messages_cursor = {@messages_cursor, cursor}.max
+        end
         pid = Process.pid.to_i64
         note.ids.each do |id|
-          mark_carried(s, id, AgentDelivery::VIA_TOOL_RESULT, note.label, pid)
+          mark_carried(s, id, note.via, note.label, pid)
         rescue ex
           Log.warn(exception: ex) { "mcp: could not record a tool-result delivery for message #{id}" }
         end
@@ -177,6 +178,20 @@ module Gori
       # long feed of carried rows costs a few indexed reads, not a scan of the whole log.
       OPERATOR_MESSAGES_MAX_SCANS = 20
 
+      # Earlier results in the same batch flush together with this poll. For
+      # pagination only, treat those claims as already delivered on this feed.
+      private def buffered_message_ids(notes : Array(PendingNote)) : Set(Int64)
+        ids = Set(Int64).new
+        notes.each do |note|
+          ids.concat(note.ids) if note.feed == @feed_generation
+        end
+        ids
+      end
+
+      private def held_outside_batch?(id : Int64) : Bool
+        @in_flight_messages.includes?(id) && !@buffered_message_ids.try(&.includes?(id))
+      end
+
       # The page `operator_messages` hands over, and the rows on it no route has carried yet.
       #
       # A BARE call (the "call it at the start of a turn" the instructions ask for) reads on past
@@ -190,7 +205,7 @@ module Gori
         fresh = unclaimed(store, page, pid)
         scans = 1
         while read_on && fresh.empty? && page.full && scans < OPERATOR_MESSAGES_MAX_SCANS &&
-              page.rows.none? { |m| @in_flight_messages.includes?(m.id) }
+              page.rows.none? { |m| held_outside_batch?(m.id) }
           since = page.scanned_max
           page = store.agent_messages_after(since, pid, limit)
           fresh = unclaimed(store, page, pid)
@@ -226,9 +241,8 @@ module Gori
 
       # #1090, layer three: what the operator said, read by the agent itself. Returns the
       # messages addressed to this session (or to all) after `since` that no live route has
-      # already carried, and marks them delivered (`via: "poll"`) so the operator's ring can
-      # say "picked up". A read-only server has no writer fiber and cannot mark; the result
-      # says so rather than pretending.
+      # already carried. The delivery receipt lets the operator's ring say "picked up".
+      # A read-only server tracks delivery in memory.
       @[Tool("operator_messages", read_only: false)]
       private def operator_messages(h) : Result
         pid = Process.pid.to_i64
@@ -249,26 +263,16 @@ module Gori
         page, fresh, since, rows = operator_messages_wait(since, pid, limit, requested.nil?,
           include_delivered, wait_ms_arg(h))
         can_mark = !store.read_only?
-        label = session_label
         # Read BEFORE this call takes claims of its own: the oldest row somebody ELSE is still
         # handing over. The cursor the agent is told to come back with obeys the same rule the
         # courier's and the carry's do — it may not step past one, because that claim is
         # temporary (the holder may fail and deposit a `poll` row, which retires nothing) and a
         # `next_cursor` above it would send this agent back for a page starting after the one
         # message it is still owed.
-        held = page.rows.select { |m| @in_flight_messages.includes?(m.id) }.min_of?(&.id)
+        held = page.rows.select { |m| held_outside_batch?(m.id) }.min_of?(&.id)
         next_cursor = {since, page.scanned_max}.max
         next_cursor = {since, {next_cursor, held - 1}.min}.max if held
-        # Held while the marks commit. `record_agent_delivery` goes through the store's writer
-        # fiber, which YIELDS: without this the courier's 500ms tick lands between two marks and
-        # writes to the session's socket a line this very result is handing over.
-        fresh.each { |m| claim_message(m.id) }
-        begin
-          fresh.each { |m| mark_carried(store, m.id, AgentDelivery::VIA_PICKED_UP, label, pid) }
-        ensure
-          fresh.each { |m| release_message(m.id) }
-        end
-        Result.new(JSON.build do |j|
+        text = JSON.build do |j|
           j.object do
             j.field "messages" do
               j.array do
@@ -301,7 +305,24 @@ module Gori
             j.field "marked_delivered", can_mark
             j.field "note", "read-only server: messages are returned but not marked delivered" unless can_mark
           end
-        end)
+        end
+        poll_message_result(text, fresh)
+      end
+
+      # Hold the rows until the response flush and delivery writes finish. Tools
+      # called directly hand the result back here, so they record it synchronously.
+      private def poll_message_result(text : String, fresh : Array(AgentMessage)) : Result
+        return Result.new(text) if fresh.empty?
+        label = session_label
+        ids = fresh.select { |m| claim_message(m.id) }.map(&.id)
+        note = PendingNote.new("", ids, nil, @feed_generation, label, AgentDelivery::VIA_PICKED_UP)
+        return Result.new(text, operator_note: note) if @defer_operator_delivery
+        begin
+          commit_operator_note(note)
+        ensure
+          release_operator_note(note)
+        end
+        Result.new(text)
       end
 
       # #1090: the way back. One line for the ring (and Miss Ring's bubble), an optional long

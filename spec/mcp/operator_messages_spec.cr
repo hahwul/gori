@@ -1,7 +1,81 @@
 require "../spec_helper"
 require "../support/mcp_harness"
 
+private class ReceiptCheckingOutput < IO::Memory
+  def initialize(@before_flush : Proc(Nil))
+    super()
+  end
+
+  def flush : Nil
+    @before_flush.call
+  end
+end
+
 describe "MCP operator_messages (#1090)" do
+  poll = %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"operator_messages"}})
+  tool = %({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"project_info"}})
+  {"single" => poll, "batched" => "[#{poll},#{tool}]"}.each do |kind, frame|
+    it "leaves the message pending when the #{kind} poll reply fails to flush" do
+      with_store do |store|
+        reader = tools_for(store)
+        output = ReceiptCheckingOutput.new(-> { raise IO::Error.new("broken pipe") })
+        server = Gori::MCP::Server.new(store, allow_actions: true, verify_upstream: false,
+          input: IO::Memory.new(frame + "\n"), output: output)
+        id = store.post_agent_message("retry this poll", "all", nil)
+
+        server.run
+
+        output.to_s.should contain("retry this poll")
+        store.agent_deliveries_after(id, 10).rows.should be_empty
+        JSON.parse(reader.call("operator_messages", JSON.parse("{}")).text)["messages"][0]["id"].as_i64.should eq(id)
+      end
+    end
+  end
+
+  it "keeps a polled message claimed through the batch flush and records it once" do
+    with_store do |store|
+      message_id = 0_i64
+      checked = false
+      output = ReceiptCheckingOutput.new(-> {
+        store.agent_deliveries_after(message_id, 10).rows.should be_empty
+        checked = true
+        nil
+      })
+      server = Gori::MCP::Server.new(store, allow_actions: true, verify_upstream: false,
+        input: IO::Memory.new("[#{poll},#{tool}]\n"), output: output)
+      message_id = store.post_agent_message("one delivery", "all", nil)
+
+      server.run
+
+      checked.should be_true
+      results = JSON.parse(output.to_s).as_a
+      results.map(&.["result"].["content"].as_a.size).should eq([1, 1])
+      results[0]["result"]["structuredContent"]["messages"][0]["id"].as_i64.should eq(message_id)
+      receipts = store.agent_deliveries_after(message_id, 10).rows
+      receipts.map(&.message_id).should eq([message_id])
+      receipts.map(&.via).should eq([Gori::AgentDelivery::VIA_PICKED_UP])
+    end
+  end
+
+  it "returns successive pages from two polls in the same batch" do
+    with_store do |store|
+      calls = [1, 2].map do |id|
+        %({"jsonrpc":"2.0","id":#{id},"method":"tools/call","params":{"name":"operator_messages","arguments":{"limit":1}}})
+      end
+      output = IO::Memory.new
+      server = Gori::MCP::Server.new(store, allow_actions: true, verify_upstream: false,
+        input: IO::Memory.new("[#{calls.join(',')}]\n"), output: output)
+      ids = ["first page", "next page"].map { |body| store.post_agent_message(body, "all", nil) }
+
+      server.run
+
+      pages = JSON.parse(output.to_s).as_a.map(&.["result"].["structuredContent"])
+      pages.map(&.["messages"][0]["id"].as_i64).should eq(ids)
+      pages.map(&.["next_cursor"].as_i64).should eq(ids)
+      store.agent_deliveries_after(ids.first, 10).rows.map(&.message_id).should eq(ids)
+    end
+  end
+
   it "returns what the operator said, marks it picked up, and cursors forward" do
     with_store do |store|
       t = tools_for(store)
