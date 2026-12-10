@@ -81,6 +81,69 @@ describe "ProjectPicker on a small terminal" do
   end
 end
 
+describe "ProjectPicker form editing" do
+  it "deletes whole graphemes in the name, description, and rename fields" do
+    root = File.tempname("gori-picker-graphemes")
+    begin
+      registry = Gori::ProjectRegistry.new(root)
+      picker = ResizedProjectPicker.new(registry, 80, 24)
+      enter = Termisu::Event::Key.new(Termisu::Input::Key::Enter)
+      down = Termisu::Event::Key.new(Termisu::Input::Key::Down)
+      backspace = Termisu::Event::Key.new(Termisu::Input::Key::Backspace)
+      escape = Termisu::Event::Key.new(Termisu::Input::Key::Escape)
+      text = ->(str : String) do
+        str.chars.map { |ch| Termisu::Event::Key.new(Termisu::Input::Key.from_char(ch), char: ch).as(ScriptedTerminal::Step) }
+      end
+      steps = [enter] of ScriptedTerminal::Step
+      steps.concat(text.call("demo🇨🇦"))
+      steps.concat([backspace, down])
+      steps.concat(text.call("noted🇨🇦"))
+      steps.concat([backspace, down, enter])
+      ScriptedTerminal.load(steps, [escape] of Termisu::Event::Any)
+      created = picker.run.not_nil!
+      created.name.should eq("demo")
+      store = Gori::Store.open(created.db_path)
+      begin
+        store.setting(Gori::Project::DESCRIPTION_KEY).should eq("noted")
+      ensure
+        store.close
+      end
+
+      picker = ResizedProjectPicker.new(registry, 80, 24)
+      space = Termisu::Event::Key.new(Termisu::Input::Key::Space)
+      rename = Termisu::Event::Key.new(Termisu::Input::Key::LowerE, char: 'e')
+      steps = [space, rename] of ScriptedTerminal::Step
+      steps.concat(text.call("2🇨🇦"))
+      steps.concat([backspace, enter, enter])
+      ScriptedTerminal.load(steps, [escape] of Termisu::Event::Any)
+      picker.run.not_nil!.name.should eq("demo2")
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
+
+  it "returns to the missing name when submitting from tags" do
+    root = File.tempname("gori-picker-required-name")
+    begin
+      registry = Gori::ProjectRegistry.new(root)
+      picker = ResizedProjectPicker.new(registry, 80, 24)
+      enter = Termisu::Event::Key.new(Termisu::Input::Key::Enter)
+      down = Termisu::Event::Key.new(Termisu::Input::Key::Down)
+      escape = Termisu::Event::Key.new(Termisu::Input::Key::Escape)
+      steps = [enter, down, down, enter, -> do
+        picker.screen_text.should contain("it needs at least one letter or digit")
+        nil
+      end] of ScriptedTerminal::Step
+      "demo".each_char { |ch| steps << Termisu::Event::Key.new(Termisu::Input::Key.from_char(ch), char: ch) }
+      steps << enter
+      ScriptedTerminal.load(steps, [escape] of Termisu::Event::Any)
+      picker.run.not_nil!.name.should eq("demo")
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
+end
+
 # The picker re-reads the registry on a poll (`tick_registry`) and reloads only when this moves:
 # a peer's create or rename does, the mtime order a capture elsewhere shuffles does not.
 describe "ProjectPicker.roster" do

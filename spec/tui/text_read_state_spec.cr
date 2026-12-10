@@ -20,6 +20,35 @@ private def select_word(state : TextReadState, ed : TextArea, cy : Int32, cx : I
 end
 
 describe Gori::Tui::TextReadState do
+  it "draws the READ caret at the horizontally scrolled column" do
+    ed = area("0123456789")
+    ed.follow_x = true
+    ed.place_cursor(0, 8)
+    rect = Rect.new(2, 0, 5, 2)
+    b = MemoryBackend.new(12, 2)
+    screen = Screen.new(b)
+    ed.render(screen, rect, cursor: false)
+    TextReadState.new.paint_chrome(screen, rect, ed)
+    screen.desired_cursor.should eq({6, 0})
+    b.grid[0][6].should eq('8')
+    b.bg_at(6, 0).should eq(Theme.accent_bg)
+  end
+
+  it "keeps a wide READ caret from claiming the neighboring pane's first cell" do
+    ed = area("abc界")
+    ed.place_cursor(0, 3)
+    rect = Rect.new(2, 0, 4, 2)
+    b = MemoryBackend.new(10, 2)
+    screen = Screen.new(b)
+    screen.cell(rect.right, 0, '│', Theme.text)
+    ed.render(screen, rect, cursor: false)
+    TextReadState.new.paint_chrome(screen, rect, ed)
+    screen.desired_cursor.should eq({5, 0})
+    b.bg_at(5, 0).should eq(Theme.accent_bg)
+    b.cont_grid[0][rect.right].should be_false
+    b.grid[0][rect.right].should eq('│')
+  end
+
   it "keeps plain Home and shifted End on the current line, with the band owned by READ" do
     ed = area("first\nsecond")
     state = TextReadState.new

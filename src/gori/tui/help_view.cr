@@ -630,7 +630,7 @@ module Gori::Tui
     private def search_backspace(page : Symbol) : Nil
       return if @search_query.empty?
       @search_preedit = ""
-      @search_query = @search_query[0, @search_query.size - 1]
+      @search_query = @search_query[0, Screen.cluster_start(@search_query, @search_query.size - 1)]
       @search_query.empty? ? restore_search_scroll(page) : search_home(page)
     end
 

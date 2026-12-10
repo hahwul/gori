@@ -77,6 +77,28 @@ describe Gori::Tui::RowFilter do
     back.contains?("zq").should be_false
   end
 
+  it "draws the selection before a replacement" do
+    f = RowFilter.new
+    f.start
+    "admin".each_char { |c| f.handle_key(key(Termisu::Input::Key::Unknown, c)) }
+    f.handle_key(Termisu::Event::Key.new(Termisu::Input::Key::Home, Termisu::Input::Modifier::Shift))
+    b = MemoryBackend.new(40, 1)
+    f.render_bar(Screen.new(b), Rect.new(0, 0, 40, 1))
+    b.bg_at(11, 0).should eq(Screen.selection_band(Theme.bg)[0])
+    f.handle_key(key(Termisu::Input::Key::Unknown, 'x'))
+    f.text.should eq("x")
+  end
+
+  it "keeps the prefix and caret inside a narrow pane" do
+    f = RowFilter.new
+    f.start
+    b = MemoryBackend.new(30, 1)
+    screen = Screen.new(b)
+    f.render_bar(screen, Rect.new(3, 0, 6, 1))
+    screen.desired_cursor.not_nil![0].should be < 9
+    b.row(0)[9..].strip.should be_empty
+  end
+
   it "names its key on the border while idle, unless there is nothing to narrow" do
     f = RowFilter.new
     b = MemoryBackend.new(40, 1)

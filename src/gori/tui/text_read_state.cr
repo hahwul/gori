@@ -82,7 +82,7 @@ module Gori::Tui
       sync_from(editor)
       rows = editor.last_rows
       return if rows.empty?
-      gw = editor.gutter? ? Gutter.width(lines.size) : 0
+      gw = editor.gutter? ? {Gutter.width(lines.size), rect.w}.min : 0
       cw = {rect.w - gw, 0}.max
       spans = @cursor.highlight_spans(lines)
       cy, cx = editor.cy, editor.cx
@@ -103,9 +103,9 @@ module Gori::Tui
         # of a wrapped row losing to the row it starts (`Wrap::Layout#row_of`'s rule, spelled
         # out here because `ReadCursor` holds no layout of its own).
         next unless vr.li == cy && cx >= vr.a && (cx < vr.b || vr.b >= line.size)
-        col, ch = editor.read_caret_cell(vr.li, cx, vr.a)
+        col, ch = editor.read_caret_cell(vr.li, cx, vr.a, cw)
+        next unless (0...cw).covers?(col)
         px = rect.x + gw + col
-        next unless px < rect.x + rect.w
         screen.cell(px, y, ch, Theme.bg, Theme.accent_bg)
         screen.cursor(px, y)
       end

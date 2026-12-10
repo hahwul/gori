@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- TUI project forms and Help search delete whole characters, including combined letters and emoji. Project creation returns to a missing name, tag fields and list filters stay within their panes, list filters show text selections, and editor carets stay aligned when scrolling or drawing wide characters.
+
 ## v0.10.1
 
 ### Changes
