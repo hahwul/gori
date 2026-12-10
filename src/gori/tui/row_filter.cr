@@ -88,11 +88,10 @@ module Gori::Tui
     def render_bar(screen : Screen, rect : Rect) : Nil
       return if rect.empty? || !@editing
       screen.fill(Rect.new(rect.x, rect.y, rect.w, 1), Theme.bg)
-      prefix = "filter › "
-      screen.text(rect.x + 1, rect.y, prefix, Theme.accent, Theme.bg)
-      base = rect.x + 1 + prefix.size
-      screen.input_line(base, rect.y, @field.value, @field.caret, @field.preedit,
-        Theme.text_bright, Theme.bg, width: {rect.w - prefix.size - 2, 0}.max)
+      right = rect.right - 1
+      x = rect.x + 1
+      base = screen.text(x, rect.y, "filter › ", Theme.accent, Theme.bg, width: right - x - 1)
+      @field.render(screen, base, rect.y, right - base, true, Theme.text_bright, Theme.bg)
     end
 
     # The filter at rest, on the border or hairline above its rows: ` / filter ` idle,

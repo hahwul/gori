@@ -977,7 +977,7 @@ module Gori::Tui
       elsif key.enter?
         commit_rename
       elsif key.backspace?
-        @rename_name = @rename_name[0, {@rename_name.size - 1, 0}.max]
+        @rename_name = @rename_name[0, Screen.cluster_start(@rename_name, @rename_name.size - 1)]
       elsif ev.ctrl_c?
         return :quit
       elsif (c = ev.char || key.to_char) && !c.control? && !ev.ctrl? && !ev.alt? # termisu reads Tab as '\t'
@@ -1827,17 +1827,7 @@ module Gori::Tui
         end
       elsif key.enter?
         if @new_field == :name
-          # An empty (or whitespace-only) name used to fall through to nothing at all: no
-          # field advance, no mode change, no message — and `start_new` opens this form with
-          # an empty field whenever the picker had no search text, so it is the FIRST key an
-          # operator presses here. The same dead-key reading this whole path exists to remove.
-          if @name.strip.empty?
-            # Through the same helper, with the registry's own sentence: `create` would raise
-            # exactly this for a name with nothing to slugify, and a refusal spelled locally
-            # is one more wording to keep in step with the rule.
-            set_flash(ProjectPicker.failed_flash("create", @name,
-              Gori::Error.new(ProjectRegistry::UNSLUGGABLE_NAME)), ok: false)
-          elsif ProjectPicker.name_creates?(@projects.size) && !composing
+          if @name.strip.empty? || (ProjectPicker.name_creates?(@projects.size) && !composing)
             # Not while an IME composition is open: its last syllable is not in @name yet,
             # and a create is not something the next key can take back. That ↵ advances
             # instead, as it always has.
@@ -1850,9 +1840,9 @@ module Gori::Tui
         end
       elsif key.backspace?
         if @new_field == :name
-          @name = @name[0, {@name.size - 1, 0}.max]
+          @name = @name[0, Screen.cluster_start(@name, @name.size - 1)]
         else
-          @desc = @desc[0, {@desc.size - 1, 0}.max]
+          @desc = @desc[0, Screen.cluster_start(@desc, @desc.size - 1)]
         end
       elsif key.up? || key.down? || key.tab? || key.back_tab?
         move_new_field(key)
@@ -1893,12 +1883,15 @@ module Gori::Tui
     end
 
     # ↵ on the tags field with nothing left to commit. A word still in the tags buffer is kept,
-    # not dropped. Refused → stay on the form: `safe_create` (or the tag check) has put the
-    # reason in the flash row, and an EMPTY name is the one case with nothing to report,
-    # because the form's own `name ›` row is showing it.
+    # not dropped. Refused → stay on the form with the reason in the flash row.
     private def create_from_form : Project?
       name = @name.strip
-      return nil if name.empty?
+      if name.empty?
+        @new_field = :name
+        set_flash(ProjectPicker.failed_flash("create", @name,
+          Gori::Error.new(ProjectRegistry::UNSLUGGABLE_NAME)), ok: false)
+        return nil
+      end
       tags = begin
         @tag_input.final_tags
       rescue ex : Gori::Error

@@ -284,6 +284,14 @@ describe Gori::Tui::HelpView do
   end
 
   describe "the explicit / search" do
+    it "removes an entire grapheme when backspacing in the search" do
+      view = HelpView.new
+      view.handle_search_key(help_view_key('/'), :shortcuts)
+      "e\u0301".each_char { |char| view.handle_search_key(help_view_key(char), :shortcuts) }
+      view.handle_search_key(Termisu::Event::Key.new(Termisu::Input::Key::Backspace), :shortcuts)
+      view.search_query.should be_empty
+    end
+
     it "activates from the real Slash key and filters the Shortcuts pane with its heading" do
       view = HelpView.new
       view.handle_search_key(help_view_key('/'), :shortcuts).should be_true

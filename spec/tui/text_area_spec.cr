@@ -1265,6 +1265,21 @@ describe "TextArea IME preview rendering" do
   end
 end
 
+describe "TextArea caret at the pane edge" do
+  it "keeps a multi-cell whitespace badge inside the pane in INSERT mode" do
+    ed = TextArea.new("abc\u200B")
+    ed.place_cursor(0, 3)
+    rect = Rect.new(2, 0, 4, 2)
+    b = MemoryBackend.new(12, 2)
+    screen = Screen.new(b)
+    screen.cell(rect.right, 0, '│', Theme.text)
+    ed.render(screen, rect, cursor: true)
+    screen.desired_cursor.should eq({5, 0})
+    b.bg_at(5, 0).should eq(Theme.accent)
+    b.grid[0][rect.right].should eq('│')
+  end
+end
+
 describe "Gori::Tui::TextArea#goto_line onto a concealed match" do
   # ^F scans the raw line, so a hit can sit inside a hidden `¦chain`; the caret must not rest
   # there, or the next INS keystroke edits text the operator cannot see.

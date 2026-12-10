@@ -66,7 +66,7 @@ module Gori
           if @buffer.empty?
             @tags.pop?
           else
-            @buffer = @buffer[0, @buffer.size - 1]
+            @buffer = @buffer[0, Screen.cluster_start(@buffer, @buffer.size - 1)]
           end
           hide_suggestions
           @picked = 0
@@ -103,14 +103,15 @@ module Gori
       # The field row from `x`: the chips, then the buffer (a live caret only while `active`).
       def render_field(screen : Screen, x : Int32, y : Int32, width : Int32, fg : Color, bg : Color,
                        active : Bool, preedit : String) : Nil
+        return if width <= 0
         right = x + width
         px = x
         @tags.each do |t|
           chip = "##{t}"
-          break if px + Screen.display_width(chip) >= right
+          break if px + Screen.draw_width(chip) + 1 >= right # separator and at least one input cell
           px = screen.text(px, y, chip, Theme.syn_header, bg) + 1
         end
-        rest = {right - px, 1}.max
+        rest = right - px
         if active
           screen.input_line(px, y, @buffer, @buffer.size, preedit, fg, bg, width: rest)
         else
@@ -128,9 +129,11 @@ module Gori
         px = x
         sugg.each_with_index do |(t, n), i|
           cell = "#{t} #{n}"
-          more = "+#{sugg.size - i}"
+          remaining = sugg.size - i - 1
           cell_width = Screen.display_width(cell)
-          if px + cell_width + (i < sugg.size - 1 ? Screen.display_width(more) + 3 : 0) > right
+          overflow_width = remaining > 0 ? "+#{remaining}".size + 3 : 0
+          if px + cell_width + overflow_width > right
+            more = "+#{remaining + 1}"
             screen.text(px, y, more, Theme.muted, bg) if px + Screen.display_width(more) <= right
             break
           end

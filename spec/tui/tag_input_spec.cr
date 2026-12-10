@@ -72,6 +72,32 @@ describe Gori::Tui::TagInput do
     input.tags.should eq(["web"])
   end
 
+  it "removes a whole grapheme from an unfinished tag" do
+    input = Gori::Tui::TagInput.new([] of String, known)
+    type(input, "xe\u0301")
+    input.handle(key(Termisu::Input::Key::Backspace))
+    input.buffer.should eq("x")
+  end
+
+  it "keeps the caret inside the field when a tag nearly fills it" do
+    input = Gori::Tui::TagInput.new(["web"], known)
+    b = MemoryBackend.new(12, 1)
+    screen = Gori::Tui::Screen.new(b)
+    input.render_field(screen, 2, 0, 5, Gori::Tui::Theme.text, Gori::Tui::Theme.bg, true, "")
+    screen.desired_cursor.not_nil![0].should be < 7
+    b.bg_at(7, 0).should eq(Gori::Tui::Color.default)
+  end
+
+  it "fits a suggestion when showing it reduces the overflow count to one digit" do
+    tags = ('a'..'j').map { |letter| {letter.to_s, 1} }.to_a
+    input = Gori::Tui::TagInput.new([] of String, tags)
+    b = MemoryBackend.new(8, 1)
+    input.render_suggestions(Gori::Tui::Screen.new(b), 0, 0, 8, Gori::Tui::Theme.panel)
+    b.row(0).should eq("a 1   +9")
+    input.handle(key(Termisu::Input::Key::Tab)).should eq(Outcome::Handled)
+    input.tags.should eq(["a"])
+  end
+
   it "reports a refused tag and keeps the buffer" do
     input = Gori::Tui::TagInput.new([] of String, known)
     type(input, "x" * 40)

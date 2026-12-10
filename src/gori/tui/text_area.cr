@@ -1697,12 +1697,8 @@ module Gori::Tui
             # Hangul/CJK glyph" bug. MemoryBackend models continuation cells now, so this
             # is covered rather than invisible to every spec in the suite.
             #
-            # A wide glyph whose continuation would land outside the pane is drawn as a
-            # space instead. The claim happens during the glyph's OWN write, so the `break`
-            # this loop used to do on its second iteration was already too late to keep the
-            # caret off the pane border.
-            wide = Screen.grapheme_cols(ch.to_s) == 2
-            cch = (wide && cxs + 1 >= cx0 + cw) ? ' ' : ch
+            # A wide glyph or visible badge can claim neighboring cells in a single write.
+            cch = cxs + Screen.grapheme_cols(ch.to_s) > cx0 + cw ? ' ' : ch
             screen.cell(cxs, rect.y + i, cch, Theme.bg, Theme.accent)
           end
         end
@@ -1976,18 +1972,19 @@ module Gori::Tui
     end
 
     # Where a READ block caret for buffer index `cx` on line `li` belongs: its drawn column
-    # (measured from `row_start`, which is the wrap break for a continuation row) and the first
+    # (relative to the visible row, after horizontal scrolling) and the first
     # VISIBLE glyph at or after it — a caret parked on a hidden `¦chain` byte has to invert the
-    # glyph the operator can actually see, which is the closing `§`. `render` computes exactly
-    # this pair for the INSERT caret.
-    def read_caret_cell(li : Int32, cx : Int32, row_start : Int32 = 0) : {Int32, Char | String}
+    # glyph the operator can actually see, which is the closing `§`. Keep the caret glyph
+    # within `width`, just as `render` does for INSERT.
+    def read_caret_cell(li : Int32, cx : Int32, row_start : Int32, width : Int32) : {Int32, Char | String}
       line = @lines[li]? || ""
       cr = conceal_of(li)
-      col = Wrap.row_col(line, cr, row_start, cx, reveal: @reveal)
+      col = Wrap.row_col(line, cr, row_start, cx, reveal: @reveal) - @xscroll
       r = cx
       cr.each { |(ra, rb)| r = rb if r >= ra && r < rb } if cr
       glyph = Screen.caret_glyph(line, r)
       shown = @reveal ? (Reveal.visible_grapheme(glyph.to_s) || glyph) : glyph
+      shown = ' ' if col + Screen.grapheme_cols(shown.to_s) > width
       {col, shown}
     end
 
