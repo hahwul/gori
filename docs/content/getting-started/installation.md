@@ -18,7 +18,7 @@ It installs under `/usr/local` when writable, otherwise `~/.local`. Override wit
 
 ### If you hit a GitHub rate limit
 
-The installer asks the GitHub API which release is latest, and that API allows only **60 unauthenticated requests per hour per IP**, so behind shared CI or NAT egress it can answer `403`. Both the installer and `gori update` fall back to the rate-limit-free release redirect automatically, so they keep working. You should see a line like `resolved v0.10.0 via ... (no API call)`.
+The installer asks the GitHub API which release is latest, and that API allows only **60 unauthenticated requests per hour per IP**, so behind shared CI or NAT egress it can answer `403`. Both the installer and `gori update` fall back to the rate-limit-free release redirect automatically, so they keep working. You should see a line like `resolved v0.10.1 via ... (no API call)`.
 
 To use the authenticated 5000/hour limit, export a token first. Prefixing it onto `curl` does not work, because the script runs in the piped `bash`, which does not inherit a `curl`-scoped variable:
 
@@ -44,7 +44,7 @@ curl -fsSL -o gori.tar.gz https://github.com/hahwul/gori/releases/latest/downloa
 curl -fsSL -o gori.exe https://github.com/hahwul/gori/releases/latest/download/gori-windows-x86_64.exe
 ```
 
-The versioned names (`gori-v0.10.0-linux-x86_64`) stay published alongside them. Use those when you want to pin a build.
+The versioned names (`gori-v0.10.1-linux-x86_64`) stay published alongside them. Use those when you want to pin a build.
 
 Each release also publishes a `SHA256SUMS` listing every asset under both naming schemes. The installer and `gori update` check against it automatically. The installer prints `sha256 verified` when the check passed, and refuses to install when it cannot check: no `SHA256SUMS` (a release can be visible for a few minutes before its files finish uploading), no line for the asset, or no `sha256sum`/`shasum` on the machine. Set `GORI_INSTALL_ALLOW_UNVERIFIED=1` to install anyway, with a warning. A checksum that does not match is always refused. To verify a direct download yourself:
 
@@ -290,7 +290,7 @@ crystal build src/main.cr -o bin/gori.exe --release --static
 gori --version
 ```
 
-You should see `gori 0.10.0`.
+You should see `gori 0.10.1`.
 
 ## Run Without Installing
 

@@ -18,7 +18,7 @@ curl -fsSL https://gori.hahwul.com/install.sh | bash
 
 ### GitHub rate limit에 걸린 경우 {#if-you-hit-a-github-rate-limit}
 
-설치 스크립트는 최신 릴리스가 무엇인지 GitHub API에 묻는데, 이 API는 **비인증 요청을 IP당 시간당 60회**만 허용합니다. 공용 CI나 NAT 뒤에서는 `403`이 돌아올 수 있습니다. 설치 스크립트와 `gori update` 모두 rate limit이 없는 릴리스 리다이렉트로 자동 폴백하므로 계속 동작하며, `resolved v0.10.0 via ... (no API call)` 같은 줄이 보입니다.
+설치 스크립트는 최신 릴리스가 무엇인지 GitHub API에 묻는데, 이 API는 **비인증 요청을 IP당 시간당 60회**만 허용합니다. 공용 CI나 NAT 뒤에서는 `403`이 돌아올 수 있습니다. 설치 스크립트와 `gori update` 모두 rate limit이 없는 릴리스 리다이렉트로 자동 폴백하므로 계속 동작하며, `resolved v0.10.1 via ... (no API call)` 같은 줄이 보입니다.
 
 인증 시 한도인 5000회/시간을 쓰려면 토큰을 먼저 export하세요. `curl` 앞에 붙이면 동작하지 않습니다. 스크립트는 파이프로 연결된 `bash`에서 실행되므로 `curl`에만 걸린 변수는 상속되지 않습니다:
 
@@ -44,7 +44,7 @@ curl -fsSL -o gori.tar.gz https://github.com/hahwul/gori/releases/latest/downloa
 curl -fsSL -o gori.exe https://github.com/hahwul/gori/releases/latest/download/gori-windows-x86_64.exe
 ```
 
-버전이 붙은 이름(`gori-v0.10.0-linux-x86_64`)도 계속 게시되니, 특정 빌드에 고정하려면 그쪽을 쓰세요.
+버전이 붙은 이름(`gori-v0.10.1-linux-x86_64`)도 계속 게시되니, 특정 빌드에 고정하려면 그쪽을 쓰세요.
 
 각 릴리스에는 두 이름 체계를 모두 담은 `SHA256SUMS`도 함께 올라갑니다. 설치 스크립트와 `gori update`는 이 파일로 자동 검증합니다. 설치 스크립트는 검증에 성공하면 `sha256 verified`를 출력하고, 검증할 수 없으면 설치하지 않습니다. `SHA256SUMS`가 없거나(릴리스는 파일 업로드가 끝나기 전 몇 분 동안 먼저 보일 수 있습니다), 그 에셋에 해당하는 줄이 없거나, 머신에 `sha256sum`/`shasum`이 없는 경우입니다. 그래도 설치하려면 `GORI_INSTALL_ALLOW_UNVERIFIED=1`을 설정하세요. 경고와 함께 설치합니다. 체크섬이 맞지 않으면 언제나 거부합니다. 직접 받은 파일을 확인하려면:
 
@@ -289,7 +289,7 @@ crystal build src/main.cr -o bin/gori.exe --release --static
 gori --version
 ```
 
-`gori 0.10.0`이 표시되어야 합니다.
+`gori 0.10.1`이 표시되어야 합니다.
 
 ## 설치 없이 실행 {#run-without-installing}
 
