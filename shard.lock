@@ -22,5 +22,5 @@ shards:
 
   termisu:
     git: https://github.com/hahwul/termisu.git
-    version: 0.6.3+git.commit.8fbb3fd51a784996b4e63ee915142b290fcfa4c3
+    version: 0.7.0+git.commit.379dff95441c791b8b62c421e37405d0b222ced1
 

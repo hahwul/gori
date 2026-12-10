@@ -26,7 +26,7 @@
   };
   "termisu" = {
     url = "https://github.com/hahwul/termisu.git";
-    rev = "8fbb3fd51a784996b4e63ee915142b290fcfa4c3";
-    sha256 = "1kr4zgh6kiq8xyfm8hhv9slx3wdp9f7zqqrlnqa1jyyycym1f9sl";
+    rev = "379dff95441c791b8b62c421e37405d0b222ced1";
+    sha256 = "0427d3rrbg4fq66g3qaj5y461kq52lmrjh2m481jfa2plfyb3bxk";
   };
 }
