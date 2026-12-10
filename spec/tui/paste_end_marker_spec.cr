@@ -86,7 +86,7 @@ describe "the termisu pin the carried paste patch is written against" do
     lock = File.read(File.join(__DIR__, "..", "..", "shard.lock"))
     pinned = lock[/termisu:.*?commit\.([0-9a-f]{40})/m, 1]?
 
-    pinned.should eq("8fbb3fd51a784996b4e63ee915142b290fcfa4c3")
+    pinned.should eq("379dff95441c791b8b62c421e37405d0b222ced1")
   end
 end
 
