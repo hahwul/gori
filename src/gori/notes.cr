@@ -475,12 +475,10 @@ module Gori
         .strip("-. \t") # "." / ".." / a leading dot (hidden) / a trailing dot cannot survive
       safe = safe[0, FILENAME_MAX_CHARS].strip("-. ") if safe.size > FILENAME_MAX_CHARS
       safe = "note-#{index + 1}" if safe.empty?
-      safe = "note-#{safe}" if WINDOWS_DEVICE.matches?(safe.partition('.')[0])
+      # On every platform, like the hostile characters above: `con.md` is a device on Windows,
+      # and a note exported on macOS may be opened there.
+      safe = "note-#{safe}" if Paths.device_name?(safe, windows: true)
       "#{safe}.md"
     end
-
-    # Windows device names, which name the device even with an extension after them (`CON.md`,
-    # `nul.v2.md`; "Naming Files, Paths, and Namespaces"): such a default is a device, not a file.
-    WINDOWS_DEVICE = /\A(?:CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³])\z/i
   end
 end

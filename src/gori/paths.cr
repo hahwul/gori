@@ -114,8 +114,8 @@ module Gori
     # A path folded for an identity comparison. NTFS ignores case, and Windows' `File.realpath`
     # (`GetFullPathNameW`) keeps the caller's spelling where macOS' gives back the on-disk one,
     # so `C:\Users\Me` and `c:\users\me` must be folded to compare equal. Identity elsewhere.
-    # ponytail: ASCII letters only, and no 8.3 short-name expansion; `GetFinalPathNameByHandleW`
-    # would give both if a non-ASCII or `RUNNER~1` spelling ever has to match.
+    # ASCII letters only, and no 8.3 short-name expansion: `GetFinalPathNameByHandleW` would give
+    # both if a non-ASCII or `RUNNER~1` spelling ever has to match (#2155).
     def self.fold_case(path : String, windows : Bool = {{ flag?(:win32) }}) : String
       windows ? path.downcase(Unicode::CaseOptions::ASCII) : path
     end
