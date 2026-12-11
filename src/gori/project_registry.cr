@@ -250,7 +250,7 @@ module Gori
         dir = File.join(@root, child)
         next unless (Dir.exists?(dir) rescue false)
         project = Project.new(display_name(dir, child), File.join(dir, Project::DB_FILE))
-        return project if workspace_of(project) == wanted
+        return project if same_workspace?(workspace_of(project), wanted)
       end
       nil
     end
@@ -744,8 +744,7 @@ module Gori
         end
 
         project = Project.new(display_name(dir, slug), db)
-        bound = workspace_of(project)
-        if bound == workspace
+        if same_workspace?(workspace_of(project), workspace)
           return project
         end
 
@@ -833,6 +832,12 @@ module Gori
         return candidate unless taken.includes?(candidate)
       end
       Random::Secure.hex(4)
+    end
+
+    # Folded at compare time, not on write: a `.workspace` sidecar keeps the spelling it was
+    # bound with, and one written before the fold must still match.
+    private def same_workspace?(bound : String?, wanted : String) : Bool
+      !bound.nil? && Paths.fold_case(bound) == Paths.fold_case(wanted)
     end
 
     private def normalized_workspace(path : String) : String
@@ -956,6 +961,7 @@ module Gori
     # File.join(@root, slug) would resolve to @root or its parent (traversal).
     private def slugify(name : String) : String
       slug = name.downcase.gsub(/[^a-z0-9._-]+/, "-").strip("-.")
+      slug = "_#{slug}" if Paths.device_name?(slug) # `aux` is a device on Windows, not a directory
       return cap_slug(slug) unless slug.empty?
       # An all-non-ASCII display name (e.g. "日本語") has no [a-z0-9] to slugify and would
       # otherwise collapse to "" and be rejected as "invalid project name" — leaving such

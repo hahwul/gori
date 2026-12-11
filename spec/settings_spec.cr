@@ -1710,6 +1710,16 @@ describe Gori::Settings do
       Gori::Settings.editor = ""
     end
 
+    # The Windows shape: an `.exe` under `C:\Program Files`, quoted for its space.
+    it "keeps a quoted program path with spaces whole" do
+      Gori::Settings.editor = %("C:\\Program Files\\Notepad++\\notepad++.exe" -multiInst)
+      Gori::Settings.editor_command.should eq(["C:\\Program Files\\Notepad++\\notepad++.exe", "-multiInst"])
+      Gori::Settings.editor = %(vi "unclosed)
+      Gori::Settings.editor_command.should eq(["vi", "\"unclosed"])
+    ensure
+      Gori::Settings.editor = ""
+    end
+
     it "falls back to $VISUAL → $EDITOR → vi when unset" do
       Gori::Settings.editor = ""
       v = ENV["VISUAL"]?; e = ENV["EDITOR"]?
@@ -3207,5 +3217,30 @@ describe "Settings wordlist history and the catalog" do
     Gori::Settings.toggle_favorite_wordlist("/home/me/lists/api.txt").should be_true
     Gori::Settings.fuzz_favorite_wordlists.should eq(["/home/me/lists/api.txt"])
     Gori::Settings.favorite_wordlist?("api.txt").should be_false # a bare name is not that path
+  end
+end
+
+# Windows PowerShell 5.1's `-Encoding UTF8` and Notepad's "UTF-8 with BOM" both lead the file
+# with U+FEFF, which `JSON.parse` refuses: the whole file read as corrupt, and the next save
+# replaced it with defaults.
+describe "a settings file that starts with a UTF-8 BOM" do
+  it "loads, and a BOM'd peer write merges instead of reading as corrupt" do
+    previous = {Gori::Settings.wrap_lines?, Gori::Settings.notify_bell?, Gori::Settings.warning_io}
+    with_recovery_path do |path|
+      Gori::Settings.warning_io = nil
+      File.write(path, "﻿" + %({"display":{"wrap_lines":true}}))
+      Gori::Settings.load
+      Gori::Settings.load_degraded?.should be_false
+      Gori::Settings.wrap_lines?.should be_true
+      File.write(path, "﻿" + %({"display":{"wrap_lines":true},"notifications":{"bell":false}}))
+      Gori::Settings.wrap_lines = false
+      Gori::Settings.save.should be_true
+      File.exists?("#{path}.corrupt").should be_false
+      written = JSON.parse(File.read(path))
+      written["display"]["wrap_lines"].as_bool.should be_false
+      written["notifications"]["bell"].as_bool.should be_false
+    end
+  ensure
+    previous.try { |p| Gori::Settings.wrap_lines, Gori::Settings.notify_bell, Gori::Settings.warning_io = p }
   end
 end

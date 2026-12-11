@@ -87,6 +87,14 @@ describe Gori::Notes do
       Gori::Notes.export_basename("re*port?<>|\"", 0).should eq("re-port.md")
     end
 
+    # Windows opens `CON.md` as the console, whatever extension follows the device name.
+    it "never proposes a Windows device name" do
+      Gori::Notes.export_basename("con", 0).should eq("note-con.md")
+      Gori::Notes.export_basename("Nul.v2", 0).should eq("note-Nul.v2.md")
+      Gori::Notes.export_basename("# LPT1", 0).should eq("note-LPT1.md")
+      Gori::Notes.export_basename("console", 0).should eq("console.md")
+    end
+
     it "falls back to note-N when the title yields nothing usable" do
       # The index is the sub-tab position, matching NotesView::Note#label's "note N" — a bare
       # ".md" (hidden, nameless) must be impossible.

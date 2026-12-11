@@ -115,6 +115,11 @@ describe "Settings.user_agents_from_text" do
     Gori::Settings.user_agents_from_text(text).should eq(["A/1.0 (X11)", "B/2.0"])
   end
 
+  # A list saved by a Windows editor starts with a BOM, which is U+FEFF (Cf) and was refused.
+  it "drops a leading UTF-8 BOM" do
+    Gori::Settings.user_agents_from_text("\uFEFFA/1.0\r\nB/2.0\r\n").should eq(["A/1.0", "B/2.0"])
+  end
+
   # Never a list with the bad line quietly gone: the caller refuses the whole text.
   it "refuses the whole text over one unusable line, naming it" do
     Gori::Settings.user_agents_from_text("A/1.0\nB\t2.0\n").should eq("line 2 carries a control character")

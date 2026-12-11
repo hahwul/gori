@@ -136,7 +136,7 @@ module Gori
     # section this process has edited and not yet saved.
     def self.disk_syntax(path : String = Settings.path) : Env::Syntax?
       return nil unless File.exists?(path)
-      root = JSON.parse(File.read(path)).as_h?
+      root = JSON.parse(Settings.read_text(path)).as_h?
       return nil unless root
       raw = root["env"]?.try(&.as_h?).try(&.["syntax"]?).try(&.as_s?)
       return nil unless raw

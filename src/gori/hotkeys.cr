@@ -263,6 +263,11 @@ module Gori
       end
     end
 
+    # The word for the key `⌥` stands for: a Mac keyboard labels it Option, a PC keyboard Alt.
+    def self.alt_key_name(os : Verb::OsProfile::Os = Verb::OsProfile::COMPILE_DEFAULT) : String
+      os.darwin? ? "Option" : "Alt"
+    end
+
     # The claimed family as it appears in hand-written hint/help PROSE ("^P palette",
     # "^1-9 jump"). A closed set on purpose: ^R/^S/^X/^C/^D are NOT claimed and must keep
     # their carets, so never widen this to a general `\^(\w)`.

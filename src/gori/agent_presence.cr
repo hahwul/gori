@@ -27,7 +27,7 @@ module Gori
   # server cannot write one, and a heartbeat write would move `data_version` and make every
   # watching TUI reload rules/scope/bindings on each beat.
   #
-  # Keyed on the CANONICALIZED db path (`Paths.canonical_file`, `OpenLock.path`'s rule) so a
+  # Keyed on the CANONICALIZED db path (`Paths.real_file`, `OpenLock.path`'s rule) so a
   # `--db` spelling difference or a symlinked `$GORI_HOME` cannot give one database two marker
   # directories. Best effort throughout: announcing can fail (an unwritable `--db` parent, a
   # filesystem without flock) and the server must run anyway, so every failure degrades to
@@ -76,7 +76,7 @@ module Gori
         when KIND_TUI then TUI_DIR_SUFFIX
         else               raise ArgumentError.new("agent-presence: unknown marker kind #{kind.inspect}")
         end
-      "#{Paths.canonical_file(db_path)}#{suffix}"
+      "#{Paths.real_file(db_path)}#{suffix}"
     end
 
     # Is this a real file path we can put a marker directory next to? `:memory:` and the

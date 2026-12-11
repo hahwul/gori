@@ -507,9 +507,16 @@ module Gori
 
     # Read the settings file; nil on missing/unreadable (a first run keeps defaults).
     private def self.load_raw : String?
-      File.read(path)
+      read_text
     rescue
       nil
+    end
+
+    # A settings document's text, for every reader of one. A leading UTF-8 BOM is dropped:
+    # `JSON.parse` refuses U+FEFF, and Windows writes one (PowerShell 5.1's `-Encoding UTF8`,
+    # Notepad's "UTF-8 with BOM"), which turned the whole file into a corrupt one.
+    def self.read_text(file : String = path) : String
+      File.read(file).lchop('\uFEFF')
     end
 
     # Re-read ONE top-level section from the file on disk into the class properties, and re-base
@@ -584,7 +591,7 @@ module Gori
         # Read the identity from the same handle as the bytes. A peer may have replaced
         # the file between the path stat and this open.
         opened = ReloadSignature.new(settings_path, file.info)
-        {file.gets_to_end, opened}
+        {file.gets_to_end.lchop('\uFEFF'), opened} # as `read_text`
       end
       here = {settings_path, raw}
       # Same bytes under a new stat (our own save): settle it.
@@ -814,7 +821,7 @@ module Gori
       Paths.ensure_dir(File.dirname(path), tighten: false)
       # The settings file itself gets renamed. Its stable sidecar covers the entire
       # read/merge/replace and is shared by symlink aliases of the same --config target.
-      File.open("#{Paths.canonical_file(path)}.write.lock", "a", perm: 0o600) do |lock|
+      File.open("#{Paths.real_file(path)}.write.lock", "a", perm: 0o600) do |lock|
         return false unless OpenLock.acquire_exclusive(lock)
         # Another gori may have created the file while we were waiting for the lock.
         return true if only_if_missing && File.file?(path)
@@ -946,7 +953,7 @@ module Gori
       base = @@loaded_raw
       return current unless base || @@load_corrupt
       disk = begin
-        File.read(path)
+        read_text
       rescue File::NotFoundError
         # A missing file has no changes to merge. Other read failures abort the save.
         return current
@@ -1604,7 +1611,7 @@ module Gori
         o["enabled"]?.try(&.as_bool?) != false)
     end
 
-    # `editor`: `Settings.editor_command` whitespace-splits this and `Process.run`s it — from
+    # `editor`: `Settings.editor_command` splits this into argv and `Process.run`s it — from
     # `gori settings --edit` and from the TUI's ^E — so an imported value silently redefines
     # what "my editor" means.
     #

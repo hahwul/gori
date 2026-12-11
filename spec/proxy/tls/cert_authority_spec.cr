@@ -237,13 +237,13 @@ describe Gori::Proxy::Tls::CertAuthority do
 
   # Every gori process shares the CA dir. Two first runs used to interleave their cert and key
   # writes — leaving one's cert beside the other's key — and a load landing mid-write read a
-  # lone cert and refused to start. Both now wait on an flock of the directory.
+  # lone cert and refused to start. Both now wait on an flock of the directory (on Windows, of a
+  # lock file in it: `open_dir_lock`).
   describe "the CA directory lock" do
     it "makes a first run wait for another process holding the dir" do
-      posix_only!("flock on a directory; Windows will not open one as a file, so the lock is skipped there")
       with_ca_dir do |dir|
         Dir.mkdir_p(dir)
-        holder = File.open(dir, "r")
+        holder = Gori::Proxy::Tls::CertAuthority.open_dir_lock(dir)
         begin
           holder.flock_exclusive
           done = Channel(Gori::Proxy::Tls::CertAuthority | Exception).new(1)
@@ -266,11 +266,10 @@ describe Gori::Proxy::Tls::CertAuthority do
     end
 
     it "makes a rotation wait too, and is not held after it returns" do
-      posix_only!("flock on a directory; Windows will not open one as a file, so the lock is skipped there")
       with_ca_dir do |dir|
         ca = Gori::Proxy::Tls::CertAuthority.load_or_create(dir)
         before = File.read(ca.ca_cert_path)
-        holder = File.open(dir, "r")
+        holder = Gori::Proxy::Tls::CertAuthority.open_dir_lock(dir)
         begin
           holder.flock_exclusive
           done = Channel(Exception?).new(1)

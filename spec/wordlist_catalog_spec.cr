@@ -65,6 +65,13 @@ describe Gori::WordlistCatalog do
       end
     end
 
+    {% if flag?(:win32) %}
+      it "refuses a Windows device name, which no file there can take" do
+        ["nul", "CON.txt", "aux.list"].each { |n| Catalog.valid_name?(n).should be_false }
+        expect_raises(Gori::WordlistCatalog::Error, /device name/) { Catalog.check_name!("nul.txt") }
+      end
+    {% end %}
+
     it "measures the length limit in bytes, not characters" do
       Catalog.valid_name?("가" * 66).should be_true  # 198 bytes
       Catalog.valid_name?("가" * 67).should be_false # 201 bytes

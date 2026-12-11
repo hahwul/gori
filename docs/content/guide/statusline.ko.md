@@ -181,7 +181,9 @@ ctx=$(cat); printf '%s · %s flows' "$(echo "$ctx" | jq -r .project)" "$(echo "$
 
 `timeout`은 `interval`과 따로 둡니다. 실행이 겹치지 않으므로 `interval`보다 느린 스크립트는 죽지 않고 할 수 있는 한 빨리 갱신됩니다. 실행을 끝내는 것은 `timeout`뿐입니다.
 
-백그라운드로 일을 넘기는 명령(`curl … &`)은 스스로 뒷정리를 해야 합니다. gori는 자기가 띄운 셸(`/bin/sh`, Windows에서는 `cmd.exe`)만 죽일 수 있고, 그 셸이 fork한 것에는 손이 닿지 않습니다. 그 셸은 gori의 프로세스 그룹을 공유하므로 그룹에 시그널을 보내면 gori까지 죽기 때문입니다. 타임아웃된 실행에는 `SIGKILL` 전에 `SIGTERM`을 먼저 보내므로 `cmd & wait` 주위의 `trap … TERM`으로 정리할 수 있습니다. 명령 자체에 한도를 거는 편이 더 간단합니다(`curl --max-time 2`, `timeout 2 …`).
+Windows에서는 gori가 첫 줄을 읽거나 타임아웃에 도달하면 명령과 그 자식 프로세스를 종료합니다.
+
+macOS와 Linux에서 백그라운드 작업을 시작하는 명령(`curl … &`)은 그 작업을 직접 정리해야 합니다. 셸이 gori와 같은 프로세스 그룹을 쓰므로 그룹에 시그널을 보내면 gori도 종료됩니다. 타임아웃 시 `SIGKILL`보다 `SIGTERM`을 먼저 보내므로 `cmd & wait` 주위의 `trap … TERM`에서 정리할 수 있습니다. 명령 자체에 시간 제한을 두는 방법도 있습니다(`curl --max-time 2`, `timeout 2 …`).
 
 ## 명령을 실을 수 있는 다른 자리 {#where-else-a-command-can-run}
 

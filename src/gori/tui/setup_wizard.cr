@@ -1148,9 +1148,10 @@ module Gori::Tui
     # No `^1-9` on the Ctrl line: Ctrl+digit carries no control character, so many terminals
     # (tmux among them) never deliver the jump — `⇧1-9` is the primary, and `⌥1-9` is what
     # the ⌥ alias adds (see the Repeater's arrival hint).
-    def self.modifier_recap(modifier : String) : String
+    def self.modifier_recap(modifier : String, os : Verb::OsProfile::Os = Verb::OsProfile::COMPILE_DEFAULT) : String
       if modifier == "alt"
-        "⌥P ⌥N ⌥W ⌥1-9  (←/→ for Ctrl · needs Option-as-Meta)"
+        # Option-as-Meta is a macOS terminal setting.
+        os.darwin? ? "⌥P ⌥N ⌥W ⌥1-9  (←/→ for Ctrl · needs Option-as-Meta)" : "⌥P ⌥N ⌥W ⌥1-9  (←/→ for Ctrl)"
       else
         # The first chord a new user reads, so it carries its own gloss: nothing before
         # this row has said what the caret stands for, and every screen after it uses it.

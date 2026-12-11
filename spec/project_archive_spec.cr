@@ -546,9 +546,9 @@ describe Gori::ProjectArchive do
 
   it "refuses hard links to an existing loose database sidecar" do
     with_archive_project do |_registry, _project, _store, root|
-      loose = Gori::Project.new("Capture", File.join(root, "capture.db"))
+      loose = Gori::Project.new("Capture", File.join(root, "MixedCase.db"))
       File.write(loose.capture_status_path, "capture metadata")
-      alias_path = File.join(root, "capture.gori")
+      alias_path = File.join(root, "Capture.gori")
       File.link(loose.capture_status_path, alias_path)
       expect_raises(Gori::Error, /source database or its sidecar/) do
         Gori::ProjectArchive.resolve_destination(alias_path, loose, loose_database: true, overwrite: true)

@@ -12,6 +12,26 @@ private def with_tmp_dir(&)
 end
 
 describe Gori::Project do
+  it "shares the capture lock and status marker for the registry database's Windows case aliases" do
+    with_tmp_dir do |dir|
+      registry_db = Gori::Project.new("p", File.join(dir, "gori.db"))
+      upper_db = Gori::Project.new("p", File.join(dir, "GORI.DB"))
+      another_db = Gori::Project.new("p", File.join(dir, "other.db"))
+
+      {% if flag?(:win32) %}
+        upper_db.canonical?.should be_true
+        upper_db.capture_lock_path.should eq(registry_db.capture_lock_path)
+        upper_db.capture_status_path.should eq(registry_db.capture_status_path)
+      {% else %}
+        upper_db.canonical?.should be_false
+        upper_db.capture_lock_path.should_not eq(registry_db.capture_lock_path)
+        upper_db.capture_status_path.should_not eq(registry_db.capture_status_path)
+      {% end %}
+      another_db.capture_lock_path.should_not eq(registry_db.capture_lock_path)
+      another_db.capture_status_path.should_not eq(registry_db.capture_status_path)
+    end
+  end
+
   # The TUI used to answer a failed open by dropping the operator on the project picker
   # with NOTHING on screen — the reason reachable only by knowing to read ~/.gori/gori.log.
   # A typo'd `--db` therefore rendered as "no projects yet", which reads as "my capture is

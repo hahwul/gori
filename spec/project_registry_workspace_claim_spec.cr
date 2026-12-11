@@ -130,6 +130,20 @@ describe Gori::ProjectRegistry do
     end
   end
 
+  {% if flag?(:win32) %}
+    # Windows' realpath keeps the caller's case, so `c:\src\api` and `C:\Src\API` must still
+    # find one binding rather than start a second, empty project.
+    it "binds a workspace reached by a differently cased path to the same project" do
+      with_root do |registry, root|
+        checkout = File.join(root, "Checkout")
+        Dir.mkdir_p(checkout)
+        project = registry.create_for_workspace("api", checkout)
+        registry.find_by_workspace(checkout.downcase).try(&.dir).should eq(project.dir)
+        registry.create_for_workspace("api", checkout.upcase).dir.should eq(project.dir)
+      end
+    end
+  {% end %}
+
   it "leaves projects with absent or blank workspace sidecars unbound" do
     with_root do |registry, _root|
       legacy = registry.create("Legacy")

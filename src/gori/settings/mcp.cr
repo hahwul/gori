@@ -130,7 +130,7 @@ module Gori::Settings
   def self.mcp_enforced_denials : {Set(String), Set(String), String?}
     return {mcp_denied_permissions.dup, mcp_asked_permissions.dup, nil} unless load_degraded?
     root = begin
-      JSON.parse(File.read(path))
+      JSON.parse(read_text)
     rescue
       nil
     end
@@ -309,7 +309,7 @@ module Gori::Settings
       return {mcp_disabled_features.dup, nil}
     end
     root = begin
-      JSON.parse(File.read(path))
+      JSON.parse(read_text)
     rescue
       nil
     end

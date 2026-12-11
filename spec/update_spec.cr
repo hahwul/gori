@@ -1952,6 +1952,31 @@ describe Gori::Update do
       end
     end
 
+    # Windows will not delete an old binary that is still running, so one leftover can refuse
+    # every sweep until it exits. It stood in front of the rest: the first refusal ended the
+    # sweep. A directory under the prefix refuses `File.delete` on every platform.
+    it "clears the other leftovers when one of them cannot be deleted" do
+      dir = File.tempname("gori-sweep-stuck-")
+      Dir.mkdir_p(dir)
+      begin
+        target = File.join(dir, "gori")
+        File.write(target, "old")
+        stuck = File.join(dir, ".gori-update.old.1.running")
+        Dir.mkdir(stuck)
+        File.write(File.join(stuck, "x"), "x")
+        8.times { |i| File.write(File.join(dir, ".gori-update.#{i}.stale"), "stale") }
+        source = File.join(dir, "new-gori")
+        File.write(source, "new")
+
+        Gori::Update.atomic_install(source, target)
+
+        Dir.children(dir).select(&.starts_with?(".gori-update.")).should eq([File.basename(stuck)])
+        File.read(target).should eq("new")
+      ensure
+        FileUtils.rm_rf(dir) if File.exists?(dir)
+      end
+    end
+
     # Matched by prefix over Dir.children rather than by Dir.glob, for the reason
     # sweep_lib_leftovers gives: the install path belongs to the operator.
     it "treats glob metacharacters in the install path as literal" do
