@@ -23,8 +23,7 @@ module Gori
         end
       end
 
-      # Which platform's convention a config path follows. Only Claude Desktop needs it —
-      # every other client keys off `$HOME` and is identical on all three. Kept as a
+      # Which platform's convention a config path follows. Kept as a
       # PARAMETER rather than read from a compile-time flag down where the path is built,
       # because that is what makes each branch reachable from a spec on any host: the
       # macOS path stayed wrong on Linux for exactly as long as it was the `{% else %}`
@@ -48,7 +47,7 @@ module Gori
       # Returns the absolute config path for *target* (`agy`, `codex`, `claude`,
       # `claude-code`, `grok`, `hermes`, `pi`). Raises on unknown targets.
       def self.config_path(target : String) : String
-        home = ENV["HOME"]? || ENV["USERPROFILE"]? || abort "HOME is not set"
+        home = Path.home.to_s
         case target
         when "agy"
           # Antigravity (CLI, App, and IDE) reads global MCP servers from

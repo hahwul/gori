@@ -556,7 +556,19 @@ module Gori
     def self.install_dir_writable?(target_path : String) : Bool
       dir = File.dirname(File.expand_path(target_path))
       return true unless File.directory?(dir) # atomic_install creates it
-      File::Info.writable?(dir)
+      {% if flag?(:win32) %}
+        # Crystal's writable? reads file attributes on Windows. An exclusive staging
+        # probe checks the effective directory ACL and is removed when the handle closes.
+        path = File.join(dir, "#{INSTALL_TMP_PREFIX}probe.#{Random::Secure.hex(8)}")
+        handle = LibC.CreateFileW(path.to_utf16, LibC::GENERIC_WRITE | LibC::DELETE,
+          LibC::DEFAULT_SHARE_MODE, nil, LibC::CREATE_NEW,
+          LibC::FILE_ATTRIBUTE_TEMPORARY | LibC::FILE_FLAG_DELETE_ON_CLOSE, nil)
+        handle != LibC::INVALID_HANDLE_VALUE && LibC.CloseHandle(handle) != 0
+      {% else %}
+        File::Info.writable?(dir)
+      {% end %}
+    rescue File::Error | IO::Error
+      false
     end
 
     # Crystal has no Dir.mktmpdir; create a unique dir under Dir.tempdir and clean up.
@@ -854,11 +866,15 @@ module Gori
       # and finding out after pulling tens of MB is the difference between a
       # one-line error and a wasted download on a metered link.
       unless install_dir_writable?(target_path)
+        remedy = {% if flag?(:win32) %}
+                   "Use an account with Modify permission for this folder, or reinstall in a folder you can modify."
+                 {% else %}
+                   "Re-run as its owner (e.g. `sudo gori update`), or reinstall under a writable prefix: " \
+                   "GORI_INSTALL_PREFIX=\"$HOME/.local\" curl -fsSL https://gori.hahwul.com/install.sh | bash"
+                 {% end %}
         raise Error.new(
           "cannot write to #{File.dirname(target_path)} — `gori update` installs by renaming " \
-          "a new file into that directory. Re-run as its owner (e.g. `sudo gori update`), or " \
-          "reinstall under a writable prefix: " \
-          "GORI_INSTALL_PREFIX=\"$HOME/.local\" curl -fsSL https://gori.hahwul.com/install.sh | bash"
+          "a new file into that directory. #{remedy}"
         )
       end
 

@@ -17,9 +17,11 @@ private def with_toml(existing : String?, &)
   end
 end
 
-# The home directory `Install.config_path` resolves against, read the way it reads it.
+# Redirect home-relative client files to the spec's fixture directory.
+INSTALL_HOME_ENV = {{ flag?(:win32) ? "USERPROFILE" : "HOME" }}
+
 private def user_home : String
-  ENV["HOME"]? || ENV["USERPROFILE"]
+  Path.home.to_s
 end
 
 # Hermes' default home on this host: `%LOCALAPPDATA%\hermes` on Windows, `~/.hermes` elsewhere.
@@ -40,6 +42,23 @@ end
 
 describe Gori::MCP::Install do
   describe ".config_path" do
+    it "chooses the Windows profile ahead of a shell HOME" do
+      old = {ENV["HOME"]?, ENV["USERPROFILE"]?}
+      home = File.tempname("gori-shell-home")
+      profile = File.tempname("gori-windows-profile")
+      begin
+        ENV["HOME"] = home
+        ENV["USERPROFILE"] = profile
+        expected = {{ flag?(:win32) }} ? profile : home
+        Gori::MCP::Install.config_path("agy").should eq(File.join(expected, ".gemini", "config", "mcp_config.json"))
+      ensure
+        {"HOME", "USERPROFILE"}.each_with_index do |name, index|
+          value = old[index]
+          value ? (ENV[name] = value) : ENV.delete(name)
+        end
+      end
+    end
+
     it "maps pi to ~/.pi/agent/mcp.json and honors PI_CODING_AGENT_DIR" do
       old_pi = ENV["PI_CODING_AGENT_DIR"]?
       ENV.delete("PI_CODING_AGENT_DIR")
@@ -527,7 +546,7 @@ describe Gori::MCP::Install do
     it "carries --workspace into the installed argv, absolute" do
       # Dropped here, the installed server would bind whatever Git workspace the client
       # happens to start in, or none, instead of the folder the operator named.
-      home = ENV["HOME"]? || Path.home.to_s
+      home = ENV[INSTALL_HOME_ENV]? || Path.home.to_s
       Gori::MCP::Install.build_args(workspace: "~/engagements/acme", pin_project: true).should eq(
         ["mcp", "--workspace=#{File.join(home, "engagements", "acme")}", "--pin-project", recon])
       Gori::MCP::Install.build_args(workspace: "").should eq(["mcp", recon])
@@ -543,7 +562,7 @@ describe Gori::MCP::Install do
     it "expands a quoted tilde instead of writing it as a literal directory" do
       # `gori mcp --db '~/e.db' --install-codex`: the shell never expanded it, and a `~`
       # joined onto the CWD becomes a permanent wrong path inside the client's config.
-      home = ENV["HOME"]? || Path.home.to_s
+      home = ENV[INSTALL_HOME_ENV]? || Path.home.to_s
       args = Gori::MCP::Install.build_args("~/e.db", config_path: "~/gori.json")
       args.should eq(["mcp", "--config=#{File.join(home, "gori.json")}",
                       "--db=#{File.join(home, "e.db")}", recon])
@@ -883,8 +902,8 @@ describe Gori::MCP::Install do
         # Point HOME at a temp tree so we don't touch the real Antigravity config.
         home = File.join(base, "home-json-#{Random::Secure.hex(4)}")
         Dir.mkdir_p(home)
-        old_home = ENV["HOME"]?
-        ENV["HOME"] = home
+        old_home = ENV[INSTALL_HOME_ENV]?
+        ENV[INSTALL_HOME_ENV] = home
         begin
           path = install_one("agy", exe_path: "/opt/gori/bin/gori",
             project: "demo", read_only: true)
@@ -937,7 +956,7 @@ describe Gori::MCP::Install do
           JSON.parse(File.read(path))["mcpServers"]["gori"]["timeoutSeconds"].as_i64.should eq(
             Gori::MCP::Install::AGY_TOOL_TIMEOUT_SEC)
         ensure
-          old_home ? (ENV["HOME"] = old_home) : ENV.delete("HOME")
+          old_home ? (ENV[INSTALL_HOME_ENV] = old_home) : ENV.delete(INSTALL_HOME_ENV)
           FileUtils.rm_rf(home)
         end
       end
@@ -949,10 +968,10 @@ describe Gori::MCP::Install do
       Dir.tempdir.try do |base|
         home = File.join(base, "home-desktop-#{Random::Secure.hex(4)}")
         Dir.mkdir_p(home)
-        old_home = ENV["HOME"]?
+        old_home = ENV[INSTALL_HOME_ENV]?
         old_xdg = ENV["XDG_CONFIG_HOME"]?
         old_appdata = ENV["APPDATA"]?
-        ENV["HOME"] = home
+        ENV[INSTALL_HOME_ENV] = home
         # BOTH of the vars that can steer the path off $HOME, kept inside the temp tree:
         # this spec calls the real `install_all`, so whichever branch the host takes must land
         # in the sandbox. A Windows host reads APPDATA and would otherwise have merged an
@@ -967,7 +986,7 @@ describe Gori::MCP::Install do
           entry["command"].as_s.should eq("/opt/gori")
           entry["timeoutSeconds"]?.should be_nil
         ensure
-          old_home ? (ENV["HOME"] = old_home) : ENV.delete("HOME")
+          old_home ? (ENV[INSTALL_HOME_ENV] = old_home) : ENV.delete(INSTALL_HOME_ENV)
           old_xdg ? (ENV["XDG_CONFIG_HOME"] = old_xdg) : ENV.delete("XDG_CONFIG_HOME")
           old_appdata ? (ENV["APPDATA"] = old_appdata) : ENV.delete("APPDATA")
         end
@@ -980,15 +999,15 @@ describe Gori::MCP::Install do
         Dir.mkdir_p(File.join(home, ".gemini", "config"))
         bad = File.join(home, ".gemini", "config", "mcp_config.json")
         File.write(bad, "not-json{")
-        old_home = ENV["HOME"]?
-        ENV["HOME"] = home
+        old_home = ENV[INSTALL_HOME_ENV]?
+        ENV[INSTALL_HOME_ENV] = home
         begin
           expect_raises(Exception, /Refusing to overwrite/) do
             install_one("agy", exe_path: "/opt/gori")
           end
           File.read(bad).should eq("not-json{")
         ensure
-          old_home ? (ENV["HOME"] = old_home) : ENV.delete("HOME")
+          old_home ? (ENV[INSTALL_HOME_ENV] = old_home) : ENV.delete(INSTALL_HOME_ENV)
         end
       end
     end
@@ -1003,15 +1022,15 @@ describe Gori::MCP::Install do
         config = File.join(dir, "mcp_config.json")
         File.write(config, %({"other":{"keep":true}}))
         File.chmod(config, 0o600)
-        old_home = ENV["HOME"]?
-        ENV["HOME"] = home
+        old_home = ENV[INSTALL_HOME_ENV]?
+        ENV[INSTALL_HOME_ENV] = home
         begin
           install_one("agy", exe_path: "/opt/gori")
           File.info(config).permissions.should eq(File::Permissions.new(0o600)) unless {{ flag?(:win32) }}
           JSON.parse(File.read(config))["other"]["keep"].as_bool.should be_true
           Dir.children(dir).sort.should eq(["mcp_config.json"])
         ensure
-          old_home ? (ENV["HOME"] = old_home) : ENV.delete("HOME")
+          old_home ? (ENV[INSTALL_HOME_ENV] = old_home) : ENV.delete(INSTALL_HOME_ENV)
         end
       end
     end
@@ -1029,8 +1048,8 @@ describe Gori::MCP::Install do
         File.write(real, %({"other":{"keep":true}}))
         link = File.join(home, ".claude.json")
         File.symlink(real, link)
-        old_home = ENV["HOME"]?
-        ENV["HOME"] = home
+        old_home = ENV[INSTALL_HOME_ENV]?
+        ENV[INSTALL_HOME_ENV] = home
         begin
           install_one("claude-code", exe_path: "/opt/gori")
           File.symlink?(link).should be_true # still a link, not replaced by a file
@@ -1039,7 +1058,7 @@ describe Gori::MCP::Install do
           parsed["mcpServers"]["gori"]["command"].as_s.should eq("/opt/gori")
           Dir.children(dotfiles).sort.should eq(["claude.json"])
         ensure
-          old_home ? (ENV["HOME"] = old_home) : ENV.delete("HOME")
+          old_home ? (ENV[INSTALL_HOME_ENV] = old_home) : ENV.delete(INSTALL_HOME_ENV)
         end
       end
     end
@@ -1053,9 +1072,9 @@ describe Gori::MCP::Install do
         Dir.mkdir_p(File.join(home, ".codex"))
         broken = File.join(home, ".claude.json")
         File.write(broken, "not-json{")
-        old_home = ENV["HOME"]?
+        old_home = ENV[INSTALL_HOME_ENV]?
         old_codex = ENV["CODEX_HOME"]?
-        ENV["HOME"] = home
+        ENV[INSTALL_HOME_ENV] = home
         ENV.delete("CODEX_HOME")
         begin
           outcomes = Gori::MCP::Install.install_all(
@@ -1068,7 +1087,7 @@ describe Gori::MCP::Install do
           File.read(broken).should eq("not-json{")
           File.read(File.join(home, ".codex", "config.toml")).should contain("[mcp_servers.gori]")
         ensure
-          old_home ? (ENV["HOME"] = old_home) : ENV.delete("HOME")
+          old_home ? (ENV[INSTALL_HOME_ENV] = old_home) : ENV.delete(INSTALL_HOME_ENV)
           old_codex ? (ENV["CODEX_HOME"] = old_codex) : ENV.delete("CODEX_HOME")
         end
       end
@@ -1081,7 +1100,7 @@ describe Gori::MCP::Install do
         home = File.join(base, "home-star-#{Random::Secure.hex(4)}")
         Dir.mkdir_p(home)
         saved = {"HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "HERMES_HOME"}.map { |k| {k, ENV[k]?} }
-        ENV["HOME"] = home
+        ENV[INSTALL_HOME_ENV] = home
         {"CODEX_HOME", "CLAUDE_CONFIG_DIR"}.each { |k| ENV.delete(k) }
         ENV["HERMES_HOME"] = File.join(home, ".hermes")
         begin
@@ -1111,9 +1130,9 @@ describe Gori::MCP::Install do
         codex_home = File.join(home, ".codex")
         Dir.mkdir_p(codex_home)
         File.write(File.join(codex_home, "config.toml"), "model = \"o3\"\n\n[features]\njs_repl = false\n")
-        old_home = ENV["HOME"]?
+        old_home = ENV[INSTALL_HOME_ENV]?
         old_codex = ENV["CODEX_HOME"]?
-        ENV["HOME"] = home
+        ENV[INSTALL_HOME_ENV] = home
         ENV.delete("CODEX_HOME")
         begin
           path = install_one("codex", exe_path: "/opt/gori/bin/gori",
@@ -1127,7 +1146,7 @@ describe Gori::MCP::Install do
           text.should contain(%(command = "/opt/gori/bin/gori"))
           text.should contain(%(args = ["mcp", "--insecure-upstream", "--tools=@recon"]))
         ensure
-          old_home ? (ENV["HOME"] = old_home) : ENV.delete("HOME")
+          old_home ? (ENV[INSTALL_HOME_ENV] = old_home) : ENV.delete(INSTALL_HOME_ENV)
           old_codex ? (ENV["CODEX_HOME"] = old_codex) : ENV.delete("CODEX_HOME")
         end
       end
@@ -1139,8 +1158,8 @@ describe Gori::MCP::Install do
         grok_dir = File.join(home, ".grok")
         Dir.mkdir_p(grok_dir)
         File.write(File.join(grok_dir, "config.toml"), "[ui]\nyolo = true\n")
-        old_home = ENV["HOME"]?
-        ENV["HOME"] = home
+        old_home = ENV[INSTALL_HOME_ENV]?
+        ENV[INSTALL_HOME_ENV] = home
         begin
           path = install_one("grok", exe_path: "/opt/gori")
           path.should eq(File.join(grok_dir, "config.toml"))
@@ -1154,7 +1173,7 @@ describe Gori::MCP::Install do
           text.should contain(%(args = ["mcp", "--read-only", "--tools=@recon"]))
           text.should_not contain(%(command = "/opt/gori"\n))
         ensure
-          old_home ? (ENV["HOME"] = old_home) : ENV.delete("HOME")
+          old_home ? (ENV[INSTALL_HOME_ENV] = old_home) : ENV.delete(INSTALL_HOME_ENV)
         end
       end
     end
@@ -1176,9 +1195,9 @@ describe Gori::MCP::Install do
               env:
                 GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_secret"\n
           YAML
-        old_home = ENV["HOME"]?
+        old_home = ENV[INSTALL_HOME_ENV]?
         old_hermes = ENV["HERMES_HOME"]?
-        ENV["HOME"] = home
+        ENV[INSTALL_HOME_ENV] = home
         ENV["HERMES_HOME"] = File.join(home, ".hermes")
         begin
           path = install_one("hermes", exe_path: "/opt/gori/bin/gori",
@@ -1197,7 +1216,7 @@ describe Gori::MCP::Install do
           parsed["mcp_servers"]["gori"]["command"].as_s.should eq("/opt/gori2")
           parsed["mcp_servers"]["gori"]["args"].as_a.map(&.as_s).should eq(["mcp", "--read-only", "--tools=@recon"])
         ensure
-          old_home ? (ENV["HOME"] = old_home) : ENV.delete("HOME")
+          old_home ? (ENV[INSTALL_HOME_ENV] = old_home) : ENV.delete(INSTALL_HOME_ENV)
           old_hermes ? (ENV["HERMES_HOME"] = old_hermes) : ENV.delete("HERMES_HOME")
         end
       end
@@ -1208,10 +1227,10 @@ describe Gori::MCP::Install do
         home = File.join(base, "home-hermes-env-#{Random::Secure.hex(4)}")
         profile = File.join(home, "profiles", "engagement")
         Dir.mkdir_p(home)
-        old_home = ENV["HOME"]?
+        old_home = ENV[INSTALL_HOME_ENV]?
         old_hermes = ENV["HERMES_HOME"]?
         old_appdata = ENV["LOCALAPPDATA"]?
-        ENV["HOME"] = home
+        ENV[INSTALL_HOME_ENV] = home
         ENV["HERMES_HOME"] = profile
         # A Windows host reads LOCALAPPDATA on the default path; HERMES_HOME wins over it,
         # and the var is kept inside the temp tree so a regression cannot escape the sandbox.
@@ -1221,7 +1240,7 @@ describe Gori::MCP::Install do
           path.should eq(File.join(profile, "config.yaml"))
           YAML.parse(File.read(path))["mcp_servers"]["gori"]["command"].as_s.should eq("/opt/gori")
         ensure
-          old_home ? (ENV["HOME"] = old_home) : ENV.delete("HOME")
+          old_home ? (ENV[INSTALL_HOME_ENV] = old_home) : ENV.delete(INSTALL_HOME_ENV)
           old_hermes ? (ENV["HERMES_HOME"] = old_hermes) : ENV.delete("HERMES_HOME")
           old_appdata ? (ENV["LOCALAPPDATA"] = old_appdata) : ENV.delete("LOCALAPPDATA")
         end
@@ -1236,9 +1255,9 @@ describe Gori::MCP::Install do
         Dir.mkdir_p(File.join(home, ".hermes"))
         bad = File.join(home, ".hermes", "config.yaml")
         File.write(bad, "model: [unterminated\n")
-        old_home = ENV["HOME"]?
+        old_home = ENV[INSTALL_HOME_ENV]?
         old_hermes = ENV["HERMES_HOME"]?
-        ENV["HOME"] = home
+        ENV[INSTALL_HOME_ENV] = home
         ENV["HERMES_HOME"] = File.join(home, ".hermes")
         begin
           expect_raises(Exception, /Refusing to overwrite/) do
@@ -1246,7 +1265,7 @@ describe Gori::MCP::Install do
           end
           File.read(bad).should eq("model: [unterminated\n")
         ensure
-          old_home ? (ENV["HOME"] = old_home) : ENV.delete("HOME")
+          old_home ? (ENV[INSTALL_HOME_ENV] = old_home) : ENV.delete(INSTALL_HOME_ENV)
           old_hermes ? (ENV["HERMES_HOME"] = old_hermes) : ENV.delete("HERMES_HOME")
         end
       end
@@ -1258,9 +1277,9 @@ describe Gori::MCP::Install do
         Dir.mkdir_p(File.join(home, ".hermes"))
         bad = File.join(home, ".hermes", "config.yaml")
         File.write(bad, "- a\n- b\n")
-        old_home = ENV["HOME"]?
+        old_home = ENV[INSTALL_HOME_ENV]?
         old_hermes = ENV["HERMES_HOME"]?
-        ENV["HOME"] = home
+        ENV[INSTALL_HOME_ENV] = home
         ENV["HERMES_HOME"] = File.join(home, ".hermes")
         begin
           expect_raises(Exception, /isn't a YAML mapping/) do
@@ -1268,7 +1287,7 @@ describe Gori::MCP::Install do
           end
           File.read(bad).should eq("- a\n- b\n")
         ensure
-          old_home ? (ENV["HOME"] = old_home) : ENV.delete("HOME")
+          old_home ? (ENV[INSTALL_HOME_ENV] = old_home) : ENV.delete(INSTALL_HOME_ENV)
           old_hermes ? (ENV["HERMES_HOME"] = old_hermes) : ENV.delete("HERMES_HOME")
         end
       end
@@ -1285,9 +1304,9 @@ describe Gori::MCP::Install do
         config = File.join(home, ".hermes", "config.yaml")
         original = "model: x\n---\nmcp_servers:\n  other:\n    command: \"o\"\n"
         File.write(config, original)
-        old_home = ENV["HOME"]?
+        old_home = ENV[INSTALL_HOME_ENV]?
         old_hermes = ENV["HERMES_HOME"]?
-        ENV["HOME"] = home
+        ENV[INSTALL_HOME_ENV] = home
         ENV["HERMES_HOME"] = File.join(home, ".hermes")
         begin
           expect_raises(Exception, /did not read back as written/) do
@@ -1295,7 +1314,7 @@ describe Gori::MCP::Install do
           end
           File.read(config).should eq(original)
         ensure
-          old_home ? (ENV["HOME"] = old_home) : ENV.delete("HOME")
+          old_home ? (ENV[INSTALL_HOME_ENV] = old_home) : ENV.delete(INSTALL_HOME_ENV)
           old_hermes ? (ENV["HERMES_HOME"] = old_hermes) : ENV.delete("HERMES_HOME")
         end
       end
@@ -1309,16 +1328,16 @@ describe Gori::MCP::Install do
         config = File.join(dir, "config.yaml")
         File.write(config, "model:\n  provider: anthropic\n")
         File.chmod(config, 0o600)
-        old_home = ENV["HOME"]?
+        old_home = ENV[INSTALL_HOME_ENV]?
         old_hermes = ENV["HERMES_HOME"]?
-        ENV["HOME"] = home
+        ENV[INSTALL_HOME_ENV] = home
         ENV["HERMES_HOME"] = File.join(home, ".hermes")
         begin
           install_one("hermes", exe_path: "/opt/gori")
           File.info(config).permissions.should eq(File::Permissions.new(0o600)) unless {{ flag?(:win32) }}
           Dir.children(dir).sort.should eq(["config.yaml"])
         ensure
-          old_home ? (ENV["HOME"] = old_home) : ENV.delete("HOME")
+          old_home ? (ENV[INSTALL_HOME_ENV] = old_home) : ENV.delete(INSTALL_HOME_ENV)
           old_hermes ? (ENV["HERMES_HOME"] = old_hermes) : ENV.delete("HERMES_HOME")
         end
       end
