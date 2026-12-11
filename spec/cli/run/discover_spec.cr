@@ -130,3 +130,14 @@ describe "gori run discover — what the operator is told" do
     busy.should contain("dedup 2 · template 3 · cluster 4")
   end
 end
+
+describe "gori run discover — a --no-store crawl on a machine with no project" do
+  it "sees no project to default to in an empty home, and the one a home holds" do
+    with_wordlist_home do
+      Gori::CLI::Run.discover_project_absent?(nil).should be_true
+      Gori::CLI::Run.discover_project_absent?("named").should be_false
+      Gori::ProjectRegistry.new(Gori::Paths.projects_dir).create("demo")
+      Gori::CLI::Run.discover_project_absent?(nil).should be_false
+    end
+  end
+end

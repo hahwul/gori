@@ -103,14 +103,18 @@ module Gori
           max_depth: max_depth, user_wordlist: wordlist, extensions: extensions,
           containment: containment, headers: parsed_headers)
 
-        project = resolve_discover_project(project_name, db_path)
-        # `long_running`: the store stays open for the whole crawl and every finding batch is
-        # written through it, so it takes the Store's standard wait budget, not the one-shot
-        # CLI one — a one-second refusal here is a dropped batch of findings, not a fast exit.
-        with_store(project, long_running: true) do |store|
+        project = resolve_discover_project(project_name, db_path, no_store)
+        unless project
+          # `--no-store` on a machine with no project: nothing to scope by, read env from, or
+          # replay out of, so the two flags that need a project are refused rather than ignored.
+          abort "gori run discover: --bind-from needs a project — pass --project NAME or --db PATH" if bind_from
+          abort "gori run discover: --slot needs a project — pass --project NAME or --db PATH" if slot
+          STDERR.puts "gori run discover: no project yet — crawling UNSCOPED with --no-store; nothing is saved"
+        end
+        crawl = ->(store : Store?) do
           # The store stays open for the whole run (findings are written through it), so the
-          # Outbound does NOT take ownership of it — the ensure below is what closes it.
-          outbound = Gori::Outbound.cli(Scope.load(store), allow_unscoped)
+          # Outbound does NOT take ownership of it — the dispatch below is what closes it.
+          outbound = Gori::Outbound.cli(store.try { |s| Scope.load(s) }, allow_unscoped)
           # The second half of the header check, and the realistic one: the line the operator
           # typed is fine and the ENV VAR is not (`-H 'Authorization: Bearer $TOKEN'` where
           # TOKEN was read from a file and kept its trailing newline). It has to run here
@@ -125,7 +129,7 @@ module Gori
           # `.to_s` rather than `|| ""`: an OptionParser-closured var never narrows out of String?.
           options = Discover::PlanOptions.new(target_override.to_s, config: config,
             verify: !insecure, sni: sni, http2: http2,
-            overrides: Gori::HostOverrides.load(store))
+            overrides: store.try { |s| Gori::HostOverrides.load(s) })
           # Ahead of Plan.build — see CLI::Run.preflight_bind_from (the builder's unresolved-env
           # refusal otherwise discards this flag without a word). `open_store` above has already
           # hydrated `Env.layer`, which is all this needs.
@@ -146,6 +150,14 @@ module Gori
           discover_preflight(plan, force)
           run_discover_stream(plan.engine, store, format, no_store, -> { plan.sender.pool_stats },
             plan.scheme_assumed? ? plan.seed.sub("https://", "http://") : nil)
+        end
+        # `long_running`: the store stays open for the whole crawl and every finding batch is
+        # written through it, so it takes the Store's standard wait budget, not the one-shot
+        # CLI one — a one-second refusal here is a dropped batch of findings, not a fast exit.
+        if project
+          with_store(project, long_running: true) { |store| crawl.call(store) }
+        else
+          crawl.call(nil)
         end
       end
 
@@ -178,7 +190,9 @@ module Gori
 
       # Discover WRITES findings, so an explicit --db is create-or-reopened (like capture);
       # without one it writes into an existing project (never silently creates a default).
-      private def self.resolve_discover_project(project_name : String?, db_path : String?) : Project
+      # nil only for `--no-store` with no project to default to: that run saves nothing.
+      private def self.resolve_discover_project(project_name : String?, db_path : String?,
+                                                no_store : Bool) : Project?
         # These two create-or-reopen their target, so they resolve it themselves rather than
         # through `resolve_read_project` — which is where the guard lived, and why `--db X
         # --project Y` went on silently discarding `--project` on the two subcommands that
@@ -188,7 +202,18 @@ module Gori
           explicit_db_error(path, "gori run discover").try { |message| abort message }
           return Project.new(File.basename(File.dirname(path)), path)
         end
+        if discover_project_absent?(project_name)
+          return nil if no_store
+          project_abort("no projects yet — create one with `gori run project create NAME`, pass --db PATH, " \
+                        "or add --no-store to crawl without saving", "no_project", "NO_PROJECT")
+        end
         resolve_read_project(project_name, nil)
+      end
+
+      # No `--project` and nothing to default to: no project, no `$GORI_PROJECT`, no pin.
+      def self.discover_project_absent?(project_name : String?) : Bool
+        project_name.nil? &&
+          default_project(ProjectRegistry.new(Paths.projects_dir), ENV[DEFAULT_PROJECT_ENV]?, read_default_pin).nil?
       end
 
       # Layer-1 scope gate, matched on the SEED URL (path included) rather than on its bare
@@ -228,7 +253,7 @@ module Gori
         end
       end
 
-      private def self.run_discover_stream(engine : Discover::Engine, store : Store,
+      private def self.run_discover_stream(engine : Discover::Engine, store : Store?,
                                            format : Symbol, no_store : Bool,
                                            pool_stats : Proc(Discover::PoolStats?),
                                            plain_seed : String? = nil) : Nil
@@ -252,7 +277,7 @@ module Gori
               pair = Discover::Persist.flow_pair(f, base_ts + findings.size, ev.exchange,
                 surface: Gori::FlowSource::Surface::Cli)
               pending << {pair.request, pair.response}
-              unsaved += flush_discover(store, pending) if pending.size >= 200
+              unsaved += flush_discover(store, pending) if store && pending.size >= 200
             end
           when Discover::ProgressEvent then discover_progress(ev)
           when Discover::DoneEvent     then discover_done(ev, engine, pool_stats)
@@ -263,7 +288,7 @@ module Gori
         # and no DoneEvent, but findings discovered before it should still reach the Sitemap. A
         # SIGINT/SIGTERM lands here too (see the trap above) since Engine#stop makes the run end
         # like any other — so this one flush covers the normal, error, AND interrupted paths.
-        unsaved += flush_discover(store, pending) unless no_store
+        unsaved += flush_discover(store, pending) if store && !no_store
         # A rolled-back batch is capture that never happened: the findings above were printed,
         # but the rows they name do not exist and never will (the pairs keep no bytes past the
         # flush). The TUI says so on its toast and in the notification centre; a script has only
