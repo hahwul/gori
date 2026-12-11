@@ -2,6 +2,7 @@ require "db"
 require "sqlite3"
 require "../capture_lock"
 require "../open_lock"
+require "../project"
 require "./schema"
 
 # On-demand project compaction: drop the less-important, space-dominating data
@@ -175,12 +176,10 @@ class Gori::Store
     # handle (see Store.refuse_non_database). Raised, not `nil` — `nil` means "another
     # instance is capturing", and the caller prints that as a different sentence.
     refuse_non_database(path)
-    dir = File.dirname(path)
     # Probe the SAME capture lock a live session would hold: keyed on the DB file for an
     # arbitrary `--db` database, or the legacy per-directory lock for the canonical registry
     # db — so compaction of a `--db` file being captured into is still correctly refused.
-    lock_path = File.basename(path) == Project::DB_FILE ? CaptureLock.path(dir) : "#{path}.capture.lock"
-    lock = CaptureLock.try_at(lock_path)
+    lock = CaptureLock.try_at(Project.new("", path).capture_lock_path)
     return nil unless lock # another live instance is capturing into this project
     # And the other half of "in use", for the same reason `ProjectRegistry#delete` asks it: an MCP
     # server takes no capture lock and still writes into this database. Compaction is the MORE

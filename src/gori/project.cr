@@ -1,6 +1,7 @@
 require "file_utils"
 require "./capture_lock"
 require "./capture_status"
+require "./paths"
 
 module Gori
   # A workspace: a named SQLite DB, so each project's history/sitemap/etc. are
@@ -77,7 +78,7 @@ module Gori
     # above insists the two sidecars agree about it. One predicate, so a change to what counts
     # as canonical lands everywhere at once.
     def canonical? : Bool
-      File.basename(@db_path) == DB_FILE
+      Paths.fold_case(File.basename(@db_path)) == DB_FILE
     end
 
     # A one-line, operator-readable reason this project's store would not open, for a
