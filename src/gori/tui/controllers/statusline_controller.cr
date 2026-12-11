@@ -43,6 +43,79 @@ module Gori::Tui
       end
     end
 
+    {% if flag?(:win32) %}
+      private class WindowsCommand
+        private JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000_u32
+
+        getter input : IO::FileDescriptor
+        getter output : IO::FileDescriptor
+
+        private def initialize(@process : Process, @input : IO::FileDescriptor, @output : IO::FileDescriptor, @job : LibC::HANDLE)
+        end
+
+        def self.start(command : String) : self
+          job = create_job
+          child_input, input = IO.pipe(read_blocking: true)
+          output, child_output = IO.pipe(write_blocking: true)
+          process = File.open(File::NULL, "w") do |error|
+            start_process(command, child_input, child_output, error, job)
+          end
+          new(process, input, output, job)
+        rescue ex
+          LibC.CloseHandle(job) if job
+          input.try(&.close) rescue nil
+          output.try(&.close) rescue nil
+          raise ex
+        ensure
+          child_input.try(&.close) rescue nil
+          child_output.try(&.close) rescue nil
+        end
+
+        def wait : Process::Status
+          @process.wait
+        end
+
+        def close_job : Nil
+          LibC.CloseHandle(@job)
+        end
+
+        private def self.create_job : LibC::HANDLE
+          job = LibC.CreateJobObjectW(nil, nil)
+          raise RuntimeError.from_winerror("CreateJobObjectW") if job.null?
+
+          limits = LibC::JOBOBJECT_EXTENDED_LIMIT_INFORMATION.new
+          limits.basicLimitInformation = LibC::JOBOBJECT_BASIC_LIMIT_INFORMATION.new(
+            limitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+          if LibC.SetInformationJobObject(job, LibC::JOBOBJECTINFOCLASS::ExtendedLimitInformation,
+               pointerof(limits), sizeof(LibC::JOBOBJECT_EXTENDED_LIMIT_INFORMATION)) == 0
+            error = RuntimeError.from_winerror("SetInformationJobObject")
+            LibC.CloseHandle(job)
+            raise error
+          end
+          job
+        end
+
+        private def self.start_process(command, input, output, error, job) : Process
+          # Crystal's Win32 spawn creates a suspended process. Attach the job before
+          # its constructor resumes the first thread so no child can escape cleanup.
+          info = Crystal::System::Process.spawn(command, true, nil, false, input, output, error, nil) do |os_error, executable|
+            raise File::Error.from_os_error("Error executing process", os_error, file: executable)
+          end
+          if LibC.AssignProcessToJobObject(job, info.hProcess) == 0
+            raise RuntimeError.from_winerror("AssignProcessToJobObject")
+          end
+          Process.new(Crystal::System::Process.new(info))
+        rescue ex
+          if info
+            LibC.TerminateProcess(info.hProcess, 1)
+            LibC.CloseHandle(info.hThread)
+            LibC.CloseHandle(info.hProcess)
+          end
+          raise ex
+        end
+      end
+    {% end %}
+
     # Run `command` via `/bin/sh -c` (cmd.exe on Windows), feeding `stdin_json` on stdin, and return the
     # FIRST line of its stdout (styling still embedded). On timeout, failure or spawn
     # error, return a short marker instead of raising.
@@ -53,6 +126,8 @@ module Gori::Tui
     # detached fiber. This fiber never blocks on a bare `process.wait`, so a child still
     # writing more output can never wedge us.
     def self.run(command : String, stdin_json : String, timeout_span : Time::Span) : Outcome
+      reaped = false
+      status_ch = nil.as(Channel(Process::Status)?)
       process = spawn_shell(command)
       begin
         process.input.print(stdin_json)
@@ -97,8 +172,6 @@ module Gori::Tui
       # finished with `output`. `reaped` then tells the teardown that this child's one and
       # only `wait` has already been consumed — the pid it might otherwise signal is
       # `signal_live`'s problem, not this ordering's.
-      reaped = false
-      status_ch = nil.as(Channel(Process::Status)?)
       if !timed_out && line.empty?
         ch = Channel(Process::Status).new(1)
         status_ch = ch
@@ -115,20 +188,29 @@ module Gori::Tui
         end
       end
 
-      output.close rescue nil # unblock the reader fiber if still in read()
-      reap_detached(process, status_ch) unless reaped
       failed ? Outcome.marker(line) : Outcome.said(line)
-    rescue File::NotFoundError | RuntimeError | IO::Error
+    rescue File::Error | RuntimeError | IO::Error
       Outcome.marker("⋯ (statusline failed)")
+    ensure
+      if process
+        process.input.close rescue nil
+        process.output.close rescue nil # unblock the reader fiber if still in read()
+        {% if flag?(:win32) %}
+          # The shell can already have exited while its children are still running.
+          process.close_job
+          spawn(name: "gori-statusline-wait") { process.wait rescue nil } unless status_ch
+        {% else %}
+          reap_detached(process, status_ch) unless reaped
+        {% end %}
+      end
     end
 
     # The command under a full shell, stderr discarded (browser.cr pattern). Windows hands
     # cmd.exe the line as ONE string (`/s /c "…"`, whose outer quotes cmd strips): argv quoting
     # would escape a `"` as `\"`, which cmd does not read.
-    private def self.spawn_shell(command : String) : Process
+    private def self.spawn_shell(command : String)
       {% if flag?(:win32) %}
-        Process.new(%(#{ShellEnv.comspec} /d /s /c "#{command}"), shell: true,
-          input: Process::Redirect::Pipe, output: Process::Redirect::Pipe, error: Process::Redirect::Close)
+        WindowsCommand.start(%(#{ShellEnv.comspec} /d /s /c "#{command}"))
       {% else %}
         Process.new("/bin/sh", ["-c", command],
           input: Process::Redirect::Pipe, output: Process::Redirect::Pipe, error: Process::Redirect::Close)

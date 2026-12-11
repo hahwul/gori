@@ -289,7 +289,12 @@ describe "Gori::Store.compact" do
 
       lock = Gori::CaptureLock.try_at(Gori::CaptureLock.path(File.dirname(path))).not_nil!
       begin
-        Gori::Store.compact(path, Gori::Store::CompactPlan.new(response_bodies: true)).should be_nil
+        plan = Gori::Store::CompactPlan.new(response_bodies: true)
+        Gori::Store.compact(path, plan).should be_nil
+        {% if flag?(:win32) %}
+          alias_path = File.join(File.dirname(path), "GORI.DB")
+          Gori::Store.compact(alias_path, plan).should be_nil
+        {% end %}
         # The body is untouched because the run was refused.
         Gori::Store.measure(path).response_body_bytes.should be > 0
       ensure
