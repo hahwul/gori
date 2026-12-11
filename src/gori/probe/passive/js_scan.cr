@@ -1,3 +1,4 @@
+require "bit_array"
 require "../../utf8"
 
 module Gori
@@ -193,12 +194,14 @@ module Gori
         # A nil side is one this call is not building (`strip` builds only `code`,
         # `strip_comments` only `kept`); `strip_both` builds both.
         #
-        # Each side starts as a COPY of the source, and the lexers can only blank one position
-        # in it: `blank` on both sides, `blank_code` on the code side alone. So "every offset in
-        # either view is the source's offset", the invariant this file rests on, is the shape
-        # rather than an argument, and a code char costs nothing at all. Writing every char into
+        # Each side starts as a COPY of the source (for a non-ASCII script, as no marks over
+        # it), and the lexers can only blank one position in it: `blank` on both sides,
+        # `blank_code` on the code side alone. So "every offset in either view is the source's
+        # offset", the invariant this file rests on, is the shape rather than an argument, and a
+        # code char costs nothing at all. Writing every char into
         # two `String::Builder`s instead was most of the lex on a 1 MiB bundle. `T` is the
-        # buffer `lex` picked: `Bytes` for an all-ASCII script, else `Array(Char)`.
+        # buffer `lex` picked: `Bytes` for an all-ASCII script, else a `BitArray` of blanked
+        # positions over its `Array(Char)`.
         private struct Sink(T)
           getter code : T?
           getter kept : T?
@@ -219,8 +222,8 @@ module Gori
             side[i] = 0x20_u8
           end
 
-          private def space(side : Array(Char), i : Int32) : Nil
-            side[i] = ' '
+          private def space(side : BitArray, i : Int32) : Nil
+            side[i] = true
           end
         end
 
@@ -286,10 +289,10 @@ module Gori
             {code_s, kept_s}
           else
             chars = js.chars
-            sink = Sink(Array(Char)).new(code ? chars.dup : nil, kept ? chars.dup : nil)
+            sink = Sink(BitArray).new(code ? BitArray.new(chars.size) : nil, kept ? BitArray.new(chars.size) : nil)
             lex(chars, chars.size, sink)
-            {sink.code.try { |c| chars_to_s(c, js.bytesize) } || "",
-             sink.kept.try { |c| chars_to_s(c, js.bytesize) } || ""}
+            {sink.code.try { |c| chars_to_s(chars, c, js.bytesize) } || "",
+             sink.kept.try { |c| chars_to_s(chars, c, js.bytesize) } || ""}
           end
         end
 
@@ -310,8 +313,13 @@ module Gori
           end
         end
 
-        private def self.chars_to_s(chars : Array(Char), capacity : Int32) : String
-          String.build(capacity) { |io| chars.each { |ch| io << ch } }
+        # `chars` with every position `blanked` marks written as a space. A non-ASCII side is a
+        # bit per char rather than its own `Array(Char)` copy: 4 bytes per char per view was
+        # 2 MiB of the 4 MiB a 256 KiB non-ASCII bundle cost (bench/probe_passive_bench).
+        private def self.chars_to_s(chars : Array(Char), blanked : BitArray, capacity : Int32) : String
+          String.build(capacity) do |io|
+            chars.each_with_index { |ch, i| io << (blanked.unsafe_fetch(i) ? ' ' : ch) }
+          end
         end
 
         # Over `chars`, an AsciiChars view of an all-ASCII script (byte index == char index), else
