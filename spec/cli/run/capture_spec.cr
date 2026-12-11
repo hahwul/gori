@@ -102,6 +102,16 @@ describe "gori run capture for a host" do
     Gori::App.output_gone?(IO::Error.from_os_error("write", Errno::ENOSPC)).should be_false
   end
 
+  # `CLI.run`'s top-level rescue exits 0 on this. It knew EPIPE alone, so on a stream whose
+  # runtime exit gori turned off, Windows' closed reader re-raised where POSIX's exited quietly.
+  it "reads Windows' closed-pipe write errors as a broken pipe, as EPIPE is" do
+    Gori::App.broken_pipe?(IO::Error.from_os_error("write", Errno::EPIPE)).should be_true
+    Gori::App.broken_pipe?(IO::Error.from_os_error("WriteFile", WinError::ERROR_NO_DATA)).should be_true
+    Gori::App.broken_pipe?(IO::Error.from_os_error("WriteFile", WinError::ERROR_BROKEN_PIPE)).should be_true
+    Gori::App.broken_pipe?(IO::Error.new("Closed stream")).should be_false
+    Gori::App.broken_pipe?(IO::Error.from_os_error("write", WinError::ERROR_DISK_FULL)).should be_false
+  end
+
   it "stops as on SIGTERM when STDOUT's reader is gone and a flow arrives" do
     with_served_capture do |app, session, ready, project|
       reader, writer = IO.pipe
