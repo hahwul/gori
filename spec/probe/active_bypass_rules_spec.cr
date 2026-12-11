@@ -77,6 +77,37 @@ describe "Gori::Probe::Active::CorsReflection" do
       probe.detections(plan, wildcard, cors).should be_empty
     end
   end
+
+  it "does not flag a reflection the browser rejects because a second ACAO rides along" do
+    with_store do |store|
+      cors = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: https://real.test\r\n\r\n",
+        target: "/api", content_type: nil)
+      plan = probe.plan(cors).not_nil!
+      origin = Gori::Probe::Active::CorsReflection::PROBE_ORIGIN
+
+      # A CDN adds `*` and the app adds the echoed origin: the browser sees two values and fails
+      # the CORS check, so nothing is readable cross-origin.
+      doubled = Gori::Repeater::Result.new(
+        "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Origin: #{origin}\r\n" \
+        "Access-Control-Allow-Credentials: true\r\n\r\n".to_slice, Bytes.empty, nil, 1_i64)
+      probe.detections(plan, doubled, cors).should be_empty
+    end
+  end
+
+  it "does not flag a reflection whose Allow-Credentials is not the exact byte string `true`" do
+    with_store do |store|
+      cors = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: https://real.test\r\n\r\n",
+        target: "/api", content_type: nil)
+      plan = probe.plan(cors).not_nil!
+      origin = Gori::Probe::Active::CorsReflection::PROBE_ORIGIN
+
+      # Fetch compares Allow-Credentials to the byte string `true`; `TRUE` does not unlock credentials.
+      upper = Gori::Repeater::Result.new(
+        "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: #{origin}\r\n" \
+        "Access-Control-Allow-Credentials: TRUE\r\n\r\n".to_slice, Bytes.empty, nil, 1_i64)
+      probe.detections(plan, upper, cors).should be_empty
+    end
+  end
 end
 
 describe "Gori::Probe::Active::ForbiddenBypass" do
