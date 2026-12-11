@@ -299,7 +299,9 @@ jobs:
           key: vcpkg-${{ hashFiles('scripts/build-windows.sh') }}
       - name: Build current gori
         shell: bash
-        run: scripts/build-windows.sh src/main.cr bin/gori.exe
+        run: |
+          scripts/build-windows.sh src/main.cr bin/gori.exe
+          scripts/build-windows.sh .github/notepad-handoff-fixture.cr bin/notepad-handoff.exe
       - name: Inspect a classic console with a CJK font
         shell: pwsh
         run: |
@@ -308,7 +310,10 @@ jobs:
           python -X utf8 .github/classic-console-probe.py --delegated
           $delegated = $LASTEXITCODE
           python -X utf8 .github/classic-console-probe.py
+          $classic = $LASTEXITCODE
+          python -X utf8 .github/classic-console-probe.py --notepad
           if ($delegated -ne 0) { exit $delegated }
+          if ($classic -ne 0) { exit $classic }
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
@@ -317,3 +322,4 @@ jobs:
           path: |
             classic-console-evidence/
             delegated-console-evidence/
+            notepad-handoff-evidence/

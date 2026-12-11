@@ -6,6 +6,7 @@ import http.client
 import http.server
 import json
 import os
+import shutil
 from pathlib import Path
 import socket
 import subprocess
@@ -310,6 +311,54 @@ def inspect_console(classic):
                 gori.wait(timeout=10)
 
 
+def inspect_notepad_handoff(output):
+    with tempfile.TemporaryDirectory(prefix="gori-notepad-handoff-") as tmp:
+        home = Path(tmp)
+        executable = Path("bin/notepad-handoff.exe").resolve()
+        mock = home / "notepad.exe"
+        shutil.copy2(executable, mock)
+        ready = home / "editor-path.txt"
+        outcome = home / "outcome.json"
+        env = dict(os.environ, GORI_HOME=str(home),
+                   GORI_EDITOR_FIXTURE_PROGRAM=str(mock),
+                   GORI_EDITOR_FIXTURE_READY=str(ready),
+                   GORI_EDITOR_FIXTURE_OUTCOME=str(outcome))
+        transcript = output / "confirmation.txt"
+        with transcript.open("wb") as log:
+            gori = subprocess.Popen([str(executable)], env=env, stderr=log, stdout=log)
+            try:
+                prompt = "After saving in Notepad, return here and press Enter."
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline and gori.poll() is None:
+                    if ready.exists() and prompt in transcript.read_text(encoding="utf-8"):
+                        break
+                    time.sleep(0.15)
+                else:
+                    raise RuntimeError("gori did not wait for save confirmation after the launcher exited")
+
+                edit_path = Path(ready.read_text(encoding="utf-8"))
+                if edit_path.read_text(encoding="utf-8") != "original note" or outcome.exists():
+                    raise RuntimeError("The note was read back before confirmation")
+                text = "저장된 메모"
+                edit_path.write_text(text + "\n", encoding="utf-8")
+                send_key("\r", 0x0D)
+                if gori.wait(timeout=15):
+                    raise RuntimeError("The external editor fixture failed after Enter")
+                result = json.loads(outcome.read_text(encoding="utf-8"))
+                if result != {"outcome": "Changed", "text": text, "error": None} or edit_path.exists():
+                    raise RuntimeError("The confirmed edit was not applied and cleaned up")
+                (output / "result.json").write_text(json.dumps({
+                    "launcher_exited_before_save": True,
+                    "waited_for_enter": True,
+                    "unicode_edit_applied": True,
+                    "temporary_file_removed": True,
+                }, indent=2), encoding="utf-8")
+            finally:
+                if gori.poll() is None:
+                    gori.terminate()
+                    gori.wait(timeout=10)
+
+
 @contextmanager
 def use_classic_console_on_runner():
     # The runner delegates new consoles to Windows Terminal by default. Select
@@ -338,15 +387,22 @@ def use_classic_console_on_runner():
 
 if __name__ == "__main__":
     classic = "--delegated" not in sys.argv
+    notepad = "--notepad" in sys.argv
+    evidence_dir = "classic-console-evidence" if classic else "delegated-console-evidence"
+    output = Path("notepad-handoff-evidence" if notepad else evidence_dir)
     if "--console" in sys.argv:
-        inspect_console(classic)
+        if notepad:
+            inspect_notepad_handoff(output)
+        else:
+            inspect_console(classic)
     else:
-        output = Path("classic-console-evidence" if classic else "delegated-console-evidence")
         output.mkdir(exist_ok=True)
         startup = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=1)
         child = [sys.executable, "-X", "utf8", __file__, "--console"]
         if not classic:
             child.append("--delegated")
+        if notepad:
+            child.append("--notepad")
         launch_context = use_classic_console_on_runner() if classic else nullcontext()
         with launch_context, (output / "probe.log").open("wb") as log:
             result = subprocess.run(
