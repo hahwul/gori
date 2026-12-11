@@ -1960,6 +1960,28 @@ describe Gori::Discover::Engine do
     bogus.should eq(1)
   end
 
+  # A directory's bogus probes go out together, so its sweep waits one round trip for the
+  # baseline rather than K — and through the worker pool, so never above `concurrency`.
+  {3, 2}.each do |conc|
+    it "sends a directory's calibration probes in parallel, never above concurrency #{conc}" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: conc,
+        retries: 0)
+      inflight = 0
+      peak = 0
+      backend = RouteBackend.new(->(t : String) do
+        if t.matches?(/\A\/[0-9a-f]{16}\z/)
+          inflight += 1
+          peak = {peak, inflight}.max
+          sleep 5.milliseconds
+          inflight -= 1
+        end
+        notfound
+      end)
+      D::Engine.new("http://t/", [] of String, backend, cfg, D::OpenScope.new).run { }
+      peak.should eq(conc)
+    end
+  end
+
   # Stop is terminal. A pause (or resume) pressed after ^X but before the orchestrator saw the
   # stop used to overwrite the state: the run parked "paused" forever instead of ending.
   it "ends a stopped run even when pause and resume are pressed after the stop" do

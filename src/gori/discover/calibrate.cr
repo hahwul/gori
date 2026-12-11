@@ -41,7 +41,7 @@ module Gori::Discover
       kind : BaselineKind,
       distance : Int32,
       # Does the miss page REFLECT the requested path back into its body? Measured by
-      # `Engine#process_calibrate`, which is the only place that still holds a bogus probe's
+      # `Engine#calibration_probe`, which is the only place that still holds a bogus probe's
       # BODY and its NAME at the same time, and passed in — `Fetched` deliberately carries no
       # body, so this cannot be re-derived here.
       #

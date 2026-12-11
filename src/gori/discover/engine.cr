@@ -426,9 +426,27 @@ module Gori::Discover
   private enum TaskKind
     Crawl     # GET a page, extract links
     Fetch     # GET robots.txt / sitemap.xml, extract seeds
-    Calibrate # build a DirBaseline for a directory (K bogus probes)
+    Calibrate # build a DirBaseline for a directory — expanded on the orchestrator into CalProbes
+    CalProbe  # one bogus probe of a Calibrate task, collected by its `Calibration`
     Probe     # brute-force one wordlist entry against a calibrated dir
     Sweep     # a calibrated dir's waiting probes — expanded on the orchestrator, never dispatched
+  end
+
+  # One Calibrate task's bogus probes, in flight as separate CalProbe tasks so the pool sends
+  # them in parallel: a directory's probes cannot be queued until its baseline lands, and
+  # sending the K probes one after another on one worker left the rest of the pool idle for K
+  # round trips per directory (bench/discover_conc_diag.cr). Shared BY REFERENCE with its
+  # CalProbes and written only on the orchestrator, like `DirState`.
+  private class Calibration
+    getter task : Task
+    getter probes : Array(Calibrate::Fetched?)
+    property pending : Int32
+    property? echoes : Bool = false
+
+    def initialize(@task : Task, n : Int32)
+      @probes = Array(Calibrate::Fetched?).new(n, nil)
+      @pending = n
+    end
   end
 
   # A directory's live brute-force state, shared BY REFERENCE with every Probe task that
@@ -549,7 +567,10 @@ module Gori::Discover
     # False for a Crawl of a link the endpoint pass only INFERRED (`RawLink#declared`).
     declared : Bool = true,
     # Dispatch order, stamped as the task leaves the frontier (`Engine#orchestrate`).
-    seq : Int64 = 0_i64
+    seq : Int64 = 0_i64,
+    # A CalProbe's collector and its index there (probe order is the baseline's order).
+    cal : Calibration? = nil,
+    slot : Int32 = 0
 
   # `declared` — did the response NAME this as a link (an attribute, a `<meta refresh>`, a
   # robots.txt value, a sitemap `<loc>`), or did the endpoint pass infer it from a quoted string
@@ -580,7 +601,9 @@ module Gori::Discover
     shape : {String, String}? = nil,
     # `fetched` distilled from the body with every echo of the requested path excised
     # (`Engine#excised`) — what a baseline that `echoes` judges. Nil when nothing was echoed.
-    echo : Calibrate::Fetched? = nil
+    echo : Calibrate::Fetched? = nil,
+    # A CalProbe whose body quoted its own bogus name back (`Engine#calibration_probe`).
+    echoed : Bool = false
 
   # The spider + brute-force engine. Single-threaded fiber scheduler (no -Dpreview_mt), so
   # the ORCHESTRATOR fiber owns all bookkeeping state (frontier/seen/templates/dirs/clusters)
@@ -1120,15 +1143,15 @@ module Gori::Discover
 
     private def handle(oc : Outcome) : Nil
       case oc.task.kind
-      in TaskKind::Calibrate              then handle_calibrate(oc)
-      in TaskKind::Probe                  then handle_probe(oc)
-      in TaskKind::Crawl, TaskKind::Fetch then handle_crawl(oc)
-      in TaskKind::Sweep                  then raise SWEEP_DISPATCHED
+      in TaskKind::CalProbe                   then handle_cal_probe(oc)
+      in TaskKind::Probe                      then handle_probe(oc)
+      in TaskKind::Crawl, TaskKind::Fetch     then handle_crawl(oc)
+      in TaskKind::Sweep, TaskKind::Calibrate then raise SWEEP_DISPATCHED
       end
     end
 
-    # A Sweep is expanded by `frontier_head` before anything can dispatch it.
-    SWEEP_DISPATCHED = "discover: a Sweep task reached a worker"
+    # A Sweep or a Calibrate task is expanded by `frontier_head` before anything can dispatch it.
+    SWEEP_DISPATCHED = "discover: a Sweep or Calibrate task reached a worker"
 
     # The frontier's head, once a Sweep there has put its next batch of Probe tasks in front
     # of itself. The batch is the run's concurrency — enough to keep every worker fed until
@@ -1136,22 +1159,44 @@ module Gori::Discover
     # directory's probes hold the place in the frontier they were queued at, ahead of
     # anything queued after the directory calibrated. `unshift` keeps a recalibration queued
     # at the front (`enqueue_recalibration`) ahead of them, as before.
+    #
+    # A Calibrate task at the head becomes its CalProbes in its place.
     private def frontier_head : Task?
-      while (head = @frontier.first?) && (sweep = head.sweep)
-        @frontier.shift
-        batch = sweep.take(@concurrency)
-        @sweep_queued -= batch.size
-        if sweep.remaining > 0
-          @frontier.unshift(head)
+      while head = @frontier.first?
+        if sweep = head.sweep
+          expand_sweep(head, sweep)
+        elsif head.kind.calibrate?
+          expand_calibration(head)
         else
-          @sweeps -= 1
-        end
-        batch.reverse_each do |url|
-          @frontier.unshift(Task.new(TaskKind::Probe, url, head.depth, Source::Bruteforced,
-            dir: head.dir, state: head.state))
+          return head
         end
       end
-      @frontier.first?
+    end
+
+    private def expand_sweep(head : Task, sweep : Sweep) : Nil
+      @frontier.shift
+      batch = sweep.take(@concurrency)
+      @sweep_queued -= batch.size
+      if sweep.remaining > 0
+        @frontier.unshift(head)
+      else
+        @sweeps -= 1
+      end
+      batch.reverse_each do |url|
+        @frontier.unshift(Task.new(TaskKind::Probe, url, head.depth, Source::Bruteforced,
+          dir: head.dir, state: head.state))
+      end
+    end
+
+    private def expand_calibration(task : Task) : Nil
+      @frontier.shift
+      n = task.shape ? SHAPE_PROBES : @config.calibrate_probes
+      cal = Calibration.new(task, n)
+      return finish_calibration(cal) if n <= 0
+      (n - 1).downto(0) do |i|
+        @frontier.unshift(Task.new(TaskKind::CalProbe, task.url, task.depth, task.source,
+          dir: task.dir, state: task.state, cal: cal, slot: i))
+      end
     end
 
     # Real tasks waiting: the frontier's own, with each Sweep counted as the probes it holds.
@@ -1309,6 +1354,22 @@ module Gori::Discover
           consider_link(task.depth, base, RawLink.new(loc, Source::Redirect))
         end
       end
+    end
+
+    # A CalProbe came back (or was stubbed by a stop or the cap): file it, and build the baseline
+    # once the last one is in.
+    private def handle_cal_probe(oc : Outcome) : Nil
+      return unless cal = oc.task.cal
+      cal.probes[oc.task.slot] = oc.fetched
+      cal.echoes = true if oc.echoed
+      cal.pending -= 1
+      finish_calibration(cal) if cal.pending == 0
+    end
+
+    private def finish_calibration(cal : Calibration) : Nil
+      task = cal.task
+      baseline = Calibrate.build(task.dir || task.url, cal.probes.compact, @config.simhash_distance, cal.echoes?)
+      handle_calibrate(Outcome.new(task, nil, EMPTY_LINKS, baseline, false, 0.0))
     end
 
     private def handle_calibrate(oc : Outcome) : Nil
@@ -2036,10 +2097,10 @@ module Gori::Discover
 
     private def process(task : Task) : Outcome
       case task.kind
-      in TaskKind::Crawl, TaskKind::Fetch then process_fetch(task)
-      in TaskKind::Calibrate              then process_calibrate(task)
-      in TaskKind::Probe                  then process_probe(task)
-      in TaskKind::Sweep                  then raise SWEEP_DISPATCHED
+      in TaskKind::Crawl, TaskKind::Fetch     then process_fetch(task)
+      in TaskKind::CalProbe                   then process_cal_probe(task)
+      in TaskKind::Probe                      then process_probe(task)
+      in TaskKind::Sweep, TaskKind::Calibrate then raise SWEEP_DISPATCHED
       end
     end
 
@@ -2206,29 +2267,21 @@ module Gori::Discover
       task.kind.fetch? && task.source.well_known? ? Source::WellKnown : Source::Crawled
     end
 
-    # Calibration is the ONE task that fans out into many sends — every other `process_*`
-    # makes a single `send_with_retries` call — so it is also the one place where
-    # `worker_loop`'s stop check, which runs once per RECEIVED task, is not enough. Without a
-    # per-probe check a worker already inside here kept firing its whole batch after
-    # `stop`: at the defaults that is 20 workers × 3 probes × (1 + 1 retry) = up to ~120
-    # requests at a third party AFTER the operator pressed stop. Calibration runs for every
-    # directory and is this engine's largest single cost (see the comment on the frontier),
-    # so it is also the batch most likely to be in flight when stop arrives.
-    private def process_calibrate(task : Task) : Outcome
-      dir = task.dir || task.url
-      probes = [] of Calibrate::Fetched
-      echoes = false
-      # The plain shape only. An `--extensions` candidate is a `word.ext` shape like any other
-      # and is measured on its first hit (`Engine#park`); merging its bogus probes in here gave
-      # one baseline the status set and length band of two different handlers, which hid a real
-      # plain page behind a 200-everything `.php` one.
-      head, tail = task.shape || {"", ""}
-      (task.shape ? SHAPE_PROBES : @config.calibrate_probes).times do
-        break if @capped.cap_reached? || stopped?
-        probes << calibration_probe(dir, "#{head}#{bogus_name}#{tail}") { |hit| echoes ||= hit }
-      end
-      baseline = Calibrate.build(dir, probes, @config.simhash_distance, echoes)
-      Outcome.new(task, nil, EMPTY_LINKS, baseline, false, 0.0)
+    # One bogus probe of a Calibrate task. A CalProbe is its own task, so `worker_loop`'s stop
+    # check already runs per probe; the cap is asked here too, so a probe the budget has run out
+    # for is never sent (`Calibration` is told by the empty outcome).
+    private def process_cal_probe(task : Task) : Outcome
+      cal = task.cal
+      return Outcome.new(task, nil, EMPTY_LINKS, nil, false, 0.0) if cal.nil? || @capped.cap_reached?
+      # The plain shape only, unless this is a shape's own measurement. An `--extensions`
+      # candidate is a `word.ext` shape like any other and is measured on its first hit
+      # (`Engine#park`); merging its bogus probes into the plain baseline gave one baseline the
+      # status set and length band of two different handlers, which hid a real plain page
+      # behind a 200-everything `.php` one.
+      head, tail = cal.task.shape || {"", ""}
+      echoed = false
+      fetched = calibration_probe(task.dir || task.url, "#{head}#{bogus_name}#{tail}") { |hit| echoed = hit }
+      Outcome.new(task, fetched, EMPTY_LINKS, nil, false, 0.0, echoed: echoed)
     end
 
     # One bogus probe, distilled — and, on the way past, the answer to "does this directory's
