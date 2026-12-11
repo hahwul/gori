@@ -41,6 +41,7 @@ require "./passive/llm_prompt_injection"
 require "./passive/jsonp"
 require "./passive/cloud_bucket_listing"
 require "./passive/password_hash_exposed"
+require "./passive/graphql_suggestions"
 require "./custom_rule"
 
 module Gori
@@ -92,6 +93,7 @@ module Gori
         Jsonp.new,
         CloudBucketListing.new,
         PasswordHashExposed.new,
+        GraphqlSuggestions.new,
       ] of Rule
 
       # WS-only subset used when a flow was already fully analyzed and new WebSocket frames arrive.

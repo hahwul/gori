@@ -217,6 +217,7 @@ module Gori
       "jsonp_credentialed"             => "A JSONP endpoint wraps data in a caller-named function and answers cookie-bearing requests, so any site can load it with <script src> and read the user's data. Replace JSONP with a JSON endpoint behind a CORS allowlist; if it must stay, serve only public data on it, or require a non-cookie credential or an unguessable per-session token in the URL.",
       "cloud_bucket_listing"           => "The storage bucket answers an anonymous list request with its object keys. Remove the public list grant (s3:ListBucket for everyone, Azure container-level public access, GCS allUsers storage.objects.list) while keeping public read only on the objects that need it, then review the listed keys for backups, exports and other files that were never meant to be public.",
       "password_hash_exposed"          => "Stop serializing the password hash: exclude the column from API models and responses explicitly (an allowlist of fields, not a blocklist). Treat the exposed hashes as compromised, since they can be cracked offline, and force a reset for the affected accounts.",
+      "graphql_field_suggestions"      => "Turn off field suggestions in production (Apollo Server: hideSchemaDetailsFromClientErrors; graphql-js/Envelope/Yoga: a plugin that strips \"Did you mean\" from validation errors). Disabling introspection alone does not hide a schema that the error messages spell out one guess at a time.",
     } of String => String
 
     TECH_REMEDIATION = "Detected technology — informational; recorded as a project fact."
@@ -359,9 +360,11 @@ module Gori
       "oauth_token_no_store"     => {524, "Use of Cache Containing Sensitive Information"},
       "cspt_suspected"           => {22, "Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')"},
       "llm_prompt_injection"     => {1427, "Improper Neutralization of Input Used for LLM Prompting"},
-      "jsonp_credentialed"       => {346, "Origin Validation Error"},
-      "cloud_bucket_listing"     => {548, "Exposure of Information Through Directory Listing"},
-      "password_hash_exposed"    => {522, "Insufficiently Protected Credentials"},
+      # --- cross-origin reads / exposed data -----------------------------------------------
+      "jsonp_credentialed"        => {346, "Origin Validation Error"},
+      "cloud_bucket_listing"      => {548, "Exposure of Information Through Directory Listing"},
+      "password_hash_exposed"     => {522, "Insufficiently Protected Credentials"},
+      "graphql_field_suggestions" => {209, "Generation of Error Message Containing Sensitive Information"},
     }
 
     # {id, name} for a finding code, or nil when the code is deliberately unmapped (see CWE).
