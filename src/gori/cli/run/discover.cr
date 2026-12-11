@@ -104,13 +104,7 @@ module Gori
           containment: containment, headers: parsed_headers)
 
         project = resolve_discover_project(project_name, db_path, no_store)
-        unless project
-          # `--no-store` on a machine with no project: nothing to scope by, read env from, or
-          # replay out of, so the two flags that need a project are refused rather than ignored.
-          abort "gori run discover: --bind-from needs a project — pass --project NAME or --db PATH" if bind_from
-          abort "gori run discover: --slot needs a project — pass --project NAME or --db PATH" if slot
-          STDERR.puts "gori run discover: no project yet — crawling UNSCOPED with --no-store; nothing is saved"
-        end
+        projectless_discover(project, bind_from, slot)
         crawl = ->(store : Store?) do
           # The store stays open for the whole run (findings are written through it), so the
           # Outbound does NOT take ownership of it — the dispatch below is what closes it.
@@ -149,16 +143,34 @@ module Gori
           (fid = bind_from) && seed_bindings(fid, project_name, db_path, outbound, insecure, "gori run discover")
           discover_preflight(plan, force)
           run_discover_stream(plan.engine, store, format, no_store, -> { plan.sender.pool_stats },
-            plan.scheme_assumed? ? plan.seed.sub("https://", "http://") : nil)
+            plain_seed(plan))
         end
-        # `long_running`: the store stays open for the whole crawl and every finding batch is
-        # written through it, so it takes the Store's standard wait budget, not the one-shot
-        # CLI one — a one-second refusal here is a dropped batch of findings, not a fast exit.
+        crawl_in(project, crawl)
+      end
+
+      # `long_running`: the store stays open for the whole crawl and every finding batch is
+      # written through it, so it takes the Store's standard wait budget, not the one-shot
+      # CLI one — a one-second refusal here is a dropped batch of findings, not a fast exit.
+      private def self.crawl_in(project : Project?, crawl : Proc(Store?, Nil)) : Nil
         if project
           with_store(project, long_running: true) { |store| crawl.call(store) }
         else
           crawl.call(nil)
         end
+      end
+
+      # `--no-store` on a machine with no project: nothing to scope by, read env from, or
+      # replay out of, so the two flags that need a project are refused rather than ignored.
+      private def self.projectless_discover(project : Project?, bind_from : Int64?, slot : String?) : Nil
+        return if project
+        abort "gori run discover: --bind-from needs a project — pass --project NAME or --db PATH" if bind_from
+        abort "gori run discover: --slot needs a project — pass --project NAME or --db PATH" if slot
+        STDERR.puts "gori run discover: no project yet — crawling UNSCOPED with --no-store; nothing is saved"
+      end
+
+      # The seed as plain http, when https:// was only gori's guess (`discover_error_line`).
+      private def self.plain_seed(plan : Discover::Plan) : String?
+        plan.seed.sub("https://", "http://") if plan.scheme_assumed?
       end
 
       # `gori run discover`'s wording for a plan the options can't produce. The builder
@@ -277,7 +289,7 @@ module Gori
               pair = Discover::Persist.flow_pair(f, base_ts + findings.size, ev.exchange,
                 surface: Gori::FlowSource::Surface::Cli)
               pending << {pair.request, pair.response}
-              unsaved += flush_discover(store, pending) if store && pending.size >= 200
+              unsaved += flush_discover(store, pending) if pending.size >= 200
             end
           when Discover::ProgressEvent then discover_progress(ev)
           when Discover::DoneEvent     then discover_done(ev, pool_stats)
@@ -288,7 +300,7 @@ module Gori
         # and no DoneEvent, but findings discovered before it should still reach the Sitemap. A
         # SIGINT/SIGTERM lands here too (see the trap above) since Engine#stop makes the run end
         # like any other — so this one flush covers the normal, error, AND interrupted paths.
-        unsaved += flush_discover(store, pending) if store && !no_store
+        unsaved += flush_discover(store, pending) unless no_store
         # A rolled-back batch is capture that never happened: the findings above were printed,
         # but the rows they name do not exist and never will (the pairs keep no bytes past the
         # flush). The TUI says so on its toast and in the notification centre; a script has only
@@ -320,9 +332,9 @@ module Gori
       # per collision with no line, no count and exit 0. The buffer is still cleared either way:
       # keeping a refused batch for a later retry is exactly the unbounded growth the 200-cap
       # exists to prevent, and `Import.insert_all` makes the same call (it stops and reports).
-      private def self.flush_discover(store : Store,
+      private def self.flush_discover(store : Store?,
                                       pending : Array({Store::CapturedRequest, Store::CapturedResponse?})) : Int32
-        return 0 if pending.empty?
+        return 0 if pending.empty? || store.nil?
         say_over_retention(store) # the crawl's first batch is about to land; once per process
         landed = store.insert_import_batch(pending)
         lost = pending.size - landed
