@@ -1327,6 +1327,16 @@ describe Gori::Tui::PathComplete do
     end
   end
 
+  it "splits a Windows path at its last separator, either one" do
+    win = Path.separators(Path::Kind::WINDOWS)
+    PathComplete.dir_split("C:\\Users\\x\\li", win).should eq({"C:\\Users\\x\\", "li"})
+    PathComplete.dir_split(".\\li", win).should eq({".\\", "li"})
+    PathComplete.dir_split("lists\\sub/li", win).should eq({"lists\\sub/", "li"})
+    PathComplete.dir_split("words", win).should be_nil
+    # POSIX keeps `\` as a filename character.
+    PathComplete.dir_split("a\\b", Path.separators(Path::Kind::POSIX)).should be_nil
+  end
+
   it "filters by the typed basename partial" do
     root = File.tempname("gori_pc")
     Dir.mkdir_p(root)

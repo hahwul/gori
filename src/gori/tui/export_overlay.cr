@@ -189,7 +189,7 @@ module Gori::Tui
 
       # A directory isn't an error, it's a half-finished path — fill in the file name and
       # let the next ↵ write it, exactly like a Save-As dialog. (PathComplete#accept leaves
-      # a trailing '/' on a directory; File.join handles that.)
+      # a trailing separator on a directory; File.join handles that.)
       if File.directory?(p)
         @field.set(File.join(p, @default_basename))
         @notice = "filled in the file name — ↵ to write"

@@ -10,8 +10,8 @@ require "./viewport"
 module Gori::Tui
   # Inline filesystem path completion for the wordlist payload field. Mirrors the
   # Decoder tab's ChainComplete (scroll-window dropdown) but with path-aware accept:
-  # it keeps the typed directory prefix, replaces only the basename, and appends "/"
-  # to directories so the user can keep drilling. Bare names (no "/") complete from
+  # it keeps the typed directory prefix, replaces only the basename, and appends the
+  # prefix's separator to directories so the user can keep drilling. Bare names (no separator) complete from
   # BOTH the current working dir and ~/.gori/wordlists. Per-directory child caching
   # keeps steady-state keystrokes off the filesystem.
   class PathComplete
@@ -79,12 +79,12 @@ module Gori::Tui
         rf = recent_and_favorite_entries
         return rf unless rf.empty?
       end
-      if slash = value.rindex('/')
-        prefix = value[0..slash] # kept verbatim, incl. trailing '/'
-        partial = value[(slash + 1)..]
+      if split = PathComplete.dir_split(value)
+        prefix, partial = split # prefix kept verbatim, incl. its trailing separator
         read_dir = Path[prefix].expand(home: true).to_s
+        sep = prefix[-1] # a directory pick drills on with the separator the operator typed
         merged = ranked(read_dir, partial).map do |name, is_dir, rank|
-          {Entry.new(name, "#{prefix}#{name}#{is_dir ? "/" : ""}", is_dir), rank}
+          {Entry.new(name, "#{prefix}#{name}#{is_dir ? sep : ""}", is_dir), rank}
         end
         merge_cap(merged)
       else
@@ -101,6 +101,14 @@ module Gori::Tui
         end
         merge_cap(merged)
       end
+    end
+
+    # `value` cut after its last separator into {directory prefix, basename partial}, or nil for a
+    # bare name. Windows reads `\` as well as `/` (`Path::SEPARATORS`), and every prefilled
+    # export path there is `\`-joined, so splitting on `/` alone left completion dead.
+    def self.dir_split(value : String, separators = Path::SEPARATORS) : {String, String}?
+      cut = separators.compact_map { |c| value.rindex(c) }.max? || return
+      {value[0..cut], value[(cut + 1)..]}
     end
 
     # Ordinary file fields use the catalog file's absolute path. The wordlist field
