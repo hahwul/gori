@@ -380,7 +380,7 @@ module Gori
       real_target = Paths.real_file(target)
       refuse_source_destination(real_target, source, loose_database)
       if dir = protected_dir
-        raise ProtectedDestination.new(target, dir) if Paths.within?(Paths.fold_case(real_target), Paths.canonical_file(dir))
+        raise ProtectedDestination.new(target, dir) if Paths.within?(Paths.canonical_file(real_target), Paths.canonical_file(dir))
       end
       refuse_existing_destination(target, overwrite)
       if archives_only && destination_exists?(target) && !archive?(target)
@@ -438,7 +438,7 @@ module Gori
         return
       end
 
-      canonical_target = Paths.fold_case(real_target)
+      canonical_target = Paths.canonical_file(real_target)
       if canonical_target == Paths.canonical_file(source.db_path) || Paths.within?(canonical_target, Paths.canonical_file(source.dir))
         raise Gori::Error.new("project archives cannot be written inside the source project directory")
       end
@@ -641,8 +641,13 @@ module Gori
       end
 
       def includes?(target : String, info : File::Info?) : Bool
-        key = Paths.fold_case(target)
-        return true if @paths.any? { |path| Paths.fold_case(path) == key } || missing_sidecar?(target)
+        same_path = {% if flag?(:win32) %}
+                      key = Paths.canonical_file(target)
+                      @paths.any? { |path| Paths.canonical_file(path) == key }
+                    {% else %}
+                      @paths.includes?(target)
+                    {% end %}
+        return true if same_path || missing_sidecar?(target)
         info ? includes?(info) : false
       end
 
