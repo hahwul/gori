@@ -10,6 +10,7 @@
 # Build: crystal build bench/probe_passive_bench.cr -o bin/probe_passive_bench --release
 # Run:   bin/probe_passive_bench [shape substring…]   (Benchmark.ips: time and bytes per flow)
 #        bin/probe_passive_bench --rules              (per-rule bytes and µs, every shape)
+#        bin/probe_passive_bench --active             (the active dedup_key gate, every shape)
 require "benchmark"
 require "compress/gzip"
 
@@ -316,6 +317,30 @@ def rule_breakdown(name : String, detail : Gori::Store::FlowDetail, n : Int32) :
     next if bytes[i] == 0 && nanos[i] // n < 200
     printf("  %-26s %10d B %10.2f µs\n", labels[i], bytes[i] // n, nanos[i] / n / 1000)
   end
+end
+
+# `--active`: the ACTIVE gate over the same shapes, every `Active::RULES` `dedup_key` the
+# analyzer asks per captured flow once active probing is on (`Analyzer#active_keys`,
+# `Active.fresh?`). It runs on the passive fiber whether or not anything is then sent.
+#
+# Two copies of each flow alternate, with their own request buffers, because every captured flow
+# arrives in fresh ones: a bench that asked about one buffer forever would measure a warm memo.
+def active_gate(name : String, detail : Gori::Store::FlowDetail, n : Int32) : Nil
+  opts = Gori::Probe::Active::Options::DEFAULT
+  twin = Gori::Store::FlowDetail.new(detail.row, detail.http_version, detail.request_head.dup,
+    detail.request_body.try(&.dup), detail.response_head, detail.response_body)
+  flows = {detail, twin}
+  b0 = GC.stats.total_bytes
+  t0 = Time.instant
+  n.times { |i| Gori::Probe::Active::RULES.each(&.dedup_key(flows[i & 1], opts)) }
+  printf("  %-24s %10.2f µs %10d B\n", name, (Time.instant - t0).total_microseconds / n,
+    (GC.stats.total_bytes - b0) // n)
+end
+
+if ARGV.includes?("--active")
+  puts "Active dedup_key gate per flow (#{Gori::Probe::Active::RULES.size} rules):"
+  SHAPES.each { |name, detail| active_gate(name, detail, 2000) }
+  exit
 end
 
 if ARGV.includes?("--rules")
