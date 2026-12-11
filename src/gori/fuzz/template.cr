@@ -842,6 +842,12 @@ module Gori::Fuzz
       (colon = line.index(':')) && colon > 0 && line[0...colon].strip.downcase == name ? true : false
     end
 
+    # The Host header of a hand-authored request, cleaned for echoing in a refusal. Never a
+    # dial target: a header names no scheme, so a caller offers both rather than guess one.
+    def self.host_header(text : String) : String?
+      header_value(text.scrub, "host").try { |v| v.gsub(/[\x00-\x1f\x7f]/, "")[0, 80].presence }
+    end
+
     private def self.header_value(head : String, name : String) : String?
       head.each_line do |raw|
         line = raw.chomp

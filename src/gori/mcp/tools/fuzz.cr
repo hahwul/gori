@@ -910,20 +910,9 @@ module Gori
       private def no_target_message(template : (String | Bytes)?) : String
         plain = "provide a 'url' target (scheme://host) or a flow_id that carries one"
         text = template.is_a?(Bytes) ? String.new(template) : template
-        host = text.try { |t| template_host(t) }
+        host = text.try { |t| Fuzz::Template.host_header(t) }.try { |h| Serialize.text(h) }
         return plain unless host
-        %(#{plain} — a template's Host header does not choose the target (it carries no scheme), e.g. url:"https://#{host}")
-      end
-
-      # The first Host header value of a hand-authored head (CRLF or bare LF), or nil.
-      private def template_host(text : String) : String?
-        text.each_line do |line|
-          break if line.empty?
-          name, sep, value = line.partition(':')
-          next if sep.empty? || name.compare("host", case_insensitive: true) != 0
-          return Serialize.text(value).gsub(/[\x00-\x1f\x7f]/, "").strip[0, 80].presence
-        end
-        nil
+        %(#{plain} — a template's Host header does not choose the target (it carries no scheme), e.g. url:"http://#{host}" or url:"https://#{host}")
       end
 
       # MCP's wording for a plan the args can't produce — the builder reports the

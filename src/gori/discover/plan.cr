@@ -132,10 +132,13 @@ module Gori::Discover
     # cannot answer: `Sender#pool_stats`, i.e. how many handshakes the run actually paid
     # (`gori run discover` prints it, the same way the fuzz CLI reports its pool).
     getter sender : Sender
+    # The operator gave no scheme and `https://` was filled in, so a TLS failure on the seed
+    # may only mean the origin speaks plain http.
+    getter? scheme_assumed : Bool
 
     def initialize(@engine : Engine, @seed : String, @host : String,
                    @policy : ScopePolicy, @config : Config, @word_count : Int32,
-                   @sender : Sender)
+                   @sender : Sender, @scheme_assumed : Bool = false)
     end
 
     # True when scope-aware containment is bounded by scope rules the seed itself is outside:
@@ -152,7 +155,7 @@ module Gori::Discover
       unless config.spider? || config.bruteforce?
         raise PlanError.new(PlanError::Reason::NoTechnique, "neither spider nor brute-force is enabled")
       end
-      raw = resolve_seed(options.target)
+      raw, scheme_assumed = resolve_seed(options.target)
       parts = Url.parse(raw) ||
               raise PlanError.new(PlanError::Reason::BadTarget, "could not parse a host from #{raw.inspect}", raw)
       # CANONICAL form, and the reason this is not just `raw`: every scope rule and the crawl
@@ -184,7 +187,8 @@ module Gori::Discover
       engine = Engine.new(seed, words, sender, config, policy)
       outbound.halt = ->engine.stopped?
       new(engine: engine, seed: seed, host: parts.host,
-        policy: policy, config: config, word_count: words.size, sender: sender)
+        policy: policy, config: config, word_count: words.size, sender: sender,
+        scheme_assumed: scheme_assumed)
     end
 
     # The SNI override expanded as the Repeater plan expands it (`FlowRequest.dial_sni`).
@@ -196,7 +200,7 @@ module Gori::Discover
 
     # ONE `Env.expand` over the seed, then the scheme default: `acme.test/admin` means
     # `https://acme.test/admin` on every surface (the TUI used to reject it as invalid).
-    private def self.resolve_seed(raw : String) : String
+    private def self.resolve_seed(raw : String) : {String, Bool}
       # A dial value cannot defer a binding — see `Repeater::FlowRequest.refuse_unresolved_dial`.
       # `.scrub` the seed once, up front: it is a raw `--target` / MCP argument, and the
       # scheme test below is a PCRE2 call that raises `ArgumentError` on a non-UTF-8
@@ -210,13 +214,13 @@ module Gori::Discover
       end
       target = Env.expand(stripped)
       raise PlanError.new(PlanError::Reason::NoTarget, "no seed target") if target.empty?
-      return target if target.matches?(/\Ahttps?:\/\//i)
+      return {target, false} if target.matches?(/\Ahttps?:\/\//i)
       # Only scheme-less input gets `https://`: prefixing `ftp://h/` would crawl a host named `ftp`.
       if m = target.match(/\A([a-z][a-z0-9+.\-]*):\/\//i)
         raise PlanError.new(PlanError::Reason::BadTarget,
           "unsupported seed scheme #{m[1].inspect} (use http:// or https://)", target)
       end
-      "https://#{target}"
+      {"https://#{target}", true}
     end
 
     # The crawl-time scope gate, derived from the Outbound the surface handed in rather than

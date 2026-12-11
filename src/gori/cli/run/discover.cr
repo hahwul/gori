@@ -38,8 +38,8 @@ module Gori
         headers = [] of String
 
         leftover = parse_args(args, "gori run discover") do |p|
-          p.banner = "Usage: gori run discover --target URL [options]"
-          p.on("--target=URL", "Seed origin or path subtree to explore (required)") { |v| target_override = v }
+          p.banner = "Usage: gori run discover <URL> [options]"
+          p.on("--target=URL", "Seed origin or path subtree to explore (or give it as the one positional argument)") { |v| target_override = v }
           p.on("--project=NAME", "Project for scope rules + storing findings") { |v| project_name = once(project_name, v, "--project") }
           p.on("--db=PATH", "Explicit SQLite db file") { |v| db_path = once(db_path, v, "--db") }
           p.on("--max-depth=N", "Spider depth from the seed (default 4)") { |v| max_depth = parse_nonneg(v, "--max-depth") }
@@ -144,7 +144,8 @@ module Gori
           # exactly where a session token goes, so the same two steps apply.
           (fid = bind_from) && seed_bindings(fid, project_name, db_path, outbound, insecure, "gori run discover")
           discover_preflight(plan, force)
-          run_discover_stream(plan.engine, store, format, no_store, -> { plan.sender.pool_stats })
+          run_discover_stream(plan.engine, store, format, no_store, -> { plan.sender.pool_stats },
+            plan.scheme_assumed? ? plan.seed.sub("https://", "http://") : nil)
         end
       end
 
@@ -153,7 +154,9 @@ module Gori
       private def self.discover_plan_error(ex : Discover::PlanError) : String
         case ex.reason
         in Discover::PlanError::Reason::BadTarget
-          "invalid --target #{ex.detail.inspect} (use http:// or https://)"
+          # The builder's sentence says WHICH: no host, a refused scheme, or a control byte.
+          # A fixed "(use http:// or https://)" told an operator who typed `http://` to type it.
+          "invalid --target: #{ex.message}"
         in Discover::PlanError::Reason::Wordlist
           "wordlist error: #{ex.detail}"
         in Discover::PlanError::Reason::UnresolvedEnv
@@ -227,7 +230,8 @@ module Gori
 
       private def self.run_discover_stream(engine : Discover::Engine, store : Store,
                                            format : Symbol, no_store : Bool,
-                                           pool_stats : Proc(Discover::PoolStats?)) : Nil
+                                           pool_stats : Proc(Discover::PoolStats?),
+                                           plain_seed : String? = nil) : Nil
         findings = [] of Discover::Finding
         pending = [] of {Store::CapturedRequest, Store::CapturedResponse?}
         base_ts = Time.utc.to_unix * 1_000_000
@@ -252,7 +256,7 @@ module Gori
             end
           when Discover::ProgressEvent then discover_progress(ev)
           when Discover::DoneEvent     then discover_done(ev, engine, pool_stats)
-          when Discover::ErrorEvent    then had_error = true; STDERR.puts "discover error: #{CLI::Output.term_line(ev.message)}"
+          when Discover::ErrorEvent    then had_error = true; STDERR.puts discover_error_line(ev.message, plain_seed)
           end
         end
         # Flush after the loop (not in the Done branch): an error terminates with an ErrorEvent
@@ -317,6 +321,16 @@ module Gori
         "rows do not exist and cannot be opened; re-run the crawl once the project is free"
       end
 
+      # A scheme-less seed was crawled as `https://`; when that is why the handshake failed,
+      # the sentence says gori guessed and names the plain-http seed. `plain_seed` is nil when
+      # the operator spelled the scheme out.
+      def self.discover_error_line(message : String, plain_seed : String?) : String
+        line = "discover error: #{CLI::Output.term_line(message)}"
+        return line unless plain_seed && message.includes?("the port may not be TLS")
+        "#{line} — gori assumed https:// for a target given without a scheme; " \
+        "if the origin speaks plain HTTP, run it as #{plain_seed}"
+      end
+
       private def self.emit_discover_finding(f : Discover::Finding, format : Symbol) : Nil
         case format
         when :jsonl then puts CLI::Output.discover_row_json(f)
@@ -332,16 +346,23 @@ module Gori
         STDERR.flush
       end
 
+      # A zero suppression counter says nothing, so only the ones that fired are named.
+      def self.discover_done_line(ev : Discover::DoneEvent) : String
+        s = ev.stats
+        "done · #{s.found} found · #{s.sent} sent · #{ev.progress.errors} errors" \
+        " · calibrated-out #{s.calibrated_out}" \
+        "#{s.dedup_suppressed > 0 ? " · dedup #{s.dedup_suppressed}" : ""}" \
+        "#{s.template_suppressed > 0 ? " · template #{s.template_suppressed}" : ""}" \
+        "#{s.cluster_suppressed > 0 ? " · cluster #{s.cluster_suppressed}" : ""}" \
+        "#{s.drift_suppressed > 0 ? " · drift #{s.drift_suppressed}" : ""}" \
+        "#{s.assets_skipped > 0 ? " · assets #{s.assets_skipped} (--assets to fetch)" : ""}" \
+        "#{ev.stopped ? " (stopped)" : ""}"
+      end
+
       private def self.discover_done(ev : Discover::DoneEvent, engine : Discover::Engine,
                                      pool_stats : Proc(Discover::PoolStats?)) : Nil
         STDERR.print "\r" if STDERR.tty?
-        s = ev.stats
-        STDERR.puts "done · #{s.found} found · #{s.sent} sent · #{ev.progress.errors} errors" \
-                    " · calibrated-out #{s.calibrated_out} · dedup #{s.dedup_suppressed}" \
-                    " · template #{s.template_suppressed} · cluster #{s.cluster_suppressed}" \
-                    "#{s.drift_suppressed > 0 ? " · drift #{s.drift_suppressed}" : ""}" \
-                    "#{s.assets_skipped > 0 ? " · assets #{s.assets_skipped} (--assets to fetch)" : ""}" \
-                    "#{ev.stopped ? " (stopped)" : ""}"
+        STDERR.puts discover_done_line(ev)
         # A sweep that stopped on its budget must never read like one that finished: with
         # `--max-requests 8` against a 283-candidate wordlist this line said `5 found` and
         # exited 0, and 275 of those candidates were never sent. `queued` is what is still

@@ -582,6 +582,16 @@ module Gori
       # `gori run fuzz`'s wording for a plan the options can't produce. The builder reports
       # the machine-readable `reason`; the sentence (and the flags it names) is ours.
       # `template` is the seeded text, needed only to tell the two NoPositions cases apart.
+      # MCP's `no_target_message` in CLI words: the Host header is quoted with BOTH schemes,
+      # since a header carries none and a guessed https:// misleads on a plain-http origin.
+      def self.fuzz_no_target_message(template : String?) : String
+        plain = "--target is required for --request/stdin"
+        host = template.try { |t| Fuzz::Template.host_header(t) }
+        return plain unless host
+        "#{plain} — the request's Host header names #{host} but no scheme: " \
+        "pass --target http://#{host} or --target https://#{host}"
+      end
+
       private def self.fuzz_plan_error(ex : Fuzz::PlanError, template : String? = nil) : String
         case ex.reason
         in Fuzz::PlanError::Reason::NoPositions
@@ -603,7 +613,7 @@ module Gori
             end
           end
         in Fuzz::PlanError::Reason::NoTarget
-          "--target is required for --request/stdin"
+          fuzz_no_target_message(template)
         in Fuzz::PlanError::Reason::BadTarget
           ex.message.to_s # names the host it could not parse, or the scheme it refused
         in Fuzz::PlanError::Reason::NoPayloads
