@@ -165,7 +165,8 @@ module Gori
       uncalibratable_dirs : Int32,
       conf_hist : Array(Int32),
       drift_suppressed : Int32 = 0,
-      assets_skipped : Int32 = 0
+      assets_skipped : Int32 = 0,
+      scope_refused : Int32 = 0
 
     # Engine → consumer events (a record union, matching Fuzz/Miner so a Channel(Event)
     # carries them without boxing). Progress is droppable (latest wins); the rest never

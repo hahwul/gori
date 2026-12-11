@@ -2600,7 +2600,7 @@ module Gori::Discover
     private def run_stats : RunStats
       RunStats.new(@capped.sent, @found, @calibrated_out, @dedup_suppressed,
         @template_suppressed, @cluster_suppressed, @uncalibratable, @conf_hist.dup,
-        @drift_suppressed, @assets_skipped)
+        @drift_suppressed, @assets_skipped, @scope_refused)
     end
   end
 end

@@ -558,7 +558,10 @@ module Gori::Tui
     # What the selected row's status COST the operator: an error's message, a budget stop's
     # unexplored remainder (never rendered as "done" — see DiscoverRun#status), else the
     # suppression breakdown once the engine reported stats.
-    private def run_detail_note(r : DiscoverRun) : String
+    def run_detail_note(r : DiscoverRun) : String
+      if (refused = r.stats.try(&.scope_refused) || 0) > 0 && r.status == :done
+        return "#{Gori.plural(refused, "candidate")} refused by scope after a rule changed — a partial sweep, not the whole target"
+      end
       case r.status
       when :error
         "error: #{r.error_msg}"

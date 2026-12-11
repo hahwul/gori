@@ -233,3 +233,14 @@ describe "Discover wheel under Target" do
     end
   end
 end
+
+describe "DiscoverView detail band — a run the scope cut short" do
+  it "names the refused candidates instead of the suppression counters" do
+    view = DiscoverView.new
+    run = discover_run("http://127.0.0.1:19501/", :done)
+    run.stats = Gori::Discover::RunStats.new(100_i64, 10, 75, 0, 0, 0, 0, [0, 0, 0, 10], scope_refused: 1509)
+    view.run_detail_note(run).should contain("1509 candidates refused by scope")
+    run.stats = Gori::Discover::RunStats.new(100_i64, 10, 75, 0, 0, 0, 0, [0, 0, 0, 10])
+    view.run_detail_note(run).should start_with("fp-cut 75")
+  end
+end

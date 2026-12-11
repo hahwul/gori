@@ -280,7 +280,7 @@ module Gori
               unsaved += flush_discover(store, pending) if store && pending.size >= 200
             end
           when Discover::ProgressEvent then discover_progress(ev)
-          when Discover::DoneEvent     then discover_done(ev, engine, pool_stats)
+          when Discover::DoneEvent     then discover_done(ev, pool_stats)
           when Discover::ErrorEvent    then had_error = true; STDERR.puts discover_error_line(ev.message, plain_seed)
           end
         end
@@ -384,7 +384,7 @@ module Gori
         "#{ev.stopped ? " (stopped)" : ""}"
       end
 
-      private def self.discover_done(ev : Discover::DoneEvent, engine : Discover::Engine,
+      private def self.discover_done(ev : Discover::DoneEvent,
                                      pool_stats : Proc(Discover::PoolStats?)) : Nil
         STDERR.print "\r" if STDERR.tty?
         STDERR.puts discover_done_line(ev)
@@ -401,9 +401,9 @@ module Gori
         # terminal cuts the traffic off within a second (#396) — correctly — and every
         # candidate after it is dropped as a benign refusal, counted in neither `errors` nor
         # `sent`. The run then read `done · 1 found · 105 sent · 0 errors`, exit 0, over a
-        # target it had barely touched. Read off the engine rather than the event for the
-        # reason `pool_stats` is: the counter is final exactly when this event arrives.
-        if (refused = engine.scope_refused) > 0
+        # target it had barely touched. The count rides the done event, which MCP and the
+        # TUI read too.
+        if (refused = ev.stats.scope_refused) > 0
           STDERR.puts "#{Gori.plural(refused, "candidate")} refused by scope " \
                       "— the sweep stopped early; this is not a clean result over the whole target"
         end

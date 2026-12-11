@@ -353,7 +353,7 @@ module Gori
             j.field "job_complete", djob.status != :running
             # Parity with fuzz_status/mine_status: `job_complete` says the job ENDED, this
             # says whether it ended having covered everything it queued.
-            j.field "incomplete_reason", incomplete_reason(djob.status)
+            j.field "incomplete_reason", discover_incomplete_reason(djob)
             j.field "results_truncated", djob.truncated?
             # Findings whose flow rows were not written (see `DiscoverJob#unsaved`). Non-zero
             # means that many of `found` cannot be opened with get_flow / seen in list_sitemap.
@@ -372,6 +372,9 @@ module Gori
               # track or archive, whose body no extractor can read. Non-zero is not a gap in
               # the crawl — set crawl_assets to turn them into rows.
               j.field "assets_skipped", s.assets_skipped
+              # Candidates the scope gate refused after a mid-run rule change: a `done` run with
+              # this non-zero is partial (`incomplete_reason: scope_refused`).
+              j.field "scope_refused", s.scope_refused
               j.field("confidence_histogram") { j.array { s.conf_hist.each { |c| j.number(c) } } }
             end
             emit_audit(j, djob.audit, djob.ended_at_ms)
@@ -399,12 +402,20 @@ module Gori
             # `has_more` is about this PAGE. A budget-capped run has no more stored findings
             # and still is not an exhaustive answer — that is what incomplete_reason says.
             emit_more(j, pg.offset + page.size < djob.results.size, pg.offset + page.size, live: djob.status == :running)
-            j.field "incomplete_reason", incomplete_reason(djob.status)
+            j.field "incomplete_reason", discover_incomplete_reason(djob)
+            j.field "scope_refused", djob.stats.try(&.scope_refused) || 0
             j.field "queued", djob.queued
             j.field "results_truncated", djob.truncated?
             j.field "unsaved_flows", djob.unsaved
           end
         end)
+      end
+
+      # `incomplete_reason`, plus the one way a discover run ends `done` and still partial: the
+      # scope gate refused candidates after a rule changed mid-run. `status` stays `done`.
+      private def discover_incomplete_reason(djob : DiscoverJob) : String?
+        incomplete_reason(djob.status) ||
+          (djob.status == :done && (djob.stats.try(&.scope_refused) || 0) > 0 ? "scope_refused" : nil)
       end
 
       @[Tool("discover_stop", gated: true, agent_action: true, permission: "send", feature: "target")]
@@ -452,6 +463,7 @@ module Gori
         tool j, "discover_status", "State (running|done|budget_exhausted|stopped|error) and counts of a discover job, " \
                                    "incl. FP/FN figures (calibrated_out / *_suppressed). budget_exhausted: " \
                                    "max_requests halted a PARTIAL sweep (see incomplete_reason). " \
+                                   "scope_refused: candidates a mid-run scope change refused (also partial). " \
                                    "unsaved_flows: findings with no History/Sitemap row, which get_flow " \
                                    "cannot open." do |s|
           s.field "job_id", strprop("id from discover_start"), required: true

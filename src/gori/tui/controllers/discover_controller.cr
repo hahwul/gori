@@ -565,6 +565,8 @@ module Gori::Tui
                " (stopped)"
              elsif ev.budget_exhausted
                " — budget exhausted, #{ev.progress.queued} queued unexplored (raise max requests to finish)"
+             elsif (refused = ev.stats.scope_refused) > 0
+               " — #{Gori.plural(refused, "candidate")} refused by scope mid-run, a partial sweep"
              else
                scope_note(run)
              end

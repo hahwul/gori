@@ -521,6 +521,7 @@ describe Gori::Discover::Engine do
       # Every candidate but the one that got through, and each counted ONCE — the refusal
       # returns before the retry loop.
       engine.scope_refused.should eq(words.size - 1)
+      d.stats.scope_refused.should eq(words.size - 1)
       # …and the reason the counter had to exist: nothing else in the report moves. Without it
       # this run is indistinguishable from a complete sweep of a target that held nothing.
       d.progress.errors.should eq(0)
