@@ -937,7 +937,7 @@ describe Gori::Discover::Engine do
         retries: 0, max_depth: 0)
       words = (1..80).map { |i| "w#{i}" }
       sent = 0
-      route = ->(t : String) do
+      route = ->(_t : String) do
         sent += 1
         n = sent
         if n <= 20

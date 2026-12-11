@@ -1318,35 +1318,44 @@ module Gori::Discover
       state = oc.task.seed_only ? nil : @dir_states[bl.dir]?
       fresh = state.nil? && !oc.task.seed_only
       if state
-        # A RE-calibration (`declare_drift`): this directory already has state, and a frontier
-        # full of probes pointing at it. Swap the baseline in place — that is what the shared
-        # `DirState` reference exists for — and resume. Queueing the wordlist a second time here
-        # would double the directory's cost and re-probe everything already in `@seen`.
-        #
-        # Unless no bogus probe got an answer (every one limited, refused or dead): adopted, its
-        # empty status set would make every later probe a miss and silence the directory for
-        # good. Measure again, within the same budget a drift has.
-        if bl.statuses.empty?
-          remeasure(state)
-          return
-        end
-        state.baseline = bl
-        state.generation += 1
-        state.drifted = false
-        state.shapes.clear
-        state.parked.each_value { |held| @drift_suppressed += held.size }
-        state.parked.clear
-        break_run(state)
+        return unless swap_baseline(state, bl)
       elsif fresh
         state = DirState.new(bl)
         @dir_states[bl.dir] = state
       end
-      if bl.dir == @seed_calibration_dir
-        @seed_baseline = bl
-        @seed_state = state || DirState.new(bl)
-        flush_pending_seed_fetches
-      end
+      adopt_seed_baseline(bl, state)
       enqueue_probes(oc.task, state) if fresh && state
+    end
+
+    # The origin root's baseline grades the well-known paths (`resolve_seed_finding`).
+    private def adopt_seed_baseline(bl : Calibrate::DirBaseline, state : DirState?) : Nil
+      return unless bl.dir == @seed_calibration_dir
+      @seed_baseline = bl
+      @seed_state = state || DirState.new(bl)
+      flush_pending_seed_fetches
+    end
+
+    # A RE-calibration (`declare_drift`): this directory already has state, and a frontier full
+    # of probes pointing at it. Swap the baseline in place — that is what the shared `DirState`
+    # reference exists for — and resume. Queueing the wordlist a second time here would double
+    # the directory's cost and re-probe everything already in `@seen`.
+    #
+    # Unless no bogus probe got an answer (every one limited, refused or dead): adopted, its
+    # empty status set would make every later probe a miss and silence the directory for good.
+    # Measure again, within the budget a drift has, and answer false.
+    private def swap_baseline(state : DirState, bl : Calibrate::DirBaseline) : Bool
+      if bl.statuses.empty?
+        remeasure(state)
+        return false
+      end
+      state.baseline = bl
+      state.generation += 1
+      state.drifted = false
+      state.shapes.clear
+      state.parked.each_value { |held| @drift_suppressed += held.size }
+      state.parked.clear
+      break_run(state)
+      true
     end
 
     # A shape's baseline arrived: keep it, and re-judge every hit that waited on it. One queued
@@ -1376,6 +1385,18 @@ module Gori::Discover
         Finding.new(oc.task.url, "GET", fetched.status, fetched.length,
           fetched.content_type, Source::Bruteforced, oc.task.depth, conf, nil),
         oc.exchange, oc.links, oc.doc_base), fetched, oc.task.seq)
+    end
+
+    # A hit judged before its shape's measurement landed: re-judged against the measurement if
+    # it has landed since, else parked until it does. False when there is no shape to wait for.
+    private def held_for_shape?(state : DirState?, oc : Outcome) : Bool
+      return false unless state && !state.drifted? && (sh = oc.shape)
+      if measured = state.shapes[sh]?
+        rejudge(state, oc, measured)
+      else
+        park(state, sh, oc)
+      end
+      true
     end
 
     # Hold a hit whose shape is unmeasured, and queue that shape's measurement unless one is
@@ -1426,15 +1447,7 @@ module Gori::Discover
         miss(state, oc.task) if state
         return
       end
-      if state && !state.drifted? && (sh = oc.shape)
-        # Judged before its shape's measurement landed: use it now if it has.
-        if measured = state.shapes[sh]?
-          rejudge(state, oc, measured)
-        else
-          park(state, sh, oc)
-        end
-        return
-      end
+      return if held_for_shape?(state, oc)
       admit_hit(state, ProbeHit.new(
         Finding.new(oc.task.url, "GET", fetched.status, fetched.length,
           fetched.content_type, Source::Bruteforced, oc.task.depth, oc.confidence, nil),
@@ -2274,11 +2287,12 @@ module Gori::Discover
         stop = i + needle.size
         if stop < hay.size && path_byte?(hay.unsafe_fetch(stop))
           at = i + 1
-          next
+        else
+          io = (out ||= IO::Memory.new(hay.size))
+          io.write(hay[from, i - from])
+          from = stop
+          at = stop
         end
-        io = (out ||= IO::Memory.new(hay.size))
-        io.write(hay[from, i - from])
-        from = at = stop
       end
       return nil unless io = out
       io.write(hay[from..])
@@ -2391,22 +2405,7 @@ module Gori::Discover
         # pacing the dispatch loop: a RETRY was spaced only by `retry_pause` and so ran on
         # top of the operator's rate, and a Calibrate task used to pay one slot for the task
         # plus one per probe, undershooting the rate by a slot per directory.
-        raw = paced_fetch(p, target, interval)
-        # A 429, or a 503 naming `Retry-After`, is the origin talking about the CLIENT, not the
-        # path: scored, it reported every word the limiter answered at confidence 1.0 and lost
-        # them. Wait as asked, run-wide, and re-send within `retries`; still limited after the
-        # last one, it is an error outcome like a dead socket.
-        if wait = limited_wait(raw)
-          limited = Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64,
-            "rate limited (HTTP #{raw.response.try(&.status)})")
-          if attempts < @config.retries
-            attempts += 1
-            failed = limited
-            back_off(wait)
-            next
-          end
-          raw = limited
-        end
+        raw = unless_limited(paced_fetch(p, target, interval))
         # A retry the budget or a stop refused sent nothing: book and answer the failure it was
         # retrying (see `Sequencer::Engine#send_with_retries`), not "the budget ran out".
         if (prior = failed) && benign_error?(raw.error)
@@ -2448,6 +2447,16 @@ module Gori::Discover
       @scope.refund(1) if @capped.cap_reached?
       # A target the wire seam refuses (`UNSAFE_URL`) never left gori either.
       @capped.fetch(p.scheme, p.host, p.port, target).tap { |r| @scope.refund(1) if r.error == Sender::UNSAFE_URL }
+    end
+
+    # A 429, or a 503 naming `Retry-After`, is the origin talking about the CLIENT, not the
+    # path: scored, it reported every word the limiter answered at confidence 1.0 and lost them.
+    # It becomes an error, so `send_with_retries` re-sends it within `retries` like a dead
+    # socket, after the run-wide back-off it asked for.
+    private def unless_limited(raw : Repeater::Result) : Repeater::Result
+      return raw unless wait = limited_wait(raw)
+      back_off(wait)
+      Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "rate limited (HTTP #{raw.response.try(&.status)})")
     end
 
     # How long a rate-limited answer asks the run to wait, or nil when `raw` is not one. Capped
