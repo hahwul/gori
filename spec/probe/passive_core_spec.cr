@@ -52,6 +52,18 @@ describe Gori::Probe::Passive do
     end
   end
 
+  it "does not report the flow's own private address, but still a different one" do
+    with_store do |store|
+      head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+      page = %(<html><head><link rel="stylesheet" href="https://10.20.0.15/static/app.css"></head>) +
+             %(<body><a href="https://10.20.0.15/logout">Log out</a></body></html>)
+      probe_codes_of(probe_analyze(store, resp_head: head, host: "10.20.0.15", body: page))
+        .should_not contain("private_ip_leak")
+      leak = probe_analyze(store, resp_head: head, host: "10.20.0.15", body: page + "<!-- db: 10.20.0.99 -->")
+      leak.find!(&.code.==("private_ip_leak")).evidence.should eq("10.20.0.99")
+    end
+  end
+
   # The version-context window is cut by BYTE offset: a char offset re-walked a non-ASCII body
   # from its start per candidate.
   it "reads private-IP version context by byte window, in linear time, on a non-ASCII body" do
