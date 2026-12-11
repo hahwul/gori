@@ -1,5 +1,5 @@
 """One-off verification of gori in a new native Windows console."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import ctypes as ct
 from ctypes import wintypes as wt
 import json
@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import winreg
 
 from PIL import ImageGrab
 
@@ -179,6 +180,32 @@ def inspect_console():
                 gori.wait(timeout=10)
 
 
+@contextmanager
+def use_classic_console_on_runner():
+    # The runner delegates new consoles to Windows Terminal by default. Select
+    # Windows Console Host for the new fixture and restore the prior preferences.
+    classic = "{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}"
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Console\%%Startup",
+                            access=winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
+        previous = {}
+        try:
+            for name in ("DelegationConsole", "DelegationTerminal"):
+                try:
+                    previous[name] = winreg.QueryValueEx(key, name)
+                except FileNotFoundError:
+                    previous[name] = None
+                winreg.SetValueEx(key, name, 0, winreg.REG_SZ, classic)
+            yield
+        finally:
+            for name, original in previous.items():
+                if original is None:
+                    with suppress(FileNotFoundError):
+                        winreg.DeleteValue(key, name)
+                else:
+                    value, kind = original
+                    winreg.SetValueEx(key, name, 0, kind, value)
+
+
 if __name__ == "__main__":
     if "--console" in sys.argv:
         inspect_console()
@@ -186,7 +213,7 @@ if __name__ == "__main__":
         output = Path("classic-console-evidence")
         output.mkdir(exist_ok=True)
         startup = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=1)
-        with (output / "probe.log").open("wb") as log:
+        with use_classic_console_on_runner(), (output / "probe.log").open("wb") as log:
             result = subprocess.run(
                 [sys.executable, "-X", "utf8", __file__, "--console"],
                 creationflags=subprocess.CREATE_NEW_CONSOLE,
