@@ -13,6 +13,11 @@ module Gori::Fuzz
     CALIBRATION_BASE_LEN = 6
     CALIBRATION_STEP     = 5
     CALIBRATION_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
+    # Samples per calibration set. A sniper run keeps one set per position, at
+    # `CALIBRATION_SAMPLES_WIDE` each once it marks more than `CALIBRATION_WIDE` positions.
+    CALIBRATION_SAMPLES      = 6
+    CALIBRATION_SAMPLES_WIDE = 3
+    CALIBRATION_WIDE         = 4
 
     @has_chains : Bool
     # Memoized `baseline_raw`. See there — `Plan.build` asks it three structural questions, and
@@ -167,14 +172,14 @@ module Gori::Fuzz
     end
 
     # `n` synthetic requests for auto-calibration (Engine#calibrate_baseline): each
-    # substitutes EVERY marked position with a random, nonce-like value — never a real
-    # attack payload — so the target's ordinary per-request variability (a timestamp, a
+    # substitutes a random, nonce-like value — never a real attack payload — in the positions
+    # the sweep fills (see `calibration_size`), so the target's ordinary per-request variability (a timestamp, a
     # session nonce, a rotating banner, a reflected parameter) can be sampled as "noise"
     # up front rather than compared against a single lucky/unlucky snapshot. Injected
     # payload BYTE LENGTH is staggered across samples (see CALIBRATION_BASE_LEN/_STEP)
     # so Matcher.reflects_length? can tell "this target echoes the payload" (length
-    # grows with payload length) apart from ordinary noise. Returns {request bytes,
-    # total injected payload length across all positions} per sample.
+    # grows with payload length) apart from ordinary noise. Returns {the sample's job,
+    # total injected payload length} per sample.
     #
     # Each nonce goes through the run's payload processors and then `emit`, the sweep's own
     # render (auto-encode, `¦chain`, Content-Length, gRPC reframe): a sample must reach the
@@ -190,7 +195,6 @@ module Gori::Fuzz
       # 101 no payload can change, so every baseline would be identical and `--ac` would
       # calibrate the sweep away.
       return [] of {Job, Int32} if ws?
-      count = @marked.position_count
       nonced = nonceable_positions
       # NOTHING a nonce can fill — a gRPC field run whose every position is a typed field.
       # Each "sample" would then be every position at its DEFAULT, i.e. a byte-identical replay
@@ -203,11 +207,36 @@ module Gori::Fuzz
       # correlate and answers false regardless. Skipped outright rather than sent for no answer.
       return [] of {Job, Int32} if nonced == 0
       defaults = @marked.default_payloads
+      sniper = @config.mode.sniper?
+      sets = sniper ? nonced : 1
       (0...n).map do |i|
-        plen = CALIBRATION_BASE_LEN + i * CALIBRATION_STEP
-        payloads = Array.new(count) { |k| k < nonced ? calibration_value(k, plen) : defaults[k] }
-        {emit(i.to_i64, payloads, nil), payloads.first(nonced).sum(&.bytesize)}
+        # Sniper positions take turns, so a sample budget the request cap trims still reaches
+        # every position before any gets a second sample.
+        pos = sniper ? i % nonced : nil
+        plen = CALIBRATION_BASE_LEN + (i // sets) * CALIBRATION_STEP
+        payloads = defaults.dup
+        if pos
+          payloads[pos] = calibration_value(pos, plen)
+        elsif @config.mode.battering_ram?
+          shared = calibration_value(0, plen)
+          nonced.times { |k| payloads[k] = shared }
+        else
+          nonced.times { |k| payloads[k] = calibration_value(k, plen) }
+        end
+        filled = pos ? payloads[pos].bytesize : payloads.first(nonced).sum(&.bytesize)
+        {emit(i.to_i64, payloads, pos), filled}
       end
+    end
+
+    # How many samples `--ac` sends for this run's shape: one set for the run, or one per
+    # position for sniper, which fills one position and keeps the template's values in the rest
+    # (a set that filled them all answers 403 wherever one of them is a validated token).
+    def calibration_size : Int32
+      return 0 if ws?
+      nonced = nonceable_positions
+      return 0 if nonced == 0
+      return CALIBRATION_SAMPLES unless @config.mode.sniper?
+      nonced * (nonced > CALIBRATION_WIDE ? CALIBRATION_SAMPLES_WIDE : CALIBRATION_SAMPLES)
     end
 
     # A nonce through the processors of the set position `k` draws from in this mode.

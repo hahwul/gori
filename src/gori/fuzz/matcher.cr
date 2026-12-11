@@ -204,7 +204,9 @@ module Gori::Fuzz
   # apart from "this target's response length is just noisy" (needs a wider sample set).
   # `passes` is whether the sample itself met the run's match dimensions (`Matcher#sample`):
   # only such a sample may call a row noise, see `Matcher#calibrated_out?`.
-  record BaselineSample, metrics : Metrics, payload_len : Int32, passes : Bool = true
+  # `position` is the sniper position the sample filled, nil when it filled every position.
+  record BaselineSample, metrics : Metrics, payload_len : Int32, passes : Bool = true,
+    position : Int32? = nil
 
   # Apply one `stop_on` term to a condition matcher, returning an error SENTENCE or nil — the
   # one home for the `DIM:SPEC` grammar the CLI (`--stop-on`) and the TUI Advanced row share
@@ -412,19 +414,30 @@ module Gori::Fuzz
       @extract_text = list.any?(&.loc.kind.text_only?)
     end
 
-    # The active calibration set (see Engine#calibrate_baseline). Empty = "no
-    # calibration collected" (auto-calibration off, or the calibration sends all
-    # failed) — calibrated_out? treats that identically to auto_calibrate being off.
-    getter baseline : Array(BaselineSample)
-    # Cached alongside `baseline` (recomputed only when the set changes, never on the
-    # per-response hot path) — see Matcher.reflects_length? for what it detects.
-    getter? reflects_length : Bool = false
-    # Half-widths of the baseline bands, recomputed with `baseline` and never on the
-    # per-response path — see `Matcher.tolerance`. All 0 until a calibration set is assigned,
-    # which is what makes an uncalibrated matcher's arithmetic identical to plain equality.
-    getter len_tol : Int64 = 0_i64
-    getter word_tol : Int64 = 0_i64
-    getter line_tol : Int64 = 0_i64
+    # One calibration set and what is derived from it, computed when the set is assigned and
+    # never on the per-response path: `reflects_length` (see `Matcher.reflects_length?`) and the
+    # half-widths of the baseline bands (see `Matcher.tolerance`), all 0 for one sample.
+    struct Calibration
+      getter samples : Array(BaselineSample)
+      getter? reflects_length : Bool
+      getter len_tol : Int64
+      getter word_tol : Int64
+      getter line_tol : Int64
+
+      def initialize(@samples : Array(BaselineSample))
+        @reflects_length = Matcher.reflects_length?(samples)
+        @len_tol = Matcher.tolerance(samples.map(&.metrics.length), LEN_JITTER_FLOOR)
+        @word_tol = Matcher.tolerance(samples.map(&.metrics.words.to_i64), COUNT_JITTER_FLOOR)
+        @line_tol = Matcher.tolerance(samples.map(&.metrics.lines.to_i64), COUNT_JITTER_FLOOR)
+      end
+    end
+
+    # The calibration sets (see Engine#calibrate_baseline), keyed by the sniper position their
+    # samples filled, or nil for samples that filled every position. A sniper row is compared
+    # with its own position's samples only: a 403 sampled with a nonce in the CSRF position says
+    # nothing about a 403 on another one. No set = no calibration collected (auto-calibration
+    # off, or every calibration send failed), which `calibrated_out?` treats as off.
+    @calibrations = {} of Int32? => Calibration
     property? auto_calibrate : Bool
     property keep_bodies : Symbol # :none | :matched | :all
 
@@ -460,7 +473,6 @@ module Gori::Fuzz
     getter grpc_stale_reason : String? = nil
 
     def initialize(@keep_bodies : Symbol = :matched, @auto_calibrate : Bool = false)
-      @baseline = [] of BaselineSample
     end
 
     # The copy a run owns (`Fuzz::Plan.build`). The TUI's CONFIG and ADVANCED cards keep
@@ -479,16 +491,34 @@ module Gori::Fuzz
     protected def snapshot_owned! : Nil
       @extractors = @extractors.dup
       @extract_res = @extract_res.dup
-      @baseline = @baseline.dup
+      @calibrations = @calibrations.dup
       @stop_condition = @stop_condition.try(&.snapshot)
     end
 
+    # Every calibration sample, in the order the sets were assigned.
+    def baseline : Array(BaselineSample)
+      @calibrations.values.flat_map(&.samples)
+    end
+
     def baseline=(samples : Array(BaselineSample)) : Nil
-      @baseline = samples
-      @reflects_length = Matcher.reflects_length?(samples)
-      @len_tol = Matcher.tolerance(samples.map(&.metrics.length), LEN_JITTER_FLOOR)
-      @word_tol = Matcher.tolerance(samples.map(&.metrics.words.to_i64), COUNT_JITTER_FLOOR)
-      @line_tol = Matcher.tolerance(samples.map(&.metrics.lines.to_i64), COUNT_JITTER_FLOOR)
+      @calibrations = samples.group_by(&.position).transform_values { |set| Calibration.new(set) }
+    end
+
+    # The all-position calibration set's derived values (see `Calibration`).
+    def reflects_length? : Bool
+      @calibrations[nil]?.try(&.reflects_length?) || false
+    end
+
+    def len_tol : Int64
+      @calibrations[nil]?.try(&.len_tol) || 0_i64
+    end
+
+    def word_tol : Int64
+      @calibrations[nil]?.try(&.word_tol) || 0_i64
+    end
+
+    def line_tol : Int64
+      @calibrations[nil]?.try(&.line_tol) || 0_i64
     end
 
     # `true` for the four bytes `count_metrics` treats as whitespace (space, tab, LF, CR),
@@ -614,7 +644,7 @@ module Gori::Fuzz
     end
 
     # One calibration sample: its metrics, and whether it met this run's match dimensions.
-    def sample(raw : Repeater::Result, payload_len : Int32) : BaselineSample
+    def sample(raw : Repeater::Result, payload_len : Int32, position : Int32? = nil) : BaselineSample
       body = decode(raw)
       status = raw.response.try(&.status)
       grpc_status, _ = GrpcVerdict.response(raw.head, body)
@@ -622,7 +652,7 @@ module Gori::Fuzz
       text, reply = needs_text? ? {Gori::Utf8.text(body), Gori::LlmCall.stream_reply(raw.head, body)} : {"", nil}
       length = body.size.to_i64
       passes = matchers_pass?(raw, status, grpc_status, length, words, lines, elapsed_ms(raw), text, reply)
-      BaselineSample.new(Metrics.new(status, length, words, lines, raw.duration_us), payload_len, passes)
+      BaselineSample.new(Metrics.new(status, length, words, lines, raw.duration_us), payload_len, passes, position)
     end
 
     # `resent_count` is the number of CONFIG-retry re-sends `Engine#run_one` made after a
@@ -656,7 +686,7 @@ module Gori::Fuzz
       text, reply = need_text ? {Gori::Utf8.text(body), Gori::LlmCall.stream_reply(raw.head, body)} : {"", nil}
       # `text` is "" only when no extractor reads text (`needs_text?` counts the ones that do).
       extracts = extract_values(raw, body, text)
-      matched = decide(raw, status, grpc_status, length, words, lines, elapsed, text, reply)
+      matched = verdict(job, raw, status, grpc_status, length, words, lines, elapsed, text, reply)
       # The SEPARATE stop condition, on the very metrics/text just computed (never a second
       # decode). nil for every run without `stop_on`, so the common path is unchanged.
       stop_hit = @stop_condition.try(&.decide(raw, status, grpc_status, length, words, lines, elapsed, text, reply)) || false
@@ -710,6 +740,14 @@ module Gori::Fuzz
       !@match_regex.nil? || !@filter_regex.nil? || @extract_text
     end
 
+    # The run's own verdict: calibration noise for the row's position first, then `decide`.
+    private def verdict(job : Job, raw : Repeater::Result, status : Int32?, grpc_status : Int32?,
+                        length : Int64, words : Int32, lines : Int32, elapsed_ms : Int64,
+                        text : String, reply : String?) : Bool
+      !calibrated_out?(job.position, status, length, words, lines) &&
+        decide(raw, status, grpc_status, length, words, lines, elapsed_ms, text, reply)
+    end
+
     # This matcher's verdict on metrics + text already decoded. PROTECTED, not private: a run's
     # matcher also asks it of its `stop_condition` (another instance) on the single decode
     # `build` paid for — the same answer as if that matcher had built the row itself, without
@@ -718,7 +756,6 @@ module Gori::Fuzz
                          length : Int64, words : Int32, lines : Int32, elapsed_ms : Int64,
                          text : String, reply : String? = nil) : Bool
       return false unless eligible?(raw)
-      return false if calibrated_out?(status, length, words, lines)
       matchers_pass?(raw, status, grpc_status, length, words, lines, elapsed_ms, text, reply) &&
         !filtered?(raw, status, grpc_status, length, words, lines, elapsed_ms, text, reply)
     end
@@ -762,11 +799,10 @@ module Gori::Fuzz
     # length, words and lines; a `--mt` row slower than every sample, or a `--mr`/`--mh`/`--mg`
     # row carrying what no sample carried, differs on the very dimension the operator asked
     # about, and a time-based blind hit is otherwise a copy of the baseline.
-    private def calibrated_out?(status : Int32?, length : Int64, words : Int32, lines : Int32) : Bool
+    private def calibrated_out?(position : Int32?, status : Int32?, length : Int64, words : Int32, lines : Int32) : Bool
       return false unless @auto_calibrate
-      samples = @baseline
-      return false if samples.empty?
-      samples.any? { |b| b.passes && baseline_matches?(b.metrics, status, length, words, lines) }
+      return false unless cal = @calibrations[position]? || @calibrations[nil]?
+      cal.samples.any? { |b| b.passes && baseline_matches?(cal, b.metrics, status, length, words, lines) }
     end
 
     # Status is always compared exactly — a genuine anomaly that flips status (e.g. a
@@ -780,14 +816,14 @@ module Gori::Fuzz
     # Each comparison is against that sample's BAND — the value ± the jitter the calibration
     # set itself showed for that metric (see the `JITTER_CAP_DIVISOR` block). Every band is
     # zero-width on a stable target, so this reduces to the exact `==` it replaced.
-    private def baseline_matches?(b : Metrics, status : Int32?, length : Int64,
+    private def baseline_matches?(cal : Calibration, b : Metrics, status : Int32?, length : Int64,
                                   words : Int32, lines : Int32) : Bool
       return false unless status == b.status
-      if reflects_length?
-        return near?(words.to_i64, b.words.to_i64, @word_tol) &&
-          near?(lines.to_i64, b.lines.to_i64, @line_tol)
+      if cal.reflects_length?
+        return near?(words.to_i64, b.words.to_i64, cal.word_tol) &&
+          near?(lines.to_i64, b.lines.to_i64, cal.line_tol)
       end
-      near?(length, b.length, @len_tol) && near?(words.to_i64, b.words.to_i64, @word_tol)
+      near?(length, b.length, cal.len_tol) && near?(words.to_i64, b.words.to_i64, cal.word_tol)
     end
 
     private def near?(value : Int64, sampled : Int64, tolerance : Int64) : Bool

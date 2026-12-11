@@ -1061,8 +1061,9 @@ module Gori::Fuzz
     # Synthetic baseline requests sent before the sweep when auto-calibration is on (see
     # calibrate_baseline). A single exact-match snapshot can't tell a target's ordinary
     # per-request variability apart from a genuine anomaly; a handful of staggered,
-    # randomly-payloaded samples can, at the cost of this many extra sends up front.
-    CALIBRATION_SAMPLES = 6
+    # randomly-payloaded samples can, at the cost of this many extra sends up front — per
+    # calibration set, and a sniper run keeps one per position (`Generator#calibration_size`).
+    CALIBRATION_SAMPLES = Generator::CALIBRATION_SAMPLES
 
     # Thrown inside the captured generation block to halt it (a captured block can't
     # `break`). Unwinds the generator's iterator `ensure`s, so file fds still close.
@@ -1205,7 +1206,7 @@ module Gori::Fuzz
     # the same way (`1 + Lane#macro_requests`), so a per-request macro cannot spend the cap on
     # samples and leave the sweep nothing. 0 means "skip calibration".
     private def calibration_samples : Int32
-      wanted = CALIBRATION_SAMPLES
+      wanted = @generator.calibration_size
       return wanted unless (cap = @config.max_requests) && cap > 0
       lane = @request_macro
       hold = lane ? 1_i64 + lane.macro_requests(1_i64) : 1_i64
@@ -1273,7 +1274,7 @@ module Gori::Fuzz
         # of the bare 3xx made every followed row look anomalous and the one payload whose
         # off-origin 302 is left unfollowed (an open redirect) look like the baseline.
         raw = follow_redirects(raw, job.bytes) if @config.follow_redirects? && raw.error.nil?
-        samples << @matcher.sample(raw, payload_len) if raw.error.nil?
+        samples << @matcher.sample(raw, payload_len, job.position) if raw.error.nil?
         note_macro_abort
       end
       @matcher.baseline = samples
