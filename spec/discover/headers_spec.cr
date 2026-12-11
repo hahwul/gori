@@ -82,23 +82,35 @@ describe Gori::Discover::Headers do
   end
 
   describe ".merge" do
-    it "emits the Accept/User-Agent defaults with no user headers" do
-      H.merge([] of {String, String}).should eq([{"Accept", "*/*"}, {"User-Agent", "gori-discover"}])
+    it "emits the Accept/User-Agent/Accept-Encoding defaults with no user headers" do
+      H.merge([] of {String, String}).should eq([{"Accept", "*/*"}, {"User-Agent", "gori-discover"}, {"Accept-Encoding", "gzip, deflate"}])
+    end
+
+    # `br` and `zstd` decoders are optional per build (`Brotli::AVAILABLE`); an origin answering
+    # one gori cannot inflate leaves the body opaque, and the link extractor blind.
+    it "asks only for codings the stdlib inflates on every build" do
+      ae = H.merge([] of {String, String}).find! { |n, _| n == "Accept-Encoding" }[1]
+      ae.split(", ").each { |coding| {"gzip", "deflate"}.should contain(coding) }
+    end
+
+    it "lets -H Accept-Encoding: identity turn compression back off" do
+      H.merge([{"accept-encoding", "identity"}]).should eq(
+        [{"Accept", "*/*"}, {"User-Agent", "gori-discover"}, {"Accept-Encoding", "identity"}])
     end
 
     it "replaces a default in place (case-insensitive), keeping the default's casing" do
       H.merge([{"user-agent", "mycrawler"}]).should eq(
-        [{"Accept", "*/*"}, {"User-Agent", "mycrawler"}])
+        [{"Accept", "*/*"}, {"User-Agent", "mycrawler"}, {"Accept-Encoding", "gzip, deflate"}])
     end
 
     it "appends an extra user header after the defaults" do
       H.merge([{"Authorization", "Bearer t"}]).should eq(
-        [{"Accept", "*/*"}, {"User-Agent", "gori-discover"}, {"Authorization", "Bearer t"}])
+        [{"Accept", "*/*"}, {"User-Agent", "gori-discover"}, {"Accept-Encoding", "gzip, deflate"}, {"Authorization", "Bearer t"}])
     end
 
     it "ignores forced Host/Connection headers from the user" do
       H.merge([{"Host", "evil"}, {"Connection", "keep-alive"}]).should eq(
-        [{"Accept", "*/*"}, {"User-Agent", "gori-discover"}])
+        [{"Accept", "*/*"}, {"User-Agent", "gori-discover"}, {"Accept-Encoding", "gzip, deflate"}])
     end
   end
 

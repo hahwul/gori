@@ -1156,7 +1156,8 @@ module Gori::Tui
     def self.done_line(v : FuzzerView, where : String, note : String) : {Symbol, String}
       total = v.result_count
       errors = v.error_count
-      return {:error, "Fuzzer: all #{total} failed#{where}#{note}"} if total > 0 && errors >= total
+      matched = v.run_selective? ? v.matched_count : 0
+      return {:error, "Fuzzer: all #{total} failed#{where}#{note}"} if Fuzz.all_failed?(total.to_i64, errors.to_i64, matched.to_i64)
       sent = "#{total} sent#{errors > 0 ? ", #{Gori.plural(errors, "error")}" : ""}#{where}"
       mostly_failed = errors * 2 > total
       return {mostly_failed ? :warn : :info, "Fuzzer: #{sent} — no match rule#{note}"} unless v.run_selective?
@@ -1282,13 +1283,6 @@ module Gori::Tui
         engine.total
       rescue ex
         @host.status("fuzz: #{ex.message}", :error)
-        return
-      end
-      # A run that can send nothing is refused like one with no position or no payload set.
-      # It used to start, clear the results pane and finish on "0 sent", which read as a run
-      # that never happened and cost the previous run's rows (a Numbers set with From > To, an empty list).
-      if total == 0
-        @host.status("nothing to send: the payload sets produce 0 requests", :error)
         return
       end
       # Judged, like `gori run fuzz`'s and MCP's gates, on what the run can SEND: a positive

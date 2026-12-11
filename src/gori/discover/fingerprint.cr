@@ -37,7 +37,12 @@ module Gori::Discover
     # rather than approximate: the old `votes = ones - (tokens - ones) = 2*ones - tokens`, so
     # `votes > 0` iff `2*ones > tokens`, ties falling the same way in both. `discover_fingerprint_bench`
     # pins the equality over a corpus, 2000 random bodies and the token-class edge cases.
-    def self.simhash(body : Bytes) : UInt64
+    #
+    # `skip_mixed_tokens` is Discover's rule (see `dynamic?`) and the default, because Discover is
+    # the caller whose sites must not change. Every caller outside it passes `false`: there a
+    # long token carrying a digit is often the CONTENT — two identities' API keys in an
+    # `Authorize` comparison — and hashing them together reads a difference as a match.
+    def self.simhash(body : Bytes, *, skip_mixed_tokens : Bool = true) : UInt64
       votes = StaticArray(Int32, 64).new(0)
       # The vertical counter. Locals rather than an array so they stay in registers — a
       # StaticArray is a value type and passing one to a helper would copy it per token.
@@ -64,7 +69,7 @@ module Gori::Discover
         end
         len = i - start
         next if len == 0
-        next if dynamic?(body, start, len)
+        next if dynamic?(body, start, len, skip_mixed_tokens)
         tokens += 1
         # Add 1 to every column whose bit is set, in parallel: `c` is the carry mask, and each
         # plane is a half-add (sum = plane ^ carry, carry out = plane & carry). The top plane
@@ -125,23 +130,30 @@ module Gori::Discover
       (a ^ b).popcount.to_i32
     end
 
-    # A token is "dynamic" (skipped) when it's all digits, or a long all-hex run — i.e. an
-    # id / timestamp / hash / uuid fragment (a dashed uuid splits into hex runs at the
-    # dashes, each caught here).
-    private def self.dynamic?(body : Bytes, start : Int32, len : Int32) : Bool
-      all_digits = true
+    # A token is "dynamic" (skipped) when it's all digits, or a long all-hex run — an id /
+    # timestamp / hash / uuid fragment (a dashed uuid splits into hex runs at the dashes, each
+    # caught here). With `mixed`, also a long run carrying a digit: a per-request token such as
+    # Django's 64-character CSRF token, a session id or a nonce. Such a token is mixed-case
+    # alphanumeric rather than hex, so the all-hex rule let it move every soft-404 shell's hash
+    # by a few bits, and whether three bogus shells then agreed with each other was luck.
+    private def self.dynamic?(body : Bytes, start : Int32, len : Int32, mixed : Bool) : Bool
+      long = len >= 12
       all_hex = true
       k = 0
       while k < len
         b = body.unsafe_fetch(start + k)
-        digit = b >= 0x30_u8 && b <= 0x39_u8
-        hex = digit || (b >= 0x61_u8 && b <= 0x66_u8) || (b >= 0x41_u8 && b <= 0x46_u8)
-        all_digits = false unless digit
-        all_hex = false unless hex
-        break unless all_digits || all_hex
+        if b >= 0x30_u8 && b <= 0x39_u8
+          return true if long && mixed
+        else
+          return false unless long
+          unless (b >= 0x61_u8 && b <= 0x66_u8) || (b >= 0x41_u8 && b <= 0x46_u8)
+            return false unless mixed
+            all_hex = false
+          end
+        end
         k += 1
       end
-      all_digits || (all_hex && len >= 12)
+      all_hex
     end
 
     # FNV-1a over the token bytes, lowercasing A-Z so case doesn't fork the hash.

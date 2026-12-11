@@ -493,7 +493,11 @@ module Gori
           end
           fjob.unmatched_stored += 1
         end
-        fjob.results << r
+        # Metrics only: History and the saved run already took the bytes, and no page returns
+        # them. Kept, they pinned +1 GB per finished 4,000-row job of 256 KB pages. A row cut at
+        # the capture ceiling keeps its body, the one thing its `incomplete_reason` is read from.
+        capped = r.incomplete? && (r.body.try(&.size) || 0) >= Proxy::Codec::Body::CAPTURE_READ_MAX
+        fjob.results << (capped ? r : Fuzz::Clusters.metrics_only(r))
         fjob.result_flow_ids << flow_id
         fjob.result_flow_source_refs << flow_ref
       end
@@ -575,7 +579,8 @@ module Gori
             j.field "recorded_flows", fjob.recorded_flows
             j.field "history_truncated", fjob.history_truncated?
             j.field "job_complete", fjob.status != :running
-            j.field "incomplete_reason", incomplete_reason(fjob.status)
+            j.field "incomplete_reason", fuzz_incomplete_reason(fjob)
+            j.field("first_error_class", fuzz_first_error_class(fjob)) if fuzz_all_failed?(fjob)
             # Why the run's own `stop_on` ended it (issue #1240) — present only for a
             # :condition_met run, so a non-stop_on job's status object is unchanged.
             j.field("stop_reason", Serialize.text(fjob.stop_reason)) if fjob.stop_reason
@@ -642,7 +647,7 @@ module Gori
             # Completed rows held back behind a lower index still in flight; they join the
             # end of this ordering as it lands, so page on from `next_offset` (offset + returned).
             j.field "rows_pending", pending if pending > 0
-            j.field "incomplete_reason", incomplete_reason(fjob.status)
+            j.field "incomplete_reason", fuzz_incomplete_reason(fjob)
             j.field "results_truncated", fjob.truncated?
             j.field "history_truncated", fjob.history_truncated?
             emit_fuzz_save_state(j, fjob)
@@ -661,12 +666,30 @@ module Gori
         end)
       end
 
-      # With no predicate every response passes, so a reflection sweep reads as all hits.
+      # A finished job every send of which failed: `done` over zero answers is a dead target.
+      private def fuzz_all_failed?(fjob : FuzzJob) : Bool
+        fjob.status == :done && Fuzz.all_failed?(fjob.sent, fjob.errors, fjob.matched)
+      end
+
+      private def fuzz_incomplete_reason(fjob : FuzzJob) : String?
+        incomplete_reason(fjob.status) || (fuzz_all_failed?(fjob) ? "all_failed" : nil)
+      end
+
+      # The class of the first failure kept, so an agent can tell a closed port from a TLS
+      # mismatch without paging rows.
+      private def fuzz_first_error_class(fjob : FuzzJob) : String?
+        fjob.results.each { |r| (c = Fuzz::Shape.error_class(r.error)) && return c.label }
+        nil
+      end
+
+      # With no predicate every response passes, so a reflection sweep reads as all hits. Not
+      # said when nothing answered: there was no response to count as matched.
       private def emit_match_note(j : JSON::Builder, fjob : FuzzJob) : Nil
         return if fjob.engine.matcher_constrained? || fjob.engine.auto_calibrate?
+        return if fjob.sent > 0 && fjob.errors >= fjob.sent
         hint = fjob.engine.extracting? ? "pass match:{regex:…}" : "pass match:{regex:…} or extract"
         j.field "match_note", "no match/filter rule, so every response counts as matched; " \
-                              "#{hint} to find a reflection"
+                              "#{hint} to find a reflection, or fuzz_results{clusters:true} to see the rare response shapes"
       end
 
       # The positions in `fjob.results` that `fuzz_results` pages, and how many it holds back.
@@ -826,7 +849,7 @@ module Gori
           # `verbatim:true` — `send_request`'s word, with its meaning: see `Fuzz::PlanOptions#verbatim?`.
           verbatim: bool_arg(h, "verbatim", false),
           default_target: default_target, target: str(h, "url"),
-          auto_mark: bool_arg(h, "auto", false), marks: fuzz_marks(h),
+          auto_mark: bool_arg(h, "auto", false), marks: fuzz_marks(h), params: fuzz_params(h),
           # The schema-known gRPC fields to sweep, as the caller NAMED them.
           grpc_fields: string_array_arg(h, "fields"), http2: use_h2,
           sources: fuzz_sources(h), processors: fuzz_processors(h),
@@ -883,6 +906,12 @@ module Gori
         marks
       end
 
+      private def fuzz_params(h) : Array(String)
+        params = string_array_arg(h, "params")
+        raise FuzzArgError.new("'params' has an empty name — name the parameter whose value to mark") if params.any?(&.empty?)
+        params
+      end
+
       # What the `marks` did that the run's count alone does not say, or nil — the CLI's
       # `warn_fuzz_marks` notes, in one field. A token that is not in the request at all used to
       # pass in silence, as did one that swept several spots (the HTTP version, the Host port).
@@ -896,9 +925,15 @@ module Gori
                    "§…§ that was already there (`auto`, an earlier mark, or the flow_id capture's own), or " \
                    "flush against one; those positions are swept, this token added none"
         end
+        framing = plan.mark_framing_hits
         plan.mark_matches.each do |(tok, occ)|
           # Occurrences, not positions: two that touch fold into one (`Fuzz::Plan`).
-          notes << "#{tok.inspect} occurs #{occ} times (including any in the request line and headers)" if occ > 1
+          if where = framing[tok]?
+            notes << "#{tok.inspect} occurs #{occ == 1 ? "once" : "#{occ} times"}, including #{where.join(" and ")}; " \
+                     "to sweep one parameter's value, use params"
+          elsif occ > 1
+            notes << "#{tok.inspect} occurs #{occ} times (including any in the request line and headers)"
+          end
         end
         notes.empty? ? nil : notes.join("; ")
       end
@@ -910,20 +945,9 @@ module Gori
       private def no_target_message(template : (String | Bytes)?) : String
         plain = "provide a 'url' target (scheme://host) or a flow_id that carries one"
         text = template.is_a?(Bytes) ? String.new(template) : template
-        host = text.try { |t| template_host(t) }
+        host = text.try { |t| Fuzz::Template.host_header(t) }.try { |h| Serialize.text(h) }
         return plain unless host
-        %(#{plain} — a template's Host header does not choose the target (it carries no scheme), e.g. url:"https://#{host}")
-      end
-
-      # The first Host header value of a hand-authored head (CRLF or bare LF), or nil.
-      private def template_host(text : String) : String?
-        text.each_line do |line|
-          break if line.empty?
-          name, sep, value = line.partition(':')
-          next if sep.empty? || name.compare("host", case_insensitive: true) != 0
-          return Serialize.text(value).gsub(/[\x00-\x1f\x7f]/, "").strip[0, 80].presence
-        end
-        nil
+        %(#{plain} — a template's Host header does not choose the target (it carries no scheme), e.g. url:"http://#{host}" or url:"https://#{host}")
       end
 
       # MCP's wording for a plan the args can't produce — the builder reports the
@@ -937,7 +961,10 @@ module Gori
           # .auto_mark` is a documented no-op once ANY `§` is in the text, so "pass auto:true"
           # is advice that cannot work here — and telling an agent to retry with it would send
           # it round the same loop. `marks` still names a position, so that is what is offered.
-          if (t = template) && Fuzz::Template.marker_bytes_in?(t.to_slice)
+          if names = ex.missing_params
+            "no query, cookie or body parameter is named #{names.map(&.inspect).join(", ")} ('params' marks a " \
+            "parameter's value; 'marks' marks literal text)"
+          elsif (t = template) && Fuzz::Template.marker_bytes_in?(t.to_slice)
             "template has no §…§ positions — every § in it is literal (a flow_id capture's § " \
             "is escaped to §§ so the site's own text is not swept), and 'auto' adds nothing " \
             "while any § is present; name a position with 'marks'"
@@ -954,7 +981,11 @@ module Gori
         in Fuzz::PlanError::Reason::BadTarget
           ex.message.to_s # names the host it could not parse, or the scheme it refused
         in Fuzz::PlanError::Reason::NoPayloads
-          "no payloads — pass 'payloads' as a JSON array of sets, e.g. #{PAYLOADS_EXAMPLE}"
+          if empty = ex.detail
+            "nothing to send: #{empty}"
+          else
+            "no payloads — pass 'payloads' as a JSON array of sets, e.g. #{PAYLOADS_EXAMPLE}"
+          end
         in Fuzz::PlanError::Reason::UnresolvedEnv
           env_unresolved_error(ex.detail)
         in Fuzz::PlanError::Reason::BadRaceCount
@@ -1749,6 +1780,7 @@ module Gori
         s.field "url", strprop("absolute URL (scheme+host) setting the origin only; does NOT define the request (unlike send_request)")
         s.requires_one_of "template", "flow_id", "repeater_id"
         s.field "auto", boolprop("auto-mark every query/cookie/body param when the template has no §…§")
+        s.field "params", strarrprop("parameter names whose query/cookie/body value to mark (auto narrowed to them)")
         s.field "marks", strarrprop("literal tokens to mark as positions, every occurrence (one touching an existing position is skipped; a token that adds none, or sweeps several spots, is named in `marks_warning`)")
         s.field "fields", strarrprop("gRPC unary fields to sweep: name, path ('profile.age') or number, [i] for one repeated occurrence; append ¦chain for a Decoder chain run BEFORE encoding. Payloads are encoded by the DECLARED type, length prefix recomputed. Needs a descriptor set (grpc_schema / grpc_reflect). The field must be PRESENT in the capture (replaced, never added); an undeclared field, type mismatch or unholdable payload is refused up front. `bytes` payloads are HEX")
         s.field "mode", enumprop("how payload sets combine across marks (default sniper)", FUZZ_MODES)
@@ -1813,6 +1845,7 @@ module Gori
         end
 
         tool j, "fuzz_status", "Counts + state of a fuzz job (running|done|budget_exhausted|condition_met|stopped|error). " \
+                               "incomplete_reason all_failed: every send failed (see first_error_class). " \
                                "budget_exhausted (max_requests hit) and condition_met (stop_on fired; stop_reason, " \
                                "stop_index) are partial, NOT exhaustive: see incomplete_reason, candidates_remaining. The stop_index row is in " \
                                "fuzz_results unless results_truncated." do |s|

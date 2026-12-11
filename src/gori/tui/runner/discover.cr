@@ -73,8 +73,14 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     end
   end
 
-  forward discover_run : Nil,
-    discover_stop : Nil,
+  # With no run selected, ^R opens the config popup on a typed URL: a target gori has not
+  # captured yet needs no detour through History.
+  def discover_run : Nil
+    return open_discover_config(DiscoverSeed.typed) unless discover_controller.view.current
+    discover_controller.discover_run
+  end
+
+  forward discover_stop : Nil,
     discover_toggle_pause : Nil,
     to: discover_controller
 

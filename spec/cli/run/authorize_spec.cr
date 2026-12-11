@@ -15,6 +15,10 @@ require "../../spec_helper"
 # it is reached through a shim in the same module — the pattern `env_unresolved_error_for_spec`
 # (spec/cli/run/bind_from_disabled_rule_spec.cr) already uses.
 module Gori::CLI::Run
+  def self.read_authorize_identities_for_spec(path : String) : String
+    read_authorize_identities(path)
+  end
+
   def self.authorize_plan_error_for_spec(ex : Gori::Authorize::PlanError) : String
     authorize_plan_error(ex)
   end
@@ -78,6 +82,19 @@ private def bypass_target : A::Target
     trial("anonymous", A::Verdict::Same, 200, 1200_i64, delta: "Δ status 200 · size same"),
     trial("low-priv", A::Verdict::Different, 403, 30_i64, delta: "Δ status 200 → 403"),
   ])
+end
+
+describe "gori run authorize — identity input" do
+  it "removes a UTF-8 BOM before validating the identity file" do
+    File.tempfile("gori-identities", ".json") do |file|
+      json = %([{"name":"one","baseline":true}])
+      file.print("\uFEFF" + json)
+      file.flush
+      text = Gori::CLI::Run.read_authorize_identities_for_spec(file.path)
+      text.should eq(json)
+      Gori::Authorize.explicit_json_error(text).should be_nil
+    end
+  end
 end
 
 describe "gori run authorize — plan refusals" do

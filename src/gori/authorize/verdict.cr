@@ -65,7 +65,7 @@ module Gori
         decoded, _ = Proxy::Codec::ContentDecode.decode(result.head, result.body)
         body = decoded || result.body
         size = body && !body.empty? ? body.size.to_i64 : 0_i64
-        hash = body && !body.empty? ? Discover::Fingerprint.simhash(body) : 0_u64
+        hash = body && !body.empty? ? Discover::Fingerprint.simhash(body, skip_mixed_tokens: false) : 0_u64
         new(status, size, hash, location: location, content_length: length, etag: etag,
           head_request: head_request)
       end

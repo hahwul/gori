@@ -13,6 +13,11 @@ module Gori::Fuzz
     CALIBRATION_BASE_LEN = 6
     CALIBRATION_STEP     = 5
     CALIBRATION_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
+    # Samples per calibration set. A sniper run keeps one set per position, at
+    # `CALIBRATION_SAMPLES_WIDE` each once it marks more than `CALIBRATION_WIDE` positions.
+    CALIBRATION_SAMPLES      = 6
+    CALIBRATION_SAMPLES_WIDE = 3
+    CALIBRATION_WIDE         = 4
 
     @has_chains : Bool
     # Memoized `baseline_raw`. See there — `Plan.build` asks it three structural questions, and
@@ -167,15 +172,20 @@ module Gori::Fuzz
     end
 
     # `n` synthetic requests for auto-calibration (Engine#calibrate_baseline): each
-    # substitutes EVERY marked position with a random, nonce-like value — never a real
-    # attack payload — so the target's ordinary per-request variability (a timestamp, a
+    # substitutes a random, nonce-like value — never a real attack payload — in the positions
+    # the sweep fills (see `calibration_size`), so the target's ordinary per-request variability (a timestamp, a
     # session nonce, a rotating banner, a reflected parameter) can be sampled as "noise"
     # up front rather than compared against a single lucky/unlucky snapshot. Injected
     # payload BYTE LENGTH is staggered across samples (see CALIBRATION_BASE_LEN/_STEP)
     # so Matcher.reflects_length? can tell "this target echoes the payload" (length
-    # grows with payload length) apart from ordinary noise. Returns {request bytes,
-    # total injected payload length across all positions} per sample.
-    def calibration_requests(n : Int32) : Array({Bytes, Int32})
+    # grows with payload length) apart from ordinary noise. Returns {the sample's job,
+    # total injected payload length} per sample.
+    #
+    # Each nonce goes through the run's payload processors and then `emit`, the sweep's own
+    # render (auto-encode, `¦chain`, Content-Length, gRPC reframe): a sample must reach the
+    # target in the form a real payload does, or `--hash md5` against an id the server validates
+    # samples nothing but "malformed id" and calls every well-formed answer an anomaly.
+    def calibration_requests(n : Int32) : Array({Job, Int32})
       # Empty on a WebSocket script, and `Engine#calibrate_baseline` also returns early on
       # `ws?` — belt and braces, for the reason a race run gets the same treatment there: each
       # sample would open a FULL session and perform the script's side effects, up to
@@ -184,8 +194,7 @@ module Gori::Fuzz
       # handshake alone and calling it a sample would be worse than skipping: it measures a
       # 101 no payload can change, so every baseline would be identical and `--ac` would
       # calibrate the sweep away.
-      return [] of {Bytes, Int32} if ws?
-      count = @marked.position_count
+      return [] of {Job, Int32} if ws?
       nonced = nonceable_positions
       # NOTHING a nonce can fill — a gRPC field run whose every position is a typed field.
       # Each "sample" would then be every position at its DEFAULT, i.e. a byte-identical replay
@@ -196,15 +205,45 @@ module Gori::Fuzz
       # meaningful on the target") is what it breaks. It also measures nothing: `payload_len`
       # would be 0 on every sample, so `Matcher.reflects_length?` sees no length delta to
       # correlate and answers false regardless. Skipped outright rather than sent for no answer.
-      return [] of {Bytes, Int32} if nonced == 0
+      return [] of {Job, Int32} if nonced == 0
       defaults = @marked.default_payloads
+      sniper = @config.mode.sniper?
+      sets = sniper ? nonced : 1
       (0...n).map do |i|
-        plen = CALIBRATION_BASE_LEN + i * CALIBRATION_STEP
-        payloads = Array.new(count) { |k| k < nonced ? random_nonce(plen) : defaults[k] }
-        raw, _, _ = render_variation(chained(payloads))
-        bytes = @config.update_content_length? ? ContentLength.sync(raw, true) : raw
-        {reframed(bytes), plen * nonced}
+        # Sniper positions take turns, so a sample budget the request cap trims still reaches
+        # every position before any gets a second sample.
+        pos = sniper ? i % nonced : nil
+        plen = CALIBRATION_BASE_LEN + (i // sets) * CALIBRATION_STEP
+        payloads = defaults.dup
+        if pos
+          payloads[pos] = calibration_value(pos, plen)
+        elsif @config.mode.battering_ram?
+          shared = calibration_value(0, plen)
+          nonced.times { |k| payloads[k] = shared }
+        else
+          nonced.times { |k| payloads[k] = calibration_value(k, plen) }
+        end
+        filled = pos ? payloads[pos].bytesize : payloads.first(nonced).sum(&.bytesize)
+        {emit(i.to_i64, payloads, pos), filled}
       end
+    end
+
+    # How many samples `--ac` sends for this run's shape: one set for the run, or one per
+    # position for sniper, which fills one position and keeps the template's values in the rest
+    # (a set that filled them all answers 403 wherever one of them is a validated token).
+    def calibration_size : Int32
+      return 0 if ws?
+      nonced = nonceable_positions
+      return 0 if nonced == 0
+      return CALIBRATION_SAMPLES unless @config.mode.sniper?
+      nonced * (nonced > CALIBRATION_WIDE ? CALIBRATION_SAMPLES_WIDE : CALIBRATION_SAMPLES)
+    end
+
+    # A nonce through the processors of the set position `k` draws from in this mode.
+    private def calibration_value(k : Int32, len : Int32) : String
+      nonce = random_nonce(len)
+      set = @config.mode.sniper? || @config.mode.battering_ram? ? @sets[0]? : set_for(k)
+      set ? set.apply(nonce) : nonce
     end
 
     # How many of this run's positions a calibration sample may fill with a nonce.
@@ -406,8 +445,8 @@ module Gori::Fuzz
 
     # Apply each position's inline Decoder chain to its payload (identity when no
     # registry was supplied). Kept separate so `render` stays a byte-verbatim splice.
-    # Values only — for the baseline/calibration paths, which never surface a per-row chain
-    # error (they seed the matcher, they are not reported requests).
+    # Values only — for the baseline path, which never surfaces a per-row chain error (it is
+    # not a reported request).
     private def chained(payloads : Array(String)) : Array(String)
       # No registry, or no position has a chain ⇒ apply_chains is a per-element identity, so
       # return payloads verbatim (byte-for-byte the same wire request) and skip its allocation.

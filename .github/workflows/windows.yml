@@ -190,6 +190,8 @@ jobs:
                       pass
               origin.shutdown()
           wait_for("clipboard-check")
+          p.write("\r")  # Leave the tab bar and focus the History list.
+          time.sleep(0.3)
           p.write("y")
           wait_for("copied GET /clipboard-check")
           clipboard = subprocess.run(

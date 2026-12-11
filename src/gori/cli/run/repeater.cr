@@ -212,7 +212,7 @@ module Gori
       # the payload. `abort`s with a clean message on a shape that is not a pair list.
       private def self.parse_h2_fields_file(text : String) : {Array({String, String}), Bytes?}
         doc = begin
-          JSON.parse(text)
+          JSON.parse(text.lchop('\uFEFF'))
         rescue ex : JSON::ParseException
           abort "gori run repeater h2: --fields is not valid JSON: #{ex.message}"
         end
