@@ -49,10 +49,13 @@ module Gori
           # A named slot with nothing in it carries no secret: `?token=` on a failed callback, or the
           # `?token=undefined` / `?jwt=null` an SPA builds before its state is set. Same screen as
           # RefererCredentials, so the two rules agree on what a credential value is.
-          norms = pairs.map { |(n, v)| placeholder?(v) ? "" : normalize(n) }
+          # The value is screened only for a parameter whose name already matched: screening
+          # every value decoded and downcased each one on every flow with a query
+          # (bench/probe_passive_bench --rules, `302 redirect`).
+          norms = pairs.map { |(n, _)| normalize(n) }
           TIERS.each do |(sev, names)|
-            if idx = norms.index { |nm| names.includes?(nm) }
-              return emit(acc, ctx, pairs[idx][0], sev)
+            norms.each_with_index do |nm, idx|
+              return emit(acc, ctx, pairs[idx][0], sev) if names.includes?(nm) && !placeholder?(pairs[idx][1])
             end
           end
         end

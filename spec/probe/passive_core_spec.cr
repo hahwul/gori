@@ -815,6 +815,14 @@ describe "Gori::Probe::Passive (new patterns)" do
         # The same request carrying a session cookie, in any Cookie line, is one user's.
         probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/json",
           body: %({"stores":[]}), req_headers: "#{tracking}Cookie: sid=abc\r\n")).should contain("cacheable_json")
+        # An app cookie after the tracking crumbs on ONE line counts too; a differently-cased or
+        # Mixpanel tracking name does not.
+        mixed = "Cookie: _ga=GA1.1.1; _hjSession_1=x ; sid=abc\r\n"
+        probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/json",
+          body: %({"stores":[]}), req_headers: mixed)).should contain("cacheable_json")
+        cased = "Cookie: _GA=GA1.1.1; mp_0123abcd_mixpanel=%7B%7D; __utmz=1.2.3; =orphan\r\n"
+        probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/json",
+          body: %({"stores":[]}), req_headers: cased)).should_not contain("cacheable_json")
       end
     end
 
