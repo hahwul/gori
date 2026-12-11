@@ -63,6 +63,9 @@ describe Gori::Probe::Passive::GraphqlSuggestions do
     with_store do |store|
       body = %({"data":{"post":{"body":"Cannot query field \\"x\\" on type \\"Y\\". Did you mean \\"z\\"? is a common error"}}})
       probe_codes_of(gql(store, body)).should_not contain("graphql_field_suggestions")
+      # Nor when an unrelated error sits beside user content that quotes the wording.
+      beside = %({"data":{"issue":{"title":"Cannot query field \\"x\\" on type \\"Y\\". Did you mean \\"z\\"?"}},"errors":[{"message":"rate limited"}]})
+      probe_codes_of(gql(store, beside)).should_not contain("graphql_field_suggestions")
     end
   end
 end

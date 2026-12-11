@@ -51,6 +51,11 @@ describe Gori::Probe::Passive::CloudBucketListing do
         .should_not contain("cloud_bucket_listing")
       probe_codes_of(bucket(store, CLOUD_BUCKET_S3_LISTING, target: "/?restype=container&comp=list&sv=2022-11-02&sig=abc%3D"))
         .should_not contain("cloud_bucket_listing")
+      # The older V2 query signatures name the access key instead.
+      probe_codes_of(bucket(store, CLOUD_BUCKET_S3_LISTING, target: "/?AWSAccessKeyId=AKIAEXAMPLE&Expires=1&Signature=abc%3D"))
+        .should_not contain("cloud_bucket_listing")
+      probe_codes_of(bucket(store, CLOUD_BUCKET_S3_LISTING, target: "/?GoogleAccessId=svc%40p.iam&Expires=1&Signature=abc%3D"))
+        .should_not contain("cloud_bucket_listing")
     end
   end
 

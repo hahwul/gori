@@ -67,7 +67,7 @@ Passive rules read traffic you have already captured (History flows and Repeater
 | `llm_prompt_injection` | Prompt injection aimed at an LLM agent | `client` | Flags a response body carrying instructions aimed at an LLM: an override phrase (ignore previous instructions, NOTE TO SYSTEM), an imperative naming one of gori's action tools, or an MCP tool description that hides itself from the user. Detect only. The body is never altered. |
 | `jsonp` | JSONP data exposure | `cors` | Flags a JSONP response to a cookie-bearing request: any site can load it as a script and read the data. |
 | `cloud_bucket_listing` | Public cloud bucket listing | `infoleak` | Flags an S3, GCS or Azure Blob bucket that lists its objects to an anonymous request. |
-| `password_hash_exposed` | Password hash in response | `infoleak` | Flags a bcrypt, argon2, SHA-crypt or PBKDF2 password hash returned as a JSON value. |
+| `password_hash_exposed` | Password hash in response | `infoleak` | Flags a bcrypt, argon2, crypt(3), PBKDF2 or scrypt password hash returned as a JSON value. |
 | `graphql_suggestions` | GraphQL field suggestions | `infoleak` | Flags GraphQL errors that suggest valid field, argument or type names ("Did you mean …"), which recover the schema even with introspection disabled. |
 
 ## Active rules {#active}

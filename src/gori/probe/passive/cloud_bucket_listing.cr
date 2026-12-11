@@ -39,8 +39,10 @@ module Gori
         class_getter azure_entry : Regex { Utf8.tolerant(/<Blobs>\s*<Blob>/) }
         class_getter gcs_entry : Regex { Utf8.tolerant(/"items"\s*:\s*\[\s*\{/) }
 
+        # SigV4 / GCS V4 names, then the V2 access-key names MinIO, Ceph, Spaces and GCS still accept.
         SIGNED_QUERY = {"x-amz-signature".to_slice, "x-amz-credential".to_slice,
-                        "x-goog-signature".to_slice, "x-goog-credential".to_slice}
+                        "x-goog-signature".to_slice, "x-goog-credential".to_slice,
+                        "awsaccesskeyid".to_slice, "googleaccessid".to_slice}
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (resp = ctx.response) && resp.status == 200

@@ -65,6 +65,22 @@ describe Gori::Probe::Passive::PasswordHashExposed do
     with_store do |store|
       sent = %({"password_hash":"#{PWHASH_BCRYPT}"})
       probe_codes_of(pw_json(store, sent, method: "PUT", req_body: sent)).should_not contain("password_hash_exposed")
+      # The same echo when PHP escapes the slash on the way out, and when a form posted it.
+      php = %({"password_hash":"#{PWHASH_BCRYPT.gsub("/", "\\/")}"})
+      probe_codes_of(pw_json(store, php, method: "PUT", req_body: sent)).should_not contain("password_hash_exposed")
+      form = "password_hash=#{URI.encode_www_form(PWHASH_BCRYPT)}"
+      probe_codes_of(pw_json(store, sent, method: "POST", req_body: form)).should_not contain("password_hash_exposed")
+    end
+  end
+
+  it "names a non-ASCII key, and never calls a long-keyed value an array element" do
+    with_store do |store|
+      det = pw_json(store, %({"비밀번호":"#{PWHASH_BCRYPT}"})).find { |d| d.code == "password_hash_exposed" }.should_not be_nil
+      det.evidence.should eq(%(bcrypt in "비밀번호"))
+      long = pw_json(store, %({"#{"k" * 120}":"#{PWHASH_BCRYPT}"})).find { |d| d.code == "password_hash_exposed" }.should_not be_nil
+      long.evidence.should eq("bcrypt in a JSON value")
+      arr = pw_json(store, %(["#{PWHASH_BCRYPT}"])).find { |d| d.code == "password_hash_exposed" }.should_not be_nil
+      arr.evidence.should eq("bcrypt in a JSON array")
     end
   end
 

@@ -15,6 +15,9 @@ describe Gori::Probe::Passive::Jsonp do
       det = dets.find { |d| d.code == "jsonp_credentialed" }.should_not be_nil
       det.evidence.should eq("callback parameter, Cookie sent")
       det.severity.should eq(Gori::Store::Severity::Low)
+      # A `cb` cache-buster ahead of the real callback does not hide it.
+      busted = jsonp(store, %(handleMe({"id":42});), target: "/api/me?cb=1700000000&callback=handleMe")
+      busted.find { |d| d.code == "jsonp_credentialed" }.should_not be_nil
     end
   end
 

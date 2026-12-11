@@ -1,3 +1,4 @@
+require "uri"
 require "./rule"
 
 module Gori
@@ -22,7 +23,7 @@ module Gori
       class PasswordHashExposed < Rule
         def info : RuleInfo
           RuleInfo.new("password_hash_exposed", "Password hash in response",
-            "Flags a bcrypt, argon2, SHA-crypt or PBKDF2 password hash returned as a JSON value.",
+            "Flags a bcrypt, argon2, crypt(3), PBKDF2 or scrypt password hash returned as a JSON value.",
             Category::INFOLEAK)
         end
 
@@ -52,7 +53,7 @@ module Gori
           ]
         end
 
-        class_getter json_key : Regex { Utf8.tolerant(/"([\w.\-]{1,64})"\s*:\s*\z/) }
+        class_getter json_key : Regex { Utf8.tolerant(/"((?:[^"\\]|\\.){1,64})"\s*:\s*\z/) }
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (resp = ctx.response) && (200..299).includes?(resp.status)
@@ -61,14 +62,22 @@ module Gori
           PasswordHashExposed.candidates.each do |candidate|
             text.scan(candidate) do |m|
               raw = m[0]
-              next unless family = family_of(raw.gsub("\\/", "/"))
-              next if ctx.request_body_text.try(&.includes?(raw))
+              value = raw.gsub("\\/", "/")
+              next unless family = family_of(value)
+              next if sent_by_request?(ctx, raw, value)
               acc << Detection.new("password_hash_exposed", Category::INFOLEAK, ctx.host, ctx.url,
                 "Password hash returned in a response", Store::Severity::Medium,
                 "#{family} in #{key_before(text, m.byte_begin(0))}", ctx.fid)
               return
             end
           end
+        end
+
+        # The request carried this hash, in any spelling a body gives it: as the response writes
+        # it, with PHP's `\/` undone, or percent-encoded in a form post.
+        private def sent_by_request?(ctx : Context, raw : String, value : String) : Bool
+          body = ctx.request_body_text || return false
+          body.includes?(raw) || body.includes?(value) || body.includes?(URI.encode_www_form(value))
         end
 
         private def family_of(value : String) : String?
@@ -79,7 +88,11 @@ module Gori
         private def key_before(text : String, quote_end : Int32) : String
           from = {quote_end - 1 - 96, 0}.max
           head = text.byte_slice(from, quote_end - 1 - from)
-          (m = PasswordHashExposed.json_key.match(head)) ? %("#{m[1]}") : "a JSON array"
+          if m = PasswordHashExposed.json_key.match(head)
+            return %("#{m[1]}")
+          end
+          # A key too long for the window still ends in its colon; only a bare element does not.
+          head.rstrip.ends_with?(':') ? "a JSON value" : "a JSON array"
         end
       end
     end

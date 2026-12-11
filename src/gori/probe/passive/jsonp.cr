@@ -39,33 +39,38 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (resp = ctx.response) && resp.status == 200 && ctx.js?
-          return unless param = credentialed_callback(ctx)
-          name, value = param
+          params = credentialed_callbacks(ctx)
+          return if params.empty?
           # The CLIENT_BODY_CAP text, the cap `body_capped?` measures for a JS flow, so a payload
           # past 64 KiB is still read to its closing `)`.
           return if ctx.body_capped?
           return unless (text = ctx.client_body_text) && (m = Jsonp.call_head.match(text))
-          return unless m[3] == value && (m[1]?.nil? || m[1] == value)
+          # The parameter the body calls, not the first one with a callback-ish name: `cb` is
+          # also a common cache-buster and can precede the real `callback`.
+          return unless param = params.find { |(_, v)| v == m[3] }
+          name, value = param
+          return unless m[1]?.nil? || m[1] == value
           return unless data_payload?(text.byte_slice(m.byte_end(0)))
           acc << Detection.new("jsonp_credentialed", Category::CORS, ctx.host, ctx.url,
             "JSONP response readable by any origin", Store::Severity::Low,
             "#{name} parameter, Cookie sent", ctx.fid)
         end
 
-        # The callback parameter of a cookie-bearing GET, as {name, value}.
-        private def credentialed_callback(ctx : Context) : {String, String}?
-          return unless ctx.req.method == "GET"
-          target = ctx.req.target
-          return unless qi = target.byte_index('?')
-          return unless ctx.req.headers.get?("Cookie").try(&.presence)
-          callback(target.byte_slice(qi + 1))
-        end
+        NO_CALLBACKS = [] of {String, String}
 
-        private def callback(query : String) : {String, String}?
-          URI::Params.parse(query.gsub(';', "%3B")) do |name, value|
-            return {name, value} if CALLBACK_PARAMS.includes?(name.downcase)
+        # Every callback-named parameter of a cookie-bearing GET, as {name, value}.
+        private def credentialed_callbacks(ctx : Context) : Array({String, String})
+          return NO_CALLBACKS unless ctx.req.method == "GET"
+          target = ctx.req.target
+          return NO_CALLBACKS unless qi = target.byte_index('?')
+          return NO_CALLBACKS unless ctx.req.headers.get?("Cookie").try(&.presence)
+          found = NO_CALLBACKS
+          URI::Params.parse(target.byte_slice(qi + 1).gsub(';', "%3B")) do |name, value|
+            next unless CALLBACK_PARAMS.includes?(name.downcase)
+            found = [] of {String, String} if found.same?(NO_CALLBACKS)
+            found << {name, value}
           end
-          nil
+          found
         end
 
         # The text after `cb(`: everything up to the closing `)` must be a JSON object or array
