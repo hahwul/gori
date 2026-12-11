@@ -8,38 +8,67 @@ module Gori
   # Both watches are opt-in, because a capture an operator runs in a shell must not stop when
   # the shell's STDIN does.
   #
-  # Neither touches the data path. The parent watch is one `kill(pid, 0)` a second on its own
-  # timer fiber; the STDIN watch is a fiber parked on a read that costs nothing until EOF.
+  # Each watch runs on its own fiber. The parent watch polls once a second, and the STDIN
+  # watch parks on a read until EOF.
   module HostWatch
     POLL_INTERVAL = 1.second
 
-    # Whether `pid` is gone. `own_parent` says `pid` was this process's parent when the capture
-    # started: then a changed parent pid also counts, because the kernel reparents the children
-    # of a process the moment it dies, while `kill(pid, 0)` keeps answering for it until someone
-    # reaps it. Windows does not reparent, so there it is the process query alone.
-    def self.gone?(pid : Int64, own_parent : Bool) : Bool
-      {% unless flag?(:win32) %}
-        return true if own_parent && Process.ppid != pid
-      {% end %}
-      !Process.exists?(pid)
-    rescue RuntimeError
-      false # the query itself failed: not evidence that the process exited
-    end
+    # Opened during capture preflight and retained until shutdown. A Windows handle keeps the
+    # identity of the original process even if its PID is reused.
+    class Parent
+      getter pid : Int64
 
-    # Whether `pid` is this process's parent, so `gone?` may also read a reparenting. Always
-    # false on Windows, where nothing is reparented (and the parent lookup is a process scan).
-    def self.own_parent?(pid : Int64) : Bool
       {% if flag?(:win32) %}
-        false
+        @handle = LibC::HANDLE.null
       {% else %}
-        Process.ppid == pid
+        getter? own_parent : Bool = false
+      {% end %}
+
+      def initialize(@pid : Int64)
+        {% if flag?(:win32) %}
+          @handle = open_process(@pid)
+        {% else %}
+          @own_parent = Process.ppid == @pid
+        {% end %}
+      end
+
+      def gone? : Bool
+        {% if flag?(:win32) %}
+          @handle.null? || LibC.WaitForSingleObject(@handle, 0) == LibC::WAIT_OBJECT_0
+        {% else %}
+          # The kernel reparents children as soon as their parent dies. A PID probe can
+          # still see the old parent until it is reaped.
+          (@own_parent && Process.ppid != @pid) || !Process.exists?(@pid)
+        {% end %}
+      rescue RuntimeError
+        false
+      end
+
+      def close : Nil
+        {% if flag?(:win32) %}
+          return if @handle.null?
+          LibC.CloseHandle(@handle)
+          @handle = LibC::HANDLE.null
+        {% end %}
+      end
+
+      {% if flag?(:win32) %}
+        private def open_process(pid : Int64) : LibC::HANDLE
+          return LibC::HANDLE.null unless pid.in?(1..UInt32::MAX)
+          handle = LibC.OpenProcess(LibC::SYNCHRONIZE, 0, pid.to_u32)
+          if handle.null?
+            error = WinError.value
+            raise RuntimeError.from_os_error("OpenProcess", error) unless error == WinError::ERROR_INVALID_PARAMETER
+          end
+          handle
+        end
       {% end %}
     end
 
     # Polls `gone` every `interval` on its own fiber and calls `on_gone` once when it says yes.
     # Closing the returned channel stops the watch. `gone` is injected for the spec.
-    def self.watch_parent(pid : Int64, own_parent : Bool, interval : Time::Span = POLL_INTERVAL,
-                          gone : Proc(Bool) = -> { gone?(pid, own_parent) },
+    def self.watch_parent(parent : Parent, interval : Time::Span = POLL_INTERVAL,
+                          gone : Proc(Bool) = -> { parent.gone? },
                           &on_gone : -> Nil) : Channel(Nil)
       stop = Channel(Nil).new
       spawn(name: "gori-capture-parent-watch") do

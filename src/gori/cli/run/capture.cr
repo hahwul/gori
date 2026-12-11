@@ -51,7 +51,7 @@ module Gori
           p.on("--parent-pid=PID", "Stop as on SIGTERM once process PID exits (checked every second; exit status #{HOST_GONE_EXIT})") { |v| parent_pid = parse_parent_pid(v) }
           p.on("--exit-on-stdin-close", "Stop as on SIGTERM when STDIN reaches end of file, as it does when the program holding its other end exits (exit status #{HOST_GONE_EXIT})") { stdin_close_exits = true }
         end
-        parent_pid.try { |pid| refuse_dead_parent(pid) }
+        parent = parent_pid.try { |pid| open_capture_parent(pid) }
 
         Paths.ensure_dirs
         # The process-only override layer, not the persisted global: Session.open reads
@@ -66,8 +66,10 @@ module Gori
           abort "gori run capture: --ready-file directory does not exist: #{File.dirname(path)}"
         end
         ended = App.new(config).run_capture(project, format: format, max: max, every: every, ready_file: ready_file,
-          parent_pid: parent_pid, stdin_close_exits: stdin_close_exits)
+          parent: parent, stdin_close_exits: stdin_close_exits)
         exit_capture(ended)
+      ensure
+        parent.try(&.close)
       end
 
       private def self.parse_parent_pid(value : String) : Int64
@@ -78,8 +80,12 @@ module Gori
 
       # Before anything is opened: a typo, or a host that is already gone, must not leave a
       # capture running for the first second, and "not running" says which pid was meant.
-      private def self.refuse_dead_parent(pid : Int64) : Nil
-        abort "gori run capture: --parent-pid #{pid} is not running" if HostWatch.gone?(pid, HostWatch.own_parent?(pid))
+      private def self.open_capture_parent(pid : Int64) : HostWatch::Parent
+        parent = HostWatch::Parent.new(pid)
+        abort "gori run capture: --parent-pid #{pid} is not running" if parent.gone?
+        parent
+      rescue ex : RuntimeError
+        abort "gori run capture: cannot watch --parent-pid #{pid}: #{ex.message}"
       end
 
       # Returns only for a run its own `--for` / `--max` ended, which exits 0 as before.

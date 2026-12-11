@@ -137,9 +137,10 @@ describe "gori run capture for a host" do
     posix_only!("a `sleep` helper process")
     with_served_capture do |app, session, ready, project|
       host = Process.new("sleep", ["30"])
+      parent = Gori::HostWatch::Parent.new(host.pid.to_i64)
       begin
         notices = IO::Memory.new
-        ended = serve(app, session, ready, notices, output: IO::Memory.new, parent_pid: host.pid.to_i64,
+        ended = serve(app, session, ready, notices, output: IO::Memory.new, parent: parent,
           parent_poll: 20.milliseconds)
         still_running(ended, 150.milliseconds)
         host.terminate(graceful: false)
@@ -148,6 +149,7 @@ describe "gori run capture for a host" do
         notices.to_s.should eq("gori run capture: process #{host.pid} (--parent-pid) exited; stopping\n")
         stopped_cleanly(app, session, ready, project)
       ensure
+        parent.close
         unless host.terminated?
           host.terminate(graceful: false) rescue nil
           host.wait

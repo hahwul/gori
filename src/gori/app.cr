@@ -301,10 +301,10 @@ module Gori
     # legacy line, `:jsonl` = one object per line, `:json` = one array, closed when the stream
     # ends — see `capture_printer`), and runs until INT/TERM/HUP, an optional wall-clock
     # `every` duration, an optional completed-flow `max`, a STDOUT whose reader went away, or —
-    # when asked — the host that started it going away (`parent_pid`, `stdin_close_exits`).
+    # when asked — the host that started it going away (`parent`, `stdin_close_exits`).
     # The returned cause is nil when `--for` / `--max` ended the run on purpose.
     def run_capture(project : Project, format : Symbol, max : Int32?, every : Time::Span?,
-                    ready_file : String? = nil, parent_pid : Int64? = nil,
+                    ready_file : String? = nil, parent : HostWatch::Parent? = nil,
                     stdin_close_exits : Bool = false) : CaptureEnd
       setup_logging
       App.quiet_broken_stdio
@@ -342,9 +342,8 @@ module Gori
       rescue IO::Error
         # STDERR's reader is gone; the capture itself does not need it
       end
-      own_parent = parent_pid.try { |pid| HostWatch.own_parent?(pid) } || false
-      serve_capture(session, format, max, every, ready_file, parent_pid: parent_pid,
-        own_parent: own_parent, stdin: stdin_close_exits ? STDIN : nil)
+      serve_capture(session, format, max, every, ready_file, parent: parent,
+        stdin: stdin_close_exits ? STDIN : nil)
     end
 
     # The capture once its listener is up: the ready file, the printer, the reload loop, the
@@ -352,8 +351,8 @@ module Gori
     # `run_capture` so a spec can drive it with its own session and `output`: `run_capture` also
     # binds logging and installs process-wide signal traps.
     def serve_capture(session : Session, format : Symbol, max : Int32?, every : Time::Span?,
-                      ready_file : String?, *, output : IO = STDOUT, parent_pid : Int64? = nil,
-                      own_parent : Bool = false, stdin : IO? = nil,
+                      ready_file : String?, *, output : IO = STDOUT, parent : HostWatch::Parent? = nil,
+                      stdin : IO? = nil,
                       parent_poll : Time::Span = HostWatch::POLL_INTERVAL,
                       notices : IO = STDERR, printer_drain : Time::Span = 2.seconds) : CaptureEnd
       @notices = notices
@@ -362,8 +361,8 @@ module Gori
       printer_done = Channel(Nil).new(1)
       spawn { capture_printer(session, format, max, printer_done, output) }
       reload_stop = spawn_reload_loop(session)
-      parent_stop = parent_pid.try do |pid|
-        HostWatch.watch_parent(pid, own_parent, parent_poll) { stop_capture(CaptureStop::HostGone, "process #{pid} (--parent-pid) exited") }
+      parent_stop = parent.try do |watched|
+        HostWatch.watch_parent(watched, parent_poll) { stop_capture(CaptureStop::HostGone, "process #{watched.pid} (--parent-pid) exited") }
       end
       stdin.try { |io| HostWatch.watch_stdin(io) { stop_capture(CaptureStop::HostGone, "STDIN closed (--exit-on-stdin-close)") } }
       if span = every

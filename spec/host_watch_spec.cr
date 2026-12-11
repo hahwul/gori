@@ -1,14 +1,17 @@
 require "./spec_helper"
 
-# A stand-in for the host: a process the example starts and kills. Killed AND reaped, because
-# a zombie still answers `kill(pid, 0)`; a real host's parent reaps it, and `gone?` reads the
-# reparenting for the case where nobody does (the example after this one).
+# A stand-in for the host, killed and reaped on every platform.
 private def with_helper_process(&)
-  posix_only!("a `sleep` helper process")
-  helper = Process.new("sleep", ["30"])
+  helper = {% if flag?(:win32) %}
+             Process.new("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30"])
+           {% else %}
+             Process.new("sleep", ["30"])
+           {% end %}
+  parent = Gori::HostWatch::Parent.new(helper.pid.to_i64)
   begin
-    yield helper
+    yield helper, parent
   ensure
+    parent.close
     unless helper.terminated?
       helper.terminate(graceful: false) rescue nil
       helper.wait
@@ -23,29 +26,29 @@ end
 
 describe Gori::HostWatch do
   it "says a process is gone only once it has exited" do
-    with_helper_process do |helper|
-      Gori::HostWatch.gone?(helper.pid, own_parent: false).should be_false
+    with_helper_process do |helper, parent|
+      parent.gone?.should be_false
       kill_and_reap(helper)
-      Gori::HostWatch.gone?(helper.pid, own_parent: false).should be_true
+      parent.gone?.should be_true
     end
   end
 
-  # The kernel reparents a dead parent's children at once, while `kill(pid, 0)` answers for the
-  # parent until it is reaped: so for the capture's own parent, a changed ppid is gone too.
-  it "reads a changed parent pid as the parent being gone, even while that pid still answers" do
-    posix_only!("reparenting")
-    Gori::HostWatch.own_parent?(Process.ppid).should be_true
-    Gori::HostWatch.own_parent?(Process.pid).should be_false
-    Gori::HostWatch.gone?(Process.ppid, own_parent: true).should be_false
-    # This process is alive, but it is not our parent: claimed as one, it reads as gone.
-    Gori::HostWatch.gone?(Process.pid, own_parent: true).should be_true
-    Gori::HostWatch.gone?(Process.pid, own_parent: false).should be_false
-  end
+  {% if flag?(:win32) %}
+    it "distinguishes a protected Windows system process from an invalid PID" do
+      expect_raises(RuntimeError, /OpenProcess/) { Gori::HostWatch::Parent.new(4_i64) }
+      Gori::HostWatch::Parent.new(UInt32::MAX.to_i64 + 1).gone?.should be_true
+    end
+  {% else %}
+    it "recognizes the original parent on systems with reparenting" do
+      Gori::HostWatch::Parent.new(Process.ppid.to_i64).own_parent?.should be_true
+      Gori::HostWatch::Parent.new(Process.pid.to_i64).own_parent?.should be_false
+    end
+  {% end %}
 
   it "keeps watching while the process lives and fires once, within an interval, when it exits" do
-    with_helper_process do |helper|
+    with_helper_process do |helper, parent|
       fired = Channel(Nil).new(4)
-      stop = Gori::HostWatch.watch_parent(helper.pid, false, 20.milliseconds) { fired.send(nil) }
+      stop = Gori::HostWatch.watch_parent(parent, 20.milliseconds) { fired.send(nil) }
       begin
         select
         when fired.receive then fail "fired while the process was alive"
@@ -70,17 +73,22 @@ describe Gori::HostWatch do
     gone = false
     polls = 0
     fired = Channel(Nil).new(1)
-    stop = Gori::HostWatch.watch_parent(1_i64, false, 10.milliseconds, -> { polls += 1; gone }) { fired.send(nil) }
-    sleep 60.milliseconds
-    stop.close
-    sleep 30.milliseconds
-    seen = polls
-    gone = true
-    sleep 60.milliseconds
-    polls.should eq(seen)
-    select
-    when fired.receive then fail "fired after the watch was stopped"
-    else
+    parent = Gori::HostWatch::Parent.new(Process.pid.to_i64)
+    begin
+      stop = Gori::HostWatch.watch_parent(parent, 10.milliseconds, -> { polls += 1; gone }) { fired.send(nil) }
+      sleep 60.milliseconds
+      stop.close
+      sleep 30.milliseconds
+      seen = polls
+      gone = true
+      sleep 60.milliseconds
+      polls.should eq(seen)
+      select
+      when fired.receive then fail "fired after the watch was stopped"
+      else
+      end
+    ensure
+      parent.close
     end
   end
 
