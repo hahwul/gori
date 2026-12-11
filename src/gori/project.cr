@@ -78,7 +78,9 @@ module Gori
     # above insists the two sidecars agree about it. One predicate, so a change to what counts
     # as canonical lands everywhere at once.
     def canonical? : Bool
-      Paths.fold_case(File.basename(@db_path)) == DB_FILE
+      name = File.basename(@db_path)
+      return true if name == DB_FILE
+      Paths.fold_case(name) == DB_FILE && !Paths.case_sensitive_directory?(dir)
     end
 
     # A one-line, operator-readable reason this project's store would not open, for a

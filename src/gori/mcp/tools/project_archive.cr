@@ -111,9 +111,10 @@ module Gori
         return no_project unless @store && db_path
         # A registry project's database is `<projects_dir>/<slug>/gori.db`; asking the path
         # answers that without listing (and stat-ing) every project on the host.
-        registered = File.basename(db_path) == Project::DB_FILE &&
-                     Paths.canonical_file(File.dirname(File.dirname(db_path))) == Paths.canonical_file(Paths.projects_dir)
-        {Project.new(@project_name || File.basename(db_path, File.extname(db_path)), db_path), registered}
+        project = Project.new(@project_name || File.basename(db_path, File.extname(db_path)), db_path)
+        registered = project.canonical? &&
+                     Paths.canonical_file(File.dirname(project.dir)) == Paths.canonical_file(Paths.projects_dir)
+        {project, registered}
       end
 
       private def archive_export_result(reg : ProjectRegistry, prepared : ProjectArchive::PreparedExport,

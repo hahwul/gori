@@ -1,6 +1,21 @@
 require "./spec_helper"
 require "file_utils"
 
+{% if flag?(:win32) %}
+  @[Link("kernel32")]
+  lib WindowsPathSpecKernel
+    fun GetShortPathNameW(long : UInt16*, short : UInt16*, length : UInt32) : UInt32
+  end
+
+  private def short_windows_path(path : String) : String?
+    buffer = Slice(UInt16).new(32_768)
+    length = WindowsPathSpecKernel.GetShortPathNameW(path.to_utf16, buffer, buffer.size)
+    return nil if length.zero? || length >= buffer.size
+    result = String.from_utf16(buffer[0, length])
+    result if result.downcase != path.downcase
+  end
+{% end %}
+
 private def mode_of(path : String) : Int32
   (File.info(path).permissions.value & 0o777).to_i
 end
@@ -200,11 +215,38 @@ describe Gori::Paths do
 
   {% if flag?(:win32) %}
     describe ".canonical_file" do
+      it "expands an existing Windows 8.3 alias" do
+        with_tmp_dir do |dir|
+          candidates = [dir, ENV["ProgramFiles"]?, ENV["ProgramFiles(x86)"]?].compact
+          pair = candidates.compact_map { |path| short_windows_path(path).try { |short| {path, short} } }.first?
+          pending!("no DOS short names are available on the test volumes") unless pair
+          long, short = pair.not_nil!
+          Gori::Paths.real_file(short).should eq(Gori::Paths.real_file(long))
+          Gori::Paths.canonical_file(short).should eq(Gori::Paths.canonical_file(long))
+        end
+      end
+
+      it "keeps spellings distinct in a case-sensitive Windows directory" do
+        with_tmp_dir do |dir|
+          enabled = Process.run("fsutil.exe", ["file", "setCaseSensitiveInfo", dir, "enable"],
+            output: :close, error: :close).success?
+          pending!("case-sensitive directories are unavailable on the test volume") unless enabled
+          lower = File.join(dir, "gori.db")
+          upper = File.join(dir, "GORI.DB")
+          Gori::Paths.case_sensitive_directory?(dir).should be_true
+          Gori::Paths.canonical_file(lower).should_not eq(Gori::Paths.canonical_file(upper))
+          File.write(lower, "lower")
+          File.write(upper, "upper")
+          Gori::Paths.canonical_file(lower).should_not eq(Gori::Paths.canonical_file(upper))
+          Gori::Project.new("p", upper).canonical?.should be_false
+        end
+      end
+
       it "gives a file reached by a differently cased path the same identity" do
         dir = File.join(Dir.tempdir, "gori-Case-#{Random::Secure.hex(4)}")
         Dir.mkdir_p(dir)
         begin
-          db = File.join(dir, "Gori.db")
+          db = File.join(dir, "Gori-Ärger.db")
           File.write(db, "")
           Gori::Paths.canonical_file(db.upcase).should eq(Gori::Paths.canonical_file(db))
           Gori::Paths.canonical_file(File.join(dir.downcase, "new.db"))

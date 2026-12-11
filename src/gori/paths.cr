@@ -91,41 +91,122 @@ module Gori
       nil
     end
 
-    # A path canonicalized for IDENTITY comparison — the same file reached by a different
-    # spelling must compare equal. `realpath` on the file when it exists; otherwise on its
-    # DIRECTORY plus the basename, because a path naming something not created yet is legitimate
-    # (only its parent has to exist) and `realpath` raises on a missing leaf.
-    #
-    # Two things need this and reached it independently: matching a `--db` against the registry's
-    # own `db_path` (built from `$GORI_HOME` exactly as spelled), and keying `OpenLock` so one
-    # database cannot end up with two lock files. `$GORI_HOME` behind a symlink — a dotfiles-managed
-    # home, `/tmp` on macOS — is the ordinary way to hit both.
-    #
-    # Compare the result, never open it: on Windows it is case-folded, and a folded spelling
-    # does not exist in a directory marked case-sensitive. A file gori creates beside *path*
-    # is named from `real_file`.
+    # Identity key for an existing path, or for a leaf whose parent is known. On Windows
+    # the filesystem supplies long names and spelling for existing entries. An uncreated
+    # leaf follows its directory's case rules.
     def self.canonical_file(path : String) : String
+      {% if flag?(:win32) %}
+        if File.exists?(path)
+          return windows_final_path(path) || fold_case(File.realpath(path))
+        end
+
+        name = File.basename(path)
+        canonical = with_windows_path(File.dirname(path)) do |handle|
+          if parent = windows_final_path(handle)
+            leaf = windows_case_sensitive?(handle) ? name : fold_case(name)
+            File.join(parent, leaf)
+          end
+        end
+        return canonical if canonical
+      {% end %}
       fold_case(real_file(path))
+    rescue
+      fold_case(path)
     end
 
-    # *path* with its symlinks resolved and its own spelling kept: the name to create a sidecar
-    # file from. Two spellings of one database still reach one sidecar, because a file system
-    # that ignores case resolves both to the same file.
+    # The path to use for filesystem operations, including creating adjacent sidecars.
+    # Resolve an existing parent when the leaf has yet to be created.
     def self.real_file(path : String) : String
-      return File.realpath(path) if File.exists?(path)
-      File.join(File.realpath(File.dirname(path)), File.basename(path))
+      if File.exists?(path)
+        {% if flag?(:win32) %}
+          return windows_final_path(path) || File.realpath(path)
+        {% else %}
+          return File.realpath(path)
+        {% end %}
+      end
+
+      dir = File.dirname(path)
+      parent = {% if flag?(:win32) %}
+                 windows_final_path(dir) || File.realpath(dir)
+               {% else %}
+                 File.realpath(dir)
+               {% end %}
+      File.join(parent, File.basename(path))
     rescue
       path
     end
 
-    # A path folded for an identity comparison. NTFS ignores case, and Windows' `File.realpath`
-    # (`GetFullPathNameW`) keeps the caller's spelling where macOS' gives back the on-disk one,
-    # so `C:\Users\Me` and `c:\users\me` must be folded to compare equal. Identity elsewhere.
-    # ASCII letters only, and no 8.3 short-name expansion: `GetFinalPathNameByHandleW` would give
-    # both if a non-ASCII or `RUNNER~1` spelling ever has to match (#2155).
+    # Unicode case folding for unresolved Windows names. Existing identities come from the
+    # filesystem, which also distinguishes entries in a case-sensitive directory.
     def self.fold_case(path : String, windows : Bool = {{ flag?(:win32) }}) : String
-      windows ? path.downcase(Unicode::CaseOptions::ASCII) : path
+      windows && path.valid_encoding? ? path.downcase : path
     end
+
+    def self.case_sensitive_directory?(path : String) : Bool
+      {% if flag?(:win32) %}
+        with_windows_path(path) { |handle| windows_case_sensitive?(handle) } || false
+      {% else %}
+        true
+      {% end %}
+    end
+
+    {% if flag?(:win32) %}
+      @[Link("kernel32")]
+      lib Kernel32
+        fun GetFinalPathNameByHandleW(file : LibC::HANDLE, buffer : UInt16*, length : UInt32, flags : UInt32) : UInt32
+      end
+
+      # FileCaseSensitiveInfo from FILE_INFO_BY_HANDLE_CLASS.
+      private FILE_CASE_SENSITIVE_INFO    = LibC::FILE_INFO_BY_HANDLE_CLASS.new(23)
+      private FILE_CS_FLAG_CASE_SENSITIVE = 1_u32
+
+      private def self.with_windows_path(path : String, &)
+        return unless File.exists?(path)
+        handle = LibC.CreateFileW(path.to_utf16, LibC::FILE_READ_ATTRIBUTES,
+          LibC::DEFAULT_SHARE_MODE, nil, LibC::OPEN_EXISTING, LibC::FILE_FLAG_BACKUP_SEMANTICS, nil)
+        return if handle == LibC::INVALID_HANDLE_VALUE
+
+        begin
+          yield handle
+        ensure
+          LibC.CloseHandle(handle)
+        end
+      end
+
+      private def self.windows_final_path(path : String) : String?
+        with_windows_path(path) { |handle| windows_final_path(handle) }
+      end
+
+      private def self.windows_final_path(handle : LibC::HANDLE) : String?
+        size = 512
+        loop do
+          buffer = Slice(UInt16).new(size)
+          # The zero flags select a normalized DOS path, including expanded short names.
+          count = Kernel32.GetFinalPathNameByHandleW(handle, buffer, size, 0)
+          return nil if count.zero? || count > 32_768
+          if count < size
+            return unprefix_windows_path(String.from_utf16(buffer[0, count]))
+          end
+          size = count.to_i + 1
+        end
+      end
+
+      private def self.windows_case_sensitive?(handle : LibC::HANDLE) : Bool
+        flags = 0_u32
+        LibC.GetFileInformationByHandleEx(handle, FILE_CASE_SENSITIVE_INFO, pointerof(flags), sizeof(UInt32)) != 0 &&
+          flags.bits_set?(FILE_CS_FLAG_CASE_SENSITIVE)
+      end
+
+      private def self.unprefix_windows_path(path : String) : String
+        if path.starts_with?("\\\\?\\UNC\\")
+          "\\\\" + path[8..]
+        elsif path.starts_with?("\\\\?\\") && path[5]? == ':'
+          path[4..]
+        else
+          path
+        end
+      end
+    {% end %}
 
     # Win32 reserves these device names for a file or directory, with any extension too (`nul.txt`
     # is `NUL`): "Naming Files, Paths, and Namespaces". Never reserved elsewhere, so a name gori

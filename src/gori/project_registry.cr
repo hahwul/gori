@@ -834,19 +834,24 @@ module Gori
       Random::Secure.hex(4)
     end
 
-    # Folded at compare time, not on write: a `.workspace` sidecar keeps the spelling it was
-    # bound with, and one written before the fold must still match.
+    # Existing workspace markers retain the path they were written with, including
+    # aliases that predate native Windows path resolution.
     private def same_workspace?(bound : String?, wanted : String) : Bool
-      !bound.nil? && Paths.fold_case(bound) == Paths.fold_case(wanted)
+      return true if bound == wanted
+      {% if flag?(:win32) %}
+        !bound.nil? && Paths.canonical_file(bound) == Paths.canonical_file(wanted)
+      {% else %}
+        false
+      {% end %}
     end
 
     private def normalized_workspace(path : String) : String
       expanded = File.expand_path(path)
-      begin
-        File.realpath(expanded)
-      rescue
-        expanded
-      end
+      {% if flag?(:win32) %}
+        Paths.real_file(expanded)
+      {% else %}
+        File.realpath(expanded) rescue expanded
+      {% end %}
     end
 
     # A throwaway workspace, deleted when its session closes.
