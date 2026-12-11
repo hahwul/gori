@@ -1873,11 +1873,16 @@ module Gori::Discover
     # against the soft-404 baseline and may have been calibrated out, and a declared link is
     # never graded. Once per URL, and only in that overlap, so it costs one request where it
     # happens and nothing elsewhere.
+    #
+    # The directory sweep is the chain a first-sight declared link gets (`enqueue_dir_chain`):
+    # the leaf and every ancestor down to the seed. The first sighting was a guess, so it did
+    # not seed that chain, and a 404 on the re-crawl does not either (`confirm_bruteforce_dir`
+    # only follows a page that proved to exist).
     private def recrawled_guess?(depth : Int32, p : Url::Parts, key : String, link : RawLink) : Bool
       return false unless link.declared && !well_known?(link.source) && depth < @config.max_depth
       return false unless @guessed.delete(key) && (norm = bounded_url(p))
       @frontier << Task.new(TaskKind::Crawl, norm, depth + 1, link.source)
-      enqueue_dir(Url.dir_of(p), depth) if @config.bruteforce?
+      enqueue_dir_chain(p, depth) if @config.bruteforce?
       true
     end
 
@@ -2163,7 +2168,9 @@ module Gori::Discover
       links, doc_base = discovered_links(task, fetched, raw, body)
       # A guessed path is graded against the origin's baseline (`resolve_seed_finding`), which
       # is not known here yet — so its echo-excised form rides along in case that one echoes.
-      echo = well_known?(task.source) ? excised(raw, body, task.url) : nil
+      # Both halves of that gate need it: a well-known fetch, and an inferred literal
+      # (`declared: false`). A declared crawl is recorded on status and is not judged here.
+      echo = (well_known?(task.source) || !task.declared) ? excised(raw, body, task.url) : nil
       Outcome.new(task, fetched, links, nil, false, 0.0, capture_exchange(task.url, raw), 0, doc_base,
         echo: echo)
     end

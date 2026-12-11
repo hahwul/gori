@@ -998,6 +998,32 @@ describe Gori::Discover::Engine do
       end
     end
 
+    # The same overlap, one directory deeper. The link is first a literal inside a well-known
+    # document, so it is a guess and its directory is not swept; the seed then DECLARES it.
+    # That second sighting is the only thing that may seed a sweep — the profile 404s, so
+    # confirming the fetch cannot — and it owes the run every ancestor down to the seed, the
+    # same chain a link declared on first sight gets. The profile is fetched twice only when
+    # the guess really did land first.
+    it "sweeps ancestor directories of a declared link first met as a guess" do
+      cfg = D::Config.new(spider: true, bruteforce: true, max_depth: 3, concurrency: 4,
+        retries: 0, calibrate_probes: 2)
+      sent = [] of String
+      run_discover("http://t/", %w[admin], cfg) do |t|
+        sent << t
+        60.times { Fiber.yield } if t == "/"
+        case t
+        when "/"
+          html(%(<a href="/app/users/5/profile">p</a>))
+        when "/.well-known/openid-configuration"
+          make(200, %({"profile":"/app/users/5/profile"}), "application/json")
+        else
+          notfound
+        end
+      end
+      sent.count("/app/users/5/profile").should eq(2)
+      %w[/app/admin /app/users/admin /app/users/5/admin].each { |probe| sent.should contain(probe) }
+    end
+
     # A SPA catch-all answers every path with its shell, so a script literal's 200 proves
     # nothing: it is a guess, graded against the origin's soft-404 baseline like a well-known
     # path, and only a literal that passes earns its directory a sweep.
@@ -1021,6 +1047,30 @@ describe Gori::Discover::Engine do
       urls.should_not contain("http://t/old/route/gone")
       sent.count(&.starts_with?("/old/route/")).should eq(1)
       sent.count(&.starts_with?("/i18n/")).should eq(1)
+    end
+
+    # The same catch-all, except the shell QUOTES the path it was asked for. Calibration then
+    # records an echoing baseline and compares the excised page; an inferred literal graded on
+    # the uncut body carries the path's own tokens and clears that baseline. The real endpoint
+    # still has to come through — its body is not the shell.
+    it "excises an echoed path before grading an inferred script literal" do
+      cfg = D::Config.new(spider: true, bruteforce: true, max_depth: 3, concurrency: 2,
+        retries: 0, calibrate_probes: 3)
+      bundle = %(fetch("/api/users");const R={old:"/vendor/legacy/catalog/messages"};)
+      sent = [] of String
+      findings, _ = run_discover("http://t/", [] of String, cfg) do |t|
+        sent << t
+        case t
+        when "/static/app.js" then make(200, bundle, "application/javascript")
+        when "/api/users"     then make(200, %([{"id":1,"name":"ada"}]), "application/json")
+        else
+          html(%(<!doctype html><html><body><h1>Missing #{t}</h1><script src="/static/app.js"></script></body></html>))
+        end
+      end
+      urls = findings.map(&.url)
+      urls.should contain("http://t/api/users")
+      urls.should_not contain("http://t/vendor/legacy/catalog/messages")
+      sent.count(&.starts_with?("/vendor/legacy/catalog/")).should eq(1)
     end
   end
 
