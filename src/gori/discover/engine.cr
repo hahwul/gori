@@ -645,6 +645,9 @@ module Gori::Discover
     # loud enough to read.
     MAX_RECALIBRATIONS = 2
 
+    # The longest a rate-limited answer may hold the run (`Engine#limited_wait`).
+    MAX_BACKOFF = 30.seconds
+
     # Bogus probes per shape measurement — the fewest `Calibrate.build` calibrates on.
     SHAPE_PROBES = 2
 
@@ -791,6 +794,7 @@ module Gori::Discover
     @seed_state : DirState? = nil
     @pending_seed_fetches : Array(Outcome)
     @dispatch_seq : Int64 = 0_i64
+    @backoff_until : Time::Instant? = nil
 
     def initialize(seed_url : String, @words : Array(String), backend : Backend,
                    @config : Config, @scope : ScopePolicy = OpenScope.new)
@@ -1318,6 +1322,14 @@ module Gori::Discover
         # full of probes pointing at it. Swap the baseline in place — that is what the shared
         # `DirState` reference exists for — and resume. Queueing the wordlist a second time here
         # would double the directory's cost and re-probe everything already in `@seen`.
+        #
+        # Unless no bogus probe got an answer (every one limited, refused or dead): adopted, its
+        # empty status set would make every later probe a miss and silence the directory for
+        # good. Measure again, within the same budget a drift has.
+        if bl.statuses.empty?
+          remeasure(state)
+          return
+        end
         state.baseline = bl
         state.generation += 1
         state.drifted = false
@@ -1504,6 +1516,10 @@ module Gori::Discover
       @drift_suppressed += state.held.size + 1
       state.held.clear
       state.run = 0
+      remeasure(state)
+    end
+
+    private def remeasure(state : DirState) : Nil
       dir = state.baseline.dir
       if state.recalibrations < MAX_RECALIBRATIONS
         state.recalibrations += 1
@@ -2376,6 +2392,21 @@ module Gori::Discover
         # top of the operator's rate, and a Calibrate task used to pay one slot for the task
         # plus one per probe, undershooting the rate by a slot per directory.
         raw = paced_fetch(p, target, interval)
+        # A 429, or a 503 naming `Retry-After`, is the origin talking about the CLIENT, not the
+        # path: scored, it reported every word the limiter answered at confidence 1.0 and lost
+        # them. Wait as asked, run-wide, and re-send within `retries`; still limited after the
+        # last one, it is an error outcome like a dead socket.
+        if wait = limited_wait(raw)
+          limited = Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64,
+            "rate limited (HTTP #{raw.response.try(&.status)})")
+          if attempts < @config.retries
+            attempts += 1
+            failed = limited
+            back_off(wait)
+            next
+          end
+          raw = limited
+        end
         # A retry the budget or a stop refused sent nothing: book and answer the failure it was
         # retrying (see `Sequencer::Engine#send_with_retries`), not "the budget ran out".
         if (prior = failed) && benign_error?(raw.error)
@@ -2405,7 +2436,7 @@ module Gori::Discover
     private def paced_fetch(p : Url::Parts, target : String, interval : Time::Span?) : Repeater::Result
       # Past the run's own cap the send is refused anyway: answer before taking a budget slot.
       return @capped.fetch(p.scheme, p.host, p.port, target) if @capped.cap_reached?
-      return Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, STOPPED) unless pace(interval)
+      return Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, STOPPED) unless wait_backoff && pace(interval)
       if err = @scope.admit
         return Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, STOPPED) if stopped?
         # A spent project budget is permanent: booked once here, never retried (`benign_error?`).
@@ -2417,6 +2448,41 @@ module Gori::Discover
       @scope.refund(1) if @capped.cap_reached?
       # A target the wire seam refuses (`UNSAFE_URL`) never left gori either.
       @capped.fetch(p.scheme, p.host, p.port, target).tap { |r| @scope.refund(1) if r.error == Sender::UNSAFE_URL }
+    end
+
+    # How long a rate-limited answer asks the run to wait, or nil when `raw` is not one. Capped
+    # at MAX_BACKOFF: a `Retry-After` of an hour would otherwise park the whole run.
+    private def limited_wait(raw : Repeater::Result) : Time::Span?
+      return nil unless resp = raw.response
+      after = resp.headers.get?("retry-after")
+      return nil unless resp.status == 429 || (resp.status == 503 && after)
+      asked = after.try { |v| retry_after(v) }
+      asked ? {asked, MAX_BACKOFF}.min : @config.retry_pause
+    end
+
+    # `Retry-After` is delay-seconds or an HTTP-date (RFC 9110 §10.2.3).
+    private def retry_after(value : String) : Time::Span?
+      v = value.strip
+      if n = v.to_i?
+        return n >= 0 ? n.seconds : nil
+      end
+      HTTP.parse_time(v).try { |at| {at - Time.utc, Time::Span.zero}.max }
+    end
+
+    # Hold EVERY sender until the origin's wait is over, not just the one that was told: twenty
+    # workers each retrying on their own clock keep the limiter tripped.
+    private def back_off(wait : Time::Span) : Nil
+      till = Time.instant + wait
+      @backoff_until = {@backoff_until || till, till}.max
+    end
+
+    # Wait out a run-wide back-off, in `nap`'s stop-aware slices. False when the run stopped.
+    private def wait_backoff : Bool
+      while (till = @backoff_until) && (now = Time.instant) < till
+        nap(till - now)
+        return false if stopped?
+      end
+      true
     end
 
     # A keep-alive pool's stale re-send, asked as `paced_fetch` asks a fetch: the project

@@ -227,9 +227,10 @@ private def root_calibration_probes(targets : Array(String)) : Array(String)
   targets.select { |t| t.matches?(%r{\A/[^/]+\z}) && !WELL_KNOWN_PATHS.includes?(t) }
 end
 
-# A rate limiter that trips PARTWAY THROUGH a directory's sweep: an ordinary 404 origin for
-# the first `until_drift` sends, then one uniform 429 for everything. The shape a stale
-# baseline turns into 300 confidence-1.0 findings.
+# An origin that changes its mind PARTWAY THROUGH a directory's sweep: an ordinary 404 origin
+# for the first `until_drift` sends, then one uniform block answer for everything. The shape a
+# stale baseline turns into 300 confidence-1.0 findings. A 503 with no `Retry-After`, because a
+# 429 is retried and never scored (see "a rate-limited answer").
 private def limiter_route(until_drift : Int32) : Proc(String, R)
   sent = 0
   ->(t : String) do
@@ -237,7 +238,7 @@ private def limiter_route(until_drift : Int32) : Proc(String, R)
     if sent <= until_drift
       t == "/admin" ? html("REAL ADMIN PANEL") : notfound
     else
-      make(429, "<html>Too Many Requests. Slow down.</html>")
+      make(503, "<html>Service Unavailable. Slow down.</html>")
     end
   end
 end
@@ -919,7 +920,7 @@ describe Gori::Discover::Engine do
         retries: 0, confidence_floor: 0.4)
       words = (1..80).map { |i| "w#{i}" }
       findings, stats = run_discover("http://t/", words, cfg, &limiter_route(6))
-      limited = findings.select { |f| f.status == 429 }
+      limited = findings.select { |f| f.status == 503 }
       # The FIRST member of a uniform run is indistinguishable from a real finding at the
       # moment it arrives, so one gets through by design; every later one is held and then
       # dropped. Before the guard this was the whole rest of the wordlist, at confidence 1.0.
@@ -943,11 +944,11 @@ describe Gori::Discover::Engine do
           40.times { Fiber.yield } if n > 10
           notfound
         else
-          make(429, "<html>Too Many Requests. Slow down.</html>")
+          make(503, "<html>Service Unavailable. Slow down.</html>")
         end
       end
       findings, stats = run_discover("http://t/", words, cfg, &route)
-      findings.count { |f| f.status == 429 }.should be <= 1
+      findings.count { |f| f.status == 503 }.should be <= 1
       stats.drift_suppressed.should be > 0
     end
 
@@ -1709,6 +1710,98 @@ describe Gori::Discover::Engine do
         t == "/" ? html(%(<a href="/kept">k</a>)) : html("an ordinary page body here")
       end
       findings.map(&.url).should contain("http://t:8080/kept")
+    end
+  end
+
+  # A 429 (or a 503 naming `Retry-After`) is the origin talking about the CLIENT, not the
+  # path: retried after the wait it asks for, run-wide, and never scored as an answer.
+  describe "a rate-limited answer" do
+    it "waits and re-sends instead of scoring it, so the words it hit are not lost" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 2,
+        retries: 3, max_depth: 0, retry_pause: 1.millisecond)
+      sent = 0
+      backend = RouteBackend.new(->(t : String) do
+        sent += 1
+        if 8 <= sent <= 10
+          make_h(429, "Too Many Requests", [{"Retry-After", "0"}])
+        else
+          t == "/admin" || t == "/backup" ? html("<h1>real #{t}</h1>") : notfound
+        end
+      end)
+      engine = D::Engine.new("http://t/", %w[a b c admin d e backup f], backend, cfg)
+      findings = [] of D::Finding
+      errors = -1_i64
+      engine.run do |ev|
+        findings << ev.finding if ev.is_a?(D::FindingEvent)
+        errors = ev.progress.errors if ev.is_a?(D::DoneEvent)
+      end
+      findings.map(&.url).sort!.should eq(["http://t/admin", "http://t/backup"])
+      errors.should eq(0)
+    end
+
+    it "counts an answer still limited after the last retry as an error, never a finding" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 2,
+        retries: 1, max_depth: 0, retry_pause: 1.millisecond)
+      sent = 0
+      backend = RouteBackend.new(->(_t : String) do
+        sent += 1
+        sent <= 3 ? notfound : make(429, "Too Many Requests")
+      end)
+      engine = D::Engine.new("http://t/", %w[a b c], backend, cfg)
+      findings = [] of D::Finding
+      errors = 0_i64
+      engine.run do |ev|
+        findings << ev.finding if ev.is_a?(D::FindingEvent)
+        errors = ev.progress.errors if ev.is_a?(D::DoneEvent)
+      end
+      findings.should be_empty
+      errors.should eq(3)
+      engine.first_error.to_s.should contain("429")
+    end
+
+    it "ends a long Retry-After wait when the run is stopped" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 2,
+        retries: 3, max_depth: 0)
+      limited = Channel(Nil).new(1)
+      backend = RouteBackend.new(->(_t : String) do
+        select
+        when limited.send(nil)
+        else
+        end
+        make_h(429, "Too Many Requests", [{"Retry-After", "30"}])
+      end)
+      engine = D::Engine.new("http://t/", %w[a b c], backend, cfg)
+      spawn do
+        limited.receive
+        engine.stop
+      end
+      t0 = Time.instant
+      engine.run { }
+      (Time.instant - t0).should be < 3.seconds
+    end
+
+    # A re-calibration that got NO answer (every bogus probe limited) describes nothing: adopted,
+    # its empty status set made every later probe a miss, so the directory went silent for good.
+    it "does not adopt a re-calibration that got no answer, and measures again" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 1,
+        retries: 0, max_depth: 0, confidence_floor: 0.4)
+      words = (1..30).map { |i| "w#{i}" } + %w[real]
+      mode = :normal
+      sent = 0
+      recal_limited = 0
+      findings, _ = run_discover("http://t/", words, cfg) do |t|
+        sent += 1
+        mode = :blocked if mode == :normal && sent > 6
+        bogus = t.matches?(%r{\A/[0-9a-f]{16}\z})
+        if mode == :blocked && bogus
+          recal_limited += 1
+          mode = :recovered if recal_limited == 3
+          next make(429, "Too Many Requests")
+        end
+        next html("<h1>Request blocked</h1>") if mode == :blocked
+        t == "/real" ? html("<h1>the real page</h1>") : notfound
+      end
+      findings.map(&.url).should contain("http://t/real")
     end
   end
 
