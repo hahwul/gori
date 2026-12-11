@@ -5,6 +5,11 @@ module Gori::MCP
     def discover_timeout_plan_for_spec(h, ob : Gori::Outbound) : Gori::Discover::Plan
       build_discover_plan(h, ob)
     end
+
+    def discover_drain_for_spec(djob : DiscoverJob, events : Array(Gori::Discover::Event)) : Nil
+      @discover_jobs[djob.id] = djob
+      events.each { |ev| drain_discover_event(djob, ev, 0_i64) }
+    end
   end
 end
 
@@ -31,6 +36,35 @@ describe "MCP discover_start timeout_ms" do
       discover_plan_timeout(store, %(, "timeout_ms":0)).should be_nil
       discover_plan_timeout(store, %(, "timeout_ms":-5)).should be_nil
       discover_plan_timeout(store, "").should be_nil
+    end
+  end
+end
+
+# A finished job built by hand: the events a run would emit, drained through the job's own
+# handler, then read back through discover_status / discover_results. No origin, no engine run.
+private def drained_job(tools, id : String, events : Array(Gori::Discover::Event)) : Nil
+  engine = Gori::Discover::Engine.new("http://t/", [] of String,
+    Gori::Discover::Sender.new(verify: false), Gori::Discover::Config.new)
+  audit = Gori::MCP::Tools::JobAudit.new("http://t/", nil, 1, nil, 0_i64)
+  tools.discover_drain_for_spec(Gori::MCP::Tools::DiscoverJob.new(id, engine, audit, nil), events)
+end
+
+private def discover_done(errors = 0_i64, **stats) : Gori::Discover::DoneEvent
+  progress = Gori::Discover::Progress.new(100_i64, nil, 1, errors, 0, Gori::Discover::Phase.values.first)
+  Gori::Discover::DoneEvent.new(progress,
+    Gori::Discover::RunStats.new(100_i64, 1, 5, 0, 0, 0, 0, [0, 0, 0, 1], **stats), false)
+end
+
+private def discover_read(tools, tool : String, id : String) : JSON::Any
+  JSON.parse(tools.call(tool, JSON.parse(%({"job_id":#{id.to_json}}))).text)
+end
+
+describe "MCP discover_status — what the run chose not to cover" do
+  it "counts the id-shaped directories it did not sweep" do
+    with_store do |store|
+      tools = tools_for(store)
+      drained_job(tools, "d-tdirs", [discover_done(template_dirs_skipped: 3)] of Gori::Discover::Event)
+      discover_read(tools, "discover_status", "d-tdirs")["template_dirs_skipped"]?.should eq(3)
     end
   end
 end

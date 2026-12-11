@@ -132,3 +132,12 @@ describe "FuzzerView with an unreadable saved regex" do
     end
   end
 end
+
+describe "FuzzerView#build_engine on sets that produce no request" do
+  it "refuses the run with the specific sentence, from the shared plan check" do
+    view = FuzzerView.new
+    view.load_request("http://127.0.0.1:9", "GET /?x=§1§ HTTP/1.1\r\nHost: h\r\n\r\n", false, "")
+    view.apply_set(nil, Gori::Tui::SetSpec.from_source(Gori::Fuzz::NumberRange.new(5_i64, 1_i64)))
+    refusal(view).should eq("nothing to send: #{Gori::Fuzz::Plan::EMPTY_SETS}")
+  end
+end

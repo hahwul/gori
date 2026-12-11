@@ -377,11 +377,15 @@ module Gori::Tui
 
     # --- cross-surface entry: launch a run from a seed (called by the Runner after the
     #     config overlay confirms). Runs in the background; the caller may switch here. ---
-    def start_session(target : String, config : Discover::Config) : DiscoverRun
+    # nil when the run started, else why it could not. A refused run is not listed: the
+    # popup stays up with the target to fix, rather than leaving a dead row behind.
+    def start_session(target : String, config : Discover::Config) : String?
       run = DiscoverRun.new(target, config)
+      engine, err = build_engine(run)
+      return err || "can't start discovery" unless engine
       @view.add(run)
-      start_run(run)
-      run
+      launch_run(run, engine)
+      nil
     end
 
     def reveal_session(id : Int64, activate : Proc(Nil)) : Bool
@@ -565,6 +569,10 @@ module Gori::Tui
                " (stopped)"
              elsif ev.budget_exhausted
                " — budget exhausted, #{ev.progress.queued} queued unexplored (raise max requests to finish)"
+             elsif (refused = ev.stats.scope_refused) > 0
+               " — #{Gori.plural(refused, "candidate")} refused by scope mid-run, a partial sweep"
+             elsif note = ev.stats.seed_note
+               " — #{note}"
              else
                scope_note(run)
              end

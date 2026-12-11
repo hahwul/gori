@@ -89,3 +89,62 @@ describe "gori run discover — a flush the writer rolled back" do
     Gori::CLI::Run.discover_unsaved_note(1).should contain("1 captured exchange NOT saved")
   end
 end
+
+module Gori::CLI::Run
+  def self.discover_plan_error_for_spec(ex : Gori::Discover::PlanError) : String
+    discover_plan_error(ex)
+  end
+end
+
+private def discover_done_event(dedup = 0, template = 0, cluster = 0, template_dirs = 0) : Gori::Discover::DoneEvent
+  progress = Gori::Discover::Progress.new(10_i64, nil, 1, 0_i64, 0, Gori::Discover::Phase.values.first)
+  stats = Gori::Discover::RunStats.new(10_i64, 1, 5, dedup, template, cluster, 0, [0, 0, 0, 1],
+    template_dirs_skipped: template_dirs)
+  Gori::Discover::DoneEvent.new(progress, stats, false)
+end
+
+describe "gori run discover — what the operator is told" do
+  it "names the missing host rather than telling an http:// seed to use http://" do
+    ex = expect_raises(Gori::Discover::PlanError) do
+      Gori::Discover::Plan.build(Gori::Discover::PlanOptions.new("http://"), ungated_outbound)
+    end
+    msg = Gori::CLI::Run.discover_plan_error_for_spec(ex)
+    msg.should contain("could not parse a host")
+    msg.should_not contain("(use http:// or https://)")
+  end
+
+  it "says https:// was assumed when a scheme-less seed fails its TLS handshake" do
+    tls = "TLS handshake failed: 127.0.0.1:19501 — the port may not be TLS, or the origin refused"
+    plain = "http://127.0.0.1:19501/"
+    Gori::CLI::Run.discover_error_line(tls, plain).should contain("gori assumed https://")
+    Gori::CLI::Run.discover_error_line(tls, plain).should contain("run it as http://127.0.0.1:19501/")
+    Gori::CLI::Run.discover_error_line(tls, nil).should_not contain("assumed")
+    Gori::CLI::Run.discover_error_line("connect failed: 127.0.0.1:19599", plain).should_not contain("assumed")
+  end
+
+  it "names only the suppression counters that fired" do
+    quiet = Gori::CLI::Run.discover_done_line(discover_done_event)
+    quiet.should_not contain("dedup")
+    quiet.should_not contain("template")
+    quiet.should_not contain("cluster")
+    busy = Gori::CLI::Run.discover_done_line(discover_done_event(dedup: 2, template: 3, cluster: 4))
+    busy.should contain("dedup 2 · template 3 · cluster 4")
+  end
+
+  it "names the id-shaped directories it chose not to sweep" do
+    Gori::CLI::Run.discover_done_line(discover_done_event).should_not contain("not swept")
+    Gori::CLI::Run.discover_done_line(discover_done_event(template_dirs: 3))
+      .should contain("· 3 id-shaped dirs not swept (2 per template)")
+  end
+end
+
+describe "gori run discover — a --no-store crawl on a machine with no project" do
+  it "sees no project to default to in an empty home, and the one a home holds" do
+    with_wordlist_home do
+      Gori::CLI::Run.discover_project_absent?(nil).should be_true
+      Gori::CLI::Run.discover_project_absent?("named").should be_false
+      Gori::ProjectRegistry.new(Gori::Paths.projects_dir).create("demo")
+      Gori::CLI::Run.discover_project_absent?(nil).should be_false
+    end
+  end
+end

@@ -313,6 +313,19 @@ describe Gori::Fuzz::Plan do
       ex.reason.should eq(F::PlanError::Reason::NoPayloads)
     end
 
+    it "refuses sets that produce no request, but still stores such a tab" do
+      [F::InlineList.new([] of String), F::NumberRange.new(5_i64, 1_i64)].each do |empty|
+        sets = [empty.as(F::PayloadSource)]
+        ex = expect_raises(F::PlanError) do
+          F::Plan.build(F::PlanOptions.new(marked, target: "http://t.test", sources: sets), ungated_outbound)
+        end
+        ex.reason.should eq(F::PlanError::Reason::NoPayloads)
+        ex.detail.should eq(F::Plan::EMPTY_SETS)
+        prepared = F::PreparedSession.build(F::PlanOptions.new(marked, target: "http://t.test", sources: sets), ungated_outbound)
+        prepared.plan.total.should eq(0)
+      end
+    end
+
     it "checks positions, then the target, then the payloads" do
       # The order every surface's error text inherits: with all three wrong, the
       # template's missing positions is what gets reported.
@@ -839,5 +852,31 @@ describe "Fuzz::Plan.build — verbatim" do
       draft.should contain("X-A: 1\r\nX-B: 2")
       draft.should contain("e=$ENV.X ")
     end
+  end
+end
+
+describe "Gori::Fuzz::Plan — --param / params" do
+  req = "GET /api/v1/users?id=1&page=1 HTTP/1.1\r\nHost: 127.0.0.1:19501\r\n\r\n"
+  sets = [F::InlineList.new(["a"]).as(F::PayloadSource)]
+
+  it "sweeps only the named parameter's value" do
+    plan = F::Plan.build(F::PlanOptions.new(req, target: "http://127.0.0.1:19501", params: ["id"], sources: sets), ungated_outbound)
+    plan.template.position_count.should eq(1)
+    String.new(plan.generator.baseline_raw).should eq(req)
+  end
+
+  it "refuses a name in no field, naming it, and keeps it on a prepared tab" do
+    ex = expect_raises(F::PlanError) do
+      F::Plan.build(F::PlanOptions.new(req, target: "http://127.0.0.1:19501", params: ["id", "nope"], sources: sets), ungated_outbound)
+    end
+    ex.reason.should eq(F::PlanError::Reason::NoPositions)
+    ex.missing_params.should eq(["nope"])
+    saved = F::SessionOptions.capture(F::PlanOptions.new(req, params: ["id"]))
+    saved.apply(F::PlanOptions.new(req)).params.should eq(["id"])
+  end
+
+  it "names the framing a --mark token also lands on" do
+    plan = F::Plan.build(F::PlanOptions.new(req, target: "http://127.0.0.1:19501", marks: ["1"], sources: sets), ungated_outbound)
+    plan.mark_framing_hits["1"]?.should eq(["the HTTP version", "the Host header"])
   end
 end

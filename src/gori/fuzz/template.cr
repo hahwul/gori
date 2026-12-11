@@ -587,7 +587,9 @@ module Gori::Fuzz
 
     # Wrap every query / cookie / urlencoded-or-JSON body VALUE in `§…§`. A no-op if
     # the text already contains any marker (don't double-mark).
-    def self.auto_mark(text : String) : String
+    #
+    # `only` names the parameters to mark (`--param`, MCP `params`); nil marks every one.
+    def self.auto_mark(text : String, only : Set(String)? = nil) : String
       return text if text.includes?(MARKER)
       eol = eol_of(text)
       sep = eol + eol
@@ -600,15 +602,15 @@ module Gori::Fuzz
       end
       hlines = head.split(eol).map_with_index do |line, idx|
         if idx == 0
-          mark_query(line)
+          mark_query(line, only)
         elsif header?(line, "cookie")
-          mark_cookie(line)
+          mark_cookie(line, only)
         else
           line
         end
       end
       out = hlines.join(eol)
-      out = "#{out}#{sep}#{body && !body.empty? ? mark_body(head, body) : body}" if bidx
+      out = "#{out}#{sep}#{body && !body.empty? ? mark_body(head, body, only) : body}" if bidx
       out
     end
 
@@ -842,6 +844,12 @@ module Gori::Fuzz
       (colon = line.index(':')) && colon > 0 && line[0...colon].strip.downcase == name ? true : false
     end
 
+    # The Host header of a hand-authored request, cleaned for echoing in a refusal. Never a
+    # dial target: a header names no scheme, so a caller offers both rather than guess one.
+    def self.host_header(text : String) : String?
+      header_value(text.scrub, "host").try { |v| v.gsub(/[\x00-\x1f\x7f]/, "")[0, 80].presence }
+    end
+
     private def self.header_value(head : String, name : String) : String?
       head.each_line do |raw|
         line = raw.chomp
@@ -853,41 +861,47 @@ module Gori::Fuzz
     end
 
     # "GET /p?a=1&b=2 HTTP/1.1" → wrap the query values.
-    private def self.mark_query(line : String) : String
+    private def self.mark_query(line : String, only : Set(String)? = nil) : String
       parts = line.split(' ')
       return line unless parts.size >= 2
       target = parts[1]
       qidx = target.index('?')
       return line unless qidx
-      parts[1] = "#{target[0..qidx]}#{mark_pairs(target[(qidx + 1)..], '&')}"
+      parts[1] = "#{target[0..qidx]}#{mark_pairs(target[(qidx + 1)..], '&', only)}"
       parts.join(' ')
     end
 
     # "Cookie: a=1; b=2" → wrap each cookie value.
-    private def self.mark_cookie(line : String) : String
+    private def self.mark_cookie(line : String, only : Set(String)? = nil) : String
       colon = line.index(':')
       return line unless colon
-      "#{line[0..colon]}#{mark_pairs(line[(colon + 1)..], ';')}"
+      "#{line[0..colon]}#{mark_pairs(line[(colon + 1)..], ';', only)}"
     end
 
     # Wrap the value after `=` in each `sep`-separated pair (leading space preserved).
     # An EMPTY value (`a=`) is left unmarked: a bare `§§` parses as an escaped literal
     # § (injecting a stray byte and creating no position), so empty values can't be
     # auto-marked — wrap them by hand with an explicit default if you want to fuzz them.
-    private def self.mark_pairs(s : String, sep : Char) : String
+    private def self.mark_pairs(s : String, sep : Char, only : Set(String)? = nil) : String
       s.split(sep).map do |pair|
-        (eq = pair.index('=')) && eq + 1 < pair.size ? "#{pair[0..eq]}#{wrap(pair[(eq + 1)..])}" : pair
+        eq = pair.index('=')
+        next pair unless eq && eq + 1 < pair.size && wanted?(only, pair[0...eq].strip)
+        "#{pair[0..eq]}#{wrap(pair[(eq + 1)..])}"
       end.join(sep)
     end
 
+    private def self.wanted?(only : Set(String)?, name : String) : Bool
+      only.nil? || only.includes?(name)
+    end
+
     # Not private: `auto_mark_payload` marks a WebSocket frame, which has a body and no head.
-    protected def self.mark_body(head : String, body : String) : String
+    protected def self.mark_body(head : String, body : String, only : Set(String)? = nil) : String
       ct = (header_value(head, "content-type") || "").downcase
       trimmed = body.strip
       if urlencoded_body?(head, body)
-        mark_pairs(body, '&')
+        mark_pairs(body, '&', only)
       elsif ct.includes?("json") || trimmed.starts_with?('{') || trimmed.starts_with?('[')
-        mark_json(body)
+        mark_json(body, only)
       else
         body
       end
@@ -913,23 +927,43 @@ module Gori::Fuzz
     # `[^"\\]++` takes a run of plain bytes as ONE group iteration: one iteration per byte ran
     # PCRE2 out of JIT stack on a string literal of ~44 KB (a base64 avatar), and the
     # `Regex::Error` crashed `--auto`.
-    private def self.mark_json(body : String) : String
+    private def self.mark_json(body : String, only : Set(String)? = nil) : String
       out = body.gsub(/("(?:[^"\\]++|\\.)*"\s*:\s*")((?:[^"\\]++|\\.)*)(")/) do |m|
-        $2.empty? ? m : "#{$1}#{wrap($2)}#{$3}"
+        $2.empty? || !wanted?(only, json_key($1)) ? m : "#{$1}#{wrap($2)}#{$3}"
       end
       # The WHOLE RFC 8259 §6 number token is the position — sign, fraction and exponent. A
       # mantissa-only match turned `1e5` into `§1§e5`, so every payload went out with a
       # trailing `e5` (#1205). The lookahead refuses a token that runs on into something
       # that is not a number (`0x1F`, `1.2.3`): leaving it unmarked beats a partial position.
-      out = out.gsub(/("(?:[^"\\]++|\\.)*"\s*:\s*)(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![\w.+\-])/) { "#{$1}#{wrap($2)}" }
+      out = out.gsub(/("(?:[^"\\]++|\\.)*"\s*:\s*)(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![\w.+\-])/) do |m|
+        wanted?(only, json_key($1)) ? "#{$1}#{wrap($2)}" : m
+      end
       # Also mark boolean/null scalar values so `--auto` exercises flag-style fields
       # (e.g. "admin":true) as documented. (Array-element values are still unmarked.)
-      out.gsub(/("(?:[^"\\]++|\\.)*"\s*:\s*)(true|false|null)\b/) { "#{$1}#{wrap($2)}" }
+      out.gsub(/("(?:[^"\\]++|\\.)*"\s*:\s*)(true|false|null)\b/) do |m|
+        wanted?(only, json_key($1)) ? "#{$1}#{wrap($2)}" : m
+      end
     rescue ArgumentError | Regex::Error
       # An invalid-UTF-8 body (e.g. a repeater seeded from a captured non-UTF-8 JSON request), or
       # one still past the JIT stack limit, makes the PCRE gsub raise; leave it unmarked rather than crash the TUI auto-mark — and do NOT
       # scrub, because this template is re-sent and its bytes must stay exact (P7).
       body
+    end
+
+    # The key of a `"key" :` prefix matched above, without its quotes.
+    private def self.json_key(prefix : String) : String
+      prefix.match(/\A"((?:[^"\\]++|\\.)*)"/).try(&.[1]) || ""
+    end
+
+    # Where a literal `--mark` token also lands on the request's framing: the request line's
+    # HTTP version and the Host header, the two places a value sweep corrupts the request.
+    def self.framing_hits(text : String, token : String) : Array(String)
+      hits = [] of String
+      return hits if token.empty?
+      line = text.each_line.first? || ""
+      hits << "the HTTP version" if line.split(' ').last?.try(&.includes?(token)) && line.count(' ') >= 2
+      hits << "the Host header" if header_value(text, "host").try(&.includes?(token))
+      hits
     end
 
     private def self.word_char?(c : Char) : Bool

@@ -275,6 +275,13 @@ module Gori::CLI::Run
 end
 
 describe "gori run repeater h2 — --fields parsing" do
+  it "accepts a document BOM and preserves text inside its fields" do
+    text = "\uFEFF" + %([[":method","GET"],["accept","\\uFEFFtext"]])
+    fields, body = Gori::CLI::Run.parse_h2_fields_file_for_spec(text)
+    fields.should eq([{":method", "GET"}, {"accept", "\uFEFFtext"}])
+    body.should be_nil
+  end
+
   it "accepts a bare [[name,value],…] array (no body)" do
     fields, body = Gori::CLI::Run.parse_h2_fields_file_for_spec(
       %([[":method","GET"],[":method","POST"],[":scheme","http"],["X-Up","  lead"]]))

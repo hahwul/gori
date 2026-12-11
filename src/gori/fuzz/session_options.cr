@@ -10,6 +10,7 @@ module Gori::Fuzz
 
     property? auto_mark : Bool = false
     property marks : Array(String) = [] of String
+    property params : Array(String) = [] of String
     property? auto_encode : Bool = true
     property? verbatim : Bool = false
     property? verify : Bool = true
@@ -31,6 +32,7 @@ module Gori::Fuzz
       new.tap do |saved|
         saved.auto_mark = options.auto_mark?
         saved.marks = options.marks
+        saved.params = options.params
         saved.auto_encode = options.auto_encode?
         saved.verbatim = options.verbatim?
         saved.verify = options.verify?
@@ -57,12 +59,12 @@ module Gori::Fuzz
                 else
                   String.new(Env.expand_wire(text, splice: Template.literal_splice(text)))
                 end
-      marked = Plan.mark_text(request, @auto_mark, @marks)[0]
+      marked = Plan.mark_text(request, @auto_mark, @marks, params: @params)[0]
       count = Template.parse(marked, http2).position_count
       @messages.try(&.each do |message|
         frame = String.new(Base64.decode(message.payload))
         frame = Env.expand(frame, splice: Template.literal_splice(frame)) unless message.evidence? || @verbatim || message.opcode != Proxy::WS::OP_TEXT.to_i
-        count += Template.parse(Plan.mark_text(frame, @auto_mark, @marks, message.opcode)[0]).position_count
+        count += Template.parse(Plan.mark_text(frame, @auto_mark, @marks, message.opcode, @params)[0]).position_count
       end)
       count
     rescue
@@ -75,6 +77,7 @@ module Gori::Fuzz
       parts << "#{@processors.size} processors" unless @processors.empty?
       parts << "auto positions" if @auto_mark
       parts << "#{@marks.size} mark tokens" unless @marks.empty?
+      parts << "params #{@params.join(", ")}" unless @params.empty?
       parts << "verbatim" if @verbatim
       parts.empty? ? "Additional options" : parts.join(" · ")
     end
@@ -82,6 +85,7 @@ module Gori::Fuzz
     def apply(options : PlanOptions) : PlanOptions
       options.auto_mark = @auto_mark
       options.marks = @marks
+      options.params = @params
       options.auto_encode = @auto_encode
       options.verbatim = @verbatim
       options.env_vars = nil if @verbatim

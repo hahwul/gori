@@ -931,8 +931,7 @@ module Gori
           if frame.frame_type == Frame::Type::Data && frame.stream_id == flow.id
             flow.stashed += frame.payload.size
             if flow.stashed <= MAX_BODY
-              window_update(io, 0_u32, frame.payload.size)
-              window_update(io, flow.id, frame.payload.size) unless frame.end_stream?
+              credit(io, frame.end_stream? ? nil : flow.id, frame.payload.size)
             end
           end
         else
@@ -1365,11 +1364,10 @@ module Gori
               # END_STREAM set, i.e. NOTHING credited, so the 65535-byte default runs out after
               # a hundred-odd requests and the origin simply stops sending — no error, no
               # GOAWAY, just a run that hangs partway through.
-              window_update(io, 0_u32, consumed)
               # The STREAM window is not, once the stream is done: it is closed, it will never
               # carry another byte, and §6.9's own advice is that a WINDOW_UPDATE arriving for
               # a closed stream is at best ignored.
-              window_update(io, flow.id, consumed) unless done
+              credit(io, done ? nil : flow.id, consumed)
             end
           when Frame::Type::WindowUpdate
             # CREDITED, not discarded. The old `else` arm below said "ignored for a one-shot"
@@ -1673,14 +1671,37 @@ module Gori
       # PUBLIC for `H2WsStream` — see `SendFlow` (`H2WsStream` replenishes the receive window with it).
       def self.window_update(io : IO, stream_id : UInt32, increment : Int32) : Nil
         return if increment <= 0
-        payload = Bytes.new(4)
-        IO::ByteFormat::BigEndian.encode(increment.to_u32, payload)
-        io.write(Frame::Header.new(Frame::Type::WindowUpdate.value, 0_u8, stream_id, payload).to_bytes)
+        io.write(window_update_frame(stream_id, increment))
         io.flush
       rescue
         # The origin may have already closed (e.g. a truncated response) — crediting a
         # window we no longer need is moot; the next Frame.read sees the EOF and ends
         # the loop. Don't let a dead-socket write fail an otherwise-usable response.
+      end
+
+      # One DATA frame's credit: the connection's, then the stream's unless `stream_id` is nil,
+      # in ONE write. As two writes they were two syscalls (two TLS records) per DATA frame,
+      # 20.7% of the main thread on a 256 KB h2c sweep. Same frames, same order.
+      private def self.credit(io : IO, stream_id : UInt32?, increment : Int32) : Nil
+        return if increment <= 0
+        frames = window_update_frame(0_u32, increment)
+        if stream_id
+          one = frames.size
+          frames = Bytes.new(one * 2).tap do |both|
+            frames.copy_to(both)
+            window_update_frame(stream_id, increment).copy_to(both + one)
+          end
+        end
+        io.write(frames)
+        io.flush
+      rescue
+        # As in `window_update`: a dead socket is the next read's news, not this response's.
+      end
+
+      private def self.window_update_frame(stream_id : UInt32, increment : Int32) : Bytes
+        payload = Bytes.new(4)
+        IO::ByteFormat::BigEndian.encode(increment.to_u32, payload)
+        Frame::Header.new(Frame::Type::WindowUpdate.value, 0_u8, stream_id, payload).to_bytes
       end
 
       # The h1-form head text an operator typed, as the h2 fields that go on the wire.

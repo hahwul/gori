@@ -597,6 +597,7 @@ module Gori::Tui
       last_spin = Time.instant            # advances the background-job spinner frame
       last_clock = clock_minute           # status-row wall clock; re-render only when the minute rolls over
       last_hold_tick = Time.instant       # advances the Intercept queue's waiting-age column
+      fed = false                         # a job's events arrived last tick: poll BUSY_POLL_MS
       last_ui_ident = nil.as(UiIdentity?) # last-written ui-state identity (see UI_STATE_THROTTLE)
       last_ui_write = Time.instant
       last_pub_rev = -1                                                     # #123: last interceptor revision mirrored to the store (-1 = publish on first tick)
@@ -623,7 +624,7 @@ module Gori::Tui
           # poll and reload from scratch.
           phase = :input # which half of the tick a raise came from — see `absorb_tick_error`
           begin
-            ev = @term.poll_event(50)
+            ev = @term.poll_event(Runner.poll_timeout_ms(fed))
             dirty = false
             if ev
               # Was she on screen BEFORE this input? A held reply is released only by input
@@ -685,13 +686,15 @@ module Gori::Tui
               open_overlay(TimingReportOverlay.new(rpt[0], rpt[1]))
               dirty = true
             end
-            dirty = true if fuzzer_controller.drain_events
-            dirty = true if miner_controller.drain_events
-            dirty = true if oast_controller.drain_events
-            dirty = true if sequencer_controller.drain_events
-            dirty = true if discover_controller.drain_events
-            dirty = true if authorize_controller.drain_events
-            dirty = true if cookie_controller.drain_events
+            fed = false
+            fed = true if fuzzer_controller.drain_events
+            fed = true if miner_controller.drain_events
+            fed = true if oast_controller.drain_events
+            fed = true if sequencer_controller.drain_events
+            fed = true if discover_controller.drain_events
+            fed = true if authorize_controller.drain_events
+            fed = true if cookie_controller.drain_events
+            dirty ||= fed
             dirty = true if drain_retest_run
             # A finished gRPC reflection fetch (#827): applied on THIS fiber because
             # `Schemas.adopt` writes to the store, which the send fiber must never wait on.
@@ -1017,6 +1020,17 @@ module Gori::Tui
 
     # How fast the bottom-bar background-job spinner advances (only while a job runs).
     SPINNER_INTERVAL = 120.milliseconds
+
+    # How long a tick waits for input. A job's events are drained once per tick, so the 50 ms
+    # idle wait capped a TUI Fuzzer at ~2.3k results/s against a target the CLI swept at ~48k
+    # (~12k at 5 ms; 2 ms bought ~10% more for more wakeups). Only after a tick that drained a
+    # job event: a live but quiet job (an OAST listener, a slow origin) keeps the idle wait.
+    IDLE_POLL_MS = 50
+    BUSY_POLL_MS =  5
+
+    def self.poll_timeout_ms(fed : Bool) : Int32
+      fed ? BUSY_POLL_MS : IDLE_POLL_MS
+    end
 
     # How often the Intercept queue's waiting-age column repaints while the tab is up and
     # something is held. One second because the column's own unit is seconds — a slower tick
@@ -6228,8 +6242,11 @@ module Gori::Tui
         @toast = "enable spider or bruteforce"
         return false
       end
+      if err = discover_controller.start_session(ov.selected_target, ov.build_config)
+        @toast = err # a typo'd URL keeps the popup up, with what it typed
+        return false
+      end
       status("discover prefs applied — could not save to #{Settings.path}", :error) unless ov.save_prefs
-      discover_controller.start_session(ov.selected_target, ov.build_config)
       switch_tab(:target)
       target_controller.select_discover
       @focus = :body

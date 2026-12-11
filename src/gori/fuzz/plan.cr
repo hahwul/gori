@@ -51,8 +51,12 @@ module Gori::Fuzz
 
     getter reason : Reason
     getter detail : String?
+    # `NoPositions` because a `--param` / `params` name is in no query, cookie or body field:
+    # those names, so each surface can say so in its own flag's words.
+    getter missing_params : Array(String)?
 
-    def initialize(@reason : Reason, message : String, @detail : String? = nil)
+    def initialize(@reason : Reason, message : String, @detail : String? = nil,
+                   @missing_params : Array(String)? = nil)
       super(message)
     end
   end
@@ -154,6 +158,9 @@ module Gori::Fuzz
     property? auto_mark : Bool
     # Literal tokens to wrap in §…§ (`--mark`, MCP `marks`). Applied after `auto_mark`.
     property marks : Array(String)
+    # Parameter names whose values to mark (`--param`, MCP `params`): `auto_mark` narrowed to
+    # these query / cookie / body fields. Empty = no narrowing.
+    property params : Array(String)
     # The effective protocol: the caller has already folded "forced" and "the seeding flow
     # used h2" together, because only the surface knows about its own --http2 flag.
     property? http2 : Bool
@@ -244,6 +251,7 @@ module Gori::Fuzz
                    @target : String? = nil,
                    @auto_mark : Bool = false,
                    @marks : Array(String) = [] of String,
+                   @params : Array(String) = [] of String,
                    @http2 : Bool = false,
                    @sources : Array(PayloadSource) = [] of PayloadSource,
                    @processors : Array(Processor) = [] of Processor,
@@ -274,6 +282,7 @@ module Gori::Fuzz
       copy.config = config.snapshot
       copy.matcher = matcher.snapshot
       copy.marks = marks.dup
+      copy.params = params.dup
       copy.sources = sources.dup
       copy.processors = processors.dup
       copy.grpc_fields = grpc_fields.dup
@@ -341,6 +350,17 @@ module Gori::Fuzz
     # The marks that do not occur in the request at all: `{token, 0}` minus `shadowed_marks`.
     def missing_marks : Array(String)
       mark_matches.compact_map { |(tok, n)| tok if n.zero? && !shadowed_marks.includes?(tok) }
+    end
+
+    # The marks that also land on the request's framing (its HTTP version, its Host header),
+    # and where: a value sweep there corrupts the request rather than testing a parameter.
+    def mark_framing_hits : Hash(String, Array(String))
+      base = String.new(generator.baseline_raw)
+      mark_matches.each_with_object({} of String => Array(String)) do |(tok, n), hits|
+        next if n.zero?
+        where = Template.framing_hits(base, tok)
+        hits[tok] = where unless where.empty?
+      end
     end
 
     # How many payload sets this run was given but will never draw from — the count, not the
@@ -561,10 +581,14 @@ module Gori::Fuzz
         end
       end)
 
-      text, mark_matches, shadowed_marks = mark_text(text, options.auto_mark?, options.marks)
+      unless (missing_params = Plan.missing_params(text, options.params)).empty?
+        raise PlanError.new(PlanError::Reason::NoPositions, "no such parameter",
+          missing_params.map(&.inspect).join(", "), missing_params)
+      end
+      text, mark_matches, shadowed_marks = mark_text(text, options.auto_mark?, options.marks, params: options.params)
       if (sources = options.ws_messages) && (texts = ws_texts)
         texts.each_with_index do |frame, i|
-          marked, matches, shadowed = mark_text(frame, options.auto_mark?, options.marks, sources[i].opcode)
+          marked, matches, shadowed = mark_text(frame, options.auto_mark?, options.marks, sources[i].opcode, options.params)
           texts[i] = marked
           matches.each_with_index { |(_, count), k| mark_matches[k] = {mark_matches[k][0], mark_matches[k][1] + count} }
           shadowed_marks.concat(shadowed)
@@ -624,7 +648,7 @@ module Gori::Fuzz
       # payload), and a `--mark` or `--auto` that made no position.
       repeat = marked.position_count == 0 && !race_count && !options.sources.empty? &&
                options.sources.all?(NullPayloads) && options.processors.empty? &&
-               mark_matches.empty? && !options.auto_mark?
+               mark_matches.empty? && !options.auto_mark? && options.params.empty?
       if marked.position_count == 0 && !race_count && !repeat
         missing = mark_matches.compact_map { |(tok, n)| tok.inspect if n.zero? && !shadowed_marks.includes?(tok) }
         raise PlanError.new(PlanError::Reason::NoPositions, "the template has no §…§ positions", missing.join(", ").presence)
@@ -734,6 +758,12 @@ module Gori::Fuzz
         # be able to say which handshake produced its results.
         tls_preset: tls_preset, sse: config.sse)
       engine = Engine.new(generator, matcher, sender, config, request_macro)
+      # A run that can send nothing (an empty file, a From-above-To range, a `payload_from`
+      # that matched nothing) is refused like one with no set. Not on a validation-only build
+      # (`PreparedSession`): a stored tab sends nothing, so a zero there is not a refusal.
+      if options.run_hooks? && known_zero_total?(engine)
+        raise PlanError.new(PlanError::Reason::NoPayloads, "no requests to send", EMPTY_SETS)
+      end
       outbound.halt = ->engine.stopped?
       new(engine: engine, generator: generator,
         matcher: matcher, config: config, origin: origin, template: template,
@@ -747,6 +777,16 @@ module Gori::Fuzz
         ws_script: ws_script, ws_ignored_knobs: ws_ignored, grpc_fields: grpc_fields,
         tls_preset: sender.tls_preset, payload_reports: payload_reports,
         request_macro: request_macro)
+    end
+
+    # The `NoPayloads` detail for sets that exist but yield no request.
+    EMPTY_SETS = "the payload sets produce 0 requests"
+
+    # nil is "unknown", never zero; an unreadable set is the surface's own total pre-flight to report.
+    private def self.known_zero_total?(engine : Engine) : Bool
+      engine.total == 0
+    rescue
+      false
     end
 
     # See `Plan#reused_set_note`. 1-based, as the operator counts positions and sets.
@@ -1196,9 +1236,10 @@ module Gori::Fuzz
     # Returns `text` ITSELF when the token does not occur, so the common case is
     # byte-identical and allocation-free.
     # The same byte-oriented marking for a run and the tab's no-I/O position preview.
-    def self.mark_text(text : String, auto_mark : Bool, marks : Array(String), opcode : Int32? = nil)
-      if auto_mark
-        text = opcode ? Template.auto_mark_payload(text, opcode) : Template.auto_mark(text)
+    def self.mark_text(text : String, auto_mark : Bool, marks : Array(String), opcode : Int32? = nil,
+                       params : Array(String) = [] of String)
+      if auto_mark || !params.empty?
+        text = opcode ? Template.auto_mark_payload(text, opcode) : Template.auto_mark(text, params.empty? ? nil : params.to_set)
       end
       shadowed = [] of String
       matches = marks.uniq.map do |token|
@@ -1208,6 +1249,15 @@ module Gori::Fuzz
         {token, count}
       end
       {text, matches, shadowed}
+    end
+
+    # The `--param` names in no query, cookie or body field of `text`, so each marks nothing.
+    # Not judged on a template that already carries `§…§`: auto-marking leaves that one alone.
+    def self.missing_params(text : String, params : Array(String)) : Array(String)
+      return [] of String if params.empty? || text.includes?(Template::MARKER)
+      params.uniq.reject do |name|
+        Template.parse(Template.auto_mark(text, Set{name})).position_count > 0
+      end
     end
 
     private def self.wrap_token(text : String, token : String) : {String, Int32, Bool}

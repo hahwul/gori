@@ -1120,6 +1120,10 @@ Net, on the five-variant origin: 320 findings with 310 false positives became 12
 single unavoidable one — while `/soft/admin`, which no configuration could previously surface,
 is now found.
 
+The echo conjunction and the "single unavoidable one" were both revised on 2026-12-11 (see
+that entry): the echo is now cut out of the body, and one leaked row per drift holds only with
+the dispatch-order rule added there.
+
 ### 2026-08-16: a race is a count on the plan, not a fifth attack Mode
 
 Refines: [P0](#p0). PR #705.
@@ -6723,3 +6727,96 @@ and the origins behind them. The refinements, each judgement only (P7 still forw
   (`Scope#blind_relay_allowed?`).
 - **Bypass entries carry a port** (443 unless named), refuse shared suffixes, dial without host
   overrides, and do not survive a project import.
+
+### 2026-12-11: a soft-404 baseline is per shape, an echo is cut out, and `--ac` is not ffuf's `-ac`
+
+Refines: [P4](#p4), the 2026-08-09 soft-404 entry and the 2026-09-24 "a fuzz run can end itself"
+entry.
+
+A round of measurement against local origins that each serve one hostile shape (the numbers are
+found / false positives before the change). The refinements, each a judgement about a response
+and never about the bytes sent (P7 is untouched):
+
+- **A baseline belongs to a URL shape.** Calibration sent only plain 16-hex names, so a dotfile,
+  an extension or a sub-path word was judged against an answer its shape never gets: an nginx
+  dotfile deny reported 70 of 71, a `.php` front controller 29 of 31, and merging the
+  `--extensions` probes into the one baseline hid both real pages. `Calibrate.shape` keys a word
+  by its directory prefix, leading dot and extension. The plain shape is measured eagerly as
+  before; any other shape is measured with 2 probes on its first hit, at most one measurement in
+  flight per directory and shape, and cleared with the baseline's generation. The well-known
+  fetches use the same lookup. A 404/410 status backstop was considered and declined: the shape
+  baselines already cover those cases and it would drop a real signal.
+- **An echo is excised, not tolerated.** The 2026-08-09 conjunction (`fp_novel && length_div`
+  on an echoing baseline) assumed an echo changes content but not length. A page that quotes the
+  path twice makes its length a function of the word: 141 of 315 built-in words were reported
+  at depth 0 and an uncapped run passed 404,148 findings. `Engine#excised` now removes the
+  request path (as sent, percent-decoded, HTML-escaped, and a bare last segment of 4+ bytes, cut
+  only at a path boundary) before the body is measured, calibration included, and `WildcardOk`
+  judges content alone.
+- **A noisy 2xx soft-404 is judged on status.** All-2xx misses that are neither cohesive nor
+  tight in length are `Uncalibratable`; non-cohesive misses with tight lengths stay `Normal`,
+  because a fixed shell around a per-request token is the common case and length still
+  separates there. For the same reason Discover's `Fingerprint.simhash` skips a 12+ character
+  token carrying a digit. That wider rule is Discover's only: `Authorize::Verdict` and the
+  active probe rules pass `skip_mixed_tokens: false`, since two identities whose bodies differ
+  only in such a token must not read as the same content.
+- **A limiter's answer is retried, and a drift is judged in dispatch order.** The 2026-08-09
+  entry declined "429/503 are not evidence" as the whole answer to drift, and that stands. What
+  is new is retry semantics for the one status that announces itself as transient: a 429, or a
+  503 carrying `Retry-After`, waits one run-wide back-off (at most 30 s, stop-aware) and is
+  retried; still limited after the last retry it is an error, never a score, and a
+  re-calibration that got no answer is not adopted. Fuzz, miner and sequencer are untouched,
+  since there a 429 is a row the operator reads. The drift run now ignores a miss dispatched
+  before the run's first member (stale in-flight answers said nothing about recovery, and
+  leaked 7 to 14 rows where one was claimed), and a run also extends on same status plus a
+  length band, so a block page with a rotating id still counts as uniform.
+- **A guess stays a guess until the origin confirms it.** An inferred script literal is graded
+  against the baseline like a well-known guess and buys a wordlist sweep only once recorded (a
+  SPA catch-all: 4144 requests and 17 false findings became 971 and 0). A declared link first
+  met as a guess is re-crawled once with its declared source, so the guess's verdict cannot
+  hide it.
+- **Requests go where a directory could be.** At most two directories per folded template
+  (`/users/<n>/`) are swept, counted in `RunStats#template_dirs_skipped`; a 2xx hit recurses
+  only when its Content-Type is absent, HTML-like, JSON or XML; the directories between the
+  seed's and a declared link's are swept, never above the seed's own. A probe's fingerprint is
+  computed only when the verdict or a hit's confidence reads it, and a directory's calibration
+  probes are individual tasks sent in parallel, never above `concurrency`. A calibration cut
+  short by a stop or the cap builds no baseline ("no baseline, no claim"). Discover asks for
+  `gzip, deflate` only, the codings every build inflates.
+- **`--ac` is not ffuf's `-ac`.** ffuf turns calibration into filters, which also drop explicit
+  matches. gori lets a sample veto a row only when the sample itself met the run's match
+  dimensions, so a `--mt` row slower than every sample, or a `--mr`/`--mh`/`--mg` hit no sample
+  carried, is kept; with no matcher set nothing changes. Samples take the sweep's shape: sniper
+  keeps one set per position (6 samples each up to 4 positions, then 3), battering-ram one
+  shared nonce, all through the sweep's own `emit` so processors, encoding and Content-Length
+  apply. A row the raw comparison keeps is compared once more with its payload, and each
+  sample's nonce, counted as one byte (`Shape.masked_metrics`, the shape key's own needles); it
+  is noise if either comparison says so. The raw comparison stays because a server's
+  percent-encoding can differ from gori's needle.
+- **A run that cannot answer says so.** Refining 2026-09-24: a fuzz run also ends itself when
+  its first `max(concurrency, 10)` results are all transport failures and nothing has ever
+  answered; never on an HTTP status, never in a race. A known-zero request total is refused in
+  `Fuzz::Plan.build` with the existing `NoPayloads` (a validation-only build is exempt, so a
+  prepared tab stays data), and a payload the request cap stopped unsent makes no row.
+  `--param` / `params` is a new knob, kept because value matching (`--mark`) cannot name one
+  parameter without also hitting the request line's version and the `Host` header. Discover
+  reports a scope-cut crawl as partial and a non-2xx seed on every surface, and `^R` with no run
+  selected takes a typed URL: starting only from a Sitemap host or a History flow was where the
+  rollout had stopped, not a decision.
+- **The Runner polls fast only after a tick that drained a job event** (5 ms, else 50 ms). The
+  50 ms idle poll capped a TUI Fuzzer near 2,300 results/s; keying the short wait on "a job is
+  running" instead tripled the idle CPU of a live but quiet job.
+
+Known gaps, each measured and left open:
+
+- A block page whose incident id is shorter than 12 characters can still flood a directory
+  calibrated after the block begins (about 1 run in 3 on the test origin).
+- In an `Uncalibratable` directory a real 200 page is found by the crawl only.
+- An origin that redirects every extension-less path to `path/` hides its real directories.
+- `--ac` keeps about 5% of rows on a page whose length jitters by 1 to 3 bytes, because the band
+  is never wider than the jitter the samples showed. Widening it trades a small-difference
+  false negative and needs its own decision.
+- A payload shorter than `MIN_NEEDLE` is never masked, so each short probe (`'`, `"`) on an
+  echoing page is its own shape cluster.
+- A saved fuzz run's cluster pass still walks every row's BLOB overflow chain to read `shape`;
+  either fix needs a table walk the #1345 entry forbids on the open path.

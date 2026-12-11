@@ -426,9 +426,27 @@ module Gori::Discover
   private enum TaskKind
     Crawl     # GET a page, extract links
     Fetch     # GET robots.txt / sitemap.xml, extract seeds
-    Calibrate # build a DirBaseline for a directory (K bogus probes)
+    Calibrate # build a DirBaseline for a directory — expanded on the orchestrator into CalProbes
+    CalProbe  # one bogus probe of a Calibrate task, collected by its `Calibration`
     Probe     # brute-force one wordlist entry against a calibrated dir
     Sweep     # a calibrated dir's waiting probes — expanded on the orchestrator, never dispatched
+  end
+
+  # One Calibrate task's bogus probes, in flight as separate CalProbe tasks so the pool sends
+  # them in parallel: a directory's probes cannot be queued until its baseline lands, and
+  # sending the K probes one after another on one worker left the rest of the pool idle for K
+  # round trips per directory (bench/discover_conc_diag.cr). Shared BY REFERENCE with its
+  # CalProbes and written only on the orchestrator, like `DirState`.
+  private class Calibration
+    getter task : Task
+    getter probes : Array(Calibrate::Fetched?)
+    property pending : Int32
+    property? echoes : Bool = false
+
+    def initialize(@task : Task, n : Int32)
+      @probes = Array(Calibrate::Fetched?).new(n, nil)
+      @pending = n
+    end
   end
 
   # A directory's live brute-force state, shared BY REFERENCE with every Probe task that
@@ -456,12 +474,22 @@ module Gori::Discover
     property run : Int32 = 0
     property run_fp : UInt64 = 0_u64
     property run_status : Int32? = nil
+    property run_length : Int64 = 0_i64
+    # The dispatch `seq` of the run's first member. Only a miss dispatched AFTER it says the
+    # origin is discriminating again: one sent before it was answered before the change.
+    property run_seq : Int64 = 0_i64
     # Findings held back because they are the second and later members of such a run — kept
     # until it either BREAKS (they were real divergence after all, and are emitted) or reaches
     # `Engine::DRIFT_RUN` (they were the origin's new uniform answer, and are dropped).
     getter held : Array(ProbeHit) = [] of ProbeHit
     property? drifted : Bool = false
     property recalibrations : Int32 = 0
+    # Per-shape baselines (`Calibrate.shape`), measured on a shape's first hit, and the hits
+    # waiting on a measurement still in flight — a key present here IS the in-flight marker, so
+    # one shape is measured once however many of its hits arrive together. Both are cleared by
+    # a re-calibration, which makes every one of them stale.
+    getter shapes = {} of {String, String} => Calibrate::DirBaseline
+    getter parked = {} of {String, String} => Array(Outcome)
 
     def initialize(@baseline : Calibrate::DirBaseline)
     end
@@ -531,7 +559,18 @@ module Gori::Discover
     # can't expand the brute-force wordlist onto a directory outside the run's own scope.
     seed_only : Bool = false,
     # A Sweep task's waiting probes. Nil for every other kind.
-    sweep : Sweep? = nil
+    sweep : Sweep? = nil,
+    # A Calibrate task measuring ONE shape of `state`'s directory, and the generation it was
+    # queued under. Nil for the plain calibration.
+    shape : {String, String}? = nil,
+    gen : Int32 = 0,
+    # False for a Crawl of a link the endpoint pass only INFERRED (`RawLink#declared`).
+    declared : Bool = true,
+    # Dispatch order, stamped as the task leaves the frontier (`Engine#orchestrate`).
+    seq : Int64 = 0_i64,
+    # A CalProbe's collector and its index there (probe order is the baseline's order).
+    cal : Calibration? = nil,
+    slot : Int32 = 0
 
   # `declared` — did the response NAME this as a link (an attribute, a `<meta refresh>`, a
   # robots.txt value, a sitemap `<loc>`), or did the endpoint pass infer it from a quoted string
@@ -556,7 +595,15 @@ module Gori::Discover
     # The `<base href>` the fetched document declared, verbatim. Only an html-like body can
     # carry one; `expand_links` resolves it against the page URL before using it as the base
     # for that page's own links (`Extract.base_href`).
-    doc_base : String? = nil
+    doc_base : String? = nil,
+    # Set on a hit judged against the PLAIN baseline only because its own shape has not been
+    # measured yet; the orchestrator holds it until that measurement lands.
+    shape : {String, String}? = nil,
+    # `fetched` distilled from the body with every echo of the requested path excised
+    # (`Engine#excised`) — what a baseline that `echoes` judges. Nil when nothing was echoed.
+    echo : Calibrate::Fetched? = nil,
+    # A CalProbe whose body quoted its own bogus name back (`Engine#calibration_probe`).
+    echoed : Bool = false
 
   # The spider + brute-force engine. Single-threaded fiber scheduler (no -Dpreview_mt), so
   # the ORCHESTRATOR fiber owns all bookkeeping state (frontier/seen/templates/dirs/clusters)
@@ -620,6 +667,16 @@ module Gori::Discover
     # producing findings entirely and says so in `RunStats#drift_suppressed`: fail safe, and
     # loud enough to read.
     MAX_RECALIBRATIONS = 2
+
+    # The longest a rate-limited answer may hold the run (`Engine#limited_wait`).
+    MAX_BACKOFF = 30.seconds
+
+    # Bogus probes per shape measurement — the fewest `Calibrate.build` calibrates on.
+    SHAPE_PROBES = 2
+
+    # Directories swept per folded directory template (`Engine#dir_template_admits?`). Two,
+    # not one, so an id whose subtree differs from the first one's still has a second look.
+    DIR_TEMPLATE_CAP = 2
 
     # The documents fetched ONCE at the origin to seed the crawl, in the order they are
     # queued. Every one is a GUESS at a registered path whose BODY names further endpoints —
@@ -712,8 +769,14 @@ module Gori::Discover
     @sweep_queued : Int32 = 0
     @sweeps : Int32 = 0
     @seen : Set(String)
+    # `@seen` keys first crawled as a guess, which a later declared sighting re-crawls (see
+    # `consider_link`).
+    @guessed = Set(String).new
     @templates : Hash(String, Int32)
     @dirs : Set(String)
+    @dir_templates : Hash(String, Int32)
+    # Directories `dir_template_admits?` declined, each once however many links named it.
+    @template_dirs_skipped : Set(String)
     @dir_states : Hash(String, DirState)
     @found_urls : Set(String)
     @clusters : ClusterMap
@@ -745,6 +808,7 @@ module Gori::Discover
     # and nothing saying so. `budget_exhausted` already exists to stop a truncated sweep
     # reading as a complete one; this is the same fact arriving by the other door.
     getter scope_refused : Int32 = 0
+    @seed_fetched : Calibrate::Fetched? = nil
     @pages : Int32
     @crawl_enqueued : Int32
     @calibrated_out : Int32
@@ -759,7 +823,12 @@ module Gori::Discover
     @phase : Phase
     @seed_calibration_dir : String?
     @seed_baseline : Calibrate::DirBaseline?
-    @pending_seed_fetches : Array({Task, Calibrate::Fetched, Exchange?})
+    # The origin root's DirState — the brute-force one when the root is swept, else one of its
+    # own — so a well-known path is graded against its shape the way a probe is.
+    @seed_state : DirState? = nil
+    @pending_seed_fetches : Array(Outcome)
+    @dispatch_seq : Int64 = 0_i64
+    @backoff_until : Time::Instant? = nil
 
     def initialize(seed_url : String, @words : Array(String), backend : Backend,
                    @config : Config, @scope : ScopePolicy = OpenScope.new)
@@ -807,6 +876,8 @@ module Gori::Discover
       @seen = Set(String).new
       @templates = Hash(String, Int32).new
       @dirs = Set(String).new
+      @dir_templates = Hash(String, Int32).new
+      @template_dirs_skipped = Set(String).new
       @dir_states = Hash(String, DirState).new
       @found_urls = Set(String).new
       @clusters = ClusterMap.new
@@ -827,7 +898,7 @@ module Gori::Discover
       @phase = Phase::Seeding
       @seed_calibration_dir = nil
       @seed_baseline = nil
-      @pending_seed_fetches = [] of {Task, Calibrate::Fetched, Exchange?}
+      @pending_seed_fetches = [] of Outcome
     end
 
     def start : Nil
@@ -884,7 +955,8 @@ module Gori::Discover
           # select so we never block solely on send while a worker blocks solely on
           # @discovered.send — either side makes progress.
           select
-          when @jobs.send(job)
+          when @jobs.send(job.copy_with(seq: @dispatch_seq + 1))
+            @dispatch_seq += 1
             @frontier.shift
             @pending += 1
             # No pace here: `send_with_retries` paces every wire request, and a Calibrate
@@ -1080,15 +1152,15 @@ module Gori::Discover
 
     private def handle(oc : Outcome) : Nil
       case oc.task.kind
-      in TaskKind::Calibrate              then handle_calibrate(oc)
-      in TaskKind::Probe                  then handle_probe(oc)
-      in TaskKind::Crawl, TaskKind::Fetch then handle_crawl(oc)
-      in TaskKind::Sweep                  then raise SWEEP_DISPATCHED
+      in TaskKind::CalProbe                   then handle_cal_probe(oc)
+      in TaskKind::Probe                      then handle_probe(oc)
+      in TaskKind::Crawl, TaskKind::Fetch     then handle_crawl(oc)
+      in TaskKind::Sweep, TaskKind::Calibrate then raise SWEEP_DISPATCHED
       end
     end
 
-    # A Sweep is expanded by `frontier_head` before anything can dispatch it.
-    SWEEP_DISPATCHED = "discover: a Sweep task reached a worker"
+    # A Sweep or a Calibrate task is expanded by `frontier_head` before anything can dispatch it.
+    SWEEP_DISPATCHED = "discover: a Sweep or Calibrate task reached a worker"
 
     # The frontier's head, once a Sweep there has put its next batch of Probe tasks in front
     # of itself. The batch is the run's concurrency — enough to keep every worker fed until
@@ -1096,22 +1168,44 @@ module Gori::Discover
     # directory's probes hold the place in the frontier they were queued at, ahead of
     # anything queued after the directory calibrated. `unshift` keeps a recalibration queued
     # at the front (`enqueue_recalibration`) ahead of them, as before.
+    #
+    # A Calibrate task at the head becomes its CalProbes in its place.
     private def frontier_head : Task?
-      while (head = @frontier.first?) && (sweep = head.sweep)
-        @frontier.shift
-        batch = sweep.take(@concurrency)
-        @sweep_queued -= batch.size
-        if sweep.remaining > 0
-          @frontier.unshift(head)
+      while head = @frontier.first?
+        if sweep = head.sweep
+          expand_sweep(head, sweep)
+        elsif head.kind.calibrate?
+          expand_calibration(head)
         else
-          @sweeps -= 1
-        end
-        batch.reverse_each do |url|
-          @frontier.unshift(Task.new(TaskKind::Probe, url, head.depth, Source::Bruteforced,
-            dir: head.dir, state: head.state))
+          return head
         end
       end
-      @frontier.first?
+    end
+
+    private def expand_sweep(head : Task, sweep : Sweep) : Nil
+      @frontier.shift
+      batch = sweep.take(@concurrency)
+      @sweep_queued -= batch.size
+      if sweep.remaining > 0
+        @frontier.unshift(head)
+      else
+        @sweeps -= 1
+      end
+      batch.reverse_each do |url|
+        @frontier.unshift(Task.new(TaskKind::Probe, url, head.depth, Source::Bruteforced,
+          dir: head.dir, state: head.state))
+      end
+    end
+
+    private def expand_calibration(task : Task) : Nil
+      @frontier.shift
+      n = task.shape ? SHAPE_PROBES : @config.calibrate_probes
+      cal = Calibration.new(task, n)
+      return finish_calibration(cal) if n <= 0
+      (n - 1).downto(0) do |i|
+        @frontier.unshift(Task.new(TaskKind::CalProbe, task.url, task.depth, task.source,
+          dir: task.dir, state: task.state, cal: cal, slot: i))
+      end
     end
 
     # Real tasks waiting: the frontier's own, with each Sweep counted as the probes it holds.
@@ -1158,30 +1252,33 @@ module Gori::Discover
       @pages += 1 if task.kind == TaskKind::Crawl
       fetched = oc.fetched
       return unless fetched
+      @seed_fetched = fetched if task.source.seed?
       if err = fetched.error
-        unless benign_error?(err)
-          @errors += 1
-          # `.presence`: an error String can be EMPTY (a spec double, a backend that reports
-          # failure without a message), and "" is truthy in Crystal — recording it would make
-          # `first_error` present but say nothing, which is worse than absent.
-          @first_error ||= err.presence
-        end
+        count_error(err)
         return
       end
-      if @seed_calibration_dir && well_known?(task.source)
-        resolve_seed_finding(task, fetched, oc.exchange)
+      seed_dir = @seed_calibration_dir
+      if seed_dir && well_known?(task.source)
+        resolve_seed_finding(oc)
+      elsif seed_dir && !task.declared && task.url.starts_with?(seed_dir)
+        # A literal the endpoint pass INFERRED from a script or JSON string is a guess the way a
+        # well-known path is, and on a catch-all origin its 200 is the shell's: graded against
+        # the origin's soft-404 baseline, after the same existence test `record_page` applies.
+        s = fetched.status
+        resolve_seed_finding(oc) if s && exists_status?(s)
       else
         record_page(task, fetched, oc.exchange)
       end
-      confirm_bruteforce_dir(task, fetched)
       expand_links(oc, task, fetched)
     end
 
     # The other half of `consider_link`'s declared-only rule: this page's own directory, seeded
     # now that the fetch has come back and says something is there.
     #
-    # Placed here rather than in `record_page` so it covers the WELL_KNOWN branch above too, and
-    # so it is asked once per fetched page regardless of which gate scored it. It is a no-op for
+    # Asked only once a page has been RECORDED — by `record_page`, or by `seed_verdict` for a
+    # guess the soft-404 baseline cleared — because a catch-all answers every path with a 200
+    # shell, and a status test alone bought a wordlist sweep for every script literal and
+    # well-known path on a SPA (3192 of 4144 requests, measured). It is a no-op for
     # a DECLARED link — `consider_link` already enqueued that directory and `@dirs` dedups — so
     # what this actually restores is the inferred half: a route recovered from a bundle earns its
     # directory a sweep by answering, one round-trip later than before and only when real.
@@ -1194,7 +1291,7 @@ module Gori::Discover
       s = fetched.status
       return unless s && exists_status?(s)
       return unless p = Url.parse(task.url)
-      enqueue_dir(Url.dir_of(p), task.depth)
+      enqueue_dir_chain(p, task.depth)
     end
 
     # The statuses that PROVE a resource is there, and the one predicate `record_page` and
@@ -1262,43 +1359,148 @@ module Gori::Discover
       end
     end
 
+    # A CalProbe came back (or was stubbed by a stop or the cap): file it, and build the baseline
+    # once the last one is in.
+    private def handle_cal_probe(oc : Outcome) : Nil
+      return unless cal = oc.task.cal
+      cal.probes[oc.task.slot] = oc.fetched
+      cal.echoes = true if oc.echoed
+      cal.pending -= 1
+      finish_calibration(cal) if cal.pending == 0
+    end
+
+    private def finish_calibration(cal : Calibration) : Nil
+      task = cal.task
+      baseline = Calibrate.build(task.dir || task.url, cal.probes.compact, @config.simhash_distance, cal.echoes?)
+      handle_calibrate(Outcome.new(task, nil, EMPTY_LINKS, baseline, false, 0.0))
+    end
+
     private def handle_calibrate(oc : Outcome) : Nil
       bl = oc.baseline
       return unless bl
-      @uncalibratable += 1 if bl.kind.uncalibratable?
-      @events.send(BaselineEvent.new(bl.dir, bl.label, nil))
-      if bl.dir == @seed_calibration_dir
-        @seed_baseline = bl
-        flush_pending_seed_fetches
-      end
-      return if oc.task.seed_only
-      # A RE-calibration (`declare_drift`): this directory already has state, and a frontier
-      # full of probes pointing at it. Swap the baseline in place — that is what the shared
-      # `DirState` reference exists for — and resume. Queueing the wordlist a second time here
-      # would double the directory's cost and re-probe everything already in `@seen`.
-      if state = @dir_states[bl.dir]?
-        state.baseline = bl
-        state.generation += 1
-        state.drifted = false
-        break_run(state)
+      if sh = oc.task.shape
+        land_shape(oc.task, bl, sh)
         return
       end
-      state = DirState.new(bl)
-      @dir_states[bl.dir] = state
-      enqueue_probes(oc.task, state)
+      @uncalibratable += 1 if bl.kind.uncalibratable?
+      @events.send(BaselineEvent.new(bl.dir, bl.label, nil))
+      state = oc.task.seed_only ? nil : @dir_states[bl.dir]?
+      fresh = state.nil? && !oc.task.seed_only
+      if state
+        return unless swap_baseline(state, bl)
+      elsif fresh
+        state = DirState.new(bl)
+        @dir_states[bl.dir] = state
+      end
+      adopt_seed_baseline(bl, state)
+      enqueue_probes(oc.task, state) if fresh && state
+    end
+
+    # The origin root's baseline grades the well-known paths (`resolve_seed_finding`).
+    private def adopt_seed_baseline(bl : Calibrate::DirBaseline, state : DirState?) : Nil
+      return unless bl.dir == @seed_calibration_dir
+      @seed_baseline = bl
+      @seed_state = state || DirState.new(bl)
+      flush_pending_seed_fetches
+    end
+
+    # A RE-calibration (`declare_drift`): this directory already has state, and a frontier full
+    # of probes pointing at it. Swap the baseline in place — that is what the shared `DirState`
+    # reference exists for — and resume. Queueing the wordlist a second time here would double
+    # the directory's cost and re-probe everything already in `@seen`.
+    #
+    # Unless no bogus probe got an answer (every one limited, refused or dead): adopted, its
+    # empty status set would make every later probe a miss and silence the directory for good.
+    # Measure again, within the budget a drift has, and answer false.
+    private def swap_baseline(state : DirState, bl : Calibrate::DirBaseline) : Bool
+      if bl.statuses.empty?
+        remeasure(state)
+        return false
+      end
+      state.baseline = bl
+      state.generation += 1
+      state.drifted = false
+      state.shapes.clear
+      state.parked.each_value { |held| @drift_suppressed += held.size }
+      state.parked.clear
+      break_run(state)
+      true
+    end
+
+    # A shape's baseline arrived: keep it, and re-judge every hit that waited on it. One queued
+    # under a generation a re-calibration has since replaced is evidence about nothing (its
+    # waiting hits were already dropped by that swap).
+    private def land_shape(task : Task, bl : Calibrate::DirBaseline, sh : {String, String}) : Nil
+      return unless state = task.state
+      return unless task.gen == state.generation
+      state.shapes[sh] = bl
+      state.parked.delete(sh).try &.each { |oc| rejudge(state, oc, bl) }
+    end
+
+    private def rejudge(state : DirState, oc : Outcome, bl : Calibrate::DirBaseline) : Nil
+      return unless fetched = oc.fetched
+      hit, conf = Calibrate.hit?(bl, judged(bl, oc, fetched))
+      admissible = hit && conf >= @config.confidence_floor
+      unless oc.task.kind.probe?
+        seed_verdict(oc.task, fetched, admissible, conf, oc.exchange)
+        return
+      end
+      unless admissible
+        @calibrated_out += 1
+        miss(state, oc.task)
+        return
+      end
+      admit_hit(state, ProbeHit.new(
+        Finding.new(oc.task.url, "GET", fetched.status, fetched.length,
+          fetched.content_type, Source::Bruteforced, oc.task.depth, conf, nil),
+        oc.exchange, oc.links, oc.doc_base), fetched, oc.task.seq)
+    end
+
+    # A hit judged before its shape's measurement landed: re-judged against the measurement if
+    # it has landed since, else parked until it does. False when there is no shape to wait for.
+    private def held_for_shape?(state : DirState?, oc : Outcome) : Bool
+      return false unless state && !state.drifted? && (sh = oc.shape)
+      if measured = state.shapes[sh]?
+        rejudge(state, oc, measured)
+      else
+        park(state, sh, oc)
+      end
+      true
+    end
+
+    # Hold a hit whose shape is unmeasured, and queue that shape's measurement unless one is
+    # already in flight. At the FRONT, as `enqueue_recalibration` does: the hits it releases are
+    # waiting on it.
+    private def park(state : DirState, sh : {String, String}, oc : Outcome) : Nil
+      if held = state.parked[sh]?
+        held << oc
+        return
+      end
+      state.parked[sh] = [oc]
+      dir = state.baseline.dir
+      @frontier.unshift(Task.new(TaskKind::Calibrate, dir, 0, Source::Bruteforced, dir: dir,
+        state: state, shape: sh, gen: state.generation))
+    end
+
+    private def shape_of(url : String, dir : String) : {String, String}?
+      url.starts_with?(dir) ? Calibrate.shape(url[dir.size..]) : nil
+    end
+
+    # A crawl or probe send that failed for a reason other than a decision (`benign_error?`).
+    # `.presence`: an error String can be EMPTY (a spec double, a backend that reports failure
+    # without a message), and "" is truthy in Crystal — recording it would make `first_error`
+    # present but say nothing, which is worse than absent.
+    private def count_error(err : String) : Nil
+      return if benign_error?(err)
+      @errors += 1
+      @first_error ||= err.presence
     end
 
     private def handle_probe(oc : Outcome) : Nil
       fetched = oc.fetched
       return unless fetched
       if err = fetched.error
-        unless benign_error?(err)
-          @errors += 1
-          # `.presence`: an error String can be EMPTY (a spec double, a backend that reports
-          # failure without a message), and "" is truthy in Crystal — recording it would make
-          # `first_error` present but say nothing, which is worse than absent.
-          @first_error ||= err.presence
-        end
+        count_error(err)
         return
       end
       state = oc.task.state
@@ -1315,13 +1517,14 @@ module Gori::Discover
         @calibrated_out += 1
         # A MISS breaks the run: the origin is still discriminating between paths, so whatever
         # was held back was ordinary divergence and is released now.
-        break_run(state) if state
+        miss(state, oc.task) if state
         return
       end
+      return if held_for_shape?(state, oc)
       admit_hit(state, ProbeHit.new(
         Finding.new(oc.task.url, "GET", fetched.status, fetched.length,
           fetched.content_type, Source::Bruteforced, oc.task.depth, oc.confidence, nil),
-        oc.exchange, oc.links, oc.doc_base), fetched)
+        oc.exchange, oc.links, oc.doc_base), fetched, oc.task.seq)
     end
 
     # A probe that cleared its baseline — emitted, held, or dropped.
@@ -1334,7 +1537,7 @@ module Gori::Discover
     # whole held batch goes in the bin. A run that breaks first releases everything, so the
     # common case — a directory with a handful of scattered real hits — pays nothing but the
     # latency of one more probe outcome.
-    private def admit_hit(state : DirState?, hit : ProbeHit, fetched : Calibrate::Fetched) : Nil
+    private def admit_hit(state : DirState?, hit : ProbeHit, fetched : Calibrate::Fetched, seq : Int64) : Nil
       unless state
         emit_probe_finding(hit)
         return
@@ -1350,6 +1553,8 @@ module Gori::Discover
         state.run = 1
         state.run_fp = fetched.simhash
         state.run_status = fetched.status
+        state.run_length = fetched.length
+        state.run_seq = seq
         emit_probe_finding(hit)
         return
       end
@@ -1363,11 +1568,20 @@ module Gori::Discover
 
     # Does this outcome look like the one before it — same status, and content inside the
     # run's own simhash cluster? The same `simhash_distance` the calibrator and the crawl's
-    # `ClusterMap` use, because it is the same question about the same fingerprint.
+    # `ClusterMap` use, because it is the same question about the same fingerprint. Or the same
+    # length, within the band `Calibrate.build` allows a miss: a block page carrying a
+    # per-request incident id moves a short page's fingerprint past that distance on every
+    # answer, but keeps its length.
     private def extends_run?(state : DirState, fetched : Calibrate::Fetched) : Bool
       return false if state.run == 0
       return false unless state.run_status == fetched.status
-      Fingerprint.hamming(state.run_fp, fetched.simhash) <= @config.simhash_distance
+      return true if Fingerprint.hamming(state.run_fp, fetched.simhash) <= @config.simhash_distance
+      (fetched.length - state.run_length).abs <= {16_i64, state.run_length // 20}.max
+    end
+
+    # A miss outcome: it breaks the run unless it was dispatched before the run's first member.
+    private def miss(state : DirState, task : Task) : Nil
+      break_run(state) if task.seq > state.run_seq
     end
 
     # End the current run and emit everything it was holding.
@@ -1388,6 +1602,10 @@ module Gori::Discover
       @drift_suppressed += state.held.size + 1
       state.held.clear
       state.run = 0
+      remeasure(state)
+    end
+
+    private def remeasure(state : DirState) : Nil
       dir = state.baseline.dir
       if state.recalibrations < MAX_RECALIBRATIONS
         state.recalibrations += 1
@@ -1408,9 +1626,10 @@ module Gori::Discover
       s = f.status
       # A file-shaped hit (`phpinfo.php`, `swagger.json`, every `word.ext` probe) is not a
       # container: sweeping `/x.php/` cost a whole wordlist and found only PATH_INFO echoes.
-      # The name alone can't tell an extension-less dotfile (`.env`) from `.git`, so those
-      # still recurse.
-      if s && s >= 200 && s < 300 && f.depth < @config.max_depth && !file_shaped?(f.url)
+      # The name alone can't tell an extension-less dotfile (`.env`) from `.git`, but the
+      # answer can (`container_type?`).
+      if s && s >= 200 && s < 300 && f.depth < @config.max_depth && !file_shaped?(f.url) &&
+         container_type?(f.content_type)
         enqueue_dir_from_url(f.url, f.depth + 1)
       end
       expand_probe_links(hit)
@@ -1430,6 +1649,14 @@ module Gori::Discover
     end
 
     private VERSION_EXT = /\Av?\d+\z/
+
+    # Could a 2xx with this Content-Type be a directory? A listing or an app route is HTML, an
+    # API root is JSON or XML, and an unlabelled body may be either. `.env` answering
+    # `text/plain`, or anything served as octet-stream, an image or a script, is a file, and
+    # sweeping it as a directory spent a whole wordlist on PATH_INFO.
+    private def container_type?(ct : String?) : Bool
+      ct.nil? || html_like?(ct) || ct.downcase.includes?("json")
+    end
 
     # The links a confirmed brute-force hit's body named, fed back into the frontier through
     # the same `consider_link` gauntlet a crawled page's links go through — dedup, template
@@ -1477,6 +1704,7 @@ module Gori::Discover
       conf = crawl_confidence(task.source, s)
       record_finding(Finding.new(task.url, "GET", s, fetched.length, fetched.content_type,
         task.source, task.depth, conf, nil), ex)
+      confirm_bruteforce_dir(task, fetched)
     end
 
     private def crawl_confidence(source : Source, status : Int32) : Float64
@@ -1496,28 +1724,51 @@ module Gori::Discover
     # ready yet — its Calibrate task races this Fetch task — so an early arrival buffers here
     # until handle_calibrate delivers @seed_baseline; if the run stops before that ever
     # happens, the buffered entry is simply never counted (fail safe: no baseline, no claim).
-    private def resolve_seed_finding(task : Task, fetched : Calibrate::Fetched, ex : Exchange?) : Nil
+    private def resolve_seed_finding(oc : Outcome) : Nil
       if bl = @seed_baseline
-        record_seed_hit(task, fetched, bl, ex)
+        record_seed_hit(oc, bl)
       else
-        @pending_seed_fetches << {task, fetched, ex}
+        @pending_seed_fetches << oc
       end
     end
 
     private def flush_pending_seed_fetches : Nil
       return if @pending_seed_fetches.empty?
       return unless bl = @seed_baseline
-      @pending_seed_fetches.each { |task, fetched, ex| record_seed_hit(task, fetched, bl, ex) }
+      @pending_seed_fetches.each { |oc| record_seed_hit(oc, bl) }
       @pending_seed_fetches.clear
     end
 
     # Same hit/confidence gate handle_probe applies to a brute-forced wordlist entry.
-    private def record_seed_hit(task : Task, fetched : Calibrate::Fetched, bl : Calibrate::DirBaseline,
-                                ex : Exchange?) : Nil
-      hit, conf = Calibrate.hit?(bl, fetched)
-      if hit && conf >= @config.confidence_floor
+    # A well-known path is a guess of some shape (`robots.txt`, `.well-known/…`, `v3/api-docs`),
+    # so it is graded against that shape's baseline the way a probe is (`Calibrate.shape`).
+    private def record_seed_hit(oc : Outcome, bl : Calibrate::DirBaseline) : Nil
+      return unless fetched = oc.fetched
+      state = @seed_state
+      sh = shape_of(oc.task.url, bl.dir)
+      if state && sh && (measured = state.shapes[sh]?)
+        bl = measured
+      end
+      hit, conf = Calibrate.hit?(bl, judged(bl, oc, fetched))
+      admissible = hit && conf >= @config.confidence_floor
+      if state && sh && admissible && !measured
+        park(state, sh, oc)
+        return
+      end
+      seed_verdict(oc.task, fetched, admissible, conf, oc.exchange)
+    end
+
+    # What `bl` judges of an outcome: the echo-excised distillation on a baseline that echoes.
+    private def judged(bl : Calibrate::DirBaseline, oc : Outcome, fetched : Calibrate::Fetched) : Calibrate::Fetched
+      bl.echoes ? oc.echo || fetched : fetched
+    end
+
+    private def seed_verdict(task : Task, fetched : Calibrate::Fetched, admissible : Bool,
+                             conf : Float64, ex : Exchange?) : Nil
+      if admissible
         record_finding(Finding.new(task.url, "GET", fetched.status, fetched.length, fetched.content_type,
           task.source, task.depth, conf, nil), ex)
+        confirm_bruteforce_dir(task, fetched)
       else
         @calibrated_out += 1
       end
@@ -1552,7 +1803,7 @@ module Gori::Discover
       key = Url.visit_key(p)
       return if @seen.size >= MAX_SEEN && !@seen.includes?(key)
       if @seen.includes?(key)
-        @dedup_suppressed += 1
+        @dedup_suppressed += 1 unless recrawled_guess?(depth, p, key, link)
         return
       end
       tkey = Url.template_key(p)
@@ -1577,7 +1828,8 @@ module Gori::Discover
         # while HTML the run had already discovered sat unvisited in the frontier.
         if @config.crawl_assets? || !Url.binary_asset?(p.path)
           @crawl_enqueued += 1
-          @frontier << Task.new(TaskKind::Crawl, norm, depth + 1, link.source)
+          @guessed << key if well_known?(link.source) || !link.declared
+          @frontier << Task.new(TaskKind::Crawl, norm, depth + 1, link.source, declared: link.declared)
         else
           @assets_skipped += 1
         end
@@ -1594,7 +1846,44 @@ module Gori::Discover
       # Asked of the link, NOT of whether the link was crawled: an asset the run declined to
       # download still proves its directory is real, so `/uploads/` is swept because
       # `/uploads/photo.jpg` was linked, exactly as before `crawl_assets` existed.
-      enqueue_dir(Url.dir_of(p), depth) if @config.bruteforce? && link.declared
+      enqueue_dir_chain(p, depth) if @config.bruteforce? && link.declared
+    end
+
+    # `p`'s directory and every directory between it and the seed's own (`bruteforce_root`),
+    # shallowest first. A link to `/app/users/5/profile` names `/app/` and `/app/users/` as
+    # surely as `/app/users/5/`, and only the last used to be swept (bench/discover_conc_diag.cr
+    # `--link`). Never above the seed's directory, so a run seeded at `/app/v2/` does not climb to
+    # `/app/` or `/`; a link on another origin gets its own directory only, as before. Each one
+    # still passes `enqueue_dir`'s depth cap, dedup, scope gate and template cap.
+    private def enqueue_dir_chain(p : Url::Parts, depth : Int32) : Nil
+      dir = Url.dir_of(p)
+      floor = bruteforce_root
+      if dir.starts_with?(floor)
+        from = floor.size
+        while (cut = dir.index('/', from)) && cut < dir.size - 1
+          enqueue_dir(dir[0, cut + 1], depth)
+          from = cut + 1
+        end
+      end
+      enqueue_dir(dir, depth)
+    end
+
+    # A crawled page DECLARING a link the run first met as a guess (inside a well-known document,
+    # or inferred from a script) gets it crawled again on its own terms: the guess was graded
+    # against the soft-404 baseline and may have been calibrated out, and a declared link is
+    # never graded. Once per URL, and only in that overlap, so it costs one request where it
+    # happens and nothing elsewhere.
+    #
+    # The directory sweep is the chain a first-sight declared link gets (`enqueue_dir_chain`):
+    # the leaf and every ancestor down to the seed. The first sighting was a guess, so it did
+    # not seed that chain, and a 404 on the re-crawl does not either (`confirm_bruteforce_dir`
+    # only follows a page that proved to exist).
+    private def recrawled_guess?(depth : Int32, p : Url::Parts, key : String, link : RawLink) : Bool
+      return false unless link.declared && !well_known?(link.source) && depth < @config.max_depth
+      return false unless @guessed.delete(key) && (norm = bounded_url(p))
+      @frontier << Task.new(TaskKind::Crawl, norm, depth + 1, link.source)
+      enqueue_dir_chain(p, depth) if @config.bruteforce?
+      true
     end
 
     private def enqueue_dir_from_url(url : String, depth : Int32) : Nil
@@ -1611,8 +1900,25 @@ module Gori::Discover
       return if @dirs.includes?(dir)
       dp = Url.parse(dir)
       return unless dp && bounded_url(dp)
+      return unless dir_template_admits?(dp, dir)
       @dirs << dir
       @frontier << Task.new(TaskKind::Calibrate, dir, depth, Source::Bruteforced, dir: dir)
+    end
+
+    # At most DIR_TEMPLATE_CAP directories per folded template (`Url.template_key`) are swept.
+    # `/users/1/` .. `/users/20/` are one route under twenty ids, and sweeping each paid the
+    # whole wordlist again for the answers the first already gave: 19 x 318 requests per id
+    # family at the defaults (bench/discover_conc_diag.cr `--users`). A literal directory folds
+    # to itself, so only id-, uuid-, date- and hex-shaped segments are capped.
+    private def dir_template_admits?(dp : Url::Parts, dir : String) : Bool
+      key = Url.template_key(dp)
+      swept = @dir_templates[key]? || 0
+      if swept >= DIR_TEMPLATE_CAP
+        @template_dirs_skipped << dir
+        return false
+      end
+      @dir_templates[key] = swept + 1
+      true
     end
 
     # A SECOND Calibrate task for a directory `@dirs` already holds, so it deliberately skips
@@ -1848,10 +2154,10 @@ module Gori::Discover
 
     private def process(task : Task) : Outcome
       case task.kind
-      in TaskKind::Crawl, TaskKind::Fetch then process_fetch(task)
-      in TaskKind::Calibrate              then process_calibrate(task)
-      in TaskKind::Probe                  then process_probe(task)
-      in TaskKind::Sweep                  then raise SWEEP_DISPATCHED
+      in TaskKind::Crawl, TaskKind::Fetch     then process_fetch(task)
+      in TaskKind::CalProbe                   then process_cal_probe(task)
+      in TaskKind::Probe                      then process_probe(task)
+      in TaskKind::Sweep, TaskKind::Calibrate then raise SWEEP_DISPATCHED
       end
     end
 
@@ -1860,7 +2166,13 @@ module Gori::Discover
       body = decode_body(raw)
       fetched = distill(raw, body)
       links, doc_base = discovered_links(task, fetched, raw, body)
-      Outcome.new(task, fetched, links, nil, false, 0.0, capture_exchange(task.url, raw), 0, doc_base)
+      # A guessed path is graded against the origin's baseline (`resolve_seed_finding`), which
+      # is not known here yet — so its echo-excised form rides along in case that one echoes.
+      # Both halves of that gate need it: a well-known fetch, and an inferred literal
+      # (`declared: false`). A declared crawl is recorded on status and is not judged here.
+      echo = (well_known?(task.source) || !task.declared) ? excised(raw, body, task.url) : nil
+      Outcome.new(task, fetched, links, nil, false, 0.0, capture_exchange(task.url, raw), 0, doc_base,
+        echo: echo)
     end
 
     # Everything ONE response names: the links in its body, and the links in its HEAD.
@@ -2014,28 +2326,21 @@ module Gori::Discover
       task.kind.fetch? && task.source.well_known? ? Source::WellKnown : Source::Crawled
     end
 
-    # Calibration is the ONE task that fans out into many sends — every other `process_*`
-    # makes a single `send_with_retries` call — so it is also the one place where
-    # `worker_loop`'s stop check, which runs once per RECEIVED task, is not enough. Without a
-    # per-probe check a worker already inside here kept firing its whole batch after
-    # `stop`: at the defaults that is 20 workers × 3 probes × (1 + 1 retry) = up to ~120
-    # requests at a third party AFTER the operator pressed stop. Calibration runs for every
-    # directory and is this engine's largest single cost (see the comment on the frontier),
-    # so it is also the batch most likely to be in flight when stop arrives.
-    private def process_calibrate(task : Task) : Outcome
-      dir = task.dir || task.url
-      probes = [] of Calibrate::Fetched
-      echoes = false
-      @config.calibrate_probes.times do
-        break if @capped.cap_reached? || stopped?
-        probes << calibration_probe(dir, bogus_name) { |hit| echoes ||= hit }
-      end
-      @config.extensions.each do |ext|
-        break if @capped.cap_reached? || stopped?
-        probes << calibration_probe(dir, "#{bogus_name}.#{ext}") { |hit| echoes ||= hit }
-      end
-      baseline = Calibrate.build(dir, probes, @config.simhash_distance, echoes)
-      Outcome.new(task, nil, EMPTY_LINKS, baseline, false, 0.0)
+    # One bogus probe of a Calibrate task. A CalProbe is its own task, so `worker_loop`'s stop
+    # check already runs per probe; the cap is asked here too, so a probe the budget has run out
+    # for is never sent (`Calibration` is told by the empty outcome).
+    private def process_cal_probe(task : Task) : Outcome
+      cal = task.cal
+      return Outcome.new(task, nil, EMPTY_LINKS, nil, false, 0.0) if cal.nil? || @capped.cap_reached?
+      # The plain shape only, unless this is a shape's own measurement. An `--extensions`
+      # candidate is a `word.ext` shape like any other and is measured on its first hit
+      # (`Engine#park`); merging its bogus probes into the plain baseline gave one baseline the
+      # status set and length band of two different handlers, which hid a real plain page
+      # behind a 200-everything `.php` one.
+      head, tail = cal.task.shape || {"", ""}
+      echoed = false
+      fetched = calibration_probe(task.dir || task.url, "#{head}#{bogus_name}#{tail}") { |hit| echoed = hit }
+      Outcome.new(task, fetched, EMPTY_LINKS, nil, false, 0.0, echoed: echoed)
     end
 
     # One bogus probe, distilled — and, on the way past, the answer to "does this directory's
@@ -2055,18 +2360,88 @@ module Gori::Discover
     # clears it — so the inferred test is LESS sensitive than the thing it is trying to
     # predict, which is the wrong way round. A byte search is exact and costs no extra request.
     private def calibration_probe(dir : String, name : String, & : Bool ->) : Calibrate::Fetched
-      raw = send_with_retries("#{dir}#{name}")
-      body = decode_body(raw)
       # A byte search, not `String.new(body).includes?`: no copy of the response, no reckoning
       # with invalid UTF-8 (the needle is ASCII by construction — hex plus an extension).
-      yield raw.error.nil? && !AsciiBytes.index(body, name.to_slice).nil?
-      distill(raw, body)
+      url = "#{dir}#{name}"
+      raw = send_with_retries(url)
+      body = decode_body(raw)
+      echoed = raw.error.nil? && !AsciiBytes.index(body, name.to_slice).nil?
+      yield echoed
+      (excised(raw, body, url) if echoed) || distill(raw, body)
+    end
+
+    # `raw` distilled from `body` with every echo of `url`'s path cut out, or nil when the body
+    # quotes none of it. An echoing miss page's length and content are otherwise a function of
+    # the WORD: quoted twice in a short page, every word 9 characters shorter than a 16-character
+    # bogus name left the length band and brought a novel token, and so cleared a baseline the
+    # echo had built. Cut out, every miss is the same page again.
+    #
+    # The needles are the path as sent, percent-decoded, and HTML-escaped — the spellings a page
+    # quotes a path in — and, when it is long enough not to match ordinary prose, the last
+    # segment alone ("Page 'admin.php' not found"). A cut must end where the path does, so
+    # `/a` never takes a bite out of `/about`.
+    private def excised(raw : Repeater::Result, body : Bytes, url : String) : Calibrate::Fetched?
+      echo_cut(raw, body, url).try { |rest| distill(raw, rest) }
+    end
+
+    # The body with every echo of `url`'s path cut out, or nil when there was none to cut.
+    private def echo_cut(raw : Repeater::Result, body : Bytes, url : String) : Bytes?
+      return nil unless raw.error.nil?
+      cut = nil.as(Bytes?)
+      echo_needles(url).each do |needle|
+        if rest = cut_all(cut || body, needle)
+          cut = rest
+        end
+      end
+      cut
+    end
+
+    private def echo_needles(url : String) : Array(Bytes)
+      path = Url.parse(url).try(&.path) || return [] of Bytes
+      spellings = [path]
+      last = path.rpartition('/')[2]
+      spellings << last if last.bytesize >= MIN_ECHO_SEGMENT
+      needles = [] of String
+      spellings.each do |s|
+        needles << s
+        dec = URI.decode(s)
+        needles << dec unless dec == s
+        esc = HTML.escape(dec)
+        needles << esc unless esc == dec
+      end
+      needles.uniq!.sort_by!(&.bytesize).reverse!.map(&.to_slice)
+    end
+
+    # A bare last segment this short would cut ordinary words out of the page.
+    private MIN_ECHO_SEGMENT = 4
+
+    private def cut_all(hay : Bytes, needle : Bytes) : Bytes?
+      out = nil.as(IO::Memory?)
+      from = 0
+      at = 0
+      while i = AsciiBytes.index(hay, needle, at)
+        stop = i + needle.size
+        if stop < hay.size && path_byte?(hay.unsafe_fetch(stop))
+          at = i + 1
+        else
+          io = (out ||= IO::Memory.new(hay.size))
+          io.write(hay[from, i - from])
+          from = stop
+          at = stop
+        end
+      end
+      return nil unless io = out
+      io.write(hay[from..])
+      io.to_slice
+    end
+
+    private def path_byte?(b : UInt8) : Bool
+      b.unsafe_chr.ascii_alphanumeric? || b === '/' || b === '-' || b === '_' || b === '%'
     end
 
     private def process_probe(task : Task) : Outcome
       raw = send_with_retries(task.url)
       body = decode_body(raw)
-      fetched = distill(raw, body)
       # Read through the shared `DirState`, so a probe queued before a drift re-calibration is
       # judged against the baseline in force NOW rather than the one queued alongside it. The
       # baseline and the generation are read TOGETHER, with no yield between them, so the pair
@@ -2074,26 +2449,48 @@ module Gori::Discover
       state = task.state
       bl = state.try(&.baseline)
       gen = state.try(&.generation) || 0
-      if bl
-        hit, conf = Calibrate.hit?(bl, fetched)
-        # Only a HIT can become a finding, and `hit?` is decided right here in the worker — so
-        # a wordlist sweep keeps the bytes of the handful it found and forgets the thousands of
-        # soft-404s it did not, instead of shipping every miss's body through the channel for
-        # the orchestrator to drop.
-        #
-        # The links are kept on exactly the same terms, and that is what makes reading a
-        # probe's body affordable at all. A wordlist entry that HITS is often the densest
-        # document a run will ever hold — an OpenAPI spec naming every route, an autoindex
-        # listing a directory's real contents, a config file quoting internal URLs — and the
-        # ~315-per-directory that MISS pay nothing, because a miss never reaches this branch.
-        # Before this the sweep could find `swagger.json`, report it, and learn nothing from it.
-        return Outcome.new(task, fetched, EMPTY_LINKS, nil, false, conf, nil, gen) unless hit
-        links, doc_base = discovered_links(task, fetched, raw, body)
-        Outcome.new(task, fetched, links, nil, true, conf,
-          capture_exchange(task.url, raw), gen, doc_base)
-      else
-        Outcome.new(task, fetched, EMPTY_LINKS, nil, false, 0.0, nil, gen)
+      return Outcome.new(task, distill(raw, body), EMPTY_LINKS, nil, false, 0.0, nil, gen) unless state && bl
+      sh = shape_of(task.url, bl.dir)
+      if sh && (measured = state.shapes[sh]?)
+        bl = measured
+        sh = nil
       end
+      judge_probe(task, raw, body, bl, sh, gen)
+    end
+
+    # A probe's verdict against `bl`, and the Outcome that carries it. `sh` is the shape a hit
+    # still has to be re-judged against (`held_for_shape?`), nil once that is measured.
+    private def judge_probe(task : Task, raw : Repeater::Result, body : Bytes, bl : Calibrate::DirBaseline,
+                            sh : {String, String}?, gen : Int32) : Outcome
+      # The cut cannot be skipped on an echoing baseline: the length it judges is the cut
+      # body's. Only the fingerprint is left until `hit?` asks for it.
+      cut = echo_cut(raw, body, task.url) if bl.echoes
+      judged = cut || body
+      fp = nil.as(UInt64?)
+      hit, conf = Calibrate.hit?(bl, distill(raw, judged, 0_u64)) { fp = Fingerprint.simhash(judged) }
+      # Only a HIT can become a finding, and `hit?` is decided right here in the worker — so
+      # a wordlist sweep keeps the bytes of the handful it found and forgets the thousands of
+      # soft-404s it did not, instead of shipping every miss's body through the channel for
+      # the orchestrator to drop.
+      #
+      # The links are kept on exactly the same terms, and that is what makes reading a
+      # probe's body affordable at all. A wordlist entry that HITS is often the densest
+      # document a run will ever hold — an OpenAPI spec naming every route, an autoindex
+      # listing a directory's real contents, a config file quoting internal URLs — and the
+      # ~315-per-directory that MISS pay nothing, because a miss never reaches this branch.
+      # Before this the sweep could find `swagger.json`, report it, and learn nothing from it.
+      #
+      # A miss's `Fetched` carries no fingerprint (0): nothing past `handle_probe`'s miss
+      # branch reads one, and skipping it is the point. A hit always has one (`hit?` asks
+      # whenever the verdict can be true), and the drift run and a shape re-judging read it.
+      return Outcome.new(task, distill(raw, body, 0_u64), EMPTY_LINKS, nil, false, conf, nil, gen) unless hit
+      fetched = fp && !cut ? distill(raw, body, fp) : distill(raw, body)
+      links, doc_base = discovered_links(task, fetched, raw, body)
+      echo = cut.try { |c| fp ? distill(raw, c, fp) : distill(raw, c) }
+      # Held for a shape measurement that may yet echo: keep the excised form for it.
+      echo ||= excised(raw, body, task.url) if sh
+      Outcome.new(task, fetched, links, nil, true, conf,
+        capture_exchange(task.url, raw), gen, doc_base, sh, echo)
     end
 
     # The exchange to keep for an outcome that may be recorded, or nil when there is nothing
@@ -2157,7 +2554,7 @@ module Gori::Discover
         # pacing the dispatch loop: a RETRY was spaced only by `retry_pause` and so ran on
         # top of the operator's rate, and a Calibrate task used to pay one slot for the task
         # plus one per probe, undershooting the rate by a slot per directory.
-        raw = paced_fetch(p, target, interval)
+        raw = unless_limited(paced_fetch(p, target, interval))
         # A retry the budget or a stop refused sent nothing: book and answer the failure it was
         # retrying (see `Sequencer::Engine#send_with_retries`), not "the budget ran out".
         if (prior = failed) && benign_error?(raw.error)
@@ -2187,7 +2584,7 @@ module Gori::Discover
     private def paced_fetch(p : Url::Parts, target : String, interval : Time::Span?) : Repeater::Result
       # Past the run's own cap the send is refused anyway: answer before taking a budget slot.
       return @capped.fetch(p.scheme, p.host, p.port, target) if @capped.cap_reached?
-      return Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, STOPPED) unless pace(interval)
+      return Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, STOPPED) unless wait_backoff && pace(interval)
       if err = @scope.admit
         return Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, STOPPED) if stopped?
         # A spent project budget is permanent: booked once here, never retried (`benign_error?`).
@@ -2199,6 +2596,51 @@ module Gori::Discover
       @scope.refund(1) if @capped.cap_reached?
       # A target the wire seam refuses (`UNSAFE_URL`) never left gori either.
       @capped.fetch(p.scheme, p.host, p.port, target).tap { |r| @scope.refund(1) if r.error == Sender::UNSAFE_URL }
+    end
+
+    # A 429, or a 503 naming `Retry-After`, is the origin talking about the CLIENT, not the
+    # path: scored, it reported every word the limiter answered at confidence 1.0 and lost them.
+    # It becomes an error, so `send_with_retries` re-sends it within `retries` like a dead
+    # socket, after the run-wide back-off it asked for.
+    private def unless_limited(raw : Repeater::Result) : Repeater::Result
+      return raw unless wait = limited_wait(raw)
+      back_off(wait)
+      Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "rate limited (HTTP #{raw.response.try(&.status)})")
+    end
+
+    # How long a rate-limited answer asks the run to wait, or nil when `raw` is not one. Capped
+    # at MAX_BACKOFF: a `Retry-After` of an hour would otherwise park the whole run.
+    private def limited_wait(raw : Repeater::Result) : Time::Span?
+      return nil unless resp = raw.response
+      after = resp.headers.get?("retry-after")
+      return nil unless resp.status == 429 || (resp.status == 503 && after)
+      asked = after.try { |v| retry_after(v) }
+      asked ? {asked, MAX_BACKOFF}.min : @config.retry_pause
+    end
+
+    # `Retry-After` is delay-seconds or an HTTP-date (RFC 9110 §10.2.3).
+    private def retry_after(value : String) : Time::Span?
+      v = value.strip
+      if n = v.to_i?
+        return n >= 0 ? n.seconds : nil
+      end
+      HTTP.parse_time(v).try { |at| {at - Time.utc, Time::Span.zero}.max }
+    end
+
+    # Hold EVERY sender until the origin's wait is over, not just the one that was told: twenty
+    # workers each retrying on their own clock keep the limiter tripped.
+    private def back_off(wait : Time::Span) : Nil
+      till = Time.instant + wait
+      @backoff_until = {@backoff_until || till, till}.max
+    end
+
+    # Wait out a run-wide back-off, in `nap`'s stop-aware slices. False when the run stopped.
+    private def wait_backoff : Bool
+      while (till = @backoff_until) && (now = Time.instant) < till
+        nap(till - now)
+        return false if stopped?
+      end
+      true
     end
 
     # A keep-alive pool's stale re-send, asked as `paced_fetch` asks a fetch: the project
@@ -2220,10 +2662,14 @@ module Gori::Discover
     end
 
     private def distill(raw : Repeater::Result, body : Bytes) : Calibrate::Fetched
+      distill(raw, body, Fingerprint.simhash(body))
+    end
+
+    private def distill(raw : Repeater::Result, body : Bytes, fingerprint : UInt64) : Calibrate::Fetched
       status = raw.response.try(&.status)
       ct = raw.response.try(&.headers.get?("content-type"))
       loc = raw.response.try(&.headers.get?("location"))
-      Calibrate::Fetched.new(status, body.size.to_i64, ct, Fingerprint.simhash(body), loc, raw.error)
+      Calibrate::Fetched.new(status, body.size.to_i64, ct, fingerprint, loc, raw.error)
     end
 
     private def decode_body(raw : Repeater::Result) : Bytes
@@ -2290,7 +2736,8 @@ module Gori::Discover
     private def run_stats : RunStats
       RunStats.new(@capped.sent, @found, @calibrated_out, @dedup_suppressed,
         @template_suppressed, @cluster_suppressed, @uncalibratable, @conf_hist.dup,
-        @drift_suppressed, @assets_skipped)
+        @drift_suppressed, @assets_skipped, @scope_refused,
+        @seed_fetched.try(&.status), @seed_fetched.try(&.redirect_to), @template_dirs_skipped.size)
     end
   end
 end

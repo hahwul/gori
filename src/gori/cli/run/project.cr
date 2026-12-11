@@ -1072,7 +1072,7 @@ module Gori
       SCOPE_RULE_KEYS = %w[id kind type pattern]
 
       def self.parse_scope_doc(text : String) : ScopeDoc | String
-        doc = JSON.parse(text).as_h? || return "the document must be a JSON object"
+        doc = JSON.parse(text.lchop('\uFEFF')).as_h? || return "the document must be a JSON object"
         if unknown = doc.keys.find { |k| !k.in?(SCOPE_DOC_KEYS) }
           return "unknown key #{unknown.inspect} (this gori reads #{SCOPE_DOC_KEYS.join(", ")})"
         end

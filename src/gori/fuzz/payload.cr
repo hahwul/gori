@@ -514,7 +514,8 @@ module Gori::Fuzz
       ProcessedIterator.new(@source.open_iterator, @pipeline)
     end
 
-    private def apply(raw : String) : String
+    # One value through the pipeline, as the sweep draws it (a calibration nonce takes it too).
+    def apply(raw : String) : String
       @pipeline.reduce(raw) { |acc, p| p.apply(acc) }
     end
 

@@ -219,3 +219,27 @@ describe "MCP discover_start — sni / http2 parity" do
     end
   end
 end
+
+# A scope rule added mid-run cuts the crawl off (#396). The CLI said so; MCP answered
+# `status:"done", incomplete_reason:null` over a sweep that skipped most of its candidates.
+describe "MCP discover reports a scope-cut sweep as incomplete" do
+  it "keeps status done and names scope_refused, on status and results alike" do
+    port = HTML_ORIGIN_PORT
+    with_store do |store|
+      tools = tools_for(store)
+      call_json(tools, "add_scope_rule", %({"kind":"include","match_type":"host","pattern":"127.0.0.1"}))
+      start = call_json(tools, "discover_start",
+        {"url" => "http://127.0.0.1:#{port}/", "spider" => false, "rate" => 50}.to_json)
+      sleep 0.3.seconds
+      call_json(tools, "add_scope_rule", %({"kind":"exclude","match_type":"host","pattern":"127.0.0.1"}))
+      job_id = start["job_id"].as_s
+      st = poll_until_done(tools, "discover_status", job_id, 45)
+      st["status"].as_s.should eq("done")
+      st["scope_refused"].as_i.should be > 0
+      st["incomplete_reason"].as_s?.should eq("scope_refused")
+      res = call_json(tools, "discover_results", %({"job_id":#{job_id.to_json}}))
+      res["incomplete_reason"].as_s?.should eq("scope_refused")
+      res["scope_refused"].as_i.should eq(st["scope_refused"].as_i)
+    end
+  end
+end

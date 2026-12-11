@@ -582,3 +582,11 @@ describe Gori::Discover::Plan do
     end
   end
 end
+
+describe "Gori::Discover::Plan#scheme_assumed?" do
+  it "is true only when the builder filled in https:// for a scheme-less seed" do
+    D::Plan.build(D::PlanOptions.new("127.0.0.1:19501/app"), ungated_outbound).scheme_assumed?.should be_true
+    D::Plan.build(D::PlanOptions.new("http://127.0.0.1:19501/"), ungated_outbound).scheme_assumed?.should be_false
+    D::Plan.build(D::PlanOptions.new("https://acme.test/"), ungated_outbound).scheme_assumed?.should be_false
+  end
+end

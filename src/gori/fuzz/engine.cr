@@ -1061,8 +1061,9 @@ module Gori::Fuzz
     # Synthetic baseline requests sent before the sweep when auto-calibration is on (see
     # calibrate_baseline). A single exact-match snapshot can't tell a target's ordinary
     # per-request variability apart from a genuine anomaly; a handful of staggered,
-    # randomly-payloaded samples can, at the cost of this many extra sends up front.
-    CALIBRATION_SAMPLES = 6
+    # randomly-payloaded samples can, at the cost of this many extra sends up front — per
+    # calibration set, and a sniper run keeps one per position (`Generator#calibration_size`).
+    CALIBRATION_SAMPLES = Generator::CALIBRATION_SAMPLES
 
     # Thrown inside the captured generation block to halt it (a captured block can't
     # `break`). Unwinds the generator's iterator `ensure`s, so file fds still close.
@@ -1111,6 +1112,10 @@ module Gori::Fuzz
     @request_macro : Gori::RequestMacro::Lane?
     # The macro's abort is reported ONCE, however many workers see it.
     @macro_abort_sent : Bool = false
+    # `check_unanswered`'s state: whether anything but a transport failure has come back, and
+    # how many results in a row have been transport failures until then.
+    @answered : Bool = false
+    @unanswered : Int32 = 0
 
     def initialize(@generator : Generator, @matcher : Matcher, backend : Backend, @config : Config,
                    @request_macro : Gori::RequestMacro::Lane? = nil)
@@ -1205,7 +1210,7 @@ module Gori::Fuzz
     # the same way (`1 + Lane#macro_requests`), so a per-request macro cannot spend the cap on
     # samples and leave the sweep nothing. 0 means "skip calibration".
     private def calibration_samples : Int32
-      wanted = CALIBRATION_SAMPLES
+      wanted = @generator.calibration_size
       return wanted unless (cap = @config.max_requests) && cap > 0
       lane = @request_macro
       hold = lane ? 1_i64 + lane.macro_requests(1_i64) : 1_i64
@@ -1254,7 +1259,7 @@ module Gori::Fuzz
       return if wanted <= 0
       samples = [] of BaselineSample
       interval = pace_interval
-      @generator.calibration_requests(wanted).each do |bytes, payload_len|
+      @generator.calibration_requests(wanted).each do |job, payload_len|
         # `stop` only sets the flag, which this loop never waits on, so the
         # remaining samples used to go out one by one AFTER the operator asked to stop — and
         # `pace` below widens that window to a full rate interval each (at rps 0.2, ~25s of
@@ -1267,13 +1272,13 @@ module Gori::Fuzz
         # Through the macro's gate like any candidate (#1350): a sample carries the same template,
         # so a baseline taken with a stale token would be a baseline of 403s, and every real
         # response would then differ from it.
-        raw = candidate_send { @backend.send(bytes) }
+        raw = candidate_send { @backend.send(job.bytes, job.payload_spans) }
         break unless raw
         # Measured on the same response `run_one` reports: with redirects followed, a baseline
         # of the bare 3xx made every followed row look anomalous and the one payload whose
         # off-origin 302 is left unfollowed (an open redirect) look like the baseline.
-        raw = follow_redirects(raw, bytes) if @config.follow_redirects? && raw.error.nil?
-        samples << BaselineSample.new(@matcher.metrics(raw), payload_len) if raw.error.nil?
+        raw = follow_redirects(raw, job.bytes) if @config.follow_redirects? && raw.error.nil?
+        samples << @matcher.sample(raw, payload_len, job.position, Shape.needles(job)) if raw.error.nil?
         note_macro_abort
       end
       @matcher.baseline = samples
@@ -1344,11 +1349,14 @@ module Gori::Fuzz
 
     private def dispatch_loop : Nil
       interval = pace_interval
+      # What calibration (and its macro steps) already spent, so the soft check stops queueing at
+      # the budget that is really left.
+      spent = @backend.sent
       @generator.each do |job|
         raise Halt.new if @stopped
         # Soft job-count check (cheap) plus the hard real-send ceiling: retries/redirects
         # can exhaust CappedBackend mid-run while @dispatched is still under cap.
-        raise Halt.new if (cap = @config.max_requests) && cap > 0 && @dispatched >= cap
+        raise Halt.new if (cap = @config.max_requests) && cap > 0 && spent + @dispatched >= cap
         raise Halt.new if @backend.cap_reached?
         raise Halt.new unless pace(interval)
         @jobs.send(job)
@@ -1454,6 +1462,7 @@ module Gori::Fuzz
       # increment is the one being judged. After the send another worker could have matched in
       # between, and an `after_matches` stop then named the earlier row as the Nth (#1270).
       check_stop_condition(result)
+      check_unanswered(result)
       @events.send(ResultEvent.new(result)) # blocking — never drop a row
       emit_progress
     end
@@ -1522,11 +1531,12 @@ module Gori::Fuzz
         # nil: this attempt was never sent (stopped at a gate). A RETRY's earlier attempt was, so
         # its failure is still the row.
         return failed.try { |f| @matcher.build(job, f, resent_count: resent_count - 1) } unless raw
-        # A retry the budget refused sent nothing: the row is the failure it was retrying, and
-        # that retry was never a superseded attempt. Returning the cap marker read a dead origin
-        # as "the budget ran out" (as in Discover/Miner/Sequencer's `send_with_retries`).
-        if prior = budget_refused_retry(failed, raw)
-          return @matcher.build(job, prior, resent_count: resent_count - 1)
+        # The budget refused this attempt, so nothing was sent. A retry's row is the failure it
+        # was retrying (returning the cap marker read a dead origin as "the budget ran out", as in
+        # Discover/Miner/Sequencer's `send_with_retries`); a first attempt has no row at all, or
+        # `sent` and `errors` counted a payload that never left.
+        if raw.error == CappedBackend::CAP_ERROR
+          return failed.try { |f| @matcher.build(job, f, resent_count: resent_count - 1) }
         end
         # The macro failed, so the candidate was never sent. Its row stands in for it, is never
         # retried (the macro would only fail again, against the endpoint that just failed), and
@@ -1595,9 +1605,10 @@ module Gori::Fuzz
         pair = ws_send(job, frames)
         return failed.try { |f| @matcher.build(job, f[0], resent_count: resent_count - 1).with_ws(f[1]) } unless pair
         raw, ws = pair
-        # As in `run_one`: a budget-refused retry answers with the failure it was retrying.
-        if (prior = failed) && raw.error == CappedBackend::CAP_ERROR
-          return @matcher.build(job, prior[0], resent_count: resent_count - 1).with_ws(prior[1])
+        # As in `run_one`: a budget-refused attempt sent nothing, so it answers with the failure
+        # it was retrying, or with no row.
+        if raw.error == CappedBackend::CAP_ERROR
+          return failed.try { |f| @matcher.build(job, f[0], resent_count: resent_count - 1).with_ws(f[1]) }
         end
         if Gori::RequestMacro.failed?(raw.error)
           note_macro_abort
@@ -1621,11 +1632,6 @@ module Gori::Fuzz
         end
         return @matcher.build(job, raw, resent_count: resent_count).with_ws(ws)
       end
-    end
-
-    # The failure a retry was retrying, when the budget refused that retry (nothing was sent).
-    private def budget_refused_retry(failed : Repeater::Result?, raw : Repeater::Result) : Repeater::Result?
-      failed if raw.error == CappedBackend::CAP_ERROR
     end
 
     # Whether a failed send is worth sending again. A permanent max-requests stop never is
@@ -1700,6 +1706,30 @@ module Gori::Fuzz
           jobs.map { Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, entry.error) }
         end
       end
+    end
+
+    # The failures that mean nothing reached a listening origin: no connection, no TLS, no
+    # name, or no response head before the timeout.
+    UNANSWERED_CLASSES = {Shape::ErrorClass::Refused, Shape::ErrorClass::Timeout,
+                          Shape::ErrorClass::Dns, Shape::ErrorClass::Tls}
+    UNANSWERED_MIN = 10
+
+    # End a run whose target has never answered: the first `max(concurrency, 10)` results are
+    # all transport failures. A hung origin otherwise costs one timeout per payload, about 2 h
+    # for 5000. Never once anything else came back (an HTTP status, any other error), never in
+    # a race. Ends like a macro abort: `stop`, then the ErrorEvent every surface reads as failed.
+    private def check_unanswered(result : Result) : Nil
+      return if @answered || @race_count || @stopped
+      unless result.status.nil? && (klass = Shape.error_class(result.error)) && UNANSWERED_CLASSES.includes?(klass)
+        @answered = true
+        return
+      end
+      @unanswered += 1
+      return if @unanswered < {@concurrency, UNANSWERED_MIN}.max
+      stop
+      @events.send(ErrorEvent.new("target not answering: the first #{@unanswered} sends all failed " \
+                                  "(#{klass.label}: #{result.error.to_s[0, 160]}) and nothing has answered — " \
+                                  "stopped; check the target's host, port and scheme"))
     end
 
     # End the run when the macro has ended it: a failure under `stop`, or too many in a row. The
