@@ -569,7 +569,10 @@ module Gori::Discover
     doc_base : String? = nil,
     # Set on a hit judged against the PLAIN baseline only because its own shape has not been
     # measured yet; the orchestrator holds it until that measurement lands.
-    shape : {String, String}? = nil
+    shape : {String, String}? = nil,
+    # `fetched` distilled from the body with every echo of the requested path excised
+    # (`Engine#excised`) — what a baseline that `echoes` judges. Nil when nothing was echoed.
+    echo : Calibrate::Fetched? = nil
 
   # The spider + brute-force engine. Single-threaded fiber scheduler (no -Dpreview_mt), so
   # the ORCHESTRATOR fiber owns all bookkeeping state (frontier/seen/templates/dirs/clusters)
@@ -778,7 +781,7 @@ module Gori::Discover
     # The origin root's DirState — the brute-force one when the root is swept, else one of its
     # own — so a well-known path is graded against its shape the way a probe is.
     @seed_state : DirState? = nil
-    @pending_seed_fetches : Array({Task, Calibrate::Fetched, Exchange?})
+    @pending_seed_fetches : Array(Outcome)
 
     def initialize(seed_url : String, @words : Array(String), backend : Backend,
                    @config : Config, @scope : ScopePolicy = OpenScope.new)
@@ -846,7 +849,7 @@ module Gori::Discover
       @phase = Phase::Seeding
       @seed_calibration_dir = nil
       @seed_baseline = nil
-      @pending_seed_fetches = [] of {Task, Calibrate::Fetched, Exchange?}
+      @pending_seed_fetches = [] of Outcome
     end
 
     def start : Nil
@@ -1188,7 +1191,7 @@ module Gori::Discover
         return
       end
       if @seed_calibration_dir && well_known?(task.source)
-        resolve_seed_finding(task, fetched, oc.exchange)
+        resolve_seed_finding(oc)
       else
         record_page(task, fetched, oc.exchange)
       end
@@ -1328,7 +1331,7 @@ module Gori::Discover
 
     private def rejudge(state : DirState, oc : Outcome, bl : Calibrate::DirBaseline) : Nil
       return unless fetched = oc.fetched
-      hit, conf = Calibrate.hit?(bl, fetched)
+      hit, conf = Calibrate.hit?(bl, judged(bl, oc, fetched))
       admissible = hit && conf >= @config.confidence_floor
       unless oc.task.kind.probe?
         seed_verdict(oc.task, fetched, admissible, conf, oc.exchange)
@@ -1580,38 +1583,43 @@ module Gori::Discover
     # ready yet — its Calibrate task races this Fetch task — so an early arrival buffers here
     # until handle_calibrate delivers @seed_baseline; if the run stops before that ever
     # happens, the buffered entry is simply never counted (fail safe: no baseline, no claim).
-    private def resolve_seed_finding(task : Task, fetched : Calibrate::Fetched, ex : Exchange?) : Nil
+    private def resolve_seed_finding(oc : Outcome) : Nil
       if bl = @seed_baseline
-        record_seed_hit(task, fetched, bl, ex)
+        record_seed_hit(oc, bl)
       else
-        @pending_seed_fetches << {task, fetched, ex}
+        @pending_seed_fetches << oc
       end
     end
 
     private def flush_pending_seed_fetches : Nil
       return if @pending_seed_fetches.empty?
       return unless bl = @seed_baseline
-      @pending_seed_fetches.each { |task, fetched, ex| record_seed_hit(task, fetched, bl, ex) }
+      @pending_seed_fetches.each { |oc| record_seed_hit(oc, bl) }
       @pending_seed_fetches.clear
     end
 
     # Same hit/confidence gate handle_probe applies to a brute-forced wordlist entry.
     # A well-known path is a guess of some shape (`robots.txt`, `.well-known/…`, `v3/api-docs`),
     # so it is graded against that shape's baseline the way a probe is (`Calibrate.shape`).
-    private def record_seed_hit(task : Task, fetched : Calibrate::Fetched, bl : Calibrate::DirBaseline,
-                                ex : Exchange?) : Nil
+    private def record_seed_hit(oc : Outcome, bl : Calibrate::DirBaseline) : Nil
+      return unless fetched = oc.fetched
       state = @seed_state
-      sh = shape_of(task.url, bl.dir)
+      sh = shape_of(oc.task.url, bl.dir)
       if state && sh && (measured = state.shapes[sh]?)
         bl = measured
       end
-      hit, conf = Calibrate.hit?(bl, fetched)
+      hit, conf = Calibrate.hit?(bl, judged(bl, oc, fetched))
       admissible = hit && conf >= @config.confidence_floor
       if state && sh && admissible && !measured
-        park(state, sh, Outcome.new(task, fetched, EMPTY_LINKS, nil, true, conf, ex))
+        park(state, sh, oc)
         return
       end
-      seed_verdict(task, fetched, admissible, conf, ex)
+      seed_verdict(oc.task, fetched, admissible, conf, oc.exchange)
+    end
+
+    # What `bl` judges of an outcome: the echo-excised distillation on a baseline that echoes.
+    private def judged(bl : Calibrate::DirBaseline, oc : Outcome, fetched : Calibrate::Fetched) : Calibrate::Fetched
+      bl.echoes ? oc.echo || fetched : fetched
     end
 
     private def seed_verdict(task : Task, fetched : Calibrate::Fetched, admissible : Bool,
@@ -1961,7 +1969,11 @@ module Gori::Discover
       body = decode_body(raw)
       fetched = distill(raw, body)
       links, doc_base = discovered_links(task, fetched, raw, body)
-      Outcome.new(task, fetched, links, nil, false, 0.0, capture_exchange(task.url, raw), 0, doc_base)
+      # A guessed path is graded against the origin's baseline (`resolve_seed_finding`), which
+      # is not known here yet — so its echo-excised form rides along in case that one echoes.
+      echo = well_known?(task.source) ? excised(raw, body, task.url) : nil
+      Outcome.new(task, fetched, links, nil, false, 0.0, capture_exchange(task.url, raw), 0, doc_base,
+        echo: echo)
     end
 
     # Everything ONE response names: the links in its body, and the links in its HEAD.
@@ -2157,12 +2169,77 @@ module Gori::Discover
     # clears it — so the inferred test is LESS sensitive than the thing it is trying to
     # predict, which is the wrong way round. A byte search is exact and costs no extra request.
     private def calibration_probe(dir : String, name : String, & : Bool ->) : Calibrate::Fetched
-      raw = send_with_retries("#{dir}#{name}")
-      body = decode_body(raw)
       # A byte search, not `String.new(body).includes?`: no copy of the response, no reckoning
       # with invalid UTF-8 (the needle is ASCII by construction — hex plus an extension).
-      yield raw.error.nil? && !AsciiBytes.index(body, name.to_slice).nil?
-      distill(raw, body)
+      url = "#{dir}#{name}"
+      raw = send_with_retries(url)
+      body = decode_body(raw)
+      echoed = raw.error.nil? && !AsciiBytes.index(body, name.to_slice).nil?
+      yield echoed
+      (excised(raw, body, url) if echoed) || distill(raw, body)
+    end
+
+    # `raw` distilled from `body` with every echo of `url`'s path cut out, or nil when the body
+    # quotes none of it. An echoing miss page's length and content are otherwise a function of
+    # the WORD: quoted twice in a short page, every word 9 characters shorter than a 16-character
+    # bogus name left the length band and brought a novel token, and so cleared a baseline the
+    # echo had built. Cut out, every miss is the same page again.
+    #
+    # The needles are the path as sent, percent-decoded, and HTML-escaped — the spellings a page
+    # quotes a path in — and, when it is long enough not to match ordinary prose, the last
+    # segment alone ("Page 'admin.php' not found"). A cut must end where the path does, so
+    # `/a` never takes a bite out of `/about`.
+    private def excised(raw : Repeater::Result, body : Bytes, url : String) : Calibrate::Fetched?
+      return nil unless raw.error.nil?
+      cut = nil.as(Bytes?)
+      echo_needles(url).each do |needle|
+        if rest = cut_all(cut || body, needle)
+          cut = rest
+        end
+      end
+      cut.try { |rest| distill(raw, rest) }
+    end
+
+    private def echo_needles(url : String) : Array(Bytes)
+      path = Url.parse(url).try(&.path) || return [] of Bytes
+      spellings = [path]
+      last = path.rpartition('/')[2]
+      spellings << last if last.bytesize >= MIN_ECHO_SEGMENT
+      needles = [] of String
+      spellings.each do |s|
+        needles << s
+        dec = URI.decode(s)
+        needles << dec unless dec == s
+        esc = HTML.escape(dec)
+        needles << esc unless esc == dec
+      end
+      needles.uniq!.sort_by!(&.bytesize).reverse!.map(&.to_slice)
+    end
+
+    # A bare last segment this short would cut ordinary words out of the page.
+    private MIN_ECHO_SEGMENT = 4
+
+    private def cut_all(hay : Bytes, needle : Bytes) : Bytes?
+      out = nil.as(IO::Memory?)
+      from = 0
+      at = 0
+      while i = AsciiBytes.index(hay, needle, at)
+        stop = i + needle.size
+        if stop < hay.size && path_byte?(hay.unsafe_fetch(stop))
+          at = i + 1
+          next
+        end
+        io = (out ||= IO::Memory.new(hay.size))
+        io.write(hay[from, i - from])
+        from = at = stop
+      end
+      return nil unless io = out
+      io.write(hay[from..])
+      io.to_slice
+    end
+
+    private def path_byte?(b : UInt8) : Bool
+      b.unsafe_chr.ascii_alphanumeric? || b === '/' || b === '-' || b === '_' || b === '%'
     end
 
     private def process_probe(task : Task) : Outcome
@@ -2182,7 +2259,8 @@ module Gori::Discover
           bl = measured
           sh = nil
         end
-        hit, conf = Calibrate.hit?(bl, fetched)
+        echo = bl.echoes ? excised(raw, body, task.url) : nil
+        hit, conf = Calibrate.hit?(bl, echo || fetched)
         # Only a HIT can become a finding, and `hit?` is decided right here in the worker — so
         # a wordlist sweep keeps the bytes of the handful it found and forgets the thousands of
         # soft-404s it did not, instead of shipping every miss's body through the channel for
@@ -2196,8 +2274,10 @@ module Gori::Discover
         # Before this the sweep could find `swagger.json`, report it, and learn nothing from it.
         return Outcome.new(task, fetched, EMPTY_LINKS, nil, false, conf, nil, gen) unless hit
         links, doc_base = discovered_links(task, fetched, raw, body)
+        # Held for a shape measurement that may yet echo: keep the excised form for it.
+        echo ||= excised(raw, body, task.url) if sh
         Outcome.new(task, fetched, links, nil, true, conf,
-          capture_exchange(task.url, raw), gen, doc_base, sh)
+          capture_exchange(task.url, raw), gen, doc_base, sh, echo)
       else
         Outcome.new(task, fetched, EMPTY_LINKS, nil, false, 0.0, nil, gen)
       end

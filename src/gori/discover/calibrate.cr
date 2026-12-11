@@ -45,8 +45,8 @@ module Gori::Discover
       # BODY and its NAME at the same time, and passed in — `Fetched` deliberately carries no
       # body, so this cannot be re-derived here.
       #
-      # It is the one property that decides whether `fp_novel` carries information on a
-      # wildcard-200 baseline, so it rides with the kind rather than being asked per probe.
+      # When it does, the engine excises the requested path from every body it judges against
+      # this baseline (`Engine#excised`), so the echo moves neither length nor fingerprint.
       echoes : Bool = false
 
     # The kind as an operator reads it, plus the measured property that changes how a hit on
@@ -84,8 +84,7 @@ module Gori::Discover
       # true below 2 fingerprints, `uniform_redirect` finds one target unanimous). So two
       # probes flaking on an ordinary timeout or reset left ONE response awarding a weight
       # that the cohesion it names was never measured for, and against a dynamic miss page
-      # that turned every wordlist entry into a 0.55 finding — the storm the `echoes` flag
-      # exists to stop, arriving by the other door. `Uncalibratable` reports nothing there,
+      # that turned every wordlist entry into a 0.55 finding. `Uncalibratable` reports nothing there,
       # which is what its enum comment already promises for a baseline this thin.
       kind =
         if ok.size < 2
@@ -114,25 +113,22 @@ module Gori::Discover
       hit =
         case b.kind
         in BaselineKind::WildcardRedirect then p.redirect_to.nil? || redir_div # escaped the funnel
-        # Content is the only axis left on a 200-everything origin — UNLESS the origin
-        # quotes the path back, in which case content divergence is the echo and not the
-        # endpoint, and length has to corroborate it (see `echoes`).
-        in BaselineKind::WildcardOk     then b.echoes ? (fp_novel && length_div) : fp_novel
+        # Content is the only axis left on a 200-everything origin. An echo of the path is
+        # excised before this is asked (see `echoes`), so content divergence is the endpoint.
+        in BaselineKind::WildcardOk     then fp_novel
         in BaselineKind::Uncalibratable then status_div # only trust status
         in BaselineKind::Normal         then status_div || (length_div && fp_novel)
         end
 
-      # `fp_novel` earns the weight `status_div` carries on a wildcard-200 baseline that does
-      # NOT echo, and stays a corroborating signal everywhere else. The asymmetry is the kind's
+      # `fp_novel` earns the weight `status_div` carries on a wildcard-200 baseline, and stays a corroborating signal everywhere else. The asymmetry is the kind's
       # whole meaning: `WildcardOk` is assigned only when the bogus probes came back 200 AND
       # proved COHESIVE with each other (`build`, which tests its sample-size floor ahead of
       # the kind, so this weight can never rest on a cohesion test that short-circuited on a
       # single surviving probe), a stricter calibration than `Normal` is ever held to —
       # `Normal` needs two non-erroring probes and no cohesion at all — so on that baseline
       # "outside the cluster" is a calibrated verdict rather than a hint, and status has
-      # nothing left to say. On an ECHOING one the cluster proves nothing, so the weight and
-      # the conjunction both revert.
-      fp_weight = b.kind.wildcard_ok? && !b.echoes ? 0.55 : 0.35
+      # nothing left to say.
+      fp_weight = b.kind.wildcard_ok? ? 0.55 : 0.35
 
       conf = 0.0
       conf += 0.50 if status_div
@@ -143,10 +139,7 @@ module Gori::Discover
         case b.kind
         in BaselineKind::Normal           then 1.0
         in BaselineKind::WildcardRedirect then 0.8
-          # 1.0, and it moves together with the conjunction now being CONDITIONAL above.
-          #
-          # Unconditionally, the conjunction scored the same doubt twice on a non-echoing
-          # origin: it required a real page to differ from the soft-404 in LENGTH as well as in
+          # 1.0. A `fp_novel && length_div` conjunction here scored the same doubt twice: it required a real page to differ from the soft-404 in LENGTH as well as in
           # content, and the band is proportional — `delta = max(16, max // 20)`, i.e. 5% of
           # the page. A real page sharing the error page's template (the same header, sidebar
           # and footer, which is what a CMS or SPA soft-404 always is) lands inside that 5% and
@@ -156,9 +149,8 @@ module Gori::Discover
           # The old 0.85 was itself reverse-engineered from the conjunction (0.35 + 0.25 = 0.60
           # → 0.51, just over the default floor), so keeping it would put a content-only hit at
           # 0.47 and change nothing. A cohesive baseline is not a less trustworthy one, so the
-          # penalty goes and the evidence carries its own weight: on a non-echoing origin
-          # content alone scores 0.55 and content plus length 0.80, on an echoing one both are
-          # required and score 0.60. An operator who wants only the strongest raises
+          # penalty goes and the evidence carries its own weight: content alone scores 0.55
+          # and content plus length 0.80. An operator who wants only the strongest raises
           # `confidence_floor` — which is what that knob is for.
         in BaselineKind::WildcardOk     then 1.0
         in BaselineKind::Uncalibratable then 0.6

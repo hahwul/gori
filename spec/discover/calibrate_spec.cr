@@ -59,25 +59,23 @@ describe Gori::Discover::Calibrate do
     end
   end
 
-  # The other half, and the reason the relaxation above had to be conditional: an origin that
-  # QUOTES the requested path back gives every distinct wordlist entry a distinct fingerprint,
-  # so `fp_novel` alone would fire for all ~315 of them. Measured against such an origin before
-  # this flag existed: 15,013 findings in one directory.
+  # An origin that QUOTES the requested path back gives every wordlist entry a distinct page.
+  # The engine cuts the echo out of every body it judges against such a baseline
+  # (`Engine#excised`), so what reaches `hit?` is judged exactly as on a non-echoing one.
   describe "WildcardOk that echoes the path" do
     soft = Gori::Discover::Fingerprint.simhash("nothing found at that path on this server".to_slice)
-    echoed = Gori::Discover::Fingerprint.simhash("nothing found at swagger v1 json on this server".to_slice)
+    real = Gori::Discover::Fingerprint.simhash("a completely different real page about accounts".to_slice)
     base = C.build("http://h/", [fetched(200, 1000, soft), fetched(200, 1000, soft)], 3, echoes: true)
 
-    it "requires length to corroborate content, so a bare echo is not a finding" do
+    it "reports a content-only divergence at the non-echo weight" do
       base.kind.should eq(C::BaselineKind::WildcardOk)
-      base.echoes.should be_true
-      C.hit?(base, fetched(200, 1010, echoed))[0].should be_false
+      hit, conf = C.hit?(base, fetched(200, 1010, real))
+      hit.should be_true
+      conf.should be_close(0.55, 0.001)
     end
 
-    it "still reports a page that diverges in length as well" do
-      hit, conf = C.hit?(base, fetched(200, 5000, echoed))
-      hit.should be_true
-      conf.should be_close(0.60, 0.001)
+    it "does not report the miss page itself" do
+      C.hit?(base, fetched(200, 1000, soft))[0].should be_false
     end
 
     it "names the echo in the label, since two wildcard-200 dirs behave nothing alike" do

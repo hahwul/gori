@@ -980,6 +980,30 @@ describe Gori::Discover::Engine do
       urls.should_not contain("http://t/api/v2/orders")
       urls.should_not contain("http://t/swagger/v1/swagger.json")
     end
+
+    # An echo makes the page's LENGTH a function of the word: quoted twice in a short page,
+    # every word 9 or more characters shorter than the 16-character bogus name left the length
+    # band, and its echoed token was novel content, so both conjuncts held.
+    it "ignores the echo whatever the word's length" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 2,
+        retries: 0, max_depth: 0)
+      admin = "<nav><a href=\"/admin\">admin</a></nav><h1>Admin console</h1> users roles audit billing"
+      words = %w[admin api cfg manage console swagger/v1/swagger.json an-unusually-long-wordlist-entry-name]
+      findings, _ = run_discover("http://t/", words, cfg) do |t|
+        t == "/admin" ? html(admin) : html("<h1>Oops</h1><p>No page at #{t}</p><p>Search for #{t} instead?</p>")
+      end
+      findings.map(&.url).should eq(["http://t/admin"])
+      findings.first.length.should eq(admin.bytesize)
+    end
+
+    it "grades a well-known path on an echoing origin by what is left of it" do
+      cfg = D::Config.new(spider: true, bruteforce: false, calibrate_probes: 3, concurrency: 2,
+        retries: 0, max_depth: 0)
+      findings, _ = run_discover("http://t/", [] of String, cfg) do |t|
+        html("<h1>Oops</h1><p>No page at #{t}</p><p>Search for #{t} instead?</p>")
+      end
+      findings.select { |f| well_known_source?(f) }.should be_empty
+    end
   end
 
   # The plain baseline is measured with `<hex>` names only, so a dotfile, a `word.ext` or an
