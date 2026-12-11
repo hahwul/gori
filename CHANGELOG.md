@@ -22,6 +22,7 @@
 - On Windows and Linux, Settings and the setup wizard call the modifier Alt rather than Option (#2155)
 - The Windows keymap offers Alt+comma for Preferences and Alt+V for Repeater and Fuzzer transport in Windows Terminal (#2155)
 - On Windows, process hook commands preserve backslashes in unquoted paths (#2155)
+- On Windows, TUI escape sequences reach the console when stdout is redirected, and local consoles copy text through the Windows clipboard (#2155)
 
 ## v0.10.1
 

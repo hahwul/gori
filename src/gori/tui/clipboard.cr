@@ -4,10 +4,8 @@ require "./tty_out"
 require "./register"
 
 module Gori::Tui
-  # System-clipboard access via the OSC 52 terminal escape. Unlike shelling out
-  # to pbcopy/xclip/wl-copy, OSC 52 travels over the terminal itself — so it
-  # works locally AND over SSH, with no platform dependency. That matches gori's
-  # "any terminal, headless/SSH" stance.
+  # Local Windows consoles use the system clipboard directly. OSC 52 travels through
+  # the terminal and supports remote sessions as well as local macOS and Linux terminals.
   #
   # UNDER TMUX WE SEND BOTH FORMS, and that is the fix for a copy that reported
   # success and delivered nothing. This used to send ONLY the DCS-passthrough wrap
@@ -34,6 +32,74 @@ module Gori::Tui
     # terminal (and many terminals cap/refuse oversized OSC 52 anyway).
     MAX_CLIP = 64 * 1024
 
+    {% if flag?(:win32) %}
+      private module WindowsClipboard
+        @[Link("user32")]
+        lib User32
+          fun CreateWindowExW(ex_style : UInt32, class_name : UInt16*, name : UInt16*,
+                              style : UInt32, x : Int32, y : Int32, width : Int32, height : Int32,
+                              parent : LibC::HANDLE, menu : LibC::HANDLE, instance : LibC::HANDLE,
+                              param : Void*) : LibC::HANDLE
+          fun DestroyWindow(window : LibC::HANDLE) : Int32
+          fun OpenClipboard(owner : LibC::HANDLE) : Int32
+          fun EmptyClipboard : Int32
+          fun SetClipboardData(format : UInt32, data : LibC::HANDLE) : LibC::HANDLE
+          fun CloseClipboard : Int32
+        end
+
+        @[Link("kernel32")]
+        lib Kernel32
+          fun GlobalAlloc(flags : UInt32, bytes : LibC::SizeT) : LibC::HANDLE
+          fun GlobalLock(memory : LibC::HANDLE) : Void*
+          fun GlobalUnlock(memory : LibC::HANDLE) : Int32
+          fun GlobalFree(memory : LibC::HANDLE) : LibC::HANDLE
+        end
+
+        private CF_UNICODETEXT = 13_u32
+        private GMEM_MOVEABLE  =  2_u32
+        private HWND_MESSAGE   = LibC::HANDLE.new((-3_i64).to_u64!)
+
+        def self.copy(data : String) : Bool
+          # An SSH client owns the clipboard. Preserve the terminal transport for that
+          # session, and for text whose embedded NULs would truncate CF_UNICODETEXT.
+          return false if data.includes?('\0') || %w[SSH_CONNECTION SSH_CLIENT SSH_TTY TMUX].any? { |key| ENV[key]?.presence }
+
+          text = data.to_utf16
+          memory = Kernel32.GlobalAlloc(GMEM_MOVEABLE, (text.size * sizeof(UInt16)).to_u64)
+          return false if memory.null?
+          return false unless fill(memory, text)
+
+          # The clipboard requires a window owner. A message-only STATIC window has
+          # no visual surface and exists just for this write.
+          owner = User32.CreateWindowExW(0, "STATIC".to_utf16, nil, 0, 0, 0, 0, 0,
+            HWND_MESSAGE, nil, nil, nil)
+          return false if owner.null?
+          copied = publish(owner, memory)
+          copied
+        ensure
+          User32.DestroyWindow(owner) if owner && !owner.null?
+          Kernel32.GlobalFree(memory) if memory && !memory.null? && !copied
+        end
+
+        private def self.fill(memory : LibC::HANDLE, text : Slice(UInt16)) : Bool
+          destination = Kernel32.GlobalLock(memory)
+          return false if destination.null?
+          text.copy_to(Slice.new(destination.as(UInt16*), text.size))
+          Kernel32.GlobalUnlock(memory)
+          true
+        end
+
+        private def self.publish(owner : LibC::HANDLE, memory : LibC::HANDLE) : Bool
+          return false if User32.OpenClipboard(owner) == 0
+          begin
+            User32.EmptyClipboard != 0 && !User32.SetClipboardData(CF_UNICODETEXT, memory).null?
+          ensure
+            User32.CloseClipboard
+          end
+        end
+      end
+    {% end %}
+
     # Builds the OSC 52 "set clipboard" sequence for `data` (base64-encoded).
     # When `tmux` is true, appends the DCS-passthrough copy of the SAME sequence —
     # appends rather than substitutes, see the module comment for why.
@@ -50,7 +116,7 @@ module Gori::Tui
     #
     # Returns the number of bytes actually placed on the clipboard (≤ MAX_CLIP), so
     # callers can compare against the source size and report when the copy was clipped.
-    def self.copy(data : String, io : IO = TtyOut.io) : Int32
+    def self.copy(data : String, io : IO? = nil) : Int32
       # The paste register takes every copy first, whole and unscrubbed, and whether or not the
       # terminal clipboard is switched on: `p` puts back what was copied, so it must not depend
       # on OSC 52 or inherit its 64KB cap (see `Register`).
@@ -58,8 +124,12 @@ module Gori::Tui
       # Clipboard disabled by the user: write nothing to the tty, report 0 copied.
       return 0 unless Settings.clipboard_osc52?
       data = wire_safe(data)
-      io.print(osc52(data, tmux: !ENV["TMUX"]?.nil?))
-      io.flush
+      sink = io || TtyOut.io
+      {% if flag?(:win32) %}
+        return data.bytesize if io.nil? && !sink.same?(STDOUT) && WindowsClipboard.copy(data)
+      {% end %}
+      sink.print(osc52(data, tmux: !ENV["TMUX"]?.nil?))
+      sink.flush
       data.bytesize
     end
 

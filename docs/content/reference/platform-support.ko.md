@@ -46,6 +46,7 @@ Windows 릴리스 바이너리는 v0.8.0부터 제공됩니다.
 | `gori update` | Windows는 실행 중인 `.exe`를 덮어쓰지 못하므로, 기존 파일을 옆으로 옮긴 뒤 새 파일을 그 자리에 둡니다. 기존 파일이 아직 실행 중이면 남은 `.gori-update.old.*` 파일은 다음 `gori update`가 지웁니다. Chocolatey로 설치했다면 직접 교체하지 않고 `choco upgrade gori -y`만 출력합니다. gori를 닫고 관리자 셸에서 실행하세요. |
 | 설치 스크립트 | curl 설치 스크립트는 macOS와 Linux 전용입니다. [Chocolatey](/ko/getting-started/installation/#chocolatey-windows)나 [직접 다운로드](/ko/getting-started/installation/#windows)를 쓰세요. |
 | [gori가 보내는 메시지](/ko/guide/mcp/#messages-from-gori) | Claude Code의 인박스 소켓은 Unix 소켓이라 Windows에서는 찾지 못합니다. 운영자 메시지는 대신 다음 도구 결과나 `operator_messages`로 Claude Code에 전달됩니다. |
+| 클립보드 | Windows 로컬 콘솔에서는 Windows 클립보드로 복사합니다. 원격 세션에서는 OSC 52를 사용합니다. |
 | Statusline 명령 | `statusline.command`는 `cmd.exe /d /s /c`로 실행됩니다. Windows 셸 문법을 쓰거나 `sh`를 명시적으로 호출하세요. 타임아웃 시 명령의 자식 프로세스도 종료됩니다. |
 | 프로그램 실행 | gori는 프로그램을 직접 실행하고, Windows는 그 방식으로 `.exe`만 실행합니다. VS Code의 `code`나 `npm` 같은 `.cmd`/`.bat` 런처는 외부 편집기, `gori run shell --` 뒤의 명령, 훅 명령 어디에서도 거부됩니다. `.exe` 자체를 지정하세요. |
 | 훅 명령 | Windows에서는 `C:\tools\x.exe`처럼 따옴표 없는 경로의 백슬래시를 그대로 사용합니다. 공백이 포함된 경로는 따옴표로 감싸세요. |

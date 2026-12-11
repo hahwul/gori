@@ -46,6 +46,7 @@ Release binaries for Windows start with v0.8.0.
 | `gori update` | Windows will not overwrite a running `.exe`, so the old one is renamed aside and the new one takes its place. If the old one is still running, the leftover `.gori-update.old.*` file is removed by the next `gori update`. A Chocolatey install is never updated in place: `gori update` prints `choco upgrade gori -y`, to run from an elevated shell with gori closed. |
 | Installer | The curl installer is macOS and Linux only. Use [Chocolatey](/getting-started/installation/#chocolatey-windows) or the [direct download](/getting-started/installation/#windows). |
 | [Messages from gori](/guide/mcp/#messages-from-gori) | Claude Code's inbox socket is a Unix socket, so it is never found on Windows. Operator messages reach Claude Code with the next tool result or through `operator_messages` instead. |
+| Clipboard | Local Windows consoles copy text through the Windows clipboard. Remote sessions use OSC 52. |
 | Statusline command | `statusline.command` runs through `cmd.exe /d /s /c`. Use Windows shell syntax or invoke `sh` explicitly. A timeout also ends child processes started by the command. |
 | Starting programs | gori starts a program directly, and Windows starts only an `.exe` that way. A `.cmd` or `.bat` launcher such as VS Code's `code` or `npm` is refused as the external editor, after `gori run shell --` and as a hook command. Name the `.exe` itself. |
 | Hook commands | Windows preserves unquoted backslashes in paths such as `C:\tools\x.exe`. Quote paths that contain spaces. |
