@@ -2070,6 +2070,95 @@ describe "MCP fuzz_start{save_results} when the client disconnects" do
   end
 end
 
+module Gori::MCP
+  class Tools
+    def __drain_fuzz_events(fjob : FuzzJob, events : Array(Fuzz::Event)) : Nil
+      history = Fuzz::HistoryRecord::Batch({Fuzz::Result, String}).new(store, ->(_ex : Exception) { nil })
+      events.each { |ev| drain_fuzz_event(fjob, ev, history) }
+    end
+  end
+end
+
+# A finished job pages metrics, never bytes (History and the saved run hold those), yet every
+# stored row kept its head, body, request and wire: 4,000 rows of 256 KB pinned +1 GB per job,
+# for as long as the job is retained.
+describe "MCP fuzz — a stored row keeps its metrics, not its captured bytes" do
+  head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_slice
+  req = "GET /?q=a HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+  rows = ->(cap_body : Bytes) {
+    [
+      Gori::Fuzz::Result.new(0_i64, ["a"], nil, 200, 9_i64, 1, 1, 10_i64, nil, true, false, nil,
+        head: head, body: "<p>a</p>\n".to_slice, request: req, wire: req),
+      # Short, and gori kept reading until the origin closed.
+      Gori::Fuzz::Result.new(1_i64, ["b"], nil, 200, 3_i64, 1, 0, 10_i64, nil, true, true, nil,
+        head: head, body: "<p>".to_slice, request: req, wire: req),
+      # Cut at the capture ceiling: the one reason read off the body itself.
+      Gori::Fuzz::Result.new(2_i64, ["c"], nil, 200, cap_body.size.to_i64, 1, 0, 10_i64, nil, true, true, nil,
+        head: head, body: cap_body, request: req, wire: req),
+    ]
+  }
+
+  {"record_history" => :all, "save_results" => :none}.each do |mode, record|
+    it "answers fuzz_results as before and holds no bytes (#{mode})" do
+      with_store do |store|
+        tools = tools_for(store)
+        cfg = Gori::Fuzz::Config.new
+        gen = Gori::Fuzz::Generator.new(Gori::Fuzz::Template.parse("GET / HTTP/1.1\r\nHost: h\r\n\r\n"), [] of Gori::Fuzz::PayloadSet, cfg)
+        engine = Gori::Fuzz::Engine.new(gen, Gori::Fuzz::Matcher.new, NullFuzzBackend.new, cfg)
+        audit = Gori::MCP::Tools::JobAudit.new("http://h:80", nil, 1, nil, 0_i64)
+        fjob = Gori::MCP::Tools::FuzzJob.new("fz_bytes_#{mode}", 3_i64, engine, record,
+          Gori::Fuzz::Origin.new("http", "h", 80), false, audit, tools.__db_path)
+        if mode == "save_results"
+          fjob.persistence = Gori::Fuzz::Persistence.new(store, Gori::Fuzz::SavedRunMeta.new(nil, "http://h:80", "sniper", 3_i64))
+        end
+        tools.__register_fuzz_job(fjob)
+        sent = rows.call(Bytes.new(Gori::Proxy::Codec::Body::CAPTURE_READ_MAX, 'x'.ord.to_u8))
+        events = sent.map { |r| Gori::Fuzz::ResultEvent.new(r).as(Gori::Fuzz::Event) }
+        events << Gori::Fuzz::DoneEvent.new(Gori::Fuzz::Progress.new(3_i64, 3_i64, 3_i64, 0_i64), false)
+        tools.__drain_fuzz_events(fjob, events)
+
+        got = call_json(tools, "fuzz_results", %({"job_id":#{fjob.id.to_json}}))["results"].as_a
+        got.size.should eq(3)
+        got.each_with_index do |row, i|
+          flow_id = row["flow_id"]?.try(&.as_i64?)
+          (flow_id.nil?).should eq(mode == "save_results")
+          want = JSON.build { |j| Gori::MCP::Serialize.fuzz_result(j, sent[i], flow_id) }
+          row.to_json.should eq(JSON.parse(want).to_json)
+        end
+        got[1]["incomplete_reason"].as_s.should contain("origin closed")
+        got[2]["incomplete_reason"].as_s.should contain("capture ceiling")
+
+        kept = fjob.results.sort_by(&.index)
+        kept[0..1].each do |r|
+          {r.head, r.body, r.request, r.wire}.should eq({nil, nil, nil, nil})
+        end
+        kept[2].body.try(&.size).should eq(Gori::Proxy::Codec::Body::CAPTURE_READ_MAX)
+      end
+    end
+  end
+
+  it "leaves the saved run's bytes whole" do
+    with_store do |store|
+      tools = tools_for(store)
+      cfg = Gori::Fuzz::Config.new
+      gen = Gori::Fuzz::Generator.new(Gori::Fuzz::Template.parse("GET / HTTP/1.1\r\nHost: h\r\n\r\n"), [] of Gori::Fuzz::PayloadSet, cfg)
+      engine = Gori::Fuzz::Engine.new(gen, Gori::Fuzz::Matcher.new, NullFuzzBackend.new, cfg)
+      audit = Gori::MCP::Tools::JobAudit.new("http://h:80", nil, 1, nil, 0_i64)
+      fjob = Gori::MCP::Tools::FuzzJob.new("fz_saved", 3_i64, engine, :none,
+        Gori::Fuzz::Origin.new("http", "h", 80), false, audit, tools.__db_path)
+      persistence = Gori::Fuzz::Persistence.new(store, Gori::Fuzz::SavedRunMeta.new(nil, "http://h:80", "sniper", 3_i64))
+      fjob.persistence = persistence
+      sent = rows.call("tiny".to_slice)
+      events = sent.map { |r| Gori::Fuzz::ResultEvent.new(r).as(Gori::Fuzz::Event) }
+      tools.__drain_fuzz_events(fjob, events)
+      persistence.finish(3_i64, 3_i64, 0_i64, "done").should be_true
+      saved = store.get_fuzz_result(persistence.run_id, 0_i64).not_nil!
+      saved.response_body.should eq("<p>a</p>\n".to_slice)
+      saved.request.should eq(req)
+    end
+  end
+end
+
 # A closed port answered every payload with `connect failed`, and fuzz_status said
 # `status:"done", error:null` plus a match_note claiming every response counted as matched.
 describe "MCP fuzz_status on a run where every send failed" do

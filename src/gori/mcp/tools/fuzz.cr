@@ -493,7 +493,11 @@ module Gori
           end
           fjob.unmatched_stored += 1
         end
-        fjob.results << r
+        # Metrics only: History and the saved run already took the bytes, and no page returns
+        # them. Kept, they pinned +1 GB per finished 4,000-row job of 256 KB pages. A row cut at
+        # the capture ceiling keeps its body, the one thing its `incomplete_reason` is read from.
+        capped = r.incomplete? && (r.body.try(&.size) || 0) >= Proxy::Codec::Body::CAPTURE_READ_MAX
+        fjob.results << (capped ? r : Fuzz::Clusters.metrics_only(r))
         fjob.result_flow_ids << flow_id
         fjob.result_flow_source_refs << flow_ref
       end
