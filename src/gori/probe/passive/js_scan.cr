@@ -277,15 +277,36 @@ module Gori
         private def self.lex(js : String, *, code : Bool, kept : Bool) : {String, String}
           if js.ascii_only?
             src = js.to_slice
-            sink = Sink(Bytes).new(code ? src.dup : nil, kept ? src.dup : nil)
-            lex(AsciiChars.new(src), src.size, sink)
-            {sink.code.try { |b| String.new(b) } || "", sink.kept.try { |b| String.new(b) } || ""}
+            kept_s = ""
+            code_s = ascii_copy(src, code) do |code_buf|
+              kept_s = ascii_copy(src, kept) do |kept_buf|
+                lex(AsciiChars.new(src), src.size, Sink(Bytes).new(code_buf, kept_buf))
+              end
+            end
+            {code_s, kept_s}
           else
             chars = js.chars
             sink = Sink(Array(Char)).new(code ? chars.dup : nil, kept ? chars.dup : nil)
             lex(chars, chars.size, sink)
             {sink.code.try { |c| chars_to_s(c, js.bytesize) } || "",
              sink.kept.try { |c| chars_to_s(c, js.bytesize) } || ""}
+          end
+        end
+
+        # A copy of the ASCII `src` that the block blanks in place, as the String it becomes (or
+        # "" and a nil side when `want` is false). The lexer writes straight into the String's
+        # own buffer: a `Bytes` side then `String.new(bytes)` copied every script twice per view,
+        # 1 MiB per 256 KiB bundle for the pair (bench/probe_passive_bench, `JS bundle flow`).
+        # Blanking writes only spaces, so the result is still ASCII and its length is its size.
+        private def self.ascii_copy(src : Bytes, want : Bool, & : Bytes? -> Nil) : String
+          unless want
+            yield nil
+            return ""
+          end
+          String.new(src.size) do |buf|
+            buf.copy_from(src.to_unsafe, src.size)
+            yield Bytes.new(buf, src.size)
+            {src.size, src.size}
           end
         end
 
