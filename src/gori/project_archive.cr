@@ -377,10 +377,10 @@ module Gori
                                  loose_database : Bool = false, protected_dir : String? = nil,
                                  archives_only : Bool = false) : String
       target = expand_destination(path)
-      canonical_target = Paths.canonical_file(target)
-      refuse_source_destination(canonical_target, source, loose_database)
+      real_target = Paths.real_file(target)
+      refuse_source_destination(real_target, source, loose_database)
       if dir = protected_dir
-        raise ProtectedDestination.new(target, dir) if Paths.within?(canonical_target, Paths.canonical_file(dir))
+        raise ProtectedDestination.new(target, dir) if Paths.within?(Paths.fold_case(real_target), Paths.canonical_file(dir))
       end
       refuse_existing_destination(target, overwrite)
       if archives_only && destination_exists?(target) && !archive?(target)
@@ -429,13 +429,17 @@ module Gori
       File.symlink?(target) && File.exists?(target) ? File.realpath(target) : target
     end
 
-    private def self.refuse_source_destination(canonical_target : String, source : Project,
+    private def self.refuse_source_destination(real_target : String, source : Project,
                                                loose_database : Bool) : Nil
       if loose_database
-        if SourceDatabaseFiles.new(source).includes?(canonical_target, File.info?(canonical_target))
+        if SourceDatabaseFiles.new(source).includes?(real_target, File.info?(real_target))
           raise Gori::Error.new("project archives cannot be written over the source database or its sidecar files")
         end
-      elsif canonical_target == Paths.canonical_file(source.db_path) || Paths.within?(canonical_target, Paths.canonical_file(source.dir))
+        return
+      end
+
+      canonical_target = Paths.fold_case(real_target)
+      if canonical_target == Paths.canonical_file(source.db_path) || Paths.within?(canonical_target, Paths.canonical_file(source.dir))
         raise Gori::Error.new("project archives cannot be written inside the source project directory")
       end
     end
@@ -626,17 +630,19 @@ module Gori
       private DATABASE_SUFFIXES = {"", "-wal", "-shm", "-journal", OpenLock::SUFFIX}
 
       def initialize(source : Project)
-        db = Paths.canonical_file(source.db_path)
+        # The inode and symlink checks need the path's actual spelling.
+        db = Paths.real_file(source.db_path)
         @paths = DATABASE_SUFFIXES.map { |suffix| db + suffix }.to_a
         # A capture may have opened the same database by its symlink or by its real name.
         {source, Project.new(source.name, db)}.each do |project|
-          @paths << Paths.canonical_file(project.capture_lock_path) << Paths.canonical_file(project.capture_status_path)
+          @paths << Paths.real_file(project.capture_lock_path) << Paths.real_file(project.capture_status_path)
         end
         @paths.uniq!
       end
 
       def includes?(target : String, info : File::Info?) : Bool
-        return true if @paths.includes?(target) || missing_sidecar?(target)
+        key = Paths.fold_case(target)
+        return true if @paths.any? { |path| Paths.fold_case(path) == key } || missing_sidecar?(target)
         info ? includes?(info) : false
       end
 
@@ -671,12 +677,12 @@ module Gori
       end
 
       private def resolve_target(path : String) : String
-        target = Paths.canonical_file(path)
+        target = Paths.real_file(path)
         # A dangling output symlink can name a journal SQLite hasn't created yet.
         40.times do
           link = File.readlink?(target) || return target
           link = File.join(File.dirname(target), link) unless Path[link].absolute?
-          target = Paths.canonical_file(link)
+          target = Paths.real_file(link)
         end
         raise IO::Error.new("too many symbolic links")
       end

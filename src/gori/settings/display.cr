@@ -337,14 +337,21 @@ module Gori::Settings
   FALLBACK_EDITOR = {{ flag?(:win32) ? "notepad" : "vi" }}
 
   # Effective external-editor argv (program + args), WITHOUT the file path:
-  # Settings.editor (if set) → $VISUAL → $EDITOR → "vi" ("notepad" on Windows). Whitespace-split so
-  # "code --wait" / "emacs -nw" keep their flags; the caller appends the path.
+  # Settings.editor (if set) → $VISUAL → $EDITOR → "vi" ("notepad" on Windows). Split by the
+  # platform's quoting rules so "code --wait" / "emacs -nw" keep their flags and a quoted
+  # program path keeps its spaces: on Windows an editor is named by its `.exe` path, usually
+  # under `C:\Program Files`, because Crystal will not spawn a `.cmd` shim such as VS Code's
+  # `code`. The caller appends the path.
   def self.editor_command : Array(String)
     raw = editor.strip
     raw = ENV["VISUAL"]?.to_s.strip if raw.empty?
     raw = ENV["EDITOR"]?.to_s.strip if raw.empty?
     raw = FALLBACK_EDITOR if raw.empty?
-    parts = raw.split # collapses whitespace runs, drops empties
+    parts = begin
+      Process.parse_arguments(raw)
+    rescue ArgumentError # an unmatched quote: the plain words, as before
+      raw.split
+    end
     parts.empty? ? [FALLBACK_EDITOR] : parts
   end
 end

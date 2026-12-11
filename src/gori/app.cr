@@ -568,8 +568,13 @@ module Gori
     # A write error that means nobody is reading: a broken pipe, or a STDOUT that was never open
     # (no OS error, just a closed stream). A full disk is not that.
     def self.output_gone?(ex : IO::Error) : Bool
-      return true unless err = ex.os_error
-      err == Errno::EPIPE || err.in?(WinError::ERROR_BROKEN_PIPE, WinError::ERROR_NO_DATA)
+      ex.os_error.nil? || broken_pipe?(ex)
+    end
+
+    # The reader of a pipe went away. Windows has no EPIPE: a write to a pipe whose reader
+    # closed fails with ERROR_NO_DATA ("The pipe is being closed"), or ERROR_BROKEN_PIPE.
+    def self.broken_pipe?(ex : IO::Error) : Bool
+      ex.os_error.in?(Errno::EPIPE, WinError::ERROR_BROKEN_PIPE, WinError::ERROR_NO_DATA)
     end
 
     # One completed flow on the capture stream: an array element (comma-led after the first),

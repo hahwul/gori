@@ -51,7 +51,7 @@ describe Gori::AgentPresence do
         e.selection_source.should eq("workspace-created")
         e.attached_at.should_not be_nil
         # Keyed beside the database, like the open lock — the picker only ever has paths.
-        File.dirname(e.path).should eq("#{Gori::Paths.canonical_file(project.db_path)}.agents")
+        File.dirname(e.path).should eq("#{Gori::Paths.real_file(project.db_path)}.agents")
       ensure
         presence.close
       end

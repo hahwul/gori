@@ -26,6 +26,12 @@ describe Gori::Tui::SetupWizard do
     SW.modifier_recap("alt").should contain("⌥1-9")
   end
 
+  it "asks for Option-as-Meta only on a Mac" do
+    SW.modifier_recap("alt", Gori::Verb::OsProfile::Os::Darwin).should contain("Option-as-Meta")
+    SW.modifier_recap("alt", Gori::Verb::OsProfile::Os::Windows).should_not contain("Option")
+    SW.modifier_recap("alt", Gori::Verb::OsProfile::Os::Linux).should_not contain("Option")
+  end
+
   it "names what each Ctrl chord does in the Shortcuts recap" do
     SW.modifier_recap("ctrl").should eq("^P = Ctrl+P palette · ^N new · ^W close  (←/→ for Alt)")
     # The gloss must not cost the row its fit: the value column of the 80-column card.

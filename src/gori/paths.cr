@@ -100,11 +100,40 @@ module Gori
     # own `db_path` (built from `$GORI_HOME` exactly as spelled), and keying `OpenLock` so one
     # database cannot end up with two lock files. `$GORI_HOME` behind a symlink — a dotfiles-managed
     # home, `/tmp` on macOS — is the ordinary way to hit both.
+    #
+    # Compare the result, never open it: on Windows it is case-folded, and a folded spelling
+    # does not exist in a directory marked case-sensitive. A file gori creates beside *path*
+    # is named from `real_file`.
     def self.canonical_file(path : String) : String
+      fold_case(real_file(path))
+    end
+
+    # *path* with its symlinks resolved and its own spelling kept: the name to create a sidecar
+    # file from. Two spellings of one database still reach one sidecar, because a file system
+    # that ignores case resolves both to the same file.
+    def self.real_file(path : String) : String
       return File.realpath(path) if File.exists?(path)
       File.join(File.realpath(File.dirname(path)), File.basename(path))
     rescue
       path
+    end
+
+    # A path folded for an identity comparison. NTFS ignores case, and Windows' `File.realpath`
+    # (`GetFullPathNameW`) keeps the caller's spelling where macOS' gives back the on-disk one,
+    # so `C:\Users\Me` and `c:\users\me` must be folded to compare equal. Identity elsewhere.
+    # ASCII letters only, and no 8.3 short-name expansion: `GetFinalPathNameByHandleW` would give
+    # both if a non-ASCII or `RUNNER~1` spelling ever has to match (#2155).
+    def self.fold_case(path : String, windows : Bool = {{ flag?(:win32) }}) : String
+      windows ? path.downcase(Unicode::CaseOptions::ASCII) : path
+    end
+
+    # Win32 reserves these device names for a file or directory, with any extension too (`nul.txt`
+    # is `NUL`): "Naming Files, Paths, and Namespaces". Never reserved elsewhere, so a name gori
+    # already made on macOS or Linux keeps its meaning.
+    WINDOWS_DEVICE_NAME = /\A(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|\z)/i
+
+    def self.device_name?(name : String, windows : Bool = {{ flag?(:win32) }}) : Bool
+      windows && name.valid_encoding? && WINDOWS_DEVICE_NAME.matches?(name)
     end
 
     # Whether *path* is *dir* itself or anything beneath it. Both sides are compared as given,

@@ -104,7 +104,7 @@ module Gori::Tui
     # Command modifier: the stored values ARE the choices (Settings.command_modifier); the
     # labels are what the row shows for each.
     COMMAND_MODIFIER_CHOICES = ["ctrl", "alt"]
-    COMMAND_MODIFIER_LABELS  = {"ctrl" => "Ctrl", "alt" => "Option (⌥)"}
+    COMMAND_MODIFIER_LABELS  = {"ctrl" => "Ctrl", "alt" => "#{Gori::Hotkeys.alt_key_name} (⌥)"}
 
     EDITOR_FIELDS = [
       Field.new("External editor", "e.g. vim · code --wait — blank = $VISUAL/$EDITOR/vi"),
@@ -129,7 +129,7 @@ module Gori::Tui
     # editing. It sits between Editor and Hotkeys in the same group, so "which modifier" and
     # "which binding" read as the pair they are.
     KEYS_FIELDS = [
-      Field.new("Command modifier", "which modifier fronts gori's built-in shortcuts (^P ^N ^W ^G ^F ^B ^E ^, ^1-9) — Option ADDS ⌥ as an alias, Ctrl keeps working; for terminals/multiplexers that swallow the Ctrl form (tmux's ^B, Ctrl+digit). macOS Terminal/iTerm must be set to send Option as Meta. ←/→ cycles",
+      Field.new("Command modifier", "which modifier fronts gori's built-in shortcuts (^P ^N ^W ^G ^F ^B ^E ^, ^1-9) — #{Gori::Hotkeys.alt_key_name} ADDS ⌥ as an alias, Ctrl keeps working; for terminals/multiplexers that swallow the Ctrl form (tmux's ^B, Ctrl+digit). macOS Terminal/iTerm must be set to send Option as Meta. ←/→ cycles",
         choices: COMMAND_MODIFIER_CHOICES, choice_labels: COMMAND_MODIFIER_LABELS),
       Field.new("Editor keyset",
         "how the READ-mode keys of a text pane are spelled: helix-ish selects the line with x, then d deletes or y copies it · vim-ish uses dd / yy, ⇧V line select, u undo, / find, a / ⇧A / ⇧I insert, w / b words, g / ⇧G top-bottom. A mapping, not an emulation — counts, motions after an operator and :commands are not offered. Your own rebindings win over the keyset. ←/→ cycles",

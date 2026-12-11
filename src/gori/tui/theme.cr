@@ -1073,7 +1073,8 @@ module Gori::Tui
 
     # Build a Palette from a theme file, or nil if it can't be read/parsed.
     private def self.parse_theme_file(file : String) : Palette?
-      root = JSON.parse(File.read(file))
+      # Windows PowerShell 5.1 writes `-Encoding UTF8` with a BOM, which JSON.parse rejects.
+      root = JSON.parse(File.read(file).lchop('\u{FEFF}'))
       return nil unless root.as_h?
       base = BUILTIN_THEMES[canonical_builtin(root["base"]?.try(&.as_s?) || DEFAULT_THEME)]
       merge_palette(base, root)

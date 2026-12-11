@@ -95,7 +95,7 @@ Placement는 *세션에서의* 비용을 결정합니다 (선택 화면에는 �
 | **User-Agents** | 오프너: `$GEN.USER_AGENT`가 쓰는 직접 만든 목록(한 줄에 하나). 내장 브라우저 목록을 대체하며, 비워 두면 내장 목록을 씁니다 |
 | **Hotkeys** | 오프너: 단축키 재지정, OS 기본 프로파일 선택 |
 
-**External editor**는 편집 가능한 필드에서 `^E`가 여는 프로그램입니다. 비워 두면 `$VISUAL` / `$EDITOR` / `vi`(Windows에서는 `notepad`) 순으로 넘어갑니다.
+**External editor**는 편집 가능한 필드에서 `^E`가 여는 프로그램입니다. 비워 두면 `$VISUAL` / `$EDITOR` / `vi`(Windows에서는 `notepad`) 순으로 넘어갑니다. 경로에 공백이 있으면 따옴표로 감싸세요. Windows에서 흔한 경우입니다: `"C:\Program Files\Notepad++\notepad++.exe" -multiInst`. Windows에서는 `.exe` 자체를 지정해야 합니다. gori는 VS Code의 `code` 같은 `.cmd` 런처를 실행하지 못합니다.
 
 **Mouse**는 포인터 전반을 다룹니다. 끄면 클릭·휠·드래그가 터미널로 돌아가므로 터미널 고유의 텍스트 선택을 다시 쓸 수 있습니다. **Drag release**는 텍스트 패널 위에서 드래그를 놓았을 때 무엇을 할지 정합니다. `select only`는 선택 영역만 남기고 복사 키(READ에서는 `y`, 입력 중에는 `^Y`)를 기다립니다. gori의 원래 동작입니다. `select + copy`는 놓는 순간 클립보드에도 넣습니다. 터미널의 기본 선택(primary selection)과 같습니다. 그냥 클릭하면 선택되는 것이 없으므로 `select + copy`에서도 아무것도 복사되지 않습니다. 이 모드는 드래그가 만든 영역에만 작동하고 복사 키와 같은 경로로 복사하므로, 토스트 문구와 탭별 "복사"의 의미는 어느 모드에서나 같습니다.
 

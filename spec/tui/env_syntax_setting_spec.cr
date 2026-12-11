@@ -166,6 +166,13 @@ describe Gori::Tui::EnvOverlay do
     end
   end
 
+  it "reads the grammar from a settings file that starts with a UTF-8 BOM" do
+    with_settings_home do
+      File.write(Gori::Settings.path, %(\uFEFF{"env":{"syntax":"namespaced"}}))
+      Gori::EnvMigration.disk_syntax.should eq(Gori::Env::Syntax::Namespaced)
+    end
+  end
+
   it "reads an ABSENT env.syntax as nothing to say, and keeps the session's grammar" do
     with_settings_home do
       Gori::Settings.env_syntax = Gori::Env::Syntax::Namespaced

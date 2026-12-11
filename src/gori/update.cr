@@ -540,7 +540,10 @@ module Gori
     # touched — which is the right trade against leaving the copies to pile up.
     private def self.sweep_install_leftovers(dir : String) : Nil
       Dir.children(dir).each do |name|
-        File.delete?(File.join(dir, name)) if name.starts_with?(INSTALL_TMP_PREFIX)
+        next unless name.starts_with?(INSTALL_TMP_PREFIX)
+        # Each on its own: Windows refuses to delete an old binary that still runs (see
+        # `replace_running_exe`), and that one must not keep the rest on disk.
+        File.delete?(File.join(dir, name)) rescue nil
       end
     rescue
       # A leftover we cannot clear is cosmetic; never fail an update over it.

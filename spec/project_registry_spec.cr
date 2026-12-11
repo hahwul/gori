@@ -108,6 +108,18 @@ describe Gori::ProjectRegistry do
     end
   end
 
+  {% if flag?(:win32) %}
+    it "keeps a project named after a Windows device out of that device" do
+      with_root do |root|
+        reg = Gori::ProjectRegistry.new(root)
+        p = reg.create("aux")
+        File.basename(p.dir).should eq("_aux")
+        Gori::Store.open(p.db_path).close
+        reg.find("aux").try(&.db_path).should eq(p.db_path)
+      end
+    end
+  {% end %}
+
   it "finds a project by display name or directory slug" do
     with_root do |root|
       reg = Gori::ProjectRegistry.new(root)

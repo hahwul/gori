@@ -475,6 +475,9 @@ module Gori
         .strip("-. \t") # "." / ".." / a leading dot (hidden) / a trailing dot cannot survive
       safe = safe[0, FILENAME_MAX_CHARS].strip("-. ") if safe.size > FILENAME_MAX_CHARS
       safe = "note-#{index + 1}" if safe.empty?
+      # On every platform, like the hostile characters above: `con.md` is a device on Windows,
+      # and a note exported on macOS may be opened there.
+      safe = "note-#{safe}" if Paths.device_name?(safe, windows: true)
       "#{safe}.md"
     end
   end

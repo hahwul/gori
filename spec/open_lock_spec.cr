@@ -125,6 +125,20 @@ describe "Gori::OpenLock resilience" do
     end
   end
 
+  it "names the lock file in the database's own spelling" do
+    dir = File.tempname("gori-Lock-MixedCase")
+    Dir.mkdir_p(dir)
+    begin
+      # Case is folded to COMPARE paths on Windows. A folded name must not be the one created:
+      # it does not exist in a directory Windows marks case-sensitive, and the lock is then skipped.
+      lock = Gori::OpenLock.path(File.join(dir, "Gori.DB"))
+      File.basename(lock).should eq("Gori.DB#{Gori::OpenLock::SUFFIX}")
+      File.basename(File.dirname(lock)).should eq(File.basename(dir))
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
   it "keys on the canonicalized database, so two spellings share one lock" do
     posix_only!("File.symlink needs Developer Mode")
     real = File.tempname("gori-lock-real")

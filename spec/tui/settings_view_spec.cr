@@ -937,8 +937,8 @@ describe SettingsView do
       v.reload(:keys)
       backend = MemoryBackend.new(120, 40)
       v.render(Screen.new(backend), box)
-      backend.contains?("◉ Option (⌥)").should be_true # the label…
-      backend.contains?("◉ alt").should be_false       # …never the code
+      backend.contains?("◉ #{Gori::Hotkeys.alt_key_name} (⌥)").should be_true # the label…
+      backend.contains?("◉ alt").should be_false                              # …never the code
       v.save.should eq("settings saved")
       Gori::Settings.command_modifier.should eq("alt") # a round-trip through the label lost this once
 

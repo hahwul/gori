@@ -146,6 +146,14 @@ describe Gori::Hotkeys do
     end
   end
 
+  describe ".alt_key_name" do
+    it "names the key a PC keyboard labels Alt, and only a Mac's Option" do
+      Gori::Hotkeys.alt_key_name(Gori::Verb::OsProfile::Os::Darwin).should eq("Option")
+      Gori::Hotkeys.alt_key_name(Gori::Verb::OsProfile::Os::Windows).should eq("Alt")
+      Gori::Hotkeys.alt_key_name(Gori::Verb::OsProfile::Os::Linux).should eq("Alt")
+    end
+  end
+
   describe ".expand" do
     it "resolves every {verb.id} token to the verb's effective chord and leaves the prose alone" do
       reg = Gori::Verbs.registry
