@@ -1,5 +1,5 @@
 """One-off verification of gori in a new native Windows console."""
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 import ctypes as ct
 from ctypes import wintypes as wt
 import json
@@ -117,8 +117,8 @@ def screen_rows():
         return lines
 
 
-def inspect_console():
-    output = Path.cwd() / "classic-console-evidence"
+def inspect_console(classic):
+    output = Path.cwd() / ("classic-console-evidence" if classic else "delegated-console-evidence")
     window = kernel.GetConsoleWindow()
     deadline = time.monotonic() + 3
     while window and not user.IsWindowVisible(window) and time.monotonic() < deadline:
@@ -129,12 +129,18 @@ def inspect_console():
     report = {"window_class": name.value, "visible": bool(window and user.IsWindowVisible(window))}
     report_path = output / "result.json"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
-    if name.value != "ConsoleWindowClass" or not report["visible"]:
-        raise RuntimeError(f"An interactive classic console is unavailable: {report}")
+    expected_class = "ConsoleWindowClass" if classic else "PseudoConsoleWindow"
+    if name.value != expected_class or not report["visible"]:
+        raise RuntimeError(f"Expected a visible {expected_class}: {report}")
 
-    with console_output() as handle:
-        face, code_page, project = set_cjk_font(handle)
-    report.update(font=face, code_page=code_page, project=project)
+    if classic:
+        with console_output() as handle:
+            face, code_page, project = set_cjk_font(handle)
+        report.update(font=face, code_page=code_page, project=project)
+    else:
+        project = "한글"
+
+    line = "-----" if classic else "─────"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     with tempfile.TemporaryDirectory(prefix="gori-classic-") as home:
@@ -154,14 +160,20 @@ def inspect_console():
                 while time.monotonic() < deadline and gori.poll() is None:
                     rows = screen_rows()
                     if any(
-                        "gori" in row and project in row and
-                        any("-----" in border for border in rows[index + 1:index + 4])
+                        project in row and (not classic or "gori" in row) and
+                        any(line in border for border in rows[index + 1:index + 4])
                         for index, row in enumerate(rows[:4])
                     ):
                         break
                     time.sleep(0.3)
                 else:
-                    raise RuntimeError(f"Native console did not show the ASCII frame: {screen_rows()[:5]!r}")
+                    raise RuntimeError(f"Native console did not show the expected frame: {screen_rows()[:5]!r}")
+
+                (output / "screen.txt").write_text("\n".join(rows), encoding="utf-8")
+                if not classic:
+                    report.update(unicode_screen=True)
+                    report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+                    return
 
                 with console_output() as handle:
                     effective_font = Font(size=ct.sizeof(Font))
@@ -170,7 +182,6 @@ def inspect_console():
                 report.update(effective_font=effective_font.face, effective_code_page=kernel.GetConsoleOutputCP(),
                               ascii_screen=True)
                 report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
-                (output / "screen.txt").write_text("\n".join(rows), encoding="utf-8")
                 shot = ImageGrab.grab(window=window).convert("RGB")
                 shot.save(output / "classic-console.png")
                 if all(lo == hi for lo, hi in shot.getextrema()):
@@ -211,15 +222,20 @@ def use_classic_console_on_runner():
 
 
 if __name__ == "__main__":
+    classic = "--delegated" not in sys.argv
     if "--console" in sys.argv:
-        inspect_console()
+        inspect_console(classic)
     else:
-        output = Path("classic-console-evidence")
+        output = Path("classic-console-evidence" if classic else "delegated-console-evidence")
         output.mkdir(exist_ok=True)
         startup = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=1)
-        with use_classic_console_on_runner(), (output / "probe.log").open("wb") as log:
+        child = [sys.executable, "-X", "utf8", __file__, "--console"]
+        if not classic:
+            child.append("--delegated")
+        launch_context = use_classic_console_on_runner() if classic else nullcontext()
+        with launch_context, (output / "probe.log").open("wb") as log:
             result = subprocess.run(
-                [sys.executable, "-X", "utf8", __file__, "--console"],
+                child,
                 creationflags=subprocess.CREATE_NEW_CONSOLE,
                 startupinfo=startup,
                 stdout=log,

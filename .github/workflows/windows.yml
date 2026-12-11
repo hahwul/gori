@@ -305,9 +305,15 @@ jobs:
         run: |
           python -m pip install --quiet 'Pillow>=11.2.1'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -X utf8 .github/classic-console-probe.py --delegated
+          $delegated = $LASTEXITCODE
           python -X utf8 .github/classic-console-probe.py
+          if ($delegated -ne 0) { exit $delegated }
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: classic-console-evidence
-          path: classic-console-evidence/
+          name: console-evidence
+          path: |
+            classic-console-evidence/
+            delegated-console-evidence/
