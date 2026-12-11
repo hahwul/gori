@@ -1274,7 +1274,7 @@ module Gori::Fuzz
         # of the bare 3xx made every followed row look anomalous and the one payload whose
         # off-origin 302 is left unfollowed (an open redirect) look like the baseline.
         raw = follow_redirects(raw, job.bytes) if @config.follow_redirects? && raw.error.nil?
-        samples << @matcher.sample(raw, payload_len, job.position) if raw.error.nil?
+        samples << @matcher.sample(raw, payload_len, job.position, Shape.needles(job)) if raw.error.nil?
         note_macro_abort
       end
       @matcher.baseline = samples

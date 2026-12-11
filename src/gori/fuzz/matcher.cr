@@ -205,8 +205,9 @@ module Gori::Fuzz
   # `passes` is whether the sample itself met the run's match dimensions (`Matcher#sample`):
   # only such a sample may call a row noise, see `Matcher#calibrated_out?`.
   # `position` is the sniper position the sample filled, nil when it filled every position.
+  # `masked` is {length, words} with the sample's nonce masked (`Shape.masked_metrics`).
   record BaselineSample, metrics : Metrics, payload_len : Int32, passes : Bool = true,
-    position : Int32? = nil
+    position : Int32? = nil, masked : {Int64, Int32}? = nil
 
   # Apply one `stop_on` term to a condition matcher, returning an error SENTENCE or nil — the
   # one home for the `DIM:SPEC` grammar the CLI (`--stop-on`) and the TUI Advanced row share
@@ -423,12 +424,17 @@ module Gori::Fuzz
       getter len_tol : Int64
       getter word_tol : Int64
       getter line_tol : Int64
+      getter masked_len_tol : Int64
+      getter masked_word_tol : Int64
 
       def initialize(@samples : Array(BaselineSample))
         @reflects_length = Matcher.reflects_length?(samples)
         @len_tol = Matcher.tolerance(samples.map(&.metrics.length), LEN_JITTER_FLOOR)
         @word_tol = Matcher.tolerance(samples.map(&.metrics.words.to_i64), COUNT_JITTER_FLOOR)
         @line_tol = Matcher.tolerance(samples.map(&.metrics.lines.to_i64), COUNT_JITTER_FLOOR)
+        masked = samples.compact_map(&.masked)
+        @masked_len_tol = Matcher.tolerance(masked.map(&.[0]), LEN_JITTER_FLOOR)
+        @masked_word_tol = Matcher.tolerance(masked.map(&.[1].to_i64), COUNT_JITTER_FLOOR)
       end
     end
 
@@ -644,7 +650,8 @@ module Gori::Fuzz
     end
 
     # One calibration sample: its metrics, and whether it met this run's match dimensions.
-    def sample(raw : Repeater::Result, payload_len : Int32, position : Int32? = nil) : BaselineSample
+    def sample(raw : Repeater::Result, payload_len : Int32, position : Int32? = nil,
+               needles : Array(Bytes) = Shape::NO_NEEDLES) : BaselineSample
       body = decode(raw)
       status = raw.response.try(&.status)
       grpc_status, _ = GrpcVerdict.response(raw.head, body)
@@ -652,7 +659,9 @@ module Gori::Fuzz
       text, reply = needs_text? ? {Gori::Utf8.text(body), Gori::LlmCall.stream_reply(raw.head, body)} : {"", nil}
       length = body.size.to_i64
       passes = matchers_pass?(raw, status, grpc_status, length, words, lines, elapsed_ms(raw), text, reply)
-      BaselineSample.new(Metrics.new(status, length, words, lines, raw.duration_us), payload_len, passes, position)
+      masked_length, masked_words, _ = Shape.masked_metrics(body, needles, words, lines)
+      BaselineSample.new(Metrics.new(status, length, words, lines, raw.duration_us), payload_len, passes,
+        position, {masked_length, masked_words})
     end
 
     # `resent_count` is the number of CONFIG-retry re-sends `Engine#run_one` made after a
@@ -686,7 +695,10 @@ module Gori::Fuzz
       text, reply = need_text ? {Gori::Utf8.text(body), Gori::LlmCall.stream_reply(raw.head, body)} : {"", nil}
       # `text` is "" only when no extractor reads text (`needs_text?` counts the ones that do).
       extracts = extract_values(raw, body, text)
-      matched = verdict(job, raw, status, grpc_status, length, words, lines, elapsed, text, reply)
+      # The job's payload as the response may echo it: masked by `--ac`'s second comparison and
+      # by the shape key. A failed send has no body to mask, so its needles are never built.
+      needles = status ? Shape.needles(job) : Shape::NO_NEEDLES
+      matched = verdict(job, raw, status, grpc_status, length, words, lines, elapsed, text, reply, body, needles)
       # The SEPARATE stop condition, on the very metrics/text just computed (never a second
       # decode). nil for every run without `stop_on`, so the common path is unchanged.
       stop_hit = @stop_condition.try(&.decide(raw, status, grpc_status, length, words, lines, elapsed, text, reply)) || false
@@ -696,9 +708,8 @@ module Gori::Fuzz
       keep = keep?(matched) || stop_hit
       # The response-shape key `Fuzz::Clusters` groups by (#1351), on this same decode and
       # before the bytes below are dropped by the retention policy.
-      # A failed send has no body to mask, so its needles are never built.
       shape = Shape.compute(status, grpc_status, raw.error, raw.incomplete?, raw.timed_out?,
-        raw.head, body, status ? Shape.needles(job) : Shape::NO_NEEDLES)
+        raw.head, body, needles)
 
       Result.new(
         index: job.index, payloads: job.payloads, position: job.position,
@@ -743,8 +754,8 @@ module Gori::Fuzz
     # The run's own verdict: calibration noise for the row's position first, then `decide`.
     private def verdict(job : Job, raw : Repeater::Result, status : Int32?, grpc_status : Int32?,
                         length : Int64, words : Int32, lines : Int32, elapsed_ms : Int64,
-                        text : String, reply : String?) : Bool
-      !calibrated_out?(job.position, status, length, words, lines) &&
+                        text : String, reply : String?, body : Bytes, needles : Array(Bytes)) : Bool
+      !calibrated_out?(job.position, status, length, words, lines, body, needles) &&
         decide(raw, status, grpc_status, length, words, lines, elapsed_ms, text, reply)
     end
 
@@ -799,10 +810,22 @@ module Gori::Fuzz
     # length, words and lines; a `--mt` row slower than every sample, or a `--mr`/`--mh`/`--mg`
     # row carrying what no sample carried, differs on the very dimension the operator asked
     # about, and a time-based blind hit is otherwise a copy of the baseline.
-    private def calibrated_out?(position : Int32?, status : Int32?, length : Int64, words : Int32, lines : Int32) : Bool
+    private def calibrated_out?(position : Int32?, status : Int32?, length : Int64, words : Int32,
+                                lines : Int32, body : Bytes, needles : Array(Bytes)) : Bool
       return false unless @auto_calibrate
       return false unless cal = @calibrations[position]? || @calibrations[nil]?
-      cal.samples.any? { |b| b.passes && baseline_matches?(cal, b.metrics, status, length, words, lines) }
+      return true if cal.samples.any? { |b| b.passes && baseline_matches?(cal, b.metrics, status, length, words, lines) }
+      # Then once more with the echo masked: the row's payload and each sample's nonce count as
+      # one byte. A page that echoes `1 OR 1=1` has two words more than one that echoed a
+      # one-word nonce, and one that echoes it twice or escaped is not `reflects_length?`, so
+      # the comparison above calls the payload's own words an anomaly. Paid only when that
+      # comparison found no match.
+      masked = nil.as({Int64, Int32, Int32}?)
+      cal.samples.any? do |b|
+        next false unless b.passes && status == b.metrics.status && (bm = b.masked)
+        m = masked ||= Shape.masked_metrics(body, needles, words, lines)
+        near?(m[0], bm[0], cal.masked_len_tol) && near?(m[1].to_i64, bm[1].to_i64, cal.masked_word_tol)
+      end
     end
 
     # Status is always compared exactly — a genuine anomaly that flips status (e.g. a

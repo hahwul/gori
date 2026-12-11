@@ -82,3 +82,53 @@ describe "Fuzz::Engine --ac with --mt" do
     hits.should eq(["sleep(1)"])
   end
 end
+
+private FILLER = "<html><body><h1>Search</h1><p>" + "lorem ipsum " * 40 + "</p>"
+
+# Answers with `page` over the decoded `q`, so a test is the target's echo in one line.
+private class EchoBackend < F::Backend
+  def initialize(&@page : String -> String)
+  end
+
+  def origin : F::Origin
+    F::Origin.new("http", "h", 80)
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    target = String.new(bytes).split(' ')[1]
+    response(@page.call(URI::Params.parse(URI.parse("http://h#{target}").query || "")["q"]? || ""))
+  end
+end
+
+private def echo_hits(payloads : Array(String), &page : String -> String) : Array(String)
+  cfg = F::Config.new(concurrency: 1, auto_calibrate: true)
+  template = F::Template.parse("GET /s?q=§x§ HTTP/1.1\r\nHost: h\r\n\r\n")
+  gen = F::Generator.new(template, [F::PayloadSet.new(F::InlineList.new(payloads))], cfg,
+    auto_encode: F::AutoEncode.build(template, [] of F::Processor, true))
+  engine = F::Engine.new(gen, F::Matcher.new(auto_calibrate: true), EchoBackend.new(&page), cfg)
+  engine.calibrate_baseline
+  hits = [] of String
+  engine.run { |ev| hits << ev.result.payloads.first if ev.is_a?(F::ResultEvent) && ev.result.matched? }
+  hits
+end
+
+private SWEEP = ["admin", "1 OR 1=1", "' OR '1'='1' -- -", "<img src=x onerror=alert(1)>",
+                 "union select null,null", "A" * 72]
+
+# A page that echoes the payload: the payload's own words and bytes are not an anomaly, however
+# many times the page echoes it and however it escapes it.
+describe "Fuzz::Matcher --ac over an echoed payload" do
+  it "calibrates out a multi-word payload echoed once, twice, HTML- or JSON-escaped, or percent-encoded" do
+    echo_hits(SWEEP) { |q| "#{FILLER}<p>You searched for #{HTML.escape(q)}</p></body></html>" }.should be_empty
+    echo_hits(SWEEP) { |q| "#{FILLER}<input value=\"#{HTML.escape(q)}\"><p>No results for #{HTML.escape(q)}</p></body></html>" }.should be_empty
+    echo_hits(SWEEP) { |q| {query: q, results: [] of String}.to_json }.should be_empty
+    echo_hits(SWEEP) { |q| "#{FILLER}<a href='/next?q=#{URI.encode_path_segment(q)}'>next</a></body></html>" }.should be_empty
+  end
+
+  it "still reports a row that differs by a word outside the echo" do
+    echo_hits(SWEEP) do |q|
+      extra = q.includes?("OR") ? " <b>warning</b>" : ""
+      "#{FILLER}<p>You searched for #{HTML.escape(q)}</p>#{extra}</body></html>"
+    end.should eq(["1 OR 1=1", "' OR '1'='1' -- -"])
+  end
+end
