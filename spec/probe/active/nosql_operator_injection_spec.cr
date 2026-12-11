@@ -57,7 +57,7 @@ describe A::NosqlOperatorInjection do
       dets = probe_run_only(ID, lookup_flow(store), origin)
       dets.size.should eq(1)
       dets.first.code.should eq(ID)
-      dets.first.severity.should eq(Gori::Store::Severity::High)
+      dets.first.severity.should eq(Gori::Store::Severity::Medium)
       dets.first.evidence.should eq("query param `name`")
       origin.wire.size.should eq(6)
       origin.wire[2].should start_with("GET /users?name%5B%24ne%5D=alice&lang=en ")
@@ -86,6 +86,15 @@ describe A::NosqlOperatorInjection do
         req.lines.first.includes?("%24ne") ? {"403 Forbidden", "", "blocked"} : {"200 OK", "", listing(["alice"])}
       })
       probe_run_only(ID, lookup_flow(store), waf).should be_empty
+    end
+  end
+
+  it "does not read a validator's 400 on one operator as a query result" do
+    with_store do |store|
+      filter = ProbeSimOrigin.new(->(req : String) {
+        req.lines.first.includes?("%24ne") ? {"400 Bad Request", "", "invalid filter"} : {"200 OK", "", listing(["alice"])}
+      })
+      probe_run_only(ID, lookup_flow(store), filter).should be_empty
     end
   end
 

@@ -24,8 +24,12 @@ module Gori
       # that reflects the parameter name. Each of those answers `[$eq]` and `[$ne]` the same way, so
       # the `$eq` leg either diverges from the baseline too or the two legs agree, and the rule stays
       # silent. Only an operator actually evaluated makes `$eq` a no-op and `$ne` a different result.
-      # A `$ne` leg answered 403/406/429 or 5xx is a filter or an error page, not a query result,
-      # and is not read as the oracle.
+      # A `$ne` leg answered 400/403/406/429 or 5xx is a filter or an error page, not a query
+      # result, and is not read as the oracle.
+      #
+      # Medium, not High: the differential proves the operator is evaluated, not that evaluating
+      # it is unintended. A REST layer that exposes query operators on a list endpoint by design
+      # (Feathers, Strapi-style filters) produces the same oracle as a login that should not.
       #
       # The operator names are spelled encoded (`%24` on the wire, `$` in JSON), so no `$NAME`
       # token appears in this file or the probe bytes (see the verbatim note in active.cr).
@@ -34,8 +38,10 @@ module Gori
         MAX_PROBE_PARAMS_AGGRESSIVE = 10
         SIMHASH_DISTANCE            =  3
 
-        # Status codes that mean "blocked or broken", never "a different set of documents".
-        NOT_A_RESULT = Set{403, 406, 429}
+        # Status codes that mean "blocked or broken", never "a different set of documents". 400 is
+        # here because an input filter that knows one operator name and not the other refuses only
+        # that leg, which reads exactly like the oracle; a query that ran answers 2xx/3xx/404.
+        NOT_A_RESULT = Set{400, 403, 406, 429}
 
         def info : RuleInfo
           RuleInfo.new("nosql_operator_injection", "NoSQL operator injection",
@@ -79,7 +85,7 @@ module Gori
           end
           return [] of Detection if hits.empty?
           [Detection.new("nosql_operator_injection", Category::ACTIVE, detail.row.host, detail.row.url,
-            "NoSQL operator injection (operator differential)", Store::Severity::High,
+            "NoSQL operator injection (operator differential)", Store::Severity::Medium,
             hits.join(", ")[0, 120], detail.row.id)]
         rescue
           [] of Detection
