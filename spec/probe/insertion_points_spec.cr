@@ -80,6 +80,26 @@ describe "Gori::Probe::Active::InsertionPoints" do
         IP.enumerate(d, Gori::Probe::Active::Options::DEFAULT, [Loc::Query]).not_nil!.slots.should be_empty
       end
     end
+
+    it "answers each flow, location set and aggressiveness on its own, asked in turn" do
+      with_store do |store|
+        default = Gori::Probe::Active::Options::DEFAULT
+        a = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?aa=1", req_headers: "X-One: 1\r\n")
+        b = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?bb=1", req_headers: "X-Two: 1\r\n")
+        a.request_head.size.should eq(b.request_head.size) # same shape, different bytes
+        names = ->(d : Gori::Store::FlowDetail, o : Gori::Probe::Active::Options, l : Array(Loc)) do
+          IP.enumerate(d, o, l).not_nil!.slots.map(&.name)
+        end
+        2.times do
+          names.call(a, default, [Loc::Query]).should eq(["aa"])
+          names.call(b, default, [Loc::Query]).should eq(["bb"])
+          names.call(b, default, [Loc::Query, Loc::Headers]).should eq(["bb"])
+          names.call(b, aggressive, [Loc::Query, Loc::Headers]).should eq(["bb", "X-Two"])
+          names.call(b, aggressive, [Loc::Query]).should eq(["bb"])
+          names.call(a, aggressive, [Loc::Query, Loc::Headers]).should eq(["aa", "X-One"])
+        end
+      end
+    end
   end
 
   describe ".build" do

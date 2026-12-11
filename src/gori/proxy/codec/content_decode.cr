@@ -335,8 +335,22 @@ module Gori::Proxy::Codec
     end
 
     private def self.gunzip(data : Bytes, max_out : Int32) : {Bytes, Bool}
-      read_all(Compress::Gzip::Reader.new(IO::Memory.new(data)), max_out)
+      read_all(Compress::Gzip::Reader.new(IO::Memory.new(data)), max_out, gzip_size_hint(data, max_out))
     end
+
+    # The decoded size a gzip stream declares in its trailer (ISIZE, RFC 1952 §2.3.1), as a
+    # first capacity for `read_all`. Only a hint: the trailer is the peer's word, and a cut
+    # stream's last four bytes are arbitrary. So it is held to `max_out`, to deflate's 1032:1
+    # ceiling on the bytes actually present, and to SIZE_HINT_MAX, past which the buffer grows
+    # as it always did. A lying trailer then costs at most what a real bomb of the same size
+    # would, never an up-front 32 MiB.
+    private def self.gzip_size_hint(data : Bytes, max_out : Int32) : Int32
+      return 0 if data.size < 18 # header + trailer
+      isize = IO::ByteFormat::LittleEndian.decode(UInt32, data[data.size - 4, 4]).to_i64
+      {isize, max_out.to_i64, data.size.to_i64 * 1032, SIZE_HINT_MAX.to_i64}.min.to_i32
+    end
+
+    private SIZE_HINT_MAX = 4 * 1024 * 1024
 
     # HTTP "deflate" is ambiguous: usually zlib-wrapped (RFC 1950), sometimes raw
     # (RFC 1951). Try zlib first; if it produced nothing, retry as raw deflate.
@@ -356,9 +370,15 @@ module Gori::Proxy::Codec
     # The second element says whether the stream ENDED cleanly: false for a raise mid-way
     # (truncated/corrupt) and false when `max_out` cut it short, since in both cases the
     # bytes returned are a prefix and calling that a finished decode is a lie.
-    private def self.read_all(reader : IO, max_out : Int32 = MAX_OUT) : {Bytes, Bool}
-      out = IO::Memory.new
-      buf = Bytes.new(64 * 1024)
+    #
+    # `size_hint` is the first capacity of the output buffer, and the read buffer lives on the
+    # stack as `IO.copy`'s does: a doubling `IO::Memory` plus a 64 KiB heap buffer allocated
+    # several times the decoded size, per decode, and Probe decodes every encoded texty flow
+    # (bench/probe_passive_bench, `HTML document, gzip` and `JS bundle 1 MiB, gzip`).
+    private def self.read_all(reader : IO, max_out : Int32 = MAX_OUT, size_hint : Int32 = 0) : {Bytes, Bool}
+      out = size_hint > 0 ? IO::Memory.new(size_hint) : IO::Memory.new
+      stack = uninitialized UInt8[32768]
+      buf = stack.to_slice
       clean = true
       begin
         while (n = reader.read(buf)) > 0

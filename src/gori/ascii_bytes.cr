@@ -11,24 +11,66 @@ module Gori
     end
 
     # Does `hay` contain `needle` (ASCII case-insensitive)? `needle` MUST already be
-    # lowercase. Non-allocating O(hay·needle) scan — hot-path callers pass a short head
-    # and a short needle, so this stays cheaper than materializing a downcased String.
+    # lowercase. Non-allocating, and allocation-free callers lean on that.
+    #
+    # Probe's passive scan runs this over whole request bodies (the GraphQL and
+    # prototype-pollution gates), where a byte-at-a-time compare was 80% of a 27 KiB JSON
+    # POST's scan (bench/probe_passive_bench, `JSON API POST flow`). So candidate starts are
+    # found CI_BLOCK at a time on the needle's first TWO bytes, with no early exit inside a
+    # block and wrapping arithmetic, which LLVM vectorizes; only a block holding a candidate
+    # is walked position by position. `b | fold == lower` is `downcase(b) == lower` exactly:
+    # for a lowercase letter only it and its capital OR to it, and any other byte has no fold.
     def self.contains_ci?(hay : Bytes, needle : Bytes) : Bool
       n = needle.size
       return true if n == 0
       return false if hay.size < n
-      limit = hay.size - n
+      ptr = hay.to_unsafe
+      limit = hay.size - n # the last start position
       i = 0
-      while i <= limit
-        j = 0
-        while j < n
-          break unless downcase(hay.unsafe_fetch(i + j)) == needle.unsafe_fetch(j)
-          j += 1
+      if n >= 2
+        first = needle.unsafe_fetch(0)
+        second = needle.unsafe_fetch(1)
+        f0 = letter_fold(first)
+        f1 = letter_fold(second)
+        while i &+ CI_BLOCK &- 1 <= limit
+          hit = 0
+          k = 0
+          while k < CI_BLOCK
+            hit |= (((ptr[i &+ k] | f0) == first) & ((ptr[i &+ k &+ 1] | f1) == second)).to_unsafe
+            k &+= 1
+          end
+          if hit != 0
+            k = 0
+            while k < CI_BLOCK
+              return true if match_ci_at?(ptr, i &+ k, needle)
+              k &+= 1
+            end
+          end
+          i &+= CI_BLOCK
         end
-        return true if j == n
-        i += 1
+      end
+      while i <= limit
+        return true if match_ci_at?(ptr, i, needle)
+        i &+= 1
       end
       false
+    end
+
+    private CI_BLOCK = 32
+
+    @[AlwaysInline]
+    private def self.letter_fold(lower : UInt8) : UInt8
+      lower >= 0x61_u8 && lower <= 0x7a_u8 ? 0x20_u8 : 0x00_u8
+    end
+
+    @[AlwaysInline]
+    private def self.match_ci_at?(ptr : Pointer(UInt8), at : Int32, needle : Bytes) : Bool
+      j = 0
+      while j < needle.size
+        return false unless downcase(ptr[at &+ j]) == needle.unsafe_fetch(j)
+        j &+= 1
+      end
+      true
     end
 
     # First byte offset of `needle` in `hay` at or after `offset` (exact, no folding), or nil;

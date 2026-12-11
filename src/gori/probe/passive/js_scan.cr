@@ -1,3 +1,4 @@
+require "bit_array"
 require "../../utf8"
 
 module Gori
@@ -193,12 +194,14 @@ module Gori
         # A nil side is one this call is not building (`strip` builds only `code`,
         # `strip_comments` only `kept`); `strip_both` builds both.
         #
-        # Each side starts as a COPY of the source, and the lexers can only blank one position
-        # in it: `blank` on both sides, `blank_code` on the code side alone. So "every offset in
-        # either view is the source's offset", the invariant this file rests on, is the shape
-        # rather than an argument, and a code char costs nothing at all. Writing every char into
+        # Each side starts as a COPY of the source (for a non-ASCII script, as no marks over
+        # it), and the lexers can only blank one position in it: `blank` on both sides,
+        # `blank_code` on the code side alone. So "every offset in either view is the source's
+        # offset", the invariant this file rests on, is the shape rather than an argument, and a
+        # code char costs nothing at all. Writing every char into
         # two `String::Builder`s instead was most of the lex on a 1 MiB bundle. `T` is the
-        # buffer `lex` picked: `Bytes` for an all-ASCII script, else `Array(Char)`.
+        # buffer `lex` picked: `Bytes` for an all-ASCII script, else a `BitArray` of blanked
+        # positions over its `Array(Char)`.
         private struct Sink(T)
           getter code : T?
           getter kept : T?
@@ -219,8 +222,8 @@ module Gori
             side[i] = 0x20_u8
           end
 
-          private def space(side : Array(Char), i : Int32) : Nil
-            side[i] = ' '
+          private def space(side : BitArray, i : Int32) : Nil
+            side[i] = true
           end
         end
 
@@ -277,20 +280,46 @@ module Gori
         private def self.lex(js : String, *, code : Bool, kept : Bool) : {String, String}
           if js.ascii_only?
             src = js.to_slice
-            sink = Sink(Bytes).new(code ? src.dup : nil, kept ? src.dup : nil)
-            lex(AsciiChars.new(src), src.size, sink)
-            {sink.code.try { |b| String.new(b) } || "", sink.kept.try { |b| String.new(b) } || ""}
+            kept_s = ""
+            code_s = ascii_copy(src, code) do |code_buf|
+              kept_s = ascii_copy(src, kept) do |kept_buf|
+                lex(AsciiChars.new(src), src.size, Sink(Bytes).new(code_buf, kept_buf))
+              end
+            end
+            {code_s, kept_s}
           else
             chars = js.chars
-            sink = Sink(Array(Char)).new(code ? chars.dup : nil, kept ? chars.dup : nil)
+            sink = Sink(BitArray).new(code ? BitArray.new(chars.size) : nil, kept ? BitArray.new(chars.size) : nil)
             lex(chars, chars.size, sink)
-            {sink.code.try { |c| chars_to_s(c, js.bytesize) } || "",
-             sink.kept.try { |c| chars_to_s(c, js.bytesize) } || ""}
+            {sink.code.try { |c| chars_to_s(chars, c, js.bytesize) } || "",
+             sink.kept.try { |c| chars_to_s(chars, c, js.bytesize) } || ""}
           end
         end
 
-        private def self.chars_to_s(chars : Array(Char), capacity : Int32) : String
-          String.build(capacity) { |io| chars.each { |ch| io << ch } }
+        # A copy of the ASCII `src` that the block blanks in place, as the String it becomes (or
+        # "" and a nil side when `want` is false). The lexer writes straight into the String's
+        # own buffer: a `Bytes` side then `String.new(bytes)` copied every script twice per view,
+        # 1 MiB per 256 KiB bundle for the pair (bench/probe_passive_bench, `JS bundle flow`).
+        # Blanking writes only spaces, so the result is still ASCII and its length is its size.
+        private def self.ascii_copy(src : Bytes, want : Bool, & : Bytes? -> Nil) : String
+          unless want
+            yield nil
+            return ""
+          end
+          String.new(src.size) do |buf|
+            buf.copy_from(src.to_unsafe, src.size)
+            yield Bytes.new(buf, src.size)
+            {src.size, src.size}
+          end
+        end
+
+        # `chars` with every position `blanked` marks written as a space. A non-ASCII side is a
+        # bit per char rather than its own `Array(Char)` copy: 4 bytes per char per view was
+        # 2 MiB of the 4 MiB a 256 KiB non-ASCII bundle cost (bench/probe_passive_bench).
+        private def self.chars_to_s(chars : Array(Char), blanked : BitArray, capacity : Int32) : String
+          String.build(capacity) do |io|
+            chars.each_with_index { |ch, i| io << (blanked.unsafe_fetch(i) ? ' ' : ch) }
+          end
         end
 
         # Over `chars`, an AsciiChars view of an all-ASCII script (byte index == char index), else

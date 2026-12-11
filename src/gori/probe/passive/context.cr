@@ -362,7 +362,12 @@ module Gori
           @client_body_text_done = true
           return @client_body_text = nil unless html? || js?
           bytes = decoded_body
-          @client_body_text = (bytes && !bytes.empty?) ? Utf8.text(bytes[0, {bytes.size, CLIENT_BODY_CAP}.min]) : nil
+          return @client_body_text = nil if bytes.nil? || bytes.empty?
+          # A body within BODY_CAP is the very slice `body_text` repairs, so share that string
+          # instead of a second copy of the document (bench/probe_passive_bench, `HTML document
+          # flow`). Not when `body_text` may have skipped the body as binary.
+          return @client_body_text = body_text if bytes.size <= BODY_CAP && !binary_media?
+          @client_body_text = Utf8.text(bytes[0, {bytes.size, CLIENT_BODY_CAP}.min])
         end
 
         # A bounded, lazy extension for structured JSON rules. It deliberately re-decodes rather

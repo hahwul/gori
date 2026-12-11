@@ -25,8 +25,32 @@ module Gori
   module Utf8
     # A response/message body as a String safe to hand to PCRE2. One copy when the bytes are
     # valid, one exact-size scrub when they are not — never both.
+    #
+    # The valid copy carries its character count. A `String.new(bytes)` leaves `size` unknown,
+    # and `Regex#match`/`#matches?` ask for it (`char_index_to_byte_index`, even at offset 0),
+    # so the first regex over each body decoded it char by char: ~7% of a passive scan's time
+    # over an HTML page, 15% over a 200 KiB one (bench/probe_passive_bench). Valid UTF-8 has one
+    # character per non-continuation byte, which a flat byte loop counts far faster.
     def self.text(bytes : Bytes) : String
-      Unicode.valid?(bytes) ? String.new(bytes) : scrub(bytes)
+      return scrub(bytes) unless Unicode.valid?(bytes)
+      String.new(bytes.size) do |buf|
+        buf.copy_from(bytes.to_unsafe, bytes.size)
+        {bytes.size, char_count(bytes)}
+      end
+    end
+
+    # Characters in VALID UTF-8: its non-continuation bytes. Wrapping arithmetic and no branch,
+    # so the loop vectorizes; a checked `+=` made it slower than the validation pass itself.
+    private def self.char_count(bytes : Bytes) : Int32
+      ptr = bytes.to_unsafe
+      n = bytes.size
+      count = 0
+      i = 0
+      while i < n
+        count &+= ((ptr[i] & 0xC0) != 0x80).to_unsafe
+        i &+= 1
+      end
+      count
     end
 
     # The same guarantee for a String that already exists — a haystack assembled from wire

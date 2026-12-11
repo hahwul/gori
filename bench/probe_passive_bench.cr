@@ -3,13 +3,16 @@
 # captured flow, sharing a core with the proxy, so its per-flow allocation is what caps
 # capture throughput on a busy browse.
 #
-# Two shapes, both extremely common in real traffic:
-#   * a JSON API POST  — the request-body path (the GraphQL classifier lives here)
-#   * an HTML document — the response-body path (client-side rules, header rules)
+# Shapes: a JSON API POST (the request-body path), HTML documents and JS bundles (the client-side
+# rules), a binary asset, and the small, bodiless and redirect responses most of a browse is
+# made of (`SHAPES` below).
 #
 # Build: crystal build bench/probe_passive_bench.cr -o bin/probe_passive_bench --release
-# Run:   bin/probe_passive_bench
+# Run:   bin/probe_passive_bench [shape substring…]   (Benchmark.ips: time and bytes per flow)
+#        bin/probe_passive_bench --rules              (per-rule bytes and µs, every shape)
+#        bin/probe_passive_bench --active             (the active dedup_key gate, every shape)
 require "benchmark"
+require "compress/gzip"
 
 module Gori
   class Error < Exception; end
@@ -61,10 +64,10 @@ HTML_RESP_HEAD = ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n
 
 def flow(method : String, target : String, ct : String?,
          req_head : Bytes, req_body : Bytes?,
-         resp_head : Bytes, resp_body : Bytes?) : Gori::Store::FlowDetail
+         resp_head : Bytes, resp_body : Bytes?, status : Int32 = 200) : Gori::Store::FlowDetail
   row = Gori::Store::FlowRow.new(
     1_i64, 1_i64, "https", method, "app.example.com", 443, target,
-    200, (resp_body.try(&.size) || 0).to_i64, Gori::Store::FlowState::Complete,
+    status, (resp_body.try(&.size) || 0).to_i64, Gori::Store::FlowState::Complete,
     content_type: ct)
   Gori::Store::FlowDetail.new(row, "HTTP/1.1", req_head, req_body, resp_head, resp_body)
 end
@@ -178,6 +181,176 @@ JS_I18N_FLOW = flow("GET", "/static/app.i18n.min.js", "application/javascript",
   ("GET /static/app.i18n.min.js HTTP/1.1\r\nHost: app.example.com\r\n\r\n").to_slice, nil,
   JS_RESP_HEAD, JS_I18N_BODY)
 
+# The small, bodiless and redirect shapes a real browse is mostly made of, behind ordinary
+# browser request headers (a cookie, a UA, the Accept family). None carries a large body, so
+# what they measure is the FIXED per-flow cost: Context construction, both head parses, and 35
+# rules deciding they have nothing to say. Being the most frequent shapes, that fixed cost is
+# what the passive fiber pays most often.
+BROWSER_REQ_HEADERS = "Host: app.example.com\r\n" \
+                      "User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " \
+                      "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n" \
+                      "Accept: */*\r\nAccept-Language: en-US,en;q=0.9\r\nAccept-Encoding: gzip, deflate, br\r\n" \
+                      "Referer: https://app.example.com/dashboard\r\n" \
+                      "Cookie: sid=4f9a1c2e7b; theme=dark; _ga=GA1.2.123456789.1700000000\r\n"
+
+def browser_get(target : String, extra : String = "") : Bytes
+  ("GET #{target} HTTP/1.1\r\n#{BROWSER_REQ_HEADERS}#{extra}\r\n").to_slice
+end
+
+NOT_MODIFIED_FLOW = flow("GET", "/static/app.css", nil,
+  browser_get("/static/app.css", "If-None-Match: \"5f3a-1b2c\"\r\n"), nil,
+  ("HTTP/1.1 304 Not Modified\r\nServer: nginx/1.24.0\r\nETag: \"5f3a-1b2c\"\r\n" \
+   "Cache-Control: max-age=0, must-revalidate\r\n\r\n").to_slice, nil, 304)
+
+NO_CONTENT_FLOW = flow("POST", "/api/v1/telemetry", nil,
+  ("POST /api/v1/telemetry HTTP/1.1\r\n#{BROWSER_REQ_HEADERS}Content-Type: application/json\r\n" \
+   "Origin: https://app.example.com\r\n\r\n").to_slice, %({"event":"view","ms":42}).to_slice,
+  ("HTTP/1.1 204 No Content\r\nServer: nginx/1.24.0\r\n" \
+   "Access-Control-Allow-Origin: https://app.example.com\r\n\r\n").to_slice, nil, 204)
+
+SMALL_JSON_FLOW = flow("GET", "/api/v1/me", "application/json; charset=utf-8",
+  browser_get("/api/v1/me", "Authorization: Bearer opaque-session-token-0123456789\r\n"), nil,
+  ("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nServer: nginx/1.24.0\r\n" \
+   "Cache-Control: no-store\r\nStrict-Transport-Security: max-age=31536000\r\n" \
+   "Vary: Origin, Accept-Encoding\r\n\r\n").to_slice,
+  %({"id":42,"name":"Ada","email_verified":true,"roles":["viewer"],"plan":"pro","locale":"en-US"}).to_slice)
+
+REDIRECT_FLOW = flow("GET", "/login?next=%2Fdashboard", "text/html; charset=utf-8",
+  browser_get("/login?next=%2Fdashboard"), nil,
+  ("HTTP/1.1 302 Found\r\nLocation: /sso/start?next=%2Fdashboard\r\nServer: nginx/1.24.0\r\n" \
+   "Content-Type: text/html; charset=utf-8\r\nContent-Length: 0\r\n" \
+   "Strict-Transport-Security: max-age=31536000\r\n\r\n").to_slice, nil, 302)
+
+CSS_BODY = begin
+  io = IO::Memory.new
+  i = 0
+  while io.bytesize < 24 * 1024
+    io << ".c" << i << "{margin:0 " << (i % 16) << "px;color:#" << (i % 4096).to_s(16).rjust(3, '0') \
+      << ";background:url(/img/i" << i << ".png) no-repeat}"
+    i += 1
+  end
+  io.to_slice.dup
+end
+
+CSS_FLOW = flow("GET", "/static/app.css", "text/css",
+  browser_get("/static/app.css"), nil,
+  ("HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nServer: nginx/1.24.0\r\n" \
+   "Cache-Control: max-age=31536000, immutable\r\n\r\n").to_slice, CSS_BODY)
+
+# What a browser is actually sent: the documents above, gzip-encoded on the wire, which is how
+# gori stores them (P7) and so what `Context#decoded_body` inflates on every texty flow. The
+# bundle is a 1 MiB SPA build, so its decoded size runs past CLIENT_BODY_CAP and SourceMap's
+# tail read inflates it again to look at the end.
+def gzip(body : Bytes) : Bytes
+  io = IO::Memory.new
+  Compress::Gzip::Writer.open(io, &.write(body))
+  io.to_slice.dup
+end
+
+def gzip_head(head : Bytes) : Bytes
+  text = String.new(head)
+  cut = text.index!("\r\n") + 2
+  (text[0, cut] + "Content-Encoding: gzip\r\n" + text[cut..]).to_slice
+end
+
+HTML_GZIP_FLOW = flow("GET", "/dashboard", "text/html; charset=utf-8",
+  browser_get("/dashboard"), nil, gzip_head(HTML_RESP_HEAD), gzip(HTML_BODY))
+
+BIG_JS_BODY = begin
+  io = IO::Memory.new
+  while io.bytesize < 1024 * 1024
+    io.write(JS_BODY)
+  end
+  io << "\n//# sourceMappingURL=app.min.js.map\n"
+  io.to_slice.dup
+end
+
+BIG_JS_GZIP_FLOW = flow("GET", "/static/app.min.js", "application/javascript",
+  browser_get("/static/app.min.js"), nil, gzip_head(JS_RESP_HEAD), gzip(BIG_JS_BODY))
+
+SHAPES = {
+  "JSON API POST flow"   => JSON_FLOW,
+  "HTML document flow"   => HTML_FLOW,
+  "HTML doc, 200 KiB"    => BIG_HTML_FLOW,
+  "binary asset 180 KiB" => BIN_FLOW,
+  "JS bundle flow"       => JS_FLOW,
+  # Must stay in the SAME order of magnitude as the plain JS bundle. A large gap here means the
+  # non-ASCII slow path is back.
+  "JS bundle, non-ASCII"  => JS_I18N_FLOW,
+  "304 Not Modified"      => NOT_MODIFIED_FLOW,
+  "204 No Content POST"   => NO_CONTENT_FLOW,
+  "small JSON GET"        => SMALL_JSON_FLOW,
+  "302 redirect"          => REDIRECT_FLOW,
+  "CSS stylesheet 24 KiB" => CSS_FLOW,
+  "HTML document, gzip"   => HTML_GZIP_FLOW,
+  "JS bundle 1 MiB, gzip" => BIG_JS_GZIP_FLOW,
+}
+
+# `--rules`: where one flow's cost goes, rule by rule, in the order `Passive.analyze` runs them
+# over one shared Context, so a memo is charged to the FIRST rule that fills it (`context` is
+# `Context.new` itself). Bytes are exact (`GC.stats.total_bytes`); the µs column carries the
+# timer's own overhead, so read it for ranking, not as an absolute.
+def rule_breakdown(name : String, detail : Gori::Store::FlowDetail, n : Int32) : Nil
+  rules = Gori::Probe::Passive::RULES
+  bytes = Array(Int64).new(rules.size + 1, 0_i64)
+  nanos = Array(Int64).new(rules.size + 1, 0_i64)
+  acc = [] of Gori::Probe::Detection
+  n.times do
+    acc.clear
+    b0 = GC.stats.total_bytes
+    t0 = Time.instant
+    ctx = Gori::Probe::Passive::Context.new(detail)
+    nanos[0] += (Time.instant - t0).total_nanoseconds.to_i64
+    bytes[0] += (GC.stats.total_bytes - b0).to_i64
+    rules.each_with_index do |r, i|
+      b0 = GC.stats.total_bytes
+      t0 = Time.instant
+      r.check(ctx, acc)
+      nanos[i + 1] += (Time.instant - t0).total_nanoseconds.to_i64
+      bytes[i + 1] += (GC.stats.total_bytes - b0).to_i64
+    end
+  end
+  labels = ["context"] + rules.map(&.info.id)
+  puts "\n#{name}: #{bytes.sum // n} B/flow, #{(nanos.sum / n / 1000).round(2)} µs/flow (#{n} runs)"
+  order = (0...labels.size).to_a.sort_by! { |i| {-bytes[i], -nanos[i]} }
+  order.each do |i|
+    next if bytes[i] == 0 && nanos[i] // n < 200
+    printf("  %-26s %10d B %10.2f µs\n", labels[i], bytes[i] // n, nanos[i] / n / 1000)
+  end
+end
+
+# `--active`: the ACTIVE gate over the same shapes, every `Active::RULES` `dedup_key` the
+# analyzer asks per captured flow once active probing is on (`Analyzer#active_keys`,
+# `Active.fresh?`). It runs on the passive fiber whether or not anything is then sent.
+#
+# Two copies of each flow alternate, with their own request buffers, because every captured flow
+# arrives in fresh ones: a bench that asked about one buffer forever would measure a warm memo.
+def active_gate(name : String, detail : Gori::Store::FlowDetail, n : Int32) : Nil
+  opts = Gori::Probe::Active::Options::DEFAULT
+  twin = Gori::Store::FlowDetail.new(detail.row, detail.http_version, detail.request_head.dup,
+    detail.request_body.try(&.dup), detail.response_head, detail.response_body)
+  flows = {detail, twin}
+  b0 = GC.stats.total_bytes
+  t0 = Time.instant
+  n.times { |i| Gori::Probe::Active::RULES.each(&.dedup_key(flows[i & 1], opts)) }
+  printf("  %-24s %10.2f µs %10d B\n", name, (Time.instant - t0).total_microseconds / n,
+    (GC.stats.total_bytes - b0) // n)
+end
+
+if ARGV.includes?("--active")
+  puts "Active dedup_key gate per flow (#{Gori::Probe::Active::RULES.size} rules):"
+  SHAPES.each { |name, detail| active_gate(name, detail, 2000) }
+  exit
+end
+
+if ARGV.includes?("--rules")
+  SHAPES.each { |name, detail| rule_breakdown(name, detail, detail.response_body.try(&.size.>(100_000)) ? 50 : 2000) }
+  exit
+end
+
+# Any other argument filters the shapes by substring, so one row can be rerun alone.
+only = ARGV.reject(&.starts_with?("--"))
+
 puts "Probe passive scan — full Passive.analyze per flow:"
 puts "  JSON POST body: #{JSON_BODY.size} bytes; HTML document: #{HTML_BODY.size} bytes"
 puts "  JS bundle: #{JS_BODY.size} bytes (at the CLIENT_BODY_CAP ceiling)"
@@ -187,15 +360,12 @@ puts "  (detections: json=#{Gori::Probe::Passive.analyze(JSON_FLOW).size}" \
      " html=#{Gori::Probe::Passive.analyze(HTML_FLOW).size}" \
      " js=#{Gori::Probe::Passive.analyze(JS_FLOW).size}" \
      " js_i18n=#{Gori::Probe::Passive.analyze(JS_I18N_FLOW).size}" \
-     " binary=#{Gori::Probe::Passive.analyze(BIN_FLOW).size})"
+     " binary=#{Gori::Probe::Passive.analyze(BIN_FLOW).size}" \
+     " small=#{SHAPES.values.last(5).sum { |d| Gori::Probe::Passive.analyze(d).size }})"
 
 Benchmark.ips do |x|
-  x.report("JSON API POST flow ") { Gori::Probe::Passive.analyze(JSON_FLOW) }
-  x.report("HTML document flow ") { Gori::Probe::Passive.analyze(HTML_FLOW) }
-  x.report("HTML doc, 200 KiB  ") { Gori::Probe::Passive.analyze(BIG_HTML_FLOW) }
-  x.report("binary asset 180 KiB") { Gori::Probe::Passive.analyze(BIN_FLOW) }
-  x.report("JS bundle flow     ") { Gori::Probe::Passive.analyze(JS_FLOW) }
-  # Must stay in the SAME order of magnitude as the plain JS bundle. A large gap here means the
-  # non-ASCII slow path is back.
-  x.report("JS bundle, non-ASCII") { Gori::Probe::Passive.analyze(JS_I18N_FLOW) }
+  SHAPES.each do |name, detail|
+    next unless only.empty? || only.any? { |o| name.includes?(o) }
+    x.report(name.ljust(22)) { Gori::Probe::Passive.analyze(detail) }
+  end
 end
