@@ -1,0 +1,153 @@
+require "../../spec_helper"
+require "../../support/probe_harness"
+require "../../support/probe_sim_origin"
+
+private alias A = Gori::Probe::Active
+private ID = "nosql_operator_injection"
+
+private USERS = {"alice" => "Alice Liddell, Wonderland", "bob" => "Bob Builder, Sunflower Valley",
+                 "carol" => "Carol Danvers, Hala Station"}
+
+private def listing(names : Array(String)) : String
+  return "<p>No user matches that name.</p>" if names.empty?
+  names.map { |n| "<li>#{USERS[n]}</li>" }.join
+end
+
+private def query_of(req : String) : Hash(String, String)
+  target = req.lines.first.split(' ')[1]
+  target.partition('?')[2].split('&').to_h { |p| k, _, v = p.partition('='); {URI.decode_www_form(k), URI.decode_www_form(v)} }
+end
+
+# A Mongo-backed lookup behind a `qs`-style parser: `name[$ne]=x` arrives as an operator.
+private def mongo_origin
+  ProbeSimOrigin.new(->(req : String) {
+    q = query_of(req)
+    names = if v = q["name"]?
+              USERS.keys.select { |n| n == v }
+            elsif v = q["name[$eq]"]?
+              USERS.keys.select { |n| n == v }
+            elsif v = q["name[$ne]"]?
+              USERS.keys.reject { |n| n == v }
+            else
+              [] of String
+            end
+    {"200 OK", "", listing(names)}
+  })
+end
+
+# Same parser, but the app stringifies the value first: both operator legs read `[object Object]`.
+private def stringifying_origin
+  ProbeSimOrigin.new(->(req : String) {
+    q = query_of(req)
+    v = q["name"]? || (q.keys.any?(&.starts_with?("name[")) ? "[object Object]" : nil)
+    {"200 OK", "", listing(USERS.keys.select { |n| n == v })}
+  })
+end
+
+private def lookup_flow(store, target = "/users?name=alice&lang=en")
+  probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target)
+end
+
+describe A::NosqlOperatorInjection do
+  rule = A::NosqlOperatorInjection.new
+
+  it "flags a parameter whose operators are evaluated, and only that one" do
+    with_store do |store|
+      origin = mongo_origin
+      dets = probe_run_only(ID, lookup_flow(store), origin)
+      dets.size.should eq(1)
+      dets.first.code.should eq(ID)
+      dets.first.severity.should eq(Gori::Store::Severity::High)
+      dets.first.evidence.should eq("query param `name`")
+      origin.wire.size.should eq(6)
+      origin.wire[2].should start_with("GET /users?name%5B%24ne%5D=alice&lang=en ")
+      origin.wire[3].should start_with("GET /users?name%5B%24eq%5D=alice&lang=en ")
+    end
+  end
+
+  it "stays silent when the server stringifies the operator object" do
+    with_store do |store|
+      probe_run_only(ID, lookup_flow(store), stringifying_origin).should be_empty
+    end
+  end
+
+  it "stays silent on a server that reflects the parameter name" do
+    with_store do |store|
+      echo = ProbeSimOrigin.new(->(req : String) {
+        {"200 OK", "", "<p>Search fields: #{query_of(req).keys.join(", ")}</p>#{listing(["alice"])}"}
+      })
+      probe_run_only(ID, lookup_flow(store), echo).should be_empty
+    end
+  end
+
+  it "does not read a filter's block page as a query result" do
+    with_store do |store|
+      waf = ProbeSimOrigin.new(->(req : String) {
+        req.lines.first.includes?("%24ne") ? {"403 Forbidden", "", "blocked"} : {"200 OK", "", listing(["alice"])}
+      })
+      probe_run_only(ID, lookup_flow(store), waf).should be_empty
+    end
+  end
+
+  it "declines an endpoint whose two baselines disagree" do
+    with_store do |store|
+      n = 0
+      jitter = ProbeSimOrigin.new(->(_req : String) { n += 1; {"200 OK", "", n.odd? ? listing(["alice"]) : listing(["bob", "carol"])} })
+      probe_run_only(ID, lookup_flow(store), jitter).should be_empty
+    end
+  end
+
+  it "splices a JSON operator object under allow_unsafe, keeping the value bytes" do
+    with_store do |store|
+      body = %({"user":"alice","pass":"wrong","remember":true})
+      flow = probe_capture_flow(store, "HTTP/1.1 401 Unauthorized\r\n\r\n", method: "POST", target: "/login",
+        req_headers: "Content-Type: application/json\r\nContent-Length: #{body.bytesize}\r\n", req_body: body)
+      rule.plan(flow).should be_nil
+      login = ProbeSimOrigin.new(->(req : String) {
+        json = JSON.parse(req.partition("\r\n\r\n")[2])
+        pass = json["pass"]
+        ok = (h = pass.as_h?) && h["$ne"]? && h["$ne"] != "secret"
+        ok ? {"200 OK", "", "<p>Welcome back, Alice. Your dashboard is ready.</p>"} : {"401 Unauthorized", "", "<p>Invalid credentials</p>"}
+      })
+      dets = probe_run_only(ID, flow, login, A::Options.new(allow_unsafe: true))
+      dets.size.should eq(1)
+      dets.first.evidence.should eq("json param `pass`")
+      sent = login.wire.find!(&.includes?(%("pass":{)))
+      sent.should contain(%({"user":"alice","pass":{"\\u0024ne":"wrong"},"remember":true}))
+      sent.should contain("Content-Length: #{sent.partition("\r\n\r\n")[2].bytesize}")
+    end
+  end
+
+  it "renames a form field in place and re-frames the body" do
+    with_store do |store|
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: "POST", target: "/find",
+        req_headers: "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 18\r\n", req_body: "a=1&user=alice&b=2")
+      plan = rule.plan(flow, A::Options.new(allow_unsafe: true)).not_nil!
+      wire = String.new(plan.followups[3]) # [base2, a:ne, a:eq, user:ne, …]
+      wire.should end_with("\r\n\r\na=1&user%5B%24ne%5D=alice&b=2")
+      wire.should contain("Content-Length: 29")
+    end
+  end
+
+  it "keys by endpoint and parameter set, and dedups repeats" do
+    with_store do |store|
+      flow = lookup_flow(store)
+      key = rule.dedup_key(flow).not_nil!
+      key.should eq(rule.plan(flow).not_nil!.dedup_key)
+      key.should start_with("#{ID}|acme.test:443|GET|/users|")
+      seen = Set(String).new
+      probe_run_only(ID, flow, mongo_origin, seen: seen).size.should eq(1)
+      again = mongo_origin
+      probe_run_only(ID, lookup_flow(store, "/users?lang=fr&name=bob"), again, seen: seen).should be_empty
+      again.wire.should be_empty
+    end
+  end
+
+  it "does not plan without a parameter, or for HEAD" do
+    with_store do |store|
+      rule.dedup_key(lookup_flow(store, "/users")).should be_nil
+      head = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: "HEAD", target: "/users?name=alice")
+      rule.plan(head, A::Options.new(allow_unsafe: true)).should be_nil
+    end
+  end
+end

@@ -633,11 +633,12 @@ describe "Gori::Probe::Active (manual run estimate)" do
       est = a.active_estimate(detail)
       # reflected_param, cors_reflection, backslash_powered all apply — plus crlf_injection, ssti,
       # sqli_error_based and sqli_boolean_based, which reuse the same reflectable-query-param gate;
-      # insecure_http_methods applies to any flow (it sends its own OPTIONS/TRACE, deduped per host).
+      # nosql_operator_injection reuses it too. insecure_http_methods and exposed_files_active apply
+      # to any GET (their own OPTIONS/TRACE and file fetches, deduped per host / per origin).
       # sqli_time_based also gates on the query param but is off-by-default, so the estimate omits it.
-      est.map(&.info.id).sort!.should eq(["backslash_powered", "cors_reflection", "crlf_injection", "insecure_http_methods", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti"])
-      # reflected_param (1) + cors_reflection (1) + backslash_powered (≤8) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) = 28
-      est.sum(&.requests.end).should eq(28)
+      est.map(&.info.id).sort!.should eq(["backslash_powered", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti"])
+      # reflected_param (1) + cors_reflection (1) + backslash_powered (≤8) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) + nosql_operator_injection (≤8) + exposed_files_active (8) = 44
+      est.sum(&.requests.end).should eq(44)
     end
   end
 
@@ -651,9 +652,10 @@ describe "Gori::Probe::Active (manual run estimate)" do
         Channel(Gori::Store::FlowEvent).new(1), Gori::Probe::Mode::Passive, true)
       # RULES order (cors_reflection disabled): reflected_param, backslash_powered, sqli_error_based,
       # sqli_boolean_based, then the other reflectable-query-param rules crlf_injection and ssti,
-      # then the host-level insecure_http_methods (last in the registry, applies to any flow).
-      # sqli_time_based sits in the registry between them but is off-by-default, so it is omitted.
-      a.active_estimate(detail).map(&.info.id).should eq(["reflected_param", "backslash_powered", "sqli_error_based", "sqli_boolean_based", "crlf_injection", "ssti", "insecure_http_methods"])
+      # then the host-level insecure_http_methods, nosql_operator_injection on the same param, and
+      # the per-origin exposed_files_active. sqli_time_based sits in the registry between them but
+      # is off-by-default, so it is omitted.
+      a.active_estimate(detail).map(&.info.id).should eq(["reflected_param", "backslash_powered", "sqli_error_based", "sqli_boolean_based", "crlf_injection", "ssti", "insecure_http_methods", "nosql_operator_injection", "exposed_files_active"])
     end
   end
 
@@ -668,10 +670,11 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # …but the allow_unsafe estimate (the run popup's opt-in) surfaces the reflectable-param check.
       unsafe_est = a.active_estimate(post, Gori::Probe::Active::Options.new(allow_unsafe: true))
       unsafe_est.map(&.info.id).should contain("reflected_param")
-      # GET with no params + no ACAO has nothing param-shaped to test, opt-in or not.
+      # GET with no params + no ACAO has nothing param-shaped to test, opt-in or not; only the
+      # origin-level file check joins the host-level one.
       bare = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/nothing")
-      a.active_estimate(bare).map(&.info.id).should eq(["insecure_http_methods"])
-      a.active_estimate(bare, Gori::Probe::Active::Options.new(allow_unsafe: true)).map(&.info.id).should eq(["insecure_http_methods"])
+      a.active_estimate(bare).map(&.info.id).should eq(["insecure_http_methods", "exposed_files_active"])
+      a.active_estimate(bare, Gori::Probe::Active::Options.new(allow_unsafe: true)).map(&.info.id).should eq(["insecure_http_methods", "exposed_files_active"])
     end
   end
 

@@ -1,0 +1,202 @@
+require "./types"
+require "./evidence"
+require "../../jwt"
+require "../../proxy/codec/http1"
+require "../../discover/fingerprint"
+
+module Gori
+  module Probe
+    module Active
+      # A server that decodes a JWT without verifying its signature lets anyone forge any claim
+      # (another user's `sub`, `role: admin`). Passive analysis sees only the token; it cannot tell
+      # a verifying server from one that merely base64-decodes.
+      #
+      # For a request that authenticated with a JWT (an `Authorization: Bearer` value or one Cookie
+      # crumb) this sends, in order:
+      #   [0] the request as captured        — the live baseline, which must be 2xx
+      #   [1] the same request again         — stability: an endpoint that answers itself
+      #                                         differently cannot support a difference test
+      #   [2] the token REMOVED              — the negative control
+      #   [3] the signature corrupted        — its FIRST character changed. Never the last: the
+      #                                         final base64url character of an HS256 signature
+      #                                         carries unused bits a lenient decoder drops, so a
+      #                                         changed last character can decode to the same
+      #                                         signature and verify.
+      #   [4] `alg: none`, empty signature   — via `Jwt.attacks`, other header members kept
+      #
+      # It flags when [3] or [4] matches the baseline AND the control [2] is rejected. What else
+      # could make a tampered token succeed: the endpoint is public, or the identity actually rides
+      # on another cookie and this token is decoration. The control rules both out, because without
+      # the token such an endpoint still answers like the baseline and the rule stays silent. The
+      # control is sent before the tampered legs so a rate limiter tripping mid-sequence can only
+      # spoil the tampered legs (decline), never manufacture a rejected control. A control counts as
+      # rejected only on an auth-shaped answer: 400/401/403, a 3xx, or the baseline status with a
+      # different page. A 429, 404 or 5xx proves nothing about authentication and declines.
+      #
+      # The comparison is body-based, so HEAD is out; GET by default, body-bearing methods only
+      # under allow_unsafe (`diff_method_allowed?`).
+      class JwtSignatureNotVerified < Rule
+        # The JWS compact shape: a `{"`-opening header, a payload and a NON-empty signature. An
+        # already-unsigned token has nothing to strip; a five-part JWE never matches.
+        JWS = /\AeyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8,}\z/
+
+        # Same radius `sqli_boolean_based` uses for "the same page modulo dynamic tokens".
+        SIMHASH_DISTANCE = 3
+
+        # Where the token rides. `cookie` is nil for a bearer token, else the crumb name.
+        record Slot, token : String, cookie : String?
+
+        def info : RuleInfo
+          RuleInfo.new("jwt_signature_not_verified", "JWT signature not verified",
+            "Re-sends a JWT-authenticated request with a corrupted signature and with alg:none; flags " \
+            "a tampered token served like the original while a token-less control is rejected.",
+            Category::ACTIVE)
+        end
+
+        def requests_per_flow : Range(Int32, Int32)
+          5..5
+        end
+
+        def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
+          method_up, path, slot = gate(detail, opts) || return nil
+          key_string(detail, method_up, path, slot)
+        end
+
+        def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
+          method_up, path, slot = gate(detail, opts) || return nil
+          none = Jwt.attacks(slot.token).find { |a| a.name == "alg=none" } || return nil
+          head, body = detail.request_head, detail.request_body
+          followups = [
+            with_token(head, body, slot, slot.token),
+            with_token(head, body, slot, nil),
+            with_token(head, body, slot, corrupted(slot.token)),
+            with_token(head, body, slot, none.token),
+          ]
+          Plan.new(with_token(head, body, slot, slot.token), [Param.new(location(slot), "jwt", "")],
+            key_string(detail, method_up, path, slot), followups)
+        end
+
+        def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
+          base = stable_baseline(results) || return [] of Detection
+          control = results[2]?
+          return [] of Detection unless control && Evidence.complete?(control)
+          control_fp = fingerprint(control)
+          return [] of Detection unless rejected?(control_fp, base)
+          hits = [] of String
+          {3 => "corrupted signature", 4 => "alg=none"}.each do |i, label|
+            r = results[i]?
+            hits << label if r && Evidence.complete?(r) && same?(fingerprint(r), base)
+          end
+          return [] of Detection if hits.empty?
+          where = plan.params.first?.try(&.location) || "token"
+          [Detection.new("jwt_signature_not_verified", Category::ACTIVE, detail.row.host, detail.row.url,
+            "JWT signature not verified", Store::Severity::High,
+            "#{where}: #{hits.join(" and ")} accepted like the original; token removed → #{control_fp[0]}"[0, 120],
+            detail.row.id)]
+        rescue
+          [] of Detection
+        end
+
+        def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
+          detections_all(plan, [result], detail)
+        end
+
+        # {METHOD, path, slot} for a body-diffable request carrying a decodable, signed JWT.
+        private def gate(detail : Store::FlowDetail, opts : Options) : {String, String, Slot}?
+          head = detail.request_head
+          return nil if Proxy::Codec::Http1.obfuscated_header?(head)
+          req = Proxy::Codec::Http1.parse_request_head(head)
+          return nil if req.malformed?
+          method_up = req.method.upcase
+          return nil unless diff_method_allowed?(method_up, opts)
+          slot = bearer_slot(req) || cookie_slot(req) || return nil
+          alg = Jwt.token_alg(slot.token) || return nil
+          return nil if alg.downcase == "none"
+          {method_up, path_only(Active.origin_form(req.target)), slot}
+        end
+
+        private def bearer_slot(req : Proxy::Codec::RawRequest) : Slot?
+          values = req.headers.get_all("Authorization")
+          return nil unless values.size == 1
+          scheme, _, token = values.first.strip.partition(' ')
+          return nil unless scheme.downcase == "bearer"
+          token = token.strip
+          JWS.matches?(token) ? Slot.new(token, nil) : nil
+        end
+
+        # The first crumb of a single Cookie header whose value is a JWS.
+        private def cookie_slot(req : Proxy::Codec::RawRequest) : Slot?
+          values = req.headers.get_all("Cookie")
+          return nil unless values.size == 1
+          values.first.split(';').each do |crumb|
+            name, eq, value = crumb.partition('=')
+            next if eq.empty?
+            value = value.strip
+            return Slot.new(value, name.strip) if JWS.matches?(value)
+          end
+          nil
+        end
+
+        private def location(slot : Slot) : String
+          (c = slot.cookie) ? "cookie #{c}" : "Authorization bearer"
+        end
+
+        private def key_string(detail : Store::FlowDetail, method_up : String, path : String, slot : Slot) : String
+          crumb = slot.cookie
+          endpoint_key(detail, method_up, path, tag: crumb ? "cookie:#{crumb}" : "bearer")
+        end
+
+        # Change the signature's first character to another base64url character.
+        private def corrupted(token : String) : String
+          dot = token.rindex!('.')
+          c = token[dot + 1]
+          "#{token[0..dot]}#{c == 'A' ? 'B' : 'A'}#{token[(dot + 2)..]}"
+        end
+
+        # The request with the token replaced by `token`, or removed when nil: a bearer drops the
+        # Authorization line, a cookie drops its crumb (and the Cookie line if nothing is left).
+        # Every other byte is the captured one; the body is untouched, so no Content-Length resync.
+        private def with_token(head : Bytes, body : Bytes?, slot : Slot, token : String?) : Bytes
+          name = slot.cookie ? "cookie" : "authorization"
+          rebuild(head, body) do |lines|
+            origin_form_request_line!(lines)
+            idx = (1...lines.size).find { |i| header_name(lines[i]) == name } || next
+            line = lines[idx]
+            if token
+              lines[idx] = line.sub(slot.token, token)
+            elsif crumb = slot.cookie
+              colon = line.index!(':')
+              rest = line[(colon + 1)..].split(';').reject { |c| c.partition('=')[0].strip == crumb }
+              rest.empty? ? lines.delete_at(idx) : (lines[idx] = "#{line[0..colon]}#{rest.join(';')}")
+            else
+              lines.delete_at(idx)
+            end
+          end
+        end
+
+        # The baseline fingerprint when [0] and [1] are complete, 2xx and the same page; else nil.
+        private def stable_baseline(results : Array(Repeater::Result)) : {Int32, UInt64}?
+          a, b = results[0]?, results[1]?
+          return nil unless a && b && Evidence.complete?(a) && Evidence.complete?(b)
+          fa = fingerprint(a)
+          return nil unless (200..299).includes?(fa[0])
+          same?(fa, fingerprint(b)) ? fa : nil
+        end
+
+        private def rejected?(control : {Int32, UInt64}, base : {Int32, UInt64}) : Bool
+          status = control[0]
+          return true if {400, 401, 403}.includes?(status) || (300..399).includes?(status)
+          status == base[0] && !same?(control, base)
+        end
+
+        private def fingerprint(result : Repeater::Result) : {Int32, UInt64}
+          {probe_status(result), Discover::Fingerprint.simhash(decoded_body(result.head, result.body) || Bytes.empty)}
+        end
+
+        private def same?(a : {Int32, UInt64}, b : {Int32, UInt64}) : Bool
+          a[0] == b[0] && Discover::Fingerprint.hamming(a[1], b[1]) <= SIMHASH_DISTANCE
+        end
+      end
+    end
+  end
+end
