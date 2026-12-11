@@ -110,6 +110,12 @@ module Gori::Tui
       ConsoleGlyphs::ASCII.each_key { |glyph| Screen.display_width(glyph).should eq(1) }
     end
 
+    it "selects ASCII for visible classic console windows" do
+      ConsoleGlyphs.classic_window?("ConsoleWindowClass", visible: true).should be_true
+      ConsoleGlyphs.classic_window?("ConsoleWindowClass", visible: false).should be_false
+      ConsoleGlyphs.classic_window?("PseudoConsoleWindow", visible: true).should be_false
+    end
+
     it "supports a launch-time override for console glyphs" do
       ConsoleGlyphs.ascii?("1").should be_true
       ConsoleGlyphs.ascii?("0").should be_false
