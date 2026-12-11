@@ -1297,7 +1297,7 @@ module Gori::Discover
       s = fetched.status
       return unless s && exists_status?(s)
       return unless p = Url.parse(task.url)
-      enqueue_dir(Url.dir_of(p), task.depth)
+      enqueue_dir_chain(p, task.depth)
     end
 
     # The statuses that PROVE a resource is there, and the one predicate `record_page` and
@@ -1848,7 +1848,26 @@ module Gori::Discover
       # Asked of the link, NOT of whether the link was crawled: an asset the run declined to
       # download still proves its directory is real, so `/uploads/` is swept because
       # `/uploads/photo.jpg` was linked, exactly as before `crawl_assets` existed.
-      enqueue_dir(Url.dir_of(p), depth) if @config.bruteforce? && link.declared
+      enqueue_dir_chain(p, depth) if @config.bruteforce? && link.declared
+    end
+
+    # `p`'s directory and every directory between it and the seed's own (`bruteforce_root`),
+    # shallowest first. A link to `/app/users/5/profile` names `/app/` and `/app/users/` as
+    # surely as `/app/users/5/`, and only the last used to be swept (bench/discover_conc_diag.cr
+    # `--link`). Never above the seed's directory, so a run seeded at `/app/v2/` does not climb to
+    # `/app/` or `/`; a link on another origin gets its own directory only, as before. Each one
+    # still passes `enqueue_dir`'s depth cap, dedup, scope gate and template cap.
+    private def enqueue_dir_chain(p : Url::Parts, depth : Int32) : Nil
+      dir = Url.dir_of(p)
+      floor = bruteforce_root
+      if dir.starts_with?(floor)
+        from = floor.size
+        while (cut = dir.index('/', from)) && cut < dir.size - 1
+          enqueue_dir(dir[0, cut + 1], depth)
+          from = cut + 1
+        end
+      end
+      enqueue_dir(dir, depth)
     end
 
     # A crawled page DECLARING a link the run first met as a guess (inside a well-known document,

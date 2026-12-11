@@ -39,6 +39,30 @@ private class TargetRecordingBackend < D::Backend
   end
 end
 
+# The directories a run SWEPT (probed the word `admin` in), as `host/path/`. The seed page
+# answers `page`, a `/profile` answers 200, and everything else is a 404.
+private class SweepRecordingBackend < D::Backend
+  getter swept = [] of String
+
+  def initialize(@seed_path : String, @page : String)
+  end
+
+  def fetch(scheme : String, host : String, port : Int32, target : String) : R
+    @swept << "#{host}#{target.rchop("admin")}" if target.ends_with?("/admin")
+    return html(@page) if target == @seed_path
+    target.ends_with?("/profile") ? html("a profile") : notfound
+  end
+end
+
+private def swept_dirs(seed : String, page : String,
+                       containment = D::Containment::ScopeAware) : Array(String)
+  cfg = D::Config.new(spider: true, bruteforce: true, calibrate_probes: 2, concurrency: 2,
+    retries: 0, containment: containment)
+  backend = SweepRecordingBackend.new(URI.parse(seed).path, page)
+  D::Engine.new(seed, ["admin"], backend, cfg, D::OpenScope.new).run { }
+  backend.swept.uniq.sort!
+end
+
 # Drive an engine to completion and return {terminal event kinds, error messages}. The KINDS
 # list is what distinguishes a terminal error from an error followed by a success Done.
 private def terminal_of(engine : D::Engine) : {Array(Symbol), Array(String)}
@@ -426,7 +450,7 @@ describe Gori::Discover::Engine do
     stats = nil.as(D::RunStats?)
     engine.run { |ev| stats = ev.stats if ev.is_a?(D::DoneEvent) }
     calibrated = backend.targets.compact_map { |t| t.match(/\A(.*\/)[0-9a-f]{16}\z/).try(&.[1]) }.uniq!
-    calibrated.count(&.starts_with?("/users/")).should eq(2)
+    calibrated.count(&.matches?(/\A\/users\/\d+\/\z/)).should eq(2)
     (calibrated & %w[/a/ /b/ /c/]).size.should eq(3)
     stats.try(&.template_dirs_skipped).should eq(3)
   end
@@ -444,6 +468,25 @@ describe Gori::Discover::Engine do
     D::Engine.new("http://t/", types.keys.map(&.lchop('/')), backend, cfg, D::OpenScope.new).run { }
     calibrated = backend.targets.compact_map { |t| t.match(/\A(.*\/)[0-9a-f]{16}\z/).try(&.[1]) }.uniq!.sort!
     calibrated.should eq(%w[/ /admin/ /api/ /feed/ /raw/])
+  end
+
+  # A crawled link names its ancestor directories too, down to — never above — the seed's own
+  # directory. On another origin only the link's own directory is swept.
+  describe "ancestor directories of a crawled link" do
+    it "sweeps every directory between the seed's and the link's" do
+      swept_dirs("http://t/", %(<a href="/app/users/5/profile">p</a>))
+        .should eq(%w[t/ t/app/ t/app/users/ t/app/users/5/])
+    end
+
+    it "never climbs above the seed's own directory" do
+      swept_dirs("http://t/app/v2/", %(<a href="/app/v2/users/5/profile">p</a>))
+        .should eq(%w[t/app/v2/ t/app/v2/users/ t/app/v2/users/5/])
+    end
+
+    it "sweeps only the link's own directory on another origin" do
+      swept_dirs("http://t/", %(<a href="http://a.t/x/y/profile">p</a>), D::Containment::HostAndSubdomains)
+        .should eq(%w[a.t/x/y/ t/])
+    end
   end
 
   it "stops a near-duplicate listing trap via content clustering" do
