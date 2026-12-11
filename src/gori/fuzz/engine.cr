@@ -1254,7 +1254,7 @@ module Gori::Fuzz
       return if wanted <= 0
       samples = [] of BaselineSample
       interval = pace_interval
-      @generator.calibration_requests(wanted).each do |bytes, payload_len|
+      @generator.calibration_requests(wanted).each do |job, payload_len|
         # `stop` only sets the flag, which this loop never waits on, so the
         # remaining samples used to go out one by one AFTER the operator asked to stop — and
         # `pace` below widens that window to a full rate interval each (at rps 0.2, ~25s of
@@ -1267,12 +1267,12 @@ module Gori::Fuzz
         # Through the macro's gate like any candidate (#1350): a sample carries the same template,
         # so a baseline taken with a stale token would be a baseline of 403s, and every real
         # response would then differ from it.
-        raw = candidate_send { @backend.send(bytes) }
+        raw = candidate_send { @backend.send(job.bytes, job.payload_spans) }
         break unless raw
         # Measured on the same response `run_one` reports: with redirects followed, a baseline
         # of the bare 3xx made every followed row look anomalous and the one payload whose
         # off-origin 302 is left unfollowed (an open redirect) look like the baseline.
-        raw = follow_redirects(raw, bytes) if @config.follow_redirects? && raw.error.nil?
+        raw = follow_redirects(raw, job.bytes) if @config.follow_redirects? && raw.error.nil?
         samples << @matcher.sample(raw, payload_len) if raw.error.nil?
         note_macro_abort
       end

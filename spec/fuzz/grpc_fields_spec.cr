@@ -679,7 +679,8 @@ describe "Fuzz::Plan with gRPC field positions" do
       plan = build_plan(text, ["name"])
       samples = plan.generator.calibration_requests(2)
       samples.size.should eq(2)
-      samples.each_with_index do |(bytes, plen), i|
+      samples.each_with_index do |(job, plen), i|
+        bytes = job.bytes
         Fuzz::GrpcVerdict.residual(bytes).should eq(0)
         # ONE nonceable position (the header), so the injected length is one nonce long — the
         # typed field is not counted, because it was not filled with one.
