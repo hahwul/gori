@@ -607,10 +607,10 @@ describe "Gori::Probe::Active (manual run estimate)" do
     by_id["sqli_time_based"].should eq(6..10)
     # The bypass family each carry a control leg, so none of them is a single request:
     # forbidden_bypass probe+control, url_rewrite_bypass probe+control+control2,
-    # path_normalization_bypass 5-6 variants + the canonical-path control.
+    # path_normalization_bypass 5-6 variants + the canonical-path and soft-404 controls.
     by_id["forbidden_bypass"].should eq(2..2)
     by_id["url_rewrite_bypass"].should eq(3..3)
-    by_id["path_normalization_bypass"].should eq(6..7)
+    by_id["path_normalization_bypass"].should eq(7..8)
     # The off-by-default request-smuggling detector. The widest-span estimate: an h2 flow is the
     # floor (2 baselines + 2 downgrade variants × 2 timing probes = 6); an h1 aggressive flow is the
     # ceiling (2 baselines + 5 variants × 2 timing probes + 1 Expect control + a 4-member CL.TE/CL.0 differential = 17).
