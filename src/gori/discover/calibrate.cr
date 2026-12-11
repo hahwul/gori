@@ -166,6 +166,29 @@ module Gori::Discover
       {hit, (conf * penalty).clamp(0.0, 1.0)}
     end
 
+    # The URL shape of a candidate `rel` (its path below the calibrated directory) as the
+    # `{head, tail}` a bogus name of the same shape is built between, or nil for a plain name.
+    # The plain baseline is measured with `<hex>` alone, and an origin that routes a dotfile, an
+    # extension or a sub-path differently (nginx's dotfile deny, a `.php` front controller, an
+    # `/api/` sub-router) answers every word of that shape unlike it — so a hit of any other
+    # shape is re-judged against `head + <hex> + tail` before it counts.
+    def self.shape(rel : String) : {String, String}?
+      path = rel.partition('?')[0]
+      cut = path.rindex('/')
+      head = cut ? path[0..cut] : ""
+      last = cut ? path[cut + 1..] : path
+      tail = ""
+      if last.starts_with?('.')
+        head += "."
+        last = last[1..]
+      end
+      # The dot AND the extension: `.env.php` reaches the `.php` handler, not the dotfile rule.
+      if dot = last.rindex('.')
+        tail = last[dot..]
+      end
+      head.empty? && tail.empty? ? nil : {head, tail}
+    end
+
     # All bogus probes redirected to ONE normalized target ⇒ a login/funnel wildcard. "All"
     # means at least two: one probe is unanimous with itself, and `build` stores this as the
     # baseline's `redirect_target`, where `hit?` scores every non-matching Location at +0.30.

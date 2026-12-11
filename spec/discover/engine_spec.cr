@@ -982,6 +982,73 @@ describe Gori::Discover::Engine do
     end
   end
 
+  # The plain baseline is measured with `<hex>` names only, so a dotfile, a `word.ext` or an
+  # `api/x` candidate that the origin routes differently diverges in STATUS from it and reads
+  # as a hit. Each such shape is measured on its first hit and the hit re-judged against it.
+  describe "a directory whose URL shapes answer differently" do
+    it "does not report every dotfile on an origin that denies them all" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 4,
+        retries: 0, max_depth: 0)
+      findings, _ = run_discover("http://t/", %w[admin .env .htaccess .git/config .git/HEAD], cfg) do |t|
+        if t == "/admin"
+          html("<h1>the real admin panel</h1>")
+        elsif t.split('/').any?(&.starts_with?('.'))
+          make(403, "<h1>403 Forbidden</h1>")
+        else
+          notfound
+        end
+      end
+      findings.map(&.url).should eq(["http://t/admin"])
+    end
+
+    it "measures each shape once, whether its hits arrive together or one by one" do
+      [1, 20].each do |conc|
+        cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: conc,
+          retries: 0, max_depth: 0)
+        sent = [] of String
+        dots = (1..30).map { |i| ".secret#{i}" }
+        run_discover("http://t/", dots, cfg) do |t|
+          sent << t
+          t.starts_with?("/.") ? make(403, "<h1>403 Forbidden</h1>") : notfound
+        end
+        sent.count(&.matches?(%r{\A/\.[0-9a-f]{16}\z})).should eq(2)
+      end
+    end
+
+    it "keeps a real page when --extensions adds a 200-everything handler" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 2,
+        retries: 0, max_depth: 0, extensions: ["php"])
+      shop = "<h1>Shop</h1>" + "welcome browse categories featured deals newsletter " * 40
+      findings, _ = run_discover("http://t/", %w[admin info], cfg) do |t|
+        case t
+        when "/admin"    then html("<h1>the real admin panel</h1> users roles audit settings")
+        when "/info.php" then html("<h1>phpinfo</h1> PHP Version 8.2 System Linux Server API FPM")
+        else                  t.ends_with?(".php") ? html(shop) : notfound
+        end
+      end
+      findings.map(&.url).sort!.should eq(["http://t/admin", "http://t/info.php"])
+    end
+
+    it "judges a multi-segment word against its own subtree" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 2,
+        retries: 0, max_depth: 0)
+      findings, _ = run_discover("http://t/", %w[api/v1 api/admin], cfg) do |t|
+        t.starts_with?("/api/") ? make(404, %({"error":"not found"}), "application/json") : html("<div id=root></div>")
+      end
+      findings.should be_empty
+    end
+
+    it "grades a well-known path against its own shape" do
+      cfg = D::Config.new(spider: true, bruteforce: false, calibrate_probes: 3, concurrency: 2,
+        retries: 0, max_depth: 0)
+      findings, _ = run_discover("http://t/", [] of String, cfg) do |t|
+        last = t.split('/').last
+        last.includes?('.') || t == "/" ? notfound : make(301, "", location: "#{t}/")
+      end
+      findings.select { |f| well_known_source?(f) }.should be_empty
+    end
+  end
+
   it "does not sweep a file-shaped hit as a directory" do
     cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 1,
       retries: 0, confidence_floor: 0.4, max_depth: 3)

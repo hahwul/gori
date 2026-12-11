@@ -128,4 +128,16 @@ describe Gori::Discover::Calibrate do
     # With no baseline signal, a real response must NOT be reported as a hit (Bug C).
     C.hit?(base, fetched(200, 500))[0].should be_false
   end
+
+  describe ".shape" do
+    it "is nil for a plain name and keys every other shape by its bogus head and tail" do
+      C.shape("admin").should be_nil
+      C.shape(".env").should eq({".", ""})
+      C.shape("admin.php").should eq({"", ".php"})
+      C.shape(".env.php").should eq({".", ".php"})
+      C.shape("api/v1").should eq({"api/", ""})
+      C.shape(".git/config").should eq({".git/", ""})
+      C.shape("swagger/v1/swagger.json?x=1").should eq({"swagger/v1/", ".json"})
+    end
+  end
 end

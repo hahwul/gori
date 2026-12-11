@@ -462,6 +462,12 @@ module Gori::Discover
     getter held : Array(ProbeHit) = [] of ProbeHit
     property? drifted : Bool = false
     property recalibrations : Int32 = 0
+    # Per-shape baselines (`Calibrate.shape`), measured on a shape's first hit, and the hits
+    # waiting on a measurement still in flight — a key present here IS the in-flight marker, so
+    # one shape is measured once however many of its hits arrive together. Both are cleared by
+    # a re-calibration, which makes every one of them stale.
+    getter shapes = {} of {String, String} => Calibrate::DirBaseline
+    getter parked = {} of {String, String} => Array(Outcome)
 
     def initialize(@baseline : Calibrate::DirBaseline)
     end
@@ -531,7 +537,11 @@ module Gori::Discover
     # can't expand the brute-force wordlist onto a directory outside the run's own scope.
     seed_only : Bool = false,
     # A Sweep task's waiting probes. Nil for every other kind.
-    sweep : Sweep? = nil
+    sweep : Sweep? = nil,
+    # A Calibrate task measuring ONE shape of `state`'s directory, and the generation it was
+    # queued under. Nil for the plain calibration.
+    shape : {String, String}? = nil,
+    gen : Int32 = 0
 
   # `declared` — did the response NAME this as a link (an attribute, a `<meta refresh>`, a
   # robots.txt value, a sitemap `<loc>`), or did the endpoint pass infer it from a quoted string
@@ -556,7 +566,10 @@ module Gori::Discover
     # The `<base href>` the fetched document declared, verbatim. Only an html-like body can
     # carry one; `expand_links` resolves it against the page URL before using it as the base
     # for that page's own links (`Extract.base_href`).
-    doc_base : String? = nil
+    doc_base : String? = nil,
+    # Set on a hit judged against the PLAIN baseline only because its own shape has not been
+    # measured yet; the orchestrator holds it until that measurement lands.
+    shape : {String, String}? = nil
 
   # The spider + brute-force engine. Single-threaded fiber scheduler (no -Dpreview_mt), so
   # the ORCHESTRATOR fiber owns all bookkeeping state (frontier/seen/templates/dirs/clusters)
@@ -620,6 +633,9 @@ module Gori::Discover
     # producing findings entirely and says so in `RunStats#drift_suppressed`: fail safe, and
     # loud enough to read.
     MAX_RECALIBRATIONS = 2
+
+    # Bogus probes per shape measurement — the fewest `Calibrate.build` calibrates on.
+    SHAPE_PROBES = 2
 
     # The documents fetched ONCE at the origin to seed the crawl, in the order they are
     # queued. Every one is a GUESS at a registered path whose BODY names further endpoints —
@@ -759,6 +775,9 @@ module Gori::Discover
     @phase : Phase
     @seed_calibration_dir : String?
     @seed_baseline : Calibrate::DirBaseline?
+    # The origin root's DirState — the brute-force one when the root is swept, else one of its
+    # own — so a well-known path is graded against its shape the way a probe is.
+    @seed_state : DirState? = nil
     @pending_seed_fetches : Array({Task, Calibrate::Fetched, Exchange?})
 
     def initialize(seed_url : String, @words : Array(String), backend : Backend,
@@ -1265,27 +1284,83 @@ module Gori::Discover
     private def handle_calibrate(oc : Outcome) : Nil
       bl = oc.baseline
       return unless bl
+      if sh = oc.task.shape
+        land_shape(oc.task, bl, sh)
+        return
+      end
       @uncalibratable += 1 if bl.kind.uncalibratable?
       @events.send(BaselineEvent.new(bl.dir, bl.label, nil))
-      if bl.dir == @seed_calibration_dir
-        @seed_baseline = bl
-        flush_pending_seed_fetches
-      end
-      return if oc.task.seed_only
-      # A RE-calibration (`declare_drift`): this directory already has state, and a frontier
-      # full of probes pointing at it. Swap the baseline in place — that is what the shared
-      # `DirState` reference exists for — and resume. Queueing the wordlist a second time here
-      # would double the directory's cost and re-probe everything already in `@seen`.
-      if state = @dir_states[bl.dir]?
+      state = oc.task.seed_only ? nil : @dir_states[bl.dir]?
+      fresh = state.nil? && !oc.task.seed_only
+      if state
+        # A RE-calibration (`declare_drift`): this directory already has state, and a frontier
+        # full of probes pointing at it. Swap the baseline in place — that is what the shared
+        # `DirState` reference exists for — and resume. Queueing the wordlist a second time here
+        # would double the directory's cost and re-probe everything already in `@seen`.
         state.baseline = bl
         state.generation += 1
         state.drifted = false
+        state.shapes.clear
+        state.parked.each_value { |held| @drift_suppressed += held.size }
+        state.parked.clear
+        break_run(state)
+      elsif fresh
+        state = DirState.new(bl)
+        @dir_states[bl.dir] = state
+      end
+      if bl.dir == @seed_calibration_dir
+        @seed_baseline = bl
+        @seed_state = state || DirState.new(bl)
+        flush_pending_seed_fetches
+      end
+      enqueue_probes(oc.task, state) if fresh && state
+    end
+
+    # A shape's baseline arrived: keep it, and re-judge every hit that waited on it. One queued
+    # under a generation a re-calibration has since replaced is evidence about nothing (its
+    # waiting hits were already dropped by that swap).
+    private def land_shape(task : Task, bl : Calibrate::DirBaseline, sh : {String, String}) : Nil
+      return unless state = task.state
+      return unless task.gen == state.generation
+      state.shapes[sh] = bl
+      state.parked.delete(sh).try &.each { |oc| rejudge(state, oc, bl) }
+    end
+
+    private def rejudge(state : DirState, oc : Outcome, bl : Calibrate::DirBaseline) : Nil
+      return unless fetched = oc.fetched
+      hit, conf = Calibrate.hit?(bl, fetched)
+      admissible = hit && conf >= @config.confidence_floor
+      unless oc.task.kind.probe?
+        seed_verdict(oc.task, fetched, admissible, conf, oc.exchange)
+        return
+      end
+      unless admissible
+        @calibrated_out += 1
         break_run(state)
         return
       end
-      state = DirState.new(bl)
-      @dir_states[bl.dir] = state
-      enqueue_probes(oc.task, state)
+      admit_hit(state, ProbeHit.new(
+        Finding.new(oc.task.url, "GET", fetched.status, fetched.length,
+          fetched.content_type, Source::Bruteforced, oc.task.depth, conf, nil),
+        oc.exchange, oc.links, oc.doc_base), fetched)
+    end
+
+    # Hold a hit whose shape is unmeasured, and queue that shape's measurement unless one is
+    # already in flight. At the FRONT, as `enqueue_recalibration` does: the hits it releases are
+    # waiting on it.
+    private def park(state : DirState, sh : {String, String}, oc : Outcome) : Nil
+      if held = state.parked[sh]?
+        held << oc
+        return
+      end
+      state.parked[sh] = [oc]
+      dir = state.baseline.dir
+      @frontier.unshift(Task.new(TaskKind::Calibrate, dir, 0, Source::Bruteforced, dir: dir,
+        state: state, shape: sh, gen: state.generation))
+    end
+
+    private def shape_of(url : String, dir : String) : {String, String}?
+      url.starts_with?(dir) ? Calibrate.shape(url[dir.size..]) : nil
     end
 
     private def handle_probe(oc : Outcome) : Nil
@@ -1316,6 +1391,15 @@ module Gori::Discover
         # A MISS breaks the run: the origin is still discriminating between paths, so whatever
         # was held back was ordinary divergence and is released now.
         break_run(state) if state
+        return
+      end
+      if state && !state.drifted? && (sh = oc.shape)
+        # Judged before its shape's measurement landed: use it now if it has.
+        if measured = state.shapes[sh]?
+          rejudge(state, oc, measured)
+        else
+          park(state, sh, oc)
+        end
         return
       end
       admit_hit(state, ProbeHit.new(
@@ -1512,10 +1596,27 @@ module Gori::Discover
     end
 
     # Same hit/confidence gate handle_probe applies to a brute-forced wordlist entry.
+    # A well-known path is a guess of some shape (`robots.txt`, `.well-known/…`, `v3/api-docs`),
+    # so it is graded against that shape's baseline the way a probe is (`Calibrate.shape`).
     private def record_seed_hit(task : Task, fetched : Calibrate::Fetched, bl : Calibrate::DirBaseline,
                                 ex : Exchange?) : Nil
+      state = @seed_state
+      sh = shape_of(task.url, bl.dir)
+      if state && sh && (measured = state.shapes[sh]?)
+        bl = measured
+      end
       hit, conf = Calibrate.hit?(bl, fetched)
-      if hit && conf >= @config.confidence_floor
+      admissible = hit && conf >= @config.confidence_floor
+      if state && sh && admissible && !measured
+        park(state, sh, Outcome.new(task, fetched, EMPTY_LINKS, nil, true, conf, ex))
+        return
+      end
+      seed_verdict(task, fetched, admissible, conf, ex)
+    end
+
+    private def seed_verdict(task : Task, fetched : Calibrate::Fetched, admissible : Bool,
+                             conf : Float64, ex : Exchange?) : Nil
+      if admissible
         record_finding(Finding.new(task.url, "GET", fetched.status, fetched.length, fetched.content_type,
           task.source, task.depth, conf, nil), ex)
       else
@@ -2026,13 +2127,14 @@ module Gori::Discover
       dir = task.dir || task.url
       probes = [] of Calibrate::Fetched
       echoes = false
-      @config.calibrate_probes.times do
+      # The plain shape only. An `--extensions` candidate is a `word.ext` shape like any other
+      # and is measured on its first hit (`Engine#park`); merging its bogus probes in here gave
+      # one baseline the status set and length band of two different handlers, which hid a real
+      # plain page behind a 200-everything `.php` one.
+      head, tail = task.shape || {"", ""}
+      (task.shape ? SHAPE_PROBES : @config.calibrate_probes).times do
         break if @capped.cap_reached? || stopped?
-        probes << calibration_probe(dir, bogus_name) { |hit| echoes ||= hit }
-      end
-      @config.extensions.each do |ext|
-        break if @capped.cap_reached? || stopped?
-        probes << calibration_probe(dir, "#{bogus_name}.#{ext}") { |hit| echoes ||= hit }
+        probes << calibration_probe(dir, "#{head}#{bogus_name}#{tail}") { |hit| echoes ||= hit }
       end
       baseline = Calibrate.build(dir, probes, @config.simhash_distance, echoes)
       Outcome.new(task, nil, EMPTY_LINKS, baseline, false, 0.0)
@@ -2074,7 +2176,12 @@ module Gori::Discover
       state = task.state
       bl = state.try(&.baseline)
       gen = state.try(&.generation) || 0
-      if bl
+      if state && bl
+        sh = shape_of(task.url, bl.dir)
+        if sh && (measured = state.shapes[sh]?)
+          bl = measured
+          sh = nil
+        end
         hit, conf = Calibrate.hit?(bl, fetched)
         # Only a HIT can become a finding, and `hit?` is decided right here in the worker — so
         # a wordlist sweep keeps the bytes of the handful it found and forgets the thousands of
@@ -2090,7 +2197,7 @@ module Gori::Discover
         return Outcome.new(task, fetched, EMPTY_LINKS, nil, false, conf, nil, gen) unless hit
         links, doc_base = discovered_links(task, fetched, raw, body)
         Outcome.new(task, fetched, links, nil, true, conf,
-          capture_exchange(task.url, raw), gen, doc_base)
+          capture_exchange(task.url, raw), gen, doc_base, sh)
       else
         Outcome.new(task, fetched, EMPTY_LINKS, nil, false, 0.0, nil, gen)
       end
