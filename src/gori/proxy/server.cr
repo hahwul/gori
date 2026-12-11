@@ -8,6 +8,7 @@ require "../host_overrides"
 require "./socket_tuning"
 require "./conn/client_conn"
 require "../settings"
+require "../bind_address"
 require "log"
 require "./tls/client_hello"
 require "./pump"
@@ -146,18 +147,45 @@ module Gori::Proxy
     end
 
     private def bind_listener(fallback : Bool) : TCPServer
-      return TCPServer.new(@host, @port) unless fallback && @port > 0
+      return open_listener(@host, @port) unless fallback && @port > 0
       candidates = [@port]
       (1..FALLBACK_TRIES).each { |i| candidates << @port + i if @port + i <= 65535 }
       candidates << 0 # ephemeral last resort (the OS picks any free port)
       last_err = nil.as(Exception?)
       candidates.each do |p|
-        return TCPServer.new(@host, p)
+        return open_listener(@host, p)
       rescue ex : Socket::BindError
         last_err = ex # port taken — try the next candidate
       end
       raise last_err || Gori::Error.new("could not bind #{@host}")
     end
+
+    private def open_listener(host : String, port : Int32) : TCPServer
+      {% if flag?(:win32) %}
+        return open_dual_stack_listener(port) if host.includes?(':') && BindAddress.wildcard?(host)
+      {% end %}
+      TCPServer.new(host, port)
+    end
+
+    {% if flag?(:win32) %}
+      # Windows starts IPv6 sockets in IPv6-only mode. Set the option before bind so
+      # an explicit IPv6 wildcard can accept clients from either family.
+      private def open_dual_stack_listener(port : Int32) : TCPServer
+        socket = TCPServer.new(Socket::Family::INET6)
+        ipv6_only = 0
+        result = LibC.setsockopt(socket.fd, LibC::IPPROTO_IPV6, LibC::IPV6_V6ONLY,
+          pointerof(ipv6_only).as(UInt8*), sizeof(Int32))
+        raise Socket::Error.from_wsa_error("setsockopt IPV6_V6ONLY") if result == LibC::SOCKET_ERROR
+
+        socket.reuse_address = true
+        socket.bind(Socket::IPAddress.new("::", port))
+        socket.listen
+        socket
+      rescue ex
+        socket.try(&.close) rescue nil
+        raise ex
+      end
+    {% end %}
 
     # Stops accepting and, unless `drop_clients` is false, ends every connection already
     # accepted. Without that, a browser's keep-alive / h2 connection kept being proxied,
@@ -199,7 +227,7 @@ module Gori::Proxy
         @port = port
         return
       end
-      new_server = TCPServer.new(host, port) # raises before we touch the old listener
+      new_server = open_listener(host, port) # raises before we touch the old listener
       listener.close
       @host = host
       start_listener(new_server)
