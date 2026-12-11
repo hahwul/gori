@@ -203,12 +203,10 @@ module Gori
           # Only DENY / SAMEORIGIN actually restrict framing; the obsolete ALLOW-FROM (and any
           # other value) is ignored by modern browsers, so a present-but-ineffective XFO is no
           # protection — flag it too, not just a missing header (validate the value like XCTO).
-          xfo = h.get?("X-Frame-Options").try(&.downcase.strip)
-          xfo_ok = xfo == "deny" || xfo == "sameorigin"
-          if !xfo_ok && !framed_ok
+          if !xfo_protective?(h) && !framed_ok
             acc << hdr(ctx, "missing_x_frame_options", "Missing or ineffective X-Frame-Options", Store::Severity::Low)
           end
-          if h.get?("X-Content-Type-Options").try(&.downcase.strip) != "nosniff"
+          unless SecurityHeaders.nosniff?(h)
             acc << hdr(ctx, "missing_x_content_type_options", "Missing X-Content-Type-Options: nosniff", Store::Severity::Low)
           end
           # Of the three Cross-Origin-* isolation headers, only COOP is worth a standalone
@@ -223,6 +221,28 @@ module Gori
           acc << hdr(ctx, "missing_coop", "Missing Cross-Origin-Opener-Policy", Store::Severity::Info) if h.get?("Cross-Origin-Opener-Policy").nil?
           check_referrer_policy(ctx, h, acc)
           check_permissions_policy(ctx, h, acc)
+        end
+
+        # HTML's X-Frame-Options processing reads every field as one comma list and folds it into
+        # a set of lowercased values. A server or proxy that adds the header twice sends
+        # `SAMEORIGIN, SAMEORIGIN`, a set of one, which still restricts framing. A set of several
+        # blocks every frame when any member is `deny`, `sameorigin` or `allowall`, and allows
+        # all framing otherwise. One value must be `deny` or `sameorigin`.
+        private def xfo_protective?(h) : Bool
+          values = Set(String).new
+          h.get_all("X-Frame-Options").each do |field|
+            field.split(',') { |v| values << v.strip.downcase }
+          end
+          return values.any? { |v| {"deny", "sameorigin", "allowall"}.includes?(v) } if values.size > 1
+          values.includes?("deny") || values.includes?("sameorigin")
+        end
+
+        # Fetch's "determine nosniff" takes the FIRST member of the combined field list, so a
+        # doubled `nosniff, nosniff` (or a second field after a first `nosniff`) still disables
+        # sniffing. Shared with MimeConfusion, which asks whether the browser will sniff at all.
+        def self.nosniff?(h : Proxy::Codec::HeaderList) : Bool
+          first = h.get_all("X-Content-Type-Options").first? || return false
+          first.split(',', 2).first.strip.compare("nosniff", case_insensitive: true) == 0
         end
 
         private def check_referrer_policy(ctx : Context, h, acc : Array(Detection)) : Nil

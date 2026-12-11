@@ -73,6 +73,36 @@ describe Gori::Probe::Passive::SecurityHeaders do
     end
   end
 
+  describe "X-Frame-Options and X-Content-Type-Options lists" do
+    # IIS with the header set both in applicationHost.config and the site's web.config, or nginx
+    # `add_header` in front of an app that sets it too, folds the duplicate into one field.
+    it "accepts a doubled protective value folded into one field" do
+      with_store do |store|
+        doubled = "HTTP/1.1 200 OK\r\nX-Frame-Options: SAMEORIGIN, SAMEORIGIN\r\n" \
+                  "X-Content-Type-Options: nosniff, nosniff\r\n\r\n"
+        found = codes(sec(store, resp_head: doubled))
+        found.should_not contain("missing_x_frame_options")
+        found.should_not contain("missing_x_content_type_options")
+      end
+    end
+
+    # The browser reads the FIRST nosniff member and the whole XFO set, not the last field line.
+    it "judges every field line, not only the last one" do
+      with_store do |store|
+        first_wins = "HTTP/1.1 200 OK\r\nX-Content-Type-Options: nosniff\r\nX-Content-Type-Options: none\r\n\r\n"
+        codes(sec(store, resp_head: first_wins)).should_not contain("missing_x_content_type_options")
+        late = "HTTP/1.1 200 OK\r\nX-Content-Type-Options: none\r\nX-Content-Type-Options: nosniff\r\n\r\n"
+        codes(sec(store, resp_head: late)).should contain("missing_x_content_type_options")
+
+        # Two distinct values that include neither deny, sameorigin nor allowall allow framing.
+        open = "HTTP/1.1 200 OK\r\nX-Frame-Options: ALLOW-FROM https://a.test\r\nX-Frame-Options: bogus\r\n\r\n"
+        codes(sec(store, resp_head: open)).should contain("missing_x_frame_options")
+        mixed = "HTTP/1.1 200 OK\r\nX-Frame-Options: SAMEORIGIN\r\nX-Frame-Options: ALLOW-FROM https://a.test\r\n\r\n"
+        codes(sec(store, resp_head: mixed)).should_not contain("missing_x_frame_options")
+      end
+    end
+  end
+
   describe "Referrer-Policy fallback lists" do
     it "judges the last recognised token instead of every token in the list" do
       with_store do |store|
