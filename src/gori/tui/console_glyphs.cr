@@ -25,6 +25,11 @@ module Gori::Tui
       end
     end
 
+    # The Windows Terminal handoff can leave its pseudoconsole window marked visible.
+    def self.classic_window?(class_name : String, *, visible : Bool) : Bool
+      visible && class_name == "ConsoleWindowClass"
+    end
+
     {% if flag?(:win32) %}
       @[Link("kernel32")]
       lib Kernel32
@@ -33,6 +38,7 @@ module Gori::Tui
 
       @[Link("user32")]
       lib User32
+        fun GetClassNameW(window : LibC::HANDLE, buffer : UInt16*, size : Int32) : Int32
         fun IsWindowVisible(window : LibC::HANDLE) : LibC::BOOL
       end
     {% end %}
@@ -40,8 +46,14 @@ module Gori::Tui
     private def self.classic_console? : Bool
       {% if flag?(:win32) %}
         window = Kernel32.GetConsoleWindow
-        # ConPTY may return a message-only window, which is never visible.
-        !window.null? && User32.IsWindowVisible(window) != 0
+        return false if window.null?
+
+        name = uninitialized UInt16[32]
+        length = User32.GetClassNameW(window, name.to_unsafe, name.size)
+        return false unless length > 0
+
+        classic_window?(String.from_utf16(name.to_slice[0, length]),
+          visible: User32.IsWindowVisible(window) != 0)
       {% else %}
         false
       {% end %}

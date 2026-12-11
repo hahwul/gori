@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The classic Windows console uses ASCII borders, key symbols and a plain wordmark to avoid gaps in its font (#2155)
+- The classic Windows console uses ASCII borders, key symbols and a plain wordmark. Windows Terminal uses Unicode chrome (#2155)
 - On Windows, an IPv6 wildcard proxy listener accepts both IPv4 and IPv6 clients (#2155)
 - TUI project forms and Help search delete whole characters, including combined letters and emoji. Project creation returns to a missing name, tag fields and list filters stay within their panes, list filters show text selections, and editor carets stay aligned when scrolling or drawing wide characters.
 - On Windows, `gori run capture --parent-pid` follows the original process across PID reuse and reports when a process cannot be monitored (#2155)
