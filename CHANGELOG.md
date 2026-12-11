@@ -20,6 +20,7 @@
 - Settings, custom themes, User-Agent lists and operator JSON documents saved with a UTF-8 byte-order mark load instead of being treated as corrupt. The external editor command honours quotes, so a program path with spaces works (#2155)
 - On Windows and Linux, Settings and the setup wizard call the modifier Alt rather than Option (#2155)
 - On Windows, process hook commands preserve backslashes in unquoted paths (#2155)
+- The classic Windows console uses ASCII borders, key symbols and a plain wordmark to avoid gaps in its font (#2155)
 
 ## v0.10.1
 
