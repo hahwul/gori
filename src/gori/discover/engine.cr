@@ -742,6 +742,9 @@ module Gori::Discover
     @sweep_queued : Int32 = 0
     @sweeps : Int32 = 0
     @seen : Set(String)
+    # `@seen` keys first crawled as a guess, which a later declared sighting re-crawls (see
+    # `consider_link`).
+    @guessed = Set(String).new
     @templates : Hash(String, Int32)
     @dirs : Set(String)
     @dir_states : Hash(String, DirState)
@@ -1721,7 +1724,7 @@ module Gori::Discover
       key = Url.visit_key(p)
       return if @seen.size >= MAX_SEEN && !@seen.includes?(key)
       if @seen.includes?(key)
-        @dedup_suppressed += 1
+        @dedup_suppressed += 1 unless recrawled_guess?(depth, p, key, link)
         return
       end
       tkey = Url.template_key(p)
@@ -1746,6 +1749,7 @@ module Gori::Discover
         # while HTML the run had already discovered sat unvisited in the frontier.
         if @config.crawl_assets? || !Url.binary_asset?(p.path)
           @crawl_enqueued += 1
+          @guessed << key if well_known?(link.source) || !link.declared
           @frontier << Task.new(TaskKind::Crawl, norm, depth + 1, link.source, declared: link.declared)
         else
           @assets_skipped += 1
@@ -1764,6 +1768,19 @@ module Gori::Discover
       # download still proves its directory is real, so `/uploads/` is swept because
       # `/uploads/photo.jpg` was linked, exactly as before `crawl_assets` existed.
       enqueue_dir(Url.dir_of(p), depth) if @config.bruteforce? && link.declared
+    end
+
+    # A crawled page DECLARING a link the run first met as a guess (inside a well-known document,
+    # or inferred from a script) gets it crawled again on its own terms: the guess was graded
+    # against the soft-404 baseline and may have been calibrated out, and a declared link is
+    # never graded. Once per URL, and only in that overlap, so it costs one request where it
+    # happens and nothing elsewhere.
+    private def recrawled_guess?(depth : Int32, p : Url::Parts, key : String, link : RawLink) : Bool
+      return false unless link.declared && !well_known?(link.source) && depth < @config.max_depth
+      return false unless @guessed.delete(key) && (norm = bounded_url(p))
+      @frontier << Task.new(TaskKind::Crawl, norm, depth + 1, link.source)
+      enqueue_dir(Url.dir_of(p), depth) if @config.bruteforce?
+      true
     end
 
     private def enqueue_dir_from_url(url : String, depth : Int32) : Nil

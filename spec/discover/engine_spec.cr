@@ -899,6 +899,27 @@ describe Gori::Discover::Engine do
       sent.should contain("/backup/admin")
     end
 
+    # The shell is served at the well-known paths too, so a link it declares can be seen FIRST
+    # inside a well-known document, where it is a guess graded against the soft-404 baseline
+    # and calibrated out. The seed page declaring the same link must still get it recorded.
+    # The seed page is made slow (it yields before answering) so the well-known copies always
+    # land first.
+    it "keeps a declared link first seen inside a calibrated-out well-known document" do
+      [false, true].each do |bruteforce|
+        cfg = D::Config.new(spider: true, bruteforce: bruteforce, max_depth: 3, concurrency: 4,
+          retries: 0, calibrate_probes: 3)
+        shell = %(<!doctype html><html><body><div id=root></div><a href="/about">About</a></body></html>)
+        findings, _ = run_discover("http://t/", [] of String, cfg) do |t|
+          60.times { Fiber.yield } if t == "/"
+          # Robots and sitemap links are ordinary crawl links; only a `.well-known/` document's
+          # are guesses, so those are the copies that must arrive first.
+          next notfound if t.in?("/robots.txt", "/sitemap.xml", "/sitemap_index.xml")
+          html(shell)
+        end
+        {bruteforce, findings.map(&.url).includes?("http://t/about")}.should eq({bruteforce, true})
+      end
+    end
+
     # A SPA catch-all answers every path with its shell, so a script literal's 200 proves
     # nothing: it is a guess, graded against the origin's soft-404 baseline like a well-known
     # path, and only a literal that passes earns its directory a sweep.
