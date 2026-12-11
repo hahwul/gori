@@ -519,6 +519,13 @@ describe "Gori::Probe::Active (safety + coverage)" do
       d3 = Gori::Probe::Active::PRIMARY.detections(plan, res.call(html_head, escaped), detail).first
       d3.severity.should eq(Gori::Store::Severity::Info)
       d3.title.should contain("escaped or filtered")
+
+      # Quotes escaped, then the page's OWN `</p>` follows. The `<` is markup, not our marker:
+      # the stepped read stops at the unmatched `>` and keeps nothing, so this is Info, not a
+      # false "tag injection". A survival is trusted only when all four marker positions resolve.
+      own_markup = "<p>#{canary}&quot;&#39;</p>"
+      d4 = Gori::Probe::Active::PRIMARY.detections(plan, res.call(html_head, own_markup), detail).first
+      d4.severity.should eq(Gori::Store::Severity::Info)
     end
   end
 

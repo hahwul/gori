@@ -121,18 +121,29 @@ module Gori
           scheme, _, token = values.first.strip.partition(' ')
           return nil unless scheme.downcase == "bearer"
           token = token.strip
+          # `valid_encoding?` before PCRE: `JWS.matches?` raises on invalid UTF-8, which would make
+          # `dedup_key` report an error for the flow instead of probing it. A JWS is pure ASCII, so
+          # an invalid-encoding value is never one.
+          return nil unless token.valid_encoding?
           JWS.matches?(token) ? Slot.new(token, nil) : nil
         end
 
-        # The first crumb of a single Cookie header whose value is a JWS.
+        # The first crumb of a single Cookie header whose value is a JWS, unless that name is
+        # repeated. A duplicate name (the same cookie set at two paths/domains) is ambiguous: the
+        # tamper legs rewrite one copy while the control removes every copy, so a server reading a
+        # surviving second copy would look like a signature-ignoring bypass. Decline it.
         private def cookie_slot(req : Proxy::Codec::RawRequest) : Slot?
           values = req.headers.get_all("Cookie")
           return nil unless values.size == 1
-          values.first.split(';').each do |crumb|
+          crumbs = values.first.split(';')
+          crumbs.each do |crumb|
             name, eq, value = crumb.partition('=')
             next if eq.empty?
             value = value.strip
-            return Slot.new(value, name.strip) if JWS.matches?(value)
+            next unless value.valid_encoding? && JWS.matches?(value)
+            bare = name.strip
+            return nil if crumbs.count { |c| c.partition('=')[0].strip == bare } > 1
+            return Slot.new(value, bare)
           end
           nil
         end

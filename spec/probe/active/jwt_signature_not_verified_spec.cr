@@ -98,6 +98,57 @@ describe A::JwtSignatureNotVerified do
     end
   end
 
+  # A signature-ignoring server whose 2nd baseline call flaps. Without the two-baseline check the
+  # corrupted and alg:none legs would match the first baseline and the token-less control would be
+  # rejected, so this is exactly the fire the guard must suppress.
+  it "declines a self-varying baseline even when the tampered legs match" do
+    with_store do |store|
+      n = 0
+      flaky = ProbeSimOrigin.new(->(req : String) {
+        n += 1
+        if n == 2
+          {"503 Busy", "", "retry"}
+        else
+          tok = token_in(req)
+          tok && tok.split('.')[1]? == PROBE_JWT.split('.')[1] ? {"200 OK", "", ACCOUNT} : {"401 Unauthorized", "", "no"}
+        end
+      })
+      probe_run_only(ID, bearer_flow(store), flaky).should be_empty
+    end
+  end
+
+  # Every request 403: the control is "rejected" (403) and the tampered legs "match" the 403
+  # baseline, so only the 2xx-baseline guard stops a bogus fire.
+  it "declines when the baseline itself is not a 2xx" do
+    with_store do |store|
+      forbidden = ProbeSimOrigin.new(->(_req : String) { {"403 Forbidden", "", "nope"} })
+      probe_run_only(ID, bearer_flow(store), forbidden).should be_empty
+    end
+  end
+
+  # A duplicate cookie name (set at two paths) is ambiguous: tamper rewrites one copy, the control
+  # removes both, so a server reading the surviving copy would look like a bypass. Decline instead.
+  it "does not plan when the JWT cookie name is duplicated" do
+    with_store do |store|
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: "GET", target: "/account",
+        req_headers: "Cookie: session=#{PROBE_JWT}; session=#{PROBE_JWT}\r\n")
+      rule.dedup_key(flow).should be_nil
+      rule.plan(flow).should be_nil
+    end
+  end
+
+  # A non-UTF-8 crumb beside the JWT must not make `JWS.matches?` raise: without the encoding guard
+  # `dedup_key` raised, so `analyze` reported the flow as an error instead of probing it. With the
+  # guard it steps past the bad crumb and keys on the JWT one.
+  it "keys the JWT cookie past a non-UTF-8 crumb instead of raising" do
+    with_store do |store|
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: "GET", target: "/account",
+        req_headers: "Cookie: pref=caf\xE9; session=#{PROBE_JWT}\r\n")
+      rule.dedup_key(flow).should_not be_nil
+      rule.plan(flow).should_not be_nil
+    end
+  end
+
   it "corrupts the first signature character, never the last" do
     with_store do |store|
       plan = rule.plan(bearer_flow(store)).not_nil!

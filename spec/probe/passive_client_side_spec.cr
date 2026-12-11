@@ -446,6 +446,15 @@ describe "Gori::Probe::Passive::Secrets (provider shapes)" do
       .should contain("Slack token")
   end
 
+  # The digit lookahead must stay bounded: an unbounded one is quadratic on a digit-less run and
+  # stalled the passive fiber for seconds. 200 K of `xoxb-` has no digit, so it matches nothing;
+  # the point of the example is that it RETURNS, in well under the old multi-second time.
+  it "does not stall on a digit-less xoxb- run" do
+    body = "xoxb-" * 40_000
+    elapsed = Time.measure { private_hit.call(body).should be_empty }
+    elapsed.should be < 500.milliseconds
+  end
+
   it "reaches the response body through BodyLeaks" do
     with_store do |store|
       body = %({"db":"postgres://svc:Hunter2Hunter2@db.internal.acme:5432/main"})

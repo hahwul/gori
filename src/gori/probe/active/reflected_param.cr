@@ -195,19 +195,36 @@ module Gori
           '>'  => {"&gt;", "&#62;", "&#x3e;", "%3e", "\\u003e", "\\x3e"},
         }
 
-        # The MARKER characters that follow `at` verbatim, in order, stepping over escaped ones.
+        # The MARKER characters reflected after `at`. Only trusted when EVERY marker position is
+        # accounted for — each one raw or a recognised escape — in which case the raw ones are the
+        # survival (an escaped position is a filtered character, dropped). When the walk breaks
+        # before all four, a trailing raw byte it did read may be the page's own markup rather than
+        # ours (`CANARY&quot;&#39;</p>` would otherwise read the `<` of `</p>` as a reflected tag),
+        # so only the leading RAW prefix is kept — the strict reading `survived` used before #review.
         private def marker_read(bytes : Bytes, at : Int32) : String
+          io = String::Builder.new
           pos = at
+          consumed = 0
+          MARKER.each_char do |c|
+            if bytes[pos]? == c.ord
+              io << c
+              pos += 1
+            elsif esc = ESCAPES[c].find { |e| AsciiBytes.starts_with_ci?(bytes[pos, {e.bytesize, bytes.size - pos}.min], e.to_slice) }
+              pos += esc.bytesize
+            else
+              break
+            end
+            consumed += 1
+          end
+          consumed == MARKER.size ? io.to_s : raw_prefix(bytes, at)
+        end
+
+        # The leading run of MARKER characters following `at` verbatim, with no escape stepping.
+        private def raw_prefix(bytes : Bytes, at : Int32) : String
           String.build do |io|
-            MARKER.each_char do |c|
-              if bytes[pos]? == c.ord
-                io << c
-                pos += 1
-              elsif esc = ESCAPES[c].find { |e| AsciiBytes.starts_with_ci?(bytes[pos, {e.bytesize, bytes.size - pos}.min], e.to_slice) }
-                pos += esc.bytesize
-              else
-                break
-              end
+            MARKER.each_char_with_index do |c, i|
+              break unless bytes[at + i]? == c.ord
+              io << c
             end
           end
         end

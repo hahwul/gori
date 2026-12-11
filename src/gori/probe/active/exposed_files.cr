@@ -42,9 +42,12 @@ module Gori
         DS_STORE_MAGIC = Bytes[0, 0, 0, 1, 0x42, 0x75, 0x64, 0x31]
         SERVER_STATUS  = /<h1>Apache Server Status for /
 
-        # Headers that do not belong on a fresh, anonymous GET.
-        DROP = Set{"cookie", "authorization", "content-length", "content-type", "transfer-encoding",
-                   "content-encoding", "if-none-match", "if-modified-since", "if-range", "range"}
+        # The probe is a fresh, anonymous GET, so it keeps only routing and a plausible client
+        # identity from the captured flow and drops everything else. An allowlist, not a blocklist:
+        # a blocklist cannot name every credential header (`X-Api-Key`, `X-Auth-Token`, …), so a hit
+        # would not be "readable without credentials" as the finding claims, and it also leaked the
+        # captured flow's framing/conditional/`Upgrade` headers into a probe for a different path.
+        KEEP = Set{"host", "user-agent", "accept"}
 
         def info : RuleInfo
           RuleInfo.new("exposed_files_active", "Exposed configuration files (active)",
@@ -108,7 +111,10 @@ module Gori
 
         private def fetch(head : Bytes, path : String) : Bytes
           rebuild(head, nil) do |lines|
-            drop_headers!(lines, DROP)
+            (lines.size - 1).downto(1) do |i|
+              name = header_name(lines[i])
+              lines.delete_at(i) unless name && KEEP.includes?(name)
+            end
             rl = lines[0].split(' ')
             lines[0] = "GET #{path} #{rl[2]}" if rl.size == 3
           end

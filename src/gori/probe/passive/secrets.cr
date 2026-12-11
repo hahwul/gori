@@ -34,7 +34,11 @@ module Gori
             {/\bglptt-(?:[0-9A-Za-z_\-]{20}|[0-9A-Za-z_\-]{40})(?![0-9A-Za-z_\-])/, "GitLab pipeline trigger token"},
             # Every issued Slack token carries numeric team/user/bot id segments, so a body with no
             # digit at all is the docs placeholder (`xoxb-your-bot-token`, `xoxb-xxxxxxxx-xxxx`).
-            {/\bxox[baprs]-(?=[0-9A-Za-z\-]*\d)[0-9A-Za-z\-]{10,}/, "Slack token"},
+            # The lookahead is BOUNDED (≤32, no digits in its own class): an unbounded `[0-9A-Za-z\-]*\d`
+            # rescans the whole run from every `\b` start on a digit-less body, which is quadratic — a
+            # `"xoxb-"`-repeat body stalled the passive fiber for seconds (#review). A real token carries
+            # a numeric team/user id within its first bytes.
+            {/\bxox[baprs]-(?=[A-Za-z\-]{0,32}\d)[0-9A-Za-z\-]{10,}/, "Slack token"},
             # Stripe LIVE keys only (test keys aren't sensitive); the prefix is distinctive.
             {/\b(?:sk|rk)_live_[0-9A-Za-z]{20,}\b/, "Stripe secret key"},
             {/\bSG\.[\w\-]{16,}\.[\w\-]{16,}\b/, "SendGrid API key"},

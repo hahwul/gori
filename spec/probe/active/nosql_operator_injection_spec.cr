@@ -101,7 +101,21 @@ describe A::NosqlOperatorInjection do
   it "declines an endpoint whose two baselines disagree" do
     with_store do |store|
       n = 0
-      jitter = ProbeSimOrigin.new(->(_req : String) { n += 1; {"200 OK", "", n.odd? ? listing(["alice"]) : listing(["bob", "carol"])} })
+      # The two baselines send identical bytes, but the endpoint answers the 2nd call differently.
+      # The eq/ne legs behave like the mongo origin, so WITHOUT the stability check the eq leg would
+      # match the first baseline and the ne leg would not: the two-baseline guard is what declines.
+      jitter = ProbeSimOrigin.new(->(req : String) {
+        n += 1
+        q = query_of(req)
+        names = if n == 2
+                  USERS.keys # the unstable 2nd baseline
+                elsif v = q["name[$ne]"]?
+                  USERS.keys.reject { |nm| nm == v }
+                else
+                  USERS.keys.select { |nm| nm == (q["name"]? || q["name[$eq]"]?) }
+                end
+        {"200 OK", "", listing(names)}
+      })
       probe_run_only(ID, lookup_flow(store), jitter).should be_empty
     end
   end
