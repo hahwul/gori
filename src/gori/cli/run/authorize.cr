@@ -71,10 +71,7 @@ module Gori
 
         # Read the identity file BEFORE opening anything: an unreadable path is the operator's
         # typo, and it should not cost a project open (or a scope load) to hear about it.
-        identities_json = identities_file.try do |f|
-          read_input_file(f, "gori run authorize", stdin: true,
-            noun: "identity set", flag: "--identities=-")
-        end
+        identities_json = identities_file.try { |path| read_authorize_identities(path) }
         if (raw = identities_json) && (why = Authorize.explicit_json_error(raw))
           abort "gori run authorize: --identities: #{why}"
         end
@@ -121,6 +118,11 @@ module Gori
         ensure
           outbound.close
         end
+      end
+
+      private def self.read_authorize_identities(path : String) : String
+        read_input_file(path, "gori run authorize", stdin: true,
+          noun: "identity set", flag: "--identities=-").lchop('\uFEFF')
       end
 
       # Replay the plan, reporting as each request lands.

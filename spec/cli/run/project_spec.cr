@@ -345,6 +345,13 @@ describe "gori run project scope update — nothing to change" do
 end
 
 describe "gori run project scope sync document" do
+  it "accepts a leading UTF-8 BOM on the scope document" do
+    text = "\uFEFF" + %({"rules":[],"sandbox":true})
+    doc = Gori::CLI::Run.parse_scope_doc(text).as(Gori::CLI::Run::ScopeDoc)
+    doc.rules.should eq([] of {String, String, String})
+    doc.sandbox.should be_true
+  end
+
   it "reads the shape `scope --format json` prints, ignoring its read-only facts" do
     text = <<-JSON
       {"enabled":false,"active_send_gate":true,"sandbox":true,

@@ -149,13 +149,14 @@ module Gori
     # whole security property (invariant 3): whitespace splits, `'…'` is literal, `"…"` honours
     # `\"` and `\\`, and a bare `\` escapes the next character. Nothing else means anything —
     # `$FOO`, `*`, `` ` ``, `;`, `&&`, `>` and `|` are ordinary characters that land in an argv
-    # element verbatim and are handed to `execvp` as data.
+    # element verbatim. On Windows, an unquoted backslash is a path separator and
+    # passes through as written.
     #
     # Returns the argv, or a String naming what is wrong with the spec. The union is the shape
     # `DisplayColumns.parse_spec` already uses for "parse or say why", and the reason both
     # exist: every write surface validates BEFORE persisting, so a rule that could never run is
     # refused at the editor rather than silently doing nothing on the wire.
-    def self.parse_argv(spec : String) : Array(String) | String
+    def self.parse_argv(spec : String, windows : Bool = {{ flag?(:win32) }}) : Array(String) | String
       argv = [] of String
       cur = String::Builder.new
       has_cur = false
@@ -199,7 +200,12 @@ module Gori
             quote = c
             has_cur = true
           when '\\'
-            escape = true
+            if windows
+              cur << c
+              has_cur = true
+            else
+              escape = true
+            end
           when ' ', '\t', '\n', '\r'
             if has_cur
               argv << cur.to_s
