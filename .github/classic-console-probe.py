@@ -2,12 +2,16 @@
 from contextlib import contextmanager, nullcontext, suppress
 import ctypes as ct
 from ctypes import wintypes as wt
+import http.client
+import http.server
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import winreg
 
@@ -23,6 +27,12 @@ kernel.CreateFileW.restype = wt.HANDLE
 kernel.CloseHandle.argtypes = (wt.HANDLE,)
 user.IsWindowVisible.argtypes = (wt.HWND,)
 user.GetClassNameW.argtypes = (wt.HWND, wt.LPWSTR, ct.c_int)
+user.OpenClipboard.argtypes = (wt.HWND,)
+user.GetClipboardData.argtypes = (wt.UINT,)
+user.GetClipboardData.restype = wt.HANDLE
+kernel.GlobalLock.argtypes = (wt.HANDLE,)
+kernel.GlobalLock.restype = wt.LPVOID
+kernel.GlobalUnlock.argtypes = (wt.HANDLE,)
 
 
 class Coord(ct.Structure):
@@ -44,6 +54,22 @@ class Cell(ct.Structure):
     _fields_ = [("letter", wt.WCHAR), ("attributes", wt.WORD)]
 
 
+class KeyEvent(ct.Structure):
+    _fields_ = [
+        ("down", wt.BOOL), ("repeat", wt.WORD), ("virtual_key", wt.WORD),
+        ("scan", wt.WORD), ("character", wt.WCHAR), ("modifiers", wt.DWORD),
+    ]
+
+
+class InputRecord(ct.Structure):
+    _fields_ = [("kind", wt.WORD), ("key", KeyEvent)]
+
+
+kernel.WriteConsoleInputW.argtypes = (
+    wt.HANDLE, ct.POINTER(InputRecord), wt.DWORD, ct.POINTER(wt.DWORD),
+)
+
+
 class Font(ct.Structure):
     _fields_ = [
         ("size", wt.ULONG), ("index", wt.DWORD), ("dimensions", Coord),
@@ -60,11 +86,11 @@ kernel.ReadConsoleOutputW.argtypes = (
 
 
 @contextmanager
-def console_output():
+def console_device(name="CONOUT$"):
     read_write = 0xC0000000  # GENERIC_READ | GENERIC_WRITE
     share_read_write = 3    # FILE_SHARE_READ | FILE_SHARE_WRITE
     open_existing = 3
-    handle = kernel.CreateFileW("CONOUT$", read_write, share_read_write, None, open_existing, 0, None)
+    handle = kernel.CreateFileW(name, read_write, share_read_write, None, open_existing, 0, None)
     if handle == ct.c_void_p(-1).value:
         raise ct.WinError(ct.get_last_error())
     try:
@@ -98,7 +124,7 @@ def set_cjk_font(handle):
 
 def screen_rows():
     # Open CONOUT$ after the child switches buffers so this read sees its active frame.
-    with console_output() as handle:
+    with console_device() as handle:
         info = ScreenInfo()
         if not kernel.GetConsoleScreenBufferInfo(handle, ct.byref(info)):
             raise ct.WinError(ct.get_last_error())
@@ -115,6 +141,91 @@ def screen_rows():
                            if not c.attributes & trailing_byte).rstrip(" \0")
             lines.append(line.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace"))
         return lines
+
+
+def send_key(character, code):
+    record = InputRecord(1, KeyEvent(True, 1, code, 0, character, 0))
+    written = wt.DWORD()
+    with console_device("CONIN$") as handle:
+        if not kernel.WriteConsoleInputW(handle, ct.byref(record), 1, ct.byref(written)):
+            raise ct.WinError(ct.get_last_error())
+    if written.value != 1:
+        raise RuntimeError("The console did not accept the key event")
+
+
+def clipboard_has_marker(marker):
+    if not user.OpenClipboard(None):
+        return False
+    try:
+        text = user.GetClipboardData(13)  # CF_UNICODETEXT
+        if not text:
+            return False
+        memory = kernel.GlobalLock(text)
+        if not memory:
+            return False
+        try:
+            return marker in ct.wstring_at(memory)
+        finally:
+            kernel.GlobalUnlock(text)
+    finally:
+        user.CloseClipboard()
+
+
+def wait_for_text(expected, timeout=12):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        rows = screen_rows()
+        if expected in "\n".join(rows):
+            return rows
+        time.sleep(0.15)
+    raise RuntimeError(f"The console did not show {expected!r}")
+
+
+def verify_classic_clipboard(output, window):
+    class LoopbackOrigin(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    path = "/classic-clipboard-check"
+    marker = "classic-console-copy-한글-😀"
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), LoopbackOrigin) as origin:
+        threading.Thread(target=origin.serve_forever, daemon=True).start()
+        try:
+            host = f"127.0.0.1:{origin.server_port}"
+            request = (f"GET http://{host}{path} HTTP/1.1\r\nHost: {host}\r\n"
+                       f"X-Gori-Test: {marker}\r\nConnection: close\r\n\r\n")
+            with socket.create_connection(("127.0.0.1", 18094), timeout=8) as connection:
+                connection.sendall(request.encode("utf-8"))
+                with http.client.HTTPResponse(connection) as response:
+                    response.begin()
+                    if response.status != 204:
+                        raise RuntimeError("gori did not record the expected loopback response")
+        finally:
+            origin.shutdown()
+
+    wait_for_text(path)
+    # Gori initially focuses the tab strip. Enter hands focus to History.
+    send_key("\r", 0x0D)
+    time.sleep(0.3)
+    send_key("y", 0x59)
+    copied_rows = wait_for_text(f"copied GET {path} to clipboard")
+
+    deadline = time.monotonic() + 8
+    while not clipboard_has_marker(marker):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("The Windows clipboard did not contain the test Unicode marker")
+        time.sleep(0.1)
+
+    (output / "clipboard-screen.txt").write_text("\n".join(copied_rows), encoding="utf-8")
+    ImageGrab.grab(window=window).save(output / "clipboard-console.png")
+
+    stdout = (output / "gori-stdout.log").read_bytes()
+    if any(sequence in stdout for sequence in (b"\x1b[?1002", b"\x1b]52", b"\x07")):
+        raise RuntimeError("Terminal escape output leaked to redirected stdout")
 
 
 def inspect_console(classic):
@@ -134,7 +245,7 @@ def inspect_console(classic):
         raise RuntimeError(f"Expected a visible {expected_class}: {report}")
 
     if classic:
-        with console_output() as handle:
+        with console_device() as handle:
             face, code_page, project = set_cjk_font(handle)
         report.update(font=face, code_page=code_page, project=project)
     else:
@@ -148,12 +259,13 @@ def inspect_console(classic):
         config = home / "settings.json"
         config.write_text("{}", encoding="utf-8")
         env = dict(os.environ, GORI_HOME=str(home), GORI_CONFIG=str(config))
-        env.pop("GORI_ASCII", None)
-        with (output / "gori.log").open("wb") as log:
+        for name in ("GORI_ASCII", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "TMUX"):
+            env.pop(name, None)
+        with (output / "gori-stdout.log").open("wb") as stdout, (output / "gori-stderr.log").open("wb") as stderr:
             gori = subprocess.Popen(
                 [str(Path("bin/gori.exe").resolve()), "--db", str(home / f"{project}.db"),
                  "-l", "127.0.0.1", "--port", "18094"],
-                env=env, stdout=log, stderr=log,
+                env=env, stdout=stdout, stderr=stderr,
             )
             try:
                 deadline = time.monotonic() + 45
@@ -175,7 +287,7 @@ def inspect_console(classic):
                     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
                     return
 
-                with console_output() as handle:
+                with console_device() as handle:
                     effective_font = Font(size=ct.sizeof(Font))
                     if not kernel.GetCurrentConsoleFontEx(handle, False, ct.byref(effective_font)):
                         raise ct.WinError(ct.get_last_error())
@@ -190,6 +302,9 @@ def inspect_console(classic):
                 report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
                 if code_page == 65001 or effective_font.face != face:
                     raise RuntimeError(f"Could not confirm the CJK font in gori's active buffer: {report}")
+                verify_classic_clipboard(output, window)
+                report.update(unicode_clipboard=True, redirected_stdout_clean=True)
+                report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
             finally:
                 gori.terminate()
                 gori.wait(timeout=10)
@@ -240,7 +355,7 @@ if __name__ == "__main__":
                 startupinfo=startup,
                 stdout=log,
                 stderr=log,
-                timeout=80,
+                timeout=100,
             )
         for file in ("result.json", "probe.log"):
             path = output / file
