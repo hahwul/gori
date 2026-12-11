@@ -85,7 +85,7 @@ module Gori
           return true if cacheable?(resp.headers.get?("Cache-Control").try(&.downcase))
           body = decoded_body(detail.response_head, detail.response_body)
           return false unless body
-          authority_reflection?(String.new(body).scrub, host)
+          authority_reflection?(Utf8.text(body), host)
         end
 
         private def html?(ct : String?) : Bool
