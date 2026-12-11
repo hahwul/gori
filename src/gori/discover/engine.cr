@@ -456,6 +456,10 @@ module Gori::Discover
     property run : Int32 = 0
     property run_fp : UInt64 = 0_u64
     property run_status : Int32? = nil
+    property run_length : Int64 = 0_i64
+    # The dispatch `seq` of the run's first member. Only a miss dispatched AFTER it says the
+    # origin is discriminating again: one sent before it was answered before the change.
+    property run_seq : Int64 = 0_i64
     # Findings held back because they are the second and later members of such a run — kept
     # until it either BREAKS (they were real divergence after all, and are emitted) or reaches
     # `Engine::DRIFT_RUN` (they were the origin's new uniform answer, and are dropped).
@@ -543,7 +547,9 @@ module Gori::Discover
     shape : {String, String}? = nil,
     gen : Int32 = 0,
     # False for a Crawl of a link the endpoint pass only INFERRED (`RawLink#declared`).
-    declared : Bool = true
+    declared : Bool = true,
+    # Dispatch order, stamped as the task leaves the frontier (`Engine#orchestrate`).
+    seq : Int64 = 0_i64
 
   # `declared` — did the response NAME this as a link (an attribute, a `<meta refresh>`, a
   # robots.txt value, a sitemap `<loc>`), or did the endpoint pass infer it from a quoted string
@@ -784,6 +790,7 @@ module Gori::Discover
     # own — so a well-known path is graded against its shape the way a probe is.
     @seed_state : DirState? = nil
     @pending_seed_fetches : Array(Outcome)
+    @dispatch_seq : Int64 = 0_i64
 
     def initialize(seed_url : String, @words : Array(String), backend : Backend,
                    @config : Config, @scope : ScopePolicy = OpenScope.new)
@@ -908,7 +915,8 @@ module Gori::Discover
           # select so we never block solely on send while a worker blocks solely on
           # @discovered.send — either side makes progress.
           select
-          when @jobs.send(job)
+          when @jobs.send(job.copy_with(seq: @dispatch_seq + 1))
+            @dispatch_seq += 1
             @frontier.shift
             @pending += 1
             # No pace here: `send_with_retries` paces every wire request, and a Calibrate
@@ -1349,13 +1357,13 @@ module Gori::Discover
       end
       unless admissible
         @calibrated_out += 1
-        break_run(state)
+        miss(state, oc.task)
         return
       end
       admit_hit(state, ProbeHit.new(
         Finding.new(oc.task.url, "GET", fetched.status, fetched.length,
           fetched.content_type, Source::Bruteforced, oc.task.depth, conf, nil),
-        oc.exchange, oc.links, oc.doc_base), fetched)
+        oc.exchange, oc.links, oc.doc_base), fetched, oc.task.seq)
     end
 
     # Hold a hit whose shape is unmeasured, and queue that shape's measurement unless one is
@@ -1403,7 +1411,7 @@ module Gori::Discover
         @calibrated_out += 1
         # A MISS breaks the run: the origin is still discriminating between paths, so whatever
         # was held back was ordinary divergence and is released now.
-        break_run(state) if state
+        miss(state, oc.task) if state
         return
       end
       if state && !state.drifted? && (sh = oc.shape)
@@ -1418,7 +1426,7 @@ module Gori::Discover
       admit_hit(state, ProbeHit.new(
         Finding.new(oc.task.url, "GET", fetched.status, fetched.length,
           fetched.content_type, Source::Bruteforced, oc.task.depth, oc.confidence, nil),
-        oc.exchange, oc.links, oc.doc_base), fetched)
+        oc.exchange, oc.links, oc.doc_base), fetched, oc.task.seq)
     end
 
     # A probe that cleared its baseline — emitted, held, or dropped.
@@ -1431,7 +1439,7 @@ module Gori::Discover
     # whole held batch goes in the bin. A run that breaks first releases everything, so the
     # common case — a directory with a handful of scattered real hits — pays nothing but the
     # latency of one more probe outcome.
-    private def admit_hit(state : DirState?, hit : ProbeHit, fetched : Calibrate::Fetched) : Nil
+    private def admit_hit(state : DirState?, hit : ProbeHit, fetched : Calibrate::Fetched, seq : Int64) : Nil
       unless state
         emit_probe_finding(hit)
         return
@@ -1447,6 +1455,8 @@ module Gori::Discover
         state.run = 1
         state.run_fp = fetched.simhash
         state.run_status = fetched.status
+        state.run_length = fetched.length
+        state.run_seq = seq
         emit_probe_finding(hit)
         return
       end
@@ -1460,11 +1470,20 @@ module Gori::Discover
 
     # Does this outcome look like the one before it — same status, and content inside the
     # run's own simhash cluster? The same `simhash_distance` the calibrator and the crawl's
-    # `ClusterMap` use, because it is the same question about the same fingerprint.
+    # `ClusterMap` use, because it is the same question about the same fingerprint. Or the same
+    # length, within the band `Calibrate.build` allows a miss: a block page carrying a
+    # per-request incident id moves a short page's fingerprint past that distance on every
+    # answer, but keeps its length.
     private def extends_run?(state : DirState, fetched : Calibrate::Fetched) : Bool
       return false if state.run == 0
       return false unless state.run_status == fetched.status
-      Fingerprint.hamming(state.run_fp, fetched.simhash) <= @config.simhash_distance
+      return true if Fingerprint.hamming(state.run_fp, fetched.simhash) <= @config.simhash_distance
+      (fetched.length - state.run_length).abs <= {16_i64, state.run_length // 20}.max
+    end
+
+    # A miss outcome: it breaks the run unless it was dispatched before the run's first member.
+    private def miss(state : DirState, task : Task) : Nil
+      break_run(state) if task.seq > state.run_seq
     end
 
     # End the current run and emit everything it was holding.

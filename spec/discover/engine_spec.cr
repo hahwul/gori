@@ -927,6 +927,48 @@ describe Gori::Discover::Engine do
       stats.drift_suppressed.should be > 0
     end
 
+    # At concurrency the limiter trips while misses sent BEFORE it are still in flight. They come
+    # back after the first limited answers, and a miss used to break the run and release
+    # everything it held. The slow misses here are deterministic: each yields to the scheduler
+    # before answering, so the limited answers sent after them overtake them.
+    it "is not broken by misses sent before the run began" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 10,
+        retries: 0, max_depth: 0)
+      words = (1..80).map { |i| "w#{i}" }
+      sent = 0
+      route = ->(t : String) do
+        sent += 1
+        n = sent
+        if n <= 20
+          40.times { Fiber.yield } if n > 10
+          notfound
+        else
+          make(429, "<html>Too Many Requests. Slow down.</html>")
+        end
+      end
+      findings, stats = run_discover("http://t/", words, cfg, &route)
+      findings.count { |f| f.status == 429 }.should be <= 1
+      stats.drift_suppressed.should be > 0
+    end
+
+    # A block page carrying a per-request incident id moves a short page's fingerprint past
+    # `simhash_distance` on every answer, so no two of them looked alike — but they keep one
+    # status and one length.
+    it "recognises a block page whose incident id changes on every answer" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 1,
+        retries: 0, max_depth: 0)
+      words = (1..80).map { |i| "w#{i}" }
+      sent = 0
+      findings, stats = run_discover("http://t/", words, cfg) do |_|
+        sent += 1
+        next notfound if sent <= 6
+        id = String.build { |io| 10.times { |k| io << "qwrtypsdgh"[(sent * 7 + k * 3) % 10] } }
+        html("<h1>Request blocked</h1><p>Incident #{id}</p>")
+      end
+      findings.size.should be <= 1
+      stats.drift_suppressed.should be > 0
+    end
+
     it "re-measures the directory instead of only muting it" do
       cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 1,
         retries: 0, confidence_floor: 0.4)
