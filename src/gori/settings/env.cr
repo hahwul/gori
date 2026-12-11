@@ -145,7 +145,8 @@ module Gori::Settings
   # a list with one line quietly dropped would claim a browser mix the operator did not write.
   def self.user_agents_from_text(text : String) : Array(String) | String
     out = [] of String
-    text.each_line(chomp: true).with_index(1) do |raw, n|
+    # A BOM from a Windows editor is not part of the first User-Agent (`Settings.read_text`).
+    text.lchop('\uFEFF').each_line(chomp: true).with_index(1) do |raw, n|
       line = raw.strip
       next if line.empty? || line.starts_with?('#')
       if why = user_agent_error(line)

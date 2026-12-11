@@ -731,6 +731,9 @@ describe "gori settings --edit validation" do
       Gori::CLI.settings_edit_problem(path).not_nil!.should contain("JSON object")
       File.write(path, %({"network": {"bind_port": 8070}}))
       Gori::CLI.settings_edit_problem(path).should be_nil
+      # Notepad's "UTF-8 with BOM" loads (`Settings.read_text`), so it is not a problem either.
+      File.write(path, "\uFEFF" + %({"network": {"bind_port": 8070}}))
+      Gori::CLI.settings_edit_problem(path).should be_nil
       File.delete(path)
       # Deleted is not broken: gori starts from defaults and writes a fresh file.
       Gori::CLI.settings_edit_problem(path).should be_nil

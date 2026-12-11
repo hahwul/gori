@@ -160,7 +160,7 @@ module Gori::Settings
   # somewhere else in the document.
   def self.disk_listeners? : Array(Listener)?
     return [] of Listener unless File.exists?(path)
-    node = JSON.parse(File.read(path)).as_h?.try(&.[]?("listeners"))
+    node = JSON.parse(read_text).as_h?.try(&.[]?("listeners"))
     arr = node.try(&.as_a?)
     return [] of Listener unless arr
     listeners_from(arr)

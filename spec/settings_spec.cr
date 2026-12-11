@@ -3209,3 +3209,28 @@ describe "Settings wordlist history and the catalog" do
     Gori::Settings.favorite_wordlist?("api.txt").should be_false # a bare name is not that path
   end
 end
+
+# Windows PowerShell 5.1's `-Encoding UTF8` and Notepad's "UTF-8 with BOM" both lead the file
+# with U+FEFF, which `JSON.parse` refuses: the whole file read as corrupt, and the next save
+# replaced it with defaults.
+describe "a settings file that starts with a UTF-8 BOM" do
+  it "loads, and a BOM'd peer write merges instead of reading as corrupt" do
+    previous = {Gori::Settings.wrap_lines?, Gori::Settings.notify_bell?, Gori::Settings.warning_io}
+    with_recovery_path do |path|
+      Gori::Settings.warning_io = nil
+      File.write(path, "﻿" + %({"display":{"wrap_lines":true}}))
+      Gori::Settings.load
+      Gori::Settings.load_degraded?.should be_false
+      Gori::Settings.wrap_lines?.should be_true
+      File.write(path, "﻿" + %({"display":{"wrap_lines":true},"notifications":{"bell":false}}))
+      Gori::Settings.wrap_lines = false
+      Gori::Settings.save.should be_true
+      File.exists?("#{path}.corrupt").should be_false
+      written = JSON.parse(File.read(path))
+      written["display"]["wrap_lines"].as_bool.should be_false
+      written["notifications"]["bell"].as_bool.should be_false
+    end
+  ensure
+    previous.try { |p| Gori::Settings.wrap_lines, Gori::Settings.notify_bell, Gori::Settings.warning_io = p }
+  end
+end

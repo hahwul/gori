@@ -91,7 +91,7 @@ module Gori::CLI
   # A deleted file is fine: the next start begins from defaults, as on a first run.
   def self.settings_edit_problem(path : String) : String?
     return nil unless File.exists?(path)
-    JSON.parse(File.read(path)).as_h? ? nil : "the top level must be a JSON object ({ … })"
+    JSON.parse(Settings.read_text(path)).as_h? ? nil : "the top level must be a JSON object ({ … })"
   rescue ex : JSON::ParseException
     "not valid JSON (#{ex.message})"
   rescue ex : IO::Error | File::Error
@@ -342,7 +342,7 @@ module Gori::CLI
     # full success.
     abort "gori settings import: one file at a time (got #{rest.size}: #{rest.join(", ")})" if rest.size > 1
     raw = begin
-      File.read(file)
+      Settings.read_text(file)
     rescue ex
       abort "gori settings import: cannot read #{file}: #{ex.message}"
     end
@@ -593,7 +593,7 @@ module Gori::CLI
   # itself, or nil when there is no reading it. Textual-ish on purpose: this is the path where the
   # value has already failed to parse as a grammar, and the refusal has to quote what is there.
   private def self.stated_env_syntax_value : String?
-    JSON.parse(File.read(Settings.path)).as_h?.try(&.["env"]?).try(&.as_h?)
+    JSON.parse(Settings.read_text).as_h?.try(&.["env"]?).try(&.as_h?)
       .try(&.["syntax"]?).try(&.to_json)
   rescue
     nil
@@ -650,7 +650,7 @@ module Gori::CLI
     path = Settings.path
     return "default — #{path} does not exist" unless File.exists?(path)
     stated = begin
-      JSON.parse(File.read(path)).as_h?.try(&.["env"]?).try(&.as_h?).try(&.["syntax"]?).try(&.as_s?)
+      JSON.parse(Settings.read_text(path)).as_h?.try(&.["env"]?).try(&.as_h?).try(&.["syntax"]?).try(&.as_s?)
     rescue
       nil
     end
