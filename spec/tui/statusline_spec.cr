@@ -43,6 +43,35 @@ private def with_loaded_statusline(json : String, &)
 end
 
 describe Gori::Tui::Statusline do
+  {% if flag?(:win32) %}
+    it "keeps cmd.exe output and exit status" do
+      Statusline.run("echo hello&echo second", "{}", 5.seconds).line.should eq("hello")
+      Statusline.run("exit /b 3", "{}", 5.seconds).line.should eq("⋯ (exit 3)")
+    end
+
+    it "terminates a running Windows descendant after the timeout" do
+      pid_file = File.tempname("gori-statusline-pid")
+      variable = "GORI_SPEC_STATUSLINE_PID_FILE"
+      previous = ENV[variable]?
+      ENV[variable] = pid_file
+      begin
+        command = %(powershell.exe -NoProfile -NonInteractive -Command "[IO.File]::WriteAllText($env:#{variable}, [string]$PID); Start-Sleep -Seconds 20")
+        result = Statusline.run(command, "{}", 5.seconds)
+        result.line.should eq("⋯ (timed out)")
+        result.failed.should be_true
+        pid = File.read(pid_file).to_i64
+        deadline = Time.instant + 2.seconds
+        while Time.instant < deadline && Process.exists?(pid)
+          sleep 20.milliseconds
+        end
+        Process.exists?(pid).should be_false
+      ensure
+        previous ? (ENV[variable] = previous) : ENV.delete(variable)
+        File.delete?(pid_file)
+      end
+    end
+  {% end %}
+
   it "renders the first line of stdout and hands the context JSON to the script" do
     posix_only!("a /bin/sh command line (cmd.exe has no printf, cat or sleep)")
     Statusline.run("printf 'hello\\nsecond\\n'", "{}", 2.seconds).line.should eq("hello")

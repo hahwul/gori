@@ -181,7 +181,9 @@ These markers are drawn in the caution colour, so a broken statusline is not mis
 
 `timeout` is separate from `interval`. Runs never overlap, so a script slower than `interval` refreshes as fast as it can and is not killed for it. Only `timeout` ends a run.
 
-A command that backgrounds work (`curl … &`) must clean up after itself. gori kills the shell it started (`/bin/sh`, or `cmd.exe` on Windows) and cannot reach anything that shell forked. The shell shares gori's process group, so signalling the group would kill gori too. A timed-out run is sent `SIGTERM` before `SIGKILL`, so a `trap … TERM` around `cmd & wait` can tidy up. It is simpler to bound the command itself (`curl --max-time 2`, `timeout 2 …`).
+On Windows, gori ends the command and its child processes once it captures the first line or reaches the timeout.
+
+On macOS and Linux, a command that backgrounds work (`curl … &`) must clean up after itself. The shell shares gori's process group, so signalling the group would kill gori too. A timed-out run is sent `SIGTERM` before `SIGKILL`, so a `trap … TERM` around `cmd & wait` can tidy up. It is simpler to bound the command itself (`curl --max-time 2`, `timeout 2 …`).
 
 ## Where else a command can run
 
