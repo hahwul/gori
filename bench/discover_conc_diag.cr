@@ -202,11 +202,12 @@ rec = Recorder.new(inner)
 engine = D::Engine.new("http://127.0.0.1:#{port}/", D::Wordlist.builtin, rec, cfg)
 found = [] of String
 errors = 0_i64
+stats = nil.as(D::RunStats?)
 t0 = Time.instant
 engine.run do |ev|
   case ev
   when D::FindingEvent then found << ev.finding.url
-  when D::DoneEvent    then errors = ev.progress.errors
+  when D::DoneEvent    then errors = ev.progress.errors; stats = ev.stats
   when D::ErrorEvent   then STDERR.puts "error: #{ev.message}"
   end
 end
@@ -229,6 +230,9 @@ end
 paths = found.map(&.sub(/\Ahttps?:\/\/[^\/]+/, "")).sort!
 puts "found set: #{Digest::SHA1.hexdigest(paths.join('\n'))[0, 12]}"
 found.each { |u| puts "  found #{u}" } if list
+if s = stats
+  puts "stats: calibrated_out=#{s.calibrated_out} template_dirs_skipped=#{s.template_dirs_skipped}"
+end
 dups = spans.map(&.[2]).tally.count { |_, v| v > 1 }
 puts "duplicate targets: #{dups}"
 

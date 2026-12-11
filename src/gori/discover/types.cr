@@ -152,9 +152,12 @@ module Gori
     #                          extractor can read. Reported rather than silent because it is
     #                          the one counter that describes URLs the run KNOWS about and
     #                          deliberately did not visit — `--assets` turns it into zero.
+    #   template_dirs_skipped — directories NOT swept because `Engine::DIR_TEMPLATE_CAP`
+    #                          others of the same folded template (`/users/{n}/`) already were.
     #
-    # `drift_suppressed` and `assets_skipped` are last and defaulted so the seven counters
-    # that predate them keep their positions — three surfaces construct and destructure this.
+    # `drift_suppressed`, `assets_skipped` and `template_dirs_skipped` are last and defaulted
+    # so the seven counters that predate them keep their positions — three surfaces construct
+    # and destructure this.
     record RunStats,
       sent : Int64,
       found : Int32,
@@ -168,7 +171,8 @@ module Gori
       assets_skipped : Int32 = 0,
       scope_refused : Int32 = 0,
       seed_status : Int32? = nil,
-      seed_redirect : String? = nil do
+      seed_redirect : String? = nil,
+      template_dirs_skipped : Int32 = 0 do
       # What every surface says when the seed itself did not answer 2xx, or nil. A non-2xx
       # seed otherwise reads as an empty site: a typo, an expired session or a login wall.
       def seed_note : String?

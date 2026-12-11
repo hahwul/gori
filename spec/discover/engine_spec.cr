@@ -412,6 +412,25 @@ describe Gori::Discover::Engine do
     stats.template_suppressed.should eq(10) # 30 links, first 20 pass, 10 frozen
   end
 
+  # Five `/users/<n>/` directories are one route under five ids: two are swept, three are
+  # counted and skipped. Literal siblings fold to themselves and are all swept.
+  it "sweeps at most two directories per folded template" do
+    cfg = D::Config.new(spider: true, bruteforce: true, calibrate_probes: 2, concurrency: 2,
+      retries: 0, containment: D::Containment::SameOrigin)
+    links = (1..5).map { |i| %(<a href="/users/#{i}/profile">u</a>) }.join +
+            %w[a b c].map { |d| %(<a href="/#{d}/page">p</a>) }.join
+    backend = TargetRecordingBackend.new(->(t : String) do
+      t == "/" ? html(links) : (t.ends_with?("/profile") || t.ends_with?("/page") ? html("page #{t}") : notfound)
+    end)
+    engine = D::Engine.new("http://t/", ["admin"], backend, cfg, D::OpenScope.new)
+    stats = nil.as(D::RunStats?)
+    engine.run { |ev| stats = ev.stats if ev.is_a?(D::DoneEvent) }
+    calibrated = backend.targets.compact_map { |t| t.match(/\A(.*\/)[0-9a-f]{16}\z/).try(&.[1]) }.uniq!
+    calibrated.count(&.starts_with?("/users/")).should eq(2)
+    (calibrated & %w[/a/ /b/ /c/]).size.should eq(3)
+    stats.try(&.template_dirs_skipped).should eq(3)
+  end
+
   it "stops a near-duplicate listing trap via content clustering" do
     cfg = D::Config.new(spider: true, bruteforce: false, max_depth: 5, max_pages: 1000,
       cluster_saturation: 15, template_saturation: 1000, concurrency: 1, retries: 0)

@@ -674,6 +674,10 @@ module Gori::Discover
     # Bogus probes per shape measurement — the fewest `Calibrate.build` calibrates on.
     SHAPE_PROBES = 2
 
+    # Directories swept per folded directory template (`Engine#dir_template_admits?`). Two,
+    # not one, so an id whose subtree differs from the first one's still has a second look.
+    DIR_TEMPLATE_CAP = 2
+
     # The documents fetched ONCE at the origin to seed the crawl, in the order they are
     # queued. Every one is a GUESS at a registered path whose BODY names further endpoints —
     # which is the whole reason they are fetched here instead of being left to the wordlist:
@@ -770,6 +774,9 @@ module Gori::Discover
     @guessed = Set(String).new
     @templates : Hash(String, Int32)
     @dirs : Set(String)
+    @dir_templates : Hash(String, Int32)
+    # Directories `dir_template_admits?` declined, each once however many links named it.
+    @template_dirs_skipped : Set(String)
     @dir_states : Hash(String, DirState)
     @found_urls : Set(String)
     @clusters : ClusterMap
@@ -869,6 +876,8 @@ module Gori::Discover
       @seen = Set(String).new
       @templates = Hash(String, Int32).new
       @dirs = Set(String).new
+      @dir_templates = Hash(String, Int32).new
+      @template_dirs_skipped = Set(String).new
       @dir_states = Hash(String, DirState).new
       @found_urls = Set(String).new
       @clusters = ClusterMap.new
@@ -1860,8 +1869,25 @@ module Gori::Discover
       return if @dirs.includes?(dir)
       dp = Url.parse(dir)
       return unless dp && bounded_url(dp)
+      return unless dir_template_admits?(dp, dir)
       @dirs << dir
       @frontier << Task.new(TaskKind::Calibrate, dir, depth, Source::Bruteforced, dir: dir)
+    end
+
+    # At most DIR_TEMPLATE_CAP directories per folded template (`Url.template_key`) are swept.
+    # `/users/1/` .. `/users/20/` are one route under twenty ids, and sweeping each paid the
+    # whole wordlist again for the answers the first already gave: 19 x 318 requests per id
+    # family at the defaults (bench/discover_conc_diag.cr `--users`). A literal directory folds
+    # to itself, so only id-, uuid-, date- and hex-shaped segments are capped.
+    private def dir_template_admits?(dp : Url::Parts, dir : String) : Bool
+      key = Url.template_key(dp)
+      swept = @dir_templates[key]? || 0
+      if swept >= DIR_TEMPLATE_CAP
+        @template_dirs_skipped << dir
+        return false
+      end
+      @dir_templates[key] = swept + 1
+      true
     end
 
     # A SECOND Calibrate task for a directory `@dirs` already holds, so it deliberately skips
@@ -2678,7 +2704,7 @@ module Gori::Discover
       RunStats.new(@capped.sent, @found, @calibrated_out, @dedup_suppressed,
         @template_suppressed, @cluster_suppressed, @uncalibratable, @conf_hist.dup,
         @drift_suppressed, @assets_skipped, @scope_refused,
-        @seed_fetched.try(&.status), @seed_fetched.try(&.redirect_to))
+        @seed_fetched.try(&.status), @seed_fetched.try(&.redirect_to), @template_dirs_skipped.size)
     end
   end
 end
