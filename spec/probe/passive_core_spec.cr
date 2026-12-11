@@ -590,6 +590,20 @@ describe "Gori::Probe::Passive (secret in URL)" do
     end
   end
 
+  # An SPA that builds `?token=${token}` before login sends the literal `undefined`; a failed
+  # OAuth callback sends `?access_token=&error=access_denied`. Neither carries a credential.
+  it "does not flag a named secret parameter whose value is empty or a placeholder" do
+    with_store do |store|
+      ["/api/me?token=undefined", "/ws?jwt=null&v=2", "/cb?access_token=&error=access_denied",
+       "/feature?secret=false"].each do |target|
+        found = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: target, content_type: nil)
+        probe_codes_of(found).should_not contain("secret_in_url")
+      end
+      real = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: "/api/me?token=undefined1x9", content_type: nil)
+      probe_codes_of(real).should contain("secret_in_url")
+    end
+  end
+
   it "rates signed-URL params Low and ignores benign code/key params" do
     with_store do |store|
       sig = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: "/dl?sig=xyz", content_type: nil)
