@@ -431,6 +431,21 @@ describe Gori::Discover::Engine do
     stats.try(&.template_dirs_skipped).should eq(3)
   end
 
+  # A 2xx extension-less hit recurses only when its answer could be a directory: HTML, JSON,
+  # XML or unlabelled. `.env` answering text/plain is a file.
+  it "recurses into a 2xx hit only when its Content-Type could be a directory" do
+    cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 2, concurrency: 2,
+      retries: 0, confidence_floor: 0.4)
+    types = {"/.env" => "text/plain", "/blob" => "application/octet-stream", "/admin" => "text/html",
+             "/api" => "application/json", "/feed" => "application/rss+xml", "/raw" => nil}
+    backend = TargetRecordingBackend.new(->(t : String) do
+      types.has_key?(t) ? make(200, "the #{t} resource itself", types[t]) : notfound
+    end)
+    D::Engine.new("http://t/", types.keys.map(&.lchop('/')), backend, cfg, D::OpenScope.new).run { }
+    calibrated = backend.targets.compact_map { |t| t.match(/\A(.*\/)[0-9a-f]{16}\z/).try(&.[1]) }.uniq!.sort!
+    calibrated.should eq(%w[/ /admin/ /api/ /feed/ /raw/])
+  end
+
   it "stops a near-duplicate listing trap via content clustering" do
     cfg = D::Config.new(spider: true, bruteforce: false, max_depth: 5, max_pages: 1000,
       cluster_saturation: 15, template_saturation: 1000, concurrency: 1, retries: 0)

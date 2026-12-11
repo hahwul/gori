@@ -1628,9 +1628,10 @@ module Gori::Discover
       s = f.status
       # A file-shaped hit (`phpinfo.php`, `swagger.json`, every `word.ext` probe) is not a
       # container: sweeping `/x.php/` cost a whole wordlist and found only PATH_INFO echoes.
-      # The name alone can't tell an extension-less dotfile (`.env`) from `.git`, so those
-      # still recurse.
-      if s && s >= 200 && s < 300 && f.depth < @config.max_depth && !file_shaped?(f.url)
+      # The name alone can't tell an extension-less dotfile (`.env`) from `.git`, but the
+      # answer can (`container_type?`).
+      if s && s >= 200 && s < 300 && f.depth < @config.max_depth && !file_shaped?(f.url) &&
+         container_type?(f.content_type)
         enqueue_dir_from_url(f.url, f.depth + 1)
       end
       expand_probe_links(hit)
@@ -1650,6 +1651,14 @@ module Gori::Discover
     end
 
     private VERSION_EXT = /\Av?\d+\z/
+
+    # Could a 2xx with this Content-Type be a directory? A listing or an app route is HTML, an
+    # API root is JSON or XML, and an unlabelled body may be either. `.env` answering
+    # `text/plain`, or anything served as octet-stream, an image or a script, is a file, and
+    # sweeping it as a directory spent a whole wordlist on PATH_INFO.
+    private def container_type?(ct : String?) : Bool
+      ct.nil? || html_like?(ct) || ct.downcase.includes?("json")
+    end
 
     # The links a confirmed brute-force hit's body named, fed back into the frontier through
     # the same `consider_link` gauntlet a crawled page's links go through — dedup, template
