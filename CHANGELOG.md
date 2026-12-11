@@ -4,6 +4,7 @@
 
 - TUI project forms and Help search delete whole characters, including combined letters and emoji. Project creation returns to a missing name, tag fields and list filters stay within their panes, list filters show text selections, and editor carets stay aligned when scrolling or drawing wide characters.
 - On Windows, `gori run capture --parent-pid` follows the original process across PID reuse and reports when a process cannot be monitored (#2155)
+- MCP client installation uses the Windows profile for home-relative configuration when a shell sets a different HOME (#2155)
 - Probe: four new passive checks flag a JSONP endpoint answering a cookie-bearing request, a cloud storage bucket that lists anonymously, a password hash returned in JSON, and GraphQL errors that suggest schema names (#2154)
 - Probe: four new active checks confirm a JWT accepted without signature verification, NoSQL operator injection by an `$eq`/`$ne` pair, leftover files such as `.git/config` and `.env` once per origin against a random-path control, and an out-of-band Log4Shell JNDI lookup (#2154)
 - Probe: fewer false findings from duplicated or meta-delivered security headers, IP-literal hosts, the target's own internal address, analytics-only cookies, placeholder secrets, script-read CSRF cookies and catch-all pages behind a path-normalization bypass. A reflected `<` behind escaped quotes and PHP serialized arrays are now reported (#2154)
