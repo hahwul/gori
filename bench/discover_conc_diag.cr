@@ -27,6 +27,7 @@
 require "http/server"
 require "compress/gzip"
 require "option_parser"
+require "digest/sha1"
 
 module Gori
   class Error < Exception; end
@@ -153,6 +154,7 @@ spider = true
 fake = false
 identity = false
 buckets = 10
+list = false
 port = 0
 origin_mode = ARGV.first? == "origin"
 ARGV.shift if origin_mode
@@ -169,6 +171,7 @@ OptionParser.parse do |p|
   p.on("--no-spider", "brute-force only") { spider = false }
   p.on("--identity", "send Accept-Encoding: identity") { identity = true }
   p.on("--fake", "in-process backend, no origin") { fake = true }
+  p.on("--list", "print every finding's URL") { list = true }
   p.on("--buckets N", "timeline buckets (10)") { |v| buckets = v.to_i }
   p.on("--port N", "origin port on 127.0.0.1 (0 = ephemeral)") { |v| port = v.to_i }
 end
@@ -197,12 +200,12 @@ cfg = D::Config.new(concurrency: conc, extensions: exts, spider: spider,
   containment: D::Containment::SameOrigin)
 rec = Recorder.new(inner)
 engine = D::Engine.new("http://127.0.0.1:#{port}/", D::Wordlist.builtin, rec, cfg)
-found = 0
+found = [] of String
 errors = 0_i64
 t0 = Time.instant
 engine.run do |ev|
   case ev
-  when D::FindingEvent then found += 1
+  when D::FindingEvent then found << ev.finding.url
   when D::DoneEvent    then errors = ev.progress.errors
   when D::ErrorEvent   then STDERR.puts "error: #{ev.message}"
   end
@@ -215,12 +218,17 @@ busy = spans.sum(0_i64) { |a, b, _| b - a }
 util = busy / wall.to_f
 puts "conc=#{conc} delay=#{delay.total_milliseconds.to_i}ms miss=#{site.miss_bytes}B exts=#{exts.join(',')} " \
      "spider=#{spider} #{fake ? "fake" : identity ? "identity" : "gzip"}"
-puts "wall=#{(wall / 1000.0).round(1)}ms sent=#{spans.size} found=#{found} errors=#{errors} " \
+puts "wall=#{(wall / 1000.0).round(1)}ms sent=#{spans.size} found=#{found.size} errors=#{errors} " \
      "avg_inflight=#{util.round(2)} (#{(100 * util / conc).round(1)}% of conc) " \
      "mean_span=#{(busy / {spans.size, 1}.max / 1000.0).round(2)}ms body_bytes=#{rec.body_bytes}"
 if (snd = inner.as?(D::Sender)) && (ps = snd.pool_stats)
   puts "pool: dialed=#{ps.dialed} reused=#{ps.reused} stale=#{ps.stale_retries}"
 end
+# The found SET, not its size: an optimization must leave this line unchanged. Paths only, so
+# runs on different ports compare.
+paths = found.map(&.sub(/\Ahttps?:\/\/[^\/]+/, "")).sort!
+puts "found set: #{Digest::SHA1.hexdigest(paths.join('\n'))[0, 12]}"
+found.each { |u| puts "  found #{u}" } if list
 dups = spans.map(&.[2]).tally.count { |_, v| v > 1 }
 puts "duplicate targets: #{dups}"
 

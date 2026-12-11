@@ -2269,6 +2269,11 @@ module Gori::Discover
     # segment alone ("Page 'admin.php' not found"). A cut must end where the path does, so
     # `/a` never takes a bite out of `/about`.
     private def excised(raw : Repeater::Result, body : Bytes, url : String) : Calibrate::Fetched?
+      echo_cut(raw, body, url).try { |rest| distill(raw, rest) }
+    end
+
+    # The body with every echo of `url`'s path cut out, or nil when there was none to cut.
+    private def echo_cut(raw : Repeater::Result, body : Bytes, url : String) : Bytes?
       return nil unless raw.error.nil?
       cut = nil.as(Bytes?)
       echo_needles(url).each do |needle|
@@ -2276,7 +2281,7 @@ module Gori::Discover
           cut = rest
         end
       end
-      cut.try { |rest| distill(raw, rest) }
+      cut
     end
 
     private def echo_needles(url : String) : Array(Bytes)
@@ -2325,7 +2330,6 @@ module Gori::Discover
     private def process_probe(task : Task) : Outcome
       raw = send_with_retries(task.url)
       body = decode_body(raw)
-      fetched = distill(raw, body)
       # Read through the shared `DirState`, so a probe queued before a drift re-calibration is
       # judged against the baseline in force NOW rather than the one queued alongside it. The
       # baseline and the generation are read TOGETHER, with no yield between them, so the pair
@@ -2333,34 +2337,48 @@ module Gori::Discover
       state = task.state
       bl = state.try(&.baseline)
       gen = state.try(&.generation) || 0
-      if state && bl
-        sh = shape_of(task.url, bl.dir)
-        if sh && (measured = state.shapes[sh]?)
-          bl = measured
-          sh = nil
-        end
-        echo = bl.echoes ? excised(raw, body, task.url) : nil
-        hit, conf = Calibrate.hit?(bl, echo || fetched)
-        # Only a HIT can become a finding, and `hit?` is decided right here in the worker — so
-        # a wordlist sweep keeps the bytes of the handful it found and forgets the thousands of
-        # soft-404s it did not, instead of shipping every miss's body through the channel for
-        # the orchestrator to drop.
-        #
-        # The links are kept on exactly the same terms, and that is what makes reading a
-        # probe's body affordable at all. A wordlist entry that HITS is often the densest
-        # document a run will ever hold — an OpenAPI spec naming every route, an autoindex
-        # listing a directory's real contents, a config file quoting internal URLs — and the
-        # ~315-per-directory that MISS pay nothing, because a miss never reaches this branch.
-        # Before this the sweep could find `swagger.json`, report it, and learn nothing from it.
-        return Outcome.new(task, fetched, EMPTY_LINKS, nil, false, conf, nil, gen) unless hit
-        links, doc_base = discovered_links(task, fetched, raw, body)
-        # Held for a shape measurement that may yet echo: keep the excised form for it.
-        echo ||= excised(raw, body, task.url) if sh
-        Outcome.new(task, fetched, links, nil, true, conf,
-          capture_exchange(task.url, raw), gen, doc_base, sh, echo)
-      else
-        Outcome.new(task, fetched, EMPTY_LINKS, nil, false, 0.0, nil, gen)
+      return Outcome.new(task, distill(raw, body), EMPTY_LINKS, nil, false, 0.0, nil, gen) unless state && bl
+      sh = shape_of(task.url, bl.dir)
+      if sh && (measured = state.shapes[sh]?)
+        bl = measured
+        sh = nil
       end
+      judge_probe(task, raw, body, bl, sh, gen)
+    end
+
+    # A probe's verdict against `bl`, and the Outcome that carries it. `sh` is the shape a hit
+    # still has to be re-judged against (`held_for_shape?`), nil once that is measured.
+    private def judge_probe(task : Task, raw : Repeater::Result, body : Bytes, bl : Calibrate::DirBaseline,
+                            sh : {String, String}?, gen : Int32) : Outcome
+      # The cut cannot be skipped on an echoing baseline: the length it judges is the cut
+      # body's. Only the fingerprint is left until `hit?` asks for it.
+      cut = echo_cut(raw, body, task.url) if bl.echoes
+      judged = cut || body
+      fp = nil.as(UInt64?)
+      hit, conf = Calibrate.hit?(bl, distill(raw, judged, 0_u64)) { fp = Fingerprint.simhash(judged) }
+      # Only a HIT can become a finding, and `hit?` is decided right here in the worker — so
+      # a wordlist sweep keeps the bytes of the handful it found and forgets the thousands of
+      # soft-404s it did not, instead of shipping every miss's body through the channel for
+      # the orchestrator to drop.
+      #
+      # The links are kept on exactly the same terms, and that is what makes reading a
+      # probe's body affordable at all. A wordlist entry that HITS is often the densest
+      # document a run will ever hold — an OpenAPI spec naming every route, an autoindex
+      # listing a directory's real contents, a config file quoting internal URLs — and the
+      # ~315-per-directory that MISS pay nothing, because a miss never reaches this branch.
+      # Before this the sweep could find `swagger.json`, report it, and learn nothing from it.
+      #
+      # A miss's `Fetched` carries no fingerprint (0): nothing past `handle_probe`'s miss
+      # branch reads one, and skipping it is the point. A hit always has one (`hit?` asks
+      # whenever the verdict can be true), and the drift run and a shape re-judging read it.
+      return Outcome.new(task, distill(raw, body, 0_u64), EMPTY_LINKS, nil, false, conf, nil, gen) unless hit
+      fetched = fp && !cut ? distill(raw, body, fp) : distill(raw, body)
+      links, doc_base = discovered_links(task, fetched, raw, body)
+      echo = cut.try { |c| fp ? distill(raw, c, fp) : distill(raw, c) }
+      # Held for a shape measurement that may yet echo: keep the excised form for it.
+      echo ||= excised(raw, body, task.url) if sh
+      Outcome.new(task, fetched, links, nil, true, conf,
+        capture_exchange(task.url, raw), gen, doc_base, sh, echo)
     end
 
     # The exchange to keep for an outcome that may be recorded, or nil when there is nothing
@@ -2532,10 +2550,14 @@ module Gori::Discover
     end
 
     private def distill(raw : Repeater::Result, body : Bytes) : Calibrate::Fetched
+      distill(raw, body, Fingerprint.simhash(body))
+    end
+
+    private def distill(raw : Repeater::Result, body : Bytes, fingerprint : UInt64) : Calibrate::Fetched
       status = raw.response.try(&.status)
       ct = raw.response.try(&.headers.get?("content-type"))
       loc = raw.response.try(&.headers.get?("location"))
-      Calibrate::Fetched.new(status, body.size.to_i64, ct, Fingerprint.simhash(body), loc, raw.error)
+      Calibrate::Fetched.new(status, body.size.to_i64, ct, fingerprint, loc, raw.error)
     end
 
     private def decode_body(raw : Repeater::Result) : Bytes

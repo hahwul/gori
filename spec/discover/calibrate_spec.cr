@@ -152,3 +152,87 @@ describe Gori::Discover::Calibrate do
     end
   end
 end
+
+# The verdict and confidence `hit?` computed before its fingerprint became lazy: every term
+# evaluated, the content term from `p.simhash`. An independent oracle on purpose — the eager
+# `hit?(b, p)` now delegates to the lazy one, so comparing the two would compare the gate
+# with itself.
+private def eager_hit?(b : C::DirBaseline, p : C::Fetched) : {Bool, Float64}
+  return {false, 0.0} unless p.error.nil?
+  status_div = (s = p.status) && !b.statuses.empty? ? !b.statuses.includes?(s) : false
+  length_div = p.length < b.length_lo || p.length > b.length_hi
+  fp_novel = b.fingerprints.all? { |f| Gori::Discover::Fingerprint.hamming(p.simhash, f) > b.distance }
+  loc = p.redirect_to.try { |l| l.strip.partition('?')[0].partition('#')[0].presence }
+  redir_div = (rt = b.redirect_target) ? loc != rt : false
+  conf = 0.0
+  conf += 0.50 if status_div
+  conf += 0.25 if length_div
+  conf += (b.kind.wildcard_ok? ? 0.55 : 0.35) if fp_novel
+  conf += 0.30 if redir_div
+  {eager_verdict(b.kind, status_div, length_div, fp_novel, redir_div || p.redirect_to.nil?),
+   (conf * eager_penalty(b.kind)).clamp(0.0, 1.0)}
+end
+
+private def eager_verdict(kind : C::BaselineKind, status_div : Bool, length_div : Bool,
+                          fp_novel : Bool, escaped : Bool) : Bool
+  case kind
+  in C::BaselineKind::WildcardRedirect then escaped
+  in C::BaselineKind::WildcardOk       then fp_novel
+  in C::BaselineKind::Uncalibratable   then status_div
+  in C::BaselineKind::Normal           then status_div || (length_div && fp_novel)
+  end
+end
+
+private def eager_penalty(kind : C::BaselineKind) : Float64
+  case kind
+  in C::BaselineKind::WildcardRedirect                    then 0.8
+  in C::BaselineKind::Uncalibratable                      then 0.6
+  in C::BaselineKind::Normal, C::BaselineKind::WildcardOk then 1.0
+  end
+end
+
+# `hit?` with a lazy fingerprint must reach the eager verdict everywhere, and the eager
+# confidence wherever that verdict is a hit — while leaving the fingerprint unread on a miss
+# that status and length already decide.
+describe "Gori::Discover::Calibrate.hit? with a lazy fingerprint" do
+  soft = 0x0F0F_0F0F_0F0F_0F0F_u64
+  near = soft ^ 0b11_u64 # inside the default distance of 3
+  far = ~soft
+  baselines = {
+    C::DirBaseline.new("http://h/", Set{404}, 90_i64, 110_i64, [soft, soft], nil, C::BaselineKind::Normal, 3),
+    C::DirBaseline.new("http://h/", Set{200}, 90_i64, 110_i64, [soft, soft], nil, C::BaselineKind::WildcardOk, 3),
+    C::DirBaseline.new("http://h/", Set{302}, 0_i64, 16_i64, [soft, soft], "/login", C::BaselineKind::WildcardRedirect, 3),
+    C::DirBaseline.new("http://h/", Set{200, 404}, 90_i64, 110_i64, [soft], nil, C::BaselineKind::Uncalibratable, 3),
+    C::DirBaseline.new("http://h/", Set(Int32).new, 0_i64, 0_i64, [] of UInt64, nil, C::BaselineKind::Uncalibratable, 3),
+  }
+
+  baselines.each do |b|
+    it "matches the eager verdict on a #{b.kind.label} baseline (statuses #{b.statuses.to_a})" do
+      [200, 302, 404, 500, nil].each do |status|
+        [0, 100, 500].each do |len|
+          [soft, near, far].each do |fp|
+            [nil, "/login", "/elsewhere?x=1"].each do |loc|
+              [nil, "connect failed"].each do |err|
+                probe = fetched(status, len, fp, loc: loc, err: err)
+                eager = eager_hit?(b, probe)
+                asked = false
+                lazy = C.hit?(b, fetched(status, len, 0_u64, loc: loc, err: err)) { asked = true; fp }
+                case_name = "status=#{status} len=#{len} fp=#{fp} loc=#{loc} err=#{err}"
+                {case_name, lazy[0]}.should eq({case_name, eager[0]})
+                {case_name, lazy[1]}.should eq({case_name, eager[1]}) if eager[0]
+                {case_name, asked}.should eq({case_name, true}) if eager[0]
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  it "leaves the fingerprint unread on a Normal miss that status and length decide" do
+    asked = false
+    hit, _ = C.hit?(baselines[0], fetched(404, 100)) { asked = true; far }
+    hit.should be_false
+    asked.should be_false
+  end
+end

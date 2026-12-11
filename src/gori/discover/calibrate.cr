@@ -112,14 +112,35 @@ module Gori::Discover
 
     # {hit?, confidence 0..1}. Divergence must hold vs the baseline, evaluated per kind.
     def self.hit?(b : DirBaseline, p : Fetched) : {Bool, Float64}
+      hit?(b, p) { p.simhash }
+    end
+
+    # `hit?`, asking the block for the probe's fingerprint (and ignoring `p.simhash`) only
+    # when the verdict or a hit's confidence reads it. Against a `Normal` 404 a miss is decided
+    # on status and length alone, and hashing that body was most of a sweep's CPU on a large
+    # soft-404 (bench/discover_conc_diag.cr). The confidence of a miss decided without the
+    # fingerprint leaves out the content term; nothing reads a miss's confidence.
+    def self.hit?(b : DirBaseline, p : Fetched, & : -> UInt64) : {Bool, Float64}
       return {false, 0.0} unless p.error.nil?
       # An empty baseline status set means calibration got NO signal (every bogus probe
       # errored) — treat status as non-divergent so an Uncalibratable dir never fabricates a
       # hit for the whole wordlist. Real baselines always carry ≥1 status.
       status_div = (s = p.status) && !b.statuses.empty? ? !b.statuses.includes?(s) : false
       length_div = p.length < b.length_lo || p.length > b.length_hi
-      fp_novel = b.fingerprints.all? { |f| Fingerprint.hamming(p.simhash, f) > b.distance }
       redir_div = (rt = b.redirect_target) ? normalize_redirect(p.redirect_to) != rt : false
+      # False only where every `hit` arm below is false whatever the content is.
+      reads_fp =
+        case b.kind
+        in BaselineKind::WildcardRedirect then p.redirect_to.nil? || redir_div
+        in BaselineKind::WildcardOk       then true
+        in BaselineKind::Uncalibratable   then status_div
+        in BaselineKind::Normal           then status_div || length_div
+        end
+      fp_novel = false
+      if reads_fp
+        fp = yield
+        fp_novel = b.fingerprints.all? { |f| Fingerprint.hamming(fp, f) > b.distance }
+      end
 
       hit =
         case b.kind
