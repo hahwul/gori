@@ -251,9 +251,7 @@ end
 
 # `Verbs.registry` calls `validate_menu_keys!` and `validate_chords!` on its way out, so the
 # shipped key set is checked at BOOT. This pins that it stays checked, and pins what the chord
-# sweep covers: every OS profile, not just the one this binary was built for. `OVERRIDES` ships
-# empty today, so all three resolve to the same keymap — the point is that a future per-OS
-# substitution cannot introduce a collision on a profile nobody runs the suite on.
+# sweep covers every OS profile, including the Windows transport shortcuts.
 describe "the shipped key set boots clean on every OS profile" do
   it "has no space-menu collision and no chord collision or dead capital" do
     r = Gori::Verbs.registry
@@ -262,18 +260,19 @@ describe "the shipped key set boots clean on every OS profile" do
     r.validate_intents!
   end
 
-  it "resolves the same effective chords on macOS, Linux and Windows" do
+  it "caps OS-specific chords at the Windows transport toggles" do
     r = Gori::Verbs.registry
     per_os = Gori::Verb::OsProfile::Os.values.map do |os|
       keys = {} of String => Array(String)
       r.each { |v| keys[v.id] = Gori::Verb::Keymap.effective_chords(v, os).map(&.label) }
+      Gori::Verb::Keymap.build(r, os)
       keys
     end
-    per_os.each(&.should(eq(per_os.first)))
-    # …and every keymap they build is loadable, which is what the TUI does at start-up.
-    Gori::Verb::OsProfile::Os.values.each do |os|
-      Gori::Verb::Keymap.build(r, os)
-    end
+    darwin, linux, windows = per_os
+    linux.should eq(darwin)
+    different = windows.select { |id, chords| chords != darwin[id] }
+    different.should eq({"fuzz.toggle-http2"     => ["alt-v", "ctrl-v"],
+                         "repeater.toggle-http2" => ["alt-v", "ctrl-v"]})
   end
 end
 

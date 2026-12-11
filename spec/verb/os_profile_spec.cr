@@ -14,10 +14,13 @@ describe Gori::Verb::OsProfile do
     OsProfile.resolve("nonsense").should eq(OsProfile::COMPILE_DEFAULT)
   end
 
-  it "ships empty per-OS override tables (the mechanism, not divergence)" do
-    OsProfile::Os.values.each do |os|
-      OsProfile.overrides_for(os).should be_empty
-    end
+  it "offers the HTTP/2 toggles on Alt+V in the Windows profile" do
+    overrides = OsProfile.overrides_for(OsProfile::Os::Windows)
+    expected = [Chord.new("v", alt: true), Chord.new("v", ctrl: true)]
+    overrides["repeater.toggle-http2"].should eq(expected)
+    overrides["fuzz.toggle-http2"].should eq(expected)
+    OsProfile.overrides_for(OsProfile::Os::Darwin).should be_empty
+    OsProfile.overrides_for(OsProfile::Os::Linux).should be_empty
   end
 
   it "reads the active profile from Settings.keymap_os" do

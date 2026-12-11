@@ -115,9 +115,7 @@ describe "Gori::Verbs.registry (every verb)" do
   # key. This is the guard that sees it.
   #
   # Through `effective_chords` on EVERY profile, not raw `.chords`: `OsProfile::OVERRIDES`
-  # SUBSTITUTES a verb's chords per OS (registry.cr loops the same way for the same reason).
-  # The table ships empty, so reading the declaration would pass today and go on passing the
-  # first time someone remaps one of these for the Windows profile alone.
+  # substitutes chords per OS. Reading the declarations would miss a remapped stepper.
   #
   # `shift_chord`, never `Verb::Chord.new("N")` — see the note on `typed_chord` in
   # spec_helper.cr: a hand-spelled twin asserts a declaration against itself and cannot see

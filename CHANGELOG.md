@@ -20,6 +20,7 @@
 - On Windows, concurrent gori processes lock the CA directory and Open browser skips the system's `certutil.exe` when trusting the CA in Firefox. Statusline timeouts stop child processes, and `gori update` clears other leftovers when an old binary is still running (#2155)
 - Settings, custom themes, User-Agent lists and operator JSON documents saved with a UTF-8 byte-order mark load instead of being treated as corrupt. The external editor command honours quotes, so a program path with spaces works (#2155)
 - On Windows and Linux, Settings and the setup wizard call the modifier Alt rather than Option (#2155)
+- The Windows keymap offers Alt+comma for Preferences and Alt+V for Repeater and Fuzzer transport in Windows Terminal (#2155)
 - On Windows, process hook commands preserve backslashes in unquoted paths (#2155)
 
 ## v0.10.1
