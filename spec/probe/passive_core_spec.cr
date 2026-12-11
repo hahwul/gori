@@ -791,6 +791,21 @@ describe "Gori::Probe::Passive (new patterns)" do
       end
     end
 
+    # A store-locator API fetched by the site's own marketing page: the browser attaches the Google
+    # Analytics and consent cookies, but nothing in the request identifies a user.
+    it "does not treat analytics and consent cookies alone as authentication" do
+      with_store do |store|
+        head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+        tracking = "Cookie: _ga=GA1.1.1234567890.1700000000; _gid=GA1.1.987654321.1700000000; " \
+                   "_ga_ABC123XYZ=GS1.1.1700000000.1.0.1700000000.0.0.0; OptanonConsent=isGpcEnabled=0\r\n"
+        probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/json",
+          body: %({"stores":[]}), req_headers: tracking)).should_not contain("cacheable_json")
+        # The same request carrying a session cookie, in any Cookie line, is one user's.
+        probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/json",
+          body: %({"stores":[]}), req_headers: "#{tracking}Cookie: sid=abc\r\n")).should contain("cacheable_json")
+      end
+    end
+
     it "does not flag when Cache-Control includes no-store" do
       with_store do |store|
         head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" \
