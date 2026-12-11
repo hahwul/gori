@@ -1,0 +1,74 @@
+require "./rule"
+require "../../ascii_bytes"
+
+module Gori
+  module Probe
+    module Passive
+      # A cloud storage bucket that lists its objects to an anonymous request (category
+      # "infoleak"). Reading one object can be intended; LISTING is a separate permission
+      # (`s3:ListBucket`, Azure container `blob` vs `container` access, GCS `storage.objects.list`)
+      # and granting it to everyone hands over the bucket's whole inventory: backups, exports,
+      # uploads, other tenants' files.
+      #
+      # Two signals, both required:
+      #   * the response IS a listing: the document opens with S3's `<ListBucketResult` (also what
+      #     GCS's XML API, MinIO, R2 and Spaces emit), Azure's `<EnumerationResults`, or GCS's JSON
+      #     `{"kind": "storage#objects"`, and carries at least one object entry;
+      #   * the request was ANONYMOUS: no `Authorization` header and no pre-signed query
+      #     (SigV4 `X-Amz-Signature`/`X-Amz-Credential`, GCS `X-Goog-Signature`, an Azure SAS
+      #     `sig=`). The operator's own SDK traffic through the proxy is signed, and an
+      #     authenticated listing is the API working as designed.
+      #
+      # Refused look-alikes: a signed or pre-signed listing, an empty bucket, an `AccessDenied` or
+      # `NoSuchBucket` error document (the latter is `subdomain_takeover`'s), and a docs page that
+      # shows a `<ListBucketResult>` sample (the root is anchored at the start of the body).
+      class CloudBucketListing < Rule
+        def info : RuleInfo
+          RuleInfo.new("cloud_bucket_listing", "Public cloud bucket listing",
+            "Flags an S3, GCS or Azure Blob bucket that lists its objects to an anonymous request.",
+            Category::INFOLEAK)
+        end
+
+        # The listing root, anchored at the start of the body (after an optional BOM and XML
+        # declaration), so an ordinary body fails on its first bytes.
+        class_getter root : Regex do
+          Utf8.tolerant(/\A(?:\x{FEFF})?\s*(?:<\?xml[^>]{0,200}\?>\s*)?<(ListBucketResult|EnumerationResults)\b|\A\s*\{\s*"kind"\s*:\s*"storage#objects"/)
+        end
+
+        class_getter s3_entry : Regex { Utf8.tolerant(/<Contents>\s*<Key>/) }
+        class_getter azure_entry : Regex { Utf8.tolerant(/<Blobs>\s*<Blob>/) }
+        class_getter gcs_entry : Regex { Utf8.tolerant(/"items"\s*:\s*\[\s*\{/) }
+
+        SIGNED_QUERY = {"x-amz-signature".to_slice, "x-amz-credential".to_slice,
+                        "x-goog-signature".to_slice, "x-goog-credential".to_slice}
+
+        def check(ctx : Context, acc : Array(Detection)) : Nil
+          return unless (resp = ctx.response) && resp.status == 200
+          return unless (text = ctx.body_text) && (m = CloudBucketListing.root.match(text))
+          return if signed?(ctx)
+          label = case m[1]?
+                  when "ListBucketResult"   then "S3-compatible ListBucketResult" if CloudBucketListing.s3_entry.matches?(text)
+                  when "EnumerationResults" then "Azure Blob EnumerationResults" if CloudBucketListing.azure_entry.matches?(text)
+                  else                           "GCS JSON object list" if CloudBucketListing.gcs_entry.matches?(text)
+                  end
+          return unless label
+          acc << Detection.new("cloud_bucket_listing", Category::INFOLEAK, ctx.host, ctx.url,
+            "Cloud storage bucket lists its objects anonymously", Store::Severity::Medium, label, ctx.fid)
+        end
+
+        private def signed?(ctx : Context) : Bool
+          return true if ctx.req.headers.get?("Authorization")
+          target = ctx.req.target
+          return false unless qi = target.byte_index('?')
+          query = target.to_slice[qi + 1..]
+          SIGNED_QUERY.any? { |k| AsciiBytes.contains_ci?(query, k) } || sas?(target.byte_slice(qi + 1))
+        end
+
+        # An Azure SAS token carries its signature in a `sig` parameter.
+        private def sas?(query : String) : Bool
+          query.split('&').any?(&.starts_with?("sig="))
+        end
+      end
+    end
+  end
+end

@@ -79,9 +79,10 @@ describe Gori::Tui::ProbeRulesView do
     rules_store do |store|
       view = Gori::Tui::ProbeRulesView.new
       view.reload(store)
-      backend = MemoryBackend.new(80, 40)
-      view.render(Gori::Tui::Screen.new(backend), Gori::Tui::Rect.new(0, 0, 80, 40), true)
-      active_hdr = (0...40).map { |y| backend.row(y) }.find { |line| line.includes?("ACTIVE RULES") }.not_nil!
+      # Tall enough to reach the ACTIVE header below every passive row.
+      backend = MemoryBackend.new(80, 60)
+      view.render(Gori::Tui::Screen.new(backend), Gori::Tui::Rect.new(0, 0, 80, 60), true)
+      active_hdr = (0...60).map { |y| backend.row(y) }.find { |line| line.includes?("ACTIVE RULES") }.not_nil!
       active_hdr.should contain("req/flow enabled")
     end
   end
