@@ -95,7 +95,7 @@ Active rules send requests of their own. The automatic pipeline runs them only o
 | `open_redirect` | Open redirect | `active` | 1 |  | Replaces a redirect parameter with an external host and flags a Location that follows it. |
 | `host_header_injection` | Host header injection | `active` | 1 |  | Sends a synthetic X-Forwarded-Host and flags it reflected as an absolute-URL authority. |
 | `crlf_injection` | CRLF header injection | `active` | 1 |  | Injects an encoded CRLF + header in request parameters (query/form/JSON) and flags a reflected response header. |
-| `path_normalization_bypass` | Access-control bypass (path normalization) | `active` | 6-7 |  | Re-requests a denied (401/403) path through normalization tricks and flags a 2xx bypass. |
+| `path_normalization_bypass` | Access-control bypass (path normalization) | `active` | 7-8 |  | Re-requests a denied (401/403) path through normalization tricks and flags a 2xx bypass that differs from the page an unknown path gets. |
 | `url_rewrite_bypass` | Access-control bypass (URL-rewrite headers) | `active` | 3 |  | For a path that answered 401/403/404, requests / with X-Original-URL/X-Rewrite-URL naming it and flags a served 2xx. |
 | `ssti` | Server-side template injection | `active` | 2 |  | Injects a template arithmetic polyglot and flags a parameter whose value is evaluated. |
 | `nextjs_action_no_auth` | Next.js server action missing authorization | `active` | 1 | needs unsafe | Re-sends a Next.js server action (Next-Action) with the session cookie/Authorization stripped and flags a still-successful 2xx. |

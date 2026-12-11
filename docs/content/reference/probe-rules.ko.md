@@ -95,7 +95,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `open_redirect` | Open redirect | `active` | 1 |  | 리다이렉트 파라미터를 외부 호스트로 바꾸고, Location이 그 호스트를 따라가면 표시합니다. |
 | `host_header_injection` | Host header injection | `active` | 1 |  | 합성한 X-Forwarded-Host를 보내고, 그 값이 절대 URL의 authority로 반사되면 표시합니다. |
 | `crlf_injection` | CRLF header injection | `active` | 1 |  | 요청 파라미터(쿼리/폼/JSON)에 인코딩된 CRLF와 헤더를 주입하고, 응답 헤더로 반사되면 표시합니다. |
-| `path_normalization_bypass` | Access-control bypass (path normalization) | `active` | 6-7 |  | 거부된(401/403) 경로를 정규화 트릭으로 다시 요청하고, 2xx로 우회되면 표시합니다. |
+| `path_normalization_bypass` | Access-control bypass (path normalization) | `active` | 7-8 |  | 거부된(401/403) 경로를 정규화 트릭으로 다시 요청하고, 존재하지 않는 경로가 받는 페이지와 다른 2xx로 우회되면 표시합니다. |
 | `url_rewrite_bypass` | Access-control bypass (URL-rewrite headers) | `active` | 3 |  | 401/403/404로 응답한 경로를 X-Original-URL/X-Rewrite-URL에 담아 /를 요청하고, 2xx로 제공되면 표시합니다. |
 | `ssti` | Server-side template injection | `active` | 2 |  | 템플릿 산술 폴리글롯을 주입하고, 값이 평가되는 파라미터를 표시합니다. |
 | `nextjs_action_no_auth` | Next.js server action missing authorization | `active` | 1 | unsafe 필요 | Next.js 서버 액션(Next-Action)을 세션 쿠키/Authorization을 뺀 채 재전송하고, 여전히 2xx로 성공하면 표시합니다. |

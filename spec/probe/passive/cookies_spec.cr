@@ -37,6 +37,21 @@ describe Gori::Probe::Passive::Cookies do
     end
   end
 
+  # Laravel and Spring Security issue `XSRF-TOKEN` for Angular/Axios to read, and Django's
+  # `csrftoken` is read the same way: HttpOnly on either breaks the CSRF protection.
+  it "does not ask a script-read double-submit CSRF cookie to be HttpOnly" do
+    with_store do |store|
+      ["XSRF-TOKEN=eyJpdiI6IjEyMyJ9; Path=/; Secure; SameSite=Lax",
+       "csrftoken=aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY; Path=/; Secure; SameSite=Lax",
+       "__Host-XSRF-TOKEN=abc; Path=/; Secure; SameSite=Strict"].each do |cookie|
+        cookie_codes(store, cookie).should_not contain("cookie_no_httponly")
+      end
+      # A session cookie, and the csurf `_csrf` SECRET cookie, are never read by script.
+      cookie_codes(store, "laravel_session=abc; Path=/; Secure; SameSite=Lax").should contain("cookie_no_httponly")
+      cookie_codes(store, "_csrf=abc; Path=/; Secure; SameSite=Lax").should contain("cookie_no_httponly")
+    end
+  end
+
   it "detects CHIPS and HTTP prefix violations without exposing values" do
     with_store do |store|
       cookie_codes(store, "sid=secret; Partitioned").should contain("cookie_partitioned_insecure")

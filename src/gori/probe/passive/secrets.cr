@@ -32,7 +32,9 @@ module Gori
             # GitLab's stable rules cover classic and routable PATs, with an optional version field on routable tokens.
             {/\bglpat-(?:[0-9A-Za-z_\-]{20}|[0-9A-Za-z_\-]{27,300}\.(?:[0-9a-z]{2}\.)?[0-9a-z]{9})(?![0-9A-Za-z_\-])/, "GitLab token"},
             {/\bglptt-(?:[0-9A-Za-z_\-]{20}|[0-9A-Za-z_\-]{40})(?![0-9A-Za-z_\-])/, "GitLab pipeline trigger token"},
-            {/\bxox[baprs]-[0-9A-Za-z\-]{10,}/, "Slack token"},
+            # Every issued Slack token carries numeric team/user/bot id segments, so a body with no
+            # digit at all is the docs placeholder (`xoxb-your-bot-token`, `xoxb-xxxxxxxx-xxxx`).
+            {/\bxox[baprs]-(?=[0-9A-Za-z\-]*\d)[0-9A-Za-z\-]{10,}/, "Slack token"},
             # Stripe LIVE keys only (test keys aren't sensitive); the prefix is distinctive.
             {/\b(?:sk|rk)_live_[0-9A-Za-z]{20,}\b/, "Stripe secret key"},
             {/\bSG\.[\w\-]{16,}\.[\w\-]{16,}\b/, "SendGrid API key"},
@@ -94,9 +96,12 @@ module Gori
             # `pass`, `pwd`, `secret`, `password`, `changeme`, all shorter or excluded below), and
             # the host must not be a loopback or a reserved example domain. Those two together are
             # what keep this out of the "every page that documents a connection string" trap.
+            # The placeholder words match in any case (`USER:PASSWORD@`), and a templated password
+            # (`<password>`, `${DB_PASSWORD}`, `{{ db_pass }}`, `$DB_PASS`, `****`) is a slot for
+            # one, not a credential: config templates and compose files print exactly those.
             {/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|clickhouse):\/\/
             [^\s:@\/]{1,64}:
-            (?!password@|changeme@|secret@|yourpass)[^\s:@\/]{8,}
+            (?!(?i:password@|changeme@|secret@|yourpass)|<|\$\{|\{\{|\$[A-Z_]+@|\*{3})[^\s:@\/]{8,}
             @(?!localhost|127\.0\.0\.1|\[::1\]|example\.(?:com|org|net)\b)[\w.\-]+/x,
              "database URI with inline credentials"},
           ].map { |(pat, label)| {Utf8.tolerant(pat), label} }

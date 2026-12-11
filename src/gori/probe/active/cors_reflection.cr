@@ -88,17 +88,24 @@ module Gori
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           return [] of Detection unless result.ok?
           resp = Proxy::Codec::Http1.parse_response_head(result.head)
-          acao = resp.headers.get?("Access-Control-Allow-Origin").try(&.strip)
           # Only a reflection of OUR probe origin proves arbitrary-origin echoing; `*` or a fixed
-          # allowlisted value is not (and `*` is handled by the passive wildcard check).
-          return [] of Detection unless acao == PROBE_ORIGIN
-          creds = resp.headers.get?("Access-Control-Allow-Credentials").try(&.downcase.strip) == "true"
-          return [] of Detection unless creds
+          # allowlisted value is not (and `*` is handled by the passive wildcard check). Judged the
+          # way the browser's CORS check reads it, as the passive `Cors` rule does: exactly one ACAO
+          # field and exactly one Allow-Credentials field whose value is the case-sensitive `true`.
+          # A proxy that adds its own ACAO beside the app's, or a `TRUE`, makes the browser refuse
+          # the response, so there is nothing to read cross-origin.
+          return [] of Detection unless single(resp, "Access-Control-Allow-Origin") == PROBE_ORIGIN
+          return [] of Detection unless single(resp, "Access-Control-Allow-Credentials") == "true"
           [Detection.new("cors_arbitrary_origin", Category::CORS, detail.row.host, detail.row.url,
             "CORS reflects an arbitrary origin with credentials", Store::Severity::High,
             "confirmed by probe", detail.row.id)]
         rescue
           [] of Detection
+        end
+
+        private def single(resp : Proxy::Codec::RawResponse, name : String) : String?
+          values = resp.headers.get_all(name)
+          values.first.strip if values.size == 1
         end
 
         # Rebuild the request with a single, authoritative `Origin: <probe>` header: drop any

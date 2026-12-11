@@ -1,6 +1,7 @@
 require "json"
 require "../../raw_json"
 require "./rule"
+require "./security_headers"
 
 module Gori
   module Probe
@@ -139,9 +140,10 @@ module Gori
         end
 
         # `X-Content-Type-Options: nosniff` present ⇒ the browser honours the declared type and
-        # never sniffs, so case 1 has no path to execution.
+        # never sniffs, so case 1 has no path to execution. Read the way Fetch combines the field
+        # (first member wins), which SecurityHeaders owns.
         private def nosniff?(resp : Proxy::Codec::RawResponse) : Bool
-          resp.headers.get?("X-Content-Type-Options").try(&.downcase.strip) == "nosniff"
+          SecurityHeaders.nosniff?(resp.headers)
         end
 
         private def det(ctx : Context, code : String, title : String, sev : Store::Severity,

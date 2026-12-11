@@ -69,7 +69,7 @@ module Gori
             next if CLIENT_IP_HEADERS.includes?(name.downcase)
             value = line[(colon + 1)..].strip
             next if value.empty?
-            token = (InternalHostLeak.private_ip.match(value).try(&.[0])) || (InternalHostLeak.internal_host.match(value).try(&.[0])) || next
+            token = foreign_token(value, ctx.host) || next
             evidence = "#{safe(name)}: #{safe(token)}"
             next unless seen.add?(evidence)
             acc << Detection.new("internal_host_leak", Category::INFOLEAK, ctx.host, ctx.url,
@@ -83,6 +83,22 @@ module Gori
         # projection, a short-circuit stamp, a Discover provenance tag). Reporting on them would be
         # reporting on our own bytes as if they were the target's — the refusal `Passive.analyze`
         # already makes for a short-circuited flow, applied at header granularity.
+        # The flow's own host, or a parent domain of it (a cookie `Domain=`), is the name the
+        # operator is already browsing: on an intranet target every redirect and cookie would
+        # otherwise "disclose" the target itself. A sibling host is still a disclosure.
+        private def foreign_token(value : String, host : String) : String?
+          {InternalHostLeak.private_ip, InternalHostLeak.internal_host}.each do |re|
+            value.scan(re) { |m| return m[0] unless own_name?(m[0], host) }
+          end
+          nil
+        end
+
+        private def own_name?(token : String, host : String) : Bool
+          t = token.downcase
+          h = host.downcase.lchop('[').rchop(']')
+          t == h || h.ends_with?(".#{t}")
+        end
+
         private def gori_marker?(name : String) : Bool
           name.size >= 7 && name[0, 7].compare("x-gori-", case_insensitive: true) == 0
         end

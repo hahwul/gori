@@ -49,6 +49,20 @@ describe Gori::Probe::Passive::SharedCache do
       end
     end
 
+    # The RFC-prescribed way to cache a page that also sets a cookie: the shared copy is kept,
+    # but the named field is never replayed without revalidating with the origin.
+    it "stays silent when Cache-Control withholds Set-Cookie from the shared copy" do
+      with_store do |store|
+        dets(store, "cacheable_set_cookie",
+          resp_headers: "Cache-Control: public, max-age=300, no-cache=\"Set-Cookie\"\r\nSet-Cookie: sessionid=abc; Path=/\r\n").should be_empty
+        dets(store, "cacheable_set_cookie",
+          resp_headers: "Cache-Control: s-maxage=60, no-cache=\"Set-Cookie, Set-Cookie2\"\r\nSet-Cookie: sessionid=abc\r\n").should be_empty
+        # Withholding a different field leaves the cookie exposed.
+        dets(store, "cacheable_set_cookie",
+          resp_headers: "Cache-Control: public, max-age=300, no-cache=\"X-Debug\"\r\nSet-Cookie: sessionid=abc\r\n").size.should eq(1)
+      end
+    end
+
     it "stays silent when the server kept shared caches out" do
       with_store do |store|
         dets(store, "cacheable_set_cookie",

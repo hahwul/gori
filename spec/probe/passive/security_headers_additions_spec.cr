@@ -59,6 +59,83 @@ describe Gori::Probe::Passive::SecurityHeaders do
     end
   end
 
+  describe "HSTS on an IP-literal host" do
+    # RFC 6797 §8.1: the UA never notes an IP literal as a Known HSTS Host, so an internal
+    # appliance on `https://10.20.0.15` cannot be helped by the header it lacks.
+    it "does not report missing HSTS on an IPv4 or IPv6 literal, but still on a name" do
+      with_store do |store|
+        bare = "HTTP/1.1 200 OK\r\n\r\n"
+        codes(sec(store, resp_head: bare, host: "10.20.0.15")).should_not contain("missing_hsts")
+        codes(sec(store, resp_head: bare, host: "2001:db8::5")).should_not contain("missing_hsts")
+        codes(sec(store, resp_head: bare, host: "[2001:db8::5]")).should_not contain("missing_hsts")
+        codes(sec(store, resp_head: bare, host: "intranet.acme.test")).should contain("missing_hsts")
+      end
+    end
+  end
+
+  describe "X-Frame-Options and X-Content-Type-Options lists" do
+    # IIS with the header set both in applicationHost.config and the site's web.config, or nginx
+    # `add_header` in front of an app that sets it too, folds the duplicate into one field.
+    it "accepts a doubled protective value folded into one field" do
+      with_store do |store|
+        doubled = "HTTP/1.1 200 OK\r\nX-Frame-Options: SAMEORIGIN, SAMEORIGIN\r\n" \
+                  "X-Content-Type-Options: nosniff, nosniff\r\n\r\n"
+        found = codes(sec(store, resp_head: doubled))
+        found.should_not contain("missing_x_frame_options")
+        found.should_not contain("missing_x_content_type_options")
+      end
+    end
+
+    # The browser reads the FIRST nosniff member and the whole XFO set, not the last field line.
+    it "judges every field line, not only the last one" do
+      with_store do |store|
+        first_wins = "HTTP/1.1 200 OK\r\nX-Content-Type-Options: nosniff\r\nX-Content-Type-Options: none\r\n\r\n"
+        codes(sec(store, resp_head: first_wins)).should_not contain("missing_x_content_type_options")
+        late = "HTTP/1.1 200 OK\r\nX-Content-Type-Options: none\r\nX-Content-Type-Options: nosniff\r\n\r\n"
+        codes(sec(store, resp_head: late)).should contain("missing_x_content_type_options")
+
+        # Two distinct values that include neither deny, sameorigin nor allowall allow framing.
+        open = "HTTP/1.1 200 OK\r\nX-Frame-Options: ALLOW-FROM https://a.test\r\nX-Frame-Options: bogus\r\n\r\n"
+        codes(sec(store, resp_head: open)).should contain("missing_x_frame_options")
+        mixed = "HTTP/1.1 200 OK\r\nX-Frame-Options: SAMEORIGIN\r\nX-Frame-Options: ALLOW-FROM https://a.test\r\n\r\n"
+        codes(sec(store, resp_head: mixed)).should_not contain("missing_x_frame_options")
+      end
+    end
+  end
+
+  describe "CSP delivered by <meta http-equiv>" do
+    html_head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+
+    # A static site on a host that sets no response headers (GitHub Pages, an S3 bucket) ships its
+    # policy in the document head, and the browser enforces it like the header.
+    it "treats a head meta policy as an enforced CSP" do
+      with_store do |store|
+        page = %(<!doctype html><html><head><meta charset="utf-8">) +
+               %(<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'">) +
+               %(<title>Docs</title></head><body><h1>Docs</h1></body></html>)
+        found = codes(sec(store, resp_head: html_head, body: page))
+        found.should_not contain("missing_csp")
+        found.should_not contain("weak_csp")
+
+        trailing = %(<html><head><meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self';"></head><body></body></html>)
+        codes(sec(store, resp_head: html_head, body: trailing)).should_not contain("missing_csp")
+
+        weak = %(<html><head><meta http-equiv='content-security-policy' content="script-src * 'unsafe-inline' 'unsafe-eval'; base-uri 'none'"></head><body></body></html>)
+        codes(sec(store, resp_head: html_head, body: weak)).should contain("weak_csp")
+      end
+    end
+
+    it "ignores frame-ancestors in a meta policy and a meta tag outside the head" do
+      with_store do |store|
+        framing = %(<html><head><meta http-equiv="Content-Security-Policy" content="default-src 'self'; frame-ancestors 'none'"></head><body></body></html>)
+        codes(sec(store, resp_head: html_head, body: framing)).should contain("missing_x_frame_options")
+
+        in_body = %(<html><head><title>x</title></head><body><meta http-equiv="Content-Security-Policy" content="default-src 'self'"></body></html>)
+        codes(sec(store, resp_head: html_head, body: in_body)).should contain("missing_csp")
+      end
+    end
+  end
+
   describe "Referrer-Policy fallback lists" do
     it "judges the last recognised token instead of every token in the list" do
       with_store do |store|

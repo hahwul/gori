@@ -32,14 +32,18 @@ module Gori
       class PathNormalizationBypass < Rule
         def info : RuleInfo
           RuleInfo.new("path_normalization_bypass", "Access-control bypass (path normalization)",
-            "Re-requests a denied (401/403) path through normalization tricks and flags a 2xx bypass.",
+            "Re-requests a denied (401/403) path through normalization tricks and flags a 2xx bypass that differs from the page an unknown path gets.",
             Category::ACTIVE)
         end
 
-        # 5 variants (+1 under aggressive) plus the canonical-path control.
+        # 5 variants (+1 under aggressive) plus the canonical-path control and the soft-404 control.
         def requests_per_flow : Range(Int32, Int32)
-          6..7
+          7..8
         end
+
+        # Appended to the denied path for the soft-404 control. No normalization folds it back to
+        # the gated resource, so whatever answers it is what the server serves an unknown path.
+        SOFT_404_SUFFIX = "-gori-nx"
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           g = gate(detail, opts) || return nil
@@ -55,12 +59,18 @@ module Gori
           # The control is the CANONICAL path, appended LAST so it is sent after every variant:
           # `params` keeps indexing results 0..n-1 and the control lands at results[params.size].
           requests << rebuild_target(detail.request_head, detail.request_body, path)
+          # The soft-404 control rides after it, at results[params.size + 1].
+          requests << rebuild_target(detail.request_head, detail.request_body, "#{path}#{SOFT_404_SUFFIX}")
           Plan.new(requests.first, params, key_string(detail, method_up, path, opts), requests[1..])
         end
 
-        # results = [variant…, control]. Flag when a variant flipped the denied status to 2xx AND
-        # the canonical path is still denied. One grouped Detection per host, listing which tricks
-        # worked.
+        # results = [variant…, control, soft-404 control]. Flag when a variant flipped the denied
+        # status to 2xx AND the canonical path is still denied, unless that 2xx is the same answer
+        # an unknown path gets. An SPA or CDN catch-all serves its `index.html` shell with 200 for
+        # any path its ACL does not name exactly, so `/admin%20` reaches the shell, not `/admin`.
+        # A variant whose status and body size match the soft-404 control is that shell. A missing
+        # or incomplete soft-404 control is no evidence of a catch-all, so it suppresses nothing.
+        # One grouped Detection per host, listing which tricks worked.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           control = results[plan.params.size]?
           # No usable control ⇒ no attribution. Refuse rather than fall back to the captured status:
@@ -71,13 +81,7 @@ module Gori
           # says nothing about access control, so neither backs "canonical path still denied".
           return [] of Detection unless {401, 403}.includes?(probe_status(control))
           orig = detail.row.status
-          hits = [] of String
-          plan.params.each_with_index do |param, i|
-            r = results[i]?
-            next unless r && Evidence.complete?(r)
-            next unless (200..299).includes?(probe_status(r))
-            hits << param.name
-          end
+          hits = bypass_hits(plan, results)
           return [] of Detection if hits.empty?
           [Detection.new("path_normalization_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible access-control bypass via path normalization", Store::Severity::Medium,
@@ -110,6 +114,25 @@ module Gori
         # variant (a wider probe SET, not just wider caps), so its key must differ from the ACTIVE key
         # or the ACTIVE↔AGGRESSIVE backfill re-arm would skip an already-seen surface and never send the
         # extra variant. Stays byte-identical to plan's key for the SAME opts (equivalence invariant).
+        # Names of the variants that answered 2xx with something other than the soft-404 page.
+        private def bypass_hits(plan : Plan, results : Array(Repeater::Result)) : Array(String)
+          soft = results[plan.params.size + 1]?
+          soft_fp = soft && Evidence.complete?(soft) ? fingerprint(soft) : nil
+          hits = [] of String
+          plan.params.each_with_index do |param, i|
+            r = results[i]?
+            next unless r && Evidence.complete?(r)
+            next unless (200..299).includes?(probe_status(r))
+            next if soft_fp && fingerprint(r) == soft_fp
+            hits << param.name
+          end
+          hits
+        end
+
+        private def fingerprint(result : Repeater::Result) : {Int32, Int32}
+          {probe_status(result), decoded_body(result.head, result.body).try(&.size) || 0}
+        end
+
         private def key_string(detail : Store::FlowDetail, method_upcase : String, path : String, opts : Options) : String
           endpoint_key(detail, method_upcase, path, tag: opts.aggressive ? "aggr" : nil)
         end

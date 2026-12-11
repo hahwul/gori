@@ -522,6 +522,42 @@ describe "Gori::Probe::Active (safety + coverage)" do
     end
   end
 
+  # `json_encode` into an inline script escapes the double quote and nothing else, so `</script>`
+  # still breaks out; `addslashes` escapes both quotes and leaves `<` raw. Reading the marker as a
+  # strict prefix stopped at the backslash and graded both as "escaped".
+  it "reads past an escaped quote to the raw `<` behind it" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi", content_type: nil)
+      plan = Gori::Probe::Active::PRIMARY.plan(detail).not_nil!
+      canary = plan.params.first.canary
+      html_head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+      {
+        %(<script>var search = "#{canary}\\"'<>";</script>),
+        %(<p>You searched for #{canary}\\"\\'<></p>),
+      }.each do |body|
+        d = Gori::Probe::Active::PRIMARY.detections(plan,
+          Gori::Repeater::Result.new(html_head.to_slice, body.to_slice, nil, 1_i64), detail).first
+        d.severity.should eq(Gori::Store::Severity::Medium)
+        d.title.should contain("tag injection")
+      end
+    end
+  end
+
+  # With escapes stepped over, a survival is a subsequence of the marker, so a longer one is not
+  # always the weaker sink: `"'>` (an escaped `<`) outnumbers `<>` (raw tags behind escaped quotes).
+  it "grades the raw `<` sink above a longer quote-only survival elsewhere in the page" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi", content_type: nil)
+      plan = Gori::Probe::Active::PRIMARY.plan(detail).not_nil!
+      canary = plan.params.first.canary
+      body = %(<input value="#{canary}"'&lt;>"><p>#{canary}\\"\\'<></p>)
+      d = Gori::Probe::Active::PRIMARY.detections(plan,
+        Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_slice,
+          body.to_slice, nil, 1_i64), detail).first
+      d.severity.should eq(Gori::Store::Severity::Medium)
+    end
+  end
+
   # A value routinely lands in several places in one response, and the ESCAPED one is as likely
   # to come first as the raw one — a value is only as safe as its weakest sink.
   it "grades on the weakest sink when the value is reflected more than once" do
@@ -607,10 +643,10 @@ describe "Gori::Probe::Active (manual run estimate)" do
     by_id["sqli_time_based"].should eq(6..10)
     # The bypass family each carry a control leg, so none of them is a single request:
     # forbidden_bypass probe+control, url_rewrite_bypass probe+control+control2,
-    # path_normalization_bypass 5-6 variants + the canonical-path control.
+    # path_normalization_bypass 5-6 variants + the canonical-path and soft-404 controls.
     by_id["forbidden_bypass"].should eq(2..2)
     by_id["url_rewrite_bypass"].should eq(3..3)
-    by_id["path_normalization_bypass"].should eq(6..7)
+    by_id["path_normalization_bypass"].should eq(7..8)
     # The off-by-default request-smuggling detector. The widest-span estimate: an h2 flow is the
     # floor (2 baselines + 2 downgrade variants × 2 timing probes = 6); an h1 aggressive flow is the
     # ceiling (2 baselines + 5 variants × 2 timing probes + 1 Expect control + a 4-member CL.TE/CL.0 differential = 17).

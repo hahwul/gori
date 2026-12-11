@@ -53,6 +53,7 @@ module Gori
           cookies = resp.headers.get_all("Set-Cookie")
           return if cookies.empty?
           return unless CacheControl.shared_storeable?(parts)
+          return if withholds_set_cookie?(parts)
           names = cookies.compact_map { |c| cookie_name(c) }
           return if names.empty?
           session = names.any? { |n| SharedCache.session_ish.matches?(n) }
@@ -86,6 +87,18 @@ module Gori
           acc << Detection.new("cors_no_vary_origin", Category::CORS, ctx.host, ctx.url,
             "Reflected CORS origin on a cacheable response without Vary: Origin",
             Store::Severity::Low, "#{acao[0, 80]} (#{directive_evidence(parts)})", ctx.fid)
+        end
+
+        # `no-cache="Set-Cookie"` (RFC 9111 §5.2.2.4) lets a shared cache keep the page but never
+        # replay the named field without revalidating with the origin, which is the long-standing
+        # way to cache a page that also sets a cookie. `private="Set-Cookie"` (§5.2.2.7) bars a
+        # shared cache from storing the field at all. Either way no stranger receives the cookie.
+        private def withholds_set_cookie?(parts : Array(String)) : Bool
+          parts.any? do |part|
+            name, eq, arg = part.partition('=')
+            next false if eq.empty? || !{"no-cache", "private"}.includes?(name.strip)
+            arg.strip.strip('"').split(',').any? { |field| field.strip == "set-cookie" }
+          end
         end
 
         # `Vary` may be split across several headers (RFC 9110 §5.3 field-value combination), so

@@ -65,11 +65,28 @@ module Gori
         # an Authorization header, or the response hands back a Set-Cookie (so it is establishing
         # or refreshing a session). Any of those means a shared cache serving this body to the
         # next visitor is a real disclosure; without them it is public data.
+        #
+        # Analytics and consent cookies do not count: a browser sends `_ga`/`_gid` with every
+        # request to a site running Google Analytics, so a public JSON endpoint fetched by its own
+        # marketing page looked authenticated. Only a cookie outside that set (any session, CSRF or
+        # app cookie) makes the response one user's.
         private def authenticated?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
           req = ctx.req.headers
-          return true if req.get?("Cookie").try { |v| !v.strip.empty? }
+          return true if req.get_all("Cookie").any? { |line| line.split(';').any? { |crumb| app_cookie?(crumb) } }
           return true if req.get?("Authorization").try { |v| !v.strip.empty? }
           !resp.headers.get_all("Set-Cookie").empty?
+        end
+
+        TRACKING_COOKIES = Set{"_ga", "_gid", "_gat", "_gcl_au", "_fbp", "_fbc", "_clck", "_clsk",
+                               "_uetsid", "_uetvid", "_ttp", "ajs_anonymous_id", "ajs_user_id",
+                               "optanonconsent", "optanonalertboxclosed", "cookieconsent_status"}
+        TRACKING_PREFIXES = {"_ga_", "_gat_", "_hj", "__utm", "_pk_id", "_pk_ses", "_ym_", "amp_"}
+
+        private def app_cookie?(crumb : String) : Bool
+          name = crumb.partition('=')[0].strip.downcase
+          return false if name.empty?
+          return false if TRACKING_COOKIES.includes?(name) || TRACKING_PREFIXES.any? { |p| name.starts_with?(p) }
+          !(name.starts_with?("mp_") && name.ends_with?("_mixpanel"))
         end
 
         private def success?(resp : Proxy::Codec::RawResponse) : Bool
