@@ -38,7 +38,7 @@ Release binaries for Windows start with v0.8.0.
 
 | Area | On Windows |
 |------|------------|
-| Console | The TUI needs a console that speaks VT sequences (Windows 10 1809+). Use Windows Terminal. The classic console window, which a double-clicked `.exe` or `cmd.exe` opens, can drop border lines and overlap a few symbols, depending on its font. |
+| Console | The TUI needs VT sequences (Windows 10 1809+). The classic console draws ASCII borders and symbols and maps RGB colors to its 16-color palette. Set `GORI_ASCII=1` to use the same symbols in any terminal, or `GORI_ASCII=0` to use Unicode chrome. For bold text in Windows Terminal, set the profile's [Intense text style](https://learn.microsoft.com/windows/terminal/customize-settings/profile-appearance#intense-text-formatting) to Bold or All. |
 | Windows Terminal shortcuts | Use `Alt+,` for gori Preferences and `Alt+V` for transport in the Repeater or Fuzzer. Windows Terminal reserves the Ctrl versions for its own Settings and Paste. |
 | Signals | There are no POSIX signals. Ctrl-C and Ctrl-Break act as `INT`. Closing the console window, logging off or shutting down act as `TERM`, but Windows ends the process soon after, so cleanup on those gets little time. |
 | [`gori run shell`](/reference/cli/#run-shell) | The CA bundle it writes starts from the system roots, which gori looks for only at Unix paths. On Windows it holds gori's root alone unless `SSL_CERT_FILE` already names a bundle, so a tool in that shell fails TLS verification for any host gori does not intercept (a passthrough host, anything in `NO_PROXY`). Export a full bundle as `SSL_CERT_FILE` first to avoid it. The default `--print` syntax there is PowerShell. |

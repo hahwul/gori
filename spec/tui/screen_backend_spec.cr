@@ -93,6 +93,28 @@ module Gori::Tui
   end
 
   describe TermisuBackend do
+    it "keeps the layout when classic console chrome is drawn as ASCII" do
+      fake = FakeTerm.new(40, 8)
+      backend = TermisuBackend.new(fake, ascii: true)
+      screen = Screen.new(backend)
+      draw_frame(screen, ["╭─𝓰𝓸𝓻𝓲─╮│⣾안⏎"])
+      backend.flush
+
+      expected = "+-gori-+||안"
+      x = 0
+      expected.each_char do |char|
+        fake.buffer.get_cell(x, 0).not_nil!.grapheme.should eq(char.to_s)
+        x += Screen.display_width(char.to_s)
+      end
+      fake.buffer.get_cell(x, 0).not_nil!.grapheme.should eq(">")
+      ConsoleGlyphs::ASCII.each_key { |glyph| Screen.display_width(glyph).should eq(1) }
+    end
+
+    it "supports a launch-time override for console glyphs" do
+      ConsoleGlyphs.ascii?("1").should be_true
+      ConsoleGlyphs.ascii?("0").should be_false
+    end
+
     it "leaves termisu's buffer identical to eager forwarding (ASCII + CJK + scroll)" do
       w, h = 40, 12
       fake = FakeTerm.new(w, h)

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The classic Windows console uses ASCII borders, key symbols and a plain wordmark to avoid gaps in its font (#2155)
 - On Windows, an IPv6 wildcard proxy listener accepts both IPv4 and IPv6 clients (#2155)
 - TUI project forms and Help search delete whole characters, including combined letters and emoji. Project creation returns to a missing name, tag fields and list filters stay within their panes, list filters show text selections, and editor carets stay aligned when scrolling or drawing wide characters.
 - Probe: four new passive checks flag a JSONP endpoint answering a cookie-bearing request, a cloud storage bucket that lists anonymously, a password hash returned in JSON, and GraphQL errors that suggest schema names (#2154)

@@ -1,5 +1,6 @@
 require "termisu"
 require "../unicode_reveal"
+require "./console_glyphs"
 
 module Gori::Tui
   # The cell sink Screen draws into. TermisuBackend targets the real terminal;
@@ -78,7 +79,7 @@ module Gori::Tui
       end
     end
 
-    def initialize(@term : T)
+    def initialize(@term : T, *, @ascii : Bool = ConsoleGlyphs.ascii?)
       @w, @h = @term.size
       @back = Array(GridCell).new(@w * @h) { GridCell.blank }
       @front = Array(GridCell).new(@w * @h) { GridCell.blank }
@@ -96,7 +97,7 @@ module Gori::Tui
 
     def put(x : Int32, y : Int32, grapheme : Char | String, fg : Color, bg : Color, attr : Attribute) : Nil
       return unless x >= 0 && y >= 0 && x < @w && y < @h
-      g = grapheme.is_a?(String) ? grapheme : grapheme.to_s
+      g = display_grapheme(grapheme)
       width = accepted_width(g, x)
       # 0 → termisu would reject this glyph (returns false, mutating nothing): leave the grid
       # cell untouched so it stays the fill's space, exactly the cell termisu keeps.
@@ -119,6 +120,11 @@ module Gori::Tui
         # continuation; termisu clears that column to its default, so mirror it here too.
         @back.unsafe_put(ni, GridCell.blank)
       end
+    end
+
+    private def display_grapheme(grapheme : Char | String) : String
+      glyph = grapheme.is_a?(String) ? grapheme : grapheme.to_s
+      @ascii && glyph.bytesize > 1 ? ConsoleGlyphs::ASCII.fetch(glyph, glyph) : glyph
     end
 
     # The bulk form of `put` for a run of blanks. `Screen#fill` paints the WHOLE screen this
