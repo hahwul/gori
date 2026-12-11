@@ -9,7 +9,7 @@
 - Probe: fewer false findings from duplicated or meta-delivered security headers, IP-literal hosts, the target's own internal address, analytics-only cookies, placeholder secrets, script-read CSRF cookies and catch-all pages behind a path-normalization bypass. A reflected `<` behind escaped quotes and PHP serialized arrays are now reported (#2154)
 - Probe: the passive scan allocates far less per flow on HTML, JavaScript, gzip-encoded and large JSON POST traffic, and the active gate no longer re-parses a request body once per rule (#2154)
 - On Windows, differently cased paths identify the same project database or workspace, and the capture lock agrees across spellings of `gori.db`. Path completion follows backslashes, and reserved device names stay out of project directories, wordlists and note exports (#2155)
-- On Windows, concurrent gori processes lock the CA directory and Open browser skips the system's `certutil.exe` when trusting the CA in Firefox. Statusline timeouts stop child processes, and `gori update` clears other leftovers when an old binary is still running (#2155)
+- On Windows, concurrent gori processes lock the CA directory and Open browser skips the system's `certutil.exe` when trusting the CA in Firefox. Statusline timeouts stop child processes, and `gori update` checks install-folder permissions before downloading and clears other leftovers when an old binary is still running (#2155)
 - A settings file, User-Agent list or custom theme saved with a UTF-8 byte-order mark loads instead of being treated as corrupt. The external editor command honours quotes, so a program path with spaces works (#2155)
 - On Windows and Linux, Settings and the setup wizard call the modifier Alt rather than Option (#2155)
 

@@ -1035,6 +1035,7 @@ describe Gori::Update do
         # A read-only *file* in a writable directory is still replaceable.
         File.chmod(target, 0o444)
         Gori::Update.install_dir_writable?(target).should be_true
+        Dir.children(dir).should eq(["gori"])
 
         File.chmod(dir, 0o500)
         Gori::Update.install_dir_writable?(target).should be_false if mode_enforced?(dir)
@@ -1047,6 +1048,34 @@ describe Gori::Update do
     it "allows a directory atomic_install would still have to create" do
       Gori::Update.install_dir_writable?(File.join(File.tempname("gori-absent-"), "gori")).should be_true
     end
+
+    {% if flag?(:win32) %}
+      it "refuses a Windows directory whose ACL denies file creation before downloading" do
+        user = IO::Memory.new
+        Process.run("whoami.exe", ["/user", "/fo", "csv", "/nh"], output: user).success?.should be_true
+        sid = user.to_s[/S-1-(?:[0-9]+-)+[0-9]+/]
+        dir = File.tempname("gori-update-acl")
+        Dir.mkdir(dir)
+        begin
+          target = File.join(dir, "gori.exe")
+          File.write(target, "old")
+          Process.run("icacls.exe", [dir, "/deny", "*#{sid}:(WD)"], output: :close).success?.should be_true
+          Gori::Update.install_dir_writable?(target).should be_false
+
+          asset = Gori::Update.asset_name("99.0.0", Gori::Update.current_os, Gori::Update.current_arch)
+          json = %({"tag_name":"v99.0.0","assets":[{"name":"#{asset}","browser_download_url":"http://127.0.0.1:1/nope","size":1}]})
+          io = IO::Memory.new
+          expect_raises(Gori::Error, /cannot write to .*Modify permission/) do
+            Gori::Update.update_binary(target, io, release_json: json)
+          end
+          io.to_s.should_not contain("Downloading")
+          Dir.children(dir).should eq(["gori.exe"])
+        ensure
+          Process.run("icacls.exe", [dir, "/remove:d", "*#{sid}"], output: :close)
+          FileUtils.rm_rf(dir)
+        end
+      end
+    {% end %}
   end
 
   describe ".update_binary permission pre-check" do
