@@ -338,10 +338,14 @@ module Gori
                           delimiter : Char = Process::PATH_DELIMITER) : String?
       root = system_root.presence
       return Process.find_executable("certutil", path) unless root
-      kept = path.try(&.split(delimiter).reject { |dir| under_root?(dir, root) }.join(Process::PATH_DELIMITER))
-      found = Process.find_executable("certutil", kept)
-      # Windows also looks in the current directory first, which an elevated shell starts in System32.
-      found unless found.nil? || under_root?(found, root)
+      # Each directory by name, never a bare `certutil`: Windows tries the current directory before
+      # PATH, and an elevated shell starts in System32.
+      path.try &.split(delimiter).each do |dir|
+        next if dir.empty? || under_root?(dir, root)
+        found = Process.find_executable(File.join(dir, "certutil"))
+        return found if found
+      end
+      nil
     end
 
     # Whether `path` is `root` or inside it, compared as Windows compares paths.

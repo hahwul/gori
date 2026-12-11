@@ -191,6 +191,8 @@ describe Gori::Browser do
         path = [File.join(root, "System32"), File.join(tmp, "nss", "bin")].join(';')
         Gori::Browser.nss_certutil(path, root, ';').should eq(nss)
         Gori::Browser.nss_certutil(File.join(root, "System32"), root, ';').should be_nil
+        # An elevated shell starts in System32, and Windows looks in the current directory first.
+        Dir.cd(File.join(root, "System32")) { Gori::Browser.nss_certutil(path, root, ';').should eq(nss) }
         # No system root (macOS, Linux): the first certutil on PATH, as before.
         Gori::Browser.nss_certutil(path.tr(";", Process::PATH_DELIMITER.to_s), nil).should eq(File.join(root, "System32", exe_name))
       ensure
