@@ -188,9 +188,8 @@ describe Gori::Tui::Keybind do
     end
 
     it "folds the whole US shifted-digit row, `)` included" do
-      Keybind::SHIFTED_DIGITS.each do |punct, digit|
-        Keybind.from_event(Termisu::Event::Key.new(Key.from_char(punct), Mod::None, punct))
-          .should eq(Chord.new(digit.to_s, shift: true))
+      Gori::Tui::Keybind::SHIFTED_DIGITS.each do |punct, digit|
+        chord(Key.from_char(punct), char: punct).should eq(Chord.new(digit.to_s, shift: true))
       end
     end
 
