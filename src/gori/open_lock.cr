@@ -17,7 +17,7 @@ module Gori
   # `{"id":2,"message":"Note created successfully"}` and reading its notes back while nothing
   # existed on disk. The lock this file adds is the question that was actually being asked.
   #
-  # Keyed on the DATABASE, CANONICALIZED (`Paths.canonical_file`) — no legacy per-directory form
+  # Keyed on the DATABASE, CANONICALIZED (`Paths.real_file`) — no legacy per-directory form
   # to preserve, unlike `Project#capture_lock_path`. Canonical because the two sides reach this
   # from different spellings of one path: the registry builds `db_path` from `$GORI_HOME` as it
   # was given, while `gori --db` takes whatever the operator typed. `$GORI_HOME` through a
@@ -56,7 +56,7 @@ module Gori
     RETRY_DELAY       = 5.milliseconds
 
     def self.path(db_path : String) : String
-      "#{Paths.canonical_file(db_path)}#{SUFFIX}"
+      "#{Paths.real_file(db_path)}#{SUFFIX}"
     end
 
     # Is this a real file path we can lock at all? `:memory:` and the empty path are not.

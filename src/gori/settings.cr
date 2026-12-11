@@ -821,7 +821,7 @@ module Gori
       Paths.ensure_dir(File.dirname(path), tighten: false)
       # The settings file itself gets renamed. Its stable sidecar covers the entire
       # read/merge/replace and is shared by symlink aliases of the same --config target.
-      File.open("#{Paths.canonical_file(path)}.write.lock", "a", perm: 0o600) do |lock|
+      File.open("#{Paths.real_file(path)}.write.lock", "a", perm: 0o600) do |lock|
         return false unless OpenLock.acquire_exclusive(lock)
         # Another gori may have created the file while we were waiting for the lock.
         return true if only_if_missing && File.file?(path)

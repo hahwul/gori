@@ -100,11 +100,18 @@ module Gori
     # own `db_path` (built from `$GORI_HOME` exactly as spelled), and keying `OpenLock` so one
     # database cannot end up with two lock files. `$GORI_HOME` behind a symlink — a dotfiles-managed
     # home, `/tmp` on macOS — is the ordinary way to hit both.
+    #
+    # Compare the result, never open it: on Windows it is case-folded, and a folded spelling
+    # does not exist in a directory marked case-sensitive. A file gori creates beside *path*
+    # is named from `real_file`.
     def self.canonical_file(path : String) : String
       fold_case(real_file(path))
     end
 
-    private def self.real_file(path : String) : String
+    # *path* with its symlinks resolved and its own spelling kept: the name to create a sidecar
+    # file from. Two spellings of one database still reach one sidecar, because a file system
+    # that ignores case resolves both to the same file.
+    def self.real_file(path : String) : String
       return File.realpath(path) if File.exists?(path)
       File.join(File.realpath(File.dirname(path)), File.basename(path))
     rescue
