@@ -151,8 +151,51 @@ describe Gori::Browser do
   end
 
   describe ".certutil_available?" do
-    it "matches whether certutil resolves on PATH (env-dependent)" do
-      Gori::Browser.certutil_available?.should eq(!Process.find_executable("certutil").nil?)
+    it "matches whether NSS's certutil resolves on PATH (env-dependent)" do
+      Gori::Browser.certutil_available?.should eq(!Gori::Browser.nss_certutil.nil?)
+    end
+  end
+
+  describe ".under_root?" do
+    it "compares Windows paths without case, by whole component" do
+      root = %q(C:\WINDOWS)
+      Gori::Browser.under_root?(%q(C:\WINDOWS\system32\certutil.exe), root).should be_true
+      Gori::Browser.under_root?(%q(c:/windows/SysWOW64), %q(C:\Windows\)).should be_true
+      Gori::Browser.under_root?(%q(C:\Windows), root).should be_true
+      Gori::Browser.under_root?(%q(C:\nss\bin\certutil.exe), root).should be_false
+      Gori::Browser.under_root?(%q(C:\WINDOWS-tools\certutil.exe), root).should be_false
+    end
+  end
+
+  describe ".nss_certutil" do
+    # A real executable: `find_executable` checks the PE header on Windows, the mode elsewhere.
+    exe_name = {{ flag?(:win32) ? "certutil.exe" : "certutil" }}
+    plant = ->(dir : String) do
+      Dir.mkdir_p(dir)
+      path = File.join(dir, exe_name)
+      {% if flag?(:win32) %}
+        FileUtils.cp(Process.executable_path.not_nil!, path)
+      {% else %}
+        File.write(path, "#!/bin/sh\n")
+        File.chmod(path, 0o755)
+      {% end %}
+      path
+    end
+
+    it "finds an NSS certutil behind the one Windows ships under its system root" do
+      tmp = File.tempname("gori-certutil-")
+      begin
+        root = File.join(tmp, "Windows")
+        plant.call(File.join(root, "System32"))
+        nss = plant.call(File.join(tmp, "nss", "bin"))
+        path = [File.join(root, "System32"), File.join(tmp, "nss", "bin")].join(';')
+        Gori::Browser.nss_certutil(path, root, ';').should eq(nss)
+        Gori::Browser.nss_certutil(File.join(root, "System32"), root, ';').should be_nil
+        # No system root (macOS, Linux): the first certutil on PATH, as before.
+        Gori::Browser.nss_certutil(path.tr(";", Process::PATH_DELIMITER.to_s), nil).should eq(File.join(root, "System32", exe_name))
+      ensure
+        FileUtils.rm_rf(tmp)
+      end
     end
   end
 

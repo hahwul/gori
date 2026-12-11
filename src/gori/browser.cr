@@ -327,14 +327,35 @@ module Gori
     # so the picker can warn BEFORE launch rather than only via the post-launch
     # toast (which is easy to miss once focus jumps to the new browser window).
     def self.certutil_available? : Bool
-      !Process.find_executable("certutil").nil?
+      !nss_certutil.nil?
+    end
+
+    # NSS's `certutil`, or nil. Windows ships an unrelated `certutil.exe` (Microsoft's certificate
+    # services tool) in System32, which comes first on its default PATH: it is not the NSS one,
+    # and the import's arguments mean nothing to it. So the search skips the system root, and
+    # an NSS `certutil` installed anywhere else on PATH is still found behind it.
+    def self.nss_certutil(path : String? = ENV["PATH"]?, system_root : String? = ENV["SystemRoot"]?,
+                          delimiter : Char = Process::PATH_DELIMITER) : String?
+      root = system_root.presence
+      return Process.find_executable("certutil", path) unless root
+      kept = path.try(&.split(delimiter).reject { |dir| under_root?(dir, root) }.join(Process::PATH_DELIMITER))
+      found = Process.find_executable("certutil", kept)
+      # Windows also looks in the current directory first, which an elevated shell starts in System32.
+      found unless found.nil? || under_root?(found, root)
+    end
+
+    # Whether `path` is `root` or inside it, compared as Windows compares paths.
+    def self.under_root?(path : String, root : String) : Bool
+      key = ->(p : String) { p.downcase.tr("/", "\\").rstrip('\\') }
+      k, r = key.call(path), key.call(root)
+      k == r || k.starts_with?("#{r}\\")
     end
 
     # Writes proxy prefs and, when certutil exists, imports the CA into the
     # profile's NSS db (sql: creates cert9.db). Returns a status note.
     private def self.setup_firefox_profile(profile : String, spec : LaunchSpec) : String
       File.write(File.join(profile, "user.js"), firefox_user_js(spec))
-      if certutil = Process.find_executable("certutil")
+      if certutil = nss_certutil
         import_firefox_ca(certutil, profile, spec.ca_cert_path) ? "CA imported, proxy set" : "proxy set (CA import failed)"
       else
         # No certutil → the CA can't be injected into Firefox's NSS store, so HTTPS sites
