@@ -633,11 +633,12 @@ describe "Gori::Probe::Active (manual run estimate)" do
       est = a.active_estimate(detail)
       # reflected_param, cors_reflection, backslash_powered all apply — plus crlf_injection, ssti,
       # sqli_error_based and sqli_boolean_based, which reuse the same reflectable-query-param gate;
-      # insecure_http_methods applies to any flow (it sends its own OPTIONS/TRACE, deduped per host).
+      # nosql_operator_injection reuses it too. insecure_http_methods applies to any flow (it sends
+      # its own OPTIONS/TRACE, deduped per host).
       # sqli_time_based also gates on the query param but is off-by-default, so the estimate omits it.
-      est.map(&.info.id).sort!.should eq(["backslash_powered", "cors_reflection", "crlf_injection", "insecure_http_methods", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti"])
-      # reflected_param (1) + cors_reflection (1) + backslash_powered (≤8) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) = 28
-      est.sum(&.requests.end).should eq(28)
+      est.map(&.info.id).sort!.should eq(["backslash_powered", "cors_reflection", "crlf_injection", "insecure_http_methods", "nosql_operator_injection", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti"])
+      # reflected_param (1) + cors_reflection (1) + backslash_powered (≤8) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) + nosql_operator_injection (≤8) = 36
+      est.sum(&.requests.end).should eq(36)
     end
   end
 
@@ -651,9 +652,9 @@ describe "Gori::Probe::Active (manual run estimate)" do
         Channel(Gori::Store::FlowEvent).new(1), Gori::Probe::Mode::Passive, true)
       # RULES order (cors_reflection disabled): reflected_param, backslash_powered, sqli_error_based,
       # sqli_boolean_based, then the other reflectable-query-param rules crlf_injection and ssti,
-      # then the host-level insecure_http_methods (last in the registry, applies to any flow).
+      # then the host-level insecure_http_methods and nosql_operator_injection on the same param.
       # sqli_time_based sits in the registry between them but is off-by-default, so it is omitted.
-      a.active_estimate(detail).map(&.info.id).should eq(["reflected_param", "backslash_powered", "sqli_error_based", "sqli_boolean_based", "crlf_injection", "ssti", "insecure_http_methods"])
+      a.active_estimate(detail).map(&.info.id).should eq(["reflected_param", "backslash_powered", "sqli_error_based", "sqli_boolean_based", "crlf_injection", "ssti", "insecure_http_methods", "nosql_operator_injection"])
     end
   end
 
