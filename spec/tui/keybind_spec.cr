@@ -319,6 +319,20 @@ describe Gori::Tui::Keybind do
   # alt form onto its ctrl form at the event boundary, which is what lets the ~51
   # hardcoded `ev.ctrl? && key.lower_p?` guards stay untouched.
   describe ".dealias" do
+    it "routes Alt+comma to Preferences with the Windows profile and Ctrl modifier" do
+      previous = Gori::Settings.keymap_os
+      Gori::Settings.keymap_os = "windows"
+      with_modifier("ctrl") do
+        ev = Gori::Tui::Keybind.dealias(key_event(Key::Comma, Mod::Alt, ','))
+        ev.ctrl?.should be_true
+        ev.key.comma?.should be_true
+        Gori::Hotkeys.claimed?(Chord.new(",", alt: true)).should be_true
+        Gori::Hotkeys.retag("^, settings · ^P palette").should eq("⌥, settings · ^P palette")
+      end
+    ensure
+      Gori::Settings.keymap_os = previous || "auto"
+    end
+
     it "is the identity while the modifier is ctrl (the default)" do
       with_modifier("ctrl") do
         ev = Gori::Tui::Keybind.dealias(key_event(Key::LowerP, Mod::Alt, 'p'))
