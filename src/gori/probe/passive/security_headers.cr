@@ -1,3 +1,4 @@
+require "socket"
 require "./rule"
 require "../../ascii_bytes"
 
@@ -40,7 +41,9 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless resp = ctx.response
-          if ctx.scheme == "https"
+          # RFC 6797 §8.1: a UA never notes an IP-literal host as a Known HSTS Host, so on
+          # `https://10.0.0.5` the header can do nothing and its absence is no finding.
+          if ctx.scheme == "https" && !Socket::IPAddress.valid?(ctx.host.lchop('[').rchop(']'))
             hsts = resp.headers.get_all("Strict-Transport-Security").first? # RFC 6797 §8.1: UA honours the FIRST STS header
             # Parse max-age ONCE and branch on the Int64? — the disabled/short/evidence path used
             # to call hsts_max_age up to three times for the same value, and each call scrubs,

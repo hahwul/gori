@@ -59,6 +59,20 @@ describe Gori::Probe::Passive::SecurityHeaders do
     end
   end
 
+  describe "HSTS on an IP-literal host" do
+    # RFC 6797 §8.1: the UA never notes an IP literal as a Known HSTS Host, so an internal
+    # appliance on `https://10.20.0.15` cannot be helped by the header it lacks.
+    it "does not report missing HSTS on an IPv4 or IPv6 literal, but still on a name" do
+      with_store do |store|
+        bare = "HTTP/1.1 200 OK\r\n\r\n"
+        codes(sec(store, resp_head: bare, host: "10.20.0.15")).should_not contain("missing_hsts")
+        codes(sec(store, resp_head: bare, host: "2001:db8::5")).should_not contain("missing_hsts")
+        codes(sec(store, resp_head: bare, host: "[2001:db8::5]")).should_not contain("missing_hsts")
+        codes(sec(store, resp_head: bare, host: "intranet.acme.test")).should contain("missing_hsts")
+      end
+    end
+  end
+
   describe "Referrer-Policy fallback lists" do
     it "judges the last recognised token instead of every token in the list" do
       with_store do |store|
