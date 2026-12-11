@@ -288,7 +288,7 @@ module Gori
           # live through the ^C meant for the child, which the console delivers to every process
           # on it. A handler, not `Process.ignore_interrupts!`: that state the child inherits.
           Signal::INT.ignore
-          status = Process.run(program, argv, env: result.to_env, input: :inherit, output: :inherit, error: :inherit)
+          status = WindowsBatch.run(program, argv, env: result.to_env)
           exit status.exit_code? || 1
         {% else %}
           Signal::PIPE.reset

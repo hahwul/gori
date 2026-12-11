@@ -1,4 +1,5 @@
 require "./settings"
+require "./windows_batch"
 
 module Gori
   # Opens text in the user's external editor (^E in the multi-line fields). Pure:
@@ -13,6 +14,14 @@ module Gori
     end
 
     record Result, outcome : Outcome, text : String? = nil, error : String? = nil
+
+    def self.run(program : String, args : Array(String)) : Process::Status
+      {% if flag?(:win32) %}
+        WindowsBatch.run(program, args)
+      {% else %}
+        Process.run(program, args, input: :inherit, output: :inherit, error: :inherit)
+      {% end %}
+    end
 
     # A syntax-hint suffix for the temp file, so the editor lights it up sensibly.
     def self.suffix_for(kind : Symbol) : String

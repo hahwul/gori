@@ -7738,10 +7738,7 @@ module Gori::Tui
         # `Settings.mouse` is read HERE, at the seam, so the restore honours the same pref
         # `reconcile_mouse` does rather than burying it in the helper.
         Runner.suspend_without_mouse(@term, mouse: Settings.mouse) do
-          status = Process.run(program, args,
-            input: Process::Redirect::Inherit,
-            output: Process::Redirect::Inherit,
-            error: Process::Redirect::Inherit)
+          status = ExternalEditor.run(program, args)
         end
         status
       end
