@@ -7,8 +7,8 @@ module Gori
     def self.register_discover(r : Verb::Registry) : Nil
       # These act on a run or its findings, and a run can only be started from a host (Sitemap)
       # or a flow (History). With the RUNS list empty they were dead rows on the tab's menu.
-      # `discover.run` is left ungated on purpose: with no run it answers with where to start
-      # one (`DiscoverController#discover_run`), which is the one thing that menu should say.
+      # `discover.run` is left ungated on purpose: with no run selected it opens the config
+      # popup on a typed URL (`Runner#discover_run`), so a target never captured starts here.
       has_run = ->(ctx : Verb::ExecContext) { ctx.discover_has_run? }
       r.register Verb::Definition.new(
         "discover.run", "Run / re-run", "Start (or re-run) the selected discovery run",

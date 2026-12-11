@@ -141,7 +141,7 @@ module Gori
         # Status plus a SimHash of the body, not its size: a not-found page that echoes the
         # requested path differs by a few bytes per variant and is still the same page.
         private def fingerprint(result : Repeater::Result) : {Int32, UInt64}
-          {probe_status(result), Discover::Fingerprint.simhash(decoded_body(result.head, result.body) || Bytes.empty)}
+          {probe_status(result), Discover::Fingerprint.simhash(decoded_body(result.head, result.body) || Bytes.empty, skip_mixed_tokens: false)}
         end
 
         private def same_page?(a : {Int32, UInt64}, b : {Int32, UInt64}) : Bool

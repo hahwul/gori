@@ -233,3 +233,45 @@ describe "Discover wheel under Target" do
     end
   end
 end
+
+describe "DiscoverView detail band — a run the scope cut short" do
+  it "names the refused candidates instead of the suppression counters" do
+    view = DiscoverView.new
+    run = discover_run("http://127.0.0.1:19501/", :done)
+    run.stats = Gori::Discover::RunStats.new(100_i64, 10, 75, 0, 0, 0, 0, [0, 0, 0, 10], scope_refused: 1509)
+    view.run_detail_note(run).should contain("1509 candidates refused by scope")
+    run.stats = Gori::Discover::RunStats.new(100_i64, 10, 75, 0, 0, 0, 0, [0, 0, 0, 10])
+    view.run_detail_note(run).should start_with("fp-cut 75")
+  end
+end
+
+describe "DiscoverView detail band — id-shaped directories left unswept" do
+  it "names them beside the counters, and only when there are some" do
+    view = DiscoverView.new
+    run = discover_run("http://127.0.0.1:19601/", :done)
+    run.stats = Gori::Discover::RunStats.new(100_i64, 10, 75, 0, 0, 0, 0, [0, 0, 0, 10], template_dirs_skipped: 3)
+    view.run_detail_note(run).should end_with("· 3 id-shaped dirs not swept (2 per template)")
+    run.stats = Gori::Discover::RunStats.new(100_i64, 10, 75, 0, 0, 0, 0, [0, 0, 0, 10])
+    view.run_detail_note(run).should_not contain("not swept")
+  end
+end
+
+describe "DiscoverView detail band — a seed that was not 2xx" do
+  it "says what the seed answered" do
+    view = DiscoverView.new
+    run = discover_run("http://127.0.0.1:19501/nonexistent/", :done)
+    run.stats = Gori::Discover::RunStats.new(20_i64, 1, 15, 0, 0, 0, 0, [0, 0, 0, 1], seed_status: 404)
+    view.run_detail_note(run).should eq("the seed answered 404, so the crawl had no page to start from")
+  end
+end
+
+describe "DiscoverController#start_session" do
+  it "refuses a target it cannot crawl without leaving a dead row" do
+    TuiContract.with_session("discover-refuse") do |session|
+      host = TuiContract::Host.new(session)
+      t = TargetController.new(host)
+      t.discover.start_session("http://", Gori::Discover::Config.new).should eq("invalid target — use scheme://host[:port][/path]")
+      t.discover.@view.empty?.should be_true
+    end
+  end
+end

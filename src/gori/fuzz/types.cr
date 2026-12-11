@@ -458,6 +458,15 @@ module Gori
       Terminal::Done
     end
 
+    # Every send failed and none matched: a dead port, a wrong scheme or a down host, not a
+    # sweep that found nothing. The one test all three surfaces use. A run its `stop_on` ended
+    # reached its goal, and a nil or zero `sent` never sent anything to fail.
+    def self.all_failed?(sent : Int64?, errors : Int64, matched : Int64 = 0_i64,
+                         condition_met : Bool = false) : Bool
+      return false if condition_met || matched > 0 || errors == 0
+      !sent.nil? && sent > 0 && errors >= sent
+    end
+
     # `terminal_verdict`'s durable spelling, for the consumers that store or print it.
     def self.terminal_status(progress : Progress, stopped : Bool, max_requests : Int64?,
                              errored : Bool = false, stop_reason : String? = nil) : String

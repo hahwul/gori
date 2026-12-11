@@ -39,6 +39,30 @@ private class TargetRecordingBackend < D::Backend
   end
 end
 
+# The directories a run SWEPT (probed the word `admin` in), as `host/path/`. The seed page
+# answers `page`, a `/profile` answers 200, and everything else is a 404.
+private class SweepRecordingBackend < D::Backend
+  getter swept = [] of String
+
+  def initialize(@seed_path : String, @page : String)
+  end
+
+  def fetch(scheme : String, host : String, port : Int32, target : String) : R
+    @swept << "#{host}#{target.rchop("admin")}" if target.ends_with?("/admin")
+    return html(@page) if target == @seed_path
+    target.ends_with?("/profile") ? html("a profile") : notfound
+  end
+end
+
+private def swept_dirs(seed : String, page : String,
+                       containment = D::Containment::ScopeAware) : Array(String)
+  cfg = D::Config.new(spider: true, bruteforce: true, calibrate_probes: 2, concurrency: 2,
+    retries: 0, containment: containment)
+  backend = SweepRecordingBackend.new(URI.parse(seed).path, page)
+  D::Engine.new(seed, ["admin"], backend, cfg, D::OpenScope.new).run { }
+  backend.swept.uniq.sort!
+end
+
 # Drive an engine to completion and return {terminal event kinds, error messages}. The KINDS
 # list is what distinguishes a terminal error from an error followed by a success Done.
 private def terminal_of(engine : D::Engine) : {Array(Symbol), Array(String)}
@@ -105,6 +129,24 @@ end
 
 private def notfound : R
   make(404, "not found here")
+end
+
+# A gzip response whose WIRE bytes differ per call (the compression level cycles, and with it
+# the deflate stream and its length) while the decoded body stays `body`. Corrupt when `corrupt`: same Content-Encoding, bytes no inflater accepts.
+private def gzipped(status : Int32, body : String, salt : Int32, corrupt : Bool = false) : R
+  bytes =
+    if corrupt
+      ("\xFF" * (40 + body.bytesize % 7)).to_slice
+    else
+      io = IO::Memory.new
+      w = Compress::Gzip::Writer.new(io, level: salt % 10)
+      w.print body
+      w.close
+      io.to_slice
+    end
+  head = "HTTP/1.1 #{status} X\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\n" \
+         "Content-Length: #{bytes.size}\r\n\r\n".to_slice
+  R.new(head, bytes, Gori::Proxy::Codec::Http1.parse_response_head(head), 1000_i64)
 end
 
 # Allows every url but records the exact string each Layer-2 gate is asked about — so a spec
@@ -227,9 +269,10 @@ private def root_calibration_probes(targets : Array(String)) : Array(String)
   targets.select { |t| t.matches?(%r{\A/[^/]+\z}) && !WELL_KNOWN_PATHS.includes?(t) }
 end
 
-# A rate limiter that trips PARTWAY THROUGH a directory's sweep: an ordinary 404 origin for
-# the first `until_drift` sends, then one uniform 429 for everything. The shape a stale
-# baseline turns into 300 confidence-1.0 findings.
+# An origin that changes its mind PARTWAY THROUGH a directory's sweep: an ordinary 404 origin
+# for the first `until_drift` sends, then one uniform block answer for everything. The shape a
+# stale baseline turns into 300 confidence-1.0 findings. A 503 with no `Retry-After`, because a
+# 429 is retried and never scored (see "a rate-limited answer").
 private def limiter_route(until_drift : Int32) : Proc(String, R)
   sent = 0
   ->(t : String) do
@@ -237,7 +280,7 @@ private def limiter_route(until_drift : Int32) : Proc(String, R)
     if sent <= until_drift
       t == "/admin" ? html("REAL ADMIN PANEL") : notfound
     else
-      make(429, "<html>Too Many Requests. Slow down.</html>")
+      make(503, "<html>Service Unavailable. Slow down.</html>")
     end
   end
 end
@@ -393,6 +436,59 @@ describe Gori::Discover::Engine do
     stats.template_suppressed.should eq(10) # 30 links, first 20 pass, 10 frozen
   end
 
+  # Five `/users/<n>/` directories are one route under five ids: two are swept, three are
+  # counted and skipped. Literal siblings fold to themselves and are all swept.
+  it "sweeps at most two directories per folded template" do
+    cfg = D::Config.new(spider: true, bruteforce: true, calibrate_probes: 2, concurrency: 2,
+      retries: 0, containment: D::Containment::SameOrigin)
+    links = (1..5).map { |i| %(<a href="/users/#{i}/profile">u</a>) }.join +
+            %w[a b c].map { |d| %(<a href="/#{d}/page">p</a>) }.join
+    backend = TargetRecordingBackend.new(->(t : String) do
+      t == "/" ? html(links) : (t.ends_with?("/profile") || t.ends_with?("/page") ? html("page #{t}") : notfound)
+    end)
+    engine = D::Engine.new("http://t/", ["admin"], backend, cfg, D::OpenScope.new)
+    stats = nil.as(D::RunStats?)
+    engine.run { |ev| stats = ev.stats if ev.is_a?(D::DoneEvent) }
+    calibrated = backend.targets.compact_map { |t| t.match(/\A(.*\/)[0-9a-f]{16}\z/).try(&.[1]) }.uniq!
+    calibrated.count(&.matches?(/\A\/users\/\d+\/\z/)).should eq(2)
+    (calibrated & %w[/a/ /b/ /c/]).size.should eq(3)
+    stats.try(&.template_dirs_skipped).should eq(3)
+  end
+
+  # A 2xx extension-less hit recurses only when its answer could be a directory: HTML, JSON,
+  # XML or unlabelled. `.env` answering text/plain is a file.
+  it "recurses into a 2xx hit only when its Content-Type could be a directory" do
+    cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 2, concurrency: 2,
+      retries: 0, confidence_floor: 0.4)
+    types = {"/.env" => "text/plain", "/blob" => "application/octet-stream", "/admin" => "text/html",
+             "/api" => "application/json", "/feed" => "application/rss+xml", "/raw" => nil}
+    backend = TargetRecordingBackend.new(->(t : String) do
+      types.has_key?(t) ? make(200, "the #{t} resource itself", types[t]) : notfound
+    end)
+    D::Engine.new("http://t/", types.keys.map(&.lchop('/')), backend, cfg, D::OpenScope.new).run { }
+    calibrated = backend.targets.compact_map { |t| t.match(/\A(.*\/)[0-9a-f]{16}\z/).try(&.[1]) }.uniq!.sort!
+    calibrated.should eq(%w[/ /admin/ /api/ /feed/ /raw/])
+  end
+
+  # A crawled link names its ancestor directories too, down to — never above — the seed's own
+  # directory. On another origin only the link's own directory is swept.
+  describe "ancestor directories of a crawled link" do
+    it "sweeps every directory between the seed's and the link's" do
+      swept_dirs("http://t/", %(<a href="/app/users/5/profile">p</a>))
+        .should eq(%w[t/ t/app/ t/app/users/ t/app/users/5/])
+    end
+
+    it "never climbs above the seed's own directory" do
+      swept_dirs("http://t/app/v2/", %(<a href="/app/v2/users/5/profile">p</a>))
+        .should eq(%w[t/app/v2/ t/app/v2/users/ t/app/v2/users/5/])
+    end
+
+    it "sweeps only the link's own directory on another origin" do
+      swept_dirs("http://t/", %(<a href="http://a.t/x/y/profile">p</a>), D::Containment::HostAndSubdomains)
+        .should eq(%w[a.t/x/y/ t/])
+    end
+  end
+
   it "stops a near-duplicate listing trap via content clustering" do
     cfg = D::Config.new(spider: true, bruteforce: false, max_depth: 5, max_pages: 1000,
       cluster_saturation: 15, template_saturation: 1000, concurrency: 1, retries: 0)
@@ -411,6 +507,24 @@ describe Gori::Discover::Engine do
       end
     end
     stats.cluster_suppressed.should eq(5) # /list/16../list/20 links frozen after the cluster saturates
+  end
+
+  # Discover asks for gzip by default, so calibration and probes must agree on what a
+  # compressed 404 looks like: its DECODED bytes, never the per-response wire spelling. A body
+  # that will not inflate is judged on its raw bytes, which are equally deterministic.
+  it "judges gzip responses on their decoded bytes, and corrupt ones on their raw bytes" do
+    cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 1,
+      retries: 0, confidence_floor: 0.4)
+    words = %w[admin nope1 nope2 nope3 nope4 nope5 nope6 nope7 nope8]
+    miss = "<html><body><h1>Not Found</h1><p>#{"the page you asked for is not here " * 20}</p></body></html>"
+    {false, true}.each do |corrupt|
+      salt = 0
+      findings, _ = run_discover("http://t/", words, cfg) do |t|
+        salt += 9
+        t == "/admin" ? gzipped(200, "ADMIN CONTROL PANEL", salt, corrupt) : gzipped(404, miss, salt, corrupt)
+      end
+      findings.select(&.source.bruteforced?).map(&.url).should eq(["http://t/admin"])
+    end
   end
 
   it "hard-caps total sends at max_requests" do
@@ -484,6 +598,7 @@ describe Gori::Discover::Engine do
       # Every candidate but the one that got through, and each counted ONCE — the refusal
       # returns before the retry loop.
       engine.scope_refused.should eq(words.size - 1)
+      d.stats.scope_refused.should eq(words.size - 1)
       # …and the reason the counter had to exist: nothing else in the report moves. Without it
       # this run is indistinguishable from a complete sweep of a target that held nothing.
       d.progress.errors.should eq(0)
@@ -861,6 +976,102 @@ describe Gori::Discover::Engine do
       end
       sent.should contain("/backup/admin")
     end
+
+    # The shell is served at the well-known paths too, so a link it declares can be seen FIRST
+    # inside a well-known document, where it is a guess graded against the soft-404 baseline
+    # and calibrated out. The seed page declaring the same link must still get it recorded.
+    # The seed page is made slow (it yields before answering) so the well-known copies always
+    # land first.
+    it "keeps a declared link first seen inside a calibrated-out well-known document" do
+      [false, true].each do |bruteforce|
+        cfg = D::Config.new(spider: true, bruteforce: bruteforce, max_depth: 3, concurrency: 4,
+          retries: 0, calibrate_probes: 3)
+        shell = %(<!doctype html><html><body><div id=root></div><a href="/about">About</a></body></html>)
+        findings, _ = run_discover("http://t/", [] of String, cfg) do |t|
+          60.times { Fiber.yield } if t == "/"
+          # Robots and sitemap links are ordinary crawl links; only a `.well-known/` document's
+          # are guesses, so those are the copies that must arrive first.
+          next notfound if t.in?("/robots.txt", "/sitemap.xml", "/sitemap_index.xml")
+          html(shell)
+        end
+        {bruteforce, findings.map(&.url).includes?("http://t/about")}.should eq({bruteforce, true})
+      end
+    end
+
+    # The same overlap, one directory deeper. The link is first a literal inside a well-known
+    # document, so it is a guess and its directory is not swept; the seed then DECLARES it.
+    # That second sighting is the only thing that may seed a sweep — the profile 404s, so
+    # confirming the fetch cannot — and it owes the run every ancestor down to the seed, the
+    # same chain a link declared on first sight gets. The profile is fetched twice only when
+    # the guess really did land first.
+    it "sweeps ancestor directories of a declared link first met as a guess" do
+      cfg = D::Config.new(spider: true, bruteforce: true, max_depth: 3, concurrency: 4,
+        retries: 0, calibrate_probes: 2)
+      sent = [] of String
+      run_discover("http://t/", %w[admin], cfg) do |t|
+        sent << t
+        60.times { Fiber.yield } if t == "/"
+        case t
+        when "/"
+          html(%(<a href="/app/users/5/profile">p</a>))
+        when "/.well-known/openid-configuration"
+          make(200, %({"profile":"/app/users/5/profile"}), "application/json")
+        else
+          notfound
+        end
+      end
+      sent.count("/app/users/5/profile").should eq(2)
+      %w[/app/admin /app/users/admin /app/users/5/admin].each { |probe| sent.should contain(probe) }
+    end
+
+    # A SPA catch-all answers every path with its shell, so a script literal's 200 proves
+    # nothing: it is a guess, graded against the origin's soft-404 baseline like a well-known
+    # path, and only a literal that passes earns its directory a sweep.
+    it "grades a script literal on a catch-all origin against the soft-404 baseline" do
+      cfg = D::Config.new(spider: true, bruteforce: true, max_depth: 3, concurrency: 2,
+        retries: 0, calibrate_probes: 3)
+      shell = %(<!doctype html><html><head><script src="/static/app.js"></script></head><body><div id=root></div></body></html>)
+      bundle = %(fetch("/api/users");const R={i18n:"/i18n/en.json",old:"/old/route/gone"};)
+      sent = [] of String
+      findings, _ = run_discover("http://t/", [] of String, cfg) do |t|
+        sent << t
+        case t
+        when "/static/app.js" then make(200, bundle, "application/javascript")
+        when "/api/users"     then make(200, %([{"id":1,"name":"a"}]), "application/json")
+        else                       html(shell)
+        end
+      end
+      urls = findings.map(&.url)
+      urls.should contain("http://t/api/users")
+      urls.should_not contain("http://t/i18n/en.json")
+      urls.should_not contain("http://t/old/route/gone")
+      sent.count(&.starts_with?("/old/route/")).should eq(1)
+      sent.count(&.starts_with?("/i18n/")).should eq(1)
+    end
+
+    # The same catch-all, except the shell QUOTES the path it was asked for. Calibration then
+    # records an echoing baseline and compares the excised page; an inferred literal graded on
+    # the uncut body carries the path's own tokens and clears that baseline. The real endpoint
+    # still has to come through — its body is not the shell.
+    it "excises an echoed path before grading an inferred script literal" do
+      cfg = D::Config.new(spider: true, bruteforce: true, max_depth: 3, concurrency: 2,
+        retries: 0, calibrate_probes: 3)
+      bundle = %(fetch("/api/users");const R={old:"/vendor/legacy/catalog/messages"};)
+      sent = [] of String
+      findings, _ = run_discover("http://t/", [] of String, cfg) do |t|
+        sent << t
+        case t
+        when "/static/app.js" then make(200, bundle, "application/javascript")
+        when "/api/users"     then make(200, %([{"id":1,"name":"ada"}]), "application/json")
+        else
+          html(%(<!doctype html><html><body><h1>Missing #{t}</h1><script src="/static/app.js"></script></body></html>))
+        end
+      end
+      urls = findings.map(&.url)
+      urls.should contain("http://t/api/users")
+      urls.should_not contain("http://t/vendor/legacy/catalog/messages")
+      sent.count(&.starts_with?("/vendor/legacy/catalog/")).should eq(1)
+    end
   end
 
   # The other half of `text_like?`: with `crawl_assets` on, a crawl follows `<img src>` like any
@@ -894,11 +1105,53 @@ describe Gori::Discover::Engine do
         retries: 0, confidence_floor: 0.4)
       words = (1..80).map { |i| "w#{i}" }
       findings, stats = run_discover("http://t/", words, cfg, &limiter_route(6))
-      limited = findings.select { |f| f.status == 429 }
+      limited = findings.select { |f| f.status == 503 }
       # The FIRST member of a uniform run is indistinguishable from a real finding at the
       # moment it arrives, so one gets through by design; every later one is held and then
       # dropped. Before the guard this was the whole rest of the wordlist, at confidence 1.0.
       limited.size.should be <= 1
+      stats.drift_suppressed.should be > 0
+    end
+
+    # At concurrency the limiter trips while misses sent BEFORE it are still in flight. They come
+    # back after the first limited answers, and a miss used to break the run and release
+    # everything it held. The slow misses here are deterministic: each yields to the scheduler
+    # before answering, so the limited answers sent after them overtake them.
+    it "is not broken by misses sent before the run began" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 10,
+        retries: 0, max_depth: 0)
+      words = (1..80).map { |i| "w#{i}" }
+      sent = 0
+      route = ->(_t : String) do
+        sent += 1
+        n = sent
+        if n <= 20
+          40.times { Fiber.yield } if n > 10
+          notfound
+        else
+          make(503, "<html>Service Unavailable. Slow down.</html>")
+        end
+      end
+      findings, stats = run_discover("http://t/", words, cfg, &route)
+      findings.count { |f| f.status == 503 }.should be <= 1
+      stats.drift_suppressed.should be > 0
+    end
+
+    # A block page carrying a per-request incident id moves a short page's fingerprint past
+    # `simhash_distance` on every answer, so no two of them looked alike — but they keep one
+    # status and one length.
+    it "recognises a block page whose incident id changes on every answer" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 1,
+        retries: 0, max_depth: 0)
+      words = (1..80).map { |i| "w#{i}" }
+      sent = 0
+      findings, stats = run_discover("http://t/", words, cfg) do |_|
+        sent += 1
+        next notfound if sent <= 6
+        id = String.build { |io| 10.times { |k| io << "qwrtypsdgh"[(sent * 7 + k * 3) % 10] } }
+        html("<h1>Request blocked</h1><p>Incident #{id}</p>")
+      end
+      findings.size.should be <= 1
       stats.drift_suppressed.should be > 0
     end
 
@@ -979,6 +1232,134 @@ describe Gori::Discover::Engine do
       # These exist only as the echo of their own request.
       urls.should_not contain("http://t/api/v2/orders")
       urls.should_not contain("http://t/swagger/v1/swagger.json")
+    end
+
+    # An echo makes the page's LENGTH a function of the word: quoted twice in a short page,
+    # every word 9 or more characters shorter than the 16-character bogus name left the length
+    # band, and its echoed token was novel content, so both conjuncts held.
+    it "ignores the echo whatever the word's length" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 2,
+        retries: 0, max_depth: 0)
+      admin = "<nav><a href=\"/admin\">admin</a></nav><h1>Admin console</h1> users roles audit billing"
+      words = %w[admin api cfg manage console swagger/v1/swagger.json an-unusually-long-wordlist-entry-name]
+      findings, _ = run_discover("http://t/", words, cfg) do |t|
+        t == "/admin" ? html(admin) : html("<h1>Oops</h1><p>No page at #{t}</p><p>Search for #{t} instead?</p>")
+      end
+      findings.map(&.url).should eq(["http://t/admin"])
+      findings.first.length.should eq(admin.bytesize)
+    end
+
+    it "grades a well-known path on an echoing origin by what is left of it" do
+      cfg = D::Config.new(spider: true, bruteforce: false, calibrate_probes: 3, concurrency: 2,
+        retries: 0, max_depth: 0)
+      findings, _ = run_discover("http://t/", [] of String, cfg) do |t|
+        html("<h1>Oops</h1><p>No page at #{t}</p><p>Search for #{t} instead?</p>")
+      end
+      findings.select { |f| well_known_source?(f) }.should be_empty
+    end
+  end
+
+  # A 200 soft-404 whose bogus probes disagree. Two shapes: a per-request token in a fixed
+  # shell (length still separates a real page), and a block of varying length (neither length
+  # nor content separates anything, so the directory is uncalibratable).
+  describe "a 200 soft-404 that differs between misses" do
+    # Whether three bogus shells land within `simhash_distance` of each other is luck, so this
+    # runs forty seeded origins rather than one.
+    it "finds the real page behind a shell carrying a per-request token" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 2,
+        retries: 0, max_depth: 0)
+      words = (1..40).map { |i| "page#{i}" } + %w[admin]
+      alnum = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+      (1..40).each do |seed|
+        rng = Random.new(seed)
+        findings, _ = run_discover("http://t/", words, cfg) do |t|
+          next html("<h1>Admin console</h1> users roles audit billing reports export") if t == "/admin"
+          token = String.build { |io| 64.times { io << alnum[rng.rand(62)] } }
+          html(%(<meta name=csrf-token content=#{token}><div id=app>Loading</div><script src=/static/app.js></script>))
+        end
+        {seed, findings.map(&.url)}.should eq({seed, ["http://t/admin"]})
+      end
+    end
+
+    it "reports nothing from a directory whose misses vary in length and content" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 2,
+        retries: 0, max_depth: 0)
+      words = (1..60).map { |i| "page#{i}" }
+      (1..40).each do |seed|
+        rng = Random.new(seed)
+        findings, _ = run_discover("http://t/", words, cfg) do |_|
+          extra = (0...rng.rand(13)).map { "Related article #{rng.hex(3)} about #{rng.hex(2)}g" }.join(" ")
+          html("<h1>Not found</h1><p>Sorry nothing here. #{extra}</p>")
+        end
+        {seed, findings.size}.should eq({seed, 0})
+      end
+    end
+  end
+
+  # The plain baseline is measured with `<hex>` names only, so a dotfile, a `word.ext` or an
+  # `api/x` candidate that the origin routes differently diverges in STATUS from it and reads
+  # as a hit. Each such shape is measured on its first hit and the hit re-judged against it.
+  describe "a directory whose URL shapes answer differently" do
+    it "does not report every dotfile on an origin that denies them all" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 4,
+        retries: 0, max_depth: 0)
+      findings, _ = run_discover("http://t/", %w[admin .env .htaccess .git/config .git/HEAD], cfg) do |t|
+        if t == "/admin"
+          html("<h1>the real admin panel</h1>")
+        elsif t.split('/').any?(&.starts_with?('.'))
+          make(403, "<h1>403 Forbidden</h1>")
+        else
+          notfound
+        end
+      end
+      findings.map(&.url).should eq(["http://t/admin"])
+    end
+
+    it "measures each shape once, whether its hits arrive together or one by one" do
+      [1, 20].each do |conc|
+        cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: conc,
+          retries: 0, max_depth: 0)
+        sent = [] of String
+        dots = (1..30).map { |i| ".secret#{i}" }
+        run_discover("http://t/", dots, cfg) do |t|
+          sent << t
+          t.starts_with?("/.") ? make(403, "<h1>403 Forbidden</h1>") : notfound
+        end
+        sent.count(&.matches?(%r{\A/\.[0-9a-f]{16}\z})).should eq(2)
+      end
+    end
+
+    it "keeps a real page when --extensions adds a 200-everything handler" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 2,
+        retries: 0, max_depth: 0, extensions: ["php"])
+      shop = "<h1>Shop</h1>" + "welcome browse categories featured deals newsletter " * 40
+      findings, _ = run_discover("http://t/", %w[admin info], cfg) do |t|
+        case t
+        when "/admin"    then html("<h1>the real admin panel</h1> users roles audit settings")
+        when "/info.php" then html("<h1>phpinfo</h1> PHP Version 8.2 System Linux Server API FPM")
+        else                  t.ends_with?(".php") ? html(shop) : notfound
+        end
+      end
+      findings.map(&.url).sort!.should eq(["http://t/admin", "http://t/info.php"])
+    end
+
+    it "judges a multi-segment word against its own subtree" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 2,
+        retries: 0, max_depth: 0)
+      findings, _ = run_discover("http://t/", %w[api/v1 api/admin], cfg) do |t|
+        t.starts_with?("/api/") ? make(404, %({"error":"not found"}), "application/json") : html("<div id=root></div>")
+      end
+      findings.should be_empty
+    end
+
+    it "grades a well-known path against its own shape" do
+      cfg = D::Config.new(spider: true, bruteforce: false, calibrate_probes: 3, concurrency: 2,
+        retries: 0, max_depth: 0)
+      findings, _ = run_discover("http://t/", [] of String, cfg) do |t|
+        last = t.split('/').last
+        last.includes?('.') || t == "/" ? notfound : make(301, "", location: "#{t}/")
+      end
+      findings.select { |f| well_known_source?(f) }.should be_empty
     end
   end
 
@@ -1517,6 +1898,98 @@ describe Gori::Discover::Engine do
     end
   end
 
+  # A 429 (or a 503 naming `Retry-After`) is the origin talking about the CLIENT, not the
+  # path: retried after the wait it asks for, run-wide, and never scored as an answer.
+  describe "a rate-limited answer" do
+    it "waits and re-sends instead of scoring it, so the words it hit are not lost" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 2,
+        retries: 3, max_depth: 0, retry_pause: 1.millisecond)
+      sent = 0
+      backend = RouteBackend.new(->(t : String) do
+        sent += 1
+        if 8 <= sent <= 10
+          make_h(429, "Too Many Requests", [{"Retry-After", "0"}])
+        else
+          t == "/admin" || t == "/backup" ? html("<h1>real #{t}</h1>") : notfound
+        end
+      end)
+      engine = D::Engine.new("http://t/", %w[a b c admin d e backup f], backend, cfg)
+      findings = [] of D::Finding
+      errors = -1_i64
+      engine.run do |ev|
+        findings << ev.finding if ev.is_a?(D::FindingEvent)
+        errors = ev.progress.errors if ev.is_a?(D::DoneEvent)
+      end
+      findings.map(&.url).sort!.should eq(["http://t/admin", "http://t/backup"])
+      errors.should eq(0)
+    end
+
+    it "counts an answer still limited after the last retry as an error, never a finding" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 2,
+        retries: 1, max_depth: 0, retry_pause: 1.millisecond)
+      sent = 0
+      backend = RouteBackend.new(->(_t : String) do
+        sent += 1
+        sent <= 3 ? notfound : make(429, "Too Many Requests")
+      end)
+      engine = D::Engine.new("http://t/", %w[a b c], backend, cfg)
+      findings = [] of D::Finding
+      errors = 0_i64
+      engine.run do |ev|
+        findings << ev.finding if ev.is_a?(D::FindingEvent)
+        errors = ev.progress.errors if ev.is_a?(D::DoneEvent)
+      end
+      findings.should be_empty
+      errors.should eq(3)
+      engine.first_error.to_s.should contain("429")
+    end
+
+    it "ends a long Retry-After wait when the run is stopped" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 2,
+        retries: 3, max_depth: 0)
+      limited = Channel(Nil).new(1)
+      backend = RouteBackend.new(->(_t : String) do
+        select
+        when limited.send(nil)
+        else
+        end
+        make_h(429, "Too Many Requests", [{"Retry-After", "30"}])
+      end)
+      engine = D::Engine.new("http://t/", %w[a b c], backend, cfg)
+      spawn do
+        limited.receive
+        engine.stop
+      end
+      t0 = Time.instant
+      engine.run { }
+      (Time.instant - t0).should be < 3.seconds
+    end
+
+    # A re-calibration that got NO answer (every bogus probe limited) describes nothing: adopted,
+    # its empty status set made every later probe a miss, so the directory went silent for good.
+    it "does not adopt a re-calibration that got no answer, and measures again" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 1,
+        retries: 0, max_depth: 0, confidence_floor: 0.4)
+      words = (1..30).map { |i| "w#{i}" } + %w[real]
+      mode = :normal
+      sent = 0
+      recal_limited = 0
+      findings, _ = run_discover("http://t/", words, cfg) do |t|
+        sent += 1
+        mode = :blocked if mode == :normal && sent > 6
+        bogus = t.matches?(%r{\A/[0-9a-f]{16}\z})
+        if mode == :blocked && bogus
+          recal_limited += 1
+          mode = :recovered if recal_limited == 3
+          next make(429, "Too Many Requests")
+        end
+        next html("<h1>Request blocked</h1>") if mode == :blocked
+        t == "/real" ? html("<h1>the real page</h1>") : notfound
+      end
+      findings.map(&.url).should contain("http://t/real")
+    end
+  end
+
   describe "the error count" do
     it "does not count the max-requests cap as an error on the crawl path" do
       # handle_probe already excluded CAP_ERROR; handle_crawl excluded nothing. With
@@ -1612,6 +2085,28 @@ describe Gori::Discover::Engine do
 
     # One probe was in flight when stop was requested; the remaining seven must not go out.
     bogus.should eq(1)
+  end
+
+  # A directory's bogus probes go out together, so its sweep waits one round trip for the
+  # baseline rather than K — and through the worker pool, so never above `concurrency`.
+  {3, 2}.each do |conc|
+    it "sends a directory's calibration probes in parallel, never above concurrency #{conc}" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: conc,
+        retries: 0)
+      inflight = 0
+      peak = 0
+      backend = RouteBackend.new(->(t : String) do
+        if t.matches?(/\A\/[0-9a-f]{16}\z/)
+          inflight += 1
+          peak = {peak, inflight}.max
+          sleep 5.milliseconds
+          inflight -= 1
+        end
+        notfound
+      end)
+      D::Engine.new("http://t/", [] of String, backend, cfg, D::OpenScope.new).run { }
+      peak.should eq(conc)
+    end
   end
 
   # Stop is terminal. A pause (or resume) pressed after ^X but before the orchestrator saw the
@@ -1958,5 +2453,40 @@ describe "Gori::Discover::Engine project budget under --max-requests" do
     words = (1..50).map { |i| "path#{i}" }
     terminal_of(D::Engine.new("http://t/", words, RouteBackend.new(->(_t : String) { notfound }), cfg, scope))
     (scope.asked - scope.refunded).should eq(5)
+  end
+end
+
+describe "Discover::Engine — the seed's own answer" do
+  it "reports the seed's status, and a sentence when it was not 2xx" do
+    {404 => "no page to start from", 500 => "no page to start from",
+     401 => "needs a session header", 403 => "needs a session header"}.each do |status, says|
+      cfg = D::Config.new(spider: true, bruteforce: false, concurrency: 1, retries: 0)
+      backend = RouteBackend.new(->(t : String) { t == "/app/" ? make(status, "x") : notfound })
+      done = nil.as(D::DoneEvent?)
+      D::Engine.new("http://t/app/", [] of String, backend, cfg).run { |ev| done = ev if ev.is_a?(D::DoneEvent) }
+      stats = done.not_nil!.stats
+      stats.seed_status.should eq(status)
+      stats.seed_note.not_nil!.should contain(says)
+    end
+  end
+
+  it "names where a redirecting seed went, and says nothing about a 200 seed" do
+    cfg = D::Config.new(spider: true, bruteforce: false, concurrency: 1, retries: 0)
+    backend = RouteBackend.new(->(t : String) do
+      case t
+      when "/app/"  then make(302, "", location: "/login")
+      when "/login" then html("<html>login</html>")
+      else               notfound
+      end
+    end)
+    done = nil.as(D::DoneEvent?)
+    D::Engine.new("http://t/app/", [] of String, backend, cfg).run { |ev| done = ev if ev.is_a?(D::DoneEvent) }
+    done.not_nil!.stats.seed_note.not_nil!.should contain("302 → /login")
+
+    ok = RouteBackend.new(->(t : String) { t == "/" ? html("<html>hi</html>") : notfound })
+    done = nil
+    D::Engine.new("http://t/", [] of String, ok, cfg).run { |ev| done = ev if ev.is_a?(D::DoneEvent) }
+    done.not_nil!.stats.seed_status.should eq(200)
+    done.not_nil!.stats.seed_note.should be_nil
   end
 end

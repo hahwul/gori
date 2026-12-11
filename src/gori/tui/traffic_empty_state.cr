@@ -601,10 +601,9 @@ module Gori::Tui
       when :discover
         CardSpec.new("DISCOVER", "Crawl a target for endpoints nothing linked.",
           "target ──► crawl ──► endpoints",
-          # `^R` re-runs the SELECTED run, and this card is only drawn while there is none, so
-          # the second row names the other place the same menu row lives instead.
-          [ChordLine.new(menu_chip("sitemap.discover"), "\"Discover here\" on a Sitemap host"),
-           ChordLine.new(nil, "the same menu row, on a History flow")])
+          # Drawn only while no run is selected, which is when `^R` asks for a URL to type.
+          [ChordLine.new(" ^R ", "type a URL to crawl", "discover.run"),
+           ChordLine.new(menu_chip("sitemap.discover"), "\"Discover here\" on a host or flow")])
       when :comparer
         CardSpec.new("COMPARER", "Diff two flows side by side — req or res.",
           "A ──► diff ◄── B",

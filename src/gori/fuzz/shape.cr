@@ -214,6 +214,72 @@ module Gori
         list << bytes
       end
 
+      # `Matcher.count_metrics` over `body` with every needle occurrence counted as ONE
+      # non-space byte: {length, words, lines} of the response as it would read had it echoed a
+      # one-byte payload. `words`/`lines` are the caller's `count_metrics` of the same body, so
+      # only the occurrences are walked. Needles are tried where `mix_text` tries them (wherever
+      # a normalized unit can start, never inside a letter/digit token), so `--ac` and the shape
+      # key agree on what counts as an echo. Whole body, no unit cap: these are compared.
+      def self.masked_metrics(body : Bytes, needles : Array(Bytes), words : Int32,
+                              lines : Int32) : {Int64, Int32, Int32}
+        length = body.size.to_i64
+        limit = body.size
+        # Candidates by `memchr` on each needle's first byte (a payload's encoded forms mostly
+        # share one): a byte-at-a-time walk of a 175 KB page cost more than the rest of `build`.
+        firsts = needles.compact_map(&.first?).uniq!
+        nexts = firsts.map { |fb| body.index(fb) || limit }
+        prev_end = -1
+        # The word the byte after the last occurrence no longer starts (it follows the mask now),
+        # settled at the next occurrence unless that one begins right there and counts it itself.
+        pending = 0
+        i = 0
+        loop do
+          nexts.each_with_index { |n, j| nexts[j] = body.index(firsts[j], i) || limit if n < i }
+          break if (i = nexts.min? || limit) >= limit
+          unless len = echo_at(body, i, needles)
+            i += 1
+            next
+          end
+          stop = i + len
+          words -= pending unless i == prev_end
+          dw, nl = masked_counts(body, i, stop, i == prev_end)
+          words += dw
+          lines -= nl
+          pending = starts_word?(body, stop) ? 1 : 0
+          length -= len - 1
+          prev_end = stop
+          i = stop
+        end
+        {length, words - pending, lines}
+      end
+
+      # The needle occurrence at `i`, tried where `mix_text` tries one: where a unit can start.
+      private def self.echo_at(body : Bytes, i : Int32, needles : Array(Bytes)) : Int32?
+        cls = CLASS.to_unsafe
+        return nil unless i == 0 || cls[body.unsafe_fetch(i - 1)] < C_DIGIT || cls[body.unsafe_fetch(i)] < C_DIGIT
+        needle_at(body, i, body.size, needles)
+      end
+
+      # {word delta, newlines removed} when `body[i...stop]` becomes one non-space byte. The
+      # byte after it is `masked_metrics`' `pending`; `after_mask` is an occurrence that begins
+      # where the previous one ended, so what precedes it is a mask, not a space.
+      private def self.masked_counts(body : Bytes, i : Int32, stop : Int32, after_mask : Bool) : {Int32, Int32}
+        dw = 0
+        nl = 0
+        (i...stop).each do |k|
+          c = body.unsafe_fetch(k)
+          dw -= 1 if starts_word?(body, k)
+          nl += 1 if c == 0x0a_u8
+        end
+        dw += 1 unless after_mask || (i > 0 && !space?(body.unsafe_fetch(i - 1)))
+        {dw, nl}
+      end
+
+      # Whether the byte at `k` starts a word as `Matcher.count_metrics` counts them.
+      private def self.starts_word?(body : Bytes, k : Int32) : Bool
+        k < body.size && !space?(body.unsafe_fetch(k)) && (k == 0 || space?(body.unsafe_fetch(k - 1)))
+      end
+
       # The fingerprint of one response. `body` is the DECODED body `Matcher#build` holds;
       # `head` the raw response head (status line + headers), empty for a failed send.
       def self.compute(status : Int32?, grpc_status : Int32?, error : String?, incomplete : Bool,

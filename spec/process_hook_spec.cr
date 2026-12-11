@@ -17,8 +17,14 @@ end
 
 describe Gori::ProcessHook do
   describe ".parse_argv" do
+    it "preserves backslashes in unquoted Windows paths" do
+      input = %q(C:\tools\helper.exe \\server\share\file.txt .\arg)
+      Gori::ProcessHook.parse_argv(input, windows: true)
+        .should eq([%q(C:\tools\helper.exe), %q(\\server\share\file.txt), %q(.\arg)])
+    end
+
     it "splits on whitespace and honours quotes and backslash escapes" do
-      Gori::ProcessHook.parse_argv(%q{./tool --flag "a b" 'c d' e\ f})
+      Gori::ProcessHook.parse_argv(%q{./tool --flag "a b" 'c d' e\ f}, windows: false)
         .should eq ["./tool", "--flag", "a b", "c d", "e f"]
     end
 
@@ -46,7 +52,7 @@ describe Gori::ProcessHook do
     it "reports why a spec cannot be tokenized instead of guessing" do
       Gori::ProcessHook.parse_argv(%q{./tool "oops}).should eq "unterminated double quote"
       Gori::ProcessHook.parse_argv(%q{./tool 'oops}).should eq "unterminated single quote"
-      Gori::ProcessHook.parse_argv("./tool \\").should eq "trailing backslash"
+      Gori::ProcessHook.parse_argv("./tool \\", windows: false).should eq "trailing backslash"
       Gori::ProcessHook.parse_argv("   ").should eq "no command"
     end
 
