@@ -105,6 +105,17 @@ describe "Gori::Utf8.scrub" do
   end
 end
 
+describe "Gori::Utf8.text" do
+  it "caches the character count a fresh decode reports" do
+    ["", "plain ascii", "café", "한국어 텍스트", "mixed 🙂 and é and 가"].each do |sample|
+      text = Gori::Utf8.text(sample.to_slice)
+      text.should eq(sample)
+      text.size.should eq(String.new(sample.to_slice).size)
+      text.index("é").should eq(sample.index("é"))
+    end
+  end
+end
+
 describe "Gori::Utf8.join" do
   # `String#+` caches the sum of the operands' sizes, which overcounts when a trailing lead
   # byte fuses with a leading continuation byte. `join` must report the size a fresh String

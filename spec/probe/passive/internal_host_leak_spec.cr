@@ -2,10 +2,10 @@ require "../../spec_helper"
 
 # --- file-local harness (mirrors spec/probe_spec.cr's private with_store/capture_flow) ---
 
-private def capture_flow(store, resp_headers : String = "") : Gori::Store::FlowDetail
-  head = "GET / HTTP/1.1\r\nHost: acme.test\r\n\r\n"
+private def capture_flow(store, resp_headers : String = "", host : String = "acme.test") : Gori::Store::FlowDetail
+  head = "GET / HTTP/1.1\r\nHost: #{host}\r\n\r\n"
   req = Gori::Store::CapturedRequest.new(
-    created_at: 1_000_i64, scheme: "https", host: "acme.test", port: 443,
+    created_at: 1_000_i64, scheme: "https", host: host, port: 443,
     method: "GET", target: "/", http_version: "HTTP/1.1", head: head.to_slice, body: nil,
     source: Gori::FlowSource::Kind::Proxy)
   id = store.insert_flow(req)
@@ -16,8 +16,8 @@ private def capture_flow(store, resp_headers : String = "") : Gori::Store::FlowD
   store.get_flow(id).not_nil!
 end
 
-private def leaks(store, resp_headers : String) : Array(Gori::Probe::Detection)
-  Gori::Probe::Passive.analyze(capture_flow(store, resp_headers)).select { |d| d.code == "internal_host_leak" }
+private def leaks(store, resp_headers : String, host : String = "acme.test") : Array(Gori::Probe::Detection)
+  Gori::Probe::Passive.analyze(capture_flow(store, resp_headers, host)).select { |d| d.code == "internal_host_leak" }
 end
 
 describe Gori::Probe::Passive::InternalHostLeak do
@@ -28,6 +28,20 @@ describe Gori::Probe::Passive::InternalHostLeak do
       found[0].severity.should eq(Gori::Store::Severity::Low)
       found[0].category.should eq(Gori::Probe::Category::INFOLEAK)
       found[0].evidence.should eq("X-Backend-Server: 10.2.0.7")
+    end
+  end
+
+  # Testing an intranet app at `portal.acme.corp`: its own redirects and its cookie scope name the
+  # host the operator is already browsing, which discloses nothing. A sibling still does.
+  it "does not report the flow's own host or a parent domain of it" do
+    with_store do |store|
+      own = "Location: https://portal.acme.corp/sso/login\r\nSet-Cookie: sid=x; Domain=acme.corp; Secure\r\n"
+      leaks(store, own, host: "portal.acme.corp").should be_empty
+      leaks(store, "Location: http://10.20.0.15/login\r\n", host: "10.20.0.15").should be_empty
+      leaks(store, "X-Backend: app-03.acme.corp\r\n", host: "portal.acme.corp")[0].evidence
+        .should eq("X-Backend: app-03.acme.corp")
+      leaks(store, "Location: https://portal.acme.corp/go?to=https://db01.acme.corp/\r\n", host: "portal.acme.corp")[0]
+        .evidence.should eq("Location: db01.acme.corp")
     end
   end
 

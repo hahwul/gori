@@ -155,25 +155,7 @@ module Gori
           return unless texty?(content_type)
           text = ctx.body_text
           return if text.nil? || text.empty?
-          # Private-IP scan skips script/style payloads, where dotted version strings dominate
-          # and produce the bulk of the false positives. A 4-part software/assembly version
-          # (e.g. "File version 10.0.1.2", {"version":"10.0.0.0"}) also collides with 10.0.0.0/8,
-          # so skip a candidate immediately preceded by a version-context word and report the
-          # first genuine (non-version) private IP instead.
-          if !scripty?(content_type)
-            text.scan(BodyLeaks.private_ip) do |m|
-              # Only the few bytes BEFORE the match decide version-context; slice a bounded window
-              # off the match's BYTE index rather than m.pre_match (which allocates the whole
-              # prefix — over a body full of version-shaped candidates that is O(n²) transient
-              # memory) or `m.begin` (a char index, which re-walks a non-ASCII body per candidate).
-              # `Utf8.text` repairs a window cut mid-character.
-              start = m.byte_begin(0)
-              from = {start - 24, 0}.max
-              next if version_context?(Utf8.text(text.to_slice[from, start - from]))
-              acc << leak(ctx, "private_ip_leak", "Private IP address disclosed", Store::Severity::Low, m[0])
-              break
-            end
-          end
+          check_private_ip(ctx, acc, text) unless scripty?(content_type)
           # Report EVERY distinct error-signature / secret TYPE present, not just the
           # first: a body leaking both a Java exception and a Go panic (or an AWS key
           # AND a GitHub token) previously surfaced only the earliest array entry, so
@@ -197,6 +179,30 @@ module Gori
           # see check_html_sinks. It is nil only when the body is empty, which `text` above has
           # already ruled out for this branch, so the fallback is belt-and-braces.
           check_html_sinks(ctx, acc, ctx.client_body_text || text) if ctx.html?
+        end
+
+        private def check_private_ip(ctx : Context, acc : Array(Detection), text : String) : Nil
+          # Private-IP scan skips script/style payloads, where dotted version strings dominate
+          # and produce the bulk of the false positives. A 4-part software/assembly version
+          # (e.g. "File version 10.0.1.2", {"version":"10.0.0.0"}) also collides with 10.0.0.0/8,
+          # so skip a candidate immediately preceded by a version-context word and report the
+          # first genuine (non-version) private IP instead.
+          # The flow's own address is not a disclosure: an intranet app served from
+          # `https://10.20.0.15` links its own pages by that address.
+          own = ctx.host.downcase
+          text.scan(BodyLeaks.private_ip) do |m|
+            next if m[0] == own
+            # Only the few bytes BEFORE the match decide version-context; slice a bounded window
+            # off the match's BYTE index rather than m.pre_match (which allocates the whole
+            # prefix — over a body full of version-shaped candidates that is O(n²) transient
+            # memory) or `m.begin` (a char index, which re-walks a non-ASCII body per candidate).
+            # `Utf8.text` repairs a window cut mid-character.
+            start = m.byte_begin(0)
+            from = {start - 24, 0}.max
+            next if version_context?(Utf8.text(text.to_slice[from, start - from]))
+            acc << leak(ctx, "private_ip_leak", "Private IP address disclosed", Store::Severity::Low, m[0])
+            break
+          end
         end
 
         # HTML-only client-side sink checks: mixed content (active/passive), insecure form

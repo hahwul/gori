@@ -65,6 +65,10 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `bare_lf_response` | Bare-LF response head | `headers` | 응답 헤드의 줄 끝이 CRLF가 아닌 단독 LF인 경우를 표시합니다. 파서마다 메시지 프레이밍을 다르게 읽을 수 있습니다(응답 desync / splitting의 전제 조건). |
 | `oauth` | Weak OAuth/OIDC authorization request | `headers` | RFC 9700 기준으로 implicit grant, PKCE plain 메서드, PKCE 누락, CSRF 보호 없음(PKCE·state·nonce 모두 없음)인 OAuth 2.0 / OIDC 인가 요청을 표시합니다. |
 | `llm_prompt_injection` | Prompt injection aimed at an LLM agent | `client` | LLM을 겨냥한 지시문(ignore previous instructions, NOTE TO SYSTEM 같은 덮어쓰기 문구, gori 액션 도구를 호출하라는 명령, 사용자에게 숨기라고 지시하는 MCP 도구 설명)을 담은 응답 본문을 표시합니다. 탐지만 합니다. 본문은 바꾸지 않습니다. |
+| `jsonp` | JSONP data exposure | `cors` | 쿠키가 실린 요청에 대한 JSONP 응답을 표시합니다. 어떤 사이트든 이 응답을 스크립트로 불러와 데이터를 읽을 수 있습니다. |
+| `cloud_bucket_listing` | Public cloud bucket listing | `infoleak` | 익명 요청에 객체 목록을 내주는 S3, GCS, Azure Blob 버킷을 표시합니다. |
+| `password_hash_exposed` | Password hash in response | `infoleak` | JSON 값으로 반환된 bcrypt, argon2, crypt(3), PBKDF2, scrypt 비밀번호 해시를 표시합니다. |
+| `graphql_suggestions` | GraphQL field suggestions | `infoleak` | 유효한 필드·인자·타입 이름을 제안하는("Did you mean …") GraphQL 오류를 표시합니다. introspection을 꺼도 이 제안으로 스키마를 복원할 수 있습니다. |
 
 ## 액티브 룰 {#active}
 
@@ -91,7 +95,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `open_redirect` | Open redirect | `active` | 1 |  | 리다이렉트 파라미터를 외부 호스트로 바꾸고, Location이 그 호스트를 따라가면 표시합니다. |
 | `host_header_injection` | Host header injection | `active` | 1 |  | 합성한 X-Forwarded-Host를 보내고, 그 값이 절대 URL의 authority로 반사되면 표시합니다. |
 | `crlf_injection` | CRLF header injection | `active` | 1 |  | 요청 파라미터(쿼리/폼/JSON)에 인코딩된 CRLF와 헤더를 주입하고, 응답 헤더로 반사되면 표시합니다. |
-| `path_normalization_bypass` | Access-control bypass (path normalization) | `active` | 6-7 |  | 거부된(401/403) 경로를 정규화 트릭으로 다시 요청하고, 2xx로 우회되면 표시합니다. |
+| `path_normalization_bypass` | Access-control bypass (path normalization) | `active` | 7-8 |  | 거부된(401/403) 경로를 정규화 트릭으로 다시 요청하고, 존재하지 않는 경로가 받는 페이지와 다른 2xx로 우회되면 표시합니다. |
 | `url_rewrite_bypass` | Access-control bypass (URL-rewrite headers) | `active` | 3 |  | 401/403/404로 응답한 경로를 X-Original-URL/X-Rewrite-URL에 담아 /를 요청하고, 2xx로 제공되면 표시합니다. |
 | `ssti` | Server-side template injection | `active` | 2 |  | 템플릿 산술 폴리글롯을 주입하고, 값이 평가되는 파라미터를 표시합니다. |
 | `nextjs_action_no_auth` | Next.js server action missing authorization | `active` | 1 | unsafe 필요 | Next.js 서버 액션(Next-Action)을 세션 쿠키/Authorization을 뺀 채 재전송하고, 여전히 2xx로 성공하면 표시합니다. |
@@ -103,6 +107,10 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `ratelimit_bypass` | Rate-limit bypass (spoofed client IP) | `active` | 2 |  | 레이트리밋에 걸린(429) 요청을 위조한 클라이언트 IP 헤더와 함께 재전송하고, 처리되면 표시합니다. |
 | `forbidden_method_bypass` | Access-control bypass (HTTP method) | `active` | 2-5 |  | 거부된(401/403) 리소스를 메서드 대소문자 변형으로, unsafe에서는 대체 메서드와 메서드 오버라이드 헤더로도 다시 요청해 2xx로 우회되면 표시합니다. |
 | `insecure_http_methods` | Insecure HTTP methods | `active` | 2 |  | OPTIONS와 TRACE를 보내 Cross-Site Tracing(TRACE)과 Allow 헤더에 광고된 위험한 메서드를 표시합니다. |
+| `jwt_signature_not_verified` | JWT signature not verified | `active` | 5 |  | JWT로 인증한 요청을 서명을 훼손한 토큰과 alg:none 토큰으로 재전송합니다. 변조한 토큰이 원래 토큰과 똑같이 처리되고, 토큰을 뺀 control은 거부되면 표시합니다. |
+| `nosql_operator_injection` | NoSQL operator injection | `active` | 4-8 |  | 쿼리, 폼, JSON 파라미터마다 같음 / 같지 않음 연산자 쌍(`name[$eq]` / `name[$ne]`)으로 바꿔 보냅니다. 같음 쪽은 baseline과 같고 같지 않음 쪽은 다르면 표시합니다. |
+| `exposed_files_active` | Exposed configuration files (active) | `infoleak` | 8 |  | 오리진마다 한 번, 자격 증명 없이 `.git/config`, `.env`, `.DS_Store`, `server-status`, `actuator/env`, `.htpasswd`, `phpinfo.php`를 요청합니다. 각 파일은 고유 서명으로 확인하고, 무작위 경로 control과 비교합니다. `exposed_config`로 기록됩니다. |
+| `log4shell_oast` | Log4Shell JNDI lookup (out-of-band) | `active` | 1 | OAST 필요 | 오리진마다 한 번, OAST 호스트를 가린 JNDI lookup을 User-Agent, Referer, X-Api-Version에 넣습니다. 서버가 그 호스트를 조회하면 발견으로 올립니다. |
 
 ## 커스텀 룰 {#custom}
 

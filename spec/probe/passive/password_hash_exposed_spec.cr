@@ -1,0 +1,93 @@
+require "../../spec_helper"
+require "../../support/probe_harness"
+
+# Synthetic values with each family's exact shape; none is the hash of anything.
+PWHASH_BCRYPT = "$2y$10$" + "Ab3/Cd4.Ef5Gh6Ij7Kl8Mn" + "O" * 31
+PWHASH_SHA512 = "$6$rounds=5000$saltsalt$" + "x/y." * 21 + "zz"
+PWHASH_ARGON2 = "$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQxMjM$RdescudvJCsgt3ub+b+dWRWJTmaaJObG"
+PWHASH_DJANGO = "pbkdf2_sha256$600000$Q2xhc3NpY1NhbHQ$" + "a" * 43 + "="
+
+private def pw_json(store, body : String, *, ct = "application/json", status = 200,
+                    method = "GET", req_body : String? = nil)
+  probe_analyze(store, resp_head: "HTTP/1.1 #{status} OK\r\nContent-Type: #{ct}\r\n\r\n",
+    content_type: ct, body: body, status: status, method: method, req_body: req_body,
+    target: "/api/users/7")
+end
+
+describe Gori::Probe::Passive::PasswordHashExposed do
+  it "flags a bcrypt hash serialized as a user field, naming family and key only" do
+    with_store do |store|
+      body = %({"id":7,"email":"a@b.test","password_hash":"#{PWHASH_BCRYPT}"})
+      det = pw_json(store, body).find { |d| d.code == "password_hash_exposed" }.should_not be_nil
+      det.evidence.should eq(%(bcrypt in "password_hash"))
+      det.evidence.not_nil!.should_not contain("$2y$")
+    end
+  end
+
+  it "reads through PHP's escaped slashes" do
+    with_store do |store|
+      body = %({"user":{"password":"#{PWHASH_BCRYPT.gsub("/", "\\/")}"}})
+      probe_codes_of(pw_json(store, body)).should contain("password_hash_exposed")
+    end
+  end
+
+  it "recognises SHA-512 crypt, argon2 and Django PBKDF2" do
+    with_store do |store|
+      {PWHASH_SHA512 => "SHA-512 crypt", PWHASH_ARGON2 => "argon2", PWHASH_DJANGO => "PBKDF2"}.each do |hash, family|
+        pw_json(store, %({"pw": "#{hash}"})).find { |d| d.code == "password_hash_exposed" }
+          .try(&.evidence).should eq(%(#{family} in "pw"))
+      end
+    end
+  end
+
+  it "stays silent on a tutorial page showing an example hash" do
+    with_store do |store|
+      html = %(<p>A bcrypt hash looks like <code>#{PWHASH_BCRYPT}</code></p><input value="#{PWHASH_BCRYPT}">)
+      probe_codes_of(pw_json(store, html, ct: "text/html")).should_not contain("password_hash_exposed")
+    end
+  end
+
+  it "stays silent when the hash is quoted inside a longer string" do
+    with_store do |store|
+      body = %({"title":"bcrypt","body":"Example: #{PWHASH_BCRYPT} is a cost-10 hash"})
+      probe_codes_of(pw_json(store, body)).should_not contain("password_hash_exposed")
+    end
+  end
+
+  it "stays silent on a value with a hash prefix but the wrong length" do
+    with_store do |store|
+      body = %({"password_hash":"#{PWHASH_BCRYPT[0, 50]}","note":"$6$abc$def"})
+      probe_codes_of(pw_json(store, body)).should_not contain("password_hash_exposed")
+    end
+  end
+
+  it "stays silent when the response echoes a hash the request body carried" do
+    with_store do |store|
+      sent = %({"password_hash":"#{PWHASH_BCRYPT}"})
+      probe_codes_of(pw_json(store, sent, method: "PUT", req_body: sent)).should_not contain("password_hash_exposed")
+      # The same echo when PHP escapes the slash on the way out, and when a form posted it.
+      php = %({"password_hash":"#{PWHASH_BCRYPT.gsub("/", "\\/")}"})
+      probe_codes_of(pw_json(store, php, method: "PUT", req_body: sent)).should_not contain("password_hash_exposed")
+      form = "password_hash=#{URI.encode_www_form(PWHASH_BCRYPT)}"
+      probe_codes_of(pw_json(store, sent, method: "POST", req_body: form)).should_not contain("password_hash_exposed")
+    end
+  end
+
+  it "names a non-ASCII key, and never calls a long-keyed value an array element" do
+    with_store do |store|
+      det = pw_json(store, %({"비밀번호":"#{PWHASH_BCRYPT}"})).find { |d| d.code == "password_hash_exposed" }.should_not be_nil
+      det.evidence.should eq(%(bcrypt in "비밀번호"))
+      long = pw_json(store, %({"#{"k" * 120}":"#{PWHASH_BCRYPT}"})).find { |d| d.code == "password_hash_exposed" }.should_not be_nil
+      long.evidence.should eq("bcrypt in a JSON value")
+      arr = pw_json(store, %(["#{PWHASH_BCRYPT}"])).find { |d| d.code == "password_hash_exposed" }.should_not be_nil
+      arr.evidence.should eq("bcrypt in a JSON array")
+    end
+  end
+
+  it "stays silent on an .htpasswd served as text (exposed_config owns it)" do
+    with_store do |store|
+      probe_codes_of(pw_json(store, "admin:#{PWHASH_BCRYPT}\n", ct: "text/plain"))
+        .should_not contain("password_hash_exposed")
+    end
+  end
+end

@@ -91,8 +91,43 @@ module Gori
         # location gates ONLY: Content-Type for form/json, `opts.aggressive` for headers/cookies,
         # and Inject's forbidden/hop-by-hop filter for headers. The method gate and the param cap
         # are the rule's to apply, on both the dedup_key and plan paths.
+        #
+        # The returned Surface is shared by every caller that asks about the same flow, so its
+        # `slots` are read-only. Six insertion-point rules (and their plans) enumerate each flow
+        # in turn, and every one parsed a JSON body again: 8 × 51 µs of the 423 µs the active
+        # gate cost a 27 KiB JSON POST (bench/probe_passive_bench --active). So the last flow's
+        # answer is kept, per location set. The key is the IDENTITY of the bytes `enumerate`
+        # reads, held so their address cannot be reused while they are the key, and safe because
+        # captured bytes are never written in place (P7). A content compare would walk a
+        # multi-megabyte upload once per rule. Nothing below yields, so a fiber switch cannot
+        # interleave a fill.
         def self.enumerate(detail : Store::FlowDetail, opts : Options,
                            locations : Array(Miner::Location)) : Surface?
+          head = detail.request_head
+          body = detail.request_body
+          unless same_bytes?(head, @@memo_head) && same_bytes?(body, @@memo_body) &&
+                 opts.aggressive == @@memo_aggressive
+            @@memo_head = head
+            @@memo_body = body
+            @@memo_aggressive = opts.aggressive
+            @@memo.clear
+          end
+          return @@memo[locations] if @@memo.has_key?(locations)
+          @@memo[locations] = enumerate_uncached(detail, opts, locations)
+        end
+
+        @@memo_head : Bytes? = nil
+        @@memo_body : Bytes? = nil
+        @@memo_aggressive = false
+        @@memo = {} of Array(Miner::Location) => Surface?
+
+        private def self.same_bytes?(a : Bytes?, b : Bytes?) : Bool
+          return a.nil? && b.nil? if a.nil? || b.nil?
+          a.to_unsafe == b.to_unsafe && a.size == b.size
+        end
+
+        private def self.enumerate_uncached(detail : Store::FlowDetail, opts : Options,
+                                            locations : Array(Miner::Location)) : Surface?
           method, target, malformed = Proxy::Codec::Http1.parse_request_line(detail.request_head)
           return nil if malformed
           method_up = method.upcase

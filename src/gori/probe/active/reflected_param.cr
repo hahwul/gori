@@ -1,6 +1,7 @@
 require "uri"
 require "json"
 require "./types"
+require "../../ascii_bytes"
 require "./insertion_points"
 require "../../miner/types"
 require "../../fuzz/engine"
@@ -34,8 +35,8 @@ module Gori
       #   * none survived       — the value was escaped, stripped, or encoded. Still worth knowing
       #                           as a reflection point, so it is reported at Info rather than
       #                           dropped, but it is not an XSS finding.
-      # A partial survival is read in order, so `"'<>` reports `"'` — an escaped `<` stops
-      # the run exactly where the server's filter did.
+      # A partial survival is read in order, so `"'&lt;&gt;` reports `"'`. An escaped character
+      # is stepped over and never counted, so `\"'<>` reports `'<>`; any other byte ends the run.
       class ReflectedParam < Rule
         # Appended to every canary. Sent URL-encoded (query/form) or JSON-escaped (body), so the
         # server decodes real characters; what comes back tells us what its output layer did with
@@ -142,7 +143,7 @@ module Gori
             # page text, raw inside a script block or a header) is only as safe as its weakest
             # sink, so grading on whichever context preserved the most characters is the correct
             # reading, not merely the first one found.
-            best = [survived(head, p.canary), survived(body, p.canary)].compact.max_by?(&.size)
+            best = [survived(head, p.canary), survived(body, p.canary)].compact.max_by? { |s| rank(s) }
             found << {p, best} if best
           end
           found
@@ -158,21 +159,74 @@ module Gori
         # random canary are few, but a hostile origin can echo it thousands of times, so offsets
         # are BYTES: a char-offset `index` walks from the start of a non-ASCII body on every hit.
         # MARKER is ASCII, so its n-th byte is its n-th char.
+        #
+        # A marker character the output layer ESCAPED is stepped over rather than ending the read:
+        # `json_encode` into a `<script>` block returns `canary\"'<>`, and PHP's `addslashes`
+        # returns `canary\"\'<>`. Both escaped the quotes and left `<` raw, which is a live
+        # `</script>` or tag breakout, yet the plain prefix read stopped at the backslash and
+        # graded it Info. Only a recognised escape of the EXPECTED character is skipped, never an
+        # arbitrary byte, so the page's own markup after the reflection cannot be read as ours.
         private def survived(hay : String, canary : String) : String?
           from = 0
           best = nil.as(String?)
           bytes = hay.to_slice
           while i = hay.byte_index(canary, from)
             tail = i + canary.bytesize
-            n = 0
-            while n < MARKER.bytesize && (b = bytes[tail + n]?) && b == MARKER.byte_at(n)
-              n += 1
-            end
-            best = MARKER[0, n] if best.nil? || n > best.size
-            break if n == MARKER.size # nothing can beat a full survival
+            raw = marker_read(bytes, tail)
+            best = raw if best.nil? || rank(raw) > rank(best)
+            break if raw.size == MARKER.size # nothing can beat a full survival
             from = tail
           end
           best
+        end
+
+        # How dangerous a survival string is: its tier first, then how much of the marker came
+        # back. With escapes stepped over a survival is a subsequence, not a prefix, so its length
+        # alone no longer orders sinks (`"'>` is longer than `<>` and far safer).
+        private def rank(survived : String) : {Int32, Int32}
+          {tier_of(survived), survived.size}
+        end
+
+        # Encoded spellings of each MARKER character, matched case-insensitively (ASCII only).
+        ESCAPES = {
+          '"'  => {"\\\"", "&quot;", "&#34;", "&#x22;", "%22", "\\u0022", "\\x22"},
+          '\'' => {"\\'", "&#39;", "&#x27;", "&apos;", "%27", "\\u0027", "\\x27"},
+          '<'  => {"&lt;", "&#60;", "&#x3c;", "%3c", "\\u003c", "\\x3c"},
+          '>'  => {"&gt;", "&#62;", "&#x3e;", "%3e", "\\u003e", "\\x3e"},
+        }
+
+        # The MARKER characters reflected after `at`. Only trusted when EVERY marker position is
+        # accounted for — each one raw or a recognised escape — in which case the raw ones are the
+        # survival (an escaped position is a filtered character, dropped). When the walk breaks
+        # before all four, a trailing raw byte it did read may be the page's own markup rather than
+        # ours (`CANARY&quot;&#39;</p>` would otherwise read the `<` of `</p>` as a reflected tag),
+        # so only the leading RAW prefix is kept — the strict reading `survived` used before #review.
+        private def marker_read(bytes : Bytes, at : Int32) : String
+          io = String::Builder.new
+          pos = at
+          consumed = 0
+          MARKER.each_char do |c|
+            if bytes[pos]? == c.ord
+              io << c
+              pos += 1
+            elsif esc = ESCAPES[c].find { |e| AsciiBytes.starts_with_ci?(bytes[pos, {e.bytesize, bytes.size - pos}.min], e.to_slice) }
+              pos += esc.bytesize
+            else
+              break
+            end
+            consumed += 1
+          end
+          consumed == MARKER.size ? io.to_s : raw_prefix(bytes, at)
+        end
+
+        # The leading run of MARKER characters following `at` verbatim, with no escape stepping.
+        private def raw_prefix(bytes : Bytes, at : Int32) : String
+          String.build do |io|
+            MARKER.each_char_with_index do |c, i|
+              break unless bytes[at + i]? == c.ord
+              io << c
+            end
+          end
         end
       end
     end

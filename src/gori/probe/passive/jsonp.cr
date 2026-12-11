@@ -1,0 +1,96 @@
+require "uri"
+require "../../raw_json"
+require "./rule"
+
+module Gori
+  module Probe
+    module Passive
+      # A JSONP endpoint answering a cookie-bearing request (category "cors"). JSONP wraps JSON
+      # in a call to a function the REQUEST names, so any page can load it with
+      # `<script src=…?callback=steal>` and read the data. The browser attaches the user's cookies
+      # to that script load, which is the whole exposure: a cross-origin read with no CORS check.
+      #
+      # Three signals, all required:
+      #   * a GET with a known callback parameter and a `Cookie` header. `Authorization` does not count: a `<script>` tag never sends it, so
+      #     a Bearer-authenticated JSONP response is not readable by another origin.
+      #   * a JavaScript response whose body is exactly that call: `cb(…)`, optionally behind the
+      #     `/**/` prefix and the `typeof cb === 'function' &&` guard Express and Rails emit. The
+      #     callee must equal the parameter value, so a reflected `alert(1)//` never matches.
+      #   * the argument parses as a non-empty JSON object or array that is not an error envelope.
+      #
+      # Refused look-alikes: an ordinary script that happens to share the parameter name, a JSON
+      # body served as application/json (the browser will not run it as a script), a public widget
+      # loaded without cookies, an error payload (`cb({"error":…})`), and a truncated body whose
+      # closing `)` was not captured.
+      class Jsonp < Rule
+        def info : RuleInfo
+          RuleInfo.new("jsonp", "JSONP data exposure",
+            "Flags a JSONP response to a cookie-bearing request: any site can load it as a script and read the data.",
+            Category::CORS)
+        end
+
+        CALLBACK_PARAMS = Set{"callback", "cb", "jsonp", "jsonpcallback", "jsoncallback",
+                              "jsonp_callback", "json_callback", "_callback"}
+
+        # Anchored at the start of the body, so a body that is not a JSONP call fails at once.
+        class_getter call_head : Regex do
+          Utf8.tolerant(/\A\s*(?:\/\*\*\/\s*)?(?:typeof\s+([\w$.]{1,256})\s*===?\s*(['"])function\2\s*&&\s*)?([\w$.]{1,256})\s*\(/)
+        end
+
+        def check(ctx : Context, acc : Array(Detection)) : Nil
+          return unless (resp = ctx.response) && resp.status == 200 && ctx.js?
+          params = credentialed_callbacks(ctx)
+          return if params.empty?
+          # The CLIENT_BODY_CAP text, the cap `body_capped?` measures for a JS flow, so a payload
+          # past 64 KiB is still read to its closing `)`.
+          return if ctx.body_capped?
+          return unless (text = ctx.client_body_text) && (m = Jsonp.call_head.match(text))
+          # The parameter the body calls, not the first one with a callback-ish name: `cb` is
+          # also a common cache-buster and can precede the real `callback`.
+          return unless param = params.find { |(_, v)| v == m[3] }
+          name, value = param
+          return unless m[1]?.nil? || m[1] == value
+          return unless data_payload?(text.byte_slice(m.byte_end(0)))
+          acc << Detection.new("jsonp_credentialed", Category::CORS, ctx.host, ctx.url,
+            "JSONP response readable by any origin", Store::Severity::Low,
+            "#{name} parameter, Cookie sent", ctx.fid)
+        end
+
+        NO_CALLBACKS = [] of {String, String}
+
+        # Every callback-named parameter of a cookie-bearing GET, as {name, value}.
+        private def credentialed_callbacks(ctx : Context) : Array({String, String})
+          return NO_CALLBACKS unless ctx.req.method == "GET"
+          target = ctx.req.target
+          return NO_CALLBACKS unless qi = target.byte_index('?')
+          return NO_CALLBACKS unless ctx.req.headers.get?("Cookie").try(&.presence)
+          found = NO_CALLBACKS
+          URI::Params.parse(target.byte_slice(qi + 1).gsub(';', "%3B")) do |name, value|
+            next unless CALLBACK_PARAMS.includes?(name.downcase)
+            found = [] of {String, String} if found.same?(NO_CALLBACKS)
+            found << {name, value}
+          end
+          found
+        end
+
+        # The text after `cb(`: everything up to the closing `)` must be a JSON object or array
+        # with content. A trailing `;` and whitespace are allowed after the call.
+        private def data_payload?(rest : String) : Bool
+          tail = rest.rstrip
+          tail = tail.rchop(';').rstrip
+          return false unless tail.ends_with?(')')
+          inner = tail.rchop(')').strip
+          return false unless inner.starts_with?('{') || inner.starts_with?('[')
+          json = RawJson.parse(inner)
+          if h = json.as_h?
+            !h.empty? && !h.has_key?("error") && !h.has_key?("errors")
+          else
+            !json.as_a.empty?
+          end
+        rescue JSON::ParseException
+          false
+        end
+      end
+    end
+  end
+end

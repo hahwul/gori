@@ -138,8 +138,8 @@ describe Gori::Probe::Active::SsrfOast do
       Gori::Probe::Active.analyze(detail, outbound: Gori::Outbound.waived(nil, Gori::Outbound::Reason::Operator), overrides: nil,
         backend: backend, opts: Gori::Probe::Active::Options.new(oob: FakeMinter.new),
         on_oob: ->(rid : String, c : Gori::Probe::OutOfBand::Candidate) { collector.call(rid, c); nil })
-      collector.seen.size.should eq(1)
-      collector.seen.first[0].should eq("ssrf_oast")
+      # log4shell_oast plants its once-per-origin lookup on the same GET.
+      collector.seen.map(&.[0]).should eq(["ssrf_oast", "log4shell_oast"])
     end
   end
 end

@@ -1,3 +1,5 @@
+require "html"
+require "socket"
 require "./rule"
 require "../../ascii_bytes"
 
@@ -40,7 +42,9 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless resp = ctx.response
-          if ctx.scheme == "https"
+          # RFC 6797 §8.1: a UA never notes an IP-literal host as a Known HSTS Host, so on
+          # `https://10.0.0.5` the header can do nothing and its absence is no finding.
+          if ctx.scheme == "https" && !Socket::IPAddress.valid?(ctx.host.lchop('[').rchop(']'))
             hsts = resp.headers.get_all("Strict-Transport-Security").first? # RFC 6797 §8.1: UA honours the FIRST STS header
             # Parse max-age ONCE and branch on the Int64? — the disabled/short/evidence path used
             # to call hsts_max_age up to three times for the same value, and each call scrubs,
@@ -166,6 +170,7 @@ module Gori
           # A field can carry several comma-separated policies. The browser enforces each one
           # independently, just as it does when an intermediary leaves them as separate fields.
           csps = h.get_all("Content-Security-Policy")
+          csps = meta_csps(ctx) if csps.empty?
           if first_csp = csps.first?
             weak_script, base_uri, resource_sources, framed_ok = assess_csp(csps)
             acc << hdr(ctx, "weak_csp", "Weak Content-Security-Policy", Store::Severity::Low, first_csp[0, 80]) if weak_script
@@ -200,12 +205,10 @@ module Gori
           # Only DENY / SAMEORIGIN actually restrict framing; the obsolete ALLOW-FROM (and any
           # other value) is ignored by modern browsers, so a present-but-ineffective XFO is no
           # protection — flag it too, not just a missing header (validate the value like XCTO).
-          xfo = h.get?("X-Frame-Options").try(&.downcase.strip)
-          xfo_ok = xfo == "deny" || xfo == "sameorigin"
-          if !xfo_ok && !framed_ok
+          if !xfo_protective?(h) && !framed_ok
             acc << hdr(ctx, "missing_x_frame_options", "Missing or ineffective X-Frame-Options", Store::Severity::Low)
           end
-          if h.get?("X-Content-Type-Options").try(&.downcase.strip) != "nosniff"
+          unless SecurityHeaders.nosniff?(h)
             acc << hdr(ctx, "missing_x_content_type_options", "Missing X-Content-Type-Options: nosniff", Store::Severity::Low)
           end
           # Of the three Cross-Origin-* isolation headers, only COOP is worth a standalone
@@ -220,6 +223,57 @@ module Gori
           acc << hdr(ctx, "missing_coop", "Missing Cross-Origin-Opener-Policy", Store::Severity::Info) if h.get?("Cross-Origin-Opener-Policy").nil?
           check_referrer_policy(ctx, h, acc)
           check_permissions_policy(ctx, h, acc)
+        end
+
+        # HTML's X-Frame-Options processing reads every field as one comma list and folds it into
+        # a set of lowercased values. A server or proxy that adds the header twice sends
+        # `SAMEORIGIN, SAMEORIGIN`, a set of one, which still restricts framing. A set of several
+        # blocks every frame when any member is `deny`, `sameorigin` or `allowall`, and allows
+        # all framing otherwise. One value must be `deny` or `sameorigin`.
+        private def xfo_protective?(h) : Bool
+          values = Set(String).new
+          h.get_all("X-Frame-Options").each do |field|
+            field.split(',') { |v| values << v.strip.downcase }
+          end
+          return values.any? { |v| {"deny", "sameorigin", "allowall"}.includes?(v) } if values.size > 1
+          values.includes?("deny") || values.includes?("sameorigin")
+        end
+
+        # Fetch's "determine nosniff" takes the FIRST member of the combined field list, so a
+        # doubled `nosniff, nosniff` (or a second field after a first `nosniff`) still disables
+        # sniffing. Shared with MimeConfusion, which asks whether the browser will sniff at all.
+        def self.nosniff?(h : Proxy::Codec::HeaderList) : Bool
+          first = h.get_all("X-Content-Type-Options").first? || return false
+          first.split(',', 2).first.strip.compare("nosniff", case_insensitive: true) == 0
+        end
+
+        # A `<meta http-equiv="Content-Security-Policy">` in the document head is enforced like the
+        # header, which is how a static site on a host that sets no headers ships its policy.
+        # CSP3 §3.3 ignores `frame-ancestors`, `report-uri` and `sandbox` in a meta policy, so they
+        # are dropped before the policy is judged: it never substitutes for X-Frame-Options.
+        # Asked only when no CSP header exists, so a page with the header pays nothing extra; a
+        # page without either pays one literal-anchored scan of its body text.
+        class_getter meta_csp_tag : Regex { Utf8.tolerant(/<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy["'\s\/>][^>]*>?/i) }
+        class_getter meta_content : Regex { /(?<![-\w])content\s*=\s*(?:"([^"]*)"|'([^']*)')/i }
+        class_getter body_open : Regex { Utf8.tolerant(/<body[\s>]/i) }
+        META_IGNORED = {"frame-ancestors", "report-uri", "sandbox"}
+
+        private def meta_csps(ctx : Context) : Array(String)
+          policies = [] of String
+          text = ctx.body_text || return policies
+          body_at = nil.as(Int32?)
+          text.scan(SecurityHeaders.meta_csp_tag) do |tag|
+            # Located only once a tag matched, so a page without a meta policy pays one scan.
+            body_at ||= SecurityHeaders.body_open.match(text).try(&.byte_begin(0)) || text.bytesize
+            next if tag.byte_begin(0) > body_at
+            content = SecurityHeaders.meta_content.match(tag[0]).try { |c| c[1]? || c[2]? } || next
+            kept = HTML.unescape(content).split(';').reject do |directive|
+              META_IGNORED.includes?(directive.strip.split(/[ \t]/, 2).first.downcase)
+            end
+            policy = kept.join(';')
+            policies << policy unless policy.strip.empty?
+          end
+          policies
         end
 
         private def check_referrer_policy(ctx : Context, h, acc : Array(Detection)) : Nil

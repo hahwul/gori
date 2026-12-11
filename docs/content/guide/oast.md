@@ -138,7 +138,7 @@ gori run oast release 7                        # deregister it; its callbacks st
 
 `resume` keeps the registration on exit (Ctrl-C only stops polling) and persists every callback it catches into the project, so the OAST tab shows the same hits. `listen --save` behaves the same way from its first poll. `release` tears down either.
 
-A saved session is also what arms the blind active checks. `ssrf_oast`, `xxe_oast`, `cmd_injection_oast` and `rfi_oast` plant a payload and wait for the target to call home, so they mint against a stored session. With none they plan and send nothing, and `gori run probe --active` (and MCP `probe_scan`, under `out_of_band`) reports it, so an empty result does not read as "no blind vulnerability".
+A saved session is also what arms the blind active checks. `ssrf_oast`, `xxe_oast`, `cmd_injection_oast`, `rfi_oast` and `log4shell_oast` plant a payload and wait for the target to call home, so they mint against a stored session. With none they plan and send nothing, and `gori run probe --active` (and MCP `probe_scan`, under `out_of_band`) reports it, so an empty result does not read as "no blind vulnerability".
 
 The saved providers (the **Providers** sub-tab's rows) are manageable headless too, with `gori run oast providers add|update|enable|disable|delete|list`, and both `listen` and `resume` take `--interval SEC` (default 5) for the poll cadence.
 

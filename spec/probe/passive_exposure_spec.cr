@@ -156,6 +156,18 @@ describe Gori::Probe::Passive::SerializedObject do
     end
   end
 
+  # A shopping-cart cookie holding `serialize(["sku1","sku2"])`: the app unserializes it on every
+  # request, so a client can swap an `O:` element in. The array shape was invisible to the rule.
+  it "flags a PHP serialized array in a percent-encoded cookie (Medium)" do
+    with_store do |store|
+      cart = "a%3A2%3A%7Bi%3A0%3Bs%3A4%3A%22sku1%22%3Bi%3A1%3Bs%3A4%3A%22sku2%22%3B%7D"
+      dets = probe_analyze(store, resp_head: html, req_headers: "Cookie: cart=#{cart}; theme=a:dark\r\n")
+      hits = dets.select(&.code.==("serialized_object"))
+      hits.map(&.evidence).should eq(["PHP serialized array in cookie 'cart'"])
+      hits.first.severity.should eq(Gori::Store::Severity::Medium)
+    end
+  end
+
   it "does not flag ordinary base64 or path values that merely resemble a marker" do
     with_store do |store|
       # A lowercase /web path (not the /wE ViewState marker) and an unrelated base64 token.

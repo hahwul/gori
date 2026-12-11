@@ -52,6 +52,18 @@ describe Gori::Probe::Passive do
     end
   end
 
+  it "does not report the flow's own private address, but still a different one" do
+    with_store do |store|
+      head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+      page = %(<html><head><link rel="stylesheet" href="https://10.20.0.15/static/app.css"></head>) +
+             %(<body><a href="https://10.20.0.15/logout">Log out</a></body></html>)
+      probe_codes_of(probe_analyze(store, resp_head: head, host: "10.20.0.15", body: page))
+        .should_not contain("private_ip_leak")
+      leak = probe_analyze(store, resp_head: head, host: "10.20.0.15", body: page + "<!-- db: 10.20.0.99 -->")
+      leak.find!(&.code.==("private_ip_leak")).evidence.should eq("10.20.0.99")
+    end
+  end
+
   # The version-context window is cut by BYTE offset: a char offset re-walked a non-ASCII body
   # from its start per candidate.
   it "reads private-IP version context by byte window, in linear time, on a non-ASCII body" do
@@ -590,6 +602,20 @@ describe "Gori::Probe::Passive (secret in URL)" do
     end
   end
 
+  # An SPA that builds `?token=${token}` before login sends the literal `undefined`; a failed
+  # OAuth callback sends `?access_token=&error=access_denied`. Neither carries a credential.
+  it "does not flag a named secret parameter whose value is empty or a placeholder" do
+    with_store do |store|
+      ["/api/me?token=undefined", "/ws?jwt=null&v=2", "/cb?access_token=&error=access_denied",
+       "/feature?secret=false"].each do |target|
+        found = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: target, content_type: nil)
+        probe_codes_of(found).should_not contain("secret_in_url")
+      end
+      real = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: "/api/me?token=undefined1x9", content_type: nil)
+      probe_codes_of(real).should contain("secret_in_url")
+    end
+  end
+
   it "rates signed-URL params Low and ignores benign code/key params" do
     with_store do |store|
       sig = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: "/dl?sig=xyz", content_type: nil)
@@ -774,6 +800,29 @@ describe "Gori::Probe::Passive (new patterns)" do
           resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
           content_type: "application/json", body: %({"me":1}),
           req_headers: "Cookie:  \r\n")).should_not contain("cacheable_json")
+      end
+    end
+
+    # A store-locator API fetched by the site's own marketing page: the browser attaches the Google
+    # Analytics and consent cookies, but nothing in the request identifies a user.
+    it "does not treat analytics and consent cookies alone as authentication" do
+      with_store do |store|
+        head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+        tracking = "Cookie: _ga=GA1.1.1234567890.1700000000; _gid=GA1.1.987654321.1700000000; " \
+                   "_ga_ABC123XYZ=GS1.1.1700000000.1.0.1700000000.0.0.0; OptanonConsent=isGpcEnabled=0\r\n"
+        probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/json",
+          body: %({"stores":[]}), req_headers: tracking)).should_not contain("cacheable_json")
+        # The same request carrying a session cookie, in any Cookie line, is one user's.
+        probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/json",
+          body: %({"stores":[]}), req_headers: "#{tracking}Cookie: sid=abc\r\n")).should contain("cacheable_json")
+        # An app cookie after the tracking crumbs on ONE line counts too; a differently-cased or
+        # Mixpanel tracking name does not.
+        mixed = "Cookie: _ga=GA1.1.1; _hjSession_1=x ; sid=abc\r\n"
+        probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/json",
+          body: %({"stores":[]}), req_headers: mixed)).should contain("cacheable_json")
+        cased = "Cookie: _GA=GA1.1.1; mp_0123abcd_mixpanel=%7B%7D; __utmz=1.2.3; =orphan\r\n"
+        probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/json",
+          body: %({"stores":[]}), req_headers: cased)).should_not contain("cacheable_json")
       end
     end
 

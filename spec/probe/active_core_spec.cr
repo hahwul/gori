@@ -519,6 +519,49 @@ describe "Gori::Probe::Active (safety + coverage)" do
       d3 = Gori::Probe::Active::PRIMARY.detections(plan, res.call(html_head, escaped), detail).first
       d3.severity.should eq(Gori::Store::Severity::Info)
       d3.title.should contain("escaped or filtered")
+
+      # Quotes escaped, then the page's OWN `</p>` follows. The `<` is markup, not our marker:
+      # the stepped read stops at the unmatched `>` and keeps nothing, so this is Info, not a
+      # false "tag injection". A survival is trusted only when all four marker positions resolve.
+      own_markup = "<p>#{canary}&quot;&#39;</p>"
+      d4 = Gori::Probe::Active::PRIMARY.detections(plan, res.call(html_head, own_markup), detail).first
+      d4.severity.should eq(Gori::Store::Severity::Info)
+    end
+  end
+
+  # `json_encode` into an inline script escapes the double quote and nothing else, so `</script>`
+  # still breaks out; `addslashes` escapes both quotes and leaves `<` raw. Reading the marker as a
+  # strict prefix stopped at the backslash and graded both as "escaped".
+  it "reads past an escaped quote to the raw `<` behind it" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi", content_type: nil)
+      plan = Gori::Probe::Active::PRIMARY.plan(detail).not_nil!
+      canary = plan.params.first.canary
+      html_head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+      {
+        %(<script>var search = "#{canary}\\"'<>";</script>),
+        %(<p>You searched for #{canary}\\"\\'<></p>),
+      }.each do |body|
+        d = Gori::Probe::Active::PRIMARY.detections(plan,
+          Gori::Repeater::Result.new(html_head.to_slice, body.to_slice, nil, 1_i64), detail).first
+        d.severity.should eq(Gori::Store::Severity::Medium)
+        d.title.should contain("tag injection")
+      end
+    end
+  end
+
+  # With escapes stepped over, a survival is a subsequence of the marker, so a longer one is not
+  # always the weaker sink: `"'>` (an escaped `<`) outnumbers `<>` (raw tags behind escaped quotes).
+  it "grades the raw `<` sink above a longer quote-only survival elsewhere in the page" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi", content_type: nil)
+      plan = Gori::Probe::Active::PRIMARY.plan(detail).not_nil!
+      canary = plan.params.first.canary
+      body = %(<input value="#{canary}"'&lt;>"><p>#{canary}\\"\\'<></p>)
+      d = Gori::Probe::Active::PRIMARY.detections(plan,
+        Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_slice,
+          body.to_slice, nil, 1_i64), detail).first
+      d.severity.should eq(Gori::Store::Severity::Medium)
     end
   end
 
@@ -607,10 +650,10 @@ describe "Gori::Probe::Active (manual run estimate)" do
     by_id["sqli_time_based"].should eq(6..10)
     # The bypass family each carry a control leg, so none of them is a single request:
     # forbidden_bypass probe+control, url_rewrite_bypass probe+control+control2,
-    # path_normalization_bypass 5-6 variants + the canonical-path control.
+    # path_normalization_bypass 5-6 variants + the canonical-path and soft-404 controls.
     by_id["forbidden_bypass"].should eq(2..2)
     by_id["url_rewrite_bypass"].should eq(3..3)
-    by_id["path_normalization_bypass"].should eq(6..7)
+    by_id["path_normalization_bypass"].should eq(7..8)
     # The off-by-default request-smuggling detector. The widest-span estimate: an h2 flow is the
     # floor (2 baselines + 2 downgrade variants × 2 timing probes = 6); an h1 aggressive flow is the
     # ceiling (2 baselines + 5 variants × 2 timing probes + 1 Expect control + a 4-member CL.TE/CL.0 differential = 17).
@@ -633,11 +676,12 @@ describe "Gori::Probe::Active (manual run estimate)" do
       est = a.active_estimate(detail)
       # reflected_param, cors_reflection, backslash_powered all apply — plus crlf_injection, ssti,
       # sqli_error_based and sqli_boolean_based, which reuse the same reflectable-query-param gate;
-      # insecure_http_methods applies to any flow (it sends its own OPTIONS/TRACE, deduped per host).
+      # nosql_operator_injection reuses it too. insecure_http_methods and exposed_files_active apply
+      # to any GET (their own OPTIONS/TRACE and file fetches, deduped per host / per origin).
       # sqli_time_based also gates on the query param but is off-by-default, so the estimate omits it.
-      est.map(&.info.id).sort!.should eq(["backslash_powered", "cors_reflection", "crlf_injection", "insecure_http_methods", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti"])
-      # reflected_param (1) + cors_reflection (1) + backslash_powered (≤8) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) = 28
-      est.sum(&.requests.end).should eq(28)
+      est.map(&.info.id).sort!.should eq(["backslash_powered", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti"])
+      # reflected_param (1) + cors_reflection (1) + backslash_powered (≤8) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) + nosql_operator_injection (≤8) + exposed_files_active (8) = 44
+      est.sum(&.requests.end).should eq(44)
     end
   end
 
@@ -651,9 +695,10 @@ describe "Gori::Probe::Active (manual run estimate)" do
         Channel(Gori::Store::FlowEvent).new(1), Gori::Probe::Mode::Passive, true)
       # RULES order (cors_reflection disabled): reflected_param, backslash_powered, sqli_error_based,
       # sqli_boolean_based, then the other reflectable-query-param rules crlf_injection and ssti,
-      # then the host-level insecure_http_methods (last in the registry, applies to any flow).
-      # sqli_time_based sits in the registry between them but is off-by-default, so it is omitted.
-      a.active_estimate(detail).map(&.info.id).should eq(["reflected_param", "backslash_powered", "sqli_error_based", "sqli_boolean_based", "crlf_injection", "ssti", "insecure_http_methods"])
+      # then the host-level insecure_http_methods, nosql_operator_injection on the same param, and
+      # the per-origin exposed_files_active. sqli_time_based sits in the registry between them but
+      # is off-by-default, so it is omitted.
+      a.active_estimate(detail).map(&.info.id).should eq(["reflected_param", "backslash_powered", "sqli_error_based", "sqli_boolean_based", "crlf_injection", "ssti", "insecure_http_methods", "nosql_operator_injection", "exposed_files_active"])
     end
   end
 
@@ -668,10 +713,11 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # …but the allow_unsafe estimate (the run popup's opt-in) surfaces the reflectable-param check.
       unsafe_est = a.active_estimate(post, Gori::Probe::Active::Options.new(allow_unsafe: true))
       unsafe_est.map(&.info.id).should contain("reflected_param")
-      # GET with no params + no ACAO has nothing param-shaped to test, opt-in or not.
+      # GET with no params + no ACAO has nothing param-shaped to test, opt-in or not; only the
+      # origin-level file check joins the host-level one.
       bare = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/nothing")
-      a.active_estimate(bare).map(&.info.id).should eq(["insecure_http_methods"])
-      a.active_estimate(bare, Gori::Probe::Active::Options.new(allow_unsafe: true)).map(&.info.id).should eq(["insecure_http_methods"])
+      a.active_estimate(bare).map(&.info.id).should eq(["insecure_http_methods", "exposed_files_active"])
+      a.active_estimate(bare, Gori::Probe::Active::Options.new(allow_unsafe: true)).map(&.info.id).should eq(["insecure_http_methods", "exposed_files_active"])
     end
   end
 

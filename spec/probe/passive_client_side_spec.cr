@@ -420,6 +420,41 @@ describe "Gori::Probe::Passive::Secrets (provider shapes)" do
     end
   end
 
+  # A README, a config template or a docker-compose file served as text prints the SLOT for a
+  # password, in whatever case and templating syntax the project uses.
+  it "does not flag a templated or upper-case placeholder password" do
+    ["DATABASE_URL=postgresql://USER:PASSWORD@db-host:5432/app",
+     "mysql://app:<password>@mysql.internal:3306/shop",
+     "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/app",
+     "redis://default:{{redis_password}}@cache:6379",
+     "amqp://guest:$RABBIT_PASS@rabbit:5672",
+     "mongodb://admin:********@mongo:27017"].each do |s|
+      private_hit.call(s).should be_empty
+    end
+    private_hit.call("postgres://svc:Password2024!@db.internal.acme:5432/main")
+      .should contain("database URI with inline credentials")
+  end
+
+  # Slack's own docs and every bot tutorial show the token as `xoxb-your-bot-token`; an issued
+  # token always carries numeric id segments.
+  it "does not flag a Slack token placeholder that has no digits" do
+    ["SLACK_BOT_TOKEN=xoxb-your-bot-token",
+     "xoxp-xxxxxxxxxxxx-xxxxxxxxxxxx"].each do |s|
+      private_hit.call(s).should be_empty
+    end
+    private_hit.call("xoxb-" + "123456789012-1234567890123-" + "AbCdEfGhIjKlMnOpQrStUvWx")
+      .should contain("Slack token")
+  end
+
+  # The digit lookahead must stay bounded: an unbounded one is quadratic on a digit-less run and
+  # stalled the passive fiber for seconds. 200 K of `xoxb-` has no digit, so it matches nothing;
+  # the point of the example is that it RETURNS, in well under the old multi-second time.
+  it "does not stall on a digit-less xoxb- run" do
+    body = "xoxb-" * 40_000
+    elapsed = Time.measure { private_hit.call(body).should be_empty }
+    elapsed.should be < 500.milliseconds
+  end
+
   it "reaches the response body through BodyLeaks" do
     with_store do |store|
       body = %({"db":"postgres://svc:Hunter2Hunter2@db.internal.acme:5432/main"})

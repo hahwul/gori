@@ -148,6 +148,18 @@ describe Gori::AsciiBytes do
       end
     end
 
+    it "agrees with a fold-then-search reference on random bytes" do
+      alphabet = Bytes[0x40, 0x41, 0x5a, 0x5b, 0x60, 0x61, 0x7a, 0x7b, 0x22, 0x5f, 0xc1, 0xe1, 0x00, 0x71]
+      rng = Random.new(1942)
+      20_000.times do
+        hay = Bytes.new(rng.rand(0..100)) { alphabet[rng.rand(alphabet.size)] } # past one 32-byte block
+        needle = Bytes.new(rng.rand(0..3)) { alphabet[rng.rand(alphabet.size)] }
+        folded = hay.map { |b| Gori::AsciiBytes.downcase(b) }
+        expected = needle.empty? || (0..hay.size - needle.size).any? { |i| folded[i, needle.size] == needle }
+        Gori::AsciiBytes.contains_ci?(hay, needle).should eq(expected)
+      end
+    end
+
     describe "overlapping / near-miss scanning" do
       it "advances i past a partial match to find the true occurrence (hay 'aab', needle 'ab')" do
         contains?("aab", "ab").should be_true

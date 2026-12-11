@@ -1171,7 +1171,7 @@ A failed `listen` names the same stage. On `tls-verify`, fix this machine's trus
 | `--save` | Save the registration as a project OAST session (see `oast list`) |
 | `--json` | Emit each callback as a JSON line (same shape as MCP) |
 
-`--save` turns an ad-hoc listener into a project one. Every callback is written into the project (so the TUI OAST tab shows the same hits), the registration is kept on exit so `oast resume ID` can pick it up later, and the out-of-band probe rules (`ssrf_oast`, `xxe_oast`, `cmd_injection_oast`, `rfi_oast`) have a session to mint payloads against. Without one they plan nothing and `gori run probe --active` says so. It takes `--project` / `--db` like the session verbs. `oast release ID` tears it down.
+`--save` turns an ad-hoc listener into a project one. Every callback is written into the project (so the TUI OAST tab shows the same hits), the registration is kept on exit so `oast resume ID` can pick it up later, and the out-of-band probe rules (`ssrf_oast`, `xxe_oast`, `cmd_injection_oast`, `rfi_oast`, `log4shell_oast`) have a session to mint payloads against. Without one they plan nothing and `gori run probe --active` says so. It takes `--project` / `--db` like the session verbs. `oast release ID` tears it down.
 
 **`oast list` / `resume` / `release`**: the project's saved listening sessions, as opposed to the providers below. A provider is where you listen, and a session is one live registration on it. A registration outlives the process that minted it, so a payload planted yesterday can still be watched.
 

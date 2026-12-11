@@ -26,6 +26,10 @@ require "./active/rfi_oast"
 require "./active/ratelimit_bypass"
 require "./active/forbidden_method_bypass"
 require "./active/insecure_http_methods"
+require "./active/jwt_signature_not_verified"
+require "./active/nosql_operator_injection"
+require "./active/exposed_files"
+require "./active/log4shell_oast"
 require "../outbound"
 require "../scope"
 require "../fuzz/engine"
@@ -55,7 +59,9 @@ module Gori
                NextjsActionNoAuth.new, RequestSmuggling.new,
                SsrfOast.new, CmdInjectionOast.new, XxeOast.new, RfiOast.new,
                RateLimitBypass.new, ForbiddenMethodBypass.new,
-               InsecureHttpMethods.new] of Rule
+               InsecureHttpMethods.new, JwtSignatureNotVerified.new,
+               NosqlOperatorInjection.new, ExposedFiles.new,
+               Log4ShellOast.new] of Rule
 
       # The WHOLE probe request, marked as bytes the session-binding pass must copy through
       # untouched (`Fuzz::Backend#send`'s `verbatim`). Not a convenience — the provenance of

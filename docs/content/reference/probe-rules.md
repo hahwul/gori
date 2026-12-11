@@ -65,6 +65,10 @@ Passive rules read traffic you have already captured (History flows and Repeater
 | `bare_lf_response` | Bare-LF response head | `headers` | Flags a response head that ends lines with a bare LF instead of CRLF, where parsers can disagree on the message's framing (a response desync / splitting precondition). |
 | `oauth` | Weak OAuth/OIDC authorization request | `headers` | Flags an OAuth 2.0 / OIDC authorization request using the implicit grant, the PKCE plain method, no PKCE, or no CSRF protection (no PKCE, state or nonce), per RFC 9700. |
 | `llm_prompt_injection` | Prompt injection aimed at an LLM agent | `client` | Flags a response body carrying instructions aimed at an LLM: an override phrase (ignore previous instructions, NOTE TO SYSTEM), an imperative naming one of gori's action tools, or an MCP tool description that hides itself from the user. Detect only. The body is never altered. |
+| `jsonp` | JSONP data exposure | `cors` | Flags a JSONP response to a cookie-bearing request: any site can load it as a script and read the data. |
+| `cloud_bucket_listing` | Public cloud bucket listing | `infoleak` | Flags an S3, GCS or Azure Blob bucket that lists its objects to an anonymous request. |
+| `password_hash_exposed` | Password hash in response | `infoleak` | Flags a bcrypt, argon2, crypt(3), PBKDF2 or scrypt password hash returned as a JSON value. |
+| `graphql_suggestions` | GraphQL field suggestions | `infoleak` | Flags GraphQL errors that suggest valid field, argument or type names ("Did you mean …"), which recover the schema even with introspection disabled. |
 
 ## Active rules {#active}
 
@@ -91,7 +95,7 @@ Active rules send requests of their own. The automatic pipeline runs them only o
 | `open_redirect` | Open redirect | `active` | 1 |  | Replaces a redirect parameter with an external host and flags a Location that follows it. |
 | `host_header_injection` | Host header injection | `active` | 1 |  | Sends a synthetic X-Forwarded-Host and flags it reflected as an absolute-URL authority. |
 | `crlf_injection` | CRLF header injection | `active` | 1 |  | Injects an encoded CRLF + header in request parameters (query/form/JSON) and flags a reflected response header. |
-| `path_normalization_bypass` | Access-control bypass (path normalization) | `active` | 6-7 |  | Re-requests a denied (401/403) path through normalization tricks and flags a 2xx bypass. |
+| `path_normalization_bypass` | Access-control bypass (path normalization) | `active` | 7-8 |  | Re-requests a denied (401/403) path through normalization tricks and flags a 2xx bypass that differs from the page an unknown path gets. |
 | `url_rewrite_bypass` | Access-control bypass (URL-rewrite headers) | `active` | 3 |  | For a path that answered 401/403/404, requests / with X-Original-URL/X-Rewrite-URL naming it and flags a served 2xx. |
 | `ssti` | Server-side template injection | `active` | 2 |  | Injects a template arithmetic polyglot and flags a parameter whose value is evaluated. |
 | `nextjs_action_no_auth` | Next.js server action missing authorization | `active` | 1 | needs unsafe | Re-sends a Next.js server action (Next-Action) with the session cookie/Authorization stripped and flags a still-successful 2xx. |
@@ -103,6 +107,10 @@ Active rules send requests of their own. The automatic pipeline runs them only o
 | `ratelimit_bypass` | Rate-limit bypass (spoofed client IP) | `active` | 2 |  | Re-sends a rate-limited (429) request with spoofed client-IP headers and flags a served response. |
 | `forbidden_method_bypass` | Access-control bypass (HTTP method) | `active` | 2-5 |  | Re-requests a denied (401/403) resource with a method case variant (and, under unsafe, alternate methods and method-override headers), flagging a 2xx bypass. |
 | `insecure_http_methods` | Insecure HTTP methods | `active` | 2 |  | Sends OPTIONS and TRACE to flag Cross-Site Tracing (TRACE) and dangerous methods advertised in the Allow header. |
+| `jwt_signature_not_verified` | JWT signature not verified | `active` | 5 |  | Re-sends a JWT-authenticated request with a corrupted signature and with alg:none; flags a tampered token served like the original while a token-less control is rejected. |
+| `nosql_operator_injection` | NoSQL operator injection | `active` | 4-8 |  | Rewrites each query, form or JSON parameter as an equal / not-equal operator pair (`name[$eq]` / `name[$ne]`); flags a parameter whose equal leg matches the baseline while its not-equal leg diverges. |
+| `exposed_files_active` | Exposed configuration files (active) | `infoleak` | 8 |  | Once per origin, requests `.git/config`, `.env`, `.DS_Store`, `server-status`, `actuator/env`, `.htpasswd` and `phpinfo.php` without credentials; confirms each by its own signature against a random-path control. Recorded under `exposed_config`. |
+| `log4shell_oast` | Log4Shell JNDI lookup (out-of-band) | `active` | 1 | needs OAST | Once per origin, puts an obfuscated JNDI lookup of an OAST host in User-Agent, Referer and X-Api-Version; flags the finding when the server resolves it. |
 
 ## Custom rules {#custom}
 

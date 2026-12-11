@@ -90,6 +90,16 @@ describe Gori::Probe::Passive::MimeConfusion do
     end
   end
 
+  # A doubled header folded into one field still disables sniffing (Fetch reads the first member),
+  # so the text/plain upload preview below is rendered as text and cannot execute.
+  it "stays quiet when nosniff arrives doubled in one field" do
+    with_store do |store|
+      head = "HTTP/1.1 200 OK\r\nX-Content-Type-Options: nosniff, nosniff\r\n\r\n"
+      mime(store, resp_head: head, content_type: "text/plain",
+        body: "<!doctype html><script>alert(1)</script>").should be_empty
+    end
+  end
+
   it "flags an HTML body with no declared Content-Type at all" do
     with_store do |store|
       dets = mime(store, content_type: nil, body: "<html><head><title>x</title></head></html>")

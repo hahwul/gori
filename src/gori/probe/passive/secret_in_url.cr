@@ -1,5 +1,6 @@
 require "uri"
 require "./rule"
+require "./secrets"
 
 module Gori
   module Probe
@@ -45,10 +46,16 @@ module Gori
           # Normalize each name ONCE up front: the tier loop used to re-normalize every param
           # for every tier, so a URL with no sensitive name (the common case) ran `normalize` —
           # a decode + downcase + character strip — three times per parameter.
+          # A named slot with nothing in it carries no secret: `?token=` on a failed callback, or the
+          # `?token=undefined` / `?jwt=null` an SPA builds before its state is set. Same screen as
+          # RefererCredentials, so the two rules agree on what a credential value is.
+          # The value is screened only for a parameter whose name already matched: screening
+          # every value decoded and downcased each one on every flow with a query
+          # (bench/probe_passive_bench --rules, `302 redirect`).
           norms = pairs.map { |(n, _)| normalize(n) }
           TIERS.each do |(sev, names)|
-            if idx = norms.index { |nm| names.includes?(nm) }
-              return emit(acc, ctx, pairs[idx][0], sev)
+            norms.each_with_index do |nm, idx|
+              return emit(acc, ctx, pairs[idx][0], sev) if names.includes?(nm) && !placeholder?(pairs[idx][1])
             end
           end
         end
@@ -61,6 +68,11 @@ module Gori
         # Lowercase + strip '-'/'_' so hyphen/underscore/case variants collapse to one form.
         # `delete` takes a char SET and is exactly equivalent to the old `gsub(/[-_]/, "")`,
         # without spinning up a PCRE match per parameter name.
+        private def placeholder?(value : String) : Bool
+          v = decode(value).strip
+          v.empty? || Secrets::PLACEHOLDER_VALUES.includes?(v.downcase)
+        end
+
         private def normalize(name : String) : String
           decode(name).downcase.delete("-_")
         end

@@ -77,6 +77,37 @@ describe "Gori::Probe::Active::CorsReflection" do
       probe.detections(plan, wildcard, cors).should be_empty
     end
   end
+
+  it "does not flag a reflection the browser rejects because a second ACAO rides along" do
+    with_store do |store|
+      cors = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: https://real.test\r\n\r\n",
+        target: "/api", content_type: nil)
+      plan = probe.plan(cors).not_nil!
+      origin = Gori::Probe::Active::CorsReflection::PROBE_ORIGIN
+
+      # A CDN adds `*` and the app adds the echoed origin: the browser sees two values and fails
+      # the CORS check, so nothing is readable cross-origin.
+      doubled = Gori::Repeater::Result.new(
+        "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Origin: #{origin}\r\n" \
+        "Access-Control-Allow-Credentials: true\r\n\r\n".to_slice, Bytes.empty, nil, 1_i64)
+      probe.detections(plan, doubled, cors).should be_empty
+    end
+  end
+
+  it "does not flag a reflection whose Allow-Credentials is not the exact byte string `true`" do
+    with_store do |store|
+      cors = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: https://real.test\r\n\r\n",
+        target: "/api", content_type: nil)
+      plan = probe.plan(cors).not_nil!
+      origin = Gori::Probe::Active::CorsReflection::PROBE_ORIGIN
+
+      # Fetch compares Allow-Credentials to the byte string `true`; `TRUE` does not unlock credentials.
+      upper = Gori::Repeater::Result.new(
+        "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: #{origin}\r\n" \
+        "Access-Control-Allow-Credentials: TRUE\r\n\r\n".to_slice, Bytes.empty, nil, 1_i64)
+      probe.detections(plan, upper, cors).should be_empty
+    end
+  end
 end
 
 describe "Gori::Probe::Active::ForbiddenBypass" do
@@ -598,9 +629,11 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
       detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
       plan = probe.plan(detail).not_nil!
       plan.params.size.should eq(5)
-      plan.followups.size.should eq(5) # 4 remaining variants + the canonical-path control
-      # The control is LAST and asks for the canonical path verbatim.
-      String.new(plan.followups.last).should contain("GET /admin ")
+      plan.followups.size.should eq(6) # 4 remaining variants + the canonical-path and soft-404 controls
+      # The canonical control follows the variants and asks for the path verbatim; the soft-404
+      # control asks for a sibling no trick folds back to it.
+      String.new(plan.followups[-2]).should contain("GET /admin ")
+      String.new(plan.followups.last).should contain("GET /admin-gori-nx ")
       String.new(plan.request).should contain("/admin/..;/admin ")
       # None of the variants collapse to the bare `/admin/` (a known false-positive vector).
       plan.params.map(&.name).should_not contain("double-slash")
@@ -653,6 +686,49 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
       end
       results = [resp.call(403), resp.call(200), resp.call(403), resp.call(403), resp.call(403), resp.call(401)]
       probe.detections_all(plan, results, detail).size.should eq(1)
+    end
+  end
+
+  # nginx `location = /admin { deny all; }` in front of an SPA: `/admin%20` misses the exact ACL
+  # and falls through to `try_files … /index.html`, which answers every unknown path with the same
+  # 200 shell. The variant "flips" to 2xx while `/admin` stays 403, yet nothing was bypassed.
+  it "does not fire when the 2xx variant is the catch-all page an unknown path also gets" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
+      plan = probe.plan(detail).not_nil!
+      shell = "<!doctype html><html><head><title>App</title></head><body><div id=\"root\"></div></body></html>"
+      spa = ->(status : Int32, body : String) {
+        Gori::Repeater::Result.new("HTTP/1.1 #{status} X\r\nContent-Type: text/html\r\n\r\n".to_slice, body.to_slice, nil, 1_i64)
+      }
+      denied = spa.call(403, "<html><body>403 Forbidden</body></html>")
+      results = [denied, denied, denied, denied, spa.call(200, shell), denied, spa.call(200, shell)]
+      probe.detections_all(plan, results, detail).should be_empty
+
+      # The real admin page differs from the shell, so the same flip with a distinct body still fires.
+      results = [denied, denied, denied, denied, spa.call(200, "<html><body>Admin console: 14 users</body></html>"),
+                 denied, spa.call(200, shell)]
+      probe.detections_all(plan, results, detail).first.evidence.not_nil!.should contain("encoded-space")
+    end
+  end
+
+  # A framework not-found page served with 200 prints the path it was asked for, so the variant
+  # and the control differ by a few bytes and never by size alone.
+  it "does not fire when the catch-all page echoes the requested path" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
+      plan = probe.plan(detail).not_nil!
+      page = ->(path : String) {
+        body = "<!doctype html><html><head><title>Page not found</title><link rel=\"stylesheet\" href=\"/static/site.css\"></head>" \
+               "<body><header><a href=\"/\">Acme Portal</a><nav><a href=\"/products\">Products</a><a href=\"/pricing\">Pricing</a>" \
+               "<a href=\"/docs\">Documentation</a><a href=\"/support\">Support</a></nav></header><main><h1>We could not find that page</h1>" \
+               "<p>The address <code>#{path}</code> does not match anything on this site. Check the spelling, or go back to the " \
+               "<a href=\"/\">home page</a> and use the navigation or the search box to find what you were looking for.</p></main>" \
+               "<footer><p>Copyright Acme Corporation. All rights reserved.</p><a href=\"/privacy\">Privacy</a><a href=\"/terms\">Terms</a></footer></body></html>"
+        Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_slice, body.to_slice, nil, 1_i64)
+      }
+      denied = Gori::Repeater::Result.new("HTTP/1.1 403 Forbidden\r\n\r\n".to_slice, "denied".to_slice, nil, 1_i64)
+      results = [denied, denied, denied, denied, page.call("/admin%20"), denied, page.call("/admin-gori-nx")]
+      probe.detections_all(plan, results, detail).should be_empty
     end
   end
 
