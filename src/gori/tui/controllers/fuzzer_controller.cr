@@ -1156,7 +1156,8 @@ module Gori::Tui
     def self.done_line(v : FuzzerView, where : String, note : String) : {Symbol, String}
       total = v.result_count
       errors = v.error_count
-      return {:error, "Fuzzer: all #{total} failed#{where}#{note}"} if total > 0 && errors >= total
+      matched = v.run_selective? ? v.matched_count : 0
+      return {:error, "Fuzzer: all #{total} failed#{where}#{note}"} if Fuzz.all_failed?(total.to_i64, errors.to_i64, matched.to_i64)
       sent = "#{total} sent#{errors > 0 ? ", #{Gori.plural(errors, "error")}" : ""}#{where}"
       mostly_failed = errors * 2 > total
       return {mostly_failed ? :warn : :info, "Fuzzer: #{sent} — no match rule#{note}"} unless v.run_selective?

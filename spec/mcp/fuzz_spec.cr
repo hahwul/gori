@@ -2061,3 +2061,25 @@ describe "MCP fuzz_start{save_results} when the client disconnects" do
     origin.close
   end
 end
+
+# A closed port answered every payload with `connect failed`, and fuzz_status said
+# `status:"done", error:null` plus a match_note claiming every response counted as matched.
+describe "MCP fuzz_status on a run where every send failed" do
+  it "names all_failed and the error class, and drops the match_note" do
+    dead = TCPServer.new("127.0.0.1", 0)
+    port = dead.local_address.port
+    dead.close
+    with_store do |store|
+      tools = tools_for(store)
+      start = call_json(tools, "fuzz_start",
+        {"template" => "GET /?q=§x§ HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\n\r\n",
+         "url" => "http://127.0.0.1:#{port}", "allow_unscoped" => true, "retries" => 0,
+         "payloads" => [{"list" => ["a", "b", "c"]}]}.to_json)
+      st = wait_fuzz_done(tools, start["job_id"].as_s)
+      st["status"].as_s.should eq("done")
+      st["incomplete_reason"].as_s?.should eq("all_failed")
+      st["first_error_class"].as_s?.should_not be_nil
+      st["match_note"]?.should be_nil
+    end
+  end
+end

@@ -990,10 +990,11 @@ module Gori
         # Under `fuzz save` the array sits in an envelope that also carries the run id, the shape
         # `retest --json` returns its `run_id` in.
         json_stream = format == :json ? CLI::Output::FuzzArrayStream.new(STDOUT, prefix: saved ? %({"results":) : "") : nil
+        fold = format == :text ? FuzzErrorFold.new(STDOUT) : nil
         # Prints a row and counts it. A recorded row comes through here once its chunk of the
         # History batch committed, so the row can carry its flow id.
         emit = ->(r : Fuzz::Result, fid : Int64?) do
-          if emit_fuzz_result(r, format, json_stream, fid)
+          if emit_fuzz_result(r, format, json_stream, fid, fold)
             shown += 1
             matched += 1 if r.matched?
             errored += 1 if r.error && !r.matched?
@@ -1073,6 +1074,7 @@ module Gori
               flush_records.call if record_batch.try(&.due?)
             when Fuzz::DoneEvent
               flush_records.call
+              fold.try(&.flush)
               STDOUT.flush
               last_progress = ev.progress
               saved_terminal = true
@@ -1175,8 +1177,7 @@ module Gori
       # not a dead target.
       def self.fuzz_every_send_errored?(matched : Int32, errored : Int32, sent : Int64?,
                                         condition_met : Bool) : Bool
-        return false if condition_met || matched > 0 || errored == 0
-        !sent.nil? && sent > 0 && errored.to_i64 >= sent
+        Fuzz.all_failed?(sent, errored.to_i64, matched.to_i64, condition_met)
       end
 
       private def self.fuzz_saved_mode(mode : Fuzz::Mode, requested_race : Int32?,
@@ -1363,7 +1364,7 @@ module Gori
 
       private def self.emit_fuzz_result(r : Fuzz::Result, format : Symbol,
                                         json_stream : CLI::Output::FuzzArrayStream?,
-                                        flow_id : Int64? = nil) : Bool
+                                        flow_id : Int64? = nil, fold : FuzzErrorFold? = nil) : Bool
         # A re-sent row is shown even when it neither matched nor errored: it is the one row of
         # the run whose request reached the origin twice, and dropping it here would put the
         # duplicate back where it was — invisible outside the connections summary. A row whose
@@ -1381,9 +1382,45 @@ module Gori
         case format
         when :jsonl then puts CLI::Output.fuzz_row_json(r, flow_id)
         when :json  then json_stream.try(&.append(r, flow_id))
-        else             puts CLI::Output.fuzz_row_text(r, flow_id)
+        else             puts CLI::Output.fuzz_row_text(r, flow_id) unless fold.try(&.fold?(r))
         end
         true
+      end
+
+      # Text mode only. A dead target answers every payload with one error, and 5000 copies of
+      # that line bury the summary: past FOLD_AFTER consecutive rows with byte-identical error
+      # text the rest are counted, and one line says how many once the streak ends. Only an
+      # identical text folds, so refused turning into a TLS failure still prints.
+      class FuzzErrorFold
+        FOLD_AFTER = 3
+
+        @error : String? = nil
+        @streak = 0
+        @held = 0
+
+        def initialize(@io : IO)
+        end
+
+        # True when `r` was counted instead of printed.
+        def fold?(r : Fuzz::Result) : Bool
+          err = r.matched? ? nil : r.error
+          if err && err == @error
+            @streak += 1
+            return false if @streak <= FOLD_AFTER
+            @held += 1
+            return true
+          end
+          flush
+          @error = err
+          @streak = err ? 1 : 0
+          false
+        end
+
+        def flush : Nil
+          return if @held == 0
+          @io.puts "… #{Gori.plural(@held, "more row")} with the same error: #{CLI::Output.term_line(@error.to_s)}"
+          @held = 0
+        end
       end
 
       private def self.parse_mode(v : String) : Fuzz::Mode

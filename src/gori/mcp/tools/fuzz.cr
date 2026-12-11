@@ -575,7 +575,8 @@ module Gori
             j.field "recorded_flows", fjob.recorded_flows
             j.field "history_truncated", fjob.history_truncated?
             j.field "job_complete", fjob.status != :running
-            j.field "incomplete_reason", incomplete_reason(fjob.status)
+            j.field "incomplete_reason", fuzz_incomplete_reason(fjob)
+            j.field("first_error_class", fuzz_first_error_class(fjob)) if fuzz_all_failed?(fjob)
             # Why the run's own `stop_on` ended it (issue #1240) — present only for a
             # :condition_met run, so a non-stop_on job's status object is unchanged.
             j.field("stop_reason", Serialize.text(fjob.stop_reason)) if fjob.stop_reason
@@ -642,7 +643,7 @@ module Gori
             # Completed rows held back behind a lower index still in flight; they join the
             # end of this ordering as it lands, so page on from `next_offset` (offset + returned).
             j.field "rows_pending", pending if pending > 0
-            j.field "incomplete_reason", incomplete_reason(fjob.status)
+            j.field "incomplete_reason", fuzz_incomplete_reason(fjob)
             j.field "results_truncated", fjob.truncated?
             j.field "history_truncated", fjob.history_truncated?
             emit_fuzz_save_state(j, fjob)
@@ -661,9 +662,27 @@ module Gori
         end)
       end
 
-      # With no predicate every response passes, so a reflection sweep reads as all hits.
+      # A finished job every send of which failed: `done` over zero answers is a dead target.
+      private def fuzz_all_failed?(fjob : FuzzJob) : Bool
+        fjob.status == :done && Fuzz.all_failed?(fjob.sent, fjob.errors, fjob.matched)
+      end
+
+      private def fuzz_incomplete_reason(fjob : FuzzJob) : String?
+        incomplete_reason(fjob.status) || (fuzz_all_failed?(fjob) ? "all_failed" : nil)
+      end
+
+      # The class of the first failure kept, so an agent can tell a closed port from a TLS
+      # mismatch without paging rows.
+      private def fuzz_first_error_class(fjob : FuzzJob) : String?
+        fjob.results.each { |r| (c = Fuzz::Shape.error_class(r.error)) && return c.label }
+        nil
+      end
+
+      # With no predicate every response passes, so a reflection sweep reads as all hits. Not
+      # said when nothing answered: there was no response to count as matched.
       private def emit_match_note(j : JSON::Builder, fjob : FuzzJob) : Nil
         return if fjob.engine.matcher_constrained? || fjob.engine.auto_calibrate?
+        return if fjob.sent > 0 && fjob.errors >= fjob.sent
         hint = fjob.engine.extracting? ? "pass match:{regex:…}" : "pass match:{regex:…} or extract"
         j.field "match_note", "no match/filter rule, so every response counts as matched; " \
                               "#{hint} to find a reflection"
@@ -1806,6 +1825,7 @@ module Gori
         end
 
         tool j, "fuzz_status", "Counts + state of a fuzz job (running|done|budget_exhausted|condition_met|stopped|error). " \
+                               "incomplete_reason all_failed: every send failed (see first_error_class). " \
                                "budget_exhausted (max_requests hit) and condition_met (stop_on fired; stop_reason, " \
                                "stop_index) are partial, NOT exhaustive: see incomplete_reason, candidates_remaining. The stop_index row is in " \
                                "fuzz_results unless results_truncated." do |s|

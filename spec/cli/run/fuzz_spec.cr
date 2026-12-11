@@ -28,3 +28,20 @@ describe "gori run fuzz — a --request with no --target" do
     Gori::CLI::Run.fuzz_no_target_message("GET /x HTTP/1.1\r\n\r\n").should eq("--target is required for --request/stdin")
   end
 end
+
+describe "gori run fuzz — a streak of one error in text mode" do
+  it "prints the first rows of a streak, counts the rest, and prints a different error" do
+    io = IO::Memory.new
+    fold = Gori::CLI::Run::FuzzErrorFold.new(io)
+    row = ->(i : Int32, err : String?) do
+      Gori::Fuzz::Result.new(i.to_i64, ["p#{i}"], nil, err ? nil : 200, 1_i64, 1, 1, 1_i64, err, false, false, nil)
+    end
+    folded = (0...6).map { |i| fold.fold?(row.call(i, "connect failed: refused")) }
+    folded.should eq([false, false, false, true, true, true])
+    fold.fold?(row.call(6, "TLS handshake failed")).should be_false
+    io.to_s.should eq("… 3 more rows with the same error: connect failed: refused\n")
+    fold.fold?(row.call(7, nil)).should be_false
+    fold.flush
+    io.to_s.lines.size.should eq(1)
+  end
+end
