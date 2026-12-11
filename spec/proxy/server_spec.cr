@@ -523,6 +523,24 @@ describe Gori::Proxy::Server do
     blocker.close
   end
 
+  {% if flag?(:win32) %}
+    it "accepts IPv4 and IPv6 connections on a Windows IPv6 wildcard before and after rebinding" do
+      sink = RecordingSink.new(Channel(Nil).new(1))
+      proxy = Gori::Proxy::Server.new("::", 0, sink)
+      begin
+        proxy.start
+        tcp_port_accepts?("127.0.0.1", proxy.port).should be_true
+        tcp_port_accepts?("::1", proxy.port).should be_true
+
+        proxy.rebind("0:0:0:0:0:0:0:0", 0)
+        tcp_port_accepts?("127.0.0.1", proxy.port).should be_true
+        tcp_port_accepts?("::1", proxy.port).should be_true
+      ensure
+        proxy.stop
+      end
+    end
+  {% end %}
+
   it "rebind moves the listener to a new port, keeping the proxy functional" do
     seen = Channel(String).new(2)
     done = Channel(Nil).new(2)

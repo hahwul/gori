@@ -48,7 +48,7 @@ Release binaries for Windows start with v0.8.0.
 | Statusline command | `statusline.command` runs through `cmd.exe /d /s /c`. Use Windows shell syntax or invoke `sh` explicitly. A timeout also ends child processes started by the command. |
 | Starting programs | gori starts a program directly, and Windows starts only an `.exe` that way. A `.cmd` or `.bat` launcher such as VS Code's `code` or `npm` is refused as the external editor, after `gori run shell --` and as a hook command. Name the `.exe` itself. |
 | Hook commands | An unquoted `\` escapes the next character, so quote a Windows path: `"C:\tools\x.exe"`. |
-| Listeners | `-l ::` listens on IPv6 only, where macOS and Linux also accept IPv4 clients on it. Listen on `0.0.0.0` for IPv4. |
+| Listeners | On Windows, `-l ::` accepts IPv4 and IPv6 clients. For IPv4 only, use `0.0.0.0`. |
 | Test coverage | The two legacy-schema migration spec files (`spec/store/*_autoincrement_migration_spec.cr`) are skipped, because on Windows they hang when run back to back in one process. Upgrading a project database from before those migrations is tested on POSIX only. |
 
 ## Not supported {#not-supported}
