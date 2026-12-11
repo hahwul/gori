@@ -336,7 +336,8 @@ private SPAWN_SITES = {
   "src/gori/decoder/chain.cr"                         => {1, "decoder"},
   "src/gori/probe/custom_rule.cr"                     => {1, "scan_rules"},
   "src/gori/cli/settings.cr"                          => {1, "editor"},
-  "src/gori/external_editor.cr"                       => {1, "editor"},
+  "src/gori/external_editor.cr"                       => {2, "editor"},
+  "src/gori/windows_batch.cr"                         => {2, "editor"},     # also the CLI's operator-supplied command
   "src/gori/tui/runner.cr"                            => {2, "editor"},     # + Open shell's `gori run shell` (#1238)
   "src/gori/tui/controllers/statusline_controller.cr" => {2, "statusline"}, # /bin/sh, or cmd.exe on Windows
   # NOT settings-derived: the program is discovered, hardcoded, or comes off the wire
@@ -377,7 +378,8 @@ describe "Settings::COMMAND_SECTIONS" do
       File.read_lines(path).each do |line|
         next if line.lstrip.starts_with?('#')
         actual[rel] += 1 if line.includes?("Process.new(") || line.includes?("Process.run(") ||
-                            line.includes?("ProcessHook.run(") || line.includes?("ExternalEditor.run(")
+                            line.includes?("ProcessHook.run(") || line.includes?("ExternalEditor.run(") ||
+                            line.includes?("WindowsBatch.run(")
       end
     end
     expected = SPAWN_SITES.transform_values { |(count, _)| count }

@@ -338,9 +338,7 @@ module Gori::Settings
   # Effective external-editor argv (program + args), WITHOUT the file path:
   # Settings.editor (if set) → $VISUAL → $EDITOR → "vi" ("notepad" on Windows). Split by the
   # platform's quoting rules so "code --wait" / "emacs -nw" keep their flags and a quoted
-  # program path keeps its spaces: on Windows an editor is named by its `.exe` path, usually
-  # under `C:\Program Files`, because Crystal will not spawn a `.cmd` shim such as VS Code's
-  # `code`. The caller appends the path.
+  # program path keeps its spaces. The caller appends the path and launches the editor.
   def self.editor_command : Array(String)
     raw = editor.strip
     raw = ENV["VISUAL"]?.to_s.strip if raw.empty?

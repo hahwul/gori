@@ -1,4 +1,5 @@
 require "./settings"
+require "./windows_batch"
 
 module Gori
   # Opens text in the user's external editor and manages the temporary edit file.
@@ -19,8 +20,11 @@ module Gori
     end
 
     def self.run(program : String, args : Array(String), confirmation_output : IO = STDERR) : Process::Status
-      status = Process.run(program, args,
-        input: Process::Redirect::Inherit, output: Process::Redirect::Inherit, error: Process::Redirect::Inherit)
+      status = {% if flag?(:win32) %}
+                 WindowsBatch.run(program, args)
+               {% else %}
+                 Process.run(program, args, input: :inherit, output: :inherit, error: :inherit)
+               {% end %}
       {% if flag?(:win32) %}
         if status.success? && notepad_command?(program)
           await_notepad_save(args.last, STDIN.tty? ? STDIN : nil, confirmation_output)
