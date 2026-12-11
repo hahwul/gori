@@ -107,6 +107,24 @@ private def notfound : R
   make(404, "not found here")
 end
 
+# A gzip response whose WIRE bytes differ per call (the compression level cycles, and with it
+# the deflate stream and its length) while the decoded body stays `body`. Corrupt when `corrupt`: same Content-Encoding, bytes no inflater accepts.
+private def gzipped(status : Int32, body : String, salt : Int32, corrupt : Bool = false) : R
+  bytes =
+    if corrupt
+      ("\xFF" * (40 + body.bytesize % 7)).to_slice
+    else
+      io = IO::Memory.new
+      w = Compress::Gzip::Writer.new(io, level: salt % 10)
+      w.print body
+      w.close
+      io.to_slice
+    end
+  head = "HTTP/1.1 #{status} X\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\n" \
+         "Content-Length: #{bytes.size}\r\n\r\n".to_slice
+  R.new(head, bytes, Gori::Proxy::Codec::Http1.parse_response_head(head), 1000_i64)
+end
+
 # Allows every url but records the exact string each Layer-2 gate is asked about — so a spec
 # can assert the seed and its derived paths are gated on the PORT-LESS form (#407).
 private class RecordingScope < D::ScopePolicy
@@ -412,6 +430,24 @@ describe Gori::Discover::Engine do
       end
     end
     stats.cluster_suppressed.should eq(5) # /list/16../list/20 links frozen after the cluster saturates
+  end
+
+  # Discover asks for gzip by default, so calibration and probes must agree on what a
+  # compressed 404 looks like: its DECODED bytes, never the per-response wire spelling. A body
+  # that will not inflate is judged on its raw bytes, which are equally deterministic.
+  it "judges gzip responses on their decoded bytes, and corrupt ones on their raw bytes" do
+    cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 1,
+      retries: 0, confidence_floor: 0.4)
+    words = %w[admin nope1 nope2 nope3 nope4 nope5 nope6 nope7 nope8]
+    miss = "<html><body><h1>Not Found</h1><p>#{"the page you asked for is not here " * 20}</p></body></html>"
+    {false, true}.each do |corrupt|
+      salt = 0
+      findings, _ = run_discover("http://t/", words, cfg) do |t|
+        salt += 9
+        t == "/admin" ? gzipped(200, "ADMIN CONTROL PANEL", salt, corrupt) : gzipped(404, miss, salt, corrupt)
+      end
+      findings.select(&.source.bruteforced?).map(&.url).should eq(["http://t/admin"])
+    end
   end
 
   it "hard-caps total sends at max_requests" do

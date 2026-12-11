@@ -12,11 +12,18 @@ module Gori::Discover
   # match each crawled origin (a crawl spans several in-scope hosts), and `Connection`
   # is what decides whether the socket can be reused, so it follows the run's keep-alive
   # setting (`Connection: close` when off, omitted when on) rather than user input.
-  # `Accept` and `User-Agent` are defaults the user MAY override; anything else the user
-  # supplies is appended.
+  # `Accept`, `User-Agent` and `Accept-Encoding` are defaults the user MAY override; anything
+  # else the user supplies is appended.
   module Headers
     # Emitted defaults, in wire order; overridable by name (case-insensitive).
-    DEFAULTS = [{"Accept", "*/*"}, {"User-Agent", "gori-discover"}]
+    #
+    # `Accept-Encoding`: a sweep reads one soft-404 page per wordlist entry, and real HTML
+    # compresses 3.4-4x, so identity bodies multiplied the run's bytes for nothing — the
+    # engine judges the DECODED body either way (`Engine#decode_body`), and inflating costs
+    # less CPU than reading the larger body (bench/discover_conc_diag.cr). Only the codings
+    # every build decodes: `br`/`zstd` are optional (`Brotli::AVAILABLE`), and a body gori
+    # cannot inflate is opaque to the link extractor.
+    DEFAULTS = [{"Accept", "*/*"}, {"User-Agent", "gori-discover"}, {"Accept-Encoding", "gzip, deflate"}]
 
     # Never taken from user/flow input — the Sender emits its own.
     FORCED = Set{"host", "connection"}
