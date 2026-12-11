@@ -103,6 +103,16 @@ describe "Gori::Discover::Fingerprint.hamming" do
   end
 end
 
+describe "Gori::Discover::Fingerprint per-request tokens" do
+  it "ignores a long alphanumeric token that carries a digit, but not a long word" do
+    a = FP.simhash("<meta content=aZ3x9Qk2LmP0vB7nR4tY8uW1> shell".to_slice)
+    b = FP.simhash("<meta content=Qp0Lw8Zx3Vb6Nm1Kj5Hg2Fd7> shell".to_slice)
+    a.should eq(b)
+    FP.simhash("internationalization shell".to_slice).should_not eq(FP.simhash("shell".to_slice))
+    FP.simhash("windows10 shell".to_slice).should_not eq(FP.simhash("shell".to_slice))
+  end
+end
+
 describe Gori::Discover::ClusterMap do
   it "counts distinct entries mapping to one content cluster" do
     cm = Gori::Discover::ClusterMap.new

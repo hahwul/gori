@@ -1031,6 +1031,43 @@ describe Gori::Discover::Engine do
     end
   end
 
+  # A 200 soft-404 whose bogus probes disagree. Two shapes: a per-request token in a fixed
+  # shell (length still separates a real page), and a block of varying length (neither length
+  # nor content separates anything, so the directory is uncalibratable).
+  describe "a 200 soft-404 that differs between misses" do
+    # Whether three bogus shells land within `simhash_distance` of each other is luck, so this
+    # runs forty seeded origins rather than one.
+    it "finds the real page behind a shell carrying a per-request token" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 2,
+        retries: 0, max_depth: 0)
+      words = (1..40).map { |i| "page#{i}" } + %w[admin]
+      alnum = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+      (1..40).each do |seed|
+        rng = Random.new(seed)
+        findings, _ = run_discover("http://t/", words, cfg) do |t|
+          next html("<h1>Admin console</h1> users roles audit billing reports export") if t == "/admin"
+          token = String.build { |io| 64.times { io << alnum[rng.rand(62)] } }
+          html(%(<meta name=csrf-token content=#{token}><div id=app>Loading</div><script src=/static/app.js></script>))
+        end
+        {seed, findings.map(&.url)}.should eq({seed, ["http://t/admin"]})
+      end
+    end
+
+    it "reports nothing from a directory whose misses vary in length and content" do
+      cfg = D::Config.new(spider: false, bruteforce: true, calibrate_probes: 3, concurrency: 2,
+        retries: 0, max_depth: 0)
+      words = (1..60).map { |i| "page#{i}" }
+      (1..40).each do |seed|
+        rng = Random.new(seed)
+        findings, _ = run_discover("http://t/", words, cfg) do |_|
+          extra = (0...rng.rand(13)).map { "Related article #{rng.hex(3)} about #{rng.hex(2)}g" }.join(" ")
+          html("<h1>Not found</h1><p>Sorry nothing here. #{extra}</p>")
+        end
+        {seed, findings.size}.should eq({seed, 0})
+      end
+    end
+  end
+
   # The plain baseline is measured with `<hex>` names only, so a dotfile, a `word.ext` or an
   # `api/x` candidate that the origin routes differently diverges in STATUS from it and reads
   # as a hit. Each such shape is measured on its first hit and the hit re-judged against it.

@@ -93,10 +93,21 @@ module Gori::Discover
           BaselineKind::WildcardRedirect
         elsif statuses == Set{200} && cohesive?(fps, distance)
           BaselineKind::WildcardOk
+        elsif noisy_2xx?(statuses, lengths, delta)
+          BaselineKind::Uncalibratable
         else
           BaselineKind::Normal
         end
       DirBaseline.new(dir, statuses, lo, hi, fps, rt, kind, distance, echoes)
+    end
+
+    # Misses that answer 2xx and disagree on content as well as length: neither axis separates a
+    # real page from the next miss, so the directory is judged on status alone. One whose
+    # LENGTHS agree (a fixed shell around a per-request token) keeps the length rule `Normal`
+    # applies. Asked after `cohesive?` has already failed, which is what "disagree on content"
+    # means here.
+    def self.noisy_2xx?(statuses : Set(Int32), lengths : Array(Int64), delta : Int64) : Bool
+      !statuses.empty? && statuses.all? { |s| 200 <= s < 300 } && lengths.max - lengths.min > delta
     end
 
     # {hit?, confidence 0..1}. Divergence must hold vs the baseline, evaluated per kind.

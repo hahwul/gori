@@ -125,23 +125,27 @@ module Gori::Discover
       (a ^ b).popcount.to_i32
     end
 
-    # A token is "dynamic" (skipped) when it's all digits, or a long all-hex run — i.e. an
-    # id / timestamp / hash / uuid fragment (a dashed uuid splits into hex runs at the
-    # dashes, each caught here).
+    # A token is "dynamic" (skipped) when it's all digits, or a long run that is all-hex or
+    # carries a digit — an id / timestamp / hash / uuid fragment (a dashed uuid splits into
+    # hex runs at the dashes, each caught here), or a per-request token: Django's 64-character
+    # CSRF token, a session id, a nonce. Such a token is mixed-case alphanumeric rather than
+    # hex, so an all-hex rule let it move every soft-404 shell's hash by a few bits, and
+    # whether three bogus shells then agreed with each other was luck.
     private def self.dynamic?(body : Bytes, start : Int32, len : Int32) : Bool
-      all_digits = true
+      long = len >= 12
       all_hex = true
       k = 0
       while k < len
         b = body.unsafe_fetch(start + k)
-        digit = b >= 0x30_u8 && b <= 0x39_u8
-        hex = digit || (b >= 0x61_u8 && b <= 0x66_u8) || (b >= 0x41_u8 && b <= 0x46_u8)
-        all_digits = false unless digit
-        all_hex = false unless hex
-        break unless all_digits || all_hex
+        if b >= 0x30_u8 && b <= 0x39_u8
+          return true if long
+        else
+          return false unless long
+          all_hex = false unless (b >= 0x61_u8 && b <= 0x66_u8) || (b >= 0x41_u8 && b <= 0x46_u8)
+        end
         k += 1
       end
-      all_digits || (all_hex && len >= 12)
+      long ? all_hex : true
     end
 
     # FNV-1a over the token bytes, lowercasing A-Z so case doesn't fork the hash.

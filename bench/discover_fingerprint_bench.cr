@@ -93,17 +93,18 @@ module Legacy
   def self.dynamic?(body : Bytes, start : Int32, len : Int32) : Bool
     all_digits = true
     all_hex = true
+    has_digit = false
     k = 0
     while k < len
       b = body.unsafe_fetch(start + k)
       digit = b >= 0x30_u8 && b <= 0x39_u8
       hex = digit || (b >= 0x61_u8 && b <= 0x66_u8) || (b >= 0x41_u8 && b <= 0x46_u8)
+      has_digit ||= digit
       all_digits = false unless digit
       all_hex = false unless hex
-      break unless all_digits || all_hex
       k += 1
     end
-    all_digits || (all_hex && len >= 12)
+    all_digits || (len >= 12 && (all_hex || has_digit))
   end
 
   def self.fnv1a(body : Bytes, start : Int32, len : Int32) : UInt64

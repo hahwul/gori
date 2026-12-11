@@ -127,6 +127,19 @@ describe Gori::Discover::Calibrate do
     C.hit?(base, fetched(200, 500))[0].should be_false
   end
 
+  describe "a 2xx directory whose misses disagree on content" do
+    a = Gori::Discover::Fingerprint.simhash("sorry nothing here related article one two three".to_slice)
+    b = Gori::Discover::Fingerprint.simhash("completely other words appear in this miss page now".to_slice)
+
+    it "is Uncalibratable when the lengths spread past the band too" do
+      C.build("http://h/", [fetched(200, 300, a), fetched(200, 650, b)], 3).kind.should eq(C::BaselineKind::Uncalibratable)
+    end
+
+    it "stays Normal when the lengths agree, so length still separates a real page" do
+      C.build("http://h/", [fetched(200, 300, a), fetched(200, 301, b)], 3).kind.should eq(C::BaselineKind::Normal)
+    end
+  end
+
   describe ".shape" do
     it "is nil for a plain name and keys every other shape by its bogus head and tail" do
       C.shape("admin").should be_nil
