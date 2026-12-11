@@ -103,7 +103,7 @@ module Gori
       #
       #   1. the USER's own rebind    — settings:keys, per verb
       #   2. the editor KEYSET        — `vim` respells the editor family as a bundle
-      #   3. the OS PROFILE           — per-platform divergence (ships empty)
+      #   3. the OS PROFILE           — per-platform defaults
       #   4. the verb's declared chords
       #
       # Each layer REPLACES rather than merges, so an override of `[]` yields NO chords and

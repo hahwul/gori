@@ -6820,3 +6820,11 @@ Known gaps, each measured and left open:
   echoing page is its own shape cluster.
 - A saved fuzz run's cluster pass still walks every row's BLOB overflow chain to read `shape`;
   either fix needs a table walk the #1345 entry forbids on the open path.
+
+
+### 2026-12-12 — Windows Terminal shortcuts (#2155)
+
+Refines [P4](#p4). The Windows profile advertises Alt+V for transport in the Repeater
+and Fuzzer because Windows Terminal takes Ctrl+V for Paste. Preferences accepts
+Alt+comma in both the picker and the runner through the existing Ctrl+comma guard,
+which Windows Terminal normally intercepts for its own Settings.

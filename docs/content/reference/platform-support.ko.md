@@ -39,6 +39,7 @@ Windows 릴리스 바이너리는 v0.8.0부터 제공됩니다.
 | 영역 | Windows에서는 |
 |------|---------------|
 | 콘솔 | TUI는 VT 시퀀스를 처리하는 콘솔(Windows 10 1809 이상)이 필요합니다. Windows Terminal을 쓰세요. `.exe`를 더블클릭하거나 `cmd.exe`에서 열리는 기본 콘솔 창에서는 글꼴에 따라 테두리 선이 빠지거나 일부 기호가 겹쳐 보일 수 있습니다. |
+| Windows Terminal 단축키 | gori Preferences에는 `Alt+,`를, Repeater나 Fuzzer의 프로토콜 전환에는 `Alt+V`를 사용하세요. Windows Terminal은 Ctrl 조합을 자체 설정과 붙여넣기에 사용합니다. |
 | 시그널 | POSIX 시그널이 없습니다. Ctrl-C와 Ctrl-Break는 `INT`로, 콘솔 창 닫기·로그오프·종료는 `TERM`으로 처리합니다. 다만 후자는 Windows가 곧바로 프로세스를 끝내므로 정리 작업에 쓸 시간이 거의 없습니다. |
 | [`gori run shell`](/ko/reference/cli/#run-shell) | 이 명령이 만드는 CA 번들은 시스템 루트 인증서에서 출발하는데, gori는 그 위치를 Unix 경로에서만 찾습니다. 그래서 Windows에서는 `SSL_CERT_FILE`이 이미 번들을 가리키고 있지 않으면 gori 루트만 담기고, 그 셸의 도구는 gori가 가로채지 않는 호스트(패스스루 호스트, `NO_PROXY` 대상)에서 TLS 검증에 실패합니다. 전체 번들을 `SSL_CERT_FILE`로 먼저 export해 두면 피할 수 있습니다. 이곳의 기본 `--print` 문법은 PowerShell입니다. |
 | 파일 권한 | 루트 CA 키의 `0600` 같은 POSIX 모드가 적용되지 않습니다. `GORI_HOME`(`%USERPROFILE%\.gori`) 아래 파일의 접근 권한은 그 폴더 설정을 따릅니다. |
@@ -48,7 +49,7 @@ Windows 릴리스 바이너리는 v0.8.0부터 제공됩니다.
 | Statusline 명령 | `statusline.command`는 `cmd.exe /d /s /c`로 실행됩니다. Windows 셸 문법을 쓰거나 `sh`를 명시적으로 호출하세요. 타임아웃 시 명령의 자식 프로세스도 종료됩니다. |
 | 프로그램 실행 | gori는 프로그램을 직접 실행하고, Windows는 그 방식으로 `.exe`만 실행합니다. VS Code의 `code`나 `npm` 같은 `.cmd`/`.bat` 런처는 외부 편집기, `gori run shell --` 뒤의 명령, 훅 명령 어디에서도 거부됩니다. `.exe` 자체를 지정하세요. |
 | 훅 명령 | Windows에서는 `C:\tools\x.exe`처럼 따옴표 없는 경로의 백슬래시를 그대로 사용합니다. 공백이 포함된 경로는 따옴표로 감싸세요. |
-| 리스너 | `-l ::`는 IPv6만 받습니다. macOS와 Linux에서는 같은 주소가 IPv4 클라이언트도 받습니다. IPv4는 `0.0.0.0`으로 여세요. |
+| 리스너 | Windows에서 `-l ::`는 IPv4와 IPv6 클라이언트를 모두 받습니다. IPv4만 받으려면 `0.0.0.0`을 사용하세요. |
 | 테스트 범위 | 레거시 스키마 마이그레이션 스펙 파일 두 개(`spec/store/*_autoincrement_migration_spec.cr`)는 Windows에서 한 프로세스로 연달아 돌리면 멈추기 때문에 건너뜁니다. 그 마이그레이션 이전에 만든 프로젝트 데이터베이스의 업그레이드는 POSIX에서만 검증됩니다. |
 
 ## 지원하지 않는 플랫폼 {#not-supported}

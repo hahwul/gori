@@ -4,13 +4,8 @@ module Gori
     # default chords; this layer lets a specific OS swap a verb's defaults on top of
     # them, and lets the user pin a profile at runtime via Settings.keymap_os.
     #
-    # Honest status: the OVERRIDES tables ship EMPTY. In a terminal, plain Ctrl+letter
-    # reaches the app on macOS/Linux/Windows alike — the genuinely hazardous keys are
-    # the terminal-reserved control chars (^C/^S/^Q/^Z/^\…), which Verb::Reserved blocks
-    # regardless of OS. So gori's defaults don't actually need to diverge today. What
-    # this delivers is the MECHANISM (compile-time native default + a runtime override +
-    # a place to add per-OS divergence), so a future per-terminal clash can be fixed
-    # without touching dispatch. Don't invent divergence we don't need.
+    # Windows Terminal handles Ctrl+V as paste before the app sees it. The Windows
+    # profile offers Alt+V first for the two transport toggles.
     module OsProfile
       enum Os
         Darwin
@@ -28,12 +23,14 @@ module Gori
           Os::Linux
         {% end %}
 
-      # verb-id → replacement chords, per OS. Ships empty (see the note above); ready
-      # to populate if a real per-terminal clash ever appears.
+      # verb-id → replacement chords, per OS.
       OVERRIDES = {
         Os::Darwin  => Hash(String, Array(Chord)).new,
         Os::Linux   => Hash(String, Array(Chord)).new,
-        Os::Windows => Hash(String, Array(Chord)).new,
+        Os::Windows => {
+          "repeater.toggle-http2" => [Chord.new("v", alt: true), Chord.new("v", ctrl: true)],
+          "fuzz.toggle-http2"     => [Chord.new("v", alt: true), Chord.new("v", ctrl: true)],
+        },
       }
 
       def self.overrides_for(os : Os) : Hash(String, Array(Chord))

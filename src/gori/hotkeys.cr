@@ -90,7 +90,13 @@ module Gori
     end
 
     def self.claimed?(chord : Verb::Chord) : Bool
-      CLAIMED_CHORDS.includes?(chord) || (alias_active? && CLAIMED_ALT_CHORDS.includes?(chord))
+      CLAIMED_CHORDS.includes?(chord) || (CLAIMED_ALT_CHORDS.includes?(chord) && alt_alias?(chord.key))
+    end
+
+    # Windows Terminal reserves Ctrl+comma for its own Settings. The Windows
+    # profile offers Alt+comma through gori's Preferences guard by default.
+    def self.alt_alias?(key : String, os : Verb::OsProfile::Os = Verb::OsProfile.active) : Bool
+      CLAIMED_KEYS.includes?(key) && (alias_active? || (os.windows? && key == ","))
     end
 
     # The alt twin of a claimed ctrl chord (nil for anything else) — the form the alias
@@ -226,7 +232,7 @@ module Gori
       if chord.nil? && (via = verb.chord_of)
         return binding_for(registry, via, overrides, profile, keyset)
       end
-      return chord unless chord && alias_active?
+      return chord unless chord && alt_alias?(chord.key, os)
       alt_twin(chord) || chord
     end
 
@@ -271,15 +277,21 @@ module Gori
     # The claimed family as it appears in hand-written hint/help PROSE ("^P palette",
     # "^1-9 jump"). A closed set on purpose: ^R/^S/^X/^C/^D are NOT claimed and must keep
     # their carets, so never widen this to a general `\^(\w)`.
-    CLAIMED_CARET_RE = /\^([gfbepnwGFBEPNW,1-9])/
+    CLAIMED_CARET_RE          = /\^([gfbepnwGFBEPNW,1-9])/
+    WINDOWS_SETTINGS_CARET_RE = /\^(,)/
 
-    # Rewrite the claimed family's carets to ⌥ in a DISPLAY string. Identity unless the
-    # alias is on. This is why ~86 hand-written "^P"/"^N"/"^1-9" literals across the TUI
+    # Rewrite the claimed family's carets to ⌥ in a DISPLAY string. The family
+    # follows the modifier setting and Preferences also follows the Windows profile. This is why ~86 hand-written "^P"/"^N"/"^1-9" literals across the TUI
     # did not have to be swept: applying it at the few places hint text is drawn (Runner's
     # key_hints funnel, Help's item rows, the empty-state cards, the tutorial) covers all
     # of them, and it can be deleted wholesale if the guards ever move into the keymap.
     def self.retag(s : String) : String
-      return s unless alias_active?
+      pattern = if alias_active?
+                  CLAIMED_CARET_RE
+                elsif Verb::OsProfile.active.windows?
+                  WINDOWS_SETTINGS_CARET_RE
+                end
+      return s unless pattern
       # PCRE2 raises `ArgumentError: Regex match error: UTF-8 error` on a subject that is
       # not valid UTF-8, and this funnel takes ARBITRARY display text — including status
       # toasts interpolating captured wire bytes (a flow's host/method, built by
@@ -287,7 +299,7 @@ module Gori
       # toast persists across frames, so it re-raises every tick until the tick-error
       # breaker exits the session. A malformed string has no claimed caret to rewrite.
       return s unless s.valid_encoding?
-      s.gsub(CLAIMED_CARET_RE) { "⌥#{$1}" }
+      s.gsub(pattern) { "⌥#{$1}" }
     end
 
     # Verb ids whose PERSISTED override sits on an alt chord the alias has just claimed.

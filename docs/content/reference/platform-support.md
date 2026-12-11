@@ -39,6 +39,7 @@ Release binaries for Windows start with v0.8.0.
 | Area | On Windows |
 |------|------------|
 | Console | The TUI needs a console that speaks VT sequences (Windows 10 1809+). Use Windows Terminal. The classic console window, which a double-clicked `.exe` or `cmd.exe` opens, can drop border lines and overlap a few symbols, depending on its font. |
+| Windows Terminal shortcuts | Use `Alt+,` for gori Preferences and `Alt+V` for transport in the Repeater or Fuzzer. Windows Terminal reserves the Ctrl versions for its own Settings and Paste. |
 | Signals | There are no POSIX signals. Ctrl-C and Ctrl-Break act as `INT`. Closing the console window, logging off or shutting down act as `TERM`, but Windows ends the process soon after, so cleanup on those gets little time. |
 | [`gori run shell`](/reference/cli/#run-shell) | The CA bundle it writes starts from the system roots, which gori looks for only at Unix paths. On Windows it holds gori's root alone unless `SSL_CERT_FILE` already names a bundle, so a tool in that shell fails TLS verification for any host gori does not intercept (a passthrough host, anything in `NO_PROXY`). Export a full bundle as `SSL_CERT_FILE` first to avoid it. The default `--print` syntax there is PowerShell. |
 | File permissions | POSIX modes such as `0600` on the root CA key do not apply. Files under `GORI_HOME` (`%USERPROFILE%\.gori`) get whatever access that folder grants. |
@@ -48,7 +49,7 @@ Release binaries for Windows start with v0.8.0.
 | Statusline command | `statusline.command` runs through `cmd.exe /d /s /c`. Use Windows shell syntax or invoke `sh` explicitly. A timeout also ends child processes started by the command. |
 | Starting programs | gori starts a program directly, and Windows starts only an `.exe` that way. A `.cmd` or `.bat` launcher such as VS Code's `code` or `npm` is refused as the external editor, after `gori run shell --` and as a hook command. Name the `.exe` itself. |
 | Hook commands | Windows preserves unquoted backslashes in paths such as `C:\tools\x.exe`. Quote paths that contain spaces. |
-| Listeners | `-l ::` listens on IPv6 only, where macOS and Linux also accept IPv4 clients on it. Listen on `0.0.0.0` for IPv4. |
+| Listeners | On Windows, `-l ::` accepts IPv4 and IPv6 clients. For IPv4 only, use `0.0.0.0`. |
 | Test coverage | The two legacy-schema migration spec files (`spec/store/*_autoincrement_migration_spec.cr`) are skipped, because on Windows they hang when run back to back in one process. Upgrading a project database from before those migrations is tested on POSIX only. |
 
 ## Not supported {#not-supported}
