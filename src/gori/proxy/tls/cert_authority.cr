@@ -97,15 +97,15 @@ module Gori::Proxy::Tls
     #     lone cert and refused to start ("CA pair broken"), or read a mismatched pair
     #
     # The directory, not a lock file inside it: an operator's --ca-dir gets no stray file,
-    # and a renamed-over PEM cannot carry the lock away. Best-effort: a dir that cannot be
-    # opened, or a filesystem that refuses flock on it (Linux NFS emulates flock as a POSIX
+    # and a renamed-over PEM cannot carry the lock away (Windows excepted: `open_dir_lock`).
+    # Best-effort: a dir that cannot be opened, or a filesystem that refuses flock on it (Linux NFS emulates flock as a POSIX
     # lock, which wants a writable fd: EBADF; NFSv3 without lockd: ENOLCK), proceeds
     # unlocked, as before — a lock gori cannot take must not stop it from starting. Only the
     # lock call is rescued, so an error from the block itself still propagates. Not
     # re-entrant — flock locks per open file description, so a nested call from the same
     # process waits on itself; hence the `_locked` halves that the public entry points wrap.
     private def self.with_dir_lock(dir : String, &)
-      handle = File.open(dir, "r") rescue nil
+      handle = open_dir_lock(dir) rescue nil
       return yield unless handle
       begin
         locked = begin
@@ -123,6 +123,19 @@ module Gori::Proxy::Tls
         handle.close
       end
     end
+
+    # The handle `with_dir_lock` flocks. Windows cannot open a directory as a file (Crystal's
+    # `CreateFileW` never passes `FILE_FLAG_BACKUP_SEMANTICS`), so there the lock is a file
+    # inside the directory; a dedicated one, which no PEM rename can carry away.
+    def self.open_dir_lock(dir : String) : File
+      {% if flag?(:win32) %}
+        File.open(File.join(dir, DIR_LOCK_FILE), "a", perm: 0o600)
+      {% else %}
+        File.open(dir, "r")
+      {% end %}
+    end
+
+    DIR_LOCK_FILE = ".gori-ca.lock"
 
     # The SSL server context to present for a given SNI host (cached).
     # `advertise_h2: false` offers only HTTP/1.1 (clients fall back to h1) so the
