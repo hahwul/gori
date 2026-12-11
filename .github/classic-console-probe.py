@@ -319,13 +319,13 @@ def inspect_notepad_handoff(output):
         shutil.copy2(executable, mock)
         ready = home / "editor-path.txt"
         outcome = home / "outcome.json"
-        env = dict(os.environ, GORI_HOME=str(home),
+        env = dict(os.environ, GORI_HOME=str(home), TEMP=str(home), TMP=str(home),
                    GORI_EDITOR_FIXTURE_PROGRAM=str(mock),
                    GORI_EDITOR_FIXTURE_READY=str(ready),
                    GORI_EDITOR_FIXTURE_OUTCOME=str(outcome))
         transcript = output / "confirmation.txt"
-        with transcript.open("wb") as log:
-            gori = subprocess.Popen([str(executable)], env=env, stderr=log, stdout=log)
+        with open("CONIN$", "rb") as console_input, transcript.open("wb") as log:
+            gori = subprocess.Popen([str(executable)], env=env, stdin=console_input, stderr=log, stdout=log)
             try:
                 prompt = "After saving in Notepad, return here and press Enter."
                 deadline = time.monotonic() + 20
@@ -334,6 +334,12 @@ def inspect_notepad_handoff(output):
                         break
                     time.sleep(0.15)
                 else:
+                    observation = {
+                        "launcher_reported_file": ready.exists(),
+                        "fixture_exit_status": gori.poll(),
+                        "result": json.loads(outcome.read_text(encoding="utf-8")) if outcome.exists() else None,
+                    }
+                    (output / "result.json").write_text(json.dumps(observation, indent=2), encoding="utf-8")
                     raise RuntimeError("gori did not wait for save confirmation after the launcher exited")
 
                 edit_path = Path(ready.read_text(encoding="utf-8"))
