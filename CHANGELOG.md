@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The classic Windows console uses ASCII borders, key symbols and a plain wordmark to avoid gaps in its font (#2155)
+- On Windows, an IPv6 wildcard proxy listener accepts both IPv4 and IPv6 clients (#2155)
 - TUI project forms and Help search delete whole characters, including combined letters and emoji. Project creation returns to a missing name, tag fields and list filters stay within their panes, list filters show text selections, and editor carets stay aligned when scrolling or drawing wide characters.
 - Probe: four new passive checks flag a JSONP endpoint answering a cookie-bearing request, a cloud storage bucket that lists anonymously, a password hash returned in JSON, and GraphQL errors that suggest schema names (#2154)
 - Probe: four new active checks confirm a JWT accepted without signature verification, NoSQL operator injection by an `$eq`/`$ne` pair, leftover files such as `.git/config` and `.env` once per origin against a random-path control, and an out-of-band Log4Shell JNDI lookup (#2154)
@@ -15,12 +17,12 @@
 - Fuzzer: auto-calibration (`--ac`) no longer reports a payload the page merely echoes back, calibrates a sniper run one position at a time and through the run's processors, and no longer hides a `--mt`, `--mr`, `--mh` or `--mg` hit whose body matches the baseline.
 - Fuzzer: `--param NAME` (MCP `params`) sweeps one parameter's value, a run with no match rule ends with its rarest response shapes, a run whose payload sets produce no request is refused on every surface, and a target that never answers stops the run after its first wave. Under `--max-requests`, a payload the cap stopped unsent no longer shows as an errored row.
 - Fuzzer: the TUI no longer tops out near 2,300 results/s against a fast target, MCP fuzz jobs no longer keep every response body in memory after a run, and HTTP/2 sweeps spend fewer writes on large responses.
-- On Windows, differently cased paths identify the same project database or workspace, and the capture lock agrees across spellings of `gori.db`. Path completion follows backslashes, and reserved device names stay out of project directories, wordlists and note exports (#2155)
+- On Windows, project databases and workspaces resolve to their filesystem names, including Unicode case variants and DOS short paths, and the capture lock agrees across aliases. Path completion follows backslashes, and reserved device names stay out of project directories, wordlists and note exports (#2155)
 - On Windows, concurrent gori processes lock the CA directory and Open browser skips the system's `certutil.exe` when trusting the CA in Firefox. Statusline timeouts stop child processes, and `gori update` clears other leftovers when an old binary is still running (#2155)
 - Settings, custom themes, User-Agent lists and operator JSON documents saved with a UTF-8 byte-order mark load instead of being treated as corrupt. The external editor command honours quotes, so a program path with spaces works (#2155)
 - On Windows and Linux, Settings and the setup wizard call the modifier Alt rather than Option (#2155)
+- The Windows keymap offers Alt+comma for Preferences and Alt+V for Repeater and Fuzzer transport in Windows Terminal (#2155)
 - On Windows, process hook commands preserve backslashes in unquoted paths (#2155)
-- The classic Windows console uses ASCII borders, key symbols and a plain wordmark to avoid gaps in its font (#2155)
 
 ## v0.10.1
 
