@@ -202,7 +202,9 @@ module Gori::Fuzz
   # position for THAT sample. `payload_len` is what lets Matcher.reflects_length?
   # tell "this target's response length legitimately tracks payload length" (reflection)
   # apart from "this target's response length is just noisy" (needs a wider sample set).
-  record BaselineSample, metrics : Metrics, payload_len : Int32
+  # `passes` is whether the sample itself met the run's match dimensions (`Matcher#sample`):
+  # only such a sample may call a row noise, see `Matcher#calibrated_out?`.
+  record BaselineSample, metrics : Metrics, payload_len : Int32, passes : Bool = true
 
   # Apply one `stop_on` term to a condition matcher, returning an error SENTENCE or nil — the
   # one home for the `DIM:SPEC` grammar the CLI (`--stop-on`) and the TUI Advanced row share
@@ -278,8 +280,10 @@ module Gori::Fuzz
   end
 
   # Decides whether a response is "interesting" and extracts a value from it.
-  # ffuf/Burp semantics: a result is MATCHED when every active matcher dimension
-  # passes AND no filter dimension passes. Each dimension is a comma-list spec
+  # A result is MATCHED when every active matcher dimension passes AND no filter dimension
+  # passes, as in ffuf/Burp. Auto-calibration differs from ffuf's `-ac`, whose derived filters
+  # drop explicit matches too: here a row is calibration noise only when it looks like a sample
+  # that ALSO met the match dimensions (see `calibrated_out?`). Each dimension is a comma-list spec
   # supporting exact (`200`), range (`200-299`), comparator (`>=400`), and — for
   # status — class (`2xx`). Metrics are computed over the DECODED body (gzip/br/…),
   # falling back to the raw body when a codec isn't built in.
@@ -609,6 +613,18 @@ module Gori::Fuzz
       Metrics.new(raw.response.try(&.status), body.size.to_i64, words, lines, raw.duration_us)
     end
 
+    # One calibration sample: its metrics, and whether it met this run's match dimensions.
+    def sample(raw : Repeater::Result, payload_len : Int32) : BaselineSample
+      body = decode(raw)
+      status = raw.response.try(&.status)
+      grpc_status, _ = GrpcVerdict.response(raw.head, body)
+      words, lines = Matcher.count_metrics(body)
+      text, reply = needs_text? ? {Gori::Utf8.text(body), Gori::LlmCall.stream_reply(raw.head, body)} : {"", nil}
+      length = body.size.to_i64
+      passes = matchers_pass?(raw, status, grpc_status, length, words, lines, elapsed_ms(raw), text, reply)
+      BaselineSample.new(Metrics.new(status, length, words, lines, raw.duration_us), payload_len, passes)
+    end
+
     # `resent_count` is the number of CONFIG-retry re-sends `Engine#run_one` made after a
     # network error (0 unless `--retries` fired); it is passed in because the retry loop lives
     # in the engine, not here — this is the one build site for every Fuzz::Result, so the count
@@ -741,11 +757,16 @@ module Gori::Fuzz
     # sampled shape recognized as noise, instead of only whichever one shape a single
     # lucky/unlucky baseline call happened to catch (the original bug: with one sample,
     # 3 of 4 rotating shapes were reported as false-positive hits).
+    #
+    # Only a sample that itself met the match dimensions counts. Calibration compares status,
+    # length, words and lines; a `--mt` row slower than every sample, or a `--mr`/`--mh`/`--mg`
+    # row carrying what no sample carried, differs on the very dimension the operator asked
+    # about, and a time-based blind hit is otherwise a copy of the baseline.
     private def calibrated_out?(status : Int32?, length : Int64, words : Int32, lines : Int32) : Bool
       return false unless @auto_calibrate
       samples = @baseline
       return false if samples.empty?
-      samples.any? { |b| baseline_matches?(b.metrics, status, length, words, lines) }
+      samples.any? { |b| b.passes && baseline_matches?(b.metrics, status, length, words, lines) }
     end
 
     # Status is always compared exactly — a genuine anomaly that flips status (e.g. a
