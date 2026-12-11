@@ -104,6 +104,22 @@ describe "Gori::Discover::Fingerprint.hamming" do
 end
 
 describe "Gori::Discover::Fingerprint per-request tokens" do
+  # Discover's rule (the default) skips the token; the narrow rule every other caller passes
+  # keeps it, because there it can be the content (`Authorize::Judge`).
+  it "skips a 20-character mixed token under Discover's rule only" do
+    a = %({"user":"alice","api_key":"aZ3x9Qk2LmP0vB7nR4tY"}).to_slice
+    b = %({"user":"alice","api_key":"Qp0Lw8Zx3Vb6Nm1Kj5Hg"}).to_slice
+    FP.simhash(a).should eq(FP.simhash(b))
+    FP.simhash(a, skip_mixed_tokens: false).should_not eq(FP.simhash(b, skip_mixed_tokens: false))
+  end
+
+  it "keeps the all-digit and long-hex rule under both" do
+    a = "order 1234567 id deadbeefcafebabe total".to_slice
+    b = "order 7654321 id cafebabedeadbeef total".to_slice
+    FP.simhash(a).should eq(FP.simhash(b))
+    FP.simhash(a, skip_mixed_tokens: false).should eq(FP.simhash(b, skip_mixed_tokens: false))
+  end
+
   it "ignores a long alphanumeric token that carries a digit, but not a long word" do
     a = FP.simhash("<meta content=aZ3x9Qk2LmP0vB7nR4tY8uW1> shell".to_slice)
     b = FP.simhash("<meta content=Qp0Lw8Zx3Vb6Nm1Kj5Hg2Fd7> shell".to_slice)

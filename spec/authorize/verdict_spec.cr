@@ -10,16 +10,28 @@ private alias FP = Gori::Discover::Fingerprint
 private def summary(status : Int32?, text : String, error : String? = nil) : Summary
   return Summary.new(status, nil, 0_u64, error: error) if error
   body = text.to_slice
-  Summary.new(status, body.size.to_i64, FP.simhash(body))
+  Summary.new(status, body.size.to_i64, FP.simhash(body, skip_mixed_tokens: false))
 end
 
 # A redirect: same shape as `summary`, plus the header that carries its whole meaning.
 private def redirect(status : Int32, location : String, text : String = "") : Summary
   body = text.to_slice
-  Summary.new(status, body.size.to_i64, FP.simhash(body), location: location)
+  Summary.new(status, body.size.to_i64, FP.simhash(body, skip_mixed_tokens: false), location: location)
 end
 
 describe Gori::Authorize::Judge do
+  # Discover's fingerprint skips a long token carrying a digit (a CSRF token in a soft-404
+  # shell). Here that token IS the content: two identities handed different API keys were
+  # served different things, and reading them as the same content is a BYPASS verdict.
+  it "does not read bodies differing only in a per-user key as the same content" do
+    head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n".to_slice
+    base = Summary.of(Gori::Repeater::Result.new(head,
+      %({"user":"alice","role":"member","api_key":"aZ3x9Qk2LmP0vB7nR4tY"}).to_slice, nil, 0_i64))
+    other = Summary.of(Gori::Repeater::Result.new(head,
+      %({"user":"alice","role":"member","api_key":"Qp0Lw8Zx3Vb6Nm1Kj5Hg"}).to_slice, nil, 0_i64))
+    Judge.verdict(base, other).should_not eq(Verdict::Same)
+  end
+
   it "is Same when status class and content match the baseline" do
     doc = "Welcome admin, here is the full account dashboard with every setting exposed"
     base = summary(200, doc)

@@ -36,7 +36,7 @@ module Legacy
   FNV_OFFSET = 0xcbf29ce484222325_u64
   FNV_PRIME  = 0x00000100000001b3_u64
 
-  def self.simhash(body : Bytes) : UInt64
+  def self.simhash(body : Bytes, mixed : Bool = true) : UInt64
     votes = StaticArray(Int32, 64).new(0)
     tokens = 0
     i = 0
@@ -51,7 +51,7 @@ module Legacy
       end
       len = i - start
       next if len == 0
-      next if dynamic?(body, start, len)
+      next if dynamic?(body, start, len, mixed)
       tokens += 1
       h = fnv1a(body, start, len)
       bit = 0
@@ -90,7 +90,7 @@ module Legacy
       (b >= 0x61_u8 && b <= 0x7a_u8)
   end
 
-  def self.dynamic?(body : Bytes, start : Int32, len : Int32) : Bool
+  def self.dynamic?(body : Bytes, start : Int32, len : Int32, mixed : Bool) : Bool
     all_digits = true
     all_hex = true
     has_digit = false
@@ -104,7 +104,7 @@ module Legacy
       all_hex = false unless hex
       k += 1
     end
-    all_digits || (len >= 12 && (all_hex || has_digit))
+    all_digits || (len >= 12 && (all_hex || (mixed && has_digit)))
   end
 
   def self.fnv1a(body : Bytes, start : Int32, len : Int32) : UInt64
@@ -172,17 +172,22 @@ CORPUS = [
 # tokens`), but the algebra is not the pin — a corpus is. Random bytes cover the token
 # shapes the pages do not: empty runs, all-digit and long-hex tokens the `dynamic?` filter
 # drops, and bodies with no alnum byte at all.
+# Both token rules: Discover's default (`skip_mixed_tokens`) and the narrow one every other
+# caller passes.
+def same?(body : Bytes) : Bool
+  Fingerprint.simhash(body) == Legacy.simhash(body) &&
+    Fingerprint.simhash(body, skip_mixed_tokens: false) == Legacy.simhash(body, mixed: false)
+end
+
 CORPUS.each do |name, body|
-  got = Fingerprint.simhash(body)
-  want = Legacy.simhash(body)
-  raise "simhash disagrees on #{name}: #{got} != #{want}" unless got == want
+  raise "simhash disagrees on #{name}" unless same?(body)
 end
 
 rng = Random.new(20260811)
 2000.times do |i|
   size = i < 64 ? i : rng.rand(1..8192)
   body = Bytes.new(size) { rng.rand(256).to_u8 }
-  raise "simhash disagrees on random body ##{i} (#{size}B)" unless Fingerprint.simhash(body) == Legacy.simhash(body)
+  raise "simhash disagrees on random body ##{i} (#{size}B)" unless same?(body)
 end
 # Bodies made ONLY of the token classes the filter reacts to — plus the one that crosses
 # MAX_TOKENS. The corpus above tops out around 20k tokens (`"x" * 199_999` is ONE token, and
@@ -190,11 +195,12 @@ end
 # is the one input where the `tokens` denominator meets an early exit.
 ["", "0123456789", "deadbeefcafebabe", "a", ("z" * 400), ("1234 " * 500), ("////" * 500),
  ("DEADBEEFCAFE" * 100), ("x" * 199_999 + " y"), ("ab " * (Fingerprint::MAX_TOKENS + 1)),
- ("ab cd 42 " * (Fingerprint::MAX_TOKENS // 2))].each do |s|
+ ("ab cd 42 " * (Fingerprint::MAX_TOKENS // 2)), ("aZ3x9Qk2LmP0vB7nR4tY csrf " * 300),
+ ("abcdefghijklmnop ghijklmnopqrstuv1 " * 200)].each do |s|
   b = s.to_slice
-  raise "simhash disagrees on #{s.bytesize}B edge body" unless Fingerprint.simhash(b) == Legacy.simhash(b)
+  raise "simhash disagrees on #{s.bytesize}B edge body" unless same?(b)
 end
-puts "simhash == legacy on #{CORPUS.size} corpus bodies + 2000 random + 11 edge bodies (incl. past MAX_TOKENS)"
+puts "simhash == legacy, both token rules, on #{CORPUS.size} corpus bodies + 2000 random + 13 edge bodies (incl. past MAX_TOKENS)"
 
 HAMMING_PAIRS = Array.new(4096) { |i| {Random.new(i).rand(UInt64), Random.new(i + 99_991).rand(UInt64)} }
 HAMMING_PAIRS.each do |a, b|
@@ -211,6 +217,7 @@ CORPUS.each do |name, body|
   Benchmark.ips do |x|
     x.report("legacy simhash #{name}") { Legacy.simhash(body) }
     x.report("       simhash #{name}") { Fingerprint.simhash(body) }
+    x.report("narrow simhash #{name}") { Fingerprint.simhash(body, skip_mixed_tokens: false) }
   end
 end
 
