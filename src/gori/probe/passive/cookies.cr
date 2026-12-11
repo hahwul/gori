@@ -84,7 +84,7 @@ module Gori
             if ctx.scheme == "https" && !has_secure && !prefixed
               acc << cookie(ctx, "cookie_no_secure", "Cookie without Secure flag", Store::Severity::Medium, name)
             end
-            unless flags.has_key?("httponly")
+            unless flags.has_key?("httponly") || script_read_csrf?(name)
               acc << cookie(ctx, "cookie_no_httponly", "Cookie without HttpOnly flag", Store::Severity::Low, name)
             end
             samesite = flags["samesite"]?.try(&.downcase)
@@ -103,6 +103,19 @@ module Gori
                 Store::Severity::Medium, name)
             end
           end
+        end
+
+        # Double-submit CSRF cookies that the page's own script must READ to echo the token into a
+        # request header: Angular and Axios read `XSRF-TOKEN` (Laravel and Spring Security issue
+        # it for them), and Django's `csrftoken` is read the same way. HttpOnly would break the
+        # protection, and the token is useless to an attacker who cannot also send the cookie, so
+        # its absence is the framework's design rather than a finding. Exact names only, after a
+        # security prefix: a `_csrf` secret cookie (csurf) is never read by script and stays checked.
+        CSRF_READ_BY_SCRIPT = {"xsrf-token", "csrftoken"}
+
+        private def script_read_csrf?(name : String) : Bool
+          bare = name.lchop(HOST_PREFIX).lchop(SECURE_PREFIX)
+          CSRF_READ_BY_SCRIPT.includes?(bare.downcase)
         end
 
         # Conservative date recognition: an unrecognized legacy date cannot establish deletion.
