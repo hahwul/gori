@@ -119,7 +119,7 @@ module Gori
     def self.real_file(path : String) : String
       if File.exists?(path)
         {% if flag?(:win32) %}
-          return windows_final_path(path) || File.realpath(path)
+          return windows_final_path(path, preserve_prefix: windows_verbatim?(path)) || File.realpath(path)
         {% else %}
           return File.realpath(path)
         {% end %}
@@ -127,7 +127,7 @@ module Gori
 
       dir = File.dirname(path)
       parent = {% if flag?(:win32) %}
-                 windows_final_path(dir) || File.realpath(dir)
+                 windows_final_path(dir, preserve_prefix: windows_verbatim?(dir)) || File.realpath(dir)
                {% else %}
                  File.realpath(dir)
                {% end %}
@@ -173,11 +173,11 @@ module Gori
         end
       end
 
-      private def self.windows_final_path(path : String) : String?
-        with_windows_path(path) { |handle| windows_final_path(handle) }
+      private def self.windows_final_path(path : String, *, preserve_prefix : Bool = false) : String?
+        with_windows_path(path) { |handle| windows_final_path(handle, preserve_prefix: preserve_prefix) }
       end
 
-      private def self.windows_final_path(handle : LibC::HANDLE) : String?
+      private def self.windows_final_path(handle : LibC::HANDLE, *, preserve_prefix : Bool = false) : String?
         size = 512
         loop do
           buffer = Slice(UInt16).new(size)
@@ -185,7 +185,8 @@ module Gori
           count = Kernel32.GetFinalPathNameByHandleW(handle, buffer, size, 0)
           return nil if count.zero? || count > 32_768
           if count < size
-            return unprefix_windows_path(String.from_utf16(buffer[0, count]))
+            resolved = String.from_utf16(buffer[0, count])
+            return preserve_prefix ? resolved : unprefix_windows_path(resolved)
           end
           size = count.to_i + 1
         end
@@ -195,6 +196,10 @@ module Gori
         flags = 0_u32
         LibC.GetFileInformationByHandleEx(handle, FILE_CASE_SENSITIVE_INFO, pointerof(flags), sizeof(UInt32)) != 0 &&
           flags.bits_set?(FILE_CS_FLAG_CASE_SENSITIVE)
+      end
+
+      private def self.windows_verbatim?(path : String) : Bool
+        path.starts_with?("\\\\?\\")
       end
 
       private def self.unprefix_windows_path(path : String) : String

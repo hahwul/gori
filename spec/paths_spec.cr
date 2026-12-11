@@ -226,6 +226,20 @@ describe Gori::Paths do
         end
       end
 
+      it "preserves an explicit Windows filesystem prefix when opening the resolved path" do
+        with_tmp_dir do |dir|
+          path = File.join(dir, "prefixed.db")
+          File.write(path, "db")
+          prefix = "\\\\?\\"
+          prefixed = prefix + File.expand_path(path)
+
+          Gori::Paths.canonical_file(prefixed).should eq(Gori::Paths.canonical_file(path))
+          resolved = Gori::Paths.real_file(prefixed)
+          resolved.starts_with?(prefix).should be_true
+          File.read(resolved).should eq("db")
+        end
+      end
+
       it "keeps spellings distinct in a case-sensitive Windows directory" do
         with_tmp_dir do |dir|
           enabled = Process.run("fsutil.exe", ["file", "setCaseSensitiveInfo", dir, "enable"],

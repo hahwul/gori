@@ -847,11 +847,11 @@ module Gori
 
     private def normalized_workspace(path : String) : String
       expanded = File.expand_path(path)
-      {% if flag?(:win32) %}
-        Paths.real_file(expanded)
-      {% else %}
-        File.realpath(expanded) rescue expanded
-      {% end %}
+      begin
+        File.realpath(expanded)
+      rescue
+        expanded
+      end
     end
 
     # A throwaway workspace, deleted when its session closes.
