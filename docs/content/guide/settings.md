@@ -95,7 +95,7 @@ Placement decides what she costs *in a session* (the picker has only one spot). 
 | **User-Agents** | Opener: your own list for `$GEN.USER_AGENT`, one per line. It replaces the built-in browser list; empty means the built-in one |
 | **Hotkeys** | Opener: rebind any shortcut, or pick an OS default profile |
 
-**External editor** is what `^E` opens in editable fields. Blank falls back to `$VISUAL` / `$EDITOR` / `vi` (`notepad` on Windows).
+**External editor** is what `^E` opens in editable fields. Blank falls back to `$VISUAL` / `$EDITOR` / `vi` (`notepad` on Windows). Quote a program path that has a space in it, as on Windows: `"C:\Program Files\Notepad++\notepad++.exe" -multiInst`. Windows needs the `.exe` itself, because gori cannot start a `.cmd` launcher such as VS Code's `code`.
 
 **Mouse** covers the pointer. Turning it off hands click, wheel and drag back to the terminal, so its own text selection works again. **Drag release** decides what letting go of a drag over a text pane does. `select only` leaves the band highlighted and waits for the copy key (`y` in READ, `^Y` while typing), which is gori's original behaviour. `select + copy` also copies it to the clipboard on release, like a terminal's primary selection. A plain click selects nothing, so under `select + copy` it still copies nothing. The mode acts only on a band a drag built, and copies through the same path as the copy key, so the toast and each tab's meaning of "copy" are the same either way.
 

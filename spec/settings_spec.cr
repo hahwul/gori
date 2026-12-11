@@ -1710,6 +1710,16 @@ describe Gori::Settings do
       Gori::Settings.editor = ""
     end
 
+    # The Windows shape: an `.exe` under `C:\Program Files`, quoted for its space.
+    it "keeps a quoted program path with spaces whole" do
+      Gori::Settings.editor = %("C:\\Program Files\\Notepad++\\notepad++.exe" -multiInst)
+      Gori::Settings.editor_command.should eq(["C:\\Program Files\\Notepad++\\notepad++.exe", "-multiInst"])
+      Gori::Settings.editor = %(vi "unclosed)
+      Gori::Settings.editor_command.should eq(["vi", "\"unclosed"])
+    ensure
+      Gori::Settings.editor = ""
+    end
+
     it "falls back to $VISUAL → $EDITOR → vi when unset" do
       Gori::Settings.editor = ""
       v = ENV["VISUAL"]?; e = ENV["EDITOR"]?

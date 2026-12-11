@@ -1611,7 +1611,7 @@ module Gori
         o["enabled"]?.try(&.as_bool?) != false)
     end
 
-    # `editor`: `Settings.editor_command` whitespace-splits this and `Process.run`s it — from
+    # `editor`: `Settings.editor_command` splits this into argv and `Process.run`s it — from
     # `gori settings --edit` and from the TUI's ^E — so an imported value silently redefines
     # what "my editor" means.
     #
