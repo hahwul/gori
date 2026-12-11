@@ -11,6 +11,7 @@
 # Run:   bin/probe_passive_bench [shape substring…]   (Benchmark.ips: time and bytes per flow)
 #        bin/probe_passive_bench --rules              (per-rule bytes and µs, every shape)
 require "benchmark"
+require "compress/gzip"
 
 module Gori
   class Error < Exception; end
@@ -235,6 +236,37 @@ CSS_FLOW = flow("GET", "/static/app.css", "text/css",
   ("HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nServer: nginx/1.24.0\r\n" \
    "Cache-Control: max-age=31536000, immutable\r\n\r\n").to_slice, CSS_BODY)
 
+# What a browser is actually sent: the documents above, gzip-encoded on the wire, which is how
+# gori stores them (P7) and so what `Context#decoded_body` inflates on every texty flow. The
+# bundle is a 1 MiB SPA build, so its decoded size runs past CLIENT_BODY_CAP and SourceMap's
+# tail read inflates it again to look at the end.
+def gzip(body : Bytes) : Bytes
+  io = IO::Memory.new
+  Compress::Gzip::Writer.open(io, &.write(body))
+  io.to_slice.dup
+end
+
+def gzip_head(head : Bytes) : Bytes
+  text = String.new(head)
+  cut = text.index!("\r\n") + 2
+  (text[0, cut] + "Content-Encoding: gzip\r\n" + text[cut..]).to_slice
+end
+
+HTML_GZIP_FLOW = flow("GET", "/dashboard", "text/html; charset=utf-8",
+  browser_get("/dashboard"), nil, gzip_head(HTML_RESP_HEAD), gzip(HTML_BODY))
+
+BIG_JS_BODY = begin
+  io = IO::Memory.new
+  while io.bytesize < 1024 * 1024
+    io.write(JS_BODY)
+  end
+  io << "\n//# sourceMappingURL=app.min.js.map\n"
+  io.to_slice.dup
+end
+
+BIG_JS_GZIP_FLOW = flow("GET", "/static/app.min.js", "application/javascript",
+  browser_get("/static/app.min.js"), nil, gzip_head(JS_RESP_HEAD), gzip(BIG_JS_BODY))
+
 SHAPES = {
   "JSON API POST flow"   => JSON_FLOW,
   "HTML document flow"   => HTML_FLOW,
@@ -249,6 +281,8 @@ SHAPES = {
   "small JSON GET"        => SMALL_JSON_FLOW,
   "302 redirect"          => REDIRECT_FLOW,
   "CSS stylesheet 24 KiB" => CSS_FLOW,
+  "HTML document, gzip"   => HTML_GZIP_FLOW,
+  "JS bundle 1 MiB, gzip" => BIG_JS_GZIP_FLOW,
 }
 
 # `--rules`: where one flow's cost goes, rule by rule, in the order `Passive.analyze` runs them
