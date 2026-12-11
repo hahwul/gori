@@ -260,6 +260,14 @@ describe "Theme custom loading" do
     end
   end
 
+  it "loads a theme file that starts with a UTF-8 BOM (Windows PowerShell's -Encoding UTF8)" do
+    with_themes({"bom.json" => %(\u{FEFF}{"base": "goridark", "accent": "#00ffcc"})}) do
+      Gori::Tui::Theme.load_custom
+      Gori::Tui::Theme.available.should contain("bom")
+      Gori::Tui::Theme.palette("bom").not_nil!.accent.should eq(Termisu::Color.from_hex("#00ffcc"))
+    end
+  end
+
   it "falls back to the default when a name matches no built-in or custom theme" do
     with_themes({} of String => String) do
       Gori::Tui::Theme.load_custom
