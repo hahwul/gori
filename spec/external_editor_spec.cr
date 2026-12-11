@@ -92,6 +92,41 @@ describe Gori::ExternalEditor do
     File.exists?(seen.not_nil!).should be_false
   end
 
+  it "identifies bare and fully qualified Windows Notepad commands" do
+    Gori::ExternalEditor.notepad_command?("notepad").should be_true
+    Gori::ExternalEditor.notepad_command?("C:\\Windows\\System32\\NOTEPAD.EXE").should be_true
+    Gori::ExternalEditor.notepad_command?("notepad++.exe").should be_false
+  end
+
+  it "reads the file after the operator confirms a Notepad save" do
+    prompt = IO::Memory.new
+    result = Gori::ExternalEditor.edit("original", :notes) do |_program, args|
+      path = args.last
+      File.read(path).should eq("original")
+      File.write(path, "saved")
+      Gori::ExternalEditor.await_notepad_save(path, IO::Memory.new("\n"), prompt)
+      run_ok
+    end
+    result.text.should eq("saved")
+    prompt.to_s.should contain("press Enter")
+  end
+
+  it "keeps the Notepad file when the console closes before confirmation" do
+    path = ""
+    begin
+      result = Gori::ExternalEditor.edit("original", :notes) do |_program, args|
+        path = args.last
+        Gori::ExternalEditor.await_notepad_save(path, IO::Memory.new, IO::Memory.new)
+        run_ok
+      end
+      result.outcome.should eq(Gori::ExternalEditor::Outcome::Failed)
+      result.error.not_nil!.should contain(path)
+      File.read(path).should eq("original")
+    ensure
+      File.delete?(path) unless path.empty?
+    end
+  end
+
   it "uses a syntax-hint suffix per field kind" do
     Gori::ExternalEditor.suffix_for(:request).should eq(".http")
     Gori::ExternalEditor.suffix_for(:notes).should eq(".md")

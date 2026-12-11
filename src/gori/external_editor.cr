@@ -1,10 +1,8 @@
 require "./settings"
 
 module Gori
-  # Opens text in the user's external editor (^E in the multi-line fields). Pure:
-  # temp-file lifecycle + read-back/normalize. The terminal handoff (suspend +
-  # Process.run) lives in the Runner, which owns @term; this module is handed the
-  # spawned Process::Status via the block.
+  # Opens text in the user's external editor and manages the temporary edit file.
+  # The TUI's Runner owns the terminal handoff. Both surfaces share the launcher.
   module ExternalEditor
     enum Outcome
       Changed
@@ -13,6 +11,39 @@ module Gori
     end
 
     record Result, outcome : Outcome, text : String? = nil, error : String? = nil
+
+    class PendingEdit < Exception
+      def initialize(path : String)
+        super("Notepad save was not confirmed. Edit file kept at #{path}")
+      end
+    end
+
+    def self.run(program : String, args : Array(String), confirmation_output : IO = STDERR) : Process::Status
+      status = Process.run(program, args,
+        input: Process::Redirect::Inherit, output: Process::Redirect::Inherit, error: Process::Redirect::Inherit)
+      {% if flag?(:win32) %}
+        if status.success? && notepad_command?(program)
+          await_notepad_save(args.last, STDIN.tty? ? STDIN : nil, confirmation_output)
+        end
+      {% end %}
+      status
+    end
+
+    def self.notepad_command?(program : String) : Bool
+      name = Path.windows(program).basename.downcase
+      name == "notepad" || name == "notepad.exe"
+    end
+
+    # Windows 11 Notepad can reuse an existing window and exit the launched
+    # process before the operator saves. Give the operator control of read-back.
+    def self.await_notepad_save(path : String, input : IO?, output : IO) : Nil
+      raise PendingEdit.new(path) unless input
+      output.puts "After saving in Notepad, return here and press Enter."
+      output.flush
+      raise PendingEdit.new(path) unless input.gets
+    rescue IO::Error
+      raise PendingEdit.new(path)
+    end
 
     # A syntax-hint suffix for the temp file, so the editor lights it up sensibly.
     def self.suffix_for(kind : Symbol) : String
@@ -26,14 +57,16 @@ module Gori
 
     # Write `text` to a temp file, hand {program, args+path} to the block (which
     # runs the editor and returns its Process::Status), then read back + normalize.
-    # Cleans up the temp file in all paths. Never raises.
+    # Cleans up the temp file unless Notepad may still have it open.
     def self.edit(text : String, kind : Symbol,
                   & : (String, Array(String)) -> Process::Status?) : Result
       cmd = Settings.editor_command
       program = cmd[0]
       file = File.tempfile("gori-edit", suffix_for(kind))
+      keep_file = false
       begin
-        File.write(file.path, text)
+        file.print(text)
+        file.close
         status = yield program, cmd[1..] + [file.path]
         unless status && status.success?
           return Result.new(Outcome::Failed,
@@ -41,12 +74,18 @@ module Gori
         end
         edited = normalize(File.read(file.path), text, kind)
         edited == text ? Result.new(Outcome::Unchanged) : Result.new(Outcome::Changed, text: edited)
+      rescue ex : PendingEdit
+        keep_file = true
+        Result.new(Outcome::Failed, error: ex.message)
       rescue File::NotFoundError
         Result.new(Outcome::Failed, error: "editor not found: #{program}")
       rescue ex
         Result.new(Outcome::Failed, error: ex.message || "editor failed")
       ensure
-        file.delete rescue nil
+        file.close rescue nil
+        unless keep_file
+          file.delete rescue nil
+        end
       end
     end
 

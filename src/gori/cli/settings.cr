@@ -1,3 +1,4 @@
+require "../external_editor"
 require "../proxy/tls/fingerprint"
 require "../proxy/upstream"
 require "../tty_path"
@@ -71,8 +72,9 @@ module Gori::CLI
   private def self.run_settings_editor(cmd : Array(String), path : String) : Nil
     status =
       begin
-        Process.run(cmd[0], cmd[1..] + [path],
-          input: Process::Redirect::Inherit, output: Process::Redirect::Inherit, error: Process::Redirect::Inherit)
+        ExternalEditor.run(cmd[0], cmd[1..] + [path])
+      rescue ex : ExternalEditor::PendingEdit
+        abort "gori settings --edit: #{ex.message}"
       rescue File::NotFoundError
         # Process.run RAISES when the program isn't on PATH, and CLI.run's rescue catches only
         # Gori::Error — so a stale $EDITOR, or an `"editor": {"command": …}` naming something
