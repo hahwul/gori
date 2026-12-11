@@ -991,6 +991,9 @@ module Gori
         # `retest --json` returns its `run_id` in.
         json_stream = format == :json ? CLI::Output::FuzzArrayStream.new(STDOUT, prefix: saved ? %({"results":) : "") : nil
         fold = format == :text ? FuzzErrorFold.new(STDOUT) : nil
+        # A run with nothing judging its responses ends with its rarest shapes (#1351's
+        # aggregator, fed every result), so what stands out is on screen without `fuzz save`.
+        shapes = format == :text && race.nil? && !engine.matcher_constrained? && !engine.auto_calibrate? ? Fuzz::Clusters.new : nil
         # Prints a row and counts it. A recorded row comes through here once its chunk of the
         # History batch committed, so the row can carry its flow id.
         emit = ->(r : Fuzz::Result, fid : Int64?) do
@@ -1053,6 +1056,7 @@ module Gori
             when Fuzz::ResultEvent
               r = ev.result
               saved.try(&.append(r))
+              shapes.try(&.add(r))
               # Record BEFORE the emit gate: a recorded flow is evidence whether or not this row
               # is printed (a matched-only listing still records `all`). Bounded by MAX so an
               # `all` sweep of a huge set cannot grow the DB without end — the drop is announced.
@@ -1083,6 +1087,7 @@ module Gori
               saved.try(&.finish(ev.progress.sent, ev.progress.matched, ev.progress.errors,
                 save_status, stop_idx: ev.stop_index))
               fuzz_done(ev, shown, pool, max_requests, race, engine.matcher_constrained?, reframe_grpc)
+              shapes.try { |c| note_fuzz_shapes(c, ev.progress) }
             when Fuzz::ErrorEvent
               # The engine follows setup errors with Done. Defer the terminal write to that
               # event so `error` cannot be immediately overwritten by `done`.
@@ -1385,6 +1390,21 @@ module Gori
         else             puts CLI::Output.fuzz_row_text(r, flow_id) unless fold.try(&.fold?(r))
         end
         true
+      end
+
+      SHAPE_SUMMARY = 5
+
+      # The MCP `match_note` in CLI words, then the rarest response shapes in `fuzz show
+      # --clusters`' rows. Silent when nothing answered (`Fuzz.all_failed?` said it already).
+      def self.note_fuzz_shapes(shapes : Fuzz::Clusters, p : Fuzz::Progress, err : IO = STDERR) : Nil
+        return if p.sent == 0 || Fuzz.all_failed?(p.sent, p.errors, p.matched)
+        err.puts "no match/filter rule, so every response counts as matched — pass --mc/--fc/--mr " \
+                 "to judge them, or --ac to drop the target's noise"
+        return if shapes.size < 2
+        list = shapes.sorted(Fuzz::Clusters::Order::Rare).first(SHAPE_SUMMARY)
+        err.puts "rarest response shapes (#{list.size} of #{shapes.size}; all of them: " \
+                 "`gori run fuzz save`, then `gori run fuzz show RUN --clusters`):"
+        list.each { |c| err.puts CLI::Output.fuzz_cluster_text(c, false) }
       end
 
       # Text mode only. A dead target answers every payload with one error, and 5000 copies of

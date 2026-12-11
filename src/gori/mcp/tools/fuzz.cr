@@ -685,7 +685,7 @@ module Gori
         return if fjob.sent > 0 && fjob.errors >= fjob.sent
         hint = fjob.engine.extracting? ? "pass match:{regex:…}" : "pass match:{regex:…} or extract"
         j.field "match_note", "no match/filter rule, so every response counts as matched; " \
-                              "#{hint} to find a reflection"
+                              "#{hint} to find a reflection, or fuzz_results{clusters:true} to see the rare response shapes"
       end
 
       # The positions in `fjob.results` that `fuzz_results` pages, and how many it holds back.
