@@ -73,6 +73,8 @@ module Gori::CLI
     status =
       begin
         ExternalEditor.run(cmd[0], cmd[1..] + [path])
+      rescue ex : ExternalEditor::PendingEdit
+        abort "gori settings --edit: #{ex.message}"
       rescue File::NotFoundError
         # Process.run RAISES when the program isn't on PATH, and CLI.run's rescue catches only
         # Gori::Error — so a stale $EDITOR, or an `"editor": {"command": …}` naming something

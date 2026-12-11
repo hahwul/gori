@@ -47,6 +47,7 @@ Release binaries for Windows start with v0.8.0.
 | [Messages from gori](/guide/mcp/#messages-from-gori) | Claude Code's inbox socket is a Unix socket, so it is never found on Windows. Operator messages reach Claude Code with the next tool result or through `operator_messages` instead. |
 | Statusline command | `statusline.command` runs through `cmd.exe /d /s /c`. Use Windows shell syntax or invoke `sh` explicitly. A timeout also ends child processes started by the command. |
 | Starting programs | The external editor and `gori run shell --` can invoke `.cmd` or `.bat` launchers such as VS Code's `code` and `npm`. Batch paths and arguments must omit double quotes, `%`, `!` and control characters. Hook commands invoke `.exe` files directly. |
+| Notepad | After saving, return to gori and press Enter. Notepad can open the file in an existing window, so gori waits for you before it reads the edited file. |
 | Hook commands | Windows preserves unquoted backslashes in paths such as `C:\tools\x.exe`. Quote paths that contain spaces. |
 | Listeners | `-l ::` listens on IPv6 only, where macOS and Linux also accept IPv4 clients on it. Listen on `0.0.0.0` for IPv4. |
 | Test coverage | The two legacy-schema migration spec files (`spec/store/*_autoincrement_migration_spec.cr`) are skipped, because on Windows they hang when run back to back in one process. Upgrading a project database from before those migrations is tested on POSIX only. |
