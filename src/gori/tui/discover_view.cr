@@ -562,6 +562,9 @@ module Gori::Tui
       if (refused = r.stats.try(&.scope_refused) || 0) > 0 && r.status == :done
         return "#{Gori.plural(refused, "candidate")} refused by scope after a rule changed — a partial sweep, not the whole target"
       end
+      if r.status == :done && (note = r.stats.try(&.seed_note))
+        return note
+      end
       case r.status
       when :error
         "error: #{r.error_msg}"

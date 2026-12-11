@@ -388,6 +388,7 @@ module Gori
                                      pool_stats : Proc(Discover::PoolStats?)) : Nil
         STDERR.print "\r" if STDERR.tty?
         STDERR.puts discover_done_line(ev)
+        ev.stats.seed_note.try { |note| STDERR.puts note }
         # A sweep that stopped on its budget must never read like one that finished: with
         # `--max-requests 8` against a 283-candidate wordlist this line said `5 found` and
         # exited 0, and 275 of those candidates were never sent. `queued` is what is still

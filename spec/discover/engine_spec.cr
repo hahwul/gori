@@ -2306,3 +2306,38 @@ describe "Gori::Discover::Engine project budget under --max-requests" do
     (scope.asked - scope.refunded).should eq(5)
   end
 end
+
+describe "Discover::Engine — the seed's own answer" do
+  it "reports the seed's status, and a sentence when it was not 2xx" do
+    {404 => "no page to start from", 500 => "no page to start from",
+     401 => "needs a session header", 403 => "needs a session header"}.each do |status, says|
+      cfg = D::Config.new(spider: true, bruteforce: false, concurrency: 1, retries: 0)
+      backend = RouteBackend.new(->(t : String) { t == "/app/" ? make(status, "x") : notfound })
+      done = nil.as(D::DoneEvent?)
+      D::Engine.new("http://t/app/", [] of String, backend, cfg).run { |ev| done = ev if ev.is_a?(D::DoneEvent) }
+      stats = done.not_nil!.stats
+      stats.seed_status.should eq(status)
+      stats.seed_note.not_nil!.should contain(says)
+    end
+  end
+
+  it "names where a redirecting seed went, and says nothing about a 200 seed" do
+    cfg = D::Config.new(spider: true, bruteforce: false, concurrency: 1, retries: 0)
+    backend = RouteBackend.new(->(t : String) do
+      case t
+      when "/app/"  then make(302, "", location: "/login")
+      when "/login" then html("<html>login</html>")
+      else               notfound
+      end
+    end)
+    done = nil.as(D::DoneEvent?)
+    D::Engine.new("http://t/app/", [] of String, backend, cfg).run { |ev| done = ev if ev.is_a?(D::DoneEvent) }
+    done.not_nil!.stats.seed_note.not_nil!.should contain("302 → /login")
+
+    ok = RouteBackend.new(->(t : String) { t == "/" ? html("<html>hi</html>") : notfound })
+    done = nil
+    D::Engine.new("http://t/", [] of String, ok, cfg).run { |ev| done = ev if ev.is_a?(D::DoneEvent) }
+    done.not_nil!.stats.seed_status.should eq(200)
+    done.not_nil!.stats.seed_note.should be_nil
+  end
+end

@@ -244,3 +244,12 @@ describe "DiscoverView detail band — a run the scope cut short" do
     view.run_detail_note(run).should start_with("fp-cut 75")
   end
 end
+
+describe "DiscoverView detail band — a seed that was not 2xx" do
+  it "says what the seed answered" do
+    view = DiscoverView.new
+    run = discover_run("http://127.0.0.1:19501/nonexistent/", :done)
+    run.stats = Gori::Discover::RunStats.new(20_i64, 1, 15, 0, 0, 0, 0, [0, 0, 0, 1], seed_status: 404)
+    view.run_detail_note(run).should eq("the seed answered 404, so the crawl had no page to start from")
+  end
+end

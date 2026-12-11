@@ -778,6 +778,7 @@ module Gori::Discover
     # and nothing saying so. `budget_exhausted` already exists to stop a truncated sweep
     # reading as a complete one; this is the same fact arriving by the other door.
     getter scope_refused : Int32 = 0
+    @seed_fetched : Calibrate::Fetched? = nil
     @pages : Int32
     @crawl_enqueued : Int32
     @calibrated_out : Int32
@@ -1197,6 +1198,7 @@ module Gori::Discover
       @pages += 1 if task.kind == TaskKind::Crawl
       fetched = oc.fetched
       return unless fetched
+      @seed_fetched = fetched if task.source.seed?
       if err = fetched.error
         unless benign_error?(err)
           @errors += 1
@@ -2600,7 +2602,8 @@ module Gori::Discover
     private def run_stats : RunStats
       RunStats.new(@capped.sent, @found, @calibrated_out, @dedup_suppressed,
         @template_suppressed, @cluster_suppressed, @uncalibratable, @conf_hist.dup,
-        @drift_suppressed, @assets_skipped, @scope_refused)
+        @drift_suppressed, @assets_skipped, @scope_refused,
+        @seed_fetched.try(&.status), @seed_fetched.try(&.redirect_to))
     end
   end
 end

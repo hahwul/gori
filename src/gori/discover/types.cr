@@ -166,7 +166,22 @@ module Gori
       conf_hist : Array(Int32),
       drift_suppressed : Int32 = 0,
       assets_skipped : Int32 = 0,
-      scope_refused : Int32 = 0
+      scope_refused : Int32 = 0,
+      seed_status : Int32? = nil,
+      seed_redirect : String? = nil do
+      # What every surface says when the seed itself did not answer 2xx, or nil. A non-2xx
+      # seed otherwise reads as an empty site: a typo, an expired session or a login wall.
+      def seed_note : String?
+        return nil unless (s = seed_status) && !(200..299).includes?(s)
+        if (300..399).includes?(s)
+          "the seed redirected (#{s}#{seed_redirect.try { |l| " → #{l}" }}), so the crawl started from there"
+        elsif s == 401 || s == 403
+          "the seed answered #{s}; an authenticated crawl needs a session header"
+        else
+          "the seed answered #{s}, so the crawl had no page to start from"
+        end
+      end
+    end
 
     # Engine → consumer events (a record union, matching Fuzz/Miner so a Channel(Event)
     # carries them without boxing). Progress is droppable (latest wins); the rest never

@@ -375,6 +375,9 @@ module Gori
               # Candidates the scope gate refused after a mid-run rule change: a `done` run with
               # this non-zero is partial (`incomplete_reason: scope_refused`).
               j.field "scope_refused", s.scope_refused
+              # The seed's own status, and a sentence when it was not 2xx (a typo, a login wall).
+              j.field "seed_status", s.seed_status
+              j.field "seed_note", s.seed_note
               j.field("confidence_histogram") { j.array { s.conf_hist.each { |c| j.number(c) } } }
             end
             emit_audit(j, djob.audit, djob.ended_at_ms)
@@ -464,6 +467,7 @@ module Gori
                                    "incl. FP/FN figures (calibrated_out / *_suppressed). budget_exhausted: " \
                                    "max_requests halted a PARTIAL sweep (see incomplete_reason). " \
                                    "scope_refused: candidates a mid-run scope change refused (also partial). " \
+                                   "seed_note: set when the seed itself was not 2xx. " \
                                    "unsaved_flows: findings with no History/Sitemap row, which get_flow " \
                                    "cannot open." do |s|
           s.field "job_id", strprop("id from discover_start"), required: true
