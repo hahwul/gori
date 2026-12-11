@@ -1254,13 +1254,7 @@ module Gori::Discover
       return unless fetched
       @seed_fetched = fetched if task.source.seed?
       if err = fetched.error
-        unless benign_error?(err)
-          @errors += 1
-          # `.presence`: an error String can be EMPTY (a spec double, a backend that reports
-          # failure without a message), and "" is truthy in Crystal — recording it would make
-          # `first_error` present but say nothing, which is worse than absent.
-          @first_error ||= err.presence
-        end
+        count_error(err)
         return
       end
       seed_dir = @seed_calibration_dir
@@ -1492,17 +1486,21 @@ module Gori::Discover
       url.starts_with?(dir) ? Calibrate.shape(url[dir.size..]) : nil
     end
 
+    # A crawl or probe send that failed for a reason other than a decision (`benign_error?`).
+    # `.presence`: an error String can be EMPTY (a spec double, a backend that reports failure
+    # without a message), and "" is truthy in Crystal — recording it would make `first_error`
+    # present but say nothing, which is worse than absent.
+    private def count_error(err : String) : Nil
+      return if benign_error?(err)
+      @errors += 1
+      @first_error ||= err.presence
+    end
+
     private def handle_probe(oc : Outcome) : Nil
       fetched = oc.fetched
       return unless fetched
       if err = fetched.error
-        unless benign_error?(err)
-          @errors += 1
-          # `.presence`: an error String can be EMPTY (a spec double, a backend that reports
-          # failure without a message), and "" is truthy in Crystal — recording it would make
-          # `first_error` present but say nothing, which is worse than absent.
-          @first_error ||= err.presence
-        end
+        count_error(err)
         return
       end
       state = oc.task.state
