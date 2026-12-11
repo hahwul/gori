@@ -2091,3 +2091,18 @@ describe "MCP fuzz_status on a run where every send failed" do
     end
   end
 end
+
+describe "MCP fuzz params" do
+  it "marks the named parameter, and refuses a name the request does not carry" do
+    with_store do |store|
+      tools = tools_for(store)
+      base = {"template" => "GET /?q=1&page=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+              "url" => "http://127.0.0.1:9", "payloads" => [{"list" => ["a"]}]}
+      made = call_json(tools, "create_fuzzer", base.merge({"params" => ["q"]}).to_json)
+      made["total"].as_i.should eq(1)
+      text, err = call_raw(tools, "fuzz_start", base.merge({"params" => ["nope"], "allow_unscoped" => true}).to_json)
+      err.should be_true
+      text.should start_with(%(no query, cookie or body parameter is named "nope"))
+    end
+  end
+end

@@ -56,6 +56,7 @@ module Gori
         insecure = false
         auto = false
         marks = [] of String
+        params = [] of String
         grpc_fields = [] of String
         mode = Fuzz::Mode::Sniper
         mode_given = false
@@ -117,6 +118,10 @@ module Gori
           p.on("--tls-preset=NAME", "TLS fingerprint for this whole run: shape every ClientHello like #{Settings::TLS_PRESET_NAMES.join(" | ")} instead of gori's own, without touching the settings.json outbound_tls table. The destination's client certificate, protocol range and permissive flag still apply. An APPROXIMATION of that client's hello, not a byte-exact JA3 match — `gori settings tls-fingerprint HOST --preset NAME` prints what actually goes out") { |v| tls_preset = v }
           p.on("-k", "--insecure-upstream", "Do not verify upstream TLS certificates") { insecure = true }
           p.on("--auto", "Auto-mark every query / cookie / body parameter value") { auto = true }
+          p.on("--param=NAME", "Mark the value of the query / cookie / body parameter NAME (repeatable): --auto narrowed to these names") do |v|
+            abort "gori run fuzz: --param needs a non-empty NAME" if v.empty?
+            params << v
+          end
           p.on("--mark=TOKEN", "Mark each literal TOKEN occurrence as a position (repeatable)") do |v|
             abort "gori run fuzz: --mark needs a non-empty TOKEN" if v.empty?
             marks << v
@@ -417,7 +422,7 @@ module Gori
           # authored. See `Fuzz::PlanOptions#evidence?`.
           evidence: evidence, verbatim: verbatim,
           default_target: default_target, target: target_override,
-          auto_mark: auto, marks: marks, grpc_fields: grpc_fields, http2: http2,
+          auto_mark: auto, marks: marks, params: params, grpc_fields: grpc_fields, http2: http2,
           sources: sources, processors: processors, auto_encode: auto_encode,
           config: Fuzz::Config.new(mode: mode, concurrency: concurrency, rps: rate, throttle_ms: throttle,
             retries: retries, timeout: timeout, sse: sse.bound(Repeater::StreamBound::SWEEP),
@@ -601,7 +606,10 @@ module Gori
           # here would send the operator round the same loop — and on a `--flow --auto` run it
           # would deny that `--auto` had been passed at all, about a request that visibly has
           # a query string and a body full of values. `--mark` still names a position.
-          if (t = template) && Fuzz::Template.marker_bytes_in?(t.to_slice)
+          if names = ex.missing_params
+            "no positions — no query, cookie or body parameter is named #{names.map(&.inspect).join(", ")} " \
+            "(--param marks a parameter's value; --mark TOKEN marks literal text)"
+          elsif (t = template) && Fuzz::Template.marker_bytes_in?(t.to_slice)
             "no positions — every § in this template is literal (a --flow capture's § is " \
             "escaped to §§ so the site's own text is not swept), and --auto adds nothing " \
             "while any § is present; name a position with --mark TOKEN"
@@ -642,9 +650,14 @@ module Gori
         plan.missing_marks.each do |tok|
           STDERR.puts "gori run fuzz: note: --mark #{tok.inspect} is not in the request, so it added no position"
         end
+        framing = plan.mark_framing_hits
         plan.mark_matches.each do |(tok, occ)|
-          next unless occ > 1
-          STDERR.puts "gori run fuzz: note: --mark #{tok.inspect} occurs #{occ} times (including any in headers)"
+          if where = framing[tok]?
+            STDERR.puts "gori run fuzz: note: --mark #{tok.inspect} occurs #{occ == 1 ? "once" : "#{occ} times"}, " \
+                        "including #{where.join(" and ")} — to sweep one parameter's value, use --param NAME"
+          elsif occ > 1
+            STDERR.puts "gori run fuzz: note: --mark #{tok.inspect} occurs #{occ} times (including any in headers)"
+          end
         end
         # …and the other end of the same count: the token occurs, but only inside — or flush
         # against — `§…§` that `--auto` or an earlier `--mark` had already made, so it added NO

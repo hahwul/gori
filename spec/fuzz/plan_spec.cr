@@ -854,3 +854,29 @@ describe "Fuzz::Plan.build — verbatim" do
     end
   end
 end
+
+describe "Gori::Fuzz::Plan — --param / params" do
+  req = "GET /api/v1/users?id=1&page=1 HTTP/1.1\r\nHost: 127.0.0.1:19501\r\n\r\n"
+  sets = [F::InlineList.new(["a"]).as(F::PayloadSource)]
+
+  it "sweeps only the named parameter's value" do
+    plan = F::Plan.build(F::PlanOptions.new(req, target: "http://127.0.0.1:19501", params: ["id"], sources: sets), ungated_outbound)
+    plan.template.position_count.should eq(1)
+    String.new(plan.generator.baseline_raw).should eq(req)
+  end
+
+  it "refuses a name in no field, naming it, and keeps it on a prepared tab" do
+    ex = expect_raises(F::PlanError) do
+      F::Plan.build(F::PlanOptions.new(req, target: "http://127.0.0.1:19501", params: ["id", "nope"], sources: sets), ungated_outbound)
+    end
+    ex.reason.should eq(F::PlanError::Reason::NoPositions)
+    ex.missing_params.should eq(["nope"])
+    saved = F::SessionOptions.capture(F::PlanOptions.new(req, params: ["id"]))
+    saved.apply(F::PlanOptions.new(req)).params.should eq(["id"])
+  end
+
+  it "names the framing a --mark token also lands on" do
+    plan = F::Plan.build(F::PlanOptions.new(req, target: "http://127.0.0.1:19501", marks: ["1"], sources: sets), ungated_outbound)
+    plan.mark_framing_hits["1"]?.should eq(["the HTTP version", "the Host header"])
+  end
+end

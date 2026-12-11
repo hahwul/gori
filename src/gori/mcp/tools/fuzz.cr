@@ -845,7 +845,7 @@ module Gori
           # `verbatim:true` — `send_request`'s word, with its meaning: see `Fuzz::PlanOptions#verbatim?`.
           verbatim: bool_arg(h, "verbatim", false),
           default_target: default_target, target: str(h, "url"),
-          auto_mark: bool_arg(h, "auto", false), marks: fuzz_marks(h),
+          auto_mark: bool_arg(h, "auto", false), marks: fuzz_marks(h), params: fuzz_params(h),
           # The schema-known gRPC fields to sweep, as the caller NAMED them.
           grpc_fields: string_array_arg(h, "fields"), http2: use_h2,
           sources: fuzz_sources(h), processors: fuzz_processors(h),
@@ -902,6 +902,12 @@ module Gori
         marks
       end
 
+      private def fuzz_params(h) : Array(String)
+        params = string_array_arg(h, "params")
+        raise FuzzArgError.new("'params' has an empty name — name the parameter whose value to mark") if params.any?(&.empty?)
+        params
+      end
+
       # What the `marks` did that the run's count alone does not say, or nil — the CLI's
       # `warn_fuzz_marks` notes, in one field. A token that is not in the request at all used to
       # pass in silence, as did one that swept several spots (the HTTP version, the Host port).
@@ -915,9 +921,15 @@ module Gori
                    "§…§ that was already there (`auto`, an earlier mark, or the flow_id capture's own), or " \
                    "flush against one; those positions are swept, this token added none"
         end
+        framing = plan.mark_framing_hits
         plan.mark_matches.each do |(tok, occ)|
           # Occurrences, not positions: two that touch fold into one (`Fuzz::Plan`).
-          notes << "#{tok.inspect} occurs #{occ} times (including any in the request line and headers)" if occ > 1
+          if where = framing[tok]?
+            notes << "#{tok.inspect} occurs #{occ == 1 ? "once" : "#{occ} times"}, including #{where.join(" and ")}; " \
+                     "to sweep one parameter's value, use params"
+          elsif occ > 1
+            notes << "#{tok.inspect} occurs #{occ} times (including any in the request line and headers)"
+          end
         end
         notes.empty? ? nil : notes.join("; ")
       end
@@ -945,7 +957,10 @@ module Gori
           # .auto_mark` is a documented no-op once ANY `§` is in the text, so "pass auto:true"
           # is advice that cannot work here — and telling an agent to retry with it would send
           # it round the same loop. `marks` still names a position, so that is what is offered.
-          if (t = template) && Fuzz::Template.marker_bytes_in?(t.to_slice)
+          if names = ex.missing_params
+            "no query, cookie or body parameter is named #{names.map(&.inspect).join(", ")} ('params' marks a " \
+            "parameter's value; 'marks' marks literal text)"
+          elsif (t = template) && Fuzz::Template.marker_bytes_in?(t.to_slice)
             "template has no §…§ positions — every § in it is literal (a flow_id capture's § " \
             "is escaped to §§ so the site's own text is not swept), and 'auto' adds nothing " \
             "while any § is present; name a position with 'marks'"
@@ -1761,6 +1776,7 @@ module Gori
         s.field "url", strprop("absolute URL (scheme+host) setting the origin only; does NOT define the request (unlike send_request)")
         s.requires_one_of "template", "flow_id", "repeater_id"
         s.field "auto", boolprop("auto-mark every query/cookie/body param when the template has no §…§")
+        s.field "params", strarrprop("parameter names whose query/cookie/body value to mark (auto narrowed to them)")
         s.field "marks", strarrprop("literal tokens to mark as positions, every occurrence (one touching an existing position is skipped; a token that adds none, or sweeps several spots, is named in `marks_warning`)")
         s.field "fields", strarrprop("gRPC unary fields to sweep: name, path ('profile.age') or number, [i] for one repeated occurrence; append ¦chain for a Decoder chain run BEFORE encoding. Payloads are encoded by the DECLARED type, length prefix recomputed. Needs a descriptor set (grpc_schema / grpc_reflect). The field must be PRESENT in the capture (replaced, never added); an undeclared field, type mismatch or unholdable payload is refused up front. `bytes` payloads are HEX")
         s.field "mode", enumprop("how payload sets combine across marks (default sniper)", FUZZ_MODES)

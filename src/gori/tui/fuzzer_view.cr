@@ -2037,7 +2037,11 @@ module Gori::Tui
     private def fuzz_plan_error(ex : Fuzz::PlanError) : String
       case ex.reason
       in Fuzz::PlanError::Reason::NoPositions
-        "mark a position first — ^A params · ^K word"
+        if names = ex.missing_params
+          "no parameter named #{names.map(&.inspect).join(", ")} in the request — ^A params · ^K word"
+        else
+          "mark a position first — ^A params · ^K word"
+        end
       in Fuzz::PlanError::Reason::NoTarget, Fuzz::PlanError::Reason::BadTarget
         "invalid target — use scheme://host[:port]/path"
       in Fuzz::PlanError::Reason::NoPayloads
