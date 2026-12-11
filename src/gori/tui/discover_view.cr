@@ -573,7 +573,8 @@ module Gori::Tui
       else
         if s = r.stats
           drift = s.drift_suppressed > 0 ? " · drift #{s.drift_suppressed}" : ""
-          "fp-cut #{s.calibrated_out} · dedup #{s.dedup_suppressed} · tmpl #{s.template_suppressed} · clust #{s.cluster_suppressed}#{drift}"
+          dirs = s.template_dirs_note.try { |n| " · #{n}" }
+          "fp-cut #{s.calibrated_out} · dedup #{s.dedup_suppressed} · tmpl #{s.template_suppressed} · clust #{s.cluster_suppressed}#{drift}#{dirs}"
         else
           "found #{r.found} · #{r.sent} sent · #{r.queued} queued · #{r.errors} err"
         end

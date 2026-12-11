@@ -393,6 +393,7 @@ module Gori
         "#{s.cluster_suppressed > 0 ? " · cluster #{s.cluster_suppressed}" : ""}" \
         "#{s.drift_suppressed > 0 ? " · drift #{s.drift_suppressed}" : ""}" \
         "#{s.assets_skipped > 0 ? " · assets #{s.assets_skipped} (--assets to fetch)" : ""}" \
+        "#{s.template_dirs_note.try { |n| " · #{n}" }}" \
         "#{ev.stopped ? " (stopped)" : ""}"
       end
 

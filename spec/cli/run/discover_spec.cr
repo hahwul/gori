@@ -96,9 +96,10 @@ module Gori::CLI::Run
   end
 end
 
-private def discover_done_event(dedup = 0, template = 0, cluster = 0) : Gori::Discover::DoneEvent
+private def discover_done_event(dedup = 0, template = 0, cluster = 0, template_dirs = 0) : Gori::Discover::DoneEvent
   progress = Gori::Discover::Progress.new(10_i64, nil, 1, 0_i64, 0, Gori::Discover::Phase.values.first)
-  stats = Gori::Discover::RunStats.new(10_i64, 1, 5, dedup, template, cluster, 0, [0, 0, 0, 1])
+  stats = Gori::Discover::RunStats.new(10_i64, 1, 5, dedup, template, cluster, 0, [0, 0, 0, 1],
+    template_dirs_skipped: template_dirs)
   Gori::Discover::DoneEvent.new(progress, stats, false)
 end
 
@@ -128,6 +129,12 @@ describe "gori run discover — what the operator is told" do
     quiet.should_not contain("cluster")
     busy = Gori::CLI::Run.discover_done_line(discover_done_event(dedup: 2, template: 3, cluster: 4))
     busy.should contain("dedup 2 · template 3 · cluster 4")
+  end
+
+  it "names the id-shaped directories it chose not to sweep" do
+    Gori::CLI::Run.discover_done_line(discover_done_event).should_not contain("not swept")
+    Gori::CLI::Run.discover_done_line(discover_done_event(template_dirs: 3))
+      .should contain("· 3 id-shaped dirs not swept (2 per template)")
   end
 end
 

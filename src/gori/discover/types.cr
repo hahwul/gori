@@ -185,6 +185,13 @@ module Gori
           "the seed answered #{s}, so the crawl had no page to start from"
         end
       end
+
+      # `template_dirs_skipped` as every surface prints it, or nil at zero: a coverage trade the
+      # operator should see, since those directories' own wordlist answers were never asked for.
+      def template_dirs_note : String?
+        n = template_dirs_skipped
+        "#{Gori.plural(n, "id-shaped dir")} not swept (#{Engine::DIR_TEMPLATE_CAP} per template)" if n > 0
+      end
     end
 
     # Engine → consumer events (a record union, matching Fuzz/Miner so a Channel(Event)

@@ -245,6 +245,17 @@ describe "DiscoverView detail band — a run the scope cut short" do
   end
 end
 
+describe "DiscoverView detail band — id-shaped directories left unswept" do
+  it "names them beside the counters, and only when there are some" do
+    view = DiscoverView.new
+    run = discover_run("http://127.0.0.1:19601/", :done)
+    run.stats = Gori::Discover::RunStats.new(100_i64, 10, 75, 0, 0, 0, 0, [0, 0, 0, 10], template_dirs_skipped: 3)
+    view.run_detail_note(run).should end_with("· 3 id-shaped dirs not swept (2 per template)")
+    run.stats = Gori::Discover::RunStats.new(100_i64, 10, 75, 0, 0, 0, 0, [0, 0, 0, 10])
+    view.run_detail_note(run).should_not contain("not swept")
+  end
+end
+
 describe "DiscoverView detail band — a seed that was not 2xx" do
   it "says what the seed answered" do
     view = DiscoverView.new

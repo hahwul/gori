@@ -372,6 +372,9 @@ module Gori
               # track or archive, whose body no extractor can read. Non-zero is not a gap in
               # the crawl — set crawl_assets to turn them into rows.
               j.field "assets_skipped", s.assets_skipped
+              # Directories not swept because DIR_TEMPLATE_CAP siblings of the same id-shaped
+              # template (`/users/{n}/`) were: a coverage trade, not a gap in the crawl.
+              j.field "template_dirs_skipped", s.template_dirs_skipped
               # Candidates the scope gate refused after a mid-run rule change: a `done` run with
               # this non-zero is partial (`incomplete_reason: scope_refused`).
               j.field "scope_refused", s.scope_refused
@@ -468,6 +471,8 @@ module Gori
                                    "max_requests halted a PARTIAL sweep (see incomplete_reason). " \
                                    "scope_refused: candidates a mid-run scope change refused (also partial). " \
                                    "seed_note: set when the seed itself was not 2xx. " \
+                                   "template_dirs_skipped: id-shaped dirs (/users/{n}/) not swept because " \
+                                   "#{Discover::Engine::DIR_TEMPLATE_CAP} of the same template were. " \
                                    "unsaved_flows: findings with no History/Sitemap row, which get_flow " \
                                    "cannot open." do |s|
           s.field "job_id", strprop("id from discover_start"), required: true
