@@ -36,6 +36,7 @@ permissions:
 
 jobs:
   scope:
+    if: github.ref != 'refs/heads/hahwul/verify-windows-classic-console'
     # Which specs the Windows runner compiles and runs, by ci.yml's selector: a pull request
     # gets the specs mirroring its change, and the full suite only when the selector says so or
     # this workflow's own machinery changed. Pushes and manual runs always run the full suite.
@@ -282,3 +283,31 @@ jobs:
         run: |
           # shellcheck disable=SC2046 # one argument per spec file
           scripts/windows_specs.sh bin/specs.exe $(scripts/spec_shard.sh ${{ matrix.shard }} 4)
+
+  classic-console:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/hahwul/verify-windows-classic-console'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: 1.22.0
+      - uses: actions/cache@v4
+        with:
+          path: C:/vcpkg/installed
+          key: vcpkg-${{ hashFiles('scripts/build-windows.sh') }}
+      - name: Build current gori
+        shell: bash
+        run: scripts/build-windows.sh src/main.cr bin/gori.exe
+      - name: Inspect a classic console with a CJK font
+        shell: pwsh
+        run: |
+          python -m pip install --quiet 'Pillow>=11.2.1'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -X utf8 .github/classic-console-probe.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: classic-console-evidence
+          path: classic-console-evidence/
