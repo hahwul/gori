@@ -961,6 +961,7 @@ module Gori
     # File.join(@root, slug) would resolve to @root or its parent (traversal).
     private def slugify(name : String) : String
       slug = name.downcase.gsub(/[^a-z0-9._-]+/, "-").strip("-.")
+      slug = "_#{slug}" if Paths.device_name?(slug) # `aux` is a device on Windows, not a directory
       return cap_slug(slug) unless slug.empty?
       # An all-non-ASCII display name (e.g. "日本語") has no [a-z0-9] to slugify and would
       # otherwise collapse to "" and be rejected as "invalid project name" — leaving such

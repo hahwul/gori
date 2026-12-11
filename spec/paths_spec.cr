@@ -183,6 +183,21 @@ describe Gori::Paths do
     end
   end
 
+  describe ".device_name?" do
+    it "knows Windows' device names, with any extension and in any case" do
+      ["con", "PRN", "Aux", "nul.txt", "NUL.tar.gz", "com1", "LPT9.log", "com¹"].each do |n|
+        Gori::Paths.device_name?(n, windows: true).should be_true
+      end
+      ["console", "auxiliary.txt", "com", "lpt10", "_aux", "my-nul", "con-2"].each do |n|
+        Gori::Paths.device_name?(n, windows: true).should be_false
+      end
+    end
+
+    it "reserves nothing off Windows" do
+      Gori::Paths.device_name?("aux", windows: false).should be_false
+    end
+  end
+
   {% if flag?(:win32) %}
     describe ".canonical_file" do
       it "gives a file reached by a differently cased path the same identity" do

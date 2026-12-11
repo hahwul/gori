@@ -120,6 +120,15 @@ module Gori
       windows ? path.downcase(Unicode::CaseOptions::ASCII) : path
     end
 
+    # Win32 reserves these device names for a file or directory, with any extension too (`nul.txt`
+    # is `NUL`): "Naming Files, Paths, and Namespaces". Never reserved elsewhere, so a name gori
+    # already made on macOS or Linux keeps its meaning.
+    WINDOWS_DEVICE_NAME = /\A(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|\z)/i
+
+    def self.device_name?(name : String, windows : Bool = {{ flag?(:win32) }}) : Bool
+      windows && name.valid_encoding? && WINDOWS_DEVICE_NAME.matches?(name)
+    end
+
     # Whether *path* is *dir* itself or anything beneath it. Both sides are compared as given,
     # so canonicalize them first (`canonical_file`) when they may be spelled differently.
     # Either separator counts: `File::SEPARATOR` is `/` on every platform, while Windows joins

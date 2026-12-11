@@ -230,7 +230,7 @@ module Gori
       return false if name.empty? || name.bytesize > NAME_MAX_BYTES
       # PCRE2 raises on invalid UTF-8, and a name from an argv or an MCP argument can be one.
       return false unless name.valid_encoding?
-      return false if name.ends_with?(' ') || name.ends_with?('.')
+      return false if name.ends_with?(' ') || name.ends_with?('.') || Paths.device_name?(name)
       NAME_PATTERN.matches?(name)
     end
 
@@ -238,6 +238,10 @@ module Gori
     # rename can say which of its two arguments is wrong.
     def check_name!(name : String, what : String = "name") : String
       return name if valid_name?(name)
+      if Paths.device_name?(name)
+        raise Error.new(Error::Reason::InvalidName,
+          "invalid wordlist #{what} #{name.inspect}: Windows reserves it as a device name", name)
+      end
       raise Error.new(Error::Reason::InvalidName,
         "invalid wordlist #{what} #{name.inspect}: use letters, digits, `_`, `.`, `+`, `-` and inner " \
         "spaces (at most #{NAME_MAX_BYTES} bytes), starting with a letter, digit or `_` — a name is a file " \
