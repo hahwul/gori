@@ -1,6 +1,7 @@
 require "./types"
 require "../../miner/inject"
 require "../../proxy/codec/http1"
+require "../../discover/fingerprint"
 
 module Gori
   module Probe
@@ -45,6 +46,9 @@ module Gori
         # the gated resource, so whatever answers it is what the server serves an unknown path.
         SOFT_404_SUFFIX = "-gori-nx"
 
+        # Same radius `sqli_boolean_based` uses for "the same page modulo dynamic tokens".
+        SIMHASH_DISTANCE = 3
+
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           g = gate(detail, opts) || return nil
           key_string(detail, g[0], g[1], opts)
@@ -68,7 +72,8 @@ module Gori
         # status to 2xx AND the canonical path is still denied, unless that 2xx is the same answer
         # an unknown path gets. An SPA or CDN catch-all serves its `index.html` shell with 200 for
         # any path its ACL does not name exactly, so `/admin%20` reaches the shell, not `/admin`.
-        # A variant whose status and body size match the soft-404 control is that shell. A missing
+        # A variant whose status matches the soft-404 control and whose body is the same page
+        # (SimHash, so an echoed path does not hide it) is that shell. A missing
         # or incomplete soft-404 control is no evidence of a catch-all, so it suppresses nothing.
         # One grouped Detection per host, listing which tricks worked.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
@@ -114,6 +119,10 @@ module Gori
         # variant (a wider probe SET, not just wider caps), so its key must differ from the ACTIVE key
         # or the ACTIVE↔AGGRESSIVE backfill re-arm would skip an already-seen surface and never send the
         # extra variant. Stays byte-identical to plan's key for the SAME opts (equivalence invariant).
+        private def key_string(detail : Store::FlowDetail, method_upcase : String, path : String, opts : Options) : String
+          endpoint_key(detail, method_upcase, path, tag: opts.aggressive ? "aggr" : nil)
+        end
+
         # Names of the variants that answered 2xx with something other than the soft-404 page.
         private def bypass_hits(plan : Plan, results : Array(Repeater::Result)) : Array(String)
           soft = results[plan.params.size + 1]?
@@ -123,18 +132,20 @@ module Gori
             r = results[i]?
             next unless r && Evidence.complete?(r)
             next unless (200..299).includes?(probe_status(r))
-            next if soft_fp && fingerprint(r) == soft_fp
+            next if soft_fp && same_page?(fingerprint(r), soft_fp)
             hits << param.name
           end
           hits
         end
 
-        private def fingerprint(result : Repeater::Result) : {Int32, Int32}
-          {probe_status(result), decoded_body(result.head, result.body).try(&.size) || 0}
+        # Status plus a SimHash of the body, not its size: a not-found page that echoes the
+        # requested path differs by a few bytes per variant and is still the same page.
+        private def fingerprint(result : Repeater::Result) : {Int32, UInt64}
+          {probe_status(result), Discover::Fingerprint.simhash(decoded_body(result.head, result.body) || Bytes.empty)}
         end
 
-        private def key_string(detail : Store::FlowDetail, method_upcase : String, path : String, opts : Options) : String
-          endpoint_key(detail, method_upcase, path, tag: opts.aggressive ? "aggr" : nil)
+        private def same_page?(a : {Int32, UInt64}, b : {Int32, UInt64}) : Bool
+          a[0] == b[0] && Discover::Fingerprint.hamming(a[1], b[1]) <= SIMHASH_DISTANCE
         end
 
         # Deterministic normalization variants of `path` (each {short label, rewritten path}). Every

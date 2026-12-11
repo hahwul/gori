@@ -711,6 +711,27 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
     end
   end
 
+  # A framework not-found page served with 200 prints the path it was asked for, so the variant
+  # and the control differ by a few bytes and never by size alone.
+  it "does not fire when the catch-all page echoes the requested path" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
+      plan = probe.plan(detail).not_nil!
+      page = ->(path : String) {
+        body = "<!doctype html><html><head><title>Page not found</title><link rel=\"stylesheet\" href=\"/static/site.css\"></head>" \
+               "<body><header><a href=\"/\">Acme Portal</a><nav><a href=\"/products\">Products</a><a href=\"/pricing\">Pricing</a>" \
+               "<a href=\"/docs\">Documentation</a><a href=\"/support\">Support</a></nav></header><main><h1>We could not find that page</h1>" \
+               "<p>The address <code>#{path}</code> does not match anything on this site. Check the spelling, or go back to the " \
+               "<a href=\"/\">home page</a> and use the navigation or the search box to find what you were looking for.</p></main>" \
+               "<footer><p>Copyright Acme Corporation. All rights reserved.</p><a href=\"/privacy\">Privacy</a><a href=\"/terms\">Terms</a></footer></body></html>"
+        Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_slice, body.to_slice, nil, 1_i64)
+      }
+      denied = Gori::Repeater::Result.new("HTTP/1.1 403 Forbidden\r\n\r\n".to_slice, "denied".to_slice, nil, 1_i64)
+      results = [denied, denied, denied, denied, page.call("/admin%20"), denied, page.call("/admin-gori-nx")]
+      probe.detections_all(plan, results, detail).should be_empty
+    end
+  end
+
   it "does not fire when every variant stays denied, or a variant is 3xx" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
