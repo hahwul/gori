@@ -168,4 +168,36 @@ describe Gori::Paths do
       Gori::Paths.within?(File.join("#{dir}-other", "a"), dir).should be_false
     end
   end
+
+  # Windows' realpath keeps the caller's case and NTFS ignores it, so two spellings of one
+  # database must still give one identity (registry `--db` match, archive guard, lock key).
+  describe ".fold_case" do
+    it "folds a Windows path so a differently cased spelling compares equal" do
+      registry = %q(C:\Users\Me\.gori\projects\Acme\gori.db)
+      typed = %q(c:\users\me\.gori\projects\acme\gori.db)
+      Gori::Paths.fold_case(typed, windows: true).should eq(Gori::Paths.fold_case(registry, windows: true))
+    end
+
+    it "keeps a POSIX path as spelled" do
+      Gori::Paths.fold_case("/Users/Me/x.db", windows: false).should eq("/Users/Me/x.db")
+    end
+  end
+
+  {% if flag?(:win32) %}
+    describe ".canonical_file" do
+      it "gives a file reached by a differently cased path the same identity" do
+        dir = File.join(Dir.tempdir, "gori-Case-#{Random::Secure.hex(4)}")
+        Dir.mkdir_p(dir)
+        begin
+          db = File.join(dir, "Gori.db")
+          File.write(db, "")
+          Gori::Paths.canonical_file(db.upcase).should eq(Gori::Paths.canonical_file(db))
+          Gori::Paths.canonical_file(File.join(dir.downcase, "new.db"))
+            .should eq(Gori::Paths.canonical_file(File.join(dir, "NEW.db")))
+        ensure
+          FileUtils.rm_rf(dir)
+        end
+      end
+    end
+  {% end %}
 end

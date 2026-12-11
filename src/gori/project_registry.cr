@@ -250,7 +250,7 @@ module Gori
         dir = File.join(@root, child)
         next unless (Dir.exists?(dir) rescue false)
         project = Project.new(display_name(dir, child), File.join(dir, Project::DB_FILE))
-        return project if workspace_of(project) == wanted
+        return project if same_workspace?(workspace_of(project), wanted)
       end
       nil
     end
@@ -744,8 +744,7 @@ module Gori
         end
 
         project = Project.new(display_name(dir, slug), db)
-        bound = workspace_of(project)
-        if bound == workspace
+        if same_workspace?(workspace_of(project), workspace)
           return project
         end
 
@@ -833,6 +832,12 @@ module Gori
         return candidate unless taken.includes?(candidate)
       end
       Random::Secure.hex(4)
+    end
+
+    # Folded at compare time, not on write: a `.workspace` sidecar keeps the spelling it was
+    # bound with, and one written before the fold must still match.
+    private def same_workspace?(bound : String?, wanted : String) : Bool
+      !bound.nil? && Paths.fold_case(bound) == Paths.fold_case(wanted)
     end
 
     private def normalized_workspace(path : String) : String
