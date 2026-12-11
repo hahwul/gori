@@ -43,6 +43,11 @@ module Gori
         # A PHP `serialize()`d object: `O:<len>:"ClassName":<count>:{`. The full structural shape
         # (class-name length, quoted name, property count, brace) is what a prose `O:` cannot fake.
         class_getter php_object : Regex { /\AO:\d{1,5}:"[^"]{1,256}":\d{1,6}:\{/ }
+        # A `serialize()`d ARRAY, the shape a PHP cart, preference or "remember me" cookie usually
+        # carries. It is the same `unserialize()` call on input the client controls, so an `O:`
+        # element swapped in reaches the same POP chain. The header must be followed by `}` or a
+        # typed first key (`i:N;` / `s:N:"`), which an ordinary `a:` value does not produce.
+        class_getter php_array : Regex { /\Aa:\d{1,6}:\{(?:\}|i:-?\d{1,20};|s:\d{1,6}:")/ }
 
         # An `<input …>` that both names itself a ViewState field AND carries a value, capturing
         # the value. Two orderings (name-before-value and value-before-name) are both covered
@@ -161,6 +166,7 @@ module Gori
             return ".NET BinaryFormatter object" if v.starts_with?(NET_BINFMT)
             return "ASP.NET ViewState (unencrypted)" if SerializedObject.viewstate.matches?(v)
             return "PHP serialized object" if SerializedObject.php_object.matches?(v)
+            return "PHP serialized array" if SerializedObject.php_array.matches?(v)
             return "Java serialized object" if SerializedObject.java_hex.matches?(v)
           end
           nil
