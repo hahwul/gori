@@ -421,8 +421,9 @@ describe Gori::Tui::TrafficEmptyState do
     backend.contains?("DISCOVER").should be_true
     backend.contains?("crawl").should be_true
     backend.contains?("Discover here").should be_true
-    # Drawn only while there is no run, so it never offers the key that re-runs one.
-    backend.contains?("on a History flow").should be_true
+    # Drawn only while no run is selected, which is when ^R asks for a URL to type.
+    backend.contains?("type a URL to crawl").should be_true
+    backend.contains?("on a host or flow").should be_true
     backend.contains?("run the selected crawl").should be_false
   end
 

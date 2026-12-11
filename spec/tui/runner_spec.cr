@@ -815,3 +815,16 @@ describe Gori::Tui::Runner do
       .should eq("cvss cleared · 2 issues")
   end
 end
+
+describe "Gori::Tui::Runner.poll_timeout_ms" do
+  # A job's results reach the screen only on a tick, and a tick with no input waits out this
+  # poll: at the 50 ms idle wait a TUI Fuzzer drained ~2.3k results/s against an origin the CLI
+  # swept at ~48k.
+  it "wakes at least every 5 ms while a job's events are arriving" do
+    Gori::Tui::Runner.poll_timeout_ms(true).should be <= 5
+  end
+
+  it "keeps the 50 ms idle wait when no job event arrived" do
+    Gori::Tui::Runner.poll_timeout_ms(false).should eq 50
+  end
+end

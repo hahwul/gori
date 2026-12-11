@@ -41,12 +41,12 @@ module Gori::Discover
       kind : BaselineKind,
       distance : Int32,
       # Does the miss page REFLECT the requested path back into its body? Measured by
-      # `Engine#process_calibrate`, which is the only place that still holds a bogus probe's
+      # `Engine#calibration_probe`, which is the only place that still holds a bogus probe's
       # BODY and its NAME at the same time, and passed in — `Fetched` deliberately carries no
       # body, so this cannot be re-derived here.
       #
-      # It is the one property that decides whether `fp_novel` carries information on a
-      # wildcard-200 baseline, so it rides with the kind rather than being asked per probe.
+      # When it does, the engine excises the requested path from every body it judges against
+      # this baseline (`Engine#excised`), so the echo moves neither length nor fingerprint.
       echoes : Bool = false
 
     # The kind as an operator reads it, plus the measured property that changes how a hit on
@@ -84,8 +84,7 @@ module Gori::Discover
       # true below 2 fingerprints, `uniform_redirect` finds one target unanimous). So two
       # probes flaking on an ordinary timeout or reset left ONE response awarding a weight
       # that the cohesion it names was never measured for, and against a dynamic miss page
-      # that turned every wordlist entry into a 0.55 finding — the storm the `echoes` flag
-      # exists to stop, arriving by the other door. `Uncalibratable` reports nothing there,
+      # that turned every wordlist entry into a 0.55 finding. `Uncalibratable` reports nothing there,
       # which is what its enum comment already promises for a baseline this thin.
       kind =
         if ok.size < 2
@@ -94,45 +93,74 @@ module Gori::Discover
           BaselineKind::WildcardRedirect
         elsif statuses == Set{200} && cohesive?(fps, distance)
           BaselineKind::WildcardOk
+        elsif noisy_2xx?(statuses, lengths, delta)
+          BaselineKind::Uncalibratable
         else
           BaselineKind::Normal
         end
       DirBaseline.new(dir, statuses, lo, hi, fps, rt, kind, distance, echoes)
     end
 
+    # Misses that answer 2xx and disagree on content as well as length: neither axis separates a
+    # real page from the next miss, so the directory is judged on status alone. One whose
+    # LENGTHS agree (a fixed shell around a per-request token) keeps the length rule `Normal`
+    # applies. Asked after `cohesive?` has already failed, which is what "disagree on content"
+    # means here.
+    def self.noisy_2xx?(statuses : Set(Int32), lengths : Array(Int64), delta : Int64) : Bool
+      !statuses.empty? && statuses.all? { |s| 200 <= s < 300 } && lengths.max - lengths.min > delta
+    end
+
     # {hit?, confidence 0..1}. Divergence must hold vs the baseline, evaluated per kind.
     def self.hit?(b : DirBaseline, p : Fetched) : {Bool, Float64}
+      hit?(b, p) { p.simhash }
+    end
+
+    # `hit?`, asking the block for the probe's fingerprint (and ignoring `p.simhash`) only
+    # when the verdict or a hit's confidence reads it. Against a `Normal` 404 a miss is decided
+    # on status and length alone, and hashing that body was most of a sweep's CPU on a large
+    # soft-404 (bench/discover_conc_diag.cr). The confidence of a miss decided without the
+    # fingerprint leaves out the content term; nothing reads a miss's confidence.
+    def self.hit?(b : DirBaseline, p : Fetched, & : -> UInt64) : {Bool, Float64}
       return {false, 0.0} unless p.error.nil?
       # An empty baseline status set means calibration got NO signal (every bogus probe
       # errored) — treat status as non-divergent so an Uncalibratable dir never fabricates a
       # hit for the whole wordlist. Real baselines always carry ≥1 status.
       status_div = (s = p.status) && !b.statuses.empty? ? !b.statuses.includes?(s) : false
       length_div = p.length < b.length_lo || p.length > b.length_hi
-      fp_novel = b.fingerprints.all? { |f| Fingerprint.hamming(p.simhash, f) > b.distance }
       redir_div = (rt = b.redirect_target) ? normalize_redirect(p.redirect_to) != rt : false
+      # False only where every `hit` arm below is false whatever the content is.
+      reads_fp =
+        case b.kind
+        in BaselineKind::WildcardRedirect then p.redirect_to.nil? || redir_div
+        in BaselineKind::WildcardOk       then true
+        in BaselineKind::Uncalibratable   then status_div
+        in BaselineKind::Normal           then status_div || length_div
+        end
+      fp_novel = false
+      if reads_fp
+        fp = yield
+        fp_novel = b.fingerprints.all? { |f| Fingerprint.hamming(fp, f) > b.distance }
+      end
 
       hit =
         case b.kind
         in BaselineKind::WildcardRedirect then p.redirect_to.nil? || redir_div # escaped the funnel
-        # Content is the only axis left on a 200-everything origin — UNLESS the origin
-        # quotes the path back, in which case content divergence is the echo and not the
-        # endpoint, and length has to corroborate it (see `echoes`).
-        in BaselineKind::WildcardOk     then b.echoes ? (fp_novel && length_div) : fp_novel
+        # Content is the only axis left on a 200-everything origin. An echo of the path is
+        # excised before this is asked (see `echoes`), so content divergence is the endpoint.
+        in BaselineKind::WildcardOk     then fp_novel
         in BaselineKind::Uncalibratable then status_div # only trust status
         in BaselineKind::Normal         then status_div || (length_div && fp_novel)
         end
 
-      # `fp_novel` earns the weight `status_div` carries on a wildcard-200 baseline that does
-      # NOT echo, and stays a corroborating signal everywhere else. The asymmetry is the kind's
+      # `fp_novel` earns the weight `status_div` carries on a wildcard-200 baseline, and stays a corroborating signal everywhere else. The asymmetry is the kind's
       # whole meaning: `WildcardOk` is assigned only when the bogus probes came back 200 AND
       # proved COHESIVE with each other (`build`, which tests its sample-size floor ahead of
       # the kind, so this weight can never rest on a cohesion test that short-circuited on a
       # single surviving probe), a stricter calibration than `Normal` is ever held to —
       # `Normal` needs two non-erroring probes and no cohesion at all — so on that baseline
       # "outside the cluster" is a calibrated verdict rather than a hint, and status has
-      # nothing left to say. On an ECHOING one the cluster proves nothing, so the weight and
-      # the conjunction both revert.
-      fp_weight = b.kind.wildcard_ok? && !b.echoes ? 0.55 : 0.35
+      # nothing left to say.
+      fp_weight = b.kind.wildcard_ok? ? 0.55 : 0.35
 
       conf = 0.0
       conf += 0.50 if status_div
@@ -143,10 +171,7 @@ module Gori::Discover
         case b.kind
         in BaselineKind::Normal           then 1.0
         in BaselineKind::WildcardRedirect then 0.8
-          # 1.0, and it moves together with the conjunction now being CONDITIONAL above.
-          #
-          # Unconditionally, the conjunction scored the same doubt twice on a non-echoing
-          # origin: it required a real page to differ from the soft-404 in LENGTH as well as in
+          # 1.0. A `fp_novel && length_div` conjunction here scored the same doubt twice: it required a real page to differ from the soft-404 in LENGTH as well as in
           # content, and the band is proportional — `delta = max(16, max // 20)`, i.e. 5% of
           # the page. A real page sharing the error page's template (the same header, sidebar
           # and footer, which is what a CMS or SPA soft-404 always is) lands inside that 5% and
@@ -156,14 +181,36 @@ module Gori::Discover
           # The old 0.85 was itself reverse-engineered from the conjunction (0.35 + 0.25 = 0.60
           # → 0.51, just over the default floor), so keeping it would put a content-only hit at
           # 0.47 and change nothing. A cohesive baseline is not a less trustworthy one, so the
-          # penalty goes and the evidence carries its own weight: on a non-echoing origin
-          # content alone scores 0.55 and content plus length 0.80, on an echoing one both are
-          # required and score 0.60. An operator who wants only the strongest raises
+          # penalty goes and the evidence carries its own weight: content alone scores 0.55
+          # and content plus length 0.80. An operator who wants only the strongest raises
           # `confidence_floor` — which is what that knob is for.
         in BaselineKind::WildcardOk     then 1.0
         in BaselineKind::Uncalibratable then 0.6
         end
       {hit, (conf * penalty).clamp(0.0, 1.0)}
+    end
+
+    # The URL shape of a candidate `rel` (its path below the calibrated directory) as the
+    # `{head, tail}` a bogus name of the same shape is built between, or nil for a plain name.
+    # The plain baseline is measured with `<hex>` alone, and an origin that routes a dotfile, an
+    # extension or a sub-path differently (nginx's dotfile deny, a `.php` front controller, an
+    # `/api/` sub-router) answers every word of that shape unlike it — so a hit of any other
+    # shape is re-judged against `head + <hex> + tail` before it counts.
+    def self.shape(rel : String) : {String, String}?
+      path = rel.partition('?')[0]
+      cut = path.rindex('/')
+      head = cut ? path[0..cut] : ""
+      last = cut ? path[cut + 1..] : path
+      tail = ""
+      if last.starts_with?('.')
+        head += "."
+        last = last[1..]
+      end
+      # The dot AND the extension: `.env.php` reaches the `.php` handler, not the dotfile rule.
+      if dot = last.rindex('.')
+        tail = last[dot..]
+      end
+      head.empty? && tail.empty? ? nil : {head, tail}
     end
 
     # All bogus probes redirected to ONE normalized target ⇒ a login/funnel wildcard. "All"

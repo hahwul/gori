@@ -188,7 +188,7 @@ module Gori
         # capped body; `Fingerprint.simhash` is byte-level and skips dynamic tokens, so no scrub is
         # needed and a jittering id/timestamp does not move it.
         private def fingerprint(result : Repeater::Result) : {Int32, UInt64}
-          {probe_status(result), Discover::Fingerprint.simhash(decoded_body(result))}
+          {probe_status(result), Discover::Fingerprint.simhash(decoded_body(result), skip_mixed_tokens: false)}
         end
 
         # Two responses are "the same page" iff their status matches and their SimHashes are within

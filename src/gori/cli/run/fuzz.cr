@@ -56,6 +56,7 @@ module Gori
         insecure = false
         auto = false
         marks = [] of String
+        params = [] of String
         grpc_fields = [] of String
         mode = Fuzz::Mode::Sniper
         mode_given = false
@@ -117,6 +118,10 @@ module Gori
           p.on("--tls-preset=NAME", "TLS fingerprint for this whole run: shape every ClientHello like #{Settings::TLS_PRESET_NAMES.join(" | ")} instead of gori's own, without touching the settings.json outbound_tls table. The destination's client certificate, protocol range and permissive flag still apply. An APPROXIMATION of that client's hello, not a byte-exact JA3 match — `gori settings tls-fingerprint HOST --preset NAME` prints what actually goes out") { |v| tls_preset = v }
           p.on("-k", "--insecure-upstream", "Do not verify upstream TLS certificates") { insecure = true }
           p.on("--auto", "Auto-mark every query / cookie / body parameter value") { auto = true }
+          p.on("--param=NAME", "Mark the value of the query / cookie / body parameter NAME (repeatable): --auto narrowed to these names") do |v|
+            abort "gori run fuzz: --param needs a non-empty NAME" if v.empty?
+            params << v
+          end
           p.on("--mark=TOKEN", "Mark each literal TOKEN occurrence as a position (repeatable)") do |v|
             abort "gori run fuzz: --mark needs a non-empty TOKEN" if v.empty?
             marks << v
@@ -417,7 +422,7 @@ module Gori
           # authored. See `Fuzz::PlanOptions#evidence?`.
           evidence: evidence, verbatim: verbatim,
           default_target: default_target, target: target_override,
-          auto_mark: auto, marks: marks, grpc_fields: grpc_fields, http2: http2,
+          auto_mark: auto, marks: marks, params: params, grpc_fields: grpc_fields, http2: http2,
           sources: sources, processors: processors, auto_encode: auto_encode,
           config: Fuzz::Config.new(mode: mode, concurrency: concurrency, rps: rate, throttle_ms: throttle,
             retries: retries, timeout: timeout, sse: sse.bound(Repeater::StreamBound::SWEEP),
@@ -582,6 +587,16 @@ module Gori
       # `gori run fuzz`'s wording for a plan the options can't produce. The builder reports
       # the machine-readable `reason`; the sentence (and the flags it names) is ours.
       # `template` is the seeded text, needed only to tell the two NoPositions cases apart.
+      # MCP's `no_target_message` in CLI words: the Host header is quoted with BOTH schemes,
+      # since a header carries none and a guessed https:// misleads on a plain-http origin.
+      def self.fuzz_no_target_message(template : String?) : String
+        plain = "--target is required for --request/stdin"
+        host = template.try { |t| Fuzz::Template.host_header(t) }
+        return plain unless host
+        "#{plain} — the request's Host header names #{host} but no scheme: " \
+        "pass --target http://#{host} or --target https://#{host}"
+      end
+
       private def self.fuzz_plan_error(ex : Fuzz::PlanError, template : String? = nil) : String
         case ex.reason
         in Fuzz::PlanError::Reason::NoPositions
@@ -591,7 +606,10 @@ module Gori
           # here would send the operator round the same loop — and on a `--flow --auto` run it
           # would deny that `--auto` had been passed at all, about a request that visibly has
           # a query string and a body full of values. `--mark` still names a position.
-          if (t = template) && Fuzz::Template.marker_bytes_in?(t.to_slice)
+          if names = ex.missing_params
+            "no positions — no query, cookie or body parameter is named #{names.map(&.inspect).join(", ")} " \
+            "(--param marks a parameter's value; --mark TOKEN marks literal text)"
+          elsif (t = template) && Fuzz::Template.marker_bytes_in?(t.to_slice)
             "no positions — every § in this template is literal (a --flow capture's § is " \
             "escaped to §§ so the site's own text is not swept), and --auto adds nothing " \
             "while any § is present; name a position with --mark TOKEN"
@@ -603,11 +621,15 @@ module Gori
             end
           end
         in Fuzz::PlanError::Reason::NoTarget
-          "--target is required for --request/stdin"
+          fuzz_no_target_message(template)
         in Fuzz::PlanError::Reason::BadTarget
           ex.message.to_s # names the host it could not parse, or the scheme it refused
         in Fuzz::PlanError::Reason::NoPayloads
-          "no payloads — add -w/--preset/--payloads/--numbers/--null/--brute/--payload-from"
+          if empty = ex.detail
+            "nothing to send: #{empty}"
+          else
+            "no payloads — add -w/--preset/--payloads/--numbers/--null/--brute/--payload-from"
+          end
         in Fuzz::PlanError::Reason::UnresolvedEnv
           env_unresolved_error(ex.detail)
         in Fuzz::PlanError::Reason::BadRaceCount
@@ -628,9 +650,14 @@ module Gori
         plan.missing_marks.each do |tok|
           STDERR.puts "gori run fuzz: note: --mark #{tok.inspect} is not in the request, so it added no position"
         end
+        framing = plan.mark_framing_hits
         plan.mark_matches.each do |(tok, occ)|
-          next unless occ > 1
-          STDERR.puts "gori run fuzz: note: --mark #{tok.inspect} occurs #{occ} times (including any in headers)"
+          if where = framing[tok]?
+            STDERR.puts "gori run fuzz: note: --mark #{tok.inspect} occurs #{occ == 1 ? "once" : "#{occ} times"}, " \
+                        "including #{where.join(" and ")} — to sweep one parameter's value, use --param NAME"
+          elsif occ > 1
+            STDERR.puts "gori run fuzz: note: --mark #{tok.inspect} occurs #{occ} times (including any in headers)"
+          end
         end
         # …and the other end of the same count: the token occurs, but only inside — or flush
         # against — `§…§` that `--auto` or an earlier `--mark` had already made, so it added NO
@@ -976,10 +1003,14 @@ module Gori
         # Under `fuzz save` the array sits in an envelope that also carries the run id, the shape
         # `retest --json` returns its `run_id` in.
         json_stream = format == :json ? CLI::Output::FuzzArrayStream.new(STDOUT, prefix: saved ? %({"results":) : "") : nil
+        fold = format == :text ? FuzzErrorFold.new(STDOUT) : nil
+        # A run with nothing judging its responses ends with its rarest shapes (#1351's
+        # aggregator, fed every result), so what stands out is on screen without `fuzz save`.
+        shapes = format == :text && race.nil? && !engine.matcher_constrained? && !engine.auto_calibrate? ? Fuzz::Clusters.new : nil
         # Prints a row and counts it. A recorded row comes through here once its chunk of the
         # History batch committed, so the row can carry its flow id.
         emit = ->(r : Fuzz::Result, fid : Int64?) do
-          if emit_fuzz_result(r, format, json_stream, fid)
+          if emit_fuzz_result(r, format, json_stream, fid, fold)
             shown += 1
             matched += 1 if r.matched?
             errored += 1 if r.error && !r.matched?
@@ -1038,6 +1069,7 @@ module Gori
             when Fuzz::ResultEvent
               r = ev.result
               saved.try(&.append(r))
+              shapes.try(&.add(r))
               # Record BEFORE the emit gate: a recorded flow is evidence whether or not this row
               # is printed (a matched-only listing still records `all`). Bounded by MAX so an
               # `all` sweep of a huge set cannot grow the DB without end — the drop is announced.
@@ -1059,6 +1091,7 @@ module Gori
               flush_records.call if record_batch.try(&.due?)
             when Fuzz::DoneEvent
               flush_records.call
+              fold.try(&.flush)
               STDOUT.flush
               last_progress = ev.progress
               saved_terminal = true
@@ -1067,6 +1100,7 @@ module Gori
               saved.try(&.finish(ev.progress.sent, ev.progress.matched, ev.progress.errors,
                 save_status, stop_idx: ev.stop_index))
               fuzz_done(ev, shown, pool, max_requests, race, engine.matcher_constrained?, reframe_grpc)
+              shapes.try { |c| note_fuzz_shapes(c, ev.progress) }
             when Fuzz::ErrorEvent
               # The engine follows setup errors with Done. Defer the terminal write to that
               # event so `error` cannot be immediately overwritten by `done`.
@@ -1161,8 +1195,7 @@ module Gori
       # not a dead target.
       def self.fuzz_every_send_errored?(matched : Int32, errored : Int32, sent : Int64?,
                                         condition_met : Bool) : Bool
-        return false if condition_met || matched > 0 || errored == 0
-        !sent.nil? && sent > 0 && errored.to_i64 >= sent
+        Fuzz.all_failed?(sent, errored.to_i64, matched.to_i64, condition_met)
       end
 
       private def self.fuzz_saved_mode(mode : Fuzz::Mode, requested_race : Int32?,
@@ -1349,7 +1382,7 @@ module Gori
 
       private def self.emit_fuzz_result(r : Fuzz::Result, format : Symbol,
                                         json_stream : CLI::Output::FuzzArrayStream?,
-                                        flow_id : Int64? = nil) : Bool
+                                        flow_id : Int64? = nil, fold : FuzzErrorFold? = nil) : Bool
         # A re-sent row is shown even when it neither matched nor errored: it is the one row of
         # the run whose request reached the origin twice, and dropping it here would put the
         # duplicate back where it was — invisible outside the connections summary. A row whose
@@ -1367,9 +1400,60 @@ module Gori
         case format
         when :jsonl then puts CLI::Output.fuzz_row_json(r, flow_id)
         when :json  then json_stream.try(&.append(r, flow_id))
-        else             puts CLI::Output.fuzz_row_text(r, flow_id)
+        else             puts CLI::Output.fuzz_row_text(r, flow_id) unless fold.try(&.fold?(r))
         end
         true
+      end
+
+      SHAPE_SUMMARY = 5
+
+      # The MCP `match_note` in CLI words, then the rarest response shapes in `fuzz show
+      # --clusters`' rows. Silent when nothing answered (`Fuzz.all_failed?` said it already).
+      def self.note_fuzz_shapes(shapes : Fuzz::Clusters, p : Fuzz::Progress, err : IO = STDERR) : Nil
+        return if p.sent == 0 || Fuzz.all_failed?(p.sent, p.errors, p.matched)
+        err.puts "no match/filter rule, so every response counts as matched — pass --mc/--fc/--mr " \
+                 "to judge them, or --ac to drop the target's noise"
+        return if shapes.size < 2
+        list = shapes.sorted(Fuzz::Clusters::Order::Rare).first(SHAPE_SUMMARY)
+        err.puts "rarest response shapes (#{list.size} of #{shapes.size}; all of them: " \
+                 "`gori run fuzz save`, then `gori run fuzz show RUN --clusters`):"
+        list.each { |c| err.puts CLI::Output.fuzz_cluster_text(c, false) }
+      end
+
+      # Text mode only. A dead target answers every payload with one error, and 5000 copies of
+      # that line bury the summary: past FOLD_AFTER consecutive rows with byte-identical error
+      # text the rest are counted, and one line says how many once the streak ends. Only an
+      # identical text folds, so refused turning into a TLS failure still prints.
+      class FuzzErrorFold
+        FOLD_AFTER = 3
+
+        @error : String? = nil
+        @streak = 0
+        @held = 0
+
+        def initialize(@io : IO)
+        end
+
+        # True when `r` was counted instead of printed.
+        def fold?(r : Fuzz::Result) : Bool
+          err = r.matched? ? nil : r.error
+          if err && err == @error
+            @streak += 1
+            return false if @streak <= FOLD_AFTER
+            @held += 1
+            return true
+          end
+          flush
+          @error = err
+          @streak = err ? 1 : 0
+          false
+        end
+
+        def flush : Nil
+          return if @held == 0
+          @io.puts "… #{Gori.plural(@held, "more row")} with the same error: #{CLI::Output.term_line(@error.to_s)}"
+          @held = 0
+        end
       end
 
       private def self.parse_mode(v : String) : Fuzz::Mode

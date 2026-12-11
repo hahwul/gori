@@ -27,3 +27,14 @@ describe "Fuzz.request_bound" do
     F.request_bound(Int64::MAX - 1, nil, 10_i64).should eq(Int64::MAX) # saturates, never overflows
   end
 end
+
+describe "Gori::Fuzz.all_failed?" do
+  it "is true only when every send failed and nothing matched or met a stop condition" do
+    Gori::Fuzz.all_failed?(3_i64, 3_i64).should be_true
+    Gori::Fuzz.all_failed?(3_i64, 2_i64).should be_false
+    Gori::Fuzz.all_failed?(3_i64, 3_i64, matched: 1_i64).should be_false
+    Gori::Fuzz.all_failed?(3_i64, 3_i64, condition_met: true).should be_false
+    Gori::Fuzz.all_failed?(0_i64, 0_i64).should be_false
+    Gori::Fuzz.all_failed?(nil, 1_i64).should be_false
+  end
+end

@@ -201,7 +201,7 @@ module Gori
         end
 
         private def fingerprint(result : Repeater::Result) : {Int32, UInt64}
-          {probe_status(result), Discover::Fingerprint.simhash(decoded_body(result.head, result.body) || Bytes.empty)}
+          {probe_status(result), Discover::Fingerprint.simhash(decoded_body(result.head, result.body) || Bytes.empty, skip_mixed_tokens: false)}
         end
 
         private def same?(a : {Int32, UInt64}, b : {Int32, UInt64}) : Bool

@@ -208,7 +208,7 @@ describe "MCP flow seeds carry PROVENANCE" do
         text, err = call_raw(tools, tool, hosted.to_json)
         err.should be_true
         text.should eq(
-          %(#{plain} — a template's Host header does not choose the target (it carries no scheme), e.g. url:"https://app.test:8443"))
+          %(#{plain} — a template's Host header does not choose the target (it carries no scheme), e.g. url:"http://app.test:8443" or url:"https://app.test:8443"))
       end
     end
   end

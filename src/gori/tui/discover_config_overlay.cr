@@ -3,6 +3,7 @@ require "./theme"
 require "./frame"
 require "./overlay"
 require "./viewport"
+require "./text_field"
 require "../discover"
 require "../settings"
 
@@ -14,6 +15,17 @@ module Gori::Tui
   record DiscoverSeed,
     choices : Array({String, String}), # [{display path, full URL}]; index 0 is the default
     base_label : String do
+    # No captured host to start from: the popup's first row is a URL the operator types
+    # (`discover.run` with no run selected). The seed then goes through `Discover::Plan.build`
+    # like a CLI or MCP target, bare hosts and `$ENV` tokens included.
+    def self.typed : DiscoverSeed
+      new([] of {String, String}, "type a URL to discover")
+    end
+
+    def typed? : Bool
+      choices.empty?
+    end
+
     # `paths` is one path from the Sitemap/single-flow entry points, or every marked flow's
     # path when the History list has a mark set on ONE host (#442) — so marking five endpoints
     # turns the popup's start-target list into a pick among exactly those five. The host root
@@ -48,7 +60,8 @@ module Gori::Tui
 
   # The config popup shown before a discovery run: a start-target chooser, spider/bruteforce
   # checkboxes, a max-depth cycler, a containment cycler, a concurrency cycler, and a Start row.
-  # No text field (so no IME plumbing). Mirrors MineConfigOverlay's shape, and like it
+  # Its one text field is the typed-URL start row (`DiscoverSeed.typed`); every other knob is
+  # a cycler, so there is no other IME plumbing. Mirrors MineConfigOverlay's shape, and like it
   # rides the polymorphic Overlay seam (see overlay.cr).
   class DiscoverConfigOverlay < Overlay
     DEPTHS       = [1, 2, 3, 4, 5, 6, 8]
@@ -82,6 +95,8 @@ module Gori::Tui
     # Custom request headers ({name, value}) prefilled from a History flow and/or
     # edited in the headers overlay. NOT persisted to prefs — they can carry secrets.
     getter headers : Array({String, String}) = [] of {String, String}
+    # The typed start URL; read only when the seed is `typed?`.
+    getter url = TextField.new
 
     # ↵ on the headers row raises the CUSTOM HEADERS sub-editor. Injected because opening
     # a second modal (and landing back here on its close) is the shell's job — see
@@ -115,7 +130,11 @@ module Gori::Tui
 
     # The chosen start URL + its display path.
     def selected_target : String
-      @seed.choices[@target_idx][1]
+      @seed.typed? ? @url.value.strip : @seed.choices[@target_idx][1]
+    end
+
+    def commit_blocker : String?
+      "type a URL to discover, e.g. http://127.0.0.1:8080/" if @seed.typed? && @url.blank?
     end
 
     # Remember the last confirmed overlay for the next Sitemap/History discovery.
@@ -163,6 +182,7 @@ module Gori::Tui
       k = ev.key
       return :cancel if k.escape?
       return :stay unless @drawn
+      return :stay if edit_url(ev)
       if k.up?
         move(-1)
       elsif k.down?
@@ -194,6 +214,14 @@ module Gori::Tui
       :stay
     end
 
+    # On the typed-URL row every key but ↑/↓/↵ edits the field, ␣ and ←/→ included.
+    private def edit_url(ev : Termisu::Event::Key) : Bool
+      k = ev.key
+      return false unless @seed.typed? && @selected == ROW_TARGET && !k.up? && !k.down? && !k.enter?
+      @url.handle_edit_key(ev)
+      true
+    end
+
     private def activate_row : Nil
       on_headers_row? ? @on_edit_headers.try(&.call) : toggle
     end
@@ -208,7 +236,7 @@ module Gori::Tui
 
     def adjust(d : Int32) : Nil
       case @selected
-      when ROW_TARGET  then @target_idx = (@target_idx + d) % @seed.choices.size
+      when ROW_TARGET  then @target_idx = (@target_idx + d) % @seed.choices.size unless @seed.typed?
       when ROW_DEPTH   then @depth_idx = (@depth_idx + d) % DEPTHS.size
       when ROW_CONTAIN then @contain_idx = (@contain_idx + d) % CONTAINMENTS.size
       when ROW_MAXREQ  then @maxreq_idx = (@maxreq_idx + d) % MAX_REQ_CHOICES.size
@@ -278,8 +306,13 @@ module Gori::Tui
         # the ‹/› cue, which is honest: the keys do nothing here. The options are the display
         # PATHS: a choice is a `{path, url}` pair, and stringifying the pair drew the tuple
         # while comparing it to a path never matched, so the row stuck on the first (#1373).
-        Frame.option_cycle(screen, x, py, box.right - 2, bg, "start at:",
-          @seed.choices.map(&.[0]), @target_idx, sel && @seed.choices.size > 1)
+        if @seed.typed?
+          screen.text(x, py, "url:", Theme.muted, bg)
+          @url.render(screen, x + 5, py, box.right - 2 - (x + 5), sel, Theme.text_bright, bg)
+        else
+          Frame.option_cycle(screen, x, py, box.right - 2, bg, "start at:",
+            @seed.choices.map(&.[0]), @target_idx, sel && @seed.choices.size > 1)
+        end
       when ROW_SPIDER  then check(screen, x, py, bg, sel, @spider, "spider (follow links)", box.right - 2)
       when ROW_BRUTE   then check(screen, x, py, bg, sel, @bruteforce, "bruteforce (probe paths)", box.right - 2)
       when ROW_EXT     then check(screen, x, py, bg, sel, @ext, "probe common extensions", box.right - 2)

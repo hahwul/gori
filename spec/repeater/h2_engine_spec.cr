@@ -2613,3 +2613,92 @@ describe "Gori::Repeater::H2Engine — header blocks this exchange does not read
     end
   end
 end
+
+# Records every `write` call it forwards, so a spec can count what reached the socket per call.
+private class WriteLog < IO
+  getter writes = [] of Bytes
+
+  def initialize(@inner : IO)
+  end
+
+  def read(slice : Bytes) : Int32
+    @inner.read(slice)
+  end
+
+  def write(slice : Bytes) : Nil
+    @writes << slice.dup
+    @inner.write(slice)
+  end
+
+  def flush : Nil
+    @inner.flush
+  end
+
+  def close : Nil
+    @inner.close
+  end
+end
+
+# The WINDOW_UPDATE frames of each `write` call, as {stream_id, increment}.
+private def window_updates(chunk : Bytes) : Array({UInt32, Int32})
+  io = IO::Memory.new(chunk)
+  found = [] of {UInt32, Int32}
+  while f = (Frame.read(io) rescue nil)
+    next unless f.frame_type == Frame::Type::WindowUpdate
+    found << {f.stream_id, (IO::ByteFormat::BigEndian.decode(UInt32, f.payload) & 0x7fff_ffff).to_i}
+  end
+  found
+end
+
+describe "Gori::Repeater::H2Engine receive-window credit" do
+  # Each DATA frame is credited on the connection and, until the stream ends, on the stream.
+  # Those two frames went out as two writes, i.e. two syscalls (two TLS records) per DATA
+  # frame: 20.7% of the main thread on a 256 KB h2c sweep.
+  it "writes a DATA frame's two WINDOW_UPDATEs in one call, same frames in the same order" do
+    frame_sizes = [16384, 16384, 16384, 1000]
+    origin = TCPServer.new("127.0.0.1", 0)
+    port = origin.local_address.port
+    seen = Channel(Array({UInt32, Int32})).new(1)
+    spawn do
+      next unless conn = origin.accept?
+      conn.read_timeout = 5.seconds
+      Frame.read_preface(conn)
+      send_server_preface(conn)
+      loop do
+        f = Frame.read(conn)
+        break if f.nil? || (f.frame_type == Frame::Type::Headers && f.end_stream?)
+      end
+      conn.write(Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS, 1_u32,
+        HPACK::Encoder.new.encode([{":status", "200"}])).to_bytes)
+      frame_sizes.each_with_index do |n, i|
+        last = i == frame_sizes.size - 1
+        conn.write(Frame::Header.new(Frame::Type::Data.value, last ? Frame::END_STREAM : 0_u8, 1_u32, Bytes.new(n, 'x'.ord.to_u8)).to_bytes)
+      end
+      conn.flush
+      got = [] of {UInt32, Int32}
+      while got.size < 2 * frame_sizes.size - 1
+        f = Frame.read(conn) rescue nil
+        break unless f
+        next unless f.frame_type == Frame::Type::WindowUpdate
+        got << {f.stream_id, (IO::ByteFormat::BigEndian.decode(UInt32, f.payload) & 0x7fff_ffff).to_i}
+      end
+      seen.send(got)
+      conn.close
+    end
+
+    log = WriteLog.new(TCPSocket.new("127.0.0.1", port))
+    conn = Gori::Repeater::H2Engine::Conn.new(log)
+    result = Gori::Repeater::H2Engine.exchange_request(conn, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_slice,
+      scheme: "http", host: "127.0.0.1", port: port, started: Time.instant, timeout: 5.seconds)
+    result.error.should be_nil
+    result.body.try(&.size).should eq(frame_sizes.sum)
+
+    per_frame = frame_sizes.each_with_index.map do |(n, i)|
+      i == frame_sizes.size - 1 ? [{0_u32, n}] : [{0_u32, n}, {1_u32, n}]
+    end.to_a
+    seen.receive.should eq(per_frame.flatten)
+    log.writes.map { |w| window_updates(w) }.reject(&.empty?).should eq(per_frame)
+    log.close
+    origin.close
+  end
+end

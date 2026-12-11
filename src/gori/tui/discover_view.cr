@@ -558,7 +558,13 @@ module Gori::Tui
     # What the selected row's status COST the operator: an error's message, a budget stop's
     # unexplored remainder (never rendered as "done" — see DiscoverRun#status), else the
     # suppression breakdown once the engine reported stats.
-    private def run_detail_note(r : DiscoverRun) : String
+    def run_detail_note(r : DiscoverRun) : String
+      if (refused = r.stats.try(&.scope_refused) || 0) > 0 && r.status == :done
+        return "#{Gori.plural(refused, "candidate")} refused by scope after a rule changed — a partial sweep, not the whole target"
+      end
+      if r.status == :done && (note = r.stats.try(&.seed_note))
+        return note
+      end
       case r.status
       when :error
         "error: #{r.error_msg}"
@@ -567,7 +573,8 @@ module Gori::Tui
       else
         if s = r.stats
           drift = s.drift_suppressed > 0 ? " · drift #{s.drift_suppressed}" : ""
-          "fp-cut #{s.calibrated_out} · dedup #{s.dedup_suppressed} · tmpl #{s.template_suppressed} · clust #{s.cluster_suppressed}#{drift}"
+          dirs = s.template_dirs_note.try { |n| " · #{n}" }
+          "fp-cut #{s.calibrated_out} · dedup #{s.dedup_suppressed} · tmpl #{s.template_suppressed} · clust #{s.cluster_suppressed}#{drift}#{dirs}"
         else
           "found #{r.found} · #{r.sent} sent · #{r.queued} queued · #{r.errors} err"
         end

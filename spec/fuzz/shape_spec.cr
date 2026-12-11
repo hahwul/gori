@@ -246,3 +246,36 @@ describe Gori::Fuzz::Shape do
     F::Shape.parse_hex?(F::Shape.hex(id).upcase).should eq(id)
   end
 end
+
+private def masked(body : Bytes, list : Array(String)) : {Int64, Int32, Int32}
+  needles = list.map(&.to_slice).sort! { |a, b| b.size <=> a.size }
+  words, lines = Gori::Fuzz::Matcher.count_metrics(body)
+  Gori::Fuzz::Shape.masked_metrics(body, needles, words, lines)
+end
+
+describe "Fuzz::Shape.masked_metrics" do
+  it "counts each needle occurrence as one non-space byte and leaves the rest as count_metrics does" do
+    body = "for 1 OR 1=1 and 1 OR 1=1x\nend".to_slice
+    # The second occurrence runs on into `x`, so it is page text.
+    masked(body, ["1 OR 1=1"]).should eq({23_i64, 7, 1})
+    masked("a b\nc".to_slice, [] of String).should eq({5_i64, 3, 1})
+  end
+
+  # Against the definition: replace each occurrence with one byte, then count.
+  it "agrees with counting the body rewritten, at the edges and between adjacent occurrences" do
+    {
+      {"ab ab", ["ab"]}, {" ab\nab ", ["ab"]}, {"x ab cd", ["ab cd", "ab"]}, {"ab\nabab ", ["ab"]},
+      {"ab x\n ab", ["b x\n a"]}, {"q= 1 OR 1=1 ;", [" 1 OR"]}, {"aab", ["ab"]},
+      {"a '' ''b c", ["'' "]}, {"x ' '' y", ["' "]}, {"''''", ["''"]}, {"'' x", ["''"]},
+      {"a ''''b c", ["''"]}, {"x ''\n''", ["''"]}, {"x ' ' y", ["' "]}, {"' ' ", ["' "]},
+    }.each do |(text, list)|
+      # A needle with a letter/digit edge never runs on into a letter or digit (`needle_at`).
+      pattern = list.sort_by(&.size).reverse!.map do |n|
+        "#{n[0].alphanumeric? ? "(?<![A-Za-z0-9])" : ""}#{Regex.escape(n)}#{n[-1].alphanumeric? ? "(?![A-Za-z0-9])" : ""}"
+      end
+      rewritten = text.gsub(Regex.new(pattern.join('|')), "\u0001")
+      words, lines = Gori::Fuzz::Matcher.count_metrics(rewritten.to_slice)
+      masked(text.to_slice, list).should eq({rewritten.bytesize.to_i64, words, lines})
+    end
+  end
+end
