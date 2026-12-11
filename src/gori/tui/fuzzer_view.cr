@@ -2041,7 +2041,11 @@ module Gori::Tui
       in Fuzz::PlanError::Reason::NoTarget, Fuzz::PlanError::Reason::BadTarget
         "invalid target — use scheme://host[:port]/path"
       in Fuzz::PlanError::Reason::NoPayloads
-        "add a payload set — ^O config · + Add set (^L for a List)"
+        if empty = ex.detail
+          "nothing to send: #{empty}"
+        else
+          "add a payload set — ^O config · + Add set (^L for a List)"
+        end
       in Fuzz::PlanError::Reason::UnresolvedEnv
         Tui.unresolved_env_status(ex.detail)
       in Fuzz::PlanError::Reason::BadRaceCount

@@ -617,7 +617,11 @@ module Gori
         in Fuzz::PlanError::Reason::BadTarget
           ex.message.to_s # names the host it could not parse, or the scheme it refused
         in Fuzz::PlanError::Reason::NoPayloads
-          "no payloads — add -w/--preset/--payloads/--numbers/--null/--brute/--payload-from"
+          if empty = ex.detail
+            "nothing to send: #{empty}"
+          else
+            "no payloads — add -w/--preset/--payloads/--numbers/--null/--brute/--payload-from"
+          end
         in Fuzz::PlanError::Reason::UnresolvedEnv
           env_unresolved_error(ex.detail)
         in Fuzz::PlanError::Reason::BadRaceCount

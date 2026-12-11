@@ -734,6 +734,12 @@ module Gori::Fuzz
         # be able to say which handshake produced its results.
         tls_preset: tls_preset, sse: config.sse)
       engine = Engine.new(generator, matcher, sender, config, request_macro)
+      # A run that can send nothing (an empty file, a From-above-To range, a `payload_from`
+      # that matched nothing) is refused like one with no set. Not on a validation-only build
+      # (`PreparedSession`): a stored tab sends nothing, so a zero there is not a refusal.
+      if options.run_hooks? && known_zero_total?(engine)
+        raise PlanError.new(PlanError::Reason::NoPayloads, "no requests to send", EMPTY_SETS)
+      end
       outbound.halt = ->engine.stopped?
       new(engine: engine, generator: generator,
         matcher: matcher, config: config, origin: origin, template: template,
@@ -747,6 +753,16 @@ module Gori::Fuzz
         ws_script: ws_script, ws_ignored_knobs: ws_ignored, grpc_fields: grpc_fields,
         tls_preset: sender.tls_preset, payload_reports: payload_reports,
         request_macro: request_macro)
+    end
+
+    # The `NoPayloads` detail for sets that exist but yield no request.
+    EMPTY_SETS = "the payload sets produce 0 requests"
+
+    # nil is "unknown", never zero; an unreadable set is the surface's own total pre-flight to report.
+    private def self.known_zero_total?(engine : Engine) : Bool
+      engine.total == 0
+    rescue
+      false
     end
 
     # See `Plan#reused_set_note`. 1-based, as the operator counts positions and sets.

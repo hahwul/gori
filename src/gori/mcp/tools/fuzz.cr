@@ -943,7 +943,11 @@ module Gori
         in Fuzz::PlanError::Reason::BadTarget
           ex.message.to_s # names the host it could not parse, or the scheme it refused
         in Fuzz::PlanError::Reason::NoPayloads
-          "no payloads — pass 'payloads' as a JSON array of sets, e.g. #{PAYLOADS_EXAMPLE}"
+          if empty = ex.detail
+            "nothing to send: #{empty}"
+          else
+            "no payloads — pass 'payloads' as a JSON array of sets, e.g. #{PAYLOADS_EXAMPLE}"
+          end
         in Fuzz::PlanError::Reason::UnresolvedEnv
           env_unresolved_error(ex.detail)
         in Fuzz::PlanError::Reason::BadRaceCount

@@ -313,6 +313,19 @@ describe Gori::Fuzz::Plan do
       ex.reason.should eq(F::PlanError::Reason::NoPayloads)
     end
 
+    it "refuses sets that produce no request, but still stores such a tab" do
+      [F::InlineList.new([] of String), F::NumberRange.new(5_i64, 1_i64)].each do |empty|
+        sets = [empty.as(F::PayloadSource)]
+        ex = expect_raises(F::PlanError) do
+          F::Plan.build(F::PlanOptions.new(marked, target: "http://t.test", sources: sets), ungated_outbound)
+        end
+        ex.reason.should eq(F::PlanError::Reason::NoPayloads)
+        ex.detail.should eq(F::Plan::EMPTY_SETS)
+        prepared = F::PreparedSession.build(F::PlanOptions.new(marked, target: "http://t.test", sources: sets), ungated_outbound)
+        prepared.plan.total.should eq(0)
+      end
+    end
+
     it "checks positions, then the target, then the payloads" do
       # The order every surface's error text inherits: with all three wrong, the
       # template's missing positions is what gets reported.
