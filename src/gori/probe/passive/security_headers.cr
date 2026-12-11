@@ -1,3 +1,4 @@
+require "html"
 require "socket"
 require "./rule"
 require "../../ascii_bytes"
@@ -169,6 +170,7 @@ module Gori
           # A field can carry several comma-separated policies. The browser enforces each one
           # independently, just as it does when an intermediary leaves them as separate fields.
           csps = h.get_all("Content-Security-Policy")
+          csps = meta_csps(ctx) if csps.empty?
           if first_csp = csps.first?
             weak_script, base_uri, resource_sources, framed_ok = assess_csp(csps)
             acc << hdr(ctx, "weak_csp", "Weak Content-Security-Policy", Store::Severity::Low, first_csp[0, 80]) if weak_script
@@ -243,6 +245,35 @@ module Gori
         def self.nosniff?(h : Proxy::Codec::HeaderList) : Bool
           first = h.get_all("X-Content-Type-Options").first? || return false
           first.split(',', 2).first.strip.compare("nosniff", case_insensitive: true) == 0
+        end
+
+        # A `<meta http-equiv="Content-Security-Policy">` in the document head is enforced like the
+        # header, which is how a static site on a host that sets no headers ships its policy.
+        # CSP3 §3.3 ignores `frame-ancestors`, `report-uri` and `sandbox` in a meta policy, so they
+        # are dropped before the policy is judged: it never substitutes for X-Frame-Options.
+        # Asked only when no CSP header exists, so a page with the header pays nothing extra; a
+        # page without either pays one literal-anchored scan of its body text.
+        class_getter meta_csp_tag : Regex { Utf8.tolerant(/<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy["'\s\/>][^>]*>?/i) }
+        class_getter meta_content : Regex { /(?<![-\w])content\s*=\s*(?:"([^"]*)"|'([^']*)')/i }
+        class_getter body_open : Regex { Utf8.tolerant(/<body[\s>]/i) }
+        META_IGNORED = {"frame-ancestors", "report-uri", "sandbox"}
+
+        private def meta_csps(ctx : Context) : Array(String)
+          policies = [] of String
+          text = ctx.body_text || return policies
+          body_at = nil.as(Int32?)
+          text.scan(SecurityHeaders.meta_csp_tag) do |tag|
+            # Located only once a tag matched, so a page without a meta policy pays one scan.
+            body_at ||= SecurityHeaders.body_open.match(text).try(&.byte_begin(0)) || text.bytesize
+            next if tag.byte_begin(0) > body_at
+            content = SecurityHeaders.meta_content.match(tag[0]).try { |c| c[1]? || c[2]? } || next
+            kept = HTML.unescape(content).split(';').reject do |directive|
+              META_IGNORED.includes?(directive.strip.split(/[ \t]/, 2).first.downcase)
+            end
+            policy = kept.join(';')
+            policies << policy unless policy.strip.empty?
+          end
+          policies
         end
 
         private def check_referrer_policy(ctx : Context, h, acc : Array(Detection)) : Nil

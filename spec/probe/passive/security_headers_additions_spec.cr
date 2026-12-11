@@ -103,6 +103,39 @@ describe Gori::Probe::Passive::SecurityHeaders do
     end
   end
 
+  describe "CSP delivered by <meta http-equiv>" do
+    html_head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+
+    # A static site on a host that sets no response headers (GitHub Pages, an S3 bucket) ships its
+    # policy in the document head, and the browser enforces it like the header.
+    it "treats a head meta policy as an enforced CSP" do
+      with_store do |store|
+        page = %(<!doctype html><html><head><meta charset="utf-8">) +
+               %(<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'">) +
+               %(<title>Docs</title></head><body><h1>Docs</h1></body></html>)
+        found = codes(sec(store, resp_head: html_head, body: page))
+        found.should_not contain("missing_csp")
+        found.should_not contain("weak_csp")
+
+        trailing = %(<html><head><meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self';"></head><body></body></html>)
+        codes(sec(store, resp_head: html_head, body: trailing)).should_not contain("missing_csp")
+
+        weak = %(<html><head><meta http-equiv='content-security-policy' content="script-src * 'unsafe-inline' 'unsafe-eval'; base-uri 'none'"></head><body></body></html>)
+        codes(sec(store, resp_head: html_head, body: weak)).should contain("weak_csp")
+      end
+    end
+
+    it "ignores frame-ancestors in a meta policy and a meta tag outside the head" do
+      with_store do |store|
+        framing = %(<html><head><meta http-equiv="Content-Security-Policy" content="default-src 'self'; frame-ancestors 'none'"></head><body></body></html>)
+        codes(sec(store, resp_head: html_head, body: framing)).should contain("missing_x_frame_options")
+
+        in_body = %(<html><head><title>x</title></head><body><meta http-equiv="Content-Security-Policy" content="default-src 'self'"></body></html>)
+        codes(sec(store, resp_head: html_head, body: in_body)).should contain("missing_csp")
+      end
+    end
+  end
+
   describe "Referrer-Policy fallback lists" do
     it "judges the last recognised token instead of every token in the list" do
       with_store do |store|
