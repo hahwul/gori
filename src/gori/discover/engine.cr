@@ -541,7 +541,9 @@ module Gori::Discover
     # A Calibrate task measuring ONE shape of `state`'s directory, and the generation it was
     # queued under. Nil for the plain calibration.
     shape : {String, String}? = nil,
-    gen : Int32 = 0
+    gen : Int32 = 0,
+    # False for a Crawl of a link the endpoint pass only INFERRED (`RawLink#declared`).
+    declared : Bool = true
 
   # `declared` — did the response NAME this as a link (an attribute, a `<meta refresh>`, a
   # robots.txt value, a sitemap `<loc>`), or did the endpoint pass infer it from a quoted string
@@ -1190,20 +1192,28 @@ module Gori::Discover
         end
         return
       end
-      if @seed_calibration_dir && well_known?(task.source)
+      seed_dir = @seed_calibration_dir
+      if seed_dir && well_known?(task.source)
         resolve_seed_finding(oc)
+      elsif seed_dir && !task.declared && task.url.starts_with?(seed_dir)
+        # A literal the endpoint pass INFERRED from a script or JSON string is a guess the way a
+        # well-known path is, and on a catch-all origin its 200 is the shell's: graded against
+        # the origin's soft-404 baseline, after the same existence test `record_page` applies.
+        s = fetched.status
+        resolve_seed_finding(oc) if s && exists_status?(s)
       else
         record_page(task, fetched, oc.exchange)
       end
-      confirm_bruteforce_dir(task, fetched)
       expand_links(oc, task, fetched)
     end
 
     # The other half of `consider_link`'s declared-only rule: this page's own directory, seeded
     # now that the fetch has come back and says something is there.
     #
-    # Placed here rather than in `record_page` so it covers the WELL_KNOWN branch above too, and
-    # so it is asked once per fetched page regardless of which gate scored it. It is a no-op for
+    # Asked only once a page has been RECORDED — by `record_page`, or by `seed_verdict` for a
+    # guess the soft-404 baseline cleared — because a catch-all answers every path with a 200
+    # shell, and a status test alone bought a wordlist sweep for every script literal and
+    # well-known path on a SPA (3192 of 4144 requests, measured). It is a no-op for
     # a DECLARED link — `consider_link` already enqueued that directory and `@dirs` dedups — so
     # what this actually restores is the inferred half: a route recovered from a bundle earns its
     # directory a sweep by answering, one round-trip later than before and only when real.
@@ -1564,6 +1574,7 @@ module Gori::Discover
       conf = crawl_confidence(task.source, s)
       record_finding(Finding.new(task.url, "GET", s, fetched.length, fetched.content_type,
         task.source, task.depth, conf, nil), ex)
+      confirm_bruteforce_dir(task, fetched)
     end
 
     private def crawl_confidence(source : Source, status : Int32) : Float64
@@ -1627,6 +1638,7 @@ module Gori::Discover
       if admissible
         record_finding(Finding.new(task.url, "GET", fetched.status, fetched.length, fetched.content_type,
           task.source, task.depth, conf, nil), ex)
+        confirm_bruteforce_dir(task, fetched)
       else
         @calibrated_out += 1
       end
@@ -1686,7 +1698,7 @@ module Gori::Discover
         # while HTML the run had already discovered sat unvisited in the frontier.
         if @config.crawl_assets? || !Url.binary_asset?(p.path)
           @crawl_enqueued += 1
-          @frontier << Task.new(TaskKind::Crawl, norm, depth + 1, link.source)
+          @frontier << Task.new(TaskKind::Crawl, norm, depth + 1, link.source, declared: link.declared)
         else
           @assets_skipped += 1
         end

@@ -861,6 +861,31 @@ describe Gori::Discover::Engine do
       end
       sent.should contain("/backup/admin")
     end
+
+    # A SPA catch-all answers every path with its shell, so a script literal's 200 proves
+    # nothing: it is a guess, graded against the origin's soft-404 baseline like a well-known
+    # path, and only a literal that passes earns its directory a sweep.
+    it "grades a script literal on a catch-all origin against the soft-404 baseline" do
+      cfg = D::Config.new(spider: true, bruteforce: true, max_depth: 3, concurrency: 2,
+        retries: 0, calibrate_probes: 3)
+      shell = %(<!doctype html><html><head><script src="/static/app.js"></script></head><body><div id=root></div></body></html>)
+      bundle = %(fetch("/api/users");const R={i18n:"/i18n/en.json",old:"/old/route/gone"};)
+      sent = [] of String
+      findings, _ = run_discover("http://t/", [] of String, cfg) do |t|
+        sent << t
+        case t
+        when "/static/app.js" then make(200, bundle, "application/javascript")
+        when "/api/users"     then make(200, %([{"id":1,"name":"a"}]), "application/json")
+        else                       html(shell)
+        end
+      end
+      urls = findings.map(&.url)
+      urls.should contain("http://t/api/users")
+      urls.should_not contain("http://t/i18n/en.json")
+      urls.should_not contain("http://t/old/route/gone")
+      sent.count(&.starts_with?("/old/route/")).should eq(1)
+      sent.count(&.starts_with?("/i18n/")).should eq(1)
+    end
   end
 
   # The other half of `text_like?`: with `crawl_assets` on, a crawl follows `<img src>` like any
