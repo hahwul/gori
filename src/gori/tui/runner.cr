@@ -6228,8 +6228,11 @@ module Gori::Tui
         @toast = "enable spider or bruteforce"
         return false
       end
+      if err = discover_controller.start_session(ov.selected_target, ov.build_config)
+        @toast = err # a typo'd URL keeps the popup up, with what it typed
+        return false
+      end
       status("discover prefs applied — could not save to #{Settings.path}", :error) unless ov.save_prefs
-      discover_controller.start_session(ov.selected_target, ov.build_config)
       switch_tab(:target)
       target_controller.select_discover
       @focus = :body

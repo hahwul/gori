@@ -249,3 +249,28 @@ describe "Discover config on short terminals" do
     ov.handle_key(Termisu::Event::Key.new(Termisu::Input::Key::Enter)).should eq(:commit)
   end
 end
+
+describe "Gori::Tui::DiscoverConfigOverlay on a typed URL" do
+  it "types the start URL into its first row, ␣ and ←/→ included, and starts from it" do
+    ov = DiscoverConfigOverlay.new(DiscoverSeed.typed)
+    h = OverlayHarness.new(ov)
+    ov.commit_blocker.should_not be_nil
+    h.type("127.0.0.1:19501/ a")
+    h.press(Termisu::Input::Key::Left)
+    h.press(Termisu::Input::Key::Backspace)
+    ov.selected_target.should eq("127.0.0.1:19501/a")
+    ov.commit_blocker.should be_nil
+    ov.handle_key(Termisu::Event::Key.new(Termisu::Input::Key::Enter)).should eq(:commit)
+  end
+
+  it "leaves the field on ↓ and does not cycle a target list it does not have" do
+    ov = DiscoverConfigOverlay.new(DiscoverSeed.typed)
+    h = OverlayHarness.new(ov)
+    h.press(Termisu::Input::Key::Down)
+    h.type("x")
+    ov.selected_target.should eq("")
+    ov.set_selected(DiscoverConfigOverlay::ROW_TARGET)
+    ov.toggle
+    ov.selected_target.should eq("")
+  end
+end

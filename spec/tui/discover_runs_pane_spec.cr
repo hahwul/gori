@@ -253,3 +253,14 @@ describe "DiscoverView detail band — a seed that was not 2xx" do
     view.run_detail_note(run).should eq("the seed answered 404, so the crawl had no page to start from")
   end
 end
+
+describe "DiscoverController#start_session" do
+  it "refuses a target it cannot crawl without leaving a dead row" do
+    TuiContract.with_session("discover-refuse") do |session|
+      host = TuiContract::Host.new(session)
+      t = TargetController.new(host)
+      t.discover.start_session("http://", Gori::Discover::Config.new).should eq("invalid target — use scheme://host[:port][/path]")
+      t.discover.@view.empty?.should be_true
+    end
+  end
+end
