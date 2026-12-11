@@ -8,9 +8,12 @@ describe Gori::Tui::TtyOut do
   # resolved independently of fd 1.
   it "does not resolve to STDOUT when a controlling terminal is available" do
     io = Gori::Tui::TtyOut.io
-    # Specs may run with no `/dev/tty` (CI), where falling back to STDOUT is correct and
-    # the assertion is vacuous. When there IS one, the sink must not be fd 1.
-    if File.exists?("/dev/tty") && (probe = (File.open("/dev/tty", "w") rescue nil))
+    probe = {% if flag?(:win32) %}
+              Termisu::TTY.new rescue nil
+            {% else %}
+              File.open("/dev/tty", "w") rescue nil
+            {% end %}
+    if probe
       probe.close
       io.should_not be(STDOUT)
     else

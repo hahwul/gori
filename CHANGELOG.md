@@ -11,6 +11,7 @@
 - On Windows, concurrent gori processes lock the CA directory and Open browser skips the system's `certutil.exe` when trusting the CA in Firefox. Statusline timeouts stop child processes, and `gori update` clears other leftovers when an old binary is still running (#2155)
 - A settings file, User-Agent list or custom theme saved with a UTF-8 byte-order mark loads instead of being treated as corrupt. The external editor command honours quotes, so a program path with spaces works (#2155)
 - On Windows and Linux, Settings and the setup wizard call the modifier Alt rather than Option (#2155)
+- On Windows, TUI escape sequences reach the console when stdout is redirected, and local consoles copy text through the Windows clipboard (#2155)
 
 ## v0.10.1
 

@@ -80,9 +80,8 @@ module Gori::Settings
   DEFAULT_NOTIFY_BELL      = false
   DEFAULT_NOTIFY_TOAST     = true
   DEFAULT_NOTIFY_RETENTION = 100
-  # General (settings:general): clipboard_osc52 = OSC 52 terminal clipboard integration (the
-  # only copy mechanism — off means copies no-op); confirm_quit = require a confirm modal to
-  # quit instead of the double-press ^D.
+  # General (settings:general): clipboard_osc52 switches system clipboard copies on or off.
+  # The saved key also controls native Windows copies. confirm_quit requires a quit dialog.
   DEFAULT_CLIPBOARD_OSC52 = true
   DEFAULT_CONFIRM_QUIT    = false
   # repeater_record_history = write every TUI Repeater send into History as a flow (`SRC`

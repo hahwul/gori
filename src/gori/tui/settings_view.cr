@@ -266,8 +266,8 @@ module Gori::Tui
     ]
     # General: clipboard + quit-confirm + update-check toggles.
     GENERAL_FIELDS = [
-      Field.new("Clipboard (OSC 52)",
-        "copy to the system clipboard via the OSC 52 terminal escape — off makes copies no-op — ←/→/space toggles",
+      Field.new("System clipboard",
+        "copy to the system clipboard — local Windows uses the Windows clipboard, other sessions use OSC 52 — ←/→/space toggles",
         bool: true),
       Field.new("Confirm before quit",
         "require a confirm modal to quit (instead of double-press ^D) — ←/→/space toggles",
