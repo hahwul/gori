@@ -1671,14 +1671,20 @@ end
 # the same false-negative-that-reads-clean the widened keep-list exists to prevent, arriving
 # from the other side. Non-matched rows get their own `FUZZ_MAX_STORED_UNMATCHED` sub-budget.
 #
-# Driven end to end against a CLOSED port: connect-refused is immediate and involves no
-# network, so a run wide enough to cross the sub-budget is still fast.
+# Driven end to end against an origin that accepts and hangs up at once: the reset is
+# immediate and involves no network, so a run wide enough to cross the sub-budget is still
+# fast. Not a CLOSED port: a run whose first sends all fail to connect now stops itself
+# (`Engine#check_unanswered`), and a reset is an origin that is there.
 describe "MCP fuzz — failures cannot crowd matches out of the stored set" do
   it "stops storing errored rows at the unmatched sub-budget, not at the total cap" do
-    posix_only!("an immediate connect-refused; Windows spends about two seconds refusing each loopback dial")
-    probe = TCPServer.new("127.0.0.1", 0)
-    port = probe.local_address.port
-    probe.close
+    posix_only!("an immediate reset; Windows spends about two seconds on each loopback failure")
+    hangup = TCPServer.new("127.0.0.1", 0)
+    port = hangup.local_address.port
+    spawn do
+      while conn = hangup.accept?
+        conn.close
+      end
+    end
     cap = Gori::MCP::Tools::FUZZ_MAX_STORED_UNMATCHED
     # The sub-budget is what leaves room for the matches; a run of `cap + 5` failures must
     # stop at `cap` and NOT keep climbing toward FUZZ_MAX_STORED.
@@ -1709,6 +1715,8 @@ describe "MCP fuzz — failures cannot crowd matches out of the stored set" do
       st["sent"].as_i.should eq(cap + 5)
       st["stored_results"].as_i.should eq(cap) # …and NOT cap + 5
       st["results_truncated"].as_bool.should be_true
+    ensure
+      hangup.close
     end
   end
 end

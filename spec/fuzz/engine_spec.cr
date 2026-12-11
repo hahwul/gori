@@ -36,6 +36,86 @@ describe "Fuzz::Engine#run idle" do
   end
 end
 
+# Answers by call number: a transport error string, a status line, or a status line whose
+# body then failed (a head arrived, so the origin is there).
+private alias Answer = String | Int32 | {Int32, String}
+
+private class ScriptedBackend < F::Backend
+  getter calls = 0
+
+  def initialize(@answer : Int32 -> Answer)
+  end
+
+  def origin : F::Origin
+    F::Origin.new("http", "h", 80)
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    n = @calls
+    @calls += 1
+    case a = @answer.call(n)
+    in String then Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, a)
+    in Int32
+      head = "HTTP/1.1 #{a} X\r\nContent-Length: 0\r\n\r\n".to_slice
+      Gori::Repeater::Result.new(head, Bytes.new(0), Gori::Proxy::Codec::Http1.parse_response_head(head), 1_i64)
+    in Tuple(Int32, String)
+      head = "HTTP/1.1 #{a[0]} X\r\nContent-Length: 9\r\n\r\n".to_slice
+      Gori::Repeater::Result.new(head, Bytes.new(0), Gori::Proxy::Codec::Http1.parse_response_head(head), 1_i64, a[1])
+    end
+  end
+end
+
+private def unanswered_run(concurrency : Int32, answer : Int32 -> Answer) : {Int32, String?}
+  cfg = F::Config.new(concurrency: concurrency, retries: 0)
+  words = (1..100).map(&.to_s)
+  gen = F::Generator.new(F::Template.parse("GET /?q=§a§ HTTP/1.1\r\nHost: h\r\n\r\n"),
+    [F::PayloadSet.new(F::InlineList.new(words))], cfg)
+  results = 0
+  error = nil.as(String?)
+  F::Engine.new(gen, F::Matcher.new, ScriptedBackend.new(answer), cfg).run do |ev|
+    results += 1 if ev.is_a?(F::ResultEvent)
+    error = ev.message if ev.is_a?(F::ErrorEvent)
+  end
+  {results, error}
+end
+
+describe "Fuzz::Engine — a target that never answers, in a race" do
+  it "never stops a race group, which is sent whole" do
+    cfg = F::Config.new(race_count: 12, concurrency: 1, retries: 0)
+    gen = F::Generator.new(F::Template.parse("GET / HTTP/1.1\r\nHost: h\r\n\r\n"), [] of F::PayloadSet, cfg)
+    backend = ScriptedBackend.new(->(_n : Int32) { "connect failed: 127.0.0.1:9 — host unreachable (refused/timeout)".as(Answer) })
+    results = 0
+    error = nil.as(String?)
+    F::Engine.new(gen, F::Matcher.new, backend, cfg).run do |ev|
+      results += 1 if ev.is_a?(F::ResultEvent)
+      error = ev.message if ev.is_a?(F::ErrorEvent)
+    end
+    {results, error}.should eq({12, nil})
+  end
+end
+
+describe "Fuzz::Engine — a target that never answers" do
+  refused = "connect failed: 127.0.0.1:9 — host unreachable (refused/timeout)"
+
+  it "stops after max(concurrency, 10) transport failures and says why" do
+    results, error = unanswered_run(1, ->(_n : Int32) { refused.as(Answer) })
+    results.should eq(10)
+    error.not_nil!.should start_with("target not answering: the first 10 sends all failed")
+    results, error = unanswered_run(20, ->(_n : Int32) { refused.as(Answer) })
+    results.should be < 100
+    error.not_nil!.should contain("the first 20 sends")
+  end
+
+  it "never stops once anything answered, and never on an HTTP status" do
+    results, error = unanswered_run(1, ->(n : Int32) { (n == 0 ? 200 : refused).as(Answer) })
+    {results, error}.should eq({100, nil})
+    results, error = unanswered_run(1, ->(_n : Int32) { 500.as(Answer) })
+    {results, error}.should eq({100, nil})
+    results, error = unanswered_run(1, ->(_n : Int32) { {200, "body read timed out"}.as(Answer) })
+    {results, error}.should eq({100, nil})
+  end
+end
+
 # Answers by request target, yielding first so concurrent workers interleave as on a socket.
 private class RouteBackend < F::Backend
   getter sent = 0

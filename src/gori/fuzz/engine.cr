@@ -1112,6 +1112,10 @@ module Gori::Fuzz
     @request_macro : Gori::RequestMacro::Lane?
     # The macro's abort is reported ONCE, however many workers see it.
     @macro_abort_sent : Bool = false
+    # `check_unanswered`'s state: whether anything but a transport failure has come back, and
+    # how many results in a row have been transport failures until then.
+    @answered : Bool = false
+    @unanswered : Int32 = 0
 
     def initialize(@generator : Generator, @matcher : Matcher, backend : Backend, @config : Config,
                    @request_macro : Gori::RequestMacro::Lane? = nil)
@@ -1458,6 +1462,7 @@ module Gori::Fuzz
       # increment is the one being judged. After the send another worker could have matched in
       # between, and an `after_matches` stop then named the earlier row as the Nth (#1270).
       check_stop_condition(result)
+      check_unanswered(result)
       @events.send(ResultEvent.new(result)) # blocking — never drop a row
       emit_progress
     end
@@ -1701,6 +1706,30 @@ module Gori::Fuzz
           jobs.map { Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, entry.error) }
         end
       end
+    end
+
+    # The failures that mean nothing reached a listening origin: no connection, no TLS, no
+    # name, or no response head before the timeout.
+    UNANSWERED_CLASSES = {Shape::ErrorClass::Refused, Shape::ErrorClass::Timeout,
+                          Shape::ErrorClass::Dns, Shape::ErrorClass::Tls}
+    UNANSWERED_MIN = 10
+
+    # End a run whose target has never answered: the first `max(concurrency, 10)` results are
+    # all transport failures. A hung origin otherwise costs one timeout per payload, about 2 h
+    # for 5000. Never once anything else came back (an HTTP status, any other error), never in
+    # a race. Ends like a macro abort: `stop`, then the ErrorEvent every surface reads as failed.
+    private def check_unanswered(result : Result) : Nil
+      return if @answered || @race_count || @stopped
+      unless result.status.nil? && (klass = Shape.error_class(result.error)) && UNANSWERED_CLASSES.includes?(klass)
+        @answered = true
+        return
+      end
+      @unanswered += 1
+      return if @unanswered < {@concurrency, UNANSWERED_MIN}.max
+      stop
+      @events.send(ErrorEvent.new("target not answering: the first #{@unanswered} sends all failed " \
+                                  "(#{klass.label}: #{result.error.to_s[0, 160]}) and nothing has answered — " \
+                                  "stopped; check the target's host, port and scheme"))
     end
 
     # End the run when the macro has ended it: a failure under `stop`, or too many in a row. The
