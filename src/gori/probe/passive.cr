@@ -39,6 +39,7 @@ require "./passive/bare_lf_response"
 require "./passive/oauth"
 require "./passive/llm_prompt_injection"
 require "./passive/jsonp"
+require "./passive/cloud_bucket_listing"
 require "./custom_rule"
 
 module Gori
@@ -88,6 +89,7 @@ module Gori
         OAuthAuthorization.new,
         LlmPromptInjection.new,
         Jsonp.new,
+        CloudBucketListing.new,
       ] of Rule
 
       # WS-only subset used when a flow was already fully analyzed and new WebSocket frames arrive.
