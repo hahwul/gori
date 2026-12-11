@@ -153,7 +153,11 @@ def inspect_console():
                 deadline = time.monotonic() + 45
                 while time.monotonic() < deadline and gori.poll() is None:
                     rows = screen_rows()
-                    if rows and "gori" in rows[0] and project in rows[0] and any("-----" in row for row in rows[1:4]):
+                    if any(
+                        "gori" in row and project in row and
+                        any("-----" in border for border in rows[index + 1:index + 4])
+                        for index, row in enumerate(rows[:4])
+                    ):
                         break
                     time.sleep(0.3)
                 else:
