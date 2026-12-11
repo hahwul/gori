@@ -1344,11 +1344,14 @@ module Gori::Fuzz
 
     private def dispatch_loop : Nil
       interval = pace_interval
+      # What calibration (and its macro steps) already spent, so the soft check stops queueing at
+      # the budget that is really left.
+      spent = @backend.sent
       @generator.each do |job|
         raise Halt.new if @stopped
         # Soft job-count check (cheap) plus the hard real-send ceiling: retries/redirects
         # can exhaust CappedBackend mid-run while @dispatched is still under cap.
-        raise Halt.new if (cap = @config.max_requests) && cap > 0 && @dispatched >= cap
+        raise Halt.new if (cap = @config.max_requests) && cap > 0 && spent + @dispatched >= cap
         raise Halt.new if @backend.cap_reached?
         raise Halt.new unless pace(interval)
         @jobs.send(job)
@@ -1522,11 +1525,12 @@ module Gori::Fuzz
         # nil: this attempt was never sent (stopped at a gate). A RETRY's earlier attempt was, so
         # its failure is still the row.
         return failed.try { |f| @matcher.build(job, f, resent_count: resent_count - 1) } unless raw
-        # A retry the budget refused sent nothing: the row is the failure it was retrying, and
-        # that retry was never a superseded attempt. Returning the cap marker read a dead origin
-        # as "the budget ran out" (as in Discover/Miner/Sequencer's `send_with_retries`).
-        if prior = budget_refused_retry(failed, raw)
-          return @matcher.build(job, prior, resent_count: resent_count - 1)
+        # The budget refused this attempt, so nothing was sent. A retry's row is the failure it
+        # was retrying (returning the cap marker read a dead origin as "the budget ran out", as in
+        # Discover/Miner/Sequencer's `send_with_retries`); a first attempt has no row at all, or
+        # `sent` and `errors` counted a payload that never left.
+        if raw.error == CappedBackend::CAP_ERROR
+          return failed.try { |f| @matcher.build(job, f, resent_count: resent_count - 1) }
         end
         # The macro failed, so the candidate was never sent. Its row stands in for it, is never
         # retried (the macro would only fail again, against the endpoint that just failed), and
@@ -1595,9 +1599,10 @@ module Gori::Fuzz
         pair = ws_send(job, frames)
         return failed.try { |f| @matcher.build(job, f[0], resent_count: resent_count - 1).with_ws(f[1]) } unless pair
         raw, ws = pair
-        # As in `run_one`: a budget-refused retry answers with the failure it was retrying.
-        if (prior = failed) && raw.error == CappedBackend::CAP_ERROR
-          return @matcher.build(job, prior[0], resent_count: resent_count - 1).with_ws(prior[1])
+        # As in `run_one`: a budget-refused attempt sent nothing, so it answers with the failure
+        # it was retrying, or with no row.
+        if raw.error == CappedBackend::CAP_ERROR
+          return failed.try { |f| @matcher.build(job, f[0], resent_count: resent_count - 1).with_ws(f[1]) }
         end
         if Gori::RequestMacro.failed?(raw.error)
           note_macro_abort
@@ -1621,11 +1626,6 @@ module Gori::Fuzz
         end
         return @matcher.build(job, raw, resent_count: resent_count).with_ws(ws)
       end
-    end
-
-    # The failure a retry was retrying, when the budget refused that retry (nothing was sent).
-    private def budget_refused_retry(failed : Repeater::Result?, raw : Repeater::Result) : Repeater::Result?
-      failed if raw.error == CappedBackend::CAP_ERROR
     end
 
     # Whether a failed send is worth sending again. A permanent max-requests stop never is

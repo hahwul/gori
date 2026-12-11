@@ -35,3 +35,92 @@ describe "Fuzz::Engine#run idle" do
     idles.should be > 4 # several 5 ms waits inside each 60 ms send
   end
 end
+
+# Answers by request target, yielding first so concurrent workers interleave as on a socket.
+private class RouteBackend < F::Backend
+  getter sent = 0
+
+  def origin : F::Origin
+    F::Origin.new("http", "h", 80)
+  end
+
+  def initialize(&@route : String -> {Int32, String?})
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    @sent += 1
+    sleep 1.millisecond
+    status, location = @route.call(String.new(bytes).split(' ')[1])
+    head = "HTTP/1.1 #{status} X\r\n#{location ? "Location: #{location}\r\n" : ""}Content-Length: 2\r\n\r\n".to_slice
+    Gori::Repeater::Result.new(head, "ok".to_slice, Gori::Proxy::Codec::Http1.parse_response_head(head), 1_i64)
+  end
+end
+
+# Counts the values the generator pulled: each one is a rendered job (and an `exec:` chain run).
+private class CountingList < F::PayloadSource
+  class Iter < F::SetIterator
+    def initialize(@list : CountingList)
+    end
+
+    def next_value : String?
+      @list.pulled += 1
+      @list.pulled <= 20 ? @list.pulled.to_s : nil
+    end
+  end
+
+  property pulled = 0
+
+  def open_iterator : F::SetIterator
+    Iter.new(self)
+  end
+
+  def size : Int64?
+    20_i64
+  end
+end
+
+private def drain_run(engine : F::Engine) : {Array(F::Result), F::Progress}
+  rows = [] of F::Result
+  progress = nil.as(F::Progress?)
+  engine.run do |ev|
+    case ev
+    when F::ResultEvent then rows << ev.result
+    when F::DoneEvent   then progress = ev.progress
+    end
+  end
+  {rows, progress.not_nil!}
+end
+
+# A payload the cap refused before the socket was never sent: it is not a row, not `sent`
+# and not an error, so `sent` and the untried count agree with the wire.
+describe "Fuzz::Engine max_requests accounting" do
+  it "does not queue past the budget calibration already spent" do
+    cfg = F::Config.new(concurrency: 8, max_requests: 10_i64, auto_calibrate: true)
+    list = CountingList.new
+    gen = F::Generator.new(F::Template.parse("GET /?q=§a§ HTTP/1.1\r\nHost: h\r\n\r\n"),
+      [F::PayloadSet.new(list)], cfg)
+    backend = RouteBackend.new { {200, nil} }
+    engine = F::Engine.new(gen, F::Matcher.new(auto_calibrate: true), backend, cfg)
+    engine.calibrate_baseline
+    rows, progress = drain_run(engine)
+    backend.sent.should eq(10)
+    rows.compact_map(&.error).should eq([] of String)
+    rows.size.should eq(4)
+    progress.sent.should eq(4)
+    progress.errors.should eq(0)
+    progress.requests.should eq(10)
+    list.pulled.should be <= 5 # the 4 the budget allows, plus the one that found it spent
+  end
+
+  it "makes no row for a payload whose first send the cap refused (redirect hops spent it)" do
+    cfg = F::Config.new(concurrency: 8, max_requests: 12_i64, follow_redirects: true, max_redirects: 2)
+    gen = F::Generator.new(F::Template.parse("GET /?q=§a§ HTTP/1.1\r\nHost: h\r\n\r\n"),
+      [F::PayloadSet.new(F::InlineList.new((1..20).map(&.to_s)))], cfg)
+    backend = RouteBackend.new { |target| target.starts_with?("/?") ? {302, "/next"} : {200, nil} }
+    rows, progress = drain_run(F::Engine.new(gen, F::Matcher.new, backend, cfg))
+    rows.count(&.error.== F::CappedBackend::CAP_ERROR).should eq(0)
+    progress.sent.should eq(rows.size)
+    progress.requests.should eq(12)
+    F.terminal_status(progress, false, 12_i64).should eq("budget_exhausted")
+  end
+end
