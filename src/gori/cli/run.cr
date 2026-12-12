@@ -1202,12 +1202,13 @@ module Gori
         %(Output: text (default) | json — {"ok":true,"deleted":true,"#{key}":…}, or the NOT_FOUND failure object)
       end
 
-      def self.deleted_json(key : String, value : Int64 | String) : String
+      def self.deleted_json(key : String, value : Int64 | String, *, project_id : String? = nil) : String
         JSON.build do |j|
           j.object do
             j.field "ok", true
             j.field "deleted", true
             j.field key, value
+            j.field "project_id", project_id if project_id
           end
         end
       end

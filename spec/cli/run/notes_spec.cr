@@ -351,3 +351,21 @@ describe "gori run notes — a bare <n> that is also another note's id" do
     end
   end
 end
+
+describe "note project identity" do
+  it "identifies the same database across note operations and separates standalone files" do
+    with_shifted_notes do |db|
+      list = JSON.parse(stdout_captured { Gori::CLI::Run.dispatch(%w[notes --json --db] << db) })
+      id = list[0]["project_id"].as_s
+      id.should start_with("db:")
+      [%w[notes --id 2], %w[notes create --text a], %w[notes update --id 2 --text b], %w[notes delete --id 2 --yes]].each do |args|
+        result = stdout_captured { Gori::CLI::Run.dispatch(args + ["--json", "--db", db]) }
+        JSON.parse(result)["project_id"].should eq(id)
+      end
+      with_shifted_notes do |other|
+        result = stdout_captured { Gori::CLI::Run.dispatch(%w[notes --all --json --db] << other) }
+        JSON.parse(result)[0]["project_id"].should_not eq(id)
+      end
+    end
+  end
+end

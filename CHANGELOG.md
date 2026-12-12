@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Invalid note IDs and failed project creation now return structured errors under `--json`.
-- `gori run notes` rejects repeated `--id` or `--position` options before reading or changing a note.
+- `gori run notes` rejects repeated `--id` or `--position` options before reading or changing a note. JSON note records include `project_id` so the same note number in two projects stays distinct.
 
 - The classic Windows console uses ASCII borders, key symbols and a plain wordmark. Windows Terminal uses Unicode chrome (#2155)
 - On Windows, an IPv6 wildcard proxy listener accepts both IPv4 and IPv6 clients (#2155)

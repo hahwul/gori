@@ -1,3 +1,5 @@
+require "digest/sha256"
+
 # `gori run notes` — read the project's notes (list, show one, or --all),
 # or write them (create, delete). Notes are addressed by their 1-based list
 # position <n> (the same number `notes <n>` and the listing show); show, `update` and `delete`
@@ -32,6 +34,19 @@ module Gori
         end
       end
 
+      # Only the registry's own gori.db owns the directory's ID. Two standalone
+      # files in one directory must stay distinct, even when opened through aliases.
+      private def self.note_project_id(project : Project) : String
+        path = Paths.canonical_file(project.db_path)
+        if File.basename(path) == Project::DB_FILE && File.dirname(File.dirname(path)) == Paths.canonical_file(Paths.projects_dir)
+          registered = Project.new(project.name, path)
+          if id = ProjectRegistry.new(Paths.projects_dir).id_of(registered)
+            return id if id.matches?(/\A[0-9a-f]{8}\z/i)
+          end
+        end
+        "db:#{Digest::SHA256.hexdigest(path)}"
+      end
+
       private def self.cmd_notes_read(args : Array(String)) : Nil
         proj = ProjectFlags.new
         format = :text
@@ -60,16 +75,18 @@ module Gori
         index = position || parse_note_index(positional.first?)
         usage_abort("gori run notes: <n> and --all are mutually exclusive") if (index || note_id) && all
 
-        with_store(resolve_read_project(proj.name, proj.db), read_only: true) do |store|
+        project = resolve_read_project(proj.name, proj.db)
+        with_store(project, read_only: true) do |store|
+          project_id = note_project_id(project)
           doc = Notes.load(store)
           if index || note_id
             # The resolver `update` and `delete` use, so a script passing the id `--json` printed
             # is refused rather than shown another note.
-            show_note(doc, resolve_note_index(store, doc, index, note_id, "gori run notes", format, !position.nil?), format)
+            show_note(doc, resolve_note_index(store, doc, index, note_id, "gori run notes", format, !position.nil?), format, project_id)
           elsif all
-            show_all_notes(doc, format)
+            show_all_notes(doc, format, project_id)
           else
-            list_notes(doc, format)
+            list_notes(doc, format, project_id)
           end
         end
       end
@@ -94,7 +111,8 @@ module Gori
         body ||= read_stdin_fallback(STDIN, "gori run notes", "note text") unless STDIN.tty?
         usage_abort("gori run notes create: no note text (use --text, positional args, or pipe via STDIN)") if body.nil? || body.empty?
 
-        with_store(resolve_read_project(proj.name, proj.db)) do |store|
+        project = resolve_read_project(proj.name, proj.db)
+        with_store(project) do |store|
           # `Notes.create` — the READ, the merge and the write in one transaction. Reading the
           # set here and writing it back was two statements, and a peer (a TUI on the same
           # project, a `gori mcp`, a second shell) that appended between them had its note
@@ -111,7 +129,7 @@ module Gori
           # The position is a DISPLAY figure read back after the commit, so it names the note
           # where it actually landed among a peer's; a peer that deletes it in that instant
           # leaves nothing to number, and the id is then the only honest thing to print.
-          puts note_created_output(Notes.load(store), new_id, format, store)
+          puts note_created_output(Notes.load(store), new_id, format, store, note_project_id(project))
         end
       end
 
@@ -150,8 +168,9 @@ module Gori
         # `--position N` takes the place of <n>, so the words after it are all text.
         n = note_id ? nil : (position || parse_note_index(positional.first?) || usage_abort("gori run notes update: missing <n> (or --id ID)"))
         body = note_update_text(text, n && !position ? positional[1..] : positional)
-        store = open_store(resolve_read_project(proj.name, proj.db))
-        apply_note_update(store, n, note_id, body, append, format, explicit: !position.nil?)
+        project = resolve_read_project(proj.name, proj.db)
+        store = open_store(project)
+        apply_note_update(store, n, note_id, body, append, format, note_project_id(project), explicit: !position.nil?)
       end
 
       # The text for `notes update`: --text, else the words after <n>, else a pipe. An empty
@@ -166,7 +185,7 @@ module Gori
       end
 
       private def self.apply_note_update(store : Store, n : Int32?, note_id : Int64?, body : String,
-                                         append : Bool, format : Symbol, *, explicit : Bool = false) : Nil
+                                         append : Bool, format : Symbol, project_id : String, *, explicit : Bool = false) : Nil
         doc = Notes.load(store)
         # By the note's STABLE id, inside the write transaction — see `Notes.update`.
         id = doc.notes[resolve_note_index(store, doc, n, note_id, "gori run notes update", format, explicit)].id
@@ -181,7 +200,7 @@ module Gori
         if format == :json
           # A peer deleted it between the commit and this read. Say that the update committed.
           i = idx || not_found_abort("gori run notes update", "note (id #{id}) was updated, but it was gone before it could be read back", format, store)
-          puts CLI::Output.note_object_json(i, after.notes[i], current: after.cur == i, with_text: true)
+          puts CLI::Output.note_object_json(i, after.notes[i], current: after.cur == i, with_text: true, project_id: project_id)
         else
           puts "#{note_ref(idx, id)} #{append ? "appended to" : "updated"}."
         end
@@ -195,11 +214,11 @@ module Gori
       # position the text sentence names. A note a peer deleted in that instant has no row,
       # so text reports the id alone and JSON reports a failed readback after the write.
       private def self.note_created_output(doc : Notes::Doc, new_id : Int64, format : Symbol,
-                                           store : Store? = nil) : String
+                                           store : Store? = nil, project_id : String? = nil) : String
         idx = doc.notes.index { |n| n.id == new_id }
         if format == :json
           i = idx || not_found_abort("gori run notes create", "note (id #{new_id}) was created, but it was gone before it could be read back", format, store)
-          CLI::Output.note_object_json(i, doc.notes[i], current: doc.cur == i, with_text: false)
+          CLI::Output.note_object_json(i, doc.notes[i], current: doc.cur == i, with_text: false, project_id: project_id)
         else
           "#{note_ref(idx, new_id)} created."
         end
@@ -277,7 +296,8 @@ module Gori
 
         n_arg = note_delete_position(positional, note_id, position)
 
-        with_store(resolve_read_project(proj.name, proj.db)) do |store|
+        project = resolve_read_project(proj.name, proj.db)
+        with_store(project) do |store|
           persisted = Notes.load(store)
           idx = resolve_note_index(store, persisted, n_arg, note_id, "gori run notes delete", format, !position.nil?)
           n = idx + 1
@@ -301,7 +321,7 @@ module Gori
           when .missing?
             not_found_abort("gori run notes delete", "note (id #{target_id}) was already deleted", format, store)
           end
-          puts format == :json ? deleted_json("id", target_id) : "#{note_ref(idx, target_id)} deleted."
+          puts format == :json ? deleted_json("id", target_id, project_id: note_project_id(project)) : "#{note_ref(idx, target_id)} deleted."
         end
       end
 
@@ -378,19 +398,19 @@ module Gori
       end
 
       # Print one note (`idx` 0-based) in full: its exact text, or a full JSON object.
-      private def self.show_note(doc : Notes::Doc, idx : Int32, format : Symbol) : Nil
+      private def self.show_note(doc : Notes::Doc, idx : Int32, format : Symbol, project_id : String) : Nil
         entry = doc.notes[idx]
         text = entry.text
         if format == :json
-          puts CLI::Output.note_object_json(idx, entry, current: doc.cur == idx, with_text: true)
+          puts CLI::Output.note_object_json(idx, entry, current: doc.cur == idx, with_text: true, project_id: project_id)
         else
           STDOUT.puts Issues::Export.scrub_controls(text)
         end
       end
 
-      private def self.show_all_notes(doc : Notes::Doc, format : Symbol) : Nil
+      private def self.show_all_notes(doc : Notes::Doc, format : Symbol, project_id : String) : Nil
         if format == :json
-          puts CLI::Output.notes_array_json(doc, with_text: true)
+          puts CLI::Output.notes_array_json(doc, with_text: true, project_id: project_id)
         elsif doc.empty?
           STDERR.puts "no notes"
         else
@@ -402,9 +422,9 @@ module Gori
         end
       end
 
-      private def self.list_notes(doc : Notes::Doc, format : Symbol) : Nil
+      private def self.list_notes(doc : Notes::Doc, format : Symbol, project_id : String) : Nil
         if format == :json
-          puts CLI::Output.notes_array_json(doc, with_text: false)
+          puts CLI::Output.notes_array_json(doc, with_text: false, project_id: project_id)
         elsif doc.empty?
           STDERR.puts "no notes"
         else

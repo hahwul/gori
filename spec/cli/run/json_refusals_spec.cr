@@ -106,7 +106,7 @@ describe "gori run <delete> --json — the deletes that took none" do
       {"history.cr", "deleted_count_json(n)"},
       {"notes.cr", %(resolve_note_index(store, persisted, n_arg, note_id, "gori run notes delete", format, !position.nil?))},
       {"notes.cr", "not_found_abort(cmd, \"no note"},
-      {"notes.cr", %(deleted_json("id", target_id))},
+      {"notes.cr", %(deleted_json("id", target_id, project_id: note_project_id(project)))},
       {"oast.cr", %(oast_provider_row_id(store, id, "delete", format))},
       {"oast.cr", "not_found_abort(\"gori run oast providers \#{verb}\""},
       {"oast.cr", "deleted_json(\"id\", \"p_\#{row}\")"},
