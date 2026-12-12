@@ -88,7 +88,7 @@ module Gori
       RECON = MINIMAL + %w[list_scope list_params list_js_endpoints scan_js_endpoints compare_flows list_env
         decode jwt_decode jwt_verify
         probe_scan probe_issues probe_promote probe_dismiss list_issues list_notes get_note
-        send_request create_issue update_issue create_note update_note]
+        send_request create_issue update_issue create_note update_note append_note]
 
       # The arguments that make `probe_scan` send: every one of them is meaningful only with
       # `active: true`. spec/mcp/tool_filter_spec.cr holds the list to probe_scan's schema.

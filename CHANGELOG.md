@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- MCP `append_note` adds a line to the latest saved text. Pass a note read’s `revision` as `if_revision` to protect any note write against concurrent edits (#2178)
 - MCP `list_notes` reports each note's UTF-8 size. Use `get_note` with `preview_bytes` to read a prefix. Both tools publish output schemas (#2176)
 - MCP note writes declare that text must be nonempty. Note and pagination errors identify the field to fix. Startup guidance names `decode` correctly (#2176)
 - TUI scrollbars have a solid, draggable thumb. Click the track or the cell just inside it to jump through lists, text panes and popups (#2171)
