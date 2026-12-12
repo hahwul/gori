@@ -101,11 +101,11 @@ gori mcp --read-only
 
 | 시작 방법 | 도구 | `tools/list` | 토큰 | 용도 |
 | --- | ---: | ---: | ---: | --- |
-| `gori mcp` | 202 | ~202 KB | ~52k | 전부 (직접 실행할 때의 기본값) |
-| `--read-only` | 66 | ~57 KB | ~15k | 읽기 도구와 순수 연산; 실제 요청 전송 없음 |
-| `--tools=@analysis` | 5 | ~8 KB | ~2k | 시작할 때 바인딩한 캡처 분석; 프로젝트 전환·TUI 메시지 없음 |
-| `--tools=@recon` | 39 | ~47 KB | ~12k | 캡처를 읽고 파악, 패시브 스캔, 요청 재전송, 이슈·노트 기록 (`--install-*`의 기본값) |
-| `--tools=@recon --read-only` | 29 | ~34 KB | ~9k | `--read-only`가 끄는 도구를 뺀 `@recon` |
+| `gori mcp` | 202 | ~207 KB | ~53k | 전부 (직접 실행할 때의 기본값) |
+| `--read-only` | 66 | ~64 KB | ~16k | 읽기 도구와 순수 연산; 실제 요청 전송 없음 |
+| `--tools=@analysis` | 5 | ~9 KB | ~2k | 시작할 때 바인딩한 캡처 분석; 프로젝트 전환·TUI 메시지 없음 |
+| `--tools=@recon` | 39 | ~48 KB | ~12k | 캡처를 읽고 파악, 패시브 스캔, 요청 재전송, 이슈·노트 기록 (`--install-*`의 기본값) |
+| `--tools=@recon --read-only` | 29 | ~36 KB | ~9k | `--read-only`가 끄는 도구를 뺀 `@recon` |
 | `--tools=@minimal` | 18 | ~22 KB | ~6k | History와 flow, 현재 TUI 컨텍스트를 읽고 오퍼레이터와 대화 |
 
 토큰은 바이트 ÷ 4로 잡은 JSON 어림값이며, 실제 값은 클라이언트의 토크나이저가 정합니다.
@@ -308,7 +308,7 @@ gori run shell --db=DB --print --format json --client=session-42
 | `diff_projects` | 리테스트 diff. 프로젝트 두 개를 엔드포인트 단위로 비교. 지난 엔게이지먼트 이후 무엇이 새로 생겼고, 사라졌고, 다르게 응답하는지. 엔드포인트 키는 Sitemap의 폴딩된 템플릿을 쓰고, `removed`(새 캡처가 아예 요청한 적 없음)와 `gone`(요청했고 404/410을 받음)은 별개의 판정 |
 | `intercept_list` / `intercept_get` | 라이브 인터셉트 큐와 홀드된 항목 하나의 전체 내용 조회 |
 | `list_projects` | 이 호스트에서 프로젝트 **찾기**. 최근 활동순 **한 페이지**를 돌려줍니다. `query`는 표시 이름·디렉터리 슬러그·짧은 id·바인딩된 워크스페이스 경로·태그에 포함되는지로 걸러내고(`#TAG`는 TAG로 시작하는 태그가 붙은 것만), 각 행에 `tags`와 `flows`·`issues` 수가 실리며(그 데이터베이스를 읽지 못하면 `null`이고, 비어 있다는 뜻이 아닙니다), `limit`/`offset`으로 페이지를 넘깁니다(기본 50, 최대 500). 수는 돌려주는 페이지만 셉니다. 현재 서빙 중인 프로젝트는 페이지와 별개로 `current_project`에 실리며 목록을 좁혀도 마찬가지입니다. `total` 옆에 `total_projects`가 있으므로 매치 0건을 프로젝트가 하나도 없다는 뜻으로 오해하지 않습니다 |
-| `list_notes` / `get_note` | 프로젝트 노트 읽기 |
+| `list_notes` / `get_note` | 두 도구 모두 `outputSchema`를 제공합니다. `text_bytes`는 전체 본문의 UTF-8 바이트 수입니다. `get_note`에 `preview_bytes`를 양의 정수로 지정하면 해당 바이트 수 안에서 마지막 온전한 문자까지 표시합니다. 수정 전에는 `truncated`를 확인하세요. 제한을 생략하면 전문을 읽습니다. |
 | `list_wordlists` / `get_wordlist` | 전역 [wordlist 카탈로그](/ko/guide/repeater-and-fuzzer/#wordlist-catalog): `GORI_HOME/wordlists` 아래의 이름 붙은 목록을 이름·크기·수정 시각만으로 나열합니다. `get_wordlist`는 경로와 최대 32 MiB까지 읽어 센 줄 수(`lines_complete:false`면 목록이 더 깁니다)를 더하고, **값**은 `include_values:true`일 때만 돌려줍니다(`max_lines` 기본 20, 최대 200). 목록이 자격 증명 목록일 수 있기 때문입니다. 프로젝트가 바인딩되지 않아도 쓸 수 있습니다 |
 | `list_rule_presets` | 응답 수정 [프리셋](/ko/guide/proxy/#rewriter-presets). 평범한 Match & Replace 규칙을 설치하는 이름 붙은 출발점(hidden 필드 드러내기, disabled 컨트롤 활성화, `maxlength` 제거, 클라이언트 검증 제거, CSP / 보안 헤더 제거, SRI 비활성화). 각 행이 설치할 규칙을 밝힙니다 |
 | `list_extract_rules` | 프로젝트의 **extract** 규칙. [세션 바인딩](/ko/guide/proxy/#session-bindings)의 읽는 쪽 절반. 각각 응답을 관찰해 `$BIND.NAME` 하나를 메모리에 묶고, Match & Replace 규칙이 그 값을 주입합니다 |
@@ -366,7 +366,7 @@ gori run shell --db=DB --print --format json --client=session-42
 | `add_retest_step` / `update_retest_step` / `move_retest_step` / `remove_retest_step` | 리테스트 구성: Repeater 세션, 역할(`setup` / `baseline` / `variant` / `control` / `cleanup`), 그리고 기대 결과 하나(`status:2xx`, `json:data.role=admin`, `json-absent:…`, `body:same` / `body:diff`). 세션은 복사되지 않습니다. 단계는 실행 시점에 탭이 들고 있는 요청을 보냅니다 |
 | `run_retest` | 프로젝트 스코프와 Sandbox 게이트를 거쳐 실행하고 `pass` / `fail` / `inconclusive` / `blocked` 판정과 단계별 행을 반환합니다(`pass`가 아니면 `isError`). 상태를 바꾸는 메서드가 포함된 배치는 요청 수와 함께 거부되며 `confirm:true`가 필요합니다. gori가 전송을 거부하면 그 뒤는 모두 건너뛰고 cleanup도 `allow_cleanup:true` 없이는 보내지 않습니다. 모든 전송은 History에 `src:retest`로 기록됩니다 |
 | `clear_retest_steps` / `delete_retest_run` | Issue 리테스트의 모든 단계를 지우거나(실행 기록은 유지됩니다), 실행 요약과 결과 행 하나를 지웁니다. 단계와 각 전송이 기록한 History 플로우는 남습니다. `delete_retest_run`은 기록에 남기면 안 되는 실행의 보고만 지웁니다 |
-| `create_note` / `update_note` / `delete_note` | 프로젝트 노트 관리 |
+| `create_note` / `update_note` / `delete_note` | 노트를 생성하거나 본문 전체를 교체하거나 노트를 삭제합니다. 생성과 교체에는 한 글자 이상이 필요합니다. 교체하기 전에 노트 전문을 읽으세요. |
 | `save_wordlist` / `rename_wordlist` / `delete_wordlist` | 전역 wordlist 카탈로그 관리. `save_wordlist`는 `values` 배열을 받은 대로 한 줄에 하나씩 저장하고(빈 줄과 `#` 줄도 payload로 남고, 줄바꿈이 든 값은 거부됩니다) 원자적으로, 소유자 전용으로 쓰며, `overwrite:true`가 아니면 기존 목록을 덮어쓰지 않습니다. `rename_wordlist`도 같습니다. `delete_wordlist`는 `confirm:true`가 필요합니다. 이름은 파일 이름이며 경로가 아닙니다. 저장한 이름은 `fuzz_start`, `mine_start`, `discover_start`의 `wordlist`로 쓸 수 있습니다. **Edit project data** 그룹이며, 프로젝트가 바인딩되지 않아도 쓸 수 있습니다 |
 | `create_rule` / `update_rule` / `set_rule_enabled` / `delete_rule` | Match & Replace 규칙 생성, 편집, 토글, 삭제(오가는 요청/응답의 헤드 또는 본문을 그 자리에서 재작성). 각각 `scope`를 받습니다: `project`(기본값) 또는 모든 프로젝트에 적용되는 `global`. `short_circuit` 규칙은 [모킹](/ko/guide/proxy/#mocking) 인자도 받습니다: `dir`/`strip_prefix`/`fallthrough`, `fault`/`hang_ms`, `delay_ms`, 그리고 캡처된 응답으로 초안을 잡는 `from_flow_id` |
 | `create_rule_from_preset` | 프리셋(`list_rule_presets` 참고)을 평범한 Match & Replace 규칙으로 설치. 규칙마다 `create_rule`을 한 번씩 부른 것과 같은 결과라, 설치 후에도 보이고 편집·비활성화됩니다. 생성된 id를 반환 |

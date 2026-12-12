@@ -726,7 +726,7 @@ module Gori
         end
         ql = @tools.advertises?("ql_reference") ? " Call ql_reference before writing " \
                                                   "#{advertised("list_history", "list_sitemap") || "filter"} queries." : ""
-        decoder = @tools.advertises?("decode") ? ", plus a pure `decoder` encode/decode/hash tool" : ""
+        decoder = @tools.advertises?("decode") ? ", plus the `decode` tool for encoding, decoding and hashing" : ""
         base = "gori MCP exposes the selected project's captured HTTP traffic " \
                "(#{traffic_surfaces})" \
                "#{decoder}.#{ql} Timestamps include unix " \
@@ -1360,8 +1360,8 @@ module Gori
       # but it is still emitted, for both eras, because the alternative is one tool with two
       # output shapes depending on which revision asked. A client that has learned
       # `list_history` answers `{items: […]}` is not helped by the same server answering a
-      # bare array to the same call on a different day, and gori declares no `outputSchema`
-      # that the wrapper could contradict. Revisit that the day it declares one.
+      # bare array to the same call on a different day. An outputSchema describes the
+      # structured object the client receives, including any wrapper.
       #
       # The tool's text is COPIED THROUGH rather than decoded and re-encoded. It is already
       # valid JSON text; `JSON.parse` built a whole JSON::Any tree of it only to serialise

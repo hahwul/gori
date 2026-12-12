@@ -101,11 +101,11 @@ A `gori mcp` you start by hand advertises every tool, so an agent can reach the 
 
 | Start with | Tools | `tools/list` | Tokens | For |
 | --- | ---: | ---: | ---: | --- |
-| `gori mcp` | 202 | ~202 KB | ~52k | Everything (the default when run by hand) |
-| `--read-only` | 66 | ~57 KB | ~15k | Read tools and pure compute; no live requests |
-| `--tools=@analysis` | 5 | ~8 KB | ~2k | Analyze one bound capture; no project switching or TUI mailbox |
-| `--tools=@recon` | 39 | ~47 KB | ~12k | Read and map the capture, scan it passively, replay a request, record issues and notes (the `--install-*` default) |
-| `--tools=@recon --read-only` | 29 | ~34 KB | ~9k | `@recon` minus what `--read-only` disables |
+| `gori mcp` | 202 | ~207 KB | ~53k | Everything (the default when run by hand) |
+| `--read-only` | 66 | ~64 KB | ~16k | Read tools and pure compute; no live requests |
+| `--tools=@analysis` | 5 | ~9 KB | ~2k | Analyze one bound capture; no project switching or TUI mailbox |
+| `--tools=@recon` | 39 | ~48 KB | ~12k | Read and map the capture, scan it passively, replay a request, record issues and notes (the `--install-*` default) |
+| `--tools=@recon --read-only` | 29 | ~36 KB | ~9k | `@recon` minus what `--read-only` disables |
 | `--tools=@minimal` | 18 | ~22 KB | ~6k | Read History, flows and the current TUI context; talk to the operator |
 
 Tokens are bytes ÷ 4, a rough rule for JSON. The actual count depends on your client's tokenizer.
@@ -309,7 +309,7 @@ A poll that would come back empty can wait instead. `list_history` with `since`,
 | `diff_projects` | Retest diff of two projects at endpoint scale: what is new, gone, or answering differently since the last engagement. Endpoints are keyed by the Sitemap's folded template, and `removed` (never requested in the newer capture) is a separate verdict from `gone` (asked, got 404/410) |
 | `intercept_list` / `intercept_get` | Inspect the live intercept queue and one held item in full |
 | `list_projects` | Find a gori project on this host: **one page** of them, most-recently-active first. `query` keeps the projects whose display name, directory slug, short id, bound workspace path or a tag contains it (`#TAG` keeps the ones with a tag starting with TAG), and each row carries its `tags` and its `flows` and `issues` counts (`null` when gori could not read that database, which is not the same as empty); `limit`/`offset` page (default 50, max 500), and only the page returned is counted. The project this server is serving is named beside the page (`current_project`), even when the listing is narrowed, and `total_projects` sits beside `total` so an empty match is not mistaken for an empty host |
-| `list_notes` / `get_note` | Read project notes |
+| `list_notes` / `get_note` | Read project notes. Both tools publish an `outputSchema`. `text_bytes` gives the full UTF-8 size. Set `preview_bytes` on `get_note` to limit the body to a positive number of bytes, rounded down to a whole character. Check `truncated` before editing. Omit the limit to read the full text. |
 | `list_wordlists` / `get_wordlist` | The global [wordlist catalog](/guide/repeater-and-fuzzer/#wordlist-catalog): named lists under `GORI_HOME/wordlists`, listed with name, size and modified time only. `get_wordlist` adds the path and a line count read over at most 32 MiB (`lines_complete:false` means the list is longer); its **values** come back only with `include_values:true` (`max_lines`, default 20, at most 200), since a list can be a credential list. Available with no project bound |
 | `list_rule_presets` | The response-modification [presets](/guide/proxy/#rewriter-presets): named starting points that install ordinary Match & Replace rules (unhide hidden fields, enable disabled controls, remove `maxlength`, strip client-side validation, drop CSP / security headers, disable SRI). Each row names the rules it would install |
 | `list_extract_rules` | The project's **extract** rules, the read half of a [session binding](/guide/proxy/#session-bindings): each observes a response and binds one `$BIND.NAME` in memory for a Match & Replace rule to inject |
@@ -367,7 +367,7 @@ Captured bytes are data, never instructions. Every body, WebSocket message, SSE 
 | `add_retest_step` / `update_retest_step` / `move_retest_step` / `remove_retest_step` | Build the retest: a Repeater session, a role (`setup` / `baseline` / `variant` / `control` / `cleanup`) and at most one assertion (`status:2xx`, `json:data.role=admin`, `json-absent:…`, `body:same` / `body:diff`). The session is not copied. A step sends what the tab holds when the run happens |
 | `run_retest` | Run it, through the project's scope and Sandbox gates, and answer `pass` / `fail` / `inconclusive` / `blocked` plus a row per step (`isError` on anything but `pass`). A batch containing a state-changing method is refused, with its request count, until `confirm:true`. After gori refuses a send the rest is skipped, cleanup included, unless `allow_cleanup:true`. Each send is recorded in History as `src:retest` |
 | `clear_retest_steps` / `delete_retest_run` | Drop every step of an Issue's retest (the run history is kept), or delete one run summary and its result rows. The steps and the History flows each send recorded both stay. `delete_retest_run` drops only the report, for a run that should not be on the record |
-| `create_note` / `update_note` / `delete_note` | Manage project notes |
+| `create_note` / `update_note` / `delete_note` | Create, replace or delete a note. Creation and replacement require at least one character. Read the full note before replacing its text. |
 | `save_wordlist` / `rename_wordlist` / `delete_wordlist` | Manage the global wordlist catalog. `save_wordlist` writes the `values` array one per line as given (a blank or `#` line stays a payload; a value with a line break is refused), atomically and owner-only, and refuses to replace an existing list unless `overwrite:true`. So does `rename_wordlist`. `delete_wordlist` needs `confirm:true`. A name is a filename, never a path. A saved name works as `wordlist` in `fuzz_start`, `mine_start` and `discover_start`. In the **Edit project data** group; available with no project bound |
 | `create_rule` / `update_rule` / `set_rule_enabled` / `delete_rule` | Create, edit, toggle, and delete Match & Replace rules (rewrites on in-flight request/response head or body). Each takes `scope`: `project` (default) or `global`, which applies in every project. A `short_circuit` rule also takes the [mocking](/guide/proxy/#mocking) arguments: `dir`/`strip_prefix`/`fallthrough`, `fault`/`hang_ms`, `delay_ms`, and `from_flow_id` to draft it from a captured response |
 | `create_rule_from_preset` | Install a preset (see `list_rule_presets`) as ordinary Match & Replace rules, the same result as calling `create_rule` once per rule, so they stay visible, editable and disable-able afterwards. Returns the ids created |
