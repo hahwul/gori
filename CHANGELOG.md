@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- MCP limits project-only startup guidance to local metadata and warns about disk writes under `--read-only` when no project is selected. `create_project` identifies malformed descriptions correctly and rejects blank tag replacements so only an explicit empty list clears existing tags.
+- MCP project-only guidance warns when the selection can change and when `create_project` can write under `--read-only`. Project creation identifies malformed descriptions correctly and rejects blank tag replacements so only an explicit empty list clears existing tags.
 - MCP `list_projects` errors identify which search or pagination field was invalid.
 - `gori run help notes` shows examples and explains how to retry edits. Project list help explains when note-only projects are hidden (#2173)
 - `gori run notes` rejects repeated `--id` or `--position` options. JSON note records include `project_id` to distinguish notes with the same number in different projects (#2173)

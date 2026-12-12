@@ -92,6 +92,19 @@ describe "MCP instructions truthfulness" do
     end
   end
 
+  it "keeps cached project-only instructions from claiming a permanent selection" do
+    with_store do |store|
+      {nil, store}.each do |binding|
+        {"list_projects", "switch_project", "project_info,switch_project", "project_info,create_project"}.each do |filter|
+          text, names = instructions_under(binding, filter, allow_actions: false, project_name: "Docs")
+          movable = names.includes?("switch_project") || names.includes?("create_project")
+          text.includes?("selection can change").should eq(movable)
+          text.includes?("Check project_info").should eq(movable && names.includes?("project_info"))
+        end
+      end
+    end
+  end
+
   it "warns about the read-only disk write exception only when project creation is exposed" do
     with_store do |store|
       {nil, store}.each do |binding|
