@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- MCP project-only guidance warns when the selection can change and when `create_project` can write under `--read-only`. Project creation identifies malformed descriptions correctly and rejects blank tag replacements so only an explicit empty list clears existing tags.
-- MCP `list_projects` errors identify which search or pagination field was invalid.
+- MCP project-only guidance warns when the selection can change and when `create_project` can write under `--read-only`. Project creation identifies malformed descriptions correctly and rejects blank tag replacements so only an explicit empty list clears existing tags (#2174)
+- MCP `list_projects` errors identify which search or pagination field was invalid (#2174)
 - `gori run help notes` shows examples and explains how to retry edits. Project list help explains when note-only projects are hidden (#2173)
 - `gori run notes` rejects repeated `--id` or `--position` options. JSON note records include `project_id` to distinguish notes with the same number in different projects (#2173)
 - `gori run notes --json --meta` returns a revision. Pass it to `--if-revision` to reject writes after a change or project switch (#2173)
@@ -64,11 +64,11 @@
 - TUI confirmation buttons accept only left mouse clicks. Setup preserves existing settings when skipped, can retry saving, and brackets IPv6 addresses that include a port (#2053, #2054, #2059, #2074, #2078, #2088)
 - The project picker returns to the list after import and preserves archive path drafts when resized. Project keeps inline drafts and restores the full Activity feed when the active filter is closed (#2111, #2112, #2126, #2130, #2141)
 - History, Issues and Probe keep the current detail selected when its row is clicked again or a neighbor disappears. Find and replace explains blocked edits, and Ctrl+Z works in READ mode in Notes, Decoder, JWT and Cookie (#2060, #2099, #2102)
-- MCP honors `--use-active-project` over inherited selectors and retains workspace metadata when selecting by database path or the active TUI. Startup instructions quote project names, omit the registered workspace path and recommend only advertised tools (#2072, #2073)
+- MCP honors `--use-active-project` over inherited selectors and retains workspace metadata when selecting by database path or the active TUI. Startup instructions quote project names, omit the registered workspace path and recommend only advertised tools (#2072, #2073, #2174)
 - MCP recovers request IDs for parse errors where possible, rejects invalid parameter objects, and exits if writing to the client fails (#2069, #2071, #2075)
 - MCP distinguishes a detached TUI's last recorded selection from a live one and reports unknown presence when it cannot access presence markers. Query diagnostics explain split field terms and identify when separate dropped terms widen the query (#2107, #2108, #2131, #2132, #2133, #2134)
 - MCP flags redacted headers and trailers and preserves the original response body in `get_flow` when redacting an original request trailer. MCP body reads and Repeater previews distinguish partial decodes from complete bodies (#2106, #2120, #2124, #2125, #2147)
-- The MCP handshake asks clients to check operator messages only when a project is selected. Operator message delivery and usage are recorded after replies are flushed, and the usage report combines counts for profiles with the same label (#2080, #2089, #2105, #2129, #2150, #2151)
+- The MCP handshake asks clients to check operator messages only when a project is selected. Operator message delivery and usage are recorded after replies are flushed, and the usage report combines counts for profiles with the same label (#2080, #2089, #2105, #2129, #2150, #2151, #2174)
 
 ## v0.10.0
 
