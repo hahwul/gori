@@ -409,3 +409,20 @@ describe "gori run — the defaulted project" do
     end
   end
 end
+
+module Gori::CLI::Run
+  def self.empty_project_list_for_spec(hidden : Int32, meta : Bool) : JSON::Any
+    JSON.parse(project_list_json([] of ProjectListRow, hidden, meta))
+  end
+end
+
+describe "project list --meta" do
+  it "distinguishes hidden matches from no match without changing the plain list" do
+    Gori::CLI::Run.empty_project_list_for_spec(1, false).as_a.should be_empty
+    Gori::CLI::Run.empty_project_list_for_spec(0, true)["matched"].should eq(0)
+    result = Gori::CLI::Run.empty_project_list_for_spec(1, true)
+    result["matched"].should eq(1)
+    result["hidden"].should eq(1)
+    result["projects"].as_a.should be_empty
+  end
+end

@@ -5,7 +5,7 @@ module Gori
   module CLI
     module Run
       @[Subcommand("project", help: [
-        {"project [list]", "List projects holding captured traffic (--all for every one)"},
+        {"project [list]", "List current, active and nonempty projects (--all includes note-only projects)"},
         {"project create", "Create (or reopen) a project by name"},
         {"project rename", "Change a project's display name"},
         {"project describe", "Set or clear a project's description"},
@@ -94,7 +94,7 @@ module Gori
           Usage: gori run project [<subcommand>] [options]
 
           Subcommands:
-            list               List projects holding captured traffic (default when no subcommand);
+            list               List current, active and captured projects. Use --all for note-only projects.
                                --query=TEXT narrows to the ones whose name, slug, short id,
                                bound workspace path or tag contains TEXT (--query=#TAG: a tag starting with TAG)
             create <name>      Create (or reopen) a project by name (--tag=TAG, repeatable)
@@ -197,18 +197,67 @@ module Gori
         all ? rows : rows.select { |row| row.pinned? || !row.empty? }
       end
 
+      # Keep the original array shape unless a caller needs to distinguish
+      # hidden matches from a query that did not match anything.
+      private def self.project_list_json(rows : Array(ProjectListRow), hidden : Int32, meta : Bool) : String
+        JSON.build do |j|
+          if meta
+            j.object do
+              j.field "matched", rows.size + hidden
+              j.field "hidden", hidden
+              j.field("projects") { project_list_items(j, rows) }
+            end
+          else
+            project_list_items(j, rows)
+          end
+        end
+      end
+
+      private def self.project_list_items(j : JSON::Builder, rows : Array(ProjectListRow)) : Nil
+        j.array do
+          rows.each do |row|
+            pr = row.project
+            j.object do
+              j.field "name", pr.name
+              j.field "id", row.entry.id
+              j.field "slug", row.entry.slug
+              j.field "db_path", pr.db_path
+              j.field "db_size", pr.db_size
+              # The fourth thing `--query` matches on, so a consumer filtering the same
+              # way has the field to do it with rather than a match it cannot explain.
+              j.field "workspace", row.entry.workspace
+              j.field "tags", row.entry.tags
+              j.field "last_modified", pr.last_modified.try(&.to_unix)
+              j.field "time", pr.last_modified.try { |t| LocalTime.of(t).to_s("%Y-%m-%dT%H:%M:%S%:z") }
+              j.field "flows", row.flows
+              # From the same census read, as MCP `list_projects` reports it (#2021).
+              j.field "issues", row.issues
+              # What the project is FOR, as `project create --description` and MCP
+              # `create_project` store it. Written by this very command and readable
+              # nowhere headless until now — MCP `project_info` is its other reader.
+              j.field "description", row.description
+              j.field "current", row.current
+              j.field "tui_active", row.tui_active
+            end
+          end
+        end
+      end
+
       private def self.cmd_project_list(args : Array(String)) : Nil
         format = :text
         all = false
+        meta = false
         query = nil.as(String?)
         leftover = parse_args(args, "gori run project") do |p|
           p.banner = "Usage: gori run project [list] [options]"
-          p.on("--all", "Include projects with nothing captured in them (hidden by default)") { all = true }
+          p.on("--meta", "With --json, return matched and hidden counts alongside projects") { meta = true }
+          p.on("--all", "Include note-only and empty projects (current and active projects always appear unless filtered)") { all = true }
           p.on("--query=TEXT", "Keep only projects whose name, dir slug, short id, bound " \
                                "workspace path or tag contains TEXT (case-insensitive; #TAG: " \
                                "a tag starting with TAG)") { |v| query = once(query, v, "--query") }
           format_flag(p, [:text, :json], "Output: text (default) | json") { |f| format = f }
         end
+        usage_abort("gori run project list: --meta requires --json") if meta && format != :json
         refuse_list_leftovers(leftover, "project",
           "list, create, switch, export, import, delete/rm, prune, scope, sandbox, env, network, host-override")
 
@@ -238,35 +287,7 @@ module Gori
         rows = project_list_rows(counted, default_db, Paths.read_active_project, all)
         hidden = matched.size - rows.size
         if format == :json
-          puts(JSON.build do |j|
-            j.array do
-              rows.each do |row|
-                pr = row.project
-                j.object do
-                  j.field "name", pr.name
-                  j.field "id", row.entry.id
-                  j.field "slug", row.entry.slug
-                  j.field "db_path", pr.db_path
-                  j.field "db_size", pr.db_size
-                  # The fourth thing `--query` matches on, so a consumer filtering the same
-                  # way has the field to do it with rather than a match it cannot explain.
-                  j.field "workspace", row.entry.workspace
-                  j.field "tags", row.entry.tags
-                  j.field "last_modified", pr.last_modified.try(&.to_unix)
-                  j.field "time", pr.last_modified.try { |t| LocalTime.of(t).to_s("%Y-%m-%dT%H:%M:%S%:z") }
-                  j.field "flows", row.flows
-                  # From the same census read, as MCP `list_projects` reports it (#2021).
-                  j.field "issues", row.issues
-                  # What the project is FOR, as `project create --description` and MCP
-                  # `create_project` store it. Written by this very command and readable
-                  # nowhere headless until now — MCP `project_info` is its other reader.
-                  j.field "description", row.description
-                  j.field "current", row.current
-                  j.field "tui_active", row.tui_active
-                end
-              end
-            end
-          end)
+          puts project_list_json(rows, hidden, meta)
         elsif entries.empty?
           STDERR.puts "no projects yet — capture some traffic (gori run capture / the TUI) first, or create one with `gori run project create NAME`"
         else
