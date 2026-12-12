@@ -41,6 +41,12 @@ brand_page = "브랜드 키트 →"
 
 [search]
 placeholder = "문서 검색…"
+empty = "“{query}” 검색 결과가 없습니다."
+error = "검색 정보를 불러오지 못했습니다."
+retry = "다시 시도"
+navigate = "이동"
+open = "열기"
+close = "닫기"
 
 [sidebar]
 overview = "개요"

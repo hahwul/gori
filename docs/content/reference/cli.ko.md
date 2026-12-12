@@ -588,7 +588,7 @@ gori run repeater send 5 --message '{"op":"subscribe"}' --idle-ms 5000
 | `--message=TEXT` | WebSocket: 보낼 텍스트 메시지 (반복 가능; 세션에 저장된 메시지를 대체) |
 | `--message-frame=SPEC` | WebSocket: 형태를 명시한 프레임 하나. 쉼표로 구분한 `key=value`: `opcode=text\|bin\|cont\|close\|ping\|pong\|<0-15>`, `fin`, `rsv`, `mask`, `mask_key`, `len`, 그리고 `hex=`/`b64=`/`text=` 중 하나 |
 | `--idle-ms=N` | WebSocket: 첫 수신 프레임 이후 서버 침묵 타임아웃 (100-60000, 기본값 3000) |
-| `--ws-deflate` | 이 스크립트 송신에서 context takeover 없이 permessage-deflate를 제안하고 응답을 압축 해제합니다. 직접 지정한 프레임 모양은 그대로 보내며 기본값은 꺼짐입니다. [WebSocket 압축](/guide/repeater-and-fuzzer/) 참고 |
+| `--ws-deflate` | 이 스크립트 송신에서 context takeover 없이 permessage-deflate를 제안하고 응답을 압축 해제합니다. 직접 지정한 프레임 모양은 그대로 보내며 기본값은 꺼짐입니다. [WebSocket 압축](/ko/guide/repeater-and-fuzzer/) 참고 |
 | `--http` | WebSocket: 이번 전송에 한해 핸드셰이크를 일반 HTTP 요청으로 전송. 바이트를 고치는 게 아니라 엔진을 고르는 것입니다 |
 | `--record-history` | 나가는 요청 + 응답을 History에 캡처 플로우로 기록하고 flow id를 출력(텍스트 모드는 STDERR, `--format json`은 `recorded_flow_id`)(HTTP 전용; Repeater 전송은 기본적으로 플로우를 남기지 않음) |
 | `--path=TARGET` | 이번 전송 한 번만, 저장된 것 대신 이 request-target(경로와 쿼리)을 전송 |

@@ -41,6 +41,12 @@ brand_page = "Brand kit →"
 
 [search]
 placeholder = "Search the docs…"
+empty = "No results for “{query}”"
+error = "Could not load the search index."
+retry = "Try again"
+navigate = "navigate"
+open = "open"
+close = "close"
 
 [sidebar]
 overview = "Overview"

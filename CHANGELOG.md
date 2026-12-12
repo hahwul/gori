@@ -39,6 +39,7 @@
 - The Windows keymap offers Alt+comma for Preferences and Alt+V for Repeater and Fuzzer transport in Windows Terminal (#2155)
 - On Windows, process hook commands preserve backslashes in unquoted paths (#2155)
 - On Windows, TUI escape sequences reach the console when stdout is redirected, and local consoles copy text through the Windows clipboard (#2155)
+- The docs keep the current section in view, stack long table descriptions on phones and return keyboard focus when search closes (#2177)
 
 ## v0.10.1
 
