@@ -11,6 +11,24 @@ module Gori
       NOTE_TITLE_MAX  =  200
       private NOTE_FEED_BYTES = 1024
 
+      private def note_project_id : String
+        if path = current_db_path
+          return Notes.project_id(Project.new(@project_name || "", path))
+        end
+        # Embedded servers may bind a Store without a path.
+        @project_id || "store:#{store.object_id}"
+      end
+
+      private def expected_notes(h, doc : Notes::Doc? = nil) : Notes::Doc?
+        return unless value = h["if_revision"]?
+        token = value.as_s?
+        unless token && token.matches?(/\A[0-9a-f]{64}\z/)
+          raise ArgError.new("use the last note revision or omit 'if_revision'", "if_revision")
+        end
+        # mutate_docs compares this same snapshot again inside the write transaction.
+        Notes.expected(doc || Notes.load(store), note_project_id, token)
+      end
+
       @[Tool("list_notes", feature: "notes")]
       private def list_notes(h) : Result
         pg = page_args(h, NOTES_LIMIT)
@@ -36,6 +54,7 @@ module Gori
             # (`gori run notes --format json`) names its `id` and its (1-based) `index` on every
             # row rather than leaving one bare number to be read either way.
             # nil when `cur` addresses no note: `Notes.parse` accepts `{"cur":0,"notes":[]}`.
+            j.field "revision", Notes.revision(doc, note_project_id)
             j.field "current_id", cur_id
             j.field("notes") { raw_rows(j, parts) }
             emit_page(j, pg, parts.size, doc.notes.size, cut: parts.size < page.size)
@@ -63,6 +82,7 @@ module Gori
         end
         Result.new(JSON.build do |j|
           j.object do
+            j.field "revision", Notes.revision(doc, note_project_id)
             j.field "id", entry.id
             j.field "text", text
             j.field "text_bytes", total
@@ -93,7 +113,7 @@ module Gori
         text = note_text(h)
         return err("missing required 'text'", "INVALID_ARGUMENT", field: "text") unless text
         return err("'text' is empty — a note needs a body", "INVALID_ARGUMENT", field: "text") if text.empty?
-        new_id = Notes.create(store, text)
+        new_id = Notes.create(store, text, expected: expected_notes(h))
         return busy("note NOT saved (store busy or unwritable); nothing was persisted") unless new_id
 
         with_event(Result.new({id: new_id, message: "Note created successfully"}.to_json), note_feed(new_id, text))
@@ -101,23 +121,30 @@ module Gori
 
       @[Tool("update_note", gated: true, agent_action: true, permission: "write", open_world: false, feature: "notes")]
       private def update_note(h) : Result
+        edit_note(h, append: false)
+      end
+
+      @[Tool("append_note", gated: true, agent_action: true, permission: "write", open_world: false, destructive: false, feature: "notes")]
+      private def append_note(h) : Result
+        edit_note(h, append: true)
+      end
+
+      private def edit_note(h, *, append : Bool) : Result
         id = required_id(h, "id")
         text = note_text(h)
         return with_event(err("missing required 'text'", "INVALID_ARGUMENT", field: "text"), "note #{id}") unless text
-        # As create_note and `gori run notes update` refuse it; delete_note removes a note.
         return with_event(err("'text' is empty — provide at least one character. The note is unchanged.", "INVALID_ARGUMENT", field: "text"), "note #{id}") if text.empty?
 
-        # The id is looked up INSIDE the write transaction — see `create_note`. That is also
-        # what makes `Missing` trustworthy: it is "not in the set this write is amending",
-        # not "not in a copy we read some milliseconds ago".
-        case Notes.update(store, id, text)
+        # Appended text is a body fragment. Never publish it as a title in the activity feed.
+        label = append ? "note #{id}" : note_feed(id, text)
+        case Notes.update(store, id, text, append: append, expected: expected_notes(h))
         when .missing?
           return with_event(not_found("no note with id #{id}"), "note #{id}")
         when .busy?
-          return with_event(busy("note NOT updated (store busy or unwritable); it is unchanged"), note_feed(id, text))
+          return with_event(busy("note NOT updated (store busy or unwritable); it is unchanged"), label)
         end
-
-        with_event(Result.new({id: id, message: "Note updated successfully"}.to_json), note_feed(id, text))
+        message = append ? "Text appended successfully" : "Note updated successfully"
+        with_event(Result.new({id: id, message: message}.to_json), label)
       end
 
       @[Tool("delete_note", gated: true, agent_action: true, permission: "write", open_world: false, feature: "notes")]
@@ -125,10 +152,11 @@ module Gori
         id = required_id(h, "id")
         # The title is read before the delete. The write itself still decides whether the
         # id was in the set it amended; this line is only the feed's label.
-        entry = Notes.load(store).notes.find { |n| n.id == id }
+        doc = Notes.load(store)
+        entry = doc.notes.find { |n| n.id == id }
         note = entry ? note_feed(id, entry.text) : "note #{id}"
 
-        case Notes.delete(store, id)
+        case Notes.delete(store, id, expected: expected_notes(h, doc))
         when .missing?
           return with_event(not_found("no note with id #{id}"), "note #{id}")
         when .busy?
@@ -184,12 +212,13 @@ module Gori
       }
       private NOTE_OUTPUT = {
         type:       "object",
-        properties: NOTE_FIELDS.merge({text: {type: "string"}, truncated: {type: "boolean"}}),
-        required:   %w[id title text_bytes current text truncated],
+        properties: NOTE_FIELDS.merge({revision: {type: "string"}, text: {type: "string"}, truncated: {type: "boolean"}}),
+        required:   %w[revision id title text_bytes current text truncated],
       }
       private NOTES_OUTPUT = {
         type:       "object",
         properties: {
+          revision:   {type: "string"},
           current_id: {type: %w[integer null]},
           notes:      {type: "array", items: {
             type:       "object",
@@ -207,7 +236,7 @@ module Gori
           requested_offset:   {type: "integer"},
           pagination_warning: {type: "string"},
         },
-        required: %w[current_id notes returned offset limit total has_more next_offset],
+        required: %w[revision current_id notes returned offset limit total has_more next_offset],
       }
 
       private def list_notes_tools(j : JSON::Builder) : Nil
@@ -225,18 +254,28 @@ module Gori
 
         return unless @allow_actions
 
+        guard = JSON.parse(%({"type":"string","pattern":"^[0-9a-f]{64}$","description":"Use revision from a notes read to reject changes to the project or note set."}))
         body = JSON.parse(%({"type":"string","minLength":1,"description":"Full note text"}))
         tool j, "create_note", "Create a note." do |s|
           s.field "text", body, required: true
+          s.field "if_revision", guard
         end
 
-        tool j, "update_note", "Replace a note's text." do |s|
+        tool j, "update_note", "Replace full text. Pass if_revision from the full read to avoid overwriting edits." do |s|
           s.field "id", intprop("note id"), required: true
           s.field "text", body, required: true
+          s.field "if_revision", guard
+        end
+
+        tool j, "append_note", "Add text on a new line after the latest saved body. Repeating an unguarded call adds it again." do |s|
+          s.field "id", intprop("note id"), required: true
+          s.field "text", JSON.parse(%({"type":"string","minLength":1,"description":"Only the new text"})), required: true
+          s.field "if_revision", guard
         end
 
         tool j, "delete_note", "Delete a note." do |s|
           s.field "id", intprop("note id"), required: true
+          s.field "if_revision", guard
         end
       end
     end

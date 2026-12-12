@@ -1,4 +1,6 @@
 require "json"
+require "digest/sha256"
+require "./project_registry"
 require "./store"
 require "./issues_export" # Issues::Export.scrub_controls — the shared terminal-safety helper
 
@@ -102,6 +104,31 @@ module Gori
     # connection for a row that is absent in every project written this decade.
 
     class RevisionConflict < Exception
+    end
+
+    # Only the registry's own gori.db owns the directory's ID. Two standalone
+    # files in one directory must stay distinct, even when opened through aliases.
+    def self.project_id(project : Project) : String
+      path = Paths.canonical_file(project.db_path)
+      if File.basename(path) == Project::DB_FILE && File.dirname(File.dirname(path)) == Paths.canonical_file(Paths.projects_dir)
+        registered = Project.new(project.name, path)
+        if id = ProjectRegistry.new(Paths.projects_dir).id_of(registered)
+          return id if id.matches?(/\A[0-9a-f]{8}\z/i)
+        end
+      end
+      "db:#{Digest::SHA256.hexdigest(path)}"
+    end
+
+    # A revision covers the whole note set, including the selection and next ID.
+    # Keep the CLI wire format so a reader on either surface can guard a write.
+    def self.revision(doc : Doc, project_id : String) : String
+      Digest::SHA256.hexdigest(project_id + ":" + serialize(doc.cur, doc.notes, doc.next_id))
+    end
+
+    def self.expected(doc : Doc, project_id : String, revision : String?) : Doc?
+      return unless revision
+      raise RevisionConflict.new unless revision == self.revision(doc, project_id)
+      doc
     end
 
     # Compare the caller's snapshot under the same write lock as the edit. A

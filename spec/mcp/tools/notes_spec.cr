@@ -108,3 +108,62 @@ describe "MCP note contracts" do
     end
   end
 end
+
+describe "MCP note revisions" do
+  it "rejects stale writes and appends to the latest body without overwriting a peer" do
+    with_store do |store|
+      seed_note_texts(store, ["first\n", "other"])
+      tools = tools_for(store)
+      revision = mcp_ok_json(tools, "list_notes", "{}")["revision"].as_s
+      preview = mcp_ok_json(tools, "get_note", %({"id":1,"preview_bytes":1}))
+      preview["revision"].should eq(revision)
+      mcp_ok_json(tools, "append_note", {id: 1, text: "peer", if_revision: revision}.to_json)
+
+      %w[create_note update_note append_note delete_note].each do |name|
+        args = {"if_revision" => JSON::Any.new(revision)}
+        args["id"] = JSON::Any.new(1_i64) unless name == "create_note"
+        args["text"] = JSON::Any.new("stale") unless name == "delete_note"
+        result = tools.call(name, JSON::Any.new(args))
+        {result.error_code, result.field}.should eq({"REVISION_CONFLICT", "if_revision"})
+        result.retryable.should be_false
+        result.text.should contain("Do not resend")
+        result.text.should contain("new revision")
+      end
+      mcp_ok_json(tools, "append_note", %({"id":1,"text":"mine"}))
+      after = mcp_ok_json(tools, "get_note", %({"id":1}))
+      after["text"].should eq("first\npeer\nmine")
+      after["revision"].should_not eq(revision)
+      mcp_ok_json(tools, "update_note", {id: 1, text: "merged", if_revision: after["revision"]}.to_json)
+      Gori::Notes.load(store).texts.should eq(["merged", "other"])
+    end
+  end
+
+  it "binds the revision to the project even if the documents match" do
+    with_store do |store|
+      seed_note_texts(store, ["same"])
+      a = Gori::MCP::Tools.new(store, true, false, project_id: "11111111")
+      b = Gori::MCP::Tools.new(store, true, false, project_id: "22222222")
+      revision = mcp_ok_json(a, "get_note", %({"id":1}))["revision"]
+      b.call("delete_note", JSON.parse({id: 1, if_revision: revision}.to_json)).error_code.should eq("REVISION_CONFLICT")
+      Gori::Notes.load(store).texts.should eq(["same"])
+    end
+  end
+
+  it "never silently drops a malformed guard or runs an append under read-only" do
+    with_store do |store|
+      seed_note_texts(store, ["original"])
+      tools = tools_for(store)
+      ["null", "123", "false", "[]", "{}", %("bad")].each do |bad|
+        args = JSON.parse(%({"id":1,"text":"new","if_revision":#{bad}}))
+        result = tools.call("append_note", args)
+        {result.error_code, result.field}.should eq({"INVALID_ARGUMENT", "if_revision"})
+      end
+      tools.call("append_note", JSON.parse(%({"id":1,"text":""}))).field.should eq("text")
+      tools.call("append_note", JSON.parse(%({"id":3,"text":"x"}))).error_code.should eq("NOT_FOUND")
+      ro = tools_for(store, allow_actions: false)
+      ro.serves?("append_note").should be_false
+      ro.call("append_note", JSON.parse(%({"id":1,"text":"x"}))).error_code.should eq("TOOL_DISABLED")
+      Gori::Notes.load(store).texts.should eq(["original"])
+    end
+  end
+end

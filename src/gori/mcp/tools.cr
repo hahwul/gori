@@ -1568,7 +1568,7 @@ module Gori
         "update_extract_rule"  => {"id"},
         "update_host_override" => {"id"},
         "update_issue"         => {"id"},
-        "update_note"          => {"id"},
+        "update_note"          => {"id", "if_revision"},
         "update_oast_provider" => {"id"},
         "update_probe_rule"    => {"id"},
         "update_repeater"      => {"id"},
@@ -1860,6 +1860,9 @@ module Gori
         end
         result = begin
           dispatch_tool(name, h) || err("unknown tool: #{name}", "UNKNOWN_TOOL")
+        rescue Notes::RevisionConflict
+          err("Project or notes changed. Nothing was saved. Do not resend this request. Read the latest notes and use the new revision only if the change is still needed.",
+            "REVISION_CONFLICT", field: "if_revision")
         rescue ex : ArgError
           # Answered as the handler's own early return was, so it is classified and recorded
           # as an agent action like one — unlike the blanket `Gori::Error` rescue below.

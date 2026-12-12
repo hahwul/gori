@@ -1,4 +1,4 @@
-require "digest/sha256"
+require "../../notes"
 
 # `gori run notes` — read the project's notes (list, show one, or --all),
 # or write them (create, delete). Notes are addressed by their 1-based list
@@ -38,16 +38,6 @@ module Gori
         abort "gori run notes: #{reason}"
       end
 
-      private def self.note_revision(doc : Notes::Doc, project_id : String) : String
-        Digest::SHA256.hexdigest(project_id + ":" + Notes.serialize(doc.cur, doc.notes, doc.next_id))
-      end
-
-      private def self.expected_notes(doc : Notes::Doc, project_id : String, revision : String?) : Notes::Doc?
-        return unless revision
-        raise Notes::RevisionConflict.new unless revision == note_revision(doc, project_id)
-        doc
-      end
-
       private def self.note_revision_option(p : OptionParser, &set : String ->) : Nil
         previous = nil.as(String?)
         p.on("--if-revision=HASH", "Only write if the project and notes still match notes --json --meta") do |value|
@@ -55,19 +45,6 @@ module Gori
           usage_abort("gori run notes: expected the revision from notes --json --meta") unless value.matches?(/\A[0-9a-f]{64}\z/)
           set.call(value)
         end
-      end
-
-      # Only the registry's own gori.db owns the directory's ID. Two standalone
-      # files in one directory must stay distinct, even when opened through aliases.
-      private def self.note_project_id(project : Project) : String
-        path = Paths.canonical_file(project.db_path)
-        if File.basename(path) == Project::DB_FILE && File.dirname(File.dirname(path)) == Paths.canonical_file(Paths.projects_dir)
-          registered = Project.new(project.name, path)
-          if id = ProjectRegistry.new(Paths.projects_dir).id_of(registered)
-            return id if id.matches?(/\A[0-9a-f]{8}\z/i)
-          end
-        end
-        "db:#{Digest::SHA256.hexdigest(path)}"
       end
 
       private def self.check_note_read_options(args : Array(String)) : Nil
@@ -114,7 +91,7 @@ module Gori
         index = note_read_position(positional, note_id, position, all, meta, format)
         project = resolve_read_project(proj.name, proj.db)
         with_store(project, read_only: true) do |store|
-          project_id = note_project_id(project)
+          project_id = Notes.project_id(project)
           doc = Notes.load(store)
           if meta
             puts note_list_metadata(doc, project_id, all)
@@ -144,7 +121,7 @@ module Gori
         JSON.build do |j|
           j.object do
             j.field "project_id", project_id
-            j.field "revision", note_revision(doc, project_id)
+            j.field "revision", Notes.revision(doc, project_id)
             j.field("notes") { j.raw CLI::Output.notes_array_json(doc, with_text: all, project_id: project_id) }
           end
         end
@@ -185,8 +162,8 @@ module Gori
           # `cur` is left on the note just created — `gori run notes create` is the operator
           # saying "this is what I am working on now", the same thing `^N` means in the TUI
           # — which is what `Notes.create` persists.
-          project_id = note_project_id(project)
-          expected = expected_notes(Notes.load(store), project_id, revision) if revision
+          project_id = Notes.project_id(project)
+          expected = Notes.expected(Notes.load(store), project_id, revision) if revision
           new_id = Notes.create(store, body, expected: expected)
           new_id || busy_abort("gori run notes create", "project is busy (write did not commit) — try again", store)
           # The position is a DISPLAY figure read back after the commit, so it names the note
@@ -230,7 +207,7 @@ module Gori
         body = note_update_text(text, n && !position ? positional[1..] : positional)
         project = resolve_read_project(proj.name, proj.db)
         store = open_store(project)
-        apply_note_update(store, n, note_id, body, append, format, note_project_id(project), revision: revision, brief: brief, explicit: !position.nil?)
+        apply_note_update(store, n, note_id, body, append, format, Notes.project_id(project), revision: revision, brief: brief, explicit: !position.nil?)
       end
 
       private def self.note_update_position(positional : Array(String), note_id : Int64?, position : Int32?) : Int32?
@@ -259,7 +236,7 @@ module Gori
       private def self.apply_note_update(store : Store, n : Int32?, note_id : Int64?, body : String,
                                          append : Bool, format : Symbol, project_id : String, *, revision : String?, brief : Bool, explicit : Bool = false) : Nil
         doc = Notes.load(store)
-        expected = expected_notes(doc, project_id, revision)
+        expected = Notes.expected(doc, project_id, revision)
         # By the note's STABLE id, inside the write transaction — see `Notes.update`.
         id = doc.notes[resolve_note_index(store, doc, n, note_id, "gori run notes update", format, explicit)].id
         case Notes.update(store, id, body, append: append, expected: expected)
@@ -374,8 +351,8 @@ module Gori
         project = resolve_read_project(proj.name, proj.db)
         with_store(project) do |store|
           persisted = Notes.load(store)
-          project_id = note_project_id(project)
-          expected = expected_notes(persisted, project_id, revision)
+          project_id = Notes.project_id(project)
+          expected = Notes.expected(persisted, project_id, revision)
           idx = resolve_note_index(store, persisted, n_arg, note_id, "gori run notes delete", format, !position.nil?)
           n = idx + 1
           target = persisted.notes[idx]
