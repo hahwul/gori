@@ -45,6 +45,20 @@ private def unbound_instructions(spec : String) : String
   JSON.parse(output.to_s.each_line.reject(&.strip.empty?).first)["result"]["instructions"].as_s
 end
 
+# Walk native paths directly so Windows separators aren't interpreted as glob escapes.
+private def project_file_snapshot(root : String, files = {} of String => String) : Hash(String, String)
+  Dir.each_child(root) do |name|
+    path = File.join(root, name)
+    next if File.symlink?(path)
+    if File.directory?(path)
+      project_file_snapshot(path, files)
+    elsif File.file?(path)
+      files[path] = Digest::SHA256.hexdigest(File.read(path))
+    end
+  end
+  files
+end
+
 describe "MCP unbound server with a filtered catalogue" do
   it "names invalid project search fields without returning a wider listing" do
     unbound_tools("list_projects", allow_actions: false) do |tools|
@@ -71,11 +85,7 @@ describe "MCP unbound server with a filtered catalogue" do
       registry.create("한글 프로젝트", "Original", ["local"])
       registry.create("Dawn")
       registry.create("Daisy")
-      snapshot = -> {
-        Dir.glob(File.join(root, "**", "*"), match: File::MatchOptions.glob_default | File::MatchOptions::DotFiles)
-          .select { |path| File.file?(path) }.to_h { |path| {path, Digest::SHA256.hexdigest(File.read(path))} }
-      }
-      before = snapshot.call
+      before = project_file_snapshot(root)
       before.should_not be_empty
       match = mcp_ok_json(tools, "list_projects", %({"query":"한글"}))
       match["projects"].as_a.map(&.["name"].as_s).should eq(["한글 프로젝트"])
@@ -87,7 +97,7 @@ describe "MCP unbound server with a filtered catalogue" do
       past["total"].as_i.should eq(3)
       past["has_more"].as_bool.should be_false
       mcp_ok_json(tools, "project_info", "{}")["bound"].as_bool.should be_false
-      snapshot.call.should eq(before)
+      project_file_snapshot(root).should eq(before)
     end
   end
 
