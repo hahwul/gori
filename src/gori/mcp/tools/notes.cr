@@ -281,12 +281,22 @@ module Gori
         required: %w[revision current_id notes returned offset limit total has_more next_offset],
       }
 
+      # Match String#blank? across validators. Their \s classes disagree on
+      # U+0085 and U+FEFF, so spell out ASCII whitespace and Unicode separators.
+      private NOTE_QUERY_SCHEMA = JSON.parse(<<-'JSON')
+        {
+          "type":"string","minLength":1,
+          "pattern":"[^\u0009-\u000D \u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]",
+          "description":"Case-sensitive literal in full note text including headings. Non-blank. Filters before pagination and total."
+        }
+        JSON
+
       private def list_notes_tools(j : JSON::Builder) : Nil
         tool j, "list_notes",
           "List or search notes. Use fields=[\"text_bytes\"] to compare full UTF-8 sizes without titles. " \
           "Titles clip at #{NOTE_TITLE_MAX} characters. current_id is the open note even outside the results.", output_schema: NOTES_OUTPUT do |s|
           s.field "sort", enumprop("Default stored order. Sort matches by UTF-8 bytes before paging (ties by ID). Use text_bytes_desc with limit=1 for the longest note.", NOTE_SORTS)
-          s.field "query", JSON.parse(%({"type":"string","minLength":1,"description":"Case-sensitive literal in full note text including headings. Non-blank. Filters before pagination and total."}))
+          s.field "query", NOTE_QUERY_SCHEMA
           s.field "fields", JSON.parse(%({"type":"array","items":{"type":"string","enum":#{NOTE_COLUMNS.to_json}},"minItems":1,"uniqueItems":true,"description":"Only these row fields plus id. Omit for all."}))
           s.field "limit", limitprop("max rows", NOTES_LIMIT)
           s.field "offset", intprop("start row (default 0)")
@@ -300,7 +310,8 @@ module Gori
 
         return unless @allow_actions
 
-        guard = JSON.parse(%({"type":"string","pattern":"^[0-9a-f]{64}$","description":"Use revision from a notes read to reject changes to the project or note set."}))
+        # Some validators let $ match before a final newline.
+        guard = JSON.parse(%({"type":"string","maxLength":64,"pattern":"^[0-9a-f]{64}$","description":"Use revision from a notes read to reject changes to the project or note set."}))
         body = JSON.parse(%({"type":"string","minLength":1,"description":"Full note text"}))
         tool j, "create_note", "Create a note." do |s|
           s.field "text", body, required: true

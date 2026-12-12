@@ -66,6 +66,28 @@ describe "MCP note contracts" do
     end
   end
 
+  it "declares the same blank queries and revision length it enforces" do
+    with_store do |store|
+      tools = tools_for(store)
+      catalogue = JSON.parse(JSON.build { |j| tools.list(j) }).as_a.to_h { |t| {t["name"].as_s, t} }
+      pattern = Regex.new(catalogue["list_notes"].dig("inputSchema", "properties", "query", "pattern").as_s)
+      ["", " \t\r\n", "\u00A0", "\u1680", "\u2002", "\u2028", "\u2029", "\u202F", "\u205F", "\u3000",
+       "\u0085", "\uFEFF", " 반품 ", "\nabc\t"].each do |query|
+        result = tools.call("list_notes", JSON.parse({query: query}.to_json))
+        query.matches?(pattern).should eq(!query.blank?)
+        result.is_error.should eq(query.blank?)
+      end
+
+      %w[create_note update_note append_note delete_note].each do |name|
+        catalogue[name].dig("inputSchema", "properties", "if_revision", "maxLength").should eq(64)
+      end
+      args = {text: "line", if_revision: "a" * 64 + "\n"}
+      result = tools.call("create_note", JSON.parse(args.to_json))
+      {result.error_code, result.field}.should eq({"INVALID_ARGUMENT", "if_revision"})
+      Gori::Notes.load(store).notes.should be_empty
+    end
+  end
+
   it "reports the argument to fix and leaves existing text alone" do
     with_store do |store|
       seed_note_texts(store, ["기존 메모"])
