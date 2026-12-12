@@ -134,6 +134,25 @@ describe "Gori::MCP::Tools project description receipts" do
     end
   end
 
+  it "identifies a malformed project description without creating a differently named project" do
+    with_isolated_projects do |tools|
+      registry = Gori::ProjectRegistry.new(Gori::Paths.projects_dir)
+      registry.create("Docs", "Original")
+      {"[]", "{}"}.each do |bad|
+        args = JSON.parse(%({"name":"Docs","description":#{bad}}))
+        result = tools.call("create_project", args)
+        result.error_code.should eq("INVALID_ARGUMENT")
+        result.field.should eq("description")
+        result.text.should contain("expected a string")
+        tools.current_store.should be_nil
+      end
+      info = mcp_ok_json(tools, "create_project", %({"name":"Docs"}))
+      info["created"].as_bool.should be_false
+      info["description"].as_s.should eq("Original")
+      registry.list.map(&.name).should eq(["Docs"])
+    end
+  end
+
   it "reports a project metadata failure without blaming a valid name" do
     with_isolated_projects do |tools|
       mcp_ok_json(tools, "create_project", %({"name":"Docs","description":"before"}))

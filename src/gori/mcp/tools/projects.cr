@@ -180,7 +180,11 @@ module Gori
       private def create_project(h) : Result
         name = str(h, "name").presence
         return err("missing required 'name'", "INVALID_ARGUMENT", field: "name") unless name
-        description = str(h, "description").to_s
+        description = begin
+          str(h, "description").to_s
+        rescue ex : Gori::Error
+          return err(ex.to_s, "INVALID_ARGUMENT", field: "description")
+        end
         tags = begin
           project_tags(h)
         rescue ex : Gori::Error
