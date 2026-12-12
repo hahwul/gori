@@ -955,12 +955,14 @@ private def with_isolated_projects(&)
   root = File.tempname("gori-projhome")
   Dir.mkdir_p(root)
   prev = ENV["GORI_HOME"]?
+  prev_layer = Gori::Env.layer
   ENV["GORI_HOME"] = root
   tools = Gori::MCP::Tools.new(nil, allow_actions: true, verify_upstream: false)
   begin
     yield tools
   ensure
     tools.current_store.try(&.close) rescue nil
+    Gori::Env.layer = prev_layer
     Gori::Settings.load_project_network(nil, bind: false) # process globals a bind installs
     prev ? (ENV["GORI_HOME"] = prev) : ENV.delete("GORI_HOME")
     FileUtils.rm_rf(root)
