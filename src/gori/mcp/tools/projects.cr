@@ -165,13 +165,24 @@ module Gori
         "or read the rest from offset:#{nxt}"
       end
 
+      # Only an explicit empty list (including a JSON-encoded one) requests a clear.
+      # A blank string also parses to zero entries, while "#" disappears during normalization.
+      private def project_tags(h) : Array(String)?
+        return nil unless present?(h, "tags")
+        entries = str_list(h, "tags")
+        tags = ProjectRegistry.normalize_tags(entries.flat_map(&.split(',')))
+        if tags.empty? && (!entries.empty? || h["tags"].as_s?.try(&.blank?))
+          raise Gori::Error.new("empty tags: omit 'tags' to keep existing labels or pass [] to clear them")
+        end
+        tags
+      end
+
       private def create_project(h) : Result
         name = str(h, "name").presence
         return err("missing required 'name'", "INVALID_ARGUMENT", field: "name") unless name
         description = str(h, "description").to_s
-        # Absent (or null) leaves a reopened project's tags alone; a list, `[]` included, replaces them.
         tags = begin
-          h["tags"]?.try { |v| v.raw.nil? ? nil : ProjectRegistry.normalize_tags(str_list(h, "tags").flat_map(&.split(','))) }
+          project_tags(h)
         rescue ex : Gori::Error
           return err(ex.message || "invalid tags", "INVALID_ARGUMENT", field: "tags")
         end
@@ -572,7 +583,7 @@ module Gori
           "it is allowed only while unbound. Auto-binds when unbound and returns the project description." do |s|
           s.field "name", strprop("project display name (slugified for its directory)"), required: true
           s.field "description", strprop("a nonblank value replaces any existing project description")
-          s.field "tags", strarrprop("optional labels classifying the project (web, bugbounty, …); on a reopen they REPLACE its tags, [] clears them")
+          s.field "tags", strarrprop("nonblank labels replace existing tags. Omit to keep them or pass [] to clear them")
         end
 
         return unless @allow_actions

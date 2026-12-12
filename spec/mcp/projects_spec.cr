@@ -219,6 +219,28 @@ describe "Gori::MCP::Tools project description receipts" do
 end
 
 describe "Gori::MCP::Tools project tags" do
+  it "rejects blank tag replacements before changing project metadata or binding" do
+    with_isolated_projects do |tools|
+      registry = Gori::ProjectRegistry.new(Gori::Paths.projects_dir)
+      existing = registry.create("Docs", "Original", ["keep"])
+      {"", "  ", ", ,", "#", ["  ", "#"], %([" ","#"])}.each do |tags|
+        args = {name: "Docs", description: "Changed", tags: tags}
+        result = tools.call("create_project", JSON.parse(args.to_json))
+        result.error_code.should eq("INVALID_ARGUMENT")
+        result.field.should eq("tags")
+        result.text.should contain("omit 'tags'")
+        result.text.should contain("[]")
+        tools.current_store.should be_nil
+        registry.tags_of(existing).should eq(["keep"])
+      end
+      info = mcp_ok_json(tools, "create_project", %({"name":"Docs","tags":null}))
+      info["description"].as_s.should eq("Original")
+      info["tags"].as_a.map(&.as_s).should eq(["keep"])
+      mcp_ok_json(tools, "create_project", %({"name":"Docs","tags":"[ ]"}))
+      registry.tags_of(existing).should be_empty
+    end
+  end
+
   it "stores create_project tags, lists them, narrows #tag, and reports them in project_info" do
     root = File.tempname("gori-projtags")
     Dir.mkdir_p(root)
