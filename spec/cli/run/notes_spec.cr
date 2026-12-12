@@ -254,6 +254,9 @@ describe "gori run notes update/delete --id" do
   it "registers --id on the show, update and delete parsers, beside the positional <n>" do
     src = File.read(File.join(__DIR__, "..", "..", "..", "src", "gori", "cli", "run", "notes.cr"))
     src.scan(/p\.on\("--id=ID"/).size.should eq(3)
+    # Each parser must carry the previous selection into the duplicate check.
+    src.scan("note_id = parse_note_id(v, note_id,").size.should eq(3)
+    src.scan("position = parse_note_index(v, position)").size.should eq(3)
     notes_delete_body.should contain("resolve_note_index(store, persisted, n_arg, note_id")
     # `update 3 --id 7` must not read the stray "3" as note 7's new text.
     src.should contain(%(pass <n> or --id ID, not both (with --id, give the text as --text or on STDIN)"\) if note_id && !positional.empty?))

@@ -50,8 +50,8 @@ module Gori
                      "  gori run notes delete <n>|--id ID --yes [options]"
           project_options(p, proj, "read")
           p.on("--all", "Print every note in full instead of the one-line list") { all = true }
-          p.on("--id=ID", "Print the note with this stable id (the listing's \"id N\") instead of <n>") { |v| note_id = parse_id(v, "gori run notes", "--id") }
-          p.on("--position=N", "Print the note at this 1-based list position, even where N is also another note's id") { |v| position = parse_note_index(v) }
+          p.on("--id=ID", "Print the note with this stable id (the listing's \"id N\") instead of <n>") { |v| note_id = parse_note_id(v, note_id, "gori run notes") }
+          p.on("--position=N", "Print the note at this 1-based list position, even where N is also another note's id") { |v| position = parse_note_index(v, position) }
           format_flag(p, [:text, :json], "Output: text (default) | json") { |f| format = f }
         end
 
@@ -133,8 +133,8 @@ module Gori
                      "add to it with --append. The text comes from --text, else the words after <n>, else STDIN.\n" \
                      "Under --json, a bare <n> that is also the id of a note at another position is refused: pass --position N or --id N."
           p.on("--append", "Add the text on a new line after the note's current text instead of replacing it") { append = true }
-          p.on("--id=ID", "Address the note by its stable id (the listing's \"id N\") instead of <n>") { |v| note_id = parse_id(v, "gori run notes update", "--id") }
-          p.on("--position=N", "Address the note by its 1-based list position, even where N is also another note's id") { |v| position = parse_note_index(v) }
+          p.on("--id=ID", "Address the note by its stable id (the listing's \"id N\") instead of <n>") { |v| note_id = parse_note_id(v, note_id, "gori run notes update") }
+          p.on("--position=N", "Address the note by its 1-based list position, even where N is also another note's id") { |v| position = parse_note_index(v, position) }
           project_options(p, proj, "update")
           p.on("--text=TEXT", "The text (else the words after <n>, else STDIN)") { |v| text = v }
           format_flag(p, [:text, :json], "Output: text (default) | json") { |f| format = f }
@@ -269,8 +269,8 @@ module Gori
                      "Delete the note at 1-based list position <n> (as shown by `notes`), or by its stable --id ID.\n" \
                      "Under --json, a bare <n> that is also the id of a note at another position is refused: pass --position N or --id N."
           p.on("-y", "--yes", "Confirm the deletion (required — there is no interactive prompt here)") { yes = true }
-          p.on("--id=ID", "Address the note by its stable id (the listing's \"id N\") instead of <n>") { |v| note_id = parse_id(v, "gori run notes delete", "--id") }
-          p.on("--position=N", "Address the note by its 1-based list position, even where N is also another note's id") { |v| position = parse_note_index(v) }
+          p.on("--id=ID", "Address the note by its stable id (the listing's \"id N\") instead of <n>") { |v| note_id = parse_note_id(v, note_id, "gori run notes delete") }
+          p.on("--position=N", "Address the note by its 1-based list position, even where N is also another note's id") { |v| position = parse_note_index(v, position) }
           project_options(p, proj, "update")
           format_flag(p, [:text, :json], delete_format_help) { |f| format = f }
         end
@@ -364,7 +364,13 @@ module Gori
         CLI::Output.term_safe(clamped).inspect
       end
 
-      private def self.parse_note_index(arg : String?) : Int32?
+      private def self.parse_note_id(value : String, previous : Int64?, cmd : String) : Int64
+        usage_abort("#{cmd}: --id is given twice — pass it once") if previous
+        parse_id(value, cmd, "--id")
+      end
+
+      private def self.parse_note_index(arg : String?, previous : Int32? = nil) : Int32?
+        usage_abort("gori run notes: --position is given twice — pass it once") if previous
         return nil unless arg
         n = arg.to_i?
         usage_abort("gori run notes: invalid note number '#{arg}' (expected a positive integer)") unless n && n > 0
