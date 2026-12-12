@@ -4,7 +4,7 @@
 
 - MCP `append_note` adds a line to the latest saved text. Pass a note read’s `revision` as `if_revision` to protect any note write against concurrent edits (#2178)
 - MCP `list_notes` can search full text, sort by UTF-8 size and return selected fields. Use `get_note` with `preview_bytes` and `include_title: false` for a compact preview (#2176, #2179)
-- MCP note writes declare that text must be nonempty. Note and pagination errors identify the field to fix. Startup guidance names `decode` correctly (#2176)
+- MCP note schemas reject empty bodies, blank search terms and overlong revisions. Note and pagination errors identify the field to fix. Startup guidance names `decode` correctly (#2176, #2180)
 - TUI scrollbars have a solid, draggable thumb. Click the track or the cell just inside it to jump through lists, text panes and popups (#2171)
 - MCP project-only guidance warns when the selection can change and when `create_project` can write under `--read-only`. Project creation identifies malformed descriptions correctly and rejects blank tag replacements so only an explicit empty list clears existing tags (#2174)
 - MCP `list_projects` errors identify which search or pagination field was invalid (#2174)
