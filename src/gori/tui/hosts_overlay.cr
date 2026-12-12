@@ -343,7 +343,7 @@ module Gori::Tui
       # `y`/`rows` are already past the add-row when one is open, so the gauge measures the
       # entries actually windowed rather than the card interior.
       Frame.scroll_gauge(screen, Rect.new(box.x + 1, y, box.w - 2, rows),
-        @items.size, start, true, Theme.panel)
+        @items.size, start, true, Theme.panel, native_click: true) { |pos| set_selected(pos.anchored_row(rows - 1)) }
     end
 
     private def draw_add_row(screen : Screen, box : Rect, py : Int32) : Nil

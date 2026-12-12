@@ -1275,6 +1275,10 @@ module Gori::Tui
       @act_feed_empty
     end
 
+    # Thumb motion bypasses handle_click. Let the controller page the feed
+    # after the drag has selected a row, just as it does for a track click.
+    property on_activity_scroll : Proc(Nil)?
+
     def activity_more? : Bool
       !@act_next_before.nil?
     end
@@ -2658,7 +2662,7 @@ module Gori::Tui
         screen.cell(inner.x, ry, selected ? '▎' : ' ', Theme.accent, bg)
         render_rule_row(screen, inner, ry, rule, selected, bg)
       end
-      Frame.scroll_gauge(screen, Rect.new(inner.x, y, inner.w, rows), rules.size, scroll, focused)
+      Frame.scroll_gauge(screen, Rect.new(inner.x, y, inner.w, rows), rules.size, scroll, focused, native_click: true) { |pos| select_scope(pos.anchored_row(rows // 2)) }
       render_scope_legend(screen, inner, rows - shown)
     end
 
@@ -2768,7 +2772,7 @@ module Gori::Tui
       end
       # `y`/`rows` are already past the add-row when one is open, so the gauge measures the
       # entries actually windowed rather than the card interior.
-      Frame.scroll_gauge(screen, Rect.new(list.x, y, list.w, rows), entries.size, scroll, focused)
+      Frame.scroll_gauge(screen, Rect.new(list.x, y, list.w, rows), entries.size, scroll, focused, native_click: true) { |pos| select_override(pos.anchored_row(rows // 2)) }
     end
 
     # The HOST OVERRIDES list area: the card interior minus the top example-hint row. ONE
@@ -2867,7 +2871,7 @@ module Gori::Tui
         screen.cell(list.x, ry, selected ? '▎' : ' ', Theme.accent, bg)
         render_env_row(screen, list, ry, key, val, selected, bg)
       end
-      Frame.scroll_gauge(screen, Rect.new(list.x, y, list.w, rows), @env_items.size, scroll, focused)
+      Frame.scroll_gauge(screen, Rect.new(list.x, y, list.w, rows), @env_items.size, scroll, focused, native_click: true) { |pos| select_env(pos.anchored_row(rows // 2)) }
     end
 
     private def env_list_inner(inner : Rect) : Rect
@@ -2956,7 +2960,7 @@ module Gori::Tui
         break if i >= SETTINGS_LABELS.size
         render_settings_row(screen, inner, inner.y + row, i, SETTINGS_LABELS[i], focused && @set_sel == i)
       end
-      Frame.scroll_gauge(screen, inner, SETTINGS_LABELS.size, start, focused, Theme.bg)
+      Frame.scroll_gauge(screen, inner, SETTINGS_LABELS.size, start, focused, Theme.bg) { |pos| select_setting(pos.anchored_row(inner.h // 2)) }
     end
 
     # Rows scrolled off the TOP of the settings card, so render and hit-test agree.
@@ -3225,7 +3229,10 @@ module Gori::Tui
         screen.cell(list.x, ry, selected ? '▎' : ' ', Theme.accent, bg)
         render_activity_row(screen, list, ry, @act_rows[idx], selected, bg, today)
       end
-      Frame.scroll_gauge(screen, list, @act_rows.size, scroll, focused)
+      Frame.scroll_gauge(screen, list, @act_rows.size, scroll, focused, native_click: true) do |pos|
+        activity_select_at(pos.anchored_row(list.h // 2))
+        @on_activity_scroll.try(&.call)
+      end
     end
 
     # "Nothing matched" is only true of what was actually LOOKED at. A page stops either at the

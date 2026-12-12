@@ -1,6 +1,7 @@
 require "termisu"
 require "../unicode_reveal"
 require "./console_glyphs"
+require "./scrollbars"
 
 module Gori::Tui
   # The cell sink Screen draws into. TermisuBackend targets the real terminal;
@@ -229,6 +230,8 @@ module Gori::Tui
   # build gori's chrome and views, nothing more (P0 — DESIGN.md §5 "minimal,
   # grow-as-needed widgets"). All writes are bounds-checked.
   class Screen
+    property scrollbars : Scrollbars?
+
     record PointerHit, caret : Int32, character : Int32?
     getter width : Int32
     getter height : Int32

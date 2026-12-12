@@ -292,7 +292,10 @@ module Gori::Tui
         break if ri >= ROWS
         draw_row(screen, box, ri, first + i)
       end
-      Frame.scroll_gauge(screen, Rect.new(box.x + 1, first, box.w - 2, visible), ROWS, @scroll, true, Theme.panel)
+      Frame.scroll_gauge(screen, Rect.new(box.x + 1, first, box.w - 2, visible), ROWS, @scroll, true, Theme.panel) do |pos|
+        set_selected(pos.row)
+        @scroll = pos.top
+      end
     end
 
     private def draw_row(screen : Screen, box : Rect, i : Int32, py : Int32) : Nil

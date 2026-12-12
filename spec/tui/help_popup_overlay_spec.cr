@@ -494,3 +494,27 @@ describe "the QL reference key on a filter bar" do
     with_key.index("? reference").not_nil!.should be > with_key.index("-term excludes").not_nil!
   end
 end
+
+describe "Help scrollbar" do
+  it "scrolls only the popup while it covers a registered body" do
+    popup = shortcuts
+    popup.move(-popup.scroll) # shortcuts opens at the active tab's section
+    area = Rect.new(0, 0, 100, 21)
+    box = popup.overlay_box(area).not_nil!
+    bars = Scrollbars.new
+    screen = Screen.new(MemoryBackend.new(100, 21))
+    screen.scrollbars = bars
+    Frame.scroll_gauge(screen, area.inset(1, 1), 100, 0, false) { fail "body scrolled" }
+    bars.clear
+    popup.render(screen, area)
+    bars.press(99, 4) { fail "body clicked" }.should be_false
+    bars.press(box.right - 2, box.y + 3) { fail "popup track" }.should be_true
+    bars.drag(box.bottom)
+    popup.scroll.should be > 0
+    bars.cancel
+    bars.clear
+    popup.render(screen, area)
+    bars.press(box.right - 1, box.y + 3) { fail "popup track" }.should be_true
+    popup.scroll.should eq(0)
+  end
+end

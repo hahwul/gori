@@ -37,6 +37,16 @@ module Gori::Tui
       @colors_shown = false # whether the body is tall enough to host the colours pane
       @last_body = Rect.new(0, 0, 0, 0)
       @filter = RowFilter.new # the POLICY list's `/` bar
+      @view.on_scroll = ->(pos : Scrollbars::Position) do
+        @focus = :rules
+        @sel, @scroll = pos.row, pos.top
+        nil
+      end
+      @colors_view.on_scroll = ->(pos : Scrollbars::Position) do
+        @focus = :colors
+        @color_sel, @color_scroll = pos.row, pos.top
+        nil
+      end
     end
 
     # --- the POLICY list's `/` filter ------------------------------------------------------

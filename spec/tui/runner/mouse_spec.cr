@@ -272,3 +272,48 @@ describe "Runner double-click outside a card that just asked about a discard" do
     field.selection?.should be_true
   end
 end
+
+private class ScrollRunner < PairRunner
+  getter first = 0
+
+  def draw_track : Nil
+    @active_tab = :history
+    screen = Screen.new(@backend)
+    screen.scrollbars = @scrollbars = Scrollbars.new
+    @scroll_layer = scroll_layer
+    Frame.scroll_gauge(screen, Rect.new(1, 5, 20, 10), 100, @first, true) { |pos| @first = pos.top }
+  end
+
+  def motion(x : Int32, y : Int32) : Nil
+    dispatch_drag(Layout.compute(80, 24), x, y)
+  end
+
+  def release : Nil
+    finish_drag
+  end
+end
+
+describe "Runner scrollbar capture" do
+  it "follows the original track outside its columns until release" do
+    runner = ScrollRunner.allocate
+    runner.prepare
+    runner.draw_track
+    runner.press(20, 6)
+    runner.motion(65, 17)
+    runner.first.should eq(90)
+    runner.release
+    runner.motion(21, 5)
+    runner.first.should eq(90)
+    runner.clicks.should eq(0)
+  end
+
+  it "cancels a drag when a menu opens before redraw" do
+    runner = ScrollRunner.allocate
+    runner.prepare
+    runner.draw_track
+    runner.press(21, 5)
+    runner.menu_open = true
+    runner.motion(21, 15)
+    runner.first.should eq(0)
+  end
+end

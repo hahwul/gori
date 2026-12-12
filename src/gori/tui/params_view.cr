@@ -258,7 +258,10 @@ module Gori::Tui
         break if idx >= @rows.size
         draw_row(screen, rect, @rows[idx], rect.y + i, idx == @selected, focused, name_w, ep_w)
       end
-      Frame.scroll_gauge(screen, rect, @rows.size, @scroll, focused, Theme.bg)
+      Frame.scroll_gauge(screen, rect, @rows.size, @scroll, focused, Theme.bg) do |pos|
+        select_index(pos.row)
+        @scroll = pos.top
+      end
     end
 
     private def empty_note : String

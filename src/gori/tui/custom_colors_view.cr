@@ -12,6 +12,8 @@ module Gori::Tui
   # is no precedence to explain, so the geometry is a plain list — capacity and hit-test are the
   # inset height, and they must stay in step the way `ColormarkerView`'s do.
   class CustomColorsView
+    property on_scroll : Proc(Scrollbars::Position, Nil)?
+
     LIST_MIN_H = 2
 
     def row_capacity(rect : Rect, count : Int32) : Int32
@@ -56,7 +58,7 @@ module Gori::Tui
         break if idx >= colors.size
         render_row(screen, inner, colors[idx], inner.y + i, idx == sel, focused)
       end
-      Frame.scroll_gauge(screen, inner, colors.size, scroll, focused)
+      Frame.scroll_gauge(screen, inner, colors.size, scroll, focused, native_click: true) { |pos| @on_scroll.try(&.call(pos)) }
     end
 
     private def render_row(screen : Screen, rect : Rect, color : Settings::ColormarkerColor,

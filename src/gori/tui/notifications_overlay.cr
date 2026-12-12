@@ -259,7 +259,7 @@ module Gori::Tui
         draw_row(screen, box, list[i], i == sel, box.y + 2 + row)
       end
       Frame.scroll_gauge(screen, Rect.new(box.x + 1, box.y + 2, box.w - 2, cap),
-        list.size, start, true, Theme.panel)
+        list.size, start, true, Theme.panel, native_click: true) { |pos| set_selected(pos.anchored_row(cap - 1)) }
     end
 
     private def draw_row(screen : Screen, box : Rect, note : Notifications::Note, sel : Bool, py : Int32) : Nil

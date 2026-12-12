@@ -270,6 +270,7 @@ module Gori::Tui
         return
       in .deliver?
       end
+      @scrollbars.try(&.cancel) unless ev.is_a?(Termisu::Event::Mouse)
       case ev
       when Termisu::Event::Resize
         @backend.resize(ev.width, ev.height) # re-fit grids off the event dims (lockstep w/ termisu)
@@ -649,7 +650,13 @@ module Gori::Tui
 
     # --- mouse ---------------------------------------------------------------
 
+    @scrollbars : Scrollbars?
+
     private def handle_mouse(ev : Termisu::Event::Mouse) : Nil
+      if @scrollbars.try(&.handle_mouse(ev))
+        @esc_armed = false
+        return
+      end
       return unless ev.wheel? || (ev.button.left? && ev.press?)
       return unless fits?(*@backend.size) # same reason handle_key bails: nothing is on screen to hit
       @esc_armed = false                  # a click or a scroll is intent to stay (see handle_escape)
@@ -798,6 +805,9 @@ module Gori::Tui
 
     private def render : Nil
       screen = Screen.new(@backend)
+      bars = @scrollbars ||= Scrollbars.new
+      bars.clear
+      screen.scrollbars = bars
       w, h = screen.width, screen.height
       screen.fill(Rect.new(0, 0, w, h), Theme.bg)
 
@@ -1004,7 +1014,12 @@ module Gori::Tui
       # The shared gauge on the list area's last column — where the per-row ▲/▼/↕ markers used
       # to sit. Same replacement as the Settings theme list, which is a copy of this one.
       Frame.scroll_gauge(screen, Rect.new(box.x + 1, list_top, list_w - 1, vp),
-        names.size, @theme_scroll, true, Theme.panel)
+        names.size, @theme_scroll, true, Theme.panel) do |pos|
+        @theme_scroll = pos.top
+        @theme_name = names[pos.row]
+        Theme.apply(@theme_name)
+        @resized = true
+      end
 
       if two_col
         px = box.x + 1 + list_w + PREVIEW_GAP

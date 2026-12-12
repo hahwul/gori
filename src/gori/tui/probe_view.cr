@@ -935,7 +935,10 @@ module Gori::Tui
         draw_row(screen, rect, @issues[idx], top + i, idx == @selected, focused)
       end
       Frame.scroll_gauge(screen, Rect.new(rect.x, top, rect.w, list_h),
-        @issues.size, @scroll, focused)
+        @issues.size, @scroll, focused, native_click: true) do |pos|
+        select_index(pos.row)
+        @scroll = pos.top
+      end
     end
 
     private def selected_preview_lines : Array({Color, String})?

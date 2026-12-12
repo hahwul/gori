@@ -12,6 +12,7 @@ module Gori::Tui
     # `bind` compares against it on every call that takes an editor — see there.
     @doc : TextArea?
     @doc_rev : Int32
+    @scrollbar_revision = 0_u64
     @line_mode = false
 
     def initialize
@@ -46,11 +47,12 @@ module Gori::Tui
     # end of the new document, and every caller reads `@cursor` right after this.
     private def bind(editor : TextArea) : Nil
       doc = @doc
-      return if doc && doc.same?(editor) && @doc_rev == editor.edits
+      return if doc && doc.same?(editor) && @doc_rev == editor.edits && @scrollbar_revision == editor.scrollbar_revision
       @cursor.clear_selection
       @cursor.sync(editor.cy, editor.cx)
       @doc = editor
       @doc_rev = editor.edits
+      @scrollbar_revision = editor.scrollbar_revision
     end
 
     # --- the READ-mode over-paint ----------------------------------------------
@@ -302,7 +304,7 @@ module Gori::Tui
       return if lines.empty?
       bind(editor)
       @cursor.sync(editor.cy, editor.cx) # the press position — the anchor a drag extends from
-      editor.click_to_cursor(rect, mx, my)
+      editor.click_to_cursor(rect, mx, my, gauge: !selecting)
       editor.take_word_character if selecting
       @cursor.move_to(editor.cy, editor.cx, selecting: selecting)
       apply(editor, lines)

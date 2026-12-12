@@ -171,6 +171,30 @@ describe "ACTIVITY pane controller wiring" do
     end
   end
 
+  it "loads older events when a thumb drag reaches the end of the loaded page" do
+    with_activity do |ctl, store|
+      page = Gori::Tui::ProjectView::ACT_PAGE
+      (page + 1).times { |i| store.insert_event("agent", "agent_action", "info", "e#{i}") }
+      store.flush
+      ctl.view.focus_pane(:activity)
+      ctl.reload_activity
+      ctl.view.activity_rows.size.should eq(page)
+      rect = Gori::Tui::Rect.new(0, 0, 120, 40)
+      backend = MemoryBackend.new(rect.w, rect.h)
+      screen = Gori::Tui::Screen.new(backend)
+      screen.scrollbars = bars = Gori::Tui::Scrollbars.new
+      ctl.render_body(screen, rect, :body)
+      x = rect.right - 1
+      thumb = (0...rect.h).find { |y| backend.grid[y][x] == '┃' }.not_nil!
+      bottom = (0...rect.h).find { |y| ctl.view.activity_gauge_row(rect, x, y) == page - 1 }.not_nil!
+
+      bars.press(x, thumb) { fail "thumb press must not dispatch a click" }.should be_true
+      bars.drag(bottom).should be_true
+      ctl.view.activity_rows.size.should eq(page + 1)
+      ctl.view.activity_selected_row.should eq(ctl.view.activity_rows[page - 1])
+    end
+  end
+
   # This is the one Project list whose rows are a PAGE rather than the whole set, so the gauge
   # has to pull the next one exactly as `↓` does. It did not: the keyboard walked past the end
   # of page one and the gauge stopped dead there.

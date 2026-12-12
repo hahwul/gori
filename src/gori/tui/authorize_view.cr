@@ -670,7 +670,10 @@ module Gori::Tui
       # `rect.right` is the framed body's own hairline — the column `scroll_gauge` draws in, the
       # same arrangement `HistoryView`'s list uses.
       Frame.scroll_gauge(screen, Rect.new(rect.x, top, rect.w, rows), vis.size,
-        @list_scroll, focused)
+        @list_scroll, focused) do |pos|
+        select_row(pos.row)
+        @list_scroll = pos.top
+      end
     end
 
     private def render_divider(screen : Screen, rect : Rect, y : Int32) : Nil
@@ -743,7 +746,10 @@ module Gori::Tui
         y += 1
       end
       Frame.scroll_gauge(screen, Rect.new(x, top, right - x, rows), t.trials.size,
-        @trial_scroll, focused)
+        @trial_scroll, focused) do |pos|
+        move_trial(pos.row - @tsel)
+        @trial_scroll = pos.top
+      end
       y
     end
 
@@ -774,7 +780,7 @@ module Gori::Tui
         y += 1
       end
       Frame.scroll_gauge(screen, Rect.new(x, top, right - x, rows), lines.size,
-        @detail_scroll, false)
+        @detail_scroll, false) { |pos| @detail_scroll = pos.top }
     end
 
     # The selected trial's response lines, memoized on the bytes they came from: this runs every

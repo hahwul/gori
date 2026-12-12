@@ -22,6 +22,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     # toast the way a keypress or a press does — the message stays readable while the
     # operator scrolls past what it names. (The quit arm still drops: any input disarms.)
     if ev.wheel?
+      @scrollbars.try(&.cancel)
       @quit_armed = false
       return unless ev.button.wheel_up? || ev.button.wheel_down?
       handle_wheel(layout, mx, my, ev.button.wheel_up? ? -1 : 1)
@@ -74,7 +75,27 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # without a second copy of its precedence here.
   @click_reached_body = false
 
+  @scrollbars : Scrollbars?
+  @scroll_layer : UInt64?
+
+  # A modal can open between mouse events, including before its first draw.
+  private def scroll_layer : UInt64
+    {@active_tab, @overlay, modal_layer, prompt_picker.try(&.object_id), @backend.size}.hash
+  end
+
+  private def press_scrollbar(layout : Layout, mx : Int32, my : Int32) : Bool
+    bars = @scrollbars || return false
+    bars.cancel
+    return false unless @scroll_layer == scroll_layer
+    return false unless bars.press(mx, my) { |x| dispatch_click(layout, x, my) }
+    @dragging = false
+    @last_press = nil
+    @modal_pressed = false
+    true
+  end
+
   private def cancel_pointer_gesture : Nil
+    @scrollbars.try(&.cancel)
     @dragging = false
     @last_press = nil
     @modal_pressed = false
@@ -107,6 +128,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # "copy" means on each tab — and the wording of the toast that confirms it — cannot drift
   # from the keyboard path.
   private def finish_drag : Nil
+    @scrollbars.try(&.cancel)
     if @dragging && Settings.mouse_drag_copy? && active_overlay.nil? &&
        !pointer_capture_elsewhere? && !@overlay.palette? && read_selection_active?
       @quit_armed = false
@@ -138,6 +160,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     end
     @toast = nil
     @toast_seen = nil # as a key does: a click repeating the same toast is fresh feedback
+    return if press_scrollbar(layout, mx, my)
     before = modal_layer
     @modal_pressed = false # click_space_menu re-arms it for a row it ran
     if double && dispatch_double_click(layout, mx, my)
@@ -202,6 +225,10 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   end
 
   private def dispatch_drag(layout : Layout, mx : Int32, my : Int32) : Nil
+    if bars = @scrollbars
+      bars.cancel unless @scroll_layer == scroll_layer
+      return if bars.drag(my)
+    end
     return unless @dragging
     if pointer_capture_elsewhere? || @overlay.palette?
       @dragging = false

@@ -216,7 +216,7 @@ module Gori::Tui
         break if li >= rows.size
         screen.text(box.x + 2, body.y + i, rows[li], Theme.text, Theme.panel, width: text_width(box))
       end
-      Frame.scroll_gauge(screen, body, rows.size, @scroll, true, Theme.panel)
+      Frame.scroll_gauge(screen, body, rows.size, @scroll, true, Theme.panel) { |pos| @scroll = pos.top }
     end
 
     # The card's interior body band: below the divider, above the bottom border. The gauge

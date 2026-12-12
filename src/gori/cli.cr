@@ -517,7 +517,12 @@ module Gori
         term.enable_enhanced_keyboard       # Kitty disambiguation for IME/Unicode
         term.enable_mouse if Settings.mouse # SGR-1006 click + scroll-wheel nav
         term.enable_bracketed_paste         # as App#run_tui: without it a paste is typing (Tui::PasteGate)
-        Tui::SetupWizard.new(term).run
+        begin
+          Tui::MouseDrag.enable if Settings.mouse
+          Tui::SetupWizard.new(term).run
+        ensure
+          Tui::MouseDrag.disable
+        end
       end
       if err
         STDERR.puts "gori: setup wizard: #{err}"

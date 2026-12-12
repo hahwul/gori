@@ -923,7 +923,7 @@ module Gori::Tui
       # A windowed list with no gauge gave an operator scrolling past row `cap` nothing that
       # said there was more. `true` for focused: an open modal IS the focus.
       Frame.scroll_gauge(screen, Rect.new(box.x + 1, box.y + 2, box.w - 2, cap),
-        entry_count, start, true, Theme.panel)
+        entry_count, start, true, Theme.panel, native_click: true) { |pos| set_selected(pos.anchored_row(cap - 1)) }
       draw_footer(screen, box)
     end
 

@@ -10,6 +10,8 @@ module Gori::Tui
   # show (the "preview" is History itself), so the card fills the body and the match count rides
   # the rule editor's own panel instead.
   class ColormarkerView
+    property on_scroll : Proc(Scrollbars::Position, Nil)?
+
     LIST_MIN_H = 3
 
     # The two stacked panes the Colormarker tab body splits into: the row-colour POLICY list on
@@ -124,7 +126,7 @@ module Gori::Tui
       # row you can scroll to. `rows` is already the note-aware height, so the gauge and the
       # hit-test read the same geometry.
       Frame.scroll_gauge(screen, Rect.new(inner.x, list_top, inner.w, rows),
-        rules.size, scroll, focused)
+        rules.size, scroll, focused, native_click: true) { |pos| @on_scroll.try(&.call(pos)) }
     end
 
     private def render_row(screen : Screen, rect : Rect, rule : Store::ColorRule, py : Int32,

@@ -136,7 +136,7 @@ module Gori::Tui
         fg, text = lines[li]
         screen.text(body.x + 1, body.y + i, text, fg, bg, width: w)
       end
-      Frame.scroll_gauge(screen, body, lines.size, sc, false, bg)
+      Frame.scroll_gauge(screen, body, lines.size, sc, false, bg) { |pos| @preview_scroll = pos.top }
     end
   end
 end

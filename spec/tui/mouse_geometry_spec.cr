@@ -57,8 +57,9 @@ describe Gori::Tui::Frame do
       Frame.scroll_gauge_top(Rect.new(0, 0, 10, 1), 100, 10, 0).should be_nil
     end
 
-    it "refuses anywhere but the gauge column" do
-      Frame.scroll_gauge_top(content, 100, 9, 5).should be_nil
+    it "also accepts the innermost adjacent cell, never the next pane" do
+      Frame.scroll_gauge_top(content, 100, 9, 5).should eq(Frame.scroll_gauge_top(content, 100, 10, 5))
+      Frame.scroll_gauge_top(content, 100, 8, 5).should be_nil
       Frame.scroll_gauge_top(content, 100, 11, 5).should be_nil
     end
 
@@ -79,7 +80,9 @@ describe Gori::Tui::Frame do
     end
 
     it "refuses off the gauge column and when nothing overflows" do
-      Frame.scroll_gauge_row(content, 100, 9, 5).should be_nil
+      Frame.scroll_gauge_row(content, 100, 9, 5).should eq(55)
+      Frame.scroll_gauge_row(content, 100, 8, 5).should be_nil
+      Frame.scroll_gauge_row(content, 100, 11, 5).should be_nil
       Frame.scroll_gauge_row(content, 10, 10, 5).should be_nil
     end
   end

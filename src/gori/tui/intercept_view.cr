@@ -1354,7 +1354,10 @@ module Gori::Tui
         render_held_age(screen, inner, y, it, now, bg, lit, Screen.draw_width(label), width)
         screen.text(inner.x + 5, y, label, lit ? Theme.text_bright : Theme.text, bg, width: width)
       end
-      Frame.scroll_gauge(screen, inner, @items.size, @scroll, focused)
+      Frame.scroll_gauge(screen, inner, @items.size, @scroll, focused, native_click: true) do |pos|
+        select_index(pos.row)
+        @scroll = pos.top
+      end
     end
 
     # The row's right-aligned WAITING AGE — drawn in the row's own SLACK, never out of the
