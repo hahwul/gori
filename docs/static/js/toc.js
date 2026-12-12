@@ -11,6 +11,9 @@
   var summary = document.createElement('summary');
   summary.className = 'toc-title';
   summary.textContent = title;
+  var currentLabel = document.createElement('span');
+  currentLabel.className = 'toc-current';
+  summary.appendChild(currentLabel);
   disclosure.appendChild(summary);
   var nav = document.createElement('nav');
   nav.setAttribute('aria-label', title);
@@ -77,12 +80,22 @@
     list.style.setProperty('--toc-y', link.offsetTop + 'px');
     list.style.setProperty('--toc-h', link.offsetHeight + 'px');
     list.classList.add('has-bar');
+    // Scroll only the contents list, never the article behind it.
+    var panel = compact.matches ? nav : rail;
+    var bounds = panel.getBoundingClientRect();
+    var rect = link.getBoundingClientRect();
+    if (rect.top < bounds.top) panel.scrollTop += rect.top - bounds.top - 12;
+    else if (rect.bottom > bounds.bottom) panel.scrollTop += rect.bottom - bounds.bottom + 12;
   }
   function activate(id) {
     if (active === id) return;
     if (links[active]) { links[active].classList.remove('active'); links[active].removeAttribute('aria-current'); }
     active = id;
-    if (links[id]) { links[id].classList.add('active'); links[id].setAttribute('aria-current', 'location'); }
+    if (links[id]) {
+      links[id].classList.add('active');
+      links[id].setAttribute('aria-current', 'location');
+      currentLabel.textContent = links[id].textContent;
+    }
     placeBar();
   }
   // Reconcile headings only when a section crosses the reading line. Reading
@@ -91,8 +104,7 @@
   var observer;
   function observeHeadings() {
     if (observer) observer.disconnect();
-    var header = document.querySelector('.docs-header');
-    var offset = (header ? header.offsetHeight : 68) + 24;
+    var offset = parseFloat(getComputedStyle(heads[0]).scrollMarginTop) + 4;
     observer = new IntersectionObserver(function () {
       var current = heads[0];
       heads.forEach(function (heading) {
@@ -107,8 +119,21 @@
   disclosure.addEventListener('toggle', placeBar);
   rail.addEventListener('click', function (event) {
     var link = event.target.closest('a[data-target]');
-    if (link) activate(link.dataset.target);
+    if (!link) return;
+    activate(link.dataset.target);
+    if (compact.matches) disclosure.open = false;
   });
+  rail.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && compact.matches && disclosure.open) {
+      disclosure.open = false;
+      summary.focus();
+    }
+  });
+  function closeOutside(event) {
+    if (compact.matches && disclosure.open && !rail.contains(event.target)) disclosure.open = false;
+  }
+  document.addEventListener('click', closeOutside);
+  document.addEventListener('focusin', closeOutside);
   var initial = heads[0].id;
   try { initial = decodeURIComponent(window.location.hash.slice(1)) || initial; } catch (error) {}
   activate(links[initial] ? initial : heads[0].id);

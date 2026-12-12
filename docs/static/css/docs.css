@@ -139,6 +139,10 @@
 .docs-main h1 { max-width: 18em; font-size: clamp(32px, 3.4vw, 48px); font-weight: 650; letter-spacing: -.045em; line-height: 1.12; text-wrap: pretty; }
 .document-body { font-size: 16px; line-height: 1.8; overflow-wrap: anywhere; }
 .document-body > p:first-child { font-size: 17px; line-height: 1.8; }
+.theme-list { border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 10px 14px; }
+.theme-list summary { color: var(--accent-strong); cursor: pointer; font-size: 14px; }
+.theme-list p { margin: 12px 0 0; }
+html[lang="ko"] :is(.document-heading, .document-body p, .catalog-text) { word-break: keep-all; overflow-wrap: anywhere; }
 .document-body h2 { position: relative; font-size: 26px; letter-spacing: -.025em; margin-top: 48px; padding-top: 22px; font-weight: 620; }
 /* Every section rule opens with a short gold-leaf segment, the same device the
    landing's path rails use, so the long pages carry the brand at each turn. */
@@ -180,7 +184,7 @@
    hole. Capture tiles show the real TUI screen in a thin frame. */
 .catalog-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; padding: 14px 0 36px; border-top: 1px solid var(--line); }
 .catalog-group:first-child { padding-top: 0; border-top: 0; }
-.docs-main .catalog-group h2 { border: 0; margin: 0; padding: 0; font: 600 11px/1.6 var(--font-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--quiet); }
+.docs-main .catalog-group h2 { border: 0; margin: 0; padding: 0; font: 600 11px/1.6 var(--font-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
 .docs-main .catalog-group h2::before { counter-increment: group; content: "0" counter(group); margin-right: 1em; color: var(--accent-strong); }
 .catalog-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 24px; }
 .catalog-card { position: relative; display: flex; flex-direction: column; gap: 14px; min-width: 0; padding-top: 16px; border-top: 1px solid var(--line-strong); text-decoration: none; }
@@ -309,8 +313,13 @@ html[lang="ko"] .book-reader .docs-main h1 { font-family: var(--font-sans); font
 @media (max-width: 600px) {
   .docs-container { padding-inline: 20px; }
   .is-doc .docs-header { padding-inline: 20px; }
-  .docs-main h1 { font-size: 32px; }
-  .section-heading h1 { font-size: 52px; }
+  .document-path { margin-bottom: 16px; }
+  .document-heading { padding-bottom: 16px; margin-bottom: 14px; }
+  .docs-main h1 { font-size: 32px; overflow-wrap: anywhere; text-wrap: balance; }
+  .section-heading h1 { font-size: clamp(32px, 10vw, 48px); line-height: 1.18; }
+  .docs-main .section-description { margin-top: 12px; font-size: 15px; line-height: 1.65; }
+  .catalog-shot { display: none; }
+  .docs-main .catalog-group h2 { font-size: 13px; }
   .catalog-group { gap: 18px; }
   .catalog-links { grid-template-columns: 1fr; gap: 22px; }
   .catalog-card.has-shot:last-child:nth-child(odd) { flex-direction: column; gap: 14px; }
@@ -347,17 +356,33 @@ html[lang="ko"] .book-reader .docs-main h1 { font-family: var(--font-sans); font
   .document-body pre, .document-body blockquote { break-inside: avoid; }
 }
 /* Local contents stays accessible on tablet and phone as a native disclosure. */
+.toc-current { display: none; }
 .toc-disclosure > summary { list-style: none; cursor: pointer; }
 .toc-disclosure > summary::-webkit-details-marker { display: none; }
 .toc-disclosure > summary::after { content: " +"; color: var(--accent); }
 .toc-disclosure[open] > summary::after { content: " −"; }
 .document-body td:first-child code { overflow-wrap: normal; word-break: normal; }
 .document-body td, .document-body th { min-width: 100px; }
+@media screen and (max-width: 600px) {
+  .prose-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .prose-table tbody { display: block; }
+  .prose-table tr { display: grid; grid-template-columns: 1fr; padding: 16px; gap: 12px; }
+  .prose-table tr + tr { border-top: 1px solid var(--line-strong); }
+  .document-body .prose-table td { min-width: 0; padding: 0; border: 0; grid-row: 1; }
+  .document-body .prose-table td:last-child { grid-row: 2; grid-column: 1 / -1; }
+  .prose-table tr:has(td:nth-child(3)) { grid-template-columns: 1.4fr 1fr; }
+  .prose-table tr:has(td:nth-child(4)) { grid-template-columns: 1.4fr 1fr 1fr; }
+  .prose-table td::before { display: block; content: attr(data-label); content: attr(data-label) / ""; color: var(--muted); font-size: 12px; margin-bottom: 5px; }
+  .document-body .prose-table td:first-child code { color: var(--accent-strong); overflow-wrap: anywhere; }
+}
+
 @media (max-width: 1199px) {
-  .docs-main .docs-toc-rail { display: block; position: static; max-height: none; padding: 0; margin: 0 0 30px; overflow: visible; border-bottom: 1px solid var(--line); }
-  .docs-main .toc-title { margin: 0; padding: 0 0 16px; display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; }
-  .docs-main .toc-disclosure nav { max-height: 50dvh; overflow: auto; padding-bottom: 18px; margin-bottom: 8px; }
+  .docs-main .docs-toc-rail { display: block; position: sticky; top: var(--header-h); z-index: 5; max-height: none; padding: 0; margin-bottom: 20px; overflow: visible; background: var(--bg); border-bottom: 1px solid var(--line); }
+  .docs-main .toc-title { height: 44px; margin: 0; padding: 0; display: flex; align-items: center; gap: 12px; justify-content: space-between; color: var(--muted); font-size: 11px; }
+  .docs-main .toc-disclosure nav { position: absolute; inset: 100% 0 auto; max-height: 50dvh; overflow: auto; overscroll-behavior: contain; padding-bottom: 18px; background: var(--bg); border-bottom: 1px solid var(--line-strong); }
   .docs-main .docs-toc-rail a { font-size: 13px; padding-block: 6px; }
+  .docs-main .toc-current { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; flex: 1; color: var(--accent-strong); text-transform: none; letter-spacing: normal; }
+  .docs-main:has(.docs-toc-rail) :is(h2, h3, h4, :focus-visible) { scroll-margin-top: calc(var(--header-h) + 60px); }
 }
 /* Preserve the syntax/brand hues while meeting AA on cream and selected rows. */
 :root[data-theme="light"] .is-doc { --accent-strong: #795008; --syn-string: #2e781e; }

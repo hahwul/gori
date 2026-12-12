@@ -8,7 +8,14 @@ group = "커스터마이즈"
 shot = "theme-dancheong"
 +++
 
+밝은 테마와 어두운 테마를 전환하거나 원하는 색으로 직접 설정할 수 있습니다.
+
+<details class="theme-list">
+<summary>내장 테마 32개 보기</summary>
+
 gori는 내장 컬러 테마 32개를 제공합니다. `goridark`(기본값), `goriday`, `dancheong`, `hanji`, `latte`, `espresso`, `tokyonight`, `gruvbox`, `nord`, `dracula`, `solarized_light`, `rosepine_dawn`, `catppuccin_mocha`, `monokai`, `everforest`, `onedark`, `kanagawa`, `github_dark`, `zenburn`, `synthwave84`, `cyberpunk`, `matrix`, `cobalt2`, `high_contrast`, `github_light`, `gruvbox_light`, `one_light`, `ayu_light`, `rosepine`, `tokyonight_day`, `solarized_dark`, `everforest_light`입니다.
+
+</details>
 
 ## 테마 전환 {#switching-themes}
 

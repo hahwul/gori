@@ -8,7 +8,14 @@ group = "Customize"
 shot = "theme-dancheong"
 +++
 
+Switch between light and dark themes or create your own colour palette.
+
+<details class="theme-list">
+<summary>Browse all 32 built-in themes</summary>
+
 gori ships thirty-two built-in colour themes: `goridark` (the default), `goriday`, `dancheong`, `hanji`, `latte`, `espresso`, `tokyonight`, `gruvbox`, `nord`, `dracula`, `solarized_light`, `rosepine_dawn`, `catppuccin_mocha`, `monokai`, `everforest`, `onedark`, `kanagawa`, `github_dark`, `zenburn`, `synthwave84`, `cyberpunk`, `matrix`, `cobalt2`, `high_contrast`, `github_light`, `gruvbox_light`, `one_light`, `ayu_light`, `rosepine`, `tokyonight_day`, `solarized_dark`, and `everforest_light`.
+
+</details>
 
 ## Switching Themes
 

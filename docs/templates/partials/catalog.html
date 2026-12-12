@@ -4,7 +4,7 @@
 {% for p in ordered %}
 {% if loop.first or (p.extra.group | default("")) != (ordered[loop.index0 - 1].extra.group | default("")) %}
 <section class="catalog-group">
-  {% if p.extra.group %}<h2>{{ p.extra.group | e }}</h2>{% else %}<h2>{{ "section.in_this_section" | t }}</h2>{% endif %}
+  {% if p.extra.group %}<h2 id="group-{{ p.weight }}">{{ p.extra.group | e }}</h2>{% else %}<h2>{{ "section.in_this_section" | t }}</h2>{% endif %}
   <div class="catalog-links">
 {% endif %}
     {# A page with `extra.shot` shows that TUI capture as its tile art (the

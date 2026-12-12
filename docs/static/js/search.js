@@ -1,54 +1,76 @@
 (function () {
   var searchData = null;
-  var pending = null;
+  var pending = false;
   var activeIndex = -1;
   var overlay = document.getElementById('searchOverlay');
   var input = document.getElementById('searchInput');
   var resultsEl = document.getElementById('searchResults');
 
-  function loadSearchData(cb) {
-    if (searchData) return cb(searchData);
+  if (!overlay) return;
+  var hint = overlay.querySelector('.search-hint');
+  var error = document.getElementById('searchError');
+
+  // One request covers all keystrokes while the index loads. A failed
+  // request stays retryable and must never look like an empty index.
+  async function loadSearchData() {
+    if (pending || searchData) return;
+    error.hidden = true;
+    pending = true;
     var link = document.querySelector('link[rel="stylesheet"][href*="/css/"]');
     var path = link ? new URL(link.href, document.baseURI).pathname : '/css/';
-    var searchUrl = path.substring(0, path.indexOf('/css/')) + '/search.json';
-    /* One request however many callers wait on it (keystrokes while the index
-       is still loading, or the ?q= landing below). */
-    if (!pending) {
-      pending = fetch(searchUrl)
-        .then(function (r) { return r.json(); })
-        .catch(function () { return []; })
-        .then(function (data) { searchData = data; return data; });
+    try {
+      var response = await fetch(path.substring(0, path.indexOf('/css/')) + '/search.json');
+      if (!response.ok) throw new Error(response.status);
+      var data = await response.json();
+      if (!Array.isArray(data)) throw new Error('Invalid search index');
+      searchData = data;
+    } catch (err) {
+      error.hidden = false;
+    } finally {
+      pending = false;
     }
-    pending.then(cb);
+    if (overlay.open) search(input.value);
   }
 
-  window.openSearch = function () {
-    overlay.classList.add('active');
-    document.documentElement.classList.add('search-lock');
-    input.value = '';
-    resultsEl.innerHTML = '';
-    activeIndex = -1;
+  error.querySelector('button').addEventListener('click', function () {
     input.focus();
-    loadSearchData(function () {});
+    loadSearchData();
+  });
+
+  window.openSearch = function () {
+    input.value = '';
+    search('');
+    overlay.showModal();
+    document.documentElement.classList.add('search-lock');
+    loadSearchData();
   };
 
   window.closeSearch = function () {
-    overlay.classList.remove('active');
+    overlay.close();
     document.documentElement.classList.remove('search-lock');
-    activeIndex = -1;
   };
 
+  overlay.addEventListener('cancel', function (event) {
+    event.preventDefault();
+    closeSearch();
+  });
   document.addEventListener('keydown', function (e) {
+    if (e.isComposing) return;
     if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
       e.preventDefault();
-      if (overlay.classList.contains('active')) {
-        closeSearch();
-      } else {
-        openSearch();
-      }
-    }
-    if (e.key === 'Escape' && overlay.classList.contains('active')) {
+      if (overlay.open) closeSearch();
+      else openSearch();
+    } else if (overlay.open && e.key === 'Escape') {
+      e.preventDefault();
       closeSearch();
+    } else if (overlay.open && e.key === 'Tab') {
+      // Keep Tab in the dialog even at the boundary with browser chrome.
+      var controls = overlay.querySelectorAll('input, button, a[href]');
+      var last = Array.from(controls).filter(function (el) { return el.offsetHeight; }).pop();
+      if ((e.shiftKey && e.target === input) || (!e.shiftKey && e.target === last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : input).focus();
+      }
     }
   });
 
@@ -119,6 +141,7 @@
   }
 
   function search(query) {
+    hint.hidden = true;
     var ts = terms(query);
     if (!searchData || !ts.length) {
       resultsEl.innerHTML = '';
@@ -137,7 +160,11 @@
     results = results.slice(0, 10);
 
     if (results.length === 0) {
-      resultsEl.innerHTML = '<div class="search-no-results">No results for "' + escapeHtml(query) + '"</div>';
+      var empty = document.createElement('div');
+      empty.className = 'search-no-results';
+      empty.setAttribute('role', 'status');
+      empty.textContent = resultsEl.dataset.empty.replace('{query}', function () { return query; });
+      resultsEl.replaceChildren(empty);
       activeIndex = -1;
       return;
     }
@@ -151,7 +178,7 @@
         + '<div class="search-result-snippet">' + highlightMatch(snippet, query) + '</div>'
         + '</a>';
     }
-    html += '<div class="search-hint"><span><kbd>&uarr;</kbd><kbd>&darr;</kbd> navigate</span><span><kbd>Enter</kbd> open</span><span><kbd>ESC</kbd> close</span></div>';
+    hint.hidden = false;
     resultsEl.innerHTML = html;
     activeIndex = -1;
   }
@@ -168,10 +195,11 @@
 
   if (input) {
     input.addEventListener('input', function () {
-      loadSearchData(function () { search(input.value); });
+      search(input.value);
     });
 
     input.addEventListener('keydown', function (e) {
+      if (e.isComposing) return;
       var items = resultsEl.querySelectorAll('.search-result-item');
       var count = items.length;
       if (e.key === 'ArrowDown') {
@@ -182,7 +210,7 @@
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         if (!count) return;
-        activeIndex = (activeIndex - 1 + count) % count;
+        activeIndex = activeIndex <= 0 ? count - 1 : activeIndex - 1;
         updateActive();
       } else if (e.key === 'Enter') {
         e.preventDefault();
@@ -201,6 +229,6 @@
   if (q && overlay && input) {
     openSearch();
     input.value = q;
-    loadSearchData(function () { search(q); });
+    search(q);
   }
 })();
