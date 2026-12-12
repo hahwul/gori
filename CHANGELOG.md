@@ -61,7 +61,7 @@
 - MCP recovers request IDs for parse errors where possible, rejects invalid parameter objects, and exits if writing to the client fails (#2069, #2071, #2075)
 - MCP distinguishes a detached TUI's last recorded selection from a live one and reports unknown presence when it cannot access presence markers. Query diagnostics explain split field terms and identify when separate dropped terms widen the query (#2107, #2108, #2131, #2132, #2133, #2134)
 - MCP flags redacted headers and trailers and preserves the original response body in `get_flow` when redacting an original request trailer. MCP body reads and Repeater previews distinguish partial decodes from complete bodies (#2106, #2120, #2124, #2125, #2147)
-- The MCP handshake puts the `operator_messages` instruction near the beginning. Operator message delivery and usage are recorded after replies are flushed, and the usage report combines counts for profiles with the same label (#2080, #2089, #2105, #2129, #2150, #2151)
+- The MCP handshake asks clients to check operator messages only when a project is selected. Operator message delivery and usage are recorded after replies are flushed, and the usage report combines counts for profiles with the same label (#2080, #2089, #2105, #2129, #2150, #2151)
 
 ## v0.10.0
 

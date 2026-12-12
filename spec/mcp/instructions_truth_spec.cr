@@ -167,10 +167,10 @@ describe "MCP instructions truthfulness" do
   it "puts the operator_messages poll in the handshake head (#2105)" do
     with_store do |store|
       text, _ = instructions_under(store, nil)
-      poll = "Call operator_messages at the start of a turn."
+      poll = "At turn start, call operator_messages only if a project is selected."
       head, _, rest = text.partition("The operator can message you")
       head.should contain(poll)
-      rest.should contain("call it at the start of a turn")
+      rest.should contain("Never create or switch projects just to check messages")
 
       narrowed, _ = instructions_under(store, "list_*")
       narrowed.should_not contain(poll)
@@ -186,10 +186,24 @@ describe "MCP instructions truthfulness" do
       input: input, output: output).run
     text = JSON.parse(output.to_s.each_line.reject(&.strip.empty?).first)["result"]["instructions"].as_s
     fail_at = text.index("could not be opened").not_nil!
-    poll_at = text.index("Call operator_messages at the start of a turn.").not_nil!
+    poll_at = text.index("call operator_messages only if a project is selected").not_nil!
     long_at = text.index("The operator can message you").not_nil!
     fail_at.should be < poll_at
     poll_at.should be < long_at
+  end
+
+  it "does not prompt an unbound client to create a project to check messages" do
+    replies = mcp_drive(nil,
+      %({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+      %({"jsonrpc":"2.0","id":2,"method":"server/discover"}),
+      %({"jsonrpc":"2.0","id":3,"method":"tools/list"}), allow_actions: false)
+    replies.first(2).each do |reply|
+      text = reply["result"]["instructions"].as_s
+      text.should contain("call operator_messages only if a project is selected")
+      text.should contain("Never create or switch projects just to check messages")
+    end
+    inbox = replies.last["result"]["tools"].as_a.find! { |tool| tool["name"] == "operator_messages" }
+    inbox["description"].as_s.should contain("Skip while unbound")
   end
 
   # #1586: a body can carry text aimed at the model. The handshake says once that traffic is
