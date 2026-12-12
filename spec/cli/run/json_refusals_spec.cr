@@ -302,3 +302,12 @@ describe "gori run --json — the refusals that printed nothing" do
     File.read(File.join(JsonRefusals::ROOT, "repeater.cr")).should contain(%("ok"        => failed.empty?))
   end
 end
+
+describe "local note and project argument errors" do
+  it "uses the JSON-aware refusal even before the parser reaches --json" do
+    JsonRefusals.method("notes.cr", "parse_note_id").should contain("|| usage_abort(")
+    JsonRefusals.method("project.cr", "cmd_project_create").scan("usage_abort ").size.should eq(2)
+    JsonRefusals.method("project.cr", "create_project_entry").should contain("usage_abort ")
+    JsonRefusals.method("project.cr", "project_create_failure").should contain("failure_json(")
+  end
+end

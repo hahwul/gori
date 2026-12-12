@@ -361,8 +361,8 @@ module Gori
           format_flag(p, [:text, :json], "Output: text (default) | json") { |f| format = f }
         end
 
-        abort "gori run project create: missing <name>" if positional.empty?
-        abort "gori run project create: too many arguments (quote a name that contains spaces)" if positional.size > 1
+        usage_abort "gori run project create: missing <name>" if positional.empty?
+        usage_abort "gori run project create: too many arguments (quote a name that contains spaces)" if positional.size > 1
         name = positional[0]
 
         registry = ProjectRegistry.new(Paths.projects_dir)
@@ -395,11 +395,16 @@ module Gori
                                             description : String, tags : Array(String)?) : {Project, Bool}
         registry.create_or_reopen(name, description, tags)
       rescue ex : Gori::Error
-        abort "gori run project create: #{ex.message} (#{terminal_project_name(name, quoted: true)})"
+        usage_abort "gori run project create: #{ex.message} (#{terminal_project_name(name, quoted: true)})"
       rescue ex : File::Error | IO::Error
-        abort "gori run project create: could not create project #{terminal_project_name(name, quoted: true)}: #{ex.message}"
+        project_create_failure("could not create project #{terminal_project_name(name, quoted: true)}: #{ex.message}")
       rescue ex : DB::Error | SQLite3::Exception
-        abort "gori run project create: could not initialize the database for #{terminal_project_name(name, quoted: true)}: #{ex.message}"
+        project_create_failure("could not initialize the database for #{terminal_project_name(name, quoted: true)}: #{ex.message}")
+      end
+
+      private def self.project_create_failure(reason : String) : NoReturn
+        puts failure_json(reason, "open_failed", "NO_PROJECT") if json_stdout?
+        abort "gori run project create: #{reason}"
       end
 
       # Export first makes a WAL-safe snapshot, then shows the sensitive-data inventory before

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Invalid note IDs and failed project creation now return structured errors under `--json`.
 - `gori run notes` rejects repeated `--id` or `--position` options before reading or changing a note.
 
 - The classic Windows console uses ASCII borders, key symbols and a plain wordmark. Windows Terminal uses Unicode chrome (#2155)
