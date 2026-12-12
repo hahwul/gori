@@ -369,3 +369,32 @@ describe "note project identity" do
     end
   end
 end
+
+describe "note previews" do
+  it "bounds one-line summaries while preserving complete details and byte counts" do
+    ["가" * 10_000, "📝" * 10_000, "x" * 121].each do |body|
+      entry = Gori::Notes::NoteEntry.new(1_i64, body)
+      doc = Gori::Notes::Doc.new(0, [entry], 2_i64)
+      summary = Gori::CLI::Output.notes_array_json(doc, with_text: false, project_id: "alpha")
+      summary.bytesize.should be <= 1024
+      row = JSON.parse(summary)[0]
+      row["title"].as_s.should eq(body[0, 119] + "…")
+      row["title_truncated"].as_bool.should be_true
+      row["bytes"].as_i.should eq(body.bytesize)
+      full = JSON.parse(Gori::CLI::Output.notes_array_json(doc, with_text: true))[0]
+      full["title"].should eq(body)
+      full["text"].should eq(body)
+      full["title_truncated"]?.should be_nil
+    end
+  end
+
+  it "omits the body only when requested on update" do
+    with_shifted_notes do |db|
+      args = %w[notes append --id 2 --text more --json --db] << db
+      brief = JSON.parse(stdout_captured { Gori::CLI::Run.dispatch(args + ["--brief"]) })
+      brief["text"]?.should be_nil
+      brief["lines"].should eq(2)
+      JSON.parse(stdout_captured { Gori::CLI::Run.dispatch(args) })["text"].should eq("beta\nmore\nmore")
+    end
+  end
+end

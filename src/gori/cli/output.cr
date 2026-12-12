@@ -1043,13 +1043,20 @@ module Gori
         Notes.title(text) || "note #{idx + 1}"
       end
 
+      # Bound each summary even when the whole document is one long line.
+      NOTE_TITLE_LIMIT = 120
+
+      private def self.note_preview(title : String) : String
+        title.size > NOTE_TITLE_LIMIT ? "#{title[0, NOTE_TITLE_LIMIT - 1]}…" : title
+      end
+
       # "* 1  title  (id 7, 12 lines, 340B)" — 1-based index, '*' marks the active note,
       # and the stable id is shown for commands such as `links --note`.
       def self.note_row_text(idx : Int32, id : Int64, text : String, current : Bool) : String
         lines = Notes.line_count(text)
         String.build do |io|
           io << (current ? '*' : ' ') << ' '
-          io << (idx + 1) << "  " << note_label(idx, text)
+          io << (idx + 1) << "  " << note_preview(note_label(idx, text))
           io << "  (id " << id << ", " << lines << (lines == 1 ? " line, " : " lines, ") << human_size(text.bytesize.to_i64) << ')'
         end
       end
@@ -1088,7 +1095,10 @@ module Gori
           j.field "id", entry.id
           j.field "project_id", project_id if project_id
           j.field "index", idx + 1
-          j.field "title", Notes.title(text).try { |t| Issues::Export.one_line(t) }
+          title = Notes.title(text).try { |t| Issues::Export.one_line(t) }
+          preview = with_text ? title : title.try { |t| note_preview(t) }
+          j.field "title", preview
+          j.field "title_truncated", true if title != preview
           j.field "lines", Notes.line_count(text)
           j.field "bytes", text.bytesize
           j.field "current", current

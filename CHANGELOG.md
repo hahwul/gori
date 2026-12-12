@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Note summaries limit titles to 120 characters and mark shortened titles in JSON. `notes update` and `append` accept `--brief` to omit the body from JSON.
 - Invalid note IDs and failed project creation now return structured errors under `--json`.
 - `gori run notes` rejects repeated `--id` or `--position` options before reading or changing a note. JSON note records include `project_id` so the same note number in two projects stays distinct.
 
