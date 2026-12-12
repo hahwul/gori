@@ -4,6 +4,12 @@
 
 - MCP limits project-only startup guidance to local metadata and warns about disk writes under `--read-only` when no project is selected. `create_project` identifies malformed descriptions correctly and rejects blank tag replacements so only an explicit empty list clears existing tags.
 - MCP `list_projects` errors identify which search or pagination field was invalid.
+- `gori run help notes` shows examples and explains how to retry edits. Project list help explains when note-only projects are hidden (#2173)
+- `gori run notes` rejects repeated `--id` or `--position` options. JSON note records include `project_id` to distinguish notes with the same number in different projects (#2173)
+- `gori run notes --json --meta` returns a revision. Pass it to `--if-revision` to reject writes after a change or project switch (#2173)
+- Note summaries limit titles to 120 characters and flag shortened titles in JSON. `notes update` and `notes append` accept `--brief` to omit the body from JSON (#2173)
+- `gori run project list --json --meta` distinguishes hidden projects from a search with no matches (#2173)
+- Invalid note IDs and failed project creation return structured errors under `--json` (#2173)
 - The classic Windows console uses ASCII borders, key symbols and a plain wordmark. Windows Terminal uses Unicode chrome (#2155)
 - On Windows, an IPv6 wildcard proxy listener accepts both IPv4 and IPv6 clients (#2155)
 - TUI project forms and Help search delete whole characters, including combined letters and emoji. Project creation returns to a missing name, tag fields and list filters stay within their panes, list filters show text selections, and editor carets stay aligned when scrolling or drawing wide characters.

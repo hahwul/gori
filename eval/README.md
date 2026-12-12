@@ -115,3 +115,28 @@ improved median cannot hide a costly task.
 the 64 KiB full-body view. `t1-cursor-values` asks for 620 unpredictable header values in
 order, beyond the 500-row page maximum; a count cannot answer it. The fixture builder
 checks those size boundaries. Existing count tasks remain as count-only controls.
+
+## Offline project and note checks
+
+Run `just build` followed by `crystal run eval/notes_cli.cr`. The check launches the
+local binary in a temporary home and reports calls and stdout bytes. It needs no
+agent, API key or external service. It verifies help routing, JSON failures, ambiguous
+selectors, project changes, repeated writes and bounded note previews. The checks
+compare stored text after writes and exit nonzero on a mismatch.
+
+For a guarded edit, read `gori run notes --project demo --json --meta` and keep its
+`revision`. Supply that value to `--if-revision` on create, update, append or delete.
+Use the same project and the note's stable `--id` across calls. Registered projects
+use their short ID. Standalone databases and projects without an ID use a
+`db:` fingerprint of the canonical path for comparison. Keep using `--db PATH` to
+open a standalone database.
+
+The revision covers the project and the entire note set, including the current
+selection. A stale write returns `REVISION_CONFLICT`. Read the notes again to see
+whether the original edit landed before deciding to repeat it. Unguarded creates
+and appends still allow intentional repeats.
+
+Summaries flag shortened titles with `title_truncated`. Read a note by ID for full
+text or use `--all` for all bodies. Use `--brief` on JSON updates to get only a
+summary. For a project search, `project list --json --meta` reports the matched
+and hidden counts. Add `--all` to include hidden projects.

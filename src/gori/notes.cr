@@ -101,14 +101,33 @@ module Gori
     # reading it from inside the block would need a second statement on the writer's
     # connection for a row that is absent in every project written this decade.
 
+    class RevisionConflict < Exception
+    end
+
+    # Compare the caller's snapshot under the same write lock as the edit. A
+    # conflict returns nil to the writer and is raised on the caller's fiber.
+    private def self.mutate_docs(store : Store, expected : Doc?, &edit : Doc -> String?) : Bool
+      legacy = store.setting(LEGACY_KEY)
+      stale = false
+      committed = store.mutate_setting(DOCS_KEY) do |raw|
+        doc = doc_from(raw, legacy)
+        if expected && expected != doc
+          stale = true
+          nil
+        else
+          edit.call(doc)
+        end
+      end
+      raise RevisionConflict.new if stale
+      committed
+    end
+
     # Append one note and return its id, or nil when the store did not commit. The id is
     # minted from the set as it exists INSIDE the transaction, so two processes appending at
     # once get two different ids and both notes survive.
-    def self.create(store : Store, text : String) : Int64?
-      legacy = store.setting(LEGACY_KEY)
+    def self.create(store : Store, text : String, *, expected : Doc? = nil) : Int64?
       created = nil.as(Int64?)
-      committed = store.mutate_setting(DOCS_KEY) do |raw|
-        doc = doc_from(raw, legacy)
+      committed = mutate_docs(store, expected) do |doc|
         id = doc.next_id
         notes = doc.notes + [NoteEntry.new(id, text)]
         created = id
@@ -126,11 +145,9 @@ module Gori
     # `append:` adds `text` after the note's current text, on a line of its own (`gori run notes
     # update --append`, #1388). It is joined HERE, against the text the transaction read, so an
     # edit a peer made a moment ago is appended to rather than overwritten by our older copy.
-    def self.update(store : Store, id : Int64, text : String, *, append : Bool = false) : Write
-      legacy = store.setting(LEGACY_KEY)
+    def self.update(store : Store, id : Int64, text : String, *, append : Bool = false, expected : Doc? = nil) : Write
       found = false
-      committed = store.mutate_setting(DOCS_KEY) do |raw|
-        doc = doc_from(raw, legacy)
+      committed = mutate_docs(store, expected) do |doc|
         idx = doc.notes.index { |n| n.id == id }
         if idx
           found = true
@@ -150,11 +167,9 @@ module Gori
     end
 
     # Keep the active note, or select its next neighbour (previous for the last note).
-    def self.delete(store : Store, id : Int64) : Write
-      legacy = store.setting(LEGACY_KEY)
+    def self.delete(store : Store, id : Int64, *, expected : Doc? = nil) : Write
       found = false
-      committed = store.mutate_setting(DOCS_KEY) do |raw|
-        doc = doc_from(raw, legacy)
+      committed = mutate_docs(store, expected) do |doc|
         idx = doc.notes.index { |n| n.id == id }
         if idx
           found = true

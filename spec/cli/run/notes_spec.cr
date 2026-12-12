@@ -254,6 +254,9 @@ describe "gori run notes update/delete --id" do
   it "registers --id on the show, update and delete parsers, beside the positional <n>" do
     src = File.read(File.join(__DIR__, "..", "..", "..", "src", "gori", "cli", "run", "notes.cr"))
     src.scan(/p\.on\("--id=ID"/).size.should eq(3)
+    # Each parser must carry the previous selection into the duplicate check.
+    src.scan("note_id = parse_note_id(v, note_id,").size.should eq(3)
+    src.scan("position = parse_note_index(v, position)").size.should eq(3)
     notes_delete_body.should contain("resolve_note_index(store, persisted, n_arg, note_id")
     # `update 3 --id 7` must not read the stray "3" as note 7's new text.
     src.should contain(%(pass <n> or --id ID, not both (with --id, give the text as --text or on STDIN)"\) if note_id && !positional.empty?))
@@ -345,6 +348,91 @@ describe "gori run notes — a bare <n> that is also another note's id" do
       stdout_captured { Gori::CLI::Run.dispatch(%w[notes update --id 4 --text DELTA --db] << db) }
       stdout_captured { Gori::CLI::Run.dispatch(%w[notes append --position 1 more --db] << db) }
       note_texts(db).should eq(["beta\nmore", "DELTA"])
+    end
+  end
+end
+
+describe "note project identity" do
+  it "identifies the same database across note operations and separates standalone files" do
+    with_shifted_notes do |db|
+      list = JSON.parse(stdout_captured { Gori::CLI::Run.dispatch(%w[notes --json --db] << db) })
+      id = list[0]["project_id"].as_s
+      id.should start_with("db:")
+      [%w[notes --id 2], %w[notes create --text a], %w[notes update --id 2 --text b], %w[notes delete --id 2 --yes]].each do |args|
+        result = stdout_captured { Gori::CLI::Run.dispatch(args + ["--json", "--db", db]) }
+        JSON.parse(result)["project_id"].should eq(id)
+      end
+      with_shifted_notes do |other|
+        result = stdout_captured { Gori::CLI::Run.dispatch(%w[notes --all --json --db] << other) }
+        JSON.parse(result)[0]["project_id"].should_not eq(id)
+      end
+    end
+  end
+end
+
+describe "note previews" do
+  it "bounds one-line summaries while preserving complete details and byte counts" do
+    ["가" * 10_000, "📝" * 10_000, "x" * 121].each do |body|
+      entry = Gori::Notes::NoteEntry.new(1_i64, body)
+      doc = Gori::Notes::Doc.new(0, [entry], 2_i64)
+      summary = Gori::CLI::Output.notes_array_json(doc, with_text: false, project_id: "alpha")
+      summary.bytesize.should be <= 1024
+      row = JSON.parse(summary)[0]
+      row["title"].as_s.should eq(body[0, 119] + "…")
+      row["title_truncated"].as_bool.should be_true
+      row["bytes"].as_i.should eq(body.bytesize)
+      full = JSON.parse(Gori::CLI::Output.notes_array_json(doc, with_text: true))[0]
+      full["title"].should eq(body)
+      full["text"].should eq(body)
+      full["title_truncated"]?.should be_nil
+    end
+  end
+
+  it "omits the body only when requested on update" do
+    with_shifted_notes do |db|
+      args = %w[notes append --id 2 --text more --json --db] << db
+      brief = JSON.parse(stdout_captured { Gori::CLI::Run.dispatch(args + ["--brief"]) })
+      brief["text"]?.should be_nil
+      brief["lines"].should eq(2)
+      JSON.parse(stdout_captured { Gori::CLI::Run.dispatch(args) })["text"].should eq("beta\nmore\nmore")
+    end
+  end
+end
+
+describe "note revisions" do
+  it "binds a write to a project and a snapshot, independent of list formatting" do
+    with_shifted_notes do |db|
+      args = %w[notes --meta --json --db] << db
+      before = JSON.parse(stdout_captured { Gori::CLI::Run.dispatch(args) })
+      full = JSON.parse(stdout_captured { Gori::CLI::Run.dispatch(args + ["--all"]) })
+      full["revision"].should eq(before["revision"])
+      before["project_id"].should eq(before["notes"][0]["project_id"])
+      with_shifted_notes do |other|
+        peer = JSON.parse(stdout_captured { Gori::CLI::Run.dispatch(%w[notes --json --meta --db] << other) })
+        peer["revision"].should_not eq(before["revision"])
+      end
+      write = %w[notes append --id 2 --text done --json --if-revision] + [before["revision"].as_s, "--db", db]
+      stdout_captured { Gori::CLI::Run.dispatch(write) }
+      after = JSON.parse(stdout_captured { Gori::CLI::Run.dispatch(args) })
+      after["revision"].should_not eq(before["revision"])
+      note_texts(db).first.should eq("beta\ndone")
+    end
+  end
+end
+
+module Gori::CLI::Run
+  def self.local_help_args_for_spec(args : Array(String)) : Array(String)
+    local_help_args(args)
+  end
+end
+
+describe "local help paths" do
+  it "maps exact paths without forwarding arbitrary arguments to writers" do
+    [%w[notes], %w[notes create], %w[notes update], %w[project list]].each do |path|
+      Gori::CLI::Run.local_help_args_for_spec(["help"] + path).should eq(path + ["--help"])
+    end
+    [%w[help notes create --text], %w[help notes delete --yes], %w[help project create --]].each do |args|
+      Gori::CLI::Run.local_help_args_for_spec(args).should eq(args)
     end
   end
 end
