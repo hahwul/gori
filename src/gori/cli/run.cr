@@ -167,7 +167,26 @@ module Gori
         route_logs_to_stderr
         self.json_stdout = json_requested?(args)
         args = hoist_target_flags(args)
+        args = local_help_args(args)
         dispatch_subcommand(args)
+      end
+
+      # Only rewrite exact help paths. Passing arbitrary words on to a write
+      # command could consume --help as a value or positional note text.
+      private def self.local_help_args(args : Array(String)) : Array(String)
+        if args[0]? == "--json" && args[1]? == "notes"
+          usage_abort("gori run notes: put --json after the command, e.g. gori run notes list --json")
+        end
+        return args unless args[0]? == "help"
+        case args[1]?
+        when "notes"
+          return ["notes", "--help"] if args.size == 2
+          return ["notes", args[2], "--help"] if args.size == 3 && args[2].in?("list", "create", "update", "append", "delete")
+        when "project"
+          return ["project", "--help"] if args.size == 2
+          return ["project", args[2], "--help"] if args.size == 3 && args[2].in?("list", "create", "switch")
+        end
+        args
       end
 
       # The flags that take the NEXT word as their value (`-q x`, `--query x`), whatever it

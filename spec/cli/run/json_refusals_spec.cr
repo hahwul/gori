@@ -288,7 +288,7 @@ describe "gori run --json — the refusals that printed nothing" do
       {"cmd_notes", "usage_abort(\"gori run notes: unknown subcommand"},
       {"cmd_notes_create", "usage_abort(\"gori run notes create: pass the text"},
       {"cmd_notes_create", "usage_abort(\"gori run notes create: no note text"},
-      {"cmd_notes_update", "usage_abort(\"gori run notes update: pass --position N or --id ID"},
+      {"note_update_position", "usage_abort(\"gori run notes update: pass --position N or --id ID"},
       {"cmd_notes_delete", %(usage_abort("gori run notes delete: \#{err}", store: store))},
       {"note_created_output", "not_found_abort(\"gori run notes create\""},
     }.each do |method, call|

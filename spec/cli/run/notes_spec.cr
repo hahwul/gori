@@ -419,3 +419,20 @@ describe "note revisions" do
     end
   end
 end
+
+module Gori::CLI::Run
+  def self.local_help_args_for_spec(args : Array(String)) : Array(String)
+    local_help_args(args)
+  end
+end
+
+describe "local help paths" do
+  it "maps exact paths without forwarding arbitrary arguments to writers" do
+    [%w[notes], %w[notes create], %w[notes update], %w[project list]].each do |path|
+      Gori::CLI::Run.local_help_args_for_spec(["help"] + path).should eq(path + ["--help"])
+    end
+    [%w[help notes create --text], %w[help notes delete --yes], %w[help project create --]].each do |args|
+      Gori::CLI::Run.local_help_args_for_spec(args).should eq(args)
+    end
+  end
+end

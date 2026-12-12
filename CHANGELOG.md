@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `gori run help notes` shows note examples and explains how to retry edits. Project list help explains when note-only projects are hidden.
 - `gori run notes --json --meta` returns a revision. Pass it with `--if-revision` to prevent repeated writes after a change or project switch.
 - `gori run project list --json --meta` distinguishes hidden projects from a search with no matches.
 - Note summaries limit titles to 120 characters and mark shortened titles in JSON. `notes update` and `append` accept `--brief` to omit the body from JSON.
