@@ -46,6 +46,24 @@ private def unbound_instructions(spec : String) : String
 end
 
 describe "MCP unbound server with a filtered catalogue" do
+  it "names invalid project search fields without returning a wider listing" do
+    unbound_tools("list_projects", allow_actions: false) do |tools|
+      Gori::ProjectRegistry.new(Gori::Paths.projects_dir).create("Private")
+      {
+        %({"offset":1.25,"limit":false}) => "offset",
+        %({"offset":"0","limit":false})  => "limit",
+        %({"query":{}})                  => "query",
+      }.each do |args, field|
+        result = tools.call("list_projects", JSON.parse(args))
+        result.error_code.should eq("INVALID_ARGUMENT")
+        result.field.should eq(field)
+        result.text.should_not contain("Private")
+      end
+      mcp_ok_json(tools, "list_projects", %({"offset":0,"limit":1,"query":"absent"}))["returned"].as_i.should eq(0)
+      tools.current_store.should be_nil
+    end
+  end
+
   it "keeps read-only project searches unbound and preserves project files" do
     unbound_tools("list_projects,project_info,create_project,switch_project", allow_actions: false) do |tools|
       root = Gori::Paths.projects_dir

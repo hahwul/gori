@@ -48,10 +48,18 @@ module Gori
       MCP_PROJECTS_DEFAULT =  50
       MCP_PROJECTS_MAX     = 500
 
+      private def project_list_args(h) : {Page, String?}
+        page = page_args(h, PageLimit.new(MCP_PROJECTS_DEFAULT, MCP_PROJECTS_MAX))
+        {page, str(h, "query").try(&.strip).presence}
+      rescue ex : Gori::Error
+        # Keep the same validation order as page_args without parsing error text.
+        field = %w[offset limit].find { |key| present?(h, key) && int(h, key).nil? } || "query"
+        raise ArgError.new(ex.to_s, field)
+      end
+
       @[Tool("list_projects", unbound: true)]
       private def list_projects(h) : Result
-        pg = page_args(h, PageLimit.new(MCP_PROJECTS_DEFAULT, MCP_PROJECTS_MAX))
-        query = str(h, "query").try(&.strip).presence
+        pg, query = project_list_args(h)
         needle = ProjectRegistry.needle(query)
 
         # `entries` reads each project's sidecars ONCE and carries them to both the match and
