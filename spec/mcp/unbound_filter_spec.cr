@@ -46,6 +46,18 @@ private def unbound_instructions(spec : String) : String
 end
 
 describe "MCP unbound server with a filtered catalogue" do
+  it "never treats an unbound lookup as consent to write a project" do
+    {"project_info,create_project", "project_info,list_projects,create_project,switch_project"}.each do |filter|
+      unbound_instructions(filter).should contain("Use create_project only for an explicitly requested write")
+      unbound_tools(filter, allow_actions: false) do |tools|
+        info = mcp_ok_json(tools, "project_info", "{}")
+        info["bound"].as_bool.should be_false
+        info["note"].as_s.downcase.should contain("use create_project only for an explicitly requested write")
+        info["note"].as_s.should_not contain("call create_project")
+      end
+    end
+  end
+
   it "keeps an unknown name and a filtered-out tool as UNKNOWN_TOOL, not NO_PROJECT" do
     unbound_tools("list_projects") do |tools|
       typo = tools.call("not_a_tool", JSON.parse("{}"))

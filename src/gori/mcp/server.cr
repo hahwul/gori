@@ -777,7 +777,6 @@ module Gori
       private def unbound_note : String
         hints = [] of String
         hints << "list_projects to see available projects" if @tools.advertises?("list_projects")
-        hints << "create_project to make one (auto-binds when unbound)" if @tools.advertises?("create_project")
         hints << "switch_project to pick an existing one" if @tools.advertises?("switch_project")
         pure = advertised("decode", "jwt_decode", "ql_reference")
         String.build do |b|
@@ -788,8 +787,9 @@ module Gori
           # was about to hit said so outright. Same words, from `Tools` (#1136).
           if @tools.unbindable?
             b << " And " << @tools.no_binder_recovery << "."
-          elsif !hints.empty?
-            b << " Call " << hints.join(", or ") << " before using traffic tools."
+          else
+            b << " Call " << hints.join(", or ") << " before using traffic tools." unless hints.empty?
+            b << " " << Tools::PROJECT_WRITE_WARNING.capitalize << "." if @tools.serves?("create_project")
           end
           b << " Pure tools (" << pure << ") work immediately." if pure
         end

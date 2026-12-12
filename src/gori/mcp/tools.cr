@@ -990,8 +990,14 @@ module Gori
       # `Server#advertised` (#1136).
       private def project_recovery : String
         return no_binder_recovery if unbindable?
-        "call #{PROJECT_BINDERS.select { |n| serves?(n) }.join(", ")} before traffic tools"
+        # An empty search or a failed startup is never consent to create or overwrite a project.
+        return PROJECT_WRITE_WARNING unless serves?("switch_project")
+        existing = PROJECT_BINDERS.select { |n| n != "create_project" && serves?(n) }
+        hint = "call #{existing.join(", ")} before traffic tools"
+        serves?("create_project") ? "#{hint}. #{PROJECT_WRITE_WARNING.capitalize}" : hint
       end
+
+      PROJECT_WRITE_WARNING = "use create_project only for an explicitly requested write"
 
       # The whole recovery path, in the order an agent walks it: find the project, then bind
       # it. One list, read by the sentence above and by the two tool descriptions that point
