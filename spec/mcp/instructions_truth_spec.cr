@@ -44,6 +44,40 @@ private def named_in(text : String) : Set(String)
 end
 
 describe "MCP instructions truthfulness" do
+  it "keeps local workspace paths out of both startup replies but preserves explicit project_info" do
+    with_store do |store|
+      root = "/private/home/Example Person/Project Files"
+      name = "한글 \"Docs\"\nSecond line"
+      {nil, "@recon", "@minimal", "project_info"}.each do |spec|
+        filter = spec.try do |selection|
+          Gori::MCP::ToolFilter.parse(selection, Gori::MCP::Tools::TOOL_NAMES,
+            Gori::MCP::Tools::TOOL_DEPENDENCIES).as(Gori::MCP::ToolFilter)
+        end
+        input = IO::Memory.new(<<-JSON)
+          {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}
+          {"jsonrpc":"2.0","id":2,"method":"server/discover"}
+          {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"project_info","arguments":{}}}
+          JSON
+        output = IO::Memory.new
+        Gori::MCP::Server.new(store, allow_actions: false, verify_upstream: false,
+          project_name: name, workspace_root: root, tool_filter: filter,
+          input: input, output: output).run
+        replies = output.to_s.each_line.map { |line| JSON.parse(line)["result"] }.to_a
+        replies.first(2).each do |reply|
+          text = reply["instructions"].as_s
+          text.should contain("Do not share local paths")
+          text.should contain("registered to a workspace")
+          text.should_not contain(root)
+          text.should contain(name.to_json)
+          text.should_not contain(name)
+        end
+        info = replies.last["structuredContent"]
+        info["workspace_root"].as_s.should eq(root)
+        info["project"].as_s.should eq(name)
+      end
+    end
+  end
+
   it "limits project-only guidance to metadata and retains privacy and write warnings" do
     {"list_projects", "project_info", "list_projects,project_info,create_project"}.each do |filter|
       text, names = instructions_under(nil, filter, allow_actions: false)
