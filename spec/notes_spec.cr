@@ -267,3 +267,18 @@ describe "Gori::Notes.parse with out-of-range numbers" do
     end
   end
 end
+
+describe Gori::Notes::RevisionConflict do
+  it "checks the snapshot inside each write and leaves newer edits intact" do
+    with_store do |store|
+      empty = Gori::Notes.load(store)
+      id = Gori::Notes.create(store, "first", expected: empty).not_nil!
+      first = Gori::Notes.load(store)
+      Gori::Notes.update(store, id, "second", append: true, expected: first).committed?.should be_true
+      expect_raises(Gori::Notes::RevisionConflict) { Gori::Notes.create(store, "first", expected: empty) }
+      expect_raises(Gori::Notes::RevisionConflict) { Gori::Notes.update(store, id, "second", append: true, expected: first) }
+      expect_raises(Gori::Notes::RevisionConflict) { Gori::Notes.delete(store, id, expected: first) }
+      Gori::Notes.load(store).texts.should eq(["first\nsecond"])
+    end
+  end
+end

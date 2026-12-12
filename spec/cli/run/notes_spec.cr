@@ -398,3 +398,24 @@ describe "note previews" do
     end
   end
 end
+
+describe "note revisions" do
+  it "binds a write to a project and a snapshot, independent of list formatting" do
+    with_shifted_notes do |db|
+      args = %w[notes --meta --json --db] << db
+      before = JSON.parse(stdout_captured { Gori::CLI::Run.dispatch(args) })
+      full = JSON.parse(stdout_captured { Gori::CLI::Run.dispatch(args + ["--all"]) })
+      full["revision"].should eq(before["revision"])
+      before["project_id"].should eq(before["notes"][0]["project_id"])
+      with_shifted_notes do |other|
+        peer = JSON.parse(stdout_captured { Gori::CLI::Run.dispatch(%w[notes --json --meta --db] << other) })
+        peer["revision"].should_not eq(before["revision"])
+      end
+      write = %w[notes append --id 2 --text done --json --if-revision] + [before["revision"].as_s, "--db", db]
+      stdout_captured { Gori::CLI::Run.dispatch(write) }
+      after = JSON.parse(stdout_captured { Gori::CLI::Run.dispatch(args) })
+      after["revision"].should_not eq(before["revision"])
+      note_texts(db).first.should eq("beta\ndone")
+    end
+  end
+end

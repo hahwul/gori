@@ -183,7 +183,7 @@ module Gori
         --extensions --extract --extractor --fail-on --fault --fc --fg --fh --field --fields
         --file --filter --find --find-context --find-from --find-max --fl --flow --for --form-key
         --fr --from --from-db --from-flow --fs --ft --fw --graphql --grpc-field --hang --har --hash
-        --head --header --hex --hook --host --id --identities --idle-ms --input --insomnia
+        --head --header --hex --hook --host --id --identities --idle-ms --if-revision --input --insomnia
         --interval --ip --issue --json-field --json-pointer --jsonpath --keep --key --kind
         --level --limit --listen --locations --macro --macro-every --macro-expect
         --macro-on-failure --map-dir --mark --match --max --max-body --max-bytes --max-depth
