@@ -658,7 +658,7 @@ module Gori::Tui
         marked = focused && @rowsel.row_marked?(di)
         draw_diff_row(screen, rect.x, body_top + i, left_w, sep_x, right_x, right_w, data[di], di, sr[di]?, marked)
       end
-      Frame.scroll_gauge(screen, Rect.new(rect.x, body_top, rect.w, body_h), data.size, top, focused)
+      Frame.scroll_gauge(screen, Rect.new(rect.x, body_top, rect.w, body_h), data.size, top, focused) { |pos| @rowsel.seek_scrollbar(pos.top) }
       draw_footer(screen, rect, footer_y)
     end
 

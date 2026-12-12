@@ -204,7 +204,21 @@ class Gori::Tui::RepeaterView
       next unless searching
       Wrap.mark_search(screen, body.x + gw, y, text, vr.a, vr.b, @search_hl, body.x + gw + cw, xoff: xs, memo: @resp_search_memo)
     end
-    Frame.scroll_gauge(screen, body, total, @scroll, lit) if active
+    Frame.scroll_gauge(screen, body, total, @scroll, lit) { |pos| seek_response(pos.top) } if active
+  end
+
+  private def seek_response(top : Int32) : Nil
+    if resp_navigable?
+      if resp_wrap? && @resp_last_cw > 0
+        size, drawn_at, _ = resp_drawn_source
+        @scroll, @scroll_sub = Wrap.scroll_anchor(top, size, @resp_last_h, resp_layout_fn(@resp_last_cw, drawn_at))
+      else
+        @scroll, @scroll_sub = top, 0
+      end
+      @resp_cursor.scroll_without_selecting { resp_scroll_view(0) }
+    else
+      scroll(top - @scroll)
+    end
   end
 
   private def render_response(screen : Screen, rect : Rect, focused : Bool) : Nil
@@ -247,7 +261,7 @@ class Gori::Tui::RepeaterView
     else
       render_response_body(screen, body, focused)
     end
-    Frame.scroll_gauge(screen, body, resp_line_count, @scroll, focused)
+    Frame.scroll_gauge(screen, body, resp_line_count, @scroll, focused) { |pos| seek_response(pos.top) }
   end
 
   private def render_resp_hex(screen : Screen, body : Rect) : Nil
@@ -315,7 +329,7 @@ class Gori::Tui::RepeaterView
       next unless searching
       Wrap.mark_search(screen, body.x + gw, y, text, vr.a, vr.b, @search_hl, body.x + gw + cw, xoff: xs, memo: @resp_search_memo)
     end
-    Frame.scroll_gauge(screen, body, lines.size, @scroll, lit) if active
+    Frame.scroll_gauge(screen, body, lines.size, @scroll, lit) { |pos| seek_response(pos.top) } if active
   end
 
   # Windowed render of revealed (whitespace-visible) response lines.

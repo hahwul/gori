@@ -681,7 +681,10 @@ module Gori::Tui
         break if idx >= @samples.size
         draw_sample(screen, inner, idx, inner.y + 1 + i, focused)
       end
-      Frame.scroll_gauge(screen, Rect.new(inner.x, inner.y + 1, inner.w, cap), @samples.size, @scroll, focused)
+      Frame.scroll_gauge(screen, Rect.new(inner.x, inner.y + 1, inner.w, cap), @samples.size, @scroll, focused, native_click: true) do |pos|
+        select_sample_row(pos.row)
+        @scroll = pos.top
+      end
     end
 
     private def draw_sample(screen : Screen, inner : Rect, idx : Int32, py : Int32, focused : Bool) : Nil
@@ -746,7 +749,7 @@ module Gori::Tui
         break if li >= lines.size
         draw_analysis_line(screen, inner, lines[li], inner.y + i, focused && @analysis.row_marked?(li))
       end
-      Frame.scroll_gauge(screen, inner, lines.size, top, focused)
+      Frame.scroll_gauge(screen, inner, lines.size, top, focused) { |pos| @analysis.seek_scrollbar(pos.top) }
     end
 
     # A flat display line for the analysis pane. `kind` ∈ :banner :kv :divider :test :spark.
@@ -849,7 +852,7 @@ module Gori::Tui
         screen.text(inner.x, y, lbl, Theme.muted, bg)
         screen.text(inner.x + 10, y, val, color, bg, width: {inner.w - 10, 1}.max)
       end
-      Frame.scroll_gauge(screen, inner, lines.size, top, focused)
+      Frame.scroll_gauge(screen, inner, lines.size, top, focused) { |pos| @token.seek_scrollbar(pos.top) }
     end
 
     private def detail_lines(s : Sequencer::Sample) : Array({String, String, Color})

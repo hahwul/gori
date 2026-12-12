@@ -1270,7 +1270,10 @@ module Gori::Tui
       # `ensure_visible`'s own comment already named what was missing here: without a gauge,
       # 44 results silently read as the 3 that happen to be under the window.
       Frame.scroll_gauge(screen, Rect.new(rect.x, top, rect.w, list_h),
-        @issues.size, @scroll, focused)
+        @issues.size, @scroll, focused, native_click: true) do |pos|
+        select_index(pos.row)
+        @scroll = pos.top
+      end
     end
 
     # The cursor row keeps the accent band; a marked row gets the dim one; a row that is both
@@ -1521,7 +1524,11 @@ module Gori::Tui
         screen.cell(body.x, y, sel ? '▎' : ' ', Theme.accent, bg)
         draw_related_row(screen, body, y, row, sel, bg)
       end
-      Frame.scroll_gauge(screen, body, @detail_related.size, @links_scroll, active)
+      Frame.scroll_gauge(screen, body, @detail_related.size, @links_scroll, active, native_click: true) do |pos|
+        focus_links!
+        select_link(pos.row)
+        @links_scroll = pos.top
+      end
     end
 
     # Gutter for the LIVE/FROZEN badge, so the two kinds' identities line up down the card.

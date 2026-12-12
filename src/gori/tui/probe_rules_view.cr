@@ -309,7 +309,10 @@ module Gori::Tui
       # so an operator scrolled past the ACTIVE section with nothing on screen saying there
       # was more. Tracks `list_h`, the rows actually windowed — not the footer under them.
       Frame.scroll_gauge(screen, Rect.new(list.x, list.y, list.w, list_h),
-        @rows.size, @scroll, focused)
+        @rows.size, @scroll, focused, native_click: true) do |pos|
+        nearest_selectable(pos.row).try { |i| select_index(i) }
+        @scroll = pos.top
+      end
     end
 
     # The selected selectable row's description, or nil (a header selected / no description).

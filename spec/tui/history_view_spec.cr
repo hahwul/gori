@@ -4572,3 +4572,31 @@ describe "HistoryView selection tint on a long non-ASCII line" do
     end
   end
 end
+
+describe "History list scrollbar" do
+  it "drags to the last row without opening it and keeps the viewport there on redraw" do
+    with_store do |store|
+      40.times { |i| add_flow(store, "GET", "/#{i}") }
+      view = HistoryView.new
+      view.reload(store)
+      view.select_row(0)
+      bars = Scrollbars.new
+      backend = MemoryBackend.new(100, 10)
+      screen = Screen.new(backend)
+      screen.scrollbars = bars
+      rect = Rect.new(0, 0, 99, 10)
+      view.render_list(screen, rect)
+      first = (0...10).find { |y| backend.grid[y][99] == '┃' }.not_nil!
+      bars.press(98, first + 1) { fail "press on thumb" }.should be_true
+      view.selected_index.should eq(0)
+      bars.drag(9)
+      view.selected_index.should eq(39)
+      view.detail_flow_id.should be_nil
+      bars.clear
+      view.render_list(screen, rect)
+      backend.grid[9][99].should eq('┃')
+      bars.drag(first + 1)
+      view.selected_index.should eq(0)
+    end
+  end
+end

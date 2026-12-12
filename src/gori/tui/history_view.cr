@@ -3561,7 +3561,10 @@ module Gori::Tui
       # 400 flows looked exactly like a 12-row window over 12. `rect` is the framed interior,
       # so `rect.right` is the frame's own hairline — where `scroll_gauge` draws.
       Frame.scroll_gauge(screen, Rect.new(rect.x, list_top, rect.w, list_h),
-        @rows.size, @scroll, focused)
+        @rows.size, @scroll, focused, native_click: true) do |pos|
+        select_row(pos.row)
+        @scroll = pos.top
+      end
     end
 
     # How many user columns fit in `spare` cells, and what they cost (each width plus its
@@ -3638,10 +3641,10 @@ module Gori::Tui
         (0...body.h).each { |i| screen.cell(body.x + half, body.y + i, '│', border) }
         render_preview_side(screen, left, "REQUEST", @preview_req_lines, @preview_req_styled,
           @preview_req_styled_cache,
-          @preview_scroll_req, active: focused && @preview_focus == :req)
+          @preview_scroll_req, pane: :req, active: focused && @preview_focus == :req)
         render_preview_side(screen, right, "RESPONSE", @preview_res_lines, @preview_res_styled,
           @preview_res_styled_cache,
-          @preview_scroll_res, active: focused && @preview_focus == :res)
+          @preview_scroll_res, pane: :res, active: focused && @preview_focus == :res)
       else
         # Stack Req above Res; reserve one row for a tee-joined mid seam when height allows.
         if body.h >= 3
@@ -3652,14 +3655,14 @@ module Gori::Tui
           Frame.inner_divider(screen, rect, mid_y, border: border)
           render_preview_side(screen, top, "REQUEST", @preview_req_lines, @preview_req_styled,
             @preview_req_styled_cache,
-            @preview_scroll_req, active: focused && @preview_focus == :req)
+            @preview_scroll_req, pane: :req, active: focused && @preview_focus == :req)
           render_preview_side(screen, bot, "RESPONSE", @preview_res_lines, @preview_res_styled,
             @preview_res_styled_cache,
-            @preview_scroll_res, active: focused && @preview_focus == :res) if bot.h > 0
+            @preview_scroll_res, pane: :res, active: focused && @preview_focus == :res) if bot.h > 0
         else
           render_preview_side(screen, body, "REQUEST", @preview_req_lines, @preview_req_styled,
             @preview_req_styled_cache,
-            @preview_scroll_req, active: focused && @preview_focus == :req)
+            @preview_scroll_req, pane: :req, active: focused && @preview_focus == :req)
         end
       end
     end
@@ -3667,7 +3670,7 @@ module Gori::Tui
     private def render_preview_side(screen : Screen, rect : Rect, title : String,
                                     lines : Array(String)?, styled : Highlight::Windowed?,
                                     styled_cache : Hash(Int32, Highlight::Line), scroll : Int32, *,
-                                    active : Bool) : Nil
+                                    pane : Symbol, active : Bool) : Nil
       return if rect.empty?
       bg = active ? Theme.selection_dim : Theme.bg
       screen.fill(rect, bg) if active
@@ -3697,7 +3700,14 @@ module Gori::Tui
       # LEFT half it is the vertical `│` this pane draws between them, which the gauge
       # replaces in place — a vertical rule either way, now one that also says where you are.
       Frame.scroll_gauge(screen, Rect.new(rect.x, content_y, rect.w, content_h),
-        lines.size, sc, active, bg)
+        lines.size, sc, active, bg) do |pos|
+        set_preview_focus(pane)
+        if pane == :req
+          @preview_scroll_req = pos.top
+        else
+          @preview_scroll_res = pos.top
+        end
+      end
     end
 
     # Heads are already eager in Highlight::Windowed. Cache only body lines, whose tokenizers
@@ -3985,7 +3995,7 @@ module Gori::Tui
       if hex && (bytes = detail_pane_bytes)
         @detail_last_h = body.h # the page step (detail_page_rows) reads it in hex too
         HexView.render(screen, body, bytes, @detail_scroll)
-        Frame.scroll_gauge(screen, body, HexView.rows(bytes.size), @detail_scroll, focused)
+        Frame.scroll_gauge(screen, body, HexView.rows(bytes.size), @detail_scroll, focused) { |pos| @detail_scroll = pos.top }
         return
       end
       if ws && (rl = reveal_lines)
@@ -4324,12 +4334,31 @@ module Gori::Tui
     private def draw_detail_gauge(screen : Screen, body : Rect, total : Int32, cw : Int32,
                                   line_at : Int32 -> String, focused : Bool) : Nil
       unless total <= body.h && detail_wrap?
-        return Frame.scroll_gauge(screen, body, total, @detail_scroll, focused)
+        return Frame.scroll_gauge(screen, body, total, @detail_scroll, focused) do |pos|
+          @detail_scroll, @detail_scroll_sub = if detail_wrap? && cw > 0
+                                                 Wrap.scroll_anchor(pos.top, total, body.h, detail_layout_fn(cw, line_at))
+                                               else
+                                                 {pos.top, 0}
+                                               end
+          @detail_read.scroll_without_selecting { detail_scroll_view(0) }
+        end
       end
       lay = detail_layout_fn(cw, line_at)
       rows = (0...total).sum { |i| lay.call(i).rows }
       top = (0...@detail_scroll).sum { |i| lay.call(i).rows } + @detail_scroll_sub
-      Frame.scroll_gauge(screen, body, rows, top, focused)
+      Frame.scroll_gauge(screen, body, rows, top, focused) do |pos|
+        # Absolute visual offset, even for several motion events per frame.
+        remaining = pos.top
+        total.times do |i|
+          height = lay.call(i).rows
+          if remaining < height
+            @detail_scroll, @detail_scroll_sub = i, remaining
+            break
+          end
+          remaining -= height
+        end
+        @detail_read.scroll_without_selecting { detail_scroll_view(0) }
+      end
     end
 
     # Windowed render of revealed (whitespace-visible) lines — mirrors the normal

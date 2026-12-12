@@ -604,7 +604,10 @@ module Gori::Tui
         draw_result(screen, inner, vis[idx], idx == @sel, inner.y + 1 + i, focused)
       end
       # Gauge over the rows region (below the header), aligned to what @scroll windows.
-      Frame.scroll_gauge(screen, Rect.new(inner.x, inner.y + 1, inner.w, cap), vis.size, @scroll, focused)
+      Frame.scroll_gauge(screen, Rect.new(inner.x, inner.y + 1, inner.w, cap), vis.size, @scroll, focused, native_click: true) do |pos|
+        select_result_row(pos.row)
+        @scroll = pos.top
+      end
     end
 
     # A finished run with no findings: how far it got, and — only when it looked at every name,
@@ -679,7 +682,7 @@ module Gori::Tui
         screen.text(inner.x, y, lbl, Theme.muted, bg)
         screen.text(inner.x + 12, y, val, color, bg, width: inner.w - 12)
       end
-      Frame.scroll_gauge(screen, inner, lines.size, top, focused)
+      Frame.scroll_gauge(screen, inner, lines.size, top, focused) { |pos| @finding.seek_scrollbar(pos.top) }
     end
 
     # ONE field row projected to ONE line of text — the copy payload, 1:1 with the screen rows.

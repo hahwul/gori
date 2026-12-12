@@ -3533,7 +3533,10 @@ module Gori::Tui
       end
       # Gauge rides the rows region (below the header row), so its track lines up with
       # what @scroll actually windows.
-      Frame.scroll_gauge(screen, Rect.new(inner.x, inner.y + 1, inner.w, rows_h), view.size, @scroll, focused)
+      Frame.scroll_gauge(screen, Rect.new(inner.x, inner.y + 1, inner.w, rows_h), view.size, @scroll, focused, native_click: true) do |pos|
+        select_result_row(pos.row)
+        @scroll = pos.top
+      end
     end
 
     # ` · N shapes` while the list is grouped — the one place the cluster count stands.

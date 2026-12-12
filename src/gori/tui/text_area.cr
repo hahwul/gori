@@ -194,6 +194,11 @@ module Gori::Tui
     end
 
     getter edits : Int32
+
+    # READ mode owns a separate selection anchor. Tell it when the scrollbar
+    # displaced the caret without counting the movement as an edit.
+    getter scrollbar_revision : UInt64 = 0_u64
+
     # Characters the last `insert` replaced — see the ivar's note. Owners report a MULTI-char
     # replace ("^Z to undo"); a 1-char one is ordinary typing over a selection and stays quiet.
     getter last_replaced : Int32
@@ -1071,7 +1076,7 @@ module Gori::Tui
     # kept (or planted where the caret stands) and the caret moves to the pointer, so the
     # selection grows to wherever the pointer went — the same anchor rule ⇧arrows use, driven
     # from the mouse instead of the keyboard.
-    def click_to_cursor(rect : Rect, mx : Int32, my : Int32, selecting : Bool = false) : Nil
+    def click_to_cursor(rect : Rect, mx : Int32, my : Int32, selecting : Bool = false, *, gauge : Bool = !selecting) : Nil
       @word_press = nil
       return if rect.empty? || @lines.empty?
       # The scroll gauge rides `rect.right` — render draws it there — so a click on that one
@@ -1083,8 +1088,8 @@ module Gori::Tui
       # indicator rather than a coordinate — see the note on the draw — so this lands close
       # rather than exactly, which is what the thumb was already saying.
       # Not on a DRAG: a selection that has run past the right edge must keep extending.
-      if !selecting && (top = Frame.scroll_gauge_top(rect, @lines.size, mx, my))
-        scroll_view(top - @scroll)
+      if gauge && mx == rect.right && (top = Frame.scroll_gauge_top(rect, @lines.size, mx, my))
+        seek_scrollbar(top)
         return
       end
       row = my - rect.y
@@ -1195,6 +1200,15 @@ module Gori::Tui
       # replace-on-type — would eat everything in between. Dropped only when the drag really
       # happened; scrolling with the caret still on screen leaves the selection alone.
       @sel_anchor = nil if @sel_anchor && {@cy, @cx} != before
+    end
+
+    # The gauge measures logical lines. Jump directly to the anchor, then
+    # let the usual viewport clamp and caret reconciliation handle wrapping.
+    private def seek_scrollbar(top : Int32) : Nil
+      @scroll, @scroll_sub = wrapping? ? Wrap.scroll_anchor(top, @lines.size, @last_h, layout_fn(@last_cw)) : {top, 0}
+      before = {@cy, @cx}
+      scroll_view(0)
+      @scrollbar_revision &+= 1 if before != {@cy, @cx}
     end
 
     # Wheel under soft wrap: `step` is VISUAL rows, so one notch moves one drawn row even
@@ -1708,7 +1722,7 @@ module Gori::Tui
       # which is the one O(document) question this design exists to never ask (see
       # @scroll_sub). The thumb therefore tracks the anchor LINE and can step unevenly on a
       # heavily wrapped buffer; it is a proportion indicator, not a coordinate.
-      Frame.scroll_gauge(screen, rect, @lines.size, @scroll, gauge_focused) if gauge
+      Frame.scroll_gauge(screen, rect, @lines.size, @scroll, gauge_focused) { |pos| seek_scrollbar(pos.top) } if gauge
       # The env-complete dropdown + value peek paint LAST (over the text, anchored at the
       # caret) so they never render when the caret is off-screen.
       render_env_popups(screen, caret_cell, rect, cursor, peek)

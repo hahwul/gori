@@ -51,6 +51,15 @@ module Gori::Tui
       # The host the last transform scoped rules on — see `preview_host`.
       @preview_host = ""
       @filter = RowFilter.new # the RULES list's `/` bar
+      @view.on_scroll = ->(pos : Scrollbars::Position) do
+        @focus = :list
+        if @sub == :rules
+          @sel, @scroll = pos.row, pos.top
+        else
+          @sub_sel, @sub_scroll = pos.row, pos.top
+        end
+        nil
+      end
     end
 
     def tab : Symbol

@@ -772,7 +772,9 @@ describe Gori::Tui::Frame do
     Frame.scroll_gauge(Screen.new(top_b), inner, total: 100, top: 0, focused: true)
     top_b.grid[1][col].should eq('┃')                           # thumb sits at the top
     top_b.grid[8][col].should eq('│')                           # track below it
-    (1..8).count { |y| top_b.grid[y][col] == '┃' }.should eq(1) # a huge body → a 1-row thumb
+    (1..8).count { |y| top_b.grid[y][col] == '┃' }.should eq(2) # keep long lists grabbable
+    top_b.bg_grid[1][col].should eq(Theme.focus_gold)
+    top_b.bg_grid[3][col].should eq(Theme.bg)
 
     bot_b = MemoryBackend.new(30, 12)
     Frame.card(Screen.new(bot_b), box)

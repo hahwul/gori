@@ -367,7 +367,7 @@ module Gori::Tui
       # which pulls the caret into the new window so `ensure_visible` cannot snap it back.
       # Not on a DRAG — a selection extending past the right edge must keep growing.
       if !selecting && (top = Frame.scroll_gauge_top(rect, @size, mx, my))
-        scroll_view(top - @scroll)
+        seek_scrollbar(top)
         return
       end
       # A drag that has left the pane through the TOP scrolls the view up under it, one row per
@@ -536,7 +536,7 @@ module Gori::Tui
       end
       # The gauge stays in LOGICAL lines under wrap — a deliberate approximation, matching
       # `TextArea#render`: it is a proportion indicator, not a coordinate.
-      Frame.scroll_gauge(screen, rect, @size, @scroll, focused, bg: bg)
+      Frame.scroll_gauge(screen, rect, @size, @scroll, focused, bg: bg) { |pos| seek_scrollbar(pos.top) }
     end
 
     # The vertical anchor, clamped to the text: a plain line index without wrap, the
@@ -788,6 +788,14 @@ module Gori::Tui
         @scroll = mli
         @scroll_sub = msub
       end
+    end
+
+    # The gauge measures logical lines. Jump directly to the anchor, then
+    # let the usual viewport clamp and caret reconciliation handle wrapping.
+    def seek_scrollbar(top : Int32) : Nil
+      return if @last_h <= 0 || @size <= @last_h
+      @scroll, @scroll_sub = wrapping? ? Wrap.scroll_anchor(top, @size, @last_h, layout_fn(@last_cw)) : {top, 0}
+      @cursor.scroll_without_selecting { scroll_view(0) }
     end
 
     # Wheel under soft wrap: `step` is VISUAL rows, so one notch moves one drawn row even when

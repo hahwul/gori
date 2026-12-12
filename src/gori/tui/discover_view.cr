@@ -488,7 +488,10 @@ module Gori::Tui
         break if idx >= @runs.size
         draw_run_row(screen, inner, @runs[idx], idx, rows_y + i, focused)
       end
-      Frame.scroll_gauge(screen, Rect.new(inner.x, rows_y, inner.w, rows_cap), @runs.size, @rscroll, focused)
+      Frame.scroll_gauge(screen, Rect.new(inner.x, rows_y, inner.w, rows_cap), @runs.size, @rscroll, focused, native_click: true) do |pos|
+        select_run(pos.row)
+        @rscroll = pos.top
+      end
       return if detail_y < 0
       Frame.inner_divider(screen, inner, detail_y, Theme.bg, Frame.pane_border(focused))
       render_run_detail(screen, inner, detail_y + 1, r)
@@ -639,7 +642,10 @@ module Gori::Tui
       # difference like that INSIDE one view reads as breakage rather than as a gap. Rows
       # start at `inner.y + 1` — `inner.y` is the header — so the gauge measures from there.
       Frame.scroll_gauge(screen, Rect.new(inner.x, inner.y + 1, inner.w, cap),
-        vis.size, @scroll, focused)
+        vis.size, @scroll, focused, native_click: true) do |pos|
+        select_finding(pos.row)
+        @scroll = pos.top
+      end
     end
 
     # The line for a run with no findings at all. "no endpoints found" over a crawl that

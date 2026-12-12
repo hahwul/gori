@@ -354,7 +354,10 @@ module Gori::Tui
         break if ri >= ROWS.size
         render_row(screen, box, ri, top + i, vx)
       end
-      Frame.scroll_gauge(screen, Rect.new(box.x + 1, top, box.w - 2, visible), ROWS.size, @scroll, true, Theme.bg)
+      Frame.scroll_gauge(screen, Rect.new(box.x + 1, top, box.w - 2, visible), ROWS.size, @scroll, true, Theme.bg) do |pos|
+        @sel = ROWS[pos.row][2] == :header ? pos.row + 1 : pos.row
+        @scroll = pos.top
+      end
     end
 
     # A toggle row's current state, by field key — pulled out of `render_row` so that method

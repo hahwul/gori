@@ -190,7 +190,7 @@ module Gori::Tui
           break unless line
           screen.text(box.x + 2, y + i, line, Theme.text, Theme.panel, width: text_w)
         end
-        Frame.scroll_gauge(screen, Rect.new(box.x + 1, y, box.w - 2, @detail_h), detail.size, @scroll, true, Theme.panel)
+        Frame.scroll_gauge(screen, Rect.new(box.x + 1, y, box.w - 2, @detail_h), detail.size, @scroll, true, Theme.panel) { |pos| @scroll = pos.top }
         y += @detail_h
         Frame.tee_divider(screen, box, y)
         y += 1

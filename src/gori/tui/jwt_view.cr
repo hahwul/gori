@@ -67,7 +67,7 @@ module Gori::Tui
       unless dec_c.empty?
         lines = decoded_lines(decoded)
         @dec_lines = lines.size
-        @dec_h, @dec_scroll = draw_text_card(screen, dec_c, "DECODED", lines, @dec_scroll, focused && pane == :decoded)
+        @dec_h, @dec_scroll = draw_text_card(screen, dec_c, "DECODED", lines, @dec_scroll, focused && pane == :decoded) { |top| @dec_scroll = top }
       end
       render_attacks(screen, atk_c, attacks, focused && pane == :attacks, input_jwe) unless atk_c.empty?
     end
@@ -98,7 +98,7 @@ module Gori::Tui
         # title is what the card IS, not what state it is in.
         title = "OUTPUT"
         @out_h, @out_scroll = draw_text_card(screen, out_c, title, out_lines, @out_scroll,
-          focused && pane == :output, fg: output_ok ? Theme.text : Theme.red)
+          focused && pane == :output, fg: output_ok ? Theme.text : Theme.red) { |top| @out_scroll = top }
       end
     end
 
@@ -189,7 +189,10 @@ module Gori::Tui
         end
         screen.text(x, y, a.note, a.verified ? Theme.red : Theme.muted, bg, width: {body.right - x, 0}.max)
       end
-      Frame.scroll_gauge(screen, body, attacks.size, @atk_scroll, focused)
+      Frame.scroll_gauge(screen, body, attacks.size, @atk_scroll, focused, native_click: true) do |pos|
+        select_attack_row(pos.row, attacks.size)
+        @atk_scroll = pos.top
+      end
     end
 
     # ---- attack selection mutators (called by the controller) ----

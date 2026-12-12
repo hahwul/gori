@@ -578,7 +578,10 @@ class Gori::Tui::RepeaterView
       screen.fill(Rect.new(list.x, list.y + k, list.w, 1), bg) if selected
       screen.text(list.x, list.y + k, "#{row.label}  #{row.value}", fg, bg, width: list.w)
     end
-    Frame.scroll_gauge(screen, list, rows.size, @grpc_field_scroll, focused)
+    Frame.scroll_gauge(screen, list, rows.size, @grpc_field_scroll, focused) do |pos|
+      @grpc_field_sel = pos.row
+      @grpc_field_scroll = pos.top
+    end
   end
 
   private def render_grpc_field_status(screen : Screen, inner : Rect, status_h : Int32,

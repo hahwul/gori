@@ -211,63 +211,41 @@ module Gori::Tui
       (right_edge || (rect.right - 2)) - Screen.draw_width(meta) - 2
     end
 
-    # A slim vertical scroll gauge riding the right border of a framed content area.
-    # The thumb's height is proportional to how much of the content is on screen, so a
-    # glance reads as "roughly how big is this", and its position tracks the scroll
-    # offset. Draws on the border column immediately right of `content` (`content.right`),
-    # so pass the FRAMED INTERIOR rect (the `rect.inset(1, 1)` the body renders into) — the
-    # frame's right hairline sits exactly there. No-op unless the content overflows the
-    # viewport, so a fully-visible body keeps its plain hairline. `total` = total rows,
-    # `top` = the first visible row; `focused` brightens the thumb (gold) vs muted at rest.
+    # Solid cell on the existing border. Matching ink and paper keeps the
+    # handle continuous across font line gaps and on ASCII-only consoles.
     def self.scroll_gauge(screen : Screen, content : Rect, total : Int32, top : Int32,
-                          focused : Bool, bg : Color = Theme.bg) : Nil
-      track = content.h # interior rows == the windowed viewport height
-      return if track < 2 || total <= track
-      x = content.right # the frame's right border column, one past the content
-      thumb = (track.to_i64 * track // total).to_i.clamp(1, track - 1)
-      max_top = total - track
-      off = ((track - thumb).to_i64 * top.clamp(0, max_top) // max_top).to_i.clamp(0, track - thumb)
-      thumb_fg = focused ? Theme.focus_gold : Theme.muted
-      track_fg = Theme.blend(Theme.border, bg, 0.5)
-      (0...track).each do |i|
-        on = i >= off && i < off + thumb
-        screen.cell(x, content.y + i, on ? '┃' : '│', on ? thumb_fg : track_fg, bg)
+                          focused : Bool, bg : Color = Theme.bg) : Scrollbars::Track?
+      return nil unless 0 <= content.right < screen.width
+      track = Scrollbars::Track.for(content, total, top) || return nil
+      thumb = focused ? Theme.focus_gold : Theme.muted
+      thumb = Theme.accent if screen.scrollbars.try(&.grabbed?(content))
+      rail = Theme.blend(Theme.muted, bg, 0.65)
+      (content.y...content.bottom).each do |y|
+        if track.thumb?(y)
+          screen.cell(content.right, y, '┃', thumb, thumb)
+        else
+          screen.cell(content.right, y, '│', rail, bg)
+        end
+      end
+      track
+    end
+
+    def self.scroll_gauge(screen : Screen, content : Rect, total : Int32, top : Int32,
+                          focused : Bool, bg : Color = Theme.bg, *, native_click : Bool = false,
+                          &seek : Scrollbars::Position ->) : Nil
+      if track = scroll_gauge(screen, content, total, top, focused, bg)
+        screen.scrollbars.try(&.add(track, native_click, seek))
       end
     end
 
-    # Inverse of `scroll_gauge`: the `top` a click on the gauge column asks for, or nil when
-    # the pointer is not on it — including when no gauge was drawn, since this refuses on the
-    # same `track < 2 || total <= track` test the draw does. A body that fits has no target.
-    #
-    # The clicked cell becomes the MIDDLE of the thumb, which is what a click on a scrollbar
-    # track means everywhere else: the row you point at is the row you want to be looking at,
-    # not the row that ends up at the top of the viewport.
     def self.scroll_gauge_top(content : Rect, total : Int32, mx : Int32, my : Int32) : Int32?
-      track = content.h
-      return nil if track < 2 || total <= track
-      return nil if mx != content.right # the frame's right border column — where the draw puts it
-      i = my - content.y
-      return nil if i < 0 || i >= track
-      thumb = (track.to_i64 * track // total).to_i.clamp(1, track - 1)
-      span = track - thumb
-      return 0 if span <= 0
-      max_top = total - track
-      off = (i - thumb // 2).clamp(0, span)
-      (off.to_i64 * max_top // span).to_i.clamp(0, max_top)
+      track = Scrollbars::Track.for(content, total) || return nil
+      track.click(my).top if track.hit?(mx, my)
     end
 
-    # The ROW a click on the gauge points at, for a list whose scroll is DERIVED from its
-    # selection: those views run an `ensure_visible` on every render, so setting `top`
-    # directly would simply be undone on the next frame. Proportional — the top of the track
-    # is row 0, the bottom is the last row — which is also what an operator dragging a
-    # scrollbar to the end expects to land on.
     def self.scroll_gauge_row(content : Rect, total : Int32, mx : Int32, my : Int32) : Int32?
-      track = content.h
-      return nil if track < 2 || total <= track
-      return nil if mx != content.right
-      i = my - content.y
-      return nil if i < 0 || i >= track
-      (i.to_i64 * (total - 1) // (track - 1)).to_i.clamp(0, total - 1)
+      track = Scrollbars::Track.for(content, total) || return nil
+      track.click(my).row if track.hit?(mx, my)
     end
 
     # A `├───┤` divider across a card's interior at absolute row `y` — the seam

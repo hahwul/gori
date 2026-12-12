@@ -1159,7 +1159,10 @@ module Gori::Tui
       # gauge measured against the full height would report a viewport one row taller than
       # the tree actually gets.
       Frame.scroll_gauge(screen, Rect.new(rect.x, rect.y, rect.w, list_h),
-        rows.size, @scroll, focused)
+        rows.size, @scroll, focused, native_click: true) do |pos|
+        select_index(pos.row)
+        @scroll = pos.top
+      end
       render_tag_prompt(screen, rect) if @tagging
     end
 

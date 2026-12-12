@@ -47,6 +47,14 @@ module Gori::Tui
       @linewise = false
     end
 
+    # A scrollbar can pull the caret into its new viewport. Only drop the
+    # anchor when that actually happens, so a scroll never extends the band.
+    def scroll_without_selecting(&) : Nil
+      before = {@cy, @cx}
+      yield
+      clear_selection if before != {@cy, @cx}
+    end
+
     def reset : Nil
       @cy = 0
       @cx = 0

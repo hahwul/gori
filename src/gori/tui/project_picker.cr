@@ -220,7 +220,8 @@ module Gori::Tui
       # rows stay hidden.
       @preferences = PreferencesView.new(Set{:theme})
       @theme_card = SettingsView.new # the theme picker opened from the modal's Theme row
-      @theme_restore = ""            # active theme name to revert to on esc (live preview)
+      @theme_card.on_theme_scroll = -> { preview_theme }
+      @theme_restore = "" # active theme name to revert to on esc (live preview)
       @running_cache = {} of String => RunningProbe
       @registry_polled_at = nil.as(Time::Instant?)
       @art_frame = 0  # entrance-animation clock for the brand art; advances each frame until ART_ANIM_DONE
@@ -310,6 +311,7 @@ module Gori::Tui
         return nil
       in .deliver?
       end
+      @scrollbars.try(&.cancel) unless ev.is_a?(Termisu::Event::Mouse)
       result = dispatch_event(ev)
       drop_paste_note_on_leave
       result
@@ -1988,7 +1990,10 @@ module Gori::Tui
       ri < filtered_projects.size ? ri + 3 : nil
     end
 
+    @scrollbars : Scrollbars?
+
     private def handle_picker_mouse(ev : Termisu::Event::Mouse) : Project | Symbol?
+      return nil if @scrollbars.try(&.handle_mouse(ev))
       if ev.wheel?
         return nil unless ev.button.wheel_up? || ev.button.wheel_down?
         return picker_wheel(ev.button.wheel_up? ? -3 : 3)
@@ -2300,6 +2305,8 @@ module Gori::Tui
 
     private def render : Nil
       screen = Screen.new(@backend)
+      bars = @scrollbars ||= Scrollbars.new
+      bars.clear
       w, h = screen.width, screen.height
       screen.fill(Rect.new(0, 0, w, h), Theme.bg)
       unless fits?(w, h)
@@ -2320,6 +2327,7 @@ module Gori::Tui
         render_archive_overlay(screen, w, h)
       else
         render_list(screen, cx, cw, w, h)
+        screen.scrollbars = bars
         render_confirmation(screen, Rect.new(0, 0, w, h)) if @mode == :confirm
         @preferences.render(screen, Rect.new(0, 0, w, h)) if @mode == :settings
         @theme_card.render(screen, Rect.new(0, 0, w, h)) if @mode == :theme

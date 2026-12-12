@@ -3388,6 +3388,9 @@ module Gori::Tui
     private def render : Nil
       sync_terminal_title
       screen = Screen.new(@backend)
+      bars = @scrollbars ||= Scrollbars.new
+      bars.clear
+      bars.cancel unless @scroll_layer == scroll_layer
       w, h = screen.width, screen.height
       screen.fill(Rect.new(0, 0, w, h), Theme.bg)
 
@@ -3410,6 +3413,7 @@ module Gori::Tui
       # that frame instead. Decided HERE, between the body and everything that asks
       # `in_bar?` below, so her sprite, the status chip and the notice slot agree.
       screen.watch = @companion.body_spots(layout.body)
+      screen.scrollbars = bars
       render_body(screen, layout.body)
       screen.watch = nil
       @companion.covering = screen.inked?
@@ -3434,6 +3438,7 @@ module Gori::Tui
         render_prompts(screen, layout)
       end
 
+      @scroll_layer = scroll_layer
       # Sync terminal hardware cursor to the focused input caret (if any view
       # called screen.cursor). This is critical for terminal IME preedit
       # positioning (jamo composition UI / candidate popup) in Ghostty, WezTerm,
@@ -3508,6 +3513,7 @@ module Gori::Tui
     SAFE_FRAME_HINT = "any key retries · 1-9 switch tab · ^D quit"
 
     private def render_modal(screen : Screen, body : Rect) : Nil
+      screen.scrollbars.try(&.clear) if modal_overlay?
       # Clear the previous layer even when the modal has become too small to draw its field.
       if @overlay.palette?
         screen.desired_cursor = nil
@@ -3524,14 +3530,17 @@ module Gori::Tui
       unless @overlay.confirm?
         if picker = prompt_picker
           screen.desired_cursor = nil
+          screen.scrollbars.try(&.clear)
           picker.render(screen, layout.body)
         end
         close_space_menu_moved_under
         if @space_menu_open
           screen.desired_cursor = nil
+          screen.scrollbars.try(&.clear)
           @space_menu.render(screen, layout.body)
         end
       end
+      screen.scrollbars.try(&.clear) if @goto_open || @search_open || @rename_open || @tag_edit_open
       render_goto_prompt(screen, layout.status) if @goto_open
       render_search_prompt(screen, layout.status) if @search_open
       render_rename_prompt(screen, layout.status) if @rename_open

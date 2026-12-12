@@ -463,7 +463,7 @@ module Gori::Tui
       # columns from the card, so widen by one to land the gauge on the frame's own hairline
       # the way every other list does — `scroll_gauge` draws at `content.right`.
       Frame.scroll_gauge(screen, Rect.new(content.x, content.y, content.w + 1, content.h),
-        group_height, @scroll, body_focused, Theme.panel)
+        group_height, @scroll, body_focused, Theme.panel) { |pos| seek_group(pos) }
     end
 
     # `dirty` appends a ● so an edited-but-unsaved section is visible while you are still in
@@ -654,6 +654,19 @@ module Gori::Tui
         row += 1
       end
       {row, row}
+    end
+
+    private def seek_group(pos : Scrollbars::Position) : Nil
+      # Headers and spacers have no field. Prefer the next selectable row.
+      (0...group_height).each do |distance|
+        if idx = target_at_row(pos.row + distance) || target_at_row(pos.row - distance)
+          @scroll = pos.top
+          @on_strip = false
+          @focus = idx
+          sync_focus
+          return
+        end
+      end
     end
 
     private def target_at_row(vrow : Int32) : Int32?

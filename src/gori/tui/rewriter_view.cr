@@ -15,6 +15,8 @@ module Gori::Tui
   # Stateless for the list (controller owns selection/scroll); layout helpers keep
   # render and click hit-tests on the same geometry.
   class RewriterView
+    property on_scroll : Proc(Scrollbars::Position, Nil)?
+
     # Minimum heights before the preview pair is shown (narrow terminals keep the list only).
     LIST_MIN_H    = 4
     PREVIEW_MIN_H = 6
@@ -117,7 +119,7 @@ module Gori::Tui
         render_extract_row(screen, inner, rules[idx], bound.includes?(rules[idx].name),
           inner.y + i, idx == sel, body_focused)
       end
-      Frame.scroll_gauge(screen, inner, rules.size, scroll, body_focused)
+      Frame.scroll_gauge(screen, inner, rules.size, scroll, body_focused, native_click: true) { |pos| @on_scroll.try(&.call(pos)) }
     end
 
     # The `bindings` sub-tab: the debugging readout. Name, bound?, descriptor, host scope,
@@ -142,7 +144,7 @@ module Gori::Tui
         break if idx >= rows.size
         render_binding_row(screen, inner, rows[idx], inner.y + i, idx == sel, body_focused, now)
       end
-      Frame.scroll_gauge(screen, inner, rows.size, scroll, body_focused)
+      Frame.scroll_gauge(screen, inner, rows.size, scroll, body_focused, native_click: true) { |pos| @on_scroll.try(&.call(pos)) }
     end
 
     # The same strip Project and Probe draw (`Chrome.render_tab_strip`), so the chips have one
@@ -301,7 +303,7 @@ module Gori::Tui
       end
       # No-ops when everything fits.
       Frame.scroll_gauge(screen, Rect.new(inner.x, list_top, inner.w, list_h),
-        rules.size, scroll, focused)
+        rules.size, scroll, focused, native_click: true) { |pos| @on_scroll.try(&.call(pos)) }
     end
 
     private def render_row(screen : Screen, rect : Rect, rule : Store::MatchRule, py : Int32,

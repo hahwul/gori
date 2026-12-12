@@ -337,7 +337,7 @@ module Gori::Tui
         break if li >= @rows.size
         HelpView.draw_row(screen, list, list.y + i, @rows[li], @key_w)
       end
-      Frame.scroll_gauge(screen, list, @rows.size, @scroll, true, Theme.panel)
+      Frame.scroll_gauge(screen, list, @rows.size, @scroll, true, Theme.panel) { |pos| @scroll = pos.top }
     end
 
     # Row count on the border, so a filter that narrows 300 rows to 4 says so without the

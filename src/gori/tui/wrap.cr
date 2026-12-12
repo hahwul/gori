@@ -301,6 +301,12 @@ module Gori::Tui
       step_back(last, layout_at.call(last).rows - 1, {h - 1, 0}.max, layout_at)
     end
 
+    # The track uses logical lines. At its bottom, include the last
+    # continuation row even when the final line alone fills several pages.
+    def self.scroll_anchor(top : Int32, size : Int32, h : Int32, layout_at : Int32 -> Layout) : {Int32, Int32}
+      top >= size - h ? max_anchor(size, h, layout_at) : {top, 0}
+    end
+
     # The anchor that keeps the caret's visual row (cy, csub) inside an `h`-row viewport,
     # given the current anchor. Above the window the anchor simply becomes the caret's own
     # row. Below it, the forward walk counts rows and bails the moment it has seen a

@@ -250,7 +250,7 @@ module Gori::Tui
         break if li >= rows.size
         Highlight.draw(screen, body.x, body.y + i, rows[li], Theme.panel, body.w)
       end
-      Frame.scroll_gauge(screen, body, rows.size, @scroll, true, Theme.panel)
+      Frame.scroll_gauge(screen, body, rows.size, @scroll, true, Theme.panel) { |pos| @scroll = pos.top }
     end
 
     # `hist #12 · frozen 09-11 14:02:33 · 200 · HTTP/1.1 · 4ms · 34KB` for a copy, and

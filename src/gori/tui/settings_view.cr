@@ -1265,6 +1265,8 @@ module Gori::Tui
     # The THEME section: a vertical, scrollable list of theme names (built-ins + user
     # themes), each with a swatch previewing its own palette. The selected row is
     # kept on screen by following it within the viewport.
+    property on_theme_scroll : Proc(Nil)?
+
     private def render_theme_list(screen : Screen, box : Rect) : Nil
       names = Theme.available
       return if names.empty?
@@ -1286,7 +1288,11 @@ module Gori::Tui
       # gori, said only "there is more" rather than how much, and cost a column the swatch
       # now gets back.
       Frame.scroll_gauge(screen, Rect.new(box.x + 1, list_top, box.w - 2, vp),
-        names.size, @theme_scroll, true, Theme.panel)
+        names.size, @theme_scroll, true, Theme.panel) do |pos|
+        @theme_scroll = pos.top
+        set_field(pos.row)
+        @on_theme_scroll.try(&.call)
+      end
     end
 
     # The two-row footer block: the note (save status / focused field's hint) on its OWN
@@ -1340,6 +1346,7 @@ module Gori::Tui
 
     def initialize(section : Symbol = :theme)
       @view = SettingsView.new
+      @view.on_theme_scroll = -> { preview }
       @view.reload(section)
     end
 

@@ -117,7 +117,7 @@ module Gori::Tui
     # Returns {body_height, clamped_scroll} so the caller can persist the clamped scroll
     # (the mutators only floor at 0; the true upper bound is known here, at render).
     private def draw_text_card(screen : Screen, card : Rect, title : String, lines : Array(String),
-                               scroll : Int32, focused : Bool, fg : Color = Theme.text) : {Int32, Int32}
+                               scroll : Int32, focused : Bool, fg : Color = Theme.text, &seek : Int32 ->) : {Int32, Int32}
       Frame.card(screen, card, title, bg: Theme.bg, border: Frame.pane_border(focused))
       body = card.inset(1, 1)
       return {0, scroll} if body.h <= 0
@@ -129,7 +129,7 @@ module Gori::Tui
         lfg = line.starts_with?("//") ? (line.includes?("WARNING") ? Theme.red : Theme.muted) : fg
         screen.text(body.x, body.y + i, line, lfg, Theme.bg, width: body.w)
       end
-      Frame.scroll_gauge(screen, body, lines.size, top, focused)
+      Frame.scroll_gauge(screen, body, lines.size, top, focused) { |pos| seek.call(pos.top) }
       {body.h, top}
     end
 

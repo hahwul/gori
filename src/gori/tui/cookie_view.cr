@@ -67,7 +67,7 @@ module Gori::Tui
       unless dec_c.empty?
         lines = decoded_lines(decoded)
         @dec_lines = lines.size
-        @dec_h, @dec_scroll = draw_text_card(screen, dec_c, "DECODED", lines, @dec_scroll, focused && pane == :decoded)
+        @dec_h, @dec_scroll = draw_text_card(screen, dec_c, "DECODED", lines, @dec_scroll, focused && pane == :decoded) { |top| @dec_scroll = top }
       end
       render_opts(screen, opts_c, format, resolved_format, algorithm, salt, salt_cx, salt_pre, salt_preset, focused && pane == :opts) unless opts_c.empty?
       render_secret(screen, sec_c, secret, secret_cx, secret_pre, verify_state, crack_note, focused && pane == :secret) unless sec_c.empty?
@@ -93,7 +93,7 @@ module Gori::Tui
         out_lines = output_ok ? output.split('\n') : ["✗ #{output}"]
         @out_lines = out_lines.size
         @out_h, @out_scroll = draw_text_card(screen, out_c, "OUTPUT", out_lines, @out_scroll,
-          focused && pane == :output, fg: output_ok ? Theme.text : Theme.red)
+          focused && pane == :output, fg: output_ok ? Theme.text : Theme.red) { |top| @out_scroll = top }
       end
     end
 

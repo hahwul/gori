@@ -144,7 +144,10 @@ module Gori::Tui
         break unless meta = @rows[idx]?
         render_row(screen, rect, top + offset, meta, idx == @selected, focused)
       end
-      Frame.scroll_gauge(screen, Rect.new(rect.x, top, rect.w, list_h), @rows.size, @scroll, focused)
+      Frame.scroll_gauge(screen, Rect.new(rect.x, top, rect.w, list_h), @rows.size, @scroll, focused) do |pos|
+        self.select(pos.row)
+        @scroll = pos.top
+      end
     end
 
     def row_at(rect : Rect, mx : Int32, my : Int32) : Int32?
