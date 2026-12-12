@@ -13,15 +13,16 @@ module Gori
 
       @[Tool("list_notes", feature: "notes")]
       private def list_notes(h) : Result
+        pg = page_args(h, NOTES_LIMIT)
         doc = Notes.load(store)
         cur_id = doc.notes[doc.cur]?.try(&.id)
-        pg = page_args(h, NOTES_LIMIT)
         page = doc.notes[pg.offset, pg.limit]? || [] of Notes::NoteEntry
         parts = fit_rows(page) do |rj, entry, _|
           {
             id:         entry.id,
             title:      note_title(entry),
             line_count: Notes.line_count(entry.text),
+            text_bytes: entry.text.scrub.bytesize,
             current:    cur_id == entry.id,
           }.to_json(rj)
         end
@@ -45,26 +46,37 @@ module Gori
       @[Tool("get_note", feature: "notes")]
       private def get_note(h) : Result
         id = required_id(h, "id")
+        preview = optional_int_arg(h, "preview_bytes")
+        if preview && preview < 1
+          return err("'preview_bytes' must be positive", "INVALID_ARGUMENT", field: "preview_bytes")
+        end
         doc = Notes.load(store)
         entry = doc.notes.find { |n| n.id == id }
         return not_found("no note with id #{id}") unless entry
         idx = doc.notes.index(entry).not_nil!
+        # Count the UTF-8 text the caller receives, including replacements for
+        # invalid bytes imported from files. Only narrow a budget that fits.
+        text = entry.text.scrub
+        total = text.bytesize
+        if preview && preview < total
+          text = text.byte_slice(0, Serialize.utf8_whole_prefix(text.to_slice[0, preview.to_i]))
+        end
         Result.new(JSON.build do |j|
           j.object do
             j.field "id", entry.id
-            # A note body does NOT always originate inside gori: `gori run notes create` takes
-            # it from --text, positional args, or STDIN — and its own banner suggests
-            # `some-tool | gori run notes create`, so piping a gzip/binary response body (or a
-            # file the external $EDITOR wrote) stores raw non-UTF-8 bytes, which the settings KV
-            # round-trips verbatim. Unscrubbed, that byte reached JSON::Builder and broke this
-            # tool's whole JSON-RPC line. See `Serialize.text`'s contract; `scrub` (not
-            # `one_line`) because a note is multi-line BY DESIGN, the same split
-            # `Serialize.issue` makes for an issue's free-text `notes`.
-            j.field "text", entry.text.scrub
+            j.field "text", text
+            j.field "text_bytes", total
+            j.field "truncated", text.bytesize < total
             j.field "title", note_title(entry)
             j.field "current", doc.cur == idx
           end
         end)
+      end
+
+      private def note_text(h) : String?
+        str(h, "text")
+      rescue ex : Gori::Error
+        raise ArgError.new(ex.to_s, "text")
       end
 
       # `Notes.create`, not load → serialize → `set_setting`: the note set is ONE settings row
@@ -78,7 +90,7 @@ module Gori
       private def create_note(h) : Result
         # Refused, as `gori run notes create` refuses "no note text": a blank note is a row the
         # caller has to find and delete, and usually a misspelt argument.
-        text = str(h, "text")
+        text = note_text(h)
         return err("missing required 'text'", "INVALID_ARGUMENT", field: "text") unless text
         return err("'text' is empty — a note needs a body", "INVALID_ARGUMENT", field: "text") if text.empty?
         new_id = Notes.create(store, text)
@@ -90,10 +102,10 @@ module Gori
       @[Tool("update_note", gated: true, agent_action: true, permission: "write", open_world: false, feature: "notes")]
       private def update_note(h) : Result
         id = required_id(h, "id")
-        text = str(h, "text")
-        return with_event(Result.new("missing 'text' parameter", is_error: true), "note #{id}") unless text
+        text = note_text(h)
+        return with_event(err("missing required 'text'", "INVALID_ARGUMENT", field: "text"), "note #{id}") unless text
         # As create_note and `gori run notes update` refuse it; delete_note removes a note.
-        return with_event(err("'text' is empty — a note needs a body (delete_note removes one)", "INVALID_ARGUMENT", field: "text"), "note #{id}") if text.empty?
+        return with_event(err("'text' is empty — provide at least one character. The note is unchanged.", "INVALID_ARGUMENT", field: "text"), "note #{id}") if text.empty?
 
         # The id is looked up INSIDE the write transaction — see `create_note`. That is also
         # what makes `Missing` trustworthy: it is "not in the set this write is amending",
@@ -164,31 +176,63 @@ module Gori
           ch == '\u{0085}' || ch == '\u{2028}' || ch == '\u{2029}'
       end
 
-      # The tools/list schemas for the note tools, kept beside the handlers that
-      # implement them. `Tools#list` composes every one of these; the action gate is applied
-      # here rather than around one long block, so a new write tool cannot be added on the
-      # wrong side of it by landing in the wrong place in a 1,300-line method.
+      private NOTE_FIELDS = {
+        id:         {type: "integer"},
+        title:      {type: "string"},
+        text_bytes: {type: "integer"},
+        current:    {type: "boolean"},
+      }
+      private NOTE_OUTPUT = {
+        type:       "object",
+        properties: NOTE_FIELDS.merge({text: {type: "string"}, truncated: {type: "boolean"}}),
+        required:   %w[id title text_bytes current text truncated],
+      }
+      private NOTES_OUTPUT = {
+        type:       "object",
+        properties: {
+          current_id: {type: %w[integer null]},
+          notes:      {type: "array", items: {
+            type:       "object",
+            properties: NOTE_FIELDS.merge({line_count: {type: "integer"}}),
+            required:   %w[id title text_bytes current line_count],
+          }},
+          returned:           {type: "integer"},
+          offset:             {type: "integer"},
+          limit:              {type: "integer"},
+          total:              {type: "integer"},
+          has_more:           {type: "boolean"},
+          next_offset:        {type: %w[integer null]},
+          cut_by:             {type: "string"},
+          requested_limit:    {type: "integer"},
+          requested_offset:   {type: "integer"},
+          pagination_warning: {type: "string"},
+        },
+        required: %w[current_id notes returned offset limit total has_more next_offset],
+      }
+
       private def list_notes_tools(j : JSON::Builder) : Nil
         tool j, "list_notes",
-          "List project notes (title cut to #{NOTE_TITLE_MAX} chars, line count, ...). `current_id` is " \
-          "the open note (null if none); each row's `current` says the same." do |s|
+          "List notes with title (up to #{NOTE_TITLE_MAX} chars), line count and full UTF-8 text_bytes. " \
+          "`current_id` is the open note (null if none).", output_schema: NOTES_OUTPUT do |s|
           s.field "limit", limitprop("max rows", NOTES_LIMIT)
           s.field "offset", intprop("start row (default 0)")
         end
 
-        tool j, "get_note", "Full text and metadata of a note." do |s|
+        tool j, "get_note", "Read a note. text_bytes is the full size. If truncated, read the full text before replacing it.", output_schema: NOTE_OUTPUT do |s|
           s.field "id", intprop("note id"), required: true
+          s.field "preview_bytes", JSON.parse(%({"type":"integer","minimum":1,"description":"Limit text to this many UTF-8 bytes, rounded down to a whole character. Omit for full text."}))
         end
 
         return unless @allow_actions
 
+        body = JSON.parse(%({"type":"string","minLength":1,"description":"Full note text"}))
         tool j, "create_note", "Create a note." do |s|
-          s.field "text", strprop("the note's text"), required: true
+          s.field "text", body, required: true
         end
 
         tool j, "update_note", "Replace a note's text." do |s|
           s.field "id", intprop("note id"), required: true
-          s.field "text", strprop("new text"), required: true
+          s.field "text", body, required: true
         end
 
         tool j, "delete_note", "Delete a note." do |s|

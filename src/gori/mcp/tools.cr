@@ -1599,7 +1599,8 @@ module Gori
         declared = declared_args[name]? || return nil
         fields = declared.reject { |k| selectors.includes?(k) || aliases.try(&.has_key?(k)) }
         # "the fields it takes", not "at least one of": update_host_override needs host AND ip.
-        err("nothing to change — this call sets no field; the fields it takes: #{fields.join(", ")}", "INVALID_ARGUMENT")
+        err("nothing to change — this call sets no field; the fields it takes: #{fields.join(", ")}",
+          "INVALID_ARGUMENT", field: fields.size == 1 ? fields.first : nil)
       end
 
       # Fold each alias the call used into its real name, or the refusal for a call that spelled
@@ -3102,7 +3103,7 @@ module Gori
       private def optional_int_arg(h, key : String) : Int64?
         value = int(h, key)
         if present?(h, key) && value.nil?
-          raise Gori::Error.new("invalid '#{key}' (expected an integer)")
+          raise ArgError.new("invalid '#{key}' (expected an integer)", key)
         end
         value
       end
@@ -3350,9 +3351,8 @@ module Gori
 
       # --- tools/list schema builders -----------------------------------------
 
-      # Emits one {name, description, inputSchema} object. The block declares
-      # properties on a builder; `required` names are tracked and emitted.
-      private def tool(j : JSON::Builder, name : String, description : String, & : SchemaBuilder ->) : Nil
+      # The block declares inputs. An optional output schema describes successful structuredContent.
+      private def tool(j : JSON::Builder, name : String, description : String, *, output_schema = nil, & : SchemaBuilder ->) : Nil
         # The ONE place every schema is emitted, which is why `--tools` filters here rather
         # than in the 30 `list_*_tools` methods: a tool added tomorrow is covered by
         # construction. `declared_args` is harvested from this same output, so a filtered-out
@@ -3440,6 +3440,7 @@ module Gori
               end
             end
           end
+          j.field "outputSchema", output_schema if output_schema
         end
       end
 

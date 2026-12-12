@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- MCP `list_notes` reports each note's UTF-8 size. Use `get_note` with `preview_bytes` to read a prefix. Both tools publish output schemas (#2176)
+- MCP note writes declare that text must be nonempty. Note and pagination errors identify the field to fix. Startup guidance names `decode` correctly (#2176)
 - TUI scrollbars have a solid, draggable thumb. Click the track or the cell just inside it to jump through lists, text panes and popups (#2171)
 - MCP project-only guidance warns when the selection can change and when `create_project` can write under `--read-only`. Project creation identifies malformed descriptions correctly and rejects blank tag replacements so only an explicit empty list clears existing tags (#2174)
 - MCP `list_projects` errors identify which search or pagination field was invalid (#2174)

@@ -44,6 +44,15 @@ private def named_in(text : String) : Set(String)
 end
 
 describe "MCP instructions truthfulness" do
+  it "uses the advertised name for the local decode tool" do
+    with_store do |store|
+      text, names = instructions_under(store, "@recon")
+      names.should contain("decode")
+      text.should contain("`decode`")
+      text.should_not contain("`decoder`")
+    end
+  end
+
   it "keeps local workspace paths out of both startup replies but preserves explicit project_info" do
     with_store do |store|
       root = "/private/home/Example Person/Project Files"
