@@ -29,20 +29,56 @@ module Gori
         Notes.expected(doc || Notes.load(store), note_project_id, token)
       end
 
+      private NOTE_COLUMNS = %w[id title title_truncated line_count text_bytes current]
+
+      private def note_columns(h) : Array(String)
+        return NOTE_COLUMNS unless value = h["fields"]?
+        columns = value.as_a?.try(&.compact_map(&.as_s?))
+        if columns && !columns.empty? && columns.size == value.as_a.size &&
+           columns.size == columns.uniq.size && columns.all? { |key| NOTE_COLUMNS.includes?(key) }
+          return columns
+        end
+        raise ArgError.new("choose one or more distinct fields from #{NOTE_COLUMNS.join(", ")}", "fields")
+      end
+
+      private def note_query(h) : String?
+        return unless value = h["query"]?
+        query = value.as_s?
+        raise ArgError.new("expected a non-blank search string", "query") unless query && !query.blank?
+        query
+      end
+
+      private NOTE_SORTS = %w[stored text_bytes_desc text_bytes_asc]
+
+      private def sort_notes(entries : Array(Notes::NoteEntry), h) : Array(Notes::NoteEntry)
+        return entries unless value = h["sort"]?
+        order = value.as_s?
+        unless order && NOTE_SORTS.includes?(order)
+          raise ArgError.new("expected sort to be one of #{NOTE_SORTS.join(", ")}", "sort")
+        end
+        return entries if order == "stored"
+        direction = order == "text_bytes_desc" ? -1 : 1
+        # Sort a copy so the revision and open note still describe the stored document.
+        entries.sort_by { |entry| {direction * entry.text.scrub.bytesize, entry.id} }
+      end
+
       @[Tool("list_notes", feature: "notes")]
       private def list_notes(h) : Result
         pg = page_args(h, NOTES_LIMIT)
+        columns = note_columns(h)
+        query = note_query(h)
         doc = Notes.load(store)
         cur_id = doc.notes[doc.cur]?.try(&.id)
-        page = doc.notes[pg.offset, pg.limit]? || [] of Notes::NoteEntry
+        matches = query ? doc.notes.select(&.text.scrub.includes?(query)) : doc.notes
+        page = sort_notes(matches, h)[pg.offset, pg.limit]? || [] of Notes::NoteEntry
         parts = fit_rows(page) do |rj, entry, _|
-          {
-            id:         entry.id,
-            title:      note_title(entry),
-            line_count: Notes.line_count(entry.text),
-            text_bytes: entry.text.scrub.bytesize,
-            current:    cur_id == entry.id,
-          }.to_json(rj)
+          rj.object do
+            rj.field "id", entry.id
+            emit_note_title(rj, entry, columns.includes?("title"), columns.includes?("title_truncated"))
+            rj.field "line_count", Notes.line_count(entry.text) if columns.includes?("line_count")
+            rj.field "text_bytes", entry.text.scrub.bytesize if columns.includes?("text_bytes")
+            rj.field "current", cur_id == entry.id if columns.includes?("current")
+          end
         end
         Result.new(JSON.build do |j|
           j.object do
@@ -57,7 +93,7 @@ module Gori
             j.field "revision", Notes.revision(doc, note_project_id)
             j.field "current_id", cur_id
             j.field("notes") { raw_rows(j, parts) }
-            emit_page(j, pg, parts.size, doc.notes.size, cut: parts.size < page.size)
+            emit_page(j, pg, parts.size, matches.size, cut: parts.size < page.size)
           end
         end)
       end
@@ -65,14 +101,16 @@ module Gori
       @[Tool("get_note", feature: "notes")]
       private def get_note(h) : Result
         id = required_id(h, "id")
+        include_title = h.fetch("include_title", JSON::Any.new(true)).as_bool?
+        raise ArgError.new("expected true or false", "include_title") if include_title.nil?
         preview = optional_int_arg(h, "preview_bytes")
         if preview && preview < 1
           return err("'preview_bytes' must be positive", "INVALID_ARGUMENT", field: "preview_bytes")
         end
         doc = Notes.load(store)
-        entry = doc.notes.find { |n| n.id == id }
-        return not_found("no note with id #{id}") unless entry
-        idx = doc.notes.index(entry).not_nil!
+        idx = doc.notes.index { |n| n.id == id }
+        return not_found("no note with id #{id}") unless idx
+        entry = doc.notes[idx]
         # Count the UTF-8 text the caller receives, including replacements for
         # invalid bytes imported from files. Only narrow a budget that fits.
         text = entry.text.scrub
@@ -87,7 +125,7 @@ module Gori
             j.field "text", text
             j.field "text_bytes", total
             j.field "truncated", text.bytesize < total
-            j.field "title", note_title(entry)
+            emit_note_title(j, entry, true, true) if include_title
             j.field "current", doc.cur == idx
           end
         end)
@@ -171,8 +209,11 @@ module Gori
       # marker dropped), so it is a single-line field here exactly as an issue's `title` is —
       # and a lone CR or a stray C0 inside that line would otherwise ride out into a field a
       # client renders inline.
-      private def note_title(entry : Notes::NoteEntry) : String
-        Issues::Export.one_line(Notes.title(entry.text) || "")[0, NOTE_TITLE_MAX].presence || "Untitled"
+      private def emit_note_title(j : JSON::Builder, entry : Notes::NoteEntry, title : Bool, flag : Bool) : Nil
+        return unless title || flag
+        line = Issues::Export.one_line(Notes.title(entry.text) || "")
+        j.field "title", (line[0, NOTE_TITLE_MAX].presence || "Untitled") if title
+        j.field "title_truncated", line.size > NOTE_TITLE_MAX if flag
       end
 
       # The first line only. A note body can be a pasted response, and the feed is not
@@ -205,15 +246,16 @@ module Gori
       end
 
       private NOTE_FIELDS = {
-        id:         {type: "integer"},
-        title:      {type: "string"},
-        text_bytes: {type: "integer"},
-        current:    {type: "boolean"},
+        id:              {type: "integer"},
+        title:           {type: "string"},
+        title_truncated: {type: "boolean"},
+        text_bytes:      {type: "integer"},
+        current:         {type: "boolean"},
       }
       private NOTE_OUTPUT = {
         type:       "object",
         properties: NOTE_FIELDS.merge({revision: {type: "string"}, text: {type: "string"}, truncated: {type: "boolean"}}),
-        required:   %w[revision id title text_bytes current text truncated],
+        required:   %w[revision id text_bytes current text truncated],
       }
       private NOTES_OUTPUT = {
         type:       "object",
@@ -223,7 +265,7 @@ module Gori
           notes:      {type: "array", items: {
             type:       "object",
             properties: NOTE_FIELDS.merge({line_count: {type: "integer"}}),
-            required:   %w[id title text_bytes current line_count],
+            required:   %w[id],
           }},
           returned:           {type: "integer"},
           offset:             {type: "integer"},
@@ -241,14 +283,18 @@ module Gori
 
       private def list_notes_tools(j : JSON::Builder) : Nil
         tool j, "list_notes",
-          "List notes with title (up to #{NOTE_TITLE_MAX} chars), line count and full UTF-8 text_bytes. " \
-          "`current_id` is the open note (null if none).", output_schema: NOTES_OUTPUT do |s|
+          "List or search notes. Use fields=[\"text_bytes\"] to compare full UTF-8 sizes without titles. " \
+          "Titles clip at #{NOTE_TITLE_MAX} characters. current_id is the open note even outside the results.", output_schema: NOTES_OUTPUT do |s|
+          s.field "sort", enumprop("Default stored order. Sort matches by UTF-8 bytes before paging (ties by ID). Use text_bytes_desc with limit=1 for the longest note.", NOTE_SORTS)
+          s.field "query", JSON.parse(%({"type":"string","minLength":1,"description":"Case-sensitive literal in full note text including headings. Non-blank. Filters before pagination and total."}))
+          s.field "fields", JSON.parse(%({"type":"array","items":{"type":"string","enum":#{NOTE_COLUMNS.to_json}},"minItems":1,"uniqueItems":true,"description":"Only these row fields plus id. Omit for all."}))
           s.field "limit", limitprop("max rows", NOTES_LIMIT)
           s.field "offset", intprop("start row (default 0)")
         end
 
         tool j, "get_note", "Read a note. text_bytes is the full size. If truncated, read the full text before replacing it.", output_schema: NOTE_OUTPUT do |s|
           s.field "id", intprop("note id"), required: true
+          s.field "include_title", boolprop("Set false to omit title and title_truncated, especially for small previews. Default true.")
           s.field "preview_bytes", JSON.parse(%({"type":"integer","minimum":1,"description":"Limit text to this many UTF-8 bytes, rounded down to a whole character. Omit for full text."}))
         end
 

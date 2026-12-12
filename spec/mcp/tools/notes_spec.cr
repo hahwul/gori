@@ -56,7 +56,10 @@ describe "MCP note contracts" do
       page = catalogue["list_notes"]["outputSchema"]
       page.dig("properties", "current_id", "type").as_a.should contain("null")
       page.dig("properties", "next_offset", "type").as_a.should contain("null")
-      page.dig("properties", "notes", "items", "required").as_a.should contain("text_bytes")
+      row = page.dig("properties", "notes", "items")
+      row["required"].as_a.map(&.as_s).should eq(["id"])
+      row.dig("properties", "text_bytes", "type").should eq("integer")
+      row.dig("properties", "title_truncated", "type").should eq("boolean")
       body = catalogue["get_note"]["outputSchema"]
       body["required"].as_a.should contain("truncated")
       body["required"].as_a.should contain("text_bytes")
@@ -164,6 +167,85 @@ describe "MCP note revisions" do
       ro.serves?("append_note").should be_false
       ro.call("append_note", JSON.parse(%({"id":1,"text":"x"}))).error_code.should eq("TOOL_DISABLED")
       Gori::Notes.load(store).texts.should eq(["original"])
+    end
+  end
+end
+
+describe "MCP note search and compact reads" do
+  it "searches literal full text before paging and keeps the open id and whole-set revision" do
+    with_store do |store|
+      seed_note_texts(store, ["open", "# 반품.*", "반품만", "Other\n반품.* 확인", "Abc"])
+      tools = tools_for(store, allow_actions: false)
+      before = mcp_ok_json(tools, "list_notes", "{}")
+      first = mcp_ok_json(tools, "list_notes", %({"query":"반품.*","limit":1,"fields":["text_bytes"]}))
+      first["total"].should eq(2)
+      first["current_id"].should eq(1)
+      first["revision"].should eq(before["revision"])
+      first["notes"].should eq(JSON.parse([{id: 2, text_bytes: "# 반품.*".bytesize}].to_json))
+      first["next_offset"].should eq(1)
+      last = mcp_ok_json(tools, "list_notes", %({"query":"반품.*","offset":1,"fields":["id","title"]}))
+      last["notes"].should eq(JSON.parse(%([{"id":4,"title":"Other"}])))
+      last["has_more"].as_bool.should be_false
+      empty = mcp_ok_json(tools, "list_notes", %({"query":"abc"}))
+      empty["total"].should eq(0)
+      empty["notes"].as_a.should be_empty
+      empty["current_id"].should eq(1)
+    end
+  end
+
+  it "distinguishes clipped titles from body previews and can omit both title fields" do
+    with_store do |store|
+      seed_note_texts(store, ["가" * 200, "나" * 201])
+      tools = tools_for(store, allow_actions: false)
+      rows = mcp_ok_json(tools, "list_notes", "{}")["notes"]
+      rows[0]["title_truncated"].as_bool.should be_false
+      rows[1]["title_truncated"].as_bool.should be_true
+      full = mcp_ok_json(tools, "get_note", %({"id":2}))
+      full["title"].should eq("나" * 200)
+      full["title_truncated"].as_bool.should be_true
+      full["truncated"].as_bool.should be_false
+      preview = mcp_ok_json(tools, "get_note", %({"id":2,"preview_bytes":1,"include_title":false}))
+      preview["text"].should eq("")
+      preview["text_bytes"].should eq(603)
+      preview["truncated"].as_bool.should be_true
+      preview["title"]?.should be_nil
+      preview["title_truncated"]?.should be_nil
+    end
+  end
+
+  it "orders matching notes by UTF-8 bytes before paging with stable ties and an unchanged revision" do
+    with_store do |store|
+      seed_note_texts(store, ["#abc", "longest overall", "#가나", "#123456"])
+      tools = tools_for(store, allow_actions: false)
+      base = mcp_ok_json(tools, "list_notes", "{}")
+      args = %({"query":"#","fields":["text_bytes"],"sort":"text_bytes_desc","limit":1})
+      first = mcp_ok_json(tools, "list_notes", args)
+      first["notes"].should eq(JSON.parse(%([{"id":3,"text_bytes":7}])))
+      first["current_id"].should eq(1)
+      first["revision"].should eq(base["revision"])
+      second = mcp_ok_json(tools, "list_notes", %({"query":"#","sort":"text_bytes_desc","offset":1}))
+      second["notes"].as_a.map(&.["id"].as_i).should eq([4, 1])
+      asc = mcp_ok_json(tools, "list_notes", %({"sort":"text_bytes_asc"}))
+      asc["notes"].as_a.map(&.["id"].as_i).should eq([1, 3, 4, 2])
+      mcp_ok_json(tools, "list_notes", %({"sort":"stored"})).should eq(base)
+    end
+  end
+
+  it "names the invalid option instead of silently broadening a read" do
+    with_store do |store|
+      tools = tools_for(store, allow_actions: false)
+      {"fields"        => ["null", "1", "[]", %(["text"]), %(["id",null]), %(["id","id"])],
+       "sort"          => ["null", "false", %("unknown")],
+       "query"         => ["null", "true", %("  "), "[]"],
+       "include_title" => ["null", "0", %("false")]}.each do |key, values|
+        values.each do |bad|
+          name = key == "include_title" ? "get_note" : "list_notes"
+          args = {key => JSON.parse(bad)}
+          args["id"] = JSON::Any.new(1_i64) if name == "get_note"
+          res = tools.call(name, JSON::Any.new(args))
+          {res.error_code, res.field}.should eq({"INVALID_ARGUMENT", key})
+        end
+      end
     end
   end
 end
