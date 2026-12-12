@@ -731,6 +731,11 @@ module Gori::Tui
       @host.status(@history.follow? ? "following newest" : "follow off")
     end
 
+    def back_to_live : Nil
+      @history.back_to_live
+      @host.status("following newest")
+    end
+
     def selected_flow_id : Int64?
       @history.selected_id
     end

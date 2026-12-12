@@ -1496,6 +1496,13 @@ module Gori::Tui
       @selected = follow_index if @follow && !@rows.empty?
     end
 
+    # Select the newest flow and turn Follow on; idempotent, unlike toggle_follow.
+    def back_to_live : Nil
+      @follow = true
+      @preview_focus = :list # a focused preview pane holds the cursor, which stops following
+      @selected = follow_index if !@rows.empty?
+    end
+
     # The flow id currently open in the detail overlay (nil when the list is showing).
     def detail_flow_id : Int64?
       @detail.try(&.row.id)

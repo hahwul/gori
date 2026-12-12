@@ -8,6 +8,7 @@ abstract class Gori::Verb::ExecContext
   # `⇧N`/`⇧P` inside the drill-in — open the next/previous flow without returning to the list.
   abstract def detail_step_item(delta : Int32) : Nil
   abstract def toggle_follow : Nil
+  abstract def back_to_live : Nil
   abstract def selected_flow_id : Int64?
 
   # --- multi-select marks (#442) ---

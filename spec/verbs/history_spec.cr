@@ -69,12 +69,18 @@ describe "Gori::Verbs.register_history" do
 
       {"history.query"         => :history_query,
        "history.toggle-follow" => :toggle_follow,
+       "history.back-to-live"  => :back_to_live,
        "history.clear"         => :history_clear,
       }.each do |id, intent|
         r[id].available?(empty).should be_true
         r[id].available?(elsewhere).should be_false
         verb_intents(r, id).should eq([intent])
       end
+    end
+
+    it "registers Back to live on ⇧B, with a space-menu row" do
+      r["history.back-to-live"].chords.should eq([typed_chord("b", shift: true)])
+      r["history.back-to-live"].menu_key.should eq('B')
     end
 
     # Multi-select (#442). The batch verbs read ctx.selected_flow_ids — "the marks if any,

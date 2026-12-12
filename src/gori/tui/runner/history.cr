@@ -41,6 +41,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   end
 
   forward toggle_follow : Nil,
+    back_to_live : Nil,
     selected_flow_id : Int64?,
     to: history_controller
 
