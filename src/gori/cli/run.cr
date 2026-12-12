@@ -167,7 +167,26 @@ module Gori
         route_logs_to_stderr
         self.json_stdout = json_requested?(args)
         args = hoist_target_flags(args)
+        args = local_help_args(args)
         dispatch_subcommand(args)
+      end
+
+      # Only rewrite exact help paths. Passing arbitrary words on to a write
+      # command could consume --help as a value or positional note text.
+      private def self.local_help_args(args : Array(String)) : Array(String)
+        if args[0]? == "--json" && args[1]? == "notes"
+          usage_abort("gori run notes: put --json after the command, e.g. gori run notes list --json")
+        end
+        return args unless args[0]? == "help"
+        case args[1]?
+        when "notes"
+          return ["notes", "--help"] if args.size == 2
+          return ["notes", args[2], "--help"] if args.size == 3 && args[2].in?("list", "create", "update", "append", "delete")
+        when "project"
+          return ["project", "--help"] if args.size == 2
+          return ["project", args[2], "--help"] if args.size == 3 && args[2].in?("list", "create", "switch")
+        end
+        args
       end
 
       # The flags that take the NEXT word as their value (`-q x`, `--query x`), whatever it
@@ -183,7 +202,7 @@ module Gori
         --extensions --extract --extractor --fail-on --fault --fc --fg --fh --field --fields
         --file --filter --find --find-context --find-from --find-max --fl --flow --for --form-key
         --fr --from --from-db --from-flow --fs --ft --fw --graphql --grpc-field --hang --har --hash
-        --head --header --hex --hook --host --id --identities --idle-ms --input --insomnia
+        --head --header --hex --hook --host --id --identities --idle-ms --if-revision --input --insomnia
         --interval --ip --issue --json-field --json-pointer --jsonpath --keep --key --kind
         --level --limit --listen --locations --macro --macro-every --macro-expect
         --macro-on-failure --map-dir --mark --match --max --max-body --max-bytes --max-depth
@@ -1202,12 +1221,13 @@ module Gori
         %(Output: text (default) | json — {"ok":true,"deleted":true,"#{key}":…}, or the NOT_FOUND failure object)
       end
 
-      def self.deleted_json(key : String, value : Int64 | String) : String
+      def self.deleted_json(key : String, value : Int64 | String, *, project_id : String? = nil) : String
         JSON.build do |j|
           j.object do
             j.field "ok", true
             j.field "deleted", true
             j.field key, value
+            j.field "project_id", project_id if project_id
           end
         end
       end

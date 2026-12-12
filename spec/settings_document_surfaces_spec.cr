@@ -203,12 +203,14 @@ describe "TUI Notes tab under a concurrent writer" do
 end
 
 describe "gori run — the CLI whole-document writers" do
-  it "creates and deletes notes through the transactional Notes API" do
+  it "passes the expected snapshot to each transactional note write" do
     src = src_of("cli", "run", "notes.cr")
     create = src[/private def self\.cmd_notes_create.*?\n      end\n/m]
-    create.should contain("Notes.create(store, body)")
+    create.should contain("Notes.create(store, body, expected: expected)")
+    update = src[/private def self\.apply_note_update.*?\n      end\n/m]
+    update.should contain("Notes.update(store, id, body, append: append, expected: expected)")
     delete = src[/private def self\.cmd_notes_delete.*?\n      end\n/m]
-    delete.should contain("Notes.delete(store, target_id)")
+    delete.should contain("Notes.delete(store, target_id, expected: expected)")
     # The whole point: neither writes the document row itself any more.
     src.should_not contain("set_setting(Notes::DOCS_KEY")
   end

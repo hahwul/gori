@@ -1043,32 +1043,39 @@ module Gori
         Notes.title(text) || "note #{idx + 1}"
       end
 
+      # Bound each summary even when the whole document is one long line.
+      NOTE_TITLE_LIMIT = 120
+
+      private def self.note_preview(title : String) : String
+        title.size > NOTE_TITLE_LIMIT ? "#{title[0, NOTE_TITLE_LIMIT - 1]}…" : title
+      end
+
       # "* 1  title  (id 7, 12 lines, 340B)" — 1-based index, '*' marks the active note,
       # and the stable id is shown for commands such as `links --note`.
       def self.note_row_text(idx : Int32, id : Int64, text : String, current : Bool) : String
         lines = Notes.line_count(text)
         String.build do |io|
           io << (current ? '*' : ' ') << ' '
-          io << (idx + 1) << "  " << note_label(idx, text)
+          io << (idx + 1) << "  " << note_preview(note_label(idx, text))
           io << "  (id " << id << ", " << lines << (lines == 1 ? " line, " : " lines, ") << human_size(text.bytesize.to_i64) << ')'
         end
       end
 
       # The whole note set as a JSON array. `with_text` adds each note's full body
       # (the `--all` view); without it the array is a summary (the listing view).
-      def self.notes_array_json(doc : Notes::Doc, with_text : Bool) : String
+      def self.notes_array_json(doc : Notes::Doc, with_text : Bool, project_id : String? = nil) : String
         JSON.build do |j|
           j.array do
             doc.notes.each_with_index do |entry, i|
-              note_object_fields(j, i, entry, current: doc.cur == i, with_text: with_text)
+              note_object_fields(j, i, entry, current: doc.cur == i, with_text: with_text, project_id: project_id)
             end
           end
         end
       end
 
       # One note as a standalone JSON object (the `show <n>` view).
-      def self.note_object_json(idx : Int32, entry : Notes::NoteEntry, current : Bool, with_text : Bool) : String
-        JSON.build { |j| note_object_fields(j, idx, entry, current: current, with_text: with_text) }
+      def self.note_object_json(idx : Int32, entry : Notes::NoteEntry, current : Bool, with_text : Bool, project_id : String? = nil) : String
+        JSON.build { |j| note_object_fields(j, idx, entry, current: current, with_text: with_text, project_id: project_id) }
       end
 
       # The TEXT listing above reads `doc.texts`, which is already terminal-scrubbed. JSON is
@@ -1082,12 +1089,16 @@ module Gori
       # for the multi-line body, `one_line` for the single-line title. `title` stays NILABLE —
       # its null for a blank note is the documented contract, distinct from the listing's
       # positional "note 3" fallback.
-      def self.note_object_fields(j : JSON::Builder, idx : Int32, entry : Notes::NoteEntry, current : Bool, with_text : Bool) : Nil
+      def self.note_object_fields(j : JSON::Builder, idx : Int32, entry : Notes::NoteEntry, current : Bool, with_text : Bool, project_id : String? = nil) : Nil
         text = entry.text
         j.object do
           j.field "id", entry.id
+          j.field "project_id", project_id if project_id
           j.field "index", idx + 1
-          j.field "title", Notes.title(text).try { |t| Issues::Export.one_line(t) }
+          title = Notes.title(text).try { |t| Issues::Export.one_line(t) }
+          preview = with_text ? title : title.try { |t| note_preview(t) }
+          j.field "title", preview
+          j.field "title_truncated", true if title != preview
           j.field "lines", Notes.line_count(text)
           j.field "bytes", text.bytesize
           j.field "current", current

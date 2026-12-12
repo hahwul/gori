@@ -106,7 +106,7 @@ describe "gori run <delete> --json — the deletes that took none" do
       {"history.cr", "deleted_count_json(n)"},
       {"notes.cr", %(resolve_note_index(store, persisted, n_arg, note_id, "gori run notes delete", format, !position.nil?))},
       {"notes.cr", "not_found_abort(cmd, \"no note"},
-      {"notes.cr", %(deleted_json("id", target_id))},
+      {"notes.cr", %(deleted_json("id", target_id, project_id: project_id))},
       {"oast.cr", %(oast_provider_row_id(store, id, "delete", format))},
       {"oast.cr", "not_found_abort(\"gori run oast providers \#{verb}\""},
       {"oast.cr", "deleted_json(\"id\", \"p_\#{row}\")"},
@@ -288,7 +288,7 @@ describe "gori run --json — the refusals that printed nothing" do
       {"cmd_notes", "usage_abort(\"gori run notes: unknown subcommand"},
       {"cmd_notes_create", "usage_abort(\"gori run notes create: pass the text"},
       {"cmd_notes_create", "usage_abort(\"gori run notes create: no note text"},
-      {"cmd_notes_update", "usage_abort(\"gori run notes update: pass --position N or --id ID"},
+      {"note_update_position", "usage_abort(\"gori run notes update: pass --position N or --id ID"},
       {"cmd_notes_delete", %(usage_abort("gori run notes delete: \#{err}", store: store))},
       {"note_created_output", "not_found_abort(\"gori run notes create\""},
     }.each do |method, call|
@@ -300,5 +300,14 @@ describe "gori run --json — the refusals that printed nothing" do
   it "says ok in the project and repeater delete replies" do
     JsonRefusals.method("project.cr", "cmd_project_delete").should contain(%(j.field "ok", true))
     File.read(File.join(JsonRefusals::ROOT, "repeater.cr")).should contain(%("ok"        => failed.empty?))
+  end
+end
+
+describe "local note and project argument errors" do
+  it "uses the JSON-aware refusal even before the parser reaches --json" do
+    JsonRefusals.method("notes.cr", "parse_note_id").should contain("|| usage_abort(")
+    JsonRefusals.method("project.cr", "cmd_project_create").scan("usage_abort ").size.should eq(2)
+    JsonRefusals.method("project.cr", "create_project_entry").should contain("usage_abort ")
+    JsonRefusals.method("project.cr", "project_create_failure").should contain("failure_json(")
   end
 end
