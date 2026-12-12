@@ -23,6 +23,33 @@ private def loaded_view(body : String, ct : String = "text/plain") : Gori::Tui::
 end
 
 describe "Gori::Tui::RepeaterView soft wrap" do
+  [:request, :target].each do |pane|
+    it "seeks the last wrapped response row from #{pane} focus without extending a selection" do
+      rect = Rect.new(0, 0, 80, 14)
+      body = resp_body_rect(rect)
+      view = loaded_view(("x" * 160 + "\n") * 24 + "LAST ROW")
+      backend = MemoryBackend.new(rect.w, rect.h)
+      screen = Screen.new(backend)
+      screen.scrollbars = bars = Scrollbars.new
+      view.resp_move(1, 0, selecting: true)
+      view.resp_cursor.selection?.should be_true
+      view.focus_pane(pane)
+      view.render(screen, rect)
+      if pane == :request
+        bars.press(body.right, body.bottom - 1) { fail "unexpected list click" }.should be_true
+      else
+        bars.press(body.right, body.y) { fail "unexpected list click" }.should be_true
+        view.focus.should eq(pane)
+        bars.drag(body.bottom - 1).should be_true
+      end
+      bars.clear
+      view.render(screen, rect)
+      backend.row(body.bottom - 1).should contain("LAST ROW")
+      view.focus.should eq(:response)
+      view.resp_cursor.selection?.should be_false
+    end
+  end
+
   # The Burp-style contract, on the RESPONSE side: a body line too wide for the pane spills
   # onto continuation rows, and the row number is printed once, on the first of them.
   it "wraps a long response line and numbers only its first visual row" do

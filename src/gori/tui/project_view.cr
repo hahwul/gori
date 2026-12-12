@@ -1275,6 +1275,10 @@ module Gori::Tui
       @act_feed_empty
     end
 
+    # Thumb motion bypasses handle_click. Let the controller page the feed
+    # after the drag has selected a row, just as it does for a track click.
+    property on_activity_scroll : Proc(Nil)?
+
     def activity_more? : Bool
       !@act_next_before.nil?
     end
@@ -3225,7 +3229,10 @@ module Gori::Tui
         screen.cell(list.x, ry, selected ? '▎' : ' ', Theme.accent, bg)
         render_activity_row(screen, list, ry, @act_rows[idx], selected, bg, today)
       end
-      Frame.scroll_gauge(screen, list, @act_rows.size, scroll, focused, native_click: true) { |pos| activity_select_at(pos.anchored_row(list.h // 2)) }
+      Frame.scroll_gauge(screen, list, @act_rows.size, scroll, focused, native_click: true) do |pos|
+        activity_select_at(pos.anchored_row(list.h // 2))
+        @on_activity_scroll.try(&.call)
+      end
     end
 
     # "Nothing matched" is only true of what was actually LOOKED at. A page stops either at the

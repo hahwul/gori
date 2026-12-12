@@ -17,6 +17,7 @@ module Gori::Tui
       s = @host.session
       @project_view = ProjectView.new(s.scope, s.host_overrides)
       @project_view.registry = s.registry
+      @project_view.on_activity_scroll = -> { page_activity }
       # The exact peer description an `esc` overwrite may replace (see `save_desc_or_report`).
       @desc_overwrite_armed = nil.as(String?)
     end

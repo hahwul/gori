@@ -208,6 +208,9 @@ class Gori::Tui::RepeaterView
   end
 
   private def seek_response(top : Int32) : Nil
+    # A scrollbar seek is in logical lines. Focus the pane before testing
+    # navigability so wrapped text never takes the visual-row scroll path.
+    focus_pane(:response) unless @focus == :response
     if resp_navigable?
       if resp_wrap? && @resp_last_cw > 0
         size, drawn_at, _ = resp_drawn_source
