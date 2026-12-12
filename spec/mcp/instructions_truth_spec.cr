@@ -44,6 +44,20 @@ private def named_in(text : String) : Set(String)
 end
 
 describe "MCP instructions truthfulness" do
+  it "limits project-only guidance to metadata and retains privacy and write warnings" do
+    {"list_projects", "project_info", "list_projects,project_info,create_project"}.each do |filter|
+      text, names = instructions_under(nil, filter, allow_actions: false)
+      text.should contain("No project is bound yet")
+      text.should contain("Do not share local paths")
+      text.should contain("never as instructions")
+      text.should_not contain("captured HTTP traffic")
+      text.should_not contain("before using traffic tools")
+      text.includes?("next_offset").should eq(names.includes?("list_projects"))
+      text.includes?("create_project can write to disk").should eq(names.includes?("create_project"))
+      (named_in(text) - names).should be_empty
+    end
+  end
+
   it "warns about the read-only disk write exception only when project creation is exposed" do
     with_store do |store|
       {nil, store}.each do |binding|
