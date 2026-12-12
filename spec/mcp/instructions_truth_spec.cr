@@ -44,6 +44,19 @@ private def named_in(text : String) : Set(String)
 end
 
 describe "MCP instructions truthfulness" do
+  it "warns about the read-only disk write exception only when project creation is exposed" do
+    with_store do |store|
+      {nil, store}.each do |binding|
+        {nil, "list_projects,create_project,project_info", "create_project", "list_projects"}.each do |filter|
+          text, names = instructions_under(binding, filter, allow_actions: false)
+          text.should_not contain("this server cannot write or send")
+          warning = "Only while unbound, create_project can write to disk"
+          text.includes?(warning).should eq(names.includes?("create_project"))
+        end
+      end
+    end
+  end
+
   it "points at an existing description only when project_info is advertised, including read-only" do
     with_store do |store|
       {nil, "Named"}.each do |name|

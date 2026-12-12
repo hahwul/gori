@@ -917,13 +917,14 @@ module Gori
         disabled << "create/update_issue" if restorable("create_issue", "update_issue")
         disabled << "create/delete_rule" if restorable("create_rule", "delete_rule")
         head = if disabled.empty?
-                 " Read-only mode: this server cannot write or send."
+                 " Read-only mode: the selected project is opened without a writer."
                else
                  " Read-only mode: action tools (#{disabled.join(", ")}) are disabled — " \
                  "restart without --read-only to enable them."
                end
-        pickers = advertised("switch_project", "create_project")
-        pickers ? "#{head} #{pickers} remain available so you can still pick a project to inspect." : head
+        # The catalogue is stable across binds. This warning must still hold after unbinding.
+        return head unless @tools.serves?("create_project")
+        "#{head} Only while unbound, create_project can write to disk, including changes to existing project metadata."
       end
 
       private def projects_note : String

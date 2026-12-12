@@ -568,11 +568,10 @@ module Gori
         # `create_project_entry`, which is unchanged; this is only what the client is told
         # exists, and the description already says which call does what.
         tool j, "create_project",
-          "Create a project (or reopen one with the same name). Auto-binds when the server is " \
-          "unbound. Under --read-only works only while still unbound. The auto-bind receipt " \
-          "includes the project description." do |s|
+          "Create or reopen a project by name. Writes to disk even under --read-only, where " \
+          "it is allowed only while unbound. Auto-binds when unbound and returns the project description." do |s|
           s.field "name", strprop("project display name (slugified for its directory)"), required: true
-          s.field "description", strprop("optional description stored in the project settings")
+          s.field "description", strprop("a nonblank value replaces any existing project description")
           s.field "tags", strarrprop("optional labels classifying the project (web, bugbounty, …); on a reopen they REPLACE its tags, [] clears them")
         end
 

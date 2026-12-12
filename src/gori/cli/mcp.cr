@@ -57,7 +57,8 @@ module Gori::CLI
       p.on("--use-active-project", "Ignore the current Git workspace and serve the active TUI/MRU project") { use_active_project = true }
       p.on("--no-project", "Start unbound even inside a Git workspace (agent picks via list/create/switch)") { no_project = true }
       p.on("--insecure-upstream", "Skip upstream TLS verification for every tool that sends to a target (send_request, fuzz, grpc_reflect, session refresh, …); OAST servers are always verified") { insecure_upstream = true }
-      p.on("--read-only", "Disable action tools (send_request, create/update_issue); serve the project without a writer") { read_only = true }
+      p.on("--read-only", "Disable action tools and open the selected project without a writer.\n" \
+                          "While unbound, create_project can still create files or update project metadata.") { read_only = true }
       p.on("--tools=SPEC", mcp_tools_help) do |v|
         tools_spec = mcp_option_value("--tools", v.strip, tools_spec, on_arg_error)
       end
