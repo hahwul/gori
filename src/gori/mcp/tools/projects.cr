@@ -48,10 +48,18 @@ module Gori
       MCP_PROJECTS_DEFAULT =  50
       MCP_PROJECTS_MAX     = 500
 
+      private def project_list_args(h) : {Page, String?}
+        page = page_args(h, PageLimit.new(MCP_PROJECTS_DEFAULT, MCP_PROJECTS_MAX))
+        {page, str(h, "query").try(&.strip).presence}
+      rescue ex : Gori::Error
+        # Keep the same validation order as page_args without parsing error text.
+        field = %w[offset limit].find { |key| present?(h, key) && int(h, key).nil? } || "query"
+        raise ArgError.new(ex.to_s, field)
+      end
+
       @[Tool("list_projects", unbound: true)]
       private def list_projects(h) : Result
-        pg = page_args(h, PageLimit.new(MCP_PROJECTS_DEFAULT, MCP_PROJECTS_MAX))
-        query = str(h, "query").try(&.strip).presence
+        pg, query = project_list_args(h)
         needle = ProjectRegistry.needle(query)
 
         # `entries` reads each project's sidecars ONCE and carries them to both the match and
@@ -165,13 +173,28 @@ module Gori
         "or read the rest from offset:#{nxt}"
       end
 
+      # Only an explicit empty list (including a JSON-encoded one) requests a clear.
+      # A blank string also parses to zero entries, while "#" disappears during normalization.
+      private def project_tags(h) : Array(String)?
+        return nil unless present?(h, "tags")
+        entries = str_list(h, "tags")
+        tags = ProjectRegistry.normalize_tags(entries.flat_map(&.split(',')))
+        if tags.empty? && (!entries.empty? || h["tags"].as_s?.try(&.blank?))
+          raise Gori::Error.new("empty tags: omit 'tags' to keep existing labels or pass [] to clear them")
+        end
+        tags
+      end
+
       private def create_project(h) : Result
         name = str(h, "name").presence
         return err("missing required 'name'", "INVALID_ARGUMENT", field: "name") unless name
-        description = str(h, "description").to_s
-        # Absent (or null) leaves a reopened project's tags alone; a list, `[]` included, replaces them.
+        description = begin
+          str(h, "description").to_s
+        rescue ex : Gori::Error
+          return err(ex.to_s, "INVALID_ARGUMENT", field: "description")
+        end
         tags = begin
-          h["tags"]?.try { |v| v.raw.nil? ? nil : ProjectRegistry.normalize_tags(str_list(h, "tags").flat_map(&.split(','))) }
+          project_tags(h)
         rescue ex : Gori::Error
           return err(ex.message || "invalid tags", "INVALID_ARGUMENT", field: "tags")
         end
@@ -568,12 +591,11 @@ module Gori
         # `create_project_entry`, which is unchanged; this is only what the client is told
         # exists, and the description already says which call does what.
         tool j, "create_project",
-          "Create a project (or reopen one with the same name). Auto-binds when the server is " \
-          "unbound. Under --read-only works only while still unbound. The auto-bind receipt " \
-          "includes the project description." do |s|
+          "Create or reopen a project by name. Writes to disk even under --read-only, where " \
+          "it is allowed only while unbound. Auto-binds when unbound and returns the project description." do |s|
           s.field "name", strprop("project display name (slugified for its directory)"), required: true
-          s.field "description", strprop("optional description stored in the project settings")
-          s.field "tags", strarrprop("optional labels classifying the project (web, bugbounty, …); on a reopen they REPLACE its tags, [] clears them")
+          s.field "description", strprop("a nonblank value replaces any existing project description")
+          s.field "tags", strarrprop("nonblank labels replace existing tags. Omit to keep them or pass [] to clear them")
         end
 
         return unless @allow_actions

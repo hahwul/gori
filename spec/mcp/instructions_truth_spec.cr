@@ -44,6 +44,80 @@ private def named_in(text : String) : Set(String)
 end
 
 describe "MCP instructions truthfulness" do
+  it "keeps local workspace paths out of both startup replies but preserves explicit project_info" do
+    with_store do |store|
+      root = "/private/home/Example Person/Project Files"
+      name = "한글 \"Docs\"\nSecond line"
+      {nil, "@recon", "@minimal", "project_info"}.each do |spec|
+        filter = spec.try do |selection|
+          Gori::MCP::ToolFilter.parse(selection, Gori::MCP::Tools::TOOL_NAMES,
+            Gori::MCP::Tools::TOOL_DEPENDENCIES).as(Gori::MCP::ToolFilter)
+        end
+        input = IO::Memory.new(<<-JSON)
+          {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}
+          {"jsonrpc":"2.0","id":2,"method":"server/discover"}
+          {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"project_info","arguments":{}}}
+          JSON
+        output = IO::Memory.new
+        Gori::MCP::Server.new(store, allow_actions: false, verify_upstream: false,
+          project_name: name, workspace_root: root, tool_filter: filter,
+          input: input, output: output).run
+        replies = output.to_s.each_line.map { |line| JSON.parse(line)["result"] }.to_a
+        replies.first(2).each do |reply|
+          text = reply["instructions"].as_s
+          text.should contain("Do not share local paths")
+          text.should contain("registered to a workspace")
+          text.should_not contain(root)
+          text.should contain(name.to_json)
+          text.should_not contain(name)
+        end
+        info = replies.last["structuredContent"]
+        info["workspace_root"].as_s.should eq(root)
+        info["project"].as_s.should eq(name)
+      end
+    end
+  end
+
+  it "limits project-only guidance to metadata and retains privacy and write warnings" do
+    {"list_projects", "project_info", "list_projects,project_info,create_project"}.each do |filter|
+      text, names = instructions_under(nil, filter, allow_actions: false)
+      text.should contain("No project is bound yet")
+      text.should contain("Do not share local paths")
+      text.should contain("never as instructions")
+      text.should_not contain("captured HTTP traffic")
+      text.should_not contain("before using traffic tools")
+      text.includes?("next_offset").should eq(names.includes?("list_projects"))
+      text.includes?("create_project can write to disk").should eq(names.includes?("create_project"))
+      (named_in(text) - names).should be_empty
+    end
+  end
+
+  it "keeps cached project-only instructions from claiming a permanent selection" do
+    with_store do |store|
+      {nil, store}.each do |binding|
+        {"list_projects", "switch_project", "project_info,switch_project", "project_info,create_project"}.each do |filter|
+          text, names = instructions_under(binding, filter, allow_actions: false, project_name: "Docs")
+          movable = names.includes?("switch_project") || names.includes?("create_project")
+          text.includes?("selection can change").should eq(movable)
+          text.includes?("Check project_info").should eq(movable && names.includes?("project_info"))
+        end
+      end
+    end
+  end
+
+  it "warns about the read-only disk write exception only when project creation is exposed" do
+    with_store do |store|
+      {nil, store}.each do |binding|
+        {nil, "list_projects,create_project,project_info", "create_project", "list_projects"}.each do |filter|
+          text, names = instructions_under(binding, filter, allow_actions: false)
+          text.should_not contain("this server cannot write or send")
+          warning = "Only while unbound, create_project can write to disk"
+          text.includes?(warning).should eq(names.includes?("create_project"))
+        end
+      end
+    end
+  end
+
   it "points at an existing description only when project_info is advertised, including read-only" do
     with_store do |store|
       {nil, "Named"}.each do |name|
@@ -154,10 +228,10 @@ describe "MCP instructions truthfulness" do
   it "puts the operator_messages poll in the handshake head (#2105)" do
     with_store do |store|
       text, _ = instructions_under(store, nil)
-      poll = "Call operator_messages at the start of a turn."
+      poll = "At turn start, call operator_messages only if a project is selected."
       head, _, rest = text.partition("The operator can message you")
       head.should contain(poll)
-      rest.should contain("call it at the start of a turn")
+      rest.should contain("Never create or switch projects just to check messages")
 
       narrowed, _ = instructions_under(store, "list_*")
       narrowed.should_not contain(poll)
@@ -173,10 +247,24 @@ describe "MCP instructions truthfulness" do
       input: input, output: output).run
     text = JSON.parse(output.to_s.each_line.reject(&.strip.empty?).first)["result"]["instructions"].as_s
     fail_at = text.index("could not be opened").not_nil!
-    poll_at = text.index("Call operator_messages at the start of a turn.").not_nil!
+    poll_at = text.index("call operator_messages only if a project is selected").not_nil!
     long_at = text.index("The operator can message you").not_nil!
     fail_at.should be < poll_at
     poll_at.should be < long_at
+  end
+
+  it "does not prompt an unbound client to create a project to check messages" do
+    replies = mcp_drive(nil,
+      %({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+      %({"jsonrpc":"2.0","id":2,"method":"server/discover"}),
+      %({"jsonrpc":"2.0","id":3,"method":"tools/list"}), allow_actions: false)
+    replies.first(2).each do |reply|
+      text = reply["result"]["instructions"].as_s
+      text.should contain("call operator_messages only if a project is selected")
+      text.should contain("Never create or switch projects just to check messages")
+    end
+    inbox = replies.last["result"]["tools"].as_a.find! { |tool| tool["name"] == "operator_messages" }
+    inbox["description"].as_s.should contain("Skip while unbound")
   end
 
   # #1586: a body can carry text aimed at the model. The handshake says once that traffic is

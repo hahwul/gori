@@ -45,7 +45,74 @@ private def unbound_instructions(spec : String) : String
   JSON.parse(output.to_s.each_line.reject(&.strip.empty?).first)["result"]["instructions"].as_s
 end
 
+# Walk native paths directly so Windows separators aren't interpreted as glob escapes.
+private def project_file_snapshot(root : String, files = {} of String => String) : Hash(String, String)
+  Dir.each_child(root) do |name|
+    path = File.join(root, name)
+    next if File.symlink?(path)
+    if File.directory?(path)
+      project_file_snapshot(path, files)
+    elsif File.file?(path)
+      files[path] = Digest::SHA256.hexdigest(File.read(path))
+    end
+  end
+  files
+end
+
 describe "MCP unbound server with a filtered catalogue" do
+  it "names invalid project search fields without returning a wider listing" do
+    unbound_tools("list_projects", allow_actions: false) do |tools|
+      Gori::ProjectRegistry.new(Gori::Paths.projects_dir).create("Private")
+      {
+        %({"offset":1.25,"limit":false}) => "offset",
+        %({"offset":"0","limit":false})  => "limit",
+        %({"query":{}})                  => "query",
+      }.each do |args, field|
+        result = tools.call("list_projects", JSON.parse(args))
+        result.error_code.should eq("INVALID_ARGUMENT")
+        result.field.should eq(field)
+        result.text.should_not contain("Private")
+      end
+      mcp_ok_json(tools, "list_projects", %({"offset":0,"limit":1,"query":"absent"}))["returned"].as_i.should eq(0)
+      tools.current_store.should be_nil
+    end
+  end
+
+  it "keeps read-only project searches unbound and preserves project files" do
+    unbound_tools("list_projects,project_info,create_project,switch_project", allow_actions: false) do |tools|
+      root = Gori::Paths.projects_dir
+      registry = Gori::ProjectRegistry.new(root)
+      registry.create("한글 프로젝트", "Original", ["local"])
+      registry.create("Dawn")
+      registry.create("Daisy")
+      before = project_file_snapshot(root)
+      before.should_not be_empty
+      match = mcp_ok_json(tools, "list_projects", %({"query":"한글"}))
+      match["projects"].as_a.map(&.["name"].as_s).should eq(["한글 프로젝트"])
+      missing = mcp_ok_json(tools, "list_projects", %({"query":"absent"}))
+      missing["total"].as_i.should eq(0)
+      missing["total_projects"].as_i.should eq(3)
+      past = mcp_ok_json(tools, "list_projects", %({"offset":3}))
+      past["returned"].as_i.should eq(0)
+      past["total"].as_i.should eq(3)
+      past["has_more"].as_bool.should be_false
+      mcp_ok_json(tools, "project_info", "{}")["bound"].as_bool.should be_false
+      project_file_snapshot(root).should eq(before)
+    end
+  end
+
+  it "never treats an unbound lookup as consent to write a project" do
+    {"project_info,create_project", "project_info,list_projects,create_project,switch_project"}.each do |filter|
+      unbound_instructions(filter).should contain("Use create_project only for an explicitly requested write")
+      unbound_tools(filter, allow_actions: false) do |tools|
+        info = mcp_ok_json(tools, "project_info", "{}")
+        info["bound"].as_bool.should be_false
+        info["note"].as_s.downcase.should contain("use create_project only for an explicitly requested write")
+        info["note"].as_s.should_not contain("call create_project")
+      end
+    end
+  end
+
   it "keeps an unknown name and a filtered-out tool as UNKNOWN_TOOL, not NO_PROJECT" do
     unbound_tools("list_projects") do |tools|
       typo = tools.call("not_a_tool", JSON.parse("{}"))

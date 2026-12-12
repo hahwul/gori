@@ -134,6 +134,25 @@ describe "Gori::MCP::Tools project description receipts" do
     end
   end
 
+  it "identifies a malformed project description without creating a differently named project" do
+    with_isolated_projects do |tools|
+      registry = Gori::ProjectRegistry.new(Gori::Paths.projects_dir)
+      registry.create("Docs", "Original")
+      {"[]", "{}"}.each do |bad|
+        args = JSON.parse(%({"name":"Docs","description":#{bad}}))
+        result = tools.call("create_project", args)
+        result.error_code.should eq("INVALID_ARGUMENT")
+        result.field.should eq("description")
+        result.text.should contain("expected a string")
+        tools.current_store.should be_nil
+      end
+      info = mcp_ok_json(tools, "create_project", %({"name":"Docs"}))
+      info["created"].as_bool.should be_false
+      info["description"].as_s.should eq("Original")
+      registry.list.map(&.name).should eq(["Docs"])
+    end
+  end
+
   it "reports a project metadata failure without blaming a valid name" do
     with_isolated_projects do |tools|
       mcp_ok_json(tools, "create_project", %({"name":"Docs","description":"before"}))
@@ -219,6 +238,28 @@ describe "Gori::MCP::Tools project description receipts" do
 end
 
 describe "Gori::MCP::Tools project tags" do
+  it "rejects blank tag replacements before changing project metadata or binding" do
+    with_isolated_projects do |tools|
+      registry = Gori::ProjectRegistry.new(Gori::Paths.projects_dir)
+      existing = registry.create("Docs", "Original", ["keep"])
+      {"", "  ", ", ,", "#", ["  ", "#"], %([" ","#"])}.each do |tags|
+        args = {name: "Docs", description: "Changed", tags: tags}
+        result = tools.call("create_project", JSON.parse(args.to_json))
+        result.error_code.should eq("INVALID_ARGUMENT")
+        result.field.should eq("tags")
+        result.text.should contain("omit 'tags'")
+        result.text.should contain("[]")
+        tools.current_store.should be_nil
+        registry.tags_of(existing).should eq(["keep"])
+      end
+      info = mcp_ok_json(tools, "create_project", %({"name":"Docs","tags":null}))
+      info["description"].as_s.should eq("Original")
+      info["tags"].as_a.map(&.as_s).should eq(["keep"])
+      mcp_ok_json(tools, "create_project", %({"name":"Docs","tags":"[ ]"}))
+      registry.tags_of(existing).should be_empty
+    end
+  end
+
   it "stores create_project tags, lists them, narrows #tag, and reports them in project_info" do
     root = File.tempname("gori-projtags")
     Dir.mkdir_p(root)
@@ -914,12 +955,14 @@ private def with_isolated_projects(&)
   root = File.tempname("gori-projhome")
   Dir.mkdir_p(root)
   prev = ENV["GORI_HOME"]?
+  prev_layer = Gori::Env.layer
   ENV["GORI_HOME"] = root
   tools = Gori::MCP::Tools.new(nil, allow_actions: true, verify_upstream: false)
   begin
     yield tools
   ensure
     tools.current_store.try(&.close) rescue nil
+    Gori::Env.layer = prev_layer
     Gori::Settings.load_project_network(nil, bind: false) # process globals a bind installs
     prev ? (ENV["GORI_HOME"] = prev) : ENV.delete("GORI_HOME")
     FileUtils.rm_rf(root)

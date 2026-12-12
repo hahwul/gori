@@ -1109,9 +1109,8 @@ module Gori
         end
 
         tool j, "operator_messages",
-          "Messages the OPERATOR typed for you in the gori TUI. Delivered live when possible, " \
-          "else as a `[gori]` block beside your next gori tool result; this is the fallback: " \
-          "call it at turn start or when a `[gori]` note points here, and act on them. " \
+          "Messages from the gori TUI operator for the selected project. Skip while unbound. " \
+          "Check at turn start or when a `[gori]` note points here. " \
           "Live-delivered ones are omitted unless `include_delivered`. Pass `next_cursor` back " \
           "as `since`. Each names the operator's tab and marked flow ids." do |s|
           s.field "since", intprop("feed cursor from the previous call (0 = from the start)")
