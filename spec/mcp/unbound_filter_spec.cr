@@ -46,6 +46,33 @@ private def unbound_instructions(spec : String) : String
 end
 
 describe "MCP unbound server with a filtered catalogue" do
+  it "keeps read-only project searches unbound and preserves project files" do
+    unbound_tools("list_projects,project_info,create_project,switch_project", allow_actions: false) do |tools|
+      root = Gori::Paths.projects_dir
+      registry = Gori::ProjectRegistry.new(root)
+      registry.create("한글 프로젝트", "Original", ["local"])
+      registry.create("Dawn")
+      registry.create("Daisy")
+      snapshot = -> {
+        Dir.glob(File.join(root, "**", "*"), match: File::MatchOptions.glob_default | File::MatchOptions::DotFiles)
+          .select { |path| File.file?(path) }.to_h { |path| {path, Digest::SHA256.hexdigest(File.read(path))} }
+      }
+      before = snapshot.call
+      before.should_not be_empty
+      match = mcp_ok_json(tools, "list_projects", %({"query":"한글"}))
+      match["projects"].as_a.map(&.["name"].as_s).should eq(["한글 프로젝트"])
+      missing = mcp_ok_json(tools, "list_projects", %({"query":"absent"}))
+      missing["total"].as_i.should eq(0)
+      missing["total_projects"].as_i.should eq(3)
+      past = mcp_ok_json(tools, "list_projects", %({"offset":3}))
+      past["returned"].as_i.should eq(0)
+      past["total"].as_i.should eq(3)
+      past["has_more"].as_bool.should be_false
+      mcp_ok_json(tools, "project_info", "{}")["bound"].as_bool.should be_false
+      snapshot.call.should eq(before)
+    end
+  end
+
   it "never treats an unbound lookup as consent to write a project" do
     {"project_info,create_project", "project_info,list_projects,create_project,switch_project"}.each do |filter|
       unbound_instructions(filter).should contain("Use create_project only for an explicitly requested write")
