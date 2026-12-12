@@ -101,10 +101,10 @@ A `gori mcp` you start by hand advertises every tool, so an agent can reach the 
 
 | Start with | Tools | `tools/list` | Tokens | For |
 | --- | ---: | ---: | ---: | --- |
-| `gori mcp` | 203 | ~209 KB | ~53k | Everything (the default when run by hand) |
-| `--read-only` | 66 | ~64 KB | ~16k | Read tools and pure compute; no live requests |
+| `gori mcp` | 203 | ~209 KB | ~54k | Everything (the default when run by hand) |
+| `--read-only` | 66 | ~65 KB | ~17k | Read tools and pure compute; no live requests |
 | `--tools=@analysis` | 5 | ~9 KB | ~2k | Analyze one bound capture; no project switching or TUI mailbox |
-| `--tools=@recon` | 40 | ~49 KB | ~13k | Read and map the capture, scan it passively, replay a request, record issues and notes (the `--install-*` default) |
+| `--tools=@recon` | 40 | ~50 KB | ~13k | Read and map the capture, scan it passively, replay a request, record issues and notes (the `--install-*` default) |
 | `--tools=@recon --read-only` | 29 | ~36 KB | ~9k | `@recon` minus what `--read-only` disables |
 | `--tools=@minimal` | 18 | ~22 KB | ~6k | Read History, flows and the current TUI context; talk to the operator |
 
@@ -309,7 +309,8 @@ A poll that would come back empty can wait instead. `list_history` with `since`,
 | `diff_projects` | Retest diff of two projects at endpoint scale: what is new, gone, or answering differently since the last engagement. Endpoints are keyed by the Sitemap's folded template, and `removed` (never requested in the newer capture) is a separate verdict from `gone` (asked, got 404/410) |
 | `intercept_list` / `intercept_get` | Inspect the live intercept queue and one held item in full |
 | `list_projects` | Find a gori project on this host: **one page** of them, most-recently-active first. `query` keeps the projects whose display name, directory slug, short id, bound workspace path or a tag contains it (`#TAG` keeps the ones with a tag starting with TAG), and each row carries its `tags` and its `flows` and `issues` counts (`null` when gori could not read that database, which is not the same as empty); `limit`/`offset` page (default 50, max 500), and only the page returned is counted. The project this server is serving is named beside the page (`current_project`), even when the listing is narrowed, and `total_projects` sits beside `total` so an empty match is not mistaken for an empty host |
-| `list_notes` / `get_note` | Read project notes. Both tools publish an `outputSchema`. `text_bytes` gives the full UTF-8 size. Set `preview_bytes` on `get_note` to limit the body to a positive number of bytes, rounded down to a whole character. Check `truncated` before editing. Omit the limit to read the full text. |
+| `list_notes` | Search full text including headings with `query` (case-sensitive literal). Pagination and `total` apply to matches. `current_id` always refers to the open note. Use `fields: ["text_bytes"]` to compare full UTF-8 sizes with only an ID and size per row. Omit `fields` for all columns. Use `sort: "text_bytes_desc"` and `limit: 1` for the longest match. |
+| `get_note` | Set `preview_bytes` to a positive limit on body bytes, rounded down to a whole UTF-8 character. Set `include_title: false` to omit the title and its flag. Check `truncated` and omit the limit to read the full text before replacing it. Both reads publish an `outputSchema` and use `title_truncated` to flag titles clipped at 200 characters. |
 | `list_wordlists` / `get_wordlist` | The global [wordlist catalog](/guide/repeater-and-fuzzer/#wordlist-catalog): named lists under `GORI_HOME/wordlists`, listed with name, size and modified time only. `get_wordlist` adds the path and a line count read over at most 32 MiB (`lines_complete:false` means the list is longer); its **values** come back only with `include_values:true` (`max_lines`, default 20, at most 200), since a list can be a credential list. Available with no project bound |
 | `list_rule_presets` | The response-modification [presets](/guide/proxy/#rewriter-presets): named starting points that install ordinary Match & Replace rules (unhide hidden fields, enable disabled controls, remove `maxlength`, strip client-side validation, drop CSP / security headers, disable SRI). Each row names the rules it would install |
 | `list_extract_rules` | The project's **extract** rules, the read half of a [session binding](/guide/proxy/#session-bindings): each observes a response and binds one `$BIND.NAME` in memory for a Match & Replace rule to inject |

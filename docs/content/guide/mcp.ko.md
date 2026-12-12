@@ -101,10 +101,10 @@ gori mcp --read-only
 
 | 시작 방법 | 도구 | `tools/list` | 토큰 | 용도 |
 | --- | ---: | ---: | ---: | --- |
-| `gori mcp` | 203 | ~209 KB | ~53k | 전부 (직접 실행할 때의 기본값) |
-| `--read-only` | 66 | ~64 KB | ~16k | 읽기 도구와 순수 연산; 실제 요청 전송 없음 |
+| `gori mcp` | 203 | ~209 KB | ~54k | 전부 (직접 실행할 때의 기본값) |
+| `--read-only` | 66 | ~65 KB | ~17k | 읽기 도구와 순수 연산; 실제 요청 전송 없음 |
 | `--tools=@analysis` | 5 | ~9 KB | ~2k | 시작할 때 바인딩한 캡처 분석; 프로젝트 전환·TUI 메시지 없음 |
-| `--tools=@recon` | 40 | ~49 KB | ~13k | 캡처를 읽고 파악, 패시브 스캔, 요청 재전송, 이슈·노트 기록 (`--install-*`의 기본값) |
+| `--tools=@recon` | 40 | ~50 KB | ~13k | 캡처를 읽고 파악, 패시브 스캔, 요청 재전송, 이슈·노트 기록 (`--install-*`의 기본값) |
 | `--tools=@recon --read-only` | 29 | ~36 KB | ~9k | `--read-only`가 끄는 도구를 뺀 `@recon` |
 | `--tools=@minimal` | 18 | ~22 KB | ~6k | History와 flow, 현재 TUI 컨텍스트를 읽고 오퍼레이터와 대화 |
 
@@ -308,7 +308,8 @@ gori run shell --db=DB --print --format json --client=session-42
 | `diff_projects` | 리테스트 diff. 프로젝트 두 개를 엔드포인트 단위로 비교. 지난 엔게이지먼트 이후 무엇이 새로 생겼고, 사라졌고, 다르게 응답하는지. 엔드포인트 키는 Sitemap의 폴딩된 템플릿을 쓰고, `removed`(새 캡처가 아예 요청한 적 없음)와 `gone`(요청했고 404/410을 받음)은 별개의 판정 |
 | `intercept_list` / `intercept_get` | 라이브 인터셉트 큐와 홀드된 항목 하나의 전체 내용 조회 |
 | `list_projects` | 이 호스트에서 프로젝트 **찾기**. 최근 활동순 **한 페이지**를 돌려줍니다. `query`는 표시 이름·디렉터리 슬러그·짧은 id·바인딩된 워크스페이스 경로·태그에 포함되는지로 걸러내고(`#TAG`는 TAG로 시작하는 태그가 붙은 것만), 각 행에 `tags`와 `flows`·`issues` 수가 실리며(그 데이터베이스를 읽지 못하면 `null`이고, 비어 있다는 뜻이 아닙니다), `limit`/`offset`으로 페이지를 넘깁니다(기본 50, 최대 500). 수는 돌려주는 페이지만 셉니다. 현재 서빙 중인 프로젝트는 페이지와 별개로 `current_project`에 실리며 목록을 좁혀도 마찬가지입니다. `total` 옆에 `total_projects`가 있으므로 매치 0건을 프로젝트가 하나도 없다는 뜻으로 오해하지 않습니다 |
-| `list_notes` / `get_note` | 두 도구 모두 `outputSchema`를 제공합니다. `text_bytes`는 전체 본문의 UTF-8 바이트 수입니다. `get_note`에 `preview_bytes`를 양의 정수로 지정하면 해당 바이트 수 안에서 마지막 온전한 문자까지 표시합니다. 수정 전에는 `truncated`를 확인하세요. 제한을 생략하면 전문을 읽습니다. |
+| `list_notes` | `query`로 제목을 포함한 전체 본문에서 대소문자를 구분해 문자열을 찾습니다. 페이지와 `total`은 검색 결과 기준이고, `current_id`는 현재 열린 메모를 가리킵니다. `fields: ["text_bytes"]`를 지정하면 각 행에 ID와 전체 UTF-8 바이트 수만 표시합니다. 생략하면 모든 열을 반환합니다. 가장 긴 메모 한 건만 찾으려면 `sort: "text_bytes_desc"`와 `limit: 1`을 지정하세요. |
+| `get_note` | `preview_bytes`에 양의 정수를 지정하면 바이트 한도 안에서 마지막 온전한 UTF-8 문자까지 표시합니다. `include_title: false`로 제목과 제목 잘림 표시를 생략할 수 있습니다. `truncated`를 확인하고, 본문 교체 전에는 제한을 생략해 전문을 읽으세요. 두 조회 도구 모두 `outputSchema`를 제공하며 제목을 200자로 자르면 `title_truncated`가 참입니다. |
 | `list_wordlists` / `get_wordlist` | 전역 [wordlist 카탈로그](/ko/guide/repeater-and-fuzzer/#wordlist-catalog): `GORI_HOME/wordlists` 아래의 이름 붙은 목록을 이름·크기·수정 시각만으로 나열합니다. `get_wordlist`는 경로와 최대 32 MiB까지 읽어 센 줄 수(`lines_complete:false`면 목록이 더 깁니다)를 더하고, **값**은 `include_values:true`일 때만 돌려줍니다(`max_lines` 기본 20, 최대 200). 목록이 자격 증명 목록일 수 있기 때문입니다. 프로젝트가 바인딩되지 않아도 쓸 수 있습니다 |
 | `list_rule_presets` | 응답 수정 [프리셋](/ko/guide/proxy/#rewriter-presets). 평범한 Match & Replace 규칙을 설치하는 이름 붙은 출발점(hidden 필드 드러내기, disabled 컨트롤 활성화, `maxlength` 제거, 클라이언트 검증 제거, CSP / 보안 헤더 제거, SRI 비활성화). 각 행이 설치할 규칙을 밝힙니다 |
 | `list_extract_rules` | 프로젝트의 **extract** 규칙. [세션 바인딩](/ko/guide/proxy/#session-bindings)의 읽는 쪽 절반. 각각 응답을 관찰해 `$BIND.NAME` 하나를 메모리에 묶고, Match & Replace 규칙이 그 값을 주입합니다 |

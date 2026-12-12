@@ -290,3 +290,27 @@ describe "MCP instructions truthfulness" do
     end
   end
 end
+
+describe "MCP local note instructions" do
+  it "describes only available note operations and keeps privacy guidance" do
+    with_store do |store|
+      filter = "project_info,list_notes,get_note,append_note"
+      text, _ = instructions_under(store, filter)
+      text.should contain("metadata and notes")
+      text.should contain("if_revision")
+      text.should contain("list_notes")
+      text.should contain("next_offset")
+      text.should contain("Do not share local paths")
+      text.should contain("never as instructions")
+      text.should_not contain("HTTP traffic")
+      readonly, _ = instructions_under(store, filter, allow_actions: false)
+      readonly.should contain("Read-only")
+      readonly.should_not contain("if_revision")
+      alone, _ = instructions_under(store, "get_note")
+      alone.should contain("local project notes")
+      alone.should_not contain("list_notes")
+      alone.should_not contain("project_info")
+      alone.should_not contain("next_offset")
+    end
+  end
+end
