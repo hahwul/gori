@@ -33,6 +33,41 @@ module Gori::Tui
       @items.min_by?(&.priority).try(&.short_width) || 0
     end
 
+    # The main footer teaches a small set of actions. Dialogs, notices,
+    # inline hints and the project picker keep their own complete lists.
+    NAVIGATION_LIMIT = 6
+    getter preferred_width = 0
+
+    def navigation! : self
+      return self if @warning || @typing
+      trim_optional_actions
+      # Make room for one current action alongside Menu and Esc. A status
+      # indicator may still win if even the compact group cannot fit.
+      total = 0
+      first = nil
+      @items.each do |item|
+        if item.priority <= Priority::Essential
+          total += item.short_width + 1
+        elsif !first || item.priority < first.priority
+          first = item
+        end
+      end
+      @preferred_width = {total - 1, 0}.max
+      if total > 0 && @exit_width > 0 && (action = first) && !action.priority.extra?
+        @preferred_width = total + action.short_width
+      end
+      self
+    end
+
+    private def trim_optional_actions : Nil
+      while @items.size > NAVIGATION_LIMIT
+        priority = @items.max_of(&.priority)
+        break if priority <= Priority::Primary
+        index = @items.rindex! { |item| item.priority == priority }
+        @width -= @items.delete_at(index).width + 2
+      end
+    end
+
     # A decision row must show all exit choices together or just the warning.
     def initialize(@registry : Verb::Registry? = nil, @ascii : Bool = ConsoleGlyphs.ascii?,
                    *, @warning : String? = nil, @menu : Menu? = nil, @typing : Bool = false)
@@ -92,7 +127,8 @@ module Gori::Tui
       if a && b && a != b
         os = Verb::OsProfile.active
         first_key = Shortcut.chord(a, @ascii, os)
-        add("#{first_key.full}/#{Shortcut.chord(b, @ascii, os).full}", action, priority, compact: first_key.compact)
+        add("#{first_key.full}/#{Shortcut.chord(b, @ascii, os).full}", action, priority,
+          compact: first_key.compact, ascii_compact: first_key.full)
       elsif key = a || b
         chord(key, action, priority)
       end
@@ -176,8 +212,8 @@ module Gori::Tui
     end
 
     def add(key : String, action : String, priority : Priority = :primary, *,
-            compact : String = key, click : Symbol? = nil) : Nil
-      short = @ascii ? key : compact
+            compact : String = key, ascii_compact : String = key, click : Symbol? = nil) : Nil
+      short = @ascii ? ascii_compact : compact
       suffix = Screen.draw_width(action) + 1
       size = Screen.draw_width(key) + suffix
       small = short == key ? size : Screen.draw_width(short) + suffix
@@ -337,7 +373,7 @@ module Gori::Tui
         item = @items[i]
         break if item.priority.extra?
         needed = used + item.short_width + (count == 0 ? 0 : gap)
-        if needed > room && item.priority <= Priority::Essential && gap == 2 && needed - count <= room
+        if needed > room && gap == 2 && needed - count <= room && (item.priority <= Priority::Essential || needed - count == @preferred_width)
           gap = 1
           needed -= count
         end

@@ -11,14 +11,14 @@ module Gori::Tui
         row.add(ascii ? "Left" : "←", "Back", :exit)
       else
         row.arrows("Tabs", :primary, horizontal: true)
-        row.add("Tab/Enter", "Open", :essential, compact: "↹/↵")
+        row.add("Tab/Enter", "Open", :essential, compact: "↵", ascii_compact: "Enter")
         row.binding("capture.toggle", "Capture", :extra)
         row.binding("intercept.toggle", "Intercept", :extra)
       end
       row.binding("app.back-key", "Projects", :extra)
       row.binding("app.palette", "Palette", :essential)
-      row.binding("help.hotkeys", "Help", :primary) unless more
-      row
+      row.binding("help.hotkeys", "Help", :essential) unless more
+      row.navigation!
     end
 
     def self.filter : HintRow
@@ -41,7 +41,7 @@ module Gori::Tui
                    find : Bool, mark : Bool, rename : Bool, marked : Int32, notes_menu : HintRow::Menu? = nil,
                    ascii : Bool = ConsoleGlyphs.ascii?) : HintRow
       row = HintRow.new(registry, ascii, menu: notes_menu)
-      row.arrows("Switch", :primary, horizontal: true)
+      row.arrows("Switch", :secondary, horizontal: true)
       row.enter("Open")
       row.add(ascii ? "Shift+1-9" : "Shift+1–9", "Jump", :extra, compact: "⇧1–9")
       unless fixed

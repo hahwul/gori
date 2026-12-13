@@ -1132,9 +1132,12 @@ module Gori::Tui
                            time : String? = nil, companion : Mascot::Frame? = nil, live : Bool = false) : Nil
       screen.fill(rect, Theme.panel)
       chips = status_chips(activity: activity, resource: resource, time: time, companion: companion, live: live)
-      badge, hint_x, chips = status_layout(rect, focus, hints, chips)
-      screen.text(rect.x, rect.y, " #{badge} ", Theme.text_bright, Theme.elevated, Attribute::Bold, width: rect.w)
-      hint_w = status_hint_room(rect, hint_x, chips)
+      badge, hint_x, chips, tight = status_layout(rect, focus, hints, chips)
+      unless badge.empty?
+        label = tight ? badge : " #{badge} "
+        screen.text(rect.x, rect.y, label, Theme.text_bright, Theme.elevated, Attribute::Bold, width: rect.w)
+      end
+      hint_w = tight ? rect.right - hint_x : status_hint_room(rect, hint_x, chips)
       if hints.is_a?(HintRow)
         hints.draw(screen, hint_x, rect.y, hint_w)
       else
@@ -1164,9 +1167,15 @@ module Gori::Tui
     private def self.status_layout(rect : Rect, focus : String, hints : StatusContent, chips : Array(Chip))
       hint_x = status_hint_x(rect, focus)
       chips = yield_chips(chips, hints, rect, hint_x)
-      return {focus, hint_x, chips} if hints.is_a?(String)
+      return {focus, hint_x, chips, false} if hints.is_a?(String)
+      room = status_hint_room(rect, hint_x, chips)
+      if hints.is_a?(HintRow) && hints.preferred_width > room
+        if compact = navigation_layout(rect, focus, chips, hints.preferred_width)
+          return compact
+        end
+      end
       required = hints.required_width
-      return {focus, hint_x, chips} if required <= status_hint_room(rect, hint_x, chips)
+      return {focus, hint_x, chips, false} if required <= room
 
       # Preserve the mode, then trim long dialog titles by terminal cells.
       # Budget the badge from the same padding as the drawing path.
@@ -1176,7 +1185,30 @@ module Gori::Tui
       budget = status_hint_room(rect, status_hint_x(rect, ""), [] of Chip) - required
       chips = compact_status_chips(chips, budget - {Screen.draw_width(focus), 6}.min)
       focus = Screen.fit(focus, {budget - chips_width(chips), 4}.max)
-      {focus, status_hint_x(rect, focus), chips}
+      {focus, status_hint_x(rect, focus), chips, false}
+    end
+
+    # Reclaim the companion's space for a complete action only when
+    # doing so helps. Keep live and background status in the budget.
+    private def self.navigation_layout(rect : Rect, focus : String, chips : Array(Chip), wanted : Int32)
+      chips = chips.reject { |c| c.tag == :companion }
+      x = status_hint_x(rect, focus)
+      return {focus, x, chips, false} if wanted <= status_hint_room(rect, x, chips)
+
+      # Keep the mode. At minimum width ASCII may need every remaining
+      # cell for a line such as READ Enter:Edit Space:Menu Esc:Strip.
+      badge = case focus
+              when "BODY", "SUBTABS", "TABS" then ""
+              when "READ", "INS"             then focus
+              else
+                return unless focus.ends_with?(" · READ") || focus.ends_with?(" · INS")
+                focus.rpartition(" · ")[2]
+              end
+      x = badge.empty? ? rect.x : status_hint_x(rect, badge)
+      return {badge, x, chips, false} if wanted <= status_hint_room(rect, x, chips)
+      return unless chips.empty?
+      x = badge.empty? ? rect.x : rect.x + badge.size + 1
+      {badge, x, chips, true} if wanted <= rect.right - x
     end
 
     private def self.compact_status_chips(chips : Array(Chip), budget : Int32) : Array(Chip)
@@ -1251,7 +1283,7 @@ module Gori::Tui
                                 time : String? = nil, companion : Mascot::Frame? = nil, live : Bool = false) : Symbol?
       return nil unless rect.contains?(mx, my)
       chips = status_chips(activity: activity, resource: resource, time: time, companion: companion, live: live)
-      _, hint_x, chips = status_layout(rect, focus, hints, chips)
+      _, hint_x, chips, _ = status_layout(rect, focus, hints, chips)
       rects = chip_layout(rect, chips, hint_x)
       chips.each_with_index do |chip, i|
         next unless chip.clickable

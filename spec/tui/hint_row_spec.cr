@@ -69,6 +69,58 @@ describe "Dialog shortcuts" do
 end
 
 describe HintRow do
+  it "trims the last optional pairs first and leaves explicit decisions and clicks intact" do
+    row = HintRow.new
+    row.add("a", "Keep", :secondary, click: :keep)
+    row.add("b", "Omit", :extra)
+    row.enter("Open")
+    row.tab("Pane")
+    row.add("c", "Copy", :secondary)
+    row.add("d", "Later", :secondary)
+    row.menu_exit("Tabs")
+    row.navigation!
+    row.plain.should eq("a:Keep  Enter:Open  Tab:Pane  c:Copy  Space:Menu  Esc:Tabs")
+    fit = row.fit(row.width)
+    fit.width.should eq(Screen.draw_width(row.plain))
+    row.click_at(0, fit).should eq(:keep)
+    row.click_at(6, fit).should be_nil
+    draw_hints(HintRow.discard.navigation!, 18).row(0).strip.should eq("↵:Save Esc:Discard")
+  end
+
+  it "fits written keys and the mode in 40 columns using one of the two edit keys" do
+    registry = Gori::Verbs.registry
+    row = HintRow.new(registry, ascii: true)
+    row.edit
+    row.menu_exit("Strip")
+    line = Chrome.status_row(row.navigation!, "REQUEST · READ", 40)
+    line.strip.should eq("READ Enter:Edit Space:Menu Esc:Strip")
+    row = NavigationHints.tabs(registry, more: false, ascii: true)
+    Chrome.status_row(row, "TABS", 40).should contain("Enter:Open  Ctrl+P:Palette  ?:Help")
+  end
+
+  it "shows the main action before the companion and restores the click target on resize" do
+    row = HintRow.new(ascii: false)
+    row.enter("Edit")
+    row.menu_exit("Strip")
+    args = {focus: "REQUEST · READ", hints: row.navigation!, companion: Mascot::Frame.new}
+    {40, 80, 40}.each do |width|
+      rect = Layout.compute(width, 24).status
+      backend = MemoryBackend.new(width, 24)
+      Chrome.render_status(Screen.new(backend), rect, **args)
+      line = backend.row(rect.y)
+      line.should contain("READ")
+      if width == 40
+        line.should contain("↵:Edit Space:Menu Esc:Strip")
+        line.should_not contain(Mascot::WALL_L)
+        Chrome.status_bar_chip_at(rect, rect.right - 2, rect.y, **args).should be_nil
+      else
+        line.should contain("REQUEST · READ")
+        x = line.rindex(Mascot::WALL_L).not_nil!
+        Chrome.status_bar_chip_at(rect, x, rect.y, **args).should eq(:companion)
+      end
+    end
+  end
+
   it "retains key emphasis in monochrome and leaves counts and prose plain" do
     row = HintRow.new
     row.enter("Open")

@@ -6867,3 +6867,15 @@ settings, the display label and the serialized chord are searchable independentl
 Only an explicit `HintRow` gives status text shortcut semantics. The plain message
 and its rich row share an identity for the lifetime of the notice. Arbitrary inputs,
 paths and error strings keep their original text even if they look like bindings.
+
+### 2026-12-13 — Footer priorities on small terminals (#2172)
+
+For navigation, reserve the current action alongside the menu and exit when
+the group fits. Keep the editor mode and active status indicators. An optional
+companion or a redundant BODY, SUBTABS or TABS badge can yield to the group.
+Use the same layout for hit testing, so a hidden companion has no click target.
+
+Aim for six items on wide navigation rows. Remove trailing extras and secondary
+items first, preserving primary actions, contextual instructions and decisions.
+This budget applies to the main footer. Dialogs, inline hints and toasts retain
+their own layouts. The Space menu and palette keep their full command sets.

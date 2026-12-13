@@ -48,7 +48,7 @@ module Gori::Tui
         row.verb("intercept.mark-all", "Mark all", :secondary)
         row.menu_exit("Unmark")
       elsif @intercept.empty?
-        row.verb("intercept.toggle", "Catch on/off")
+        row.verb("intercept.toggle", "Catch")
         row.verb("intercept.direction", "Direction")
         row.verb("intercept.filter", "Condition")
         row.menu_exit("Tabs")

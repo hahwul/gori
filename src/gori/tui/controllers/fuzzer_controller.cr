@@ -216,12 +216,12 @@ module Gori::Tui
     private def config_hints(row : HintRow, kind : Symbol) : Nil
       case kind
       when :set  then row.enter("Edit set")
-      when :add  then row.enter("Add a payload set")
-      when :mode then row.add(ConsoleGlyphs.ascii? ? "Right/Enter" : "→/Enter", "Next mode", compact: "→/↵")
-      else            row.enter("Open Advanced")
+      when :add  then row.enter("Add")
+      when :mode then row.add(ConsoleGlyphs.ascii? ? "Right/Enter" : "→/Enter", "Next mode", compact: "→")
+      else            row.enter("Advanced")
       end
       row.verb("fuzz.run", "Run")
-      row.verb("fuzz.list-paste", "Quick List", :secondary) if kind == :add
+      row.verb("fuzz.list-paste", "List", :secondary) if kind == :add
       row.direction("left", "Template", :secondary) if kind == :mode
       row.arrows("Row")
       row.add("Del", "Remove", :secondary) if kind == :set

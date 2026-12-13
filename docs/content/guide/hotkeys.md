@@ -40,6 +40,11 @@ visible suggestion. With no suggestion on screen, **Tab**:Next changes fields.
 | `↑↓` or `←→` | Move in either direction. |
 | `1–9` | Press one digit in the range. |
 
+The footer gives priority to the current action, the menu and the way out.
+On a narrow screen the companion or the BODY badge may disappear to fit
+these keys. Editors keep READ or INS visible. On the tab bar, look for
+**?:Help** and **Ctrl+P:Palette** with the default bindings.
+
 Narrow terminals shorten key names first. `↵` means Enter, `↹` means Tab, `^` means
 Ctrl and `⇧` means Shift. A compact menu path starts with `␣` for Space. ASCII consoles
 keep written key names. Less frequent actions can disappear from the footer as the

@@ -25,13 +25,11 @@ module Gori::Tui
         end
       else
         navigation_hints(row, view) if view.selected_id
-        row.verb("history.toggle-follow", "Toggle follow", :context) unless view.follow?
+        row.verb("history.toggle-follow", "Follow") unless view.follow?
         row.verb("history.query", "Filter")
         if view.selected_id || view.mark_count > 0
-          row.verb("history.repeater", "Repeater", :extra)
-          row.verb("issue.create", "Issue", :extra)
+          row.verb("history.repeater", "Repeater", :secondary)
         end
-        row.verb("history.clear", view.mark_count > 0 ? "Clear all" : "Clear") unless view.project_empty?
         row.verb("intercept.toggle", "Intercept", :extra)
       end
       row.add("Space", "Menu", :essential)
@@ -43,9 +41,9 @@ module Gori::Tui
         request = view.preview_focus == :req
         row.arrows("Scroll", :primary)
         row.add("Tab", request ? "Response" : "Tabs", compact: "↹")
-        row.add("Shift+Tab", request ? "List" : "Request", :secondary, compact: "⇧↹")
+        row.add("Shift+Tab", request ? "List" : "Request", compact: "⇧↹")
       else
-        row.arrows("Move")
+        row.arrows("Move", :extra)
         row.add("Tab", "Preview", compact: "↹") if view.preview_enabled?
       end
       row.add("Enter", "Open", compact: "↵")

@@ -42,7 +42,7 @@ describe InterceptController do
       ctl = InterceptController.new(TuiContract::Host.new(session))
       line = Chrome.status_row(ctl.shortcut_hints, "BODY")
       line.should contain("Space:Menu")
-      ctl.footer_text.should start_with("i:Catch on/off  c:Direction  /:Condition")
+      ctl.footer_text.should start_with("i:Catch  c:Direction  /:Condition")
       ctl.footer_text.should_not contain(":Fwd")
       Gori::Settings.keymap_overrides = {"intercept.filter" => ["z"]}
       ctl.footer_text.should contain("z:Condition")
