@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 
 include Gori::Tui
@@ -185,7 +186,7 @@ describe Gori::Tui::AgentsOverlay, "tell affordance (#1090)" do
     ov.on_tell = ->(e : Gori::AgentPresence::Entry) { told << e; nil }
     ov.handle_key(tkey).should eq(:stay)
     told.map(&.pid).should eq([1_i64]) # the first row, where the cursor rests
-    ov.hint.should contain("t tell")
+    ov.footer_text.should contain("t:Tell")
   end
 
   it "ignores t when nothing is attached or the chord is modified" do

@@ -1,4 +1,41 @@
-require "../spec_helper"
+require "../support/tui_contract"
+require "../support/tui_probes"
+
+include Gori::Tui
+
+# Open one typing pane for each tab that owns an editor. These preparations
+# only populate local view state. The footer is rendered through the controller.
+private def focus_copy_editor(ctl : TabController, session : Gori::Session) : Nil
+  case ctl
+  when InterceptController
+    session.interceptor.toggle
+    session.interceptor.enqueue_request("GET / HTTP/1.1\r\nHost: h.test\r\n\r\n".to_slice,
+      method: "GET", target: "/", host: "h.test", port: 80, scheme: "http").should_not be_nil
+    ctl.on_enter
+    ctl.handle_body_key(TuiContract.key(Termisu::Input::Key::Enter))
+  when RepeaterController
+    ctl.repeater_new
+    ctl.current_view.not_nil!.focus_pane(:request)
+  when FuzzerController
+    ctl.fuzz_new
+    ctl.current_view.not_nil!.focus_pane(:template)
+  when IssuesController
+    session.store.insert_issue("Copy", Gori::Store::Severity::Low, nil, nil)
+    ctl.view.reload(session.store)
+    ctl.view.open_detail(session.store).should be_true
+    ctl.view.focus_notes!
+  when NotesController
+    ctl.notes_new
+  when ProjectController
+    ctl.view.focus_pane(:desc)
+  when RewriterController
+    ctl.handle_body_key(TuiContract.key(Termisu::Input::Key::Down))
+    return # The preview input always owns text.
+  else
+    ctl.focus_first
+  end
+  ctl.editor_enter_insert.should be_true, ctl.class.to_s
+end
 
 # `^Y` is Copy in every text box (see `spec/verbs/core_spec.cr` for the keymap half). The
 # footers were the half that never got told: five INS strips named it, five did not, and the
@@ -18,8 +55,7 @@ require "../spec_helper"
 #      space. It cost the one token with room to say which key copies — on the three panes
 #      where `^Y` is not the convenient copy but the ONLY one.
 #
-# Checkable in source and cheap to check, which is the reason to: these are hand-written
-# prose strings with no compiler behind them, and the pair of them drifted for ten strips.
+# Retain the prose guards for inline guides. Exercise the live editor rows below.
 describe "editor key-hint strips" do
   # Every double-quoted literal on `line`, with `#{…}` chord interpolations blanked (a hint
   # resolves rebindable chords through `Hotkeys.binding_label`, and the token we are looking
@@ -66,45 +102,43 @@ describe "editor key-hint strips" do
     offenders.should be_empty
   end
 
-  # Rule A's blind spot, closed at the file level. A strip that names NEITHER the band nor the
-  # key is silent rather than wrong, so a per-string rule cannot see it — and that is exactly
-  # how the Intercept held-bytes editor kept a registered `^Y` that nothing on screen mentioned
-  # for its whole life. Anchored to the KEYMAP rather than to a hand-kept list: a verb only
-  # earns the ctrl chord because its tab has an editor where bare `y` is a literal character,
-  # so the tab that registers one owes its operator a strip that says so, somewhere.
-  it "every tab whose Copy verb carries ^Y names it somewhere in its own footers" do
-    ids = [] of String
-    glob_files(__DIR__, "..", "..", "src", "gori", "verbs", "*.cr").sort.each do |path|
-      lines = File.read(path).lines
-      lines.each_with_index do |line, i|
-        next unless m = line.match(/"([a-z]+)\.copy", "Copy"/)
-        # The chord list is the next line or two down (`Verb::Scope::X, [Chord…],`).
-        next unless (i + 1..i + 3).any? { |j| lines[j]?.try(&.includes?(%(Chord.new("y", ctrl: true)))) }
-        ids << m[1]
+  it "hides printable rebindings while typing and restores them on return to READ" do
+    previous = Gori::Settings.keymap_overrides
+    TuiContract.with_session("editor-rebound-hints") do |session|
+      host = TuiContract::Host.new(session)
+      {RepeaterController.new(host), FuzzerController.new(host)}.each do |ctl|
+        id, action = ctl.tab == :repeater ? {"repeater.send", "Send"} : {"fuzz.run", "Run"}
+        focus_copy_editor(ctl, session)
+        Gori::Settings.keymap_overrides = {id => ["ctrl-r"]}
+        ctl.footer_text.should contain("Ctrl+R:#{action}")
+        Gori::Settings.keymap_overrides = {id => ["b"]}
+        ctl.footer_text.should_not contain(":#{action}")
+        ctl.editor_exit_insert.should be_true
+        ctl.footer_text.should contain("b:#{action}")
       end
     end
-    ids.should_not be_empty # the scan itself is the thing most likely to rot
+  ensure
+    Gori::Settings.keymap_overrides = previous if previous
+  end
 
-    # `issue` → issues_controller, `fuzzer` → fuzzer_controller; the rest are already the stem.
-    controller = ->(id : String) do
-      stem = {"issue" => "issues"}.fetch(id, id)
-      File.join(__DIR__, "..", "..", "src", "gori", "tui", "controllers", "#{stem}_controller.cr")
-    end
-
-    # CODE lines only. A comment explaining why the strip names `^Y` contains the token too,
-    # so a whole-file `includes?` passes on a controller whose strips say nothing — which is
-    # precisely the state this rule exists to fail on. (Caught by control-running the rule
-    # against the reverted Intercept strip: it passed, on the strength of its own comment.)
-    offenders = ids.reject do |id|
-      path = controller.call(id)
-      next false unless File.exists?(path)
-      # Either spelling names the key: the literal, or the `{<tab>.copy}` token a strip uses
-      # to read it from the keymap (Hotkeys.expand) — Project's INS strip is the token form.
-      File.read(path).lines.any? do |line|
-        !line.lstrip.starts_with?('#') &&
-          literals.call(line).any? { |t| t.includes?("^Y copy") || t.includes?("{#{id}.copy} copy") }
+  it "shows the copy key and hides the space menu while typing in each registered editor" do
+    TuiContract.with_session("copy-footers") do |session|
+      # Discover the editors from the same live registry as the keymap.
+      copy = Gori::Verb::Chord.new("y", ctrl: true)
+      expected = session.registry.select { |verb| verb.id.ends_with?(".copy") && verb.chords.includes?(copy) }
+        .map(&.id).to_set
+      expected.should_not be_empty
+      TuiContract.each_controller(session) do |ctl, _|
+        id = ctl.tab == :issues ? "issue.copy" : "#{ctl.tab}.copy"
+        next unless expected.includes?(id) || ctl.tab == :project
+        focus_copy_editor(ctl, session)
+        ctl.body_takes_text?.should be_true, id
+        line = ctl.footer_text
+        line.should contain("Ctrl+Y:Copy"), "#{id} — #{line}"
+        line.should_not contain("Space:Menu"), id
+        expected.delete(id)
       end
+      expected.should be_empty
     end
-    offenders.should be_empty
   end
 end

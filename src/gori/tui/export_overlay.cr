@@ -109,15 +109,8 @@ module Gori::Tui
       [@field]
     end
 
-    def hint : String
-      # Once the card is warning about an existing file, `↵ write` is no longer what ↵ does —
-      # the first ↵ armed the overwrite and wrote nothing, and the strip still promising a
-      # write is why that press reads as "nothing happened". The notice lives inside the card;
-      # this is the same fact on the line the eye is already on.
-      verb = @destination.try(&.info) ? "overwrite" : "write"
-      # ↵ second, ahead of the completion keys: an 80-column row cuts this line from the right,
-      # and it was cutting the write while `↹ pick · ↑↓ browse` stayed.
-      "type to complete · ↵ #{verb} · ↹ pick · ↑↓ browse · esc cancel"
+    def shortcut_hints : HintRow
+      HintRow.path(@path_complete, @destination.try(&.info) ? "Overwrite" : "Write")
     end
 
     # --- input ---------------------------------------------------------------
@@ -263,13 +256,10 @@ module Gori::Tui
       render_dropdown(screen, box)
     end
 
-    # Notice and hint SHARE the bottom row rather than stacking. An extra row would sit
-    # under the 8-deep dropdown, which is drawn last and would overdraw it — and the row
-    # the eye is already on is where a warning belongs.
+    # Keep validation feedback on the card. The shell owns the key hints.
     private def render_footer(screen : Screen, box : Rect) : Nil
-      text = @notice.empty? ? hint : "⚠ #{@notice}"
-      fg = @notice.empty? ? Theme.muted : Theme.yellow
-      screen.text(box.x + 2, box.bottom - 2, text, fg, Theme.bg, width: box.w - 4)
+      return if @notice.empty?
+      screen.text(box.x + 2, box.bottom - 2, "⚠ #{@notice}", Theme.yellow, Theme.bg, width: box.w - 4)
     end
 
     # The single field is always focused (there's nowhere else to go), so it always carries

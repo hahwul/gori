@@ -28,9 +28,15 @@ module Gori::Tui
       "TIMING"
     end
 
-    def hint : String
-      return "#{@flash} · esc back" if @flash
-      "y copy report · esc back"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      if flash = @flash
+        row.feedback(flash)
+      else
+        row.add("y", "Copy report")
+      end
+      row.escape("Back")
+      row
     end
 
     def handle_key(ev : Termisu::Event::Key) : Symbol

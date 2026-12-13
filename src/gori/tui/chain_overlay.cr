@@ -13,7 +13,6 @@ module Gori::Tui
   # calls `render`; keys still flow through ChainPane via the controller.
   module ChainOverlay
     MAX_STEPS = 8
-    HINT      = "↵ save · esc cancel · Tab completes"
     LABEL_W   = 7 # "value"/"chain" gutter
 
     # Draw the modal over `area`. `header` is the card title ("CHAIN · §N"), `value` the
@@ -51,26 +50,24 @@ module Gori::Tui
       screen.text(ix, y, "PREVIEW", Theme.accent, Theme.panel, Attribute::Bold)
       y += 1
 
-      hint_y = box.bottom - 2
-      render_preview(screen, ix, vx, y, hint_y, box.right - 1, value, result)
-      screen.text(ix, hint_y, HINT, Theme.muted, Theme.panel, width: {box.right - 1 - ix, 1}.max)
+      render_preview(screen, ix, vx, y, box.bottom - 1, box.right - 1, value, result)
 
       # Dropdown LAST so an open completion list overlays the preview cleanly.
       pane.render_dropdown(screen, field, box)
     end
 
     # Content rows: value + chain, the divider, the PREVIEW header, the preview body
-    # (input + one row per step, capped), and the hint — plus the two border rows. Clamped
+    # (input + one row per step, capped) — plus the two border rows. Clamped
     # to the available height so a short window still opens (the preview just truncates).
     private def self.overlay_box(area : Rect, nsteps : Int32) : Rect?
       preview_rows = 1 + (nsteps == 0 ? 1 : {nsteps, MAX_STEPS}.min)
-      rows = 2 + 1 + 1 + preview_rows + 1
-      area.card?(72, rows + 2, 28, 9)
+      rows = 2 + 1 + 1 + preview_rows
+      area.card?(72, rows + 2, 28, 8)
     end
 
     # Draw the transform: an `in` row (the value), then one row per chain step with its
     # output — green while the pipeline is live, red at the first failed/unknown step and
-    # dim for steps skipped after it. Stops at `y_end` (exclusive) so it never hits the hint.
+    # dim for steps skipped after it. Stops at `y_end` (exclusive) so it never hits the border.
     private def self.render_preview(screen : Screen, ix : Int32, vx : Int32, y : Int32, y_end : Int32,
                                     right : Int32, value : String, result : Decoder::ChainResult?) : Nil
       vw = {right - vx, 1}.max

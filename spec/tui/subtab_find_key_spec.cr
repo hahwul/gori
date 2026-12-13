@@ -1,11 +1,10 @@
 require "../spec_helper"
+require "../support/memory_backend"
 
 # `f` on the sub-tab strip opens the ⌕ picker from whichever chip the operator is standing on.
 #
-# There is no Runner in any spec in this repo (`Runner.new` appears nowhere under spec/), so
-# the strip's key table cannot be driven here — `handle_subtabs_key` is private on a class that
-# owns a terminal. What CAN be pinned in source is the pair of rules that made the key worth
-# adding, and both of them are rules a future edit would break silently:
+# The Runner integration spec exercises a real strip. These source checks also cover
+# the width-independent condition and the letter used by every strip.
 #
 #   1. The gate is EXISTENCE (`subtab_find_shown?`), not WIDTH (`subtab_find_icon_rect`).
 #      A terminal too narrow to draw the pill is precisely where the `←` route already fails —
@@ -32,9 +31,10 @@ end
 private def method_body(lines : Array(String), name : String) : Array(String)
   start = lines.index(&.includes?("def #{name}"))
   start.should_not be_nil, "#{name} is gone — this scan rotted before the rule did"
+  indent = lines[start.not_nil!][/^\s*/]
   rest = lines[start.not_nil! + 1..]
-  stop = rest.index { |l| l.rstrip == "  end" }
-  rest[0...(stop || 0)]
+  stop = rest.index! { |l| l.rstrip == "#{indent}end" }
+  rest[0...stop]
 end
 
 describe "the strip's find-sub-tab key" do
@@ -59,27 +59,29 @@ describe "the strip's find-sub-tab key" do
     guard.should_not contain("subtab_find_focused?")
   end
 
-  # Every strip hint gori emits, split by the one thing that tells the two families apart:
-  # a FIXED strip (Help/Probe/Target/OAST) has no create/close, and no ⌕ pill either.
-  runner = code_lines(tui_src("runner.cr"))
-  hints = runner.flat_map do |line|
-    line.scan(/"([^"]*)"/).map(&.[1]).select(&.starts_with?("←/→ switch sub-tab"))
-  end
-  navigable, fixed = hints.partition(&.includes?("^W close"))
-
-  it "advertises the key on every strip that has one" do
-    navigable.size.should be >= 2 # Miner/Sequencer read-only strips + the editor strips
-    navigable.each do |hint|
-      hint.should contain("#{letter} find"), "a strip hint names no find key: #{hint}"
+  it "renders the handler's find letter only when the strip supports it" do
+    runner = code_lines(tui_src("runner.cr"))
+    strip = method_body(runner, "strip_hints").join('\n')
+    strip.should contain("controller = @tabs[@active_tab]?")
+    strip.should contain("find: controller.try(&.subtab_find_shown?)")
+    registry = Gori::Verbs.registry
+    {true, false}.each do |create|
+      {true, false}.each do |enabled|
+        row = Gori::Tui::NavigationHints.strip(registry, fixed: false, create: create, close: true,
+          find: enabled, mark: true, rename: true, marked: 0)
+        backend = MemoryBackend.new(180, 1)
+        row.draw(Gori::Tui::Screen.new(backend), 0, 0, 180)
+        line = backend.row(0)
+        line.includes?("#{letter}:Find").should eq(enabled)
+      end
     end
   end
 
-  it "does not advertise it on the strips that have no picker" do
-    # `subtab_find_shown?` is false for a fixed strip, so naming `f` there would be a key that
-    # does nothing — the exact defect the hint above exists to avoid in the other direction.
-    fixed.should_not be_empty
-    fixed.each do |hint|
-      hint.should_not contain("#{letter} find"), "a fixed strip hint names a dead key: #{hint}"
-    end
+  it "does not advertise Find on a fixed strip" do
+    row = Gori::Tui::NavigationHints.strip(Gori::Verbs.registry,
+      fixed: true, create: false, close: false, find: false, mark: false, rename: false, marked: 0)
+    backend = MemoryBackend.new(180, 1)
+    row.draw(Gori::Tui::Screen.new(backend), 0, 0, 180)
+    backend.row(0).should_not contain(":Find")
   end
 end

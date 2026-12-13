@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "../support/tui_probes"
 require "../support/fake_host"
 require "../support/memory_backend"
 require "file_utils"
@@ -388,8 +389,8 @@ describe "Gori::Tui::CookieController" do
           3.times { ctl.cycle_format } if round == 2 # pin django: its OPTIONS strip is the longest
           ctl.focus_first
           loop do
-            hint = ctl.body_hint(:body)
-            Chrome.fit_hints(hint, 57).should match(/(space cmds|\^P palette) · esc sub-tabs$/), hint
+            hint = ctl.footer_text(57)
+            hint.should match(/(Space:Menu|(?:Ctrl\+P|\^P):Palette) +Esc:Strip$/), hint
             break unless ctl.pane_advance(1)
           end
           ctl.toggle_mode

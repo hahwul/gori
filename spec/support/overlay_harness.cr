@@ -226,7 +226,7 @@ class OverlayHarness
   def assert_chrome(key : Gori::Tui::OverlayKind, title : String) : Nil
     @overlay.key.should eq(key)
     @overlay.title.should eq(title)
-    @overlay.hint.should_not be_empty
+    Overlay.footer(@overlay).fit(57).width.should be > 0
   end
 
   # The shell stops routing input the moment it drops the modal, so an example that keeps

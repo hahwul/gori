@@ -48,8 +48,17 @@ module Gori::Tui
       "IDENTITIES"
     end
 
-    def hint : String
-      "↑/↓ pick · a add · e edit · d delete · b baseline · esc close"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      row.add("a", "Add")
+      unless @identities.empty?
+        row.arrows("Pick")
+        row.add("e", "Edit")
+        row.add("d", "Delete", :secondary)
+        row.add("b", "Baseline", :secondary)
+      end
+      row.escape("Close")
+      row
     end
 
     # `d` deletes and `b` moves the baseline at once (through `on_change`), `a`/`e` open the

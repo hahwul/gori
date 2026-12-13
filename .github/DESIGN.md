@@ -6828,3 +6828,23 @@ Refines [P4](#p4). The Windows profile advertises Alt+V for transport in the Rep
 and Fuzzer because Windows Terminal takes Ctrl+V for Paste. Preferences accepts
 Alt+comma in both the picker and the runner through the existing Ctrl+comma guard,
 which Windows Terminal normally intercepts for its own Settings.
+
+### 2026-12-13 — Adaptive footer shortcuts (#2172)
+
+Refines [P4](#p4). Each structured footer supplies ordered key/action pairs and plain
+text separately. Use the state that consumes the next key, including open suggestions,
+READ selections and pending conflicts. A direct binding comes from `Hotkeys.binding_for`.
+Only offer a menu fallback when Space opens the menu and the current
+`ActionContext` includes the command through `Registry#for_view`.
+
+Full and compact spellings belong to the renderer. They never change stored chords.
+Fit whole pairs in terminal cells, reserve exits and related decisions together, then
+expand key names before adding optional commands. Keep the original reading order.
+Painting and pointer hit testing share badge and chip layout. Inline prompts reserve
+12 cells for the input before allocating space to hints, and keep the painted scroll
+offset for pointer input. Arbitrary status messages remain plain text.
+
+The project picker uses the same fitted pairs for its centered footer and its
+click targets. Gaps and instructions have no action. A modal that draws its own
+completions resolves its footer after layout, so a resize changes the available
+keys and their labels together.

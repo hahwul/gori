@@ -245,21 +245,25 @@ module Gori::Tui
       copy_text(text, sel ? nil : "all")
     end
 
-    def body_hint(focus : Symbol) : String
-      # prev-change is its OWN verb (⇧P), not "shift + whatever next-change is bound to": the
-      # old `⇧#{n}` spelling followed a rebind of `n` to a key ⇧ never reached.
-      # `esc sub-tabs` last, where every other tab's line ends it. `handle_body_key` has
-      # always sent escape to the strip; the hint was the only tab-level line in the app that
-      # never said so, and a line this long is exactly where a reader stops looking.
-      # Nothing to step through until both sides are picked: the change, fold, copy and
-      # scroll keys below would be dead under a card that says "pick flow A". Swap and the
-      # req|res switch work as soon as one side is set.
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      row = HintRow.new(@host.session.registry, menu: menu)
       if view.blank?
-        return keys("{comparer.pick-a} pick flow A · {comparer.pick-b} pick flow B · space cmds · esc sub-tabs")
-      elsif !view.both_set?
-        return keys("{comparer.pick-a}/{comparer.pick-b} pick · {comparer.swap} swap · ←/→ req|res · space cmds · esc sub-tabs")
+        row.verb("comparer.pick-a", "Pick flow A")
+        row.verb("comparer.pick-b", "Pick flow B")
+      else
+        row.arrows("Req/res", :primary, horizontal: true)
+        if view.both_set?
+          row.arrows("Row")
+          row.alternatives("comparer.next-change", "comparer.prev-change", "Change")
+          row.menu_route("comparer.toggle-fold", "Fold", :secondary)
+          row.verb("comparer.copy", "Copy", :secondary)
+          row.add(ConsoleGlyphs.ascii? ? "Shift+Left/Right" : "Shift+←→", "Scroll", :extra, compact: "⇧←→")
+        end
+        row.alternatives("comparer.pick-a", "comparer.pick-b", "Pick")
+        row.verb("comparer.swap", "Swap", :secondary)
       end
-      keys("←/→ req|res · ↑/↓ row · {comparer.next-change}/{comparer.prev-change} change · {space:comparer.toggle-fold} fold · {comparer.copy} copy · ⇧←/→ h-scroll · {comparer.pick-a}/{comparer.pick-b} pick · {comparer.swap} swap · space cmds · esc sub-tabs")
+      row.menu_exit("Strip")
+      row
     end
   end
 end

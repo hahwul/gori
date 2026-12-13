@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -100,7 +101,7 @@ describe "SendPicker — Overlay contract" do
     # focus_label showed the literal "SEND TO"; the card says "Send selection to · 8 B".
     # A region badge is a name, not a sentence — keep them distinct.
     OverlayHarness.new(sample_picker).assert_chrome(OverlayKind::SendTo, "SEND TO")
-    sample_picker.hint.should eq("↑/↓ select · ↵ send · key picks · esc cancel")
+    sample_picker.footer_text.should eq("↑↓:Select  Enter:Send  Key picks  Esc:Cancel")
     OverlayHarness.new(sample_picker).rendered?("Send selection to").should be_true
   end
 

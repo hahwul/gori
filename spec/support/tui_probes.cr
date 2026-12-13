@@ -1,8 +1,35 @@
 require "../spec_helper"
 require "./memory_backend"
+require "./fake_context"
 
 # Spec-only probes over production paths, kept out of `src/` because nothing there calls them.
 module Gori::Tui
+  abstract class Overlay
+    def footer_text(width : Int32 = 240) : String
+      backend = MemoryBackend.new(width, 1)
+      Overlay.footer(self).draw(Screen.new(backend), 0, 0, width)
+      backend.row(0).rstrip
+    end
+  end
+
+  class TabController
+    def footer_menu(*, awaiting_traffic = false) : HintRow::Menu
+      ctx = FakeExecContext.new
+      ctx.current_tab = tab
+      ctx.history_awaiting_traffic = awaiting_traffic
+      here = ActionContext.capture(@host.session.registry, detail: false, focus: :body, scope: command_scope,
+        pane_section: command_section)
+      HintRow::Menu.new(here, ctx)
+    end
+
+    # Examine what the renderer paints, including its choice of labels.
+    def footer_text(width : Int32 = 240, menu : HintRow::Menu? = nil) : String
+      backend = MemoryBackend.new(width, 1)
+      shortcut_hints(menu).draw(Screen.new(backend), 0, 0, width)
+      backend.row(0).rstrip
+    end
+  end
+
   module Chrome
     # The drawn rect of a tagged top-bar chip (or nil if absent) — rebuilds the SAME
     # chip list + layout render_top_bar uses, so a click on `notify:N` can't drift
@@ -38,7 +65,7 @@ module Gori::Tui
     # cut by `fit_hints` to the room the chips leave, and Miss Ring's bar chip (on by default,
     # and the widest chip that never yields). The question every "does `^R send` survive 80
     # columns" spec asks, answered by the real render rather than a guessed width.
-    def self.status_row(hint : String, focus : String, width : Int32 = 80) : String
+    def self.status_row(hint : HintRow, focus : String, width : Int32 = 80) : String
       backend = MemoryBackend.new(width, 24)
       row = Layout.compute(width, 24).status
       render_status(Screen.new(backend), row, focus: focus, hints: hint, companion: Mascot::Frame.new)

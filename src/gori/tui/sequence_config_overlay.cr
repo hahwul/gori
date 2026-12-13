@@ -143,9 +143,8 @@ module Gori::Tui
       [@selector]
     end
 
-    def hint : String
-      # ↵ second: an 80-column row cuts a card's hint from the right, and `↵ start` was the cut.
-      "↑/↓ field · ↵ start · type to edit selector · ←/→ options · esc cancel"
+    def shortcut_hints : HintRow
+      HintRow.options("Start", options: !editing_selector?)
     end
 
     # Own key handling (formerly Runner#handle_sequence_config_key). ↑/↓ move fields; the

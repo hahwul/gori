@@ -212,9 +212,23 @@ module Gori::Tui
       field_rows.compact_map { |f| @fields[f]? }
     end
 
-    def hint : String
-      return "↵ save the list · esc cancel" if @saving
-      "↑/↓/⇥ field · ←/→ type/caret · ↵ new value/next · esc applies & closes"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      return HintRow.input(@replace_name ? "Replace" : "Save", "Cancel") if @saving
+      field = focused
+      return HintRow.completion if field == :path && @path_complete.open?
+      row.tab("Field")
+      if field == :values
+        row.enter("New value")
+        row.add("Ctrl+S", "Save list", :secondary, compact: "^S") if @ptype == :list
+      else
+        row.arrows("Options", :primary, horizontal: true) if field.in?(:type, :preset_name, :project_projection, :project_sensitive)
+        row.add("Space", "Toggle") if field == :project_sensitive
+        row.add("Ctrl+D", "Favorite", :secondary, compact: "^D") if field == :path
+        row.enter(on_last_row? ? "Apply" : "Next")
+      end
+      row.escape(@esc_flagged ? "Discard" : "Apply")
+      row
     end
 
     # --- input ---------------------------------------------------------------
@@ -817,15 +831,6 @@ module Gori::Tui
         screen.text(box.x + 2, box.bottom - 2, notice, Theme.accent, Theme.bg, width: box.w - 4)
         return
       end
-      hint =
-        case @ptype
-        when :list     then @saving ? "↵ save the list · esc cancel" : "↵ new value · ⇥ field · ^S save list · esc applies"
-        when :wordlist then "filter · ↹/↵ complete · ^D favorite · ⇥ field · esc applies"
-        when :preset   then "←/→ choose preset · ⇥ type · esc applies & closes"
-        when :project  then "QL · ←/→ projection · ␣ sensitive · ⇥ field · esc applies"
-        else                "⇥/↑↓ field · ↵ next · esc applies & closes"
-        end
-      screen.text(box.x + 2, box.bottom - 2, hint, Theme.muted, Theme.bg, width: box.w - 4)
     end
 
     private def render_path_dropdown(screen : Screen, box : Rect) : Nil

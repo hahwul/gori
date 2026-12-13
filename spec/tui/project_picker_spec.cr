@@ -33,6 +33,41 @@ private class ResizedProjectPicker < ProjectPicker
 end
 
 describe "ProjectPicker on a small terminal" do
+  it "updates the first project's footer for composition, field navigation and tags" do
+    root = File.tempname("gori-picker-new-footer")
+    begin
+      picker = ResizedProjectPicker.new(Gori::ProjectRegistry.new(root), 40, 24)
+      enter = Termisu::Event::Key.new(Termisu::Input::Key::Enter)
+      escape = Termisu::Event::Key.new(Termisu::Input::Key::Escape)
+      letter = Termisu::Event::Key.new(Termisu::Input::Key::LowerA, char: 'a')
+      footer = -> { picker.screen_text.lines[22] }
+      steps = [enter, letter, -> do
+        footer.call.should contain("Enter:Create")
+        nil
+      end, Termisu::Event::Preedit.new("한"), -> do
+        picker.screen_text.should contain("한")
+        footer.call.should contain("Enter:Next")
+        nil
+      end, enter, enter, -> do
+        footer.call.should contain(":Create")
+        footer.call.should contain(":Next")
+        footer.call.should_not contain(":Complete")
+        nil
+      end, letter, -> do
+        footer.call.should contain(":Add")
+        footer.call.should contain("Esc:Cancel")
+        nil
+      end, enter, -> do
+        footer.call.should contain(":Create")
+        nil
+      end, escape] of ScriptedTerminal::Step
+      ScriptedTerminal.load(steps, [escape] of Termisu::Event::Any)
+      picker.run.should be_nil
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
+
   it "shows a resize message and waits before opening the selected project" do
     root = File.tempname("gori-picker-small")
     begin
@@ -188,7 +223,9 @@ private class CompressProjectPicker < ProjectPicker
   end
 
   def footer_confirm_hint(w : Int32, h : Int32) : String
-    confirm_hint(w, h)
+    backend = MemoryBackend.new(w, 1)
+    confirm_hint(w, h).draw_centered(Screen.new(backend), 0, w)
+    backend.row(0).strip
   end
 end
 
@@ -236,7 +273,7 @@ describe "ProjectPicker compression after a resize" do
     dlg = Gori::Tui::ConfirmDialog.new("IMPORT PROJECT", message,
       confirm_label: "continue", cancel_label: "cancel", danger: false)
     picker.set_confirm_review(dlg)
-    picker.footer_confirm_hint(40, 13).should eq("n/esc cancel")
+    picker.footer_confirm_hint(40, 13).should eq("n/Esc:Cancel")
     picker.footer_confirm_hint(120, 34).should contain("continue")
   end
 end

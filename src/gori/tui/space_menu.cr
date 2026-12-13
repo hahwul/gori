@@ -708,7 +708,18 @@ module Gori::Tui
     # filter — one mnemonic keypress per action (see the class comment).
     def box(body : Rect) : Rect
       return Rect.new(0, 0, 0, 0) if @entries.empty?
+      box_for(body, grid(body))
+    end
+
+    # A hidden card answers only Esc. The horizontal arrows require a
+    # second column, which can appear or disappear during a resize.
+    def visible_columns(body : Rect) : Int32
+      return 0 if @entries.empty?
       g = grid(body)
+      box_for(body, g).empty? ? 0 : g.ncols
+    end
+
+    private def box_for(body : Rect, g : Grid) : Rect
       cell = @title_w + 3
       # left border + columns (+ gaps) + scroll gutter + right border
       # …and never narrower than its own title: a one-row card under "SPACE · COLOURS" drew

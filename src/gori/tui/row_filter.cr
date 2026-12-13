@@ -113,10 +113,6 @@ module Gori::Tui
       meta_x ? {limit, meta_x}.min : limit
     end
 
-    def hint : String
-      "type to filter · ↵ keep · esc clear"
-    end
-
     # The status row's width at 80×24 — every toast a filtered list raises fits it whole, so
     # the cut never lands on the half that says where the rule went.
     TOAST_COLS = 59

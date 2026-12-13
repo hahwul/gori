@@ -176,8 +176,13 @@ module Gori::Tui
       editing? ? "EDIT IDENTITY" : "ADD IDENTITY"
     end
 
-    def hint : String
-      "⇥ field · type · ↵ save (newline in headers) · esc cancel"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      return HintRow.completion if @selected == EDITOR_ROW && @editor.env_completing?
+      row.tab("Field")
+      row.enter(@selected == EDITOR_ROW ? "Newline" : "Save", :essential)
+      row.escape("Cancel")
+      row
     end
 
     # Which pasted keystrokes reach this card (see `Overlay#takes_pasted?`): the headers editor takes a line break as a newline; the name/remove rows keep the default.

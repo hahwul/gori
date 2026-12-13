@@ -3,6 +3,7 @@ require "../verb"
 require "../hotkeys"
 require "./editor_pane"
 require "./frame"
+require "./hint_row"
 require "./keybind"
 require "./read_edit"
 require "./register"
@@ -136,6 +137,44 @@ module Gori::Tui
       editor_exit_insert if @insert
       @armed = nil
       @status = intro
+    end
+
+    # Resolve against the keyset being tried, which can differ from the
+    # active editor keyset. A selection consumes a single d/y immediately.
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      if id = @armed
+        pad_hint(row, id, id == "editor.delete-line" ? "Delete line" : "Copy line")
+        row.add("Esc", "Cancel", :exit)
+      elsif @insert
+        row.note("Type to edit")
+        row.add("Esc", "Read", :exit)
+      else
+        read_hints(row, ReadEdit.selection?(self))
+        return row
+      end
+      row.tab("Keysets")
+      row
+    end
+
+    private def read_hints(row : HintRow, selected : Bool) : Nil
+      pad_hint(row, "editor.insert", "Edit")
+      pad_hint(row, "notes.select-line", "Select line") unless selected
+      if @keyset.vim?
+        pad_hint(row, "editor.delete-line", selected ? "Delete" : "Delete line", !selected)
+        pad_hint(row, "editor.yank-line", selected ? "Copy" : "Copy line", !selected)
+      elsif selected
+        pad_hint(row, "editor.delete", "Delete")
+        pad_hint(row, "notes.copy", "Copy")
+      end
+      row.add("Esc", selected ? "Unmark" : "Keysets", :exit)
+      row.tab("Keysets") if selected
+    end
+
+    private def pad_hint(row : HintRow, id : String, action : String, repeat : Bool = false) : Nil
+      key = Hotkeys.binding_for(@registry, id, @overrides, @profile, Verb::Keyset.name_of(@keyset))
+      return unless key && resolve(key) == id
+      row.chord(key, action, repeat: repeat, os: Verb::OsProfile.resolve(@profile))
     end
 
     # One key. False only for the keys the pad hands back to its host: `esc` in READ with

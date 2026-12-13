@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/tui_contract"
 
@@ -57,15 +58,15 @@ describe "the editor keyset, from the surfaces" do
       rep = Gori::Tui::RepeaterController.new(host)
       rep.repeater_new
       rep.current_view.not_nil!.focus_pane(:request)
-      with_keyset("helix") { rep.body_hint(:body).should contain("i/↵ edit") }
-      with_keyset("vim") { rep.body_hint(:body).should contain("i/↵ edit") } # `i` is vim's letter too
+      with_keyset("helix") { rep.footer_text.should contain("Enter/i:Edit") }
+      with_keyset("vim") { rep.footer_text.should contain("Enter/i:Edit") } # `i` is vim's letter too
       # The keyset's respelling of find (`^F` → `/`) is read off the Notes footer below: the
       # Repeater's request strip no longer lists find or undo (seven tokens, the pane's own).
 
       host.tab = :notes
       notes = Gori::Tui::NotesController.new(host)
-      with_keyset("helix") { notes.body_hint(:body).should contain("^F find") }
-      with_keyset("vim") { notes.body_hint(:body).should contain("/ find") }
+      with_keyset("helix") { notes.footer_text.should contain("Ctrl+F:Find") }
+      with_keyset("vim") { notes.footer_text.should contain("/:Find") }
     end
   end
 

@@ -25,12 +25,10 @@ end
 # With no run yet the footer was one 55-column phrase before `esc sub-tabs`, which no fitting
 # rule can shorten: an 80-column row kept the pointer the card already spells and cut the way out.
 describe "DiscoverController footer with no run" do
-  it "names the route when there is room, and keeps the menu and the way out when there is not" do
+  it "keeps the starting location and escape without claiming a route from another tab" do
     with_discover_controller do |ctl|
-      route = ctl.view.start_route
-      hint = ctl.body_hint(:body)
-      hint.should eq("#{DiscoverView::START_FROM} · #{route} · space cmds · esc sub-tabs")
-      Chrome.fit_hints(hint, 59).should eq("#{DiscoverView::START_FROM} · space cmds · esc sub-tabs")
+      ctl.footer_text(59).should eq("#{DiscoverView::START_FROM}  Space:Menu  Esc:Strip")
+      ctl.footer_text.should_not contain(":Open")
     end
   end
 end
@@ -40,7 +38,7 @@ describe "DiscoverController footer on the runs list" do
     with_discover_controller do |ctl|
       ctl.view.add(DiscoverRun.new("http://a.test/", Gori::Discover::Config.new))
       ctl.view.focus_pane(:runs)
-      Chrome.status_row(ctl.body_hint(:body), "BODY").should contain("^R run")
+      Chrome.status_row(ctl.shortcut_hints, "BODY").should match(/(?:Ctrl\+R|\^R):Run/)
     end
   end
 end

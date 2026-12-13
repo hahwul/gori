@@ -1377,6 +1377,22 @@ describe "the space menu's verb families (#1274 WP9)" do
     menu.card_title.should eq("SPACE › SEND TO")
   end
 
+  it "shows the selected row's next action, including an inert submenu and a hidden card" do
+    menu, _, _ = family_menu(members_available: false)
+    menu.set_selected(menu.entries.index!(&.family?))
+    footer = ->(body : Rect) {
+      backend = MemoryBackend.new(100, 1)
+      NavigationHints.space_menu(menu, body).draw(Screen.new(backend), 0, 0, 100)
+      backend.row(0).strip
+    }
+    body = Rect.new(0, 0, 100, 32)
+    footer.call(body).should contain("Enter:Open")
+    footer.call(body).should_not contain(":Column")
+    menu.activate(menu.selected_entry)
+    footer.call(body).should eq("Esc:Back")
+    footer.call(Rect.new(0, 0, 32, 1)).should eq("Esc:Close")
+  end
+
   it "descends on ↵ over the family row too" do
     menu, family, _ = family_menu
     menu.set_selected(menu.entries.index!(&.family?))

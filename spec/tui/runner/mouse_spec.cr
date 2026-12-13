@@ -1,3 +1,4 @@
+require "../../support/tui_probes"
 require "../../spec_helper"
 require "../../support/memory_backend"
 
@@ -248,7 +249,7 @@ describe "Runner double-click outside a card that just asked about a discard" do
     r.press(1, 5) # asks
     r.press(1, 5) # the pair's other half
     r.discarded?.should be_false
-    ov.hint.should contain("esc again discards") # the question is still on the line
+    ov.footer_text.should contain("Esc:Discard") # the question is still on the line
   end
 
   it "ignores drag and double-click on a text-field modal hidden by a resize" do

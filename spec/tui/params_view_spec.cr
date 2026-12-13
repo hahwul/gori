@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/fake_host"
 require "../support/memory_backend"
@@ -188,7 +189,7 @@ describe ParamsController do
       ctl.start_filter
       target.list_filter_editing?.should be_true
       target.body_takes_text?.should be_true
-      target.body_hint(:body).should contain("esc clear")
+      target.footer_text.should contain("Esc:Clear")
       "pag".each_char { |c| target.handle_list_filter_key(Termisu::Event::Key.new(Termisu::Input::Key.from_char(c), Termisu::Input::Modifier::None, c)) }
       ctl.view.rows.map(&.name).should eq(["page"])
       target.handle_list_filter_key(Termisu::Event::Key.new(Termisu::Input::Key::Escape, Termisu::Input::Modifier::None, nil))
@@ -390,15 +391,15 @@ end
 describe "ParamsController footer on a narrow row" do
   it "keeps the menu and the way out, with and without a row" do
     with_params_controller do |ctl, _, session|
-      Chrome.fit_hints(ctl.body_hint(:body), 59).should end_with("space cmds · ↑/esc sub-tabs")
+      ctl.footer_text(59).should end_with("Space:Menu  Esc:Strip")
       seed_params_flow(session.store, "https://acme.test/search?q=shoes")
       ctl.run
       drain_until_landed(ctl)
       ctl.view.selected_row.should_not be_nil
-      fitted = Chrome.fit_hints(ctl.body_hint(:body), 59) # 80x24 beside the companion chip
-      fitted.should end_with("space cmds · ↑/esc sub-tabs")
+      fitted = ctl.footer_text(59) # 80x24 beside the companion chip
+      fitted.should end_with("Space:Menu  Esc:Strip")
       fitted.should_not contain("…")
-      ctl.body_hint(:body).should contain("mine · space cmds")
+      ctl.footer_text.should contain(":Mine  Space:Menu")
     end
   end
 end

@@ -184,6 +184,6 @@ end
 describe "SequenceConfigOverlay hint on an 80-column row" do
   it "keeps the key that starts the collection" do
     ov = SequenceConfigOverlay.new(seed)
-    Chrome.status_row(ov.hint, ov.title).should contain("↵ start")
+    Chrome.status_row(Overlay.footer(ov), ov.title).should contain("Enter:Start")
   end
 end

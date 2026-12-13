@@ -62,9 +62,13 @@ module Gori::Tui
       "KEYSET PLAYGROUND"
     end
 
-    def hint : String
-      return "⇥ back to the keysets · esc leaves the pad" if pad_focused?
-      "↑/↓ keyset · ⇥/↵ or type to try · esc close — pick yours on the Editor keyset row"
+    def shortcut_hints : HintRow
+      return @pad.shortcut_hints if pad_focused?
+      row = HintRow.new
+      row.arrows("Keyset", :primary)
+      row.add("Tab/Enter", "Try", :essential, compact: "↹/↵")
+      row.add("Esc", "Close", :exit)
+      row
     end
 
     # On the keyset rows: ↑/↓ pick, ⇥ / ↵ (or any letter) move into the pad.

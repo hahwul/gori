@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 
@@ -142,7 +143,7 @@ describe TabsOverlay do
     o.set_selected(o.to_prefs.count { |(_, v)| v }) # the first row under a full bar
     o.toggle_selected.should be_false
     # The old refusal said "take one off first" — two keystrokes for what ⇧K does in one.
-    o.hint.should contain("⇧K/⇧J")
+    o.footer_text.should contain("Shift+K/Shift+J")
   end
 
   it "does not select the seam when it is clicked" do
@@ -160,7 +161,7 @@ describe TabsOverlay do
   # and `esc cancel`. No hint in the app survives an 80-column row whole; the bound here just
   # keeps this card from being the one that spends the most columns before reaching its keys.
   it "keeps the hint inside the width the status bar will draw" do
-    Screen.display_width(TabsOverlay.new.hint).should be <= 68
+    Screen.display_width(TabsOverlay.new.footer_text(68)).should be <= 68
   end
 
   # The seam is the only place the editor answers "where did the tab I just moved down go",
@@ -203,7 +204,7 @@ describe TabsOverlay do
       o.move_selected(1)
       o.unsaved?.should be_true
       o.handle_key(esc).should eq(:stay)
-      o.hint.should contain("esc again discards") # on the line itself, not a toast
+      o.footer_text.should contain("Esc:Discard") # on the line itself, not a toast
       o.handle_key(esc).should eq(:cancel)
     end
 
@@ -229,7 +230,7 @@ describe TabsOverlay do
       o.move_selected(1)
       o.handle_click(area, 0, 0).should eq(:stay)
       o.handle_double_click(area, 0, 0).should eq(:stay)
-      o.hint.should contain("esc again discards")
+      o.footer_text.should contain("Esc:Discard")
     end
 
     it "asks on ^P too, and goes on the second" do
@@ -240,7 +241,7 @@ describe TabsOverlay do
       o.move_selected(1)
       o.handle_key(ctrl_p)
       jumped.should eq(0)
-      o.hint.should contain("esc again discards")
+      o.footer_text.should contain("Esc:Discard")
       o.handle_key(ctrl_p)
       jumped.should eq(1)
     end

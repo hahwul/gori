@@ -160,16 +160,20 @@ module Gori::Tui
       "ISSUE"
     end
 
-    def hint : String
-      commit = @edit_id ? "save" : "create" # ↵ updates the issue in EDIT ISSUE
+    def shortcut_hints : HintRow
+      row = HintRow.new
       case @sel
-      when ROW_SEV
-        "←/→ severity · ⇥ title · ↵ #{commit} · esc cancel"
       when ROW_CVSS
-        "↵ calculator · ⌫ clear · ⇥ severity · esc cancel"
+        row.enter("Calculator", :essential)
+        row.add("Backspace", "Clear", :secondary, compact: "⌫")
+        row.tab("Severity")
       else
-        "type title · ←/→ caret · ⇥ cvss · ↵ #{commit} · esc cancel"
+        row.arrows(@sel == ROW_SEV ? "Severity" : "Cursor", :primary, horizontal: true)
+        row.tab(@sel == ROW_SEV ? "Title" : "CVSS")
+        row.enter(@edit_id ? "Save" : "Create", :essential)
       end
+      row.escape("Cancel")
+      row
     end
 
     # What the calculator applies (and what ⌫ clears, with ""). Deriving severity here rather

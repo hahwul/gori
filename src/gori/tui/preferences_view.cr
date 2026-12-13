@@ -356,7 +356,7 @@ module Gori::Tui
     end
 
     # --- rendering ---
-    def render(screen : Screen, area : Rect) : Nil
+    def render(screen : Screen, area : Rect, *, standalone : Bool = true) : Nil
       box = overlay_box(area)
       # Too small for the grouped form. The modal still HOLDS input, so it must not render
       # nothing — that reads as a frozen app. Say why and how to get out instead.
@@ -375,7 +375,7 @@ module Gori::Tui
       # must read the same lines.
       note = note_lines(box)
       render_group(screen, content_rect(box, note.size), !@on_strip)
-      render_footer(screen, box, note)
+      render_footer(screen, box, note, standalone)
     end
 
     private def render_too_small(screen : Screen, area : Rect) : Nil
@@ -513,7 +513,7 @@ module Gori::Tui
       screen.text(cx, y, cue, focused ? Theme.accent : Theme.muted, bg, width: {content.right - cx, 1}.max)
     end
 
-    private def render_footer(screen : Screen, box : Rect, note : Array(String)) : Nil
+    private def render_footer(screen : Screen, box : Rect, note : Array(String), standalone : Bool) : Nil
       hint_y = box.bottom - 2
       iw = {box.w - 4, 0}.max
       # Retagged (in `note_lines`): field hints name claimed chords (the external editor's ^E,
@@ -525,6 +525,7 @@ module Gori::Tui
       note.each_with_index do |line, i|
         screen.text(box.x + 2, hint_y - note.size + i, line, note_fg, Theme.panel, width: iw)
       end
+      return unless standalone
       hint = nav_hint
       hx = {box.right - hint.size - 2, box.x + 2}.max
       screen.text(hx, hint_y, hint, Theme.muted, Theme.panel, width: {box.right - hx - 1, 0}.max)
@@ -534,6 +535,26 @@ module Gori::Tui
     # status bar cannot say "←/→ group" while ←/→ edits the selected field.
     def nav_hint : String
       @on_strip ? "←/→ group · ↓/↵ enter · esc close" : "↑/↓ field · ←/→ edit · ↵ save/open · ^R reset · esc close"
+    end
+
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      if @on_strip
+        row.arrows("Group", :primary, horizontal: true)
+        row.enter("Fields", :essential)
+      else
+        row.arrows("Field", :primary)
+        if form = focused_form
+          form.field_shortcuts(row)
+          row.add("Ctrl+R", "Reset", compact: "^R")
+        elsif target = focused_target
+          section = target[0]
+          row.enter(section.kind == :action ? "Reset" : "Open", :essential)
+          row.add("Ctrl+R", "Reset", compact: "^R") if section.resettable && section.kind != :action
+        end
+      end
+      row.add("Esc", @confirm_discard ? "Discard" : "Close", :exit)
+      row
     end
 
     private def focused_hint : String
@@ -743,12 +764,12 @@ module Gori::Tui
       "PREFERENCES"
     end
 
-    def hint : String
-      @view.nav_hint
+    def shortcut_hints : HintRow
+      @view.shortcut_hints
     end
 
     def render(screen : Screen, area : Rect) : Nil
-      @view.render(screen, area)
+      @view.render(screen, area, standalone: false)
     end
 
     def overlay_box(area : Rect) : Rect?

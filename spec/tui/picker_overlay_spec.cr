@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -269,7 +270,7 @@ describe Gori::Tui::FilterPickerOverlay do
     filter_pickers = every_picker.select(FilterPickerOverlay)
     filter_pickers.size.should be >= 3
     filter_pickers.each do |ov|
-      ov.hint.should contain("↑/↓ select"), "#{ov.class} no longer names its keys in the status row"
+      ov.footer_text.should contain("↑↓:Select"), "#{ov.class} no longer names its keys in the status row"
       h = OverlayHarness.new(ov)
       h.rendered?("↑/↓ select").should be_false, "#{ov.class} draws its key hint inside the card"
       h.rendered?("filter › ").should be_true, "#{ov.class} has no typed-bar prompt"

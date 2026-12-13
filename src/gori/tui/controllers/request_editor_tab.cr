@@ -3,6 +3,36 @@ module Gori::Tui
   # session view with a TARGET row over a multi-line, §-marker-aware editor. An includer
   # supplies `current_view`; the view answers the pane/selection/marker calls below.
   module RequestEditorTab
+    # Both editors use the same focus transitions. The verb IDs belong
+    # to the tab, while the literal text keys belong to the editor.
+    private def target_hints(row : HintRow, view, toggle : String, primary : String, label : String, next_pane : String) : Nil
+      if view.editing_sni?
+        row.note("Type SNI")
+        row.verb(toggle, "URL")
+        row.add("Enter/Esc", "URL", :exit, compact: "Esc")
+        row.verb(primary, label)
+      elsif view.target_insert?
+        row.note("Type URL")
+        row.verb(toggle, "SNI", :secondary)
+        row.enter(next_pane)
+        row.verb(primary, label)
+        row.tab("Pane", :secondary)
+        row.escape("Read")
+      else
+        row.edit
+        row.verb(primary, label)
+        row.verb(toggle, "SNI", :secondary)
+        row.tab("Pane", :secondary)
+        row.menu_exit(selection_active? ? "Unmark" : "Strip")
+      end
+    end
+
+    private def insert_hints(row : HintRow) : Nil
+      row.escape("Read")
+      row.tab("Text", :essential)
+      row.command("y", "Copy", :secondary)
+    end
+
     # The space menu's CONTEXT section: whichever pane the active session is focused on.
     # :common with no session open (empty state).
     def command_section : Symbol

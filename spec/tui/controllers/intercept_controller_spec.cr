@@ -24,6 +24,35 @@ private def with_held(& : InterceptController, Gori::Interceptor::Item, TuiContr
 end
 
 describe InterceptController do
+  it "keeps both queue actions and the menu at 80 columns and calls the condition by name" do
+    with_held do |ctl|
+      line = Chrome.status_row(ctl.shortcut_hints, "BODY")
+      line.should contain("f:Fwd")
+      line.should contain("d:Drop")
+      line.should contain("Space:Menu")
+      line.should contain("Esc:Tabs")
+      ctl.footer_text.should contain("/:Condition")
+      ctl.footer_text.should_not contain("/:Filter")
+    end
+  end
+
+  it "omits row-specific hints from the idle footer and follows a rebound key" do
+    previous = Gori::Settings.keymap_overrides
+    TuiContract.with_session("idle-footer") do |session|
+      ctl = InterceptController.new(TuiContract::Host.new(session))
+      line = Chrome.status_row(ctl.shortcut_hints, "BODY")
+      line.should contain("Space:Menu")
+      ctl.footer_text.should start_with("i:Catch on/off  c:Direction  /:Condition")
+      ctl.footer_text.should_not contain(":Fwd")
+      Gori::Settings.keymap_overrides = {"intercept.filter" => ["z"]}
+      ctl.footer_text.should contain("z:Condition")
+      Gori::Settings.keymap_overrides = {"intercept.filter" => [] of String}
+      ctl.footer_text.should_not contain("/:Condition")
+    end
+  ensure
+    Gori::Settings.keymap_overrides = previous if previous
+  end
+
   # A first-time walkthrough: ⇥ into REQUEST (held), press `i` as the tour and the Repeater
   # teach, and the buffer read `iGET /api/...` — the editor had opened in INS.
   it "opens the held-message editor in READ from the focus ring, where a letter is not typed" do
@@ -33,10 +62,10 @@ describe InterceptController do
       ctl.editor_pane?.should be_true
       ctl.editor_read_mode?.should be_true
       ctl.body_takes_text?.should be_false
-      ctl.body_hint(:body).should_not contain("type to edit")
-      ctl.body_hint(:body).should contain("esc queue")
-      ctl.body_hint(:body).should contain("^R forward · space cmds") # no marks: no "this"
-      ctl.handle_body_key(char_key('i')).should be_false             # → keymap: editor.insert
+      ctl.footer_text.should_not contain("type to edit")
+      ctl.footer_text.should contain("Esc:Queue")
+      ctl.footer_text.should contain("Ctrl+R:Forward  Space:Menu") # no marks: no "this"
+      ctl.handle_body_key(char_key('i')).should be_false           # → keymap: editor.insert
       String.new(ctl.view.forward_bytes(it)).should eq(RAW)
     end
   end
@@ -47,7 +76,7 @@ describe InterceptController do
       ctl.editor_enter_insert.should be_true
       ctl.view.text_insert?.should be_true
       ctl.body_takes_text?.should be_true
-      ctl.body_hint(:body).should start_with("type ·")
+      ctl.footer_text.should start_with("Type  ")
       ctl.handle_body_key(char_key('X')).should be_true
       String.new(ctl.view.forward_bytes(it)).should start_with("XGET /api/x")
 
@@ -268,14 +297,14 @@ describe "InterceptController editor decisions over a mark set" do
     with_marked_u3 do |ctl, items, _host|
       ctl.intercept_batch_count.should eq(1) # queue: the menu speaks for the batch
       ctl.pane_advance(1)
-      ctl.body_hint(:body).should contain("forward this · 1 marked stay held")
+      ctl.footer_text.should contain("Ctrl+R:Forward this")
       ctl.intercept_batch_count.should eq(0)
       ctl.marked_intercept_count.should eq(1) # Clear marks still has something to clear
       ctl.editor_enter_insert
-      ctl.body_hint(:body).should contain("^R forward this")
-      ctl.body_hint(:body).should contain("1 marked stay held")
+      ctl.footer_text.should contain("Ctrl+R:Forward this")
+      ctl.footer_text.should contain("1 marked stay held")
       # At 80 columns the count drops before the forward key does.
-      Chrome.fit_hints(ctl.body_hint(:body), 50).should contain("^R forward this")
+      ctl.footer_text(50).should contain(":Forward this")
       sel = JSON.parse(JSON.build { |j| ctl.write_mcp_selection(j) })
       sel["ids"].as_a.map(&.as_i64).should eq([items[1].id])
       sel["target_source"].as_s.should eq("detail")
@@ -421,7 +450,7 @@ describe "InterceptController hex footer on an 80-column row" do
       ctl.on_enter
       ctl.view.toggle_edit
       ctl.view.hex_editing?.should be_true
-      Chrome.status_row(ctl.body_hint(:body), "MESSAGE · INS").should contain("^R forward")
+      Chrome.status_row(ctl.shortcut_hints, "MESSAGE · INS").should contain(":Forward")
     end
   end
 end

@@ -353,8 +353,9 @@ module Gori
     # the same properties). A SUB-TABS verb reads as its pane-view path (`space → T n`) unless
     # `strip_focus` says the strip or the tab bar is where the menu opens (`space → n`).
     def self.menu_path(registry : Verb::Registry, id : String, *, compact : Bool = false,
-                       strip_focus : Bool = false) : String?
+                       strip_focus : Bool = false, steps : Bool = false) : String?
       return nil unless keys = registry.menu_keys(id, strip_focus)
+      return "Space → #{keys.join(" → ")}" if steps
       compact ? "␣ #{keys.join(' ')}" : "space → #{keys.join(' ')}"
     end
 
@@ -363,8 +364,8 @@ module Gori
     # #menu_path, so a moved letter moves every chip that names it; a hand-typed `␣<key>` is
     # what `spec/verb/hint_token_expands_spec.cr` refuses. With no registry, or no menu row, it
     # is the bare `␣` (CHIP_FALLBACK): still "the space menu", never a letter nobody checked.
-    def self.menu_chip(registry : Verb::Registry?, id : String) : String
-      keys = registry.try(&.menu_keys(id))
+    def self.menu_chip(registry : Verb::Registry?, id : String, *, strip_focus : Bool = false) : String
+      keys = registry.try(&.menu_keys(id, strip_focus))
       keys ? "#{CHIP_FALLBACK}#{keys.join}" : CHIP_FALLBACK
     end
 

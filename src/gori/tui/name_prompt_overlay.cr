@@ -52,8 +52,12 @@ module Gori::Tui
       [@field]
     end
 
-    def hint : String
-      "type a #{@noun} · ↵ #{@action} · esc cancel"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      row.note("Type a #{@noun}")
+      row.enter(@action.capitalize, :essential)
+      row.add("Esc", "Cancel", :exit)
+      row
     end
 
     def handle_key(ev : Termisu::Event::Key) : Symbol
@@ -109,8 +113,8 @@ module Gori::Tui
       # Spelled out rather than left to the shell row alone: overwriting a same-named entry
       # is silent, and this is the only place it is stated before it happens.
       # …and only for a NAME: a message prompt reuses this card and overwrites nothing.
-      tail = @noun == "name" ? " · an existing name is overwritten" : ""
-      screen.text(box.x + 2, box.bottom - 2, @error.try { |error| oneline(error) } || "#{hint}#{tail}",
+      tail = @noun == "name" ? "an existing name is overwritten" : ""
+      screen.text(box.x + 2, box.bottom - 2, @error.try { |error| oneline(error) } || tail,
         @error ? Theme.red : Theme.muted, Theme.bg, width: iw)
     end
 

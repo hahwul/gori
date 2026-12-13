@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -57,7 +58,7 @@ end
 describe "CopyPicker — Overlay contract" do
   it "names and hints itself exactly as the Runner's deleted ladder arms did" do
     OverlayHarness.new(sample_picker).assert_chrome(OverlayKind::CopyAs, "COPY REQUEST AS")
-    sample_picker.hint.should eq("↑/↓ select · ↵ copy · key picks · esc cancel")
+    sample_picker.footer_text.should eq("↑↓:Select  Enter:Copy  Key picks  Esc:Cancel")
   end
 
   it "copies on ↵ and hands the picked row to the injected closure" do

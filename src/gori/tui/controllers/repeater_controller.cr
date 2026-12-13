@@ -343,121 +343,123 @@ module Gori::Tui
       (v = current_view) ? v.focus.to_s.upcase : nil
     end
 
-    # Hints depend on the focused pane and READ vs INS mode. Chord tokens for rebindable
-    # verbs resolve through Hotkeys so a rebind is reflected in the status line.
-    #
-    # `esc sub-tabs` past the empty branch: `handle_body_key`'s escape arm ends in
-    # `request_focus(:subtabs)` and the strip is drawn from the first session, so escape has
-    # never reached the tab bar from a live tab. Every one of these lines said `esc tabs`.
-    def body_hint(focus : Symbol) : String
-      v = current_view
-      return "↹/esc tabs · ^N new" unless v
-      reg = @host.session.registry
-      # `i` (INSERT) and `^F` are `Scope::Editor` verbs now, so the footer reads them off the
-      # effective keymap like every other key it names — a rebind, or a keyset that respells
-      # the editor family, reaches this strip without a second edit here.
-      ins = Hotkeys.binding_label(reg, "editor.insert", "i")
-      find = Hotkeys.binding_label(reg, "editor.find", "^F")
-      send = Hotkeys.binding_label(reg, "repeater.send", "^R")
-      hex = Hotkeys.binding_label(reg, "repeater.toggle-hex", "^X")
-      sni = Hotkeys.binding_label(reg, "repeater.toggle-sni", "^S")
-      diff = Hotkeys.binding_label(reg, "repeater.toggle-diff", "⇧D")
-      pretty = Hotkeys.binding_label(reg, "repeater.toggle-pretty", "p")
-      # The §-marker trio, named in both request footers. `^T` in particular was reachable
-      # only by already knowing it: the border badge advertises MARK, not the key that makes
-      # one, and the footer listed goto/find/hex while saying nothing about marking at all —
-      # on the pane whose whole reason to carry markers is that you are about to fuzz it.
-      # `toggle-decoded` IS the ^T verb; on a plain HTTP request it inserts a § at the cursor
-      # (a decode/WS tab has its own hint method, so the label can't mislead there).
-      params = Hotkeys.binding_label(reg, "repeater.auto-mark", "^A")
-      word = Hotkeys.binding_label(reg, "repeater.mark-word", "^K")
-      point = Hotkeys.binding_label(reg, "repeater.toggle-decoded", "^T")
-      marks = "#{params} params · #{word} word · #{point} point"
-      # The REQUEST border's ` SEND ` button no longer spells its key, and its PRETTY chip is
-      # gone, so both keys are named here — the footer is where a pane's keys live now.
-      pretty_req = Hotkeys.binding_label(reg, "repeater.pretty-request", "^U")
-      cl = Hotkeys.binding_label(reg, "repeater.toggle-auto-content-length", "^L")
-      return "HEX: 0-9a-f overtype · Ins/Del/⌫ bytes · ←/→/↑/↓ move · #{hex}/esc exit" if v.request_hex?
-      # Selection and copy are not named in a READ strip: they are the same keys in every text
-      # pane, and the space menu lists both (`x Select line`, `y Copy`). Seven tokens is the
-      # budget — a strip past it loses its tail to the CPU/MEM read-out before it loses words.
-      read_common = "space cmds"
-      if v.ws_mode?
-        # The response column has two cards on a WS tab, so name the card being read and the
-        # key that swaps them — the same shape `ws_hint` uses for the request column's two.
-        return ws_resp_hint(v, read_common, send) if v.focus == :response
-        return ws_hint(v)
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      row = HintRow.new(@host.session.registry, menu: menu, typing: body_takes_text?)
+      unless v = current_view
+        row.verb("repeater.new", "New")
+        row.menu_exit("Tabs")
+        return row
       end
-      if v.grpc_mode?
-        return v.focus == :response ? "↑/↓ move · #{send} send · #{find} find · ↹ pane · #{read_common} · esc sub-tabs" : grpc_hint(v)
-      end
-      return decode_hint(v) if v.decode_mode? && v.focus == :request
-      # SEND SECOND on every pane. `Chrome.fit_hints` keeps the first segment and drops the rest
-      # right to left before the `space cmds` tail, so at 80 columns a pane keeps about two
-      # tokens: with `send` after SNI or diff/hex/pretty, TARGET and RESPONSE (the panes a tab
-      # opens on and comes back to) named the toggles and not the one key the tab is for.
+      return v.chain_hints if v.chain_pane_active?
       case v.focus
       when :target
-        if v.target_insert?
-          v.editing_sni? ? "type SNI · #{sni}/↵/esc URL · #{send} send" : "type URL · #{sni} SNI · ↵ request · #{send} send · ↹ pane · esc read"
-        else
-          "#{ins}/↵ edit · #{send} send · #{sni} SNI · ↹ pane · #{read_common} · esc sub-tabs"
-        end
+        target_hints(row, v, "repeater.toggle-sni", "repeater.send", "Send", "Request")
       when :response
-        nav = v.resp_navigable? ? "↑/↓ move" : "↑/↓ scroll"
-        # diff/hex/pretty are named here and nowhere else now: the RESPONSE border states
-        # which of them is ON, and no longer carries a keyed chip for each.
-        "#{nav} · #{send} send · #{diff} diff · #{hex} hex · #{pretty} pretty · #{read_common} · esc sub-tabs"
+        response_hints(row, v)
       when :request
-        if v.request_insert?
-          # `↹ text`, not `↹ pane`: in INSERT, Tab inserts a TAB CHARACTER (handle_editor_tab
-          # → `request_tab_insert`) — a header value is allowed to hold one, and this is the
-          # only editor that can type it. The pane ring is Tab's job only in READ mode, and
-          # the footer said otherwise for both.
-          # `^Y copy` is named here and not only in READ: a ⇧arrow selection can be built in
-          # INSERT, and the bare `y` that copies it in READ is a literal character here — one
-          # that REPLACES the selection. The footer has to say which key copies while typing.
-          # `esc read` and `↹ text` lead, and the marker/goto/find tail takes the `…`: the two
-          # tokens that say a loop verb has become literal text are the two the operator needs
-          # when they have just typed `^R` into the body, and at 132 columns they were the two
-          # past the cut. Every other token here describes editing, which is what the operator
-          # is already doing.
-          #
-          # Seven tokens: the way out, the copy that survives INS, send, and the marker trio.
-          "esc read · ↹ text · ^Y copy · #{send} send · #{marks}"
-        else
-          # The way back on an overridden handshake tab: the MESSAGES pane is hidden there, so
-          # `^T` — the key that would otherwise reveal it — is not drawn to point at it.
-          back = v.ws_http_only? ? keys(" · {repeater.toggle-http2} websocket") : ""
-          "#{ins}/↵ edit · #{send} send · #{pretty_req} pretty · #{cl} auto-len · #{point} mark#{back} · #{read_common} · esc sub-tabs"
-        end
+        request_hints(row, v)
       else
-        ""
+        row.escape("Strip")
+      end
+      row
+    end
+
+    private def response_hints(row : HintRow, v : RepeaterView) : Nil
+      if v.ws_mode?
+        row.arrows(v.resp_pane == :handshake ? "Handshake response" : "Transcript")
+      else
+        row.arrows(v.resp_navigable? ? "Move" : "Scroll")
+      end
+      row.verb("repeater.send", "Send")
+      row.command("f", "Find", :essential) if v.resp_navigable?
+      if v.ws_mode?
+        row.verb("repeater.toggle-decoded", "Switch", :secondary)
+      elsif !v.grpc_mode?
+        row.verb("repeater.toggle-diff", "Diff", :secondary)
+        row.verb("repeater.toggle-hex", "Hex", :secondary)
+        row.verb("repeater.toggle-pretty", "Pretty", :secondary)
+      end
+      row.tab("Pane", :secondary)
+      row.menu_exit(selection_active? ? "Unmark" : "Strip")
+    end
+
+    private def request_hints(row : HintRow, v : RepeaterView) : Nil
+      if v.request_hex?
+        row.note("HEX: 0-9a-f overtype")
+        row.add("Ins/Del/Backspace", "Bytes", :secondary, compact: "Ins/Del/⌫")
+        row.add("Arrows", "Move", :secondary, compact: "←→↑↓")
+        row.escape("Exit")
+      elsif v.grpc_mode?
+        grpc_hints(row, v)
+      elsif v.ws_mode? || v.decode_mode?
+        split_hints(row, v)
+      elsif v.request_insert?
+        insert_hints(row)
+        row.verb("repeater.send", "Send")
+        row.verb("repeater.auto-mark", "Params", :extra)
+        row.verb("repeater.mark-word", "Word", :extra)
+        row.verb("repeater.toggle-decoded", "Point", :extra)
+      else
+        row.edit
+        row.verb("repeater.send", "Send")
+        row.verb("repeater.pretty-request", "Pretty", :secondary)
+        row.verb("repeater.toggle-auto-content-length", "Auto-len", :secondary)
+        row.verb("repeater.toggle-decoded", "Mark", :secondary)
+        row.verb("repeater.toggle-http2", "WebSocket", :secondary) if v.ws_http_only?
+        row.menu_exit(selection_active? ? "Unmark" : "Strip")
       end
     end
 
-    private def grpc_hint(v : RepeaterView) : String
+    private def grpc_hints(row : HintRow, v : RepeaterView) : Nil
       if v.grpc_fields_editing?
-        keys("type the value · ↵ apply · esc cancel · {repeater.send} send")
+        row.note("Type the value")
+        row.enter("Apply", :essential)
+        row.escape("Cancel")
+        row.verb("repeater.send", "Send")
       elsif v.grpc_fields?
-        # The two palette routes print their own titles (`^P → Edit gRPC message as JSON`), so a
-        # word after them read twice: `… as JSON JSON`, `… Add gRPC field add field`.
-        keys("↑/↓ pick a field · i/↵ edit · {repeater.send} send · {space:repeater.grpc-json-edit} · {space:repeater.grpc-add-field} · #{chip("repeater.toggle-grpc-fields")}/esc head · {repeater.toggle-hex} hex")
-      elsif v.request_hex?
-        keys("gRPC payload hex — overtype 0-9a-f · {repeater.send} send · Ins/Del length · {repeater.toggle-hex}/esc exit")
+        row.arrows("Pick a field")
+        row.add("Enter/i", "Edit", compact: "↵")
+        row.verb("repeater.send", "Send")
+        row.palette("repeater.grpc-json-edit")
+        row.palette("repeater.grpc-add-field")
+        row.escape("Head")
+        row.verb("repeater.toggle-hex", "Hex", :secondary)
       elsif v.request_insert?
-        # `⇧arrows select · ^Y copy` for the same reason the plain-HTTP request footer names
-        # them (see #body_hint's `:request` arm): the band is buildable in INSERT and the `y` that
-        # copies it in READ is a literal character here — one that REPLACES the selection.
-        #
-        # `↹ text`, not `↹ pane`, for the same reason as well: `editor_captures_tab?` is
-        # `request_text_editing?`, which has no gRPC arm, so Tab splices a TAB into the
-        # head/metadata. The old token promised a focus move and silently corrupted a header.
-        "esc read · ↹ text · type head/metadata · ^Y copy"
+        insert_hints(row)
+        row.note("Type head/metadata")
       else
-        msg = v.grpc_reframable? ? "{repeater.toggle-hex} hex-edit payload · " : ""
-        fields = v.grpc_fields_available? ? "#{chip("repeater.toggle-grpc-fields")} fields · " : ""
-        keys("i/↵ edit head · #{msg}#{fields}space cmds · ↹ pane")
+        row.edit("Edit head")
+        row.verb("repeater.toggle-hex", "Hex-edit payload", :secondary) if v.grpc_reframable?
+        row.menu_route("repeater.toggle-grpc-fields", "Fields", :secondary) if v.grpc_fields_available?
+        row.tab("Pane", :secondary)
+        row.menu_exit(selection_active? ? "Unmark" : "Strip")
+      end
+    end
+
+    private def split_hints(row : HintRow, v : RepeaterView) : Nil
+      if v.request_insert?
+        insert_hints(row)
+      else
+        row.edit
+        row.tab("Pane", :secondary)
+        row.back_tab("Back")
+        row.menu_exit(selection_active? ? "Unmark" : "Strip")
+      end
+      row.note(split_label(v))
+      row.verb("repeater.toggle-decoded", "Switch")
+      row.verb("repeater.toggle-http2", "HTTP", :secondary) if v.ws_mode?
+      row.editor_navigation(v.request_insert?)
+    end
+
+    private def split_label(v : RepeaterView) : String
+      if v.ws_mode?
+        v.req_pane == :envelope ? "Handshake request" : "Messages"
+      elsif v.req_pane != :decoded
+        "Request envelope"
+      elsif v.decode_kind? == :saml
+        "SAML XML"
+      else
+        "GraphQL query/vars"
       end
     end
 
@@ -601,47 +603,6 @@ module Gori::Tui
       true
     end
 
-    # The split-decode request hint: which sub-pane is being edited + how to switch.
-    private def decode_hint(v : RepeaterView) : String
-      sub = if v.req_pane != :decoded
-              "request envelope"
-            elsif v.decode_kind? == :saml
-              "SAML XML"
-            else
-              "GraphQL query/vars"
-            end
-      mode = v.request_insert? ? "type · ^Y copy" : "i/↵ edit · space cmds"
-      keys("#{mode} #{sub} · {repeater.toggle-decoded} switch · ^G goto · ^F find · esc read · #{tab_token(v)}")
-    end
-
-    private def ws_hint(v : RepeaterView) : String
-      sub = v.req_pane == :envelope ? "handshake request" : "messages"
-      mode = v.request_insert? ? "type · ^Y copy" : "i/↵ edit · space cmds"
-      # `^V http` is listed because this key used to REFUSE here ("transport is fixed"), so
-      # nothing in the tab suggested a handshake could be sent as an ordinary request.
-      keys("#{mode} #{sub} · {repeater.toggle-decoded} switch · {repeater.toggle-http2} http · ^G goto · ^F find · esc read · #{tab_token(v)}")
-    end
-
-    # What Tab actually does on the REQUEST column right now. In INSERT it types a TAB
-    # (`editor_captures_tab?` → `request_text_editing?` → `request_tab_insert`), and only in
-    # READ does it advance the pane ring — so a fixed `↹ pane` on a footer that serves both
-    # modes promised a focus move and instead spliced a tab into a header value. The
-    # plain-HTTP `:request` arm has said `↹ text` since it grew its own INSERT branch; these
-    # two (and gRPC) shared one string across the modes and kept the READ token.
-    private def tab_token(v : RepeaterView) : String
-      v.request_insert? ? "↹ text" : "↹ pane · ⇧↹ back"
-    end
-
-    # The RESPONSE column's footer on a WS tab — the twin of `ws_hint`, naming the card being
-    # read and `^T` as the way to the other one. Without it the handshake response card was
-    # reachable and nothing said so.
-    private def ws_resp_hint(v : RepeaterView, read_common : String, send : String) : String
-      card = v.resp_pane == :handshake ? "handshake response" : "transcript"
-      # `↑/↓ transcript`, not `↑/↓ move transcript`: the extra word was the column that pushed
-      # `send` off an 80-column row.
-      keys("↑/↓ #{card} · #{send} send · {repeater.toggle-decoded} switch · ^F find · ↹ pane · #{read_common} · esc sub-tabs")
-    end
-
     # --- request-pane toggles (keymap-driven verbs; carry the pane-gating + status) ---
     # A gRPC request flow: one whose REQUEST content-type is `application/grpc*`.
     #
@@ -751,7 +712,7 @@ module Gori::Tui
         @host.status("chain saved") if save_current_repeater
       else
         msg = view.focus_chain_pane
-        @host.status(msg || "type the chain · Tab completes · ↵ saves · esc cancels")
+        @host.status(msg) if msg
       end
     end
 

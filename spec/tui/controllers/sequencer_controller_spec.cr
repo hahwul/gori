@@ -245,8 +245,8 @@ describe SequencerController do
       view = collected_samples(ctl)
       {:samples, :analysis, :config}.each do |pane|
         view.focus_pane(pane)
-        hint = ctl.body_hint(:body)
-        hint.should contain("esc sub-tabs")
+        hint = ctl.footer_text
+        hint.should contain("Esc:Strip")
         hint.should_not match(/[^-]esc tabs/)
       end
     end
@@ -275,9 +275,9 @@ describe "SequencerController footer on SAMPLES" do
     with_sequencer_controller do |ctl, _session|
       view = collected_samples(ctl)
       view.running?.should be_false
-      row = Chrome.status_row(ctl.body_hint(:body), "BODY")
-      row.should contain("^R run")
-      row.should_not contain(" stop")
+      row = Chrome.status_row(ctl.shortcut_hints, "BODY")
+      row.should match(/(?:Ctrl\+R|\^R):Run/)
+      row.should_not contain(":Stop")
     end
   end
 end

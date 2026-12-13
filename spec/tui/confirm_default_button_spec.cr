@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -11,15 +12,15 @@ describe "ConfirmDialog default button" do
   it "lights cancel on a danger card" do
     dlg = ConfirmDialog.new("DELETE FLOWS", "Sure?", confirm_label: "delete", danger: true)
     dlg.confirm_selected?.should be_false
-    dlg.hint.should contain("↵ cancel")
-    dlg.hint.should contain("y delete")
+    dlg.footer_text.should contain("Enter:cancel")
+    dlg.footer_text.should contain("y:delete")
     OverlayHarness.new(dlg).press(Termisu::Input::Key::Enter).should eq(:closed)
   end
 
   it "lights the verb on a non-danger card, and ↵ commits" do
     dlg = ConfirmDialog.new("RUN FUZZ", "Send 40 requests?", confirm_label: "run", danger: false)
     dlg.confirm_selected?.should be_true
-    dlg.hint.should contain("↵ run")
+    dlg.footer_text.should contain("Enter:run")
     h = OverlayHarness.new(dlg)
     h.press(Termisu::Input::Key::Enter).should eq(:closed)
     h.commits.should eq(1)
@@ -28,6 +29,6 @@ describe "ConfirmDialog default button" do
   it "follows the selection in the hint" do
     dlg = ConfirmDialog.new("OPEN", "Open it?", confirm_label: "open", danger: false)
     dlg.move
-    dlg.hint.should contain("↵ cancel")
+    dlg.footer_text.should contain("Enter:cancel")
   end
 end

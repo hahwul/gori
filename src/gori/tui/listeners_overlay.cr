@@ -55,8 +55,12 @@ module Gori::Tui
       "LISTENERS"
     end
 
-    def hint : String
-      "↑/↓ scroll · r reload settings.json · esc close"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      row.arrows("Scroll")
+      row.add("r", "Reload settings")
+      row.escape("Close")
+      row
     end
 
     # No ↵ commit — there is nothing here to edit, so the only action is `r`, which re-reads the

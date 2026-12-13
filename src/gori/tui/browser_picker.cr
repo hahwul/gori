@@ -24,8 +24,8 @@ module Gori::Tui
       "BROWSER"
     end
 
-    def hint : String
-      "↑/↓ select · ↵ open · esc cancel"
+    def shortcut_hints : HintRow
+      picker_hints("Open")
     end
 
     # ↑/↓ (or k/j) pick, ↵ launches the highlighted browser, esc cancels. Any other key

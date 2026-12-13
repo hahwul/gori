@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -18,9 +19,9 @@ describe Gori::Tui::IssueForm do
     edit.edit_id.should eq(42_i64)
     edit.severity.should eq(Gori::Store::Severity::Critical)
     # ↵ saves an edit and creates a new issue, and the hint says which.
-    edit.hint.should contain("↵ save")
-    edit.hint.should_not contain("create")
-    form.hint.should contain("↵ create")
+    edit.footer_text.should contain("Enter:Save")
+    edit.footer_text.should_not contain(":Create")
+    form.footer_text.should contain("Enter:Create")
   end
 
   it "supplies the chrome the shell's collapsed title/hint ladders read off it" do
@@ -145,11 +146,11 @@ describe Gori::Tui::IssueForm do
   # every frame (Runner#key_hints), so it has to track the row cursor.
   it "names the keys the focused row actually answers to" do
     h = OverlayHarness.new(IssueForm.new)
-    h.overlay.hint.should contain("←/→ caret")
+    h.overlay.footer_text.should contain("←→:Cursor")
     h.press(Termisu::Input::Key::Tab)
-    h.overlay.hint.should contain("↵ calculator")
+    h.overlay.footer_text.should contain("Enter:Calculator")
     h.press(Termisu::Input::Key::Tab)
-    h.overlay.hint.should contain("←/→ severity")
+    h.overlay.footer_text.should contain("←→:Severity")
   end
 
   # The cvss row is a LAUNCHER, not a text field: ↵ opens the calculator instead of creating

@@ -109,9 +109,16 @@ module Gori::Tui
       "NOTE"
     end
 
-    def hint : String
-      return "#{@flash} · ↑/↓ scroll · esc back" if @flash
-      "↑/↓ scroll · ⇞/⇟ page · y copy · esc back"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      if flash = @flash
+        row.feedback(flash)
+      end
+      row.arrows("Scroll", :primary)
+      row.add("PgUp/PgDn", "Page", :secondary, compact: "⇞/⇟")
+      row.add("y", "Copy")
+      row.add("Esc", "Back", :exit)
+      row
     end
 
     def handle_key(ev : Termisu::Event::Key) : Symbol

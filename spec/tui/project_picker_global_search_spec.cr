@@ -57,7 +57,7 @@ describe "the picker's :global_search mode" do
     method_body(src, "handle_picker_mouse").should match(/when :global_search\s+then handle_global_search_mouse\(/)
     method_body(src, "picker_wheel").should match(/when :global_search\s+then @search\.try\(&\.wheel\(delta, search_area\)\)/)
     method_body(src, "render").should contain("@search.try(&.render(")
-    method_body(src, "render_list").should contain("when @mode == :global_search")
+    method_body(src, "render_list").should match(/when :global_search\s+@search\.try\(&\.shortcut_hints\(Rect.new\(0, 0, w, h\)\).draw_centered\(screen, h - 2, w\)/)
   end
 
   it "clears a cancelled search and carries its snapshot when opening a hit" do

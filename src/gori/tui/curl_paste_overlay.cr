@@ -29,7 +29,9 @@ module Gori::Tui
     getter mode : Symbol
     property pasting : Proc(Bool) = -> { false }
 
-    @preview_for : String? = nil
+    @preview_edit = -1
+    @hint_edit = -1
+    @incomplete = false
     @preview = ""
     @preview_ok = false
 
@@ -56,11 +58,15 @@ module Gori::Tui
       @mode == :history ? "IMPORT cURL" : "PASTE cURL"
     end
 
-    def hint : String
-      verb = @mode == :history ? "import" : "open in Repeater"
-      # The continuation note is a segment of its own: glued to `↵ open in Repeater` it made one
-      # token too wide for an 80-column row, and the cut took the key along with the note.
-      "paste a curl command · ↵ #{verb} · a trailing \\ continues · esc cancel"
+    def shortcut_hints : HintRow
+      action = @mode == :history ? "Import" : "Open in Repeater"
+      # Joining a large paste and scanning it on every blink stalls the UI.
+      if @hint_edit != @editor.edits
+        @incomplete = Gori::Import::Shell.incomplete?(@editor.text)
+        @hint_edit = @editor.edits
+      end
+      action = "Continue" if pasting.call || @incomplete
+      HintRow.input(action, "Cancel", "Paste a curl command")
     end
 
     # A copied command routinely carries a large `--data-raw` body, which is the paste the
@@ -118,10 +124,10 @@ module Gori::Tui
     # What the buffer parses to, re-parsed only when it changed: one line naming the request
     # (or how many), or the refusal the commit would give.
     def preview : {String, Bool}
-      t = @editor.text
-      return {@preview, @preview_ok} if @preview_for == t
-      @preview_for = t
-      @preview, @preview_ok = CurlPasteOverlay.describe(t, @mode)
+      if @preview_edit != @editor.edits
+        @preview, @preview_ok = CurlPasteOverlay.describe(@editor.text, @mode)
+        @preview_edit = @editor.edits
+      end
       {@preview, @preview_ok}
     end
 

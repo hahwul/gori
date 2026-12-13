@@ -46,8 +46,8 @@ module Gori::Tui
       "SEND TO"
     end
 
-    def hint : String
-      "↑/↓ select · ↵ send · key picks · esc cancel"
+    def shortcut_hints : HintRow
+      picker_hints("Send", keys: true)
     end
 
     # ↑/↓ move, ↵ or a row mnemonic sends, esc cancels. No j/k vim fallback: destination

@@ -773,6 +773,16 @@ module Gori::Tui
       @cursor = (@cursor + delta).clamp(0, @values[@focused].size)
     end
 
+    def field_shortcuts(row : HintRow) : Nil
+      if text_field?
+        row.note("Type to edit")
+        row.arrows("Caret", horizontal: true)
+      elsif bool_field? || choice_field?
+        row.arrows(bool_field? ? "Toggle" : "Options", :primary, horizontal: true)
+      end
+      row.enter(focused_opener ? "Open" : "Save", :essential)
+    end
+
     # Whether the focused row is a text field a pasted character is typed into. On a toggle, a
     # choice, an opener, a read-only or a disabled row a printable key is a command (space flips
     # a toggle, a letter cycles a choice), so a clipboard pasted there would change settings.
@@ -1149,7 +1159,7 @@ module Gori::Tui
       @preedit = ""
     end
 
-    def render(screen : Screen, area : Rect) : Nil
+    def render(screen : Screen, area : Rect, *, standalone : Bool = true) : Nil
       box = overlay_box(area)
       return if box.w < 30 || area.h < box.h
       Frame.card(screen, box, "SETTINGS · #{@section.to_s.upcase}", border: Theme.border_focus)
@@ -1158,7 +1168,7 @@ module Gori::Tui
       else
         render_fields(screen, box)
       end
-      render_footer(screen, box)
+      render_footer(screen, box, standalone)
     end
 
     private def render_fields(screen : Screen, box : Rect) : Nil
@@ -1302,7 +1312,7 @@ module Gori::Tui
     # one garbled string ("which pane a fresh↑/↓ field · ↵ save · …"). overlay_box already
     # budgets 3 footer rows (blank + note + keybinds — see content_rows + 6), so the note
     # row costs no extra height and gets the full interior width.
-    private def render_footer(screen : Screen, box : Rect) : Nil
+    private def render_footer(screen : Screen, box : Rect, standalone : Bool) : Nil
       note_y = box.bottom - 3
       hint_y = box.bottom - 2
       iw = {box.right - (box.x + 3) - 1, 0}.max # interior width so long hints can't bleed past the box border
@@ -1315,6 +1325,7 @@ module Gori::Tui
       else
         screen.text(box.x + 3, note_y, Hotkeys.retag(fields[@focused].hint), Theme.muted, Theme.panel, width: iw)
       end
+      return unless standalone # The shell renders the shortcuts for SettingsOverlay.
       hint = @section == :theme ? "↑/↓ select · ↵ apply · ^R reset · esc close" : "↑/↓ field · ↵ save · ^R reset · esc close"
       hx = {box.right - hint.size - 2, box.x + 1}.max # never start left of the box interior
       screen.text(hx, hint_y, hint, Theme.muted, Theme.panel, width: {box.right - hx - 1, 0}.max)
@@ -1374,13 +1385,23 @@ module Gori::Tui
       "SETTINGS"
     end
 
-    def hint : String
-      return DiscardGuard::DISCARD_HINT if @discard_armed
-      "↑/↓ field · type to edit · ↵ save · ^R reset · esc close"
+    def shortcut_hints : HintRow
+      return HintRow.discard if @discard_armed && (section == :theme || !@view.focused_opener)
+      row = HintRow.new
+      if section == :theme
+        row.arrows("Select", :primary)
+        row.enter("Apply", :essential)
+      else
+        row.arrows("Field", :primary)
+        @view.field_shortcuts(row)
+      end
+      row.add("Ctrl+R", "Reset", compact: "^R")
+      row.add("Esc", @discard_armed ? "Discard" : "Close", :exit)
+      row
     end
 
     def render(screen : Screen, area : Rect) : Nil
-      @view.render(screen, area)
+      @view.render(screen, area, standalone: false)
     end
 
     # SettingsView returns an EMPTY rect where render declines to draw, so a click there

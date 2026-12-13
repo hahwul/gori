@@ -72,8 +72,8 @@ module Gori::Tui
       "GO TO TAB"
     end
 
-    def hint : String
-      "type to filter · ↑/↓ select · ↵ open · esc cancel"
+    def shortcut_hints : HintRow
+      picker_hints("Open", filter: true)
     end
 
     # Did another tool's name for this tab find it (`Chrome::TAB_KEYWORDS`)? The whole query

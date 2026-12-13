@@ -3,6 +3,7 @@ require "../project"
 require "../project_search"
 require "../store/query_control"
 require "./geometry"
+require "./hint_row"
 require "./screen"
 require "./theme"
 require "./frame"
@@ -179,9 +180,9 @@ module Gori::Tui
     end
 
     private def open_selected : Outcome
-      return STAY unless (sel = selected_index) && (row = row?(sel)) && (hit = row.hit)
+      return STAY unless pick = selected_pick
       close
-      Outcome.new(:open, row.result.project, hit.flow_id)
+      Outcome.new(:open, pick[0], pick[1])
     end
 
     # The field refuses a Ctrl/Alt chord itself, so ^F and friends never type a letter. Only a
@@ -314,10 +315,21 @@ module Gori::Tui
       {box.bottom - 1 - (box.y + LIST_OFFSET), 0}.max
     end
 
-    def hint(area : Rect) : String
-      return "esc close" unless overlay_box(area)
-      stop_or_close = @running ? "esc stop" : "esc close"
-      "↑/↓ select   ↵ open   pgup/pgdn page   #{stop_or_close}"
+    def shortcut_hints(area : Rect) : HintRow
+      row = HintRow.new
+      visible = overlay_box(area)
+      if visible
+        multiple = @hits + @skipped > 1
+        row.arrows("Select", :primary) if multiple
+        if pending?
+          row.enter("Search", :essential) if ProjectSearch.needle(query)
+        elsif selected_pick
+          row.enter("Open", :essential)
+        end
+        row.add("PgUp/PgDn", "Page", :secondary) if multiple && row_count > list_height(visible)
+      end
+      row.add("Esc", visible && running? ? "Stop" : "Close", :exit)
+      row
     end
 
     def render(screen : Screen, area : Rect) : Nil

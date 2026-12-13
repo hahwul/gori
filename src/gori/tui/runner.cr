@@ -22,6 +22,7 @@ require "./controllers/issues_controller"
 require "./controllers/evidence_controller"
 require "./controllers/probe_controller"
 require "./controllers/project_controller"
+require "./navigation_hints"
 require "./timing_report_overlay"
 require "./controllers/repeater_controller"
 require "./controllers/fuzzer_controller"
@@ -497,7 +498,7 @@ module Gori::Tui
       if lock_held
         # The port is taken, or the Listen IP does not resolve (`bind_host_error` allows a
         # hostname by design).
-        "capture OFF — #{err}. History/Repeater work; #{bind_fix(err)} in settings (^P) then press c"
+        "capture OFF — #{err}. History/Repeater work; #{bind_fix(err)} in settings (#{Hotkeys.retag("^P")}) then press c"
       elsif lock_unavailable
         "capture OFF — cannot create the capture lock · check write permission on #{dir} (#{err})"
       else
@@ -514,7 +515,7 @@ module Gori::Tui
     # a chunk at a time as capture adds flows. The cap is read only at open, hence "reopen".
     def self.over_retention_line(count : Int64, cap : Int32) : String
       "#{Gori.plural(count, "old flow")} will be deleted as capture runs · retention keeps the newest #{cap} · " \
-      "to keep them, raise History retention in settings (^P) and reopen the project"
+      "to keep them, raise History retention in settings (#{Hotkeys.retag("^P")}) and reopen the project"
     end
 
     def run : Symbol
@@ -3245,11 +3246,13 @@ module Gori::Tui
     # is always :none or :detail — every other overlay handles its own keys earlier in
     # handle_key and returns before space or ^P is ever checked — and the palette is about to
     # replace it.
-    private def action_context : ActionContext
+    # Only an opening menu needs the banner. Counting hidden marks walks
+    # the visible History or Issues rows, which a footer repaint must avoid.
+    private def action_context(*, with_banner : Bool = true) : ActionContext
       ctl = @tabs[@active_tab]?
       ActionContext.capture(@session.registry, detail: @overlay.detail?, focus: @focus,
         scope: ctl.try(&.command_scope) || Verb::Scope::Body,
-        pane_section: ctl.try(&.command_section) || :common, banner: space_menu_banner)
+        pane_section: ctl.try(&.command_section) || :common, banner: with_banner ? space_menu_banner : nil)
     end
 
     # The section that holds focus: what a verb's `chord_sections` is checked against. The
@@ -3418,25 +3421,18 @@ module Gori::Tui
       screen.watch = nil
       @companion.covering = screen.inked?
       render_companion(screen, layout.body)
-      # One retag for the whole status row: key_hints already funnels the Runner's own
-      # hint literals, every overlay/prompt hint AND every controller body_hint, and the
-      # toast branch covers the "(^P)" pointers in messages like the bind-failure notice.
+      # A modal can determine which completions actually fit only while drawing.
+      # Resolve its footer afterwards, including on the first frame and on resize.
+      render_modal(screen, layout.body)
       Chrome.render_status(screen, layout.status, focus: focus_label,
-        hints: Hotkeys.retag(status_line || key_hints),
+        hints: status_hints,
         activity: activity_chip, resource: @resource.label, time: clock_label,
         companion: companion_bar_frame, live: ws_live_chip?)
       unless layout.statusline.empty?
         Chrome.render_statusline(screen, layout.statusline, @statusline.segments, failed: @statusline.failed?)
       end
-      # Confirmations take precedence over their underlying prompt in both keyboard
-      # dispatch and painting. The find row can share the confirmation's border row.
-      if @overlay.confirm?
-        render_prompts(screen, layout)
-        render_modal(screen, layout.body)
-      else
-        render_modal(screen, layout.body)
-        render_prompts(screen, layout)
-      end
+      # A confirmation owns the footer and cursor until the prompt resumes.
+      render_prompts(screen, layout) unless @overlay.confirm?
 
       @scroll_layer = scroll_layer
       # Sync terminal hardware cursor to the focused input caret (if any view
@@ -3503,7 +3499,7 @@ module Gori::Tui
         screen.text(body.x + 2, y + i, line, color, Theme.bg, width: {body.w - 4, 0}.max)
       end
       Chrome.render_status(screen, layout.status, focus: focus_label,
-        hints: Hotkeys.retag(status_line || SAFE_FRAME_HINT),
+        hints: Chrome::Notice.new(status_line || SAFE_FRAME_HINT),
         activity: activity_chip, resource: @resource.label, time: clock_label,
         companion: nil)
       @term.hide_cursor
@@ -3527,18 +3523,16 @@ module Gori::Tui
     # The space menu, pickers and bottom input prompts float over their backdrop.
     # A confirmation can cover an input prompt and takes the cursor in that case.
     private def render_prompts(screen : Screen, layout : Layout) : Nil
-      unless @overlay.confirm?
-        if picker = prompt_picker
-          screen.desired_cursor = nil
-          screen.scrollbars.try(&.clear)
-          picker.render(screen, layout.body)
-        end
-        close_space_menu_moved_under
-        if @space_menu_open
-          screen.desired_cursor = nil
-          screen.scrollbars.try(&.clear)
-          @space_menu.render(screen, layout.body)
-        end
+      if picker = prompt_picker
+        screen.desired_cursor = nil
+        screen.scrollbars.try(&.clear)
+        picker.render(screen, layout.body)
+      end
+      close_space_menu_moved_under
+      if @space_menu_open
+        screen.desired_cursor = nil
+        screen.scrollbars.try(&.clear)
+        @space_menu.render(screen, layout.body)
       end
       screen.scrollbars.try(&.clear) if @goto_open || @search_open || @rename_open || @tag_edit_open
       render_goto_prompt(screen, layout.status) if @goto_open
@@ -3550,24 +3544,26 @@ module Gori::Tui
     PROMPT_INPUT_MIN = 12
 
     # Reserve a usable field before spending the rest of the row on hints.
-    def self.prompt_row_layout(row : Rect, label : String, hint : String) : {Rect, String}
+    def self.prompt_row_layout(row : Rect, label : String, hints : HintRow) : {Rect, HintRow::Fitted}
       label_w = Screen.draw_width(label)
       room = {row.w - label_w, 0}.max
       hint_room = {room - PROMPT_INPUT_MIN - 1, 0}.max
-      fitted = Chrome.fit_hints(hint, hint_room)
-      fitted = fitted.rchop(" …") if Screen.draw_width(fitted) > hint_room
-      input_x = row.x + label_w
-      return {Rect.new(input_x, row.y, room, 1), ""} if fitted.empty? || Screen.draw_width(fitted) > hint_room
-      {Rect.new(input_x, row.y, room - Screen.draw_width(fitted) - 1, 1), fitted}
+      fitted = hints.fit(hint_room)
+      reserved = fitted.width.zero? ? 0 : fitted.width + 1
+      {Rect.new(row.x + label_w, row.y, room - reserved, 1), fitted}
     end
 
-    private def render_status_prompt(screen : Screen, row : Rect, label : String, hint : String,
-                                     value : String, caret : Int32, preedit : String = "") : Nil
-      input, fitted = Runner.prompt_row_layout(row, label, hint)
+    private def render_status_prompt(screen : Screen, row : Rect, label : String, action : String,
+                                     value : String, caret : Int32, preedit : String = "", note : String? = nil) : Nil
+      hints = HintRow.new
+      hints.enter(action, :essential)
+      hints.add("Esc", "Cancel", :essential)
+      hints.note(note, :extra) if note
+      input, fitted = Runner.prompt_row_layout(row, label, hints)
       screen.fill(row, Theme.panel)
       screen.text(row.x, row.y, label, Theme.accent, Theme.panel, width: row.w)
       screen.input_line(input.x, input.y, value, caret, preedit, Theme.text_bright, Theme.panel, width: input.w)
-      screen.text(input.right + 1, row.y, fitted, Theme.muted, Theme.panel) unless fitted.empty?
+      hints.draw(screen, input.right + 1, row.y, fitted)
     end
 
     # Emit the frame: a full repaint right after a resize (the diff renderer would
@@ -3744,96 +3740,74 @@ module Gori::Tui
       body_editor?
     end
 
+    # Painting and hit testing must agree about the width that the chips yield.
+    private def status_hints : Chrome::StatusContent
+      if message = status_line
+        if @focus == :body && @overlay.none? && !@space_menu_open
+          if choices = @tabs[@active_tab]?.try(&.feedback_hints(message))
+            return choices
+          end
+        end
+        return Chrome::Notice.new(message)
+      end
+      key_hints
+    end
+
+    private def hint_menu : HintRow::Menu?
+      return if @focus == :body && body_editor?
+      HintRow::Menu.new(action_context(with_banner: false), self)
+    end
+
+    private def focused_hints : HintRow?
+      if @overlay.detail?
+        return HistoryHints.build(history_controller.view, @session.registry,
+          HintRow::Menu.new(action_context(with_banner: false), self), detail: true)
+      end
+      return unless @focus == :body && @overlay.none?
+      if (id = @editor_op) && read_edit_tab
+        row = HintRow.new(@session.registry)
+        row.binding(id, id == "editor.delete-line" ? "Delete line" : "Copy line", :essential)
+        row.add("Esc", "Cancel", :exit)
+        return row
+      end
+      controller = @tabs[@active_tab]? || return
+      return HintRow.input("Keep", "Clear", "Type to filter") if controller.list_filter_editing?
+      controller.shortcut_hints(hint_menu)
+    end
+
     # Contextual key hints for the bottom row — change with the focused region,
     # the active tab, and any open overlay (so the user always sees what the keys
     # under their fingers do right now).
-    private def key_hints : String
-      if @space_menu_open
-        return "press a key · ↑/↓ select · ↵ run · esc back" if @space_menu.level
-        return "press a key · ↑/↓ select · ←/→ column · ↵ run · esc close"
+    private def key_hints : HintRow
+      if @overlay.confirm? && (confirmation = active_overlay)
+        return Overlay.footer(confirmation)
       end
+      return NavigationHints.space_menu(@space_menu, command_body) if @space_menu_open
       if pt = prompt_picker # prompt-tier Overlays carry their own hint too
-        return pt.hint
+        return Overlay.footer(pt)
       end
       if ov = active_overlay # migrated modals carry their own hint (Overlay seam)
-        return DiscardGuard::DISCARD_HINT if ov.is_a?(DiscardGuard) && ov.discard_armed?
-        return ov.hint
+        return Overlay.footer(ov)
       end
-      case @overlay
-      when .palette? then "↑/↓ select · ↵ run · ⌫ · esc close · type to filter"
-      when .detail?  then history_controller.body_hint(:body)
-      else
-        # Focus on the far-right `0:Tabs` stop: ↵/↓ opens the Go-to picker, same as the key.
-        return "↵/↓ go to tab… · ← back · ^P palette · q projects" if @focus == :menu && @menu_more
-        # Focus on the tab bar: ←/→ pick the tab, Tab/↵ drop into the body.
-        #
-        # `c` and `i` earn their place here even though they are Global verbs reachable from
-        # every focus. At TABS focus there is no pane to swallow a bare letter, so a stray
-        # keypress lands on one of them — and both change what the PROXY does, from a tab that
-        # shows neither: `i` starts holding every request, `c` stops recording entirely. They
-        # were the only unadvertised keys at this focus with an effect outside the current tab.
-        # `{help.hotkeys}` sits in the escape-hatch tail with `^P palette`, which Chrome.fit_hints keeps
-        # when the row is narrow: it drops the head's extras first, right to left. `q projects`
-        # is the head's LAST segment so it is the first to go: at 80×24 the row has 59 columns
-        # beside the companion, and after it `↹/↵ enter` still fits there.
-        #
-        # Seven tokens, so the CPU/MEM readout keeps its room at a common width (it yields to
-        # hints — Chrome::YIELDING_CHIPS). Not here: `1-9/0 tabs`, which the bar's own `1:`…`0:Tabs`
-        # labels already say, and `^D quit`, which Help lists and the project picker offers.
-        return Hotkeys.expand(@session.registry, "←/→ switch tab · ↹/↵ enter · {capture.toggle} capture · {intercept.toggle} intercept · q projects · ^P palette · {help.hotkeys} help") if @focus == :menu
-        if @focus == :subtabs
-          # Typing in the strip's `/` bar: its letters are text now, so the strip's own keys
-          # (`e rename`, `t mark`, `f find`) would advertise letters that type.
-          return SUBTAB_FILTER_HINT if @tabs[@active_tab]?.try(&.subtab_filter_editing?)
-          # On the ⌕ affordance the strip's own keys are the wrong story — ↵ lists every
-          # sub-tab here instead of entering one. Only ever reached when the pill is really
-          # on screen (see subtab_find_focused?), so this never advertises a missing stop.
-          return "↵ list all sub-tabs · → chips · ↑/esc tabs" if subtab_find_focused?
-          # A fixed strip (Help) has no create/close and a read-only body — don't
-          # advertise ^N/^W/edit as live keys there.
-          if @tabs[@active_tab]?.try(&.subtabs_fixed?)
-            return "←/→ switch sub-tab · ↓/↵ enter · ⇧1-9 jump · ↑/esc tabs"
-          end
-          rn = renameable_subtabs? ? " · e rename" : ""
-          mk = subtab_marks_shown? ? " · t mark" : ""
-          # With marks set, esc no longer leaves the strip — it drops the selection first, and
-          # the row has to say so rather than keep advertising the gesture it used to be.
-          marked = subtab_marked_count
-          tail = marked > 0 ? "#{marked} marked · esc unmark · ↑ tabs" : "↑/esc tabs"
-          # `⇧1-9 jump` is the strip's own digit row and `f find` the way past nine chips. The
-          # `^1-9` alias still works and is deliberately NOT advertised here: Ctrl+digit has no
-          # control character, so on many terminals the jump never arrives
-          # (docs/content/guide/hotkeys.md says so in as many words) — a hint must not name the
-          # key that might not land when a key that does is sitting beside it.
-          #
-          # Miner sessions are background-seeded (^N is a no-op) and its body is a read-only
-          # table (↵ ENTERS, doesn't edit) — drop the ^N/edit tokens that fit editor strips.
-          unless subtab_new_supported?
-            return "←/→ switch sub-tab · ↓/↵ enter · ⇧1-9 jump · f find#{mk} · ^W close · space cmds#{rn} · #{tail}"
-          end
-          return "←/→ switch sub-tab · ↓/↵ edit · ⇧1-9 jump · f find#{mk} · ^N new · ^W close · space cmds#{rn} · #{tail}"
-        end
-        body_hints
+      if row = focused_hints
+        return row
       end
+      return NavigationHints.palette(@palette, command_body) if @overlay.palette?
+      return NavigationHints.tabs(@session.registry, @menu_more) if @focus == :menu
+      return strip_hints if @focus == :subtabs
+      NavigationHints.tabs(@session.registry, @menu_more)
     end
 
-    # Body hints come from the active tab's controller (it knows its focused pane);
-    # falls back to the bare ring reminder if no controller is registered.
-    #
-    # The `q projects` clause is conditional for the same reason `quit_arm_hint`'s is:
-    # `app.back-key` lives in Verb::Scope::Sidebar ONLY (deliberately — see verbs/core.cr,
-    # where a Global `q` used to dump you to the picker mid-browse), so advertising it from a
-    # focus-agnostic emitter names a key that does nothing in a list and types a literal `q`
-    # in an editor. This is the fallback path — reached only when the active tab has no
-    # registered controller — but a hint that lies is worse in the place the operator has
-    # least to go on.
-    private def body_hints : String
-      fallback = String.build do |s|
-        s << "↹/esc tabs · ^P palette · "
-        s << "q projects · " if back_key_live?
-        s << "^D quit"
-      end
-      @tabs[@active_tab]?.try(&.body_hint(@focus)) || fallback
+    private def strip_hints : HintRow
+      controller = @tabs[@active_tab]?
+      return NavigationHints.filter if controller.try(&.subtab_filter_editing?)
+      return NavigationHints.find_stop if subtab_find_focused?
+      NavigationHints.strip(@session.registry,
+        fixed: controller.try(&.subtabs_fixed?) || false,
+        find: controller.try(&.subtab_find_shown?) || false,
+        create: subtab_new_supported?, close: subtab_close_supported?,
+        mark: subtab_marks_shown?, rename: renameable_subtabs?,
+        marked: subtab_marked_count, notes_menu: @active_tab == :notes ? hint_menu : nil)
     end
 
     private def render_body(screen : Screen, rect : Rect) : Nil
@@ -5040,7 +5014,7 @@ module Gori::Tui
     end
 
     private def render_goto_prompt(screen : Screen, rect : Rect) : Nil
-      render_status_prompt(screen, rect, "go to line: ", "↵ jump · esc cancel",
+      render_status_prompt(screen, rect, "go to line: ", "Jump",
         @goto_buffer, @goto_buffer.size)
     end
 
@@ -5133,8 +5107,8 @@ module Gori::Tui
     end
 
     private def render_rename_prompt(screen : Screen, rect : Rect) : Nil
-      render_status_prompt(screen, rect, "rename tab: ", "↵ save · esc cancel · empty: auto",
-        @rename_buffer, @rename_cx, @rename_preedit)
+      render_status_prompt(screen, rect, "rename tab: ", "Save",
+        @rename_buffer, @rename_cx, @rename_preedit, note: "empty: auto")
     end
 
     # --- Repeater sub-tab TAG editor (issue #121) ---------------------------------
@@ -5194,8 +5168,8 @@ module Gori::Tui
       # The count is in the LABEL, not only in a toast after the fact: this prompt replaces
       # the tags on every target, so "×4" is the operator's notice before they press ↵.
       prefix = @tag_views.size > 1 ? "tags ×#{@tag_views.size}: " : "tags: "
-      render_status_prompt(screen, rect, prefix, "↵ save · esc cancel · #tags space-separated",
-        @tag_buffer, @tag_cx, @tag_preedit)
+      render_status_prompt(screen, rect, prefix, "Save",
+        @tag_buffer, @tag_cx, @tag_preedit, note: "#tags space-separated")
     end
 
     # --- Import path popup (palette → import.har/urls/oas/postman/insomnia/burp/wsdl) ---
@@ -6478,9 +6452,6 @@ module Gori::Tui
       (@active_tab == :notes && @focus == :body) || notes_controller.view.dirty?
     end
 
-    # The footer while the strip's `/` bar takes keys — the words History's filter bar uses.
-    SUBTAB_FILTER_HINT = "type to filter · ↹ complete · ↵ apply · esc clear"
-
     CAPTURE_OFF_TOAST = "proxy stopped"
     CAPTURE_ON_TOAST  = "proxy listening"
 
@@ -6502,7 +6473,7 @@ module Gori::Tui
       # Starting capture re-binds the listener, which can fail (port in use / bad
       # address). Report it instead of crashing the TUI; capture stays off. A lock FILE that
       # could not be created at open raises here again, and a port is not its remedy.
-      fix = @session.capture_lock_unavailable? && !@session.capturing_lock_held? ? "check write permission on the project dir" : "free the port in settings (^P)"
+      fix = @session.capture_lock_unavailable? && !@session.capturing_lock_held? ? "check write permission on the project dir" : "free the port in settings (#{Hotkeys.retag("^P")})"
       @toast = "can't start capture: #{ex.message} — #{fix}"
     end
 
@@ -7003,7 +6974,7 @@ module Gori::Tui
       return unless tab = read_edit_tab
       return read_edit_status(ReadEdit::NO_BUFFER) unless tab.editor_text_buffer
       return read_edit_status(ReadEdit.delete_selection(tab, read_edit_key_in)) if ReadEdit.selection?(tab)
-      arm_editor_op("editor.delete-line", "deletes the line")
+      @editor_op = "editor.delete-line"
     end
 
     # vim `y`: over a selection it is the pane's ordinary copy (whole lines stay linewise for
@@ -7013,12 +6984,7 @@ module Gori::Tui
     def editor_yank_line : Nil
       return unless tab = read_edit_tab
       return read_copy if tab.editor_text_buffer.nil? || ReadEdit.selection?(tab)
-      arm_editor_op("editor.yank-line", "copies the line")
-    end
-
-    private def arm_editor_op(id : String, does : String) : Nil
-      @editor_op = id
-      read_edit_status("{#{id}}… — {#{id}} again #{does} · esc cancels")
+      @editor_op = "editor.yank-line"
     end
 
     # The key after an armed `d` / `y`. True when it was spent here: the same verb again runs

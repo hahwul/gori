@@ -74,8 +74,13 @@ module Gori::Tui
       "AGENTS"
     end
 
-    def hint : String
-      "↑/↓ scroll · t tell · r re-check · esc close"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      row.arrows("Scroll")
+      row.add("t", "Tell")
+      row.add("r", "Re-check")
+      row.escape("Close")
+      row
     end
 
     # Bare `t` messages the selected agent. Same shape as on_palette: the callback drops this

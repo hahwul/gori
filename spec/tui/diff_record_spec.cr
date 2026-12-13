@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/fake_host"
 require "file_utils"
@@ -165,12 +166,12 @@ describe "Gori::Tui::DiffController record exit" do
       diff_ctrl_flow(session.store, "/orders", status: 403)
       ctrl.set_slot(:a, before)
       ctrl.set_slot(:b, session.project)
-      ctrl.body_hint(:body).should contain("⇧F issue")
+      ctrl.footer_text.should contain("Shift+F:Issue")
       ctrl.view.cycle_lens(1) # added — no rows
       ctrl.view.selected_row.should be_nil
-      hint = ctrl.body_hint(:body)
-      hint.should_not contain("⇧F issue")
-      hint.should contain("v lens") # the scope-gated half stays
+      hint = ctrl.footer_text
+      hint.should_not contain("Shift+F:Issue")
+      hint.should contain("v:Lens") # the scope-gated half stays
     end
   end
 
@@ -179,10 +180,10 @@ describe "Gori::Tui::DiffController record exit" do
   it "names the pick for whichever side is still missing" do
     with_diff_controller do |ctrl, _host, _session, _before|
       ctrl.on_enter
-      ctrl.body_hint(:body).should contain("a pick the baseline project")
+      ctrl.footer_text.should contain("a:Pick the baseline project")
       ctrl.swap
-      hint = ctrl.body_hint(:body)
-      hint.should contain("b pick the newer project")
+      hint = ctrl.footer_text
+      hint.should contain("b:Pick the newer project")
       hint.should_not contain("baseline")
     end
   end

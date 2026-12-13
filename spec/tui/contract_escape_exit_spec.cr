@@ -1,4 +1,5 @@
 require "../support/tui_contract"
+require "../support/tui_probes"
 
 include Gori::Tui
 
@@ -66,7 +67,7 @@ private HANDLED_BY_CONTROLLER = {
 # A DESTINATION is required, not the bare word: `esc clear` (drop the filter), `esc read`
 # (leave INSERT) and `esc URL` all contain "esc" and none of them leaves the body, so a
 # substring test would have passed on panes that name only those.
-private EXIT_HINT = /(?:^|[^a-z])esc (?:sub-)?tabs|esc (?:back|rules|list|sub-tabs|tabs)/
+private EXIT_HINT = /Esc:(Strip|Back|Tabs|Rules|List)\b/
 
 # The EFFECTIVE keymap, not `Definition#chords`: a `Settings.keymap_overrides` entry
 # replaces a verb's bindings, so reading the definition would report an escape the operator
@@ -110,9 +111,10 @@ describe "TabController contract — esc leaves the body" do
     TuiContract.with_session("escape-hint") do |session|
       silent = [] of String
       TuiContract.each_controller(session) do |controller, _host|
-        hint = controller.body_hint(:body)
-        next if hint.empty? # a pane with no hint at all makes no promise to keep
-        silent << "#{controller.class}: #{hint}" unless hint.matches?(EXIT_HINT)
+        [19, 57, 99].each do |width|
+          hint = controller.footer_text(width, controller.footer_menu)
+          silent << "#{controller.class} (#{width}): #{hint}" unless hint.matches?(EXIT_HINT)
+        end
       end
       silent.should be_empty
     end

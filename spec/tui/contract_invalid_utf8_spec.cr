@@ -39,7 +39,7 @@ describe "TUI contract — invalid UTF-8 never raises on the render path" do
       TuiContract.each_controller(session) do |controller, _host|
         controller.on_enter
         TuiContract.render(controller)
-        controller.body_hint(:body)
+        controller.shortcut_hints
       rescue ex
         failed << "#{controller.class}: #{ex.class}: #{ex.message}"
       end

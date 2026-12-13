@@ -81,11 +81,18 @@ module Gori::Tui
       OverlayKind::LibraryPick
     end
 
-    def hint : String
-      edit = @on_edit ? " · ^E edit" : ""
-      del = @on_delete ? " · ^X delete" : ""
-      refresh = @on_refresh ? " · ^R refresh" : ""
-      "type to filter · ↑/↓ select · ↵ #{@action}#{edit}#{refresh}#{del} · esc cancel"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      row.note("Type to filter")
+      row.arrows("Select", :primary) if entry_count > 1
+      if selected_index
+        row.enter(@action.capitalize, :essential)
+        row.add("Ctrl+E", "Edit", :secondary, compact: "^E") if @on_edit
+        row.add("Ctrl+X", "Delete", :secondary, compact: "^X") if @on_delete
+      end
+      row.add("Ctrl+R", "Refresh", :secondary, compact: "^R") if @on_refresh
+      row.escape("Cancel")
+      row
     end
 
     # ^X removes the highlighted entry from the library, in place — the card stays up so a

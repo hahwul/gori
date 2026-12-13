@@ -51,20 +51,36 @@ module Gori::Tui
       querying? ? :editor : :body
     end
 
-    def body_hint(focus : Symbol) : String
-      # The empty line ends in `esc sub-tabs` like the two below it. `discover.to-menu` has
-      # always bound escape here; the one state where the tab has nothing else to say was the
-      # one that did not say it.
-      # The route is a segment of its own, ahead of the tail: as one 55-column phrase it
-      # filled an 80-column row and pushed `esc sub-tabs` off it. The card spells it either way.
-      return "#{DiscoverView::START_FROM} · #{@view.start_route} · space cmds · esc sub-tabs" if @view.empty?
-      return @view.filter.hint if querying?
-      if @view.focus == :runs
-        # `run` second: the runs list is where a crawl is started, and at 80 columns the line
-        # keeps two tokens.
-        keys("↑/↓ runs · {discover.run} run · ↵/tab findings · {discover.stop} stop · {discover.pause} pause · {discover.dismiss} dismiss · space cmds · esc sub-tabs")
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      return HintRow.input("Keep", "Clear") if querying?
+      row = HintRow.new(@host.session.registry, menu: menu)
+      if @view.empty?
+        row.note(DiscoverView::START_FROM, :primary)
+      elsif @view.focus == :runs
+        row.arrows("Runs")
+        run_hints(row)
+        row.add("Enter/Tab", "Findings", compact: "↵")
+        row.verb("discover.dismiss", "Dismiss", :secondary)
       else
-        keys("↑/↓ nav · ↵/o request+response · {discover.filter} filter · {discover.copy} copy · tab runs · {discover.run} run · {discover.stop} stop · {discover.pause} pause · space cmds · esc sub-tabs")
+        if @view.selected_finding
+          row.arrows("Move")
+          row.verb("discover.open-flow", "Request+response")
+          row.verb("discover.copy", "Copy", :secondary)
+        end
+        row.verb("discover.filter", "Filter")
+        row.tab("Runs")
+        run_hints(row)
+      end
+      row.menu_exit("Strip")
+      row
+    end
+
+    private def run_hints(row : HintRow) : Nil
+      if @view.current.try(&.running?)
+        row.verb("discover.stop", "Stop")
+        row.verb("discover.pause", "Pause")
+      else
+        row.verb("discover.run", "Run")
       end
     end
 

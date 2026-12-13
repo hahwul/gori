@@ -170,8 +170,8 @@ module Gori::Tui
       "DISCOVER"
     end
 
-    def hint : String
-      "↑/↓ field · ←/→ adjust · ␣ toggle · ↵ start/edit · esc cancel"
+    def shortcut_hints : HintRow
+      HintRow.options(on_headers_row? ? "Edit" : "Start", toggle: !on_headers_row? && !on_start_row?)
     end
 
     # Formerly Runner#handle_discover_config_key: ↑/↓ move, ←/→ adjust the cyclers. ↵ starts

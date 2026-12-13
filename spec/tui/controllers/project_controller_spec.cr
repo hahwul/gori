@@ -1,4 +1,5 @@
 require "../../support/tui_contract"
+require "../../support/tui_probes"
 
 include Gori::Tui
 
@@ -44,7 +45,7 @@ describe ProjectController do
         settings_key(ctl, Termisu::Input::Key::Backspace)
         settings_type(ctl, "99")
         ctl.view.@set_values.should_not eq(before)
-        ctl.body_hint(:body).should contain("esc cancel")
+        ctl.footer_text.should contain("Esc:Cancel")
 
         settings_key(ctl, Termisu::Input::Key::Escape)
         ctl.view.@set_values.should eq(before)
@@ -54,7 +55,7 @@ describe ProjectController do
         host.applied.should be_empty
         host.protos.should be_empty
         host.focus_requests.last.should eq(:subtabs)
-        ctl.body_hint(:body).should end_with("esc sub-tabs")
+        ctl.footer_text.should end_with("Esc:Strip")
       end
     end
   end
@@ -149,7 +150,7 @@ describe ProjectController do
       ctl.view.focus_pane(:settings)
       ctl.view.select_setting(11)
       settings_type(ctl, "9")
-      Chrome.fit_hints(ctl.body_hint(:body), 50).should contain("esc cancel")
+      ctl.footer_text(50).should contain("Esc:Cancel")
     end
   end
 
@@ -163,12 +164,12 @@ describe ProjectController do
       ctl.on_enter
       ctl.view.focus_pane(:settings)
       ctl.view.select_setting(ProjectView::SETTINGS_SANDBOX_ROW)
-      ctl.body_hint(:body).should end_with("esc sub-tabs")
+      ctl.footer_text.should end_with("Esc:Strip")
       ctl.view.select_setting(11)
       settings_type(ctl, "9")
       [ProjectView::SETTINGS_SANDBOX_ROW, 0].each do |row|
         ctl.view.select_setting(row)
-        ctl.body_hint(:body).should end_with("· esc cancel edits")
+        ctl.footer_text.should end_with("Esc:Cancel edits")
       end
     end
   end
@@ -347,8 +348,8 @@ describe "Project description ^W" do
       ctl.on_enter
       ctl.editor_enter_insert
       ctl.view.replace_desc("my draft")
-      ctl.body_hint(:body).should end_with("esc save")
-      ctl.body_hint(:body).should_not contain("^W")
+      ctl.footer_text.should end_with("Esc:Save")
+      ctl.footer_text.should_not contain("Ctrl+W")
       session.store.set_setting(ProjectView::DESC_KEY, "THEIRS").should be_true
       desc_ctrl_w(ctl) # a conflict exists, but nothing has refused yet
       ctl.view.desc_text.should eq("my draft")
@@ -365,7 +366,7 @@ describe "Project description ^W" do
       ctl.view.replace_desc("my draft")
       session.store.set_setting(ProjectView::DESC_KEY, "THEIRS").should be_true
       desc_esc(ctl)
-      ctl.body_hint(:body).should end_with("esc overwrites · ^W theirs")
+      ctl.footer_text.should end_with("Esc:Overwrite  Ctrl+W:Theirs")
       desc_ctrl_w(ctl)
       ctl.view.desc_text.should eq("THEIRS")
       ctl.view.desc_insert_mode?.should be_false
@@ -375,6 +376,53 @@ describe "Project description ^W" do
       ctl.editor_enter_insert
       desc_esc(ctl)
       session.store.setting(ProjectView::DESC_KEY).should eq("my draft")
+    end
+  end
+end
+
+describe "Project description shortcut preview" do
+  it "follows READ selection, INS and an armed conflict through to dismissal" do
+    TuiContract.with_session("description-hints") do |session|
+      ctl = ProjectController.new(TuiContract::Host.new(session))
+      ctl.on_enter
+      ctl.view.replace_desc("draft")
+      backend = MemoryBackend.new(100, 1)
+      screen = Screen.new(backend)
+      render = -> {
+        Chrome.render_status(screen, Rect.new(0, 0, 100, 1),
+          focus: ctl.editor_read_mode? ? "READ" : "INS", hints: ctl.description_hints)
+        backend.row(0)
+      }
+      render.call.should contain("Esc:Strip")
+      ctl.select_line
+      render.call.should contain("Esc:Unmark")
+      ctl.editor_drop_read_selection.should be_true
+      render.call.should contain("Esc:Strip")
+      ctl.editor_enter_insert
+      render.call.should contain("Esc:Save")
+      render.call.should_not contain("Space:Menu")
+      session.store.set_setting(ProjectView::DESC_KEY, "peer change").should be_true
+      desc_esc(ctl)
+      ctl.description_conflict?.should be_true
+      render.call.should contain("Not saved  Esc:Overwrite  Ctrl+W:Theirs")
+      (40..80).each do |width|
+        rect = Rect.new(0, 0, width, 1)
+        args = {focus: "INS", hints: ctl.description_hints, companion: Mascot::Frame.new,
+                activity: {"‖ Background job", Theme.muted}, time: "01:23 PM"}
+        Chrome.render_status(screen, rect, **args)
+        line = backend.row(0)[0, width]
+        line.should contain("Esc:Overwrite")
+        line.should contain(":Theirs")
+        line.should contain("‖")
+        if left = line.rindex(Mascot::WALL_L)
+          Chrome.status_bar_chip_at(rect, left, 0, **args).should eq(:companion)
+        else
+          Chrome.status_bar_chip_at(rect, width - 5, 0, **args).should be_nil
+        end
+      end
+      desc_ctrl_w(ctl)
+      ctl.description_conflict?.should be_false
+      render.call.should contain("Esc:Strip")
     end
   end
 end

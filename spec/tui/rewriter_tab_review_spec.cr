@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/fake_host"
 require "../support/memory_backend"
@@ -239,7 +240,7 @@ describe "Gori::Tui::RewriterController (tab review)" do
       with_rewriter_controller do |ctl, _host, _session|
         2.times do
           ctl.pane_advance(1)
-          ctl.body_hint(:body).should_not contain("space")
+          ctl.footer_text.should_not contain("Space:Menu")
         end
       end
     end
@@ -281,7 +282,7 @@ describe "Gori::Tui::RewriterController (tab review)" do
       with_rebind({"rewriter.add" => ["n"]}) do
         with_rewriter_controller do |ctl, host, _|
           ctl.pane_advance(1)
-          ctl.body_hint(:body).should contain("n add")
+          ctl.footer_text.should contain("n:Add")
           ctl.handle_body_key(key(Termisu::Input::Key::LowerA, :none, 'a')).should be_false
           host.opened_extracts.should be_empty
           ctl.handle_body_key(key(Termisu::Input::Key::LowerN, :none, 'n')).should be_true
@@ -306,7 +307,7 @@ describe "Gori::Tui::RewriterController (tab review)" do
       with_rebind({"rewriter.add" => ["ctrl-t"]}) do
         with_rewriter_controller do |ctl, host, _|
           ctl.pane_advance(1)
-          ctl.body_hint(:body).should contain("^T add")
+          ctl.footer_text.should contain("Ctrl+T:Add")
           ctl.handle_body_key(key(Termisu::Input::Key::LowerT, :ctrl, 't')).should be_true
           host.opened_extracts.should eq([nil])
           # …and an unrelated Ctrl letter still falls through to the keymap.

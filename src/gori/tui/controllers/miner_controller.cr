@@ -62,29 +62,36 @@ module Gori::Tui
       querying? ? :editor : :body # read-only display + a navigable findings table; the `/` bar is the one text field
     end
 
-    def body_hint(focus : Symbol) : String
-      v = current_view
-      return Hotkeys.expand_menu_paths(@host.session.registry, "↹/esc tabs · mine from History/Repeater ({space:history.mine})") unless v
-      return v.filter.hint if v.filter.editing?
-      # `esc sub-tabs`, not `esc tabs`: `handle_escape` below goes to the strip whenever one
-      # is shown, and `subtab_strip_shown?` is `!@sessions.empty?` — every branch under this
-      # point has a `current_view`, so the strip is always up and escape never reaches the
-      # tab bar from here. Same correction as the Repeater's and the Fuzzer's.
-      #
-      # RUN or STOP, never both and never the wrong one. `{mine.stop}` was named
-      # unconditionally, so an idle session's footer advertised the one key that does nothing
-      # there and hid `^R` — the key that starts the mine — behind the card badge alone.
-      # Sequencer's footer names its run key in the same slot; this is that line, made
-      # honest about which half of the pair is live.
-      go = v.running? ? "{mine.stop} stop" : "{mine.run} run"
-      case v.focus
-      # `go` second: this line's tail is three segments wide, so an 80-column row keeps ONE
-      # token after the first, and it should be the tab's job rather than ↵ (which opens a
-      # row on every list in the app).
-      when :results then keys("↑/↓ select · #{go} · ↵ detail · {mine.filter} filter · space cmds · ↹ pane · esc sub-tabs")
-      when :detail  then "↑/↓ scroll · esc back"
-      else               keys("↓ findings · #{go} · space cmds · ↹ pane · esc sub-tabs")
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      row = HintRow.new(@host.session.registry, menu: menu)
+      unless v = current_view
+        row.note("Start from History or Repeater", :primary)
+        row.escape("Tabs")
+        return row
       end
+      return HintRow.input("Keep", "Clear") if v.filter.editing?
+      if v.focus == :detail
+        row.arrows("Scroll")
+        row.escape("Back")
+        return row
+      end
+      if v.focus == :results
+        if v.selected_finding
+          row.arrows("Select")
+          row.enter("Detail")
+        end
+        row.verb("mine.filter", "Filter", :secondary)
+      else
+        row.direction("down", "Findings")
+      end
+      if v.running?
+        row.verb("mine.stop", "Stop")
+      else
+        row.verb("mine.run", "Run")
+      end
+      row.tab("Pane", :secondary)
+      row.menu_exit("Strip")
+      row
     end
 
     # --- input ---

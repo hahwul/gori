@@ -10,6 +10,17 @@ private class ProjectSearchTerminal < Termisu
 end
 
 private class ProjectSearchPicker < ProjectPicker
+  def footer(width : Int32) : MemoryBackend
+    backend = MemoryBackend.new(width, 1)
+    row, fitted, x = list_hint_layout(width)
+    row.draw(Screen.new(backend), x, 0, fitted, bg: Theme.bg)
+    backend
+  end
+
+  def footer_action(x : Int32, width : Int32) : Symbol?
+    hint_action_at(x, 22, width, 24)
+  end
+
   def key(key : Termisu::Input::Key, char : Char? = nil) : Gori::Project | Symbol?
     handle_list(Termisu::Event::Key.new(key, char: char))
   end
@@ -210,40 +221,57 @@ describe "ProjectPicker.quick_create_name" do
   end
 end
 
-# The footer trims from the right, so on an 80-column terminal the first tokens to go were the
-# way to Settings and the way out.
-describe "ProjectPicker.fit_hint_tokens" do
-  buttons = [
-    ProjectPicker::HintToken.new("^D delete", :delete), ProjectPicker::HintToken.new("^, settings", :settings),
-    ProjectPicker::HintToken.new("^C quit", :quit), ProjectPicker::HintToken.new("^F search all", :search_all),
-  ]
-  # The three shapes `list_hint_tokens` builds: an action row, a project row with marks, and
-  # the empty Search row.
-  shapes = {
-    "an action row" => [
-      ProjectPicker::HintToken.new("↑/↓ select"), ProjectPicker::HintToken.new("↵ open", :open),
-      ProjectPicker::HintToken.new(ProjectPicker::SEARCH_HINT),
-      ProjectPicker::HintToken.new("^N new", :new), ProjectPicker::HintToken.new("^T temp", :temp),
-    ] + buttons,
-    "a project row" => [
-      ProjectPicker::HintToken.new("↑/↓ select"), ProjectPicker::HintToken.new("↵ open", :open),
-      ProjectPicker::HintToken.new("space actions", :space),
-      ProjectPicker::HintToken.new("tab mark"), ProjectPicker::HintToken.new("esc clear"),
-    ] + buttons,
-  }
-
-  shapes.each do |name, tokens|
-    it "keeps Settings and Quit whole on #{name} at 80 columns" do
-      fitted = ProjectPicker.fit_hint_tokens(tokens, 80)
-      quit = fitted.index!(&.action.==(:quit))
-      ProjectPicker.hint_width(fitted[0..quit]).should be <= 80
-      fitted.map(&.action).should contain(:settings)
-      # Buttons are never the ones given up.
-      fitted.count(&.action).should eq(tokens.count(&.action))
+describe "Project picker shortcuts" do
+  it "keeps all buttons whole on action, search, and marked rows at 80 columns" do
+    root = File.tempname("gori-picker-shortcuts")
+    begin
+      registry = Gori::ProjectRegistry.new(root)
+      registry.create("alpha")
+      picker = ProjectSearchPicker.new(ProjectSearchTerminal.allocate, registry)
+      picker.key(Termisu::Input::Key::Tab)
+      marked = picker.footer(80).row(0)
+      {":Open", "Space:Menu", "Esc:Unmark", ":Delete", ":Settings", ":Quit", ":Search all"}.each do |label|
+        marked.should contain(label)
+      end
+      picker.key(Termisu::Input::Key::Escape)
+      picker.key(Termisu::Input::Key::Up)
+      picker.footer(80).row(0).should contain("Space:Import")
+      picker.key(Termisu::Input::Key::Up)
+      picker.key(Termisu::Input::Key::Up)
+      actions = picker.footer(80).row(0)
+      {":New", ":Temp", ":Settings", ":Quit", ":Search all"}.each do |label|
+        actions.should contain(label)
+      end
+      actions.should_not contain(":Delete")
+      picker.key(Termisu::Input::Key::LowerZ, 'z')
+      empty = picker.footer(120).row(0)
+      empty.should_not contain(":Open")
+      empty.should_not contain("Space:")
+      empty.should contain("Esc:Clear")
+    ensure
+      FileUtils.rm_rf(root)
     end
   end
 
-  it "keeps every token where they all fit" do
-    shapes.each_value { |tokens| ProjectPicker.fit_hint_tokens(tokens, 140).size.should eq(tokens.size) }
+  it "matches the button hit area to the full and compact key names" do
+    root = File.tempname("gori-picker-clicks")
+    begin
+      picker = ProjectSearchPicker.new(ProjectSearchTerminal.allocate, Gori::ProjectRegistry.new(root))
+      (40..140).each do |width|
+        backend = picker.footer(width)
+        line = backend.row(0)
+        line.should_not contain("…")
+        right = line.index(":Quit").not_nil! + 5
+        left = line.rindex(' ', right - 1).try(&.+(1)) || 0
+        backend.fg_at(left, 0).should eq(Theme.focus_gold)
+        backend.fg_at(right - 1, 0).should eq(Theme.text)
+        (left...right).each { |x| picker.footer_action(x, width).should eq(:quit) }
+        picker.footer_action(left - 1, width).should be_nil
+        picker.footer_action(right, width).should be_nil
+      end
+      picker.footer(140).row(0).should contain("Ctrl+C:Quit")
+    ensure
+      FileUtils.rm_rf(root) if Dir.exists?(root)
+    end
   end
 end

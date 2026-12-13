@@ -80,8 +80,14 @@ module Gori::Tui
       @fields.values.to_a # NamedTuple on some cards, Hash on others — one shape out
     end
 
-    def hint : String
-      "type to complete · ↹/↵ pick · ⇥/↑↓ field · ↵ submits · esc cancels"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      return HintRow.completion if @path_complete.open?
+      row.note("Type to complete")
+      row.tab("Field")
+      row.enter(on_last_row? ? "Submit" : "Next", :essential)
+      row.escape("Cancel")
+      row
     end
 
     # --- input ---------------------------------------------------------------

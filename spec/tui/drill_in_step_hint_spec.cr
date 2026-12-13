@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "../support/tui_probes"
 require "../support/fake_host"
 require "../support/history_search"
 require "file_utils"
@@ -11,7 +12,7 @@ include Gori::Tui
 # The step keys (⇧N/⇧P) are named by THREE surfaces at once — the rail's gutter, the crumb's
 # chip and the status line — and only the first two could ever tell that there is nowhere to
 # step. `DrillIn::Host#step_available?` is what the third one now asks, and these examples
-# pin it where it is read: `body_hint`, on each of the three tabs.
+# pin it where it is read: `shortcut_hints`, on each of the three tabs.
 #
 # Two states make the pair inert, and both are reachable:
 #   • the open item is NOT a row of the list behind it. Probe's and Issues' `o` open a flow
@@ -74,7 +75,7 @@ describe "the drill-in's step hint" do
         ctl.view.open_detail(session.store).should be_true
 
         ctl.view.step_available?.should be_true
-        ctl.body_hint(:body).should contain("⇧N/⇧P")
+        ctl.footer_text.should match(/Shift\+N.*Shift\+P/)
       end
     end
 
@@ -92,8 +93,8 @@ describe "the drill-in's step hint" do
 
         ctl.view.detail_row_index.should be_nil
         ctl.view.step_available?.should be_false
-        ctl.body_hint(:body).should_not contain("⇧N")
-        ctl.body_hint(:body).should_not contain("⇧P")
+        ctl.footer_text.should_not contain("Shift+N")
+        ctl.footer_text.should_not contain("Shift+P")
       end
     end
 
@@ -105,9 +106,9 @@ describe "the drill-in's step hint" do
         settle_history(ctl)
         ctl.view.open_detail(session.store).should be_true
 
-        ctl.body_hint(:body).should_not contain("⇧N") # the chip strip, where a fresh open lands
+        ctl.footer_text.should_not contain("Shift+N") # the chip strip, where a fresh open lands
         ctl.view.set_detail_focus(:body)
-        ctl.body_hint(:body).should_not contain("⇧N") # …and the body below it
+        ctl.footer_text.should_not contain("Shift+N") # …and the body below it
       end
     end
   end
@@ -120,13 +121,13 @@ describe "the drill-in's step hint" do
         ctl.view.reload(session.store)
         ctl.issues_open
         ctl.view.step_available?.should be_false
-        ctl.body_hint(:body).should_not contain("⇧N")
+        ctl.footer_text.should_not contain("Shift+N")
 
         session.store.insert_issue("second", Gori::Store::Severity::Medium, "h.test", nil)
         ctl.view.reload(session.store)
         ctl.issues_open
         ctl.view.step_available?.should be_true
-        ctl.body_hint(:body).should contain("⇧N/⇧P")
+        ctl.footer_text.should match(/Shift\+N.*Shift\+P/)
       end
     end
   end
@@ -139,13 +140,13 @@ describe "the drill-in's step hint" do
         ctl.view.reload(session.store)
         ctl.probe_open
         ctl.view.step_available?.should be_false
-        ctl.body_hint(:body).should_not contain("⇧N")
+        ctl.footer_text.should_not contain("Shift+N")
 
         seed_finding(session.store, 2)
         ctl.view.reload(session.store)
         ctl.probe_open
         ctl.view.step_available?.should be_true
-        ctl.body_hint(:body).should contain("⇧N/⇧P")
+        ctl.footer_text.should match(/Shift\+N.*Shift\+P/)
       end
     end
   end

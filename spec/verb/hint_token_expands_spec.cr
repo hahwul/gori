@@ -99,6 +99,40 @@ describe "hint templates — space-menu letters come from the registry" do
     end
   end
 
+  it "checks the verb sources in structured rows as well as prose tokens" do
+    registry = Gori::Verbs.registry
+    sources = Set({String, String}).new
+    lines.each do |(_, _, line)|
+      line.scan(/\brow\.(binding|verb|menu_route|palette)\("([^"]+)"/) { |m| sources << {m[1], m[2]} }
+      line.scan(/\btarget_hints\(row, v, "([^"]+)", "([^"]+)"/) do |m|
+        sources << {"verb", m[1]} << {"verb", m[2]}
+      end
+      line.scan(/\balternatives\("([^"]+)", "([^"]+)"/) do |m|
+        sources << {"binding", m[1]} << {"binding", m[2]}
+      end
+      line.scan(/\bpad_hint\(row, "([^"]+)"/) { |m| sources << {"binding", m[1]} }
+    end
+    sources.size.should be > 15
+    sources.each do |(kind, id)|
+      registry[id]?.should_not be_nil, "unknown hint verb #{id}"
+      # A structural hint can be conditional on the active keyset. A Vim
+      # line operator has no default chord in Helix. Each OS must expose
+      # a live binding in at least one of the supported keysets.
+      direct = %w[linux darwin windows].all? do |profile|
+        Gori::Verb::Keyset::NAMES.any? do |keyset|
+          Gori::Hotkeys.binding_for(registry, id, profile: profile, keyset: keyset)
+        end
+      end
+      path = Gori::Hotkeys.menu_path(registry, id)
+      case kind
+      when "palette"    then registry[id].palette_only?.should be_true, "#{id} has no palette route"
+      when "binding"    then direct.should be_true, "#{id} has no direct key"
+      when "menu_route" then path.should_not be_nil, "#{id} has no menu route"
+      else                   (direct || !path.nil?).should be_true, "#{id} has no key or menu route"
+      end
+    end
+  end
+
   it "names a palette-only verb through its token, not a hand-written route" do
     # `Hotkeys.route` spells a palette-only verb's route (#1282): its chord when it has one,
     # else `^P → <title>`. A hand-typed `^P → Minimize request` or `space → M` for one would
@@ -115,7 +149,7 @@ describe "hint templates — space-menu letters come from the registry" do
     # A title (`space → Mine`, `space ▸ SUB-TABS`), a quoted one (`space → "Discover here"`) or
     # an interpolation (Hotkeys.menu_path's own `space → #{key}`, the one place a path is
     # spelled) is not a letter.
-    literal = /space [→▸] (?!#\{)[^\s\w"\\…]|space [→▸] \w(?!\w)/
+    literal = /[Ss]pace [→▸] (?!#\{)[^\s\w"\\…]|[Ss]pace [→▸] \w(?!\w)/
     hits = lines.select { |(_, _, line)| line.matches?(literal) }
       .map { |(file, n, line)| "#{file}:#{n}: #{line.strip}" }
     hits.should be_empty

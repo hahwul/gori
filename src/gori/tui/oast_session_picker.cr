@@ -56,8 +56,15 @@ module Gori::Tui
       "RESUME LISTENER"
     end
 
-    def hint : String
-      "↑/↓ select · ↵ resume · x release (deregister) · esc cancel"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      row.arrows("Select") if entry_count > 1
+      if selected_row
+        row.enter("Resume", :essential)
+        row.add("x", "Deregister")
+      end
+      row.escape("Cancel")
+      row
     end
 
     # ↵ resumes, `x` releases, esc cancels; j/k are the vim nav every other picker gives.

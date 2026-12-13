@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "../support/tui_probes"
 require "../support/fake_host"
 require "file_utils"
 require "../../src/gori/tui/controllers/issues_controller"
@@ -795,7 +796,7 @@ describe "Issues notes ^W" do
       id = open_issue(ctrl, store, notes: "original")
       ctrl.view.enter_notes_insert!
       type(ctrl, "mine ")
-      ctrl.body_hint(:body).should eq("type · ^Y copy · esc save")
+      ctrl.footer_text.should eq("Ctrl+Y:Copy  Esc:Save")
       store.update_issue(id, notes: "THEIRS")
       ctrl.handle_detail_key(Termisu::Event::Key.new(Termisu::Input::Key::LowerW, Termisu::Input::Modifier::Ctrl))
       ctrl.view.notes_copy_all.should eq("mine original")
@@ -810,7 +811,7 @@ describe "Issues notes ^W" do
       type(ctrl, "mine ")
       store.update_issue(id, notes: "THEIRS")
       ctrl.handle_detail_key(Termisu::Event::Key.new(Termisu::Input::Key::Escape)) # refuse + arm
-      ctrl.body_hint(:body).should eq("type · ^Y copy · esc overwrites · ^W theirs")
+      ctrl.footer_text.should eq("Not saved  Esc:Overwrite  Ctrl+W:Theirs")
       ctrl.handle_detail_key(Termisu::Event::Key.new(Termisu::Input::Key::LowerW, Termisu::Input::Modifier::Ctrl))
       ctrl.view.notes_copy_all.should eq("THEIRS")
       ctrl.view.notes_insert_mode?.should be_false

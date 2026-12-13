@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "../support/tui_probes"
 require "file_utils"
 require "../support/fake_host"
 require "../support/overlay_harness"
@@ -218,11 +219,11 @@ describe "the RELATED hint strip" do
       ctl.view.reload(store)
       ctl.view.open_detail(store).should be_true
 
-      hint = ctl.body_hint(:body)
-      hint.should contain("↵ view")
-      hint.should contain("s source")
-      hint.should contain("f freeze")
-      hint.should_not contain("↵ open session")
+      hint = ctl.footer_text
+      hint.should contain("Enter:View")
+      hint.should contain("s:Source")
+      hint.should contain("f:Freeze")
+      hint.should_not contain("Enter:Open session")
     end
   end
 
@@ -234,11 +235,11 @@ describe "the RELATED hint strip" do
       ctl.view.reload(store)
       ctl.view.open_detail(store).should be_true
 
-      hint = ctl.body_hint(:body)
-      hint.should contain("↵ open session")
-      hint.should contain("s source")
+      hint = ctl.footer_text
+      hint.should contain("Enter:Open session")
+      hint.should contain("s:Source")
       # Nothing to freeze on a session row — the token that was already gated stays gone.
-      hint.should_not contain("f freeze")
+      hint.should_not contain("f:Freeze")
     end
   end
 
@@ -249,9 +250,9 @@ describe "the RELATED hint strip" do
       ctl.view.open_detail(store).should be_true
       ctl.view.related_rows.should be_empty
 
-      hint = ctl.body_hint(:body)
-      hint.should_not contain("s source")
-      hint.should_not contain("f freeze")
+      hint = ctl.footer_text
+      hint.should_not contain("s:Source")
+      hint.should_not contain("f:Freeze")
     end
   end
 end

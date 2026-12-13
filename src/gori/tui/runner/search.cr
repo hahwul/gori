@@ -3,7 +3,7 @@
 # rendering). Both are bottom prompts, not overlays: `goto_target` / `replace_target?`
 # name which view the shell is driving, and the prompts themselves render from runner.cr.
 class Gori::Tui::Runner < Gori::Verb::ExecContext
-  @search_replace_problem : String? = nil
+  @search_replace_problem : {String, String}? = nil
 
   # Which focused multi-line view ^G/^F jumps, or nil if the context has none. The
   # detail drill-in is shell state (@overlay); the rest is each controller's call.
@@ -196,7 +196,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     n = search_match_count
     # The replace prompt covers the status row, so put the refusal beside its input.
     if n < 0
-      @search_replace_problem = n == TextArea::QUERY_TOO_LONG ? "find too long · shorten the query" : "invalid UTF-8 · find-only still works"
+      @search_replace_problem = n == TextArea::QUERY_TOO_LONG ? {"find too long", "shorten the query"} : {"invalid UTF-8", "find-only still works"}
       return
     end
     return if n == 0
@@ -298,18 +298,15 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   private def render_search_prompt(screen : Screen, rect : Rect) : Nil
     if @search_replace
       top = Rect.new(rect.x, rect.y - 1, rect.w, 1)
-      draw_find_row(screen, top, "find    › ", find_hint("tab edit find · ↑↓ step"), @search_buffer, nil)
-      problem = @search_replace_problem
-      draw_find_row(screen, rect, "replace › ", problem || "↵ replace all · esc done",
-        @search_replace_buffer, @search_replace_cx, warning: !problem.nil?)
+      draw_find_row(screen, top, "find    › ", find_hints, @search_buffer, nil)
+      draw_find_row(screen, rect, "replace › ", replace_hints, @search_replace_buffer, @search_replace_cx)
     else
-      hint = replace_target? ? "tab replace · ↑↓/↵ step · esc done" : "↑↓/↵ step · esc done"
-      draw_find_row(screen, rect, "find › ", find_hint(hint), @search_buffer, @search_cx)
+      draw_find_row(screen, rect, "find › ", find_hints, @search_buffer, @search_cx)
     end
   end
 
-  private def draw_find_row(screen : Screen, row : Rect, label : String, hint : String, value : String, caret : Int32?, *, warning : Bool = false) : Nil
-    input, fitted = Runner.prompt_row_layout(row, label, hint)
+  private def draw_find_row(screen : Screen, row : Rect, label : String, hints : HintRow, value : String, caret : Int32?) : Nil
+    input, fitted = Runner.prompt_row_layout(row, label, hints)
     screen.fill(row, Theme.panel)
     screen.text(row.x, row.y, label, caret ? Theme.accent : Theme.muted, Theme.panel, width: row.w)
     if caret
@@ -320,14 +317,38 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     else
       screen.text(input.x, input.y, value, Theme.text, Theme.panel, width: input.w)
     end
-    color = warning || fitted.starts_with?("no matches") ? Theme.yellow : Theme.muted
-    screen.text(input.right + 1, row.y, fitted, color, Theme.panel) unless fitted.empty?
+    hints.draw(screen, input.right + 1, row.y, fitted)
   end
 
-  private def find_hint(hint : String) : String
-    return hint if @search_buffer.empty?
-    count = @search_hits.empty? ? "no matches" : "#{@search_idx + 1}/#{@search_hits.size}"
-    "#{count} · #{hint}"
+  private def find_hints : HintRow
+    row = HintRow.new
+    unless @search_buffer.empty?
+      empty = @search_hits.empty?
+      row.note(empty ? "no matches" : "#{@search_idx + 1}/#{@search_hits.size}", :essential, warning: empty)
+    end
+    if @search_replace
+      row.tab("Edit find")
+      row.arrows("Step")
+    else
+      row.tab("Replace", :secondary) if replace_target?
+      unless @search_hits.empty?
+        row.add(ConsoleGlyphs.ascii? ? "Up/Down/Enter" : "↑↓/Enter", "Step", compact: "↑↓/↵")
+      end
+      row.add("Esc", "Done", :essential)
+    end
+    row
+  end
+
+  private def replace_hints : HintRow
+    row = HintRow.new
+    if problem = @search_replace_problem
+      row.note(problem[0], :essential, warning: true)
+      row.note(problem[1], :secondary)
+    else
+      row.enter("Replace all", :essential)
+    end
+    row.add("Esc", "Done", :primary)
+    row
   end
 
   private def click_search_prompt(status_row : Rect, mx : Int32, my : Int32) : Nil

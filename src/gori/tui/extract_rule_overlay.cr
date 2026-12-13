@@ -245,8 +245,8 @@ module Gori::Tui
       @fields.values.to_a # NamedTuple on some cards, Hash on others — one shape out
     end
 
-    def hint : String
-      "↑/↓ field · ←/→ options · type when/selector · #{enter_hint} · esc cancel"
+    def shortcut_hints : HintRow
+      form_hints("Cancel", options: @sel == ROW_KIND)
     end
 
     # ↵ on the selector or range, the last text rows, commits; earlier rows move on.

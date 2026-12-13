@@ -1,11 +1,11 @@
 require "../spec_helper"
+require "../support/memory_backend"
 
 # The sub-tab strip renames on the space menu's Rename letter (#1295). It was `r`, while the
 # menu's Rename is `e` on all nine strips and its `r` is Send/Run on four of them, so the same
 # card taught two spellings for one action and put the strip's key on another row's letter.
 #
-# There is no Runner in any spec (see subtab_find_key_spec.cr), so the strip's key table is read
-# from source: the letter `rename_chord?` claims must be the lexicon's `:rename`, and the strip
+# The letter `rename_chord?` claims must be the lexicon's `:rename`, and the strip
 # hint and Help rows must name that letter. Comments are stripped first — a comment explaining
 # the rule contains the tokens the rule looks for.
 private def code_lines(path : String) : Array(String)
@@ -28,9 +28,14 @@ describe "the strip's rename key" do
   end
 
   it "is named by the strip hint" do
-    hint = runner.find(&.includes?("renameable_subtabs? ? \" · "))
-    hint.should_not be_nil, "the strip hint's rename clause is gone — this scan rotted"
-    hint.not_nil!.should contain("\" · #{rename} rename\"")
+    runner.any?(&.includes?("rename: renameable_subtabs?")).should be_true
+    [true, false].each do |enabled|
+      row = Gori::Tui::NavigationHints.strip(Gori::Verbs.registry,
+        fixed: false, create: true, close: true, find: true, mark: true, rename: enabled, marked: 0)
+      backend = MemoryBackend.new(180, 1)
+      row.draw(Gori::Tui::Screen.new(backend), 0, 0, 180)
+      backend.row(0).includes?("#{rename}:Rename").should eq(enabled)
+    end
   end
 
   # A Help row names the key column first and pairs it with the description by ` · ` position

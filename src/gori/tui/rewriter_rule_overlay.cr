@@ -438,8 +438,8 @@ module Gori::Tui
       @fields.values.to_a # NamedTuple on some cards, Hash on others — one shape out
     end
 
-    def hint : String
-      "↑/↓ field · ←/→ options · type find/value · #{enter_hint} · esc cancel"
+    def shortcut_hints : HintRow
+      form_hints("Cancel", options: cycler_row?(@sel))
     end
 
     # ↵ on the LAST text row commits — the value, or the header name when the op has no value
@@ -449,8 +449,8 @@ module Gori::Tui
     end
 
     # The `response:` and `options:` rows are buttons: ↵ opens their sub-editor.
-    private def enter_hint : String
-      @sel == ROW_OPTIONS || (@sel == ROW_VALUE && short_circuit_op?) ? "↵ open" : super
+    private def enter_action : String
+      @sel == ROW_OPTIONS || (@sel == ROW_VALUE && short_circuit_op?) ? "Open" : super
     end
 
     # :stay | :commit | :cancel. A key that leaves the form open also refreshes the match

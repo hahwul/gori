@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 
@@ -288,7 +289,7 @@ describe "MineConfigOverlay#prefill (Miner Reconfigure)" do
     backend = MemoryBackend.new(80, 24)
     ov.render(Screen.new(backend), Rect.new(0, 0, 80, 24))
     backend.contains?("Apply to session").should be_true
-    ov.hint.should contain("apply")
+    ov.footer_text.should contain(":Apply")
   end
 end
 

@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -145,7 +146,7 @@ describe "LinkPicker — Overlay contract" do
     OverlayHarness.new(sample_picker).assert_chrome(OverlayKind::LinkPick, "LINK TO")
     # ONE hint, on the shell's bottom row: once it names the row under the cursor there is
     # nothing a separate "link / create" phrasing could add (#1038).
-    sample_picker.hint.should eq("type to filter · ↑/↓ select · ↵ link · esc cancel")
+    sample_picker.footer_text.should eq("Type to filter  ↑↓:Select  Enter:Link  Esc:Cancel")
   end
 
   it "keeps the two pinned create rows out of the filtered count (the off-by-two)" do
@@ -229,7 +230,7 @@ describe "LinkPicker — Overlay contract" do
 
     p.set_selected(0)
     p.enter_action.should eq("create & freeze")
-    p.hint.should eq("type to filter · ↑/↓ select · ↵ create & freeze · esc cancel")
+    p.footer_text.should eq("Type to filter  ↑↓:Select  Enter:Create & freeze  Esc:Cancel")
     p.set_selected(1) # + New note…
     p.enter_action.should eq("create")
     p.set_selected(2) # the issue
@@ -251,9 +252,9 @@ describe "LinkPicker — Overlay contract" do
     p.enter_action.should eq("create")
     p.set_selected(2)
     p.enter_action.should eq("link")
-    p.hint.should eq("type to filter · ↑/↓ select · ↵ link · esc cancel")
+    p.footer_text.should eq("Type to filter  ↑↓:Select  Enter:Link  Esc:Cancel")
 
     # An empty project has no row under the cursor at all; the hint must still render.
-    LinkPicker.new([] of LinkPicker::Row, freezable: true).hint.should contain("↵ create & freeze")
+    LinkPicker.new([] of LinkPicker::Row, freezable: true).footer_text.should contain("Enter:Create & freeze")
   end
 end

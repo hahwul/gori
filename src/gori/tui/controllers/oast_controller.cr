@@ -237,23 +237,37 @@ module Gori::Tui
       true
     end
 
-    def body_hint(focus : Symbol) : String
-      if callbacks_sub?
-        return keys("↑/↓ move · ⇧arrows select · y copy · {oast.select-line} line · space cmds · ←/esc back") if @cb_detail
-        return "type to filter · ↵ keep · esc clear" if @filter_editing
-        # `esc sub-tabs`, the way the PROVIDERS line below already ends — `handle_callbacks_key`
-        # and `handle_providers_key` send escape to the same place, and only one of the two
-        # said so.
-        # Listen and payload lead: they are what the sub-tab is for, and at 80 columns the line
-        # kept `←/→ provider` and lost both. `^R listen` first, the way `^R` starts every other
-        # tab's job; there is room for one of the two.
-        keys("↑/↓ select · {oast.listen} listen · {oast.generate} payload · ←/→ provider · y copy · {oast.filter} filter · {oast.stop} stop · ↵ detail · space cmds · esc sub-tabs")
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      row = HintRow.new(@host.session.registry, menu: menu)
+      if !callbacks_sub?
+        row.arrows("Select") if selected_provider
+        row.verb("oast.add-provider", "Add")
+        if selected_provider
+          row.enter("Edit")
+          row.verb("oast.toggle-provider", "On/off")
+          row.verb("oast.delete-provider", "Delete", :secondary)
+        end
+        row.menu_exit("Strip")
+      elsif @cb_detail
+        row.arrows("Move")
+        row.add("Shift+Arrows", "Select", :secondary, compact: "⇧←→")
+        row.verb("oast.copy-callback", "Copy")
+        row.verb("oast.select-line", "Line", :secondary)
+        row.menu_exit("Back")
+      elsif @filter_editing
+        return HintRow.input("Keep", "Clear")
       else
-        # `t on/off` and `↵/e edit` — the vocabulary all four rule lists use since the key
-        # audit's F4 moved the toggle off `x` (which is select-line everywhere). ↵ has always
-        # opened the editor without the hint saying so.
-        keys("↑/↓ select · {oast.add-provider} add · ↵/{oast.edit-provider} edit · {oast.toggle-provider} on/off · {oast.delete-provider} delete · space cmds · esc sub-tabs")
+        row.arrows("Select") if selected_callback
+        row.verb("oast.listen", "Listen")
+        row.verb("oast.generate", "Payload")
+        row.arrows("Provider", horizontal: true)
+        row.add("y", "Copy", :secondary) if @last_payload
+        row.verb("oast.filter", "Filter")
+        row.verb("oast.stop", "Stop") if has_active_listener?
+        row.enter("Detail") if selected_callback
+        row.menu_exit("Strip")
       end
+      row
     end
 
     # --- data ---

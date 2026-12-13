@@ -190,9 +190,11 @@ describe "project archive modes in ProjectPicker" do
     render = picker_archive_method(source, "render")
     render.should contain("render_archive_overlay(screen, w, h)")
     archive_render = picker_archive_method(source, "render_archive_overlay")
-    archive_render.should contain("@archive_export_overlay.try(&.render(")
-    archive_render.should contain("@archive_import_overlay.try(&.render(")
-    archive_render.should contain("@archive_name_overlay.try(&.render(")
+    archive_render.should contain("when :archive_export_path then @archive_export_overlay")
+    archive_render.should contain("when :archive_import_path then @archive_import_overlay")
+    archive_render.should contain("when :archive_import_name then @archive_name_overlay")
+    archive_render.should contain("card.render(screen, area)")
+    archive_render.should contain("card.shortcut_hints")
   end
 
   it "requires review before writing or importing and releases staged state on cancel" do

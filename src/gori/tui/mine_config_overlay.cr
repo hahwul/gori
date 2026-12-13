@@ -226,8 +226,8 @@ module Gori::Tui
       "MINE PARAMS"
     end
 
-    def hint : String
-      "↑/↓ field · ←/→ options · ␣ toggle · ↵ #{reconfiguring? ? "apply" : "start"} · esc cancel"
+    def shortcut_hints : HintRow
+      HintRow.options(reconfiguring? ? "Apply" : "Start", toggle: !on_start_row?)
     end
 
     # Own key handling (formerly Runner#handle_mine_config_key): ↑/↓ move, ←/→ adjust

@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/fake_host"
 require "../support/memory_backend"
@@ -65,7 +66,7 @@ private def with_session(name : String, &)
   end
 end
 
-# The extract strip and the custom-colours strip were the last two `body_hint`s naming a
+# The extract strip and the custom-colours strip were the last two footers naming a
 # rebindable letter by its default — their siblings one `when` arm over already go through
 # `keys()`, so a rebind of "Add rule" reached the rules strip and not these.
 describe "the extract and custom-colours strips read the rebound letter" do
@@ -75,17 +76,19 @@ describe "the extract and custom-colours strips read the rebound letter" do
       ctl.render_body(Screen.new(MemoryBackend.new(100, 40)), Rect.new(0, 0, 100, 40), :body)
       ctl.pane_advance(1) # rules → extract, on the focus ring
       ctl.@sub.should eq(:extract)
+      ctl.footer_text.should_not contain(":Delete")
+      host.session.bindings.add("TOK", "", Gori::ExtractKind::Cookie, "sid").should be_nil
       prev = Gori::Settings.keymap_overrides
       begin
         Gori::Settings.keymap_overrides = {"rewriter.add" => ["n"], "rewriter.delete" => ["shift-d"]}
-        hint = ctl.body_hint(:body)
-        hint.should contain("n add")
-        hint.should contain("⇧D delete")
-        hint.should_not contain("a add")
+        hint = ctl.footer_text
+        hint.should contain("n:Add")
+        hint.should contain("Shift+D:Delete")
+        hint.should_not contain("a:Add")
       ensure
         Gori::Settings.keymap_overrides = prev
       end
-      ctl.body_hint(:body).should contain("a add")
+      ctl.footer_text.should contain("a:Add")
     end
   end
 
@@ -98,11 +101,11 @@ describe "the extract and custom-colours strips read the rebound letter" do
       prev = Gori::Settings.keymap_overrides
       begin
         Gori::Settings.keymap_overrides = {"colormarker.add" => ["n"]}
-        ctl.body_hint(:body).should contain("n add")
+        ctl.footer_text.should contain("n:Add")
       ensure
         Gori::Settings.keymap_overrides = prev
       end
-      ctl.body_hint(:body).should contain("a add")
+      ctl.footer_text.should contain("a:Add")
     end
   end
 end

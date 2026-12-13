@@ -22,6 +22,19 @@ module Gori::Tui
     # "+ New note…" above the list, so its count is two more than the filtered list).
     abstract def entry_count : Int32
 
+    # Filtered lists can have no match. Pinned rows are still real choices.
+    private def picker_hints(action : String, *, filter : Bool = false, keys : Bool = false) : HintRow
+      row = HintRow.new
+      row.note("Type to filter") if filter
+      row.arrows("Select", :primary) if entry_count > 1
+      if entry_count > 0
+        row.enter(action, :essential)
+        row.note("Key picks") if keys
+      end
+      row.add("Esc", "Cancel", :exit)
+      row
+    end
+
     # Row index under (mx, my) inside the card, or nil off the list.
     abstract def row_at(box : Rect, mx : Int32, my : Int32) : Int32?
 

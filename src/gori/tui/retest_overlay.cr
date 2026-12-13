@@ -26,10 +26,6 @@ module Gori::Tui
   # edit, move, remove, run, stop, and opening a result row's recorded flow. The card itself
   # never touches the Store.
   class RetestOverlay < PickerOverlay
-    STEPS_HINT   = "r run · esc close · ⇥ results · a add · e edit · ↑/↓ select · ⇧J/⇧K move · d remove · ⇧R run+cleanup"
-    RESULTS_HINT = "r run · esc close · ↵ response · ⇥ steps · ↑/↓ select · ⇧R run+cleanup"
-    RUNNING_HINT = "s stop · esc close (the run continues) · running…"
-
     # Fixed gutters, so role and outcome line up down the card whatever the rows say.
     ROLE_W    =  9
     OUTCOME_W = 13
@@ -117,9 +113,29 @@ module Gori::Tui
       "RETEST — ISSUE ##{@issue_id}"
     end
 
-    def hint : String
-      return RUNNING_HINT if @running
-      @mode == :results ? RESULTS_HINT : STEPS_HINT
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      if @running
+        row.add("s", "Stop", :essential)
+        row.note("Run continues after closing", :context)
+      else
+        row.add("r", "Run") unless @steps.empty?
+        row.add("Shift+R", "Run + cleanup", :extra, compact: "⇧R") unless @steps.empty?
+        if @mode == :results
+          row.enter("Response") if selected_result
+        else
+          row.add("a", "Add")
+          if selected_step
+            row.add("e", "Edit")
+            row.add("d", "Remove", :secondary)
+            row.add("Shift+J/Shift+K", "Move", :extra, compact: "⇧J/⇧K") if entry_count > 1
+          end
+        end
+      end
+      row.tab(@mode == :results ? "Steps" : "Results")
+      row.arrows("Select") if entry_count > 1
+      row.escape("Close")
+      row
     end
 
     # No text field here, and every letter acts: a pasted `r` launched a live retest and `d`

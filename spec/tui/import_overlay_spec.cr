@@ -118,9 +118,9 @@ describe Gori::Tui::ImportOverlay do
     ov = ImportOverlay.new(:graphql)
     h = OverlayHarness.new(ov)
     h.type("/no/such/schema.json")
-    ov.hint.should contain("esc cancel")
+    ov.footer_text.should contain("Esc:Cancel")
     h.press(Termisu::Input::Key::Enter)
-    ov.hint.should contain("esc back")
+    ov.footer_text.should contain("Esc:Back")
     h.type("https://api.test/graphql")
     h.press(Termisu::Input::Key::Escape).should eq(:open)
     h.rendered?("source path").should be_true
@@ -220,6 +220,30 @@ describe Gori::Tui::ImportOverlay do
     backend.contains?("Path").should be_true
   end
 
+  it "matches the next Enter and Esc while navigating path completions" do
+    dir = File.tempname("gori-folder-choices")
+    begin
+      Dir.mkdir_p(File.join(dir, "demo"))
+      File.write(File.join(dir, "demo", "sample.txt"), "")
+      ov = ImportOverlay.new(:urls)
+      footer = -> {
+        backend = MemoryBackend.new(100, 1)
+        Overlay.footer(ov).as(HintRow).draw(Screen.new(backend), 0, 0, 100)
+        backend.row(0).strip
+      }
+      footer.call.should contain("Esc:Cancel")
+      type(ov, "#{dir}/")
+      footer.call.should contain("Enter:Open folder")
+      ov.handle_key(key(Termisu::Input::Key::Enter)).should eq(:stay)
+      footer.call.should contain("Tab:Pick  Enter:Import  Esc:Close")
+      ov.handle_key(key(Termisu::Input::Key::Escape)).should eq(:stay)
+      footer.call.should_not contain("Tab:Pick")
+      footer.call.should contain("Esc:Cancel")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
   it "leaves the caret at the end of a tab-completed path, so typing continues after it" do
     # REGRESSION: the completion applied but the caret stayed where it was, mid-path, so
     # the next keystroke landed inside the filename. Driven end-to-end through handle_key
@@ -296,6 +320,6 @@ end
 describe "ImportOverlay hint on an 80-column row" do
   it "keeps the key that imports, under the longest title" do
     ov = ImportOverlay.new(:project_archive)
-    Chrome.status_row(ov.hint, ov.title).should contain("↵ import")
+    Chrome.status_row(Overlay.footer(ov), ov.title).should match(/(?:Enter|↵):Import/)
   end
 end

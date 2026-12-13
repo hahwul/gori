@@ -380,7 +380,7 @@ end
 describe "MinerController footer on FINDINGS" do
   it "names the run key at 80 columns" do
     with_findings do |ctl, _view|
-      Chrome.status_row(ctl.body_hint(:body), "BODY").should contain("^R run")
+      Chrome.status_row(ctl.shortcut_hints, "BODY").should match(/(?:Ctrl\+R|\^R):Run/)
     end
   end
 end

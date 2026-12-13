@@ -226,8 +226,17 @@ module Gori::Tui
       @fields.values.to_a # NamedTuple on some cards, Hash on others — one shape out
     end
 
-    def hint : String
-      "↑/↓/⇥ field · ←/→ edit · ␣ toggle · ↵ next · esc applies & closes"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      row.tab("Field")
+      if current[2] == :toggle
+        row.add("Space/Enter", "Toggle", compact: "Space/↵")
+      else
+        row.enter(@sel == ROWS.size - 1 ? "Apply" : "Next")
+        row.arrows("Cursor", horizontal: true)
+      end
+      row.escape("Apply")
+      row
     end
 
     # --- input --------------------------------------------------------------

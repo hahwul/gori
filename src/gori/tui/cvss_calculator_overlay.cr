@@ -268,13 +268,23 @@ module Gori::Tui
       "CVSS"
     end
 
-    def hint : String
+    def shortcut_hints : HintRow
+      row = HintRow.new
       case @sel
-      when ROW_VECTOR  then "type/paste a vector or score · ↑/↓ row · ↵ save · esc cancel"
-      when ROW_VERSION then "←/→ cvss version · ↑/↓ row · ↵ save · esc cancel"
+      when ROW_VECTOR
+        row.note("Type a vector or score")
+      when ROW_VERSION
+        row.arrows("Version", :primary, horizontal: true)
       else
-        @sel == row_save ? "↵ save · ↑/↓ row · esc cancel" : "←/→ option · 1..4 pick · ↑/↓ row · ↵ save · esc cancel"
+        unless @sel == row_save
+          row.arrows("Option", :primary, horizontal: true)
+          row.add(ConsoleGlyphs.ascii? ? "1-4" : "1–4", "Pick", :secondary)
+        end
       end
+      row.arrows("Row")
+      row.enter("Save", :essential)
+      row.escape("Cancel")
+      row
     end
 
     def text_fields : Array(TextField)

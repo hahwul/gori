@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../support/tui_contract"
 require "../support/history_search"
 
@@ -98,7 +99,7 @@ private class RunnerSpecShell < Gori::Tui::Runner
   end
 
   def notification_hint : String
-    active_overlay.not_nil!.hint
+    active_overlay.not_nil!.footer_text
   end
 
   # Run a verb as the space menu runs its row: the menu closes, then the verb reads its target.
@@ -282,6 +283,147 @@ describe Gori::Tui::Runner do
     Gori::Tui::Register.clear
   end
 
+  it "keeps a readable exit on every tab across narrow and wide redraws" do
+    TuiContract.with_session("runner-tab-footers") do |session|
+      # The Evidence tab is only reachable after the first snapshot.
+      store = session.store
+      id = runner_spec_flow(store, "/footer")
+      store.flush
+      issue = store.insert_issue("Footer", Gori::Store::Severity::Low, "localhost", nil)
+      snapshot = Gori::Evidence.from_flow(store.get_flow(id).not_nil!)
+      store.freeze_evidence(issue, snapshot)[1].ok?.should be_true
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      Gori::Tui::Chrome::TABS.each do |tab, _|
+        runner.focus_tab(tab, :body)
+        [120, 40, 80].each do |width|
+          y = Gori::Tui::Layout.compute(width, 24, Gori::Settings.statusline_active?).status.y
+          line = runner.paint(width, 24).row(y)
+          line.should match(/Esc:[A-Za-z]+/), "#{tab} at #{width}: #{line.inspect}"
+          line.should_not contain("space cmds")
+        end
+      end
+    end
+  end
+
+  it "updates filter footers on the first frame and while suggestions own Enter and Esc" do
+    TuiContract.with_session("runner-filter-footers") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      y = Gori::Tui::Layout.compute(100, 24, Gori::Settings.statusline_active?).status.y
+      footer = -> { runner.paint(100, 24).row(y) }
+      {:history, :target, :issues, :probe, :intercept}.each do |tab|
+        runner.focus_tab(tab, :body)
+        runner.type("/")
+        footer.call.should contain("Enter:Apply  Esc:Clear")
+        runner.type("hos")
+        runner.press(Termisu::Input::Key::Down)
+        footer.call.should contain("Enter:Accept  Esc:Close")
+        runner.press(Termisu::Input::Key::Escape)
+        footer.call.should contain("Enter:Apply  Esc:Clear")
+        runner.press(Termisu::Input::Key::Down)
+        runner.press(Termisu::Input::Key::Enter)
+        footer.call.should contain("Enter:Apply  Esc:Clear")
+        runner.press(Termisu::Input::Key::Escape)
+        footer.call.should_not contain("Esc:Clear")
+      end
+    end
+  end
+
+  it "shows only applicable Activity actions and follows a committed text filter through both Esc presses" do
+    TuiContract.with_session("runner-activity-footer") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:project, :body)
+      runner.activity_refresh
+      footer = -> {
+        y = Gori::Tui::Layout.compute(160, 24, Gori::Settings.statusline_active?).status.y
+        runner.paint(160, 24).row(y)
+      }
+      line = footer.call
+      line.should_not contain(":Open")
+      line.should_not contain(":Copy")
+      line.should_not contain(":Clear all")
+      session.store.insert_event("project", "note", "info", "draft", goto_tab: "notes")
+      session.store.insert_event("project", "notice", "info", "done")
+      session.store.flush
+      runner.activity_refresh
+      line = footer.call
+      line.should contain(":Copy")
+      line.should_not contain(":Open")
+      runner.press(Termisu::Input::Key::Down)
+      footer.call.should contain(":Open")
+      runner.type("/")
+      footer.call.should contain("Enter:Keep  Esc:Clear")
+      runner.type("absent")
+      runner.press(Termisu::Input::Key::Enter)
+      line = footer.call
+      line.should contain("Esc:Clear query")
+      line.should contain(":Reset filters")
+      line.should_not contain(":Copy")
+      line.should_not contain(":Open")
+      runner.press(Termisu::Input::Key::Escape)
+      footer.call.should contain("Esc:Strip")
+      runner.press(Termisu::Input::Key::Escape)
+      footer.call.should contain("Esc:Tabs")
+    end
+  end
+
+  it "keeps arbitrary feedback literal under the Alt command modifier" do
+    saved = Gori::Settings.command_modifier
+    begin
+      Gori::Settings.command_modifier = "alt"
+      TuiContract.with_session("runner-literal-feedback") do |session|
+        runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+        runner.focus_tab(:notes, :body)
+        message = "saved ^P:^N · ^, · space cmds"
+        runner.status(message)
+        y = Gori::Tui::Layout.compute(80, 24, Gori::Settings.statusline_active?).status.y
+        paint = runner.paint(80, 24)
+        x = paint.row(y).index!(message)
+        paint.fg_at(x + 6, y).should eq(Gori::Tui::Theme.muted)
+      end
+    ensure
+      Gori::Settings.command_modifier = saved
+    end
+  end
+
+  it "shows the new note count with the live INSERT controls on the first frame" do
+    TuiContract.with_session("runner-new-note-hints") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:notes)
+      runner.notes_new
+      {40, 80, 120}.each do |width|
+        y = Gori::Tui::Layout.compute(width, 24, Gori::Settings.statusline_active?).status.y
+        line = runner.paint(width, 24).row(y)
+        line.should contain("new note (")
+        line.should contain("Esc:Read")
+        line.should_not contain("Switch")
+        line.should_not contain("Space:Menu")
+        line.should contain("Ctrl+W:Close") if width == 120
+      end
+      runner.press(Termisu::Input::Key::Escape)
+      y = Gori::Tui::Layout.compute(120, 24, Gori::Settings.statusline_active?).status.y
+      line = runner.paint(120, 24).row(y)
+      line.should contain("Esc:Strip")
+      line.should_not contain("new note (")
+    end
+  end
+
+  it "gives a plain notice priority over structured hints and restores them on dismissal" do
+    TuiContract.with_session("runner-plain-feedback") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:history, :body)
+      runner.type("/")
+      runner.status("Enter:Save · Space:Menu")
+      y = Gori::Tui::Layout.compute(80, 24, Gori::Settings.statusline_active?).status.y
+      paint = runner.paint(80, 24)
+      x = paint.row(y).index("Enter:Save").not_nil!
+      paint.fg_at(x, y).should eq(Gori::Tui::Theme.muted)
+      runner.type("h")
+      paint = runner.paint(80, 24)
+      x = paint.row(y).index("Enter:Apply").not_nil!
+      paint.fg_at(x, y).should eq(Gori::Tui::Theme.focus_gold)
+    end
+  end
+
   it "keeps narrow rename and tags prompts inside the status row with room for the input" do
     TuiContract.with_session("runner-narrow-prompts") do |session|
       runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
@@ -300,7 +442,7 @@ describe Gori::Tui::Runner do
       rename.should contain("한 글  rename")
       tags.should contain("alpha beta")
       {rename, tags}.each do |frame|
-        frame.should contain("↵ save")
+        frame.should contain(":Save")
         frame[row.right..].should eq("  ")
       end
     end
@@ -354,6 +496,23 @@ describe Gori::Tui::Runner do
     end
   end
 
+  it "shows tag completions only when they fit on the current frame" do
+    TuiContract.with_session("runner-tag-footer") do |session|
+      runner = RunnerDragSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.show_modal(Gori::Tui::TagPromptOverlay.new([] of String, [{"work", 3}, {"writing", 2}]))
+      footer = ->(height : Int32) {
+        rect = Gori::Tui::Layout.compute(120, height, Gori::Settings.statusline_active?).status
+        runner.paint(120, height).row(rect.y)
+      }
+      footer.call(24).should contain("Enter:Save  Tab:Complete")
+      footer.call(8).should_not contain(":Complete")
+      footer.call(24).should contain(":Pick")
+      runner.type("x")
+      footer.call(24).should contain("Enter:Add")
+      footer.call(24).should_not contain(":Complete")
+    end
+  end
+
   it "keeps the replace confirmation above the find row on a short terminal" do
     TuiContract.with_session("runner-replace-cursor") do |session|
       Gori::Notes.create(session.store, "needle here").should_not be_nil
@@ -373,6 +532,8 @@ describe Gori::Tui::Runner do
       runner.feed(Termisu::Event::Preedit.new("한"))
       frame = runner.paint(80, 12)
       frame.row(cursor[1] - 1).should match(/╰─+╯/)
+      frame.row(cursor[1]).should contain("Esc:")
+      frame.row(cursor[1]).should_not contain("replace ›")
       frame.contains?("한").should be_false
       terminal.cursor.should be_nil
 
@@ -434,6 +595,44 @@ describe Gori::Tui::Runner do
     end
   end
 
+  it "replaces the strip shortcuts while the sub-tab filter owns the keys" do
+    TuiContract.with_session("runner-strip-filter") do |session|
+      Gori::Notes.create(session.store, "alpha").should_not be_nil
+      Gori::Notes.create(session.store, "beta").should_not be_nil
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:notes, :subtabs)
+      footer = -> {
+        rect = Gori::Tui::Layout.compute(180, 24, Gori::Settings.statusline_active?).status
+        runner.paint(180, 24).row(rect.y)
+      }
+      footer.call.should contain("f:Find")
+      runner.type("/")
+      line = footer.call
+      line.should contain("Tab:Complete  Enter:Apply  Esc:Clear")
+      line.should_not contain("f:Find")
+      line.should_not contain("Space:Menu")
+      runner.press(Termisu::Input::Key::Escape)
+      footer.call.should contain("f:Find")
+    end
+  end
+
+  it "omits Run and selection keys on the first empty palette frame" do
+    TuiContract.with_session("runner-palette-footer") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:notes)
+      runner.open_palette
+      footer = -> {
+        rect = Gori::Tui::Layout.compute(120, 24, Gori::Settings.statusline_active?).status
+        runner.paint(120, 24).row(rect.y)
+      }
+      footer.call.should contain("Enter:Run")
+      runner.type("zzzzzzzzzzzzzzzzzz")
+      footer.call.should_not contain(":Run")
+      footer.call.should_not contain(":Select")
+      footer.call.should contain("Esc:Close")
+    end
+  end
+
   it "blocks a hidden palette selection and runs the same selection once it fits" do
     TuiContract.with_session("runner-short-palette") do |session|
       runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
@@ -456,6 +655,45 @@ describe Gori::Tui::Runner do
       runner.overlay.should eq(:none)
       runner.active_tab.should eq(:project)
     end
+  end
+
+  it "replaces the palette instructions with just Close when its card no longer fits" do
+    TuiContract.with_session("runner-palette-resize") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:notes)
+      runner.open_palette
+      runner.paint(120, 24).contains?("Enter:Run").should be_true
+      small = runner.paint(80, 9)
+      small.contains?("Esc:Close").should be_true
+      small.contains?(":Run").should be_false
+      runner.paint(120, 24).contains?("Enter:Run").should be_true
+    end
+  end
+
+  it "distinguishes Vim's two-key line operation from the second key and a selection" do
+    old = Gori::Settings.editor_keyset
+    Gori::Settings.editor_keyset = "vim"
+    TuiContract.with_session("runner-vim-footer") do |session|
+      Gori::Notes.create(session.store, "first line\nsecond line").should_not be_nil
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:notes)
+      footer = -> {
+        rect = Gori::Tui::Layout.compute(180, 24, Gori::Settings.statusline_active?).status
+        runner.paint(180, 24).row(rect.y)
+      }
+      footer.call.should contain("y → y:Copy line")
+      runner.type("y")
+      footer.call.should contain("y:Copy line  Esc:Cancel")
+      runner.press(Termisu::Input::Key::Escape)
+      footer.call.should contain("Esc:Strip")
+      runner.type("V")
+      footer.call.should contain("Esc:Unmark")
+      footer.call.should_not contain("y → y")
+      runner.press(Termisu::Input::Key::Escape)
+      footer.call.should contain("Esc:Strip")
+    end
+  ensure
+    Gori::Settings.editor_keyset = old if old
   end
 
   it "blocks Enter and mnemonics in a hidden Space menu and keeps Escape available" do

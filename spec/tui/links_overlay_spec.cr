@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -37,7 +38,7 @@ describe Gori::Tui::LinksOverlay do
     lo = LinksOverlay.new(Gori::Store::LinkOwnerKind::Issue, 7_i64)
     OverlayHarness.new(lo).assert_chrome(OverlayKind::Links, "LINKS — ISSUE #7")
     LinksOverlay.new(Gori::Store::LinkOwnerKind::Note, 3_i64).title.should eq("LINKS — NOTE #3")
-    lo.hint.should eq("↑/↓ · ↵/o open · a add · f freeze · d remove · esc close")
+    lo.footer_text.should eq("a:Add  Esc:Close")
   end
 
   # A TUI-created note's id is a 19-digit internal key; the card names the note by its title.
@@ -55,7 +56,7 @@ describe Gori::Tui::LinksOverlay do
     h = OverlayHarness.new(lo)
     h.press(Termisu::Input::Key::LowerA, 'a').should eq(:open)
     lo.adding?.should be_true
-    lo.hint.should eq("f/r/z/m pick type · esc back")
+    lo.footer_text.should eq("f:Flow  r:Repeater  z:Fuzz  m:Miner  Esc:Back")
     h.rendered?("choose type to add…").should be_true
   end
 
@@ -95,18 +96,15 @@ describe Gori::Tui::LinksOverlay do
     lo.pending_add.should be_nil
   end
 
-  it "spells out each source key on the CARD, where there is room for it" do
-    # The card hint and the shell's bottom-row hint are deliberately different strings:
-    # only the card has the width to say which key means which source. Collapsing them
-    # onto the terse bottom-row pair silently drops the only z=fuzz / m=miner legend.
+  it "keeps source shortcuts in the status row and only the caption in the card" do
     lo = LinksOverlay.new(Gori::Store::LinkOwnerKind::Issue, 1_i64)
     h = OverlayHarness.new(lo)
-    h.rendered?("↑/↓ select · ↵/o open · a add · f freeze · d remove · esc close").should be_true
-    lo.hint.should eq("↑/↓ · ↵/o open · a add · f freeze · d remove · esc close")
+    h.rendered?("↵/o open").should be_false
+    lo.footer_text.should eq("a:Add  Esc:Close")
 
     h.press(Termisu::Input::Key::LowerA, 'a')
-    h.rendered?("add: f flow · r repeater · z fuzz · m miner · esc back").should be_true
-    lo.hint.should eq("f/r/z/m pick type · esc back")
+    h.rendered?("Choose a link type").should be_true
+    lo.footer_text.should eq("f:Flow  r:Repeater  z:Fuzz  m:Miner  Esc:Back")
   end
 
   it "browse: k/j navigate like ↑/↓, d removes and stays, esc cancels" do
@@ -215,7 +213,7 @@ describe Gori::Tui::LinksOverlay do
     lo.selected_link.should be_nil
     h = OverlayHarness.new(lo, commit: false)
     h.press(Termisu::Input::Key::Enter).should eq(:open)
-    h.rendered?("no links yet — press a to add").should be_true
+    h.rendered?("no links yet").should be_true
   end
 
   it "row clicks open, clicks away dismiss, clicks off the list are swallowed" do
@@ -397,9 +395,9 @@ describe "LinksOverlay — the add hand-off (Overlay#on_close nested-modal seam)
   it "neither advertises nor arms `f` on a NOTE's card — a note owns no frozen evidence" do
     with_store do |store|
       lo = LinksOverlay.new(Gori::Store::LinkOwnerKind::Note, 3_i64)
-      lo.hint.should eq("↑/↓ · ↵/o open · a add · d remove · esc close")
+      lo.footer_text.should eq("a:Add  Esc:Close")
       h = OverlayHarness.new(lo)
-      h.rendered?("↑/↓ select · ↵/o open · a add · d remove · esc close").should be_true
+      h.rendered?("↵/o open").should be_false
       h.rendered?("f freeze").should be_false
       # Even with a row under the cursor the key is inert: the card stays, nothing is armed.
       store.add_link(Gori::Store::LinkOwnerKind::Note, 3_i64, Gori::Store::LinkRefKind::Flow, 5_i64)

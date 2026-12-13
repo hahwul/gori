@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -17,6 +18,33 @@ end
 # The settings:hotkeys overlay edits a working copy; its windowed draw + click hit-test
 # stay in sync and the browse/capture state machine validates rebinds inline.
 describe HotkeysOverlay do
+  it "shows the controls that own the next key in browse, search and capture" do
+    overlay = fresh_overlay
+    keys = OverlayHarness.new(overlay)
+    footer = -> {
+      backend = MemoryBackend.new(140, 1)
+      Overlay.footer(overlay).as(HintRow).draw(Screen.new(backend), 0, 0, 140)
+      backend.row(0)
+    }
+    footer.call.should contain("Enter:Save")
+    start_hotkey_search(keys)
+    footer.call.should contain("Enter:Jump")
+    footer.call.should_not contain(":Rebind")
+    keys.press(Termisu::Input::Key::Escape)
+    keys.press(Termisu::Input::Key::LowerE, 'e')
+    footer.call.should contain("Press a key to bind")
+    footer.call.should_not contain("Enter:Save")
+    backend = MemoryBackend.new(40, 1)
+    Chrome.render_status(Screen.new(backend), Rect.new(0, 0, 40, 1),
+      focus: overlay.title, hints: Overlay.footer(overlay), companion: Mascot::Frame.new,
+      activity: {"‖ Background job", Theme.muted})
+    backend.row(0).should contain("Press a key")
+    backend.row(0).should contain("Esc:Cancel")
+    backend.row(0).should contain("‖")
+  ensure
+    reset_settings
+  end
+
   it "returns a box on a normal area and nil only when genuinely too small" do
     o = fresh_overlay
     o.overlay_box(Rect.new(0, 0, 80, 30)).should_not be_nil
@@ -82,7 +110,7 @@ describe HotkeysOverlay do
       start_hotkey_search(h)
       h.preedit("한")
       h.rendered?("한").should be_true
-      o.hint.should contain("type to search")
+      o.footer_text.should contain("Type to search")
     end
 
     it "accepts a match with enter and returns to the full editor at that binding" do
@@ -114,11 +142,11 @@ describe HotkeysOverlay do
       # the card stays up, where in browse mode esc discards the working copy and closes.
       # The popup card next door already words the two apart, and a hint that says "cancel"
       # over a key that does not cancel is the drift the sibling specs exist to catch.
-      o.hint.should contain("esc clear")
-      o.hint.should_not contain("esc cancel")
+      o.footer_text.should contain("Esc:Clear")
+      o.footer_text.should_not contain("Esc:Cancel")
       h.press(Termisu::Input::Key::Escape).should eq(:open)
       o.searching?.should be_false
-      o.hint.should contain("esc cancel")
+      o.footer_text.should contain("Esc:Cancel")
       o.unbind_selected
       o.to_working[0].keys.first.should eq(expected)
       # Unsaved now, so esc asks once before it discards (a rebind's "✓ bound" read as saved).

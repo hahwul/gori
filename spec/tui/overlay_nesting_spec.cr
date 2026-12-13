@@ -43,8 +43,8 @@ private class NestModal < Overlay
     @kind.to_s.upcase
   end
 
-  def hint : String
-    "nest hint"
+  def shortcut_hints : HintRow
+    HintRow.input("Choose", "Close")
   end
 
   def render(screen : Screen, area : Rect) : Nil
@@ -151,8 +151,8 @@ private class SwapModal < Overlay
     "SWAP"
   end
 
-  def hint : String
-    "swap hint"
+  def shortcut_hints : HintRow
+    HintRow.input("Choose", "Close")
   end
 
   def render(screen : Screen, area : Rect) : Nil

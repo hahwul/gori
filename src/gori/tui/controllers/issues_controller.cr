@@ -284,81 +284,79 @@ module Gori::Tui
       @issues.detail_open? ? :detail : :body
     end
 
-    def body_hint(focus : Symbol) : String
-      reg = @host.session.registry
-      filt = Hotkeys.binding_label(reg, "issues.filter", "/")
-      nnew = Hotkeys.binding_label(reg, "issues.new", "n")
-      # ⇧X is now named in the MARKS state only — see the note under `export` below for why it
-      # left the three list lines, and the marks branch for why "clear ALL" has to stay said
-      # there in words.
-      clear = Hotkeys.binding_label(reg, "issues.clear", "⇧X")
-      # ⇧E is the one key the triage loop ENDS on, and the strip named it nowhere at any
-      # width — the space menu was its only advertisement, which cost `Space E` every time.
-      # It takes ⇧X's slot rather than joining it: these lines are already the longest on the
-      # tab, and of the two, the destructive one is the one with somewhere else to live (the
-      # space menu's WIPE group, where a delete is read deliberately rather than reached for).
-      # That reverses #899's call for this list alone; ⇧X stays named in the MARKS state
-      # below, where "clear ALL" is the sentence that keeps the two meanings apart.
-      export = Hotkeys.binding_label(reg, "issues.export-key", "⇧E")
-      if @issues.detail_open?
-        # Dropped whole when there is nowhere to step — see DrillIn::Host's `step_available?`.
-        step = @issues.step_available? ? "{issue.next-item}/{issue.prev-item} issue · " : ""
-        if @issues.notes_insert_mode?
-          notes_insert_hint
-        elsif @issues.notes_focused?
-          keys("↑/↓ move · {editor.insert}/↵ edit · #{step}space cmds · ↹/←/esc related")
-        else
-          # `↹/↓ notes` and nothing else for the way down: `i` no longer enters the editor
-          # from here (it prints `insert_key_refusal` instead, like the five workbench tabs
-          # with a read-only pane beside an editor), and ↵ in this pane shows the selected
-          # RELATED row's exchange. Naming either as the route into NOTES was wrong.
-          related_hint(step)
-        end
-      elsif @issues.querying?
-        "type to filter · ↹ complete · ↓ list · ? reference · ↵ apply · esc clear"
-      elsif @issues.preview_enabled? && @issues.preview_focus == :preview
-        "↑/↓ scroll preview · ↹ list · ↵ open full · #{export} export · space cmds · esc tabs"
-      elsif @issues.mark_count > 0
-        # Marks re-point what `space` acts on AND take over esc (handle_body_key shadows
-        # issues.leave while a set is live), so the standing "esc tabs" hint would be wrong.
-        #
-        # `clear ALL` in capitals, and `esc drops marks` spelled out, because this is the one
-        # state where the two words mean different sets: `space`/`d` act on the marks, ⇧X does
-        # not — it wipes the project. A bare "clear" here would read as "clear the marked ones".
-        mark = Hotkeys.binding_label(reg, "issues.mark-toggle", "t")
-        "#{@issues.mark_count} marked · #{mark} mark · ⇧↑/⇧↓ range · space acts on marks · #{clear} clear ALL · esc drops marks"
-      elsif @issues.empty? && !@issues.filtering?
-        # The empty card, below the marks branch because marks can outlive their rows: `↵ open` and `⇧E export` name keys with nothing to act on, and the
-        # one action there is sits on the card. Say that one (History does the same).
-        "#{nnew} new · space cmds · esc tabs"
-      elsif @issues.preview_enabled?
-        "↑/↓ move · ↵ open · ↹ preview · #{filt} filter · #{nnew} new · #{export} export · space cmds · esc tabs"
-      else
-        "↑/↓ move · ↵ open · #{filt} filter · #{nnew} new · #{export} export · space cmds · esc tabs"
-      end
+    def feedback_hints(message : String) : HintRow?
+      HintRow.conflict if message.same?(NOTES_CONFLICT) && @issues.notes_insert_mode? && notes_conflict_armed?
     end
 
-    # The detail's strip while the RELATED card owns the keyboard. Three of its tokens are
-    # read off the row under the cursor rather than printed unconditionally:
-    #
-    #   * `f freeze` — named only when the verb is offered. A FROZEN, stale, fuzz or miner row
-    #     has nothing to freeze, and `Hotkeys.expand` never consults a gate; the same
-    #     drop-the-token rule `step` follows.
-    #   * `s source` — the same rule: with no RELATED row under the cursor there is nothing to
-    #     go to, and the verb refuses.
-    #   * `↵ view` / `↵ open session` — ↵ SHOWS the row's exchange in place, on every kind that
-    #     has one. A fuzz or miner row has none (a session is a template plus a run), so there ↵
-    #     opens the session and the token says which of the two it is about to do.
-    #
-    # The `o flow` token is gone with the verb: the primary flow is the card's FIRST ROW now,
-    # and `s source` above is what opens it in History. `r repeater` stays and reads as a
-    # row verb like the three beside it — it sends the row under the cursor, falling back to
-    # the first flow row (see `Runner#issue_repeater_flow`).
-    private def related_hint(step : String) : String
-      freeze = related_freezable? ? "{issue.freeze-link} freeze · " : ""
-      goto = @issues.selected_related ? "{issue.goto-link} source · " : ""
-      open = related_session? ? "↵ open session" : "↵ view"
-      keys("↑/↓ links · #{open} · #{goto}#{freeze}{issue.repeater-flow} repeater · ↹/↓ notes · #{step}space cmds · ←/esc back")
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      return HintRow.filter(@issues) if @issues.querying?
+      if @issues.detail_open?
+        return @issues.notes_focused? ? notes_hints : related_hints(menu)
+      end
+      list_hints(menu)
+    end
+
+    private def list_hints(menu : HintRow::Menu?) : HintRow
+      row = HintRow.new(@host.session.registry, menu: menu)
+      if @issues.mark_count > 0
+        row.note("#{@issues.mark_count} marked", :context)
+        row.verb("issues.mark-toggle", "Mark", :secondary)
+        row.verb("issues.clear", "Clear ALL", :primary)
+        row.add("Space", "Marked", :essential)
+        row.add("Esc", "Unmark", :exit)
+        return row
+      end
+      if @issues.selected_id
+        preview = @issues.preview_enabled? && @issues.preview_focus == :preview
+        row.arrows(preview ? "Scroll" : "Move")
+        row.enter("Open")
+        if preview
+          row.add("Shift+Tab", "List", compact: "⇧↹")
+        elsif @issues.preview_enabled?
+          row.tab("Preview")
+        end
+        row.verb("issues.export-key", "Export", :secondary)
+      end
+      row.verb("issues.filter", "Filter") unless @issues.empty? && !@issues.filtering?
+      row.verb("issues.new", "New")
+      row.add("Space", "Menu", :essential)
+      row.add("Esc", "Tabs", :exit)
+      row
+    end
+
+    private def notes_hints : HintRow
+      row = HintRow.new(@host.session.registry)
+      if @issues.notes_insert_mode?
+        return HintRow.conflict if notes_conflict_armed?
+        row.add("Ctrl+Y", "Copy", :secondary, compact: "^Y")
+        if notes_w_armed?
+          row.add("Ctrl+W", "Discard", :exit, compact: "^W")
+        else
+          row.add("Esc", "Save", :exit)
+        end
+      else
+        row.arrows("Move")
+        row.edit
+        row.alternatives("issue.next-item", "issue.prev-item", "Issue", :secondary) if @issues.step_available?
+        row.add("Space", "Menu", :essential)
+        row.add("Esc", selection_active? ? "Unmark" : "Related", :exit)
+      end
+      row
+    end
+
+    private def related_hints(menu : HintRow::Menu?) : HintRow
+      row = HintRow.new(@host.session.registry, menu: menu)
+      if @issues.selected_related
+        row.arrows("Links")
+        row.enter(related_session? ? "Open session" : "View")
+        row.verb("issue.goto-link", "Source")
+        row.verb("issue.freeze-link", "Freeze", :secondary) if related_freezable?
+        row.verb("issue.repeater-flow", "Repeater", :secondary)
+      end
+      row.tab("Notes")
+      row.alternatives("issue.next-item", "issue.prev-item", "Issue", :secondary) if @issues.step_available?
+      row.menu_exit("Back")
+      row
     end
 
     # The RELATED cursor sits on a live flow/repeater row that still resolves — the gate
@@ -965,17 +963,6 @@ module Gori::Tui
       else
         @issues.cancel_notes_edit
         @issues.refresh_detail(store)
-      end
-    end
-
-    # The INS hint names `^W` only while it is armed, and names it for what it will do.
-    private def notes_insert_hint : String
-      if notes_conflict_armed?
-        "type · ^Y copy · esc overwrites · ^W theirs"
-      elsif notes_w_armed?
-        "type · ^Y copy · ^W discard"
-      else
-        "type · ^Y copy · esc save"
       end
     end
 

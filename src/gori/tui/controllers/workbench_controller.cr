@@ -239,21 +239,17 @@ module Gori::Tui
       end
     end
 
-    # The lens switch's CURRENT chord. Read from the keymap (not hardcoded `^T`) so a rebind
-    # moves the top card's chip and the footer that names the same key together — see the
-    # note in the JWT `body_hint`.
-    private def lens_chord : String
-      reg = @host.session.registry
-      lens_chord(reg, Hotkeys.rebindable_overrides(reg))
-    end
-
-    # …and the arity that takes the overrides map, for a caller resolving more than one chord
-    # in the same breath. `Hotkeys.binding_label` defaults that argument to
-    # `rebindable_overrides(registry)`, which re-parses every persisted override label and
-    # builds a fresh Hash per call — `body_hint` resolves two chords and would pay for it
-    # twice. One build per frame, which is what this file cost before the chip existed.
-    private def lens_chord(reg : Verb::Registry, overrides : Hash(String, Array(Verb::Chord))) : String
-      Hotkeys.binding_label(reg, lens_verb, "^T", overrides)
+    # Space and Esc belong to the editor while typing. The other panes
+    # share a menu and return to the session strip.
+    private def workbench_exit(row : HintRow, target : String) : HintRow
+      row.binding(lens_verb, target)
+      if body_takes_text?
+        row.binding("app.palette", "Palette", :essential)
+        row.escape(cur.pane == :input ? "Read" : "Strip")
+      else
+        row.menu_exit(editor_read_mode? && selection_active? ? "Unmark" : "Strip")
+      end
+      row
     end
 
     # --- bracketed paste, in bulk (see TabController#accepts_bulk_paste?) ---

@@ -48,8 +48,12 @@ module Gori::Tui
       "TLS PASSTHROUGH"
     end
 
-    def hint : String
-      "↑/↓ scroll · r refresh · esc close"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      row.arrows("Scroll")
+      row.add("r", "Refresh")
+      row.escape("Close")
+      row
     end
 
     def entry_count : Int32

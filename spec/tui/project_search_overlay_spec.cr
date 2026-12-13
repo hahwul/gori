@@ -76,6 +76,12 @@ private def screen_rows(ov : ProjectSearchOverlay, w = 90, h = 24) : Array(Strin
   (0...h).map { |y| backend.row(y) }
 end
 
+private def search_footer(ov : ProjectSearchOverlay, area : Rect = SEARCH_AREA) : String
+  backend = MemoryBackend.new(area.w, 1)
+  ov.shortcut_hints(area).draw_centered(Screen.new(backend), 0, area.w)
+  backend.row(0).strip
+end
+
 describe ProjectSearchOverlay do
   it "ignores Enter while the card is hidden and preserves the selected hit" do
     with_dir do |dir|
@@ -87,7 +93,8 @@ describe ProjectSearchOverlay do
       ov.selected_pick.should eq({proj, ids.first})
 
       short = Rect.new(0, 0, 100, 11)
-      ov.hint(short).should eq("esc close")
+      search_footer(ov, short).should eq("Esc:Close")
+      search_footer(ov, Rect.new(0, 0, 40, 24)).should eq("↑↓:Select  Enter:Open  Esc:Close")
       press(ov, key(Key::Enter), short).kind.should eq(:stay)
       ov.wheel(-3, short)
       ov.selected_pick.should eq({proj, ids.first})
@@ -130,11 +137,15 @@ describe ProjectSearchOverlay do
     with_dir do |dir|
       proj, _ = project_with(dir, "p", [{"now.test", "/", nil}])
       ov = ProjectSearchOverlay.new([proj])
+      search_footer(ov).should eq("Esc:Close")
       type(ov, "now.test")
+      search_footer(ov).should eq("Enter:Search  Esc:Close")
       press(ov, key(Key::Enter)).kind.should eq(:stay)
       ov.pending?.should be_false
       ov.running?.should be_true
+      search_footer(ov).should eq("Esc:Stop")
       search_now(ov)
+      search_footer(ov).should eq("Enter:Open  Esc:Close")
       press(ov, key(Key::Enter)).kind.should eq(:open)
     end
   end
@@ -147,8 +158,11 @@ describe ProjectSearchOverlay do
       ov.start
       # The fiber has not been scheduled yet, so the search is still running here.
       ov.running?.should be_true
+      search_footer(ov, Rect.new(0, 0, 40, 11)).should eq("Esc:Close")
+      search_footer(ov).should eq("Esc:Stop")
       press(ov, key(Key::Escape)).kind.should eq(:stay)
       ov.running?.should be_false
+      search_footer(ov).should eq("Esc:Close")
       press(ov, key(Key::Escape)).kind.should eq(:close)
     end
   end
@@ -185,6 +199,7 @@ describe ProjectSearchOverlay do
       search_now(ov)
       # A short card: ten skipped rows do not fit, so the last ones exist only below the fold.
       screen_rows(ov, h: 14).join("\n").should_not contain("broken-12 ")
+      search_footer(ov, Rect.new(0, 0, 80, 14)).should eq("↑↓:Select  PgUp/PgDn:Page  Esc:Close")
       11.times do
         press(ov, key(Key::Down))
         screen_rows(ov, h: 14)

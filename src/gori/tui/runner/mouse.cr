@@ -364,7 +364,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     if @companion.in_bar?
       return false unless companion_in_bar_shown? # yielded to the row, and hidden as `body` would be
       return false unless Chrome.status_bar_chip_at(layout.status, mx, my, focus: focus_label,
-                            hints: Hotkeys.retag(status_line || key_hints),
+                            hints: status_hints,
                             activity: activity_chip, resource: @resource.label,
                             time: clock_label, companion: frame, live: ws_live_chip?) == :companion
     else

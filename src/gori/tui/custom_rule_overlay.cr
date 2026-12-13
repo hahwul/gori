@@ -158,8 +158,8 @@ module Gori::Tui
       @fields.values.to_a # NamedTuple on some cards, Hash on others — one shape out
     end
 
-    def hint : String
-      "↑/↓ field · ←/→ options · type title/pattern · #{enter_hint} · esc cancel"
+    def shortcut_hints : HintRow
+      form_hints("Cancel", options: cycler_row?(@sel))
     end
 
     # ↵ on the pattern, the last text row, commits; earlier rows move on.

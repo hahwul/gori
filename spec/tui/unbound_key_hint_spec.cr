@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "../support/memory_backend"
 
 include Gori::Tui
 
@@ -92,14 +93,13 @@ describe "Runner.undo_key_note" do
     Gori::Hotkeys.expand(Gori::Verbs.registry, read).size.should be <= 59
   end
 
-  # The tab bar's footer names the palette `^P palette`; three columns longer than `^P cmds`,
-  # so one more segment has to go at 80×24, and it is `q projects` (the head's last), not
-  # `↹/↵ enter`.
-  it "drops q projects first when the tab bar has its 59 columns" do
-    row = "←/→ switch tab · ↹/↵ enter · {capture.toggle} capture · {intercept.toggle} intercept · q projects · ^P palette · {help.hotkeys} help"
-    File.read("src/gori/tui/runner.cr").should contain(row)
-    Gori::Tui::Chrome.fit_hints(Gori::Hotkeys.expand(Gori::Verbs.registry, row), 59)
-      .should eq("←/→ switch tab · ↹/↵ enter · ^P palette · ? help")
+  it "keeps navigation, palette and help at 59 cells before adding Projects" do
+    row = NavigationHints.tabs(Gori::Verbs.registry, more: false)
+    backend = MemoryBackend.new(59, 1)
+    row.draw(Screen.new(backend), 0, 0, 59)
+    line = backend.row(0)
+    {":Tabs", ":Open", ":Palette", ":Help"}.each { |label| line.should contain(label) }
+    line.should_not contain(":Projects")
   end
 
   # The add-rule toast's lens clause is the part a narrow status row drops whole, so it has to

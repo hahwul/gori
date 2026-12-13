@@ -4,6 +4,22 @@ require "../support/memory_backend"
 include Gori::Tui
 
 describe CompactOverlay do
+  it "shows only what the current row and window size accept" do
+    overlay = CompactOverlay.new("demo", Gori::Store::CompactStats.new(0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64))
+    footer = ->(height : Int32) {
+      backend = MemoryBackend.new(80, 1)
+      overlay.shortcut_hints(Rect.new(0, 0, 80, height)).draw(Screen.new(backend), 0, 0, 80)
+      backend.row(0).strip
+    }
+    footer.call(13).should eq("Esc:Close")
+    footer.call(24).should contain("Enter/Space:Toggle")
+    overlay.set_selected(CompactOverlay::OPTIONS.size)
+    footer.call(24).should contain("←→:Keep  Enter/Space:Next")
+    overlay.move(1)
+    footer.call(24).should contain("Enter/Space:Review")
+    footer.call(24).should_not contain(":Keep")
+  end
+
   it "draws the whole plan or a resize hint and only hit-tests interior rows" do
     overlay = CompactOverlay.new("demo", Gori::Store::CompactStats.new(0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64))
     short = MemoryBackend.new(80, 13)

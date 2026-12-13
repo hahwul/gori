@@ -134,72 +134,65 @@ module Gori::Tui
       !rules_tab? && @probe.detail_open? ? :detail : :body
     end
 
-    def body_hint(focus : Symbol) : String
-      reg = @host.session.registry
-      mode = Hotkeys.binding_label(reg, "probe.mode", "m")
-      filt = Hotkeys.binding_label(reg, "probe.filter", "/")
-      # Named in EVERY list state, not just the default one. `command_scope` answers
-      # `Scope::Probe` for the mode-off list and for both preview focuses as well (only the
-      # Rules sub-tab and an open detail leave it), so `probe.clear` is one keystroke away in
-      # all four — and naming it in one would have rebuilt the exact gap 0edc3c5b found, an
-      # unadvertised destructive key, in the other three.
-      #
-      # In the default branch it sits with `d delete` so the danger pair reads together. That
-      # is NOT free: the line is the longest on the tab and a narrow terminal clips the right
-      # end, so the eleven columns come out of `mode`/`filter` — which the space menu still
-      # names. The wipe is the one that has to be legible without opening anything.
-      clear = Hotkeys.binding_label(reg, "probe.clear", "⇧X")
-      if rules_tab?
-        # `↵/e edit`, matching every other rule list — ↵ no longer toggles here (see
-        # verbs/probe.cr). Edit and delete are named ONLY when they can fire: both are gated
-        # to a selected CUSTOM rule, and built-ins are most of this list, so advertising them
-        # on a built-in row promised two keys that did nothing on most of the rows.
-        #
-        # `esc sub-tabs`, not `esc tabs`: escape goes to the strip (handle_body_key), and the
-        # strip is always shown here, so `focus_pane` never downgrades it to the tab bar.
-        return @rules.filter.hint if @rules.filter.editing?
-        edits = rules_custom_selected? ? " · ↵/e edit · {probe-rules.delete} delete" : ""
-        return keys("↑/↓ select · {probe-rules.toggle} on/off · {probe-rules.add} add#{edits} · {probe-rules.filter} filter · space cmds · ↑ sub-tabs · esc sub-tabs")
-      elsif @probe.detail_open?
-        # Two panes now, and they do not offer the same keys, so the hint splits with them.
-        # DESCRIPTION has no `↵` (there is no URL under the caret to open — `affected_url`
-        # answers nil there, which is what gates the verb) and its rows are wrapped prose
-        # rather than URLs, so naming "↑/↓ URL" over it would be the confident lie this line
-        # exists to avoid.
-        # Dropped whole when there is nowhere to step — see DrillIn::Host's `step_available?`.
-        step = @probe.step_available? ? "{probe.next-item}/{probe.prev-item} finding · " : ""
-        if @probe.desc_focused?
-          keys("↑/↓ read · ⇧arrows select · {probe.copy} copy · #{step}↹ urls · space cmds · ←/esc back")
-        else
-          # `↵ open` and `o flow` are two different destinations and both belong here — the
-          # caret's own affected URL, and the issue's sample evidence. The Issues detail names
-          # the same pair for the same reason (`↵ open` over its related links, `o flow`).
-          keys("↑/↓ URL · ↵ open · ⇧arrows select · {probe.copy} copy · #{step}{probe.open-flow} source · {probe.repeater-flow} repeater · ↹ description · space cmds · ←/esc back")
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      return rules_hints(menu) if rules_tab?
+      return HintRow.filter(@probe) if @probe.querying?
+      row = HintRow.new(@host.session.registry, menu: menu)
+      if @probe.detail_open?
+        description = @probe.desc_focused?
+        row.arrows(description ? "Read" : "URL", :primary)
+        row.enter("Open") unless description
+        row.verb("probe.copy", "Copy", :secondary)
+        row.alternatives("probe.next-item", "probe.prev-item", "Finding", :secondary) if @probe.step_available?
+        unless description
+          row.verb("probe.open-flow", "Source", :secondary)
+          row.verb("probe.repeater-flow", "Repeater", :extra)
         end
-      elsif @probe.querying?
-        "type to filter · ↹ complete · ↓ list · ? reference · ↵ apply · esc clear"
-      elsif @probe.mode.off?
-        "#{mode} enable scanning · #{filt} filter · #{clear} clear · space cmds · esc tabs"
-      elsif @probe.preview_enabled? && @probe.preview_focus == :preview
-        "↑/↓ scroll preview · ↹ list · ↵ open full · #{clear} clear · space cmds · esc tabs"
-      elsif @probe.preview_enabled?
-        "↑/↓ move · ↵ open · ↹ preview · #{clear} clear · #{mode} mode · #{filt} filter · space cmds · esc tabs"
+        row.tab(description ? "URLs" : "Description")
+        row.menu_exit("Back")
       else
-        findings_hint(clear, mode, filt)
+        finding_hints(row) if @probe.selected_row && !@probe.mode.off?
+        row.verb("probe.mode", @probe.mode.off? ? "Enable" : "Mode")
+        row.verb("probe.filter", "Filter")
+        row.verb("probe.clear", "Clear")
+        row.menu_exit("Tabs")
       end
+      row
     end
 
-    private def findings_hint(clear : String, mode : String, filt : String) : String
-      if @probe.group_selected?
-        # A group row expands rather than opens, folds on ←, and dismisses its whole set; the
-        # single-host keys of the line below only answer "expand the group" here.
-        keys("↑/↓ move · ↵ expand · ← fold · {probe.dismiss-selected} dismiss all · {probe.copy-issue} copy · #{clear} clear · #{mode} mode · #{filt} filter · space cmds · esc tabs")
+    private def rules_hints(menu : HintRow::Menu?) : HintRow
+      return HintRow.input("Keep", "Clear") if @rules.filter.editing?
+      row = HintRow.new(@host.session.registry, menu: menu)
+      if @rules.selected_row
+        row.arrows("Select")
+        row.verb("probe-rules.toggle", "Toggle")
+        if rules_custom_selected?
+          row.enter("Edit")
+          row.verb("probe-rules.delete", "Delete", :secondary)
+        end
+      end
+      row.verb("probe-rules.add", "Add")
+      row.verb("probe-rules.filter", "Filter")
+      row.menu_exit("Strip")
+      row
+    end
+
+    private def finding_hints(row : HintRow) : Nil
+      preview = @probe.preview_enabled? && @probe.preview_focus == :preview
+      row.arrows(preview ? "Scroll" : "Move")
+      row.enter(@probe.group_selected? ? "Expand" : "Open")
+      if @probe.preview_enabled?
+        preview ? row.back_tab("List") : row.tab("Preview")
+      elsif @probe.group_selected?
+        row.direction("left", "Fold", :secondary)
+        row.verb("probe.dismiss-selected", "Dismiss all", :secondary)
+        row.verb("probe.copy-issue", "Copy", :secondary)
       else
-        # `esc tabs` — `probe.leave` is `focus_pane(:menu)`, the same destination the
-        # shorter `body_hint` branches already name. These two were the FINDINGS lines that did
-        # not, so the only two states an operator sits in for any length of time were the two
-        # with no exit on them. It rides the end, after the keys that clip first.
-        keys("↑/↓ move · ↵ open · {probe.open-evidence} source · {probe.repeater-evidence} repeater · {probe.promote-selected} promote · {probe.dismiss-selected} dismiss · {probe.delete-selected} delete · #{clear} clear · #{mode} mode · #{filt} filter · space cmds · esc tabs")
+        row.verb("probe.open-evidence", "Source", :secondary)
+        row.verb("probe.repeater-evidence", "Repeater", :extra)
+        row.verb("probe.promote-selected", "Promote", :extra)
+        row.verb("probe.dismiss-selected", "Dismiss", :extra)
+        row.verb("probe.delete-selected", "Delete", :extra)
       end
     end
 
@@ -799,7 +792,7 @@ module Gori::Tui
 
     # Both of these are reachable only from a selected CUSTOM rule, and both used to return
     # in silence on anything else — so `e` and `d` on a built-in were dead keys with no word
-    # about why. The hint no longer promises them there (see `body_hint`), but a key can still
+    # about why. The hint no longer promises them there (see `shortcut_hints`), but a key can still
     # be pressed on the strength of muscle memory, and a rule list that answers nothing is the
     # same "did gori see that?" moment every sibling list avoids.
     def rules_edit : Nil

@@ -72,18 +72,27 @@ module Gori::Tui
       @evidence.querying?
     end
 
-    def body_hint(focus : Symbol) : String
-      if @evidence.querying?
-        "type to filter · ↵ apply · esc clear"
-      elsif anchor = @evidence.compare_anchor
-        # `(older→newer)`: the pair is ordered by `created_at`, not by which half was pinned
-        # first (`evidence_compare`), so A here is the anchor and NOT necessarily the left side
-        # the Comparer opens with. Saying so costs six columns and stops the reading that a
-        # pin order chooses the diff direction.
-        "A=##{anchor} · move to B · c compare (older→newer) · esc cancel"
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      return HintRow.input("Apply", "Clear") if @evidence.querying?
+      row = HintRow.new(@host.session.registry, menu: menu)
+      if anchor = @evidence.compare_anchor
+        row.note("A=##{anchor}", :context)
+        row.arrows("Move to B", :primary)
+        row.verb("evidence.compare", ConsoleGlyphs.ascii? ? "Compare (older->newer)" : "Compare (older→newer)")
+        row.escape("Cancel")
       else
-        keys("↑/↓ move · ↵ open · {evidence.copy} copy · {evidence.filter} filter · {evidence.compare} compare · {evidence.issue} issue · {evidence.source} source · space cmds · esc tabs")
+        if @evidence.selected
+          row.arrows("Move")
+          row.verb("evidence.open", "Open")
+          row.verb("evidence.copy", "Copy", :secondary)
+          row.verb("evidence.compare", "Compare", :secondary)
+          row.verb("evidence.issue", "Issue", :extra)
+          row.verb("evidence.source", "Source", :extra)
+        end
+        row.verb("evidence.filter", "Filter")
+        row.menu_exit("Tabs")
       end
+      row
     end
 
     def handle_click(rect : Rect, mx : Int32, my : Int32) : Bool

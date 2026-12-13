@@ -87,8 +87,15 @@ module Gori::Tui
       [active_field]
     end
 
-    def hint : String
-      @entering_endpoint ? "endpoint URL · ↵ import · esc back" : "type to complete · ↵ #{@kind == :graphql ? "continue" : "import"} · ↹ pick · ↑↓ browse · esc cancel"
+    def shortcut_hints : HintRow
+      unless @entering_endpoint
+        return HintRow.path(@path_complete, @kind == :graphql ? "Continue" : "Import")
+      end
+      row = HintRow.new
+      row.note("Endpoint URL")
+      row.enter("Import", :essential) unless @endpoint_field.value.strip.empty?
+      row.add("Esc", "Back", :exit)
+      row
     end
 
     # --- input ---------------------------------------------------------------
@@ -196,9 +203,6 @@ module Gori::Tui
         border: Theme.border_focus)
       screen.text(box.x + 2, box.y + 1, blurb, Theme.muted, Theme.bg, width: box.w - 4)
       render_field(screen, box)
-      screen.text(box.x + 2, box.bottom - 2,
-        hint,
-        Theme.muted, Theme.bg, width: box.w - 4)
       render_dropdown(screen, box)
     end
 

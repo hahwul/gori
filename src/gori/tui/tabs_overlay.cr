@@ -65,19 +65,18 @@ module Gori::Tui
       "TAB BAR"
     end
 
-    def hint : String
-      # `Chrome.render_status` TRUNCATES to the room left beside the status chips — about forty
-      # columns on an 80-column terminal — so a clause added at the front costs one at the
-      # back, and the ones at the back are `↵ save` and `esc cancel`. Two things therefore do
-      # not ride here: the model ("the rows above the seam are the bar"), which is on the seam
-      # itself in place; and `↑/↓ select`, which is what arrows do in every list in the app.
-      # What is left is the four keys that are particular to this card.
-      #
-      # While the discard question is armed the line IS the question. Not a toast: the second
-      # press of a double-click outside the card clears the toast, so a toasted question was
-      # gone before the operator could read it.
-      return DISCARD_QUESTION if @discard_armed
-      "⇧K/⇧J move · space across the seam · r reset · ↵ save · esc cancel"
+    def shortcut_hints : HintRow
+      return HintRow.discard if @discard_armed
+      row = HintRow.new
+      row.arrows("Select")
+      row.add("Shift+K/Shift+J", "Move", compact: "⇧K/⇧J")
+      if (item = @items[@selected]?) && can_toggle?(item[2])
+        row.add("Space", item[2] ? "Hide" : "Show", :context)
+      end
+      row.add("r", "Reset", :secondary)
+      row.enter("Save", :essential)
+      row.add("Esc", "Cancel", :exit)
+      row
     end
 
     # The row's slot number, or nil when the row is below the seam (or on an uncapped bar past
@@ -247,8 +246,7 @@ module Gori::Tui
     def toggle_selected : Bool
       return false unless item = @items[@selected]?
       sym, label, vis = item
-      return false if vis && visible_count <= 1
-      return false if !vis && Settings.tab_slots? && visible_count >= Chrome::MAX_SLOTS
+      return false unless can_toggle?(vis)
       @items.delete_at(@selected)
       # Both directions land at the same index — the seam — because that is where the partition
       # puts a row of either state: the last slot on the bar, or the first row below it.
@@ -256,6 +254,10 @@ module Gori::Tui
       @items.insert(at, {sym, label, !vis})
       @selected = at
       true
+    end
+
+    private def can_toggle?(visible : Bool) : Bool
+      visible ? visible_count > 1 : !Settings.tab_slots? || visible_count < Chrome::MAX_SLOTS
     end
 
     # Why the space just refused — the two ends read nothing alike, and "the bar needs at least

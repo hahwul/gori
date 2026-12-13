@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../support/tui_contract"
 
 include Gori::Tui
@@ -41,12 +42,12 @@ describe "footer hints name the destination the key actually reaches" do
       host.tab = :colormarker
       ctl = ColormarkerController.new(host)
       TuiContract.render(ctl)
-      ctl.body_hint(:body).should contain("esc tabs")
-      ctl.body_hint(:body).should_not contain("esc rules")
+      ctl.footer_text.should contain("Esc:Tabs")
+      ctl.footer_text.should_not contain("Esc:Rules")
 
       ctl.pane_advance(1).should be_true # ⇥ onto the colours pane
-      ctl.body_hint(:body).should contain("esc rules")
-      ctl.body_hint(:body).should_not contain("esc tabs")
+      ctl.footer_text.should contain("Esc:Rules")
+      ctl.footer_text.should_not contain("Esc:Tabs")
     end
   end
 
@@ -58,12 +59,12 @@ describe "footer hints name the destination the key actually reaches" do
       host.tab = :colormarker
       ctl = ColormarkerController.new(host)
       TuiContract.render(ctl)
-      ctl.body_hint(:body).should contain("↹ colours")
+      ctl.footer_text.should contain("Tab:Colours")
 
       short = MemoryBackend.new(60, 5)
       ctl.render_body(Screen.new(short), Rect.new(0, 0, 60, 5), :body)
       ctl.pane_advance(1).should be_false # the ring has one pane, so ⇥ does nothing
-      ctl.body_hint(:body).should_not contain("↹ colours")
+      ctl.footer_text.should_not contain("Tab:Colours")
     end
   end
 
@@ -75,13 +76,13 @@ describe "footer hints name the destination the key actually reaches" do
       v = ctl.current_view.should_not be_nil
 
       v.running?.should be_false
-      ctl.body_hint(:body).should contain(" run")
-      ctl.body_hint(:body).should_not contain(" stop")
+      ctl.footer_text.should contain(":Run")
+      ctl.footer_text.should_not contain(":Stop")
 
       v.begin_run
       v.running?.should be_true
-      ctl.body_hint(:body).should contain(" stop")
-      ctl.body_hint(:body).should_not contain(" run")
+      ctl.footer_text.should contain(":Stop")
+      ctl.footer_text.should_not contain(":Run")
     end
   end
 end
