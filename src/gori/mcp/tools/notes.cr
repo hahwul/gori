@@ -19,12 +19,17 @@ module Gori
         @project_id || "store:#{store.object_id}"
       end
 
-      private def expected_notes(h, doc : Notes::Doc? = nil) : Notes::Doc?
+      private def note_revision_arg(h) : String?
         return unless value = h["if_revision"]?
         token = value.as_s?
         unless token && token.matches?(/\A[0-9a-f]{64}\z/)
           raise ArgError.new("use the last note revision or omit 'if_revision'", "if_revision")
         end
+        token
+      end
+
+      private def expected_notes(h, doc : Notes::Doc? = nil) : Notes::Doc?
+        return unless token = note_revision_arg(h)
         # mutate_docs compares this same snapshot again inside the write transaction.
         Notes.expected(doc || Notes.load(store), note_project_id, token)
       end
@@ -62,26 +67,13 @@ module Gori
         entries.sort_by { |entry| {direction * entry.text.scrub.bytesize, entry.id} }
       end
 
-      # Skip only a leading Markdown heading. A plain first line is body
-      # text even when it doubles as the title in a listing.
-      private def note_body(text : String) : String
-        offset = 0
-        text.each_line(chomp: false) do |line|
-          offset += line.bytesize
-          next if line.blank?
-          return text.byte_slice(offset) if Notes::ATX_OPEN.matches?(line.chomp)
-          break
-        end
-        text
-      end
-
       private def matching_notes(h, notes : Array(Notes::NoteEntry), query : String?) : Array(Notes::NoteEntry)
         body_only = h.fetch("body_only", JSON::Any.new(false)).as_bool?
         raise ArgError.new("expected true or false", "body_only") if body_only.nil?
         return notes unless query
         notes.select do |entry|
           text = entry.text.scrub
-          (body_only ? note_body(text) : text).includes?(query)
+          (body_only ? Notes.body(text) : text).includes?(query)
         end
       end
 
@@ -90,7 +82,13 @@ module Gori
         pg = page_args(h, NOTES_LIMIT)
         columns = note_columns(h)
         query = note_query(h)
+        expected = note_revision_arg(h)
         doc = Notes.load(store)
+        revision = Notes.revision(doc, note_project_id)
+        if expected && expected != revision
+          return err("Project or notes changed. Discard earlier pages and restart at offset 0 without 'if_revision'.",
+            "REVISION_CONFLICT", field: "if_revision")
+        end
         cur_id = doc.notes[doc.cur]?.try(&.id)
         matches = matching_notes(h, doc.notes, query)
         page = sort_notes(matches, h)[pg.offset, pg.limit]? || [] of Notes::NoteEntry
@@ -113,7 +111,7 @@ module Gori
             # (`gori run notes --format json`) names its `id` and its (1-based) `index` on every
             # row rather than leaving one bare number to be read either way.
             # nil when `cur` addresses no note: `Notes.parse` accepts `{"cur":0,"notes":[]}`.
-            j.field "revision", Notes.revision(doc, note_project_id)
+            j.field "revision", revision
             j.field "current_id", cur_id
             j.field("notes") { raw_rows(j, parts) }
             emit_page(j, pg, parts.size, matches.size, cut: parts.size < page.size)
@@ -121,9 +119,19 @@ module Gori
         end)
       end
 
+      # Only reads accept "current". A write must still name the numeric ID.
+      private def note_read_id(h) : Int64?
+        return if h["id"]? == "current"
+        if id = int(h, "id")
+          return id
+        end
+        problem = present?(h, "id") ? "invalid" : "missing required"
+        raise ArgError.new("#{problem} 'id' (expected an integer or 'current')", "id")
+      end
+
       @[Tool("get_note", feature: "notes")]
       private def get_note(h) : Result
-        id = required_id(h, "id") unless h["id"]? == "current"
+        id = note_read_id(h)
         include_title = h.fetch("include_title", JSON::Any.new(true)).as_bool?
         raise ArgError.new("expected true or false", "include_title") if include_title.nil?
         preview = optional_int_arg(h, "preview_bytes")
@@ -232,7 +240,7 @@ module Gori
       # The note's display title, scrubbed for the JSON-RPC wire. `one_line` rather than
       # `scrub`: `Notes.title` returns ONE line (the first with text, Markdown heading
       # marker dropped), so it is a single-line field here exactly as an issue's `title` is —
-      # and a lone CR or a stray C0 inside that line would otherwise ride out into a field a
+      # and a stray C0 inside that line would otherwise ride out into a field a
       # client renders inline.
       private def emit_note_title(j : JSON::Builder, entry : Notes::NoteEntry, title : Bool, flag : Bool) : Nil
         return unless title || flag
@@ -242,8 +250,8 @@ module Gori
       end
 
       # The first line only. A note body can be a pasted response, and the feed is not
-      # where that text belongs. `Notes.title` splits on `\n` only, so a CR or a
-      # Unicode line separator would otherwise carry the body into the row.
+      # where that text belongs. A Unicode line separator would otherwise carry
+      # the body into the row.
       # Omit the title if the raw preview contains a secret. Keeping only the ID also
       # preserves the first-line boundary when a matched secret itself contains a break.
       private def note_feed(id : Int64, text : String) : String
@@ -323,6 +331,8 @@ module Gori
         JSON
 
       private def list_notes_tools(j : JSON::Builder) : Nil
+        # Some validators let $ match before a final newline.
+        guard = JSON.parse(%({"type":"string","maxLength":64,"pattern":"^[0-9a-f]{64}$","description":"Use revision from a notes read to reject changes to the project or note set."}))
         tool j, "list_notes",
           "List or search notes. Use fields=[\"text_bytes\"] to compare full UTF-8 sizes without titles. " \
           "Titles clip at #{NOTE_TITLE_MAX} characters. current_id is the open note even outside the results.", output_schema: NOTES_OUTPUT do |s|
@@ -331,7 +341,8 @@ module Gori
           s.field "body_only", boolprop("When searching, skip a leading Markdown heading. Keep plain first lines.")
           s.field "fields", JSON.parse(%({"type":"array","items":{"type":"string","enum":#{NOTE_COLUMNS.to_json}},"minItems":1,"uniqueItems":true,"description":"Only these row fields plus id. Omit for all."}))
           s.field "limit", limitprop("max rows", NOTES_LIMIT)
-          s.field "offset", intprop("start row (default 0)")
+          s.field "offset", intprop("Use next_offset with the first page's revision as if_revision. On conflict restart at 0.")
+          s.field "if_revision", guard
         end
 
         tool j, "get_note", "Read a note. text_bytes is the full size. If truncated, read the full text before replacing it.", output_schema: NOTE_OUTPUT do |s|
@@ -342,8 +353,6 @@ module Gori
 
         return unless @allow_actions
 
-        # Some validators let $ match before a final newline.
-        guard = JSON.parse(%({"type":"string","maxLength":64,"pattern":"^[0-9a-f]{64}$","description":"Use revision from a notes read to reject changes to the project or note set."}))
         body = JSON.parse(%({"type":"string","minLength":1,"description":"Full note text"}))
         tool j, "create_note", "Create a note.", output_schema: NOTE_WRITE_OUTPUT do |s|
           s.field "text", body, required: true
