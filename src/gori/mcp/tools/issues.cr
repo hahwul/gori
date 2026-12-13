@@ -7,8 +7,9 @@ require "../../utf8"
 module Gori
   module MCP
     class Tools
-      ISSUES_LIMIT  = PageLimit.new(100, 500)
-      ISSUE_FORMATS = %w[json markdown sarif]
+      ISSUES_LIMIT        = PageLimit.new(100, 500)
+      ISSUE_FORMATS       = %w[json markdown sarif]
+      private ISSUE_QUERY_EXAMPLE = "title:poster status:open"
       # 500 issues × two (2 KiB + 1) reads stays below the 2 MiB body-read budget.
       REPORT_EVIDENCE_CAP = 2 * 1024
 
@@ -344,8 +345,8 @@ module Gori
           "filed from first (`flow_id`). `notes` is cut to #{ISSUE_NOTES_PREVIEW} characters " \
           "(`notes_truncated`; get_issue has it whole), `links`/`evidence` to #{ISSUE_ITEMS_PREVIEW} " \
           "(`*_total`, `*_truncated`). Probe scanner findings are probe_issues." do |s|
-          s.field "query", strprop("filter, as the TUI's / bar: status:open sev:>=high host:api " \
-                                   "cvss:>=7 -status:fp; a bare word searches title and host")
+          s.field "query", strprop("Combine filters like #{ISSUE_QUERY_EXAMPLE}. Bare words match title or host. " \
+                                   "Also sev:>=high host:api cvss:>=7 -status:fp.")
           s.field "lenient", boolprop("free-text an unknown `field:` instead of refusing")
           s.field "limit", limitprop("max rows", ISSUES_LIMIT)
           s.field "offset", intprop("start row (default 0)")

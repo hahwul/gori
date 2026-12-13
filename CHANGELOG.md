@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- MCP `list_issues` shows how to combine title and status filters in `query` when either is passed as a separate argument (#2186)
 - Repeated MCP `list_notes` and `get_note` calls are faster on unchanged note sets up to 8 MiB and 100,000 entries. Each read still checks for edits by other sessions (#2185)
 - Use `gori mcp --tools=@notes` for notes in one project. `list_projects` accepts `brief: true` to skip paths and database counts (#2181)
 - MCP publishes output schemas for project status, project listings and all four note writes (#2181)

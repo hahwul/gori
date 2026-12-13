@@ -1838,9 +1838,12 @@ module Gori
         return stripped if stripped.is_a?(Result)
         h = stripped
         if (bad = unknown_args(name, h)) && !bad.empty?
-          return err("unknown argument#{bad.size > 1 ? "s" : ""} for '#{name}': #{bad.join(", ")}. " \
-                     "Accepted: #{declared_args[name].to_a.sort.join(", ").presence || "(none)"}",
-            "INVALID_ARGUMENT", field: bad.first)
+          message = "unknown argument#{bad.size > 1 ? "s" : ""} for '#{name}': #{bad.join(", ")}. " \
+                    "Accepted: #{declared_args[name].to_a.sort.join(", ").presence || "(none)"}"
+          if name == "list_issues" && (bad.includes?("status") || bad.includes?("title"))
+            message += %(. Put filters inside 'query', e.g. {"query":"status:open"} or {"query":"#{ISSUE_QUERY_EXAMPLE}"}.)
+          end
+          return err(message, "INVALID_ARGUMENT", field: bad.first)
         end
         # After the unknown-argument check, which is what built `@aliased_required` (it lists
         # the catalogue once, through `declared_args`).
