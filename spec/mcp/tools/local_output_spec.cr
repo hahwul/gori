@@ -50,7 +50,7 @@ describe "MCP project and note output schemas" do
                end
         result = mcp_ok_json(tools, name, args)
         check_local_output(schemas[name], result)
-        schemas[name]["required"].as_a.map(&.as_s).sort.should eq(%w[id message])
+        schemas[name]["required"].as_a.map(&.as_s).sort!.should eq(%w[id message])
         result["id"].should eq(1)
         result["message"].as_s.should_not be_empty
         readonly.has_key?(name).should be_false

@@ -836,6 +836,33 @@ end
 # narrowing that replaced it, and — just as important — the two places where a shortened
 # listing must not read as a finding about the host.
 describe "Gori::MCP::Tools list_projects narrowing" do
+  it "keeps matches, tags and paging in brief listings without paths or counts" do
+    with_isolated_projects do |tools|
+      %w[Alpha Beta].each do |name|
+        mcp_ok_json(tools, "create_project", {name: name, tags: ["review"]}.to_json)
+      end
+      full = mcp_ok_json(tools, "list_projects", %({"query":"#rev","limit":1}))
+      full.as_h.has_key?("projects_root").should be_true
+      full["projects"][0].as_h.has_key?("db_path").should be_true
+      page = mcp_ok_json(tools, "list_projects", %({"query":"#rev","limit":1,"brief":true}))
+      %w[bound current_project current_project_id current_project_slug total total_projects next_offset].each do |key|
+        page[key].should eq(full[key])
+      end
+      page["total"].should eq(2)
+      page["next_offset"].should eq(1)
+      page["current_db_path"]?.should be_nil
+      page["projects_root"]?.should be_nil
+      row = page["projects"][0]
+      row.as_h.keys.sort!.should eq(%w[current id name slug tags])
+      row["tags"].as_a.map(&.as_s).should eq(["review"])
+      last = mcp_ok_json(tools, "list_projects", %({"query":"#rev","offset":1,"brief":true}))
+      last["projects"][0]["id"].should_not eq(row["id"])
+      last["has_more"].as_bool.should be_false
+      invalid = tools.call("list_projects", JSON.parse(%({"brief":"true"})))
+      {invalid.error_code, invalid.field}.should eq({"INVALID_ARGUMENT", "brief"})
+    end
+  end
+
   it "pages, narrows by query, and never lets a short page read as an empty host" do
     root = File.tempname("gori-projlist")
     Dir.mkdir_p(root)

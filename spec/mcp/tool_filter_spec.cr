@@ -105,10 +105,10 @@ describe Gori::MCP::ToolFilter do
       (Gori::MCP::ToolFilter::MINIMAL - recon.tools).should be_empty
     end
 
-    # Interactive profiles keep both project pickers for unbound recovery. Analysis
-    # deliberately requires a binding at startup and is checked separately below.
+    # Only the interactive profiles include both project pickers. Analysis
+    # and notes are intentionally limited to one project.
     it "works unbound and under --read-only" do
-      profiles.reject { |p| p.name == "analysis" }.each do |profile|
+      profiles.reject(&.name.in?("analysis", "notes")).each do |profile|
         (Gori::MCP::Tools::PROJECT_PICKERS - profile.tools).should be_empty,
           "@#{profile.name} leaves out a project picker"
         filter = Gori::MCP::ToolFilter.parse("@#{profile.name}", Gori::MCP::Tools::TOOL_NAMES,
@@ -117,6 +117,17 @@ describe Gori::MCP::ToolFilter do
         served.should contain("project_info")
         served.should contain("list_history")
       end
+    end
+
+    it "limits @notes to project status and note tools, including under read-only" do
+      names_for("@notes").should eq(%w[project_info list_notes get_note create_note update_note append_note delete_note].sort)
+      filter = Gori::MCP::ToolFilter.parse("@notes", Gori::MCP::Tools::TOOL_NAMES,
+        Gori::MCP::Tools::TOOL_DEPENDENCIES).as(Gori::MCP::ToolFilter)
+      Gori::MCP::Tools.served_names(filter, false).sort.should eq(%w[get_note list_notes project_info])
+      tools = Gori::MCP::Tools.new(nil, true, false, tool_filter: filter)
+      result = tools.call("list_notes", JSON.parse("{}"))
+      result.error_code.should eq("NO_PROJECT")
+      result.text.should contain("--db")
     end
 
     it "keeps analysis bound-only, with no project movers, actions or mailbox" do
@@ -133,7 +144,7 @@ describe Gori::MCP::ToolFilter do
     it "refuses an unknown profile, and a profile named without its sigil" do
       refusal_for("@recn").should contain("did you mean @recon")
       refusal_for("@nope").should contain("unknown profile")
-      refusal_for("@nope").should contain("@analysis, @minimal, @recon")
+      refusal_for("@nope").should contain("@analysis, @minimal, @notes, @recon")
       refusal_for("-@nope").should contain("unknown profile")
       refusal_for("recon").should contain("did you mean @recon")
     end

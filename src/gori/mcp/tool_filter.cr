@@ -95,6 +95,9 @@ module Gori
       PROBE_SCAN_ACTIVE_ARGS = %w[active allow_unscoped unsafe aggressive insecure]
       RECON_WITHHELD         = {"probe_scan" => PROBE_SCAN_ACTIVE_ARGS}
 
+      # Local note work in a single project. Keep project selection outside the session.
+      NOTES = %w[project_info list_notes get_note create_note update_note append_note delete_note]
+
       # Explicit NAMES, never globs, and that is the design: a profile is a promise about
       # SIZE, and `list_*` would grow it with every lister the registry gains — the same
       # silent growth #1137 was filed about, moved inside the one lever meant to contain it.
@@ -104,6 +107,7 @@ module Gori
       PROFILES = [
         Profile.new("analysis", "read one bound capture; no project switching or operator mailbox", ANALYSIS),
         Profile.new("minimal", "read History, flows and current TUI context; talk to the operator", MINIMAL),
+        Profile.new("notes", "read and edit notes in one bound project", NOTES),
         Profile.new("recon", "@minimal + scope, findings, passive probe_scan, decoders, " \
                              "send_request, issue and note writes", RECON, RECON_WITHHELD),
       ]

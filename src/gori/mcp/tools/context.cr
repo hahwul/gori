@@ -884,12 +884,10 @@ module Gori
           "`enabled:false`), `sandbox` (hard containment; `blocks_all` when on with no include " \
           "rule)." { }
 
+        recovery = unbindable? ? "restart with --project or --db" : project_recovery
         tool(j, "project_info",
-          "Project totals (flows, issues, bytes, earliest capture), the setup " \
-          "`description` of the engagement, and which project/db is served and why. When " \
-          "unbound (bound:false), #{project_recovery}. This LIVE binding overrides the server " \
-          "instructions (no switch_project updates them): verify it before reading or mutating " \
-          "test data.", output_schema: PROJECT_INFO_OUTPUT) { }
+          "Check live project selection, description, totals and read-only status before acting. " \
+          "This overrides cached instructions. When unbound (bound:false), #{recovery}.", output_schema: PROJECT_INFO_OUTPUT) { }
 
         tool j, "get_current_context",
           "What the operator sees in the gori TUI and WHAT THEY SELECTED: tab, pane, sub-tab, " \

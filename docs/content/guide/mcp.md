@@ -102,11 +102,15 @@ A `gori mcp` you start by hand advertises every tool, so an agent can reach the 
 | Start with | Tools | `tools/list` | Tokens | For |
 | --- | ---: | ---: | ---: | --- |
 | `gori mcp` | 203 | ~212 KB | ~54k | Everything (the default when run by hand) |
-| `--read-only` | 66 | ~68 KB | ~17k | Read tools and pure compute; no live requests |
+| `--read-only` | 66 | ~67 KB | ~17k | Read tools and pure compute; no live requests |
 | `--tools=@analysis` | 5 | ~9 KB | ~2k | Analyze one bound capture; no project switching or TUI mailbox |
-| `--tools=@recon` | 40 | ~53 KB | ~14k | Read and map the capture, scan it passively, replay a request, record issues and notes (the `--install-*` default) |
+| `--tools=@recon` | 40 | ~52 KB | ~13k | Read and map the capture, scan it passively, replay a request, record issues and notes (the `--install-*` default) |
 | `--tools=@recon --read-only` | 29 | ~39 KB | ~10k | `@recon` minus what `--read-only` disables |
-| `--tools=@minimal` | 18 | ~25 KB | ~6k | Read History, flows and the current TUI context; talk to the operator |
+| `--tools=@minimal` | 18 | ~24 KB | ~6k | Read History, flows and the current TUI context; talk to the operator |
+| `--tools=@notes` | 7 | ~7 KB | ~2k | Read and edit notes in one project without switching projects |
+| `--tools=@notes --read-only` | 3 | ~4 KB | ~1k | Only project status and note reads |
+
+For notes, start with `gori mcp --project NAME --tools=@notes`. Select the project at startup. The profile has no project switcher or project creation tool. Add `--read-only` for reading alone.
 
 Tokens are bytes ÷ 4, a rough rule for JSON. The actual count depends on your client's tokenizer.
 
@@ -126,6 +130,7 @@ and `has_more` and cursors keep their usual meaning. Omit `fields` for the full 
 | --- | --- |
 | `@analysis` | `ql_reference`, `ql_explain`, `list_history`, `get_flow`, `get_response_body_chunk` |
 | `@minimal` | `project_info`, `list_projects`, `switch_project`, `create_project`, `ql_reference`, `ql_explain`, `list_history`, `get_flow`, `get_response_body_chunk`, `get_current_context`, `get_repeater_context`, `get_issue`, `list_sitemap`, `intercept_get`, `intercept_list`, `operator_messages`, `reply_to_operator`, `ask_operator` |
+| `@notes` | `project_info`, `list_notes`, `get_note`, `create_note`, `update_note`, `append_note`, `delete_note` |
 | `@recon` | `@minimal`, plus `list_scope`, `list_params`, `list_js_endpoints`, `scan_js_endpoints`, `compare_flows`, `list_env`, `decode`, `jwt_decode`, `jwt_verify`, `probe_scan` (passive only), `probe_issues`, `probe_promote`, `probe_dismiss`, `list_issues`, `list_notes`, `get_note`, `send_request`, `create_issue`, `update_issue`, `create_note`, `update_note`, `append_note` |
 
 A profile is a fixed list of names, so a later gori that adds a `list_*` tool does not grow `@recon`. Both keep `switch_project` and `create_project`, so they work on an unbound start, even on a machine with no project yet.
@@ -308,7 +313,7 @@ A poll that would come back empty can wait instead. `list_history` with `since`,
 | `compare_flows` | Line diff of two flows' request or response, with each side's status/size/time and the A→B delta; `context:N` folds the unchanged runs into `{kind:fold,hidden}` markers |
 | `diff_projects` | Retest diff of two projects at endpoint scale: what is new, gone, or answering differently since the last engagement. Endpoints are keyed by the Sitemap's folded template, and `removed` (never requested in the newer capture) is a separate verdict from `gone` (asked, got 404/410) |
 | `intercept_list` / `intercept_get` | Inspect the live intercept queue and one held item in full |
-| `list_projects` | Find a gori project on this host: **one page** of them, most-recently-active first. `query` keeps the projects whose display name, directory slug, short id, bound workspace path or a tag contains it (`#TAG` keeps the ones with a tag starting with TAG), and each row carries its `tags` and its `flows` and `issues` counts (`null` when gori could not read that database, which is not the same as empty); `limit`/`offset` page (default 50, max 500), and only the page returned is counted. The project this server is serving is named beside the page (`current_project`), even when the listing is narrowed, and `total_projects` sits beside `total` so an empty match is not mistaken for an empty host |
+| `list_projects` | Find a gori project on this host: **one page** of them, most-recently-active first. `query` keeps the projects whose display name, directory slug, short id, bound workspace path or a tag contains it (`#TAG` keeps the ones with a tag starting with TAG), and each row carries its `tags` and its `flows` and `issues` counts (`null` when gori could not read that database, which is not the same as empty); `limit`/`offset` page (default 50, max 500), and only the page returned is counted. The project this server is serving is named beside the page (`current_project`), even when the listing is narrowed, and `total_projects` sits beside `total` so an empty match is not mistaken for an empty host Set `brief: true` for just name, slug, ID, tags and current status per row. This omits paths and skips per-project database counts. |
 | `list_notes` | Search full text including headings with `query` (case-sensitive literal). Pagination and `total` apply to matches. `current_id` always refers to the open note. Use `fields: ["text_bytes"]` to compare full UTF-8 sizes with only an ID and size per row. Omit `fields` for all columns. Use `sort: "text_bytes_desc"` and `limit: 1` for the longest match. |
 | `get_note` | Set `preview_bytes` to a positive limit on body bytes, rounded down to a whole UTF-8 character. Set `include_title: false` to omit the title and its flag. Check `truncated` and omit the limit to read the full text before replacing it. Both reads publish an `outputSchema` and use `title_truncated` to flag titles clipped at 200 characters. |
 | `list_wordlists` / `get_wordlist` | The global [wordlist catalog](/guide/repeater-and-fuzzer/#wordlist-catalog): named lists under `GORI_HOME/wordlists`, listed with name, size and modified time only. `get_wordlist` adds the path and a line count read over at most 32 MiB (`lines_complete:false` means the list is longer); its **values** come back only with `include_values:true` (`max_lines`, default 20, at most 200), since a list can be a credential list. Available with no project bound |
