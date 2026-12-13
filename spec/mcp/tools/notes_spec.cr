@@ -22,6 +22,27 @@ describe "MCP list_notes paging" do
     end
   end
 
+  it "guards a read-only continuation even when an edit moves rows without changing the total" do
+    with_store do |store|
+      seed_note_texts(store, ["aaa", "bb", "c"])
+      reader = tools_for(store, allow_actions: false)
+      args = {limit: 1, sort: "text_bytes_desc"}
+      first = mcp_ok_json(reader, "list_notes", args.to_json)
+      next_page = args.merge({offset: first["next_offset"], if_revision: first["revision"]})
+      second = mcp_ok_json(reader, "list_notes", next_page.to_json)
+      second["notes"][0]["id"].should eq(2)
+      second["revision"].should eq(first["revision"])
+
+      mcp_ok_json(tools_for(store), "update_note", %({"id":3,"text":"cccc"}))
+      stale = reader.call("list_notes", JSON.parse(next_page.to_json))
+      {stale.error_code, stale.field}.should eq({"REVISION_CONFLICT", "if_revision"})
+      stale.text.should contain("offset 0")
+      restarted = mcp_ok_json(reader, "list_notes", %({"sort":"text_bytes_desc"}))
+      restarted["notes"].as_a.map(&.["id"].as_i).should eq([3, 1, 2])
+      restarted["revision"].should_not eq(first["revision"])
+    end
+  end
+
   it "holds a reply to the row budget" do
     with_store do |store|
       seed_note_texts(store, (1..500).map { |i| "#{"t" * 150} #{i}\n" + "body\n" * 3 })
@@ -78,7 +99,7 @@ describe "MCP note contracts" do
         result.is_error.should eq(query.blank?)
       end
 
-      %w[create_note update_note append_note delete_note].each do |name|
+      %w[list_notes create_note update_note append_note delete_note].each do |name|
         catalogue[name].dig("inputSchema", "properties", "if_revision", "maxLength").should eq(64)
       end
       args = {text: "line", if_revision: "a" * 64 + "\n"}
@@ -98,6 +119,8 @@ describe "MCP note contracts" do
         {"update_note", %({"id":1}), "text"},
         {"update_note", %({"id":1,"text":null}), "text"},
         {"update_note", %({"id":1,"text":""}), "text"},
+        {"list_notes", %({"if_revision":null}), "if_revision"},
+        {"list_notes", %({"if_revision":"bad"}), "if_revision"},
         {"list_notes", %({"limit":1.1}), "limit"},
         {"list_notes", %({"offset":"bad"}), "offset"},
         {"get_note", %({"id":1,"preview_bytes":0}), "preview_bytes"},
@@ -288,6 +311,35 @@ describe "MCP current note and body search" do
       open["revision"].should eq(mcp_ok_json(tools, "get_note", {id: id}.to_json)["revision"])
       tools.call("delete_note", current).field.should eq("id")
       Gori::Notes.load(store).texts.should eq(["first", "second", "가나다"])
+    end
+  end
+
+  it "names both supported selectors on a bad read without suggesting current for writes" do
+    with_store do |store|
+      tools = tools_for(store)
+      ["{}", %({"id":"Current"}), %({"id":"current "}), %({"id":false})].each do |args|
+        result = tools.call("get_note", JSON.parse(args))
+        {result.error_code, result.field}.should eq({"INVALID_ARGUMENT", "id"})
+        result.text.should contain("integer or 'current'")
+      end
+      tools.call("delete_note", JSON.parse(%({"id":"current"}))).text.should_not contain("current")
+    end
+  end
+
+  it "keeps CR-delimited bodies searchable and skips BOM-prefixed headings" do
+    with_store do |store|
+      texts = ["# 일정\r반품 접수", "\uFEFF# 반품\n일정"]
+      seed_note_texts(store, texts)
+      tools = tools_for(store, allow_actions: false)
+      full = mcp_ok_json(tools, "list_notes", %({"query":"반품"}))
+      full["notes"].as_a.map(&.["title"].as_s).should eq(["일정", "반품"])
+      body = mcp_ok_json(tools, "list_notes", %({"query":"반품","body_only":true}))
+      body["notes"].as_a.map(&.["id"].as_i).should eq([1])
+      texts.each_with_index do |text, i|
+        note = mcp_ok_json(tools, "get_note", {id: i + 1}.to_json)
+        note["text"].should eq(text)
+        note["text_bytes"].should eq(text.bytesize)
+      end
     end
   end
 

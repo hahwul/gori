@@ -427,6 +427,34 @@ module Gori
     ATX_OPEN  = /\A[ ]{0,3}[#]{1,6}(?:[ \t]+|\z)/
     ATX_CLOSE = /[ \t]+[#]+\z/
 
+    # Markdown also accepts lone CR. Keep the original byte offsets when the
+    # caller supplies line endings, so skipping a heading never rewrites the body.
+    private def self.each_markdown_line(lines : Iterator(String), & : String, Int32 ->) : Nil
+      base = 0
+      first = true
+      lines.each do |raw|
+        line = raw.chomp
+        start = first && line.starts_with?('\uFEFF') ? 3 : 0
+        first = false
+        while cr = line.byte_index('\r', start)
+          yield line.byte_slice(start, cr - start), base + cr + 1
+          start = cr + 1
+        end
+        base += raw.bytesize
+        yield (start.zero? ? line : line.byte_slice(start)), base
+      end
+    end
+
+    # Only a leading ATX heading is metadata. Plain first lines are searchable.
+    def self.body(text : String) : String
+      each_markdown_line(text.each_line(chomp: false)) do |line, offset|
+        next if line.blank?
+        return text.byte_slice(offset) if line.valid_encoding? && ATX_OPEN.matches?(line)
+        break
+      end
+      text
+    end
+
     def self.title(text : String) : String?
       title_and_detail(text)[0]
     end
@@ -466,8 +494,7 @@ module Gori
     # `\n`; a `\r` before one is stripped below either way), so the answer is the same.
     def self.title_and_detail(lines : Iterator(String)) : {String?, String}
       title = nil.as(String?)
-      lines.each do |raw|
-        line = raw.rstrip('\r')
+      each_markdown_line(lines) do |line, _|
         next if line.blank?
         if found = title
           return {found, line.strip}

@@ -37,6 +37,20 @@ describe Gori::Notes do
       Gori::Notes.title("## closed atx ##").should eq("closed atx")
     end
 
+    it "recognizes a leading BOM and Markdown line breaks without normalizing the body" do
+      ["\r", "\n", "\r\n"].each do |br|
+        body = "반품\r\nnext\rlast\n"
+        text = "\uFEFF#{br}  ## 일정 ###{br}#{body}"
+        Gori::Notes.title_and_detail(text).should eq({"일정", "반품"})
+        Gori::Notes.title_and_detail(text.split('\n').each).should eq({"일정", "반품"})
+        Gori::Notes.body(text).should eq(body)
+      end
+      Gori::Notes.body("\uFEFF# 제목").should eq("")
+      ["\uFEFFplain\rbody", "\n\uFEFF# later\nbody", "  #tag\rbody"].each do |text|
+        Gori::Notes.body(text).should eq(text)
+      end
+    end
+
     it "keeps a '#' that is not a heading marker" do
       # CommonMark needs a space (or end of line) after the hashes. An issue reference or a
       # hashtag on line one is the note's title, '#' and all — and seven hashes is not a
