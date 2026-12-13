@@ -245,6 +245,12 @@ module Gori
           ch == '\u{0085}' || ch == '\u{2028}' || ch == '\u{2029}'
       end
 
+      private NOTE_WRITE_OUTPUT = {
+        type:       "object",
+        properties: {id: {type: "integer"}, message: {type: "string"}},
+        required:   %w[id message],
+      }
+
       private NOTE_FIELDS = {
         id:              {type: "integer"},
         title:           {type: "string"},
@@ -313,24 +319,24 @@ module Gori
         # Some validators let $ match before a final newline.
         guard = JSON.parse(%({"type":"string","maxLength":64,"pattern":"^[0-9a-f]{64}$","description":"Use revision from a notes read to reject changes to the project or note set."}))
         body = JSON.parse(%({"type":"string","minLength":1,"description":"Full note text"}))
-        tool j, "create_note", "Create a note." do |s|
+        tool j, "create_note", "Create a note.", output_schema: NOTE_WRITE_OUTPUT do |s|
           s.field "text", body, required: true
           s.field "if_revision", guard
         end
 
-        tool j, "update_note", "Replace full text. Pass if_revision from the full read to avoid overwriting edits." do |s|
+        tool j, "update_note", "Replace full text. Pass if_revision from the full read to avoid overwriting edits.", output_schema: NOTE_WRITE_OUTPUT do |s|
           s.field "id", intprop("note id"), required: true
           s.field "text", body, required: true
           s.field "if_revision", guard
         end
 
-        tool j, "append_note", "Add text on a new line after the latest saved body. Repeating an unguarded call adds it again." do |s|
+        tool j, "append_note", "Add text on a new line after the latest saved body. Repeating an unguarded call adds it again.", output_schema: NOTE_WRITE_OUTPUT do |s|
           s.field "id", intprop("note id"), required: true
           s.field "text", JSON.parse(%({"type":"string","minLength":1,"description":"Only the new text"})), required: true
           s.field "if_revision", guard
         end
 
-        tool j, "delete_note", "Delete a note." do |s|
+        tool j, "delete_note", "Delete a note.", output_schema: NOTE_WRITE_OUTPUT do |s|
           s.field "id", intprop("note id"), required: true
           s.field "if_revision", guard
         end

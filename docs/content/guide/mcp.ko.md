@@ -101,12 +101,12 @@ gori mcp --read-only
 
 | 시작 방법 | 도구 | `tools/list` | 토큰 | 용도 |
 | --- | ---: | ---: | ---: | --- |
-| `gori mcp` | 203 | ~209 KB | ~54k | 전부 (직접 실행할 때의 기본값) |
-| `--read-only` | 66 | ~65 KB | ~17k | 읽기 도구와 순수 연산; 실제 요청 전송 없음 |
+| `gori mcp` | 203 | ~212 KB | ~54k | 전부 (직접 실행할 때의 기본값) |
+| `--read-only` | 66 | ~68 KB | ~17k | 읽기 도구와 순수 연산; 실제 요청 전송 없음 |
 | `--tools=@analysis` | 5 | ~9 KB | ~2k | 시작할 때 바인딩한 캡처 분석; 프로젝트 전환·TUI 메시지 없음 |
-| `--tools=@recon` | 40 | ~50 KB | ~13k | 캡처를 읽고 파악, 패시브 스캔, 요청 재전송, 이슈·노트 기록 (`--install-*`의 기본값) |
-| `--tools=@recon --read-only` | 29 | ~36 KB | ~9k | `--read-only`가 끄는 도구를 뺀 `@recon` |
-| `--tools=@minimal` | 18 | ~22 KB | ~6k | History와 flow, 현재 TUI 컨텍스트를 읽고 오퍼레이터와 대화 |
+| `--tools=@recon` | 40 | ~53 KB | ~14k | 캡처를 읽고 파악, 패시브 스캔, 요청 재전송, 이슈·노트 기록 (`--install-*`의 기본값) |
+| `--tools=@recon --read-only` | 29 | ~39 KB | ~10k | `--read-only`가 끄는 도구를 뺀 `@recon` |
+| `--tools=@minimal` | 18 | ~25 KB | ~6k | History와 flow, 현재 TUI 컨텍스트를 읽고 오퍼레이터와 대화 |
 
 토큰은 바이트 ÷ 4로 잡은 JSON 어림값이며, 실제 값은 클라이언트의 토크나이저가 정합니다.
 
@@ -329,7 +329,7 @@ gori run shell --db=DB --print --format json --client=session-42
 | `cookie_decode` / `cookie_verify` / `cookie_crack` / `cookie_forge` | [Cookie 워크벤치](/ko/guide/cookie/)를 순수 오프라인 연산으로: Flask / Rack / Django 서명 세션 쿠키 파싱, 후보 시크릿으로 검증, 워드리스트로 시크릿 브루트포스, 편집한 페이로드 재서명. 네트워크를 쓰지 않으므로 네 개 모두 `--read-only`에서도 쓸 수 있습니다 |
 | `sequence_analyze` | 붙여넣은 토큰 목록의 무작위성 / 예측 가능성 평가(순수) |
 | `oast_presets` / `oast_payload` / `oast_poll` | OAST 프로바이더 나열, 세션(`session_id`)의 새 페이로드 URL 발급, 실행 중인 리스너의 콜백 폴링. 한 번의 폴링은 응답 예산에 들어가는 만큼 돌려주고 각 `raw_request`·`raw_response`는 64 KB에서 자르며(`*_truncated`), `has_more`는 이미 더 기다리고 있다는 뜻입니다. 재개한 세션은 모든 콜백을 온전히 저장합니다 |
-| `project_info` | 플로우 / 이슈 개수, 캡처 구간, 프로젝트 `description`과 `tags`, 데이터베이스, 워크스페이스 바인딩, 선택 출처 |
+| `project_info` | 플로우 / 이슈 개수, 캡처 구간, 프로젝트 `description`과 `tags`, 데이터베이스, 워크스페이스 바인딩, 선택 출처. 두 조회 도구 `project_info`와 `list_projects`는 `outputSchema`를 제공합니다. 프로젝트가 선택되지 않아도 `bound`와 `read_only`를 확인할 수 있습니다. |
 | `get_current_context` | 사용자가 지금 TUI에서 보고 있는 것, **그리고 무엇을 선택했는지**. `selection.ids`는 History / Issues / Sitemap / Intercept에서 마크한 행이고, 마크가 없으면 커서 행, 디테일이 열려 있으면 거기 고정된 플로우입니다. `target_source`가 셋 중 무엇인지 알려 줍니다. Sitemap은 플로우 id가 아니라 `{host, path}` 쌍을 고르며 `kind`로 알 수 있습니다. 배열이 잘렸다는 신호는 `truncated` 하나뿐입니다. `marked_count`는 마크 집합을 말하는 값이라 드릴인이 덮어쓴 경우에도 실립니다. `marks_elsewhere`는 이 selection이 싣지 못한 마크가 어느 탭에 있는지를(`tab`과 개수, 그리고 그 마크에 kind가 있을 때만 `kind`), `tui.live`는 gori TUI 창이 붙어 있는지를 말합니다(증거이지 증명은 아닙니다). History 선택은 `list_history{ids}`에 넘기면 됩니다. 그 선택이 걸러진 History 렌즈(`query`, `view`, `scope_lens`, `hide_static`)도 함께 오므로, 에이전트가 사용자가 보는 목록을 그대로 나열할 수 있습니다 |
 | `get_repeater_context` | Repeater 워크벤치 상태와 저장된 세션. 세션마다 id를 **둘 다** 싣습니다(모든 repeater 툴이 받는 `id`(`db_id`로도 실림), 그리고 TUI가 서브탭 칩에 그리는 1-based 번호 `tui_index`(`6:POST /api`)). 그래서 에이전트와 사용자가 같은 탭을 같은 이름으로 부릅니다. `create_repeater`가 돌려주고 이름 없는 탭의 칩에 그려지는 `summary`(`METHOD /path`)도 함께 싣습니다. `filter`는 TUI의 `/`와 같은 서브탭 문법(`tag:` `name:` `host:` `method:` `status:`, `-`는 부정, 맨 단어는 검색)이고 `query`와 AND로 묶입니다. `include_content`는 요청 헤드와 함께, 자격증명 헤더마다 비밀값 없이 배선만 밝히는 `env_headers` 모양(`Authorization: Bearer $ENV.AUTH`)을 줍니다. `include_response_body`는 저장된 마지막 응답 본문을 인라인합니다 |
 | `create_fuzzer` | 전송 없이 Fuzzer 서브탭을 준비합니다. `fuzz_start` 인자에 `name`을 더하며, `save_results`·`record_history`·`allow_unscoped`는 받지 않습니다. **프로젝트 데이터 편집** 권한이 필요하고 **트래픽 전송**이 꺼져 있어도 동작합니다. exec 체인은 **로컬 명령 실행**의 off/ask 권한을 동일하게 적용합니다. 공용 Plan으로 검증하고 payload 파일·프로젝트 소스를 읽은 뒤 `id`·`name`·`total`과 실행 경고를 반환합니다. 열린 TUI에 탭이 나타나며, 운영자가 검토 후 실행합니다. Advanced → **Options (JSON)**에서 processors·위치 지정·WebSocket 프레임 형태를 확인하고 수정할 수 있습니다(payload는 base64). 요청 원문은 그대로 저장하고 출력만 마스킹합니다. 프로젝트에서 읽은 payload와 파일을 합친 preset은 스냅샷으로, wordlist 경로는 절대 경로로 보존합니다. CLI에서는 `gori run fuzz create --project NAME --request request.txt --target https://example.com --payloads a,b --name review`를 사용합니다. scope 검사는 운영자가 실행할 때 적용합니다. |
@@ -367,7 +367,7 @@ gori run shell --db=DB --print --format json --client=session-42
 | `add_retest_step` / `update_retest_step` / `move_retest_step` / `remove_retest_step` | 리테스트 구성: Repeater 세션, 역할(`setup` / `baseline` / `variant` / `control` / `cleanup`), 그리고 기대 결과 하나(`status:2xx`, `json:data.role=admin`, `json-absent:…`, `body:same` / `body:diff`). 세션은 복사되지 않습니다. 단계는 실행 시점에 탭이 들고 있는 요청을 보냅니다 |
 | `run_retest` | 프로젝트 스코프와 Sandbox 게이트를 거쳐 실행하고 `pass` / `fail` / `inconclusive` / `blocked` 판정과 단계별 행을 반환합니다(`pass`가 아니면 `isError`). 상태를 바꾸는 메서드가 포함된 배치는 요청 수와 함께 거부되며 `confirm:true`가 필요합니다. gori가 전송을 거부하면 그 뒤는 모두 건너뛰고 cleanup도 `allow_cleanup:true` 없이는 보내지 않습니다. 모든 전송은 History에 `src:retest`로 기록됩니다 |
 | `clear_retest_steps` / `delete_retest_run` | Issue 리테스트의 모든 단계를 지우거나(실행 기록은 유지됩니다), 실행 요약과 결과 행 하나를 지웁니다. 단계와 각 전송이 기록한 History 플로우는 남습니다. `delete_retest_run`은 기록에 남기면 안 되는 실행의 보고만 지웁니다 |
-| `create_note` / `update_note` / `append_note` / `delete_note` | `append_note`는 최신 본문 끝에 새 줄로 붙이므로 추가할 내용만 보냅니다. `update_note`는 본문 전체를 교체하므로 먼저 전문을 읽으세요. 목록이나 단건 조회의 `revision`을 쓰기 요청의 `if_revision`에 넣으면 프로젝트나 노트가 바뀌었을 때 저장을 거절합니다. `REVISION_CONFLICT`가 발생하면 다시 읽고 변경 사항을 반영하세요. 버전 확인 없이 추가를 반복하면 같은 내용이 중복됩니다. |
+| `create_note` / `update_note` / `append_note` / `delete_note` | 성공 시 네 도구 모두 `id`와 `message`를 반환합니다. `append_note`는 최신 본문 끝에 새 줄로 붙이므로 추가할 내용만 보냅니다. `update_note`는 본문 전체를 교체하므로 먼저 전문을 읽으세요. 목록이나 단건 조회의 `revision`을 쓰기 요청의 `if_revision`에 넣으면 프로젝트나 노트가 바뀌었을 때 저장을 거절합니다. `REVISION_CONFLICT`가 발생하면 다시 읽고 변경 사항을 반영하세요. 버전 확인 없이 추가를 반복하면 같은 내용이 중복됩니다. |
 | `save_wordlist` / `rename_wordlist` / `delete_wordlist` | 전역 wordlist 카탈로그 관리. `save_wordlist`는 `values` 배열을 받은 대로 한 줄에 하나씩 저장하고(빈 줄과 `#` 줄도 payload로 남고, 줄바꿈이 든 값은 거부됩니다) 원자적으로, 소유자 전용으로 쓰며, `overwrite:true`가 아니면 기존 목록을 덮어쓰지 않습니다. `rename_wordlist`도 같습니다. `delete_wordlist`는 `confirm:true`가 필요합니다. 이름은 파일 이름이며 경로가 아닙니다. 저장한 이름은 `fuzz_start`, `mine_start`, `discover_start`의 `wordlist`로 쓸 수 있습니다. **Edit project data** 그룹이며, 프로젝트가 바인딩되지 않아도 쓸 수 있습니다 |
 | `create_rule` / `update_rule` / `set_rule_enabled` / `delete_rule` | Match & Replace 규칙 생성, 편집, 토글, 삭제(오가는 요청/응답의 헤드 또는 본문을 그 자리에서 재작성). 각각 `scope`를 받습니다: `project`(기본값) 또는 모든 프로젝트에 적용되는 `global`. `short_circuit` 규칙은 [모킹](/ko/guide/proxy/#mocking) 인자도 받습니다: `dir`/`strip_prefix`/`fallthrough`, `fault`/`hang_ms`, `delay_ms`, 그리고 캡처된 응답으로 초안을 잡는 `from_flow_id` |
 | `create_rule_from_preset` | 프리셋(`list_rule_presets` 참고)을 평범한 Match & Replace 규칙으로 설치. 규칙마다 `create_rule`을 한 번씩 부른 것과 같은 결과라, 설치 후에도 보이고 편집·비활성화됩니다. 생성된 id를 반환 |

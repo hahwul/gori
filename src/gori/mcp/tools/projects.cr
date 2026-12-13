@@ -58,6 +58,52 @@ module Gori
         {page, query}
       end
 
+      private PROJECT_ROW = {
+        type:       "object",
+        required:   %w[name id slug db_path db_size flows issues current workspace tags],
+        properties: {
+          name:              {type: "string"},
+          id:                {type: %w[string null]},
+          slug:              {type: "string"},
+          db_path:           {type: "string"},
+          db_size:           {type: "integer"},
+          flows:             {type: %w[integer null]},
+          issues:            {type: %w[integer null]},
+          current:           {type: "boolean"},
+          workspace:         {type: %w[string null]},
+          tags:              {type: "array", items: {type: "string"}},
+          last_modified:     {type: "integer"},
+          last_modified_iso: {type: "string"},
+        },
+      }
+
+      private PROJECTS_OUTPUT = {
+        type:       "object",
+        required:   %w[bound current_db_path current_project current_project_slug current_project_id projects_root projects returned offset limit total total_projects has_more next_offset],
+        properties: {
+          bound:                {type: "boolean"},
+          current_db_path:      {type: %w[string null]},
+          current_project:      {type: %w[string null]},
+          current_project_slug: {type: %w[string null]},
+          current_project_id:   {type: %w[string null]},
+          projects_root:        {type: "string"},
+          projects:             {type: "array", items: PROJECT_ROW},
+          query:                {type: "string"},
+          note:                 {type: "string"},
+          total_projects:       {type: "integer"},
+          returned:             {type: "integer"},
+          offset:               {type: "integer"},
+          limit:                {type: "integer"},
+          total:                {type: "integer"},
+          has_more:             {type: "boolean"},
+          next_offset:          {type: %w[integer null]},
+          cut_by:               {type: "string"},
+          requested_limit:      {type: "integer"},
+          requested_offset:     {type: "integer"},
+          pagination_warning:   {type: "string"},
+        },
+      }
+
       @[Tool("list_projects", unbound: true)]
       private def list_projects(h) : Result
         pg, query = project_list_args(h)
@@ -568,7 +614,7 @@ module Gori
           "List gori projects on this host (name, slug, short id, db path/size, flows/issues counts " \
           "(null = could not read, not empty), last_modified, workspace binding, tags), MOST-RECENTLY-ACTIVE FIRST, plus current_project (current:true on " \
           "its row). Filter with 'query', and read 'total' / 'has_more' to page through matches. " \
-          "When the server started unbound, #{project_recovery}." do |s|
+          "When the server started unbound, #{project_recovery}.", output_schema: PROJECTS_OUTPUT do |s|
           s.field "query", strprop("keep only projects whose display name, slug, short id, bound workspace path or a tag CONTAINS this text (case-insensitive); '#TAG' keeps the projects with a tag starting with TAG")
           s.field "limit", limitprop("max projects returned", PageLimit.new(MCP_PROJECTS_DEFAULT, MCP_PROJECTS_MAX))
           s.field "offset", intprop("page cursor: skip this many matching projects (default 0)")

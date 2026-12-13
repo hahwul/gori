@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- MCP publishes output schemas for project status, project listings and all four note writes (#2180)
 - MCP `append_note` adds a line to the latest saved text. Pass a note read’s `revision` as `if_revision` to protect any note write against concurrent edits (#2178)
 - MCP `list_notes` can search full text, sort by UTF-8 size and return selected fields. Use `get_note` with `preview_bytes` and `include_title: false` for a compact preview (#2176, #2179)
 - MCP note schemas reject empty bodies, blank search terms and overlong revisions. Note and pagination errors identify the field to fix. Startup guidance names `decode` correctly (#2176, #2180)
