@@ -161,15 +161,80 @@ module Gori
         raise ArgError.new("#{problem} 'id' (expected an integer or 'current')", "id")
       end
 
+      private NOTE_PREVIEW_FROM = %w[start end]
+      private NOTE_LINE_BYTES   = 4096
+
+      private record NotePreview, bytes : Int64?, lines : Int64?, from_end : Bool do
+        # Return the selected text and whether the byte cap bound the selection.
+        # Scan only the requested window, even for a very long unterminated line.
+        def select(text : String) : {String, Bool}
+          budget = bytes || return {text, false}
+          limit = Math.min(budget, text.bytesize).to_i
+          if count = lines
+            if width = line_width(text, count, limit)
+              start = from_end ? text.bytesize - width : 0
+              return {text.byte_slice(start, width), false}
+            end
+          end
+          return {text, false} if limit == text.bytesize
+          {clip(text, limit), true}
+        end
+
+        # A boundary lies AFTER LF or a lone CR. Ignore the very end of the
+        # document: a final terminator belongs to its line, not an extra row.
+        private def line_width(text : String, count : Int64, limit : Int32) : Int32?
+          1.upto(limit) do |width|
+            pos = from_end ? text.bytesize - width : width
+            break if pos == 0 || pos == text.bytesize
+            prev = text.byte_at(pos - 1)
+            next unless prev == '\n'.ord || (prev == '\r'.ord && text.byte_at(pos) != '\n'.ord)
+            count -= 1
+            return width if count.zero?
+          end
+          nil
+        end
+
+        private def clip(text : String, limit : Int32) : String
+          unless from_end
+            return text.byte_slice(0, Serialize.utf8_whole_prefix(text.to_slice[0, limit]))
+          end
+          # Already scrubbed. Skip any continuation bytes at the left cut.
+          start = text.bytesize - limit
+          while start < text.bytesize && (text.byte_at(start) & 0xC0) == 0x80
+            start += 1
+          end
+          text.byte_slice(start, text.bytesize - start)
+        end
+      end
+
+      private def note_preview_limit(h, key : String) : Int64?
+        return unless h.has_key?(key)
+        value = int(h, key)
+        raise ArgError.new("expected a positive integer", key) unless value && value > 0
+        value
+      end
+
+      private def note_preview(h) : NotePreview
+        # Existing clients can send null for an omitted byte cap.
+        bytes = note_preview_limit(h, "preview_bytes") if present?(h, "preview_bytes")
+        lines = note_preview_limit(h, "preview_lines")
+        bytes ||= NOTE_LINE_BYTES.to_i64 if lines
+        direction = h["preview_from"]?
+        if direction
+          unless NOTE_PREVIEW_FROM.includes?(direction.as_s?)
+            raise ArgError.new("expected start or end", "preview_from")
+          end
+          raise ArgError.new("set preview_bytes or preview_lines", "preview_from") unless bytes
+        end
+        NotePreview.new(bytes, lines, direction == "end")
+      end
+
       @[Tool("get_note", feature: "notes")]
       private def get_note(h) : Result
         id = note_read_id(h)
         include_title = h.fetch("include_title", JSON::Any.new(true)).as_bool?
         raise ArgError.new("expected true or false", "include_title") if include_title.nil?
-        preview = optional_int_arg(h, "preview_bytes")
-        if preview && preview < 1
-          return err("'preview_bytes' must be positive", "INVALID_ARGUMENT", field: "preview_bytes")
-        end
+        preview = note_preview(h)
         unless snapshot = note_read_snapshot(h)
           return err("Project or notes changed. Check the active project and reselect the note before reading it.",
             "REVISION_CONFLICT", field: "if_revision")
@@ -178,20 +243,18 @@ module Gori
         idx = id ? doc.notes.index { |n| n.id == id } : doc.cur
         entry = doc.notes[idx]? if idx
         return not_found(id ? "no note with id #{id}" : "no note is open") unless entry
-        # Count the UTF-8 text the caller receives, including replacements for
-        # invalid bytes imported from files. Only narrow a budget that fits.
-        text = entry.text.scrub
-        total = text.bytesize
-        if preview && preview < total
-          text = text.byte_slice(0, Serialize.utf8_whole_prefix(text.to_slice[0, preview.to_i]))
-        end
+        # Previews and text_bytes refer to the same UTF-8 text, including
+        # replacements for invalid bytes in imported notes.
+        full = entry.text.scrub
+        text, byte_limited = preview.select(full)
         Result.new(JSON.build do |j|
           j.object do
             j.field "revision", revision
             j.field "id", entry.id
             j.field "text", text
-            j.field "text_bytes", total
-            j.field "truncated", text.bytesize < total
+            j.field "text_bytes", full.bytesize
+            j.field "truncated", text.bytesize < full.bytesize
+            j.field "byte_limited", byte_limited if preview.lines
             emit_note_title(j, entry, true, true) if include_title
             j.field "current", doc.cur == idx
           end
@@ -327,7 +390,7 @@ module Gori
       }
       private NOTE_OUTPUT = {
         type:       "object",
-        properties: NOTE_FIELDS.merge({revision: {type: "string"}, text: {type: "string"}, truncated: {type: "boolean"}}),
+        properties: NOTE_FIELDS.merge({revision: {type: "string"}, text: {type: "string"}, truncated: {type: "boolean"}, byte_limited: {type: "boolean"}}),
         required:   %w[revision id text_bytes current text truncated],
       }
       private NOTES_OUTPUT = {
@@ -366,11 +429,11 @@ module Gori
 
       private def list_notes_tools(j : JSON::Builder) : Nil
         # Some validators let $ match before a final newline.
-        guard = JSON.parse(%({"type":"string","maxLength":64,"pattern":"^[0-9a-f]{64}$","description":"Require the same project and note set as a previous read."}))
+        guard = JSON.parse(%({"type":"string","maxLength":64,"pattern":"^[0-9a-f]{64}$","description":"Require unchanged project and notes."}))
         tool j, "list_notes",
-          "List or search notes. Use fields=[\"text_bytes\"] to compare full UTF-8 sizes without titles. " \
-          "Titles clip at #{NOTE_TITLE_MAX} characters. current_id is the open note even outside the results.", output_schema: NOTES_OUTPUT do |s|
-          s.field "sort", enumprop("Default stored order. Sort matches by UTF-8 bytes before paging (ties by ID). Use text_bytes_desc with limit=1 for the longest note.", NOTE_SORTS)
+          "List/search notes. fields=[\"text_bytes\"] gives sizes without titles. " \
+          "Titles cap at #{NOTE_TITLE_MAX} chars. current_id identifies the open note even off-page.", output_schema: NOTES_OUTPUT do |s|
+          s.field "sort", enumprop("Stored order by default. Sort by UTF-8 bytes before paging (ties by ID). Longest: text_bytes_desc, limit=1.", NOTE_SORTS)
           s.field "query", NOTE_QUERY_SCHEMA
           s.field "body_only", boolprop("When searching, skip a leading Markdown heading. Keep plain first lines.")
           s.field "fields", JSON.parse(%({"type":"array","items":{"type":"string","enum":#{NOTE_COLUMNS.to_json}},"minItems":1,"uniqueItems":true,"description":"Only these row fields plus id. Omit for all."}))
@@ -379,11 +442,13 @@ module Gori
           s.field "if_revision", guard
         end
 
-        tool j, "get_note", "Read a note. Pass the selection’s revision as if_revision to avoid reading a different note. text_bytes is the full size. If truncated, read the full text before replacing it.", output_schema: NOTE_OUTPUT do |s|
-          s.field "id", JSON.parse(%({"anyOf":[{"type":"integer"},{"type":"string","enum":["current"]}],"description":"Note ID or 'current' for the open note. Use the numeric result ID for writes."})), required: true
+        tool j, "get_note", "Read a note with if_revision from selection. text_bytes is full size. If truncated, read fully before replacing.", output_schema: NOTE_OUTPUT do |s|
+          s.field "id", JSON.parse(%({"anyOf":[{"type":"integer"},{"type":"string","enum":["current"]}],"description":"ID or 'current' for open note. Write by numeric ID."})), required: true
           s.field "if_revision", guard
-          s.field "include_title", boolprop("Set false to omit title and title_truncated, especially for small previews. Default true.")
-          s.field "preview_bytes", JSON.parse(%({"type":"integer","minimum":1,"description":"Limit text to this many UTF-8 bytes, rounded down to a whole character. Omit for full text."}))
+          s.field "include_title", boolprop("False omits title and title_truncated. Default true.")
+          s.field "preview_bytes", JSON.parse(%({"type":"integer","minimum":1,"description":"Max UTF-8 bytes, whole characters."}))
+          s.field "preview_lines", JSON.parse(%({"type":"integer","minimum":1,"description":"Count headings and blanks. If byte_limited, raise preview_bytes (default #{NOTE_LINE_BYTES})."}))
+          s.field "preview_from", enumprop("Requires preview_lines or preview_bytes. Default start.", NOTE_PREVIEW_FROM)
         end
 
         return unless @allow_actions

@@ -73,7 +73,11 @@ describe "MCP note contracts" do
       %w[create_note update_note].each do |name|
         catalogue[name].dig("inputSchema", "properties", "text", "minLength").should eq(1)
       end
-      catalogue["get_note"].dig("inputSchema", "properties", "preview_bytes", "minimum").should eq(1)
+      inputs = catalogue["get_note"].dig("inputSchema", "properties")
+      inputs.dig("preview_bytes", "minimum").should eq(1)
+      inputs.dig("preview_lines", "minimum").should eq(1)
+      inputs.dig("preview_from", "enum").as_a.map(&.as_s).should eq(%w[start end])
+      catalogue["get_note"].dig("outputSchema", "properties", "byte_limited", "type").should eq("boolean")
       page = catalogue["list_notes"]["outputSchema"]
       page.dig("properties", "current_id", "type").as_a.should contain("null")
       page.dig("properties", "next_offset", "type").as_a.should contain("null")
@@ -126,6 +130,13 @@ describe "MCP note contracts" do
         {"get_note", %({"id":1,"preview_bytes":0}), "preview_bytes"},
         {"get_note", %({"id":1,"preview_bytes":-1}), "preview_bytes"},
         {"get_note", %({"id":1,"preview_bytes":1.5}), "preview_bytes"},
+        {"get_note", %({"id":1,"preview_lines":0}), "preview_lines"},
+        {"get_note", %({"id":1,"preview_lines":-1}), "preview_lines"},
+        {"get_note", %({"id":1,"preview_lines":1.5}), "preview_lines"},
+        {"get_note", %({"id":1,"preview_lines":null}), "preview_lines"},
+        {"get_note", %({"id":1,"preview_from":"end"}), "preview_from"},
+        {"get_note", %({"id":1,"preview_from":"middle","preview_lines":1}), "preview_from"},
+        {"get_note", %({"id":1,"preview_from":null,"preview_bytes":1}), "preview_from"},
       ].each do |name, args, field|
         reply = tools.call(name, JSON.parse(args))
         {reply.error_code, reply.field}.should eq({"INVALID_ARGUMENT", field})
@@ -153,6 +164,73 @@ describe "MCP note contracts" do
       full = mcp_ok_json(tools, "get_note", %({"id":1}))
       full["truncated"].as_bool.should be_false
       full["text"].should eq(text)
+      mcp_ok_json(tools, "get_note", %({"id":1,"preview_bytes":null})).should eq(full)
+    end
+  end
+end
+
+describe "MCP note previews" do
+  it "counts headings and empty lines, keeping LF, CRLF and CR with the preceding line" do
+    with_store do |store|
+      reader = tools_for(store, allow_actions: false)
+      ["\n", "\r\n", "\r"].each do |eol|
+        text = "# 제목#{eol}둘#{eol}#{eol}끝#{eol}"
+        seed_note_texts(store, [text])
+        args = {id: "current", preview_lines: 2, include_title: false}
+        head = mcp_ok_json(reader, "get_note", args.to_json)
+        head["text"].should eq("# 제목#{eol}둘#{eol}")
+        head["title"]?.should be_nil
+        head["byte_limited"].as_bool.should be_false
+        tail = mcp_ok_json(reader, "get_note", args.merge({preview_from: "end", if_revision: head["revision"]}).to_json)
+        tail["text"].should eq("#{eol}끝#{eol}")
+        tail["text_bytes"].should eq(text.bytesize)
+        tail["truncated"].as_bool.should be_true
+        tail["current"].as_bool.should be_true
+        tail["revision"].should eq(head["revision"])
+      end
+    end
+  end
+
+  it "clips a UTF-8 suffix without splitting a character or changing the title" do
+    with_store do |store|
+      text = "# 제목\n한🙂끝"
+      seed_note_texts(store, [text])
+      reader = tools_for(store)
+      {1 => "", 3 => "끝", 6 => "끝", 7 => "🙂끝", 10 => "한🙂끝", Int64::MAX => text}.each do |budget, expected|
+        args = {id: 1, preview_bytes: budget, preview_from: "end"}
+        note = mcp_ok_json(reader, "get_note", args.to_json)
+        note["text"].should eq(expected)
+        note["title"].should eq("제목")
+        note["truncated"].should eq(expected != text)
+        note["byte_limited"]?.should be_nil
+      end
+    end
+  end
+
+  it "distinguishes a byte cap from a complete line at exactly the cap" do
+    with_store do |store|
+      seed_note_texts(store, ["a\r\n한글", "x" * 5000, ""])
+      reader = tools_for(store)
+      args = {id: 1, preview_lines: 1, preview_bytes: 3}
+      first = mcp_ok_json(reader, "get_note", args.merge({preview_from: "start"}).to_json)
+      first["text"].should eq("a\r\n")
+      first["byte_limited"].as_bool.should be_false
+      last = mcp_ok_json(reader, "get_note", args.merge({preview_from: "end"}).to_json)
+      last["text"].should eq("글")
+      last["byte_limited"].as_bool.should be_true
+      last["truncated"].as_bool.should be_true
+      capped = mcp_ok_json(reader, "get_note", %({"id":2,"preview_lines":1}))
+      capped["text"].as_s.bytesize.should eq(4096)
+      capped["byte_limited"].as_bool.should be_true
+      [2, 3].each do |id|
+        full = mcp_ok_json(reader, "get_note", {id: id}.to_json)
+        full["byte_limited"]?.should be_nil
+        wide = {id: id, preview_lines: Int64::MAX, preview_bytes: Int64::MAX, preview_from: "end"}
+        note = mcp_ok_json(reader, "get_note", wide.to_json)
+        note["text"].should eq(full["text"])
+        note["truncated"].as_bool.should be_false
+        note["byte_limited"].as_bool.should be_false
+      end
     end
   end
 end
@@ -242,7 +320,7 @@ describe "MCP note revisions" do
       mcp_ok_json(reader, "get_note", current.to_json)["text"].should eq("original")
 
       mcp_ok_json(tools_for(store), "update_note", %({"id":1,"text":"other content"}))
-      [args.to_json, current.merge({preview_bytes: 5}).to_json, args.merge({id: 99}).to_json].each do |request|
+      [args.to_json, current.merge({preview_bytes: 5}).to_json, current.merge({preview_lines: 1, preview_from: "end"}).to_json, args.merge({id: 99}).to_json].each do |request|
         result = reader.call("get_note", JSON.parse(request))
         {result.error_code, result.field}.should eq({"REVISION_CONFLICT", "if_revision"})
         result.text.should contain("project")

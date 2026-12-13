@@ -43,6 +43,9 @@ describe "MCP note tools — JSON-RPC UTF-8" do
       preview = JSON.parse(tools.call("get_note", JSON.parse(%({"id":7,"preview_bytes":3}))).text)
       preview["text"].should eq("hi")
       preview["truncated"].as_bool.should be_true
+      tail = JSON.parse(tools.call("get_note", JSON.parse(%({"id":7,"preview_from":"end","preview_bytes":4}))).text)
+      tail["text"].should eq("\nx")
+      tail["text_bytes"].should eq(note["text_bytes"])
       # A bare `scrub`, not `one_line`: a note is multi-line BY DESIGN, so its line break stays.
       note["text"].as_s.should contain('\n')
       note["title"].as_s.should eq("hi\u{FFFD}")
