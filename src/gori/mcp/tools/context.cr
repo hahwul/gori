@@ -47,6 +47,36 @@ module Gori
         end)
       end
 
+      # Binding metadata is present even when selection failed. Only an open
+      # project has a description and counts. A new project has no timestamps.
+      private PROJECT_INFO_OUTPUT = {
+        type:       "object",
+        required:   %w[bound project project_slug project_id db_path selection_source workspace_root workspace_bound read_only],
+        properties: {
+          bound:                   {type: "boolean"},
+          project:                 {type: %w[string null]},
+          project_slug:            {type: %w[string null]},
+          project_id:              {type: %w[string null]},
+          db_path:                 {type: %w[string null]},
+          selection_source:        {type: %w[string null]},
+          workspace_root:          {type: %w[string null]},
+          workspace_bound:         {type: "boolean"},
+          read_only:               {type: "boolean"},
+          description:             {type: %w[string null]},
+          description_note:        {type: "string"},
+          tags:                    {type: "array", items: {type: "string"}},
+          flows:                   {type: "integer"},
+          issues:                  {type: "integer"},
+          total_bytes:             {type: "integer"},
+          earliest_created_at:     {type: %w[integer null]},
+          latest_created_at:       {type: %w[integer null]},
+          earliest_created_at_iso: {type: "string"},
+          latest_created_at_iso:   {type: "string"},
+          bind_error:              {type: "string"},
+          note:                    {type: "string"},
+        },
+      }
+
       @[Tool("project_info", unbound: true)]
       private def project_info : Result
         Result.new(JSON.build do |j|
@@ -854,12 +884,10 @@ module Gori
           "`enabled:false`), `sandbox` (hard containment; `blocks_all` when on with no include " \
           "rule)." { }
 
-        tool j, "project_info",
-          "Project totals (flows, issues, bytes, earliest capture), the setup " \
-          "`description` of the engagement, and which project/db is served and why. When " \
-          "unbound (bound:false), #{project_recovery}. This LIVE binding overrides the server " \
-          "instructions (no switch_project updates them): verify it before reading or mutating " \
-          "test data." { }
+        recovery = unbindable? ? "restart with --project or --db" : project_recovery
+        tool(j, "project_info",
+          "Check live project selection, description, totals and read-only status before acting. " \
+          "This overrides cached instructions. When unbound (bound:false), #{recovery}.", output_schema: PROJECT_INFO_OUTPUT) { }
 
         tool j, "get_current_context",
           "What the operator sees in the gori TUI and WHAT THEY SELECTED: tab, pane, sub-tab, " \

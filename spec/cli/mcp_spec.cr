@@ -73,7 +73,7 @@ describe "gori mcp catalogue wording" do
     # A one-tool spec is a few hundred bytes, which rounds to zero KB: the line whose job is
     # the cost said there was none.
     it "says bytes, not ~0 KB, for a catalogue under half a KB" do
-      line = banner("delete_note")
+      line = banner("list_custom_colors")
       line.should_not contain("~0 KB")
       line.should match(/tools\/list \d+ bytes/)
     end

@@ -62,6 +62,29 @@ module Gori
         entries.sort_by { |entry| {direction * entry.text.scrub.bytesize, entry.id} }
       end
 
+      # Skip only a leading Markdown heading. A plain first line is body
+      # text even when it doubles as the title in a listing.
+      private def note_body(text : String) : String
+        offset = 0
+        text.each_line(chomp: false) do |line|
+          offset += line.bytesize
+          next if line.blank?
+          return text.byte_slice(offset) if Notes::ATX_OPEN.matches?(line.chomp)
+          break
+        end
+        text
+      end
+
+      private def matching_notes(h, notes : Array(Notes::NoteEntry), query : String?) : Array(Notes::NoteEntry)
+        body_only = h.fetch("body_only", JSON::Any.new(false)).as_bool?
+        raise ArgError.new("expected true or false", "body_only") if body_only.nil?
+        return notes unless query
+        notes.select do |entry|
+          text = entry.text.scrub
+          (body_only ? note_body(text) : text).includes?(query)
+        end
+      end
+
       @[Tool("list_notes", feature: "notes")]
       private def list_notes(h) : Result
         pg = page_args(h, NOTES_LIMIT)
@@ -69,7 +92,7 @@ module Gori
         query = note_query(h)
         doc = Notes.load(store)
         cur_id = doc.notes[doc.cur]?.try(&.id)
-        matches = query ? doc.notes.select(&.text.scrub.includes?(query)) : doc.notes
+        matches = matching_notes(h, doc.notes, query)
         page = sort_notes(matches, h)[pg.offset, pg.limit]? || [] of Notes::NoteEntry
         parts = fit_rows(page) do |rj, entry, _|
           rj.object do
@@ -100,7 +123,7 @@ module Gori
 
       @[Tool("get_note", feature: "notes")]
       private def get_note(h) : Result
-        id = required_id(h, "id")
+        id = required_id(h, "id") unless h["id"]? == "current"
         include_title = h.fetch("include_title", JSON::Any.new(true)).as_bool?
         raise ArgError.new("expected true or false", "include_title") if include_title.nil?
         preview = optional_int_arg(h, "preview_bytes")
@@ -108,9 +131,11 @@ module Gori
           return err("'preview_bytes' must be positive", "INVALID_ARGUMENT", field: "preview_bytes")
         end
         doc = Notes.load(store)
-        idx = doc.notes.index { |n| n.id == id }
-        return not_found("no note with id #{id}") unless idx
-        entry = doc.notes[idx]
+        # Resolve selection and revision from one snapshot. Writes still
+        # require the returned numeric ID even if the selection changes.
+        idx = id ? doc.notes.index { |n| n.id == id } : doc.cur
+        entry = doc.notes[idx]? if idx
+        return not_found(id ? "no note with id #{id}" : "no note is open") unless entry
         # Count the UTF-8 text the caller receives, including replacements for
         # invalid bytes imported from files. Only narrow a budget that fits.
         text = entry.text.scrub
@@ -245,6 +270,12 @@ module Gori
           ch == '\u{0085}' || ch == '\u{2028}' || ch == '\u{2029}'
       end
 
+      private NOTE_WRITE_OUTPUT = {
+        type:       "object",
+        properties: {id: {type: "integer"}, message: {type: "string"}},
+        required:   %w[id message],
+      }
+
       private NOTE_FIELDS = {
         id:              {type: "integer"},
         title:           {type: "string"},
@@ -297,13 +328,14 @@ module Gori
           "Titles clip at #{NOTE_TITLE_MAX} characters. current_id is the open note even outside the results.", output_schema: NOTES_OUTPUT do |s|
           s.field "sort", enumprop("Default stored order. Sort matches by UTF-8 bytes before paging (ties by ID). Use text_bytes_desc with limit=1 for the longest note.", NOTE_SORTS)
           s.field "query", NOTE_QUERY_SCHEMA
+          s.field "body_only", boolprop("When searching, skip a leading Markdown heading. Keep plain first lines.")
           s.field "fields", JSON.parse(%({"type":"array","items":{"type":"string","enum":#{NOTE_COLUMNS.to_json}},"minItems":1,"uniqueItems":true,"description":"Only these row fields plus id. Omit for all."}))
           s.field "limit", limitprop("max rows", NOTES_LIMIT)
           s.field "offset", intprop("start row (default 0)")
         end
 
         tool j, "get_note", "Read a note. text_bytes is the full size. If truncated, read the full text before replacing it.", output_schema: NOTE_OUTPUT do |s|
-          s.field "id", intprop("note id"), required: true
+          s.field "id", JSON.parse(%({"anyOf":[{"type":"integer"},{"type":"string","enum":["current"]}],"description":"Note ID or 'current' for the open note. Use the numeric result ID for writes."})), required: true
           s.field "include_title", boolprop("Set false to omit title and title_truncated, especially for small previews. Default true.")
           s.field "preview_bytes", JSON.parse(%({"type":"integer","minimum":1,"description":"Limit text to this many UTF-8 bytes, rounded down to a whole character. Omit for full text."}))
         end
@@ -313,24 +345,24 @@ module Gori
         # Some validators let $ match before a final newline.
         guard = JSON.parse(%({"type":"string","maxLength":64,"pattern":"^[0-9a-f]{64}$","description":"Use revision from a notes read to reject changes to the project or note set."}))
         body = JSON.parse(%({"type":"string","minLength":1,"description":"Full note text"}))
-        tool j, "create_note", "Create a note." do |s|
+        tool j, "create_note", "Create a note.", output_schema: NOTE_WRITE_OUTPUT do |s|
           s.field "text", body, required: true
           s.field "if_revision", guard
         end
 
-        tool j, "update_note", "Replace full text. Pass if_revision from the full read to avoid overwriting edits." do |s|
+        tool j, "update_note", "Replace full text. Pass if_revision from the full read to avoid overwriting edits.", output_schema: NOTE_WRITE_OUTPUT do |s|
           s.field "id", intprop("note id"), required: true
           s.field "text", body, required: true
           s.field "if_revision", guard
         end
 
-        tool j, "append_note", "Add text on a new line after the latest saved body. Repeating an unguarded call adds it again." do |s|
+        tool j, "append_note", "Add text on a new line after the latest saved body. Repeating an unguarded call adds it again.", output_schema: NOTE_WRITE_OUTPUT do |s|
           s.field "id", intprop("note id"), required: true
           s.field "text", JSON.parse(%({"type":"string","minLength":1,"description":"Only the new text"})), required: true
           s.field "if_revision", guard
         end
 
-        tool j, "delete_note", "Delete a note." do |s|
+        tool j, "delete_note", "Delete a note.", output_schema: NOTE_WRITE_OUTPUT do |s|
           s.field "id", intprop("note id"), required: true
           s.field "if_revision", guard
         end

@@ -271,3 +271,38 @@ describe "MCP note search and compact reads" do
     end
   end
 end
+
+describe "MCP current note and body search" do
+  it "reads the open note in one snapshot and still requires numeric IDs for writes" do
+    with_store do |store|
+      tools = tools_for(store)
+      current = JSON.parse(%({"id":"current"}))
+      tools.call("get_note", current).error_code.should eq("NOT_FOUND")
+      tools.call("get_note", JSON.parse("{}")).field.should eq("id")
+      seed_note_texts(store, ["first", "second"])
+      id = mcp_ok_json(tools, "create_note", %({"text":"가나다"}))["id"]
+      open = mcp_ok_json(tools, "get_note", %({"id":"current","preview_bytes":4}))
+      open["id"].should eq(id)
+      open["text"].should eq("가")
+      open["current"].as_bool.should be_true
+      open["revision"].should eq(mcp_ok_json(tools, "get_note", {id: id}.to_json)["revision"])
+      tools.call("delete_note", current).field.should eq("id")
+      Gori::Notes.load(store).texts.should eq(["first", "second", "가나다"])
+    end
+  end
+
+  it "optionally skips a leading Markdown heading before filtering and paging" do
+    with_store do |store|
+      seed_note_texts(store, ["# 반품", "\r\n  ## 반품\r\n발주", "반품", "# 보고\n반품", "첫 줄\n# 반품", "#반품"])
+      tools = tools_for(store, allow_actions: false)
+      full = mcp_ok_json(tools, "list_notes", %({"query":"반품"}))
+      full["total"].should eq(6)
+      page = mcp_ok_json(tools, "list_notes", %({"query":"반품","body_only":true,"limit":2}))
+      page["total"].should eq(4)
+      page["notes"].as_a.map(&.["id"].as_i).should eq([3, 4])
+      page["next_offset"].should eq(2)
+      page["revision"].should eq(full["revision"])
+      tools.call("list_notes", JSON.parse(%({"body_only":null}))).field.should eq("body_only")
+    end
+  end
+end

@@ -48,19 +48,67 @@ module Gori
       MCP_PROJECTS_DEFAULT =  50
       MCP_PROJECTS_MAX     = 500
 
-      private def project_list_args(h) : {Page, String?}
+      private def project_list_args(h) : {Page, String?, Bool}
         page = page_args(h, PageLimit.new(MCP_PROJECTS_DEFAULT, MCP_PROJECTS_MAX))
         query = begin
           str(h, "query").try(&.strip).presence
         rescue ex : Gori::Error
           raise ArgError.new(ex.to_s, "query")
         end
-        {page, query}
+        brief = h.fetch("brief", JSON::Any.new(false)).as_bool?
+        raise ArgError.new("expected true or false", "brief") if brief.nil?
+        {page, query, brief}
       end
+
+      private PROJECT_ROW = {
+        type:       "object",
+        required:   %w[name id slug current tags],
+        properties: {
+          name:              {type: "string"},
+          id:                {type: %w[string null]},
+          slug:              {type: "string"},
+          db_path:           {type: "string"},
+          db_size:           {type: "integer"},
+          flows:             {type: %w[integer null]},
+          issues:            {type: %w[integer null]},
+          current:           {type: "boolean"},
+          workspace:         {type: %w[string null]},
+          tags:              {type: "array", items: {type: "string"}},
+          last_modified:     {type: "integer"},
+          last_modified_iso: {type: "string"},
+        },
+      }
+
+      private PROJECTS_OUTPUT = {
+        type:       "object",
+        required:   %w[bound current_project current_project_slug current_project_id projects returned offset limit total total_projects has_more next_offset],
+        properties: {
+          bound:                {type: "boolean"},
+          current_db_path:      {type: %w[string null]},
+          current_project:      {type: %w[string null]},
+          current_project_slug: {type: %w[string null]},
+          current_project_id:   {type: %w[string null]},
+          projects_root:        {type: "string"},
+          projects:             {type: "array", items: PROJECT_ROW},
+          query:                {type: "string"},
+          note:                 {type: "string"},
+          total_projects:       {type: "integer"},
+          returned:             {type: "integer"},
+          offset:               {type: "integer"},
+          limit:                {type: "integer"},
+          total:                {type: "integer"},
+          has_more:             {type: "boolean"},
+          next_offset:          {type: %w[integer null]},
+          cut_by:               {type: "string"},
+          requested_limit:      {type: "integer"},
+          requested_offset:     {type: "integer"},
+          pagination_warning:   {type: "string"},
+        },
+      }
 
       @[Tool("list_projects", unbound: true)]
       private def list_projects(h) : Result
-        pg, query = project_list_args(h)
+        pg, query, brief = project_list_args(h)
         needle = ProjectRegistry.needle(query)
 
         # `entries` reads each project's sidecars ONCE and carries them to both the match and
@@ -70,42 +118,16 @@ module Gori
         matched = needle ? entries.select(&.matches?(needle)) : entries
         page = pg.offset < matched.size ? matched[pg.offset, Math.min(pg.limit, matched.size - pg.offset)] : matched[0, 0]
         current = @db_path
-        # The PAGE, not the registry (#2021): `db_size` cannot say which projects hold traffic
-        # (an empty database is larger than one with a few flows), and an agent on an empty
-        # bound project needs to find the one that has some. Counting every database on the
-        # host is the cost #1085 removed; one read-only aggregate per row about to be returned
-        # is the cost `gori run project list` already pays (`Store.project_census`, which
-        # migrates nothing and puts the mtimes back, so listing does not reorder the registry).
-        #
-        # The project this server serves is counted through its own open store instead: a census
-        # restores the file's mtimes afterwards, and on the one database being written right now
-        # that could set its activity time back past a write that landed during the read.
-        #
-        # Inside the row, so only a row that is serialized is counted: the reply budget can cut
-        # the page short, and a database opened for a row then dropped is a wasted open on the
-        # one fiber this server has. Paths compared canonical, so a `--db` spelled relative or
-        # through a symlink (`/tmp` vs `/private/tmp`) still finds the bound row.
-        bound = unbound? ? nil : current.try { |c| Paths.canonical_file(c) }
+        # A brief page needs no per-project database reads.
+        bound = current.try { |c| Paths.canonical_file(c) } unless brief || unbound?
         parts = fit_rows(page) do |rj, e, _|
-          p = e.project
-          census = bound && Paths.canonical_file(p.db_path) == bound ? bound_census : Store.project_census(p.db_path)
           rj.object do
-            rj.field "name", p.name
+            rj.field "name", e.project.name
             rj.field "id", e.id
             rj.field "slug", e.slug
-            rj.field "db_path", p.db_path
-            rj.field "db_size", p.db_size
-            # null = the read failed (locked, unreadable, half-created), NOT an empty project:
-            # the same rule the CLI listing keeps, which never hides a project it could not count.
-            rj.field "flows", census.flows
-            rj.field "issues", census.issues
-            rj.field "current", !current.nil? && p.db_path == current
-            rj.field "workspace", e.workspace
+            rj.field "current", e.project.db_path == current
             rj.field "tags", e.tags
-            if lm = p.last_modified
-              rj.field "last_modified", lm.to_unix
-              rj.field "last_modified_iso", lm.to_rfc3339
-            end
+            emit_project_details(rj, e, bound) unless brief
           end
         end
         cut = parts.size < page.size
@@ -113,7 +135,7 @@ module Gori
         Result.new(JSON.build do |j|
           j.object do
             j.field "bound", !unbound?
-            j.field "current_db_path", current
+            j.field "current_db_path", current unless brief
             # The binding spelled out, not left to a `current:true` row that a narrowed or
             # paged listing need not carry any more. "Which project am I on?" is the most
             # common reason to call this tool, and it must not be answerable only by luck of
@@ -123,7 +145,7 @@ module Gori
             j.field "current_project", @project_name
             j.field "current_project_slug", @project_slug
             j.field "current_project_id", @project_id
-            j.field "projects_root", Paths.projects_dir
+            j.field "projects_root", Paths.projects_dir unless brief
             j.field "query", query if query
             emit_page(j, pg, page.size, cut: cut)
             j.field "total", matched.size
@@ -138,6 +160,24 @@ module Gori
             j.field("projects") { raw_rows(j, parts) }
           end
         end)
+      end
+
+      # Count only rows that fit the reply. Read the open database through
+      # its store, including aliases, so census cannot restore an old mtime
+      # over a concurrent write. Null counts mean unreadable, never empty.
+      private def emit_project_details(j : JSON::Builder, entry : ProjectRegistry::Entry, bound : String?) : Nil
+        project = entry.project
+        path = project.db_path
+        census = bound && Paths.canonical_file(path) == bound ? bound_census : Store.project_census(path)
+        j.field "db_path", path
+        j.field "db_size", project.db_size
+        j.field "flows", census.flows
+        j.field "issues", census.issues
+        j.field "workspace", entry.workspace
+        if lm = project.last_modified
+          j.field "last_modified", lm.to_unix
+          j.field "last_modified_iso", lm.to_rfc3339
+        end
       end
 
       # The bound project's row counts, from the store already open. nil on a failed read, as
@@ -565,11 +605,10 @@ module Gori
       # wrong side of it by landing in the wrong place in a 1,300-line method.
       private def list_projects_tools(j : JSON::Builder) : Nil
         tool j, "list_projects",
-          "List gori projects on this host (name, slug, short id, db path/size, flows/issues counts " \
-          "(null = could not read, not empty), last_modified, workspace binding, tags), MOST-RECENTLY-ACTIVE FIRST, plus current_project (current:true on " \
-          "its row). Filter with 'query', and read 'total' / 'has_more' to page through matches. " \
-          "When the server started unbound, #{project_recovery}." do |s|
-          s.field "query", strprop("keep only projects whose display name, slug, short id, bound workspace path or a tag CONTAINS this text (case-insensitive); '#TAG' keeps the projects with a tag starting with TAG")
+          "List local projects, most recently active first. current_project stays visible across pages. " \
+          "Null counts mean unreadable. When unbound, #{project_recovery}.", output_schema: PROJECTS_OUTPUT do |s|
+          s.field "brief", boolprop("Return only name, slug, id, tags and current per row. Omit paths and skip database counts.")
+          s.field "query", strprop("Case-insensitive substring of name, slug, short ID, workspace path or tag. #TAG matches tag prefixes.")
           s.field "limit", limitprop("max projects returned", PageLimit.new(MCP_PROJECTS_DEFAULT, MCP_PROJECTS_MAX))
           s.field "offset", intprop("page cursor: skip this many matching projects (default 0)")
         end
