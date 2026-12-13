@@ -28,12 +28,36 @@ module Gori
         token
       end
 
+      # Keep one read-only snapshot per binding. Bound both the source bytes
+      # and the entry array (even a JSON null becomes a NoteEntry). Larger
+      # documents remain readable through the normal uncached path.
+      private NOTE_CACHE_BYTES   = 8 * 1024 * 1024
+      private NOTE_CACHE_ENTRIES = 100_000
+      private record NoteSnapshot, project_id : String, raw : String, doc : Notes::Doc, revision : String
+      @note_snapshot : NoteSnapshot?
+
+      private def read_notes : {Notes::Doc, String}
+        project = note_project_id
+        # A peer can commit without going through this server. Compare the
+        # entire stored value in SQLite on every hit, including unguarded reads.
+        if (cached = @note_snapshot) && cached.project_id == project && store.setting_is?(Notes::DOCS_KEY, cached.raw)
+          return {cached.doc, cached.revision}
+        end
+
+        @note_snapshot = nil
+        doc, raw = Notes.load_with_source(store)
+        revision = Notes.revision(doc, project)
+        if raw && raw.bytesize <= NOTE_CACHE_BYTES && doc.size <= NOTE_CACHE_ENTRIES
+          @note_snapshot = NoteSnapshot.new(project, raw, doc, revision)
+        end
+        {doc, revision}
+      end
+
       # Resolve IDs only after checking the project and the document. Return
       # the same revision we checked, even if a peer edits during rendering.
       private def note_read_snapshot(h) : {Notes::Doc, String}?
         expected = note_revision_arg(h)
-        doc = Notes.load(store)
-        revision = Notes.revision(doc, note_project_id)
+        doc, revision = read_notes
         return if expected && expected != revision
         {doc, revision}
       end

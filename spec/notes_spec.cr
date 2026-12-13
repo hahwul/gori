@@ -2,6 +2,23 @@ require "./spec_helper"
 require "../src/gori/notes"
 
 describe Gori::Notes do
+  it "returns the exact stored source only for a self-contained document" do
+    with_store do |store|
+      store.set_setting("notes", "legacy")
+      Gori::Notes.load_with_source(store).last.should be_nil
+      store.set_setting("notes.docs", "null")
+      fallback, source = Gori::Notes.load_with_source(store)
+      source.should be_nil
+      fallback.texts.should eq(["legacy"])
+
+      raw = %({ "notes": ["new"] })
+      store.set_setting("notes.docs", raw)
+      doc, source = Gori::Notes.load_with_source(store)
+      source.should eq(raw)
+      doc.texts.should eq(["new"])
+    end
+  end
+
   describe "Doc#texts" do
     it "strips terminal control sequences from note bodies but preserves newlines/tabs and leaves stored text raw" do
       # `gori run notes` (and --all) print doc.texts straight to STDOUT. A note body carrying an

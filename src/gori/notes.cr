@@ -52,15 +52,16 @@ module Gori
     # Load the persisted note set, applying the legacy-key fallback. Returns an
     # empty Doc (no texts) when the project has never had a note saved.
     def self.load(store : Store) : Doc
-      if raw = store.setting(DOCS_KEY)
-        if doc = parse(raw)
-          return doc
-        end
+      load_with_source(store).first
+    end
+
+    # Only a successfully parsed DOCS_KEY can stand in for the whole document
+    # on a later read. A missing or malformed row also depends on LEGACY_KEY.
+    def self.load_with_source(store : Store) : {Doc, String?}
+      if (raw = store.setting(DOCS_KEY)) && (doc = parse(raw))
+        return {doc, raw}
       end
-      if legacy = store.setting(LEGACY_KEY)
-        return Doc.new(0, [NoteEntry.new(1_i64, legacy)], 2_i64) unless legacy.empty?
-      end
-      Doc.new(0, [] of NoteEntry, 1_i64)
+      {doc_from(nil, store.setting(LEGACY_KEY)), nil}
     end
 
     # A document build from the two raw rows `load` reads, with the same legacy fallback.

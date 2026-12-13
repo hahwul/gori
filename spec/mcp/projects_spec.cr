@@ -4,6 +4,21 @@ require "../support/mcp_harness"
 # Project lifecycle drives Tools directly against an ISOLATED GORI_HOME so it
 # never touches the developer's real ~/.gori/projects (delete is destructive).
 describe "Gori::MCP::Tools project lifecycle" do
+  it "rejects a note revision after switching to a project with identical documents" do
+    with_isolated_projects do |tools|
+      mcp_ok_json(tools, "create_project", %({"name":"Alpha"}))
+      mcp_ok_json(tools, "create_note", %({"text":"same"}))
+      revision = mcp_ok_json(tools, "list_notes", "{}")["revision"]
+      mcp_ok_json(tools, "create_project", %({"name":"Beta"}))
+      mcp_ok_json(tools, "switch_project", %({"project":"Beta"}))
+      tools.@note_snapshot.should be_nil
+      mcp_ok_json(tools, "create_note", %({"text":"same"}))
+      request = JSON.parse({id: 1, if_revision: revision}.to_json)
+      tools.call("get_note", request).error_code.should eq("REVISION_CONFLICT")
+      mcp_ok_json(tools, "get_note", %({"id":1}))["revision"].should_not eq(revision)
+    end
+  end
+
   it "creates, lists, switches, and (dry-run → token) deletes projects in isolation" do
     root = File.tempname("gori-projhome")
     Dir.mkdir_p(root)

@@ -329,6 +329,7 @@ module Gori
         @ws_jobs.clear
         @store.try(&.close)
         @store = nil
+        @note_snapshot = nil
         @oast_mcp.reject! { |_, o| !o.store_session_id.nil? } # see `bind_project`
         @project_name = @project_slug = @project_id = @db_path = @workspace_root = @selection_source = nil
         @bind_error = nil
@@ -418,6 +419,7 @@ module Gori
         same_feed = !@store.nil? && current_db_path == File.expand_path(proj.db_path)
         @store.try(&.close)
         @store = new_store
+        @note_snapshot = nil
         # A new feed, a new "now" (#1090), and the piggyback reads from the same "now" — but a
         # rebind to the database already served is the same feed: re-anchoring there dropped
         # every operator message and `ask_operator` answer posted before it and not yet read.
