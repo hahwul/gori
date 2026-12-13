@@ -455,7 +455,7 @@ class Gori::Tui::RepeaterView
     # it now lives in — a GET binding's `?query=` is gone from the request line.
     refresh_decoded if graphql_split
     @dirty = true
-    "inserted the #{legacy ? "legacy " : ""}introspection query — send it with ^R"
+    "inserted the #{legacy ? "legacy " : ""}introspection query — send it with #{send_hint}"
   end
 
   # `repeater.graphql-multiply-{batch,alias}`: grow this tab's one GraphQL operation into N
@@ -485,7 +485,7 @@ class Gori::Tui::RepeaterView
     @editor.replace_all_keeping_head_eols(rewritten, 0)
     refresh_decoded if graphql_split
     @dirty = true
-    "multiplied into #{count} #{form.batch? ? "batched" : "aliased"} operations — send it with ^R"
+    "multiplied into #{count} #{form.batch? ? "batched" : "aliased"} operations — send it with #{send_hint}"
   end
 
   # `repeater.change-method` / `repeater.body-to-*` (DESIGN.md §7, 2026-11-29): rewrite this
@@ -527,7 +527,7 @@ class Gori::Tui::RepeaterView
     @editor.replace_all(outcome.text, 0)
     split_note = graphql_split ? follow_graphql_after_transform : nil
     @dirty = true
-    "#{summary}#{split_note} — send it with ^R"
+    "#{summary}#{split_note} — send it with #{send_hint}"
   end
 
   # After a transform on a GraphQL split tab: when the envelope still reads as GraphQL the split

@@ -206,6 +206,16 @@ describe Gori::Tui::DrillIn do
       meta.should eq("^J/^K")
     end
 
+    it "omits cleared step keys and their separator in the short layout" do
+      host = FakeDrillHost.new(400, 900)
+      screen = Screen.new(MemoryBackend.new(80, 8))
+      rect = Rect.new(0, 0, 80, 6)
+      host.step_keys = {"", "^K"}
+      host.render_rail_chrome(screen, rect, true)[1].should eq("^K")
+      host.step_keys = {"", ""}
+      host.render_rail_chrome(screen, rect, true)[1].should be_nil
+    end
+
     it "offers them on NEITHER surface when there is nowhere to step" do
       backend = MemoryBackend.new(80, 30)
       screen = Screen.new(backend)

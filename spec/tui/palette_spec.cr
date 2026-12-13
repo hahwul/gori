@@ -249,13 +249,13 @@ describe Gori::Tui::PaletteState do
       Gori::Settings.keymap_overrides = {} of String => Array(String)
       base = MemoryBackend.new(80, 24)
       palette.render(Screen.new(base), Rect.new(0, 0, 80, 24))
-      base.contains?("^Y").should be_false
+      base.contains?("Ctrl+Y").should be_false
 
       # Rebind capture.toggle → ^Y; the palette's chord column must follow the keymap.
       Gori::Settings.keymap_overrides = {"capture.toggle" => ["ctrl-y"]}
       rebound = MemoryBackend.new(80, 24)
       palette.render(Screen.new(rebound), Rect.new(0, 0, 80, 24))
-      rebound.contains?("^Y").should be_true # written as every footer writes it (#1852)
+      rebound.contains?("Ctrl+Y").should be_true # written as every footer writes it (#1852)
       rebound.contains?("ctrl-y").should be_false
     ensure
       Gori::Settings.keymap_overrides = prev
@@ -275,8 +275,8 @@ describe Gori::Tui::PaletteState do
       Gori::Settings.keymap_overrides = {"app.palette" => ["ctrl-y"]}
       backend = MemoryBackend.new(80, 24)
       palette.render(Screen.new(backend), Rect.new(0, 0, 80, 24))
-      backend.contains?("^Y").should be_false # the dead override is filtered out
-      backend.contains?("^P").should be_true  # the real (default, hardcoded) chord shows
+      backend.contains?("Ctrl+Y").should be_false # the dead override is filtered out
+      backend.contains?("Ctrl+P").should be_true  # the real (default, hardcoded) chord shows
     ensure
       Gori::Settings.keymap_overrides = prev
     end
@@ -483,9 +483,9 @@ describe Gori::Tui::PaletteState, "tab actions" do
     backend = MemoryBackend.new(80, 24)
     palette.render(Screen.new(backend), Rect.new(0, 0, 80, 24))
     rows = (0...24).map { |y| backend.row(y) }
-    rows.find(&.includes?("Zap chorded")).not_nil!.should contain("^R")
-    rows.find(&.includes?("Zap lettered")).not_nil!.should contain("␣ Q")
-    rows.find(&.includes?("Zap bare")).not_nil!.should_not contain("␣")
+    rows.find(&.includes?("Zap chorded")).not_nil!.should contain("Ctrl+R")
+    rows.find(&.includes?("Zap lettered")).not_nil!.should contain("Space → Q")
+    rows.find(&.includes?("Zap bare")).not_nil!.should_not contain("Space →")
   end
 
   # A family member has no level-1 letter (#1274 WP9), yet search still finds it by title, and
@@ -504,7 +504,7 @@ describe Gori::Tui::PaletteState, "tab actions" do
 
     backend = MemoryBackend.new(80, 24)
     palette.render(Screen.new(backend), Rect.new(0, 0, 80, 24))
-    (0...24).map { |y| backend.row(y) }.find(&.includes?("Zap member")).not_nil!.should contain("␣ > z")
+    (0...24).map { |y| backend.row(y) }.find(&.includes?("Zap member")).not_nil!.should contain("Space → > → z")
   end
 
   # Opening ^P over an open History detail: the detail's actions are what search finds, and

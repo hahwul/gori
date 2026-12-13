@@ -2,7 +2,7 @@ require "./screen"
 require "./frame"
 require "./theme"
 require "../verb"
-require "../hotkeys"
+require "./shortcut"
 
 module Gori::Tui
   # The "space" action menu — a leader popup CENTERED in the body. Pressing space in
@@ -515,13 +515,13 @@ module Gori::Tui
     private def hint_w(e : Entry) : Int32
       state, chord = hint_parts(e)
       return 0 unless state || chord
-      Screen.draw_width([state, chord].compact.join(' ')) + 1
+      Screen.draw_width([state, chord.try(&.compact)].compact.join(' ')) + 1
     end
 
     # The hint column's two parts: the row's state (`ExecContext#menu_state` as ●/○ or a
     # short value) and its direct chord. A family row has only its `›`.
-    private def hint_parts(e : Entry) : {String?, String?}
-      return {nil, FAMILY_HINT} if e.family?
+    private def hint_parts(e : Entry) : {String?, Shortcut?}
+      return {nil, Shortcut.new(FAMILY_HINT, FAMILY_HINT)} if e.family?
       return {nil, nil} unless v = e.verb
       {state_label(v), chord_hint(v, e.key)}
     end
@@ -537,10 +537,10 @@ module Gori::Tui
 
     # Effective direct chord (e.g. `^R`), or nil when unbound / identical to the
     # single-char letter the row is drawn on (no need to repeat `y` next to mnemonic `y`).
-    private def chord_hint(v : Verb::Definition, key : Char?) : String?
+    private def chord_hint(v : Verb::Definition, key : Char?) : Shortcut?
       return nil unless chord = Hotkeys.binding_for(@registry, v.id)
-      label = Hotkeys.display_label(chord)
-      return nil if key && (label == key.to_s || label == key.to_s.upcase)
+      label = Shortcut.chord(chord)
+      return nil if key && (label.full == key.to_s || label.full == key.to_s.upcase)
       label
     end
 
@@ -806,9 +806,19 @@ module Gori::Tui
       # and its direct chord, so rebinds stay visible without changing mnemonics.
       state, chord = hint_parts(e)
       title_text = @ctx.try { |c| menu_title(e, c) } || e.title
-      screen.text(cx + 3, ry, title_text, active ? Theme.text_bright : Theme.text, bg,
-        width: {cw - 3 - hint_w(e), 0}.max)
-      draw_hint(screen, state, chord, cx + cw, ry, bg)
+      # The letter runs now. The quieter shortcut is for the next visit.
+      room, label = fit_hint(state, chord, title_text, cw - 3)
+      screen.text(cx + 3, ry, title_text, active ? Theme.text_bright : Theme.text, bg, width: {room, 0}.max)
+      draw_hint(screen, state, label, cx + cw, ry, bg)
+    end
+
+    private def fit_hint(state, chord, title, room)
+      room -= Screen.draw_width(state) + 1 if state
+      return {room, nil} unless chord
+      label = chord.fit(room - Screen.draw_width(title) - 1)
+      label ||= chord.compact if Screen.draw_width(chord.compact) < room - 1
+      room -= Screen.draw_width(label) + 1 if label
+      {room, label}
     end
 
     # The hint column, right-aligned at `right`: the chord last, the state to its left.

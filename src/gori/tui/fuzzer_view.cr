@@ -147,14 +147,10 @@ module Gori::Tui
       @registry = registry
     end
 
-    private def key_label(id : String, fallback : String) : String
-      @registry.try { |r| Hotkeys.binding_label(r, id, fallback) } || fallback
-    end
-
     # The RESULTS sort chip's key. `fuzz.sort` has no chord by default (bare `o` is unbound,
     # it is a menu row), so the chip names the menu route unless the operator bound one.
     private def sort_key_label : String
-      key_label("fuzz.sort", Hotkeys.menu_chip(@registry, "fuzz.sort"))
+      Shortcut.badge(@registry, "fuzz.sort", Hotkeys::CHIP_FALLBACK)
     end
 
     PANE_ORDER = [:target, :template, :config, :results]
@@ -192,12 +188,7 @@ module Gori::Tui
       @editor.wrap = true
       @editor.env_complete = true # `$KEY` autocomplete against the registered env vars (expanded on send)
       @editor.chain_peek = true   # tooltip revealing the concealed ¦chain of the §…§ marker under the caret
-      # …and here it carries `^O` as well. A marked position in the Fuzzer is only half a
-      # setup: with no payload set in the CONFIG pane the run produces nothing, and the two
-      # halves sit in different panes, so the tooltip over the position names the pane that
-      # completes it. (In the Repeater a marker IS complete on its own — hence the default.)
-      @editor.chain_peek_hint = CHAIN_HINT
-      @last_synced_config = "" # last store config blob applied (reconcile equality)
+      @last_synced_config = ""    # last store config blob applied (reconcile equality)
       @config = Fuzz::Config.new(keep_bodies: :all)
       @sets = [] of SetSpec
       @matcher = Fuzz::Matcher.new(keep_bodies: :all)
@@ -812,7 +803,7 @@ module Gori::Tui
     def focus_chain_pane : String?
       return "move to the TEMPLATE pane first (↹)" unless @focus == :template
       chain = Fuzz::Template.chain_at(@editor.text, @editor.cursor_offset)
-      return "put the cursor in a §…§ marker · ^A mark all · ^T insert §" if chain.nil?
+      return "put the cursor in a §…§ marker · #{mark_help}" if chain.nil?
       @chain_marker_cursor = @editor.cursor_offset
       @chain_pane.load(chain)
       @chain_focused = true
@@ -824,6 +815,20 @@ module Gori::Tui
       cur = @editor.cursor_offset
       idx = marker_spans.index { |(a, b)| a <= cur && cur <= b }
       idx ? "§#{idx + 1}" : "§"
+    end
+
+    # Guidance in a notice may outlive the pane that produced it. Name
+    # the action when it has no direct binding in the current keymap.
+    private def marker_action(id : String, example : String, action : String) : String
+      return example unless reg = @registry
+      Shortcut.direct(reg, id) || action
+    end
+
+    private def mark_help : String
+      return "Template · ^A params · ^K word" unless reg = @registry
+      auto = Shortcut.direct(reg, "fuzz.automark")
+      word = Shortcut.direct(reg, "fuzz.mark-word")
+      ["Template", auto ? "#{auto} params" : "Auto-mark params", word ? "#{word} word" : "Mark word"].join(" · ")
     end
 
     # --- marking -------------------------------------------------------------
@@ -841,7 +846,7 @@ module Gori::Tui
         # a capture's own `§`, or a half-open one the operator typed. `Template.auto_mark`
         # is a no-op on either, and the "nothing to mark" line below would be a plain untruth
         # about a request that visibly has a query string and a body full of values.
-        return "§ here is literal (escaped §§) — auto-mark won't add positions; ^K marks the token at the cursor" if Fuzz::Template.marker_bytes_in?(before.to_slice)
+        return "§ here is literal (escaped §§) — auto-mark won't add positions; #{marker_action("fuzz.mark-word", "^K", "Mark word")} marks the token at the cursor" if Fuzz::Template.marker_bytes_in?(before.to_slice)
         return "nothing to auto-mark — no query, cookie or body values found"
       end
       @editor.remark_keeping_eols(text)
@@ -891,10 +896,10 @@ module Gori::Tui
     end
 
     def mark_word : String
-      return "mark word (^K) works on the TEMPLATE pane — ↹ to it" unless @focus == :template
+      return "mark word works on the TEMPLATE pane — Tab to it" unless @focus == :template
       before = @editor.text
       after = Fuzz::Template.mark_word(before, @editor.cursor_offset)
-      return "no word at the cursor — place it on a token (or ^A to auto-mark)" if after == before
+      return "no word at the cursor — place it on a token (or auto-mark)" if after == before
       @editor.remark_keeping_eols(after)
       @dirty = true
       Fuzz::Template.parse(after).position_count < Fuzz::Template.parse(before).position_count ? "unmarked position" : "marked position"
@@ -906,12 +911,12 @@ module Gori::Tui
     # would never pick. An odd marker count means a position is still "open"; move
     # the cursor and fire again to close it. (parse treats a dangling § as literal.)
     def insert_marker : String
-      return "mark point (^T) works on the TEMPLATE pane — ↹ to it" unless @focus == :template
+      return "mark point works on the TEMPLATE pane — Tab to it" unless @focus == :template
       @editor.insert(Fuzz::Template::MARKER)
       @editor.set_preedit("")
       @dirty = true
       if @editor.text.count(Fuzz::Template::MARKER).odd?
-        "marker opened — move the cursor and ^T again to close the region"
+        "marker opened — move the cursor and mark again to close the region"
       else
         n = Fuzz::Template.parse(@editor.text).position_count
         "marked point — #{Gori.plural(n, "position")}"
@@ -958,22 +963,25 @@ module Gori::Tui
       @marker_spans
     end
 
-    # What `^Q` and `^O` do for the position under the caret (see the chain peek setup).
-    CHAIN_HINT = "^Q edit · ^O sets"
-
-    # The chain-less marker's hint, on the template's bottom border where no byte is drawn.
-    # 32 columns, so an 80-column body's 39-wide pane keeps `^O sets`, the half that names
-    # where the chain is made; narrower, trailing segments drop first (`Chrome.fit_hints`).
-    private def draw_chain_hint(screen : Screen, rect : Rect, focused : Bool) : Nil
-      return unless focused && chain_under_cursor == "" && rect.w >= 12
-      text = Chrome.fit_hints("no chain yet · #{CHAIN_HINT}", rect.w - 6)
-      screen.text(rect.x + 2, rect.bottom - 1, " #{text} ", Theme.muted, Theme.bg, width: rect.w - 4)
+    # Return the commands for an empty marker to the border. Only a
+    # nonempty chain needs a tooltip over the next line of the editor.
+    private def update_chain_peek(focused : Bool, typing : Bool) : HintRow?
+      chain = chain_under_cursor if focused
+      @editor.chain_peek_text = chain == "" ? nil : chain
+      return unless chain
+      commands = ChainPeek.hints(@registry, fuzzer: true, typing: typing, empty: chain.empty?)
+      return commands if chain.empty?
+      @editor.chain_peek_hint = commands
+      nil
     end
 
-    # The caret tooltip's feed: only a REAL chain (a chain-less marker has `draw_chain_hint`).
-    private def tooltip_chain : String?
-      chain = chain_under_cursor
-      chain == "" ? nil : chain
+    # Keep the empty marker's commands off the next line of the template.
+    private def draw_chain_hint(screen : Screen, rect : Rect, row : HintRow?) : Nil
+      return unless row && rect.w >= 12
+      fit = row.fit(rect.w - 6)
+      return if fit.width.zero?
+      screen.fill(Rect.new(rect.x + 2, rect.bottom - 1, fit.width + 2, 1), Theme.bg)
+      row.draw(screen, rect.x + 3, rect.bottom - 1, fit, bg: Theme.bg)
     end
 
     # The chain (`¦…`) of the marker under the cursor, or nil (not in a marker) / "" (marker,
@@ -2038,9 +2046,9 @@ module Gori::Tui
       case ex.reason
       in Fuzz::PlanError::Reason::NoPositions
         if names = ex.missing_params
-          "no parameter named #{names.map(&.inspect).join(", ")} in the request — ^A params · ^K word"
+          "no parameter named #{names.map(&.inspect).join(", ")} in the request — #{mark_help}"
         else
-          "mark a position first — ^A params · ^K word"
+          "mark a position first — #{mark_help}"
         end
       in Fuzz::PlanError::Reason::NoTarget, Fuzz::PlanError::Reason::BadTarget
         "invalid target — use scheme://host[:port]/path"
@@ -2048,7 +2056,7 @@ module Gori::Tui
         if empty = ex.detail
           "nothing to send: #{empty}"
         else
-          "add a payload set — ^O config · + Add set (^L for a List)"
+          "add a payload set — ^O config · + Add set"
         end
       in Fuzz::PlanError::Reason::UnresolvedEnv
         Tui.unresolved_env_status(ex.detail)
@@ -2125,7 +2133,7 @@ module Gori::Tui
       remedy =
         if @config.mode.per_position?
           "#{@config.mode.label} draws set k for position k and this template marks " \
-          "#{position_count} — mark another position (^A / ^K / ^T), or remove the extra set"
+          "#{position_count} — mark another position in Template or remove the extra set"
         else
           "#{@config.mode.label} uses ONE shared set — switch ^O ▸ Mode to pitchfork " \
           "(lockstep) or clusterbomb (every combination) to use them all"
@@ -2991,7 +2999,7 @@ module Gori::Tui
     end
 
     # --- rendering -----------------------------------------------------------
-    def render(screen : Screen, rect : Rect, focused : Bool = true) : Nil
+    def render(screen : Screen, rect : Rect, focused : Bool = true, *, menu : Shortcut::Menu? = nil) : Nil
       return if rect.empty?
       unless @loaded
         TrafficEmptyState.render(screen, rect, variant: :fuzzer, title: "no request loaded")
@@ -3001,7 +3009,7 @@ module Gori::Tui
       render_target(screen, target, focused && @focus == :target)
       return if top.h <= 0
       render_top(screen, top, focused)
-      render_bottom(screen, bottom, focused) if bottom.h > 0
+      render_bottom(screen, bottom, focused, menu) if bottom.h > 0
       render_chain_overlay(screen, rect) if @chain_focused # centered ^Q modal ON TOP (replaces the old split)
     end
 
@@ -3041,17 +3049,17 @@ module Gori::Tui
       ChainOverlay.render(screen, area, "CHAIN · #{marker_label}", value, @chain_pane)
     end
 
-    private def render_bottom(screen : Screen, rect : Rect, focused : Bool) : Nil
+    private def render_bottom(screen : Screen, rect : Rect, focused : Bool, menu : Shortcut::Menu?) : Nil
       if @focus == :detail
         render_detail(screen, rect, focused) # full width — detail is unchanged
         return
       end
       vw = @show_dist ? dist_width(rect.w) : 0
       if vw <= 0
-        render_results(screen, rect, focused && @focus == :results) # graceful: full width
+        render_results(screen, rect, focused, menu) # graceful: full width
       else
         rw = rect.w - vw - 1 # results width minus the 1-col gap (mirrors render_top)
-        render_results(screen, Rect.new(rect.x, rect.y, rw, rect.h), focused && @focus == :results)
+        render_results(screen, Rect.new(rect.x, rect.y, rw, rect.h), focused, menu)
         render_dist(screen, Rect.new(rect.x + rw + 1, rect.y, vw, rect.h)) # read-only sidebar
       end
     end
@@ -3143,11 +3151,11 @@ module Gori::Tui
       # border (`draw_chain_hint`), not the caret tooltip: that is a row over the template's
       # next line, and it hid the Host value being edited under line 1. Only a REAL chain keeps
       # the tooltip — it shows bytes the buffer conceals. nil (outside every marker) draws nothing.
-      @editor.chain_peek_text = tooltip_chain
+      commands = update_chain_peek(focused, ins)
       inner = rect.inset(1, 1)
       read_active = focused && !ins
       @editor.render(screen, inner, cursor: ins, highlight: :request, peek: focused, gauge: true, gauge_focused: focused)
-      draw_chain_hint(screen, rect, focused)
+      draw_chain_hint(screen, rect, commands)
       # READ-mode over-paint (selection band + block caret) on top of the frame the editor drew.
       #
       # Band and caret both go through the EDITOR, which owns the concealed-run map. This pane is
@@ -3491,7 +3499,8 @@ module Gori::Tui
       end
     end
 
-    private def render_results(screen : Screen, rect : Rect, focused : Bool) : Nil
+    private def render_results(screen : Screen, rect : Rect, body_focused : Bool, menu : Shortcut::Menu?) : Nil
+      focused = body_focused && @focus == :results
       return if rect.w < 2 || rect.h < 2
       Frame.card(screen, rect, "RESULTS", bg: Theme.bg, border: Frame.pane_border(focused))
       # Left: the live count. Right: keyed toggle badges (sort value · matched · dist) so
@@ -3513,7 +3522,8 @@ module Gori::Tui
         # it sat directly on the onboarding card's roof. The card takes the whole interior
         # instead. `results_row_at` already refuses every click here (it bounds-checks against
         # `sorted_results.size`), so dropping the row cannot desynchronise the hit-test.
-        TrafficEmptyState.render(screen, inner, variant: :fuzzer_results, running: @running, fuzz_step: run_step)
+        keys = TrafficEmptyState::FuzzKeys.new(@registry, menu, @focus, pane_insert?(@focus), body_focused && !@chain_focused)
+        TrafficEmptyState.render(screen, inner, variant: :fuzzer_results, running: @running, fuzz_step: run_step, fuzz_keys: keys)
         return
       end
       # Grouped, the first column is the cluster's size (`▸×12`, `▾` when open) and a member's

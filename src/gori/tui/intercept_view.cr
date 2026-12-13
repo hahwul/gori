@@ -1095,26 +1095,27 @@ module Gori::Tui
     # already refuses to let those controls be changed here; the bar has to stop claiming them.
     def render(screen : Screen, rect : Rect, focused : Bool = true, *,
                listen : {String, Int32}? = nil, capturing : Bool = true,
-               holding : Bool = true, lock_unavailable : Bool = false) : Nil
+               holding : Bool = true, lock_unavailable : Bool = false, menu : Shortcut::Menu? = nil) : Nil
       return if rect.empty?
       @body_focused = focused
       render_panes(screen, rect, focused, listen: listen, capturing: capturing, holding: holding,
-        lock_unavailable: lock_unavailable)
+        lock_unavailable: lock_unavailable, menu: menu)
       render_query_popup(screen, rect, rect.y + bar_h, QUERY_PREFIX, GATE_HELP)
     end
 
     private def render_panes(screen : Screen, rect : Rect, focused : Bool = true, *,
                              listen : {String, Int32}? = nil, capturing : Bool = true,
-                             holding : Bool = true, lock_unavailable : Bool = false) : Nil
+                             holding : Bool = true, lock_unavailable : Bool = false, menu : Shortcut::Menu? = nil) : Nil
       render_filter_bar(screen, Rect.new(rect.x, rect.y, rect.w, FILTER_BAR_H), focused, holding, lock_unavailable)
       render_suggestions(screen, rect, rect.y + FILTER_BAR_H) if @querying
       body = body_rect(rect)
       return if body.empty?
 
       if @items.empty?
+        return if @querying
         TrafficEmptyState.render(screen, body, variant: :intercept, listen: listen,
           capturing: capturing, catch_on: @enabled, body_focused: focused,
-          catch_direction: direction_label)
+          catch_direction: direction_label, menu: menu)
         return
       end
 
@@ -1165,7 +1166,7 @@ module Gori::Tui
         return
       end
       if @query.blank?
-        screen.text(x, rect.y, "/ condition", Theme.muted, width: left_w)
+        screen.text(x, rect.y, Shortcut.filter_prompt(@menu_registry, "intercept.filter", left_w, "condition"), Theme.muted, width: left_w)
       else
         # The committed condition stays highlighted — this readout is what you scan to
         # check WHY something is (or isn't) being held.
@@ -1254,7 +1255,7 @@ module Gori::Tui
     end
 
     private def key_label(id : String, fallback : String) : String
-      @menu_registry.try { |r| Hotkeys.binding_label(r, id, fallback) } || fallback
+      Shortcut.badge(@menu_registry, id, fallback)
     end
 
     def direction_label : String

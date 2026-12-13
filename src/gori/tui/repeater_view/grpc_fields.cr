@@ -181,7 +181,7 @@ class Gori::Tui::RepeaterView
   def grpc_field_begin : String?
     row = grpc_field_selected || return "no fields to edit"
     seed = row.seed
-    return row.note || "this field has no typed value — ^X edits its bytes" unless seed
+    return row.note || "this field has no typed value — use hex edit for its bytes" unless seed
     # SNAPSHOT the row and the schema the operator is typing against. `grpc_field_rows`
     # rebuilds whenever the payload, the target rpc or `Schemas.revision` moves, and
     # `@grpc_field_sel` is only CLAMPED across a rebuild, never re-matched — so re-resolving
@@ -445,7 +445,7 @@ class Gori::Tui::RepeaterView
     msg.fields.each_with_index do |f, i|
       if draft.size >= GRPC_FIELD_MAX_ROWS
         draft << grpc_field_marker(path, depth,
-          "… (form cut at #{GRPC_FIELD_MAX_ROWS} rows — the History tree and ^X show the rest)")
+          "… (form cut at #{GRPC_FIELD_MAX_ROWS} rows — the History tree and hex edit show the rest)")
         return
       end
       here = path + [i]
@@ -455,7 +455,7 @@ class Gori::Tui::RepeaterView
         # at all — and read-only, because there is no declaration to encode a typed value by.
         draft << GrpcFieldDraft.new(here, depth, f.number, ProtobufTree::UNKNOWN_NAME,
           f.wire_name, ProtobufTree.raw_summary(f),
-          note: "the schema does not declare field #{f.number} — ^X edits its bytes")
+          note: "the schema does not declare field #{f.number} — use hex edit for its bytes")
         next
       end
       d = r.defn
@@ -474,7 +474,7 @@ class Gori::Tui::RepeaterView
           collect_grpc_field_rows(draft, f.message || Protobuf.decode(f.bytes || Bytes.empty),
             schema, nested, here, depth + 1)
         else
-          draft << grpc_field_marker(here, depth + 1, "… (deeper than this form edits — ^X for its bytes)")
+          draft << grpc_field_marker(here, depth + 1, "… (deeper than this form edits — use hex edit for its bytes)")
         end
         next
       end
@@ -484,14 +484,14 @@ class Gori::Tui::RepeaterView
       # See GRPC_FIELD_MAX_SEED: a faithful value that no one can type on one line.
       if (text = seed) && text.size > GRPC_FIELD_MAX_SEED
         cut = "#{text.size} characters — longer than the #{GRPC_FIELD_MAX_SEED} this one-line " \
-              "field takes; ^X edits its bytes"
+              "field takes; use hex edit for its bytes"
         note = note ? "#{note}; #{cut}" : cut
         seed = nil
       end
       # A reading with no single-line form: a packed run longer than the lens lists (seeding
       # it would silently DROP the rest on apply), or a type with no text spelling. Read-only
       # with the reason on the row rather than an editor that loses bytes.
-      note ||= "no single-line value for this field — ^X edits its bytes" if seed.nil?
+      note ||= "no single-line value for this field — use hex edit for its bytes" if seed.nil?
       draft << GrpcFieldDraft.new(here, depth, f.number, d.name, d.type_label,
         ProtobufTree.typed_value(f, r), seed: seed, note: note, packed: packed, defn: d)
     end
@@ -501,7 +501,7 @@ class Gori::Tui::RepeaterView
     # bytes survive an edit — this row is what says they are there.
     unless msg.complete
       draft << grpc_field_marker(path, depth,
-        "⚠ truncated — the rest of these bytes are not valid protobuf (^X shows them)")
+        "⚠ truncated — the rest of these bytes are not valid protobuf (hex edit shows them)")
     end
   end
 

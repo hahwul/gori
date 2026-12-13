@@ -11,6 +11,24 @@ private def key(k : Termisu::Input::Key, char : Char? = nil) : Termisu::Event::K
 end
 
 describe Gori::Tui::RowFilter do
+  it "follows the live filter binding on the border and leaves literal query text alone" do
+    old = Gori::Settings.keymap_overrides
+    f = RowFilter.new
+    reg = Gori::Verbs.registry
+    id = "mine.filter"
+    { {"ctrl-y", "Ctrl+Y filter"}, {"z", "z filter"}, {"", "filter"} }.each do |binding, expected|
+      Gori::Settings.keymap_overrides = {id => binding.empty? ? [] of String : [binding]}
+      b = MemoryBackend.new(40, 1)
+      f.render_label(Screen.new(b), 2, 0, 40, 1, key: {reg, id})
+      b.row(0).strip.should eq(expected)
+    end
+    b = MemoryBackend.new(40, 1)
+    Frame.filter_label(Screen.new(b), 2, 0, 40, "{mine.filter}", key: {reg, id})
+    b.row(0).should contain(": {mine.filter}")
+  ensure
+    Gori::Settings.keymap_overrides = old if old
+  end
+
   it "matches case-insensitively, and everything on a blank query" do
     f = RowFilter.new
     f.matches?("GET /Admin").should be_true

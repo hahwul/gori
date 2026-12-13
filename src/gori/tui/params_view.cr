@@ -176,7 +176,7 @@ module Gori::Tui
         return
       end
       # At rest the filter rides the border above the pane (the strip's hairline under Target).
-      @filter.render_label(screen, rect.x + 1, rect.y - 1, RowFilter.label_limit(rect), @scoped.size)
+      @filter.render_label(screen, rect.x + 1, rect.y - 1, RowFilter.label_limit(rect), @scoped.size, key: {@registry, "params.filter"})
       @filter.render_bar(screen, Rect.new(rect.x, rect.y + 1, rect.w, 1)) if @filter.shown? && rect.h > 1
       list = Rect.new(rect.x, rect.y + header_h, rect.w, {rect.h - header_h, 0}.max)
       render_list(screen, list, focused)
@@ -266,11 +266,14 @@ module Gori::Tui
 
     private def empty_note : String
       return "scanning captured requests…" if scanning? && @report.nil?
-      return "press ^R to scan the captured requests for parameters" unless r = @report
+      unless r = @report
+        key = (reg = @registry) ? Shortcut.label(reg, "params.run") : "Ctrl+R"
+        return key ? "Scan captured requests for parameters (#{key})" : "No parameter report yet"
+      end
       # Not "esc to clear": `esc` at rest is `params.to-menu` here, and the query stays.
       if @filter.active? && !@scoped.empty?
         remedy = "{params.filter} edits the filter"
-        return @filter.no_match_line("parameters", @registry.try { |reg| Hotkeys.expand(reg, remedy) } || remedy)
+        return @filter.no_match_line("parameters", @registry.try { |reg| Shortcut.expand(reg, remedy, compact: false) } || remedy)
       end
       return "no parameters on #{@target.try(&.label)} — esc clears the filter to show every endpoint" if @target && !r.rows.empty?
       "no parameters in #{Fmt.count(r.flows_scanned)} flows read (the Sitemap query and scope lens apply)"

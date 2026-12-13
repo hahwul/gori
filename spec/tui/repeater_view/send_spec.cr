@@ -92,6 +92,23 @@ describe "RepeaterView#transform_request" do
   json = "POST /api HTTP/1.1\nHost: a.test\nX-Trace: 1\nContent-Type: application/json\nContent-Length: 11\n\n{\"a\":\"1 2\"}"
   to_form = Gori::Repeater::Transform::Encoding::Form
 
+  it "updates the send hint after a rebind and a clear" do
+    previous = Gori::Settings.keymap_overrides
+    reg = Gori::Verbs.registry
+    view = RepeaterView.new
+    view.menu_registry = reg
+    view.restore("https://a.test", json, false, true)
+    Gori::Settings.keymap_overrides = {"repeater.send" => ["z"]}
+    view.transform_request(body_as: to_form).should contain("send it with z")
+    view.restore("https://a.test", json, false, true)
+    Gori::Settings.keymap_overrides = {"repeater.send" => [] of String}
+    note = view.transform_request(body_as: to_form)
+    note.should contain(Gori::Hotkeys.menu_chip(reg, "repeater.send"))
+    note.should_not contain("^R")
+  ensure
+    Gori::Settings.keymap_overrides = previous if previous
+  end
+
   it "converts the body as one undoable edit, and undo restores the request exactly" do
     view = RepeaterView.new
     view.restore("https://a.test", json, false, true)

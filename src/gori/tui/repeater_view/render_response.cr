@@ -33,8 +33,9 @@ class Gori::Tui::RepeaterView
     states
   end
 
-  private def key_label(id : String, fallback : String) : String
-    @menu_registry.try { |r| Hotkeys.binding_label(r, id, fallback) } || fallback
+  private def send_label : String
+    return "Ctrl+R" unless registry = @menu_registry
+    Shortcut.label(registry, "repeater.send") || "(unbound)"
   end
 
   # The empty RESPONSE pane. While a send is in flight it says so, with the clock, and names
@@ -42,7 +43,7 @@ class Gori::Tui::RepeaterView
   # live sink) and has not been pressed yet. It cannot say a dribbling head arrived: the sink sees a head only for an event
   # stream (`Repeater::LiveBody#open`).
   private def not_sent_hint : String
-    return "— not sent yet — press #{key_label("repeater.send", "^R")} to send —" unless @inflight
+    return "— not sent yet — press #{send_label} to send —" unless @inflight
     stop = @live.try { |l| !l.stopped? } ? Hotkeys.expand_menu_paths(@menu_registry, " · {space:repeater.stop} stops it") : ""
     "— sending… #{Fmt.ago(@inflight_since)}#{stop} —"
   end

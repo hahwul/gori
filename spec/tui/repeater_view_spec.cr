@@ -107,7 +107,7 @@ describe Gori::Tui::RepeaterView do
     backend.contains?("GET / HTTP/1.1").should be_true      # scaffold request line
     backend.contains?("Host: example.com").should be_true   # scaffold header
     backend.contains?("not sent yet").should be_true
-    backend.contains?("press ^R to send").should be_true
+    backend.contains?("press Ctrl+R to send").should be_true
   end
 
   it "uses the live send binding and describes an unsent response as a first send" do
@@ -122,7 +122,7 @@ describe Gori::Tui::RepeaterView do
       # The RESPONSE border carries no keyed chips: nothing is lit on a blank tab, so it is bare.
       backend.contains?("DIFF").should be_false
       backend.contains?("not sent yet").should be_true
-      backend.contains?("press ⌥R to send").should be_true
+      backend.contains?("press #{Gori::Hotkeys.alt_key_name(Gori::Verb::OsProfile.active)}+R to send").should be_true
       backend.contains?("resend").should be_false
     ensure
       Gori::Settings.keymap_overrides = previous
@@ -1472,7 +1472,7 @@ describe Gori::Tui::RepeaterView do
     grid.should_not contain("§v¦md5§")
     # ...but the caret tooltip reveals the concealed chain + the ^Q edit affordance.
     grid.should contain("md5")         # chain shown in the tooltip
-    grid.should contain("^Q edit")     # edit affordance
+    grid.should contain("Ctrl+Q:Edit") # edit affordance
     grid.should_not contain("PREVIEW") # the ^Q modal is NOT auto-shown
   end
 
@@ -1560,8 +1560,8 @@ describe Gori::Tui::RepeaterView do
     view.render(Screen.new(b), Rect.new(0, 0, 120, 24))
     grid = (0...24).map { |y| b.row(y) }.join("\n")
     grid.should contain("no chain yet")
-    grid.should contain("^Q edit")
-    grid.should_not contain("^O sets") # the Fuzzer's extra half — a Repeater marker is complete alone
+    grid.should contain("Ctrl+Q:Edit")
+    grid.should_not contain("Ctrl+O:Sets") # the Fuzzer's extra half — a Repeater marker is complete alone
   end
 
   it "keeps the tooltip off the caret when it sits outside every marker" do
@@ -1572,7 +1572,7 @@ describe Gori::Tui::RepeaterView do
     view.render(Screen.new(b), Rect.new(0, 0, 120, 24))
     grid = (0...24).map { |y| b.row(y) }.join("\n")
     grid.should_not contain("no chain yet")
-    grid.should_not contain("^Q edit")
+    grid.should_not contain("Ctrl+Q:Edit")
   end
 
   it "yields the hint-only tooltip to the $KEY peek, but never a real chain" do
@@ -1599,7 +1599,7 @@ describe Gori::Tui::RepeaterView do
       chained.edit_move(0, 5) # the SAME caret — a real chain outranks the peek
       b2 = MemoryBackend.new(120, 24)
       chained.render(Screen.new(b2), Rect.new(0, 0, 120, 24))
-      (0...24).map { |y| b2.row(y) }.join("\n").should contain("^Q edit")
+      (0...24).map { |y| b2.row(y) }.join("\n").should contain("Ctrl+Q:Edit")
     ensure
       Gori::Settings.env_vars = saved
     end
@@ -2182,7 +2182,7 @@ describe Gori::Tui::RepeaterView do
     backend = MemoryBackend.new(120, 20)
     view.render(Screen.new(backend), Rect.new(0, 0, 120, 20))
     backend.contains?("not sent yet").should be_true
-    backend.contains?("press ^R to send").should be_true
+    backend.contains?("press Ctrl+R to send").should be_true
   end
 
   it "restore re-populates a persisted last response (survives a reopen)" do

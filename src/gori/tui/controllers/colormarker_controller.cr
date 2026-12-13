@@ -212,7 +212,7 @@ module Gori::Tui
         # At rest the filter rides the rules card's (untitled) border, short of its tally. No
         # tally means no card was drawn, and then there is no border to ride.
         @view.meta_x.try do |mx|
-          @filter.render_label(screen, Frame.after_title(rules_r, nil), rules_r.y, RowFilter.label_limit(rules_r, mx), engine.rules.size)
+          @filter.render_label(screen, Frame.after_title(rules_r, nil), rules_r.y, RowFilter.label_limit(rules_r, mx), engine.rules.size, key: {@host.session.registry, "colormarker.filter"})
         end
 
         if @colors_shown

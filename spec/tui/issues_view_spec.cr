@@ -275,7 +275,7 @@ describe Gori::Tui::IssuesView do
       view.render(Screen.new(backend), Rect.new(0, 0, 80, 13))
       backend.contains?("no issues yet").should be_true
       backend.contains?("ISSUES").should be_true
-      backend.contains?("⇧F").should be_true
+      backend.contains?("Shift+F").should be_true
     end
   end
 

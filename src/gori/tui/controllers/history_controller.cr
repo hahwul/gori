@@ -148,8 +148,8 @@ module Gori::Tui
     # derived label (⇧ + whatever `next` is bound to) lies the moment only one is rebound.
     private def step_key_labels : {String, String}
       reg = @host.session.registry
-      {Hotkeys.binding_label(reg, "detail.next-item", DrillIn::NEXT_KEY),
-       Hotkeys.binding_label(reg, "detail.prev-item", DrillIn::PREV_KEY)}
+      {Shortcut.direct(reg, "detail.next-item", 2) || "",
+       Shortcut.direct(reg, "detail.prev-item", 2) || ""}
     end
 
     # Called after settings:layout save so the preview cache matches the new pref.

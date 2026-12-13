@@ -488,7 +488,8 @@ describe Gori::Tui::FuzzerView do
     view.render(Screen.new(b), Rect.new(0, 0, 120, 30))
     grid = (0...30).map { |y| b.row(y) }.join("\n")
     grid.should contain("no chain yet")
-    grid.should contain("^Q edit · ^O sets")
+    grid.should contain("Ctrl+Q:Edit")
+    grid.should contain("Ctrl+O:Sets")
     # …on the pane's bottom border, not a tooltip row over the next template line: that hid
     # the `Host:` value the operator was editing.
     rows = (0...30).map { |y| b.row(y) }
@@ -497,7 +498,9 @@ describe Gori::Tui::FuzzerView do
     # At 80 columns the pane is 39 wide and the hint still names both keys.
     narrow = MemoryBackend.new(80, 24)
     view.render(Screen.new(narrow), Rect.new(0, 0, 80, 24))
-    (0...24).map { |y| narrow.row(y) }.join("\n").should contain("no chain yet · ^Q edit · ^O sets")
+    line = (0...24).map { |y| narrow.row(y) }.find!(&.includes?("no chain yet"))
+    line.should match(/(Ctrl\+|\^)Q:Edit/)
+    line.should match(/(Ctrl\+|\^)O:Sets/)
   end
 
   # `template_scroll_view` used to bail on `template_insert?`, so the wheel died the moment `i`

@@ -59,7 +59,9 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   end
 
   # The row's flow was pruned, or a History clear gave its id to another request.
-  PARAMS_GONE = "that request is gone since the scan — rescan (^R)"
+  private def params_gone : String
+    "that request is gone since the scan — rescan (#{shortcut_label("params.run")})"
+  end
 
   # CROSS-TAB: the row's NEWEST carrying flow in the History detail — the hop
   # `sitemap_open_flow` makes, by id rather than by a representative-flow lookup, since the
@@ -74,7 +76,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       @focus = :body
       @overlay = OverlayKind::Detail
     else
-      @toast = PARAMS_GONE
+      @toast = params_gone
     end
   end
 
@@ -90,7 +92,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     end
     seed = params_controller.carrying_flow_id(row).try { |id| miner_controller.build_seed_from_flow(id) }
     unless seed
-      @toast = PARAMS_GONE
+      @toast = params_gone
       return
     end
     seed_mine_names(open_mine_config(seed))

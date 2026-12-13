@@ -96,7 +96,7 @@ class Gori::Tui::RepeaterView
     reset_result_caches
     if ws_mode?
       wire = @http2 ? "RFC 8441 extended CONNECT over h2" : "RFC 6455 upgrade over h1"
-      "transport: WebSocket (#{wire}) — ^R dials WsEngine and pumps the MESSAGES pane"
+      "transport: WebSocket (#{wire}) — #{send_hint} dials WsEngine and pumps the MESSAGES pane"
     else
       "transport: #{@http2 ? "HTTP/2 (h2)" : "HTTP/1.1"} — the handshake is sent as a plain request (frames kept)"
     end

@@ -61,9 +61,9 @@ module Gori::Tui
     def toggle_sni : Nil
       if (view = current_view) && view.focus == :target
         view.toggle_sni_field
-        @host.status(view.editing_sni? ? "SNI override: type a domain · ^S/↵/esc back to URL" : "editing target URL")
+        @host.status(view.editing_sni? ? "SNI override: type a domain · Enter/Esc back to URL" : "editing target URL")
       else
-        @host.status("SNI override (^S) applies to the TARGET pane — ↹ to it")
+        @host.status("SNI override applies to the TARGET pane — Tab to it")
       end
     end
 

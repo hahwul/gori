@@ -6848,3 +6848,22 @@ The project picker uses the same fitted pairs for its centered footer and its
 click targets. Gaps and instructions have no action. A modal that draws its own
 completions resolves its footer after layout, so a resize changes the available
 keys and their labels together.
+
+### 2026-12-13 — Shortcut references outside the footer (#2172)
+
+`Tui::Shortcut` projects one effective chord or route into full and compact labels.
+A reference page can describe another tab. A live fallback must use the menu reached
+from the indicated focus, including any step into the pane. Clear or displace a
+binding and its former key stops being a valid example for that action.
+
+The Help tab and its popup share logical rows for search and tab landings. Both
+wrap shortcut descriptions at action boundaries and then by terminal cell width.
+The unfiltered layout retains the reading position across a search and resize.
+
+Keep structural commands separate from rebindable verbs. In a Space menu the left
+letter is for the open menu and the right chord is for the underlying view. In
+settings, the display label and the serialized chord are searchable independently.
+
+Only an explicit `HintRow` gives status text shortcut semantics. The plain message
+and its rich row share an identity for the lifetime of the notice. Arbitrary inputs,
+paths and error strings keep their original text even if they look like bindings.

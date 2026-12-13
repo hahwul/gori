@@ -54,7 +54,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   def oast_sessions : Nil
     rows = oast_controller.session_rows
     if rows.empty?
-      @toast = "no OAST sessions yet — start one with ^R"
+      @toast = "no OAST sessions yet — start one with #{shortcut_label("oast.listen")}"
       return
     end
     picker = OastSessionPicker.new(rows)
@@ -106,7 +106,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   def oast_insert_payload : Nil
     url = oast_controller.generate_for_insert
     unless url
-      @toast = "no OAST listener — start one in the OAST tab (^R)"
+      @toast = "no OAST listener — start one in the OAST tab (#{shortcut_label("oast.listen")})"
       return
     end
     ok = case @active_tab
@@ -120,7 +120,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   def oast_copy_payload : Nil
     url = oast_controller.generate_for_insert
     unless url
-      @toast = "no OAST listener — start one in the OAST tab (^R)"
+      @toast = "no OAST listener — start one in the OAST tab (#{shortcut_label("oast.listen")})"
       return
     end
     Clipboard.copy(url)

@@ -478,10 +478,6 @@ module Gori::Tui
       ] of {Symbol, String}).nil?
     end
 
-    private def key_label(id : String, fallback : String) : String
-      @registry.try { |r| Hotkeys.binding_label(r, id, fallback) } || fallback
-    end
-
     # Whether the OUTPUT is scrolled to the top — ↑ here pops focus up to CHAIN
     # (render clamps the scroll on every frame, so this reads the true top).
     def output_at_top? : Bool

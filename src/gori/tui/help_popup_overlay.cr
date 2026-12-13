@@ -48,7 +48,9 @@ module Gori::Tui
     # the card at 126 rather than sprawling across a 200-column monitor.
     MAX_W = 126
     MIN_W =  44
-    MIN_H =   8
+    # 40 terminal columns minus the shell padding and the card margins.
+    SHORTCUT_MIN_W = 32
+    MIN_H          =  8
 
     # The card's interior rows above the list: the filter bar (+1) and its divider (+2).
     # Mirrors FilterPickerOverlay::LIST_OFFSET, which lays out the same two bands.
@@ -60,9 +62,10 @@ module Gori::Tui
       @searching
     end
 
-    def self.shortcuts(registry : Verb::Registry, tab : Symbol) : self
-      rows = HelpView.shortcut_rows(registry)
-      new("SHORTCUTS", rows, HelpView::KEY_W, landing_scroll(rows, tab))
+    def self.shortcuts(view : HelpView, tab : Symbol) : self
+      lines = view.popup_lines
+      start = lines.landing(landing_scroll(view.rows, tab))
+      new("SHORTCUTS", view.rows, HelpView::KEY_W, start, lines)
     end
 
     # The QL reference. `title`/`rows` are supplied by the caller rather than derived here so
@@ -89,7 +92,21 @@ module Gori::Tui
       rows.index(head) { |r| r.kind == :item && r.a == label } || head
     end
 
-    def initialize(@title : String, @all : Array(HelpView::Row), @key_w : Int32, @scroll : Int32)
+    @search_lines = HelpView::ShortcutLines.new
+
+    # Preserve the unfiltered layout so Esc can restore the original row
+    # even if the terminal changed width during a search.
+    private def active_lines : HelpView::ShortcutLines
+      @rows.same?(@all) ? @shortcut_lines : @search_lines
+    end
+
+    private def display_size : Int32
+      lines = active_lines.lines
+      @key_w == HelpView::KEY_W && !lines.empty? ? lines.size : @rows.size
+    end
+
+    def initialize(@title : String, @all : Array(HelpView::Row), @key_w : Int32, @scroll : Int32,
+                   @shortcut_lines : HelpView::ShortcutLines = HelpView::ShortcutLines.new)
       @rows = @all
       @query = ""
       @qcx = 0
@@ -160,7 +177,7 @@ module Gori::Tui
       when key.page_up?   then move(-page_step)
       when key.page_down? then move(page_step)
       when key.home?      then @scroll = 0
-      when key.end?       then @scroll = @rows.size
+      when key.end?       then @scroll = display_size
       when key.enter?     then nil # read-only: nothing to commit in either mode
       else                     return false
       end
@@ -299,14 +316,14 @@ module Gori::Tui
       return :cancel if box.nil? || !box.contains?(mx, my)
       # scroll_gauge_top, not scroll_gauge_row: this card's scroll is a real offset the
       # operator owns, not a window derived from a selection that a re-render would restore.
-      if top = Frame.scroll_gauge_top(list_rect(box), @rows.size, mx, my)
+      if top = Frame.scroll_gauge_top(list_rect(box), display_size, mx, my)
         @scroll = top
       end
       :stay
     end
 
     def overlay_box(area : Rect) : Rect?
-      area.card?(MAX_W, area.h - 2, MIN_W, MIN_H)
+      area.card?(MAX_W, area.h - 2, @key_w == HelpView::KEY_W ? SHORTCUT_MIN_W : MIN_W, MIN_H)
     end
 
     def render(screen : Screen, area : Rect) : Nil
@@ -331,17 +348,21 @@ module Gori::Tui
       list = list_rect(box)
       return if list.h <= 0
       @page = list.h # what ⇞/⇟ steps by — only knowable here (see page_step)
-      @scroll = Viewport.clamp_scroll(@scroll, list.h, @rows.size)
-      if @rows.empty?
+      lines = @rows
+      if @key_w == HelpView::KEY_W
+        lines, @scroll = active_lines.layout(@rows, list.w, @scroll)
+      end
+      @scroll = Viewport.clamp_scroll(@scroll, list.h, lines.size)
+      if lines.empty?
         screen.text(box.x + 3, list.y, "no rows match", Theme.muted, Theme.panel)
         return
       end
       (0...list.h).each do |i|
         li = @scroll + i
-        break if li >= @rows.size
-        HelpView.draw_row(screen, list, list.y + i, @rows[li], @key_w)
+        break if li >= lines.size
+        HelpView.draw_row(screen, list, list.y + i, lines[li], @key_w)
       end
-      Frame.scroll_gauge(screen, list, @rows.size, @scroll, true, Theme.panel) { |pos| @scroll = pos.top }
+      Frame.scroll_gauge(screen, list, lines.size, @scroll, true, Theme.panel) { |pos| @scroll = pos.top }
     end
 
     # Row count on the border, so a filter that narrows 300 rows to 4 says so without the

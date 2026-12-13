@@ -528,7 +528,7 @@ module Gori::Tui
         return @host.status("not listening with #{prov.name}")
       end
       stop_listener(listener)
-      @host.status("stopped listening with #{prov.name} — session kept, resume it with ⇧R")
+      @host.status("stopped listening with #{prov.name} — session kept, resume it with #{shortcut_label("oast.sessions")}")
     end
 
     # Stop every live listener on a project-level exit (leave project / quit). A listener
@@ -615,7 +615,7 @@ module Gori::Tui
       # session of a provider that is already listening would put two Listeners under one key,
       # and every lookup after that — stop, generate, the job note — would silently pick one.
       if listener_for(key)
-        return @host.status("already listening with #{config.name} — stop it first (^X)")
+        return @host.status("already listening with #{config.name} — stop it first (#{shortcut_label("oast.stop")})")
       end
 
       session = session_from_record(rec)
@@ -1030,7 +1030,7 @@ module Gori::Tui
     private def draw_callback_filter_label(screen : Screen, rect : Rect, meta_x : Int32?) : Nil
       query = @filter.value.strip
       return if @filter_editing || (@callbacks.empty? && query.empty?)
-      Frame.filter_label(screen, Frame.after_title(rect, nil), rect.y, RowFilter.label_limit(rect, meta_x), query)
+      Frame.filter_label(screen, Frame.after_title(rect, nil), rect.y, RowFilter.label_limit(rect, meta_x), query, key: {@host.session.registry, "oast.filter"})
     end
 
     private def render_callback_table(screen : Screen, rect : Rect, focused : Bool) : Nil

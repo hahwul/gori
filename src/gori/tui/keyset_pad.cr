@@ -305,7 +305,7 @@ module Gori::Tui
     private def run(ev : Termisu::Event::Key) : Nil
       chord = Keybind.from_event(ev)
       unless chord && (id = resolve(chord))
-        @status = chord ? "#{Hotkeys.display_label(chord)}: nothing in an editor answers it" : ""
+        @status = chord ? "#{Shortcut.chord(chord, os: Verb::OsProfile.resolve(@profile)).full}: nothing in an editor answers it" : ""
         return
       end
       dispatch(id, chord)
@@ -328,7 +328,7 @@ module Gori::Tui
         @status = @area.edits == before ? "nothing to undo" : "undone"
       else
         title = @registry[id]?.try(&.title) || id
-        @status = "#{Hotkeys.display_label(chord)}: #{title} — opens in a real pane, not here"
+        @status = "#{Shortcut.chord(chord, os: Verb::OsProfile.resolve(@profile)).full}: #{title} — opens in a real pane, not here"
       end
     end
 
@@ -466,7 +466,12 @@ module Gori::Tui
 
     # `overrides` is the pad's own snapshot, taken once at construction, so it is handed in.
     private def expand(template : String, kind : Verb::Keyset::Kind = @keyset) : String
-      Hotkeys.expand(@registry, template, @overrides, @profile, Verb::Keyset.name_of(kind))
+      # Only direct keys work inside the pad. Use its working copy,
+      # including cleared bindings and the previewed OS and keyset.
+      template.gsub(Hotkeys::VERB_TOKEN_RE) do
+        key = Hotkeys.binding_for(@registry, $1, @overrides, @profile, Verb::Keyset.name_of(kind))
+        key ? Shortcut.chord(key, os: Verb::OsProfile.resolve(@profile)).compact : "(unbound)"
+      end
     end
   end
 end

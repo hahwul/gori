@@ -1,7 +1,7 @@
 require "./screen"
 require "./theme"
 require "./brand"
-require "../hotkeys"
+require "./shortcut"
 require "../ql"
 require "./viewport"
 
@@ -12,7 +12,9 @@ module Gori::Tui
   # as the command palette) so a rebind is reflected here.
   class HelpView
     # One rendered line: a section :head, a key/desc :item, or a blank :gap.
-    record Row, kind : Symbol, a : String, b : String
+    # Help and the popup share KEY_W. Fit once per binding change so
+    # scrolling doesn't measure every non-ASCII legend on every frame.
+    record Row, kind : Symbol, a : String, b : String, shortcut : Shortcut? = nil, key_label : String? = nil
 
     # Left key column width + gap before the description. Long enough for labels like
     # "palette / settings" / "Settings: Hotkeys" so they don't run into the desc text.
@@ -147,12 +149,12 @@ module Gori::Tui
         # has no chord of its own and never did — the menu letter is the whole route, and the
         # registry spells it (the literal here once said `a` while the menu said `t`).
         Item.new("{space:repeater.tag-subtab}", "tag the active sub-tab (or every marked one)", "repeater.tag-subtab"),
-        Item.new("i / ↵", "enter INS (edit) on request/target · esc back to READ"),
+        Item.new("{editor.insert} / {editor.insert-enter}", "enter INS (edit) on request/target · esc back to READ"),
         Item.new("space", "command menu (READ mode on request/target/response)"),
         # Copy is the one READ verb that also works while TYPING: in INS a bare `y` is a
         # literal character (and typing it over a selection REPLACES it), so INS gets the
         # ctrl form. The key column resolves `y` from the verb id; `^Y` is its second chord.
-        Item.new("y · ^Y", "copy selection/line — `y` in READ, ^Y in INS too", "repeater.copy"),
+        Item.new("y · ^Y", "copy selection/line — {repeater.copy} in READ, ^Y in INS too", "repeater.copy"),
         Item.new("{repeater.select-line} · ⇧arrows", "select the current line · extend selection"),
         # The §…§ marker trio, same keys and same order as the FUZZER section below — the
         # Repeater grew `^K`/`^T` to match and Help documented neither.
@@ -166,14 +168,14 @@ module Gori::Tui
         Item.new("^L", "AUTO-LEN (CL when narrow): recompute Content-Length from the body on send", "repeater.toggle-auto-content-length"),
         Item.new("{space:repeater.toggle-grpc-reframe}", "gRPC: reframe the message on send (on by default; off sends the captured 5-byte length prefix)", "repeater.toggle-grpc-reframe"),
         Item.new("{space:repeater.toggle-grpc-fields}", "gRPC: edit the request message field by field through the loaded .proto (unary calls)", "repeater.toggle-grpc-fields"),
-        Item.new("{space:repeater.grpc-json-edit}", "gRPC: edit the whole request message as proto3 JSON in $EDITOR — a new key adds that field", "repeater.grpc-json-edit"),
+        Item.new("{space:repeater.grpc-json-edit}", "Edit the request as proto3 JSON in $EDITOR. A new key adds a field.", "repeater.grpc-json-edit"),
         Item.new("{space:repeater.grpc-add-field}", "gRPC: set or add one field from path=value, or remove one with -path (by number without a .proto)", "repeater.grpc-add-field"),
         Item.new("^V", "transport HTTP/1.1 ↔ HTTP/2 · WebSocket tab: WS → HTTP/1.1 → HTTP/2 (handshake as plain HTTP)", "repeater.toggle-http2"),
         Item.new("{space:repeater.cycle-tls-preset}", "TLS: cycle the handshake fingerprint (default → chrome / firefox / safari / curl)", "repeater.cycle-tls-preset"),
         Item.new("{space:repeater.send-group}", "send group: %%%-split requests on one connection", "repeater.send-group"),
         Item.new("↹", "cycle target → request → response"),
         Item.new("⇧D", "response: toggle diff", "repeater.toggle-diff"),
-        Item.new("{space:repeater.follow-redirect}", "response: follow a 3xx one hop, sent like ^R (another site gets no Cookie/Authorization)", "repeater.follow-redirect"),
+        Item.new("{space:repeater.follow-redirect}", "response: follow a 3xx one hop, sent like {repeater.send} (another site gets no Cookie/Authorization)", "repeater.follow-redirect"),
         Item.new("{repeater.toggle-pretty} · {repeater.toggle-unicode}", "response: pretty bodies · Unicode escapes"),
         Item.new("^X", "response: hex dump (pane-local)"),
         Item.new("⇧←/→", "response: scroll a long line sideways"),
@@ -181,7 +183,7 @@ module Gori::Tui
       {"FUZZER", [
         Item.new("⇧I", "send a flow/repeater here (History/Repeater)"),
         Item.new("^N / ^W", "new / close a sub-tab — from any pane, not just the strip"),
-        Item.new("i / ↵", "enter INS (edit) on target/template · esc back to READ"),
+        Item.new("{editor.insert} / {editor.insert-enter}", "enter INS (edit) on target/template · esc back to READ"),
         Item.new("space", "command menu (READ mode on target/template/results/detail)"),
         # NOT `y · O`. The `*.copy-all` verbs are gone — `Runner#read_copy` folds it into one
         # key: `y` copies the selection if there is one, else the whole pane. The row was
@@ -230,7 +232,7 @@ module Gori::Tui
         Item.new("^A", "cycle the signing alg (alg=none included)", "jwt.cycle-alg"),
         Item.new("^L", "clear the session", "jwt.clear"),
         Item.new("↹", "cycle INPUT → DECODED → ATTACKS (decode) / HEADER → PAYLOAD → SECRET → OUTPUT (encode)"),
-        Item.new("i / ↵", "enter INS on an editable pane · esc back to READ"),
+        Item.new("{editor.insert} / {editor.insert-enter}", "enter INS on an editable pane · esc back to READ"),
         # The tab had no copy row at all, and it is the one tab where the ctrl form is not a
         # convenience: HEADER/PAYLOAD/SECRET always capture keys, so `^Y` is their ONLY copy.
         #
@@ -273,7 +275,7 @@ module Gori::Tui
       ]},
       {"SEQUENCER", [
         Item.new("{space:history.sequence}", "Send to Sequencer, from History/Repeater/Sitemap — replay + analyze a token", "history.sequence"),
-        Item.new("Send selection to → Sequencer", "selected text becomes manual token sample(s)"),
+        Item.new("Send selection to…", "Choose Sequencer to use selected text as manual token samples"),
         Item.new("c", "configure the token location (cookie/header/regex/position/jsonpath) + goal", "sequence.configure"),
         Item.new("{sequence.run} · {sequence.stop}", "run collection · stop"),
         Item.new("↹", "cycle config → samples → analysis"),
@@ -314,7 +316,7 @@ module Gori::Tui
         # for the reason the Probe and Authorize rows carry theirs: a wipe has to be named where
         # it can be read before it is pressed. Marks make that sharper here than anywhere else,
         # since `d` acts on the marked set and this one does not.
-        Item.new("Issues", "list: {issues.mark-toggle} mark · {issues.mark-all} all · ⇧arrows range · {issues.clear} clear · notes: i/↵ edit · {issue.select-line} line · {issue.copy} copy · space cmds"),
+        Item.new("Issues", "list: {issues.mark-toggle} mark · {issues.mark-all} all · ⇧arrows range · {issues.clear} clear · notes: {editor.insert}/{editor.insert-enter} edit · {issue.select-line} line · {issue.copy} copy · space cmds"),
         # The retest (#1036) is menu-reachable but its chord is shifted, so this row is where
         # an operator learns it — the same argument the wipes above make for being named where
         # they can be read before they are pressed. Its card is also the one place that SENDS
@@ -356,25 +358,31 @@ module Gori::Tui
         # the one tab whose keys are `^R`/`⇧R`/`^X` and nothing an operator can guess opened on
         # a section that never named it.
         Item.new("Authorize", "↑/↓ request · ⇥ identity · {authorize.run} run · {authorize.run-all} all · {authorize.identities} identities · {authorize.clear} clear queue"),
-        Item.new("Notes", "i/↵ edit · {notes.select-line} line · ⇧arrows select · {notes.copy} copy · space cmds (Copy selected when highlighted)"),
+        Item.new("Notes", "{editor.insert}/{editor.insert-enter} edit · {notes.select-line} line · ⇧arrows select · {notes.copy} copy · space cmds (Copy selected when highlighted)"),
         # No pane inventory: the chip strip names all six on screen, no sibling row lists sub-panes,
         # and the parenthetical was what pushed this row past `HelpPopupOverlay::MAX_W` when the
         # sixth pane arrived — it would have broken again at the seventh. Keys only, like the rest.
         # Tokens, like the Notes row: the description pane defers both keys to the keymap
         # (`ProjectController#handle_desc_read`), and the vim keyset respells select-line.
-        Item.new("Project", "←/→ sub-tab · ↓/↵ enter · desc: i/↵ edit · {project.select-line} line · {project.copy} copy · space cmds"),
+        Item.new("Project", "←/→ sub-tab · ↓/↵ enter · desc: {editor.insert}/{editor.insert-enter} edit · {project.select-line} line · {project.copy} copy · space cmds"),
         # ACTIVITY is a Project sub-tab, so its keys hang off the row above rather than earning
         # a section — but `⇧X` there deletes the durable audit trail, which is the one key on
         # this tab that must be named somewhere the operator can read before pressing it.
         Item.new("  activity", "{activity.filter-source} source · {activity.filter-level} level · {activity.filter-actor} actor · {activity.find} filter · ↵ open · {activity.copy} copy · {activity.clear} clear the feed"),
-        Item.new("Intercept", "↵/e edit · {intercept.forward} fwd · {intercept.drop} drop · {intercept.forward-all} all · {intercept.copy} copy · {intercept.direction} catch · {intercept.filter} condition · {intercept.toggle} on/off"),
-        # The editor's `CL` chip had no legend: the Repeater's `^L` row above explains AUTO-LEN,
-        # and this is the same toggle under a different name on a different tab. `^L` is the
-        # controller's own key (`InterceptController#handle_read_key`), not a verb.
-        Item.new("  editing", "^L the CL chip — lit recomputes Content-Length · off sends it as typed"),
+      ]},
+      {"INTERCEPT", [
+        Item.new("/", "Condition", "intercept.filter"),
+        Item.new("c", "Direction", "intercept.direction"),
+        Item.new("i", "Catch on/off", "intercept.toggle"),
+        Item.new("Enter / e", "Edit held message"),
+        Item.new("f", "Forward selection", "intercept.forward"),
+        Item.new("d", "Drop selection", "intercept.drop"),
+        Item.new("⇧F", "Forward all held", "intercept.forward-all"),
+        Item.new("y", "Copy message or selection", "intercept.copy"),
+        Item.new("^L", "Editing · CL recalculates Content-Length when lit"),
       ]},
       {"DECODER", [
-        Item.new("i / ↵", "enter INS on INPUT · esc back to READ"),
+        Item.new("{editor.insert} / {editor.insert-enter}", "enter INS on INPUT · esc back to READ"),
         Item.new("INPUT READ", "⇧arrows select · {decoder.copy} copy · space cmds"),
         Item.new("INPUT INS", "⇧arrows select · ^Y copy (bare y types a `y`)"),
         Item.new("chain", "always editable — base64 > url-encode > sha256 ( > | , )"),
@@ -417,7 +425,7 @@ module Gori::Tui
         Item.new("when:", "History QL — host: path: status: header: size: dur: … · ↹ completes"),
         Item.new("↹ · ↓ past list", "CUSTOM COLOURS pane — a add · ↵/e edit · d delete (name + #hex)"),
         Item.new("custom colour", "a global name the picker offers everywhere; its hex is absolute, not theme-relative"),
-        Item.new("off the bar by default", "`0` opens it; settings:tabs gives it a slot, next to Rewriter"),
+        Item.new("Hidden by default", "Press 0 to open it. Use settings:tabs to give it a slot next to Rewriter"),
       ]},
       {"OVERLAYS", [
         Item.new("palette / settings", "↑/↓ · ↵ · esc"),
@@ -462,7 +470,7 @@ module Gori::Tui
       :authorize   => "OTHER TABS",
       :notes       => "OTHER TABS",
       :project     => "OTHER TABS",
-      :intercept   => "OTHER TABS",
+      :intercept   => "INTERCEPT",
     }
 
     # Where in OTHER TABS each tab sharing it lands: the key column of its first row there.
@@ -478,10 +486,14 @@ module Gori::Tui
       :authorize => "Authorize",
       :notes     => "Notes",
       :project   => "Project",
-      :intercept => "Intercept",
     }
 
-    @rows : Array(Row)
+    @shortcut_lines = ShortcutLines.new
+    @search_lines = ShortcutLines.new
+    # The popup shares the tab's logical rows, but has different margins.
+    # Retain just its last unfiltered layout across visits.
+    getter rows : Array(Row)
+    getter popup_lines = ShortcutLines.new
     @scroll : Int32 = 0
     @search_page : Symbol? = nil
     @search_query = ""
@@ -498,6 +510,7 @@ module Gori::Tui
     def reload(registry : Verb::Registry) : Nil
       cancel_search
       @rows = HelpView.shortcut_rows(registry)
+      @popup_lines = ShortcutLines.new
       @scroll = 0
     end
 
@@ -519,10 +532,11 @@ module Gori::Tui
             # had drifted to letters the menu no longer used), or `^P → <title>` for a
             # palette-only one (#1282, `Hotkeys.route`).
             if id = item.verb_id
-              key = Hotkeys.binding_label(registry, id, Hotkeys.route(registry, id) || item.key)
+              key = Shortcut.reference(registry, id)
+              key = item.key if key == "(unbound)" && (item.key == "^P →" || id == "settings.open")
             end
-            key = Hotkeys.expand(registry, key)
-            desc = Hotkeys.expand(registry, desc)
+            key = Shortcut.expand(registry, key)
+            desc = Shortcut.expand(registry, desc)
           else
             key = Hotkeys.expand_menu_paths(nil, key)
             desc = Hotkeys.expand_menu_paths(nil, desc)
@@ -530,10 +544,28 @@ module Gori::Tui
           # Retag both columns: a verb-id row and the `{verb.id}` tokens already resolve
           # through the keymap, but the keyless rows (^N/^W, ^G/^F, ^1-9) and the claimed
           # chords named inside descriptions are hand-written literals.
-          rows << Row.new(:item, Hotkeys.retag(key), Hotkeys.retag(desc))
+          short = Hotkeys.retag(key)
+          full = Shortcut.legend(short)
+          if registry && key != "^P →" && (id = item.verb_id) && id != "settings.open"
+            full = Shortcut.guide(registry, id).try(&.full) || full
+          end
+          rows << shortcut_row(Shortcut.new(full, short), Hotkeys.retag(desc), registry, item.verb_id)
         end
       end
       rows
+    end
+
+    # For long palette routes keep the complete key on the left and move
+    # the searchable action title to the description, just as in GLOBAL.
+    private def self.shortcut_row(keys : Shortcut, desc : String, registry, id) : Row
+      label = keys.fit(KEY_W)
+      if !label && registry && id && (verb = registry[id]?) && verb.palette_only?
+        if palette = Shortcut.guide(registry, "app.palette")
+          label = palette.full + (ConsoleGlyphs.ascii? ? " ->" : " →")
+          desc = "#{verb.title} — #{desc}"
+        end
+      end
+      Row.new(:item, keys.compact, desc, keys, label)
     end
 
     # Filter a grouped reference list while retaining the heading for every surviving item.
@@ -549,7 +581,8 @@ module Gori::Tui
         when :head
           head = row
         when :item
-          next unless "#{row.a} #{row.b}".downcase.includes?(needle)
+          next unless "#{row.a} #{row.b} #{row.shortcut.try(&.full)}".downcase.includes?(needle) ||
+                      (row.shortcut && Shortcut.legend(row.b).downcase.includes?(needle))
           if h = head
             out << h
             head = nil
@@ -668,7 +701,9 @@ module Gori::Tui
     def render(screen : Screen, rect : Rect, focused : Bool = true) : Nil
       return if rect.empty?
       list = render_search_bar(screen, rect, :shortcuts, focused)
-      rows = visible_rows(:shortcuts, @rows)
+      source = visible_rows(:shortcuts, @rows)
+      page = source.same?(@rows) ? @shortcut_lines : @search_lines
+      rows, @scroll = page.layout(source, list.w, @scroll)
       clamp_scroll(list.h, rows.size)
       if rows.empty?
         screen.text(list.x + 1, list.y, "no help rows match", Theme.muted, Theme.bg, width: {list.w - 2, 1}.max)
@@ -694,12 +729,134 @@ module Gori::Tui
       case row.kind
       when :head
         screen.text(rect.x + 1, y, row.a, Theme.accent, attr: Attribute::Bold, width: {rect.w - 2, 1}.max)
+      when :continuation
+        offset = ShortcutLines.indent(rect.w)
+        screen.text(rect.x + offset, y, row.b, Theme.muted, width: {rect.w - offset - 1, 0}.max)
+      when :legend
+        screen.text(rect.x + 2, y, row.a, Theme.focus_gold, Theme.bg, Attribute::Bold, width: {rect.w - 3, 0}.max)
       when :item
+        key_w = ShortcutLines.column(row, rect.w) if row.shortcut
         kw = {key_w, {rect.w - 3 - KEY_GAP, 1}.max}.min
-        screen.text(rect.x + 2, y, row.a, Theme.text_bright, width: kw)
+        if keys = row.shortcut
+          label = kw == key_w ? row.key_label : keys.fit(kw)
+          screen.text(rect.x + 2, y, label || "…", Theme.focus_gold, Theme.bg, Attribute::Bold, width: kw)
+        else
+          screen.text(rect.x + 2, y, row.a, Theme.text_bright, width: kw)
+        end
         dx = rect.x + 2 + key_w + KEY_GAP
         screen.text(dx, y, row.b, Theme.muted, width: {rect.right - dx - 1, 1}.max) if dx < rect.right - 1
         # :gap → blank line
+      end
+    end
+
+    # Keep search and counts on logical rows. Only drawing and scrolling
+    # see continuations. Remember the source row when a resize changes
+    # the number of lines above the viewport.
+    class ShortcutLines
+      @source : Array(Row)? = nil
+      @width = 0
+      @starts = [] of Int32
+      getter lines = [] of Row
+
+      # A new popup lands on a logical section. Before the first paint
+      # layout handles the conversion; on reuse the old offsets exist.
+      def landing(index : Int32) : Int32
+        @starts[index]? || index
+      end
+
+      def layout(rows : Array(Row), width : Int32, top : Int32) : {Array(Row), Int32}
+        same = @source.same?(rows)
+        return {@lines, top} if same && width == @width
+        anchor = same ? source_index(top) : top
+        first = @source.nil?
+        @source = rows
+        @width = width
+        @starts.clear
+        @lines.clear
+        rows.each do |row|
+          @starts << @lines.size
+          append(row, width)
+        end
+        # Initial tab landings refer to a logical row. Search changes
+        # supply their own scroll (zero or the restored visual offset).
+        top = @starts[anchor]? || @lines.size if first || same
+        {@lines, top}
+      end
+
+      private def source_index(top : Int32) : Int32
+        return @starts.size if top >= @lines.size
+        (@starts.bsearch_index { |i| i > top } || @starts.size) - 1
+      end
+
+      def self.column(row : Row, width : Int32) : Int32
+        return KEY_W if width >= 60
+        label = row.key_label || row.a
+        {width // 3, Screen.draw_width(label)}.max.clamp(1, KEY_W)
+      end
+
+      def self.indent(width : Int32) : Int32
+        width >= 60 ? 2 + KEY_W + KEY_GAP : 4
+      end
+
+      private def append(row : Row, width : Int32) : Nil
+        unless row.shortcut && width >= 12
+          @lines << row
+          return
+        end
+        room = width - ShortcutLines.column(row, width) - KEY_GAP - 3
+        remaining = width - ShortcutLines.indent(width) - 1
+        if row.key_label.nil?
+          # A group of rebound keys can outgrow the entire gutter.
+          NoteDetailOverlay.wrap_text(row.a, width - 3).each { |line| @lines << Row.new(:legend, line, "") }
+          row = Row.new(:continuation, "", row.b)
+          room = remaining
+        end
+        text = Shortcut.legend(row.b)
+        if Screen.draw_width(text) <= room
+          @lines << row.copy_with(b: text)
+        else
+          wrap(row, text, room, remaining)
+        end
+      end
+
+      # Keep the first words beside the key without splitting a shortcut.
+      # The rest can use the wider continuation on a narrow screen.
+      private def leading_words(text : String, room : Int32) : {String, String}
+        used = 0
+        bytes = 0
+        text.split(' ') do |word|
+          used += Screen.draw_width(word)
+          break if used > room
+          bytes += word.bytesize + 1
+          used += 1
+        end
+        return {"", text} if bytes == 0
+        {text.byte_slice(0, bytes - 1), text.byte_slice(bytes..)}
+      end
+
+      # Prefer action boundaries over a mid-phrase break.
+      private def wrap(row, text, room, remaining) : Nil
+        current = ""
+        text.split(" · ") do |part|
+          combined = current.empty? ? part : "#{current} · #{part}"
+          if Screen.draw_width(combined) <= room
+            current = combined
+            next
+          end
+          if !current.empty? || room < remaining
+            current, part = leading_words(part, room) if current.empty?
+            @lines << row.copy_with(b: current)
+            row = Row.new(:continuation, "", "")
+            room = remaining
+          end
+          fragments = NoteDetailOverlay.wrap_text(part, room)
+          current = fragments.pop? || ""
+          fragments.each do |line|
+            @lines << row.copy_with(b: line)
+            row = Row.new(:continuation, "", "")
+          end
+        end
+        @lines << row.copy_with(b: current)
       end
     end
 
@@ -759,8 +916,16 @@ module Gori::Tui
       end
     end
 
+    @matches : {Array(Row), String, Array(Row)}?
+
     private def visible_rows(page : Symbol, rows : Array(Row)) : Array(Row)
-      @search_page == page ? HelpView.search_rows(rows, @search_query) : rows
+      return rows unless @search_page == page && !@search_query.empty?
+      if (hit = @matches) && rows.same?(hit[0]) && @search_query == hit[1]
+        return hit[2]
+      end
+      matches = HelpView.search_rows(rows, @search_query)
+      @matches = {rows, @search_query, matches}
+      matches
     end
 
     # The full Help pane keeps the search affordance visible on both reference pages. Unlike

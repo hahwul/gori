@@ -3355,7 +3355,7 @@ module Gori::Tui
     # named every one of them.
     private def render_activity_filter(screen : Screen, card : Rect, inner : Rect) : Nil
       return render_activity_filter_bar(screen, Rect.new(inner.x, inner.y, inner.w, 1)) if @act_querying
-      Frame.filter_label(screen, card.x + 2, card.y, RowFilter.label_limit(card, @act_meta_x), @act_filter.value.strip)
+      Frame.filter_label(screen, card.x + 2, card.y, RowFilter.label_limit(card, @act_meta_x), @act_filter.value.strip, key: {@registry, "activity.find"})
     end
 
     private def render_activity_filter_bar(screen : Screen, rect : Rect) : Nil

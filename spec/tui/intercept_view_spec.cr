@@ -714,6 +714,27 @@ describe "Intercept marks (multi-select)" do
 end
 
 describe "Intercept filter bar" do
+  it "shows the current Condition chord or just the field name after unbinding" do
+    old = Gori::Settings.keymap_overrides
+    view = InterceptView.new
+    view.menu_registry = Gori::Verbs.registry
+    {40, 80, 120}.each do |w|
+      rect = Rect.new(0, 0, w, 12)
+      Gori::Settings.keymap_overrides = {"intercept.filter" => ["z"]}
+      b = MemoryBackend.new(w, 12)
+      view.render(Screen.new(b), rect)
+      b.row(0).should contain("z condition")
+      Gori::Settings.keymap_overrides = {"intercept.filter" => [] of String}
+      b = MemoryBackend.new(w, 12)
+      view.render(Screen.new(b), rect)
+      b.row(0).should contain("condition")
+      b.row(0).should_not contain("/ condition")
+      b.row(0).should_not contain("z condition")
+    end
+  ensure
+    Gori::Settings.keymap_overrides = old if old
+  end
+
   it "shows the catch-direction chip and the condition hint" do
     tmp_interceptor do |ic|
       view = InterceptView.new

@@ -1459,7 +1459,7 @@ module Gori::Tui
         # No QL query typed — whether or not a Scope lens is active. The key, not the grammar
         # (that is named once `/` opens), and not "(in-scope only)": the Scope lens is already
         # signalled by the `s` chip on the right, and the next move here is to ADD a query.
-        screen.text(rect.x + 1, rect.y, "/ filter", Theme.muted, width: left_w)
+        screen.text(rect.x + 1, rect.y, Shortcut.filter_prompt(@registry, "sitemap.query", left_w), Theme.muted, width: left_w)
       end
     end
 
@@ -1487,7 +1487,7 @@ module Gori::Tui
     end
 
     private def key_label(id : String, fallback : String) : String
-      @registry.try { |r| Hotkeys.binding_label(r, id, fallback) } || fallback
+      Shortcut.badge(@registry, id, fallback)
     end
 
     # Which filter-bar chip is under (mx, my) — :count | :scope | :fold | :static | :mark, or nil for a

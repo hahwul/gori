@@ -31,7 +31,7 @@ module Gori::Tui
       @probe = ProbeView.new
       @probe.set_registry(@host.session.registry)
       @probe.set_scope(@host.session.scope) # honour the lens + show its chip on the bar
-      @rules = ProbeRulesView.new
+      @rules = ProbeRulesView.new(@host.session.registry)
       @sub_idx = 0 # 0 = Findings · 1 = Rules
     end
 
@@ -217,8 +217,8 @@ module Gori::Tui
     # each half is read from its own verb rather than derived from the other.
     private def step_key_labels : {String, String}
       reg = @host.session.registry
-      {Hotkeys.binding_label(reg, "probe.next-item", DrillIn::NEXT_KEY),
-       Hotkeys.binding_label(reg, "probe.prev-item", DrillIn::PREV_KEY)}
+      {Shortcut.direct(reg, "probe.next-item", 2) || "",
+       Shortcut.direct(reg, "probe.prev-item", 2) || ""}
     end
 
     def handle_click(rect : Rect, mx : Int32, my : Int32) : Bool
@@ -634,7 +634,7 @@ module Gori::Tui
       # A synchronous user action → transient toast (the list updates in place too),
       # matching the rest of the app; the notification center is for async events.
       return @host.status("finding re-opened") if st.open?
-      @host.status(Hotkeys.expand(@host.session.registry, dismissed_toast))
+      @host.status(Shortcut.expand(@host.session.registry, dismissed_toast, compact: false))
     end
 
     # Say the way back, with keys that work where the toast fires. On the open-only list the

@@ -426,7 +426,7 @@ module Gori::Tui
 
     # --- start a session (called by the Runner after the config overlay confirms) ---
     def start_session(seed : MineSeed, config : Miner::Config) : Nil
-      view = MinerView.new
+      view = MinerView.new(@host.session.registry)
       # `flow_id != nil` IS the provenance test: `build_seed_from_flow` is the only
       # constructor that sets it, and its bytes come straight from `FlowRequest.build`.
       # `build_seed_from_request` (the Repeater path) leaves it nil and its bytes are
@@ -467,7 +467,7 @@ module Gori::Tui
     # single and batch arms above can each own their sentence.
     private def duplicate_at(idx : Int32) : Nil
       return unless src = view_at(idx)
-      view = MinerView.new
+      view = MinerView.new(@host.session.registry)
       view.duplicate_from(src)
       open_session(view, nil)
     end
@@ -605,7 +605,7 @@ module Gori::Tui
     def mine_run : Nil
       return unless v = current_view
       if v.running?
-        @host.status("already mining — ^X to stop")
+        @host.status("already mining — #{shortcut_label("mine.stop")} to stop")
         return
       end
       # Flush any trailing Done/Error from a just-finished run before start_run rebinds
@@ -710,7 +710,7 @@ module Gori::Tui
     end
 
     private def restore_tab(row) : MinerTab
-      view = MinerView.new
+      view = MinerView.new(@host.session.registry)
       view.restore(row)
       MinerTab.new(view, row.flow_id, row.id)
     end

@@ -245,6 +245,13 @@ describe Gori::Tui::KeysetPad do
     p.status.should contain("opens in a real pane")
   end
 
+  it "keeps a cleared chord out of the practice pad's own preview" do
+    overrides = {"editor.undo" => [] of Gori::Verb::Chord}
+    p = Gori::Tui::KeysetPad.new(Kind::Vim, REGISTRY, "windows", overrides)
+    p.reference(Kind::Vim).should contain("(unbound) undo")
+    p.reference(Kind::Helix).should contain("(unbound) undo")
+  end
+
   it "spells each keyset's reference row in real chords, with no token left over" do
     p = pad
     helix = p.reference(Kind::Helix)

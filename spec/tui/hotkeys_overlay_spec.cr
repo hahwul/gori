@@ -234,7 +234,7 @@ describe HotkeysOverlay do
     start_hotkey_search(h)
     h.type("hex dump")
     h.press(Termisu::Input::Key::Enter).should eq(:open)
-    h.rendered?("ctrl-x (via Toggle hex edit)").should be_true
+    h.rendered?("Ctrl+X (via Toggle hex edit)").should be_true
 
     h.press(Termisu::Input::Key::LowerX, 'x')
     h.press(Termisu::Input::Key::LowerR, 'r')
@@ -242,6 +242,23 @@ describe HotkeysOverlay do
     o.capturing?.should be_false
     o.to_working[0].should be_empty
     h.rendered?("this key follows Toggle hex edit").should be_true
+  ensure
+    reset_settings
+  end
+
+  it "reflects a displaced default and its restoration in the unsaved preview" do
+    Gori::Settings.keymap_overrides = {"intercept.direction" => ["/"]}
+    overlay = HotkeysOverlay.new(Gori::Verbs.registry)
+    h = OverlayHarness.new(overlay)
+    start_hotkey_search(h)
+    h.type("catch condition")
+    h.rendered?("(unbound)").should be_true
+    h.press(Termisu::Input::Key::Enter)
+    overlay.reset_all
+    frame = h.render
+    row = (0...24).map { |i| frame.row(i) }.find!(&.includes?("Catch condition"))
+    row.should contain("/")
+    row.should_not contain("(unbound)")
   ensure
     reset_settings
   end

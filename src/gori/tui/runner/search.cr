@@ -207,8 +207,9 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
           else
             "Replace #{n} occurrence#{plural} of “#{q}” with “#{r}”?"
           end
-    undo = editor_read_mode? ? Hotkeys.binding_label(@session.registry, "editor.undo", "Undo") : "^Z"
-    confirm("REPLACE ALL", "#{msg}\nOne undo step — #{undo} puts it back.",
+    undo = editor_read_mode? ? Shortcut.direct(@session.registry, "editor.undo") : "Ctrl+Z"
+    undo_note = undo ? "One undo step — #{undo} puts it back." : "One undo step."
+    confirm("REPLACE ALL", "#{msg}\n#{undo_note}",
       confirm_label: r.empty? ? "delete" : "replace", danger: true) do
       run_replace(q, r)
     end
@@ -261,8 +262,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
 
   private def refuse_hex_search(verb_id : String) : Nil
     reg = @session.registry
-    route = Hotkeys.binding_label(reg, verb_id, "")
-    route = Hotkeys.route(reg, verb_id) if route.empty?
+    route = Shortcut.label(reg, verb_id)
     status(route ? "Switch to text to search (#{route})" : "Switch to text to search")
   end
 

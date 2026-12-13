@@ -2,7 +2,7 @@ require "./screen"
 require "./theme"
 require "./frame"
 require "../verb"
-require "../hotkeys"
+require "./shortcut"
 require "./viewport"
 require "./action_context"
 
@@ -241,22 +241,19 @@ module Gori::Tui
       hint = fast_path(verb, overrides, tab: idx < @tab_count)
       title_x = box.x + 5
       hint_x = box.right - 2
-      if hint
-        hint_x -= Screen.draw_width(hint)
-        screen.text(hint_x, ry, hint, Theme.muted, bg)
+      if label = hint.try(&.fit(hint_x - title_x - 9))
+        hint_x -= Screen.draw_width(label)
+        screen.text(hint_x, ry, label, active ? Theme.focus_gold : Theme.text, bg, Attribute::Bold)
       end
       screen.text(title_x, ry, @tab_titles[verb.id]? || verb.title, title_fg, bg, width: {hint_x - title_x - 1, 0}.max)
     end
 
-    # The dim hint column: the verb's effective chord, else — for a tab row — its space-menu
-    # path (`␣ t`, or `␣ > f` for a family member), so a search result names the short route
-    # to it next time.
-    private def fast_path(verb : Verb::Definition, overrides : Hash(String, Array(Verb::Chord)), *, tab : Bool) : String?
+    # Leave room for the title before choosing the key's spelling.
+    private def fast_path(verb : Verb::Definition, overrides : Hash(String, Array(Verb::Chord)), *, tab : Bool) : Shortcut?
       if chord = Hotkeys.binding_for(@registry, verb.id, overrides)
-        return Hotkeys.display_label(chord) # `^R` / `⇧X`, as every footer and Help spell it
+        return Shortcut.chord(chord)
       end
-      return nil unless tab
-      Hotkeys.menu_path(@registry, verb.id, compact: true, strip_focus: @strip_focus)
+      Shortcut.menu(@registry, verb.id, strip_focus: @strip_focus) if tab
     end
 
     # The drawn rows: `{header, nil}` or `{"", index into @results}`. Flat — one row per

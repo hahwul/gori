@@ -128,6 +128,10 @@ module Gori::Tui
     # chips then read `␣` alone (`Hotkeys.menu_chip`).
     property menu_registry : Verb::Registry? = nil
 
+    private def send_hint : String
+      Shortcut.badge(@menu_registry, "repeater.send", "^R")
+    end
+
     # The compact menu path for `id` on a chip — `␣Pr` — spelled once for the draw and the
     # hit-test, which must agree cell for cell.
     private def menu_chip(id : String) : String

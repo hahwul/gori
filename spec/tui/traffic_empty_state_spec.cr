@@ -1,5 +1,6 @@
 require "../spec_helper"
 require "../support/memory_backend"
+require "../support/fake_context"
 
 include Gori::Tui
 
@@ -27,8 +28,8 @@ describe Gori::Tui::TrafficEmptyState do
       backend.contains?("set your client's HTTP+HTTPS proxy").should be_true
       backend.contains?("trust gori's CA — browse http://gori.proxy/").should be_true
       backend.contains?("^P → Copy CA certificate path").should be_true
-      backend.contains?("^P   → Open browser: proxied, CA trusted").should be_true
-      backend.contains?("^P   → Import: HAR, Burp, OpenAPI, cURL").should be_true
+      backend.contains?("Ctrl+P   → Open browser: proxied, CA trusted").should be_true
+      backend.contains?("Ctrl+P   → Import: HAR, Burp, OpenAPI, cURL").should be_true
       text.includes?('…').should be_false
     end
   end
@@ -115,6 +116,32 @@ describe Gori::Tui::TrafficEmptyState do
     backend.contains?("all interfaces").should be_false
   end
 
+  it "keeps Condition current after rebinding, unbinding or displacing its key at every size" do
+    previous = Gori::Settings.keymap_overrides
+    old_registry = TrafficEmptyState.registry
+    registry = Gori::Verbs.registry
+    TrafficEmptyState.registry = registry
+    route = Gori::Hotkeys.menu_path(registry, "intercept.filter", steps: true).not_nil!
+    [{40, 5}, {40, 4}, {80, 20}, {120, 20}].each do |(w, h)|
+      paint = -> {
+        backend = MemoryBackend.new(w, h)
+        TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, w, h), variant: :intercept)
+        (0...h).map { |y| backend.row(y) }.join("\n")
+      }
+      Gori::Settings.keymap_overrides = {"intercept.filter" => ["z"]}
+      paint.call.should match(/\bz[: ]+Condition/)
+      Gori::Settings.keymap_overrides = {"intercept.filter" => [] of String}
+      paint.call.should contain(route)
+      Gori::Settings.keymap_overrides = {"intercept.direction" => ["/"]}
+      paint.call.should contain(route)
+      Gori::Settings.keymap_overrides = {} of String => Array(String)
+      paint.call.should match(/\/[: ]+Condition/)
+    end
+  ensure
+    Gori::Settings.keymap_overrides = previous if previous
+    TrafficEmptyState.registry = old_registry
+  end
+
   it "renders the intercept hold-queue card" do
     backend = MemoryBackend.new(60, 12)
     rect = Rect.new(0, 0, 60, 12)
@@ -123,11 +150,12 @@ describe Gori::Tui::TrafficEmptyState do
     backend.contains?("no held messages").should be_true
     backend.contains?("INTERCEPT").should be_true
     backend.contains?("Holds each matching request here").should be_true
-    backend.contains?("catch is OFF — press to start holding").should be_true
+    backend.contains?("Catch is OFF — press to start holding").should be_true
     backend.contains?("DIR REQ").should be_true
     backend.contains?("hold requests, responses or both").should be_true
-    backend.contains?("f forward · d drop").should be_true
-    backend.contains?("condition — only hold matches").should be_true
+    backend.contains?("f forward").should be_false
+    backend.contains?("d drop").should be_false
+    backend.contains?("Condition — only hold matches").should be_true
   end
 
   # From the tab bar the queue's keys are spelled behind the key that enters it, never bare
@@ -141,15 +169,15 @@ describe Gori::Tui::TrafficEmptyState do
       backend.contains?("focus body").should be_false
       backend.contains?("DIR REQ").should be_true
       backend.contains?("c:REQ").should be_false
-      backend.contains?("↓ then f forward · d drop").should be_true
+      backend.contains?("f forward").should be_false
       # Key column, then label column: the queue keys carry their ↓ route inside the chip.
       row = ->(text : String) { (0...13).map { |y| backend.row(y) }.find!(&.includes?(text)) }
       dir = row.call("DIR REQ — hold requests, responses or both")
-      dir.should contain("▸  ↓ c   DIR REQ")
-      row.call("condition — only hold matches").should contain("▸  ↓ /   condition")
-      catch_row = row.call("catch is OFF")
-      catch_row.should contain("▸  i     catch is OFF")
-      catch_row.index("catch").should eq(dir.index("DIR REQ"))
+      dir.should contain("↓ → c")
+      row.call("Condition — only hold matches").should contain("↓ → /")
+      catch_row = row.call("Catch is OFF")
+      catch_row.should contain("▸  i ")
+      catch_row.index("Catch").should eq(dir.index("DIR REQ"))
       backend.contains?("tab bar").should be_true
       backend.contains?("…").should be_false
     end
@@ -159,14 +187,16 @@ describe Gori::Tui::TrafficEmptyState do
     backend = MemoryBackend.new(50, 5)
     TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, 50, 5),
       variant: :intercept, catch_on: true, body_focused: false)
-    backend.contains?("↓ then f forward · d drop · / condition").should be_true
+    backend.contains?("↓ → /:Condition  ↓ → c:Direction").should be_true
+    backend.contains?("f forward").should be_false
   end
 
   it "routes the intercept filter key through ↓ in the minimal unfocused card" do
     backend = MemoryBackend.new(50, 4)
     TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, 50, 4),
       variant: :intercept, catch_on: true, body_focused: false)
-    backend.contains?("i catch · ↓ then / filter").should be_true
+    backend.contains?("i:Catch off").should be_true
+    backend.contains?("↓ → /:Condition").should be_true
   end
 
   it "does not advertise a send chord on an empty Miner session" do
@@ -184,7 +214,7 @@ describe Gori::Tui::TrafficEmptyState do
     backend.contains?("no repeater open").should be_true
     backend.contains?("REPEATER").should be_true
     backend.contains?("edit").should be_true
-    backend.contains?("^R").should be_true
+    backend.contains?("Ctrl+R").should be_true
   end
 
   it "renders the fuzzer probe card" do
@@ -194,7 +224,48 @@ describe Gori::Tui::TrafficEmptyState do
     backend.contains?("no fuzz session").should be_true
     backend.contains?("FUZZER").should be_true
     backend.contains?("§").should be_true
-    backend.contains?("⇧I").should be_true
+    backend.contains?("Shift+I").should be_true
+  end
+
+  it "offers only reachable checklist routes for the focused Fuzzer pane" do
+    old = Gori::Settings.keymap_overrides
+    reg = Gori::Verbs.registry
+    ctx = FakeExecContext.new
+    ctx.current_tab = :fuzzer
+    Gori::Settings.keymap_overrides = {"fuzz.automark" => [] of String, "fuzz.mark-word" => [] of String,
+                                       "fuzz.list-paste" => [] of String, "fuzz.run" => [] of String}
+    route = Gori::Hotkeys.menu_path(reg, "fuzz.automark", steps: true).not_nil!
+    run = Gori::Hotkeys.menu_path(reg, "fuzz.run", steps: true).not_nil!
+    {:target, :template, :config, :results}.each do |pane|
+      ctx.focused_section = pane
+      here = ActionContext.capture(reg, detail: false, focus: :body, scope: Gori::Verb::Scope::Fuzzer, pane_section: pane)
+      keys = TrafficEmptyState::FuzzKeys.new(reg, Shortcut::Menu.new(here, ctx), pane)
+      keys.commands(:run).plain.should contain(run)
+      {3, 10}.each do |h|
+        b = MemoryBackend.new(120, h)
+        TrafficEmptyState.render(Screen.new(b), Rect.new(0, 0, 120, h), variant: :fuzzer_results, fuzz_step: :mark, fuzz_keys: keys)
+        b.contains?(route).should eq(pane == :template)
+        b.contains?("Mark word").should eq(pane == :template)
+        b.contains?("Focus Template").should eq(pane != :template)
+        b.contains?("Mark word:Word").should be_false
+      end
+      keys.commands(:payloads).plain.includes?("Add List payload set").should eq(pane == :template)
+    end
+  ensure
+    Gori::Settings.keymap_overrides = old if old
+  end
+
+  it "omits pane-only keys and keys consumed as text from the Fuzzer checklist" do
+    old = Gori::Settings.keymap_overrides
+    reg = Gori::Verbs.registry
+    Gori::Settings.keymap_overrides = {"fuzz.automark" => ["z"]}
+    target = TrafficEmptyState::FuzzKeys.new(reg, pane: :target)
+    target.commands(:mark).plain.should contain("z:Auto")
+    target.commands(:mark).plain.should_not contain(":Word")
+    typing = TrafficEmptyState::FuzzKeys.new(reg, pane: :target, typing: true)
+    typing.commands(:mark).plain.should_not contain("z:Auto")
+  ensure
+    Gori::Settings.keymap_overrides = old if old
   end
 
   it "renders the fuzzer results card while idle" do
@@ -205,7 +276,7 @@ describe Gori::Tui::TrafficEmptyState do
     # "FUZZ RUN", not "RESULTS": this card draws inside the pane the Fuzzer titles RESULTS, and
     # a card wearing its container's name reads as a rendering fault rather than as a hint.
     backend.contains?("FUZZ RUN").should be_true
-    backend.contains?("^R").should be_true
+    backend.contains?("Ctrl+R").should be_true
     # Without a step from the view the card does not know whether the tab has sets, so it
     # never orders "add sets, then".
     backend.contains?("Add payload sets").should be_false
@@ -229,14 +300,15 @@ describe Gori::Tui::TrafficEmptyState do
     w = TrafficEmptyState::FULL_MIN_W
     backend = MemoryBackend.new(w, 10)
     TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, w, 10), variant: :fuzzer_results, running: false, fuzz_step: TrafficEmptyState::FuzzStep::Mark)
-    backend.contains?("^K word").should be_true
-    backend.contains?("^L list").should be_true
+    backend.contains?("^K:Word").should be_true
+    backend.contains?("^L:List").should be_true
+    backend.contains?("…").should be_false
   end
 
   it "names the missing prerequisite on a pane too short for the fuzzer card" do
     backend = MemoryBackend.new(60, 3)
     TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, 60, 3), variant: :fuzzer_results, running: false, fuzz_step: TrafficEmptyState::FuzzStep::Mark)
-    backend.contains?("mark first · ^A auto · ^K word").should be_true
+    backend.contains?("Mark first  Ctrl+A:Auto  Ctrl+K:Word").should be_true
     backend.contains?("^R").should be_false
   end
 
@@ -248,7 +320,8 @@ describe Gori::Tui::TrafficEmptyState do
       Gori::Settings.keymap_overrides = {"fuzz.run" => ["alt-r"]}
       backend = MemoryBackend.new(70, 10)
       TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, 70, 10), variant: :fuzzer_results, running: false)
-      backend.contains?("Press ⌥R to start a fuzz run").should be_true
+      backend.contains?("#{Gori::Hotkeys.alt_key_name(Gori::Verb::OsProfile.active)}+R").should be_true
+      backend.contains?("Ctrl+R").should be_false
     ensure
       TrafficEmptyState.registry = prev
       Gori::Settings.keymap_overrides = previous
@@ -283,7 +356,7 @@ describe Gori::Tui::TrafficEmptyState do
     TrafficEmptyState.render(Screen.new(backend), rect, variant: :issues)
     backend.contains?("no issues yet").should be_true
     backend.contains?("ISSUES").should be_true
-    backend.contains?("⇧F").should be_true
+    backend.contains?("Shift+F").should be_true
     backend.contains?("triage").should be_true
   end
 
@@ -293,7 +366,7 @@ describe Gori::Tui::TrafficEmptyState do
     TrafficEmptyState.render(Screen.new(backend), rect, variant: :notes)
     backend.contains?("NOTES").should be_true
     backend.contains?("scratchpad").should be_true
-    backend.contains?("^N").should be_true
+    backend.contains?("Ctrl+N").should be_true
   end
 
   # An empty note opens in READ, so the first thing the card has to say is how to write. `^W`
@@ -301,7 +374,7 @@ describe Gori::Tui::TrafficEmptyState do
   it "leads the notes card with the keys that start writing" do
     backend = MemoryBackend.new(80, 12)
     TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, 80, 12), variant: :notes)
-    backend.contains?("i/↵").should be_true
+    backend.contains?("i/Enter").should be_true
     backend.contains?("start writing").should be_true
     backend.contains?("^W").should be_false
   end
@@ -328,7 +401,7 @@ describe Gori::Tui::TrafficEmptyState do
         {% for size in [{80, 12}, {34, 6}, {34, 3}] %}
           backend = MemoryBackend.new({{ size[0] }}, {{ size[1] }})
           TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, {{ size[0] }}, {{ size[1] }}), variant: {{ variant }})
-          backend.contains?("a/↵").should be_true
+          (backend.contains?("a/↵") || backend.contains?("a/Enter")).should be_true
           backend.contains?("i/↵").should be_false
         {% end %}
       {% end %}
@@ -452,13 +525,13 @@ describe Gori::Tui::TrafficEmptyState do
 
       backend = MemoryBackend.new(60, 12)
       TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, 60, 12), variant: :comparer)
-      backend.contains?("⇧A").should be_true
+      backend.contains?("Shift+A").should be_true
       backend.contains?("pick flow A").should be_true
 
       backend = MemoryBackend.new(60, 12)
       TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, 60, 12),
         variant: :probe, listen: {"127.0.0.1", 8070}, capturing: true, scan_on: true)
-      backend.contains?("⇧M:MODE").should be_true
+      backend.contains?("Shift+M:MODE").should be_true
       backend.contains?("m:MODE").should be_false
     ensure
       TrafficEmptyState.registry = nil
@@ -573,7 +646,7 @@ describe Gori::Tui::TrafficEmptyState do
   it "names Authorize's run as the step after queueing, not as a key to press now" do
     backend = MemoryBackend.new(80, 14)
     TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, 80, 14), variant: :authorize)
-    backend.contains?("then ^R replays what has not run").should be_true
+    backend.contains?("then Ctrl+R replays what has not run").should be_true
   end
 
   # These three are reached from another tab's Send flow to… card. A bare ` space ` chip named

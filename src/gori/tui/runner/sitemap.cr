@@ -208,9 +208,9 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       [] of {String, String}, nil, expand: false)
     repeater_controller.repeater_from_request(url, String.new(built.bytes), false, nil, name: "js")
     @toast = if s.flags & JsRefs::FLAG_TEMPLATED != 0
-               "a GET for a JavaScript reference — replace {expr} before ^R sends it"
+               "a GET for a JavaScript reference — replace {expr} before #{shortcut_label("repeater.send")} sends it"
              else
-               "a bare GET for a path only JavaScript names — nothing sent; ^R sends it"
+               "a bare GET for a path only JavaScript names — nothing sent; #{shortcut_label("repeater.send")} sends it"
              end
   rescue ex : Gori::Error
     @toast = "can't build a request for that reference: #{ex.message}"

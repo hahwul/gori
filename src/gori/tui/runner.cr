@@ -1765,7 +1765,7 @@ module Gori::Tui
       # A function key is no chord (`Chord::NAMED_KEYS` has none) and every pane dropped it
       # silently, editors included. Asked ahead of the panes, after the modals, which keep theirs.
       if ev.key.function_key?
-        status(Hotkeys.expand(@session.registry, Runner.function_key_hint(ev.key.to_s)))
+        key_feedback(Runner.function_key_hint(ev.key.to_s, @session.registry))
         return
       end
       # The second press of vim's `dd` / `yy` (see `editor_delete_line`). Ahead of the digit
@@ -2034,11 +2034,11 @@ module Gori::Tui
       # filter, before those letters land. Help is not asked: its `/` search is the page's own
       # key handler, not a filter verb this line could see.
       if @focus == :menu && !@menu_more && chord == Keybind::FILTER_CHORD && @active_tab != :help
-        status(Hotkeys.expand(@session.registry, Runner.no_filter_hint(Runner.filing_origin_label(@active_tab))))
+        key_feedback(Runner.no_filter_hint(Runner.filing_origin_label(@active_tab), @session.registry))
         return
       end
-      if hint = Runner.unbound_key_hint(chord, read_mode: editor_read_mode?)
-        status(Hotkeys.expand(@session.registry, hint))
+      if hint = Runner.unbound_key_hint(chord, @session.registry, read_mode: editor_read_mode?)
+        key_feedback(hint)
         return
       end
 
@@ -2065,7 +2065,7 @@ module Gori::Tui
         # The tab claims this key but cannot run it now: say so, rather than leave a key the
         # footer labels "compare" looking dead — the Global verb on it is not the fallback.
         return false unless held = @keymap.held_from_global(chord, current_scope, @session.registry, self)
-        status(Hotkeys.expand(@session.registry,
+        status(Shortcut.expand(@session.registry,
           Runner.held_key_toast(@session.registry[held].title, chord, editor_read_mode?)))
         return true
       end
@@ -2133,7 +2133,9 @@ module Gori::Tui
 
     private def tag_read_mode_toast(before : String?) : Nil
       return unless (toast = @toast) && toast != before
-      tagged = Hotkeys.expand(@session.registry, Runner.read_mode_note(toast))
+      # Expand only our suffix. The preceding message may contain a
+      # filename or pasted text that happens to look like a verb token.
+      tagged = toast + Shortcut.expand(@session.registry, Runner.read_mode_note(""))
       kinded = @toast_kinded
       @toast_kinded = {tagged, kinded[1]} if kinded && kinded[0] == toast
       @toast = tagged
@@ -3279,26 +3281,31 @@ module Gori::Tui
 
     # The line for a printable the operator typed that nothing in the current scope (or
     # Global) binds. Only for a BARE character: a modified chord is deliberate, and the named
-    # keys are navigation that some scopes legitimately leave unbound. `{help.hotkeys}` resolves
-    # through `Hotkeys.expand` at the call site so a rebound `?` is what the line names.
-    # `read_mode`: the focused pane is a text editor in READ, so the operator was most likely
-    # typing — the way to type is the answer, not "nothing bound".
-    def self.unbound_key_hint(chord : Verb::Chord, read_mode : Bool = false) : String?
+    # keys are navigation that some scopes legitimately leave unbound.
+    def self.unbound_key_hint(chord : Verb::Chord, registry : Verb::Registry, read_mode : Bool = false) : HintRow?
       return nil if chord.ctrl || chord.alt || chord.key.size != 1
-      key = "‹#{Hotkeys.display_label(chord)}›"
-      return "#{key} — READ mode: #{EditorPane::INSERT_KEYS} to type · space menu" if read_mode
-      "#{key} — nothing bound here · space menu · {help.hotkeys} help"
+      row = HintRow.new(registry)
+      key = Shortcut.chord(chord).full
+      row.feedback("‹#{key}› — #{read_mode ? "READ mode" : "nothing bound here"}")
+      row.edit("Type") if read_mode
+      row.add("Space", "Menu")
+      row.verb("help.hotkeys", "Help") unless read_mode
+      row
     end
 
-    # Any F-key: gori binds none (F1 is not Help, by decision), and silence read as a dead key.
-    def self.function_key_hint(key : String) : String
-      "‹#{key}› — gori binds no function keys · {help.hotkeys} help · {app.palette} palette"
+    def self.function_key_hint(key : String, registry : Verb::Registry) : HintRow
+      row = HintRow.new(registry)
+      row.feedback("‹#{key}› — gori binds no function keys")
+      row.verb("help.hotkeys", "Help")
+      row.verb("app.palette", "Palette")
+      row
     end
 
-    # The tab-bar `/` on a tab whose pane below has no filter. `here`: a sibling sub-tab may
-    # have one (Project's ACTIVITY does), so the line speaks for the sub-tab on screen.
-    def self.no_filter_hint(tab : String) : String
-      "‹/› — #{tab} has no filter here · {app.palette} searches actions"
+    def self.no_filter_hint(tab : String, registry : Verb::Registry) : HintRow
+      row = HintRow.new(registry)
+      row.feedback("‹/› — #{tab} has no filter here")
+      row.verb("app.palette", "Search actions")
+      row
     end
 
     # …and the same line for a key that IS bound — one level down. On the tab bar `/` answered
@@ -3741,12 +3748,29 @@ module Gori::Tui
     end
 
     # Painting and hit testing must agree about the width that the chips yield.
+    # Only key-dispatch notices opt into rich rendering. Keep the plain
+    # message for other consumers. A later identical string is still prose.
+    @key_feedback : {String, HintRow}?
+
+    private def shortcut_label(id : String) : String
+      Shortcut.label(@session.registry, id) || "(unbound)"
+    end
+
+    private def key_feedback(row : HintRow) : Nil
+      message = row.plain
+      status(message)
+      @key_feedback = {message, row}
+    end
+
     private def status_hints : Chrome::StatusContent
       if message = status_line
         if @focus == :body && @overlay.none? && !@space_menu_open
           if choices = @tabs[@active_tab]?.try(&.feedback_hints(message))
             return choices
           end
+        end
+        if (feedback = @key_feedback) && feedback[0].same?(message)
+          return feedback[1]
         end
         return Chrome::Notice.new(message)
       end
@@ -4584,11 +4608,10 @@ module Gori::Tui
     #
     # `@active_tab` is what makes this worth having over `tab.help`: the card opens on the
     # section for the tab the operator is standing in, so the question they arrived with is
-    # already on screen. The registry goes through so the key column follows a rebind — the
-    # popup renders HelpView's own rows, not a copy of SECTIONS.
+    # already on screen. Help and its popup share a single snapshot of the keymap.
     def open_help_shortcuts : Nil
       return if @active_tab == :help # the same rows are the page already on screen
-      ov = HelpPopupOverlay.shortcuts(@session.registry, @active_tab)
+      ov = help_controller.shortcuts_popup(@active_tab)
       # Same ordering rule as open_passthrough: drop this modal BEFORE raising the palette,
       # and via leave_overlay so no pop-back lands on top of it.
       ov.on_palette = -> { jump_to_palette }
@@ -5206,7 +5229,7 @@ module Gori::Tui
       reqs.each { |req| repeater_controller.repeater_from_request(req.origin, req.text, req.http2?, nil) }
       notes = (parsed.notes + reqs.flat_map(&.notes)).uniq
       opened = reqs.size == 1 ? "#{reqs.first.method} #{reqs.first.url}" : "#{reqs.size} sub-tabs"
-      status("repeater: opened #{opened} from curl#{Runner.curl_notes_tail(notes)} · ^R send", :done)
+      status("repeater: opened #{opened} from curl#{Runner.curl_notes_tail(notes)} · #{shortcut_label("repeater.send")} send", :done)
       true
     end
 
@@ -6272,7 +6295,7 @@ module Gori::Tui
       # A running sweep reads its own `Config` copy (`Fuzz::PlanOptions#snapshot`), so an edit
       # here can no longer change it. The block stays because the card would show knobs the run
       # in flight is not using, and only Mode, sets, target and template carry the `next run` badge.
-      return status("fuzz running — ^X to stop before editing Advanced", :busy) if v.running?
+      return status("fuzz running — #{shortcut_label("fuzz.stop")} to stop before editing Advanced", :busy) if v.running?
       ov = FuzzAdvancedOverlay.new(v.advanced_snapshot)
       ov.on_commit = -> {
         fuzzer_controller.apply_fuzz_advanced(v, ov.snapshot)
@@ -7019,7 +7042,7 @@ module Gori::Tui
 
     # Nil is the engine saying the pane already put its own reason up (`ReadEdit.leave`).
     private def read_edit_status(message : String?) : Nil
-      status(Hotkeys.expand(@session.registry, message)) if message
+      status(Shortcut.expand(@session.registry, message, compact: false)) if message
     end
 
     # The two bottom prompts, reached through the keymap instead of through the hardcoded

@@ -555,9 +555,8 @@ module Gori::Tui
     private def alg_note(s : JwtSession) : String?
       written = header_alg_raw(s.header.text)
       return nil if written && alg_string(written) == s.alg
-      cycle = Hotkeys.binding_label(@host.session.registry, "jwt.cycle-alg", "^A")
       shown = written ? "alg #{written}" : "no alg"
-      "// WARNING: HEADER has #{shown}, signed as #{s.alg} (#{cycle} alg)"
+      "// WARNING: HEADER has #{shown}, signed as #{s.alg}"
     end
   end
 end

@@ -175,7 +175,10 @@ module Gori::Tui
       "#{START_FROM} (#{@start_route})"
     end
 
+    @registry : Verb::Registry?
+
     def set_registry(registry : Verb::Registry) : Nil
+      @registry = registry
       @start_route = DiscoverView.start_route(registry)
     end
 
@@ -611,7 +614,7 @@ module Gori::Tui
       n = r ? r.findings.size : 0
       vis = r ? visible(r) : [] of Int32
       Frame.card(screen, rect, "FINDINGS", border: Frame.pane_border(focused), bg: Theme.bg)
-      @filter.render_label(screen, Frame.after_title(rect, "FINDINGS"), rect.y, RowFilter.label_limit(rect), n)
+      @filter.render_label(screen, Frame.after_title(rect, "FINDINGS"), rect.y, RowFilter.label_limit(rect), n, key: {@registry, "discover.filter"})
       Frame.border_meta(screen, rect, "FINDINGS", @filter.active? ? "#{vis.size}/#{n}" : n.to_s)
       bar, inner = findings_bands(rect)
       # A card under 3 rows has no interior — `inset` floors the height at 0 but keeps
@@ -658,7 +661,7 @@ module Gori::Tui
       elsif r.stats
         "no endpoints found"
       else
-        "no run yet — ^R to run"
+        "no run yet — #{Shortcut.badge(@registry, "discover.run", "^R")} to run"
       end
     end
 

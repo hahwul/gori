@@ -57,15 +57,15 @@ describe "Gori::Tui::Tutorial mock menus" do
     rows = Tour.palette_tab_rows(registry)
     rows.size.should eq(Tour::PALETTE_TAB_VERBS.size)
     Tour::PALETTE_TAB_VERBS.zip(rows).each do |(id, row)|
-      want = Gori::Hotkeys.binding_for(registry, id).try(&.label) ||
-             Gori::Hotkeys.menu_path(registry, id, compact: true)
+      want = Gori::Hotkeys.binding_for(registry, id).try { |c| Gori::Tui::Shortcut.chord(c).full } ||
+             Gori::Hotkeys.menu_path(registry, id, steps: true)
       row.hint.should eq(want)
       row.this_tab.should be_true
     end
     # The lesson leans on one row with no key, whose hint is therefore a menu path.
     first = Tour::PALETTE_TAB_VERBS.first
     Gori::Hotkeys.binding_for(registry, first).should be_nil
-    rows.first.hint.should eq(Gori::Hotkeys.menu_path(registry, first, compact: true))
+    rows.first.hint.should eq(Gori::Hotkeys.menu_path(registry, first, steps: true))
   end
 end
 

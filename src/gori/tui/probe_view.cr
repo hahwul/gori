@@ -1201,12 +1201,8 @@ module Gori::Tui
         label = @query.blank? ? "(in-scope only)" : ": #{@query}"
         screen.text(rect.x + 1, y, label, Theme.text, width: left_w)
       else
-        screen.text(rect.x + 1, y, "/ filter", Theme.muted, width: left_w)
+        screen.text(rect.x + 1, y, Shortcut.filter_prompt(@registry, "probe.filter", left_w), Theme.muted, width: left_w)
       end
-    end
-
-    private def key_label(id : String, fallback : String) : String
-      @registry.try { |r| Hotkeys.binding_label(r, id, fallback) } || fallback
     end
 
     private def render_detail(screen : Screen, rect : Rect, focused : Bool,

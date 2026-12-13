@@ -152,7 +152,7 @@ module Gori::Tui
       # is fed by the owner each frame (nil = caret not in a marker → no tooltip).
       @chain_peek = nil.as(ChainPeek?)
       @chain_peek_text = nil.as(String?)
-      @chain_peek_hint = ChainPeek::DEFAULT_HINT
+      @chain_peek_hint = nil.as(HintRow?)
       # Characters the LAST `insert` replaced (0 when it replaced nothing). Read by the owner
       # right after the call, exactly the way owners already check `edits` around `backspace`
       # — this widget has no route to the shell and must not grow one, so it reports the fact
@@ -2585,9 +2585,8 @@ module Gori::Tui
       @chain_peek_text = chain
     end
 
-    # The right-aligned affordance on the chain tooltip's row. Per-surface: see
-    # `ChainPeek::DEFAULT_HINT`.
-    def chain_peek_hint=(hint : String) : Nil
+    # The right-aligned commands on the chain tooltip's row.
+    def chain_peek_hint=(hint : HintRow) : Nil
       @chain_peek_hint = hint
     end
 

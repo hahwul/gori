@@ -30,7 +30,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     return "authorize: already queued" if added == 0 && skipped > 0
     return "those flows are no longer available" if added == 0
     base = "authorize: loaded #{Gori.plural(added, "request")}"
-    msg = skipped > 0 ? "#{base}, #{skipped} already queued" : "#{base} — ^R to run"
+    msg = skipped > 0 ? "#{base}, #{skipped} already queued" : "#{base} — #{shortcut_label("authorize.run")} to run"
     hidden > 0 ? "#{msg}#{RowFilter.hidden_suffix("/", hidden, added)}" : msg
   end
 
@@ -116,7 +116,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     if authorize_controller.identities_editable?
       open_authorize_identities
     else
-      @toast = "a run is in flight — ^X to stop it first"
+      @toast = "a run is in flight — #{shortcut_label("authorize.stop")} to stop it first"
     end
   end
 end
