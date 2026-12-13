@@ -158,6 +158,49 @@ describe "MCP note contracts" do
 end
 
 describe "MCP note revisions" do
+  it "checks selection, next ID and deletions even after repeated reads" do
+    with_store do |store|
+      reader = tools_for(store, allow_actions: false)
+      notes = [{id: 1, text: "one"}, {id: 2, text: "two"}]
+      doc = {cur: 0, notes: notes, next_id: 3}
+      store.set_setting("notes.docs", doc.to_json)
+      original = mcp_ok_json(reader, "list_notes", "{}")["revision"]
+      entries = reader.@note_snapshot.not_nil!.doc.notes
+      current = {id: "current", if_revision: original}
+      mcp_ok_json(reader, "get_note", current.to_json)["text"].should eq("one")
+
+      reader.@note_snapshot.not_nil!.doc.notes.same?(entries).should be_true
+      selected = doc.merge({cur: 1})
+      store.set_setting("notes.docs", selected.to_json)
+      reader.call("get_note", JSON.parse(current.to_json)).error_code.should eq("REVISION_CONFLICT")
+      second = mcp_ok_json(reader, "get_note", %({"id":"current"}))
+      second["text"].should eq("two")
+
+      store.set_setting("notes.docs", selected.merge({next_id: 4}).to_json)
+      guard = JSON.parse({if_revision: second["revision"]}.to_json)
+      reader.call("list_notes", guard).error_code.should eq("REVISION_CONFLICT")
+      seed_note_texts(store, ["one"])
+      reader.call("get_note", JSON.parse(%({"id":2}))).error_code.should eq("NOT_FOUND")
+    end
+  end
+
+  it "rechecks legacy text when an unchanged invalid documents row falls back to it" do
+    with_store do |store|
+      reader = tools_for(store, allow_actions: false)
+      seed_note_texts(store, ["modern"])
+      mcp_ok_json(reader, "get_note", %({"id":1}))["text"].should eq("modern")
+      store.set_setting("notes.docs", "[]")
+      store.set_setting("notes", "old")
+      old = mcp_ok_json(reader, "get_note", %({"id":1}))
+      old["text"].should eq("old")
+      reader.@note_snapshot.should be_nil
+      store.set_setting("notes", "new")
+      guard = JSON.parse({id: 1, if_revision: old["revision"]}.to_json)
+      reader.call("get_note", guard).error_code.should eq("REVISION_CONFLICT")
+      mcp_ok_json(reader, "get_note", %({"id":1}))["text"].should eq("new")
+    end
+  end
+
   it "rejects stale writes and appends to the latest body without overwriting a peer" do
     with_store do |store|
       seed_note_texts(store, ["first\n", "other"])
