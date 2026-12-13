@@ -49,8 +49,11 @@ module Gori::Tui
       "STUB RESPONSE"
     end
 
-    def hint : String
-      "status line · headers · blank line · body — esc saves & closes"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      row.note("Status line · headers · blank line · body")
+      row.escape("Save")
+      row
     end
 
     # Nothing to cancel INTO (the rule form is still underneath), so a click outside the card

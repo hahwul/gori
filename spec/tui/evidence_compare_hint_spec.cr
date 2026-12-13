@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/fake_host"
 require "file_utils"
@@ -49,11 +50,11 @@ describe "the Evidence tab's compare hint" do
       ctl = EvidenceController.new(FakeHost.new(session))
       ctl.view.reload(session.store)
 
-      ctl.body_hint(:body).should_not contain("A=#")
+      ctl.footer_text.should_not contain("A=#")
       anchor = ctl.view.selected_id.not_nil!
       ctl.view.compare_step.should be_nil # the first `c` pins A
-      hint = ctl.body_hint(:body)
-      hint.should contain("A=##{anchor} · move to B · c compare (older→newer) · esc cancel")
+      hint = ctl.footer_text
+      hint.should contain("A=##{anchor}  ↑↓:Move to B  c:Compare (older→newer)  Esc:Cancel")
     end
   end
 end

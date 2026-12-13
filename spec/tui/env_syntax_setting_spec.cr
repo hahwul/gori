@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -78,7 +79,7 @@ describe Gori::Tui::EnvOverlay do
       Gori::Settings.env_vars = [{"HOST", "api.test"}]
       env_card do |h, ov, toasts|
         h.assert_chrome(Gori::Tui::OverlayKind::Env, "ENVIRONMENT")
-        ov.hint.should_not contain("syntax")
+        ov.footer_text.should_not contain("syntax")
         # The meta is the only line on this card that says which grammar the editors two tabs
         # over are reading these rows under (`HOST → api.test` reads identically either way).
         h.rendered?("global · $KEY · 1 var").should be_true

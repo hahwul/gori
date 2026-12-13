@@ -171,6 +171,18 @@ describe Gori::Verb do
   end
 
   describe Registry do
+    it "invalidates cached menu sections when a late row or family makes one visible" do
+      reg = Registry.new
+      scope = Gori::Verb::Scope::Notes
+      reg.has_section?(scope, :subtab).should be_false
+      reg.register(Definition.new("test.a", "A", "d", scope, section: :subtab, mnemonic: 'a') { |_| nil })
+      reg.has_section?(scope, :subtab).should be_true
+      reg.register(Definition.new("test.z", "Z", "d", scope, section: :tab, intent: :to_z) { |_| nil })
+      reg.has_section?(scope, :tab).should be_false
+      reg.register_family(Gori::Verb::Family.new(:show, "Show…", 'Z', :view, [{:to_z, 'z'}]))
+      reg.has_section?(scope, :tab).should be_true
+    end
+
     it "gates verbs by availability (P4) and hides cursor verbs from the palette" do
       reg = Gori::Verbs.registry
       ctx = FakeExecContext.new
@@ -228,6 +240,30 @@ describe Gori::Verb do
         .should eq(["demo.common", "demo.resp", "demo.strip", "demo.find"])
       reg.for_view(Gori::Verb::Scope::Repeater, :response, ctx).map(&.id).should eq(["demo.common", "demo.resp"])
       reg.for_view(Gori::Verb::Scope::Repeater, :tab, ctx).map(&.id).should eq(["demo.common", "demo.find"])
+    end
+
+    it "checks just the requested hint against live menu membership" do
+      reg = Registry.new
+      ctx = FakeExecContext.new
+      scope = Gori::Verb::Scope::Repeater
+      enabled = false
+      calls = 0
+      reg.register(Definition.new("a", "A", "", scope, section: :subtab,
+        available: ->(_c : ExecContext) { enabled }) { |_| nil })
+      reg.register(Definition.new("b", "B", "", scope,
+        available: ->(_c : ExecContext) { calls += 1; true }) { |_| nil })
+      reg.register(Definition.new("c", "C", "", scope, hidden: true) { |_| nil })
+      reg.for_view(scope, :request, ctx, true, id: "a").should be_nil
+      enabled = true
+      reg.for_view(scope, :request, ctx, true, id: "a").try(&.id).should eq("a")
+      calls.should eq(0)
+      {true, false}.each do |strip|
+        ids = reg.for_view(scope, :request, ctx, strip).map(&.id)
+        %w[a b c missing].each do |id|
+          reg.for_view(scope, :request, ctx, strip, id: id).try(&.id).should eq(ids.find { |candidate| candidate == id })
+        end
+      end
+      reg.for_view(Gori::Verb::Scope::Body, :subtab, ctx, id: "a").should be_nil
     end
 
     it "for_scope is STRICTLY scope-local — no Global fallback" do

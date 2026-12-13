@@ -98,8 +98,8 @@ module Gori::Tui
       @fields.values.to_a
     end
 
-    def hint : String
-      "↑/↓ field · #{enter_hint} · esc cancel"
+    def shortcut_hints : HintRow
+      form_hints("Cancel")
     end
 
     # ↵ on the name moves to the colour; on the colour it commits.

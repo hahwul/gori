@@ -1,4 +1,5 @@
 require "../settings"
+require "./hint_row"
 
 module Gori::Tui
   # The persistent shell: top bar, left sidebar (tabs), and bottom status line.
@@ -1107,23 +1108,38 @@ module Gori::Tui
       ""
     end
 
+    # Notices may contain arbitrary names and key-like text. Fit them as prose.
+    record Notice, text : String do
+      def width(limit : Int32) : Int32
+        Screen.draw_width_upto(text, limit)
+      end
+
+      def required_width : Int32
+        {width(12), 12}.min
+      end
+    end
+
+    alias StatusContent = String | HintRow | Notice
+
     # Bottom row: a focus-area badge (far left) + contextual key hints + optional right-hand
     # chips (background activity, then gori's own CPU/MEM readout). The badge — TABS / BODY /
     # an overlay name — is a lifted chip so the user always knows which region the keys drive.
     # (The notification unread badge lives on the top bar, next to scope; capture on/off/failing
     # rides the top bar's listen chip; upstream TLS verification is now a settings:network
     # toggle, not a status chip.)
-    def self.render_status(screen : Screen, rect : Rect, *, focus : String, hints : String,
+    def self.render_status(screen : Screen, rect : Rect, *, focus : String, hints : StatusContent,
                            activity : {String, Color}? = nil, resource : String? = nil,
                            time : String? = nil, companion : Mascot::Frame? = nil, live : Bool = false) : Nil
       screen.fill(rect, Theme.panel)
-      screen.text(rect.x, rect.y, " #{focus} ", Theme.text_bright, Theme.elevated, Attribute::Bold)
-      hint_x = status_hint_x(rect, focus)
-
       chips = status_chips(activity: activity, resource: resource, time: time, companion: companion, live: live)
-      chips = yield_chips(chips, hints, rect, hint_x)
+      badge, hint_x, chips = status_layout(rect, focus, hints, chips)
+      screen.text(rect.x, rect.y, " #{badge} ", Theme.text_bright, Theme.elevated, Attribute::Bold, width: rect.w)
       hint_w = status_hint_room(rect, hint_x, chips)
-      screen.text(hint_x, rect.y, fit_hints(hints, hint_w), Theme.muted, Theme.panel, width: hint_w)
+      if hints.is_a?(HintRow)
+        hints.draw(screen, hint_x, rect.y, hint_w)
+      else
+        screen.text(hint_x, rect.y, fit_hints(hints, hint_w), Theme.muted, Theme.panel, width: hint_w)
+      end
       # Floor the chips at the hint start so they can never overwrite the badge.
       render_chips(screen, rect, chips, min_x: hint_x)
       # The companion chip is the one chip that is not a single colour — its rim, lashes, pupils
@@ -1141,44 +1157,81 @@ module Gori::Tui
 
     # The passive readouts give their room to the key hints before any hint is dropped: a
     # beginner needs `^P palette` more than gori's own CPU figure. Meter first, then the clock;
-    # activity (a running job) and the companion (clickable) always stay.
+    # keep the activity and companion unless a required choice would disappear.
     YIELDING_CHIPS = {:resource, :time}
 
-    private def self.yield_chips(chips : Array(Chip), hints : String, rect : Rect, hint_x : Int32) : Array(Chip)
+    # Rendering and mouse hit testing must use the same badge and chip positions.
+    private def self.status_layout(rect : Rect, focus : String, hints : StatusContent, chips : Array(Chip))
+      hint_x = status_hint_x(rect, focus)
+      chips = yield_chips(chips, hints, rect, hint_x)
+      return {focus, hint_x, chips} if hints.is_a?(String)
+      required = hints.required_width
+      return {focus, hint_x, chips} if required <= status_hint_room(rect, hint_x, chips)
+
+      # Preserve the mode, then trim long dialog titles by terminal cells.
+      # Budget the badge from the same padding as the drawing path.
+      if focus.ends_with?(" · READ") || focus.ends_with?(" · INS")
+        focus = focus.rpartition(" · ")[2]
+      end
+      budget = status_hint_room(rect, status_hint_x(rect, ""), [] of Chip) - required
+      chips = compact_status_chips(chips, budget - {Screen.draw_width(focus), 6}.min)
+      focus = Screen.fit(focus, {budget - chips_width(chips), 4}.max)
+      {focus, status_hint_x(rect, focus), chips}
+    end
+
+    private def self.compact_status_chips(chips : Array(Chip), budget : Int32) : Array(Chip)
+      return chips if chips_width(chips) <= budget
+      # The first glyph is the running/paused indicator.
+      chips = chips.map do |chip|
+        chip.tag == :activity ? Chip.new(:activity, chip.label[0, 1], chip.color) : chip
+      end
+      return chips if chips_width(chips) <= budget
+      chips = chips.reject { |chip| chip.tag == :companion }
+      # With LIVE already visible, even a one-cell activity indicator
+      # plus its separator can crowd out both edit-conflict choices.
+      return chips if chips_width(chips) <= budget || !chips.any? { |chip| chip.tag == :ws_live }
+      chips.reject { |chip| chip.tag == :activity }
+    end
+
+    private def self.yield_chips(chips : Array(Chip), hints : StatusContent, rect : Rect, hint_x : Int32) : Array(Chip)
+      width = case hints
+              in String  then Screen.draw_width_upto(hints, rect.w)
+              in Notice  then hints.width(rect.w)
+              in HintRow then hints.width
+              end
       YIELDING_CHIPS.each do |tag|
-        break if Screen.display_width(hints) <= status_hint_room(rect, hint_x, chips)
+        break if width <= status_hint_room(rect, hint_x, chips)
         chips = chips.reject { |c| c.tag == tag }
       end
       chips
     end
 
     private def self.status_hint_room(rect : Rect, hint_x : Int32, chips : Array(Chip)) : Int32
-      {rect.right - hint_x - chips_width(chips) - 2, 1}.max
+      {rect.right - hint_x - chips_width(chips) - 2, 0}.max
     end
 
-    # Fit a ` · `-separated hint into `width` by dropping WHOLE segments, never cutting one
-    # mid-token. Hints read most-important-first, except the escape hatches parked at the
-    # tail: the command menu (`^P palette` / `space cmds`) and everything after it. So segments
-    # go right-to-left from just BEFORE that tail, keeping the first; only then the tail
-    # itself from the right. Losing the LAST segment (a toast has no menu anchor, so that is
-    # its only cut) ends the line with ` …`, so a cut tail still reads as cut; middle drops
-    # stay silent. A lone segment still too wide is left for Screen#text's `…`. The anchor
-    # is `P palette`, not ` palette`, so it matches `^P`/`⌥P` and never a toast's prose.
-    def self.fit_hints(hints : String, width : Int32) : String
+    # Keep the longest prefix of whole clauses, including the ellipsis.
+    # With a single long clause, truncate at a grapheme boundary.
+    def self.fit_hints(notice : Notice, width : Int32) : String
+      return "" if width <= 0
+      return notice.text if notice.width(width + 1) <= width
       sep = " · "
-      return hints if Screen.display_width(hints) <= width
-      segs = hints.split(sep)
-      last = segs.last
-      text = -> { segs.last.same?(last) ? segs.join(sep) : "#{segs.join(sep)} …" }
-      cut = segs.rindex { |seg| seg.ends_with?(" cmds") || seg.ends_with?("P palette") } || segs.size
-      while cut > 1 && Screen.display_width(text.call) > width
-        cut -= 1
-        segs.delete_at(cut)
+      start = 0
+      remaining = width - 2
+      while ending = notice.text.byte_index(sep, start)
+        part = notice.text.byte_slice(start, ending - start)
+        cost = Screen.draw_width_upto(part, remaining + 1)
+        break if cost > remaining
+        start = ending + sep.bytesize
+        remaining -= cost + 3
+        break if remaining < 0
       end
-      while segs.size > 1 && Screen.display_width(text.call) > width
-        segs.pop
-      end
-      text.call
+      return Screen.fit(notice.text, width) if start.zero?
+      "#{notice.text.byte_slice(0, start - sep.bytesize)} …"
+    end
+
+    def self.fit_hints(text : String, width : Int32) : String
+      fit_hints(Notice.new(text), width)
     end
 
     # Where the hint text starts, which is also the floor the chip run may not cross.
@@ -1193,13 +1246,12 @@ module Gori::Tui
     # drawn in cells the pointer misses. Takes `focus` because the focus badge is what
     # pushes the hint start, and the hint start is the run's floor; `hints` because an
     # overflowing hint makes the readouts yield (yield_chips), which changes the run.
-    def self.status_bar_chip_at(rect : Rect, mx : Int32, my : Int32, *, focus : String, hints : String,
+    def self.status_bar_chip_at(rect : Rect, mx : Int32, my : Int32, *, focus : String, hints : StatusContent,
                                 activity : {String, Color}? = nil, resource : String? = nil,
                                 time : String? = nil, companion : Mascot::Frame? = nil, live : Bool = false) : Symbol?
       return nil unless rect.contains?(mx, my)
-      hint_x = status_hint_x(rect, focus)
       chips = status_chips(activity: activity, resource: resource, time: time, companion: companion, live: live)
-      chips = yield_chips(chips, hints, rect, hint_x)
+      _, hint_x, chips = status_layout(rect, focus, hints, chips)
       rects = chip_layout(rect, chips, hint_x)
       chips.each_with_index do |chip, i|
         next unless chip.clickable

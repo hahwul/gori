@@ -29,6 +29,28 @@ end
 describe KeysetPlaygroundOverlay do
   before_each { Gori::Tui::Register.clear }
 
+  it "follows the trial keyset, selection, pending operator and insert mode" do
+    ov = playground(Kind::Vim)
+    footer = -> {
+      b = MemoryBackend.new(130, 1)
+      Overlay.footer(ov).as(HintRow).draw(Screen.new(b), 0, 0, 130)
+      b.row(0).strip
+    }
+    footer.call.should contain("Esc:Close")
+    ov.handle_key(key(Termisu::Input::Key::Enter))
+    footer.call.should contain("d → d:Delete line")
+    ov.handle_key(TuiContract.plain('d'))
+    footer.call.should contain("d:Delete line  Esc:Cancel")
+    footer.call.should_not contain("d → d")
+    ov.handle_key(key(Termisu::Input::Key::Escape))
+    ov.handle_key(TuiContract.plain('V'))
+    footer.call.should contain("d:Delete  y:Copy  Esc:Unmark")
+    ov.handle_key(key(Termisu::Input::Key::Escape))
+    ov.handle_key(TuiContract.plain('i'))
+    footer.call.should contain("Esc:Read")
+    footer.call.should_not contain(":Delete")
+  end
+
   it "switches the keyset tried with ↑/↓, and only tries: ↵ moves into the pad" do
     ov = playground
     ov.handle_key(key(Termisu::Input::Key::Down)).should eq(:stay)

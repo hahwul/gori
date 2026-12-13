@@ -174,6 +174,6 @@ end
 describe "OastProviderOverlay hint on an 80-column row" do
   it "keeps the key that saves" do
     ov = OastProviderOverlay.new
-    Chrome.status_row(ov.hint, ov.title).should match(/↵ \w/)
+    Chrome.status_row(Overlay.footer(ov), ov.title).should match(/(?:Enter|↵):\w/)
   end
 end

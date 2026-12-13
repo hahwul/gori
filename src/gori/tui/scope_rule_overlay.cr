@@ -71,8 +71,8 @@ module Gori::Tui
       [@pattern]
     end
 
-    def hint : String
-      "↑/↓ field · ←/→ options · type pattern · #{enter_hint} · esc cancel"
+    def shortcut_hints : HintRow
+      form_hints("Cancel", options: @sel < 2)
     end
 
     # ↵ on kind / type moves on; on the pattern and the Save row it commits.

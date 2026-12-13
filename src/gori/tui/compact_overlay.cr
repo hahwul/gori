@@ -54,6 +54,18 @@ module Gori::Tui
       OPTIONS.size + 1
     end
 
+    def shortcut_hints(area : Rect) : HintRow
+      row = HintRow.new
+      if overlay_box(area)
+        row.arrows("Select", :primary)
+        row.arrows("Keep", :primary, horizontal: true) if @selected == keep_row
+        action = on_run_row? ? "Review" : @selected == keep_row ? "Next" : "Toggle"
+        row.add("Enter/Space", action, :essential, compact: "↵")
+      end
+      row.add("Esc", "Close", :exit)
+      row
+    end
+
     def on_run_row? : Bool
       @selected == run_row
     end

@@ -23,8 +23,8 @@ module Gori::Tui
       "EDIT TAGS"
     end
 
-    def hint : String
-      "↵ add/save · tab complete · ←/→ pick · ⌫ remove · esc cancel"
+    def shortcut_hints : HintRow
+      @input.shortcut_hints("Save")
     end
 
     # Every tag on the card, a word still being typed included. Raises like
@@ -66,7 +66,6 @@ module Gori::Tui
       if why = @input.refusal
         screen.text(box.x + 2, box.bottom - 3, why, Theme.red, Theme.bg, width: iw)
       end
-      screen.text(box.x + 2, box.bottom - 2, hint, Theme.muted, Theme.bg, width: iw)
     end
   end
 end

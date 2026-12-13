@@ -35,85 +35,68 @@ module Gori::Tui
       @intercept.text_insert? || @intercept.hex_editing? || @intercept.querying? ? :editor : :body
     end
 
-    def body_hint(focus : Symbol) : String
-      reg = @host.session.registry
-      if @intercept.hex_editing?
-        # The same sentence the Repeater's `^X` footer uses, because they are the same editor
-        # and the same gestures. No `⇧arrows select` / `^Y copy` band: the byte editor has a
-        # nibble cursor and no selection, and `^Y` copies the whole payload. The forward comes
-        # second: the line has no `space cmds` anchor, so an 80-column row cuts from the right,
-        # and with forward fourth it was the key cut while the arrows stayed.
-        "HEX: 0-9a-f overtype · ^R #{editor_forward_word} · Ins/Del/⌫ bytes · ←/→/↑/↓ move · esc queue#{marks_wait_segment}"
-      elsif @intercept.text_insert?
-        # `^Y copy`: `intercept.copy` carries `^Y` on the wider `intercept_copyable?` gate
-        # precisely for this pane. Bare `y` IS bound on the queue, but it is a literal character
-        # while typing (and `text_input_active?` stands the keymap down here), so `^Y` is the
-        # only copy there is in this strip, and the strip has to say so.
-        "type · ^Y copy · ^R #{editor_forward_word} · esc read · ⇧↹ queue#{marks_wait_segment}"
-      elsif @intercept.text_read?
-        f = Hotkeys.binding_label(reg, "intercept.forward", "f")
-        keys("{editor.insert}/↵ edit · #{f}/^R #{editor_forward_word}#{marks_wait_segment} · space cmds · esc queue")
-      elsif @intercept.querying?
-        "type condition · ↹ complete · ↵ apply · esc clear"
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      return HintRow.filter(@intercept) if @intercept.querying?
+      row = HintRow.new(@host.session.registry, menu: menu)
+      if @intercept.editing?
+        editor_shortcuts(row)
+      elsif @intercept.mark_count > 0
+        row.note("#{@intercept.mark_count} marked", :context)
+        row.verb("intercept.forward", "Fwd all")
+        row.verb("intercept.drop", "Drop all")
+        row.verb("intercept.mark-toggle", "Mark", :secondary)
+        row.verb("intercept.mark-all", "Mark all", :secondary)
+        row.menu_exit("Unmark")
+      elsif @intercept.empty?
+        row.verb("intercept.toggle", "Catch on/off")
+        row.verb("intercept.direction", "Direction")
+        row.verb("intercept.filter", "Condition")
+        row.menu_exit("Tabs")
       else
-        queue_hint(reg)
+        queue_shortcuts(row)
       end
+      row
     end
 
-    # What the editor's forward key does, in its hint. Over a mark set it says the marks are
-    # NOT what goes: the queue hint names them as the batch, and the editor forwards the one
-    # message it holds (`InterceptView#target_ids`), so a bare "forward" next to a `2 marked`
-    # chip read as the batch. "this" rides the forward segment itself and the count is its own
-    # segment, placed where `Chrome.fit_hints` drops it first: at 80 columns a single long
-    # segment was dropped whole, and the line lost its forward key altogether.
+    private def queue_shortcuts(row : HintRow) : Nil
+      row.arrows("Move")
+      row.verb("intercept.forward", "Fwd")
+      row.verb("intercept.drop", "Drop")
+      row.add("Enter/e", "Edit", compact: "↵")
+      row.verb("intercept.mark-toggle", "Mark", :secondary)
+      row.add(ConsoleGlyphs.ascii? ? "Shift+Up/Down" : "Shift+↑↓", "Range", :extra, compact: "⇧↑↓")
+      row.verb("intercept.forward-all", "All", :extra)
+      row.verb("intercept.copy", "Copy", :secondary)
+      row.verb("intercept.filter", "Condition", :secondary)
+      row.verb("intercept.direction", "Catch", :extra)
+      row.menu_exit("Tabs")
+    end
+
+    private def editor_shortcuts(row : HintRow) : Nil
+      if @intercept.hex_editing?
+        row.note("HEX: 0-9a-f overtype")
+        row.command("r", editor_forward_word)
+        row.add("Ins/Del/Backspace", "Bytes", :secondary, compact: "Ins/Del/⌫")
+        row.add("Arrows", "Move", :secondary, compact: "←→↑↓")
+        row.escape("Queue")
+      elsif @intercept.text_insert?
+        row.note("Type")
+        row.command("y", "Copy")
+        row.command("r", editor_forward_word)
+        row.escape("Read")
+        row.add("Shift+Tab", "Queue", :secondary, compact: "⇧↹")
+      else
+        row.edit
+        row.command("r", editor_forward_word)
+        row.menu_exit(selection_active? ? "Unmark" : "Queue")
+      end
+      count = @intercept.mark_count
+      row.note("#{count} marked stay held", :secondary) if count > 0
+    end
+
+    # Keep the count separate so losing it cannot change the meaning of the verb.
     private def editor_forward_word : String
-      @intercept.mark_count > 0 ? "forward this" : "forward"
-    end
-
-    private def marks_wait_segment : String
-      n = @intercept.mark_count
-      n > 0 ? " · #{n} marked stay held" : ""
-    end
-
-    # The queue hint. Over a mark set it says so and names the batch keys — forward/drop then
-    # act on every mark, so a hint still reading "fwd" would understate what `f` is about to
-    # do. (`i on/off` and `↹ detail` come off the base line to make room: the i:CATCH chip
-    # already carries its own chord, and Tab is the app-wide focus ring.)
-    #
-    # Forward, drop and edit lead the base line. `Chrome.fit_hints` drops segments from the
-    # right, so the order is what an 80-column row keeps: with mark and range first it showed
-    # the batch gesture and neither key that lets a held request go.
-    private def queue_hint(reg : Verb::Registry) : String
-      f = Hotkeys.binding_label(reg, "intercept.forward", "f")
-      d = Hotkeys.binding_label(reg, "intercept.drop", "d")
-      mark = Hotkeys.binding_label(reg, "intercept.mark-toggle", "t")
-      n = @intercept.mark_count
-      if n > 0
-        all = Hotkeys.binding_label(reg, "intercept.mark-all", "⇧T")
-        return "#{n} marked · #{f} fwd all · #{d} drop all · #{mark} mark · #{all} mark all · esc clear · space cmds"
-      end
-      filt = Hotkeys.binding_label(reg, "intercept.filter", "/")
-      catch = Hotkeys.binding_label(reg, "intercept.direction", "c")
-      # Nothing held: forward, drop and edit have no row to act on. Name the three keys that
-      # set up a catch instead — the same three the empty card lists.
-      if @intercept.empty?
-        toggle = Hotkeys.binding_label(reg, "intercept.toggle", "i")
-        return InterceptController.idle_keys(toggle, catch, filt)
-      end
-      fa = Hotkeys.binding_label(reg, "intercept.forward-all", "⇧F")
-      y = Hotkeys.binding_label(reg, "intercept.copy", "y")
-      InterceptController.queue_keys(f, d, mark, fa, y, filt, catch)
-    end
-
-    # `/` is the CATCH condition — what gets held from now on — not a search of the queue, so
-    # the queue's hint says "condition" as the idle hint does: "filter" invited typing a search
-    # that silently changed the catch rule (W#5).
-    def self.queue_keys(f : String, d : String, mark : String, fa : String, y : String, filt : String, catch : String) : String
-      "↑/↓ move · #{f} fwd · #{d} drop · ↵/e edit · #{mark} mark · ⇧↑/↓ range · #{fa} all · #{y} copy · #{filt} condition · #{catch} catch · space cmds · esc tabs"
-    end
-
-    def self.idle_keys(toggle : String, direction : String, filt : String) : String
-      "#{toggle} catch on/off · #{direction} direction · #{filt} condition · space cmds · esc tabs"
+      @intercept.mark_count > 0 ? "Forward this" : "Forward"
     end
 
     def goto_symbol : Symbol? # the held-message editor is ^G/^F-searchable
@@ -869,7 +852,6 @@ module Gori::Tui
     def intercept_query : Nil
       return unless catch_control_allowed?
       @intercept.start_query(@host.session.store) # store backs `host:` Tab-completion
-      @host.status("catch condition: host: method: path: status: scheme: · ↹ complete · ↵ apply · esc clear")
     end
 
     # Cycle which leg(s) to hold: requests (the default) → responses → all → requests.

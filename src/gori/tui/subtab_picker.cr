@@ -52,8 +52,8 @@ module Gori::Tui
     end
 
     # The ↵ verb varies with the open-site ("jump" vs "link").
-    def hint : String
-      "type to filter · ↑/↓ select · ↵ #{@action} · esc cancel"
+    def shortcut_hints : HintRow
+      picker_hints(@action.capitalize, filter: true)
     end
 
     # Recompute the visible rows from the precomputed haystacks: every whitespace-

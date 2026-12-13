@@ -240,8 +240,8 @@ module Gori::Tui
       @children.find { |c| c.mcp_marked_count > 0 }.try(&.mcp_mark_kind)
     end
 
-    def body_hint(focus : Symbol) : String
-      active_child.body_hint(focus)
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      active_child.shortcut_hints(menu)
     end
 
     def goto_symbol : Symbol?

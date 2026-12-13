@@ -64,8 +64,8 @@ module Gori::Tui
       [@field]
     end
 
-    def hint : String
-      "↵ save · esc cancel · empty = record the outcome only"
+    def shortcut_hints : HintRow
+      HintRow.input("Save", "Cancel")
     end
 
     # ↵ commits whatever is typed; the open-site refuses an unparseable one and keeps the
@@ -127,7 +127,7 @@ module Gori::Tui
         break if row >= hint_row
         screen.text(box.x + 2, row, form, Theme.muted, Theme.bg, width: iw)
       end
-      screen.text(box.x + 2, hint_row, hint, Theme.muted, Theme.bg, width: iw)
+      screen.text(box.x + 2, hint_row, "Empty records the outcome only", Theme.muted, Theme.bg, width: iw)
     end
 
     private def oneline(s : String) : String

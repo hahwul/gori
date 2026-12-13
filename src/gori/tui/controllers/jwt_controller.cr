@@ -438,52 +438,34 @@ module Gori::Tui
       end
     end
 
-    def body_hint(focus : Symbol) : String
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
       s = cur
-      reg = @host.session.registry
-      ov = Hotkeys.rebindable_overrides(reg)
-      y = Hotkeys.binding_label(reg, "jwt.copy", "y", ov)
-      # The lens switch was `^E` — a letter `Hotkeys::CLAIMED_CTRL_LETTERS` reserves for the
-      # shell's open-in-$EDITOR. It worked (the shell's ^E branch has no `:jwt` arm and falls
-      # through) but could never be a registered chord, so it was unbindable AND it spent the
-      # key that would one day give this tab's INPUT pane an external editor. `^T` is the
-      # Repeater's letter for the same gesture (`repeater.toggle-decoded`: switch which
-      # representation the pane is showing), and free here. Read from the keymap, so a rebind
-      # shows up in the footer instead of the footer lying about it — and in the top card's
-      # ` ^T:→ENCODE ` chip, which resolves the same chord through the same helper.
-      lens = lens_chord(reg, ov)
+      row = HintRow.new(@host.session.registry, menu: menu)
       case s.pane
       when :input
-        if s.input_mode == InputMode::Insert
-          # The READ arm below advertises the band and `y`; INSERT kept the band and named
-          # neither it nor the key that copies it. `y` is a literal character while typing —
-          # and typing it over the band REPLACES it — so `^Y` is the copy this mode has.
-          keys("type a JWT · ⇧arrows select · ^Y copy · esc read · ↓ decoded · #{lens} encode · {jwt.clear} clear · ^N new · ↑ sub-tabs")
+        if body_takes_text?
+          row.note("Type a JWT")
+          row.command("y", "Copy")
+          row.binding("jwt.clear", "Clear", :secondary)
         else
-          keys("{editor.insert}/↵ edit · ⇧arrows select · #{y} copy · ↓ decoded · #{lens} encode · ^N new · space cmds · esc sub-tabs")
+          row.edit
+          row.verb("jwt.copy", "Copy")
         end
-      when :decoded
-        "↑/↓ scroll · #{y} copy · ↑-top input · ↓ attacks · #{lens} encode · space cmds · esc sub-tabs"
-      when :attacks
-        "↑/↓ pick · ↵/#{y} copy token · ↑-top decoded · #{lens} encode · space cmds · esc sub-tabs"
-      when :header, :payload
-        # The ENCODE lens has no READ mode at all — its three panes always capture keys — so
-        # `^Y` is the ONLY copy here, and `space cmds` was a lie the moment it was written:
-        # `edit_lens_editor`/`edit_secret` insert a literal space (`handle_body_key` only defers
-        # ctrl/alt chords). Naming a menu that types a space instead of opening cost these
-        # strips the one token that had room to say which key copies. `^P palette` is the menu
-        # that does open here, and it anchors the way out on a narrow row (`Chrome.fit_hints`).
-        keys("type JSON · ⇧arrows select · ^Y copy · ↑/↓ move+cross · {jwt.cycle-alg} alg · #{lens} decode · ^P palette · esc sub-tabs")
-      when :secret
-        # Same trade as HEADER/PAYLOAD above, minus `⇧arrows select`: SECRET is a plain String
-        # + caret index (WorkbenchSession#secret_cx), not a TextArea, so it has no band to grow.
-        # `^Y` still copies the whole field.
-        keys("type #{Jwt::Asym.alg?(s.alg) ? "PEM key path" : "secret"} · ^Y copy · {jwt.cycle-alg} alg (#{s.alg}) · ↑/↓ cross · #{lens} decode · ^P palette · esc sub-tabs")
-      when :output
-        keys("↑/↓ scroll · #{y} copy token · {jwt.cycle-alg} alg · #{lens} decode · space cmds · esc sub-tabs")
+        row.add("Shift+Arrows", "Select", :extra, compact: "⇧←→")
+        row.direction("down", "Decoded", :secondary)
+        row.binding("jwt.new", "New", :extra)
+      when :decoded, :output, :attacks
+        row.arrows(s.pane == :attacks ? "Pick" : "Scroll", :primary)
+        row.enter("Copy") if s.pane == :attacks
+        row.verb("jwt.copy", "Copy")
+        row.direction("down", "Attacks", :secondary) if s.pane == :decoded
       else
-        ""
+        row.note(s.pane == :secret ? (Jwt::Asym.alg?(s.alg) ? "PEM key path" : "Type secret") : "Type JSON")
+        row.command("y", "Copy")
+        row.arrows("Move")
       end
+      row.binding("jwt.cycle-alg", "Algorithm", :secondary) unless s.pane.in?(:input, :decoded, :attacks)
+      workbench_exit(row, s.pane.in?(:input, :decoded, :attacks) ? "Encode" : "Decode")
     end
 
     # --- recompute ---

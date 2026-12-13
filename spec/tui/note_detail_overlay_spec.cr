@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -125,11 +126,11 @@ describe Gori::Tui::NoteDetailOverlay do
       Gori::Settings.clipboard_osc52 = false
       h = OverlayHarness.new(ov)
       h.press(Termisu::Input::Key::LowerY, 'y').should eq(:open)
-      ov.hint.should contain("copied")
+      ov.footer_text.should contain("copied")
       h.commits.should eq(0)
       # The flash lasts until the next key, like the notification centre's.
       h.press(Termisu::Input::Key::Down).should eq(:open)
-      ov.hint.should_not contain("copied")
+      ov.footer_text.should_not contain("copied")
     ensure
       Gori::Settings.clipboard_osc52 = prev
     end
@@ -140,7 +141,7 @@ describe Gori::Tui::NoteDetailOverlay do
     # `Event::Key#char` is `@char || key.to_char`, so ^Y arrives carrying 'y'.
     ov.handle_key(Termisu::Event::Key.new(Termisu::Input::Key::LowerY,
       Termisu::Input::Modifier::Ctrl)).should eq(:stay)
-    ov.hint.should_not contain("copied")
+    ov.footer_text.should_not contain("copied")
   end
 
   it "shows a bare note's one line in full, wrapped, when there is no detail" do

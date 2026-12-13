@@ -51,6 +51,19 @@ module Gori::Tui
     private abstract def draw_header(screen : Screen, box : Rect) : Nil
     private abstract def draw_row(screen : Screen, box : Rect, i : Int32, py : Int32) : Nil
 
+    private def pair_hints(*, prefix : Bool = false) : HintRow
+      row = HintRow.new
+      row.arrows("Select") if entry_count > 1
+      row.add("a", "Add")
+      if entry_count > 0
+        row.add("Enter/e", "Edit", compact: "↵")
+        row.add("d", "Delete", :secondary)
+      end
+      row.add("p", "Prefix") if prefix
+      row.escape("Close")
+      row
+    end
+
     def adding? : Bool
       @adding
     end
@@ -423,9 +436,9 @@ module Gori::Tui
       "HOST OVERRIDES"
     end
 
-    def hint : String
-      return %(type "IP host" · ↵ save · esc cancel) if @adding
-      "↑/↓ select · a add · ↵/e edit · d delete · esc close"
+    def shortcut_hints : HintRow
+      return HintRow.input("Save", "Cancel", "IP host") if @adding
+      pair_hints
     end
 
     # "IP host", /etc/hosts order.

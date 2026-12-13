@@ -9,6 +9,7 @@
 - MCP `get_note` explains both valid selectors on error. Use a numeric ID or `id: "current"` to preview a note with `preview_bytes` and optional `include_title: false` (#2179, #2181, #2182)
 - MCP note schemas reject empty bodies, blank search terms and overlong revisions. Note and pagination errors identify the field to fix. Startup guidance names `decode` correctly (#2176, #2180)
 - TUI scrollbars have a solid, draggable thumb. Click the track or the cell just inside it to jump through lists, text panes and popups (#2171)
+- The TUI highlights shortcut keys across all tabs, menus and dialogs. The footer adapts to the current action, active bindings and terminal width (#2172)
 - MCP project-only guidance warns when the selection can change and when `create_project` can write under `--read-only`. Project creation identifies malformed descriptions correctly and rejects blank tag replacements so only an explicit empty list clears existing tags (#2174)
 - MCP `list_projects` errors identify which search or pagination field was invalid (#2174)
 - `gori run help notes` shows examples and explains how to retry edits. Project list help explains when note-only projects are hidden (#2173)

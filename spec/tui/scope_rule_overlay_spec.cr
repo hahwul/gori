@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 
@@ -258,13 +259,13 @@ end
 describe "Gori::Tui::ScopeRuleOverlay ↵ hint" do
   it "says next where ↵ moves on and save where it commits" do
     ov = ScopeRuleOverlay.adding
-    ov.hint.should contain("↵ next")
+    ov.footer_text.should contain("Enter:Next")
     ov.handle_key(skey(Termisu::Input::Key::Enter)).should eq(:stay) # kind → type
-    ov.hint.should contain("↵ next")
+    ov.footer_text.should contain("Enter:Next")
     ov.handle_key(skey(Termisu::Input::Key::Enter)).should eq(:stay) # type → pattern
-    ov.hint.should contain("↵ fix")                                  # nothing to save yet
+    ov.footer_text.should contain("Enter:Fix")                       # nothing to save yet
     stype(ov, "acme.test")
-    ov.hint.should contain("↵ save")
+    ov.footer_text.should contain("Enter:Save")
     ov.handle_key(skey(Termisu::Input::Key::Enter)).should eq(:commit)
   end
 end

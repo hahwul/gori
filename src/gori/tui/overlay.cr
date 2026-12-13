@@ -1,5 +1,6 @@
 require "termisu"
 require "./screen"
+require "./hint_row"
 require "./geometry"
 require "./text_field"
 require "./theme"
@@ -338,7 +339,19 @@ module Gori::Tui
     # used to be `case @overlay` entries in the Runner; they now live with the overlay so
     # the ladders don't grow per modal.
     abstract def title : String
-    abstract def hint : String
+
+    # Only the status strip paints shortcuts. Cards keep their own space
+    # for the fields, explanatory text and validation messages.
+    abstract def shortcut_hints : HintRow
+
+    def self.footer(overlay : Overlay) : HintRow
+      if overlay.is_a?(DiscardGuard) && overlay.discard_armed?
+        row = HintRow.new(warning: "Not saved")
+        row.add("Esc", "Discard", :exit)
+        return row
+      end
+      overlay.shortcut_hints
+    end
 
     # Draw the modal card within `area` (the body rect).
     abstract def render(screen : Screen, area : Rect) : Nil
@@ -618,9 +631,18 @@ module Gori::Tui
     # The hint's ↵ segment, true for the selected row: before the row that commits, ↵ moves
     # to the next field (`cycler_key`, `text_row_key`), so `↵ save` there named a key that
     # did not save. Where it commits but the form cannot save, ↵ goes to the field to fix.
-    private def enter_hint : String
-      return "↵ next" unless enter_commits?
-      blocking_row ? "↵ fix" : "↵ save"
+    private def enter_action : String
+      return "Next" unless enter_commits?
+      blocking_row ? "Fix" : "Save"
+    end
+
+    private def form_hints(exit : String, *, options : Bool = false) : HintRow
+      row = HintRow.new
+      row.arrows("Field", :primary)
+      row.arrows("Options", :context, horizontal: true) if options
+      row.enter(enter_action, :essential)
+      row.add("Esc", exit, :exit)
+      row
     end
 
     # The row whose field keeps the form from saving, nil when it can save; `save_refusal` is

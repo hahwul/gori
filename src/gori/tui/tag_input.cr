@@ -1,4 +1,5 @@
 require "../project_registry"
+require "./hint_row"
 
 module Gori
   module Tui
@@ -37,12 +38,39 @@ module Gori
         prefixed + rest.select { |(t, _)| t.downcase.includes?(q) }
       end
 
+      def visible_count : Int32
+        @visible.size
+      end
+
+      def enter_submits? : Bool
+        @buffer.strip.empty?
+      end
+
+      # Build this after rendering suggestions. Tab falls through to field
+      # navigation in the project form when no suggestion is visible.
+      def shortcut_hints(submit : String, *, form : Bool = false) : HintRow
+        row = HintRow.new
+        row.enter(enter_submits? ? submit : "Add", :essential)
+        if visible_count > 0
+          row.tab("Complete")
+          row.arrows("Pick", horizontal: true) if visible_count > 1
+        elsif form
+          row.tab("Next")
+        end
+        row.arrows("Fields", :primary) if form
+        if @buffer.empty? && !@tags.empty?
+          row.add("Backspace", "Remove", :secondary, compact: "⌫")
+        end
+        row.add("Esc", "Cancel", :exit)
+        row
+      end
+
       def handle(ev : Termisu::Event::Key) : Outcome
         @refusal = nil
         key = ev.key
         if key.enter?
-          @buffer.strip.empty? ? Outcome::Submit : commit(@buffer)
-        elsif !@visible.empty? && (key.tab? || key.left? || key.right?)
+          enter_submits? ? Outcome::Submit : commit(@buffer)
+        elsif visible_count > 0 && (key.tab? || key.left? || key.right?)
           pick(key)
         else
           edit(ev)

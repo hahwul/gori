@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/fake_host"
 require "../support/memory_backend"
@@ -175,9 +176,9 @@ describe "Gori::Tui::RewriterController preview-input selection" do
   describe "the footer names the copy this pane actually has" do
     it "advertises ⇧arrows select and ^Y, not the bare y of a READ pane" do
       with_preview_focus do |ctl|
-        hint = ctl.body_hint(:body)
-        hint.should contain("⇧arrows select")
-        hint.should contain("^Y copy")
+        hint = ctl.footer_text
+        hint.should contain("Shift+Arrows:Select")
+        hint.should contain("Ctrl+Y:Copy")
       end
     end
 

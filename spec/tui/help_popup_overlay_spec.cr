@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -270,7 +271,7 @@ describe Gori::Tui::HelpPopupOverlay do
       full = 0
       ov.on_full = -> { full += 1; nil }
       h = OverlayHarness.new(ov)
-      ov.hint.should contain("? Help tab")
+      ov.footer_text.should contain("?:Help tab")
       h.press(Termisu::Input::Key::Slash, '?')
       full.should eq(1)
       begin_search(h)
@@ -291,7 +292,7 @@ describe Gori::Tui::HelpPopupOverlay do
 
     it "offers no Help-tab key on a card that has nowhere to go" do
       ov = HelpPopupOverlay.query_reference
-      ov.hint.should_not contain("Help tab")
+      ov.footer_text.should_not contain("Help tab")
       OverlayHarness.new(ov).press(Termisu::Input::Key::Slash, '?').should eq(:open)
     end
 

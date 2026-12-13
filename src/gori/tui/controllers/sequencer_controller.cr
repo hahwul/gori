@@ -50,20 +50,35 @@ module Gori::Tui
       (0 <= idx < @sessions.size) ? @sessions[idx].view : nil
     end
 
-    def body_hint(focus : Symbol) : String
-      v = current_view
-      return Hotkeys.expand_menu_paths(@host.session.registry, "↹/esc tabs · send a request here (History {space:history.sequence}) or a selection") unless v
-      # `esc sub-tabs`: with a session the strip is shown and `handle_escape` stops there, as
-      # in the Miner and the Fuzzer. Only the empty line above has no strip to land on.
-      # RUN or STOP, whichever is live, early in the line — the Miner's rule. At 80 columns
-      # SAMPLES kept `→ analysis · ↵ detail` and lost the stop key mid-collection.
-      go = v.running? ? "{sequence.stop} stop" : "{sequence.run} run"
-      case v.focus
-      when :samples  then keys("↑/↓ select · #{go} · → analysis · ↵ detail · {sequence.configure} config · space cmds · ↹ pane · esc sub-tabs")
-      when :analysis then keys("↑/↓ scroll · ← samples · {sequence.run} run · {sequence.configure} config · ↹ pane · esc sub-tabs")
-      when :detail   then "↑/↓ scroll · esc back"
-      else                keys("{sequence.run} run · {sequence.configure} config · space cmds · ↹ pane · esc sub-tabs")
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      row = HintRow.new(@host.session.registry, menu: menu)
+      unless v = current_view
+        row.note("No session", :primary)
+        row.escape("Tabs")
+        return row
       end
+      case v.focus
+      when :detail
+        row.arrows("Scroll")
+        row.escape("Back")
+        return row
+      when :analysis
+        row.arrows("Scroll")
+        row.direction("left", "Samples")
+      when :samples
+        row.arrows("Select") if v.selected_sample
+        row.direction("right", "Analysis")
+        row.enter("Detail") if v.selected_sample
+      end
+      if v.running?
+        row.verb("sequence.stop", "Stop")
+      else
+        row.verb("sequence.run", "Run")
+      end
+      row.verb("sequence.configure", "Config", :secondary)
+      row.tab("Pane", :secondary)
+      row.menu_exit("Strip")
+      row
     end
 
     private def navigable_pane?(pane : Symbol) : Bool

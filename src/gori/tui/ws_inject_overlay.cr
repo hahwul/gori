@@ -77,8 +77,8 @@ module Gori::Tui
       [@payload]
     end
 
-    def hint : String
-      "↑/↓ field · ←/→ options · type payload · ↵ inject · esc cancel"
+    def shortcut_hints : HintRow
+      HintRow.options("Inject", options: @sel != 2)
     end
 
     def row_count : Int32

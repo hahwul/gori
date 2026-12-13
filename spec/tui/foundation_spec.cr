@@ -518,15 +518,18 @@ describe Gori::Tui::Chrome do
     backend.fg_at(res_x, 0).should eq(Theme.muted) # a passive readout, not an alert
   end
 
-  it "drops whole hint segments before the command-menu tail, never cutting a token" do
-    hints = "←/→ switch tab · ↹/↵ enter · 1-9/0 tabs · c capture · ^P palette · ? help · ^D quit"
-    Chrome.fit_hints(hints, 200).should eq(hints)
-    # Middle drops (before the `^P palette` tail) are silent: the last segment is still there.
-    Chrome.fit_hints(hints, 50).should eq("←/→ switch tab · ^P palette · ? help · ^D quit")
-    # No menu tail (an overlay hint, a toast): segments go from the right, marked ` …`.
-    Chrome.fit_hints("↑/↓ select · ↵ run · esc close", 20).should eq("↑/↓ select · ↵ run …")
-    # Too narrow even for head + tail: the tail goes from the right, the head stays.
-    Chrome.fit_hints(hints, 29).should eq("←/→ switch tab · ^P palette …")
+  it "retains command access and the exit as whole pairs before optional navigation" do
+    hints = HintRow.new
+    hints.arrows("Tabs", :secondary, horizontal: true)
+    hints.enter("Open")
+    hints.add("Ctrl+P", "Palette", :essential, compact: "^P")
+    hints.escape("Back")
+    backend = MemoryBackend.new(80, 3)
+    screen = Screen.new(backend)
+    [80, 28, 19].each_with_index { |w, i| hints.draw(screen, 0, i, w) }
+    backend.row(0).rstrip.should eq("←→:Tabs  Enter:Open  Ctrl+P:Palette  Esc:Back")
+    backend.row(1).rstrip.should eq("↵:Open  ^P:Palette  Esc:Back")
+    backend.row(2).rstrip.should eq("^P:Palette Esc:Back")
   end
 
   it "makes the CPU/MEM meter, then the clock, yield their room to overflowing hints" do

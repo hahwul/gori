@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "../support/memory_backend"
 
 include Gori::Tui
 
@@ -141,21 +142,14 @@ describe "Runner.import_done_line" do
 end
 
 # While the strip's `/` bar takes keys its letters type, so the footer must not keep
-# advertising `e rename · t mark · f find` (L#6). `Runner.new` owns a terminal, so the order of
-# the checks is pinned on the source, comments stripped (they name the tokens looked for).
+# advertising `e rename · t mark · f find` (L#6). runner_spec exercises the transition.
 describe "the sub-tab strip footer while its filter is being typed" do
-  src = File.read(File.join(__DIR__, "..", "..", "src", "gori", "tui", "runner.cr"))
-    .lines.reject(&.lstrip.starts_with?('#'))
-
-  it "answers with the filter's editing hint before any strip hint" do
-    at = src.index(&.includes?("if @focus == :subtabs")).not_nil!
-    src[at + 1].should contain("return SUBTAB_FILTER_HINT if")
-    src[at + 1].should contain("subtab_filter_editing?")
-  end
-
   it "fits the 80×24 row and names only what the bar answers" do
-    Runner::SUBTAB_FILTER_HINT.should eq("type to filter · ↹ complete · ↵ apply · esc clear")
-    Screen.display_width(Runner::SUBTAB_FILTER_HINT).should be <= 59
+    row = NavigationHints.filter
+    row.width.should be <= 59
+    backend = MemoryBackend.new(59, 1)
+    row.draw(Screen.new(backend), 0, 0, 59)
+    backend.row(0).strip.should eq("Tab:Complete  Enter:Apply  Esc:Clear")
   end
 end
 

@@ -745,9 +745,9 @@ describe "RepeaterController footer on an 80-column row" do
       v = ctl.current_view.not_nil!
       {:target => "TARGET · READ", :request => "REQUEST · READ", :response => "RESPONSE"}.each do |pane, focus|
         v.focus_pane(pane)
-        row = Chrome.status_row(ctl.body_hint(:body), focus)
-        row.should contain("^R send"), "#{pane}: #{row}"
-        row.should contain("esc sub-tabs"), "#{pane}: #{row}"
+        row = Chrome.status_row(ctl.shortcut_hints, focus)
+        row.should match(/(?:Ctrl\+R|\^R):Send/), "#{pane}: #{row}"
+        row.should contain("Esc:Strip"), "#{pane}: #{row}"
       end
     end
   end
@@ -757,7 +757,7 @@ describe "RepeaterController footer on an 80-column row" do
       ctl.repeater_from_request("https://ws.test", WS_REQ, false, nil)
       v = ctl.current_view.not_nil!
       v.focus_pane(:response)
-      Chrome.status_row(ctl.body_hint(:body), "RESPONSE").should contain("^R send")
+      Chrome.status_row(ctl.shortcut_hints, "RESPONSE").should match(/(?:Ctrl\+R|\^R):Send/)
     end
   end
 end
@@ -782,8 +782,8 @@ describe "RepeaterController gRPC FIELDS footer" do
       v = ctl.current_view.not_nil!
       v.focus_pane(:request)
       v.toggle_grpc_fields.should be_true
-      hint = ctl.body_hint(:body)
-      hint.should contain("Edit gRPC message as JSON · ")
+      hint = ctl.footer_text(menu: ctl.footer_menu)
+      hint.should contain("Edit gRPC message as JSON  ")
       hint.should_not contain("JSON JSON")
       hint.should_not contain("field add field")
     end

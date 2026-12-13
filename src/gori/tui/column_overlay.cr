@@ -161,8 +161,12 @@ module Gori::Tui
       @fields.values.to_a
     end
 
-    def hint : String
-      "↑/↓ field · ←/→ options · type label/selector · #{enter_hint} · esc back"
+    def shortcut_hints : HintRow
+      form_hints("Back", options: options_row?)
+    end
+
+    private def options_row? : Bool
+      @sel == ROW_SIDE || @sel == ROW_KIND
     end
 
     # ↵ on the width, the last text row, commits; earlier rows move on.
@@ -181,7 +185,7 @@ module Gori::Tui
       key = ev.key
       return :stay if field_nav?(ev)
 
-      if @sel == ROW_SIDE || @sel == ROW_KIND
+      if options_row?
         cycler_key(key)
       elsif @sel == ROW_SAVE
         (key.enter? || key.space?) ? :commit : :stay

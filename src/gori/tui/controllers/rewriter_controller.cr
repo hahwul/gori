@@ -492,7 +492,7 @@ module Gori::Tui
     # The extract sub-tab has no verbs of its own (`rewriter.add`'s chord is claimed in this
     # SCOPE by the rules list), so its add/on-off/delete keys are whatever `rewriter.add`,
     # `rewriter.toggle` and `rewriter.delete` are bound to — which is exactly what its strip
-    # names for them (`body_hint` spells `{rewriter.add} add`). They used to be the literal
+    # names for them (`shortcut_hints` spells `{rewriter.add} add`). They used to be the literal
     # `a`/`x`/`d`, so a rebind reached the strip and not the key under it.
     private def handle_extract_chord(ev : Termisu::Event::Key) : Bool
       if chord_of?(ev, "rewriter.add")
@@ -1294,24 +1294,61 @@ module Gori::Tui
       true
     end
 
-    def body_hint(focus : Symbol) : String
-      return @filter.hint if list_filter_editing?
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      return HintRow.input("Keep", "Clear") if list_filter_editing?
+      row = HintRow.new(@host.session.registry, menu: menu)
       case @sub
       when :extract
-        return keys("↹ section · ↑/↓ select · {rewriter.add} add · ↵/e edit · {rewriter.toggle} on/off · {rewriter.delete} delete · esc tabs")
+        row.tab("Section", :secondary)
+        row.binding("rewriter.add", "Add")
+        if selected_extract_rule
+          row.arrows("Select")
+          row.add("Enter/e", "Edit", compact: "↵")
+          row.binding("rewriter.toggle", "On/off", :secondary)
+          row.binding("rewriter.delete", "Delete", :secondary)
+        end
+        row.escape("Tabs")
       when :bindings
-        return "↹ section · ↑/↓ select · d clear · esc tabs"
+        row.tab("Section")
+        unless binding_rows.empty?
+          row.arrows("Select")
+          row.add("d", "Clear")
+        end
+        row.escape("Tabs")
+      else
+        rule_hints(row)
       end
+      row
+    end
+
+    private def rule_hints(row : HintRow) : Nil
       case @focus
       when :preview_in
-        # This pane is ALWAYS typing — there is no READ mode to fall back to — so `^Y` is not
-        # merely the INS spelling of copy here, it is the only one (`rewriter_copy`'s
-        # `:preview_in` arm says the same). The footer named neither the band nor the key.
-        "type sample HTTP · ⇧arrows select · ^Y copy · ↑ list · ↓/→ output · esc list"
+        row.note("Type sample HTTP")
+        row.add("Shift+Arrows", "Select", :secondary, compact: "⇧←→")
+        row.command("y", "Copy")
+        row.direction("up", "List", :secondary)
+        row.direction("down", "Output")
+        row.escape("List")
       when :preview_out
-        keys("↑/↓ move · ⇧arrows select · {rewriter.copy} copy · {rewriter.select-line} line · space cmds · ← input · esc input")
+        row.arrows("Move")
+        row.add("Shift+Arrows", "Select", :secondary, compact: "⇧←→")
+        row.verb("rewriter.copy", "Copy")
+        row.verb("rewriter.select-line", "Line")
+        row.menu_exit("Input")
       else
-        keys("↹ section · ↑/↓ select · {rewriter.add} add · ↵/e edit · {rewriter.toggle} on/off · {rewriter.filter} filter · {space:rewriter.scope} global/project · {rewriter.delete} delete · {rewriter.move-up}/{rewriter.move-down} reorder · esc tabs")
+        row.tab("Section", :secondary)
+        row.arrows("Select") if selected_rule
+        row.verb("rewriter.add", "Add")
+        row.verb("rewriter.filter", "Filter")
+        if selected_rule
+          row.verb("rewriter.edit", "Edit")
+          row.verb("rewriter.toggle", "On/off", :secondary)
+          row.menu_route("rewriter.scope", "Global/project", :extra)
+          row.verb("rewriter.delete", "Delete", :secondary)
+          row.alternatives("rewriter.move-up", "rewriter.move-down", "Reorder", :extra)
+        end
+        row.menu_exit("Tabs")
       end
     end
   end

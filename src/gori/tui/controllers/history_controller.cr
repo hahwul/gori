@@ -1,5 +1,6 @@
 require "../tab_controller"
 require "../history_view"
+require "../history_hints"
 require "./history_search"
 require "../clipboard"
 require "../../url"
@@ -531,83 +532,8 @@ module Gori::Tui
       @history.detail_clear_selection
     end
 
-    def body_hint(focus : Symbol) : String
-      reg = @host.session.registry
-      repeater = Hotkeys.binding_label(reg, "history.repeater", "^R")
-      issue = Hotkeys.binding_label(reg, "issue.create", "⇧F")
-      filter = Hotkeys.binding_label(reg, "history.query", "/")
-      intercept = Hotkeys.binding_label(reg, "intercept.toggle", "i")
-      if @host.overlay == :detail
-        # Each level names the key that leaves FROM HERE, and only that key. ← really does
-        # go back from the strip (it walks panes and then leaves at the first one) and really
-        # does not from the body, where the caret owns it — so the body's line says `esc`
-        # alone. Naming a key that does nothing from where you are is the defect the old
-        # ` ‹ list ` border chip had.
-        # Dropped whole, not greyed, when there is nowhere to step — see DrillIn::Host's
-        # `step_available?`. A hint that names every key a scope COULD have is how the old
-        # ` ‹ list ` chip came to point at a key that did nothing.
-        nx, pv = step_key_labels
-        step = @history.step_available? ? "#{nx}/#{pv} flow · " : ""
-        # `^R repeater` in BOTH detail lines. It fires from either level — the strip ladder
-        # declines every ctrl chord and the body ladder does too, so the keymap gets it — and
-        # it was named in neither, at 132 columns or at 240. The measured cost was two keys:
-        # the operator walked ↑/← back to the LIST to reach the one key that already worked
-        # where they were standing.
-        # `^X hex` and `p pretty` on both detail lines: the strip used to carry them as keyed
-        # chips beside the pane tabs, and now states only the reading on screen. Selection and
-        # copy are not named — they are the same keys in every text pane, and the space menu
-        # lists both (`x Select line`, `y Copy`).
-        hex = Hotkeys.binding_label(reg, "detail.toggle-hex", "^X")
-        pretty = Hotkeys.binding_label(reg, "detail.toggle-pretty", "p")
-        if @history.detail_strip_focus?
-          # `space cmds` here as on the body's line: the menu opens from the strip too, and it
-          # is what `Chrome.fit_hints` anchors the tail on. Without it an 80-column row cut
-          # this line from its end, `esc back` first, and kept `^X hex · p pretty`.
-          return "←/→ panes · ↓/↵ enter · #{step}#{hex} hex · #{pretty} pretty · #{repeater} repeater · space cmds · esc back"
-        end
-        # `^F find` right behind the arrows: it is the pane's only way to search, nothing else
-        # names it (the Editor scope has no menu rows), and the hints drop from the right. Not
-        # on a hex dump, which ^F refuses. The literal ^F, not `editor.find`'s binding: that verb
-        # is Editor-scope and unreachable over the detail, which only the Runner's hard-coded ^F
-        # guard answers — a keyset's `/` (vim) named here did nothing.
-        nav = if @history.detail_navigable?
-                "↑/↓ move · ^F find"
-              else
-                "↑/↓ scroll"
-              end
-        # `u decode` / `u wire` only while the pane has escapes to decode, as the strip's chip
-        # used to be: a key that does nothing here is not named here.
-        uni = if @history.detail_unicode_offer?
-                " · #{Hotkeys.binding_label(reg, "detail.toggle-unicode", "u")} #{@history.unicode_decoded? ? "wire" : "decode"}"
-              else
-                ""
-              end
-        return "#{nav} · #{hex} hex · #{pretty} pretty#{uni} · #{repeater} repeater · #{step}space cmds · esc strip"
-      end
-      return "type query · ↹ complete · ↵ apply · esc clear" if @history.querying?
-      # The first-run card: `↵ open` and `^R repeater` name keys with nothing to act on, and
-      # the one action there is sits on the card. Say that one.
-      if @history.awaiting_first_flow?
-        # The card's own route (`Tutorial.reach`: a chord the operator bound, else `^P → title`).
-        open = Tutorial.reach(reg, "browser.open")
-        open = "#{open} open browser" unless open.includes?('→')
-        return "#{open} · space cmds · esc tabs"
-      end
-      # #898 gave this list `d` and `⇧X` and named neither here. `⇧X` is the one that goes in:
-      # it deletes the project's whole History, and a destructive chord whose only
-      # advertisement is the space menu is precisely the arrangement 0edc3c5b called out in
-      # Probe. `d` stays unnamed — one row, and these lines are already the longest on the tab.
-      #
-      # Named in BOTH preview branches as well, not just the default one: `history.clear` is
-      # `Scope::Body` gated on `in_history`, so the preview pane being up changes nothing about
-      # what ⇧X does. A hint that names it only when the preview is off would advertise the key
-      # in one of the list's three states and hide it in the other two.
-      clear = Hotkeys.binding_label(reg, "history.clear", "⇧X")
-      if @history.preview_enabled?
-        return "↑/↓ scroll preview · ↹ list · ↵ open full · #{clear} clear · space cmds · esc tabs" if @history.preview_focus != :list
-        return "↑/↓ move · ↵ open · ↹ preview · #{repeater} repeater · #{filter} filter · #{clear} clear · space cmds · esc tabs"
-      end
-      "↑/↓ move · ↵ open · #{repeater} repeater · #{issue} issue · #{clear} clear · #{filter} filter · #{intercept} intercept · space cmds · esc tabs"
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      HistoryHints.build(@history, @host.session.registry, menu, detail: @host.overlay == :detail)
     end
 
     # Live IME composition only flows to the QL filter bar (the one text field).
@@ -1140,7 +1066,6 @@ module Gori::Tui
 
     def history_query : Nil
       @history.start_query
-      @host.status("filter: type a query · ↹ complete · ↵ apply · esc clear")
     end
 
     # Space-menu delete: capture the flow id NOW so a live-capture reload between the

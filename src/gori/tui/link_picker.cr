@@ -124,8 +124,8 @@ module Gori::Tui
     # cannot, and a create row makes the owner first. One hint for the card and for the
     # shell's bottom line — once it names the row under the cursor there is nothing left
     # for a separate "link / create" phrasing to add.
-    def hint : String
-      "type to filter · ↑/↓ select · ↵ #{enter_action} · esc cancel"
+    def shortcut_hints : HintRow
+      picker_hints(enter_action.capitalize, filter: true)
     end
 
     def enter_action : String

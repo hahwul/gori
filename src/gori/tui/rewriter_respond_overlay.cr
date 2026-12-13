@@ -74,8 +74,16 @@ module Gori::Tui
       "ANSWER OPTIONS"
     end
 
-    def hint : String
-      "↑/↓ field · type a value · space toggles · esc saves & closes"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      row.arrows("Field", :primary)
+      if @sel == ROW_FALLTHROUGH
+        row.add("Space/Enter", "Toggle", compact: "Space/↵")
+      else
+        row.enter(@sel == rows.last ? "Save" : "Next")
+      end
+      row.escape("Save")
+      row
     end
 
     def text_fields : Array(TextField)

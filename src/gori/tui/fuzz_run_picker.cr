@@ -23,8 +23,15 @@ module Gori::Tui
       "FUZZ RUN HISTORY"
     end
 
-    def hint : String
-      "↑/↓ select · ↵ load · d delete · esc cancel"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      row.arrows("Select") if entry_count > 1
+      if selected_row
+        row.enter("Load", :essential)
+        row.add("d", "Delete")
+      end
+      row.escape("Cancel")
+      row
     end
 
     def entry_count : Int32

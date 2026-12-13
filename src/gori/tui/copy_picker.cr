@@ -47,8 +47,8 @@ module Gori::Tui
       OverlayKind::CopyAs
     end
 
-    def hint : String
-      "↑/↓ select · ↵ copy · key picks · esc cancel"
+    def shortcut_hints : HintRow
+      picker_hints("Copy", keys: true)
     end
 
     # ↑/↓ move, ↵ or a row mnemonic copies, esc cancels — j/k fall back to vim-style nav

@@ -22,17 +22,6 @@ module Gori::Tui
   # Domain edges are injected at the open-site (Runner#open_links_overlay): `on_commit`
   # opens the selected link, `on_remove` deletes it, `on_close` drives the add hand-off.
   class LinksOverlay < PickerOverlay
-    # The card's own hint row and the shell's bottom row say DIFFERENT things on purpose:
-    # the card has the width to spell out what each source key means, the status bar does
-    # not. Collapsing them onto the terse pair loses the only place that tells the user
-    # z is fuzz and m is miner.
-    CARD_ADD_HINT    = "add: f flow · r repeater · z fuzz · m miner · esc back"
-    CARD_BROWSE_HINT = "↑/↓ select · ↵/o open · a add · f freeze · d remove · esc close"
-    ADD_HINT         = "f/r/z/m pick type · esc back"
-    BROWSE_HINT      = "↑/↓ · ↵/o open · a add · f freeze · d remove · esc close"
-    # A NOTE owns no frozen evidence (#1038), so its card neither advertises `f` nor arms it.
-    NOTE_CARD_BROWSE_HINT = "↑/↓ select · ↵/o open · a add · d remove · esc close"
-    NOTE_BROWSE_HINT      = "↑/↓ · ↵/o open · a add · d remove · esc close"
     # The link sources, as the keys the adding-mode hint advertises.
     ADD_KEYS = "frzm"
 
@@ -124,9 +113,23 @@ module Gori::Tui
       "LINKS — #{owner}"
     end
 
-    def hint : String
-      return ADD_HINT if adding?
-      @owner_kind.issue? ? BROWSE_HINT : NOTE_BROWSE_HINT
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      if adding?
+        row.add("f", "Flow")
+        row.add("r", "Repeater")
+        row.add("z", "Fuzz")
+        row.add("m", "Miner")
+        row.escape("Back")
+      else
+        row.arrows("Select") if entry_count > 1
+        row.add("Enter/o", "Open", :essential, compact: "↵") if selected_link
+        row.add("a", "Add")
+        row.add("f", "Freeze", :secondary) if selected_link && freezable_owner?
+        row.add("d", "Remove", :secondary) if selected_link
+        row.escape("Close")
+      end
+      row
     end
 
     # Whether `f` means anything on this card — an issue's does, a note's does not.
@@ -216,8 +219,8 @@ module Gori::Tui
       end
       Frame.card(screen, box, title, border: Theme.border_focus)
 
-      card_hint = adding? ? CARD_ADD_HINT : (freezable_owner? ? CARD_BROWSE_HINT : NOTE_CARD_BROWSE_HINT)
-      screen.text(box.x + 2, box.y + 1, card_hint, Theme.muted, Theme.panel, width: box.w - 4)
+      caption = adding? ? "Choose a link type" : Gori.plural(entry_count, "link")
+      screen.text(box.x + 2, box.y + 1, caption, Theme.muted, Theme.panel, width: box.w - 4)
       Frame.tee_divider(screen, box, box.y + 2)
 
       list_top = box.y + 3
@@ -226,7 +229,7 @@ module Gori::Tui
       ensure_visible(list_h)
 
       if @resolved.empty?
-        screen.text(box.x + 3, list_top, "no links yet — press a to add", Theme.muted, Theme.panel)
+        screen.text(box.x + 3, list_top, "no links yet", Theme.muted, Theme.panel)
       else
         (0...list_h).each do |i|
           ri = @scroll + i

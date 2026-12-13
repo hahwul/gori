@@ -14,6 +14,25 @@ describe Gori::Tui::CurlPasteOverlay do
     OverlayHarness.new(CurlPasteOverlay.new(:history)).assert_chrome(OverlayKind::CurlPaste, "IMPORT cURL")
   end
 
+  it "refreshes Enter after edits and bracketed paste changes between repaints" do
+    ov = CurlPasteOverlay.new(:history)
+    render = -> {
+      backend = MemoryBackend.new(80, 1)
+      ov.shortcut_hints.draw(Screen.new(backend), 0, 0, 80)
+      backend.row(0)
+    }
+    ov.paste_text("curl 'https://example.test/")
+    2.times { render.call.should contain("Enter:Continue") }
+    ov.preview[1].should be_false
+    ov.paste_text("'")
+    ov.preview[1].should be_true
+    render.call.should contain("Enter:Import")
+    ov.pasting = -> { true }
+    render.call.should contain("Enter:Continue")
+    ov.pasting = -> { false }
+    render.call.should contain("Enter:Import")
+  end
+
   it "commits a complete command on ↵" do
     ov = CurlPasteOverlay.new(:repeater)
     h = OverlayHarness.new(ov)
@@ -145,8 +164,8 @@ end
 describe "CurlPasteOverlay hint on an 80-column row" do
   it "keeps the key that opens the request" do
     ov = CurlPasteOverlay.new(:repeater)
-    Chrome.status_row(ov.hint, ov.title).should contain("↵ open in Repeater")
+    Chrome.status_row(Overlay.footer(ov), ov.title).should match(/(?:Enter|↵):Open in Repeater/)
     ov = CurlPasteOverlay.new(:history)
-    Chrome.status_row(ov.hint, ov.title).should contain("↵ import")
+    Chrome.status_row(Overlay.footer(ov), ov.title).should contain("Enter:Import")
   end
 end

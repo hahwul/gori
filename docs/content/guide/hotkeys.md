@@ -15,6 +15,37 @@ Ctrl-,  → Editor & Keys → Hotkeys
 Ctrl-P  → settings:hotkeys
 ```
 
+## Reading the footer
+
+In a shortcut such as **Enter**:Open, the bold part is the key and the word after it is
+the action. The row follows focus. With filter suggestions open, **Enter**:Accept fills
+in the suggestion and **Esc**:Close keeps the query. Once the list closes, the same keys
+apply or clear the filter. In History, **Esc**:Unmark removes the marks and keeps the
+rows. Press Esc again to return to the tab bar.
+
+In the project picker, **Enter**:Search starts a pending search immediately.
+**Enter**:Open appears when you select a result you can open. **Esc**:Stop stops
+the search and keeps the results. Press Esc again to close the search.
+
+When editing tags, **Enter**:Add adds the word being typed. With the field empty,
+**Enter**:Save saves the list. In the new project form, **Tab**:Complete takes a
+visible suggestion. With no suggestion on screen, **Tab**:Next changes fields.
+
+| Notation | How to read it |
+| --- | --- |
+| `Shift+Tab` | Hold Shift and press Tab. |
+| `y → y` | Press y twice. In Vim mode with no text selected, this copies the current line. |
+| `Enter/o` | Press either key. |
+| `Space → T → n` | Press the keys in order. A menu path can be shorter on the sub-tab strip. |
+| `↑↓` or `←→` | Move in either direction. |
+| `1–9` | Press one digit in the range. |
+
+Narrow terminals shorten key names first. `↵` means Enter, `↹` means Tab, `^` means
+Ctrl and `⇧` means Shift. A compact menu path starts with `␣` for Space. ASCII consoles
+keep written key names. Less frequent actions can disappear from the footer as the
+terminal shrinks. Open the menu or the command palette to see more. In the project
+picker you can also click a shortcut such as **Ctrl+,**:Settings.
+
 ## Key budget (how new shortcuts earn a key)
 
 Bare letter keys are scarce. New actions should pick a **price tier** before taking a chord:
@@ -431,7 +462,7 @@ your own rebinding  >  the keyset  >  the OS default profile  >  the shipped cho
 
 If you pick `vim-ish` and then rebind one action in the [Hotkeys editor](#editing), that one stays where you put it. "Reset to default" on a row puts it back to the active keyset's spelling, not to the shipped one.
 
-Every surface reads the effective keymap, so all of them follow the active keyset: the status hint strips, the Help tab, the command palette, the space menu and the Hotkeys editor's own conflict messages. Under `vim-ish` the Notes footer reads `/ find` where it read `^F find`, and binding something to `⇧V` is refused by name because Select line is there.
+The footer, Help, command palette, space menu and Hotkeys editor use the effective keymap. Under `vim-ish` the Notes footer shows `/:Find` in READ. In INS, slash types a character and the footer shows the command chord for Find. Binding another action to `⇧V` is refused because Select line already uses it.
 
 ### It does not touch the space menu's letters
 

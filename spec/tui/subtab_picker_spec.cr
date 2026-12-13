@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -113,11 +114,11 @@ describe "SubtabPicker — Overlay contract" do
     # that now. The shell's bottom row is the one place it is drawn.
     search = sample_picker
     OverlayHarness.new(search).assert_chrome(OverlayKind::RepeaterSubtab, "FIND SUB-TAB")
-    search.hint.should eq("type to filter · ↑/↓ select · ↵ jump · esc cancel")
+    search.footer_text.should eq("Type to filter  ↑↓:Select  Enter:Jump  Esc:Cancel")
 
     link = SubtabPicker.new("PICK REPEATER", [SubtabPicker::Row.new(0, "a", "b")], action: "link")
     link.title.should eq("PICK REPEATER")
-    link.hint.should eq("type to filter · ↑/↓ select · ↵ link · esc cancel")
+    link.footer_text.should eq("Type to filter  Enter:Link  Esc:Cancel")
   end
 
   it "hands back the ABSOLUTE sub-tab index, not the filtered position" do

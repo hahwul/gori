@@ -83,11 +83,11 @@ module Gori::Tui
       "CUSTOM HEADERS"
     end
 
-    def hint : String
-      # Keys only. The two format rules this editor enforces are stated on the card's own
-      # band, where the operator is already looking to type them — repeating them down here
-      # was the same sentence in two places, which is how the two spellings drifted.
-      "type headers · esc saves & closes"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      row.note("Type headers")
+      row.escape("Save")
+      row
     end
 
     def overlay_box(area : Rect) : Rect?

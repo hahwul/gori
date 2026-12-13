@@ -1583,8 +1583,12 @@ module Gori::Tui
       body_badge == :editor
     end
 
-    def body_hint(focus : Symbol) : String
-      ""
+    # Each pane describes the next keypresses using the shared layout.
+    abstract def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+
+    # Only the controller that raised a notice can attach live choices to it.
+    def feedback_hints(message : String) : HintRow?
+      nil
     end
 
     # The focused pane's own name, put before the body badge (`TARGET · READ`, or `RESPONSE` alone where there is no mode). nil — the

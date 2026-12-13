@@ -108,11 +108,20 @@ module Gori::Tui
     # form of a note that carries one (#1090). The row itself says which, with the `›`
     # marker draw_row puts before the age; naming both here would make the hint longer than
     # the card for a distinction the row already draws.
-    def hint : String
+    def shortcut_hints : HintRow
+      row = HintRow.new
       if flash = @flash
-        return "#{flash} · ↑/↓ select · ↵ open · esc close"
+        row.feedback(flash)
       end
-      "↑/↓ select · ↵ open · v detail · y copy · c clear · esc close"
+      if selected_note
+        row.arrows("Select", :primary)
+        row.enter("Open", :essential)
+        row.add("v/Space", "Detail", compact: "v")
+        row.add("y", "Copy", :secondary)
+        row.add("c", "Clear", :secondary)
+      end
+      row.add("Esc", "Close", :exit)
+      row
     end
 
     # Copy and jump feedback shown in the card until the next key.

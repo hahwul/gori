@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -233,7 +234,7 @@ describe "the Evidence issue picker's hint" do
   it "does not call opening a linked issue a write" do
     # Its title names the act (OPEN LINKED ISSUE); ↵ picks which issue. The hint said "↵ set".
     p = ChoicePicker.new("OPEN LINKED ISSUE", [ChoicePicker::Choice.new("#1 [open] x", 'a', Theme.text, 0)], -1, :evidence_issue)
-    p.hint.should contain("↵ pick")
-    p.hint.should_not contain("↵ set")
+    p.footer_text.should contain("Enter:Pick")
+    p.footer_text.should_not contain("Enter:Set")
   end
 end

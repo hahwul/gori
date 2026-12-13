@@ -72,8 +72,14 @@ module Gori::Tui
       @question.approval ? "APPROVE AGENT CALL" : "AGENT ASKS"
     end
 
-    def hint : String
-      "1-#{@question.choices.size}/↵ answer · ↑/↓ choose · x dismiss · esc later"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      row.arrows("Choose")
+      row.enter("Answer", :essential)
+      row.add("1#{ConsoleGlyphs.ascii? ? "-" : "–"}#{@question.choices.size}", "Answer", :secondary)
+      row.add("x", "Dismiss")
+      row.escape("Later")
+      row
     end
 
     # A pasted digit or `x` is not an answer: on an approval it APPROVED the agent's call

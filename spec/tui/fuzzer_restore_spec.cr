@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../support/fake_host"
 require "file_utils"
 
@@ -257,7 +258,7 @@ describe "FuzzerController saved-run restore" do
       # …and the footer must not offer the key that cannot fire on it.
       view.focus_pane(:results)
       view.results_saveable?.should be_false
-      controller.body_hint(:body).should_not contain("save")
+      controller.footer_text.should_not contain(":Save")
       controller.stop_all
     end
   end
@@ -274,20 +275,20 @@ describe "FuzzerController saved-run restore" do
 
       # No results yet — nothing to save.
       view.results_saveable?.should be_false
-      controller.body_hint(:body).should_not contain("save")
+      controller.footer_text.should_not contain(":Save")
 
       view.begin_run(1_i64)
       view.append_result(Gori::Fuzz::Result.new(0_i64, ["p"], nil, 200, 1_i64, 1, 1,
         1_i64, nil, true, false, nil))
       view.finish_run("done")
       view.results_saveable?.should be_true
-      controller.body_hint(:body).should contain("save")
+      controller.footer_text.should contain(":Save")
 
       run = seed_saved_fuzz_run(host.session.store, sessions[0], "done-already")
       controller.load_saved_run(run, replace_unsaved: true)
       drain_until(controller) { view.saved_run_id == run }
       view.results_saveable?.should be_false
-      controller.body_hint(:body).should_not contain("save")
+      controller.footer_text.should_not contain(":Save")
       controller.stop_all
     end
   end

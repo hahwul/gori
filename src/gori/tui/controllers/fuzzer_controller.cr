@@ -147,102 +147,86 @@ module Gori::Tui
       v.pane_insert?(v.focus) ? :editor : :body
     end
 
-    # `esc sub-tabs` on every branch past the empty one: `handle_escape` ends in
-    # `request_focus(:subtabs)`, and `subtab_strip_shown?` is `!@sessions.empty?`, so with a
-    # session the strip is drawn and escape stops there. The EMPTY line keeps `esc tabs` —
-    # no strip, and `focus_pane` downgrades it to the bar.
-    def body_hint(focus : Symbol) : String
-      v = current_view
-      return "↹/esc tabs · ^N new" unless v
-      reg = @host.session.registry
-      run = Hotkeys.binding_label(reg, "fuzz.run", "^R")
-      stop = Hotkeys.binding_label(reg, "fuzz.stop", "^X")
-      save_key = Hotkeys.binding_label(reg, "fuzz.save-results", "⇧E")
-      # One phrasing for the marker trio, shared with the Repeater's request footer. This
-      # used to name `^A` in both modes and `^K` in INSERT only, and `^T` nowhere.
-      params = Hotkeys.binding_label(reg, "fuzz.automark", "^A")
-      word = Hotkeys.binding_label(reg, "fuzz.mark-word", "^K")
-      point = Hotkeys.binding_label(reg, "fuzz.insert-marker", "^T")
-      marks = "#{params} params · #{word} word · #{point} point"
-      pretty = Hotkeys.binding_label(reg, "fuzz.pretty-template", "^U")
-      sni = Hotkeys.binding_label(reg, "fuzz.toggle-sni", "^S")
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      row = HintRow.new(@host.session.registry, menu: menu, typing: body_takes_text?)
+      unless v = current_view
+        row.verb("fuzz.new", "New")
+        row.menu_exit("Tabs")
+        return row
+      end
+      return v.chain_hints if v.chain_pane_active?
       case v.focus
       when :target
-        if v.editing_sni?
-          "type SNI · #{sni}/↵/esc URL · #{run} run"
-        elsif v.target_insert?
-          "type URL · #{sni} SNI · ↵/↓ template · #{run} run · ↹ pane · esc read"
-        else
-          keys("{editor.insert}/↵ edit · #{sni} SNI · #{run} run · ↹ pane · space cmds · esc sub-tabs")
-        end
+        target_hints(row, v, "fuzz.toggle-sni", "fuzz.run", "Run", "Template")
       when :template
-        if v.template_insert?
-          # `↹ text` and not `↹ pane`: Tab types a TAB here (a header value may hold one), the
-          # same thing it does in the Repeater's request editor. The old wording promised a
-          # focus move Tab has never made from an editor in INSERT.
-          #
-          # `^Y copy` is named in INSERT because the `y` the READ footer would offer is a
-          # literal character here — and typing it over a band REPLACES it, which is the whole
-          # reason `fuzzer.copy` carries a ctrl chord. `esc read · ↹ text` lead, as the
-          # Repeater's INS strip does: the two tokens that say a loop key has become text.
-          "esc read · ↹ text · ^Y copy · #{run} run · #{marks}"
-        else
-          # `#{pretty} pretty` since the TEMPLATE border lost its PRETTY chip: the footer is
-          # now the one place the key is named.
-          keys("{editor.insert}/↵ edit · #{run} run · #{pretty} pretty · #{point} mark · ^O config · space cmds · esc sub-tabs")
-        end
-      when :config  then config_hint(v, run)
-      when :results then results_hint(v, run, stop, save_key)
-      when :detail  then "↑/↓ move · ←/→ pane · ^F find · space cmds · esc back"
-      else               "↹/esc sub-tabs"
+        template_hints(row, v)
+      when :config
+        config_hints(row, v.config_row)
+      when :results
+        results_hints(row, v)
+      when :detail
+        row.arrows("Move")
+        row.arrows("Pane", horizontal: true)
+        row.command("f", "Find", :essential)
+        row.menu_exit(selection_active? ? "Unmark" : "Back")
+      else
+        row.escape("Strip")
+      end
+      row
+    end
+
+    private def template_hints(row : HintRow, v : FuzzerView) : Nil
+      if v.template_insert?
+        insert_hints(row)
+        row.verb("fuzz.run", "Run")
+        row.verb("fuzz.automark", "Params", :extra)
+        row.verb("fuzz.mark-word", "Word", :extra)
+        row.verb("fuzz.insert-marker", "Point", :extra)
+      else
+        row.edit
+        row.verb("fuzz.run", "Run")
+        row.verb("fuzz.pretty-template", "Pretty", :secondary)
+        row.verb("fuzz.insert-marker", "Mark", :secondary)
+        row.command("o", "Config", :secondary)
+        row.menu_exit(selection_active? ? "Unmark" : "Strip")
       end
     end
 
-    # The RESULTS footer — its own method so `body_hint` stays one decision per pane.
-    private def results_hint(v : FuzzerView, run : String, stop : String, save_key : String) : String
-      # ⇧E only while the verb would actually fire. `fuzz.save-results` is gated on
-      # `fuzzer_results_saveable?` (verbs/history.cr), which is false while a run is going,
-      # while a save/load is in flight, with no results, and once the run has been saved or
-      # restored — and an unavailable verb is never dispatched, so the key did NOTHING and
-      # said nothing while this line kept promising it. That also made the controller's own
-      # "fuzz results already saved as run #N" refusal unreachable through the binding.
-      # Named off the same predicate the gate reads, not a second copy of its conditions.
-      save = v.results_saveable? ? " · #{save_key} save" : ""
-      # `{space:fuzz.sort} sort`, not `{fuzz.sort} sort`. `fuzz.sort` is MENU-ONLY by
-      # decision (verbs/history.cr, key audit F2: a sort order is set once and read for the
-      # rest of the run, which is not worth a bare letter), so it carries a `mnemonic:` and
-      # no chord — and `Hotkeys.expand` leaves a token it cannot resolve ALONE. This line
-      # printed the literal `{fuzz.sort} sort` into the footer, braces and all, and the one
-      # key it named answered "nothing bound here". The `space:` form spells the menu path
-      # from the registry, as the Rewriter does for its own menu-only action.
-      #
-      # Direct keys first, menu paths last: `space → o sort · m matched` read as if `m` were
-      # behind `space` too. The paths sit just before `space cmds`, so a narrow row drops
-      # them before any direct key.
-      fold = v.grouped? ? " · ←/→ fold" : ""
-      #
-      # RUN or STOP, whichever is live, and straight after `↵ detail`: at 80 columns the line
-      # keeps about three tokens, and the key that starts or stops the run outranks the view
-      # toggles. Both together pushed each other off; the Miner's footer makes the same pick.
-      go = v.running? ? "#{stop} stop" : "#{run} run"
-      "↑/↓ select · ↵ detail · #{go}#{fold} · #{keys("{fuzz.matched} matched · {fuzz.dist} dist")}#{save} · " \
-      "#{keys("{space:fuzz.sort} sort · {space:fuzz.group} shapes")} · space cmds · esc sub-tabs"
+    private def results_hints(row : HintRow, v : FuzzerView) : Nil
+      if v.selected_result
+        row.arrows("Select")
+        row.enter("Detail")
+      end
+      if v.running?
+        row.verb("fuzz.stop", "Stop")
+      else
+        row.verb("fuzz.run", "Run")
+      end
+      row.arrows("Fold", horizontal: true) if v.selected_group_line
+      row.verb("fuzz.matched", "Matched", :secondary)
+      row.verb("fuzz.dist", "Dist", :secondary)
+      row.verb("fuzz.save-results", "Save", :secondary) if v.results_saveable?
+      row.menu_route("fuzz.sort", "Sort", :extra)
+      row.menu_route("fuzz.group", "Shapes", :extra)
+      row.menu_exit("Strip")
     end
 
-    # `esc sub-tabs` on all four, for the same reason the pane strips above carry it:
-    # `handle_escape`'s final arm answers escape here too, and the CONFIG column was the one
-    # part of the tab that never said where it goes.
-    #
-    # Each row leads with what ↵ does on it and then `run`: at 80 columns only the first two
-    # tokens survive, and `^R run` sat fourth on every row, so the column the operator sets a
-    # run up in never named the key that starts it.
-    private def config_hint(v : FuzzerView, run : String) : String
-      case v.config_row
-      when :set  then "↵ edit set · #{run} run · ↑/↓ row · Del remove · ↹ pane · space cmds · esc sub-tabs"
-      when :add  then keys("↵ add a payload set · #{run} run · {fuzz.list-paste} quick List · ↑/↓ row · ↹ pane · space cmds · esc sub-tabs")
-      when :mode then "→/↵ next mode · #{run} run · ← template · ↑/↓ row · ↹ pane · space cmds · esc sub-tabs"
-      else            "↵ open Advanced · #{run} run · ↑/↓ row · ↹ pane · space cmds · esc sub-tabs"
+    # Read the same discriminator as the form. Moving one line changes
+    # what Enter means without changing focus or the mode badge.
+    private def config_hints(row : HintRow, kind : Symbol) : Nil
+      case kind
+      when :set  then row.enter("Edit set")
+      when :add  then row.enter("Add a payload set")
+      when :mode then row.add(ConsoleGlyphs.ascii? ? "Right/Enter" : "→/Enter", "Next mode", compact: "→/↵")
+      else            row.enter("Open Advanced")
       end
+      row.verb("fuzz.run", "Run")
+      row.verb("fuzz.list-paste", "Quick List", :secondary) if kind == :add
+      row.direction("left", "Template", :secondary) if kind == :mode
+      row.arrows("Row")
+      row.add("Del", "Remove", :secondary) if kind == :set
+      row.tab("Pane", :secondary)
+      row.menu_exit("Strip")
     end
 
     # --- rendering: `SeededToolTabs#render_body` ---
@@ -394,7 +378,7 @@ module Gori::Tui
         @host.status("chain saved") if save_current
       else
         msg = view.focus_chain_pane
-        @host.status(msg || "type the chain · Tab completes · ↵ saves · esc cancels")
+        @host.status(msg) if msg
       end
     end
 

@@ -187,12 +187,19 @@ module Gori::Tui
       true
     end
 
-    def body_hint(focus : Symbol) : String
-      # No "q projects": q (back to the picker) is tab-bar-only by design, so the
-      # body must not advertise it as a key (esc/↹ to the bar first, then q).
-      return "type to search · ↑/↓ scroll · esc clear" if @help.searching?
-      return "←/→ pages · ↹/esc tabs · ^P palette" if about_page?
-      "↑/↓ scroll · ←/→ pages · / search · ↹/esc tabs · ^P palette"
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      row = HintRow.new(@host.session.registry)
+      row.arrows("Scroll") unless about_page?
+      if @help.searching?
+        row.note("Type to search")
+        row.add("Esc", "Clear", :exit)
+      else
+        row.arrows("Pages", :primary, horizontal: true)
+        row.add("/", "Search") unless about_page?
+        row.binding("app.palette", "Palette")
+        row.add("Tab/Esc", "Tabs", :exit, compact: "Esc")
+      end
+      row
     end
   end
 end

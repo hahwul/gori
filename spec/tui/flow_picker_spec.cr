@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -84,7 +85,7 @@ describe Gori::Tui::FlowPicker do
     h.rendered?("no flows match").should be_true
     h.press(Termisu::Input::Key::Enter).should eq(:open)
     h.commits.should eq(0)
-    sample_picker.hint.should contain("↵ choose")
+    sample_picker.footer_text.should contain("Enter:Choose")
   end
 
   it "separates an empty project from one the Scope lens emptied" do
@@ -146,7 +147,7 @@ describe "FlowPicker — Overlay contract" do
     # ("PICK FLOW A" / "PICK FLOW LINK"). Keep the badge slot-agnostic.
     OverlayHarness.new(sample_picker).assert_chrome(OverlayKind::ComparerPick, "PICK FLOW")
     sample_picker(:link).title.should eq("PICK FLOW")
-    sample_picker.hint.should eq("type to filter · ↑/↓ select · ↵ choose · esc cancel")
+    sample_picker.footer_text.should eq("Type to filter  ↑↓:Select  Enter:Choose  Esc:Cancel")
   end
 
   it "routes the SAME :commit to different behaviour purely via the injected closure" do

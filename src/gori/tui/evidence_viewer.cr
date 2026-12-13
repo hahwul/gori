@@ -136,9 +136,15 @@ module Gori::Tui
       end
     end
 
-    def hint : String
-      freeze = live? && !on_freeze.nil? ? " · f freeze" : ""
-      "↹/←/→ request/response · ↑/↓ scroll · ⇞/⇟ page · y copy#{freeze} · esc close"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      row.tab("Request/response")
+      row.arrows("Scroll", :primary)
+      row.add("PgUp/PgDn", "Page", :secondary)
+      row.add("y", "Copy")
+      row.add("f", "Freeze") if live? && !on_freeze.nil?
+      row.escape("Close")
+      row
     end
 
     # Never :commit. ↹ and ←/→ swap panes, `y` and `f` are the two actions, and everything

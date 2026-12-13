@@ -1,4 +1,5 @@
 require "./screen"
+require "./hint_row"
 require "./theme"
 require "./decoder_view" # ChainComplete lives here
 require "../decoder"
@@ -31,6 +32,16 @@ module Gori::Tui
 
     def set_preedit(text : String) : Nil
       @pre = text
+    end
+
+    def shortcut_hints : HintRow
+      return HintRow.completion if @complete.open?
+      row = HintRow.new
+      ts, te = token_span
+      row.tab(@chain[ts...te].strip.empty? ? "List" : "Save")
+      row.enter("Save", :essential)
+      row.escape("Cancel")
+      row
     end
 
     # Edit the chain while the pane is focused. Returns false for keys the OWNING VIEW
@@ -157,6 +168,10 @@ module Gori::Tui
   # supplies `@editor : TextArea`, `@chain_pane : ChainPane`, `@chain_focused : Bool`,
   # `@chain_marker_cursor : Int32` (where `focus_chain_pane` bound the pane) and `@dirty`.
   module ChainPaneHost
+    def chain_hints : HintRow
+      @chain_pane.shortcut_hints
+    end
+
     # Commit the CHAIN pane's text back to the bound marker and return focus to the editor.
     # Idempotent — a no-op when the pane isn't focused (so set_focus can call it freely).
     def commit_chain_pane : Nil

@@ -54,10 +54,10 @@ module Gori::Tui
       "ENVIRONMENT"
     end
 
-    def hint : String
-      return "type prefix · ↵ save · esc cancel" if @prefix_editing
-      return %(type "KEY VALUE" · ↵ save · esc cancel) if @adding
-      "↑/↓ select · a add · ↵/e edit · d delete · p prefix · esc close"
+    def shortcut_hints : HintRow
+      return HintRow.input("Save", "Cancel", "Type prefix") if @prefix_editing
+      return HintRow.input("Save", "Cancel", "KEY VALUE") if @adding
+      pair_hints(prefix: true)
     end
 
     # The list keys plus `p`, which edits the prefix sigil — a second sub-mode that, like the

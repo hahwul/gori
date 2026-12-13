@@ -607,30 +607,57 @@ module Gori::Tui
       s.chain[ts...te].strip.empty? ? refilter_popup : @popup.close
     end
 
-    def body_hint(focus : Symbol) : String
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
       s = cur
-      y = Hotkeys.binding_label(@host.session.registry, "decoder.copy", "y")
-      case s.pane
-      when :chain
-        if @popup.open?
-          return @popup_engaged ? "↑/↓ pick · ↹/↵ complete · esc close · type to filter" : "↓ browse · type to filter · ⇥ output · esc sub-tabs"
-        end
-        keys("chain (> | ,) · exec:CMD runs a command · ↑ input · ↓ output · ^Y copy · {decoder.mode} mode · {decoder.save} save · {decoder.load} load · esc")
-      when :output
-        # `^Y` is the same Copy verb as `y` now (it exists so the key survives INS on INPUT),
-        # so it is not re-listed here as a second, different action.
-        keys("↑/↓ move · #{y} copy · ^F find · ↑-top chain · space cmds · {decoder.mode} mode · esc sub-tabs")
-      when :input
-        if s.input_mode == InputMode::Insert
-          # Seven tokens, the focused pane's own. The strip used to run to eleven and pushed
-          # the CPU/MEM read-out off the row. `^Y copy` stays: a bare `y` is a literal here.
-          keys("type · ^Y copy · ↓ chain · {decoder.mode} mode · {decoder.clear} clear · ^N new · esc read")
-        else
-          keys("{editor.insert}/↵ edit · {editor.find} find · ↓/↹ chain · {decoder.mode} mode · ^N new · space cmds · esc sub-tabs")
-        end
+      return chain_hints if s.pane == :chain
+      row = HintRow.new(@host.session.registry, menu: menu)
+      if s.pane == :output
+        row.arrows("Move", :primary)
+        row.verb("decoder.copy", "Copy")
+        row.command("f", "Find")
+      elsif s.input_mode == InputMode::Insert
+        row.note("Type")
+        row.command("y", "Copy")
+        row.direction("down", "Chain")
+        row.binding("decoder.mode", "Mode", :secondary)
+        row.binding("decoder.clear", "Clear", :secondary)
+        row.binding("decoder.new", "New", :extra)
+        row.escape("Read")
+        return row
       else
-        ""
+        row.edit
+        row.binding("editor.find", "Find")
+        row.tab("Chain")
+        row.verb("decoder.new", "New", :secondary)
       end
+      row.verb("decoder.mode", "Mode", :secondary)
+      row.menu_exit(editor_read_mode? && selection_active? ? "Unmark" : "Strip")
+      row
+    end
+
+    private def chain_hints : HintRow
+      row = HintRow.new(@host.session.registry)
+      if @popup.open?
+        if @popup_engaged
+          row.arrows("Pick", :primary)
+          row.add("Tab/Enter", "Complete", compact: "↹/↵")
+        else
+          row.direction("down", "Browse")
+          row.tab("Output")
+        end
+        row.note("Type to filter")
+        row.escape(@popup_engaged ? "Close" : "Strip")
+      else
+        row.note("exec:CMD runs a command", :essential, warning: true)
+        row.direction("up", "Input")
+        row.direction("down", "Output")
+        row.command("y", "Copy", :secondary)
+        row.binding("decoder.mode", "Mode", :secondary)
+        row.binding("decoder.save", "Save", :extra)
+        row.binding("decoder.load", "Load", :extra)
+        row.escape("Strip")
+      end
+      row
     end
 
     # Entering the tab derives NOTHING. The recompute that used to sit here ran the chain with

@@ -85,13 +85,8 @@ module Gori::Tui
       OverlayKind::Choice
     end
 
-    def hint : String
-      # "set" is right for the three pickers that CHANGE something the project keeps (a
-      # severity, a status, the scan mode) and wrong for the fourth: EXPORT ISSUES AS stores
-      # nothing — it asks a question once and the next ↵ writes a file. "↵ set" there read as
-      # "store a preference", which is a different act from the one about to happen.
-      # "key picks" only when a row HAS a key: PAST SENDS's rows are all keyless.
-      "↑/↓ select · ↵ #{hint_action}#{@choices.any?(&.key) ? " · key picks" : ""} · esc cancel"
+    def shortcut_hints : HintRow
+      picker_hints(hint_action.capitalize, keys: @choices.any?(&.key))
     end
 
     # What ↵ does, for the pickers where "set" would be wrong: OPEN SHELL stores nothing

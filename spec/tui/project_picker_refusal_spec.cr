@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "../support/memory_backend"
 require "file_utils"
 
 include Gori::Tui
@@ -62,6 +63,14 @@ describe Gori::ProjectRegistry do
   end
 end
 
+private def form_footer(field : Symbol, count : Int32, width : Int32 = 100, *, composing : Bool = false,
+                        blank : Bool = false) : String
+  backend = MemoryBackend.new(width, 1)
+  row = ProjectPicker.new_form_hints(field, count, composing: composing, blank: blank)
+  row.draw_centered(Screen.new(backend), 0, width)
+  backend.row(0).strip
+end
+
 describe "ProjectPicker's first project (#1841)" do
   it "creates on the name's ↵ only while there is no project yet" do
     ProjectPicker.name_creates?(0).should be_true
@@ -69,16 +78,19 @@ describe "ProjectPicker's first project (#1841)" do
   end
 
   it "says so in the form's footer, on the name field only" do
-    ProjectPicker.new_form_hint(:name, 0, 100).should contain("↵ create")
-    ProjectPicker.new_form_hint(:desc, 0, 100).should contain("↵ next")
-    ProjectPicker.new_form_hint(:name, 3, 100).should contain("↵ next")
+    form_footer(:name, 0).should contain("Enter:Create")
+    form_footer(:name, 0, composing: true).should contain("Enter:Next")
+    form_footer(:name, 0, blank: true).should contain("Type a name")
+    form_footer(:desc, 0).should contain("Enter:Next")
+    form_footer(:name, 3).should contain("Enter:Next")
   end
 
   it "keeps the exit in the footer on a narrow terminal" do
     [100, 44, 40, 30, 20].each do |width|
-      hint = ProjectPicker.new_form_hint(:name, 0, width)
-      hint.should contain("esc cancel")
-      hint.size.should be <= width if width >= 21
+      hint = form_footer(:name, 0, width)
+      hint.should contain("Esc:Cancel")
+      hint.should contain(":Create")
+      Screen.draw_width(hint).should be <= width
     end
   end
 end

@@ -1,3 +1,4 @@
+require "../../support/tui_probes"
 require "../../spec_helper"
 require "../../support/fake_host"
 require "file_utils"
@@ -25,10 +26,10 @@ describe "ComparerController#body_hint" do
   it "names the two picks, not the diff keys, while neither side is picked" do
     with_comparer_controller do |ctl|
       ctl.view.blank?.should be_true
-      hint = ctl.body_hint(:body)
-      hint.should contain("pick flow A")
-      hint.should contain("pick flow B")
-      hint.should contain("esc sub-tabs")
+      hint = ctl.footer_text
+      hint.should contain(":Pick flow A")
+      hint.should contain(":Pick flow B")
+      hint.should contain("Esc:Strip")
       hint.should_not contain("h-scroll")
       hint.should_not contain("req|res")
     end

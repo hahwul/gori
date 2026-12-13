@@ -7,19 +7,20 @@ describe "find prompt layout" do
   it "keeps the query and replacement inputs visible at compact terminal widths" do
     {40, 55, 80}.each do |width|
       row = Layout.compute(width, 24).status
-      {
-        {"find › ", "no matches · tab replace · ↑↓/↵ step · esc done", "no matches"},
-        {"find    › ", "no matches · tab edit find · ↑↓ step", "no matches"},
-        {"replace › ", "↵ replace all · esc done", "replace all"},
-      }.each do |(label, hint, essential)|
-        field, fitted = Runner.prompt_row_layout(row, label, hint)
-        fitted.should contain(essential)
+      {"find › ", "find    › ", "replace › ", "rename tab: ", "tags ×4: ", "go to line: "}.each do |label|
+        hints = HintRow.new
+        hints.enter("Save", :essential)
+        hints.add("Esc", "Cancel", :essential)
+        field, fitted = Runner.prompt_row_layout(row, label, hints)
         field.w.should be >= Runner::PROMPT_INPUT_MIN
-        (field.right + 1 + Screen.draw_width(fitted)).should be <= row.right
+        (field.right + 1 + fitted.width).should be <= row.right
         backend = MemoryBackend.new(width, 24)
         screen = Screen.new(backend)
-        screen.input_line(field.x, field.y, "needle123", 9, "", Theme.text_bright, Theme.panel, width: field.w)
-        backend.row(field.y).should contain("needle123")
+        screen.input_line(field.x, field.y, "needle123", 9, "한", Theme.text_bright, Theme.panel, width: field.w)
+        hints.draw(screen, field.right + 1, field.y, fitted)
+        backend.row(field.y).should contain("needle123한")
+        backend.row(field.y).should contain(":Save")
+        backend.row(field.y).should contain("Esc:Cancel") if width >= 55
       end
     end
   end
@@ -84,7 +85,7 @@ describe "find and replace feedback" do
       runner.paint.should contain(message)
 
       runner.press(Termisu::Input::Key::Left)
-      runner.paint.should contain("replace all")
+      runner.paint.should contain(":Replace all")
     end
   end
 end
@@ -105,6 +106,7 @@ describe "find prompt pointer input" do
   it "does not remap a click on IME composition to an unrelated committed character" do
     runner = FindPromptRunner.allocate
     runner.prepare("abcdef", 2)
+    runner.paint.should contain("no matches")
     runner.feed(Termisu::Event::Preedit.new("한"))
     row = runner.paint
     row.should contain("ab한")

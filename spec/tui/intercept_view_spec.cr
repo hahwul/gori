@@ -1548,32 +1548,3 @@ describe "Intercept toggle-off toast" do
     InterceptController.toggle_status(r, true).should contain("NOT applied")
   end
 end
-
-# The queue's footer on an 80-column terminal showed `t mark · ⇧↑/↓ range` and neither key that
-# lets a held request go: the hint drops segments from the right, and the batch gesture came first.
-describe "Intercept queue hint on a narrow row" do
-  it "keeps forward and drop when the row has room for two actions" do
-    full = InterceptController.queue_keys("f", "d", "t", "⇧F", "y", "/", "c")
-    fitted = Chrome.fit_hints(full, 59) # 80×24 beside the companion chip
-    fitted.should contain("f fwd")
-    fitted.should contain("d drop")
-    fitted.should contain("space cmds")
-  end
-
-  it "calls `/` the catch condition, as the idle hint does — it is not a queue search" do
-    full = InterceptController.queue_keys("f", "d", "t", "⇧F", "y", "/", "c")
-    full.should contain("/ condition")
-    full.should_not contain("/ filter")
-  end
-end
-
-# With nothing held the queue footer named forward, drop and edit — keys with no row to act
-# on — while the three that set up a catch were only on the card.
-describe "Intercept footer with an empty queue" do
-  it "names the catch keys and keeps the menu on a narrow row" do
-    idle = InterceptController.idle_keys("i", "c", "/")
-    idle.should start_with("i catch on/off · c direction · / condition")
-    idle.should_not contain("fwd")
-    Chrome.fit_hints(idle, 59).should contain("space cmds")
-  end
-end

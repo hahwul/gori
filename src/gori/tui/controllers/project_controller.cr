@@ -1,5 +1,6 @@
 require "../tab_controller"
 require "../project_view"
+require "../hint_row"
 require "../clipboard"
 require "../../env"
 require "../env_syntax_seam"
@@ -55,67 +56,98 @@ module Gori::Tui
     # Hints depend on the focused sub-tab (SCOPE rule list / HOST OVERRIDES list / their
     # add-rows vs the DESC editor). Switching cards is the STRIP's job (esc / ↑-at-top go
     # back up to it), so no hint advertises a sideways jump between panes any more.
-    def body_hint(focus : Symbol) : String
-      case @project_view.pane
-      when :scope
-        keys("↑/↓ select · {scope.add-rule} add · ↵/{scope.edit-rule} edit · {scope.copy-rule} copy · {scope.delete-rule} delete · space cmds · esc sub-tabs")
-      when :overrides
-        @project_view.ov_adding? ? "type \"IP host\" · ↵ save · esc cancel" : keys("↑/↓ select · {hostoverride.add-entry} add · ↵/{hostoverride.edit-entry} edit · {hostoverride.copy-entry} copy · {hostoverride.delete-entry} delete · space cmds · esc sub-tabs")
-      when :env
-        if @project_view.env_prefix_editing?
-          "type prefix · ↵ save · esc cancel"
-        elsif @project_view.env_adding?
-          "type \"KEY VALUE\" · ↵ save · esc cancel"
-        else
-          keys("↑/↓ select · {env.add-var} add · ↵/{env.edit-var} edit · {env.copy-var} copy · {env.delete-var} delete · space cmds · esc sub-tabs")
-        end
-      when :activity
-        if @project_view.activity_querying?
-          "type to filter · ↵ keep · esc clear"
-        else
-          keys("↑/↓ select · ↵ open · {activity.copy} copy · {activity.filter-source} source · {activity.filter-level} level · {activity.filter-actor} actor · {activity.find} filter · {activity.clear} clear · space cmds · esc sub-tabs")
-        end
-      when :settings
-        settings_hint
-      else
-        if @project_view.desc_insert_mode?
-          # `^W` only while a refusal is armed: it is a delete-word reflex everywhere else, and
-          # outside a conflict this pane gives it nothing to do (`desc_leave_key`).
-          tail = @desc_overwrite_armed ? "esc overwrites · ^W theirs" : "esc save"
-          keys("type · ^Y copy · {editor.goto-line} goto · {editor.find} find · ^E $EDITOR · #{tail}")
-        else
-          keys("{editor.insert}/↵ edit · {editor.goto-line} goto · {editor.find} find · ^E $EDITOR · space cmds · esc sub-tabs")
-        end
-      end
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      return description_hints if editor_pane?
+      return activity_hints(menu) if @project_view.pane == :activity
+      return HintRow.input("Save", "Cancel", "Type prefix") if @project_view.env_prefix_editing?
+      return HintRow.input("Save", "Cancel", "KEY VALUE") if @project_view.env_adding?
+      return HintRow.input("Save", "Cancel", "IP host") if @project_view.ov_adding?
+      return settings_hints if @project_view.pane == :settings
+      list_hints(menu)
     end
 
-    # The PROJECT SETTINGS arm of `body_hint`, lifted out: it is the longest of the six and the
-    # only one that branches on the selected ROW rather than on a pane mode.
-    #
-    # With an unapplied edit, esc CANCELS it (`cancel_settings_to_strip`), so the hint says so,
-    # and early: this hint has no `space cmds` anchor, so `Chrome.fit_hints` drops its tail first.
-    private def settings_hint : String
-      pending = @project_view.settings_dirty? || @project_view.protos_dirty?
-      esc = pending ? "esc cancel" : "esc sub-tabs"
-      # The sandbox and lens rows apply at once, so esc reverts nothing of THEIRS: only the
-      # other rows' unapplied edits, which is what their tail names.
-      instant = pending ? "esc cancel edits" : "esc sub-tabs"
-      if @project_view.settings_text_row?
-        pending ? "type to edit · ↵ apply · esc cancel · ←/→ cursor · ↑/↓ move" : "type to edit · ↵ apply · ←/→ cursor · ↑/↓ move · esc sub-tabs"
-      elsif @project_view.settings_protocol_row?
-        "←/→/space protocol · SOCKS5 local DNS · SOCKS5H proxy DNS · ↑/↓ move · #{esc}"
-      elsif @project_view.settings_sandbox_row?
-        "space/↵ sandbox — ON blocks ALL out-of-scope traffic · ↑/↓ move · #{instant}"
-      elsif @project_view.settings_auth_row?
-        "←/→/space proxy auth · ↑/↓ move · #{esc}"
-      elsif @project_view.settings_toggle_row?
-        "space/↵ toggle lens · ↑/↓ move · #{instant}"
-      else
-        # A proxy host/port with no usable protocol, a credential with auth off: the row
-        # takes no key. It used to fall through to the lens hint, which named an action the
-        # row does not have.
-        "not in use with the proxy rows above as they are · ↑/↓ move · #{esc}"
+    private def list_hints(menu : HintRow::Menu?) : HintRow
+      row = HintRow.new(@host.session.registry, menu: menu)
+      case @project_view.pane
+      when :scope
+        row.verb("scope.add-rule", "Add")
+        if @project_view.selected_rule
+          row.arrows("Select")
+          row.enter("Edit")
+          row.verb("scope.copy-rule", "Copy", :secondary)
+          row.verb("scope.delete-rule", "Delete", :secondary)
+        end
+      when :env
+        row.verb("env.add-var", "Add")
+        if @project_view.selected_env_key
+          row.arrows("Select")
+          row.enter("Edit")
+          row.verb("env.copy-var", "Copy", :secondary)
+          row.verb("env.delete-var", "Delete", :secondary)
+        end
+      when :overrides
+        row.verb("hostoverride.add-entry", "Add")
+        if @project_view.selected_override_host
+          row.arrows("Select")
+          row.enter("Edit")
+          row.verb("hostoverride.copy-entry", "Copy", :secondary)
+          row.verb("hostoverride.delete-entry", "Delete", :secondary)
+        end
       end
+      row.menu_exit("Strip")
+      row
+    end
+
+    def feedback_hints(message : String) : HintRow?
+      HintRow.conflict if message.same?(DESC_CONFLICT) && description_conflict?
+    end
+
+    private def activity_hints(menu : HintRow::Menu?) : HintRow
+      return HintRow.input("Keep", "Clear") if activity_querying?
+      view = @project_view
+      row = HintRow.new(@host.session.registry, menu: menu)
+      if event = view.activity_selected_row
+        row.arrows("Select", :primary) if view.activity_rows.size > 1 || view.activity_more?
+        row.verb("activity.open", "Open") if ProjectView.activity_target(event)
+        row.verb("activity.copy", "Copy", :secondary)
+      end
+      row.verb("activity.find", "Filter")
+      row.verb("activity.clear-filters", "Reset filters", :secondary) if view.activity_filtered?
+      row.verb("activity.filter-source", "Source", :extra)
+      row.verb("activity.filter-level", "Level", :extra)
+      row.verb("activity.filter-actor", "Actor", :extra)
+      row.verb("activity.clear", "Clear all") unless view.activity_feed_empty?
+      row.add("Space", "Menu", :essential)
+      # Esc clears a committed text query first. The filter chips survive it.
+      row.add("Esc", view.activity_filter_field.value.empty? ? "Strip" : "Clear query", :exit)
+      row
+    end
+
+    private def settings_hints : HintRow
+      view = @project_view
+      pending = view.settings_dirty? || view.protos_dirty?
+      row = HintRow.new
+      if view.settings_text_row?
+        row.enter("Apply")
+        row.arrows("Cursor", horizontal: true)
+      elsif view.settings_protocol_row? || view.settings_auth_row?
+        row.add("Left/Right/Space", view.settings_protocol_row? ? "Protocol" : "Proxy auth", compact: "←→/Space")
+        row.note("SOCKS5 local DNS · SOCKS5H proxy DNS") if view.settings_protocol_row?
+      elsif view.settings_sandbox_row?
+        row.add("Space/Enter", "Sandbox", compact: "Space/↵")
+        row.note("ON blocks ALL out-of-scope traffic", :context, warning: true, compact: "ON blocks out-of-scope")
+      elsif view.settings_toggle_row?
+        row.add("Space/Enter", "Toggle lens", compact: "Space/↵")
+      else
+        row.note("Inactive with current proxy settings")
+      end
+      row.arrows("Move")
+      row.escape(pending ? settings_cancel_label : "Strip")
+      row
+    end
+
+    private def settings_cancel_label : String
+      @project_view.settings_sandbox_row? || @project_view.settings_toggle_row? ? "Cancel edits" : "Cancel"
     end
 
     def goto_symbol : Symbol? # only the DESCRIPTION editor (not the scope list)
@@ -534,6 +566,31 @@ module Gori::Tui
 
     def project_desc_read_mode? : Bool
       @project_view.pane == :desc && !@project_view.desc_insert_mode?
+    end
+
+    def description_conflict? : Bool
+      editor_pane? && @project_view.desc_insert_mode? && !@desc_overwrite_armed.nil?
+    end
+
+    def description_hints : HintRow
+      return HintRow.conflict if description_conflict?
+
+      row = HintRow.new(@host.session.registry)
+      if project_desc_read_mode?
+        row.binding("editor.insert-enter", "Edit")
+        row.binding("project.copy", "Copy", selection_active? ? HintRow::Priority::Context : HintRow::Priority::Secondary)
+      else
+        row.add("Ctrl+Y", "Copy", :secondary, compact: "^Y")
+      end
+      row.editor_navigation(@project_view.desc_insert_mode?)
+      row.command("e", "Editor", :extra)
+      if project_desc_read_mode?
+        row.add("Space", "Menu", :essential)
+        row.add("Esc", selection_active? ? "Unmark" : "Strip", :exit)
+      else
+        row.add("Esc", "Save", :exit)
+      end
+      row
     end
 
     def selection_active? : Bool

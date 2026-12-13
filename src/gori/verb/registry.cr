@@ -13,12 +13,14 @@ module Gori
         @order = [] of String
         @families = [] of Family
         @openers = {} of String => Symbol
+        @menu_sections = {} of {Scope, Symbol} => Bool
       end
 
       def register(verb : Definition) : Nil
         raise Gori::Error.new("duplicate verb id: #{verb.id}") if @by_id.has_key?(verb.id)
         @by_id[verb.id] = verb.tagged(verb.intent.try { |i| family_of_intent(i).try(&.id) })
         @order << verb.id
+        @menu_sections.clear
       end
 
       # Add a space-menu family (#1274 WP9). Every verb whose `intent` the family's letter
@@ -41,6 +43,7 @@ module Gori
           end
         end
         @families << family
+        @menu_sections.clear
         @order.each do |id|
           v = @by_id[id]
           @by_id[id] = v.tagged(family.id) if (i = v.intent) && family.includes?(i)
@@ -151,7 +154,12 @@ module Gori
       # would render empty — or, keyed on `menu_key` alone, drop a section whose every verb
       # sits in a family.
       def has_section?(scope : Scope, section : Symbol) : Bool
-        any? { |v| !v.hidden? && v.scope == scope && v.section == section && v.menu_listed? }
+        # The footer captures this on every frame. Only the existence of
+        # a section is static. for_view still evaluates availability live.
+        key = {scope, section}
+        @menu_sections.fetch(key) do
+          @menu_sections[key] = any? { |v| !v.hidden? && v.scope == scope && v.section == section && v.menu_listed? }
+        end
       end
 
       # Whether a verb of section `v_section` is part of the view the space menu draws for
@@ -462,7 +470,7 @@ module Gori
       # occasional action is found. Per-verb available? gates (e.g. history.copy only when
       # current_tab == :history).
       def for_scope(scope : Scope, ctx : ExecContext, query : String = "") : Array(Definition)
-        candidates = self.select { |v| !v.hidden? && v.scope == scope && v.available?(ctx) }
+        candidates = self.select { |v| available_in_scope?(v, scope, ctx) }
         # Empty Global browse: curated palette order (see `browse_palette`).
         # Other scopes keep registration order; fuzzy queries always rank by score.
         return browse_palette(candidates) if query.empty? && scope == Scope::Global
@@ -476,6 +484,17 @@ module Gori
       # search ranks all of them, so a chord-only action is still found by name.
       def for_view(scope : Scope, section : Symbol, ctx : ExecContext, subtabs : Bool = false) : Array(Definition)
         for_scope(scope, ctx).select { |v| Registry.in_view?(v.section, section, subtabs) }
+      end
+
+      # A footer needs one route at a time. Apply the same two filters
+      # without materializing a tab's actions or caching their availability.
+      def for_view(scope : Scope, section : Symbol, ctx : ExecContext, subtabs : Bool = false, *, id : String) : Definition?
+        return unless v = self[id]?
+        v if Registry.in_view?(v.section, section, subtabs) && available_in_scope?(v, scope, ctx)
+      end
+
+      private def available_in_scope?(v : Definition, scope : Scope, ctx : ExecContext) : Bool
+        !v.hidden? && v.scope == scope && v.available?(ctx)
       end
 
       # Shared filter→rank tail: an empty query keeps registration order (browsable);

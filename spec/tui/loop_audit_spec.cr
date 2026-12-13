@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/tui_contract"
 require "../support/fake_host"
@@ -51,11 +52,11 @@ describe "the core-loop hints" do
         # Body level: the caret is in a pane, and `^R` falls through every arm of
         # `handle_detail_body_key` to the keymap.
         ctl.view.set_detail_focus(:body)
-        ctl.body_hint(:body).should contain("^R repeater")
+        ctl.footer_text.should contain("Ctrl+R:Repeater")
 
         # Strip level: the chip ladder declines every ctrl chord, so the same key fires.
         ctl.view.set_detail_focus(:strip)
-        ctl.body_hint(:body).should contain("^R repeater")
+        ctl.footer_text.should contain("Ctrl+R:Repeater")
       end
     end
   end
@@ -70,9 +71,9 @@ describe "the core-loop hints" do
         host.tab = :issues
         ctl = IssuesController.new(host)
         ctl.view.reload(store)
-        hint = ctl.body_hint(:body)
-        hint.should contain("⇧E export")
-        hint.should_not contain("clear")
+        hint = ctl.footer_text
+        hint.should contain("Shift+E:Export")
+        hint.should_not contain(":Clear")
       end
     end
 
@@ -83,10 +84,10 @@ describe "the core-loop hints" do
         host = TuiContract::Host.new(session)
         host.tab = :issues
         ctl = IssuesController.new(host)
-        hint = ctl.body_hint(:body)
-        hint.should contain("n new")
-        hint.should_not contain("open")
-        hint.should_not contain("export")
+        hint = ctl.footer_text
+        hint.should contain("n:New")
+        hint.should_not contain(":Open")
+        hint.should_not contain(":Export")
       end
     end
 
@@ -101,7 +102,7 @@ describe "the core-loop hints" do
         ctl.view.reload(store)
         ctl.view.toggle_mark
         ctl.view.mark_count.should be > 0
-        ctl.body_hint(:body).should contain("⇧X clear ALL")
+        ctl.footer_text.should contain("Shift+X:Clear ALL")
       end
     end
   end
@@ -130,11 +131,11 @@ describe "the core-loop hints" do
         v = ctl.current_view.not_nil!
         v.focus_pane(:request)
         v.enter_request_insert!
-        hint = ctl.body_hint(:body)
-        hint.should start_with("esc read · ↹ text ·")
+        hint = ctl.footer_text
+        hint.should start_with("Esc:Read  Tab:Text  ")
         # …and the tokens that take the `…` are the ones about editing, which is what the
         # hand is already doing.
-        hint.index("esc read").not_nil!.should be < hint.index("^Y copy").not_nil!
+        hint.index("Esc:Read").not_nil!.should be < hint.index("Ctrl+Y:Copy").not_nil!
       end
     end
   end
@@ -171,7 +172,7 @@ describe "the core-loop hints" do
         freeze_refusal: "repeater #3 has never been sent — send it first, then freeze the exchange")
       lp.set_selected(lp.create_rows) # the existing issue
       lp.enter_action.should start_with("link — nothing to freeze: repeater #3 has never been sent")
-      lp.hint.should contain("nothing to freeze")
+      lp.footer_text.should contain("nothing to freeze")
     end
 
     it "says nothing extra when the freeze IS on offer" do
@@ -300,7 +301,7 @@ describe "the core-loop hints" do
     it "names every key in the hint, so the strip under it is answerable" do
       dlg = ConfirmDialog.new("NOTE CREATED", "note created and linked.",
         confirm_label: "open", cancel_label: "stay", danger: false)
-      dlg.hint.should eq("←/→ choose · ↵ open · y open · n/esc stay")
+      dlg.footer_text.should eq("←→:Choose  Enter:open  y:open  n/Esc:stay")
     end
 
     it "hands the status row to the card while one is up, so the keys are on the first frame" do
@@ -339,7 +340,7 @@ describe "the core-loop hints" do
         # `handle_body_key` sends it once a session exists (the strip is drawn from the
         # first one). This read `esc tabs` and pinned a destination the key never had.
         v.focus_pane(:response)
-        ctl.body_hint(:body).should contain("esc sub-tabs")
+        ctl.footer_text.should contain("Esc:Strip")
       end
     end
   end
@@ -466,13 +467,13 @@ describe "the core-loop hints" do
 
   describe "F14/F15 — the export pair says what ↵ does" do
     it "reads `↵ export` on EXPORT ISSUES AS, which stores no preference" do
-      ChoicePicker.for_export_format.hint.should contain("↵ export")
+      ChoicePicker.for_export_format.footer_text.should contain("Enter:Export")
     end
 
     it "keeps `↵ set` on the three pickers that DO set something" do
-      ChoicePicker.for_severity(2).hint.should contain("↵ set")
-      ChoicePicker.for_status(0).hint.should contain("↵ set")
-      ChoicePicker.for_probe_mode(1).hint.should contain("↵ set")
+      ChoicePicker.for_severity(2).footer_text.should contain("Enter:Set")
+      ChoicePicker.for_status(0).footer_text.should contain("Enter:Set")
+      ChoicePicker.for_probe_mode(1).footer_text.should contain("Enter:Set")
     end
 
     it "reads `↵ overwrite` once the destination card is warning about an existing file" do
@@ -482,11 +483,11 @@ describe "the core-loop hints" do
         path = File.join(dir, "issues.md")
         File.write(path, "old")
         ov = ExportOverlay.new(:issues_md, path)
-        ov.hint.should contain("↵ write")
+        ov.footer_text.should contain("Enter:Write")
         # The first ↵ arms the overwrite and writes nothing — which is exactly the press that
         # reads as "nothing happened" while the strip still promises a write.
         ov.handle_key(TuiContract.key(Termisu::Input::Key::Enter)).should eq(:stay)
-        ov.hint.should contain("↵ overwrite")
+        ov.footer_text.should contain("Enter:Overwrite")
       ensure
         FileUtils.rm_rf(dir)
       end

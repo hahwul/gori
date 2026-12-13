@@ -144,6 +144,9 @@ describe Gori::Tui::ExportOverlay do
       backend = MemoryBackend.new(100, 30)
       ov.render(Screen.new(backend), Rect.new(0, 0, 100, 30))
       backend.contains?("file exists").should be_true
+      backend.contains?("esc cancel").should be_false
+      Overlay.footer(ov).as(HintRow).draw(Screen.new(backend), 0, 29, 100)
+      backend.row(29).should contain("Enter:Overwrite  Esc:Cancel")
 
       enter(ov).should eq(:commit)
     end
@@ -281,6 +284,6 @@ end
 describe "ExportOverlay hint on an 80-column row" do
   it "keeps the key that writes, under the longest title" do
     ov = ExportOverlay.new(:issues_sarif, "/tmp/x.sarif")
-    Chrome.status_row(ov.hint, ov.title).should contain("↵ write")
+    Chrome.status_row(Overlay.footer(ov), ov.title).should contain("Enter:Write")
   end
 end

@@ -103,8 +103,9 @@ describe Gori::Tui::OastController do
   # The bar cycles on ←/→; `‹X›` elsewhere quotes a key, so `‹/›` read as a key that is not bound.
   it "names the provider cycle by the arrows that drive it" do
     with_providers(2) do |c, _|
-      c.body_hint(:body).should contain("←/→ provider")
-      c.body_hint(:body).should_not contain("‹/›")
+      c.footer_text.should contain("←→:Provider")
+      c.footer_text.should_not contain("y:Copy")
+      c.footer_text.should_not contain("‹/›")
     end
   end
 
@@ -208,7 +209,7 @@ describe Gori::Tui::OastProviderPicker do
     OverlayHarness.new(p).assert_chrome(OverlayKind::OastProviderPick, "GET PAYLOAD FROM")
     OastProviderPicker.new([picker_row("p_1", "primary")], "START LISTENING WITH")
       .title.should eq("START LISTENING WITH")
-    p.hint.should eq("↑/↓ select · ↵ use this provider · esc cancel")
+    p.footer_text.should eq("Enter:Use provider  Esc:Cancel")
   end
 
   it "commits the SELECTED row's key, not the first one" do
@@ -317,7 +318,7 @@ describe "OastController callbacks footer on an 80-column row" do
   # it was cut.
   it "keeps the listen key" do
     with_providers(2) do |c, _|
-      Chrome.status_row(c.body_hint(:body), "BODY").should contain("^R listen")
+      Chrome.status_row(c.shortcut_hints, "BODY").should match(/(?:Ctrl\+R|\^R):Listen/)
     end
   end
 end

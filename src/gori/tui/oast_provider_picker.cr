@@ -120,8 +120,8 @@ module Gori::Tui
       @title
     end
 
-    def hint : String
-      "↑/↓ select · ↵ use this provider · esc cancel"
+    def shortcut_hints : HintRow
+      picker_hints("Use provider")
     end
 
     private def row_parts(idx : Int32) : {String, String, String, Bool}

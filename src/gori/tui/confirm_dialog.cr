@@ -85,17 +85,31 @@ module Gori::Tui
 
     # Spelled from the buttons, so what ↵ will do is readable before it is pressed, and `y`
     # names the verb it stands for rather than a generic "confirm" the button never says.
-    def hint : String
-      lit = case @selected
-            when :confirm then @confirm_label
-            when :alt     then @alt_label || @cancel_label
-            else               @cancel_label
-            end
-      return "make window taller to read · n/esc cancel" if @message_room == 0
-      scroll = @scroll_max > 0 ? "↑/↓ scroll · " : ""
-      return "#{scroll}read to the end · n/esc cancel" unless @can_confirm
-      alt = (a = @alt_label) ? " · #{ALT_KEY} #{a}" : ""
-      "#{scroll}←/→ choose · ↵ #{lit} · #{CONFIRM_KEY} #{@confirm_label}#{alt} · #{CANCEL_KEY}/esc #{@cancel_label}"
+    private def selected_label : String
+      case @selected
+      when :confirm then @confirm_label
+      when :alt     then @alt_label || @cancel_label
+      else               @cancel_label
+      end
+    end
+
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      row.arrows("Scroll", :primary) if @scroll_max > 0
+      if @message_room == 0
+        row.note("Make window taller", :essential, warning: true, compact: "Resize taller")
+      elsif !@can_confirm
+        row.note("Read to the end", :essential, warning: true, compact: "Scroll down")
+      else
+        row.arrows("Choose", :primary, horizontal: true)
+        row.enter(selected_label, :essential)
+        row.add(CONFIRM_KEY.to_s, @confirm_label, :secondary)
+        if alt = @alt_label
+          row.add(ALT_KEY.to_s, alt, :secondary)
+        end
+      end
+      row.add("#{CANCEL_KEY}/Esc", @cancel_label, :exit, compact: "Esc")
+      row
     end
 
     # ←/→ or Tab move between the buttons; `y` confirms, `n`/esc cancels, ↵ acts on the

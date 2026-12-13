@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "../support/memory_backend"
 
 # `t` / `⇧T` on the sub-tab strip mark chips (#683). As with the find key beside them, there
 # is no Runner in any spec, so the strip's key table cannot be driven here. What CAN be pinned
@@ -79,26 +80,30 @@ describe "the strip's mark keys" do
       .each { |v| v.chords.should be_empty, "#{v.id} carries a chord" }
   end
 
-  # The strip hints: the mark token is a local the two navigable hints splice in, and the
-  # letter it names has to be the one the handler claims.
-  runner = code_lines(tui_src("runner.cr"))
-  mk_line = runner.find(&.includes?("mk = subtab_marks_shown?"))
-
-  it "advertises the same letter the handler claims" do
-    mk_line.should_not be_nil, "the strip hint no longer builds a mark token"
-    letter = toggle.match(/lower_([a-z])\?/).try(&.[1])
-    mk_line.not_nil!.should contain("#{letter} mark")
+  it "renders the handler's mark letter only when the strip supports it" do
+    letter = toggle.match(/lower_([a-z])\?/).not_nil![1]
+    runner = code_lines(tui_src("runner.cr"))
+    runner.any?(&.includes?("mark: subtab_marks_shown?")).should be_true
+    registry = Gori::Verbs.registry
+    {true, false}.each do |create|
+      {true, false}.each do |enabled|
+        row = Gori::Tui::NavigationHints.strip(registry, fixed: false, create: create, close: true,
+          find: true, mark: enabled, rename: true, marked: enabled ? 3 : 0)
+        backend = MemoryBackend.new(180, 1)
+        row.draw(Gori::Tui::Screen.new(backend), 0, 0, 180)
+        line = backend.row(0)
+        line.includes?("#{letter}:Mark").should eq(enabled)
+        line.includes?("3 marked").should eq(enabled)
+        line.should contain(enabled ? "Esc:Unmark" : "Esc:Tabs")
+      end
+    end
   end
 
-  hints = runner.flat_map do |line|
-    line.scan(/"([^"]*)"/).map(&.[1]).select(&.starts_with?("←/→ switch sub-tab"))
-  end
-  navigable, fixed = hints.partition(&.includes?("^W close"))
-
-  it "puts the token on every strip that marks, and on no fixed strip" do
-    navigable.size.should be >= 2
-    navigable.each { |h| h.should contain("\#{mk}"), "a strip hint has no mark token: #{h}" }
-    fixed.should_not be_empty
-    fixed.each { |h| h.should_not contain("mark"), "a fixed strip hint names a dead key: #{h}" }
+  it "does not advertise Mark on a fixed strip" do
+    row = Gori::Tui::NavigationHints.strip(Gori::Verbs.registry,
+      fixed: true, create: false, close: false, find: false, mark: false, rename: false, marked: 0)
+    backend = MemoryBackend.new(180, 1)
+    row.draw(Gori::Tui::Screen.new(backend), 0, 0, 180)
+    backend.row(0).should_not contain(":Mark")
   end
 end

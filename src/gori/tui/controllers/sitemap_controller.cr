@@ -334,19 +334,24 @@ module Gori::Tui
       true
     end
 
-    def body_hint(focus : Symbol) : String
-      return "type a tag · ↵ save · esc cancel" if @sitemap.tagging?
-      return "type query · ↹ complete · ↵ apply · esc clear" if @sitemap.querying?
-      # Marks survive a filter change, so the `/` affordance stays up while they're set.
-      # `space tag`, not `⇧T`: tagging is menu-only — ⇧T is "mark all" here as it is in every
-      # other marked list, so a hand that learnt `t`/⇧T there finds it doing the same thing.
-      return keys("↑/↓ move · {sitemap.query} filter · {sitemap.mark-toggle} mark · {sitemap.mark-all} all · {sitemap.copy} copy · space cmds (tag) · esc clears marks") if @sitemap.mark_count > 0
-      # `space cmds` on BOTH branches. The mark-set branch above named it and this one did not,
-      # so the same tab advertised the space menu only while marks happened to be set.
-      # ↵ on a folder is a toggle (it folds an open one); only → always expands.
-      # (Not "fold": that word is `sitemap.toggle-grouping`'s, two tokens along.)
-      enter = @sitemap.selected_leaf? ? "↵ open" : "↵ toggle · → expand"
-      keys("↑/↓ move · #{enter} · {sitemap.query} filter · {sitemap.mark-toggle} mark · {sitemap.mark-all} all · {sitemap.toggle-grouping} fold · {sitemap.copy} copy · space cmds · esc sub-tabs")
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      return HintRow.input("Save", "Cancel", "Type a tag") if @sitemap.tagging?
+      return HintRow.filter(@sitemap) if @sitemap.querying?
+      row = HintRow.new(@host.session.registry, menu: menu)
+      marked = @sitemap.mark_count > 0
+      if @sitemap.row_count > 0
+        row.arrows("Move")
+        row.enter(@sitemap.selected_leaf? ? "Open" : "Toggle") unless marked
+        row.direction("right", "Expand", :secondary) unless marked || @sitemap.selected_leaf?
+        row.verb("sitemap.mark-toggle", "Mark", :secondary)
+        row.verb("sitemap.mark-all", "All", :extra)
+        row.verb("sitemap.toggle-grouping", "Fold", :extra) unless marked
+      end
+      row.verb("sitemap.query", "Filter")
+      row.verb("sitemap.copy", "Copy", :secondary) if marked || @sitemap.row_count > 0
+      row.add("Space", "Menu", :essential)
+      row.add("Esc", marked ? "Unmark" : "Strip", :exit)
+      row
     end
 
     # Live IME composition flows to whichever text field is open (the QL filter bar or
@@ -488,7 +493,6 @@ module Gori::Tui
     # `/` — focus the QL filter bar (verb-dispatched).
     def sitemap_query : Nil
       @sitemap.start_query
-      @host.status("filter: type a query · ↹ complete · ↵ apply · esc clear")
     end
 
     # --- tag editor (a text sub-mode; the shell routes its keys via handle_tag_key) ---

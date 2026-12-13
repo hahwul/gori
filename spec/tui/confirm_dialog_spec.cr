@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -11,6 +12,30 @@ private def render_dialog(dlg : ConfirmDialog, w = 60, h = 20) : MemoryBackend
 end
 
 describe Gori::Tui::ConfirmDialog do
+  it "tracks the selected button and withholds confirmation while the message is hidden" do
+    dialog = ConfirmDialog.new("DELETE", "Sure?", confirm_label: "delete")
+    footer = -> {
+      backend = MemoryBackend.new(90, 1)
+      Overlay.footer(dialog).as(HintRow).draw(Screen.new(backend), 0, 0, 90)
+      backend.row(0)
+    }
+    render_dialog(dialog)
+    footer.call.should contain("Enter:cancel")
+    dialog.move
+    footer.call.should contain("Enter:delete")
+    render_dialog(dialog, 10, 3)
+    footer.call.should_not contain("Enter:delete")
+    footer.call.should contain("Make window taller")
+    backend = MemoryBackend.new(40, 1)
+    Chrome.render_status(Screen.new(backend), Rect.new(0, 0, 40, 1),
+      focus: dialog.title, hints: Overlay.footer(dialog), companion: Mascot::Frame.new)
+    line = backend.row(0)
+    line.should contain("taller")
+    line.should contain("Esc:cancel")
+    line.should_not contain(":delete")
+    backend.fg_at(line.index!("taller"), 0).should eq(Theme.yellow)
+  end
+
   it "defaults to the cancel (safe) selection" do
     ConfirmDialog.new("DELETE", "Sure?").confirm_selected?.should be_false
   end
@@ -337,7 +362,7 @@ describe "ConfirmDialog disclosure after resize" do
     render_dialog(dlg, 76, 4)
     yes = Termisu::Event::Key.new(Termisu::Input::Key::LowerY)
     dlg.handle_key(yes).should eq(:stay)
-    dlg.hint.should contain("taller")
+    dlg.footer_text.should contain("taller")
     render_dialog(dlg, 76, 12)
     dlg.handle_key(yes).should eq(:commit)
   end
@@ -363,7 +388,7 @@ describe "ConfirmDialog third button" do
     backend.contains?("[y] all 1").should be_true
     backend.contains?("[c] cursor row").should be_true
     backend.contains?("[n] cancel").should be_true
-    dlg.hint.should contain("c cursor row")
+    dlg.footer_text.should contain("c:cursor row")
   end
 
   it "commits the alt answer on `c`, and the confirm answer on `y`" do
@@ -448,6 +473,6 @@ describe "ConfirmDialog third button" do
     dlg = ConfirmDialog.new("DELETE", "Sure?")
     dlg.handle_key(cd_key(Termisu::Input::Key::LowerC)).should eq(:stay)
     dlg.alt_rect(dlg.overlay_box(Rect.new(0, 0, 60, 20))).should be_nil
-    dlg.hint.should_not contain(" c ")
+    dlg.footer_text.should_not match(/(?:^| )c:/)
   end
 end

@@ -13,6 +13,21 @@ private def key(k : Termisu::Input::Key) : Termisu::Event::Key
 end
 
 describe Gori::Tui::ChainPane do
+  it "gives the open completion list first claim on Enter and Esc" do
+    pane = ChainPane.new
+    pane.load("")
+    footer = -> {
+      backend = MemoryBackend.new(60, 1)
+      pane.shortcut_hints.draw(Screen.new(backend), 0, 0, 60)
+      backend.row(0).rstrip
+    }
+    footer.call.should eq("Tab:List  Enter:Save  Esc:Cancel")
+    pane.handle_key(key(Termisu::Input::Key::Tab)).should be_true
+    footer.call.should contain("Tab/Enter:Accept  Esc:Close")
+    pane.handle_key(key(Termisu::Input::Key::Escape)).should be_true
+    footer.call.should eq("Tab:List  Enter:Save  Esc:Cancel")
+  end
+
   it "loads and returns a chain value" do
     pane = ChainPane.new
     pane.load("base64-encode > url-encode")

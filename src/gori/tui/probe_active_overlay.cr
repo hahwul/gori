@@ -131,8 +131,8 @@ module Gori::Tui
       "ACTIVE SCAN"
     end
 
-    def hint : String
-      "↑/↓ field · ←/→ adjust · ␣ toggle · ↵ run · esc cancel"
+    def shortcut_hints : HintRow
+      HintRow.options("Run", toggle: !on_run_row?)
     end
 
     # Formerly Runner#handle_probe_active_key: ↑/↓ move, ←/→ adjust the cyclers, ␣ toggles a

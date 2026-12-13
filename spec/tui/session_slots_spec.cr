@@ -161,10 +161,10 @@ describe "session slot refresh in the TUI" do
   it "runs the picker's refresh on ^R and keeps the card up, naming the chord in the hint" do
     lp = LibraryPicker.new("SESSION SLOT", [LibraryPicker::Row.new(0, "as captured", ""),
                                             LibraryPicker::Row.new(1, "admin", "")], "session slot", "activate")
-    lp.hint.should_not contain("^R")
+    lp.footer_text.should_not contain("Ctrl+R")
     hit = [] of Int32
     lp.on_refresh = ->(i : Int32) { hit << i; nil }
-    lp.hint.should contain("^R refresh")
+    lp.footer_text.should contain("Ctrl+R:Refresh")
     lp.handle_key(ctrl_r).should eq(:stay)
     hit.should eq([0])
   end

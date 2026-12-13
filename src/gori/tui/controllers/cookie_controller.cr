@@ -541,36 +541,42 @@ module Gori::Tui
       end
     end
 
-    def body_hint(focus : Symbol) : String
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
       s = cur
-      reg = @host.session.registry
-      ov = Hotkeys.rebindable_overrides(reg)
-      y = Hotkeys.binding_label(reg, "cookie.copy", "y", ov)
-      lens = lens_chord(reg, ov)
+      row = HintRow.new(@host.session.registry, menu: menu)
       case s.pane
       when :input
-        if s.input_mode == InputMode::Insert
-          keys("type a cookie · ⇧arrows select · ^Y copy · esc read · ↓ decoded · #{lens} forge · {cookie.cycle-format} format · {cookie.clear} clear · ↑ sub-tabs")
+        if body_takes_text?
+          row.note("Type a cookie")
+          row.command("y", "Copy")
+          row.binding("cookie.clear", "Clear", :secondary)
         else
-          keys("{editor.insert}/↵ edit · {cookie.crack} crack · #{y} copy · ↓ decoded · #{lens} forge · {cookie.cycle-format} format · ^N new · space cmds · esc sub-tabs")
+          row.edit
+          row.verb("cookie.copy", "Copy")
         end
-      when :decoded
-        keys("↑/↓ scroll · {cookie.crack} crack · #{y} copy · ↑-top input · ↓ options · #{lens} forge · space cmds · esc sub-tabs")
-      when :opts
-        if effective_format(s) == "django"
-          keys("type salt · salt:#{salt_preset_label(s)} (click/space) · {cookie.cycle-format} format · algo #{effective_algorithm(s)} · ↑/↓ cross · #{lens} forge · ^P palette · esc sub-tabs")
-        else
-          keys("type salt · {cookie.cycle-format} format · ↑/↓ cross · #{lens} forge · ^P palette · esc sub-tabs")
-        end
-      when :secret
-        keys("type secret · ^Y copy · {cookie.cycle-format} format · ↑/↓ cross · #{lens} forge · ^P palette · esc sub-tabs")
-      when :payload
-        keys("type payload · ⇧arrows select · ^Y copy · ↑/↓ move+cross · {cookie.cycle-format} format · #{lens} decode · ^P palette · esc sub-tabs")
-      when :output
-        keys("↑/↓ scroll · #{y} copy cookie · {cookie.cycle-format} format · #{lens} decode · space cmds · esc sub-tabs")
+        row.add("Shift+Arrows", "Select", :extra, compact: "⇧←→")
+        row.direction("down", "Decoded", :secondary)
+        row.binding("cookie.new", "New", :extra)
+      when :decoded, :output
+        row.arrows("Scroll", :primary)
+        row.verb("cookie.copy", "Copy")
+        row.direction("down", "Options", :secondary) if s.pane == :decoded
       else
-        ""
+        if s.pane == :opts
+          row.note("Type salt")
+          if effective_format(s) == "django"
+            row.add("Space", salt_preset_label(s), :secondary)
+            row.note("Algorithm #{effective_algorithm(s)}")
+          end
+        else
+          row.note(s.pane == :secret ? "Type secret" : "Type payload")
+          row.command("y", "Copy")
+        end
+        row.arrows("Move")
       end
+      row.verb("cookie.crack", "Crack", :secondary) if s.pane.in?(:input, :decoded) && !body_takes_text?
+      row.binding("cookie.cycle-format", "Format", :secondary) unless s.pane == :decoded
+      workbench_exit(row, s.pane.in?(:payload, :output) ? "Decode" : "Forge")
     end
 
     # --- recompute ---

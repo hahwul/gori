@@ -219,9 +219,9 @@ describe "Retest guidance on an 80-column terminal" do
       screen = Screen.new(mb)
       layout = Layout.compute(80, 24)
       ov.render(screen, layout.body)
-      Chrome.render_status(screen, layout.status, focus: ov.title, hints: ov.hint)
-      mb.row(layout.status.y).should contain("r run")
-      mb.row(layout.status.y).should contain("esc close")
+      Chrome.render_status(screen, layout.status, focus: ov.title, hints: Overlay.footer(ov))
+      mb.row(layout.status.y).should contain("r:Run")
+      mb.row(layout.status.y).should contain("Esc:Close")
       ov.handle_key(Termisu::Event::Key.new(Termisu::Input::Key::Tab))
     end
   end

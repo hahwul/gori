@@ -103,9 +103,8 @@ module Gori::Tui
       "PICK FLOW"
     end
 
-    def hint : String
-      return "type to filter · esc cancel" if @filtered.empty?
-      "type to filter · ↑/↓ select · ↵ choose · esc cancel"
+    def shortcut_hints : HintRow
+      picker_hints("Choose", filter: true)
     end
 
     # Recompute the visible rows from the precomputed haystacks: every whitespace-

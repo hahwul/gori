@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -160,8 +161,8 @@ describe Gori::Tui::LibraryPicker do
   end
 
   it "names the ↵ verb the open-site chose, in the hint" do
-    LibraryPicker.new("LOAD RULE", private_rows, "rule", action: "add").hint.should contain("↵ add")
-    LibraryPicker.new("LOAD CHAIN", private_rows, "chain").hint.should contain("↵ load")
+    LibraryPicker.new("LOAD RULE", private_rows, "rule", action: "add").footer_text.should contain("Enter:Add")
+    LibraryPicker.new("LOAD CHAIN", private_rows, "chain").footer_text.should contain("Enter:Load")
   end
 
   # ^X, not a bare `d`: every printable key belongs to the filter here, so a letter cannot
@@ -206,12 +207,12 @@ describe Gori::Tui::LibraryPicker do
 
   it "^E is inert, and unadvertised, on a library with no editor wired" do
     lp = LibraryPicker.new("LOAD CHAIN", private_rows, "chain")
-    lp.hint.should_not contain("^E")
+    lp.footer_text.should_not contain("Ctrl+E")
     OverlayHarness.new(lp).press(Termisu::Input::Key::LowerE, 'e', ctrl: true).should eq(:open)
 
     with_edit = LibraryPicker.new("LOAD CHAIN", private_rows, "chain")
     with_edit.on_edit = ->(_i : Int32) { nil }
-    with_edit.hint.should contain("^E edit")
+    with_edit.footer_text.should contain("Ctrl+E:Edit")
   end
 
   # A SENTINEL row — the view picker's `+ Save current filter…` carries -1 so it can never
@@ -284,13 +285,13 @@ describe Gori::Tui::LibraryPicker do
 
   it "^X is inert, and unadvertised, on a library with no deleter wired" do
     lp = LibraryPicker.new("LOAD CHAIN", private_rows, "chain")
-    lp.hint.should_not contain("^X")
+    lp.footer_text.should_not contain("Ctrl+X")
     h = OverlayHarness.new(lp)
     h.press(Termisu::Input::Key::LowerX, 'x', ctrl: true).should eq(:open)
 
     with_del = LibraryPicker.new("LOAD CHAIN", private_rows, "chain")
     with_del.on_delete = ->(_i : Int32) { nil }
-    with_del.hint.should contain("^X delete")
+    with_del.footer_text.should contain("Ctrl+X:Delete")
   end
 
   # ^X must not leak into the filter: the base FilterPickerOverlay routes printables to

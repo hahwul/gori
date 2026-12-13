@@ -57,8 +57,17 @@ module Gori::Tui
       @heading
     end
 
-    def hint : String
-      "↑/↓ pick · ⇧←/⇧→ move · a add · e edit · d delete · esc close"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      row.arrows("Select") if @columns.size > 1
+      row.add("a", "Add", :essential) if @columns.size < Gori::DisplayColumns::MAX_COLUMNS
+      unless @columns.empty?
+        row.add("Enter/e", "Edit", :essential, compact: "e")
+        row.add("d", "Delete")
+        row.add("Shift+Left/Shift+Right", "Move", compact: "⇧←/⇧→") if @columns.size > 1
+      end
+      row.add("Esc", "Close", :exit)
+      row
     end
 
     # No text field: a pasted `d` deleted the selected column and `a`/`e` closed the card into

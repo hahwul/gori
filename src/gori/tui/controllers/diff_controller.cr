@@ -114,23 +114,26 @@ module Gori::Tui
       @diff.focus_last
     end
 
-    def body_hint(focus : Symbol) : String
-      return "" unless focus == :body
-      # `esc sub-tabs` on BOTH branches. The empty-state line names one key, and for as long
-      # as it named only that one the tab read as a dead end — `diff.to-menu` did not exist,
-      # and the hint that would have shown it missing said nothing either.
-      # …and the key is the one for the side still missing: a swap can leave A as the side
-      # that is set, where "pick the baseline" names the pick already made.
-      unless @diff.ready?
-        pick = @diff.slot(:a) ? "{diff.pick-b} pick the newer project" : "{diff.pick-a} pick the baseline project"
-        return keys("#{pick} · ↑/esc sub-tabs")
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      row = HintRow.new(@host.session.registry, menu: menu)
+      if @diff.ready?
+        row.alternatives("diff.pick-a", "diff.pick-b", "Pick")
+        row.verb("diff.swap", "Swap", :secondary)
+        row.verb("diff.run", "Run")
+        row.verb("diff.lens", "Lens", :secondary)
+        if @diff.selected_row
+          row.verb("diff.copy", "Copy", :secondary)
+          row.verb("diff.to-comparer", "Comparer")
+          row.verb("diff.issue", "Issue", :extra)
+          row.verb("diff.note", "Note", :extra)
+        end
+      elsif @diff.slot(:a)
+        row.verb("diff.pick-b", "Pick the newer project")
+      else
+        row.verb("diff.pick-a", "Pick the baseline project")
       end
-      base = keys("{diff.pick-a}/{diff.pick-b} pick · {diff.swap} swap · {diff.run} run · {diff.lens} lens · {diff.copy} copy")
-      # The three ROW verbs are gated on a row under the cursor (`diff_rows_shown?`), and a
-      # lens can empty the list. Naming a key that would do nothing is the hint lying about
-      # what the tab can do — which it already did for `↵` before these two joined it.
-      row = @diff.selected_row ? keys("#{base} · ↵ Comparer · {diff.issue} issue · {diff.note} note") : base
-      "#{row} · ↑/esc sub-tabs"
+      row.escape("Strip")
+      row
     end
 
     # --- verbs ---------------------------------------------------------------

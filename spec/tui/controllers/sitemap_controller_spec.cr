@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../support/tui_probes"
 require "../../support/fake_host"
 
 include Gori::Tui
@@ -141,7 +142,7 @@ describe "SitemapController ↵" do
       view.select_index(0) # the host row: a folder
       # ↵ folds an open folder as well as opening a shut one (the two toggles below), so the
       # hint calls it a toggle; only → always expands.
-      ctl.body_hint(:body).should contain("↵ toggle · → expand")
+      ctl.footer_text.should match(/Enter:Toggle.*Right:Expand/)
       ctl.sitemap_toggle
       host.sitemap_opens.should eq(0)
       view.leaf_at?(leaf).should be_false # folded away
@@ -149,8 +150,8 @@ describe "SitemapController ↵" do
       view.leaf_at?(leaf).should be_true
 
       view.select_index(leaf)
-      ctl.body_hint(:body).should contain("↵ open")
-      ctl.body_hint(:body).should_not contain("expand")
+      ctl.footer_text.should contain("Enter:Open")
+      ctl.footer_text.should_not contain(":Expand")
       ctl.sitemap_toggle
       host.sitemap_opens.should eq(1)
     end

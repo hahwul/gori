@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "compress/gzip"
 require "../spec_helper"
 require "../support/memory_backend"
@@ -223,10 +224,10 @@ describe Gori::Tui::EvidenceViewer do
 
   it "offers `f` only while live, and only when someone is listening for it" do
     v = EvidenceViewer.new(live_snapshot)
-    v.hint.should_not contain("f freeze")
+    v.footer_text.should_not contain("f:Freeze")
     froze = 0
     v.on_freeze = -> { froze += 1; nil }
-    v.hint.should contain("f freeze")
+    v.footer_text.should contain("f:Freeze")
     h = OverlayHarness.new(v, area: Rect.new(0, 0, 160, 30))
     h.rendered?("f freezes it").should be_true
     h.press(Termisu::Input::Key::LowerF, 'f').should eq(:open)
@@ -236,7 +237,7 @@ describe Gori::Tui::EvidenceViewer do
     # advertise a key that would write a second copy of what it is already showing.
     frozen = EvidenceViewer.new(evidence)
     frozen.on_freeze = -> { froze += 1; nil }
-    frozen.hint.should_not contain("f freeze")
+    frozen.footer_text.should_not contain("f:Freeze")
     OverlayHarness.new(frozen).press(Termisu::Input::Key::LowerF, 'f').should eq(:open)
     froze.should eq(1)
   end

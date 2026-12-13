@@ -10,6 +10,7 @@ require "../project_search"
 require "../update"
 require "../fuzzy"
 require "./geometry"
+require "./hint_row"
 require "./layout"
 require "./screen"
 require "./text_field"
@@ -74,14 +75,6 @@ module Gori::Tui
 
     # One row in the project-list space menu (mnemonic key → action).
     record SpaceEntry, key : Char, label : String, action : Symbol
-
-    # One token of the footer hint row. `action` non-nil → a click on the token runs it;
-    # inert tokens ("↑/↓ select", "type to search") describe a gesture with no single thing
-    # to press, so they swallow no clicks. `action` is HIT-TEST METADATA ONLY — the row
-    # paints exactly as it always did. (A lifted band marking the pressable tokens was
-    # tried and dropped for the same reason as the top bar's: it only earns its keep next
-    # to a hover highlight, which termisu can't report. See `Chrome::Chip`.)
-    record HintToken, label : String, action : Symbol? = nil
 
     # The letters are the app's own, so a mnemonic means one thing on both sides of the
     # picker: rename is `e` as it is on every sub-tab strip, export `E` as on Issues, Notes
@@ -1829,7 +1822,7 @@ module Gori::Tui
         end
       elsif key.enter?
         if @new_field == :name
-          if @name.strip.empty? || (ProjectPicker.name_creates?(@projects.size) && !composing)
+          if @name.strip.empty? || ProjectPicker.name_creates?(@projects.size, composing)
             # Not while an IME composition is open: its last syllable is not in @name yet,
             # and a create is not something the next key can take back. That ↵ advances
             # instead, as it always has.
@@ -1864,16 +1857,22 @@ module Gori::Tui
     # Whether ↵ on the name creates the project outright. The very first project does (#1841):
     # two optional fields were two more confirmations between a new user and the app, and both
     # can be written later from the Project tab. ↓ still reaches them from the name.
-    def self.name_creates?(project_count : Int32) : Bool
-      project_count == 0
+    def self.name_creates?(project_count : Int32, composing : Bool = false) : Bool
+      project_count == 0 && !composing
     end
 
-    # The form's footer for a field that is not the tags row.
-    # Widest first, like the wizard's `footer_hints`: `centered` does not clip, so a hint
-    # wider than the screen would lose its tail, which is the exit.
-    def self.new_form_hint(field : Symbol, project_count : Int32, width : Int32) : String
-      return "↵ next   ↑/↓ fields   esc cancel" unless field == :name && name_creates?(project_count)
-      ["↵ create   ↑/↓ description, tags   esc cancel", "↵ create   ↑/↓ fields   esc cancel"].find(&.size.<=(width)) || "↵ create   esc cancel"
+    def self.new_form_hints(field : Symbol, project_count : Int32, *, composing : Bool = false,
+                            blank : Bool = false) : HintRow
+      row = HintRow.new
+      if field == :name && blank
+        row.note("Type a name", :essential)
+      else
+        create = field == :name && name_creates?(project_count, composing)
+        row.enter(create ? "Create" : "Next", :essential)
+      end
+      row.arrows("Fields", :primary)
+      row.add("Esc", "Cancel", :exit)
+      row
     end
 
     # ↓ / tab to the next field, ↑ / shift-tab to the previous one, wrapping. Any other key is
@@ -2113,9 +2112,13 @@ module Gori::Tui
       end
     end
 
-    private def confirm_hint(w : Int32, h : Int32) : String
-      dlg = @confirm || return ""
-      confirmation_visible?(dlg, Rect.new(0, 0, w, h)) ? dlg.hint : "n/esc cancel"
+    private def confirm_hint(w : Int32, h : Int32) : HintRow
+      if (dlg = @confirm) && confirmation_visible?(dlg, Rect.new(0, 0, w, h))
+        return dlg.shortcut_hints
+      end
+      row = HintRow.new
+      row.add("#{ConfirmDialog::CANCEL_KEY}/Esc", "Cancel", :exit, compact: "Esc")
+      row
     end
 
     private def handle_confirm_mouse(w : Int32, h : Int32, mx : Int32, my : Int32) : Nil
@@ -2346,6 +2349,9 @@ module Gori::Tui
       else
         Overlay.too_small(screen, area, "resize to review the archive", "esc cancel")
       end
+      if dlg.overlay_box(area).bottom < area.bottom
+        confirm_hint(area.w, area.h).draw_centered(screen, area.bottom - 1, area.w)
+      end
     end
 
     private def fits?(w : Int32, h : Int32) : Bool
@@ -2371,11 +2377,14 @@ module Gori::Tui
 
     private def render_archive_overlay(screen : Screen, w : Int32, h : Int32) : Nil
       area = Rect.new(0, 0, w, h)
-      case @mode
-      when :archive_export_path then @archive_export_overlay.try(&.render(screen, area))
-      when :archive_import_path then @archive_import_overlay.try(&.render(screen, area))
-      when :archive_import_name then @archive_name_overlay.try(&.render(screen, area))
-      end
+      card = case @mode
+             when :archive_export_path then @archive_export_overlay
+             when :archive_import_path then @archive_import_overlay
+             when :archive_import_name then @archive_name_overlay
+             end
+      return unless card
+      card.render(screen, area)
+      card.shortcut_hints.draw_centered(screen, h - 1, w)
     end
 
     # Centered like a game main menu: title + menu block vertically centered,
@@ -2496,37 +2505,39 @@ module Gori::Tui
       companion = draw_companion(screen, w, h)
       render_notice_row(screen, companion, w, h)
 
-      if tokens = list_hint_tokens(w)
-        render_hint(screen, tokens, h - 2, w)
+      case @mode
+      when :list
+        row, fitted, x = list_hint_layout(w, fp.empty?)
+        row.draw(screen, x, h - 2, fitted, bg: Theme.bg)
+      when :space
+        space_hints.draw_centered(screen, h - 2, w)
+      when :compress
+        @compact.try(&.shortcut_hints(Rect.new(0, 0, w, h)).draw_centered(screen, h - 2, w))
+      when :global_search
+        @search.try(&.shortcut_hints(Rect.new(0, 0, w, h)).draw_centered(screen, h - 2, w))
       else
-        hint = case
-               when @mode == :compress
-                 "↑/↓ select   ‹/› keep   space toggle   ↵ compress   esc close"
-               when @mode == :global_search
-                 @search.try(&.hint(Rect.new(0, 0, w, h))) || ""
-               when @mode == :archive_export_path
-                 @archive_export_overlay.try(&.hint) || ""
-               when @mode == :archive_import_path
-                 @archive_import_overlay.try(&.hint) || ""
-               when @mode == :archive_import_name
-                 @archive_name_overlay.try(&.hint) || ""
-               when @mode == :confirm
-                 # The dialog's own keys. It fell through to the :space arm below and sat
-                 # under the action menu's mnemonics (`o open   e rename …`), none of which
-                 # a confirmation answers.
-                 confirm_hint(w, h)
-               when label = BUSY_LABELS[@mode]?
-                 # Every blocking mode, off the one table — :measuring used to fall through
-                 # to the :space arm below and label its busy card with the action menu's
-                 # mnemonics, and :deleting would have joined it.
-                 label.strip.downcase
-               else # :space — mnemonics read off the live menu, so a mark-only entry
-                 # (Clear marks) can't be missing from the row that lists them.
-                 keys = space_entries.map { |e| "#{e.key} #{e.label.split(' ').first.downcase}" }.join("   ")
-                 "↑/↓ select   ↵ run   #{keys}   esc close"
-               end
-        centered(screen, h - 2, hint, Theme.muted, w)
+        # Settings and confirmations own their instructions.
+        if label = BUSY_LABELS[@mode]?
+          centered(screen, h - 2, label.strip.downcase, Theme.muted, w)
+        end
       end
+    end
+
+    private def space_hints : HintRow
+      entries = space_entries
+      row = HintRow.new
+      row.arrows("Select") if entries.size > 1
+      row.enter(entries[@space_selected]?.try(&.label) || "Run", :essential)
+      entries.each do |entry|
+        key = entry.key
+        if key.uppercase?
+          row.add("Shift+#{key}", entry.label, :extra, compact: "⇧#{key}")
+        else
+          row.add(key.to_s, entry.label, :extra)
+        end
+      end
+      row.add("Esc", "Close", :exit)
+      row
     end
 
     # The cursor project's tags, on the row under the card: tags are found by search (`#tag`)
@@ -2599,110 +2610,54 @@ module Gori::Tui
       Settings.save
     end
 
-    # Gap between footer-hint tokens — the same three cells the flat hint string used, so
-    # tokenizing the row for click support left it pixel-identical to before.
-    HINT_GAP = 3
+    # Use the same fitted pairs for the centered footer and its buttons.
+    # Only tokens with a click action act as buttons. Marking and clearing
+    # remain keyboard gestures.
+    private def list_hint_layout(w : Int32, empty : Bool = filtered_projects.empty?) : {HintRow, HintRow::Fitted, Int32}
+      row = list_hints(empty)
+      fitted = row.fit(w)
+      {row, fitted, (w - fitted.width) // 2}
+    end
 
-    # The footer hint for the project LIST, split into tokens so the pressable ones can be
-    # tinted and hit-tested. nil in the modal modes (:compress/:compressing/:space), which
-    # keep the old flat string — their hints describe keys inside an overlay that already
-    # owns the mouse, so there's nothing here to press.
-    #
-    # Chords are spelled `^N`, as every screen after this one spells them (the wizard's REVIEW
-    # and Help say what the caret means), and go through `Hotkeys.retag` because `run` folds
-    # the alt command modifier for the claimed letters here too.
-    private def list_hint_tokens(w : Int32) : Array(HintToken)?
-      return nil unless @mode == :list
-      tokens = [
-        HintToken.new("↑/↓ select"),
-        HintToken.new("↵ open", :open),
-      ]
-      # A project row opens its action menu; the empty Search row exposes Import even when
-      # the registry is empty. A non-empty query keeps space as an input character.
-      if @selected == 2 && query.empty?
-        tokens << HintToken.new("space import", :space)
-      elsif @selected >= 3
-        tokens << HintToken.new("space actions", :space)
+    private def list_hints(empty : Bool) : HintRow
+      row = HintRow.new
+      row.arrows("Select")
+      if action = enter_label(empty)
+        row.add("Enter", action, :essential, compact: "↵", click: :open)
       end
-      # On a project row the mark gesture TAKES the search hint's place rather than joining
-      # it (and takes esc's new first meaning with it once marks are live). This row is the
-      # widest thing the picker draws and it trims from the right, so a token added without
-      # one given back pushes `ctrl-c quit` off the end — and on the action rows, where the
-      # row is at its longest (ctrl-n/ctrl-t ride there), the search hint is the one that
-      # applies and marking is not offered at all. Both are inert, like every token that
-      # describes a gesture rather than a button.
+      if space_opens_menu?
+        row.add("Space", @selected == 2 ? "Import" : "Menu", :essential, click: :space)
+      end
       if @selected >= 3
-        tokens << HintToken.new("tab mark")
-        tokens << HintToken.new("esc clear") unless @marks.empty?
-      elsif !(@selected == 2 && query.empty?)
-        tokens << HintToken.new(SEARCH_HINT)
+        row.tab("Mark", :secondary)
+      else
+        row.note("Type to search")
+        row.command("n", "New", click: :new)
+        row.command("t", "Temp", click: :temp)
       end
-      if @selected < 3
-        tokens << HintToken.new(Hotkeys.retag("^N new"), :new)
-        tokens << HintToken.new("^T temp", :temp)
+      unless @marks.empty? && query.empty?
+        row.add("Esc", @marks.empty? ? "Clear" : "Unmark", :exit)
       end
-      tokens << HintToken.new("^D delete", :delete)
-      tokens << HintToken.new(Hotkeys.retag("^, settings"), :settings)
-      tokens << HintToken.new("^C quit", :quit)
-      # LAST, after quit, and on purpose: the row trims from the right, and on the action rows
-      # it already needs ~111 columns, so a token placed anywhere earlier would push quit off a
-      # 120-column terminal. Here it costs no other token anything; it shows wherever there is
-      # room for it, and the list's "no matches" line names the chord where there is not.
-      tokens << HintToken.new(Hotkeys.retag("^F search all"), :search_all)
-      ProjectPicker.fit_hint_tokens(tokens, w)
+      row.command("d", "Delete", click: :delete) if @selected >= 3 || !@marks.empty?
+      row.command(",", "Settings", :context, click: :settings)
+      row.command("c", "Quit", :exit, click: :quit)
+      row.command("f", "Search all", click: :search_all)
+      row
     end
 
-    SEARCH_HINT = "type to search"
-
-    # The row trims from the right, so on a narrow terminal the first thing to go was the way
-    # to Settings and the way out. The INERT tokens go before any button, right to left:
-    # they name a gesture (`tab mark`, `type to search`, `↑/↓ select`) the list itself shows,
-    # while a button is the only place its chord is written.
-    def self.fit_hint_tokens(tokens : Array(HintToken), w : Int32) : Array(HintToken)
-      kept = tokens.dup
-      while hint_width(kept) > w && (i = kept.rindex(&.action.nil?))
-        kept.delete_at(i)
-      end
-      kept
-    end
-
-    def self.hint_width(tokens : Array(HintToken)) : Int32
-      tokens.sum { |t| Screen.display_width(t.label) } + HINT_GAP * {tokens.size - 1, 0}.max
-    end
-
-    # The tokens' cell rects, centered on row `y`. THE single geometry source — `render_hint`
-    # draws from it and `hint_action_at` hit-tests against it, so the cells a token occupies
-    # and the cells that respond to a click are the same cells by construction.
-    private def hint_rects(tokens : Array(HintToken), y : Int32, w : Int32) : Array(Rect)
-      x = {(w - ProjectPicker.hint_width(tokens)) // 2, 0}.max
-      tokens.map do |t|
-        tw = Screen.display_width(t.label)
-        rect = Rect.new(x, y, tw, 1)
-        x += tw + HINT_GAP
-        rect
+    private def enter_label(empty : Bool) : String?
+      case @selected
+      when 0 then "New"
+      when 1 then "Temp"
+      when 2 then "Open" unless empty
+      else        "Open"
       end
     end
 
-    private def render_hint(screen : Screen, tokens : Array(HintToken), y : Int32, w : Int32) : Nil
-      rects = hint_rects(tokens, y, w)
-      tokens.each_with_index do |token, i|
-        rect = rects[i]
-        break if rect.x >= w
-        screen.text(rect.x, y, token.label, Theme.muted, Theme.bg, width: {w - rect.x, 1}.max)
-      end
-    end
-
-    # The action under a footer click, or nil (not the hint row / an inert token / a mode
-    # whose hint isn't tokenized).
     private def hint_action_at(mx : Int32, my : Int32, w : Int32, h : Int32) : Symbol?
-      return nil unless my == h - 2
-      return nil unless tokens = list_hint_tokens(w)
-      rects = hint_rects(tokens, h - 2, w)
-      tokens.each_with_index do |token, i|
-        action = token.action
-        return action if action && rects[i].contains?(mx, my)
-      end
-      nil
+      return nil unless @mode == :list && my == h - 2
+      row, fitted, x = list_hint_layout(w)
+      row.click_at(mx - x, fitted)
     end
 
     # Run a footer button. Each arm mirrors its chord in `handle_list_key` exactly — notably
@@ -2814,7 +2769,7 @@ module Gori::Tui
       nwidth = {cw - Screen.display_width(prefix) - 2, 1}.max
       screen.input_line(nbase, iy, @rename_name, @rename_name.size, @preedit, Theme.text_bright, Theme.panel, width: nwidth)
       render_form_flash(screen, w, h, iy)
-      centered(screen, h - 2, "↵ save   esc cancel", Theme.muted, w)
+      HintRow.input("Save", "Cancel").draw_centered(screen, h - 2, w)
     end
 
     # The refusal row for the two FORM modes (:new, :rename), which draw alone — `render_list`
@@ -2905,12 +2860,12 @@ module Gori::Tui
       render_tags_field(screen, cx, cw, iy + 2, h)
 
       render_form_flash(screen, w, h, iy + 3) # the panel is four rows tall
-      hint = if @new_field == :tags
-               "↵ add/create   tab complete   ←/→ pick   ⌫ remove   ↑/↓ fields   esc cancel"
-             else
-               ProjectPicker.new_form_hint(@new_field, @projects.size, w)
-             end
-      centered(screen, h - 2, hint, Theme.muted, w)
+      row = if @new_field == :tags
+              @tag_input.shortcut_hints(@name.strip.empty? ? "Name" : "Create", form: true)
+            else
+              ProjectPicker.new_form_hints(@new_field, @projects.size, composing: !@preedit.empty?, blank: @name.strip.empty?)
+            end
+      row.draw_centered(screen, h - 2, w)
     end
 
     # The form's tags row and, while it has focus, the suggestions beneath it.

@@ -1,4 +1,5 @@
 require "../../support/tui_contract"
+require "../../support/tui_probes"
 require "../../support/history_search"
 
 include Gori::Tui
@@ -32,8 +33,8 @@ describe Gori::Tui::HistoryController do
   it "names the intercept key `intercept` in the list footer" do
     TuiContract.with_session("history-footer") do |session|
       ctl = HistoryController.new(TuiContract::Host.new(session))
-      hint = ctl.body_hint(:body)
-      hint.should contain("i intercept")
+      hint = ctl.footer_text
+      hint.should contain("i:Intercept")
       hint.should_not contain("hold-mode")
     end
   end
@@ -45,9 +46,9 @@ describe Gori::Tui::HistoryController do
       ctl = HistoryController.new(TuiContract::Host.new(session))
       ctl.view.reload(session.store)
       settle_history(ctl, session.store)
-      hint = ctl.body_hint(:body)
-      hint.should contain("^P → Open browser")
-      hint.should_not contain("repeater")
+      hint = ctl.footer_text(menu: ctl.footer_menu(awaiting_traffic: true))
+      hint.should contain(":Open browser")
+      hint.should_not contain(":Repeater")
     end
   end
 end
@@ -85,7 +86,7 @@ describe "HistoryController detail esc" do
       ctl.handle_detail_key(esc_key).should be_true # claimed: text → strip
       ctl.view.detail_strip_focus?.should be_true
       ctl.handle_detail_key(esc_key).should be_false # the strip lets it reach `detail.close`
-      ctl.body_hint(:body).should contain("esc back")
+      ctl.footer_text.should contain("Esc:Back")
     end
   end
 
@@ -107,10 +108,10 @@ describe "HistoryController detail esc" do
       ctl.view.open_detail(session.store).should be_true
       ctl.view.detail_strip_focus?.should be_true
 
-      fitted = Chrome.fit_hints(ctl.body_hint(:body), 57) # 80x24 beside the companion chip
-      fitted.should eq("←/→ panes · ↓/↵ enter · ^X hex · space cmds · esc back")
-      ctl.body_hint(:body).should contain("^R repeater · space cmds · esc back")
-      ctl.body_hint(:body).should_not contain("find") # the strip's line stays as it was
+      fitted = ctl.footer_text(57) # 80x24 beside the companion chip
+      fitted.should match(/←→:Panes.*:Read.*:Hex.*Space:Menu +Esc:Back$/)
+      ctl.footer_text.should contain("Ctrl+R:Repeater  Space:Menu  Esc:Back")
+      ctl.footer_text.should_not contain(":Find") # the strip's line stays as it was
     end
   end
 
@@ -131,7 +132,7 @@ describe "HistoryController detail esc" do
       settle_history(ctl)
       ctl.view.open_detail(session.store).should be_true
       ctl.view.set_detail_focus(:body)
-      Chrome.fit_hints(ctl.body_hint(:body), 57).should start_with("↑/↓ move · ^F find · ")
+      ctl.footer_text(57).should match(/^↑↓:Move +(?:\^F|Ctrl\+F):Find/)
       # Only the Runner's hard-coded ^F reaches the detail (`editor.find` is Editor-scope): a
       # keyset's own find key (vim's `/`) named here did nothing.
       prev_set, prev_os = Gori::Settings.editor_keyset, Gori::Settings.keymap_os
@@ -140,7 +141,7 @@ describe "HistoryController detail esc" do
           Gori::Hotkeys::PROFILES.each do |os|
             Gori::Settings.editor_keyset = set
             Gori::Settings.keymap_os = os
-            ctl.body_hint(:body).should start_with("↑/↓ move · ^F find · ")
+            ctl.footer_text.should start_with("↑↓:Move  Ctrl+F:Find")
           end
         end
       ensure

@@ -127,10 +127,29 @@ module Gori::Tui
       "HOTKEYS"
     end
 
-    def hint : String
-      return "press a key to bind · esc cancel" if capturing?
-      return "type to search · ↑/↓ select · ↵ jump · esc clear" if searching?
-      "↑/↓ select · / search · e/␣ rebind · x/⌫ unbind · r reset · ⇧R reset all · ←/→ profile · ↵ save · esc cancel"
+    def shortcut_hints : HintRow
+      return HintRow.discard if @discard_armed && !searching? && !capturing?
+      row = HintRow.new
+      if capturing?
+        row.note("Press a key to bind", :essential, compact: "Press a key")
+      elsif searching?
+        row.note("Type to search")
+        if selected_visible_binding?
+          row.arrows("Select", :primary)
+          row.enter("Jump", :essential)
+        end
+      else
+        row.arrows("Select")
+        row.add("/", "Search")
+        row.add("e/Space", "Rebind", :primary, compact: "e")
+        row.add("x/Backspace", "Unbind", :primary, compact: "x")
+        row.add("r", "Reset", :secondary)
+        row.add("Shift+R", "Reset all", :extra, compact: "⇧R")
+        row.arrows("Profile", horizontal: true)
+        row.enter("Save", :essential)
+      end
+      row.add("Esc", searching? ? "Clear" : "Cancel", :exit)
+      row
     end
 
     # In :capture the shell must route EVERY key here before its own pre-filter, so a

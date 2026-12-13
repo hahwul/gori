@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -58,10 +59,10 @@ describe "NotificationsOverlay `y`" do
     h = OverlayHarness.new(ov)
     h.render
     h.press(Termisu::Input::Key::LowerY, 'y')
-    ov.hint.should start_with("copied ")
+    ov.footer_text.should start_with("copied ")
     h.press(Termisu::Input::Key::Down)
-    ov.hint.should_not start_with("copied ")
-    ov.hint.should contain("y copy")
+    ov.footer_text.should_not start_with("copied ")
+    ov.footer_text.should contain("y:Copy")
   end
 end
 

@@ -14,6 +14,8 @@ module Gori::Tui
   # dirty/focused note must not be clobbered by a peer's commit), so this controller
   # does NOT override on_external_change.
   class NotesController < TabController
+    @created_notice : String?
+
     def initialize(host : Host)
       super(host)
       @notes = NotesView.new
@@ -363,12 +365,37 @@ module Gori::Tui
       @notes.insert_mode? ? :editor : :body
     end
 
-    def body_hint(focus : Symbol) : String
-      if @notes.insert_mode?
-        keys("type · ^Y copy · {editor.goto-line} goto · {editor.find} find · ^N new · ^W close · esc read")
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      editor_hints(menu)
+    end
+
+    def feedback_hints(message : String) : HintRow?
+      return unless @notes.insert_mode? && @created_notice.try(&.same?(message))
+      editor_hints(nil, message)
+    end
+
+    private def editor_hints(menu : HintRow::Menu?, notice : String? = nil) : HintRow
+      insert = @notes.insert_mode?
+      row = HintRow.new(@host.session.registry, menu: insert ? nil : menu)
+      # The creation count and first Escape belong together even on a narrow screen.
+      row.note(notice, :exit) if notice
+      if insert
+        row.add("Ctrl+Y", "Copy", :secondary, compact: "^Y")
       else
-        keys("{editor.insert}/↵ edit · {editor.goto-line} goto · {editor.find} find · ^N new · ^W close · space cmds · esc sub-tabs")
+        row.binding("editor.insert-enter", "Edit")
+        if selection_active?
+          row.binding("notes.copy", "Copy") unless row.binding("editor.yank-line", "Copy")
+        else
+          row.binding("editor.yank-line", "Copy line", :extra, repeat: true)
+          row.binding("editor.delete-line", "Delete line", :extra, repeat: true)
+        end
       end
+      row.editor_navigation(insert)
+      row.verb("notes.new", "New", :secondary)
+      row.verb("notes.close", "Close", :secondary)
+      row.add("Space", "Menu", :essential) unless insert
+      row.add("Esc", insert ? "Read" : selection_active? ? "Unmark" : "Strip", :exit)
+      row
     end
 
     def goto_symbol : Symbol?
@@ -437,9 +464,8 @@ module Gori::Tui
       reveal_active_subtab
       @notes.enter_insert!
       @host.focus_body
-      # `⇧1-9`, not `^1-9` — same reason as the Repeater's arrival hint: Ctrl+digit is the
-      # alias that many terminals never deliver, and the strip above says `⇧1-9 jump`.
-      @host.status("new note (#{@notes.count}) — ⇧1-9 switch · ^W close · esc sub-tabs")
+      @created_notice = notice = "new note (#{@notes.count})"
+      @host.status(notice)
     end
 
     # Create a blank note without focusing the Notes tab (link-picker "create +

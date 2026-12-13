@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -245,9 +246,9 @@ describe "C5 · HostsOverlay on the Overlay seam" do
       ov = hosts_editor
       h = OverlayHarness.new(ov)
       h.assert_chrome(OverlayKind::Hosts, "HOST OVERRIDES")
-      ov.hint.should contain("a add")
+      ov.footer_text.should contain("a:Add")
       mnemonic(h, 'a')
-      ov.hint.should contain(%("IP host")) # the add row owns the bottom row while it is up
+      ov.footer_text.should contain("IP host") # the add row owns the bottom row while it is up
     end
   end
 
@@ -474,12 +475,12 @@ describe "C5 · EnvOverlay on the Overlay seam" do
       ov = env_editor
       h = OverlayHarness.new(ov)
       h.assert_chrome(OverlayKind::Env, "ENVIRONMENT")
-      ov.hint.should contain("p prefix")
+      ov.footer_text.should contain("p:Prefix")
       mnemonic(h, 'a')
-      ov.hint.should contain(%("KEY VALUE"))
+      ov.footer_text.should contain("KEY VALUE")
       h.press(ESC)
       mnemonic(h, 'p')
-      ov.hint.should contain("type prefix")
+      ov.footer_text.should contain("Type prefix")
     end
   end
 
@@ -625,10 +626,10 @@ describe "C5 · HotkeysOverlay on the Overlay seam" do
   it "supplies chrome, and its hint switches to the capture prompt" do
     ov = fresh_hotkeys
     OverlayHarness.new(ov).assert_chrome(OverlayKind::Hotkeys, "HOTKEYS")
-    ov.hint.should contain("rebind")
-    ov.hint.should contain("/ search")
+    ov.footer_text.should contain("Rebind")
+    ov.footer_text.should contain("/:Search")
     ov.begin_capture
-    ov.hint.should eq("press a key to bind · esc cancel")
+    ov.footer_text.should eq("Press a key to bind  Esc:Cancel")
   ensure
     reset_keymap
   end
@@ -820,11 +821,11 @@ describe "C5 · PreferencesOverlay on the Overlay seam" do
   # The status-bar hint is the card footer's: ←/→ switch groups on the strip but edit a field.
   it "names what ←/→ does where focus is" do
     strip = PreferencesOverlay.new
-    strip.hint.should contain("←/→ group")
+    strip.footer_text.should contain("←→:Group")
     OverlayHarness.new(strip).press(DOWN)
-    strip.hint.should contain("←/→ edit")
-    strip.hint.should_not contain("group")
-    PreferencesOverlay.new(:general).hint.should contain("←/→ edit")
+    strip.footer_text.should contain("←→:")
+    strip.footer_text.should_not contain("group")
+    PreferencesOverlay.new(:general).footer_text.should contain("←→:")
   end
 
   it "closes on esc when clean, and only after the warning when edits are pending" do

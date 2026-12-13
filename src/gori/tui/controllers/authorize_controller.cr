@@ -1034,18 +1034,29 @@ module Gori::Tui
     # prose and would bury it). `pane_advance`'s comment above already states that escape is
     # the way out to the tab bar; until now this line — the only place the operator would
     # read it — was the one that did not.
-    def body_hint(focus : Symbol) : String
-      passive = @passive ? " · PASSIVE on" : ""
-      unless @view.any_requests?
-        return keys("{authorize.identities} identities · {authorize.passive} passive · esc tabs · Send to Authorize from History to begin#{passive}")
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      return HintRow.input("Keep", "Clear") if querying?
+      row = HintRow.new(@host.session.registry, menu: menu)
+      if @view.any_requests?
+        row.arrows("Request") if @view.selected_entry
+        row.tab("Identity")
       end
-      return @view.filter.hint if querying?
-      return keys("↑/↓ request · ⇥ identity · {authorize.stop} stop#{passive} · space cmds · esc tabs") if running?
-      # `⇧X clear` is named here and NOT in the running branch above: that one is deliberately
-      # the two keys a run leaves meaningful, and "empty the queue" is not the thing to put in
-      # front of an operator watching one go out. Resolved through the keymap so a rebind
-      # reaches the hint; the rest of this line is still literal, as its siblings are.
-      keys("↑/↓ request · ⇥ identity · {authorize.run} run · {authorize.run-all} all · {authorize.identities} identities · {authorize.passive} passive#{passive} · {authorize.filter} filter · {authorize.copy} copy · {authorize.clear} clear · space cmds · esc tabs")
+      if running?
+        row.verb("authorize.stop", "Stop")
+      else
+        if @view.any_requests?
+          row.verb("authorize.run", "Run") if @view.selected_entry
+          row.verb("authorize.run-all", "All", :secondary)
+          row.verb("authorize.filter", "Filter")
+          row.verb("authorize.copy", "Copy", :secondary) if @view.selected_trial
+          row.verb("authorize.clear", "Clear")
+        end
+        row.verb("authorize.identities", "Identities", :secondary)
+        row.verb("authorize.passive", "Passive", :secondary)
+      end
+      row.note("PASSIVE on", :context) if @passive
+      row.menu_exit("Tabs")
+      row
     end
   end
 end

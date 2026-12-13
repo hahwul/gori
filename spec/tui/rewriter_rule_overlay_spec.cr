@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -463,15 +464,15 @@ end
 describe "Gori::Tui::RewriterRuleOverlay ↵ hint" do
   it "names what ↵ does on the selected row" do
     ov = RewriterRuleOverlay.new(op: "replace", pattern: "a", replacement: "b")
-    ov.hint.should contain("↵ next") # opens on the name row
+    ov.footer_text.should contain("Enter:Next") # opens on the name row
     ov.set_selected(RewriterRuleOverlay::ROW_VALUE)
-    ov.hint.should contain("↵ save")
+    ov.footer_text.should contain("Enter:Save")
     ov.set_selected(RewriterRuleOverlay::ROW_SAVE)
-    ov.hint.should contain("↵ save")
+    ov.footer_text.should contain("Enter:Save")
 
     stub = RewriterRuleOverlay.new(op: "short_circuit", pattern: "/x", replacement: "200 OK")
     stub.set_selected(RewriterRuleOverlay::ROW_VALUE)
-    stub.hint.should contain("↵ open")
+    stub.footer_text.should contain("Enter:Open")
     stub.handle_key(skey(Termisu::Input::Key::Enter)).should eq(:stay)
   end
 end

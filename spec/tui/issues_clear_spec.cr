@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "../support/tui_probes"
 require "file_utils"
 require "../support/fake_host"
 require "../../src/gori/tui/controllers/issues_controller"
@@ -203,14 +204,14 @@ describe "IssuesController#issues_clear" do
     with_issues_tab do |ctl, _host, store|
       seed_issue(store, "finding")
       ctl.view.reload(store)
-      plain = ctl.body_hint(:body)
-      plain.should_not contain("⇧X")
-      plain.should contain("⇧E export")
+      plain = ctl.footer_text
+      plain.should_not contain("Shift+X")
+      plain.should contain("Shift+E:Export")
 
       ctl.view.mark_all
-      marked = ctl.body_hint(:body)
-      marked.should contain("⇧X clear ALL")
-      marked.should contain("esc drops marks")
+      marked = ctl.footer_text
+      marked.should contain("Shift+X:Clear ALL")
+      marked.should contain("Esc:Unmark")
     end
   end
 end

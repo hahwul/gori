@@ -107,10 +107,14 @@ module Gori::Tui
       @title
     end
 
-    def hint : String
-      return "type to search · ↑/↓ scroll · ⇞/⇟ page · esc clear" if @searching
-      return "/ search · ↑/↓ scroll · ⇞/⇟ page · ? Help tab · esc close" if on_full
-      "/ search · ↑/↓ scroll · ⇞/⇟ page · esc close"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      @searching ? row.note("Type to search") : row.add("/", "Search")
+      row.arrows("Scroll", :primary)
+      row.add("PgUp/PgDn", "Page", :secondary, compact: "⇞/⇟")
+      row.add("?", "Help tab", :secondary) if !@searching && on_full
+      row.add("Esc", @searching ? "Clear" : "Close", :exit)
+      row
     end
 
     # Read-only: never :commit. `/` enters the explicit search mode; esc there clears the

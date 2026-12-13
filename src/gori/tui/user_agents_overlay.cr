@@ -61,8 +61,11 @@ module Gori::Tui
       "USER-AGENTS"
     end
 
-    def hint : String
-      "type one per line · empty = built-in list · esc saves & closes"
+    def shortcut_hints : HintRow
+      row = HintRow.new
+      row.note("One per line · empty uses built-in list")
+      row.escape("Save")
+      row
     end
 
     def overlay_box(area : Rect) : Rect?

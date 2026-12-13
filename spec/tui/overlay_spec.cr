@@ -144,8 +144,8 @@ private class UnoptedDiscardForm < FormOverlay
     "TEST"
   end
 
-  def hint : String
-    ""
+  def shortcut_hints : HintRow
+    HintRow.input("Choose", "Close")
   end
 
   def row_count : Int32

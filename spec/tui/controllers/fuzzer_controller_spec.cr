@@ -206,9 +206,9 @@ describe "FuzzerController — a card's commit after a peer closed its session" 
       v.focus_pane(:config)
       4.times { v.form_move(1) unless v.config_row == :mode }
       v.config_row.should eq(:mode)
-      hint = ctl.body_hint(:body)
-      hint.should contain("→/↵ next mode · ^R run · ← template")
-      hint.should_not contain("open editor")
+      hint = ctl.footer_text(menu: ctl.footer_menu)
+      hint.should contain("→/Enter:Next mode  Ctrl+R:Run  Left:Template")
+      hint.should_not contain("Open editor")
     end
   end
 end
@@ -225,8 +225,8 @@ describe "FuzzerController — CONFIG footer on an 80-column row" do
       rows = [] of Symbol
       6.times do
         rows << v.config_row
-        hint = ctl.body_hint(:body)
-        Chrome.fit_hints(hint, 57).should end_with("space cmds · esc sub-tabs"), hint
+        hint = ctl.footer_text(menu: ctl.footer_menu)
+        ctl.footer_text(57, ctl.footer_menu).should end_with("Space:Menu  Esc:Strip"), hint
         v.form_move(1)
       end
       rows.uniq.first(3).should eq([:set, :add, :mode])
@@ -240,12 +240,12 @@ describe "FuzzerController — RESULTS footer" do
   it "names the direct keys before the menu paths, and keeps the tail at 80 columns" do
     with_fuzzer_controller do |ctl, _session|
       finished_results(ctl, [fuzz_result(0), fuzz_result(1)])
-      hint = ctl.body_hint(:body)
-      first_path = hint.index!("space →")
-      hint.index!("matched").should be < first_path
-      hint.index!("dist").should be < first_path
-      hint.index!(" run").should be < first_path
-      Chrome.fit_hints(hint, 57).should end_with("space cmds · esc sub-tabs")
+      hint = ctl.footer_text(menu: ctl.footer_menu)
+      first_path = hint.index!("Space →")
+      hint.index!(":Matched").should be < first_path
+      hint.index!(":Dist").should be < first_path
+      hint.index!(":Run").should be < first_path
+      ctl.footer_text(57, ctl.footer_menu).should end_with("Space:Menu  Esc:Strip")
     end
   end
 end
@@ -536,8 +536,8 @@ describe "FuzzerController — the run key on an 80-column row" do
       seen = [] of Symbol
       6.times do
         seen << v.config_row
-        row = Chrome.status_row(ctl.body_hint(:body), "BODY")
-        row.should contain("^R run"), "#{v.config_row}: #{row}"
+        row = Chrome.status_row(ctl.shortcut_hints, "BODY")
+        row.should match(/(?:Ctrl\+R|\^R):Run/), "#{v.config_row}: #{row}"
         v.form_move(1)
       end
       seen.uniq.size.should eq(4)
@@ -547,7 +547,7 @@ describe "FuzzerController — the run key on an 80-column row" do
   it "names the run key on RESULTS" do
     with_fuzzer_controller do |ctl, _session|
       finished_results(ctl, [fuzz_result(0), fuzz_result(1)])
-      Chrome.status_row(ctl.body_hint(:body), "BODY").should contain("^R run")
+      Chrome.status_row(ctl.shortcut_hints, "BODY").should match(/(?:Ctrl\+R|\^R):Run/)
     end
   end
 end

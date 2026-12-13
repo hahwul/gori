@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -182,8 +183,8 @@ private class StubOverlay < Overlay
     "FAKE"
   end
 
-  def hint : String
-    "fake hint"
+  def shortcut_hints : HintRow
+    HintRow.input("Choose", "Close")
   end
 
   def render(screen : Screen, area : Rect) : Nil
@@ -542,8 +543,8 @@ describe "FormOverlay — ↵ on a form that cannot save" do
   blank.each do |ov, (row, said)|
     it "#{ov.class.name.split("::").last} goes to the blocking field instead of claiming a save" do
       ov.set_selected(ov.row_count - 1) # the Save row
-      ov.hint.should contain("↵ fix")
-      ov.hint.should_not contain("↵ save")
+      ov.footer_text.should contain("Enter:Fix")
+      ov.footer_text.should_not contain("Enter:Save")
       h = OverlayHarness.new(ov)
       h.press(Termisu::Input::Key::Enter).should eq(:open)
       h.commits.should eq(0)
@@ -557,13 +558,13 @@ describe "FormOverlay — ↵ on a form that cannot save" do
   it "says ↵ save and commits once the field is filled" do
     ov = RewriterRuleOverlay.adding
     ov.set_selected(RewriterRuleOverlay::ROW_VALUE)
-    ov.hint.should contain("↵ fix")
+    ov.footer_text.should contain("Enter:Fix")
     h = OverlayHarness.new(ov)
     h.press(Termisu::Input::Key::Enter).should eq(:open)
     ov.@sel.should eq(RewriterRuleOverlay::ROW_FIND)
     h.type("secret")
     h.press(Termisu::Input::Key::Down) # → replace:
-    ov.hint.should contain("↵ save")
+    ov.footer_text.should contain("Enter:Save")
     h.press(Termisu::Input::Key::Enter).should eq(:closed)
     h.commits.should eq(1)
   end

@@ -215,8 +215,10 @@ module Gori::Tui
       @fields.values.to_a
     end
 
-    def hint : String
-      "↑/↓ field · ←/→ options · ↹ complete · #{enter_hint} · esc cancel"
+    def shortcut_hints : HintRow
+      row = form_hints("Cancel", options: cycler_row?(@sel))
+      row.tab("Complete") if @sel == ROW_WHEN
+      row
     end
 
     # ↵ on the condition, the last text row, commits; earlier rows move on.

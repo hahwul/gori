@@ -1,3 +1,4 @@
+require "../support/tui_probes"
 require "../spec_helper"
 require "../support/memory_backend"
 require "../support/overlay_harness"
@@ -264,7 +265,7 @@ describe "NotificationsOverlay clear guard" do
     store.all.size.should eq(2)
 
     # The advertised mnemonic still works — the hint says "c clear".
-    ov.hint.should contain("c clear")
+    ov.footer_text.should contain("c:Clear")
     ov.handle_key(Termisu::Event::Key.new(Termisu::Input::Key::LowerC)).should eq(:stay)
     store.all.size.should eq(0)
   end

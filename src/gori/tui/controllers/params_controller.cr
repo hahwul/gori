@@ -155,17 +155,20 @@ module Gori::Tui
       copy_text(ParamInventory.wordlist(@params.rows, headers: true).join("\n"), "parameter names")
     end
 
-    def body_hint(focus : Symbol) : String
-      return "" unless focus == :body
-      return @params.filter.hint if list_filter_editing?
-      # No `/ filter` segment: the resting label on the border above the list names that key.
-      base = keys("{params.run} scan · {params.all-headers} headers")
-      base = "#{base} · esc all endpoints" if @params.target
-      # `space cmds` before the way out: it is the tail `Chrome.fit_hints` keeps, and without
-      # it an 80-column row cut `↑/esc sub-tabs` first.
-      return "#{base} · space cmds · ↑/esc sub-tabs" unless @params.selected_row
-      "#{base} · #{keys("↵ open · {params.copy} copy · {params.copy-names} all names · " \
-                        "{params.export} wordlist · {params.mine} mine")} · space cmds · ↑/esc sub-tabs"
+    def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
+      return HintRow.input("Keep", "Clear") if list_filter_editing?
+      row = HintRow.new(@host.session.registry, menu: menu)
+      row.verb("params.run", "Scan")
+      row.verb("params.all-headers", "Headers", :secondary)
+      if @params.selected_row
+        row.verb("params.open-flow", "Open")
+        row.verb("params.copy", "Copy", :secondary)
+        row.verb("params.copy-names", "All names", :extra)
+        row.verb("params.export", "Wordlist", :extra)
+        row.verb("params.mine", "Mine", :extra)
+      end
+      row.menu_exit(@params.target ? "All endpoints" : "Strip")
+      row
     end
 
     # --- verbs ---------------------------------------------------------------
