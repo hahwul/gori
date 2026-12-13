@@ -763,8 +763,11 @@ module Gori
           if advertised("list_projects", "list_notes")
             b << " For another page, pass next_offset as offset while has_more is true."
           end
-          if advertised("list_notes", "get_note") && advertised("create_note", "update_note", "append_note", "delete_note")
-            b << " Pass revision as if_revision on note writes to guard against concurrent edits."
+          if advertised("list_notes", "get_note")
+            writes = advertised("create_note", "update_note", "append_note", "delete_note")
+            b << " Pass revision as if_revision on follow-up note reads"
+            b << " and writes" if writes
+            b << " to detect a project switch or edit."
           end
         end
       end

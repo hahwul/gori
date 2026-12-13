@@ -99,7 +99,7 @@ describe "MCP note contracts" do
         result.is_error.should eq(query.blank?)
       end
 
-      %w[list_notes create_note update_note append_note delete_note].each do |name|
+      %w[list_notes get_note create_note update_note append_note delete_note].each do |name|
         catalogue[name].dig("inputSchema", "properties", "if_revision", "maxLength").should eq(64)
       end
       args = {text: "line", if_revision: "a" * 64 + "\n"}
@@ -186,12 +186,40 @@ describe "MCP note revisions" do
     end
   end
 
+  it "guards ID and current reads before returning a preview, text or a missing ID" do
+    with_store do |store|
+      seed_note_texts(store, ["original"])
+      reader = tools_for(store, allow_actions: false)
+      page = mcp_ok_json(reader, "list_notes", "{}")
+      args = {id: page["notes"][0]["id"], if_revision: page["revision"]}
+      preview = mcp_ok_json(reader, "get_note", args.merge({preview_bytes: 3}).to_json)
+      preview["text"].should eq("ori")
+      preview["revision"].should eq(page["revision"])
+      current = {id: "current", if_revision: preview["revision"]}
+      mcp_ok_json(reader, "get_note", current.to_json)["text"].should eq("original")
+
+      mcp_ok_json(tools_for(store), "update_note", %({"id":1,"text":"other content"}))
+      [args.to_json, current.merge({preview_bytes: 5}).to_json, args.merge({id: 99}).to_json].each do |request|
+        result = reader.call("get_note", JSON.parse(request))
+        {result.error_code, result.field}.should eq({"REVISION_CONFLICT", "if_revision"})
+        result.text.should contain("project")
+        result.text.should_not contain("other")
+      end
+      mcp_ok_json(reader, "get_note", %({"id":1}))["text"].should eq("other content")
+      latest = mcp_ok_json(reader, "list_notes", "{}")
+      fresh = args.merge({if_revision: latest["revision"]})
+      mcp_ok_json(reader, "get_note", fresh.to_json)["text"].should eq("other content")
+      reader.call("get_note", JSON.parse(fresh.merge({id: 99}).to_json)).error_code.should eq("NOT_FOUND")
+    end
+  end
+
   it "binds the revision to the project even if the documents match" do
     with_store do |store|
       seed_note_texts(store, ["same"])
       a = Gori::MCP::Tools.new(store, true, false, project_id: "11111111")
       b = Gori::MCP::Tools.new(store, true, false, project_id: "22222222")
       revision = mcp_ok_json(a, "get_note", %({"id":1}))["revision"]
+      b.call("get_note", JSON.parse({id: 1, if_revision: revision}.to_json)).error_code.should eq("REVISION_CONFLICT")
       b.call("delete_note", JSON.parse({id: 1, if_revision: revision}.to_json)).error_code.should eq("REVISION_CONFLICT")
       Gori::Notes.load(store).texts.should eq(["same"])
     end
@@ -205,6 +233,8 @@ describe "MCP note revisions" do
         args = JSON.parse(%({"id":1,"text":"new","if_revision":#{bad}}))
         result = tools.call("append_note", args)
         {result.error_code, result.field}.should eq({"INVALID_ARGUMENT", "if_revision"})
+        read = tools.call("get_note", JSON.parse(%({"id":1,"if_revision":#{bad}})))
+        {read.error_code, read.field}.should eq({"INVALID_ARGUMENT", "if_revision"})
       end
       tools.call("append_note", JSON.parse(%({"id":1,"text":""}))).field.should eq("text")
       tools.call("append_note", JSON.parse(%({"id":3,"text":"x"}))).error_code.should eq("NOT_FOUND")

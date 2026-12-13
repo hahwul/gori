@@ -28,6 +28,16 @@ module Gori
         token
       end
 
+      # Resolve IDs only after checking the project and the document. Return
+      # the same revision we checked, even if a peer edits during rendering.
+      private def note_read_snapshot(h) : {Notes::Doc, String}?
+        expected = note_revision_arg(h)
+        doc = Notes.load(store)
+        revision = Notes.revision(doc, note_project_id)
+        return if expected && expected != revision
+        {doc, revision}
+      end
+
       private def expected_notes(h, doc : Notes::Doc? = nil) : Notes::Doc?
         return unless token = note_revision_arg(h)
         # mutate_docs compares this same snapshot again inside the write transaction.
@@ -82,13 +92,11 @@ module Gori
         pg = page_args(h, NOTES_LIMIT)
         columns = note_columns(h)
         query = note_query(h)
-        expected = note_revision_arg(h)
-        doc = Notes.load(store)
-        revision = Notes.revision(doc, note_project_id)
-        if expected && expected != revision
-          return err("Project or notes changed. Discard earlier pages and restart at offset 0 without 'if_revision'.",
+        unless snapshot = note_read_snapshot(h)
+          return err("Project or notes changed. Check the project, discard earlier pages and restart at offset 0 without 'if_revision'.",
             "REVISION_CONFLICT", field: "if_revision")
         end
+        doc, revision = snapshot
         cur_id = doc.notes[doc.cur]?.try(&.id)
         matches = matching_notes(h, doc.notes, query)
         page = sort_notes(matches, h)[pg.offset, pg.limit]? || [] of Notes::NoteEntry
@@ -138,9 +146,11 @@ module Gori
         if preview && preview < 1
           return err("'preview_bytes' must be positive", "INVALID_ARGUMENT", field: "preview_bytes")
         end
-        doc = Notes.load(store)
-        # Resolve selection and revision from one snapshot. Writes still
-        # require the returned numeric ID even if the selection changes.
+        unless snapshot = note_read_snapshot(h)
+          return err("Project or notes changed. Check the active project and reselect the note before reading it.",
+            "REVISION_CONFLICT", field: "if_revision")
+        end
+        doc, revision = snapshot
         idx = id ? doc.notes.index { |n| n.id == id } : doc.cur
         entry = doc.notes[idx]? if idx
         return not_found(id ? "no note with id #{id}" : "no note is open") unless entry
@@ -153,7 +163,7 @@ module Gori
         end
         Result.new(JSON.build do |j|
           j.object do
-            j.field "revision", Notes.revision(doc, note_project_id)
+            j.field "revision", revision
             j.field "id", entry.id
             j.field "text", text
             j.field "text_bytes", total
@@ -332,7 +342,7 @@ module Gori
 
       private def list_notes_tools(j : JSON::Builder) : Nil
         # Some validators let $ match before a final newline.
-        guard = JSON.parse(%({"type":"string","maxLength":64,"pattern":"^[0-9a-f]{64}$","description":"Use revision from a notes read to reject changes to the project or note set."}))
+        guard = JSON.parse(%({"type":"string","maxLength":64,"pattern":"^[0-9a-f]{64}$","description":"Require the same project and note set as a previous read."}))
         tool j, "list_notes",
           "List or search notes. Use fields=[\"text_bytes\"] to compare full UTF-8 sizes without titles. " \
           "Titles clip at #{NOTE_TITLE_MAX} characters. current_id is the open note even outside the results.", output_schema: NOTES_OUTPUT do |s|
@@ -341,12 +351,13 @@ module Gori
           s.field "body_only", boolprop("When searching, skip a leading Markdown heading. Keep plain first lines.")
           s.field "fields", JSON.parse(%({"type":"array","items":{"type":"string","enum":#{NOTE_COLUMNS.to_json}},"minItems":1,"uniqueItems":true,"description":"Only these row fields plus id. Omit for all."}))
           s.field "limit", limitprop("max rows", NOTES_LIMIT)
-          s.field "offset", intprop("Use next_offset with the first page's revision as if_revision. On conflict restart at 0.")
+          s.field "offset", intprop("Keep sort and filters. Use next_offset with the first revision as if_revision. On conflict restart at 0.")
           s.field "if_revision", guard
         end
 
-        tool j, "get_note", "Read a note. text_bytes is the full size. If truncated, read the full text before replacing it.", output_schema: NOTE_OUTPUT do |s|
+        tool j, "get_note", "Read a note. Pass the selection’s revision as if_revision to avoid reading a different note. text_bytes is the full size. If truncated, read the full text before replacing it.", output_schema: NOTE_OUTPUT do |s|
           s.field "id", JSON.parse(%({"anyOf":[{"type":"integer"},{"type":"string","enum":["current"]}],"description":"Note ID or 'current' for the open note. Use the numeric result ID for writes."})), required: true
+          s.field "if_revision", guard
           s.field "include_title", boolprop("Set false to omit title and title_truncated, especially for small previews. Default true.")
           s.field "preview_bytes", JSON.parse(%({"type":"integer","minimum":1,"description":"Limit text to this many UTF-8 bytes, rounded down to a whole character. Omit for full text."}))
         end
