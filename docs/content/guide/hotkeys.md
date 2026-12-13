@@ -46,6 +46,21 @@ keep written key names. Less frequent actions can disappear from the footer as t
 terminal shrinks. Open the menu or the command palette to see more. In the project
 picker you can also click a shortcut such as **Ctrl+,**:Settings.
 
+## Shortcuts outside the footer
+
+In the Space menu, press the letter on the left while the menu is open.
+The shortcut on the right runs the action with the menu closed. A binding
+stored as `ctrl-r` appears as `Ctrl+R`, or `^R` when space is tight.
+
+If you clear the default `/` binding for Condition in Intercept, the empty
+queue and footer show the path through the Space menu. From the tab bar,
+press Down to enter the queue first. While you type a condition, the footer
+shows how to apply or clear the filter.
+
+Press `?` in the Intercept queue to see Condition first. On narrow screens
+long descriptions wrap. Search with `/` and press Esc to return to the
+section you were reading.
+
 ## Key budget (how new shortcuts earn a key)
 
 Bare letter keys are scarce. New actions should pick a **price tier** before taking a chord:

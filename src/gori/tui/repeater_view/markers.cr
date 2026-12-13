@@ -17,7 +17,7 @@ class Gori::Tui::RepeaterView
     return "move to the REQUEST pane first (↹)" unless @focus == :request
     return literal_marker_hint unless markers_live?
     chain = Fuzz::Template.chain_at(@editor.text, @editor.cursor_offset)
-    return "put the cursor in a §…§ marker · ^A mark all · ^T insert §" if chain.nil?
+    return "put the cursor in a §…§ marker · #{Shortcut.badge(@menu_registry, "repeater.auto-mark", "^A")} mark all · Insert marker to add §" if chain.nil?
     @chain_marker_cursor = @editor.cursor_offset
     @chain_pane.load(chain)
     @chain_focused = true
@@ -44,7 +44,7 @@ class Gori::Tui::RepeaterView
     # capture that carries one there is nothing to gain by declaring — and everything to
     # lose: the capture's own `§` would become live positions in exchange for zero new ones.
     # Name that instead of doing it silently.
-    return "the capture's own § would become markers and auto-mark adds none — ^T marks at the cursor" if literal_markers?
+    return "the capture's own § would become markers and auto-mark adds none — Insert marker marks at the cursor" if literal_markers?
     declare_markers
     @editor.remark_keeping_eols(Fuzz::Template.auto_mark(@editor.text))
     @dirty = true
@@ -191,7 +191,7 @@ class Gori::Tui::RepeaterView
   end
 
   private def literal_marker_hint : String
-    "§ here is captured data, not a marker — ^T marks at the cursor (the capture's § become markers too)"
+    "§ here is captured data, not a marker — Insert marker marks at the cursor (the capture's § become markers too)"
   end
 
   # Insert an OAST payload URL at the request-editor caret (cross-tab "Insert OAST
@@ -303,7 +303,9 @@ class Gori::Tui::RepeaterView
     # state with no chain — the one where the operator has nothing on screen to work from —
     # was the state that said nothing at all, while a marker that already had one explained
     # itself. nil (caret outside every marker) still draws nothing.
-    @editor.chain_peek_text = chain_under_cursor
+    chain = chain_under_cursor
+    @editor.chain_peek_text = chain
+    @editor.chain_peek_hint = ChainPeek.hints(@menu_registry, fuzzer: false, typing: request_insert?) if chain
   end
 
   # {open, sep, close} marker regions cached on the editor revision — update_request_marker_tint

@@ -1,6 +1,7 @@
 require "./screen"
 require "./theme"
 require "./frame"
+require "./hint_row"
 require "./empty_art"
 require "../bind_address"
 require "../settings"
@@ -35,8 +36,7 @@ module Gori::Tui
 
     # The registry the cards resolve their chord chips through — set once by the Runner
     # beside `suppressed`. Nil (a registry-less render: the view specs) leaves every chip at
-    # the literal spelled at its call site, which is also what the chip falls back to for an
-    # unbound verb. See #key.
+    # the literal spelled at its call site. A live view never falls back to that literal.
     class_property registry : Verb::Registry? = nil
 
     # The first thing an idle fuzz session still needs before `^R` can run it.
@@ -60,8 +60,9 @@ module Gori::Tui
                has_provider : Bool = true,
                body_focused : Bool = true,
                catch_direction : String = "REQ",
+               menu : Shortcut::Menu? = nil,
                title : String? = nil,
-               fuzz_step : FuzzStep? = nil) : Nil
+               fuzz_step : FuzzStep? = nil, fuzz_keys : FuzzKeys? = nil) : Nil
       return if suppressed?
       return if rect.empty?
 
@@ -75,23 +76,49 @@ module Gori::Tui
       # already promises for short panes.
       full_h = full_rows(variant, capturing: capturing, running: running, scan_on: scan_on)
 
+      full = rect.h >= full_h && rect.w >= FULL_MIN_W
+      if variant == :fuzzer_results
+        render_fuzzer_card(screen, rect, headline, running, fuzz_step, fuzz_keys, menu, full)
+        return
+      end
+
+      if variant == :intercept
+        keys = InterceptKeys.new(body_focused, menu)
+        if full
+          render_intercept_full(screen, rect, headline, capturing, catch_on, keys, catch_direction)
+        else
+          render_intercept_short(screen, rect, headline, keys, catch_on)
+        end
+        return
+      end
+
       # This card is the onboarding surface — the address on it is the one the user is
       # meant to TYPE into a client, so a wildcard bind must not render as "0.0.0.0:8070".
       # Only the FULL card has room for the "(all interfaces)" note; the narrower fallbacks
       # inline the address into a longer hint line and take the terse form. Same address
       # either way, so a resize can never appear to move the proxy.
-      if rect.h >= full_h && rect.w >= FULL_MIN_W
+      if full
         addr = BindAddress.display(host, port)
-        render_full(screen, rect, variant, headline, addr, capturing, catch_on, running, scan_on,
-          has_provider, body_focused, catch_direction, fuzz_step)
+        render_full(screen, rect, variant, headline, addr, capturing, running, scan_on,
+          has_provider, body_focused)
       elsif rect.h >= MED_MIN_H && rect.w >= MED_MIN_W
         addr = BindAddress.display(host, port, terse: true)
-        render_medium(screen, rect, variant, headline, addr, capturing, catch_on, running, scan_on,
-          has_provider, body_focused, fuzz_step)
+        render_medium(screen, rect, variant, headline, addr, capturing, running, scan_on,
+          has_provider, body_focused)
       else
         addr = BindAddress.display(host, port, terse: true)
-        render_minimal(screen, rect, variant, headline, addr, capturing, catch_on, running, scan_on,
-          has_provider, body_focused, fuzz_step)
+        render_minimal(screen, rect, variant, headline, addr, capturing, running, scan_on,
+          has_provider, body_focused)
+      end
+    end
+
+    private def render_fuzzer_card(screen : Screen, rect : Rect, headline : String, running : Bool,
+                                   step : FuzzStep?, fuzz_keys : FuzzKeys?, menu : Shortcut::Menu?, full : Bool) : Nil
+      keys = fuzz_keys || FuzzKeys.new(registry, menu)
+      if full
+        render_fuzzer_results_full(screen, rect, headline, running, step, keys)
+      else
+        render_fuzzer_short(screen, rect, headline, running, step, keys)
       end
     end
 
@@ -165,9 +192,8 @@ module Gori::Tui
     end
 
     private def render_full(screen : Screen, rect : Rect, variant : Symbol, headline : String,
-                            addr : String, capturing : Bool, catch_on : Bool, running : Bool,
-                            scan_on : Bool, has_provider : Bool, body_focused : Bool,
-                            catch_direction : String, fuzz_step : FuzzStep?) : Nil
+                            addr : String, capturing : Bool, running : Bool,
+                            scan_on : Bool, has_provider : Bool, body_focused : Bool) : Nil
       if card = standard_card(variant)
         render_standard_full(screen, rect, variant, headline, card)
       elsif card = centered_card(variant, body_focused)
@@ -176,8 +202,6 @@ module Gori::Tui
         case variant
         when :history           then render_history_full(screen, rect, headline, addr, capturing)
         when :sitemap           then render_sitemap_full(screen, rect, headline, addr, capturing)
-        when :intercept         then render_intercept_full(screen, rect, headline, addr, capturing, catch_on, body_focused, catch_direction)
-        when :fuzzer_results    then render_fuzzer_results_full(screen, rect, headline, running, fuzz_step)
         when :probe             then render_probe_full(screen, rect, headline, addr, capturing, scan_on)
         when :miner_results     then render_miner_results_full(screen, rect, headline, running)
         when :sequencer_samples then render_sequencer_samples_full(screen, rect, headline, running, body_focused)
@@ -187,9 +211,8 @@ module Gori::Tui
     end
 
     private def render_medium(screen : Screen, rect : Rect, variant : Symbol, headline : String,
-                              addr : String, capturing : Bool, catch_on : Bool, running : Bool,
-                              scan_on : Bool, has_provider : Bool, body_focused : Bool,
-                              fuzz_step : FuzzStep?) : Nil
+                              addr : String, capturing : Bool, running : Bool,
+                              scan_on : Bool, has_provider : Bool, body_focused : Bool) : Nil
       lines = case variant
               when :history
                 [headline, "──► proxy #{addr} ──► flows",
@@ -198,16 +221,10 @@ module Gori::Tui
               when :sitemap
                 [headline, "◆ proxy #{addr} → host tree", (capture_off_hint unless capturing),
                  "#{palette_route("browser.open", "Open browser")} · or set HTTP+HTTPS proxy"].compact
-              when :intercept
-                [headline,
-                 catch_on ? "⏸ queue empty · matching traffic pauses here" : "press #{key("i", "intercept.toggle")} to hold matching requests",
-                 medium_intercept_action_hint(body_focused)]
               when :repeater
                 [headline, "flow ──► edit ──► send", "^N new tab · History #{key("^R", "history.repeater")} repeater"]
               when :fuzzer
                 [headline, "§ template ──► payloads ──► probe", "^N new session · #{key("⇧I", "history.fuzz")} from History"]
-              when :fuzzer_results
-                running ? [headline, "sampling probes…"] : [headline, fuzz_step_hint(fuzz_step) || "^O payload sets · #{key("^R", "fuzz.run")} run"]
               when :probe
                 if scan_on
                   [headline, "traffic ──► scan ──► issues", "#{key("m", "probe.mode")}:MODE · capture in-scope traffic"]
@@ -257,22 +274,17 @@ module Gori::Tui
     end
 
     private def render_minimal(screen : Screen, rect : Rect, variant : Symbol, headline : String,
-                               addr : String, capturing : Bool, catch_on : Bool, running : Bool,
-                               scan_on : Bool, has_provider : Bool, body_focused : Bool,
-                               fuzz_step : FuzzStep?) : Nil
+                               addr : String, capturing : Bool, running : Bool,
+                               scan_on : Bool, has_provider : Bool, body_focused : Bool) : Nil
       hint = case variant
              when :history
                "──► #{addr} · #{palette_route("browser.open", "Open browser")}#{capturing ? "" : " · tabs: #{key("c", "capture.toggle")}"}"
              when :sitemap
                "◆ proxy #{addr} · #{palette_route("browser.open", "Open browser")}#{capturing ? "" : " · tabs: #{key("c", "capture.toggle")}"}"
-             when :intercept
-               minimal_intercept_hint(catch_on, body_focused)
              when :repeater
                "^N new · History #{key("^R", "history.repeater")} repeater"
              when :fuzzer
                "^N new · #{key("⇧I", "history.fuzz")} from History"
-             when :fuzzer_results
-               running ? "sampling…" : (fuzz_step_hint(fuzz_step) || "#{key("^R", "fuzz.run")} run · ^O sets")
              when :probe
                scan_on ? "traffic ──► scan · press #{key("m", "probe.mode")}" : "press #{key("m", "probe.mode")} to enable scanning"
              when :issues
@@ -447,39 +459,87 @@ module Gori::Tui
       screen.text(ix, y, "or set your client's HTTP+HTTPS proxy", Theme.muted, Theme.bg, width: iw)
     end
 
-    private def render_intercept_full(screen : Screen, rect : Rect, headline : String,
-                                      addr : String, capturing : Bool, catch_on : Bool,
-                                      body_focused : Bool, catch_direction : String) : Nil
-      inner_h = full_inner_h(:intercept, capturing: capturing)
-      go = queue_route(body_focused)
-      msg = catch_on ? "Catch is ON — each matching request waits here until you decide." : "Holds each matching request here until you forward or drop it."
-      flow = "request ──► ⏸ held ──► #{go}#{key("f", "intercept.forward")} forward · #{key("d", "intercept.drop")} drop"
-      catch_hint = catch_on ? "catch is ON — press to stop holding" : "catch is OFF — press to start holding"
-      # Every row is ` KEY ` + what it does, labels in one column. The queue keys carry their
-      # `↓` route inside the chip (a sequence, as `␣Pr` is); `DIR REQ` is the state the live
-      # bar shows, so it leads the label rather than standing in for a key.
-      dir_chip = " #{queue_chip(body_focused, key("c", "intercept.direction"))} "
-      cond_chip = " #{queue_chip(body_focused, key("/", "intercept.filter"))} "
-      dir_label = "DIR #{catch_direction} — hold requests, responses or both"
-      cond_label = "condition — only hold matches (host: path:)"
-      pad = [" #{key("i", "intercept.toggle")} ", dir_chip, cond_chip, Hotkeys.retag(" ^P ")].max_of { |c| Screen.display_width(c) }
-      min_w = [msg, flow].max_of { |l| Screen.display_width(l) }
-      min_w = {min_w, 2 + pad + 2 + [catch_hint, dir_label, cond_label].max_of { |l| Screen.display_width(l) }}.max
-      inner, ix, iw = begin_card(screen, rect, :intercept, headline, "INTERCEPT", inner_h, min_w)
-      y = inner.y
+    # The queue is one focus step away from the tab bar. The global
+    # toggle and palette are accessible on both sides of that step.
+    private struct InterceptKeys
+      getter toggle : Shortcut?
+      getter direction : Shortcut?
+      getter condition : Shortcut?
+      getter palette : Shortcut?
 
-      draw_wrapped_message(screen, ix, y, iw, msg)
-      y += 2
-      screen.text(ix, y, flow, Theme.muted, Theme.bg, width: iw)
-      y += 2
+      def initialize(focused : Bool, menu : Shortcut::Menu?)
+        @toggle = resolve("intercept.toggle", "i")
+        @palette = resolve("app.palette", "^P")
+        @direction = queue_key("intercept.direction", "c", focused, menu)
+        @condition = queue_key("intercept.filter", "/", focused, menu)
+      end
+
+      private def resolve(id, literal, menu = nil) : Shortcut?
+        return Shortcut.new(Shortcut.legend(literal), literal) unless reg = TrafficEmptyState.registry
+        Shortcut.guide(reg, id, menu)
+      end
+
+      private def queue_key(id, literal, focused, menu) : Shortcut?
+        return unless label = resolve(id, literal, menu)
+        return label if focused
+        ascii = ConsoleGlyphs.ascii?
+        prefix = ascii ? "Down -> " : "↓ → "
+        Shortcut.new(prefix + label.full, ascii ? prefix + label.full : "↓→#{label.compact}")
+      end
+    end
+
+    private def render_intercept_short(screen, rect, headline, keys, catch_on) : Nil
+      room = {rect.w - 2, 0}.max
+      screen.text(rect.x + 1, rect.y, headline, Theme.muted, width: room)
+      return if rect.h < 2
+      first = HintRow.new
+      if toggle = keys.toggle
+        first.add(toggle.full, catch_on ? "Catch off" : "Catch on", compact: toggle.compact)
+      end
+      more = rect.h >= 3 ? HintRow.new : first
+      if condition = keys.condition
+        more.add(condition.full, "Condition", :essential, compact: condition.compact)
+      end
+      if direction = keys.direction
+        more.add(direction.full, "Direction", :secondary, compact: direction.compact)
+      end
+      first.draw(screen, rect.x + 1, rect.y + 1, first.fit(room), bg: Theme.bg)
+      more.draw(screen, rect.x + 1, rect.y + 2, more.fit(room), bg: Theme.bg) if rect.h >= 3
+    end
+
+    private def render_intercept_full(screen : Screen, rect : Rect, headline : String,
+                                      capturing : Bool, catch_on : Bool, keys : InterceptKeys, catch_direction : String) : Nil
+      inner_h = full_inner_h(:intercept, capturing: capturing)
+      msg = catch_on ? "Catch is ON — matching messages wait here." : "Holds each matching request here for review."
+      lines = {
+        {keys.toggle, catch_on ? "Catch is ON — press to stop holding" : "Catch is OFF — press to start holding"},
+        {keys.direction, "DIR #{catch_direction} — hold requests, responses or both"},
+        {keys.condition, "Condition — only hold matches (host: path:)"},
+        {keys.palette, "Palette — search commands"},
+      }
+      pad = lines.max_of { |(key, _)| key ? Screen.draw_width(key.full) : 0 }
+      min_w = {Screen.draw_width(msg), pad + 6 + lines.max_of { |(_, text)| Screen.draw_width(text) }}.max
+      inner, ix, iw = begin_card(screen, rect, :intercept, headline, "INTERCEPT", inner_h, min_w)
+      screen.text(ix, inner.y, msg, Theme.muted, width: iw)
+      screen.text(ix, inner.y + 2, "request ──► held ──► review", Theme.muted, width: iw)
+      y = inner.y + 4
       unless capturing
         screen.text(ix, y, capture_off_hint, Theme.yellow, Theme.bg, width: iw)
         y += 1
       end
-      y = draw_chord_hint(screen, ix, y, iw, " i ", catch_hint, bullet: "▸ ", verb: "intercept.toggle", pad: pad)
-      y = draw_chord_hint(screen, ix, y, iw, dir_chip, dir_label, bullet: "▸ ", pad: pad)
-      y = draw_chord_hint(screen, ix, y, iw, cond_chip, cond_label, bullet: "▸ ", pad: pad)
-      draw_palette_hint(screen, ix, y, iw, bullet: "▸ ", pad: pad)
+      # Tighten the entire key column before shortening any explanation.
+      if iw < min_w && !ConsoleGlyphs.ascii?
+        pad = lines.max_of { |(key, _)| key ? Screen.draw_width(key.compact) : 0 }
+      end
+      pad = {pad, iw - 16}.min
+      lines.each do |(key, label)|
+        next unless key
+        next unless text = key.fit(pad)
+        screen.text(ix, y, "▸", Theme.muted)
+        screen.text(ix + 2, y, " #{text} ", Theme.focus_gold, Theme.accent_bg, Attribute::Bold)
+        screen.text(ix + pad + 6, y, label, Theme.text, width: iw - pad - 6)
+        y += 1
+      end
     end
 
     # "FUZZ RUN", not "RESULTS": this card draws INSIDE the pane the Fuzzer titles RESULTS, and a
@@ -490,48 +550,87 @@ module Gori::Tui
     #
     # Idle, the card is the run's three steps in the order `Fuzz::Plan.build` refuses the first
     # two, with `step` (the view's `FuzzerView#run_step`) marking the first one still missing.
-    # A fixed "press ^R" taught the order through two refusals in a row. Without a step (a
-    # race, which needs neither) the card keeps that sentence. `^O` is the controller's own
+    # Without a step the card has no checklist. `^O` is the controller's own
     # CONFIG chord (`FuzzerController#chord_action`), not a verb, so it has no binding to
     # resolve.
     private def render_fuzzer_results_full(screen : Screen, rect : Rect, headline : String,
-                                           running : Bool, step : FuzzStep?) : Nil
+                                           running : Bool, step : FuzzStep?, keys : FuzzKeys) : Nil
       inner_h = full_inner_h(:fuzzer_results, running: running)
       unless step && !running
-        msg = running ? "Probes are in flight — hits and status codes land here." : "Press #{key("^R", "fuzz.run")} to start a fuzz run · payload sets live on CONFIG (^O)."
+        msg = running ? "Probes are in flight — hits and status codes land here." : "Payload sets live on CONFIG (Ctrl+O)."
         inner, ix, iw = begin_card(screen, rect, :fuzzer_results, headline, "FUZZ RUN", inner_h, Screen.display_width(msg))
         draw_wrapped_message(screen, ix, inner.y, iw, msg)
-        draw_chord_hint(screen, ix, inner.y + 2, iw, " ^R ", "run fuzzer", bullet: "▸ ", verb: "fuzz.run") unless running
+        unless running
+          row = keys.commands(:run)
+          row.draw(screen, ix, inner.y + 2, row.fit(iw), bg: Theme.bg)
+        end
         return
       end
-      rows = fuzz_steps
-      label_w = rows.max_of { |(label, _, _)| label.size }
-      min_w = rows.max_of { |(_, _, keys)| 4 + label_w + 2 + Screen.display_width(keys) }
+      rows = FuzzStep.values.map { |item| keys.commands(item) }
+      labels = {"Mark a position", "Add payloads", "Run"}
+      offset = 4 + labels.max_of(&.size) + 2
+      min_w = offset + rows.max_of(&.width)
       inner, ix, iw = begin_card(screen, rect, :fuzzer_results, headline, "FUZZ RUN", inner_h, min_w)
-      rows.each_with_index do |(label, _, keys), i|
+      rows.each_with_index do |commands, i|
         mark, fg = i < step.value ? {"✓", Theme.muted} : (i == step.value ? {"▸", Theme.text_bright} : {" ", Theme.muted})
-        line = "#{mark} #{i + 1} #{label.ljust(label_w)}  #{keys}"
-        screen.text(ix, inner.y + i, line, fg, Theme.bg, width: iw)
+        label = labels[i]
+        screen.text(ix, inner.y + i, "#{mark} #{i + 1} #{label}", fg, Theme.bg, width: offset - 1)
+        commands.draw(screen, ix + offset, inner.y + i, commands.fit(iw - offset), bg: Theme.bg)
       end
     end
 
-    # One row per FuzzStep, in its order: the card's label, the short form the medium and
-    # minimal tiers have room for, and the keys. Sized so the full card's rows fit its
-    # narrowest interior (FULL_MIN_W less the border and padding) under the default keys.
-    private def fuzz_steps : Array({String, String, String})
-      [
-        {"Mark a position", "mark first", "#{key("^A", "fuzz.automark")} auto · #{key("^K", "fuzz.mark-word")} word"},
-        {"Add payloads", "add a set", "^O sets · #{key("^L", "fuzz.list-paste")} list"},
-        {"Run", "run", key("^R", "fuzz.run")},
-      ]
+    private def render_fuzzer_short(screen, rect, headline, running, step, keys) : Nil
+      room = {rect.w - 2, 0}.max
+      screen.text(rect.x + 1, rect.y, headline, Theme.muted, width: room)
+      return if rect.h < 2
+      if running
+        screen.text(rect.x + 1, rect.y + 1, "sampling…", Theme.muted, width: room)
+        return
+      end
+      row = keys.commands(step || FuzzStep::Run, short: true)
+      row.draw(screen, rect.x + 1, rect.y + 1, row.fit(room), bg: Theme.bg)
     end
 
-    # The medium/minimal tiers' one line for a run that is not ready yet; nil once it is (or
-    # without a step), where each tier keeps the wording it always had.
-    private def fuzz_step_hint(step : FuzzStep?) : String?
-      return nil if step.nil? || step.run?
-      _, short, keys = fuzz_steps[step.value]
-      "#{short} · #{keys}"
+    # The checklist is painted in RESULTS even when a different pane
+    # owns the keyboard. A reference-page route can be unreachable there.
+    record FuzzKeys, registry : Verb::Registry?, menu : Shortcut::Menu? = nil,
+      pane : Symbol = :template, typing : Bool = false, active : Bool = true do
+      def commands(step : FuzzStep, *, short : Bool = false) : HintRow
+        row = HintRow.new(registry, menu: menu, typing: typing)
+        unless active
+          row.note("Focus #{step.payloads? ? "Config" : "Template"}")
+          return row
+        end
+        case step
+        in .mark?
+          row.note("Mark first") if short
+          before = row.width
+          command(row, "fuzz.automark", "a", "Auto")
+          command(row, "fuzz.mark-word", "k", "Word") if pane == :template
+          row.note(typing ? "Return to READ" : "Focus Template", :primary) if before == row.width
+        in .payloads?
+          row.note("Add a set") if short
+          row.command("o", "Sets")
+          command(row, "fuzz.list-paste", "l", "List")
+        in .run?
+          command(row, "fuzz.run", "r", "Run")
+          row.note("Return to READ") if typing && row.width == 0
+          row.command("o", "Sets", :secondary) if short
+        end
+        row
+      end
+
+      private def command(row : HintRow, id : String, example : String, action : String) : Nil
+        unless reg = registry
+          row.chord(Verb::Chord.new(example, ctrl: true), action)
+          return
+        end
+        if reg[id]?.try(&.palette_only?)
+          row.palette(id, :primary) unless row.binding(id, action)
+        else
+          row.verb(id, action)
+        end
+      end
     end
 
     private def render_probe_full(screen : Screen, rect : Rect, headline : String,
@@ -620,7 +719,7 @@ module Gori::Tui
            ChordLine.new(" i ", "who to replay as", "authorize.identities"),
            # A plain line: with an empty queue `authorize.run` is unavailable, so a `^R` chip
            # here named a key that does nothing on the screen the card is drawn on.
-           ChordLine.new(nil, "then #{key("^R", "authorize.run")} replays what has not run")])
+           ChordLine.new(nil, "then #{Shortcut.legend(key("^R", "authorize.run"))} replays what has not run")])
       when :miner
         CardSpec.new("MINER", "Find undocumented parameters a target takes.",
           "wordlist ──► probe ──► params",
@@ -661,12 +760,12 @@ module Gori::Tui
     # Labels share ONE column: the chips differ in width (` ⇧F ` beside ` n `), and a label
     # that starts where its own chip ends put the two rows of a card a cell apart.
     private def draw_chord_lines(screen : Screen, ix : Int32, y : Int32, iw : Int32, chords : Array(ChordLine)) : Nil
-      pad = chords.max_of { |c| (chord = c.chord) ? Screen.display_width(Hotkeys.retag(chip_text(chord, c.verb))) : 0 }
+      pad = chords.max_of { |c| (chord = c.chord) ? Screen.draw_width(chip_text(chord, c.verb, iw - Screen.draw_width(c.label) - 4)) : 0 }
       chords.each do |c|
         if chord = c.chord
           y = draw_chord_hint(screen, ix, y, iw, chord, c.label, bullet: c.bullet, verb: c.verb, pad: pad)
         else
-          screen.text(ix + 2, y, c.label, Theme.muted, Theme.bg, width: iw)
+          screen.text(ix + 2, y, c.label, Theme.muted, Theme.bg, width: {iw - 2, 0}.max)
         end
       end
     end
@@ -850,30 +949,9 @@ module Gori::Tui
       "#{key("i", "editor.insert")}/#{key("↵", "editor.insert-enter")}"
     end
 
-    # The queue's keys (f/d/c//) answer only inside the Intercept body. From the tab bar a hint
-    # spells the key that gets there first ("↓ then f forward"), so it never implies a key is
-    # live where it is not. `i` needs no route: it is Global, and the tab bar answers it too.
     # The compact Sequencer hints' configure key: named only where it is the tab's own.
     private def sequence_config_key(body_focused : Bool, label : String) : String
       body_focused ? "#{key("c", "sequence.configure")} #{label} · " : ""
-    end
-
-    private def queue_route(body_focused : Bool) : String
-      body_focused ? "" : "#{key("↓", "sidebar.enter")} then "
-    end
-
-    # A queue key as a chip: bare inside the body, behind its `↓` route from the tab bar.
-    private def queue_chip(body_focused : Bool, k : String) : String
-      body_focused ? k : "#{key("↓", "sidebar.enter")} #{k}"
-    end
-
-    private def medium_intercept_action_hint(body_focused : Bool) : String
-      "#{queue_route(body_focused)}#{key("f", "intercept.forward")} forward · #{key("d", "intercept.drop")} drop · #{key("/", "intercept.filter")} condition"
-    end
-
-    private def minimal_intercept_hint(catch_on : Bool, body_focused : Bool) : String
-      return "press #{key("i", "intercept.toggle")} to hold matching requests" unless catch_on
-      "⏸ queue empty · #{key("i", "intercept.toggle")} catch · #{queue_route(body_focused)}#{key("/", "intercept.filter")} filter"
     end
 
     private def draw_medium_lines(screen : Screen, rect : Rect, lines : Array(String)) : Nil
@@ -908,12 +986,8 @@ module Gori::Tui
       registry.try(&.[]?(verb)).try(&.title) || literal
     end
 
-    # `literal` as written unless a registry is set and `verb` resolves — then the verb's
-    # EFFECTIVE chord, so the card advertises the key the operator rebound. Same fallback
-    # rule as Help's verb-id rows (`Hotkeys.binding_label`): unknown/unbound → the literal.
     private def key(literal : String, verb : String) : String
-      return literal unless reg = registry
-      Hotkeys.binding_label(reg, verb, literal)
+      Shortcut.badge(registry, verb, literal)
     end
 
     private def capture_off_hint : String
@@ -934,11 +1008,16 @@ module Gori::Tui
 
     # A ` KEY ` or ` KEY:WORD ` chip; with `verb`, KEY is resolved through #key and the
     # `:WORD` half (CATCH/ALL/MODE — a state, not a key) is kept.
-    private def chip_text(chord : String, verb : String?) : String
-      return chord unless verb
-      inner = chord.strip
-      k, sep, word = inner.partition(':')
-      " #{key(k, verb)}#{sep}#{word} "
+    private def chip_text(chord : String, verb : String?, room : Int32) : String
+      if verb && (reg = registry)
+        _, sep, word = chord.strip.partition(':')
+        return "" unless route = Shortcut.guide(reg, verb)
+        label = route.fit(room - 2 - Screen.draw_width(word) - sep.size) || route.compact
+        return " #{label}#{sep}#{word} "
+      end
+      short = Hotkeys.retag(chord)
+      full = Shortcut.legend(short)
+      Screen.draw_width(full) <= room ? full : short
     end
 
     private def draw_chord_hint(screen : Screen, ix : Int32, y : Int32, iw : Int32,
@@ -946,11 +1025,11 @@ module Gori::Tui
                                 verb : String? = nil, pad : Int32 = 0) : Int32
       bg = Theme.bg
       screen.text(ix, y, bullet, Theme.muted, bg)
-      bx = ix + bullet.size
-      # Claimed-family chips (^N/^W/^P) follow the configured modifier; ^R and the
-      # "CATCH ON"-style chips are untouched (retag's token set is closed) — those follow a
-      # REBIND instead, through `verb`.
-      x = Frame.chip(screen, bx, y, Hotkeys.retag(chip_text(chord, verb)), true) + 1
+      bx = ix + Screen.draw_width(bullet)
+      room = ix + iw - bx
+      chip = chip_text(chord, verb, room - Screen.draw_width(label) - 2)
+      return y + 1 if chip.empty? || Screen.draw_width(chip) > room - 3
+      x = screen.text(bx, y, chip, Theme.focus_gold, Theme.accent_bg, Attribute::Bold) + 1
       x = {x, bx + pad + 1}.max # `pad`: the widest chip of a list, so its labels share a column
       screen.text(x, y, " #{label}", Theme.text, bg, width: {ix + iw - x, 0}.max)
       y + 1

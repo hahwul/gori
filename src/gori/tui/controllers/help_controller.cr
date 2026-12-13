@@ -1,5 +1,6 @@
 require "../tab_controller"
 require "../help_view"
+require "../help_popup_overlay"
 
 module Gori::Tui
   # The Help tab: three read-only sub-tabs sharing one strip — Shortcuts (the scrollable
@@ -54,6 +55,10 @@ module Gori::Tui
     def initialize(host : Host)
       super(host)
       @help = HelpView.new(host.session.registry)
+    end
+
+    def shortcuts_popup(tab : Symbol) : HelpPopupOverlay
+      HelpPopupOverlay.shortcuts(@help, tab)
     end
 
     # Rebuild the cheat-sheet after settings:hotkeys save so labels match dispatch.

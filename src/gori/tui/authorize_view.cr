@@ -126,7 +126,7 @@ module Gori::Tui
       @identity_rev += 1
     end
 
-    def initialize
+    def initialize(@registry : Verb::Registry? = nil)
       # {head, body, error, lines} — see `response_lines`.
       @resp_lines_memo = nil.as({Bytes?, Bytes?, String?, Array(String)}?)
       @entries = [] of Entry
@@ -554,7 +554,7 @@ module Gori::Tui
       clamp_trial
       y = render_header(screen, rect, rect.y)
       # At rest the filter rides the pane's own top border, one row above and one column out.
-      @filter.render_label(screen, rect.x + 1, rect.y - 1, RowFilter.label_limit(rect), @entries.size)
+      @filter.render_label(screen, rect.x + 1, rect.y - 1, RowFilter.label_limit(rect), @entries.size, key: {@registry, "authorize.filter"})
       if @filter.shown? && y < rect.bottom
         @filter.render_bar(screen, Rect.new(rect.x, y, rect.w, 1))
         y += 1
@@ -816,7 +816,7 @@ module Gori::Tui
       if reason = e.skip_reason
         return "skipped — #{Authorize::Passive.reason_label(reason)}"
       end
-      e.error || "not run yet — ^R runs it"
+      e.error || "not run yet — #{Shortcut.badge(@registry, "authorize.run", "^R")} runs it"
     end
 
     private def master_verdict_label(e : Entry) : String

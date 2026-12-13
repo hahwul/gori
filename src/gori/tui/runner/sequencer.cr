@@ -50,7 +50,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   def sequence_export(format : Symbol) : Nil
     view = sequencer_controller.current_view || return (@toast = "open a sequencer session first")
     report = view.report
-    return (@toast = "nothing to export — collect tokens first (^R)") if report.usable_count == 0
+    return (@toast = "nothing to export — collect tokens first (#{shortcut_label("sequence.run")})") if report.usable_count == 0
     subject = view.subject
     json = format == :json
     kind = json ? :sequence_json : :sequence_md

@@ -1,6 +1,7 @@
 require "./screen"
 require "./theme"
 require "./env_peek"
+require "./hint_row"
 
 module Gori::Tui
   # A caret-anchored tooltip that reveals the CONCEALED `¦chain` of the §…§ marker under
@@ -13,16 +14,25 @@ module Gori::Tui
   class ChainPeek
     getter? open : Bool = false
     @chain = ""
-    @hint = DEFAULT_HINT
+    @hint : HintRow? = nil
 
-    # What `^Q` opens is the same everywhere, so this is the floor — but the marker under the
-    # caret means different things per surface, and the Fuzzer chains `^O` onto it (a position
-    # with no payload set produces nothing, which the chain alone never says). Owner-fed.
-    DEFAULT_HINT = "^Q edit"
+    # Resolve only when the caret has a marker. In INSERT a bare rebind
+    # types text. The Fuzzer also has a structural command for Sets.
+    def self.hints(registry : Verb::Registry?, *, fuzzer : Bool, typing : Bool, empty : Bool = false) : HintRow
+      row = HintRow.new(registry, typing: typing)
+      row.note("no chain yet") if empty
+      if registry
+        row.binding(fuzzer ? "fuzz.attach-chain" : "repeater.attach-chain", "Edit")
+      else
+        row.chord(Verb::Chord.new("q", ctrl: true), "Edit")
+      end
+      row.command("o", "Sets") if fuzzer
+      row
+    end
 
     # Show the chain of the marker under the caret (opens the peek). An empty chain still
     # opens — the marker is concealment-eligible, the hint invites attaching a chain.
-    def set(chain : String, hint : String = DEFAULT_HINT) : Nil
+    def set(chain : String, hint : HintRow? = nil) : Nil
       @chain = chain
       @hint = hint
       @open = true
@@ -48,7 +58,7 @@ module Gori::Tui
 
     # Box width = ▸ + chain + the right-aligned hint, floored so short chains still read.
     private def box_width(bounds : Rect) : Int32
-      ({Screen.display_width(shown) + Screen.display_width(@hint) + 6, 16}.max).clamp(1, bounds.w)
+      ({Screen.display_width(shown) + (@hint.try(&.width) || 0) + 6, 16}.max).clamp(1, bounds.w)
     end
 
     # One tooltip row: a fill band, the accent ▸ chain glyph, the chain spec, then the
@@ -58,10 +68,12 @@ module Gori::Tui
       bg = Theme.elevated
       screen.fill(Rect.new(x, y, w, 1), bg)
       cx = screen.text(x + 1, y, "▸ ", Theme.marker_accent, bg, width: {w - 1, 1}.max)
-      hint_x = x + w - Screen.display_width(@hint) - 1
-      chain_room = {hint_x - 1 - cx, 0}.max
-      cx = screen.text(cx, y, shown, @chain.empty? ? Theme.muted : Theme.text_bright, bg, width: chain_room)
-      screen.text(hint_x, y, @hint, Theme.muted, bg) if hint_x > cx
+      hint = @hint
+      # Always leave space for the concealed value itself.
+      fitted = hint.try(&.fit({w - 6 - {Screen.draw_width(shown), 12}.min, 0}.max))
+      hint_x = x + w - (fitted.try(&.width) || 0) - 1
+      screen.text(cx, y, shown, @chain.empty? ? Theme.muted : Theme.text_bright, bg, width: {hint_x - 1 - cx, 0}.max)
+      hint.draw(screen, hint_x, y, fitted, bg: bg) if hint && fitted
     end
   end
 end

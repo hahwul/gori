@@ -1,5 +1,6 @@
 require "./screen"
 require "./theme"
+require "./shortcut"
 
 module Gori::Tui
   # The one place cards/overlays get their frame. A single rounded-corner card
@@ -175,10 +176,11 @@ module Gori::Tui
     # it (the strip's ` · f find`). `key` is the bar's own word: `/ filter`, or Help's
     # `/ search`. Returns the x past the label, or `x` when even the idle form does not fit.
     def self.filter_label(screen : Screen, x : Int32, y : Int32, max_x : Int32, query : String, *,
-                          key : String = "/ filter", tail : String = "",
+                          key : String | {Verb::Registry?, String} = "/ filter", tail : String = "",
                           colors : Array(Color)? = nil, bg : Color = Theme.bg) : Int32
       room = max_x - x
       if query.blank?
+        key = Shortcut.filter_prompt(key[0], key[1], room - 2) unless key.is_a?(String)
         text = " #{key}#{tail} "
         text = " #{key} " if Screen.draw_width(text) > room
         return x if Screen.draw_width(text) > room

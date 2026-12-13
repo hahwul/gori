@@ -391,8 +391,8 @@ module Gori::Tui
     # each half is read from its own verb rather than derived from the other.
     private def step_key_labels : {String, String}
       reg = @host.session.registry
-      {Hotkeys.binding_label(reg, "issue.next-item", DrillIn::NEXT_KEY),
-       Hotkeys.binding_label(reg, "issue.prev-item", DrillIn::PREV_KEY)}
+      {Shortcut.direct(reg, "issue.next-item", 2) || "",
+       Shortcut.direct(reg, "issue.prev-item", 2) || ""}
     end
 
     # Is the card that OWNS the keyboard actually on screen to light? Handing the shell frame

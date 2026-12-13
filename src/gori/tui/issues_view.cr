@@ -1371,7 +1371,7 @@ module Gori::Tui
       mark_chip_text.try { |t| chips << {" #{t} ", Theme.accent} }
       rx = Frame.right_text_chain(screen, rect.right - 1, y, rect.x + 14, chips)
       colors = filtering? ? Highlight.filter_query(@query, Theme.text, FilterAst::SEPS_FIELD, known: QUERY_KNOWN, shaped: Issues::Filter::FIELD_SHAPED) : nil
-      Frame.filter_label(screen, rect.x + 1, y, rx - 1, filtering? ? @query : "", colors: colors)
+      Frame.filter_label(screen, rect.x + 1, y, rx - 1, filtering? ? @query : "", colors: colors, key: {@menu_registry, "issues.filter"})
     end
 
     # Mark count, drawn right-to-left ending just left of `right_x`; returns the new left

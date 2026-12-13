@@ -229,7 +229,17 @@ module Gori::Tui
       row.menu_exit("Strip")
     end
 
-    # --- rendering: `SeededToolTabs#render_body` ---
+    # Resolve fallback routes against the pane that owns the keys. An
+    # insert field consumes Space and cannot open the command menu.
+    private def render_session(view, screen, body, focused) : Nil
+      menu = nil
+      if focused && !body_takes_text? && !view.chain_pane_active? && (ctx = @host.as?(Verb::ExecContext))
+        here = ActionContext.capture(@host.session.registry, detail: false, focus: :body,
+          scope: command_scope, pane_section: command_section)
+        menu = Shortcut::Menu.new(here, ctx)
+      end
+      view.render(screen, body, focused, menu: menu)
+    end
 
     # --- input ---
     # Returns false when the key should fall through to the shell keymap (rebindable
@@ -419,7 +429,7 @@ module Gori::Tui
 
     def apply_fuzz_advanced(v : FuzzerView, snap : AdvancedSnapshot) : Nil
       return unless tab = tab_for_edit(v)
-      return @host.status("fuzz running — ^X to stop before editing Advanced", :busy) if v.running?
+      return @host.status("fuzz running — #{shortcut_label("fuzz.stop")} to stop before editing Advanced", :busy) if v.running?
       v.apply_advanced(snap)
       save_tab(tab)
     end
@@ -1246,7 +1256,7 @@ module Gori::Tui
         return
       end
       if v.running?
-        @host.status("fuzz running — ^X to stop", :busy)
+        @host.status("fuzz running — #{shortcut_label("fuzz.stop")} to stop", :busy)
         return
       end
       # Flush any trailing Done/Error from a just-finished run before we rebind
@@ -1299,9 +1309,10 @@ module Gori::Tui
     # The sentence both REPLACE UNSAVED RESULTS cards say (a re-run here, a history load in
     # `load_saved_run`), with the key that keeps the rows: cancel, save, then run or load.
     private def replace_unsaved_line(v : FuzzerView) : String
-      save = Hotkeys.binding_label(@host.session.registry, "fuzz.save-results", "⇧E")
+      save = Shortcut.label(@host.session.registry, "fuzz.save-results")
       hits = v.results_have_findings? ? " (#{v.hit_label})" : ""
-      "The current #{v.result_count}-row run#{hits} has not been saved and will be replaced (#{save} saves it)."
+      notice = "The current #{v.result_count}-row run#{hits} has not been saved and will be replaced."
+      save ? "#{notice}\nCancel first to save it (#{save})." : notice
     end
 
     private def start_run(v : FuzzerView, engine : Fuzz::Engine, total : Int64?) : Nil
@@ -1390,7 +1401,7 @@ module Gori::Tui
         end_worker(v)
       end
       archive = spool_run ? "" : " · complete archive unavailable"
-      @host.status("fuzzing #{v.target_origin} — ^X stop#{archive}#{framing_note(v)}#{sets_note(v)}#{payload_note(v)}#{macro_note(v)}", :busy)
+      @host.status("fuzzing #{v.target_origin} — #{shortcut_label("fuzz.stop")} stop#{archive}#{framing_note(v)}#{sets_note(v)}#{payload_note(v)}#{macro_note(v)}", :busy)
     end
 
     # What the request-time macro does to this run (#1350), on the run-start line: the steps, the
@@ -1705,7 +1716,7 @@ module Gori::Tui
       # nothing — and a digit in a URL fires the global `nav.posN` tab jump instead, which
       # walks the operator off the session they just made. `repeater_new` says "edit" for the
       # same reason; this line named the mode it does not open in.
-      @host.status("new fuzz session — i/↵ edits the target URL · ^A mark params · ^O config · ^R run")
+      @host.status("#{keys(EditorPane::INSERT_KEYS)} edit the target URL")
     end
 
     # Content-only clone of the active fuzz session (template + config; no results/links).
@@ -1827,7 +1838,7 @@ module Gori::Tui
       view = new_fuzzer_view
       view.load(detail)
       open_session(view, id)
-      @host.status("fuzzer: #{view.summary} — ^A auto-mark · ^K word · ^O config · ^R run")
+      @host.status("fuzzer: #{view.summary} — #{setup_hint}")
     end
 
     # Turn a Repeater request (or any reconstructed request) into a fuzz session.
@@ -1835,7 +1846,13 @@ module Gori::Tui
       view = new_fuzzer_view
       view.load_request(target, request_text, http2, sni || "")
       open_session(view, nil)
-      @host.status("fuzzer ← request — ^A auto-mark · ^O config · ^R run")
+      @host.status("fuzzer ← request — #{setup_hint}")
+    end
+
+    private def setup_hint : String
+      key = Shortcut.direct(@host.session.registry, "fuzz.automark")
+      config = Shortcut.legend(Hotkeys.retag("^O"))
+      key ? "#{key} auto-mark · #{config} config" : "Focus Template · #{config} config"
     end
 
     private def open_session(view : FuzzerView, flow_id : Int64?) : Nil
@@ -1912,7 +1929,7 @@ module Gori::Tui
       end
       orphaned = close_subtab_at(@current_idx)
       auto_load_current_saved_run
-      @host.status(TabClose.message(@sessions.empty? ? "closed — none open (^N new · ⇧I from History)" : "closed (#{@sessions.size} open)", orphaned))
+      @host.status(TabClose.message(@sessions.empty? ? "closed — none open (#{keys("{fuzz.new} new · {history.fuzz} from History")})" : "closed (#{@sessions.size} open)", orphaned))
     end
 
     # Close sub-tab `idx` and report whether the store rolled its DELETE back. Toast-free and

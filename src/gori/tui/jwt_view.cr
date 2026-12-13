@@ -91,7 +91,7 @@ module Gori::Tui
         out_lines = output_ok ? output.split('\n') : ["✗ #{output}"]
         # Under the token, not over it: the token is what `y` copies and the first line a short
         # card keeps. A `// WARNING` line is drawn red by `draw_text_card`.
-        alg_note.try { |n| out_lines << n }
+        alg_note.try { |note| append_warning(out_lines, note, out_c.w - 3) }
         @out_lines = out_lines.size
         # Just "OUTPUT". The failure is already the body's first line (`✗ <reason>`, in red,
         # two lines below) — the title said a shorter version of the same thing, and a card
@@ -100,6 +100,18 @@ module Gori::Tui
         @out_h, @out_scroll = draw_text_card(screen, out_c, title, out_lines, @out_scroll,
           focused && pane == :output, fg: output_ok ? Theme.text : Theme.red) { |top| @out_scroll = top }
       end
+    end
+
+    # The warning belongs to the current output. Its shortcut belongs to
+    # this frame and may have changed without any edit to the document.
+    private def append_warning(lines : Array(String), note : String, width : Int32) : Nil
+      lines << note
+      return unless reg = @registry
+      return unless key = Shortcut.guide(reg, "jwt.cycle-alg")
+      return unless label = key.fit(width - 3)
+      hint = "// #{label}"
+      hint += ":Cycle algorithm" if Hotkeys.binding_for(reg, "jwt.cycle-alg") && Screen.draw_width(hint) + 16 <= width
+      lines << hint
     end
 
     private def lens_name(mode : Symbol) : String

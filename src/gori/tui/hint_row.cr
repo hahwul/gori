@@ -1,6 +1,5 @@
 require "./screen"
-require "./action_context"
-require "../hotkeys"
+require "./shortcut"
 
 module Gori::Tui
   # A shortcut stays attached to its action when the status row shrinks.
@@ -20,23 +19,7 @@ module Gori::Tui
 
     record Fitted, keys : Array(String?), gap : Int32, width : Int32, warning : String? = nil
 
-    # One frame, one menu view. Check only the fallback routes we need.
-    class Menu
-      def initialize(@here : ActionContext, @ctx : Verb::ExecContext)
-      end
-
-      def includes?(registry : Verb::Registry, id : String) : Bool
-        entry(registry, id).try(&.menu_listed?) || false
-      end
-
-      def entry(registry : Verb::Registry, id : String) : Verb::Definition?
-        registry.for_view(@here.scope, @here.section, @ctx, @here.subtabs, id: id)
-      end
-
-      def strip_focus? : Bool
-        @here.subtabs && Verb::Registry::SUBTAB_SECTIONS.includes?(@here.section)
-      end
-    end
+    alias Menu = Shortcut::Menu
 
     @items = [] of Item
     getter width = 0
@@ -108,7 +91,8 @@ module Gori::Tui
       b = Hotkeys.binding_for(registry, second)
       if a && b && a != b
         os = Verb::OsProfile.active
-        add("#{key_name(a, os)}/#{key_name(b, os)}", action, priority, compact: compact_key(a))
+        first_key = Shortcut.chord(a, @ascii, os)
+        add("#{first_key.full}/#{Shortcut.chord(b, @ascii, os).full}", action, priority, compact: first_key.compact)
       elsif key = a || b
         chord(key, action, priority)
       end
@@ -224,9 +208,8 @@ module Gori::Tui
     def menu_route(id : String, action : String, priority : Priority = :primary) : Nil
       return unless registry = @registry
       return unless (menu = @menu) && menu.includes?(registry, id)
-      if route = Hotkeys.menu_path(registry, id, strip_focus: menu.strip_focus?, steps: true)
-        path = @ascii ? route.gsub("→", "->") : route
-        add(path, action, priority, compact: Hotkeys.menu_chip(registry, id, strip_focus: menu.strip_focus?))
+      if route = Shortcut.menu(registry, id, strip_focus: menu.strip_focus?, ascii: @ascii)
+        add(route.full, action, priority, compact: route.compact)
       end
     end
 
@@ -264,19 +247,11 @@ module Gori::Tui
       command("g", "Go to", :secondary) if insert || !binding("editor.goto-line", "Go to", :secondary)
     end
 
-    private def compact_key(key : Verb::Chord) : String
-      compact = Hotkeys.display_label(key)
-      key.ctrl && key.alt ? "⌥#{compact}" : compact
-    end
-
     def chord(key : Verb::Chord, action : String, priority : Priority = :primary, *,
               repeat : Bool = false, os : Verb::OsProfile::Os = Verb::OsProfile.active, click : Symbol? = nil) : Nil
-      if key.key.bytesize == 1 && !key.ctrl && !key.alt && !key.shift
-        full = compact = key.key
-      else
-        full = key_name(key, os)
-        compact = compact_key(key)
-      end
+      label = Shortcut.chord(key, @ascii, os)
+      full = label.full
+      compact = label.compact
       if repeat
         full = @ascii ? "#{full} -> #{full}" : "#{full} → #{full}"
         compact = "#{compact}→#{compact}"
@@ -284,17 +259,9 @@ module Gori::Tui
       add(full, action, priority, compact: compact, click: click)
     end
 
-    private def key_name(key : Verb::Chord, os : Verb::OsProfile::Os) : String
-      String.build do |io|
-        io << "Ctrl+" if key.ctrl
-        io << Hotkeys.alt_key_name(os) << '+' if key.alt
-        io << "Shift+" if key.shift
-        if key.key.size > 1
-          io << (key.key == "escape" ? "Esc" : key.key.capitalize)
-        else
-          io << (key.ctrl || key.alt || key.shift ? key.key.upcase : key.key)
-        end
-      end
+    # Plain projection for status consumers that don't paint a row.
+    def plain : String
+      @items.join("  ") { |item| item.action ? "#{item.key}:#{item.action}" : item.key }
     end
 
     def draw_centered(screen : Screen, y : Int32, width : Int32) : Nil

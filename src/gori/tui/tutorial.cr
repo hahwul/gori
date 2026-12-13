@@ -9,6 +9,7 @@ require "./mascot"
 require "./notifications"
 require "./companion"
 require "./palette"
+require "./shortcut"
 require "./paste_gate"
 require "../settings"
 require "../verb"
@@ -146,16 +147,24 @@ module Gori::Tui
     # One row of the mock space menu: the letter that runs it, the verb's title, the right-hand
     # column (the direct key, or `›` on a row that opens a second card), and whether it opens
     # one instead of running.
-    record MenuRow, key : Char, title : String, hint : String, opens : Bool = false
+    record MenuRow, key : Char, title : String, shortcut : Shortcut?, opens : Bool = false do
+      def hint(room : Int32 = Int32::MAX) : String
+        shortcut.try(&.fit(room)) || ""
+      end
+    end
 
     # One command of the mock palette: sigil, label, hint column, the fake tab a "Go to …" row
     # switches to, and whether it is one of the focused tab's own actions (THIS TAB).
-    record PalRow, sigil : String, label : String, hint : String, tab : Int32?, this_tab : Bool
+    record PalRow, sigil : String, label : String, shortcut : Shortcut?, tab : Int32?, this_tab : Bool do
+      def hint(room : Int32 = Int32::MAX) : String
+        shortcut.try(&.fit(room)) || ""
+      end
+    end
 
     def self.space_rows(registry : Verb::Registry) : Array(MenuRow)
       rows = SPACE_VERBS.compact_map { |id| level1_row(registry, id) }
       fam = Verbs::SEND_FLOW
-      rows.insert({SEND_ROW_AT, rows.size}.min, MenuRow.new(fam.key, fam.title, "›", opens: true))
+      rows.insert({SEND_ROW_AT, rows.size}.min, MenuRow.new(fam.key, fam.title, Shortcut.new("›", "›"), opens: true))
     end
 
     # The family's card, lettered by the family table (`Registry#l2_key`), which is the same on
@@ -173,12 +182,11 @@ module Gori::Tui
     end
 
     # The same column `PaletteState#fast_path` draws for a tab row: the chord's label, else the
-    # compact menu path.
+    # menu path when there is no direct binding.
     def self.palette_tab_rows(registry : Verb::Registry) : Array(PalRow)
       PALETTE_TAB_VERBS.compact_map do |id|
         next unless v = registry[id]?
-        hint = Hotkeys.binding_for(registry, id).try(&.label) ||
-               Hotkeys.menu_path(registry, id, compact: true) || ""
+        hint = Hotkeys.binding_for(registry, id).try { |key| Shortcut.chord(key) } || Shortcut.menu(registry, id)
         PalRow.new("▸", v.title, hint, nil, true)
       end
     end
@@ -186,7 +194,7 @@ module Gori::Tui
     # The palette's commands for `query`, THIS TAB first. An empty query is the app-wide
     # browse and lists no tab rows, as in the app.
     def self.palette_matches(query : String, tab_rows : Array(PalRow)) : Array(PalRow)
-      app = PALETTE_ROWS.map { |(sig, label, tab)| PalRow.new(sig, label, "", tab, false) }
+      app = PALETTE_ROWS.map { |(sig, label, tab)| PalRow.new(sig, label, nil, tab, false) }
       q = query.downcase
       return app if q.empty?
       (tab_rows + app).select(&.label.downcase.includes?(q))
@@ -215,21 +223,18 @@ module Gori::Tui
 
     # The rule `SpaceMenu#chord_hint` draws by: a chord equal to the row's own letter is not
     # repeated beside it (the real card reads `y Copy flow`, never `y Copy flow y`).
-    private def self.chord_hint(registry : Verb::Registry, id : String, key : Char) : String
-      return "" unless c = Hotkeys.binding_for(registry, id)
-      label = Hotkeys.display_label(c)
-      label == key.to_s || label == key.to_s.upcase ? "" : label
+    private def self.chord_hint(registry : Verb::Registry, id : String, key : Char) : Shortcut?
+      return unless c = Hotkeys.binding_for(registry, id)
+      label = Shortcut.chord(c)
+      label unless label.full == key.to_s || label.full == key.to_s.upcase
     end
 
     # How to reach `id` from memory: its effective chord, else its menu path (`Hotkeys.route`),
     # else the palette search that finds it (`^P → Open browser`). Read from the registry, so
     # a rebind or a moved row moves every line of the tour that names it (#1380).
-    def self.reach(registry : Verb::Registry, id : String) : String
-      if chord = Hotkeys.binding_for(registry, id)
-        return Hotkeys.display_label(chord)
-      end
-      Hotkeys.route(registry, id) ||
-        "#{Hotkeys.binding_label(registry, "app.palette", "^P")} → #{registry[id]?.try(&.title) || id}"
+    def self.reach(registry : Verb::Registry, id : String, *, compact : Bool = false) : String
+      return "(unbound)" unless key = Shortcut.guide(registry, id)
+      compact ? key.compact : key.full
     end
 
     # POST first, so the REQUEST pane a lesson opens on is a request with a body to type into.
@@ -287,10 +292,11 @@ module Gori::Tui
     # line is prose, and it goes through `Hotkeys.retag` for its ^P.
     def self.first_session_steps(handoff : Handoff, width : Int32,
                                  registry : Verb::Registry = Verbs.registry) : Array(String)
-      browser, ca = reach(registry, "browser.open"), reach(registry, "ca.export")
-      cap, ins = reach(registry, "capture.toggle"), reach(registry, "editor.insert")
-      to_rep, send = reach(registry, "history.repeater"), reach(registry, "repeater.send")
-      help, tour = reach(registry, "help.hotkeys"), reach(registry, "help.tour")
+      compact = width < 40
+      browser, ca = reach(registry, "browser.open", compact: compact), reach(registry, "ca.export", compact: compact)
+      cap, ins = reach(registry, "capture.toggle", compact: compact), reach(registry, "editor.insert", compact: compact)
+      to_rep, send = reach(registry, "history.repeater", compact: compact), reach(registry, "repeater.send", compact: compact)
+      help, tour = reach(registry, "help.hotkeys", compact: compact), reach(registry, "help.tour", compact: compact)
       if width < 66
         first = case handoff
                 when Handoff::Picker  then "New project: name → ↵ (later ×3)"
@@ -316,7 +322,7 @@ module Gori::Tui
               when Handoff::Shell
                 "Run gori → New project → name → ↵ (later: ↵ through 3 fields)"
               when Handoff::Session
-                "Back in your session: open the command palette with ^P"
+                "Back in your session: open the command palette with #{reach(registry, "app.palette")}"
               else
                 raise "unknown tutorial handoff"
               end
@@ -1876,6 +1882,8 @@ module Gori::Tui
     private def render_footer(screen : Screen, w : Int32, h : Int32) : Nil
       hint = footer_hint
       hint = Tutorial.compact_footer_hint(@step, @overlay, @edit_insert, @esc_armed, @registry) if Screen.draw_width(hint) > w
+      expanded = Shortcut.legend(hint)
+      hint = expanded if Screen.draw_width(expanded) <= w
       hy = h - 2
       screen.text({(w - Screen.draw_width(hint)) // 2, 0}.max, hy, hint, Theme.muted, Theme.bg)
 
@@ -2065,9 +2073,7 @@ module Gori::Tui
       moves = [
         "1.  tabs & panes     1-9  ·  ←/→  ·  ↓  ·  esc  ·  ⇥",
         "2.  action menu      space — main actions for where you are",
-        # The gloss is the tour's one statement of what the caret means. Dropped under the ⌥
-        # alias, where `retag` turns the chord into ⌥P and "Ctrl+P" would contradict it.
-        Hotkeys.retag("3.  command palette  ^P#{Hotkeys.alias_active? ? "  " : " (Ctrl+P)"} — all actions, here + app-wide"),
+        "3.  command palette  #{reach("app.palette")} — all actions, here + app-wide",
         "4.  edit mode        READ / INS — browse, then type",
         "5.  traffic          proxy & CA · capture #{reach("capture.toggle")} · intercept #{reach("intercept.toggle")}",
       ]
@@ -2183,13 +2189,13 @@ module Gori::Tui
         "each row shows its key or menu path (␣ means space)",
       ]
       keep, sy = Tutorial.lesson_split(box, fixed: 2, detail: detail.size)
-      screen.text(ix, y, Hotkeys.retag("^P searches every action available here, even ones space leaves out."), Theme.text_bright, Theme.panel, width: iw)
+      screen.text(ix, y, "#{reach("app.palette")} searches every action available here.", Theme.text_bright, Theme.panel, width: iw)
       y += 1
       detail[0, keep].each do |ln|
         screen.text(ix, y, ln, Theme.muted, Theme.panel, width: iw)
         y += 1
       end
-      draw_try_line(screen, ix, y, iw, Hotkeys.retag("Try: press ^P, type #{PALETTE_DEMO_QUERY}, then ↵ to run it."), @tried_palette)
+      draw_try_line(screen, ix, y, iw, "Try: press #{reach("app.palette")}, type #{PALETTE_DEMO_QUERY}, then Enter.", @tried_palette)
 
       shell = Rect.new(box.x + 2, sy, box.w - 4, {box.bottom - 1 - sy, 3}.max)
       # In the body, on History's list: the THIS TAB rows are History's, and the real palette
@@ -2747,10 +2753,11 @@ module Gori::Tui
         bg = Frame.row_band(screen, rect, yy, s)
         screen.text(rect.x + 3, yy, row.sigil, Theme.muted, bg)
         # The hint column is the lesson (the route to the row), so the label gives way to it.
-        hx = rect.right - 2 - Screen.draw_width(row.hint)
+        hint = row.hint(rect.w - 12)
+        hx = rect.right - 2 - Screen.draw_width(hint)
         screen.text(rect.x + 5, yy, row.label, s ? Theme.text_bright : Theme.text, bg,
           width: {hx - 1 - (rect.x + 5), 1}.max)
-        screen.text(hx, yy, row.hint, Theme.muted, bg) unless row.hint.empty?
+        screen.text(hx, yy, hint, Theme.text, bg, Attribute::Bold) unless hint.empty?
         yy += 1
       end
       # A scrolled list says so, on the border row it is covering — otherwise a window showing
@@ -2778,10 +2785,11 @@ module Gori::Tui
         s = top + i == sel
         bg = Frame.row_band(screen, rect, yy, s)
         screen.cell(rect.x + 3, yy, row.key, Theme.accent, bg, attr: Attribute::Bold)
-        hx = rect.right - 2 - Screen.draw_width(row.hint)
+        hint = row.hint(rect.w - 12)
+        hx = rect.right - 2 - Screen.draw_width(hint)
         screen.text(rect.x + 5, yy, row.title, s ? Theme.text_bright : Theme.text, bg,
           width: {hx - 1 - (rect.x + 5), 1}.max)
-        screen.text(hx, yy, row.hint, row.opens ? Theme.accent : Theme.muted, bg) unless row.hint.empty?
+        screen.text(hx, yy, hint, row.opens ? Theme.accent : Theme.muted, bg) unless hint.empty?
         yy += 1
       end
     end

@@ -64,7 +64,7 @@ describe "Gori::Tui::Tutorial.first_session_steps" do
     [71, 33].each do |width|
       text = Tour.first_session_steps(Tour::Handoff::Shell, width, registry).join('\n')
       %w[browser.open ca.export capture.toggle history.repeater repeater.send help.hotkeys help.tour].each do |id|
-        text.should contain(Tour.reach(registry, id))
+        text.should contain(Tour.reach(registry, id, compact: width < 40))
       end
     end
   end
@@ -72,7 +72,7 @@ describe "Gori::Tui::Tutorial.first_session_steps" do
   it "reaches a keyless verb through the palette, by its title" do
     registry = Gori::Verbs.registry
     Gori::Hotkeys.binding_for(registry, "browser.open").should be_nil
-    pal = Gori::Hotkeys.binding_label(registry, "app.palette", "^P")
+    pal = Tour.reach(registry, "app.palette")
     Tour.reach(registry, "browser.open").should eq("#{pal} → #{registry["browser.open"].title}")
     Tour.reach(registry, "capture.toggle").should eq(Gori::Hotkeys.binding_label(registry, "capture.toggle", "?"))
   end

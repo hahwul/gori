@@ -8,42 +8,41 @@ include Gori::Tui
 # stopped capture) with nothing on screen tying the flip to the typing. `Runner.new` owns a
 # terminal, so the rule is pinned through the pure class method the key tail defers to.
 describe "Runner.unbound_key_hint" do
+  registry = Gori::Verbs.registry
   it "names a bare letter and the two ways out" do
-    hint = Runner.unbound_key_hint(Gori::Verb::Chord.new("x")).not_nil!
+    hint = Runner.unbound_key_hint(Gori::Verb::Chord.new("x"), registry).not_nil!.plain
     hint.should contain("‹x›")
-    hint.should contain("space menu")
-    hint.should contain("{help.hotkeys} help")
+    hint.should contain("Space:Menu")
+    hint.should contain("?:Help")
   end
 
   it "spells a typed capital as the shifted chord it arrived as" do
-    Runner.unbound_key_hint(Gori::Verb::Chord.new("x", shift: true)).not_nil!.should contain("‹⇧X›")
+    Runner.unbound_key_hint(Gori::Verb::Chord.new("x", shift: true), registry).not_nil!.plain.should contain("‹Shift+X›")
   end
 
   it "stays silent for a modified chord — those are deliberate" do
-    Runner.unbound_key_hint(Gori::Verb::Chord.new("x", ctrl: true)).should be_nil
-    Runner.unbound_key_hint(Gori::Verb::Chord.new("x", alt: true)).should be_nil
+    Runner.unbound_key_hint(Gori::Verb::Chord.new("x", ctrl: true), registry).should be_nil
+    Runner.unbound_key_hint(Gori::Verb::Chord.new("x", alt: true), registry).should be_nil
   end
 
   it "stays silent for every named key — navigation is legitimately unbound in some scopes" do
     Gori::Verb::Chord::NAMED_KEYS.each do |name|
-      Runner.unbound_key_hint(Gori::Verb::Chord.new(name)).should be_nil
-      Runner.unbound_key_hint(Gori::Verb::Chord.new(name, shift: true)).should be_nil
+      Runner.unbound_key_hint(Gori::Verb::Chord.new(name), registry).should be_nil
+      Runner.unbound_key_hint(Gori::Verb::Chord.new(name, shift: true), registry).should be_nil
     end
   end
 
   it "resolves the help token against the live keymap" do
-    registry = Gori::Verbs.registry
-    line = Gori::Hotkeys.expand(registry, Runner.unbound_key_hint(Gori::Verb::Chord.new("x")).not_nil!)
-    line.should contain("? help")
+    line = Runner.unbound_key_hint(Gori::Verb::Chord.new("x"), registry).not_nil!.plain
+    line.should contain("?:Help")
     line.should_not contain("{help.hotkeys}")
   end
 
   it "tells a text editor in READ how to type, from the live keymap" do
     # A first-timer in the Repeater's READ request typed `xd` and lost the request line; the
     # unbound letters in between said "nothing bound here", which reads as "typing is broken".
-    line = Gori::Hotkeys.expand(Gori::Verbs.registry,
-      Runner.unbound_key_hint(Gori::Verb::Chord.new("e"), read_mode: true).not_nil!)
-    line.should eq("‹e› — READ mode: i/↵ to type · space menu")
+    line = Runner.unbound_key_hint(Gori::Verb::Chord.new("e"), registry, read_mode: true).not_nil!.plain
+    line.should eq("‹e› — READ mode  Enter/i:Type  Space:Menu")
   end
 end
 
@@ -117,11 +116,11 @@ end
 describe "Runner.no_filter_hint" do
   it "names the tab, says it has no filter and points at the palette, inside 59 columns" do
     registry = Gori::Verbs.registry
-    Gori::Hotkeys.expand(registry, Runner.no_filter_hint("Project"))
-      .should eq("‹/› — Project has no filter here · ^P searches actions")
+    Runner.no_filter_hint("Project", registry).plain
+      .should eq("‹/› — Project has no filter here  Ctrl+P:Search actions")
     Gori::Tui::Chrome::TABS.each do |(sym, _)|
-      line = Gori::Hotkeys.expand(registry, Runner.no_filter_hint(Runner.filing_origin_label(sym)))
-      Screen.display_width(line).should be <= 59
+      line = Runner.no_filter_hint(Runner.filing_origin_label(sym), registry)
+      line.fit(59).width.should be <= 59
     end
   end
 end
@@ -130,9 +129,9 @@ end
 describe "Runner.function_key_hint" do
   it "says gori binds no function keys and names help and the palette, inside 59 columns" do
     registry = Gori::Verbs.registry
-    Gori::Hotkeys.expand(registry, Runner.function_key_hint(Termisu::Input::Key::F5.to_s))
-      .should eq("‹F5› — gori binds no function keys · ? help · ^P palette")
-    Screen.display_width(Gori::Hotkeys.expand(registry, Runner.function_key_hint("F24"))).should be <= 59
+    Runner.function_key_hint(Termisu::Input::Key::F5.to_s, registry).plain
+      .should eq("‹F5› — gori binds no function keys  ?:Help  Ctrl+P:Palette")
+    Runner.function_key_hint("F24", registry).fit(59).width.should be <= 59
   end
 end
 

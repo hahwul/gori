@@ -415,6 +415,24 @@ end
 # run over the same rows asked first. It asks now, but only over a run that found something,
 # and ↵ runs: tweak-and-re-run is the loop, and `^R ↵` must always run.
 describe "FuzzerController#fuzz_run over unsaved results" do
+  it "names only the live save command after canceling the replacement" do
+    old = Gori::Settings.keymap_overrides
+    with_fuzzer_controller do |_, session|
+      host = DecliningFuzzHost.new(session)
+      ctl = FuzzerController.new(host)
+      unsaved_fuzz_run(ctl, ["a", "b"])
+      {["ctrl-y"], [] of String}.each do |keys|
+        Gori::Settings.keymap_overrides = {"fuzz.save-results" => keys}
+        ctl.fuzz_run
+        message = host.asked.last[1]
+        message.should contain(keys.empty? ? "Ctrl+P → Save results" : "Ctrl+Y")
+        message.should_not contain("⇧E")
+      end
+    end
+  ensure
+    Gori::Settings.keymap_overrides = old if old
+  end
+
   it "pauses on a run with hits, and keeps them when the operator cancels" do
     with_fuzzer_controller do |_, session|
       host = DecliningFuzzHost.new(session)
@@ -521,6 +539,28 @@ describe "FuzzerController ⌃Home/⌃End on the READ template" do
         v.template_copy_text.should eq("GET /?x=1 HTTP/1.1")
       end
     end
+  end
+end
+
+describe "FuzzerController — session hints" do
+  it "uses the current bindings on Fuzzer arrival without reviving cleared defaults" do
+    previous = Gori::Settings.keymap_overrides
+    with_fuzzer_controller do |_, session|
+      host = FakeHost.new(session)
+      ctl = FuzzerController.new(host)
+      Gori::Settings.keymap_overrides = {"fuzz.automark" => [] of String, "fuzz.run" => [] of String}
+      ctl.fuzz_new
+      host.statuses.last.should eq("i/Enter edit the target URL")
+      host.statuses.last.should_not match(/(Ctrl\+|\^)[AR]/)
+      ctl.fuzz_from_request("https://example.com", "GET / HTTP/1.1\r\n\r\n", false, nil)
+      host.statuses.last.should contain("Focus Template")
+      host.statuses.last.should_not match(/(Ctrl\+|\^)[AR]/)
+      Gori::Settings.keymap_overrides = {"fuzz.automark" => ["ctrl-y"]}
+      ctl.fuzz_from_request("https://example.com", "GET / HTTP/1.1\r\n\r\n", false, nil)
+      host.statuses.last.should contain("Ctrl+Y auto-mark")
+    end
+  ensure
+    Gori::Settings.keymap_overrides = previous if previous
   end
 end
 

@@ -40,7 +40,7 @@ module Gori::Tui
       end
     end
 
-    def initialize
+    def initialize(@registry : Verb::Registry? = nil)
       @all = [] of Row
       @rows = [] of Row
       @sel = 0
@@ -283,7 +283,7 @@ module Gori::Tui
       @filter.render_bar(screen, Rect.new(rect.x, rect.y, rect.w, 1)) if @filter.shown? && rect.h > 1
       # At rest the filter rides the sub-tab strip's hairline, the row above this pane. Not on
       # a pane too short to be sure that row IS the hairline.
-      @filter.render_label(screen, rect.x + 2, rect.y - 1, RowFilter.label_limit(rect), 1) if rect.h > 2 # the built-in rules are always listed
+      @filter.render_label(screen, rect.x + 2, rect.y - 1, RowFilter.label_limit(rect), 1, key: {@registry, "probe-rules.filter"}) if rect.h > 2 # the built-in rules are always listed
       list = list_rect(rect)
       footer = footer_text
       list_h = list_h(rect)

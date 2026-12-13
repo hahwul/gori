@@ -130,7 +130,7 @@ describe ParamsView do
   end
 
   it "says how to start before the first scan" do
-    pv_render(ParamsView.new)[2].should contain("^R")
+    pv_render(ParamsView.new)[2].should contain("Ctrl+R")
   end
 end
 

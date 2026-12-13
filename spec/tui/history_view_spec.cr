@@ -95,6 +95,28 @@ describe Gori::Tui::HistoryView do
   # so a (future) valid-JSON/XML fixture can't silently reflow and shift assertions.
   before_each { Gori::Settings.pretty_bodies_default = false }
 
+  it "does not advertise slash after another History action takes it" do
+    old = Gori::Settings.keymap_overrides
+    with_store do |store|
+      add_flow(store, "GET", "/x", 200)
+      view = HistoryView.new
+      view.set_registry(Gori::Verbs.registry)
+      view.reload(store)
+      Gori::Settings.keymap_overrides = {"history.query" => ["z"]}
+      b = MemoryBackend.new(120, 12)
+      view.render_list(Screen.new(b), Rect.new(0, 0, 120, 12))
+      b.row(0).should contain("z filter")
+      Gori::Settings.keymap_overrides = {"history.view" => ["/"]}
+      b = MemoryBackend.new(120, 12)
+      view.render_list(Screen.new(b), Rect.new(0, 0, 120, 12))
+      b.row(0).should contain("filter")
+      b.row(0).should_not contain("/ filter")
+      b.row(0).should_not contain("z filter")
+    end
+  ensure
+    Gori::Settings.keymap_overrides = old if old
+  end
+
   # The grammar is named where it is read — the moment `/` opens — not on every idle frame
   # after it has been learned, where it also crowded the right-hand chips off a narrow bar.
   it "names only the key on the idle filter bar, and the grammar once `/` opens" do

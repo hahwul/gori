@@ -301,7 +301,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   private def live_view_refusal(kind : Store::LinkRefKind, id : Int64, sentence : String) : String
     source = kind.repeater? ? !@session.store.get_repeater(id).nil? : !@session.store.flow_row(id).nil?
     Runner.live_view_refusal(kind, id, sentence, source,
-      Hotkeys.binding_label(@session.registry, "issue.goto-link", "s"))
+      Shortcut.label(@session.registry, "issue.goto-link"))
   end
 
   # `Evidence.snapshot_for`'s refusals are written for a FREEZE ("…then freeze the
@@ -314,8 +314,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # nothing behind either key: offering one would be the lie `evidence_source_reused?` exists
   # to prevent one surface over.
   def self.live_view_refusal(kind : Store::LinkRefKind, id : Int64, sentence : String,
-                             source : Bool, goto_key : String) : String
-    return sentence unless source
+                             source : Bool, goto_key : String?) : String
+    return sentence unless source && goto_key
     fact = sentence.partition(" — ")[0]
     where = kind.repeater? ? "the tab" : "it in History"
     "#{fact} — #{goto_key} opens #{where}"

@@ -264,7 +264,7 @@ module Gori::Tui
         return
       end
       if run.running?
-        @host.status("already running — ^X to stop")
+        @host.status("already running — #{shortcut_label("discover.stop")} to stop")
         return
       end
       drain_events # flush a just-finished run's trailing Done before start_run rebinds job_id
@@ -285,7 +285,7 @@ module Gori::Tui
     def discover_stop : Nil
       run = @view.current
       unless run && run.running?
-        @host.status(@view.any_running? ? "selected run is not running — ↑/↓ to the running row, then ^X" : "no run to stop")
+        @host.status(@view.any_running? ? "selected run is not running — ↑/↓ to the running row, then #{shortcut_label("discover.stop")}" : "no run to stop")
         return
       end
       run.request_stop
@@ -306,7 +306,7 @@ module Gori::Tui
       end
       label = run.label(40)
       if run.running?
-        @host.status("#{label} is still going — ^X to stop it first")
+        @host.status("#{label} is still going — #{shortcut_label("discover.stop")} to stop it first")
         return
       end
       if !run.findings.empty?
@@ -317,13 +317,13 @@ module Gori::Tui
           if @view.dismiss(run)
             @host.status(@view.empty? ? "dismissed #{label} — no runs left" : "dismissed #{label}")
           else
-            @host.status("#{label} is still going — ^X to stop it first")
+            @host.status("#{label} is still going — #{shortcut_label("discover.stop")} to stop it first")
           end
         end
         return
       end
       unless @view.dismiss(run)
-        @host.status("#{label} is still going — ^X to stop it first")
+        @host.status("#{label} is still going — #{shortcut_label("discover.stop")} to stop it first")
         return
       end
       @host.status(@view.empty? ? "dismissed #{label} — no runs left" : "dismissed #{label}")

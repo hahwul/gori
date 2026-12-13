@@ -90,8 +90,26 @@ describe "Verb::Scope::Editor — the controller arms it replaced" do
       rep = Gori::Tui::RepeaterController.new(host)
       rep.repeater_new
       rep.editor_read_mode?.should be_true
-      host.statuses.last.should contain("i/↵ edit the request & target")
+      host.statuses.last.should contain("i/Enter edit the request & target · Ctrl+R send")
     end
+  end
+
+  it "uses the live Repeater send binding or menu path on arrival" do
+    previous = Gori::Settings.keymap_overrides
+    TuiContract.with_session("editor-arrival-keys") do |session|
+      host = TuiContract::Host.new(session)
+      host.tab = :repeater
+      rep = Gori::Tui::RepeaterController.new(host)
+      Gori::Settings.keymap_overrides = {"repeater.send" => ["ctrl-y"]}
+      rep.repeater_new
+      host.statuses.last.should contain("Ctrl+Y send")
+      Gori::Settings.keymap_overrides = {"repeater.send" => [] of String}
+      rep.repeater_new
+      path = Gori::Hotkeys.menu_path(session.registry, "repeater.send", steps: true).not_nil!
+      host.statuses.last.should contain("#{path} send")
+    end
+  ensure
+    Gori::Settings.keymap_overrides = previous if previous
   end
 
   it "says so when a pane has no undo rather than eating the key" do

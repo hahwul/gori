@@ -47,7 +47,7 @@ module Gori::Tui
 
     def initialize(host : Host)
       super(host)
-      @view = AuthorizeView.new
+      @view = AuthorizeView.new(@host.session.registry)
       @events = Channel(Outcome).new(64)
       @job_id = nil.as(Int32?)
       @gen = 0
@@ -607,7 +607,7 @@ module Gori::Tui
       else
         batch = @view.pending_entries
         return batch unless batch.empty?
-        @host.status("every request already has a result — ⇧R re-runs them all")
+        @host.status("every request already has a result — #{shortcut_label("authorize.run-all")} re-runs them all")
       end
       nil
     end
@@ -731,7 +731,7 @@ module Gori::Tui
     def remove_selected : Nil
       return @host.status("nothing to remove") unless e = @view.selected_entry
       if e.state == :running
-        return @host.status("that request is still running — ^X to stop it first")
+        return @host.status("that request is still running — #{shortcut_label("authorize.stop")} to stop it first")
       end
       entry_id = e.id
       url = e.detail.row.url
@@ -744,7 +744,7 @@ module Gori::Tui
           @passive_seen.delete(Authorize::Passive.key(removed.detail))
           @host.status("authorize: removed — #{@view.size} left")
         else
-          @host.status("that request is still running — ^X to stop it first")
+          @host.status("that request is still running — #{shortcut_label("authorize.stop")} to stop it first")
         end
       end
     end
@@ -760,7 +760,7 @@ module Gori::Tui
     # count is named because "the queue" understates what goes with it — every identity's
     # result for every request, which is the work the tab exists to produce.
     def clear : Nil
-      return @host.status("a run is in flight — ^X to stop it first") if running?
+      return @host.status("a run is in flight — #{shortcut_label("authorize.stop")} to stop it first") if running?
       n = @view.size
       return @host.status("authorize: nothing to clear") if n <= 0
       @host.confirm("CLEAR AUTHORIZE",
@@ -773,7 +773,7 @@ module Gori::Tui
     # The wipe itself, past the confirm.
     private def clear_now : Nil
       # Asked again at the answer: `clear` checked when the prompt opened.
-      return @host.status("a run is in flight — ^X to stop it first") if running?
+      return @host.status("a run is in flight — #{shortcut_label("authorize.stop")} to stop it first") if running?
       @view.clear
       # The dedup set and the cap notice go with the queue. The cap's own advice is "clear it to
       # keep going", and leaving the keys behind made that false: every endpoint already seen

@@ -17,10 +17,26 @@ private def help_item_rows(registry : Gori::Verb::Registry?) : Array({String, He
 end
 
 describe Gori::Tui::HelpView do
+  it "keeps a long description beside its key and wraps wide text in terminal cells" do
+    text = "전송 " * 12 + "완료"
+    row = HelpView::Row.new(:item, "v", text, Shortcut.new("v", "v"), "v")
+    lines, _ = HelpView::ShortcutLines.new.layout([row], 60, 0)
+    lines.first.b.should start_with("전송")
+    lines.first.kind.should eq(:item)
+    lines.last.kind.should eq(:continuation)
+    lines.map(&.b).join(" ").should eq(text)
+    lines.each { |line| Screen.draw_width(line.b).should be <= 60 - HelpView::ShortcutLines.indent(60) - 1 }
+    narrow, _ = HelpView::ShortcutLines.new.layout([row], 30, 0)
+    narrow.first.b.should start_with("전송")
+    narrow.map(&.b).join(" ").should eq(text)
+    narrow[1].b.size.should be > narrow.first.b.size
+  end
+
   it "renders the grouped shortcut sections" do
     view = HelpView.new
-    backend = MemoryBackend.new(100, 240) # tall enough for every row (grows as tabs are added)
-    view.render(Screen.new(backend), Rect.new(0, 0, 100, 240))
+    height = HelpView.shortcut_rows(nil).size * 2
+    backend = MemoryBackend.new(100, height)
+    view.render(Screen.new(backend), Rect.new(0, 0, 100, height))
 
     backend.contains?("GLOBAL").should be_true
     backend.contains?("command palette").should be_true
@@ -124,6 +140,19 @@ describe Gori::Tui::HelpView do
       end
       # And back to the defaults once the override is gone — the sheet is rebuilt per call.
       HelpView.shortcut_rows(registry).find(&.b.==("pick flow A · flow B")).not_nil!.a.should eq("a · b")
+    end
+
+    it "keeps a visible key column and the entire title of long palette routes" do
+      registry = Gori::Verbs.registry
+      rows = HelpView.shortcut_rows(registry)
+      rows.each do |row|
+        next unless row.shortcut
+        label = row.key_label.not_nil!
+        Screen.draw_width(label).should be <= HelpView::KEY_W
+      end
+      title = registry["repeater.grpc-json-edit"].title
+      route = rows.find!(&.b.starts_with?(title))
+      route.key_label.should eq("Ctrl+P →")
     end
 
     # The key cell is KEY_W wide and cut with `…` past it; two menu routes in one cell came out
@@ -446,13 +475,13 @@ describe "HelpView chip legend (#1842)" do
   # and the Intercept editor's CL chip (the Repeater row names AUTO-LEN, a different word).
   it "names the applied-filter colon and the Intercept editor's CL chip" do
     row.call(": query").b.should contain("filter in force")
-    cl = row.call("  editing").b
-    cl.should contain("^L")
-    cl.should contain("Content-Length")
+    cl = HelpView.shortcut_rows(Gori::Verbs.registry).find!(&.b.starts_with?("Editing · CL"))
+    cl.key_label.should eq("Ctrl+L")
+    cl.b.should contain("Content-Length")
   end
 
   it "keeps every legend row inside the page at 100 columns" do
-    ["header", "● address", ": query", "  editing", "§N", "Mode formula", "Probe band", "fp-cut · dedup", "tmpl · clust", "drift"].each do |key|
+    ["header", "● address", ": query", "§N", "Mode formula", "Probe band", "fp-cut · dedup", "tmpl · clust", "drift"].each do |key|
       Screen.display_width(row.call(key).b).should be <= 100 - 2 - 4 - HelpView::KEY_W - HelpView::KEY_GAP
     end
   end

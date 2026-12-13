@@ -32,7 +32,7 @@ class Gori::Tui::RepeaterView
   # arrived as captured evidence is data and stays inert until the operator declares markers.
   def group_marker_refusal : String?
     return nil unless markers_active?
-    "send group does not render §…§ markers — remove them, or ^R to send one request with the chains applied"
+    "send group does not render §…§ markers — remove them, or #{send_hint} to send one request with the chains applied"
   end
 
   # The modes in which a lone `%%%` line means "group" at all — `group_sendable?` minus the

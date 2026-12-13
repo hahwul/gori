@@ -119,7 +119,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # Repeater send leaves no flow row for the picker to find.
   def comparer_add_repeater : Nil
     slot = repeater_controller.current_view.try(&.comparer_slot)
-    return (@toast = "send the request first (^R) — there is no response to compare") unless slot
+    return (@toast = "send the request first (#{shortcut_label("repeater.send")}) — there is no response to compare") unless slot
     which = comparer_controller.view.add_slot(slot)
     @toast = "comparer: set #{which.to_s.upcase} ← repeater — open Comparer (0) for the diff"
   end

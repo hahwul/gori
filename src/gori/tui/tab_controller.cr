@@ -1602,12 +1602,18 @@ module Gori::Tui
       nil
     end
 
+    # Interpolate only the application-owned key, never the surrounding
+    # toast (which may contain request data, names or paths).
+    protected def shortcut_label(id : String) : String
+      Shortcut.label(@host.session.registry, id) || "(unbound)"
+    end
+
     # A hint with its chords spelled as `{verb.id}` tokens, resolved through the effective
-    # keymap (Hotkeys.expand) — the strip names the verb and the keymap says which key, so a
+    # keymap (Shortcut.expand) — the strip names the verb and the keymap says which key, so a
     # rebind reaches every strip written this way. Keys that are NOT verbs (↑/↓, esc, the
     # claimed ^P/^N/^W family, a pane-local `x`) stay literal.
     protected def keys(template : String) : String
-      Hotkeys.expand(@host.session.registry, template)
+      Shortcut.expand(@host.session.registry, template, compact: false)
     end
 
     # Whether `ev` is a chord the effective keymap binds to verb `id` — for a pane that

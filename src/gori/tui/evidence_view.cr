@@ -24,7 +24,7 @@ module Gori::Tui
     getter? querying : Bool
     getter compare_anchor : Int64?
 
-    def initialize
+    def initialize(@registry : Verb::Registry? = nil)
       @all = [] of Store::IssueEvidenceMeta
       @rows = [] of Store::IssueEvidenceMeta
       @issue_statuses = {} of Int64 => Store::Status
@@ -190,7 +190,7 @@ module Gori::Tui
       return if @all.empty? && @query.empty? # nothing frozen: nothing to narrow, nothing to count
       y = rect.y - 1
       rx = Frame.right_text_chain(screen, rect.right - 1, y, rect.x + 14, [{" #{right} ", Theme.muted}])
-      Frame.filter_label(screen, rect.x + 1, y, rx - 1, @query)
+      Frame.filter_label(screen, rect.x + 1, y, rx - 1, @query, key: {@registry, "evidence.filter"})
     end
 
     private def render_row(screen : Screen, rect : Rect, y : Int32,

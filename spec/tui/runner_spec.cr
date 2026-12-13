@@ -305,6 +305,44 @@ describe Gori::Tui::Runner do
     end
   end
 
+  it "uses the same Condition route in the empty queue and footer after a key is cleared" do
+    previous = Gori::Settings.keymap_overrides
+    TuiContract.with_session("runner-condition") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:intercept, :body)
+      y = Gori::Tui::Layout.compute(120, 24, Gori::Settings.statusline_active?).status.y
+      route = Gori::Hotkeys.menu_path(session.registry, "intercept.filter", steps: true).not_nil!
+      {["/"], ["z"], [] of String}.each do |keys|
+        Gori::Settings.keymap_overrides = {"intercept.filter" => keys}
+        frame = runner.paint(120, 24)
+        key = keys.first? || route
+        frame.row(y).should contain("#{key}:Condition")
+        line = (0...y).map { |i| frame.row(i) }.find!(&.includes?("Condition"))
+        line.should contain(key)
+        line.should_not contain("Forward")
+      end
+    end
+  ensure
+    Gori::Settings.keymap_overrides = previous if previous
+  end
+
+  it "highlights declared commands and leaves even identical later status text untouched" do
+    TuiContract.with_session("runner-key-feedback") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:history, :body)
+      runner.press(Termisu::Input::Key::F5)
+      y = Gori::Tui::Layout.compute(120, 24, Gori::Settings.statusline_active?).status.y
+      frame = runner.paint(120, 24)
+      x = frame.row(y).index("Ctrl+P:Palette").not_nil!
+      frame.fg_grid[y][x].should eq(Gori::Tui::Theme.focus_gold)
+      runner.status(String.new(runner.toast.not_nil!.to_slice))
+      raw = runner.paint(120, 24)
+      raw.fg_grid[y][x].should_not eq(Gori::Tui::Theme.focus_gold)
+      runner.status("실패: ^P:file {help.hotkeys} Ctrl+P:Palette")
+      runner.paint(120, 24).row(y).should contain("^P:file {help.hotkeys} Ctrl+P:Palette")
+    end
+  end
+
   it "updates filter footers on the first frame and while suggestions own Enter and Esc" do
     TuiContract.with_session("runner-filter-footers") do |session|
       runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)

@@ -147,10 +147,6 @@ module Gori::Tui
       read.paint_chrome(screen, rect, ed)
     end
 
-    private def key_label(id : String, fallback : String) : String
-      @registry.try { |r| Hotkeys.binding_label(r, id, fallback) } || fallback
-    end
-
     # ---- scroll mutators (called by the controller) ----
     def scroll_decoded(step : Int32) : Nil
       nxt = {@dec_scroll + step, 0}.max

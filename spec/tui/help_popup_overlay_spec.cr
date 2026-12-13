@@ -14,7 +14,7 @@ private def registry
 end
 
 private def shortcuts(tab : Symbol = :history) : HelpPopupOverlay
-  HelpPopupOverlay.shortcuts(registry, tab)
+  HelpPopupOverlay.shortcuts(HelpView.new(registry), tab)
 end
 
 private def ev(char : Char, ctrl = false, alt = false) : Termisu::Event::Key
@@ -133,6 +133,34 @@ describe Gori::Tui::HelpPopupOverlay do
       rendered.contains?("send the request").should be_true
     end
 
+    it "keeps Condition visible at the Intercept landing, with the live binding or menu path" do
+      old = Gori::Settings.keymap_overrides
+      old_os = Gori::Settings.keymap_os
+      old_keyset = Gori::Settings.editor_keyset
+      %w[linux darwin windows].each do |profile|
+        Gori::Settings.keymap_os = profile
+        Gori::Verb::Keyset::NAMES.each do |keyset|
+          Gori::Settings.editor_keyset = keyset
+          {["/"], ["z"], [] of String}.each do |keys|
+            Gori::Settings.keymap_overrides = {"intercept.filter" => keys}
+            route = keys.first? || Gori::Hotkeys.menu_path(registry, "intercept.filter", steps: true).not_nil!
+            popup = shortcuts(:intercept)
+            {80, 40, 120}.each do |width|
+              b = MemoryBackend.new(width, 24)
+              popup.render(Screen.new(b), Layout.compute(width, 24).body)
+              line = (0...24).map { |i| b.row(i) }.find!(&.includes?("Condition"))
+              line.should contain(route)
+              line.should_not contain("…")
+            end
+          end
+        end
+      end
+    ensure
+      Gori::Settings.keymap_overrides = old if old
+      Gori::Settings.keymap_os = old_os if old_os
+      Gori::Settings.editor_keyset = old_keyset if old_keyset
+    end
+
     it "lands on the tab's own row inside OTHER TABS" do
       # The section opens on Sitemap's and Discover's rows; Probe's own was ten rows below.
       rows = HelpView.shortcut_rows(registry)
@@ -150,8 +178,9 @@ describe Gori::Tui::HelpPopupOverlay do
       end
       # The popup draws from that offset, so the row is the first one under the filter.
       h = OverlayHarness.new(shortcuts(:probe))
-      h.render
-      h.overlay.as(HelpPopupOverlay).scroll.should eq(HelpPopupOverlay.landing_scroll(rows, :probe))
+      backend = h.render
+      box = h.overlay.as(HelpPopupOverlay).overlay_box(Rect.new(0, 0, 80, 24)).not_nil!
+      backend.row(box.y + HelpPopupOverlay::LIST_OFFSET).should contain("Probe")
     end
 
     it "opens at the top from Help itself and from an unmapped tab" do
@@ -333,6 +362,42 @@ describe Gori::Tui::HelpPopupOverlay do
       begin_search(h)
       h.type("gjkG")
       ov.query.should eq("gjkG")
+    end
+
+    it "reopens on the new tab without carrying over search or a previous keymap" do
+      old = Gori::Settings.keymap_overrides
+      view = HelpView.new(registry)
+      narrow = Layout.compute(40, 24).body
+      first = OverlayHarness.new(HelpPopupOverlay.shortcuts(view, :history), area: narrow)
+      first.rendered?("HISTORY").should be_true
+      begin_search(first)
+      first.type("hex")
+      first.render
+      popup = HelpPopupOverlay.shortcuts(view, :intercept)
+      popup.searching?.should be_false
+      OverlayHarness.new(popup, area: narrow).rendered?("Condition").should be_true
+      reopened = HelpPopupOverlay.shortcuts(view, :repeater)
+      OverlayHarness.new(reopened).rendered?("send the request").should be_true
+
+      Gori::Settings.keymap_overrides = {"intercept.filter" => ["ctrl-y"]}
+      view.reload(registry)
+      updated = HelpPopupOverlay.shortcuts(view, :intercept)
+      screen = OverlayHarness.new(updated, area: narrow).render
+      (narrow.y...narrow.bottom).map { |i| screen.row(i) }.find!(&.includes?("Condition")).should contain("Ctrl+Y")
+    ensure
+      Gori::Settings.keymap_overrides = old if old
+    end
+
+    it "restores the same section when a search spans a resize" do
+      popup = shortcuts(:intercept)
+      wide = OverlayHarness.new(popup)
+      wide.rendered?("Condition").should be_true
+      begin_search(wide)
+      wide.type("hex")
+      narrow = OverlayHarness.new(popup, area: Layout.compute(40, 24).body)
+      narrow.rendered?("Condition").should be_false
+      narrow.press(Termisu::Input::Key::Escape)
+      narrow.rendered?("Condition").should be_true
     end
 
     it "cancels search to its original scroll before a later esc closes" do

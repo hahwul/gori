@@ -9,7 +9,7 @@ module Gori::Tui
   class EvidenceController < TabController
     def initialize(host : Host)
       super(host)
-      @evidence = EvidenceView.new
+      @evidence = EvidenceView.new(@host.session.registry)
     end
 
     def view : EvidenceView

@@ -491,7 +491,7 @@ describe "RepeaterView gRPC FIELDS editor (#828)" do
       row.editable?.should be_false
       row.seed.should be_nil
       row.note.not_nil!.should contain("longer than the #{RepeaterView::GRPC_FIELD_MAX_SEED}")
-      row.note.not_nil!.should contain("^X")
+      row.note.not_nil!.should contain("hex edit")
       # …and one that fits is untouched.
       small = PB::Encoder.length_delimited(5_u32, Bytes[0xde, 0xad])
       RepeaterView.grpc_form_rows(small, s, s.message?("demo.User").not_nil!).first

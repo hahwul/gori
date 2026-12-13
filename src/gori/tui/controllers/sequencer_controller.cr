@@ -110,8 +110,8 @@ module Gori::Tui
     end
 
     private def name_unbound(c : Char) : Nil
-      return unless hint = Runner.unbound_key_hint(Verb::Chord.new(c.to_s))
-      @host.status(Hotkeys.expand(@host.session.registry, hint))
+      return unless hint = Runner.unbound_key_hint(Verb::Chord.new(c.to_s), @host.session.registry)
+      @host.status(hint.plain)
     end
 
     private def handle_pane_key(ev : Termisu::Event::Key, v : SequencerView) : Nil
@@ -361,7 +361,7 @@ module Gori::Tui
       v = tab.try(&.view)
       return @host.status("no sequencer session") unless tab && v
       rep = v.report
-      return @host.status("nothing to file — collect tokens first (^R)") if rep.usable_count == 0
+      return @host.status("nothing to file — collect tokens first (#{shortcut_label("sequence.run")})") if rep.usable_count == 0
       return @host.status("nothing to file — #{rep.rationale}") if rep.rating.inconclusive?
       store = @host.session.store
       severity = Store::Severity.parse?(Sequencer::Present.issue_severity_label(rep)) || Store::Severity::Info
@@ -495,7 +495,7 @@ module Gori::Tui
     # carrying the session's own knobs — only to be refused by the commit.
     def reconfigure_blocked_reason(v : SequencerView? = current_view) : String?
       return nil unless v && v.running?
-      "stop the collection first (^X) to reconfigure"
+      "stop the collection first (#{shortcut_label("sequence.stop")}) to reconfigure"
     end
 
     # `v` is the session the card was opened on, not whichever is current at Start: the
@@ -600,7 +600,7 @@ module Gori::Tui
     def sequence_run : Nil
       return unless v = current_view
       if v.running?
-        @host.status("already collecting — ^X to stop")
+        @host.status("already collecting — #{shortcut_label("sequence.stop")} to stop")
         return
       end
       drain_events

@@ -296,7 +296,7 @@ module Gori::Tui
       # count. No count means no card was drawn, and then there is no border to ride.
       @view.meta_x.try do |mx|
         card, _, _ = @view.layout(inner)
-        @filter.render_label(screen, Frame.after_title(card, RewriterView::RULES_TITLE), card.y, RowFilter.label_limit(card, mx), rules_engine.rules.size)
+        @filter.render_label(screen, Frame.after_title(card, RewriterView::RULES_TITLE), card.y, RowFilter.label_limit(card, mx), rules_engine.rules.size, key: {@host.session.registry, "rewriter.filter"})
       end
     end
 

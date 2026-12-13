@@ -113,8 +113,18 @@ module Gori::Tui
       BodyChrome.framed(screen, rect, shell) do |inner|
         @intercept.render(screen, inner, focused: body_focused,
           listen: {proxy.host, proxy.port}, capturing: @host.session.capturing?,
-          holding: @host.session.capturing_lock_held?, lock_unavailable: @host.session.capture_lock_unavailable?)
+          menu: empty_queue_menu, holding: @host.session.capturing_lock_held?, lock_unavailable: @host.session.capture_lock_unavailable?)
       end
+    end
+
+    # From the tab bar the card explicitly leads into the body. Check the
+    # menu the user reaches there, without walking any menu rows.
+    private def empty_queue_menu : Shortcut::Menu?
+      return unless @intercept.empty? && !@intercept.querying?
+      return unless ctx = @host.as?(Verb::ExecContext)
+      here = ActionContext.capture(@host.session.registry, detail: false, focus: :body,
+        scope: command_scope, pane_section: command_section)
+      Shortcut::Menu.new(here, ctx)
     end
 
     # The held-message editor — TEXT or HEX — plus the catch-condition bar. The hex editor

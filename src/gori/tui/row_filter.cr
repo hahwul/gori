@@ -99,9 +99,10 @@ module Gori::Tui
     # reaches `max_x`, which a caller sets clear of whatever the border's right end carries.
     # `rows` is how many rows the pane has to narrow: with none, and no query held, there is
     # no key to name.
-    def render_label(screen : Screen, x : Int32, y : Int32, max_x : Int32, rows : Int32) : Nil
+    def render_label(screen : Screen, x : Int32, y : Int32, max_x : Int32, rows : Int32, *,
+                     key : String | {Verb::Registry?, String} = "/ filter") : Nil
       return if @editing || (rows <= 0 && !active?)
-      Frame.filter_label(screen, x, y, max_x, @field.value.strip)
+      Frame.filter_label(screen, x, y, max_x, @field.value.strip, key: key)
     end
 
     # The usual `max_x` for a card's top border: the label keeps to the left three fifths,

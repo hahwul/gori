@@ -696,7 +696,7 @@ module Gori::Tui
         if view.ws_mode?
           @host.status(pane == :decoded ? "editing messages (one per line)" : "editing handshake request headers")
         else
-          @host.status(pane == :decoded ? "editing the decoded payload — edits re-encode into the request on ^R send" : "editing the request envelope (headers · target · params)")
+          @host.status(pane == :decoded ? "editing the decoded payload — edits re-encode into the request on #{send_key} send" : "editing the request envelope (headers · target · params)")
         end
       else
         @host.status(view.insert_marker)
@@ -730,6 +730,15 @@ module Gori::Tui
       keys(EditorPane::INSERT_KEYS)
     end
 
+    # Keep flow summaries and other captured text out of the key template.
+    private def send_key : String
+      shortcut_label("repeater.send")
+    end
+
+    private def hex_key : String
+      Shortcut.direct(@host.session.registry, "repeater.toggle-hex") || "Hex edit"
+    end
+
     # A menu path in a status or hint strip, compact like the chips (`␣Pf`).
     private def chip(id : String) : String
       Hotkeys.menu_chip(@host.session.registry, id)
@@ -751,18 +760,18 @@ module Gori::Tui
           view.exit_grpc_fields if view.grpc_fields?
           on = view.toggle_request_hex
           framing = view.grpc_reframe? ? "length prefix recomputed on send" : "captured length prefix kept (#{chip("repeater.toggle-grpc-reframe")} to reframe)"
-          @host.status(on ? "gRPC payload hex: on — #{framing} (^X/esc exit)" : "gRPC payload hex: off")
+          @host.status(on ? "gRPC payload hex: on — #{framing} (Esc to exit)" : "gRPC payload hex: off")
         else
-          @host.status("hex edit (^X) applies to the REQUEST pane — ↹ to it")
+          @host.status("hex edit applies to the REQUEST pane — ↹ to it")
         end
       elsif view.ws_mode? || view.decode_mode?
         msg = view.ws_mode? ? "edit WS messages as text" : "edit the envelope as text + the decoded payload below; it is re-encoded on send"
         @host.status("hex edit not available here — #{msg}")
       elsif view.focus == :request
         on = view.toggle_request_hex
-        @host.status(on ? "hex edit: on — sends exact bytes (^X/esc exit; not text-safe)" : "hex edit: off#{hex_exit_note(view)}")
+        @host.status(on ? "hex edit: on — sends exact bytes (Esc to exit; not text-safe)" : "hex edit: off#{hex_exit_note(view)}")
       else
-        @host.status("hex edit (^X) applies to the REQUEST or RESPONSE pane — ↹ to one")
+        @host.status("hex edit applies to the REQUEST or RESPONSE pane — ↹ to one")
       end
     end
 
@@ -772,7 +781,7 @@ module Gori::Tui
     # not be corrected without a word (#1426).
     private def hex_exit_note(view : RepeaterView) : String
       return "" unless cl = view.hex_exit_resync
-      " — Content-Length #{cl[0]} → #{cl[1]} to match the body (#{chip("repeater.toggle-auto-content-length")} off before ^X keeps a mismatch)"
+      " — Content-Length #{cl[0]} → #{cl[1]} to match the body (#{chip("repeater.toggle-auto-content-length")} off before #{hex_key} keeps a mismatch)"
     end
 
     # The response pane's hex dump: `Z x` there, and `^X` (above). A transcript pane never
@@ -785,7 +794,7 @@ module Gori::Tui
         @host.status("no hex dump for a #{kind} transcript — the pane shows messages, not one byte stream")
       else
         view.toggle_resp_hex
-        @host.status(view.resp_hex? ? "response hex dump: on — raw bytes (^X exit)" : "response hex dump: off")
+        @host.status(view.resp_hex? ? "response hex dump: on — raw bytes (#{shortcut_label("repeater.toggle-resp-hex")} to exit)" : "response hex dump: off")
       end
     end
 
@@ -813,7 +822,7 @@ module Gori::Tui
         return
       end
       if view.grpc_field_binding.nil?
-        @host.status("no .proto for #{view.grpc_method_target} — #{Gori::Protobuf::Schemas.status} · Project → Proto schema · ^X edits the bytes")
+        @host.status("no .proto for #{view.grpc_method_target} — #{Gori::Protobuf::Schemas.status} · Project → Proto schema · #{hex_key} edits the bytes")
         return
       end
       view.toggle_grpc_fields
@@ -910,7 +919,7 @@ module Gori::Tui
       end
       on = view.toggle_grpc_reframe
       @host.status(on ? "gRPC reframe: on — the 5-byte length prefix follows the payload" \
-                         : "gRPC reframe: off — sending the captured length prefix (stale after a ^X edit)")
+                         : "gRPC reframe: off — sending the captured length prefix (stale after a hex edit)")
     end
 
     # `␣Pt` — cycle this tab's TLS fingerprint override (#844).
@@ -1961,28 +1970,28 @@ module Gori::Tui
         note = unshown.empty? ? "" : " — #{Gori.plural(unshown.size, "frame")} not shown (#{unshown.join(", ")}); #{unshown.size == 1 ? "it replays" : "they replay"} unless you edit the list"
         note += " · #{CLI::Run.ws_notice_dropped_note(notice_dropped)}" if notice_dropped > 0
         @host.status("ws repeater: #{view.summary} (#{transport_word(view)}) — #{edit_keys} edit messages " \
-                     "(one per line)#{note} · ^R send · esc back")
+                     "(one per line)#{note} · #{send_key} send · esc back")
       elsif grpc_flow?(detail)
         # gRPC: head editable as text; a unary call's message payload is hex-editable (^X)
         # and reframed on send. Session-only (db_id nil) — the binary body can't round-trip
         # the text-keyed repeaters store.
         view.load_grpc(detail)
         @repeaters << RepeaterTab.new(view, id, nil)
-        tip = view.grpc_reframable? ? "#{edit_keys} edit head · ^X payload" : "#{edit_keys} edit head/metadata"
-        @host.status("grpc repeater: #{view.summary} — #{tip} · ^R send · esc back")
+        tip = view.grpc_reframable? ? "#{edit_keys} edit head · #{shortcut_label("repeater.toggle-hex")} payload" : "#{edit_keys} edit head/metadata"
+        @host.status("grpc repeater: #{view.summary} — #{tip} · #{send_key} send · esc back")
       elsif saml_doc = saml_request_doc(detail)
         # SAML: split — full request envelope + the decoded XML payload (re-encoded into
         # the param on send). Session-only (db_id nil): the binding/param reconstruction
         # context isn't persistable through the text repeaters store.
         view.load_saml(detail, saml_doc)
         @repeaters << RepeaterTab.new(view, id, nil)
-        @host.status("saml repeater: #{view.summary} — envelope + decoded XML · ^T switch · ^R send · esc back")
+        @host.status("saml repeater: #{view.summary} — envelope + decoded XML · #{shortcut_label("repeater.toggle-decoded")} switch · #{send_key} send · esc back")
       elsif gql = graphql_op(detail)
         # GraphQL: split — full request envelope + the query/variables payload (re-encoded
         # into the JSON body on send). Session-only (db_id nil) like the others.
         view.load_graphql(detail, gql)
         @repeaters << RepeaterTab.new(view, id, nil)
-        @host.status("graphql repeater: #{view.summary} — envelope + query/vars · ^T switch · ^R send · esc back")
+        @host.status("graphql repeater: #{view.summary} — envelope + query/vars · #{shortcut_label("repeater.toggle-decoded")} switch · #{send_key} send · esc back")
       else
         view.load(detail)
         @repeaters << RepeaterTab.new(view, id, persist_new_repeater(view, id))
@@ -1990,7 +1999,7 @@ module Gori::Tui
         # jump never arrives at all — which is why docs/content/guide/hotkeys.md calls ⇧1-9 the
         # primary and the SUBTABS strip one keypress away says `⇧1-9 jump`. An arrival hint is
         # the first thing read on this tab; it must not teach the alias that might not land.
-        @host.status("repeater: #{view.summary} — #{graphql_raw_note(detail)}#{edit_keys} edit · ^R send · ^N new · ⇧1-9 switch · esc back")
+        @host.status("repeater: #{view.summary} — #{graphql_raw_note(detail)}#{edit_keys} edit · #{send_key} send · #{shortcut_label("repeater.new")} new · ⇧1-9 switch · esc back")
       end
       @current_repeater_idx = @repeaters.size - 1
       reveal_active_subtab
@@ -2005,7 +2014,7 @@ module Gori::Tui
       @current_repeater_idx = @repeaters.size - 1
       reveal_active_subtab
       @host.goto_tab(:repeater)
-      @host.status("new repeater — #{edit_keys} edit the request & target · ^R send · ⇧1-9 switch · esc back")
+      @host.status("new repeater — #{edit_keys} edit the request & target · #{send_key} send · ⇧1-9 switch · esc back")
     end
 
     # Open a hand-authored repeater session from an arbitrary request (Miner finding, etc.).
@@ -2188,7 +2197,7 @@ module Gori::Tui
       idx = @repeaters.index(&.view.same?(view))
       return @host.status("repeater already closed") unless idx
       orphaned = close_repeater_at(idx)
-      @host.status(TabClose.message(@repeaters.empty? ? "closed repeater — none open (^N new · ^R from History)" : "closed repeater (#{@repeaters.size} open)", orphaned))
+      @host.status(TabClose.message(@repeaters.empty? ? keys("closed repeater — none open ({repeater.new} new · {history.repeater} from History)") : "closed repeater (#{@repeaters.size} open)", orphaned))
     end
 
     # The batch arm of ^W: the shared driver loops the same per-tab teardown high index →
@@ -2715,7 +2724,7 @@ module Gori::Tui
         @host.status(Hotkeys.expand_menu_paths(@host.session.registry,
           "live session on — {space:repeater.send} connects and keeps the socket open; toggle off to disconnect"), :done)
       else
-        @host.status("live session off — ^R sends the scripted one-shot again")
+        @host.status("live session off — #{send_key} sends the scripted one-shot again")
       end
     end
 
@@ -2876,7 +2885,7 @@ module Gori::Tui
     private def ws_send_text_lines(view : RepeaterView, lines : Array({Int32, String})) : Nil
       s = view.ws_session
       unless s && !s.closed?
-        @host.status("not connected — turn on the live session and ^R to connect first")
+        @host.status("not connected — turn on the live session and #{send_key} to connect first")
         return
       end
       texts = lines.map(&.[1])
@@ -3002,7 +3011,7 @@ module Gori::Tui
         return
       end
       unless view.group_sendable?
-        @host.status(view.http2? ? "send group is HTTP/1.1 only — ^V to switch off h2" : "send group needs plain text mode (not hex/gRPC/WS/decode)")
+        @host.status(view.http2? ? "send group is HTTP/1.1 only — #{keys("{repeater.toggle-http2}")} to switch off h2" : "send group needs plain text mode (not hex/gRPC/WS/decode)")
         return
       end
       if reason = view.group_marker_refusal
@@ -3143,7 +3152,7 @@ module Gori::Tui
         # §…§ markers render through their ¦chain on ^R / send-group; this path cannot, so it
         # would put the literal § bytes on the wire — refuse it exactly as those two do.
         if tv.markers_active?
-          @host.status("send race does not render §…§ markers — remove them from “#{tv.label}” or send it with ^R")
+          @host.status("send race does not render §…§ markers — remove them from “#{tv.label}” or send it with #{send_key}")
           return nil
         end
         draft = begin

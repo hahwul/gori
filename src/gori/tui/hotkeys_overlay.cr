@@ -1,4 +1,5 @@
 require "./screen"
+require "./shortcut"
 require "./theme"
 require "./frame"
 require "./keybind"
@@ -65,6 +66,7 @@ module Gori::Tui
     def reset : Nil
       @rows = build_rows
       @overrides = load_overrides
+      @preview = nil
       @profile = Hotkeys.os_profile
       @selected = @rows.index { |r| r.kind == :binding } || 0
       @mode = :browse
@@ -369,7 +371,7 @@ module Gori::Tui
         end
         scope = SCOPE_LABEL[row.scope]? || row.scope.to_s.upcase
         chord = chord_label(row.verb_id)
-        next unless "#{scope} #{row.title} #{chord}".downcase.includes?(needle)
+        next unless "#{scope} #{row.title} #{chord} #{effective_chord(row.verb_id).try(&.label)}".downcase.includes?(needle)
         if h = header
           out << h
           header = nil
@@ -427,14 +429,13 @@ module Gori::Tui
       (r = @rows[@selected]?) ? r.kind == :binding : false
     end
 
-    # A keyless `chord_of` verb (`repeater.toggle-resp-hex`) follows the verb it names, working
-    # copy included: its row shows that key, and a rebind of the owner moves it.
+    # Resolve the staged bindings just like the running app, including
+    # borrowed keys and defaults displaced by another action in this scope.
+    @preview : Hash(String, Array(Verb::Chord))?
+
     private def effective_chord(id : String) : Verb::Chord?
-      return @overrides[id] if @overrides.has_key?(id)
-      if via = via_of(id)
-        return effective_chord(via)
-      end
-      Hotkeys.default_for(@registry, id, @profile)
+      working = @preview ||= Hotkeys.as_chord_overrides(@overrides)
+      Hotkeys.binding_for(@registry, id, working, @profile)
     end
 
     # The verb whose key `id` borrows (`Definition#chord_of`), unless the operator bound `id`
@@ -444,11 +445,23 @@ module Gori::Tui
       @registry[id]?.try(&.chord_of)
     end
 
-    # The chord column: `^X (via Toggle hex edit)` for a borrowed key, `(unbound)` for none.
-    private def chord_label(id : String) : String
+    # Use the preview profile while editing. Persistence and legacy search
+    # still use Chord#label.
+    private def display_chord(chord : Verb::Chord) : String
+      Shortcut.chord(chord, os: Verb::OsProfile.resolve(@profile)).full
+    end
+
+    # The chord column: `Ctrl+X (via Toggle hex edit)` for a borrowed key, `(unbound)` for none.
+    private def chord_label(id : String, room : Int32 = Int32::MAX) : String
       return "(unbound)" unless chord = effective_chord(id)
-      return chord.label unless via = via_of(id)
-      "#{chord.label} (via #{@registry[via]?.try(&.title) || via})"
+      key = Shortcut.chord(chord, os: Verb::OsProfile.resolve(@profile))
+      if via = via_of(id)
+        suffix = " (via #{@registry[via]?.try(&.title) || via})"
+        if label = key.fit(room - Screen.draw_width(suffix))
+          return label + suffix
+        end
+      end
+      key.fit(room) || "…"
     end
 
     # A borrowed key is its owner's to move: rebinding, unbinding or resetting the borrower
@@ -526,8 +539,9 @@ module Gori::Tui
         return
       end
       @overrides[selected_id] = chord
+      @preview = nil
       @feedback_kind = :ok
-      @feedback = "bound to #{chord.label} — ↵ saves"
+      @feedback = "bound to #{display_chord(chord)} — ↵ saves"
       @mode = :browse
     end
 
@@ -536,13 +550,14 @@ module Gori::Tui
       return nil unless c = Hotkeys.conflict(@registry, id, chord, working, @profile)
       other = @registry[c.verb_id]?
       label = SCOPE_LABEL[c.scope]? || c.scope.to_s
-      "#{chord.label} conflicts with #{other.try(&.title) || c.verb_id} (#{label})"
+      "#{display_chord(chord)} conflicts with #{other.try(&.title) || c.verb_id} (#{label})"
     end
 
     def unbind_selected : Nil
       return unless selected_binding?
       return if refuse_borrowed?
       @overrides[selected_id] = nil
+      @preview = nil
       @feedback_kind = :ok
       @feedback = "unbound"
     end
@@ -551,12 +566,14 @@ module Gori::Tui
       return unless selected_binding?
       return if refuse_borrowed?
       @overrides.delete(selected_id)
+      @preview = nil
       @feedback_kind = :ok
       @feedback = "reset to default"
     end
 
     def reset_all : Nil
       @overrides.clear
+      @preview = nil
       @feedback_kind = :ok
       @feedback = "all bindings reset to default"
     end
@@ -660,13 +677,13 @@ module Gori::Tui
       screen.cell(box.x + 3, ry, ov ? '●' : '·', ov ? Theme.accent : Theme.muted, bg)
 
       mark_x = box.right - 2
-      clabel = chord_label(r.verb_id)
-      unbound = effective_chord(r.verb_id).nil?
-      cx = mark_x - 1 - clabel.size
+      clabel = chord_label(r.verb_id, {box.w - 17, 1}.max)
+      unbound = clabel == "(unbound)"
+      cx = mark_x - 1 - Screen.draw_width(clabel)
       name_w = {cx - (box.x + 5) - 1, 1}.max
       screen.text(box.x + 5, ry, r.title, sel ? Theme.text_bright : Theme.text, bg, width: name_w)
       ccol = unbound ? Theme.yellow : (ov ? Theme.accent : (sel ? Theme.text_bright : Theme.muted))
-      screen.text(cx, ry, clabel, ccol, bg) if cx > box.x + 5
+      screen.text(cx, ry, clabel, ccol, bg, Attribute::Bold) if cx > box.x + 5
       draw_scroll_marker(screen, mark_x, ry, bg, up: up, down: down)
     end
 

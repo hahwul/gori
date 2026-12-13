@@ -271,7 +271,9 @@ module Gori::Tui
           # No rail to hang the step keys off, so they ride the crumb's row instead — the
           # affordance must not depend on the terminal being tall enough. Nothing to step
           # to (see `step_available?`), and then neither surface offers them.
-          return {body, step_available? ? "#{@step_keys[0]}/#{@step_keys[1]}" : nil}
+          return {body, nil} unless step_available?
+          keys = @step_keys.reject(&.empty?)
+          return {body, keys.empty? ? nil : keys.join('/')}
         end
         DrillIn.render_rail(screen, rail, rail_rows, rail_cursor, focused: active,
           next_key: @step_keys[0], prev_key: @step_keys[1])

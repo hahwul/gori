@@ -82,6 +82,27 @@ describe "JWT tab: HEADER's alg and the ^A badge" do
     end
   end
 
+  it "shows the palette route in the warning after the cycle key is cleared" do
+    old = Gori::Settings.keymap_overrides
+    Gori::Settings.keymap_overrides = {"jwt.cycle-alg" => [] of String}
+    with_jwt_controller do |c, _|
+      s = loaded_encode(c)
+      type_header_alg(c, s, %("HS256"), %("nOnE"))
+      render = -> {
+        b = MemoryBackend.new(110, 38)
+        c.render_body(Screen.new(b), Rect.new(0, 0, 110, 38), :body)
+        (0...38).map { |y| b.row(y) }.join('\n')
+      }
+      warning = render.call
+      warning.should contain("Ctrl+P → Cycle signing alg")
+      warning.should_not contain("^A")
+      Gori::Settings.keymap_overrides = {"jwt.cycle-alg" => ["ctrl-y"]}
+      render.call.should contain("Ctrl+Y:Cycle algorithm")
+    end
+  ensure
+    Gori::Settings.keymap_overrides = old if old
+  end
+
   it "keeps a ^A choice across later HEADER edits, and says the two differ" do
     with_jwt_controller do |c, _|
       s = loaded_encode(c)
