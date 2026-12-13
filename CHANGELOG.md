@@ -6,7 +6,7 @@
 - MCP publishes output schemas for project status, project listings and all four note writes (#2181)
 - MCP `append_note` adds a line to the latest saved text. Pass a note read’s `revision` as `if_revision` to protect any note write against concurrent edits (#2178)
 - MCP `list_notes` supports selected fields, sorting by UTF-8 size and body search that skips Markdown headings even with a leading BOM or CR line endings. Pass the first page’s `revision` as `if_revision` to detect edits between pages (#2176, #2179, #2181, #2182)
-- MCP `get_note` accepts a numeric ID or `"current"` and explains both on error. Pass `if_revision` to detect project switches or edits before reading a note, including previews with `preview_bytes` and optional `include_title: false` (#2179, #2181, #2182)
+- MCP `get_note` accepts a numeric ID or `"current"` and explains both on error. Pass `if_revision` to detect project switches or edits before reading a note, including previews with `preview_bytes` and optional `include_title: false` (#2179, #2181, #2182, #2184)
 - MCP note schemas reject empty bodies, blank search terms and overlong revisions. Note and pagination errors identify the field to fix. Startup guidance names `decode` correctly (#2176, #2180)
 - TUI scrollbars have a solid, draggable thumb. Click the track or the cell just inside it to jump through lists, text panes and popups (#2171)
 - MCP project-only guidance warns when the selection can change and when `create_project` can write under `--read-only`. Project creation identifies malformed descriptions correctly and rejects blank tag replacements so only an explicit empty list clears existing tags (#2174)
