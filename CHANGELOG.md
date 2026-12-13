@@ -9,6 +9,7 @@
 - MCP `list_notes` supports selected fields, sorting by UTF-8 size and body search that skips Markdown headings even with a leading BOM or CR line endings. Pass the first page’s `revision` as `if_revision` to detect edits between pages (#2176, #2179, #2181, #2182)
 - MCP `get_note` accepts a numeric ID or `"current"` and checks `if_revision` for project switches and edits. Preview the first or last lines with `preview_lines` and `preview_from`, set a byte cap with `preview_bytes` and omit the title with `include_title: false` (#2179, #2181, #2182, #2184, #2186)
 - MCP note schemas reject empty bodies, blank search terms and overlong revisions. Note and pagination errors identify the field to fix. Startup guidance names `decode` correctly (#2176, #2180)
+- The command palette shows which pane it searches and finds actions by their current menu labels or original names, including Quick List and Catch on/off (#2172)
 - TUI scrollbars have a solid, draggable thumb. Click the track or the cell just inside it to jump through lists, text panes and popups (#2171)
 - The TUI highlights shortcuts in footers, menus, dialogs and empty panels. Filter bars, Help and notices follow your bindings, and Fuzzer hints respect the focused pane (#2172)
 - MCP project-only guidance warns when the selection can change and when `create_project` can write under `--read-only`. Project creation identifies malformed descriptions correctly and rejects blank tag replacements so only an explicit empty list clears existing tags (#2174)

@@ -500,12 +500,12 @@ module Gori
       # Shared filter→rank tail: an empty query keeps registration order (browsable);
       # otherwise fuzzy-score "title id" and sort best-first. Public for the palette, which
       # ranks the captured tab list it holds against each keystroke's query.
-      def rank(candidates : Array(Definition), query : String) : Array(Definition)
+      def rank(candidates : Array(Definition), query : String, *, titles : Hash(String, String)? = nil) : Array(Definition)
         return candidates if query.empty?
 
         q = query.downcase
         scored = candidates.compact_map do |v|
-          if score = Registry.score(v, q)
+          if score = Registry.score(v, q, titles.try(&.[v.id]?))
             {v, score}
           end
         end
@@ -529,17 +529,25 @@ module Gori
       # is Intercept before it is Fuzzer's "intruder". Without it every short prefix of a
       # gori name went to whichever verb had a synonym beginning the same way. A fourth rung,
       # under the keyword, takes a several-word query whose words the row says apart.
-      def self.score(verb : Definition, query : String) : Int32?
+      def self.score(verb : Definition, query : String, displayed : String? = nil) : Int32?
         title = verb.title.downcase
         best = Gori::Fuzzy.score(query, "#{title} #{verb.id}".downcase)
         return best if query.size < KEYWORD_MIN_QUERY
         top = Gori::Fuzzy.score(query, query) || return best
-        best = top - 1 if title.split(/[^a-z0-9]+/).any?(&.starts_with?(query)) && (best.nil? || best < top - 1)
-        best = top - 2 if (best.nil? || best < top - 2) && keyword_hit?(verb, query)
-        # A rung under the keyword: several words, each one the row says (`copy as curl`,
-        # `proxy port`), found nowhere as one run.
-        best = top - 3 if (best.nil? || best < top - 3) && words_hit?(verb, query)
+        return best if best == top
+        if penalty = match_penalty(verb, title, query, displayed)
+          best = top - penalty if !best || best < top - penalty
+        end
         best
+      end
+
+      # Keep one score per verb, even when both names match.
+      private def self.match_penalty(verb : Definition, title : String, query : String, displayed : String?) : Int32?
+        shown = displayed.try { |name| display_penalty(name, query) }
+        return shown if shown && shown <= 1
+        return 1 if title.split(/[^a-z0-9]+/).any?(&.starts_with?(query))
+        return 2 if keyword_hit?(verb, query)
+        3 if shown || words_hit?(verb, query)
       end
 
       KEYWORD_MIN_QUERY = 2
@@ -549,8 +557,27 @@ module Gori
       # drops the rows that are not, once any row is (`PaletteState#refresh`): `cert` put Clear
       # history (c…e…r…t) above Copy CA certificate path. One letter is always a run, so a
       # one-letter query loses nothing.
-      def self.strong?(verb : Definition, query : String) : Bool
+      def self.strong?(verb : Definition, query : String, displayed : String? = nil) : Bool
+        return true if displayed && display_penalty(displayed, query)
         "#{verb.title} #{verb.id}".downcase.includes?(query) || keyword_hit?(verb, query) || words_hit?(verb, query)
+      end
+
+      # A captured title ("Copy 3 URLs") can match alongside the registered name.
+      # Count only literal text or whole query parts, so a changing mark count
+      # never makes a batch action a match for a number or an abbreviation.
+      private def self.display_penalty(displayed : String, query : String) : Int32?
+        return if query.size < KEYWORD_MIN_QUERY || !query.each_char.any?(&.letter?)
+        # Check before both the prefix and the word matches. Neither "delete 1"
+        # nor "3 flows" should select the action labelled "Delete 13 flows".
+        if query.each_char.any?(&.ascii_number?)
+          return unless query.scan(/\d+/).map(&.[0]) == displayed.scan(/\d+/).map(&.[0])
+        end
+        title = displayed.downcase
+        return 0 if title.starts_with?(query)
+        return 1 if title.includes?(query)
+        return unless query.includes?(' ')
+        words = query.split
+        3 if words.size > 1 && words.all? { |word| word_hit?(title, word) }
       end
 
       private def self.keyword_hit?(verb : Definition, query : String) : Bool
@@ -561,7 +588,14 @@ module Gori
         words = query.split
         return false if words.size < 2
         hay = "#{verb.title} #{verb.id}".downcase
-        words.all? { |w| hay.includes?(w) || keyword_hit?(verb, w) }
+        words.all? { |w| word_hit?(hay, w) || keyword_hit?(verb, w) }
+      end
+
+      # In a phrase, "on" and "off" name states. The final letters of
+      # "Catch direction" must not claim "Catch on" ahead of the app toggle.
+      private def self.word_hit?(text : String, word : String) : Bool
+        return false unless text.includes?(word)
+        !word.in?("on", "off") || text.split(/[^a-z0-9]+/).includes?(word)
       end
 
       # What a first session needs before anything else, in this order: the empty-state cards

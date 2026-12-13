@@ -206,6 +206,22 @@ describe Gori::Verb do
       reg.search("zzxq-nope", ctx).should be_empty
     end
 
+    it "ranks a displayed title once and ignores bare counts and scattered letters in it" do
+      reg = Registry.new
+      copy = Definition.new("demo.copy", "Copy link", "", Gori::Verb::Scope::Body) { |_| nil }
+      other = Definition.new("demo.other", "Export", "", Gori::Verb::Scope::Body, keywords: ["urls"]) { |_| nil }
+      shown = "Copy 12 URLs"
+      titles = {copy.id => shown}
+      ["urls", "copy urls", "copy 12 urls"].each do |q|
+        Registry.strong?(copy, q, shown).should be_true
+        reg.rank([other, copy], q, titles: titles).first.should eq(copy)
+      end
+      ["u", "12", "uls"].each do |q|
+        Registry.strong?(copy, q, shown).should be_false
+        reg.rank([copy], q, titles: titles).should be_empty
+      end
+    end
+
     # What the palette keeps once any row qualifies: a run of the title or id, a keyword's
     # start, or every word of a several-word query one of those. A scattered subsequence is not.
     it "tells a row that says the query from one that scatters it" do
