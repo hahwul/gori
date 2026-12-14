@@ -13,7 +13,7 @@ group = "워크벤치"
 
 ## 1. 리스너를 시작하고 페이로드 받기 {#1-start-a-listener-and-grab-a-payload}
 
-**OAST** 탭(기본적으로 탭 바 밖에 있으니 **`0`**을 누르고 "oast"를 입력하거나 `Ctrl-P` → **Go to OAST**)을 열고 `Ctrl-R`(또는 `Space` `r`, **Start listening**)을 눌러 리스닝을 시작합니다. gori가 선택한 프로바이더에 등록하고 폴링을 시작합니다. 새 프로젝트에는 프로바이더가 없으니 먼저 **Providers** 서브탭에서 하나를 추가하세요(`a`, 공개 `interactsh`가 미리 채워져 있습니다). 그런 다음 `g`(get payload)를 눌러 **payload**를 발급받아 복사합니다. payload는 이 세션 동안 나만 쓰는 고유한 호스트명/URL입니다. `Ctrl-R`을 건너뛰었다면 `g`가 리스너도 시작합니다.
+**OAST** 탭(기본적으로 탭 바 밖에 있으니 <strong>`0`</strong>을 누르고 "oast"를 입력하거나 `Ctrl-P` → **Go to OAST**)을 열고 `Ctrl-R`(또는 `Space` `r`, **Start listening**)을 눌러 리스닝을 시작합니다. gori가 선택한 프로바이더에 등록하고 폴링을 시작합니다. 새 프로젝트에는 프로바이더가 없으니 먼저 **Providers** 서브탭에서 하나를 추가하세요(`a`, 공개 `interactsh`가 미리 채워져 있습니다). 그런 다음 `g`(get payload)를 눌러 **payload**를 발급받아 복사합니다. payload는 이 세션 동안 나만 쓰는 고유한 호스트명/URL입니다. `Ctrl-R`을 건너뛰었다면 `g`가 리스너도 시작합니다.
 
 리스너를 스크립트나 에이전트 루프에서 쓰려면 헤드리스로 실행하세요:
 

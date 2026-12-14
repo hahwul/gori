@@ -4,10 +4,6 @@ description = "HTTP 인터셉트, Repeater, 퍼징, 스캐닝, MCP 워크플로�
 weight = 20
 +++
 
-## 읽을 경로 고르기 {#topics}
-
-gori가 처음이라면 [Quick Start](/ko/getting-started/quick-start/)부터 실행하세요. 여러 도구를 넘나드는 작업 중심 실습이 필요하면 [실전 가이드](/ko/playbooks/)를 보세요. 이곳의 가이드는 워크벤치의 한 부분을 깊이 다룹니다.
-
 ## 인터페이스 한눈에 보기 {#the-interface-at-a-glance}
 
 gori는 탭으로 구성됩니다. `[` / `]`로 탭 사이를 이동하거나 숫자 키로 바로 점프합니다. 키 두 개면 모든 동작에 접근할 수 있습니다. `Space`는 **space 메뉴**(포커스된 패널에서 가장 자주 하는 동작, 동작마다 글자 하나)를 열고, `Ctrl-P`는 **커맨드 팔레트**(아무 동작이나 이름으로 찾기)를 엽니다. 둘 다 [space 메뉴와 팔레트](/ko/guide/space-menu-and-palette/)에서 다룹니다. 첫날에 익힐 키 조합은 [Quick Start](/ko/getting-started/quick-start/)에 있습니다.
@@ -42,7 +38,7 @@ gori는 탭으로 구성됩니다. `[` / `]`로 탭 사이를 이동하거나 �
 1:Project  2:Target  3:History  4:Intercept  5:Repeater  6:Fuzzer  7:Probe  8:Issues  9:Notes   0:Tabs
 ```
 
-`1`-`9`로 슬롯에 점프하고, 나머지 열두 개는 **`0`**을 눌러 타이핑으로 거르는
+`1`-`9`로 슬롯에 점프하고, 나머지 열두 개는 <strong>`0`</strong>을 눌러 타이핑으로 거르는
 카탈로그 목록에서 엽니다. `0` 뒤에는 가끔 여는 탭(OAST, Decoder,
 JWT, Comparer, Rewriter)과 특수 워크벤치(Miner, Sequencer, Cookie, Colormarker, Authorize),
 그리고 Help가 있습니다. Help의 키 목록은 어디서든 `?`를 누르면 팝업으로 열립니다. **Evidence**도 `0` 뒤에 있으며, 프로젝트에 첫 동결

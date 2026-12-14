@@ -49,5 +49,5 @@
   {{ mermaid_tags }}
   {{ auto_includes_css }}
 </head>
-<body class="{% if page.section == "" %}is-home{% else %}is-doc{% if page.section == "playbooks" %} is-book{% endif %}{% endif %}" data-section="{{ page.section }}">
+<body class="{% if page.section == "" %}is-home{% else %}is-doc{% if page.section == "playbooks" %} is-book{% endif %}{% endif %}" data-section="{{ page.section }}"{% if page.section != "" %} data-table-scroll="{{ "docs.table_scroll" | t | e }}"{% endif %}>
   <a class="skip-link" href="#main">{{ "a11y.skip_to_content" | t }}</a>

@@ -60,7 +60,7 @@ gori run fuzz <flow-id> --auto --mode sniper --wordlist params.txt
 
 ## 4. 매처 설정하고 실행하기 {#4-set-a-matcher-and-run}
 
-매처는 결과 표에 어떤 응답을 보여 줄지 정합니다. status, size, words, 왕복 시간, 또는 본문 정규식으로 필터링하고(ffuf 스타일. lines, 응답 헤드 부분 문자열, gRPC status는 헤드리스 전용), **자동 보정(auto-calibration)**을 켜서 노이즈 기준선(소프트 404, 뭐든 받아 주는 200)이 진짜 히트를 묻어 버리지 않게 하세요. `Ctrl-R`로 실행합니다.
+매처는 결과 표에 어떤 응답을 보여 줄지 정합니다. status, size, words, 왕복 시간, 또는 본문 정규식으로 필터링하고(ffuf 스타일. lines, 응답 헤드 부분 문자열, gRPC status는 헤드리스 전용), <strong>자동 보정(auto-calibration)</strong>을 켜서 노이즈 기준선(소프트 404, 뭐든 받아 주는 200)이 진짜 히트를 묻어 버리지 않게 하세요. `Ctrl-R`로 실행합니다.
 
 헤드리스에서 매처 플래그는 `--mc`/`--fc`(status), `--ms`/`--fs`(size), `--mw`/`--fw`(words), `--ml`/`--fl`(lines), `--mt`/`--ft`(왕복 시간, ms), `--mr`/`--fr`(본문 정규식), `--mh`/`--fh`(응답 헤드의 대소문자 무시 부분 문자열), `--mg`/`--fg`(gRPC status), 자동 보정용 `--ac`입니다:
 
@@ -103,7 +103,7 @@ gori run fuzz <flow-id> --auto -w sleep-payloads.txt --mt '>=4500' --timeout 15
 
 수천 행짜리 스윕에는 **Group by shape**(`Space` → `Z` **Display…**, 그다음 **Group by shape**)를 쓰세요. RESULTS를 서로 다른 응답마다 한 행으로 접습니다. 페이로드 반사, id, 숫자, 타임스탬프, 응답마다 바뀌는 헤더는 무시하고 드문 모양부터 나열합니다. `→`는 클러스터를 펼쳐 구성원을 보여 주고 `←`는 다시 접습니다. 헤드리스에서는 저장된 실행에 `gori run fuzz show RUN_ID --clusters`를 실행해 같은 결과를 봅니다. [응답 모양으로 결과 묶기](/ko/guide/repeater-and-fuzzer/#grouping-results-by-response-shape)를 참고하세요.
 
-실행 전체를 남기려면, 끝난 뒤 에디터를 READ 모드에 둔 채 **`Shift-E`**를 누르세요. 스윕이 도는 동안 gori는 완전한 요청/와이어/응답 행을 전부 디스크에 비공개로 스풀하고, 화면은 5,000행 / 64 MiB로 제한된 창을 유지합니다. Shift-E는 그 스풀 전체를 프로젝트로 승격시킵니다. 마지막으로 성공한 실행은 해당 Fuzzer 세션과 함께 제한된 창으로 자동으로 다시 열리고, `Ctrl-P`에서 **Run history**로 더 오래된 실행을 고를 수 있으며, CLI/MCP는 아카이브 전체를 페이지 단위로 읽습니다. 헤드리스에서는 영구 저장을 명시하고 id로 조회합니다:
+실행 전체를 남기려면, 끝난 뒤 에디터를 READ 모드에 둔 채 <strong>`Shift-E`</strong>를 누르세요. 스윕이 도는 동안 gori는 완전한 요청/와이어/응답 행을 전부 디스크에 비공개로 스풀하고, 화면은 5,000행 / 64 MiB로 제한된 창을 유지합니다. Shift-E는 그 스풀 전체를 프로젝트로 승격시킵니다. 마지막으로 성공한 실행은 해당 Fuzzer 세션과 함께 제한된 창으로 자동으로 다시 열리고, `Ctrl-P`에서 **Run history**로 더 오래된 실행을 고를 수 있으며, CLI/MCP는 아카이브 전체를 페이지 단위로 읽습니다. 헤드리스에서는 영구 저장을 명시하고 id로 조회합니다:
 
 ```bash
 gori run fuzz save <flow-id> --auto --wordlist params.txt --mc 200,302

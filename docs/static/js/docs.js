@@ -28,17 +28,30 @@
   // Only overflowing tables/code join the tab order, so keyboard readers can
   // scroll them without adding dozens of stops to a wide reference page.
   var scrollables = document.querySelectorAll('.document-body pre, .document-body table');
+  function updateOverflow(element) {
+    var overflow = element.scrollWidth > element.clientWidth;
+    if (overflow) element.tabIndex = 0;
+    else element.removeAttribute('tabindex');
+    if (element.tagName !== 'TABLE') return;
+    var hint = element.previousElementSibling;
+    if (hint && hint.classList.contains('table-scroll-hint')) {
+      if (!overflow) hint.remove();
+    } else if (overflow) {
+      hint = document.createElement('span');
+      hint.className = 'table-scroll-hint';
+      hint.textContent = document.body.dataset.tableScroll;
+      element.before(hint);
+    }
+  }
   if ('ResizeObserver' in window) {
     var observer = new ResizeObserver(function (entries) {
       entries.forEach(function (entry) {
-        var element = entry.target;
-        if (element.scrollWidth > element.clientWidth) element.tabIndex = 0;
-        else element.removeAttribute('tabindex');
+        updateOverflow(entry.target);
       });
     });
     scrollables.forEach(function (element) { observer.observe(element); });
   } else {
-    scrollables.forEach(function (element) { element.tabIndex = 0; });
+    scrollables.forEach(updateOverflow);
   }
   var navigation = document.querySelector('.docs-navigation');
   if (!navigation) return;

@@ -90,7 +90,7 @@ gori run fuzz 42 --slot low-priv --bind-from 17 --wordlist ids.txt
 
 한계가 둘 있습니다. 활성 슬롯은 **저장되지 않습니다.** 슬롯의 값은 메모리 전용이고 빈 테이블 위의 오버레이는 `$BIND.SESSION`을 글자 그대로 보내게 되므로, 프로젝트를 다시 열면 캡처된 상태에서 시작합니다. 쿠키 저장소(cookie jar)는 없습니다. 슬롯에는 직접 쓴 헤더와 gori가 관찰한 값이 있고, 다시 로그인하려면 `--bind-from`을 씁니다.
 
-토큰 수명보다 오래 걸리는 실행이라면 슬롯에 **갱신 단계**(refresh steps)를 지정하세요. 갱신 단계는 로그인하는 Repeater 세션을 순서대로 나열한 것입니다. `gori run session edit admin --refresh 12,14 --refresh-before jwt-exp`를 실행하면 `--slot admin` 전송은 바인딩된 JWT가 곧 만료될 때마다 먼저 슬롯을 갱신하고, `gori run session refresh admin`은 그 단계를 수동으로 실행해 확인합니다. TUI에서는 Repeater 서브탭에서 `Ctrl-P` → **Use as refresh for slot…**으로 그 서브탭을 슬롯의 단계에 덧붙입니다. 갱신은 전송 전에 동작하며 `401` 뒤에 재시도하지 않습니다. [갱신 단계](/ko/reference/cli/#refresh-steps)를 참고하세요.
+토큰 수명보다 오래 걸리는 실행이라면 슬롯에 **갱신 단계**(refresh steps)를 지정하세요. 갱신 단계는 로그인하는 Repeater 세션을 순서대로 나열한 것입니다. `gori run session edit admin --refresh 12,14 --refresh-before jwt-exp`를 실행하면 `--slot admin` 전송은 바인딩된 JWT가 곧 만료될 때마다 먼저 슬롯을 갱신하고, `gori run session refresh admin`은 그 단계를 수동으로 실행해 확인합니다. TUI에서는 Repeater 서브탭에서 `Ctrl-P` → <strong>Use as refresh for slot…</strong>으로 그 서브탭을 슬롯의 단계에 덧붙입니다. 갱신은 전송 전에 동작하며 `401` 뒤에 재시도하지 않습니다. [갱신 단계](/ko/reference/cli/#refresh-steps)를 참고하세요.
 
 **체크포인트.** `gori run session list`에 두 슬롯이 나오고, `--slot low-priv` 실행은 첫 요청 전에 `slot: sending as low-priv`를 출력합니다.
 

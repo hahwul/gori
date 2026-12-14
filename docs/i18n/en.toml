@@ -113,6 +113,10 @@ install_copy = "Copy"
 install_copied = "Copied"
 
 [docs]
+guide_paths = "Choose a path"
+guide_quick_start = "New here? Quick Start"
+guide_practice = "Practice with Playbooks"
+table_scroll = "Scroll sideways for more columns"
 navigation = "Browse documentation"
 manual = "Documentation"
 book = "The gori field guide"

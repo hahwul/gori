@@ -59,7 +59,7 @@ Forward와 drop은 마킹된 행이 있으면 그 행들에, 없으면 커서 �
 
 ## 4. Match & Replace로 편집을 영구화하기 {#4-make-an-edit-permanent-with-match-replace}
 
-매칭되는 모든 요청에 적용할 편집은 **Rewriter** 탭에 두세요(Match & Replace 에디터. 기본적으로 탭 바 밖에 있으니 **`0`**을 누르고 "rewriter"를 입력하거나 `Ctrl-P` → **Match & Replace**). 규칙의 연산은 헤드나 본문의 텍스트를 **Replace**, 헤더를 **Add** / **Set** / **Remove**, origin에 연결하지 않고 규칙에서 요청에 답하는 **Short circuit**(미리 적은 응답, 로컬 디렉터리의 파일, History의 `Space` `M`으로 가져온 캡처 플로우의 응답, 또는 close/reset/hang 장애), 매칭된 바이트를 명령에 넘기는 **Pipe** 중 하나입니다. 매칭되는 트래픽에만 적용되도록 규칙의 범위를 host glob으로 제한합니다:
+매칭되는 모든 요청에 적용할 편집은 **Rewriter** 탭에 두세요(Match & Replace 에디터. 기본적으로 탭 바 밖에 있으니 <strong>`0`</strong>을 누르고 "rewriter"를 입력하거나 `Ctrl-P` → **Match & Replace**). 규칙의 연산은 헤드나 본문의 텍스트를 **Replace**, 헤더를 **Add** / **Set** / **Remove**, origin에 연결하지 않고 규칙에서 요청에 답하는 **Short circuit**(미리 적은 응답, 로컬 디렉터리의 파일, History의 `Space` `M`으로 가져온 캡처 플로우의 응답, 또는 close/reset/hang 장애), 매칭된 바이트를 명령에 넘기는 **Pipe** 중 하나입니다. 매칭되는 트래픽에만 적용되도록 규칙의 범위를 host glob으로 제한합니다:
 
 ```bash
 gori run rewriter add --op set_header --target request \

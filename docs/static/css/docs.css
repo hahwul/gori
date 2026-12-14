@@ -128,7 +128,7 @@
   gap: 10px;
   align-items: center;
   min-height: 24px;
-  margin-bottom: 44px;
+  margin-bottom: 28px;
   color: var(--muted);
   font: 11px/1.6 var(--font-mono);
 }
@@ -157,8 +157,8 @@ html[lang="ko"] :is(.document-heading, .document-body p, .catalog-text) { word-b
 .document-body table { display: block; max-width: 100%; overflow-x: auto; border-radius: var(--radius-sm); font-size: 14px; line-height: 1.65; }
 .docs-toc-rail { padding-top: 32px; mask-image: none; -webkit-mask-image: none; }
 .docs-toc-rail .toc-title { color: var(--muted); font-size: 10px; margin-bottom: 16px; }
-.docs-toc-rail a { font-size: 12px; line-height: 1.6; padding-block: 5px; }
-.docs-toc-rail ul ul a { font-size: 11px; }
+.docs-toc-rail a { font-size: 13px; line-height: 1.6; padding-block: 5px; }
+.docs-toc-rail ul ul a { font-size: 12px; }
 .docs-toc-rail nav > ul { border-left-style: dashed; }
 /* The active marker glides along the rail (toc.js sets --toc-y/--toc-h). The
    link's own left border stays the no-script fallback. */
@@ -174,9 +174,12 @@ html[lang="ko"] :is(.document-heading, .document-body p, .catalog-text) { word-b
 .page-navigation a:hover strong { color: var(--accent-strong); }
 /* Section directories are a catalog, not a repeated list after the prose. */
 .section-heading { padding-bottom: 34px; }
-.section-heading h1 { font-size: clamp(48px, 6vw, 78px); font-weight: 550; }
+.section-heading h1 { font-size: clamp(48px, 5vw, 64px); font-weight: 550; }
 .title-cursor { color: var(--accent); }
 .docs-main .section-description { margin-top: 20px; margin-bottom: 0; font-size: 17px; line-height: 1.75; max-width: 38em; }
+.guide-paths { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-top: 10px; scroll-margin-top: calc(var(--header-h) + 16px); }
+.guide-paths a { padding-block: 6px; color: var(--accent-strong); font-size: 14px; font-weight: 550; text-decoration: none; }
+.guide-paths a:hover { text-decoration: underline; text-underline-offset: 4px; }
 .tool-catalog { counter-reset: group; margin-block: 34px; }
 /* Each group opens with a numbered mono rail, the landing's section voice,
    and lays its pages out as flat tiles on hairlines: two columns, an odd
@@ -203,9 +206,10 @@ html[lang="ko"] :is(.document-heading, .document-body p, .catalog-text) { word-b
 .catalog-text { display: block; }
 .catalog-title { display: flex; gap: 14px; justify-content: space-between; font-size: 17px; font-weight: 620; line-height: 1.35; letter-spacing: -.01em; color: var(--heading); transition: color var(--transition); }
 .catalog-card:hover .catalog-title { color: var(--accent-strong); }
+.catalog-title > span, .learning-link strong span, .chapter-arrow, .cover-foot span { font-family: "Segoe UI Symbol", "Apple Symbols", "DejaVu Sans", sans-serif; }
 .catalog-title > span { color: var(--accent); font-weight: 400; transition: transform var(--transition); }
 .catalog-card:hover .catalog-title > span { transform: translate(2px, -2px); }
-.catalog-description { display: block; max-width: 40ch; color: var(--muted); margin-top: 6px; font-size: 13px; line-height: 1.65; }
+.catalog-description { display: block; color: var(--muted); margin-top: 6px; font-size: 14px; line-height: 1.65; }
 .learning-link { display: flex; align-items: center; gap: 24px; justify-content: space-between; border-block: 1px solid var(--line-strong); padding: 22px 0; text-decoration: none; margin: 36px 0; }
 .learning-link > span { color: var(--muted); font-size: 13px; }
 .learning-link strong { color: var(--accent-strong); font-size: 15px; font-weight: 550; }
@@ -318,6 +322,8 @@ html[lang="ko"] .book-reader .docs-main h1 { font-family: var(--font-sans); font
   .docs-main h1 { font-size: 32px; overflow-wrap: anywhere; text-wrap: balance; }
   .section-heading h1 { font-size: clamp(32px, 10vw, 48px); line-height: 1.18; }
   .docs-main .section-description { margin-top: 12px; font-size: 15px; line-height: 1.65; }
+  .section-heading:has(.guide-paths) { margin-bottom: 0; }
+  .guide-paths { gap: 0 18px; }
   .catalog-shot { display: none; }
   .docs-main .catalog-group h2 { font-size: 13px; }
   .catalog-group { gap: 18px; }
@@ -349,6 +355,7 @@ html[lang="ko"] .book-reader .docs-main h1 { font-family: var(--font-sans); font
   .book-object, .book-object:hover { transform: none; transition: none; }
 }
 @media print {
+  .table-scroll-hint { display: none; }
   .is-doc .docs-header, .docs-sidebar, .docs-toc-rail, .page-navigation, .docs-footer, .document-path { display: none; }
   .docs-container { display: block; padding: 0; }
   .docs-main { max-width: none; padding: 0; }
@@ -363,7 +370,26 @@ html[lang="ko"] .book-reader .docs-main h1 { font-family: var(--font-sans); font
 .toc-disclosure[open] > summary::after { content: " −"; }
 .document-body td:first-child code { overflow-wrap: normal; word-break: normal; }
 .document-body td, .document-body th { min-width: 100px; }
+@media screen {
+  .table-scroll-hint { display: block; text-align: right; color: var(--muted); font-size: 13px; }
+  .table-scroll-hint::after { content: " ↔"; color: var(--accent-strong); }
+  .table-scroll-hint + table { margin-top: 6px; }
+}
 @media screen and (max-width: 600px) {
+  /* Keep the row label visible while comparing columns. Bound its width
+     even for long configuration keys so it cannot cover the next column. */
+  .document-body table:not(.prose-table) tr:has(> :nth-child(3)) > :first-child {
+    position: sticky;
+    left: 0;
+    min-width: clamp(104px, 32vw, 136px);
+    max-width: 36vw;
+    padding-inline: 10px;
+    background: var(--bg-soft);
+    border-right: 1px solid var(--line);
+  }
+  .document-body table:not(.prose-table) td:first-child code { overflow-wrap: anywhere; }
+  .document-body table:not(.prose-table) tr:has(> :nth-child(4)) > :not(:first-child) { min-width: 10rem; }
+  html[lang="ko"] .document-body :is(th, td) { word-break: keep-all; }
   .prose-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .prose-table tbody { display: block; }
   .prose-table tr { display: grid; grid-template-columns: 1fr; padding: 16px; gap: 12px; }

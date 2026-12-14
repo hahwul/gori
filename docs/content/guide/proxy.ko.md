@@ -152,7 +152,7 @@ Match & Replace는 홀드보다 **먼저** 돌기 때문에, 편집기에는 규
 
 예를 들어 `/ status:5xx` → `⇧T`로 필터가 보여주는 경로를 전부 표시(하나씩은 `t`) → `Space` → `m` → `auth`면 전체에 한 번에 태그가 붙고, 이후 `tag:auth`로 다시 찾을 수 있습니다. 메뉴 제목이 `SPACE · 3 MARKED`로 바뀌고 항목 이름도 `Tag 3 paths`, `Send 3 paths to Repeater`처럼 바뀝니다. Discover와 Sequencer는 계속 대상 하나에만 동작합니다(하위 트리 하나를 스캔하고, 엔드포인트 하나의 토큰을 수집하므로). 표시가 있는 동안 메뉴 항목에 `(cursor)`가 붙습니다.
 
-여기서 **`t`는 표시, `⇧T`는 전체 표시, 태그는 `Space` → `m`**입니다. `t` / `⇧T`는 모든 목록 탭에서 표시 / 전체 표시라는 같은 뜻이므로, 이 탭에서 메뉴로 여는 쪽은 태그입니다. `⇧T`는 트리가 지금 보여주는 **캡처된 경로**를 전부 표시하고(집합을 정하는 것은 `/` 필터와 펼쳐진 폴드입니다), 호스트와 폴더 행은 건너뜁니다. 합성 노드인 `{uuid}` / `[1, 2, 3 …]` 폴드는 실제 경로가 아니므로 표시도 태그도 되지 않습니다. 범위 선택은 그 행을 건너뛰고, 그 위에서 `t`를 누르면 표시할 수 없다고 알려줍니다.
+여기서 <strong>`t`는 표시, `⇧T`는 전체 표시, 태그는 `Space` → `m`</strong>입니다. `t` / `⇧T`는 모든 목록 탭에서 표시 / 전체 표시라는 같은 뜻이므로, 이 탭에서 메뉴로 여는 쪽은 태그입니다. `⇧T`는 트리가 지금 보여주는 **캡처된 경로**를 전부 표시하고(집합을 정하는 것은 `/` 필터와 펼쳐진 폴드입니다), 호스트와 폴더 행은 건너뜁니다. 합성 노드인 `{uuid}` / `[1, 2, 3 …]` 폴드는 실제 경로가 아니므로 표시도 태그도 되지 않습니다. 범위 선택은 그 행을 건너뛰고, 그 위에서 `t`를 누르면 표시할 수 없다고 알려줍니다.
 
 ### 파라미터 {#params}
 
@@ -230,7 +230,7 @@ gori run intercept inject 42 --opcode ping
 
 MCP의 `ws_inject`도 같은 `flow_id`, `direction`, `opcode`와 페이로드(`payload`, 정확한 바이트는 `payload_base64`)를 받습니다. 소켓을 쥔 것은 그 프로세스뿐이므로 둘 다 프로젝트를 캡처 중인 TUI를 거칩니다. 헤드리스 `gori run capture`는 주입할 수 없으며, 명령이 그렇게 알려 줍니다.
 
-**TUI에서는** History에서 플로우를 엽니다. 프록시가 아직 그 소켓을 쥐고 있으면 FLOWS 행의 `WS` 옆에 `●`이, 상세 화면 아래 줄에 열린 시간과 함께 `● open`이 보이고, `Space` → **Inject frame…**이 양식을 엽니다. 방향(기본값 클라이언트 → 서버), opcode(`text`, `binary`, `ping`, `pong`, `close`), 한 줄 페이로드를 받으며, `binary`와 `close` 프레임의 페이로드는 16진수로 읽습니다(`48656c6c6f`, 옥텟 사이 공백이나 `:` 허용). `close` 페이로드는 상태 코드로 시작하며, 1000은 `03e8`입니다. `↵`로 주입하고 `esc`로 취소합니다. 결과는 상태 줄에 뜨고, 프레임은 MESSAGES 창에 `⇢ … [injected]`(서버 → 클라이언트는 `⇠`)로 표시됩니다. 닫힌 소켓이나 HTTP/2 소켓에는 이 항목이 나오지 않습니다.
+**TUI에서는** History에서 플로우를 엽니다. 프록시가 아직 그 소켓을 쥐고 있으면 FLOWS 행의 `WS` 옆에 `●`이, 상세 화면 아래 줄에 열린 시간과 함께 `● open`이 보이고, `Space` → <strong>Inject frame…</strong>이 양식을 엽니다. 방향(기본값 클라이언트 → 서버), opcode(`text`, `binary`, `ping`, `pong`, `close`), 한 줄 페이로드를 받으며, `binary`와 `close` 프레임의 페이로드는 16진수로 읽습니다(`48656c6c6f`, 옥텟 사이 공백이나 `:` 허용). `close` 페이로드는 상태 코드로 시작하며, 1000은 `03e8`입니다. `↵`로 주입하고 `esc`로 취소합니다. 결과는 상태 줄에 뜨고, 프레임은 MESSAGES 창에 `⇢ … [injected]`(서버 → 클라이언트는 `⇠`)로 표시됩니다. 닫힌 소켓이나 HTTP/2 소켓에는 이 항목이 나오지 않습니다.
 
 - **`out`은 클라이언트 → 서버**(기본값)이며 새 키로 마스킹하고, **`in`은 서버 → 클라이언트**이며 마스킹하지 않습니다. RFC 6455가 요구하는 대로입니다. 프레임은 지정한 종류(`text`, `binary`, `ping`, `pong`, `close`)의 완결된 프레임 하나(FIN 설정)입니다.
 - **바이트는 입력한 그대로입니다.** `$ENV`나 `$BIND` 확장도, Match & Replace도 없고, 홀드를 거치지 않으므로 그 방향에서 Intercept가 붙잡고 있는 메시지보다 **먼저** 나갑니다.
@@ -413,7 +413,7 @@ gori run history -q 'status:5xx host:api.example.com'
 
 ## 뷰 (`v`) {#views}
 
-**뷰(view)**는 목록을 좁히는 이름 붙은 쿼리입니다. `v`를 눌러 하나를 고르면, 그 뒤로 다른 필터를 입력하는 동안에도 계속 좁혀 줍니다. 뷰는 필터 바에 입력한 내용 *위에* AND로 얹힙니다. `s` 스코프 렌즈와 같은 방식이라, `/ status:5xx`는 뷰를 지우는 대신 뷰 안에서 다시 좁힙니다. 필터 줄에는 `v:name` 칩이 표시됩니다. 옆의 `⌁follow`·`s scope` 칩과 같이 소문자로 그려지고, 줄에 비해 이름이 긴 뷰는 줄여서 씁니다(`History + Repeater`는 `v:history+repeater`). 이름으로 쓰이는 곳(피커, `gori run views`, `--view`, MCP)에서는 원래 이름을 유지하고, `--view`는 대소문자를 가리지 않아 `--view history`로 `History`를 찾습니다.
+<strong>뷰(view)</strong>는 목록을 좁히는 이름 붙은 쿼리입니다. `v`를 눌러 하나를 고르면, 그 뒤로 다른 필터를 입력하는 동안에도 계속 좁혀 줍니다. 뷰는 필터 바에 입력한 내용 *위에* AND로 얹힙니다. `s` 스코프 렌즈와 같은 방식이라, `/ status:5xx`는 뷰를 지우는 대신 뷰 안에서 다시 좁힙니다. 필터 줄에는 `v:name` 칩이 표시됩니다. 옆의 `⌁follow`·`s scope` 칩과 같이 소문자로 그려지고, 줄에 비해 이름이 긴 뷰는 줄여서 씁니다(`History + Repeater`는 `v:history+repeater`). 이름으로 쓰이는 곳(피커, `gori run views`, `--view`, MCP)에서는 원래 이름을 유지하고, `--view`는 대소문자를 가리지 않아 `--view history`로 `History`를 찾습니다.
 
 모든 프로젝트에 일곱 개가 기본으로 들어 있고, 축은 두 가지입니다. **출처** 뷰는 대상에 대한 증거와 gori가 한 일을 나눕니다. **프로토콜** 뷰는 어떤 종류의 대화를 읽을지 고릅니다.
 
@@ -460,13 +460,13 @@ MCP에도 같은 세트가 있습니다. `list_views`, `create_view`, `update_vi
 
 ### 정적 에셋 숨기기 {#hide-static}
 
-앱을 gori로 둘러보면 API 호출마다 `.png`, `.woff2`, `.mp4` 행이 수십 개씩 붙습니다. `v` 피커의 첫 행 **`[ ] Hide static assets`**가 이런 행을 숨깁니다. 그 행에서 `↵`를 누르면 체크가 바뀌고, 쓰던 뷰는 남습니다. `s`처럼 뷰와 필터 바 위에 AND로 겹치는 별도 렌즈입니다. 숨기는 동안에는 필터 줄에 `static:hidden` 칩이 보이고, 칩을 클릭하면 다시 보입니다. 이 설정은 Target → Sitemap 트리와 공유하며, 거기서는 `Space` `Z` `s`로 켜고 끕니다. 프로젝트별로 저장되고 기본값은 꺼짐입니다.
+앱을 gori로 둘러보면 API 호출마다 `.png`, `.woff2`, `.mp4` 행이 수십 개씩 붙습니다. `v` 피커의 첫 행 <strong>`[ ] Hide static assets`</strong>가 이런 행을 숨깁니다. 그 행에서 `↵`를 누르면 체크가 바뀌고, 쓰던 뷰는 남습니다. `s`처럼 뷰와 필터 바 위에 AND로 겹치는 별도 렌즈입니다. 숨기는 동안에는 필터 줄에 `static:hidden` 칩이 보이고, 칩을 클릭하면 다시 보입니다. 이 설정은 Target → Sitemap 트리와 공유하며, 거기서는 `Space` `Z` `s`로 켜고 끕니다. 프로젝트별로 저장되고 기본값은 꺼짐입니다.
 
 이 렌즈는 QL 조건 `-static:true`([`static:`](/ko/reference/query-language/#fields))와 같으므로 필터나 저장한 뷰에도 쓸 수 있습니다. 이미지, 폰트, 오디오·비디오만 해당하고, 응답 Content-Type으로 판단합니다. Content-Type이 없는 응답(`304`)은 경로의 확장자를 봅니다. SVG, CSS, JavaScript, 소스맵, JSON, 압축 파일, PDF, HLS 재생목록, URL 파라미터로 가져온 이미지(`/_next/image?url=…` 같은 이미지 프록시)는 숨기지 않습니다. 성공한 응답이 아닌 것도 숨기지 않습니다. 에러, 리다이렉트, 응답을 받지 못한 플로우가 그렇습니다. 헤드리스에서는 `gori run history --hide-static`나 `gori run sitemap --hide-static`를, MCP에서는 `list_history`나 `list_sitemap`에 `hide_static`을 넘기면 됩니다. 둘 다 TUI 설정은 읽지 않습니다.
 
 ## 컬럼 (`Space` `Z` `c`) {#columns}
 
-쿼리는 *어떤 플로우가 걸리는지*를 고릅니다. **컬럼(column)**은 *각 행에서 X의 값*을 보여 줍니다. `Space` `Z` `c`를 누르면 컬럼을 추가할 수 있습니다(`X-Request-Id`, JWT의 `sub`, rate-limit 헤더, JSON 본문 속 필드). 그러면 그 값이 목록의 모든 플로우 옆에 그려집니다.
+쿼리는 *어떤 플로우가 걸리는지*를 고릅니다. <strong>컬럼(column)</strong>은 *각 행에서 X의 값*을 보여 줍니다. `Space` `Z` `c`를 누르면 컬럼을 추가할 수 있습니다(`X-Request-Id`, JWT의 `sub`, rate-limit 헤더, JSON 본문 속 필드). 그러면 그 값이 목록의 모든 플로우 옆에 그려집니다.
 
 컬럼은 **추출 디스크립터**입니다. [세션 바인딩](/ko/guide/proxy/#session-bindings)이 쓰는, 메시지에서 값을 찾는 다섯 가지 방식과 같습니다.
 
@@ -498,7 +498,7 @@ gori run ls --format json --column 'T=regex:tok=(\w+)'
 
 ## 플로우 표시하기 (다중 선택) {#marking-flows}
 
-`t`를 누르면 커서 위의 플로우를 **표시(mark)**하고 바로 다음(더 오래된) 플로우로 이동하므로, `t`를 연달아 누르면 정렬 순서와 무관하게 연속된 행이 표시됩니다. `Shift-↑` / `Shift-↓`는 시작한 지점부터 연속 범위를 확장하고, `Shift-T`는 현재 필터에 보이는 전체를 표시하며, `Esc`는 표시를 모두 해제합니다. 표시된 행은 왼쪽 여백에 굵은 막대가 붙고, 필터 줄에 `3 marked` 카운트가 실시간으로 표시됩니다.
+`t`를 누르면 커서 위의 플로우를 <strong>표시(mark)</strong>하고 바로 다음(더 오래된) 플로우로 이동하므로, `t`를 연달아 누르면 정렬 순서와 무관하게 연속된 행이 표시됩니다. `Shift-↑` / `Shift-↓`는 시작한 지점부터 연속 범위를 확장하고, `Shift-T`는 현재 필터에 보이는 전체를 표시하며, `Esc`는 표시를 모두 해제합니다. 표시된 행은 왼쪽 여백에 굵은 막대가 붙고, 필터 줄에 `3 marked` 카운트가 실시간으로 표시됩니다.
 
 `Shift`에서 손을 떼면 범위 선택이 끝납니다. 이어서 누른 `↑` / `↓`(또는 `PgUp` / `PgDn`, 다른 행 클릭)는 GUI 목록이 강조를 접듯 그 범위를 해제하고 커서만 옮깁니다. `t`나 `Shift-T`로 찍어 둔 표시는 남으므로, 그 사이를 `Shift` 없이 이동하며 떨어진 행들을 골라 표시할 수 있습니다. 마우스 휠은 스크롤일 뿐이라 표시를 지우지 않습니다.
 
@@ -525,7 +525,7 @@ gori run ls --format json --column 'T=regex:tok=(\w+)'
 
 ## 요청을 코드로 복사하기 {#copy-as-code}
 
-플로우 하나에서(History, 상세 뷰의 REQUEST 패널, Repeater 탭) `Space` `Y`를 누르면 **Copy as…**가 열립니다. 그 요청을 다른 도구가 읽는 형식으로 내줍니다.
+플로우 하나에서(History, 상세 뷰의 REQUEST 패널, Repeater 탭) `Space` `Y`를 누르면 <strong>Copy as…</strong>가 열립니다. 그 요청을 다른 도구가 읽는 형식으로 내줍니다.
 
 | 항목 | 클립보드에 담기는 것 |
 |------|----------------------|
@@ -568,7 +568,7 @@ gori run ls --format json --column 'T=regex:tok=(\w+)'
 
 ## Match & Replace (Rewriter 탭) {#match-replace}
 
-**Rewriter** 탭이 Match & Replace 편집기입니다. 오가는 요청/응답을 그 자리에서 재작성하는 규칙을 관리합니다. 기본적으로 탭 바 밖에 있으니 **`0`**을 누르고 "rewriter"를 입력하거나, 커맨드 팔레트(`Ctrl-P` → **Match & Replace** 또는 **Go to Rewriter**)를 쓰거나, Preferences에서 슬롯을 주세요.
+**Rewriter** 탭이 Match & Replace 편집기입니다. 오가는 요청/응답을 그 자리에서 재작성하는 규칙을 관리합니다. 기본적으로 탭 바 밖에 있으니 <strong>`0`</strong>을 누르고 "rewriter"를 입력하거나, 커맨드 팔레트(`Ctrl-P` → **Match & Replace** 또는 **Go to Rewriter**)를 쓰거나, Preferences에서 슬롯을 주세요.
 
 각 규칙에는 동작이 있습니다.
 
@@ -832,7 +832,7 @@ gori run show 123 --response-only --format json --no-redact --db ./assessment.db
 
 ## 프로젝트 아카이브 {#project-archives}
 
-엔게이지먼트를 동료에게 넘기거나 위험한 변경 전에 복사본을 남길 수 있습니다. 프로젝트 선택기에서 `Space` → **Export (cursor)**를 선택하거나 CLI를 사용하세요.
+엔게이지먼트를 동료에게 넘기거나 위험한 변경 전에 복사본을 남길 수 있습니다. 프로젝트 선택기에서 `Space` → <strong>Export (cursor)</strong>를 선택하거나 CLI를 사용하세요.
 
 ```bash
 gori run project export "Acme API" -o acme-api.gori

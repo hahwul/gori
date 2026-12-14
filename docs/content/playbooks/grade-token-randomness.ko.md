@@ -13,7 +13,7 @@ group = "워크벤치"
 
 ## 1. Sequencer를 토큰에 겨냥하기 {#1-point-the-sequencer-at-a-token}
 
-Sequencer 탭은 기본적으로 바 밖에 있습니다. **`0`**을 누르고 "seq"를 입력하거나 `Ctrl-P` → **Go to Sequencer**를 쓰세요.
+Sequencer 탭은 기본적으로 바 밖에 있습니다. <strong>`0`</strong>을 누르고 "seq"를 입력하거나 `Ctrl-P` → **Go to Sequencer**를 쓰세요.
 
 캡처한 플로우를 입력으로 넣습니다. **History**에서 응답이 토큰을 설정하는 플로우를 선택한 뒤 `Space` `>` `s`(**Send flow to…** → **Send to Sequencer**)를 누릅니다. **SEND TO SEQUENCER** 카드가 History 위에 열리고, 유력한 세션 쿠키가 자동 감지되어 있습니다. 추측이 틀렸다면 거기서 토큰 종류를 Cookie, Header, Regex, Position, JSONPath 중 하나로 바꾸세요.
 

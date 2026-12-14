@@ -49,6 +49,8 @@ Keyboard and screen-reader behavior is part of the design. Native links, buttons
 
 ## Validation
 
+Run `python3 docs/tools/check-reading.py` against a running `hwaro serve -i docs` to check Guide links, keyboard jumps, Korean emphasis and mobile tables in both languages. This optional browser check uses Python Playwright and Chromium. Set `CHROMIUM` to use a system browser and pass the local site URL as the first argument for a custom port.
+
 Before merging documentation design changes:
 
 1. Run `hwaro build -i docs` and confirm all 94 content pages render without template or front-matter errors.
