@@ -3,7 +3,7 @@
 ## Unreleased
 
 - MCP `send_request` keeps its argument descriptions in Codex and shows inline response size limits in the tool summary (#2193)
-- Press `?` then `/` to search shortcuts. A tab name brings its whole section to the top, and other searches show matches from the current tab first (#2172)
+- Press `?` then `/` to search shortcuts by tab, action or key. Exact keys come first, and both Help and Hotkeys recognize `Ctrl+R`, `ctrl-r` and `^R` (#2172)
 - MCP `list_issues` shows how to combine title and status filters in `query` when either is passed as a separate argument (#2189)
 - Repeated MCP `list_notes` and `get_note` calls are faster on unchanged note sets up to 8 MiB and 100,000 entries. Each read still checks for edits by other sessions (#2185)
 - Use `gori mcp --tools=@notes` for notes in one project. `list_projects` accepts `brief: true` to skip paths and database counts (#2181)

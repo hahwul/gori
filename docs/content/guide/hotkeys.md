@@ -60,6 +60,9 @@ picker you can also click a shortcut such as **Ctrl+,**:Settings.
 In the Space menu, press the letter on the left while the menu is open.
 The shortcut on the right runs the action with the menu closed. A binding
 stored as `ctrl-r` appears as `Ctrl+R`, or `^R` when space is tight.
+Help and the Hotkeys editor accept all three spellings in search. In Help,
+an exact key match comes before mentions in descriptions. In History, press
+`?` then `/` and type `d` to find the delete shortcut without running it.
 
 If you clear the default `/` binding for Condition in Intercept, the empty
 queue and footer show the path through the Space menu. From the tab bar,

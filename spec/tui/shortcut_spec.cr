@@ -4,6 +4,22 @@ require "../support/fake_context"
 include Gori::Tui
 
 describe Shortcut do
+  it "parses only complete chords for search, leaving action names and punctuation intact" do
+    {"Ctrl+Option+R", "ctrl-alt-r", "⌥^R", "Alt+Ctrl+r"}.each do |label|
+      Shortcut.search_chord(label).should eq(Gori::Verb::Chord.new("r", ctrl: true, alt: true))
+    end
+    Shortcut.search_chord("⇧↹").should eq(Gori::Verb::Chord.new("tab", shift: true))
+    Shortcut.search_chord("↵").should eq(Gori::Verb::Chord.new("enter"))
+    Shortcut.search_chord("⌥↑").should eq(Gori::Verb::Chord.new("up", alt: true))
+    Shortcut.search_chord("\xff").should be_nil
+    Shortcut.search_chord("Ctrl++").should eq(Gori::Verb::Chord.new("+", ctrl: true))
+    Shortcut.search_chord("ctrl--").should eq(Gori::Verb::Chord.new("-", ctrl: true))
+    Shortcut.search_chord("/").should eq(Gori::Verb::Chord.new("/"))
+    {"Ctrl+", "Ctrl-Ctrl-X", "Copy", "shift-leftover", "한글"}.each do |label|
+      Shortcut.search_chord(label).should be_nil
+    end
+  end
+
   it "preserves both modifiers and measures the whole key in terminal cells" do
     key = Gori::Verb::Chord.new("r", ctrl: true, alt: true)
     mac = Shortcut.chord(key, false, Gori::Verb::OsProfile::Os::Darwin)

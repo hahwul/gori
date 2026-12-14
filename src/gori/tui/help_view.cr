@@ -14,7 +14,7 @@ module Gori::Tui
     # One rendered line: a section :head, a key/desc :item, or a blank :gap.
     # Help and the popup share KEY_W. Fit once per binding change so
     # scrolling doesn't measure every non-ASCII legend on every frame.
-    record Row, kind : Symbol, a : String, b : String, shortcut : Shortcut? = nil, key_label : String? = nil
+    record Row, kind : Symbol, a : String, b : String, shortcut : Shortcut? = nil, key_label : String? = nil, lookup : Lookup? = nil
 
     # Left key column width + gap before the description. Long enough for labels like
     # "palette / settings" / "Settings: Hotkeys" so they don't run into the desc text.
@@ -527,48 +527,116 @@ module Gori::Tui
           desc = "#{verb.title} — #{desc}"
         end
       end
-      Row.new(:item, keys.compact, desc, keys, label)
+      Row.new(:item, keys.compact, desc, keys, label, Lookup.new(keys, desc))
     end
 
-    # Search the same rows in both surfaces. A tab name finds its entire
-    # section first. For other terms the popup leads with matches from
-    # the tab that opened it. The Query reference stays a text search.
-    def self.search_rows(rows : Array(Row), query : String, *, shortcuts : Bool = false, preferred : String? = nil) : Array(Row)
-      return rows if query.empty?
-      needle = query.downcase
-      section = exact_section(rows, query) if shortcuts
-      preferred = section || preferred
-      first = [] of Row
-      rest = [] of Row
-      dest = rest
-      head = nil.as(Row?)
-      whole = false
-      rows.each do |row|
-        case row.kind
-        when :head
-          head = row
-          whole = row.a == section
-          dest = row.a == preferred ? first : rest
-        when :item
-          next unless whole || matches?(row, needle)
-          if h = head
-            dest << h
-            head = nil
-          end
-          dest << row
+    # Fold only when searched. The two Help surfaces share the same rows;
+    # a keymap reload replaces them and their cached spellings together.
+    class Lookup
+      def initialize(@shortcut : Shortcut, @desc : String)
+      end
+
+      def_equals_and_hash @shortcut, @desc
+
+      getter text : String do
+        "#{@shortcut.compact} #{@desc} #{@shortcut.full} #{Shortcut.legend(@desc)}".downcase
+      end
+
+      private getter keys : Array(String) do
+        # A slash between arrows isn't a binding for the slash key. A menu
+        # path is likewise one route, never a set of stand-alone letters.
+        compact = @shortcut.compact.downcase
+        full = @shortcut.full.downcase
+        parts = compact.split(/ · | \/ /)
+        parts.concat(full.split(/ · | \/ /)) unless compact == full
+        parts
+      end
+
+      def exact?(compact : String, full : String) : Bool
+        keys.includes?(compact) || (compact != full && keys.includes?(full))
+      end
+    end
+
+    # Keep the original order within each group. Carry the header with
+    # each hit so a key in a different tab never appears under this one.
+    private class Search
+      def initialize(query : String, @preferred : String?, @section : String?)
+        @needle = query.downcase
+        if chord = Shortcut.search_chord(query)
+          label = Shortcut.chord(chord, false)
+          @key = label.compact.downcase
+          @needle = label.full.downcase
         end
       end
-      first.concat(rest)
+
+      @key : String?
+
+      def select(rows : Array(Row)) : Array(Row)
+        groups = StaticArray(Array({Int32, Int32}), 4).new { [] of {Int32, Int32} }
+        head = 0
+        rows.each_with_index do |row, i|
+          case row.kind
+          when :head then head = i
+          when :item
+            if priority = rank(row, rows[head].a)
+              groups[priority] << {head, i}
+            end
+          end
+        end
+        result = [] of Row
+        last = -1
+        groups.each do |group|
+          group.each do |h, i|
+            result << rows[h] unless last == h
+            last = h
+            result << rows[i]
+          end
+        end
+        result
+      end
+
+      private def rank(row, section)
+        return 0 if section == @section
+        return unless lookup = row.lookup
+        here = @section.nil? && section == @preferred
+        if key = @key
+          return here ? 0 : 2 if lookup.exact?(key, @needle)
+          return unless lookup.text.includes?(@needle) || lookup.text.includes?(key)
+          # An incidental letter in the current tab must not bury the
+          # actual key in another tab.
+          return 3
+        end
+        return unless lookup.text.includes?(@needle)
+        here ? 1 : 3
+      end
     end
 
-    private def self.exact_section(rows : Array(Row), query : String) : String?
-      title = query.upcase
-      title if rows.any? { |row| row.kind == :head && row.a == title }
-    end
+    def self.search_rows(rows : Array(Row), query : String, *, shortcuts : Bool = false, preferred : String? = nil) : Array(Row)
+      return rows if query.empty?
+      if shortcuts
+        title = query.upcase
+        section = title if rows.any? { |row| row.kind == :head && row.a == title }
+        return Search.new(query, preferred, section).select(rows)
+      end
 
-    private def self.matches?(row : Row, needle : String) : Bool
-      return true if "#{row.a} #{row.b} #{row.shortcut.try(&.full)}".downcase.includes?(needle)
-      !!row.shortcut && Shortcut.legend(row.b).downcase.includes?(needle)
+      # The Query reference is literal text, even for a field that looks
+      # like a chord or a tab name.
+      needle = query.downcase
+      matches = [] of Row
+      head = nil.as(Row?)
+      rows.each do |row|
+        case row.kind
+        when :head then head = row
+        when :item
+          next unless "#{row.a} #{row.b}".downcase.includes?(needle)
+          if h = head
+            matches << h
+            head = nil
+          end
+          matches << row
+        end
+      end
+      matches
     end
 
     def searching? : Bool

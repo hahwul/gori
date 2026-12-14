@@ -102,6 +102,15 @@ describe HotkeysOverlay do
       hb.rendered?("Clear history").should be_true
     end
 
+    it "finds the same binding by compact, full and settings labels" do
+      {"⇧B", "Shift+B", "shift-b", "^R", "Ctrl+R", "ctrl-r"}.each do |query|
+        h = OverlayHarness.new(fresh_overlay)
+        start_hotkey_search(h)
+        h.type(query)
+        h.rendered?(query.downcase.ends_with?("b") ? "Back to live" : "Send to Repeater").should be_true, query
+      end
+    end
+
     it "shows IME preedit only after / activates search" do
       o = fresh_overlay
       h = OverlayHarness.new(o)

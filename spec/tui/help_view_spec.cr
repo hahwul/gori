@@ -322,6 +322,47 @@ describe Gori::Tui::HelpView do
   end
 
   describe "the explicit / search" do
+    it "puts each tab's single key ahead of incidental letters, including the slash key" do
+      rows = HelpView.shortcut_rows(Gori::Verbs.registry)
+      Chrome::TABS.each do |tab, label|
+        next if tab == :help
+        title = label.upcase
+        start = HelpPopupOverlay.landing_scroll(rows, tab)
+        rows[(start + 1)..].each do |row|
+          break if row.kind == :head
+          next unless row.key_label.try(&.matches?(/\A[a-z\/]\z/))
+          hits = HelpView.search_rows(rows, row.a, shortcuts: true, preferred: title)
+          hits.first.a.should eq(title)
+          hits[1].should eq(row), "#{title} #{row.a}"
+        end
+      end
+    end
+
+    it "finds the same Help shortcuts by printed, stored and compact modifier names" do
+      rows = HelpView.shortcut_rows(Gori::Verbs.registry)
+      {"Shift+B" => {"shift-b", "⇧B"}, "Ctrl+R" => {"ctrl-r", "^R"},
+       "Ctrl+Y" => {"ctrl-y", "^y"}}.each do |label, aliases|
+        expected = HelpView.search_rows(rows, label, shortcuts: true)
+        expected.size.should be > 1
+        aliases.each do |name|
+          HelpView.search_rows(rows, name, shortcuts: true).should eq(expected), name
+        end
+      end
+      HelpView.search_rows(rows, "Shift+B", shortcuts: true)[1].b.should contain("back to live")
+      HelpView.search_rows(rows, "ctrl-y", shortcuts: true, preferred: "FUZZER")[1].b.should contain("copy selection/pane")
+    end
+
+    it "keeps both Repeater Ctrl+X actions in sheet order and preserves Query text search" do
+      rows = HelpView.shortcut_rows(Gori::Verbs.registry)
+      hits = HelpView.search_rows(rows, "ctrl-x", shortcuts: true, preferred: "REPEATER")
+      hits.first.a.should eq("REPEATER")
+      hits[1].b.should contain("hex-edit")
+      hits[2].b.should contain("response")
+      query = [HelpView::Row.new(:head, "FIELDS", ""), HelpView::Row.new(:item, "ctrl-x", "text")]
+      HelpView.search_rows(query, "Ctrl+X").should be_empty
+      HelpView.search_rows(query, "ctrl-x").should eq(query)
+    end
+
     it "removes an entire grapheme when backspacing in the search" do
       view = HelpView.new
       view.handle_search_key(help_view_key('/'), :shortcuts)
