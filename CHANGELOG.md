@@ -49,7 +49,7 @@
 - The Windows keymap offers Alt+comma for Preferences and Alt+V for Repeater and Fuzzer transport in Windows Terminal (#2155)
 - On Windows, process hook commands preserve backslashes in unquoted paths (#2155)
 - On Windows, TUI escape sequences reach the console when stdout is redirected, and local consoles copy text through the Windows clipboard (#2155)
-- Docs search jumps to sections, long outlines follow your place, and terminal screenshots open in a zoomable viewer. The Guide links to Quick Start and Playbooks, with clearer shortcuts, Korean emphasis and mobile tables across the docs (#2177, #2195)
+- Docs search jumps to sections, long outlines follow your place, and terminal screenshots open in a zoomable viewer. The Guide links to Quick Start and Playbooks, with clearer shortcuts, Korean emphasis and mobile tables across the docs (#2177, #2195, #2197)
 - History shows Back to live (`Shift+B`, rebindable) in the footer when Follow is off. It selects the newest flow in either sort order and turns Follow on, even on repeated presses (#2170, #2172)
 
 ## v0.10.1
