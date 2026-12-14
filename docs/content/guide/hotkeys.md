@@ -64,6 +64,17 @@ Help and the Hotkeys editor accept all three spellings in search. In Help,
 an exact key match comes before mentions in descriptions. In History, press
 `?` then `/` and type `d` to find the delete shortcut without running it.
 
+Type `End` in Help to see what it does in each pane. In History, `Home` and
+`End` select the first and last flows in the current sort order. To follow
+the newest flow in either order, press `Shift+B`. Help also accepts `PgDn`,
+`PageDown` and `Page Down`. Pressing Home or End in the Help popup scrolls
+the results. In the Hotkeys search field, those keys move the text cursor.
+
+In a text editor, `Home` and `End` move within the line. Hold Ctrl to jump
+to the start or end of the buffer. In the History filter, `Ctrl+A` and
+`Ctrl+E` move to the start and end of the line. `Ctrl+W` deletes the previous
+word and `Ctrl+U` deletes back to the start of the line.
+
 If you clear the default `/` binding for Condition in Intercept, the empty
 queue and footer show the path through the Space menu. From the tab bar,
 press Down to enter the queue first. While you type a condition, the footer

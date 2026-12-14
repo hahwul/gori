@@ -44,6 +44,25 @@ private def field_rows(rows : Array(Gori::Tui::HelpView::Row)) : Hash(String, St
 end
 
 describe Gori::Tui::HelpPopupOverlay do
+  it "finds the active tab's action before matches in other tabs or descriptions" do
+    {
+      {:history, "End", "last"}, {:history, "Page Down", "page"},
+      {:history, "[", "previous tab"}, {:history, "]", "next tab"},
+      {:sitemap, "o", "open flow"}, {:sitemap, "n", "add note"},
+      {:sitemap, "Shift+G", "fold quer"}, {:sitemap, "Shift+Y", "copy all"},
+      {:issues, "n", "new issue"}, {:issues, "Shift+E", "export issues"},
+      {:sitemap, "Shift+E", "OpenAPI"}, {:evidence, "Shift+E", "export evidence"},
+      {:fuzzer, "Shift+E", "save results"}, {:sequencer, "Shift+E", "export report"},
+    }.each do |tab, query, action|
+      ov = shortcuts(tab)
+      h = OverlayHarness.new(ov, area: Layout.compute(80, 24).body)
+      begin_search(h)
+      h.type(query)
+      ov.rows[1].b.should contain(action), "#{tab} #{query}"
+      h.render.contains?(action).should be_true
+    end
+  end
+
   it "renders the SAME rows the Help tab does, for both pages" do
     # Not "renders something plausible": the row LISTS are compared, so a future edit that
     # gives the popup its own copy of either page fails here rather than in six months when
