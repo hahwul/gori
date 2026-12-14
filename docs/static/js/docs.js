@@ -1,4 +1,25 @@
 (function () {
+  // Only convert unambiguous key names and chords. Isolated letters, paths,
+  // settings and fenced examples must keep their original code formatting.
+  var namedKey = /^(Space|Enter|Esc|Tab|Backspace|Delete|Home|End|PgUp|PgDn|F(?:[1-9]|1[0-2])|[↑↓←→↵])$/;
+  var chord = /^(?:(?:Ctrl|Shift|Alt|Cmd|Super)[+-])+(?:[A-Z0-9,.\[\]↑↓←→]|Tab|Enter|Space|Backspace|Delete|Esc)$/;
+  document.querySelectorAll('.document-body code, .document-body kbd').forEach(function (node) {
+    if (node.closest('pre, h2, h3') || node.childElementCount) return;
+    var text = node.textContent;
+    var sequence = /^(?:Space|[a-zA-Z0-9])(?: → \S)+$/.test(text);
+    if (!namedKey.test(text) && !chord.test(text) && !sequence) return;
+    var keys = document.createElement('span');
+    keys.className = 'key-input';
+    var parts = sequence ? text.split(' → ') : text.split(/[+-]/);
+    parts.forEach(function (part, i) {
+      if (i) keys.append(sequence ? ' → ' : ' + ');
+      var key = document.createElement('kbd');
+      key.textContent = part;
+      keys.appendChild(key);
+    });
+    node.replaceWith(keys);
+  });
+
   // Stack simple tables with a prose column. Short lookup tables and
   // wider comparison matrices keep their horizontal layout.
   document.querySelectorAll('.document-body table').forEach(function (table) {

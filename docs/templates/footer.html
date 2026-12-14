@@ -58,13 +58,20 @@
     var st = document.querySelector(".search-trigger");
     if (st && !/Mac|iPhone|iPad|iPod/.test(navigator.platform || "")) {
       st.title = st.title.replace("⌘K", "Ctrl K");
+      st.querySelector("kbd").textContent = "Ctrl K";
     }
   })();
 </script>
 {% if not page.is_index and page.section != "" %}{{ highlight_js }}{% endif %}
 <script src="{{ base_url }}/js/search.js" defer></script>
 <script src="{{ base_url }}/js/toc.js" defer></script>
-{% if page.section != "" %}<script src="{{ base_url }}/js/docs.js" defer></script>{% endif %}
+{% if page.section != "" %}
+<script src="{{ base_url }}/js/docs.js" defer></script>
+{% if not page.is_index %}
+{% include "partials/shot-viewer.html" %}
+<script src="{{ base_url }}/js/shot-viewer.js" defer></script>
+{% endif %}
+{% endif %}
 <script src="{{ base_url }}/js/codecopy.js" defer></script>
 <script src="{{ base_url }}/js/logo-menu.js" defer></script>
 {{ auto_includes_js }}

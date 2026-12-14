@@ -19,6 +19,9 @@ def check_reading(page, prefix):
     page.goto(prefix + "guide/hotkeys/")
     expect(page.locator("article")).not_to_contain_text("**")
     expect(page.locator("article strong code", has_text="settings:hotkeys").first).to_be_visible()
+    chord = page.locator(".key-input", has_text="Ctrl + P").first
+    expect(chord.locator("kbd")).to_have_text(["Ctrl", "P"])
+    expect(page.locator("pre kbd")).to_have_count(0)
     links = page.locator("#tocRail a")
     expect(links.first).to_have_attribute("aria-current", "location")
     # Skip several headings in a single frame, without a TOC click.
@@ -33,6 +36,63 @@ def check_reading(page, prefix):
         expect(page.locator(".toc-current")).to_have_text(links.last.text_content())
     page.keyboard.press("Home")
     expect(links.first).to_have_attribute("aria-current", "location")
+
+
+def check_search_and_contents(page, prefix):
+    # Search within the open article. A fragment jump keeps the dialog's DOM.
+    trigger = page.locator(".search-trigger")
+    if page.viewport_size["width"] >= 1200:
+        expect(trigger.locator("kbd")).to_be_visible()
+    else:
+        expect(trigger.locator("kbd")).to_be_hidden()
+    trigger.focus()
+    page.keyboard.press("Control+k")
+    field = page.locator("#searchInput")
+    expect(field).to_be_focused()
+    results = page.locator(".search-result-item")
+    field.fill("MCP")
+    expect(results.first).to_have_attribute("href", prefix + "guide/mcp/")
+    field.press("ArrowDown")
+    expect(page.locator(".search-result-item.active")).to_have_attribute("data-index", "1")
+    heading = page.locator("#palette-search")
+    link = page.locator('#tocRail a[data-target="palette-search"]')
+    field.fill(link.text_content())
+    expect(results.first).to_have_attribute("href", prefix + "guide/hotkeys/#palette-search")
+    expect(results.first.locator(".search-path")).to_contain_text("/")
+    field.press("Enter")
+    expect(page.locator("#searchOverlay")).to_be_hidden()
+    expect(heading).to_be_in_viewport()
+
+    expect(link).to_have_attribute("aria-current", "location")
+    if page.viewport_size["width"] < 1200:
+        page.locator(".toc-title").click()
+    toggle = page.locator(".toc-group", has=page.locator('a[data-target="palette-search"]')).locator("button")
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    toggle.press("Space")
+    expect(link).to_be_hidden()
+    toggle.press("Enter")
+    expect(link).to_be_visible()
+    expect(heading).to_be_in_viewport()
+
+
+def check_viewer(page, prefix):
+    page.goto(prefix + "guide/space-menu-and-palette/")
+    opener = page.locator(".shot-open").first
+    opener.press("Enter")
+    dialog = page.locator(".shot-viewer")
+    expect(dialog).to_be_visible()
+    expect(dialog.locator("output")).to_have_text("100%")
+    stage = dialog.locator(".shot-stage")
+    page.wait_for_function("document.querySelector('.shot-stage img').naturalWidth > 0")
+    assert stage.evaluate("s => s.scrollHeight <= s.clientHeight + 1")
+    page.keyboard.press("=")
+    expect(dialog.locator("output")).to_have_text("125%")
+    assert stage.evaluate("s => s.scrollWidth > s.clientWidth && s.scrollLeft > 0")
+    dialog.locator('[data-zoom="-1"]').click()
+    expect(dialog.locator("output")).to_have_text("100%")
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    expect(opener).to_be_focused()
 
 
 def check_tables(page, prefix):
@@ -63,5 +123,7 @@ if __name__ == "__main__":
             for width in (1440, 390):
                 page.set_viewport_size({"width": width, "height": 844})
                 check_reading(page, prefix)
+                check_search_and_contents(page, prefix)
+                check_viewer(page, prefix)
             check_tables(page, prefix)
         browser.close()

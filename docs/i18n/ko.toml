@@ -39,7 +39,13 @@ copy_url = "SVG URL 복사"
 copied = "복사됨"
 brand_page = "브랜드 키트 →"
 
+[viewer]
+open = "스크린샷 확대"
+zoom_in = "확대"
+zoom_out = "축소"
+
 [search]
+button = "문서 검색"
 placeholder = "문서 검색…"
 empty = "“{query}” 검색 결과가 없습니다."
 error = "검색 정보를 불러오지 못했습니다."
