@@ -1501,6 +1501,7 @@ module Gori::Tui
       @follow = true
       @preview_focus = :list # a focused preview pane holds the cursor, which stops following
       @selected = follow_index if !@rows.empty?
+      @marks.reset_anchor # a plain move re-seeds the range anchor, like a GUI list
     end
 
     # The flow id currently open in the detail overlay (nil when the list is showing).

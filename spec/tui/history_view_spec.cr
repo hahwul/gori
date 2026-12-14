@@ -3027,6 +3027,25 @@ describe Gori::Tui::HistoryView do
     end
   end
 
+  # `t` leaves the anchor on the marked row. The jump is a plain move, so the next
+  # ⇧arrow starts at the newest row instead of sweeping back to that anchor.
+  it "back_to_live re-seeds the mark anchor and keeps a t mark" do
+    with_store do |store|
+      ids = (0...4).map { |i| add_flow(store, "GET", "/#{i}", 200) }
+      view = HistoryView.new
+      view.reload(store)
+      view.select_row(2)
+      view.toggle_mark
+      view.marked?(ids[1]).should be_true
+
+      view.back_to_live
+      view.selected_id.should eq(ids[3])
+      view.follow?.should be_true
+      view.extend_marks(1)
+      view.marked_ids.should eq([ids[3], ids[2], ids[1]])
+    end
+  end
+
   # An empty list gave the baseline nothing to take, so the first arrival was itself
   # taken as seen: two new flows read `+1`.
   it "counts the first flow that arrives after follow goes off on an empty list" do

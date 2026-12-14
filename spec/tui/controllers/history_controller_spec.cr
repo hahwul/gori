@@ -309,3 +309,56 @@ describe "HistoryController hidden-marks card" do
     end
   end
 end
+
+describe "HistoryController back to live" do
+  it "ends a shift-range and starts the next one at the newest row" do
+    TuiContract.with_session("history-back-to-live-range") do |session|
+      store = session.store
+      ids = (0...4).map { |i| hm_flow(store, "h.test", "/#{i}") }
+      store.flush
+      host = TuiContract::Host.new(session)
+      ctl = HistoryController.new(host)
+      ctl.view.reload(store)
+      settle_history(ctl, store)
+      ctl.view.row_count.should eq(4)
+
+      ctl.view.select_row(0)
+      ctl.history_mark_extend(1)
+      ctl.history_mark_extend(1)
+      ctl.view.mark_count.should eq(3)
+
+      ctl.back_to_live
+      ctl.view.selected_id.should eq(ids.last)
+      ctl.view.follow?.should be_true
+      ctl.view.mark_count.should eq(0)
+      host.statuses.last.should eq("selection cleared")
+
+      ctl.history_mark_extend(1)
+      ctl.view.marked_ids.should eq([ids[3], ids[2]])
+    end
+  end
+
+  it "hands a shift-range back and keeps a t mark the gesture did not make" do
+    TuiContract.with_session("history-back-to-live-kept") do |session|
+      store = session.store
+      ids = (0...4).map { |i| hm_flow(store, "h.test", "/#{i}") }
+      store.flush
+      host = TuiContract::Host.new(session)
+      ctl = HistoryController.new(host)
+      ctl.view.reload(store)
+      settle_history(ctl, store)
+
+      ctl.view.select_row(2)
+      ctl.history_mark_toggle
+      ctl.view.select_row(0)
+      ctl.history_mark_extend(1)
+      ctl.history_mark_extend(1)
+
+      ctl.back_to_live
+      host.statuses.last.should eq("selection cleared — 1 still marked")
+      ctl.view.marked_ids.should eq([ids[1]])
+      ctl.view.selected_id.should eq(ids[3])
+      ctl.view.follow?.should be_true
+    end
+  end
+end
