@@ -306,7 +306,7 @@ module Gori::Tui
         Item.new("Ctrl+Home / Ctrl+End", "buffer start / end · Alt/Option also works", aliases: %w[alt+home alt+end]),
         Item.new("Ctrl+← / Ctrl+→", "move by word · Alt/Option also works", aliases: %w[^left ^right ⌥← ⌥→]),
         Item.new("Ctrl+Backspace", "delete word to left in INS · Alt/Option too", aliases: %w[⌥⌫]),
-        Item.new("^Z", "undo in READ and INS", "editor.undo", aliases: %w[^z]),
+        Item.new("^Z", "undo in READ and INS", "editor.undo"),
         Item.new("", "READ: top of pane", "editor.top"),
         Item.new("", "READ: bottom of pane", "editor.bottom"),
         Item.new("", "READ: next word", "editor.word-next"),
@@ -383,6 +383,7 @@ module Gori::Tui
       ]},
       {"NOTES", [
         Item.new("{editor.insert} / {editor.insert-enter}", "edit note"),
+        Item.new("^N / ^W", "new / close a note sub-tab"),
         Item.new("{notes.select-line} · ⇧arrows", "select line · extend selection"),
         Item.new("{notes.copy}", "copy selection or whole note"),
         Item.new("Space", "more actions in READ mode"),
@@ -509,9 +510,14 @@ module Gori::Tui
     end
 
     private def self.resolve_item(registry, item) : Row
+      return undo_row(registry, item) if item.verb_id == "editor.undo"
       if id = item.read_copy
         return copy_row(registry, id, item)
       end
+      legend_row(registry, item)
+    end
+
+    private def self.legend_row(registry, item) : Row
       key = item.key
       desc = item.desc
       if registry
@@ -538,6 +544,23 @@ module Gori::Tui
         full = Shortcut.guide(registry, id).try(&.full) || full
       end
       shortcut_row(Shortcut.new(full, short), Hotkeys.retag(desc), registry, item.verb_id, item.aliases)
+    end
+
+    # INS handles Ctrl+Z before the keymap. READ can use a different key,
+    # or lose it to a saved binding when switching keysets. The editor
+    # scope has no menu of its own to fall back to in the latter case.
+    private def self.undo_row(registry, item) : Row
+      pin = Verb::Chord.new("z", ctrl: true)
+      pin = Hotkeys.alt_twin(pin) || pin if Hotkeys.alt_alias?(pin.key)
+      read = registry ? Hotkeys.binding_for(registry, "editor.undo") : pin
+      keys = Shortcut.chord(pin, false)
+      desc = read ? item.desc : "undo in INS"
+      if read && read != pin
+        key = Shortcut.chord(read)
+        keys = Shortcut.new("#{key.full} · #{keys.full}", "#{key.compact} · #{keys.compact}")
+        desc = "undo in READ · undo in INS"
+      end
+      shortcut_row(keys, desc, registry, nil)
     end
 
     # The primary binding falls back to the pinned Ctrl+Y when READ copy
@@ -571,12 +594,6 @@ module Gori::Tui
     # For long palette routes keep the complete key on the left and move
     # the searchable action title to the description, just as in GLOBAL.
     private def self.shortcut_row(keys : Shortcut, desc : String, registry, id, aliases = nil) : Row
-      # INS always claims Ctrl+Z. Only show two keys when the READ
-      # keyset gives undo a different chord (u under Vim).
-      if id == "editor.undo" && keys.compact != (ins = Hotkeys.retag("^Z"))
-        keys = Shortcut.new("#{keys.full} · #{Shortcut.legend(ins)}", "#{keys.compact} · #{ins}")
-        desc = "undo in READ · undo in INS"
-      end
       label = keys.fit(KEY_W)
       if !label && registry && id && (verb = registry[id]?) && verb.palette_only?
         if palette = Shortcut.guide(registry, "app.palette")
@@ -619,8 +636,9 @@ module Gori::Tui
         parts
       end
 
-      def exact?(compact : String, full : String) : Bool
-        keys.includes?(compact) || (compact != full && keys.includes?(full))
+      def exact?(compact : String, full : String, alternate : String? = nil) : Bool
+        keys.includes?(compact) || (compact != full && keys.includes?(full)) ||
+          (!alternate.nil? && keys.includes?(alternate))
       end
     end
 
@@ -652,10 +670,17 @@ module Gori::Tui
           label = Shortcut.chord(chord, false)
           @key = label.compact.downcase
           @needle = label.full.downcase
+          # The command modifier adds an alias. Ctrl still works even
+          # when a sub-tab row advertises Alt and a filter spells Ctrl.
+          if Hotkeys.alt_alias?(chord.key) && Hotkeys.claimed?(chord)
+            twin = Verb::Chord.new(chord.key, ctrl: chord.alt, alt: chord.ctrl)
+            @alternate = Shortcut.chord(twin).full.downcase
+          end
         end
       end
 
       @key : String?
+      @alternate : String?
       @secondary : String?
       private EDITOR_TABS = %w[NOTES REPEATER FUZZER INTERCEPT PROJECT DECODER JWT COOKIE ISSUES]
 
@@ -688,7 +713,7 @@ module Gori::Tui
         return unless lookup = row.lookup
         here = @section.nil? && section == @preferred
         if key = @key
-          if lookup.exact?(key, @needle)
+          if lookup.exact?(key, @needle, @alternate)
             return 0 if here
             return 1 if section == @secondary
             return 2

@@ -362,10 +362,56 @@ describe Gori::Tui::HelpView do
         hits = HelpView.search_rows(rows, query, shortcuts: true, preferred: "HISTORY")
         hits[1].b.should contain("filter"), query
       end
-      HelpView.search_rows(rows, "Ctrl+W", shortcuts: true, preferred: "REPEATER")[1].b.should contain("close")
       {"Ctrl+Left", "Alt+Right", "Option+Left", "Ctrl+Backspace", "Alt+Backspace"}.each do |query|
         HelpView.search_rows(rows, query, shortcuts: true)[1].b.should contain("word"), query
       end
+    end
+
+    it "keeps sub-tab close ahead of History filter editing, including with the Alt alias" do
+      previous = Gori::Settings.command_modifier
+      %w[ctrl alt].each do |modifier|
+        Gori::Settings.command_modifier = modifier
+        rows = HelpView.shortcut_rows(Gori::Verbs.registry)
+        %w[NOTES REPEATER FUZZER MINER SEQUENCER DECODER JWT COOKIE COMPARER].each do |tab|
+          hits = HelpView.search_rows(rows, "Ctrl+W", shortcuts: true, preferred: tab)
+          hits.first.a.should eq(tab), "#{tab} with #{modifier}"
+          hits[1].b.should contain("close")
+          if modifier == "alt"
+            HelpView.search_rows(rows, "Alt+W", shortcuts: true, preferred: tab)[1].should eq(hits[1])
+          end
+        end
+        HelpView.search_rows(rows, "Ctrl+W", shortcuts: true, preferred: "HISTORY")[1].b.should contain("filter")
+      end
+    ensure
+      Gori::Settings.command_modifier = previous if previous
+    end
+
+    it "shows only the live undo bindings after a modifier change or a displaced Vim key" do
+      old = Gori::Settings.editor_keyset
+      modifier = Gori::Settings.command_modifier
+      overrides = Gori::Settings.keymap_overrides
+      registry = Gori::Verbs.registry
+      Gori::Settings.command_modifier = "alt"
+      Gori::Settings.editor_keyset = "helix"
+      rows = HelpView.shortcut_rows(registry)
+      undo = HelpView.search_rows(rows, "Ctrl+Z", shortcuts: true)[1]
+      undo.a.should eq("⌥Z")
+      undo.b.should contain("READ and INS")
+      HelpView.search_rows(rows, "Alt+Z", shortcuts: true)[1].should eq(undo)
+
+      # A binding saved under Helix survives switching to Vim and wins over u.
+      Gori::Settings.keymap_overrides = {"editor.top" => ["u"]}
+      Gori::Settings.editor_keyset = "vim"
+      Gori::Hotkeys.binding_for(registry, "editor.undo").should be_nil
+      rows = HelpView.shortcut_rows(registry)
+      HelpView.search_rows(rows, "u", shortcuts: true, preferred: "NOTES")[1].b.should contain("top of pane")
+      undo = HelpView.search_rows(rows, "Ctrl+Z", shortcuts: true)[1]
+      undo.a.should eq("⌥Z")
+      undo.b.should eq("undo in INS")
+    ensure
+      Gori::Settings.editor_keyset = old if old
+      Gori::Settings.command_modifier = modifier if modifier
+      Gori::Settings.keymap_overrides = overrides if overrides
     end
 
     it "shows only active editor motions and distinguishes READ undo from INS" do
