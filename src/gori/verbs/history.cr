@@ -75,6 +75,14 @@ module Gori
         "history.toggle-follow", "Toggle follow", "Follow newest flows (tail) on/off",
         Verb::Scope::Body, available: in_history, intent: :follow, group: :view) { |ctx| ctx.toggle_follow; nil }
 
+      # Back to live (#2170): jump to the newest flow in either sort order and turn Follow on.
+      # Unlike "Toggle follow", a second press keeps Follow on.
+      r.register Verb::Definition.new(
+        "history.back-to-live", "Back to live",
+        "Jump to the newest flow and turn Follow on",
+        Verb::Scope::Body, [Verb::Chord.new("b", shift: true)],
+        available: in_history, mnemonic: 'B', group: :view) { |ctx| ctx.back_to_live; nil }
+
       # `v` is a bare-key (L1) claim, argued the same way `t` is below. A view is the answer to
       # "what am I looking at", asked every time the operator returns to the tab and every time
       # a list is unexpectedly empty — and unlike the query bar it is a MODE, so the gesture is

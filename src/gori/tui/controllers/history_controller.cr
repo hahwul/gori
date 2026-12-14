@@ -670,11 +670,13 @@ module Gori::Tui
     # A plain (unshifted) cursor key ends the ⇧arrow range gesture and hands its marks back
     # (HistoryView#end_mark_gesture). Says so only when marks actually went away, so arrowing
     # down an unmarked list stays silent — and names what survived, since `t`/⇧T marks are
-    # deliberately not the gesture's to drop.
-    private def end_range_gesture : Nil
-      return if @history.end_mark_gesture == 0
+    # deliberately not the gesture's to drop. Returns how many marks it handed back.
+    private def end_range_gesture : Int32
+      ended = @history.end_mark_gesture
+      return 0 if ended == 0
       n = @history.mark_count
       @host.status(n == 0 ? "selection cleared" : "selection cleared — #{n} still marked")
+      ended
     end
 
     # A preview pane (not the list) holds focus, so ↑/↓ and the wheel scroll that pane.
@@ -729,6 +731,14 @@ module Gori::Tui
     def toggle_follow : Nil
       @history.toggle_follow
       @host.status(@history.follow? ? "following newest" : "follow off")
+    end
+
+    # A plain move, so a shift-range ends first. Leave that toast up when any of
+    # its marks went; otherwise the jump itself is what the operator just did.
+    def back_to_live : Nil
+      ended = end_range_gesture
+      @history.back_to_live
+      @host.status("following newest") if ended == 0
     end
 
     def selected_flow_id : Int64?

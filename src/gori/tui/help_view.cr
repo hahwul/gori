@@ -124,6 +124,7 @@ module Gori::Tui
         # `+N` is `HistoryView#unseen_count`: rows newer than the newest one on screen while
         # following, so the flows that arrived since follow went off.
         Item.new("{space:history.toggle-follow}", "follow newest · ⌁follow +N: N new while off · click the chip to toggle", "history.toggle-follow"),
+        Item.new("⇧B", "back to live — jump to the newest flow and follow it", "history.back-to-live"),
         Item.new("/", "filter (query language — see the Query page)", "history.query"),
         Item.new("v", "view… — a saved filter under the bar; the {history.view}:name chip names it", "history.view"),
         Item.new("y", "copy flow", "history.copy"),

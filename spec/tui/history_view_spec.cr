@@ -2962,6 +2962,90 @@ describe Gori::Tui::HistoryView do
     end
   end
 
+  it "back_to_live selects the newest flow and turns follow on, in either order" do
+    [nil, "oldest"].each do |order|
+      prev = Gori::Settings.history_list_order
+      begin
+        Gori::Settings.history_list_order = order if order
+        with_store do |store|
+          add_flow(store, "GET", "/A", 200)
+          newest = add_flow(store, "GET", "/B", 200)
+          view = HistoryView.new
+          view.reload(store)
+          # The newest row is row 0 newest-first and the last row oldest-first, so the
+          # other row is 1 in the default order and 0 in "oldest".
+          view.select_row(order ? 0 : 1)
+          view.follow?.should be_false
+          view.selected_id.should_not eq(newest)
+
+          view.back_to_live
+          view.selected_id.should eq(newest)
+          view.follow?.should be_true
+
+          view.back_to_live
+          view.selected_id.should eq(newest)
+          view.follow?.should be_true
+        end
+      ensure
+        Gori::Settings.history_list_order = prev
+      end
+    end
+  end
+
+  it "back_to_live on an empty list turns follow on and does not raise" do
+    with_store do |store|
+      view = HistoryView.new
+      view.reload(store)
+      view.toggle_follow # the state Clear history leaves behind
+      view.follow?.should be_false
+      view.back_to_live
+      view.follow?.should be_true
+      view.selected.should eq(0)
+    end
+  end
+
+  # A focused preview pane holds a following cursor on its flow, so it must hand focus back
+  # to the list or the next capture would leave the cursor behind while the chip says follow.
+  it "back_to_live hands a focused preview pane back so follow keeps following" do
+    prev = Gori::Settings.history_preview
+    begin
+      Gori::Settings.history_preview = true
+      with_store do |store|
+        add_flow(store, "GET", "/A", 200)
+        view = HistoryView.new
+        view.reload(store)
+        view.set_preview_focus(:req)
+        view.back_to_live
+        view.preview_focus.should eq(:list)
+
+        newest = add_flow(store, "GET", "/B", 200)
+        view.on_event(Gori::Store::FlowEvent.new(newest, :inserted), store)
+        view.selected_id.should eq(newest)
+      end
+    ensure
+      Gori::Settings.history_preview = prev
+    end
+  end
+
+  # `t` leaves the anchor on the marked row. The jump is a plain move, so the next
+  # ⇧arrow starts at the newest row instead of sweeping back to that anchor.
+  it "back_to_live re-seeds the mark anchor and keeps a t mark" do
+    with_store do |store|
+      ids = (0...4).map { |i| add_flow(store, "GET", "/#{i}", 200) }
+      view = HistoryView.new
+      view.reload(store)
+      view.select_row(2)
+      view.toggle_mark
+      view.marked?(ids[1]).should be_true
+
+      view.back_to_live
+      view.selected_id.should eq(ids[3])
+      view.follow?.should be_true
+      view.extend_marks(1)
+      view.marked_ids.should eq([ids[3], ids[2], ids[1]])
+    end
+  end
+
   # An empty list gave the baseline nothing to take, so the first arrival was itself
   # taken as seen: two new flows read `+1`.
   it "counts the first flow that arrives after follow goes off on an empty list" do

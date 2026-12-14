@@ -47,6 +47,7 @@
 - On Windows, process hook commands preserve backslashes in unquoted paths (#2155)
 - On Windows, TUI escape sequences reach the console when stdout is redirected, and local consoles copy text through the Windows clipboard (#2155)
 - The docs keep the current section in view, stack long table descriptions on phones and return keyboard focus when search closes (#2177)
+- History: a rebindable Back to live shortcut (`⇧B`) selects the newest flow in either sort order and turns Follow on. Pressing it again keeps Follow on (#2170)
 
 ## v0.10.1
 
