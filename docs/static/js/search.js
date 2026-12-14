@@ -16,14 +16,24 @@
     if (pending || searchData) return;
     error.hidden = true;
     pending = true;
-    var link = document.querySelector('link[rel="stylesheet"][href*="/css/"]');
-    var path = link ? new URL(link.href, document.baseURI).pathname : '/css/';
     try {
-      var response = await fetch(path.substring(0, path.indexOf('/css/')) + '/search.json');
+      var response = await fetch(resultsEl.dataset.index);
       if (!response.ok) throw new Error(response.status);
       var data = await response.json();
       if (!Array.isArray(data)) throw new Error('Invalid search index');
-      searchData = data;
+      searchData = data.filter(function (item) {
+        return (!item.lang || item.lang === document.documentElement.lang) &&
+          typeof item.title === 'string' && typeof item.content === 'string' &&
+          typeof item.url === 'string' && item.url.startsWith('/') && !item.url.startsWith('//');
+      }).map(function (item) {
+        var section = resultsEl.getAttribute('data-' + item.section) || 'gori';
+        item.path = item.heading ? section + ' / ' + item.title : section;
+        item.label = item.heading || item.title;
+        item.name = item.label.toLowerCase();
+        item.parent = item.heading ? item.title.toLowerCase() : '';
+        item.text = item.content.toLowerCase();
+        return item;
+      });
     } catch (err) {
       error.hidden = false;
     } finally {
@@ -55,7 +65,7 @@
     closeSearch();
   });
   document.addEventListener('keydown', function (e) {
-    if (e.isComposing) return;
+    if (e.isComposing || document.querySelector('.shot-viewer[open]')) return;
     if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
       e.preventDefault();
       if (overlay.open) closeSearch();
@@ -99,38 +109,43 @@
     }).join('');
   }
 
-  /* Rank a page for the query, or return -1 when some term is missing.
-     Title hits always dominate content hits; within each band an earlier
-     match ranks higher. Word-start title matches get an extra nudge so
-     "install" puts "Installation" first, not last. */
+  // A page title alone must not fill the results with all its children.
+  // A heading or body can still match alongside words from the parent title.
   function scoreItem(item, ts) {
-    var title = item.title.toLowerCase();
-    var content = item.content.toLowerCase();
     var score = 0;
+    var localMatch = false;
     for (var i = 0; i < ts.length; i++) {
-      var t = ts[i];
-      var ti = title.indexOf(t);
-      var ci = content.indexOf(t);
-      if (ti === -1 && ci === -1) return -1;
-      if (ti !== -1) {
-        score += 1000 - Math.min(ti, 100);
-        if (ti === 0 || /[^a-z0-9]/.test(title.charAt(ti - 1))) score += 200;
-        if (title === t) score += 400;
-      } else {
+      var term = ts[i];
+      var ti = item.name.indexOf(term);
+      var ci = item.text.indexOf(term);
+      if (ti >= 0) {
+        score += (item.heading ? 1000 : 1100) - Math.min(ti, 100);
+        if (ti === 0 || /[^a-z0-9]/.test(item.name.charAt(ti - 1))) score += 200;
+        if (item.name === term) score += 400;
+        localMatch = true;
+      } else if (item.parent.includes(term)) {
+        score += 150;
+      } else if (ci >= 0) {
         score += 100 - Math.min(90, Math.floor(ci / 24));
+        localMatch = true;
+      } else {
+        return -1;
       }
     }
-    return score;
+    return localMatch ? score : -1;
   }
 
   function getSnippet(content, ts) {
     var lower = content.toLowerCase();
     var idx = -1;
+    var qlen = 0;
     for (var i = 0; i < ts.length; i++) {
       var found = lower.indexOf(ts[i]);
-      if (found !== -1 && (idx === -1 || found < idx)) idx = found;
+      if (found !== -1 && (idx === -1 || found < idx)) {
+        idx = found;
+        qlen = ts[i].length;
+      }
     }
-    var qlen = idx === -1 ? 0 : ts[0].length;
     if (idx === -1) idx = 0;
     var start = Math.max(0, idx - 60);
     var end = Math.min(content.length, idx + qlen + 100);
@@ -148,14 +163,21 @@
       activeIndex = -1;
       return;
     }
-    var pageLang = document.documentElement.lang || '';
     var results = [];
     for (var i = 0; i < searchData.length; i++) {
       var item = searchData[i];
-      if (pageLang && item.lang && item.lang !== pageLang) continue;
       var score = scoreItem(item, ts);
       if (score >= 0) results.push({ item: item, score: score });
     }
+    // The full page contains the section text too. Prefer a direct link
+    // for a body hit, but retain matches on the page title itself.
+    var direct = new Set();
+    results.forEach(function (result) {
+      if (result.item.heading) direct.add(result.item.url.split('#')[0]);
+    });
+    results = results.filter(function (result) {
+      return !direct.has(result.item.url) || ts.some(function (term) { return result.item.name.includes(term); });
+    });
     results.sort(function (a, b) { return b.score - a.score; });
     results = results.slice(0, 10);
 
@@ -173,15 +195,29 @@
     for (var j = 0; j < results.length; j++) {
       var r = results[j].item;
       var snippet = getSnippet(r.content, ts);
-      html += '<a class="search-result-item" href="' + encodeURI(r.url) + '" data-index="' + j + '">'
-        + '<div class="search-result-title">' + highlightMatch(r.title, query) + '</div>'
+      html += '<a class="search-result-item" href="' + escapeHtml(encodeURI(r.url)) + '" data-index="' + j + '">'
+        + '<div class="search-path">' + escapeHtml(r.path) + '</div>'
+        + '<div class="search-result-title">' + highlightMatch(r.label, query) + '</div>'
         + '<div class="search-result-snippet">' + highlightMatch(snippet, query) + '</div>'
         + '</a>';
     }
     hint.hidden = false;
     resultsEl.innerHTML = html;
-    activeIndex = -1;
+    resultsEl.scrollTop = 0;
+    activeIndex = 0;
+    updateActive();
   }
+
+  resultsEl.addEventListener('focusin', function (event) {
+    if (!event.target.matches('.search-result-item')) return;
+    activeIndex = Number(event.target.dataset.index);
+    updateActive();
+  });
+
+  // A same-page fragment does not unload the page or dismiss the dialog.
+  resultsEl.addEventListener('click', function (event) {
+    if (event.target.closest('a') && !event.ctrlKey && !event.metaKey && !event.shiftKey) closeSearch();
+  });
 
   function updateActive() {
     var items = resultsEl.querySelectorAll('.search-result-item');
@@ -214,11 +250,7 @@
         updateActive();
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        if (activeIndex >= 0 && items[activeIndex]) {
-          window.location.href = items[activeIndex].href;
-        } else if (items.length > 0) {
-          window.location.href = items[0].href;
-        }
+        if (count) items[activeIndex].click();
       }
     });
   }

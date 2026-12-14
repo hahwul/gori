@@ -589,6 +589,29 @@ img {
   transition: transform var(--transition), background var(--transition), color var(--transition);
 }
 
+/* Show the keyboard shortcut only where the header has room. */
+.search-trigger :is(span, kbd) { display: none; }
+@media (min-width: 1100px) {
+  .search-trigger {
+    width: 202px;
+    padding: 0 9px 0 12px;
+    margin-right: 12px;
+    gap: 9px;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    background: var(--bg-panel);
+    font: 13px var(--font-sans);
+  }
+  .search-trigger :is(span, kbd) { display: inline; }
+  .search-trigger kbd {
+    margin-left: auto;
+    padding: 3px 5px;
+    border: 1px solid var(--line-strong);
+    border-radius: 4px;
+    font: 11px var(--font-mono);
+  }
+}
+
 .search-trigger:hover,
 .github-link:hover,
 .theme-toggle:hover {
@@ -1144,13 +1167,15 @@ kbd,
   line-height: 1.55;
   text-align: center;
 }
+.key-input { display: inline; white-space: nowrap; color: var(--muted); }
 .docs-main kbd {
-  padding: 0.06rem 0.36rem;
+  padding: 1px 5px;
   border: 1px solid var(--line-strong);
   border-bottom-width: 2px;
-  border-radius: var(--radius-xs);
+  border-radius: 5px;
   background: var(--bg-panel);
-  color: var(--heading);
+  color: var(--accent-strong);
+  font-weight: 500;
   font-family: var(--font-mono);
   font-size: 0.82em;
   white-space: nowrap;
@@ -1966,6 +1991,7 @@ html.search-lock body {
 }
 
 .search-result-item {
+  overflow-wrap: anywhere;
   position: relative;
   display: block;
   padding: 0.72rem 2rem 0.72rem 0.9rem;
@@ -1992,8 +2018,12 @@ html.search-lock body {
   font-size: 0.9rem;
 }
 
+.search-path { color: var(--muted); font: 11px/1.55 var(--font-mono); margin-bottom: 5px; }
+.search-result-item.active .search-path { color: var(--accent-strong); }
+html[lang="ko"] .search-result-snippet { word-break: keep-all; }
+
 .search-result-title {
-  margin-bottom: 0.15rem;
+  margin-bottom: 5px;
   color: var(--heading);
   font-weight: 720;
   font-size: 0.96rem;
@@ -2143,7 +2173,7 @@ html.search-lock body {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     scroll-behavior: auto !important;
-    transition-duration: 0.01ms !important;
+    transition-duration: 0s !important;
   }
 }
 

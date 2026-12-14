@@ -8,7 +8,13 @@
       <input type="search" autofocus id="searchInput" aria-label="{{ "a11y.search" | t }}" placeholder="{{ "search.placeholder" | t }}" autocomplete="off" spellcheck="false">
       <button type="button" class="search-esc" aria-label="{{ "search.close" | t }}" onclick="closeSearch()">ESC</button>
     </div>
-    <div class="search-results" id="searchResults" data-empty="{{ "search.empty" | t }}"></div>
+    <div class="search-results" id="searchResults"
+      data-index="{{ base_url }}/search/{{ page_language }}.json"
+      data-guide="{{ "nav.guide" | t }}"
+      data-getting-started="{{ "nav.start" | t }}"
+      data-reference="{{ "nav.reference" | t }}"
+      data-playbooks="{{ "nav.playbooks" | t }}"
+      data-empty="{{ "search.empty" | t }}"></div>
     <div class="search-no-results" id="searchError" role="alert" hidden>
       {{ "search.error" | t }} <button type="button">{{ "search.retry" | t }}</button>
     </div>

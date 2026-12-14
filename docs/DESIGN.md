@@ -47,9 +47,13 @@ The landing is the one place where art comes before documentation. It is eight s
 
 Keyboard and screen-reader behavior is part of the design. Native links, buttons, `details`/`summary`, visible focus, `aria-current`, a skip link, and a logical heading order take precedence over custom interaction.
 
+Search loads the current language’s index on demand. Results show the parent page for section links and use the heading IDs that Hwaro generates. In outlines with at least 12 headings, the active section expands automatically and a separate button toggles each group without moving the reader.
+
+Use keycaps for recognizable shortcuts and keep settings and code examples in code styling. Terminal screenshots and gallery images open in a native dialog. Use the zoom controls or the plus and minus keys, then pan with touch or the arrow keys on the focused image area. Escape returns focus to the original screenshot.
+
 ## Validation
 
-Run `python3 docs/tools/check-reading.py` against a running `hwaro serve -i docs` to check Guide links, keyboard jumps, Korean emphasis and mobile tables in both languages. This optional browser check uses Python Playwright and Chromium. Set `CHROMIUM` to use a system browser and pass the local site URL as the first argument for a custom port.
+Run `python3 docs/tools/check-reading.py` against a running `hwaro serve -i docs` to check Guide links, keyboard jumps, keycaps, section search, outline controls, screenshot zoom, Korean emphasis and mobile tables in both languages. This optional browser check uses Python Playwright and Chromium. Set `CHROMIUM` to use a system browser and pass the local site URL as the first argument for a custom port.
 
 Before merging documentation design changes:
 

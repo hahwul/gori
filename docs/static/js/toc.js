@@ -5,7 +5,7 @@
   var heads = Array.prototype.slice.call(main.querySelectorAll('h2[id], h3[id]'));
   var placeholder = main.querySelector('.toc-placeholder');
   var title = rail.dataset.title || 'On this page';
-  var links = {};
+  var links = Object.create(null);
   var disclosure = document.createElement('details');
   disclosure.className = 'toc-disclosure';
   var summary = document.createElement('summary');
@@ -46,6 +46,29 @@
     heading.appendChild(anchor);
   });
   if (heads.length < 2) { rail.remove(); if (placeholder) placeholder.remove(); return; }
+  // Keep short outlines flat. On long pages, leave the heading link and
+  // the disclosure as separate keyboard targets.
+  function setExpanded(group, open) {
+    group.lastElementChild.hidden = !open;
+    group.querySelector('button').setAttribute('aria-expanded', String(open));
+  }
+  if (heads.length >= 12) {
+    list.querySelectorAll('ul').forEach(function (children, index) {
+      var group = children.parentElement;
+      group.className = 'toc-group';
+      children.id = 'toc-children-' + index;
+      var toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.setAttribute('aria-label', group.firstElementChild.textContent);
+      toggle.setAttribute('aria-controls', children.id);
+      group.insertBefore(toggle, children);
+      setExpanded(group, false);
+      toggle.addEventListener('click', function () {
+        setExpanded(group, children.hidden);
+        placeBar(false);
+      });
+    });
+  }
   nav.appendChild(list);
   disclosure.appendChild(nav);
   rail.appendChild(disclosure);
@@ -74,12 +97,15 @@
   // The gold marker on the rail is the list's own ::before, placed from here
   // through two custom properties so it glides between entries instead of
   // jumping; the stylesheet owns the look and the transition.
-  function placeBar() {
+  function placeBar(reveal) {
     var link = links[active];
+    // A manually collapsed group still marks the parent heading.
+    if (link && link.closest('ul[hidden]')) link = link.closest('.toc-group').firstElementChild;
     if (!link || !link.offsetHeight) return;
     list.style.setProperty('--toc-y', link.offsetTop + 'px');
     list.style.setProperty('--toc-h', link.offsetHeight + 'px');
     list.classList.add('has-bar');
+    if (reveal === false) return;
     // Scroll only the contents list, never the article behind it.
     var panel = compact.matches ? nav : rail;
     var bounds = panel.getBoundingClientRect();
@@ -89,6 +115,12 @@
   }
   function activate(id) {
     if (active === id) return;
+    var previous = links[active] && links[active].closest('.toc-group');
+    var group = links[id] && links[id].closest('.toc-group');
+    if (previous && previous !== group && !previous.contains(document.activeElement)) {
+      setExpanded(previous, false);
+    }
+    if (group) setExpanded(group, true);
     if (links[active]) { links[active].classList.remove('active'); links[active].removeAttribute('aria-current'); }
     active = id;
     if (links[id]) {

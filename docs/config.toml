@@ -36,6 +36,9 @@ limit = 10
 [search]
 enabled = true
 format = "fuse_json"
+split_by_heading = true
+shards = "language"
+fields = ["title", "content", "section"]
 
 [og]
 type = "article"

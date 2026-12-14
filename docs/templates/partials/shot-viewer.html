@@ -1,0 +1,10 @@
+<dialog class="shot-viewer" aria-labelledby="shot-title" data-open="{{ "viewer.open" | t }}">
+  <div class="shot-toolbar">
+    <span id="shot-title">{{ page.title | e }}</span>
+    <button type="button" data-zoom="-1" aria-label="{{ "viewer.zoom_out" | t }}">−</button>
+    <output>100%</output>
+    <button type="button" data-zoom="1" aria-label="{{ "viewer.zoom_in" | t }}">+</button>
+    <button type="button" autofocus aria-label="{{ "search.close" | t }}">×</button>
+  </div>
+  <div class="shot-stage" tabindex="0"><img alt=""></div>
+</dialog>

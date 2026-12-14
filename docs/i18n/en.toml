@@ -39,7 +39,13 @@ copy_url = "Copy SVG URL"
 copied = "Copied"
 brand_page = "Brand kit →"
 
+[viewer]
+open = "Enlarge screenshot"
+zoom_in = "Zoom in"
+zoom_out = "Zoom out"
+
 [search]
+button = "Search docs"
 placeholder = "Search the docs…"
 empty = "No results for “{query}”"
 error = "Could not load the search index."

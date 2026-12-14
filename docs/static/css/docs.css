@@ -422,3 +422,80 @@ html[lang="ko"] .book-reader .docs-main h1 { font-family: var(--font-sans); font
   .has-js .docs-navigation:not([data-ready]) > .manual-nav { display: none; }
   .has-js .docs-navigation:not([data-ready]) > .docs-navigation-toggle::after { content: "+"; }
 }
+
+/* The unpositioned grid keeps the active marker relative to the root list. */
+.docs-toc-rail .toc-group { display: grid; grid-template-columns: minmax(0, 1fr) 28px; }
+.toc-group > ul { grid-column: 1 / -1; }
+.toc-group > button {
+  align-self: start;
+  min-height: 30px;
+  padding: 0;
+  background: none;
+  color: var(--muted);
+  border: 0;
+  cursor: pointer;
+  font: 14px var(--font-mono);
+}
+.toc-group > button::before { content: "+"; }
+.toc-group > button[aria-expanded="true"]::before { content: "−"; }
+.toc-group > button:is(:hover, :focus-visible, [aria-expanded="true"]) { color: var(--accent-strong); }
+.is-doc .toc-group > button:focus-visible { outline-offset: -2px; }
+.toc-group:has(ul a.active) > a { color: var(--heading); font-weight: 600; }
+@media (max-width: 1199px) {
+  .docs-toc-rail .toc-group { grid-template-columns: minmax(0, 1fr) 38px; }
+  .toc-group > button { min-height: 34px; }
+}
+
+.shot-open { display: block; width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
+.shot-open img { display: block; }
+html:has(.shot-viewer[open]) { overflow: hidden; }
+.shot-viewer {
+  --shot-ratio: calc(1206 / 520);
+  width: min(1206px, 94vw, calc((94dvh - 60px) * var(--shot-ratio)));
+  max-width: 94vw;
+  max-height: 94dvh;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--bg-panel);
+  color: var(--heading);
+  overflow: hidden;
+}
+.shot-viewer::backdrop { background: rgb(3 4 10 / .84); backdrop-filter: blur(5px); }
+.shot-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px 10px 18px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+  font-weight: 600;
+}
+.shot-toolbar span { margin-right: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shot-toolbar button {
+  flex: 0 0 36px;
+  height: 34px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--bg-soft);
+  color: var(--text);
+  font: 18px var(--font-mono);
+  cursor: pointer;
+}
+.shot-toolbar button:hover:enabled { color: var(--accent-strong); }
+.shot-toolbar button:disabled { opacity: .5; cursor: default; }
+.shot-toolbar output { color: var(--accent-strong); font: 13px var(--font-mono); }
+/* Keep the controls under the pointer as the image grows. */
+.shot-stage {
+  aspect-ratio: var(--shot-ratio);
+  overflow: auto;
+  max-height: calc(94dvh - 60px);
+  overscroll-behavior: contain;
+}
+.is-doc .shot-stage:focus-visible { outline-offset: -2px; }
+.shot-stage img { display: block; max-width: none; height: auto; }
+@media (max-width: 600px) {
+  .shot-toolbar { gap: 6px; padding: 8px; }
+  .shot-toolbar button { height: 40px; flex-basis: 40px; }
+}
