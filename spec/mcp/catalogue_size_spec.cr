@@ -98,6 +98,31 @@ describe "MCP catalogue size" do
     end
   end
 
+  # Codex CLI 0.172 strips all parameter descriptions above 5,000 normalized
+  # UTF-8 bytes per tool. Leave 100 bytes for normalization (e.g. empty
+  # properties added to object schemas). This is a guard on our wire format.
+  it "keeps each default tool's input schema within 4,900 bytes" do
+    filter = filter_for(Gori::MCP::Install::DEFAULT_TOOLS)
+    catalogue = JSON.parse(Gori::MCP::Tools.catalogue_json(filter, true)).as_a
+    catalogue.each do |tool|
+      bytes = tool["inputSchema"].to_json.bytesize
+      bytes.should be <= 4_900, "#{tool["name"]} inputSchema is #{bytes} bytes"
+    end
+  end
+
+  it "keeps the inline response limits visible even without parameter descriptions" do
+    filter = filter_for(Gori::MCP::Install::DEFAULT_TOOLS)
+    catalogue = JSON.parse(Gori::MCP::Tools.catalogue_json(filter, true)).as_a
+    send = catalogue.find! { |tool| tool["name"] == "send_request" }
+    description = send["description"].as_s
+    description.should contain("#{Gori::MCP::Tools::AUTO_BODY_BYTES} bytes when recorded or saved")
+    description.should contain("otherwise #{Gori::MCP::Serialize::MAX_TEXT} bytes")
+    description.should contain("`max_body_bytes` is clamped to #{Gori::MCP::Serialize::MAX_TEXT}")
+    send["inputSchema"]["properties"].as_h.each do |name, field|
+      field["description"].as_s.should_not be_empty, name
+    end
+  end
+
   # A profile exists to be the SMALL catalogue; one that crept up to the default's size
   # would still pass every other example here.
   it "keeps every profile a fraction of the full catalogue" do
