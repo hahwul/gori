@@ -26,7 +26,7 @@ module Gori::Tui
     # `{verb.id}` token instead, in either column; `shortcut_rows` expands them through the
     # same keymap (Hotkeys.expand). The `verb_id` form is kept for the single-chord rows
     # because it also carries the fallback the registry-less render prints.
-    record Item, key : String, desc : String, verb_id : String? = nil
+    record Item, key : String, desc : String, verb_id : String? = nil, read_copy : String? = nil
 
     # {section title, items} — the source of the rendered rows.
     SECTIONS = [
@@ -189,7 +189,7 @@ module Gori::Tui
         # `y · ^Y`: the template editor grows a ⇧arrow band in INSERT too, where a bare `y`
         # types a `y` over it. The READ letter resolves from the verb; `^Y` is the PINNED half
         # (`Verb::Keymap.pinned_chords`), so it is spelled out and never moves.
-        Item.new("{fuzzer.copy} · ^Y", "copy selection/pane — `y` in READ, ^Y in INS too"),
+        Item.new("y", "in INS", read_copy: "fuzzer.copy"),
         Item.new("⇧arrows", "select text (line or char)"),
         Item.new("{fuzz.automark} · {fuzz.mark-word} · {fuzz.insert-marker}", "auto-mark params · mark word · mark point (manual §)"),
         # NOT `^U clear §` — that was wrong twice over: ^U is fuzz.pretty-template (the tab's
@@ -230,15 +230,8 @@ module Gori::Tui
         Item.new("^L", "clear the session", "jwt.clear"),
         Item.new("↹", "cycle INPUT → DECODED → ATTACKS (decode) / HEADER → PAYLOAD → SECRET → OUTPUT (encode)"),
         Item.new("{editor.insert} / {editor.insert-enter}", "enter INS on an editable pane · esc back to READ"),
-        # The tab had no copy row at all, and it is the one tab where the ctrl form is not a
-        # convenience: HEADER/PAYLOAD/SECRET always capture keys, so `^Y` is their ONLY copy.
-        #
-        # A `{jwt.copy}` token beside a literal `^Y`, not a verb id on the row: `build_rows`
-        # would REPLACE the key column with `binding_label`, which answers the PRIMARY chord —
-        # a bare `y` next to a description whose whole point is that `y` types a `y` on three
-        # of these panes. The token resolves the READ letter (the pair is rebindable since
-        # #932: a rebind moves the letter, `^Y` stays pinned) and the pin is spelled out.
-        Item.new("{jwt.copy} · ^Y", "copy selection/pane — `y` in READ, ^Y while typing (ENCODE panes: ^Y only)"),
+        # HEADER/PAYLOAD/SECRET always capture ordinary letters.
+        Item.new("y", "while typing or in ENCODE panes", read_copy: "jwt.copy"),
         Item.new("⇧arrows", "select text in INPUT / HEADER / PAYLOAD (not SECRET — single-line field)"),
         Item.new("↑/↓ · ↵", "attacks: select · copy the selected payload"),
         Item.new("^N / ^W", "new / close a sub-tab — from any pane, not just the strip"),
@@ -256,7 +249,7 @@ module Gori::Tui
         Item.new("c", "crack the secret over the SECRET field (a wordlist path or comma list)", "cookie.crack"),
         Item.new("{space:cookie.load-decoded}", "seed the FORGE payload from the decoded cookie", "cookie.load-decoded"),
         # Same shape as the JWT row above: the letter follows a rebind, the `^Y` pin does not.
-        Item.new("{cookie.copy} · ^Y", "copy selection/pane — `y` in READ, ^Y while typing an editable pane"),
+        Item.new("y", "while typing in an editable pane", read_copy: "cookie.copy"),
         Item.new("^N / ^W", "new / close a sub-tab — from any pane, not just the strip"),
       ]},
       {"OAST", [
@@ -471,36 +464,57 @@ module Gori::Tui
       SECTIONS.each_with_index do |(title, items), si|
         rows << Row.new(:gap, "", "") if si > 0
         rows << Row.new(:head, title, "")
-        items.each do |item|
-          key = item.key
-          desc = item.desc
-          if registry
-            # A verb-id row with no chord is a menu-only verb: its key column is the menu path,
-            # read off the registry rather than trusted from the literal (#1274 — three rows
-            # had drifted to letters the menu no longer used), or `^P → <title>` for a
-            # palette-only one (#1282, `Hotkeys.route`).
-            if id = item.verb_id
-              key = Shortcut.reference(registry, id)
-              key = item.key if key == "(unbound)" && (item.key == "^P →" || id == "settings.open")
-            end
-            key = Shortcut.expand(registry, key)
-            desc = Shortcut.expand(registry, desc)
-          else
-            key = Hotkeys.expand_menu_paths(nil, key)
-            desc = Hotkeys.expand_menu_paths(nil, desc)
-          end
-          # Retag both columns: a verb-id row and the `{verb.id}` tokens already resolve
-          # through the keymap, but the keyless rows (^N/^W, ^G/^F, ^1-9) and the claimed
-          # chords named inside descriptions are hand-written literals.
-          short = Hotkeys.retag(key)
-          full = Shortcut.legend(short)
-          if registry && key != "^P →" && (id = item.verb_id) && id != "settings.open"
-            full = Shortcut.guide(registry, id).try(&.full) || full
-          end
-          rows << shortcut_row(Shortcut.new(full, short), Hotkeys.retag(desc), registry, item.verb_id)
-        end
+        items.each { |item| rows << resolve_item(registry, item) }
       end
       rows
+    end
+
+    private def self.resolve_item(registry, item) : Row
+      if id = item.read_copy
+        return copy_row(registry, id, item)
+      end
+      key = item.key
+      desc = item.desc
+      if registry
+        # A verb-id row with no chord is a menu-only verb: its key column is the menu path,
+        # read off the registry rather than trusted from the literal (#1274 — three rows
+        # had drifted to letters the menu no longer used), or `^P → <title>` for a
+        # palette-only one (#1282, `Hotkeys.route`).
+        if id = item.verb_id
+          key = Shortcut.reference(registry, id)
+          key = item.key if key == "(unbound)" && (item.key == "^P →" || id == "settings.open")
+        end
+        key = Shortcut.expand(registry, key)
+        desc = Shortcut.expand(registry, desc)
+      else
+        key = Hotkeys.expand_menu_paths(nil, key)
+        desc = Hotkeys.expand_menu_paths(nil, desc)
+      end
+      # Retag both columns: a verb-id row and the `{verb.id}` tokens already resolve
+      # through the keymap, but the keyless rows (^N/^W, ^G/^F, ^1-9) and the claimed
+      # chords named inside descriptions are hand-written literals.
+      short = Hotkeys.retag(key)
+      full = Shortcut.legend(short)
+      if registry && key != "^P →" && (id = item.verb_id) && id != "settings.open"
+        full = Shortcut.guide(registry, id).try(&.full) || full
+      end
+      shortcut_row(Shortcut.new(full, short), Hotkeys.retag(desc), registry, item.verb_id)
+    end
+
+    # The primary binding falls back to the pinned Ctrl+Y when READ copy
+    # is unbound. Both columns must describe that same effective pair.
+    private def self.copy_row(registry, id, item) : Row
+      read = registry ? Hotkeys.binding_for(registry, id) : Verb::Chord.new(item.key)
+      pin = Verb::Chord.new("y", ctrl: true)
+      if read && read != pin
+        key = Shortcut.chord(read)
+        keys = Shortcut.new("#{key.full} · Ctrl+Y", "#{key.compact} · ^Y")
+        modes = "#{key.compact} in READ, ^Y #{item.desc}"
+      else
+        keys = Shortcut.chord(pin)
+        modes = "in READ and #{item.desc}"
+      end
+      shortcut_row(keys, "copy selection/pane — #{modes}", registry, nil)
     end
 
     # For long palette routes keep the complete key on the left and move

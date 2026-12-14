@@ -194,6 +194,15 @@ describe Gori::Tui::HelpView do
         copy_rows = rows.select(&.b.starts_with?("copy selection/pane"))
         copy_rows.size.should eq(3)
         copy_rows.map(&.a).uniq!.should eq(["⇧Y · ^Y"])
+        copy_rows.each(&.b.should(contain("⇧Y in READ")))
+        Gori::Settings.keymap_overrides = %w[fuzzer.copy jwt.copy cookie.copy].to_h { |id| {id, [] of String} }
+        pinned = HelpView.shortcut_rows(registry).select(&.b.starts_with?("copy selection/pane"))
+        pinned.size.should eq(3)
+        pinned.each do |row|
+          row.key_label.should eq("Ctrl+Y")
+          row.b.should_not contain("`y`")
+          row.b.should contain("READ")
+        end
       ensure
         Gori::Settings.keymap_overrides = prev
       end

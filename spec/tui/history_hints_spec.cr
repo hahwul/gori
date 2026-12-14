@@ -34,16 +34,40 @@ private def with_hint_list(&)
 end
 
 describe HistoryHints do
-  it "fits the list around the badge and companion, promoting the toggle when follow is off" do
+  it "offers Back to live only when follow is off, without displacing Open, Menu or Esc" do
     with_hint_list do |_, view, _|
       history_footer(view, 40).should contain("↵:Open Space:Menu Esc:Tabs")
       history_footer(view).should contain("Enter:Open  /:Filter  Ctrl+R:Repeater  Space:Menu  Esc:Tabs")
       history_footer(view, 120).should contain("↑↓:Move  Enter:Open  /:Filter  Ctrl+R:Repeater  Space:Menu  Esc:Tabs")
       history_footer(view, 120).should_not contain(":Clear")
       view.toggle_follow
-      chip = Gori::Hotkeys.menu_chip(Gori::Verbs.registry, "history.toggle-follow")
-      history_footer(view).should contain("#{chip}:Follow")
+      history_footer(view, 60).should contain("⇧B:Live")
+      history_footer(view).should contain("Shift+B:Live")
+      history_footer(view, 120).should contain("Shift+B:Back to live")
+      (40..120).each do |width|
+        line = history_footer(view, width)
+        line.should contain(":Open")
+        line.should contain("Space:Menu")
+        line.should contain("Esc:Tabs")
+        line.should_not contain(":Follow")
+      end
+      view.back_to_live
+      history_footer(view, 120).should_not contain("Back to live")
     end
+  end
+
+  it "follows a rebound Back to live key or the menu route when it is unbound" do
+    old = Gori::Settings.keymap_overrides
+    with_hint_list do |_, view, _|
+      view.toggle_follow
+      Gori::Settings.keymap_overrides = {"history.back-to-live" => ["z"]}
+      history_footer(view, 120).should contain("z:Back to live")
+      Gori::Settings.keymap_overrides = {"history.back-to-live" => [] of String}
+      route = Gori::Hotkeys.menu_path(Gori::Verbs.registry, "history.back-to-live", steps: true).not_nil!
+      history_footer(view, 120).should contain("#{route}:Back to live")
+    end
+  ensure
+    Gori::Settings.keymap_overrides = old if old
   end
 
   it "updates Esc on the first mark and as soon as Esc clears marks" do

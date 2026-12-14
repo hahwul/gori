@@ -45,6 +45,10 @@ On a narrow screen the companion or the BODY badge may disappear to fit
 these keys. Editors keep READ or INS visible. On the tab bar, look for
 **?:Help** and **Ctrl+P:Palette** with the default bindings.
 
+When Follow is off in History, look for **Back to live** or **Live** in the footer.
+Press `Shift+B` to jump to the newest flow and resume following it. The Follow
+toggle is still in the Space menu under **Display**.
+
 Narrow terminals shorten key names first. `↵` means Enter, `↹` means Tab, `^` means
 Ctrl and `⇧` means Shift. A compact menu path starts with `␣` for Space. ASCII consoles
 keep written key names. Less frequent actions can disappear from the footer as the

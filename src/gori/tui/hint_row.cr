@@ -15,9 +15,19 @@ module Gori::Tui
     end
 
     private record Item, key : String, short : String, action : String?, priority : Priority,
-      width : Int32, short_width : Int32, warning : Bool = false, click : Symbol? = nil
+      width : Int32, short_width : Int32, warning : Bool = false, click : Symbol? = nil,
+      compact_action : String? = nil
 
-    record Fitted, keys : Array(String?), gap : Int32, width : Int32, warning : String? = nil
+    # A single-letter binding can have identical key spellings even when
+    # its action shrinks. Painting and hit testing share the chosen form.
+    enum Form : UInt8
+      Hidden
+      Compact
+      FullKey
+      Full
+    end
+
+    record Fitted, forms : Array(Form), gap : Int32, width : Int32, warning : String? = nil
 
     alias Menu = Shortcut::Menu
 
@@ -212,12 +222,14 @@ module Gori::Tui
     end
 
     def add(key : String, action : String, priority : Priority = :primary, *,
-            compact : String = key, ascii_compact : String = key, click : Symbol? = nil) : Nil
+            compact : String = key, ascii_compact : String = key, click : Symbol? = nil,
+            compact_action : String? = nil) : Nil
       short = @ascii ? ascii_compact : compact
       suffix = Screen.draw_width(action) + 1
       size = Screen.draw_width(key) + suffix
       small = short == key ? size : Screen.draw_width(short) + suffix
-      append(Item.new(key, short, action, priority, size, small, click: click))
+      small += Screen.draw_width(compact_action) + 1 - suffix if compact_action
+      append(Item.new(key, short, action, priority, size, small, click: click, compact_action: compact_action))
     end
 
     private def append(item : Item) : Nil
@@ -236,16 +248,16 @@ module Gori::Tui
       add(key, action, priority)
     end
 
-    def verb(id : String, action : String, priority : Priority = :primary) : Nil
-      return if binding(id, action, priority)
-      menu_route(id, action, priority)
+    def verb(id : String, action : String, priority : Priority = :primary, *, compact_action : String? = nil) : Nil
+      return if binding(id, action, priority, compact_action: compact_action)
+      menu_route(id, action, priority, compact_action: compact_action)
     end
 
-    def menu_route(id : String, action : String, priority : Priority = :primary) : Nil
+    def menu_route(id : String, action : String, priority : Priority = :primary, *, compact_action : String? = nil) : Nil
       return unless registry = @registry
       return unless (menu = @menu) && menu.includes?(registry, id)
       if route = Shortcut.menu(registry, id, strip_focus: menu.strip_focus?, ascii: @ascii)
-        add(route.full, action, priority, compact: route.compact)
+        add(route.full, action, priority, compact: route.compact, compact_action: compact_action)
       end
     end
 
@@ -258,13 +270,14 @@ module Gori::Tui
     end
 
     # An editor in insert mode consumes Space as text.
-    def binding(id : String, action : String, priority : Priority = :primary, *, repeat : Bool = false) : Bool
+    def binding(id : String, action : String, priority : Priority = :primary, *, repeat : Bool = false,
+                compact_action : String? = nil) : Bool
       return false unless registry = @registry
       return false unless key = Hotkeys.binding_for(registry, id)
       # A text editor handles unmodified and Shift-only keys before the
       # tab keymap. Structural keys such as Esc are added by the pane.
       return false if @typing && !key.ctrl && !key.alt
-      chord(key, action, priority, repeat: repeat)
+      chord(key, action, priority, repeat: repeat, compact_action: compact_action)
       true
     end
 
@@ -284,7 +297,8 @@ module Gori::Tui
     end
 
     def chord(key : Verb::Chord, action : String, priority : Priority = :primary, *,
-              repeat : Bool = false, os : Verb::OsProfile::Os = Verb::OsProfile.active, click : Symbol? = nil) : Nil
+              repeat : Bool = false, os : Verb::OsProfile::Os = Verb::OsProfile.active, click : Symbol? = nil,
+              compact_action : String? = nil) : Nil
       label = Shortcut.chord(key, @ascii, os)
       full = label.full
       compact = label.compact
@@ -292,7 +306,7 @@ module Gori::Tui
         full = @ascii ? "#{full} -> #{full}" : "#{full} → #{full}"
         compact = "#{compact}→#{compact}"
       end
-      add(full, action, priority, compact: compact, click: click)
+      add(full, action, priority, compact: compact, click: click, compact_action: compact_action)
     end
 
     # Plain projection for status consumers that don't paint a row.
@@ -313,8 +327,8 @@ module Gori::Tui
       if warning = fitted.warning
         screen.text(x, y, warning, Theme.text_bright, bg, Attribute::Bold)
       end
-      each_visible(fitted) do |item, key, offset, _|
-        unless action = item.action
+      each_visible(fitted) do |item, key, offset, _, action|
+        unless action
           screen.text(x + offset, y, key, item.warning ? Theme.yellow : Theme.muted, bg)
           next
         end
@@ -336,36 +350,45 @@ module Gori::Tui
     private def each_visible(fitted : Fitted, &) : Nil
       start = fitted.warning.try { |warning| Screen.draw_width(warning) + 2 } || 0
       @items.each_with_index do |item, i|
-        next unless key = fitted.keys[i]
-        width = key.same?(item.key) ? item.width : item.short_width
-        yield item, key, start, width
-        start += width + fitted.gap
+        form = fitted.forms[i]
+        next if form.hidden?
+        key = form.compact? ? item.short : item.key
+        action = form.full? ? item.action : item.compact_action || item.action
+        item_width = width_for(item, form)
+        yield item, key, start, item_width, action
+        start += item_width + fitted.gap
       end
+    end
+
+    private def width_for(item : Item, form : Form) : Int32
+      return item.width if form.full?
+      return item.short_width unless form.full_key?
+      item.short_width + Screen.draw_width(item.key) - Screen.draw_width(item.short)
     end
 
     # First reserve compact keys, then spend spare cells on expanded spellings.
     # Tighten the gap only to save essential actions (e.g. menu + exit at 40 cols).
     def fit(room : Int32) : Fitted
       if room >= @width
-        full = Array(String?).new(@items.size) { |i| @items[i].key }
+        full = Array(Form).new(@items.size, Form::Full)
         return Fitted.new(full, 2, @width, @warning)
       end
-      keys = Array(String?).new(@items.size, nil)
+      forms = Array(Form).new(@items.size, Form::Hidden)
       if warning = @warning
         if room < required_width
           message = Screen.fit(warning, room)
-          return Fitted.new(keys, 2, Screen.draw_width(message), message)
+          return Fitted.new(forms, 2, Screen.draw_width(message), message)
         end
         cost = Screen.draw_width(warning) + 2
         if room >= required_width + cost
-          pairs = fit_pairs(keys, room - cost)
-          return Fitted.new(keys, pairs.gap, pairs.width + cost, warning)
+          pairs = fit_pairs(forms, room - cost)
+          return Fitted.new(forms, pairs.gap, pairs.width + cost, warning)
         end
       end
-      fit_pairs(keys, room)
+      fit_pairs(forms, room)
     end
 
-    private def fit_pairs(keys, room) : Fitted
+    private def fit_pairs(forms, room) : Fitted
       order = (0...@items.size).to_a.sort_by { |i| {@items[i].priority, i} }
       gap = 2
       used = 0
@@ -378,34 +401,41 @@ module Gori::Tui
           needed -= count
         end
         break if needed > room
-        keys[i] = item.short
+        forms[i] = Form::Compact
         used = needed
       end
-      used = expand(keys, order, gap, used, room)
-      Fitted.new(keys, gap, used)
+      used = expand(forms, order, gap, used, room)
+      Fitted.new(forms, gap, used)
     end
 
     # Extra actions only use space left after restoring readable key names.
-    private def expand(keys, order, gap, used, room) : Int32
+    private def expand(forms, order, gap, used, room) : Int32
       abbreviated = false
       order.each_with_index do |i, rank|
         item = @items[i]
         cost = if item.priority.extra?
                  break if abbreviated
                  item.width + (rank.zero? ? 0 : gap)
-               elsif keys[i]
+               elsif !forms[i].hidden?
                  item.width - item.short_width
                else
                  break
                end
         if used + cost > room
           break if item.priority.extra?
+          if item.compact_action
+            delta = width_for(item, Form::FullKey) - item.short_width
+            if used + delta <= room
+              forms[i] = Form::FullKey
+              used += delta
+            end
+          end
           # A later label can still expand without displacing this pair.
           abbreviated = true
           next
         end
         used += cost
-        keys[i] = item.key
+        forms[i] = Form::Full
       end
       used
     end
