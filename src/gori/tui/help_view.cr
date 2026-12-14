@@ -345,7 +345,7 @@ module Gori::Tui
       ]},
       {"AUTHORIZE", [
         Item.new("↑/↓ · ↹", "choose request · switch identity"),
-        Item.new("{authorize.run} · {authorize.run-all}", "run selected · run all"),
+        Item.new("{authorize.run} · {authorize.run-all}", "run pending · run all"),
         Item.new("{authorize.identities}", "manage identities"),
         Item.new("⇧X", "clear queue and results", "authorize.clear"),
       ]},

@@ -83,6 +83,14 @@ describe Gori::Tui::HelpView do
     HelpView.shortcut_rows(registry).none?(&.b.includes?("hold-mode")).should be_true
   end
 
+  it "names the pending and all actions in the order of their Authorize shortcuts" do
+    registry = Gori::Verbs.registry
+    ids = {"authorize.run", "authorize.run-all"}
+    keys = ids.map { |id| Gori::Hotkeys.binding_label(registry, id, "") }.join(" · ")
+    _, _, row = help_item_rows(registry).find! { |(section, _, r)| section == "AUTHORIZE" && r.a == keys }
+    row.b.should eq(ids.map { |id| registry[id].title.downcase }.join(" · "))
+  end
+
   it "names the clear-all chord in every tab that has one" do
     registry = Gori::Verbs.registry
     rows = help_item_rows(registry)
