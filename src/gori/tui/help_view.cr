@@ -151,7 +151,7 @@ module Gori::Tui
         # Copy is the one READ verb that also works while TYPING: in INS a bare `y` is a
         # literal character (and typing it over a selection REPLACES it), so INS gets the
         # ctrl form. The key column resolves `y` from the verb id; `^Y` is its second chord.
-        Item.new("y · ^Y", "copy selection/line — {repeater.copy} in READ, ^Y in INS too", "repeater.copy"),
+        Item.new("y", "in INS", read_copy: "repeater.copy"),
         Item.new("{repeater.select-line} · ⇧arrows", "select the current line · extend selection"),
         # The §…§ marker trio, same keys and same order as the FUZZER section below — the
         # Repeater grew `^K`/`^T` to match and Help documented neither.
@@ -506,7 +506,10 @@ module Gori::Tui
     private def self.copy_row(registry, id, item) : Row
       read = registry ? Hotkeys.binding_for(registry, id) : Verb::Chord.new(item.key)
       pin = Verb::Chord.new("y", ctrl: true)
-      if read && read != pin
+      if registry && (!read || !copy_pin_live?(registry, id, pin))
+        keys = Shortcut.guide(registry, id) || Shortcut.new("(unbound)", "(unbound)")
+        modes = "in READ"
+      elsif read && read != pin
         key = Shortcut.chord(read)
         keys = Shortcut.new("#{key.full} · Ctrl+Y", "#{key.compact} · ^Y")
         modes = "#{key.compact} in READ, ^Y #{item.desc}"
@@ -515,6 +518,15 @@ module Gori::Tui
         modes = "in READ and #{item.desc}"
       end
       shortcut_row(keys, "copy selection/pane — #{modes}", registry, nil)
+    end
+
+    # A pin survives clearing the READ key, but a saved override for
+    # another command in this scope can still take the pin itself.
+    private def self.copy_pin_live?(registry, id, pin) : Bool
+      return false unless verb = registry[id]?
+      Verb::Keymap.pinned_chords(verb).includes?(pin) &&
+        !Verb::Keymap.displaced?(registry, verb, pin, Verb::OsProfile.active,
+          Hotkeys.rebindable_overrides(registry), Verb::Keyset.active)
     end
 
     # For long palette routes keep the complete key on the left and move
@@ -547,7 +559,16 @@ module Gori::Tui
         # path is likewise one route, never a set of stand-alone letters.
         compact = @shortcut.compact.downcase
         full = @shortcut.full.downcase
-        parts = compact.split(/ · | \/ /)
+        parts = [] of String
+        # In ⇧←/→, Shift applies to both directions. Only split the
+        # compact navigation pairs, never a literal slash or a route.
+        compact.split(/ · | \/ /).each do |part|
+          if pair = /\A(⇧?)([↑↓←→↵])\/([↑↓←→↵e])\z/.match(part)
+            parts << pair[1] + pair[2] << pair[1] + pair[3]
+          else
+            parts << part
+          end
+        end
         parts.concat(full.split(/ · | \/ /)) unless compact == full
         parts
       end
