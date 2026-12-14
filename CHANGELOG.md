@@ -3,7 +3,7 @@
 ## Unreleased
 
 - MCP `send_request` keeps its argument descriptions in Codex and shows inline response size limits in the tool summary (#2193)
-- Press `?` then `/` to search shortcuts. A tab name brings its whole section to the top, and other searches show matches from the current tab first (#2172)
+- Press `?` then `/` to search shortcuts by tab, action or key. Exact keys come first, and both Help and Hotkeys recognize `Ctrl+R`, `ctrl-r` and `^R` (#2172)
 - MCP `list_issues` shows how to combine title and status filters in `query` when either is passed as a separate argument (#2189)
 - Repeated MCP `list_notes` and `get_note` calls are faster on unchanged note sets up to 8 MiB and 100,000 entries. Each read still checks for edits by other sessions (#2185)
 - Use `gori mcp --tools=@notes` for notes in one project. `list_projects` accepts `brief: true` to skip paths and database counts (#2181)
@@ -14,7 +14,7 @@
 - MCP note schemas reject empty bodies, blank search terms and overlong revisions. Note and pagination errors identify the field to fix. Startup guidance names `decode` correctly (#2176, #2180)
 - The command palette shows which pane it searches and finds actions by their current menu labels or original names, including Quick List and Catch on/off (#2172)
 - TUI scrollbars have a solid, draggable thumb. Click the track or the cell just inside it to jump through lists, text panes and popups (#2171)
-- The TUI highlights shortcuts that match your bindings and focused pane across tabs, menus, dialogs and Help. On narrow screens the footer prioritizes the current action, menu and exit (#2172)
+- The TUI highlights shortcuts for the focused pane and reflects changes to the READ copy key in Help. Narrow footers prioritize the current action, menu and exit (#2172)
 - MCP project-only guidance warns when the selection can change and when `create_project` can write under `--read-only`. Project creation identifies malformed descriptions correctly and rejects blank tag replacements so only an explicit empty list clears existing tags (#2174)
 - MCP `list_projects` errors identify which search or pagination field was invalid (#2174)
 - `gori run help notes` shows examples and explains how to retry edits. Project list help explains when note-only projects are hidden (#2173)
@@ -50,7 +50,7 @@
 - On Windows, process hook commands preserve backslashes in unquoted paths (#2155)
 - On Windows, TUI escape sequences reach the console when stdout is redirected, and local consoles copy text through the Windows clipboard (#2155)
 - The docs keep the current section in view, stack long table descriptions on phones and return keyboard focus when search closes (#2177)
-- History: a rebindable Back to live shortcut (`⇧B`) selects the newest flow in either sort order and turns Follow on. Pressing it again keeps Follow on (#2170)
+- History shows Back to live (`Shift+B`, rebindable) in the footer when Follow is off. It selects the newest flow in either sort order and turns Follow on, even on repeated presses (#2170, #2172)
 
 ## v0.10.1
 

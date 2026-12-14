@@ -25,7 +25,7 @@ module Gori::Tui
         end
       else
         navigation_hints(row, view) if view.selected_id
-        row.verb("history.toggle-follow", "Follow") unless view.follow?
+        row.verb("history.back-to-live", "Back to live", compact_action: "Live") unless view.follow?
         row.verb("history.query", "Filter")
         if view.selected_id || view.mark_count > 0
           row.verb("history.repeater", "Repeater", :secondary)

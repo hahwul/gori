@@ -35,6 +35,32 @@ module Gori::Tui
       new(full, key.ctrl && key.alt ? "⌥#{short}" : short)
     end
 
+    # Search accepts display, compact and settings spellings. Only translate
+    # modifier prefixes. A literal +, - or / can itself be the key.
+    def self.search_chord(query : String) : Verb::Chord?
+      return unless query.valid_encoding?
+      rest = query.downcase
+      return Verb::Chord.parse(rest) if rest.bytesize == 1
+      prefix = String.build do |io|
+        3.times do
+          break if rest.size == 1
+          break unless match = /\A(?:(ctrl|alt|option|shift)[+-]|([⇧⌥^]))/.match(rest)
+          io << case match[1]? || match[2]
+          when "ctrl", "^"  then "ctrl-"
+          when "shift", "⇧" then "shift-"
+          else                   "alt-"
+          end
+          rest = match.post_match
+        end
+      end
+      Verb::Chord.parse(prefix + (SEARCH_KEYS[rest]? || rest))
+    end
+
+    private SEARCH_KEYS = {
+      "↹" => "tab", "⇥" => "tab", "↵" => "enter", "esc" => "escape", "⌫" => "backspace",
+      "↑" => "up", "↓" => "down", "←" => "left", "→" => "right",
+    }
+
     private def self.key_name(key : Verb::Chord, os : Verb::OsProfile::Os) : String
       String.build do |io|
         io << "Ctrl+" if key.ctrl

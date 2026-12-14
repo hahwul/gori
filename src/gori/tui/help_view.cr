@@ -14,7 +14,7 @@ module Gori::Tui
     # One rendered line: a section :head, a key/desc :item, or a blank :gap.
     # Help and the popup share KEY_W. Fit once per binding change so
     # scrolling doesn't measure every non-ASCII legend on every frame.
-    record Row, kind : Symbol, a : String, b : String, shortcut : Shortcut? = nil, key_label : String? = nil
+    record Row, kind : Symbol, a : String, b : String, shortcut : Shortcut? = nil, key_label : String? = nil, lookup : Lookup? = nil
 
     # Left key column width + gap before the description. Long enough for labels like
     # "palette / settings" / "Settings: Hotkeys" so they don't run into the desc text.
@@ -26,7 +26,7 @@ module Gori::Tui
     # `{verb.id}` token instead, in either column; `shortcut_rows` expands them through the
     # same keymap (Hotkeys.expand). The `verb_id` form is kept for the single-chord rows
     # because it also carries the fallback the registry-less render prints.
-    record Item, key : String, desc : String, verb_id : String? = nil
+    record Item, key : String, desc : String, verb_id : String? = nil, read_copy : String? = nil
 
     # {section title, items} — the source of the rendered rows.
     SECTIONS = [
@@ -151,7 +151,7 @@ module Gori::Tui
         # Copy is the one READ verb that also works while TYPING: in INS a bare `y` is a
         # literal character (and typing it over a selection REPLACES it), so INS gets the
         # ctrl form. The key column resolves `y` from the verb id; `^Y` is its second chord.
-        Item.new("y · ^Y", "copy selection/line — {repeater.copy} in READ, ^Y in INS too", "repeater.copy"),
+        Item.new("y", "in INS", read_copy: "repeater.copy"),
         Item.new("{repeater.select-line} · ⇧arrows", "select the current line · extend selection"),
         # The §…§ marker trio, same keys and same order as the FUZZER section below — the
         # Repeater grew `^K`/`^T` to match and Help documented neither.
@@ -189,7 +189,7 @@ module Gori::Tui
         # `y · ^Y`: the template editor grows a ⇧arrow band in INSERT too, where a bare `y`
         # types a `y` over it. The READ letter resolves from the verb; `^Y` is the PINNED half
         # (`Verb::Keymap.pinned_chords`), so it is spelled out and never moves.
-        Item.new("{fuzzer.copy} · ^Y", "copy selection/pane — `y` in READ, ^Y in INS too"),
+        Item.new("y", "in INS", read_copy: "fuzzer.copy"),
         Item.new("⇧arrows", "select text (line or char)"),
         Item.new("{fuzz.automark} · {fuzz.mark-word} · {fuzz.insert-marker}", "auto-mark params · mark word · mark point (manual §)"),
         # NOT `^U clear §` — that was wrong twice over: ^U is fuzz.pretty-template (the tab's
@@ -230,15 +230,8 @@ module Gori::Tui
         Item.new("^L", "clear the session", "jwt.clear"),
         Item.new("↹", "cycle INPUT → DECODED → ATTACKS (decode) / HEADER → PAYLOAD → SECRET → OUTPUT (encode)"),
         Item.new("{editor.insert} / {editor.insert-enter}", "enter INS on an editable pane · esc back to READ"),
-        # The tab had no copy row at all, and it is the one tab where the ctrl form is not a
-        # convenience: HEADER/PAYLOAD/SECRET always capture keys, so `^Y` is their ONLY copy.
-        #
-        # A `{jwt.copy}` token beside a literal `^Y`, not a verb id on the row: `build_rows`
-        # would REPLACE the key column with `binding_label`, which answers the PRIMARY chord —
-        # a bare `y` next to a description whose whole point is that `y` types a `y` on three
-        # of these panes. The token resolves the READ letter (the pair is rebindable since
-        # #932: a rebind moves the letter, `^Y` stays pinned) and the pin is spelled out.
-        Item.new("{jwt.copy} · ^Y", "copy selection/pane — `y` in READ, ^Y while typing (ENCODE panes: ^Y only)"),
+        # HEADER/PAYLOAD/SECRET always capture ordinary letters.
+        Item.new("y", "while typing or in ENCODE panes", read_copy: "jwt.copy"),
         Item.new("⇧arrows", "select text in INPUT / HEADER / PAYLOAD (not SECRET — single-line field)"),
         Item.new("↑/↓ · ↵", "attacks: select · copy the selected payload"),
         Item.new("^N / ^W", "new / close a sub-tab — from any pane, not just the strip"),
@@ -256,7 +249,7 @@ module Gori::Tui
         Item.new("c", "crack the secret over the SECRET field (a wordlist path or comma list)", "cookie.crack"),
         Item.new("{space:cookie.load-decoded}", "seed the FORGE payload from the decoded cookie", "cookie.load-decoded"),
         # Same shape as the JWT row above: the letter follows a rebind, the `^Y` pin does not.
-        Item.new("{cookie.copy} · ^Y", "copy selection/pane — `y` in READ, ^Y while typing an editable pane"),
+        Item.new("y", "while typing in an editable pane", read_copy: "cookie.copy"),
         Item.new("^N / ^W", "new / close a sub-tab — from any pane, not just the strip"),
       ]},
       {"OAST", [
@@ -471,36 +464,69 @@ module Gori::Tui
       SECTIONS.each_with_index do |(title, items), si|
         rows << Row.new(:gap, "", "") if si > 0
         rows << Row.new(:head, title, "")
-        items.each do |item|
-          key = item.key
-          desc = item.desc
-          if registry
-            # A verb-id row with no chord is a menu-only verb: its key column is the menu path,
-            # read off the registry rather than trusted from the literal (#1274 — three rows
-            # had drifted to letters the menu no longer used), or `^P → <title>` for a
-            # palette-only one (#1282, `Hotkeys.route`).
-            if id = item.verb_id
-              key = Shortcut.reference(registry, id)
-              key = item.key if key == "(unbound)" && (item.key == "^P →" || id == "settings.open")
-            end
-            key = Shortcut.expand(registry, key)
-            desc = Shortcut.expand(registry, desc)
-          else
-            key = Hotkeys.expand_menu_paths(nil, key)
-            desc = Hotkeys.expand_menu_paths(nil, desc)
-          end
-          # Retag both columns: a verb-id row and the `{verb.id}` tokens already resolve
-          # through the keymap, but the keyless rows (^N/^W, ^G/^F, ^1-9) and the claimed
-          # chords named inside descriptions are hand-written literals.
-          short = Hotkeys.retag(key)
-          full = Shortcut.legend(short)
-          if registry && key != "^P →" && (id = item.verb_id) && id != "settings.open"
-            full = Shortcut.guide(registry, id).try(&.full) || full
-          end
-          rows << shortcut_row(Shortcut.new(full, short), Hotkeys.retag(desc), registry, item.verb_id)
-        end
+        items.each { |item| rows << resolve_item(registry, item) }
       end
       rows
+    end
+
+    private def self.resolve_item(registry, item) : Row
+      if id = item.read_copy
+        return copy_row(registry, id, item)
+      end
+      key = item.key
+      desc = item.desc
+      if registry
+        # A verb-id row with no chord is a menu-only verb: its key column is the menu path,
+        # read off the registry rather than trusted from the literal (#1274 — three rows
+        # had drifted to letters the menu no longer used), or `^P → <title>` for a
+        # palette-only one (#1282, `Hotkeys.route`).
+        if id = item.verb_id
+          key = Shortcut.reference(registry, id)
+          key = item.key if key == "(unbound)" && (item.key == "^P →" || id == "settings.open")
+        end
+        key = Shortcut.expand(registry, key)
+        desc = Shortcut.expand(registry, desc)
+      else
+        key = Hotkeys.expand_menu_paths(nil, key)
+        desc = Hotkeys.expand_menu_paths(nil, desc)
+      end
+      # Retag both columns: a verb-id row and the `{verb.id}` tokens already resolve
+      # through the keymap, but the keyless rows (^N/^W, ^G/^F, ^1-9) and the claimed
+      # chords named inside descriptions are hand-written literals.
+      short = Hotkeys.retag(key)
+      full = Shortcut.legend(short)
+      if registry && key != "^P →" && (id = item.verb_id) && id != "settings.open"
+        full = Shortcut.guide(registry, id).try(&.full) || full
+      end
+      shortcut_row(Shortcut.new(full, short), Hotkeys.retag(desc), registry, item.verb_id)
+    end
+
+    # The primary binding falls back to the pinned Ctrl+Y when READ copy
+    # is unbound. Both columns must describe that same effective pair.
+    private def self.copy_row(registry, id, item) : Row
+      read = registry ? Hotkeys.binding_for(registry, id) : Verb::Chord.new(item.key)
+      pin = Verb::Chord.new("y", ctrl: true)
+      if registry && (!read || !copy_pin_live?(registry, id, pin))
+        keys = Shortcut.guide(registry, id) || Shortcut.new("(unbound)", "(unbound)")
+        modes = "in READ"
+      elsif read && read != pin
+        key = Shortcut.chord(read)
+        keys = Shortcut.new("#{key.full} · Ctrl+Y", "#{key.compact} · ^Y")
+        modes = "#{key.compact} in READ, ^Y #{item.desc}"
+      else
+        keys = Shortcut.chord(pin)
+        modes = "in READ and #{item.desc}"
+      end
+      shortcut_row(keys, "copy selection/pane — #{modes}", registry, nil)
+    end
+
+    # A pin survives clearing the READ key, but a saved override for
+    # another command in this scope can still take the pin itself.
+    private def self.copy_pin_live?(registry, id, pin) : Bool
+      return false unless verb = registry[id]?
+      Verb::Keymap.pinned_chords(verb).includes?(pin) &&
+        !Verb::Keymap.displaced?(registry, verb, pin, Verb::OsProfile.active,
+          Hotkeys.rebindable_overrides(registry), Verb::Keyset.active)
     end
 
     # For long palette routes keep the complete key on the left and move
@@ -513,48 +539,125 @@ module Gori::Tui
           desc = "#{verb.title} — #{desc}"
         end
       end
-      Row.new(:item, keys.compact, desc, keys, label)
+      Row.new(:item, keys.compact, desc, keys, label, Lookup.new(keys, desc))
     end
 
-    # Search the same rows in both surfaces. A tab name finds its entire
-    # section first. For other terms the popup leads with matches from
-    # the tab that opened it. The Query reference stays a text search.
-    def self.search_rows(rows : Array(Row), query : String, *, shortcuts : Bool = false, preferred : String? = nil) : Array(Row)
-      return rows if query.empty?
-      needle = query.downcase
-      section = exact_section(rows, query) if shortcuts
-      preferred = section || preferred
-      first = [] of Row
-      rest = [] of Row
-      dest = rest
-      head = nil.as(Row?)
-      whole = false
-      rows.each do |row|
-        case row.kind
-        when :head
-          head = row
-          whole = row.a == section
-          dest = row.a == preferred ? first : rest
-        when :item
-          next unless whole || matches?(row, needle)
-          if h = head
-            dest << h
-            head = nil
+    # Fold only when searched. The two Help surfaces share the same rows;
+    # a keymap reload replaces them and their cached spellings together.
+    class Lookup
+      def initialize(@shortcut : Shortcut, @desc : String)
+      end
+
+      def_equals_and_hash @shortcut, @desc
+
+      getter text : String do
+        "#{@shortcut.compact} #{@desc} #{@shortcut.full} #{Shortcut.legend(@desc)}".downcase
+      end
+
+      private getter keys : Array(String) do
+        # A slash between arrows isn't a binding for the slash key. A menu
+        # path is likewise one route, never a set of stand-alone letters.
+        compact = @shortcut.compact.downcase
+        full = @shortcut.full.downcase
+        parts = [] of String
+        # In ⇧←/→, Shift applies to both directions. Only split the
+        # compact navigation pairs, never a literal slash or a route.
+        compact.split(/ · | \/ /).each do |part|
+          if pair = /\A(⇧?)([↑↓←→↵])\/([↑↓←→↵e])\z/.match(part)
+            parts << pair[1] + pair[2] << pair[1] + pair[3]
+          else
+            parts << part
           end
-          dest << row
+        end
+        parts.concat(full.split(/ · | \/ /)) unless compact == full
+        parts
+      end
+
+      def exact?(compact : String, full : String) : Bool
+        keys.includes?(compact) || (compact != full && keys.includes?(full))
+      end
+    end
+
+    # Keep the original order within each group. Carry the header with
+    # each hit so a key in a different tab never appears under this one.
+    private class Search
+      def initialize(query : String, @preferred : String?, @section : String?)
+        @needle = query.downcase
+        if chord = Shortcut.search_chord(query)
+          label = Shortcut.chord(chord, false)
+          @key = label.compact.downcase
+          @needle = label.full.downcase
         end
       end
-      first.concat(rest)
+
+      @key : String?
+
+      def select(rows : Array(Row)) : Array(Row)
+        groups = StaticArray(Array({Int32, Int32}), 4).new { [] of {Int32, Int32} }
+        head = 0
+        rows.each_with_index do |row, i|
+          case row.kind
+          when :head then head = i
+          when :item
+            if priority = rank(row, rows[head].a)
+              groups[priority] << {head, i}
+            end
+          end
+        end
+        result = [] of Row
+        last = -1
+        groups.each do |group|
+          group.each do |h, i|
+            result << rows[h] unless last == h
+            last = h
+            result << rows[i]
+          end
+        end
+        result
+      end
+
+      private def rank(row, section)
+        return 0 if section == @section
+        return unless lookup = row.lookup
+        here = @section.nil? && section == @preferred
+        if key = @key
+          return here ? 0 : 2 if lookup.exact?(key, @needle)
+          return unless lookup.text.includes?(@needle) || lookup.text.includes?(key)
+          # An incidental letter in the current tab must not bury the
+          # actual key in another tab.
+          return 3
+        end
+        return unless lookup.text.includes?(@needle)
+        here ? 1 : 3
+      end
     end
 
-    private def self.exact_section(rows : Array(Row), query : String) : String?
-      title = query.upcase
-      title if rows.any? { |row| row.kind == :head && row.a == title }
-    end
+    def self.search_rows(rows : Array(Row), query : String, *, shortcuts : Bool = false, preferred : String? = nil) : Array(Row)
+      return rows if query.empty?
+      if shortcuts
+        title = query.upcase
+        section = title if rows.any? { |row| row.kind == :head && row.a == title }
+        return Search.new(query, preferred, section).select(rows)
+      end
 
-    private def self.matches?(row : Row, needle : String) : Bool
-      return true if "#{row.a} #{row.b} #{row.shortcut.try(&.full)}".downcase.includes?(needle)
-      !!row.shortcut && Shortcut.legend(row.b).downcase.includes?(needle)
+      # The Query reference is literal text, even for a field that looks
+      # like a chord or a tab name.
+      needle = query.downcase
+      matches = [] of Row
+      head = nil.as(Row?)
+      rows.each do |row|
+        case row.kind
+        when :head then head = row
+        when :item
+          next unless "#{row.a} #{row.b}".downcase.includes?(needle)
+          if h = head
+            matches << h
+            head = nil
+          end
+          matches << row
+        end
+      end
+      matches
     end
 
     def searching? : Bool

@@ -1,4 +1,5 @@
 require "../support/tui_contract"
+require "../support/tui_probes"
 require "../support/fake_context"
 
 include Gori::Tui
@@ -362,6 +363,23 @@ describe HintRow do
     Chrome.render_status(Screen.new(backend), rect, focus: "TABS", hints: row,
       companion: Mascot::Frame.new, activity: {"‖ Background activity", Theme.muted})
     backend.row(rect.y).should contain(":Open")
+  end
+
+  it "fits both action lengths and maps clicks to the visible pair, even for a single letter" do
+    {false, true}.each do |ascii|
+      row = HintRow.new(ascii: ascii)
+      row.add("z", "Back to live", compact_action: "Live", click: :live)
+      row.add("Esc", "Tabs", :exit, click: :tabs)
+      {16 => "z:Live  Esc:Tabs", 24 => "z:Back to live  Esc:Tabs"}.each do |width, expected|
+        draw_hints(row, width).row(0).strip.should eq(expected)
+        fitted = row.fit(width)
+        start = expected.index!("Esc")
+        row.click_at(start - 3, fitted).should eq(:live)
+        row.click_at(start - 1, fitted).should be_nil
+        row.click_at(start, fitted).should eq(:tabs)
+        row.click_at(width, fitted).should be_nil
+      end
+    end
   end
 
   it "keeps typed sequences and click targets atomic for wide keys and ASCII" do

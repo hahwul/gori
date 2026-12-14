@@ -362,6 +362,7 @@ module Gori::Tui
         return
       end
       needle = @search_query.downcase
+      wanted = Shortcut.search_chord(needle)
       out = [] of Int32
       header = nil.as(Int32?)
       @rows.each_with_index do |row, i|
@@ -371,7 +372,8 @@ module Gori::Tui
         end
         scope = SCOPE_LABEL[row.scope]? || row.scope.to_s.upcase
         chord = chord_label(row.verb_id)
-        next unless "#{scope} #{row.title} #{chord} #{effective_chord(row.verb_id).try(&.label)}".downcase.includes?(needle)
+        binding = effective_chord(row.verb_id)
+        next unless (wanted && binding == wanted) || "#{scope} #{row.title} #{chord} #{binding.try(&.label)}".downcase.includes?(needle)
         if h = header
           out << h
           header = nil

@@ -180,24 +180,49 @@ describe Gori::Tui::HelpView do
       end
     end
 
-    # The `y` + `^Y` Copy pairs are rebindable since #932 — the READ letter moves, `^Y` is
-    # pinned — and the Repeater's row followed while the Fuzzer, JWT and Cookie rows stayed
-    # literal, so one rebind moved one row out of four.
-    it "move the READ letter of every Copy pair and keep the pinned ^Y" do
+    it "moves the READ letter of every Copy pair and keeps the pinned ^Y" do
       registry = Gori::Verbs.registry
+      ids = %w[repeater.copy fuzzer.copy jwt.copy cookie.copy]
       prev = Gori::Settings.keymap_overrides
       begin
-        Gori::Settings.keymap_overrides = {
-          "fuzzer.copy" => ["shift-y"], "jwt.copy" => ["shift-y"], "cookie.copy" => ["shift-y"],
-        }
+        Gori::Settings.keymap_overrides = ids.to_h { |id| {id, ["shift-y"]} }
         rows = HelpView.shortcut_rows(registry)
         copy_rows = rows.select(&.b.starts_with?("copy selection/pane"))
-        copy_rows.size.should eq(3)
+        copy_rows.size.should eq(ids.size)
         copy_rows.map(&.a).uniq!.should eq(["⇧Y · ^Y"])
+        copy_rows.each(&.b.should(contain("⇧Y in READ")))
+        Gori::Settings.keymap_overrides = ids.to_h { |id| {id, [] of String} }
+        pinned = HelpView.shortcut_rows(registry).select(&.b.starts_with?("copy selection/pane"))
+        pinned.size.should eq(ids.size)
+        pinned.each do |row|
+          row.key_label.should eq("Ctrl+Y")
+          row.b.should_not contain("`y`")
+          row.b.should contain("READ")
+        end
       ensure
         Gori::Settings.keymap_overrides = prev
       end
       HelpView.shortcut_rows(registry).select(&.b.starts_with?("copy selection/pane")).map(&.a).uniq!.should eq(["y · ^Y"])
+    end
+
+    it "does not advertise a displaced copy chord, even when both defaults are taken" do
+      registry = Gori::Verbs.registry
+      prev = Gori::Settings.keymap_overrides
+      begin
+        {false, true}.each do |both|
+          overrides = {"jwt.cycle-alg" => ["ctrl-y"]}
+          overrides["jwt.toggle-mode"] = ["y"] if both
+          Gori::Settings.keymap_overrides = overrides
+          pin = Gori::Verb::Chord.new("y", ctrl: true)
+          Gori::Hotkeys.build_keymap(registry).lookup_in(pin, Gori::Verb::Scope::Jwt).should eq("jwt.cycle-alg")
+          rows = HelpView.shortcut_rows(registry)
+          row = HelpView.search_rows(rows, "copy selection/pane", shortcuts: true, preferred: "JWT")[1]
+          row.shortcut.should eq(Shortcut.guide(registry, "jwt.copy"))
+          row.b.should_not contain("^Y")
+        end
+      ensure
+        Gori::Settings.keymap_overrides = prev
+      end
     end
   end
 
@@ -313,6 +338,66 @@ describe Gori::Tui::HelpView do
   end
 
   describe "the explicit / search" do
+    it "puts each tab's single key ahead of incidental letters, including the slash key" do
+      rows = HelpView.shortcut_rows(Gori::Verbs.registry)
+      Chrome::TABS.each do |tab, label|
+        next if tab == :help
+        title = label.upcase
+        start = HelpPopupOverlay.landing_scroll(rows, tab)
+        rows[(start + 1)..].each do |row|
+          break if row.kind == :head
+          next unless row.key_label.try(&.matches?(/\A[a-z\/]\z/))
+          hits = HelpView.search_rows(rows, row.a, shortcuts: true, preferred: title)
+          hits.first.a.should eq(title)
+          hits[1].should eq(row), "#{title} #{row.a}"
+        end
+      end
+    end
+
+    it "finds the same Help shortcuts by printed, stored and compact modifier names" do
+      rows = HelpView.shortcut_rows(Gori::Verbs.registry)
+      {"Shift+B" => {"shift-b", "⇧B"}, "Ctrl+R" => {"ctrl-r", "^R"},
+       "Ctrl+Y" => {"ctrl-y", "^y"}}.each do |label, aliases|
+        expected = HelpView.search_rows(rows, label, shortcuts: true)
+        expected.size.should be > 1
+        aliases.each do |name|
+          HelpView.search_rows(rows, name, shortcuts: true).should eq(expected), name
+        end
+      end
+      HelpView.search_rows(rows, "Shift+B", shortcuts: true)[1].b.should contain("back to live")
+      %w[REPEATER FUZZER JWT COOKIE].each do |tab|
+        hits = HelpView.search_rows(rows, "ctrl-y", shortcuts: true, preferred: tab)
+        hits.first.a.should eq(tab)
+        hits[1].b.should contain("copy selection/pane")
+      end
+    end
+
+    it "ranks compact arrow pairs as keys and keeps their shared Shift modifier" do
+      rows = HelpView.shortcut_rows(Gori::Verbs.registry)
+      {"↑", "down", "↓"}.each do |query|
+        hits = HelpView.search_rows(rows, query, shortcuts: true, preferred: "HISTORY")
+        hits.first.a.should eq("HISTORY")
+        hits[1].a.should eq("↑/↓ · ↵")
+      end
+      {"Shift+Right", "⇧←"}.each do |query|
+        hits = HelpView.search_rows(rows, query, shortcuts: true, preferred: "REPEATER")
+        hits.first.a.should eq("REPEATER")
+        hits[1].a.should eq("⇧←/→")
+      end
+      HelpView.search_rows(rows, "right", shortcuts: true, preferred: "REPEATER")[1].a.should eq("←/→")
+    end
+
+    it "keeps both Repeater Ctrl+X actions in sheet order and preserves Query text search" do
+      rows = HelpView.shortcut_rows(Gori::Verbs.registry)
+      hits = HelpView.search_rows(rows, "ctrl-x", shortcuts: true, preferred: "REPEATER")
+      hits.first.a.should eq("REPEATER")
+      hits[1].b.should contain("hex-edit")
+      hits[2].b.should contain("response")
+      query = [HelpView::Row.new(:head, "FIELDS", ""), HelpView::Row.new(:item, "ctrl-x", "text")]
+      HelpView.search_rows(query, "Ctrl+X").should be_empty
+      HelpView.search_rows(query, "ctrl-x").should eq(query)
+    end
+
     it "removes an entire grapheme when backspacing in the search" do
       view = HelpView.new
       view.handle_search_key(help_view_key('/'), :shortcuts)

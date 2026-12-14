@@ -201,6 +201,18 @@ describe Gori::Tui::HelpPopupOverlay do
   end
 
   describe "the explicit / search" do
+    it "shows the current binding first, then the same key elsewhere before incidental letters" do
+      ov = shortcuts(:history)
+      h = OverlayHarness.new(ov)
+      begin_search(h)
+      h.type("d")
+      ov.rows.first.a.should eq("HISTORY")
+      items = ov.rows.select { |r| r.kind == :item }
+      items.first.b.should contain("delete selected")
+      items[1].a.should eq("d")
+      items.any? { |r| r.a != "d" && r.b.includes?("d") }.should be_true
+    end
+
     it "puts the current tab first without hiding other tabs, then honors a named section" do
       ov = shortcuts(:issues)
       h = OverlayHarness.new(ov)
