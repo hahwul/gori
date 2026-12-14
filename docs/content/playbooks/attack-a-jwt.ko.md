@@ -13,7 +13,7 @@ group = "워크벤치"
 
 ## 1. JWT 탭으로 토큰 보내기 {#1-send-a-token-to-the-jwt-tab}
 
-**JWT** 탭은 기본적으로 바 밖에 있습니다. **`0`**을 누르고 "jwt"를 입력하거나 `Ctrl-P` → **Go to JWT**를 쓰세요. 토큰을 자주 다룬다면 Preferences에서 아홉 슬롯 중 하나를 내주면 됩니다. 토큰을 찾으려면 캡처한 플로우를 **History**에서 열고, 요청 상세에서 `Bearer ` 뒤의 토큰 텍스트를 선택한 뒤 `Space` `S`(**Send selection to…**) → `j` **JWT**를 누르세요. 그러면 새 JWT 서브탭이 시드되고, Decode 렌즈에서 토큰이 **header**, **payload**, **signature**로 라이브 디코드됩니다.
+**JWT** 탭은 기본적으로 바 밖에 있습니다. <strong>`0`</strong>을 누르고 "jwt"를 입력하거나 `Ctrl-P` → **Go to JWT**를 쓰세요. 토큰을 자주 다룬다면 Preferences에서 아홉 슬롯 중 하나를 내주면 됩니다. 토큰을 찾으려면 캡처한 플로우를 **History**에서 열고, 요청 상세에서 `Bearer ` 뒤의 토큰 텍스트를 선택한 뒤 `Space` `S`(**Send selection to…**) → `j` **JWT**를 누르세요. 그러면 새 JWT 서브탭이 시드되고, Decode 렌즈에서 토큰이 **header**, **payload**, **signature**로 라이브 디코드됩니다.
 
 디코드는 토큰이 *주장하는* 바를 보여 줄 뿐 서명을 검사하지는 않으므로, 깔끔하게 디코드된다고 해서 서버가 신뢰하는 토큰이라는 뜻은 아닙니다. 이 플레이북의 나머지 단계에서 서버가 서명을 검증하는지 확인합니다.
 

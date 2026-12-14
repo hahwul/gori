@@ -4,10 +4,6 @@ description = "In-depth gori guides for HTTP interception, Repeater, fuzzing, sc
 weight = 20
 +++
 
-## Choose a path {#topics}
-
-New to gori? Run the [Quick Start](/getting-started/quick-start/) first. When you want a task-led walkthrough that crosses several tools, open the [field guide](/playbooks/). The guides here cover one part of the workbench in depth.
-
 ## The Interface at a Glance
 
 gori is organized into tabs. Move between them with `[` / `]` or jump with number keys. Two keys reach every action: `Space` opens the **space menu** (what you do most in the focused pane, one letter each), and `Ctrl-P` opens the **command palette** (any action, by typing its name). [Space Menu & Palette](/guide/space-menu-and-palette/) teaches both. Day-1 chords are in the [Quick Start](/getting-started/quick-start/).

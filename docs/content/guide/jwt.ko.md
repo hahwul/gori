@@ -15,7 +15,7 @@ shot = "jwt"
   <figcaption><strong>JWT</strong> 탭은 토큰을 실시간으로 디코드하고(header, payload, signature), 바로 보낼 수 있는 공격 페이로드(alg:none, weak-secret, header injection)를 나열합니다.</figcaption>
 </figure>
 
-어디서든(**History** 상세 패널, **Notes** 등) 토큰을 선택하고 `Space` `S`(**Send selection to…**) → `j` **JWT**를 누르면 그 토큰으로 새 워크벤치 서브탭이 열립니다. 세션은 휘발성이라 디스크에는 아무것도 기록되지 않습니다. 이 탭은 기본적으로 바 밖에 있습니다. **`0`**을 누르고 "jwt"를 입력하거나, 커맨드 팔레트(`Ctrl-P` → **Go to JWT**)를 쓰거나, Preferences에서 슬롯을 내주세요.
+어디서든(**History** 상세 패널, **Notes** 등) 토큰을 선택하고 `Space` `S`(**Send selection to…**) → `j` **JWT**를 누르면 그 토큰으로 새 워크벤치 서브탭이 열립니다. 세션은 휘발성이라 디스크에는 아무것도 기록되지 않습니다. 이 탭은 기본적으로 바 밖에 있습니다. <strong>`0`</strong>을 누르고 "jwt"를 입력하거나, 커맨드 팔레트(`Ctrl-P` → **Go to JWT**)를 쓰거나, Preferences에서 슬롯을 내주세요.
 
 ## 두 개의 렌즈 {#two-lenses}
 

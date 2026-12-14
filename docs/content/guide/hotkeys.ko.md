@@ -8,7 +8,7 @@ group = "커스터마이즈"
 shot = "command-palette"
 +++
 
-gori의 단축키는 **Hotkeys** 편집기에서 재지정합니다. Preferences(`Ctrl-,` → **Editor & Keys** → **Hotkeys**에서 `↵`)로 들어가거나, 커맨드 팔레트(`Ctrl-P`)의 **`settings:hotkeys`**로 바로 갈 수 있습니다. 에디터는 재지정 가능한 모든 동작을 발생 위치별(GLOBAL, HISTORY, REPEATER, FUZZER, INTERCEPT, …)로 묶어 나열합니다. 행을 고르고 새 키를 누르세요.
+gori의 단축키는 **Hotkeys** 편집기에서 재지정합니다. Preferences(`Ctrl-,` → **Editor & Keys** → **Hotkeys**에서 `↵`)로 들어가거나, 커맨드 팔레트(`Ctrl-P`)의 <strong>`settings:hotkeys`</strong>로 바로 갈 수 있습니다. 에디터는 재지정 가능한 모든 동작을 발생 위치별(GLOBAL, HISTORY, REPEATER, FUZZER, INTERCEPT, …)로 묶어 나열합니다. 행을 고르고 새 키를 누르세요.
 
 ```text
 Ctrl-,  → Editor & Keys → Hotkeys
@@ -93,10 +93,10 @@ Intercept 큐에서 `?`를 누르면 도움말 맨 위에 Condition이 나옵니
 - **복사할 것이 있는 목록은 모두 `y`를 바인딩합니다.** 바이트나 행, 기록 한 줄을 보여주면서 `y`에 반응하지 않는 패널은 구멍입니다. Intercept 큐, Evidence 보관함, 프로젝트 ACTIVITY 피드, OAST 콜백 상세 모두 이 글자에 응답합니다. 한 곳에 복사가 둘 있고 서로 반대 방향을 가리킬 때(OAST 목록은 gori가 *보낸* 페이로드를, 상세는 *돌아온* 것을 복사합니다) 둘 중 하나만 코드를 가질 수 있고(키맵에는 포커스 차원이 없습니다), 나머지는 space 메뉴 글자를 유지합니다.
 - **`/`는 지금 보고 있는 목록을 거릅니다.** 스크롤이 필요한 목록은 모두 이 키에 응답하며, 세 규칙 목록(Colormarker, Match & Replace, 세 섹션에 걸친 내장 규칙 약 40개가 있는 Probe **RULES** 서브탭)도 포함됩니다. 이 바는 **렌즈**입니다. 행을 숨길 뿐 비활성화하지 않으며, `Esc`로 지웁니다. 순서에 따라 이기는 규칙이 정해지는 두 목록에서는 질의가 걸린 동안 이동이 거절됩니다. 걸러진 목록은 규칙 엔진이 들고 있는 순서를 보여주지 않기 때문입니다.
 - **`f`는 계층이 둘이고 예외가 하나입니다.** 증거 맥락(Issue의 RELATED 카드, 증거 뷰어)에서는 **freeze**이고, 서브탭 스트립에서는 **find**입니다. 계층이 다르므로 충돌할 수 없습니다. History의 follow와 Comparer의 변경 없는 줄 접기는 세션에 드물게 뒤집는 토글이므로 `Space` 메뉴 항목(L3)입니다. 예외는 **Intercept 큐**입니다. 거기서 `f`는 잡아둔 요청을 전달하고 `⇧F`는 전부 전달합니다. 그 탭 고유의 루프 키이고 `f`/`⇧F` 짝이 일관되므로 그대로 둡니다. History → Repeater의 `Ctrl-R`과 같습니다.
-- **`x`는 줄을 선택하고, `t`는 행의 플래그를 뒤집습니다.** `x`는 열다섯 개 스코프에서 "이 줄 선택"입니다. 네 규칙 목록(Colormarker·Match & Replace·Probe **RULES** 목록·OAST providers)은 `t`로 규칙을 켜고 끕니다. `t`는 History·Issues·Sitemap·Intercept 큐에서 **표시(mark)**를 뜻하고, 규칙 목록에는 표시가 없으므로 충돌하지 않습니다. Rewriter의 토글도 평범한 재지정 가능 코드입니다.
+- **`x`는 줄을 선택하고, `t`는 행의 플래그를 뒤집습니다.** `x`는 열다섯 개 스코프에서 "이 줄 선택"입니다. 네 규칙 목록(Colormarker·Match & Replace·Probe **RULES** 목록·OAST providers)은 `t`로 규칙을 켜고 끕니다. `t`는 History·Issues·Sitemap·Intercept 큐에서 <strong>표시(mark)</strong>를 뜻하고, 규칙 목록에는 표시가 없으므로 충돌하지 않습니다. Rewriter의 토글도 평범한 재지정 가능 코드입니다.
 - **`s`는 출처로 가거나, scope 렌즈를 뒤집습니다.** 의미는 이 둘뿐입니다. `s`는 행이 속한 탭을 엽니다(Evidence 보관함, Issue의 RELATED 카드, Probe 목록과 상세). 그 밖의 모든 곳에서는 전역 scope 렌즈입니다. Comparer와 Diff의 A ⇄ B 교체는 `w`이고, Colormarker와 Match & Replace 규칙 목록의 global ⇄ project는 `Space` 메뉴 항목이라 렌즈를 가리지 않습니다. 가리는 곳이 한 군데 남아 있습니다. 프로젝트 **ACTIVITY** 피드의 `s`는 source 칩을 순환합니다. 그 패널의 `/` 바는 자유 텍스트 질의라 `source:` / `level:` / `actor:`를 파싱하지 않으므로, 세 칩을 그 안으로 합칠 수 없기 때문입니다.
 - space 메뉴는 INS에서 동작하지 않습니다. 텍스트 에디터가 키를 먼저 받으므로 그곳에서 `Space`는 그냥 문자입니다. 타이핑 중에도 쓸 수 있어야 하는 동작에는 니모닉만이 아니라 Ctrl 코드가 필요합니다. 그래서 `Ctrl-Y`를 Copy에 넘겨준 Repeater/Fuzzer의 디코더 체인 편집기는 `Ctrl-Q`에 있습니다.
-- **History → Repeater**와 **Repeater 전송**은 **`Ctrl-R`**로 유지됩니다(손에 익은 키 그대로). History→Repeater를 맨 글자 `r`로 옮기지 마세요.
+- **History → Repeater**와 **Repeater 전송**은 <strong>`Ctrl-R`</strong>로 유지됩니다(손에 익은 키 그대로). History→Repeater를 맨 글자 `r`로 옮기지 마세요.
 - **`r`은 Repeater로 보내고, `Ctrl-R`은 실행합니다.** 맨 `r`은 보낼 플로우가 있는 다섯 스코프에서 "이 행을 Repeater로 보내기"이고, 그 밖에서는 아무 동작도 하지 않습니다. Diff의 Run은 `Ctrl-R`로 옮겼고(아홉 스코프에서 이미 Run을 맡고 있습니다), OAST의 Resume listener는 `Shift-R`로, 프로젝트 ACTIVITY 피드의 Refresh는 팔레트 전용(`Ctrl-P` → **Refresh feed**)이 되었습니다. 피드는 진입할 때, 피어가 쓸 때, 폴링할 때 이미 다시 읽기 때문입니다. 서브탭 스트립은 `r`이 아니라 메뉴의 Rename 글자인 `e`로 이름을 바꿉니다.
 - Match & Replace와 알림은 키 없이(팔레트 / 배지) 제공됩니다. Global 키 조합을 원하면 재지정하세요.
 
@@ -220,7 +220,7 @@ report-all-keys, xterm의 `modifyOtherKeys`)를 gori가 버립니다. 그래서 
 **Send selection to…** 카드(`S`)는 메뉴 단계가 아니라 피커입니다. JWT에 `j`, Cookie에 `k`를
 쓰고 화살표로 움직입니다.
 
-이 규칙에 따라 **Link…**와 **Manage links**는 모든 탭에서 `L`(원래 `k`나 `l`),
+이 규칙에 따라 <strong>Link…</strong>와 **Manage links**는 모든 탭에서 `L`(원래 `k`나 `l`),
 **Add host to scope**는 `H`(원래 `h`), Activity 피드의 **Filter by level**은 메뉴에서 `v`입니다(맨
 키는 여전히 `l`). Discover 탭의 다음/이전 실행과 Fuzzer의 **Add List payload set**은
 [팔레트](#palette-only)에만 있습니다.
@@ -276,7 +276,7 @@ Cookie, Comparer, Notes입니다.
 메뉴에 들어갑니다. 본문 패널, 스트립, 탭 바입니다. `⇧1`-`⇧9`는 어디로든 데려다주므로,
 `Space`가 보여주는 것은 커서가 놓인 행과 상관없이 같습니다.
 
-본문 패널에서 이 버킷은 한 행, `T` **Sub-tabs…**입니다. 누르면 아래 글자 그대로 버킷이
+본문 패널에서 이 버킷은 한 행, `T` <strong>Sub-tabs…</strong>입니다. 누르면 아래 글자 그대로 버킷이
 든 카드가 열립니다. 요청 편집기에서 `Space` `T` `w`가
 서브탭을 닫습니다. 스트립이나 탭 바에 포커스가 있을 때는 스트립 자체가 맥락이므로 버킷이 첫
 단계에 펼쳐져 그려지고 Sub-tabs… 행은 없습니다. 어느 쪽이든 글자는 같습니다. 스트립에서 `n`은
@@ -385,8 +385,8 @@ History에서 이 동작들은 예전에 `c` `z` `m` `q` `u` `d` `⇧B`였습니
 
 ### Display…와 Protocol… {#display-protocol}
 
-토글은 카드 두 장에 들어 있습니다. **`Z` Display…**는 패널이 내용을 그리는 방식을 바꾸는
-토글이고, **`P` Protocol…**은 Repeater나 Fuzzer 요청이 보내는 내용을 바꾸는 토글입니다. 요청
+토글은 카드 두 장에 들어 있습니다. <strong>`Z` Display…</strong>는 패널이 내용을 그리는 방식을 바꾸는
+토글이고, <strong>`P` Protocol…</strong>은 Repeater나 Fuzzer 요청이 보내는 내용을 바꾸는 토글입니다. 요청
 자체를 고쳐 쓰는 동작(pretty-print request, `Ctrl-U` 등)은 토글이 아니므로 두 카드 어디에도
 들어가지 않습니다.
 
@@ -429,7 +429,7 @@ History 상세에는 **Copy flow** 행이 없습니다. REQUEST 패널에서 `Sp
 
 gori의 텍스트 패널은 **모달**입니다. `Esc`와 `i`로 READ와 INSERT를 오가고, READ에서는 맨 글자가 명령입니다. 기본으로 제공되는 문법은 helix 형태로, 먼저 선택하고 그다음 동작합니다. `x`로 줄을 선택한 뒤 `y`로 복사하거나 `d`로 지우고, `p`로 붙여넣습니다. vim에서는 같은 편집을 `yy`, `dd`, `p`, 또는 `V` 다음 `y` / `d`로 씁니다.
 
-**Preferences → Editor & Keys → Keys → Editor keyset**(`Ctrl-,`) 또는 팔레트의 **`settings:keys`**에서 전환합니다. 팔레트(`Ctrl-P`)에 `vim`, `helix`, `keyset`을 입력해도 이 항목이 나옵니다. 첫 실행 마법사(`gori wizard`)는 키셋을 묻지 않습니다. Review 스텝에서 현재 키셋과 이곳을 알려 줍니다. Editor keyset 아래의 **Keyset playground** 행은 시험 중인 키셋으로 동작하는 세 줄짜리 연습 패드를 열고, 그 키셋의 READ 모드 키를 모두 그 아래에 보여 줍니다. 고르기 전에 `x` `d`와 `dd`를 직접 눌러 볼 수 있습니다. `↑`/`↓`로 키셋을 바꾸고, `⇥`, `↵`, 아무 글자를 누르면 패드로 들어갑니다. playground는 키셋을 바꾸지 않습니다. 키셋은 바로 위의 Editor keyset 행에서 고르세요. 패드에서 복사한 내용은 gori의 붙여넣기 레지스터에만 남고 클립보드에는 들어가지 않으며, playground는 닫힐 때 레지스터를 원래대로 되돌립니다.
+**Preferences → Editor & Keys → Keys → Editor keyset**(`Ctrl-,`) 또는 팔레트의 <strong>`settings:keys`</strong>에서 전환합니다. 팔레트(`Ctrl-P`)에 `vim`, `helix`, `keyset`을 입력해도 이 항목이 나옵니다. 첫 실행 마법사(`gori wizard`)는 키셋을 묻지 않습니다. Review 스텝에서 현재 키셋과 이곳을 알려 줍니다. Editor keyset 아래의 **Keyset playground** 행은 시험 중인 키셋으로 동작하는 세 줄짜리 연습 패드를 열고, 그 키셋의 READ 모드 키를 모두 그 아래에 보여 줍니다. 고르기 전에 `x` `d`와 `dd`를 직접 눌러 볼 수 있습니다. `↑`/`↓`로 키셋을 바꾸고, `⇥`, `↵`, 아무 글자를 누르면 패드로 들어갑니다. playground는 키셋을 바꾸지 않습니다. 키셋은 바로 위의 Editor keyset 행에서 고르세요. 패드에서 복사한 내용은 gori의 붙여넣기 레지스터에만 남고 클립보드에는 들어가지 않으며, playground는 닫힐 때 레지스터를 원래대로 되돌립니다.
 
 | 키셋 | 줄 선택 | 줄 삭제 | 줄 복사 | 붙여넣기 | 실행 취소 | 찾기 | 뒤에 삽입 | 맨 위 / 맨 아래 |
 |------|---------|---------|---------|----------|-----------|------|-----------|-----------------|
@@ -524,7 +524,7 @@ gori의 텍스트 패널은 **모달**입니다. `Esc`와 `i`로 READ와 INSERT�
 - **`Ctrl-1`…`Ctrl-9`는 상당수 터미널에서 전달 불가**입니다. 대응하는 제어 문자가 없어서 서브탭 점프가 도착하지 않습니다. 없어도 됩니다. 서브탭 점프의 기본 키는 `⇧1`-`⇧9`이고([숫자 키 패밀리](#digits)), 서브탭 스트립에서는 어느 칩에 있든 `f`로 열려 있는 서브탭 전체를 나열·검색할 수 있습니다. 스트립 왼쪽 끝의 `⌕`도 같은 목록을 엽니다. 클릭하거나, 첫 칩에서 `←`를 누르면 됩니다.
 - **멀티플렉서가 키 조합을 먼저 가로챕니다.** tmux의 기본 프리픽스는 `Ctrl-B`인데, gori도 reveal-whitespace로 씁니다.
 
-**Preferences → Editor & Keys → Keys → Command modifier**(`Ctrl-,`), 또는 팔레트의 **`settings:keys`**에서 이 패밀리의 모디파이어를 `Ctrl`과 `Option (⌥)` 중에서 고릅니다. Ctrl을 유지한 채 별칭을 추가합니다. Option을 고르면 `⌥P`와 `^P` 모두 팔레트를 엽니다. 바뀌는 것은 표시뿐입니다. 상태 힌트, Help 탭, 팔레트가 모두 `⌥P`, `⌥N`, `⌥1-9`로 표시됩니다.
+**Preferences → Editor & Keys → Keys → Command modifier**(`Ctrl-,`), 또는 팔레트의 <strong>`settings:keys`</strong>에서 이 패밀리의 모디파이어를 `Ctrl`과 `Option (⌥)` 중에서 고릅니다. Ctrl을 유지한 채 별칭을 추가합니다. Option을 고르면 `⌥P`와 `^P` 모두 팔레트를 엽니다. 바뀌는 것은 표시뿐입니다. 상태 힌트, Help 탭, 팔레트가 모두 `⌥P`, `⌥N`, `⌥1-9`로 표시됩니다.
 
 | 모디파이어 | 동작 |
 |-----------|------|
@@ -569,7 +569,7 @@ Ctrl이 계속 동작하므로 Option을 골라도 팔레트에 못 들어가는
 - Space 메뉴 니모닉 글자는 동작마다 고정입니다(Helix와 비슷). 재지정은 직접 누르는 키 조합만 바꾸고 space 메뉴 글자는 바꾸지 않습니다.
 - **서브탭 스트립**이 어떤 동작에 글자를 바인딩해 두었다면 메뉴도 같은 글자로 그 동작을 씁니다. `t`는 서브탭 마크, `f`는 서브탭 목록·검색, `⇧T`는 스트립 전체 마크, `e`는 이름 변경입니다. Repeater·Fuzzer·Miner·Sequencer에서 `r`은 `Ctrl-R`의 메뉴 대응인 Run/Send이므로, 스트립의 이름 변경(원래 `r`)은 메뉴와 같은 `e`이고 스트립의 `r`은 아무 동작도 하지 않습니다. 전체 표는 [space 메뉴](#space-menu)를 참고하세요.
 - 에디터 동작은 개별로도, [에디터 키셋](#editor-keysets)으로 한 벌씩도 재지정할 수 있습니다. 재지정 에디터는 하드코딩된 가드가 먼저 응답하는 몇 개를 옮기지 않습니다. `Esc`(READ로 복귀), `Ctrl-Z`, `Ctrl-F`, `Ctrl-G`입니다. 이 키들은 Help 시트에 실려 있고, 키셋은 여기에 두 번째 맨 글자 표기를 줄 수 있습니다. `vim-ish`의 `u`와 `/`가 그렇게 동작합니다.
-- 탐색 가능한 컨텍스트에서 **`?`**를 누르면 지금 있는 패널 위에 키 치트시트가 팝업으로 열리고, 그 탭의 섹션부터 보여줍니다. 팝업 안에서 **`?`**를 한 번 더 누르면 전체 **Help** 탭으로 갑니다.
+- 탐색 가능한 컨텍스트에서 <strong>`?`</strong>를 누르면 지금 있는 패널 위에 키 치트시트가 팝업으로 열리고, 그 탭의 섹션부터 보여줍니다. 팝업 안에서 <strong>`?`</strong>를 한 번 더 누르면 전체 **Help** 탭으로 갑니다.
 
 ## 다음 단계 {#next-steps}
 

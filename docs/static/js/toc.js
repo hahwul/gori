@@ -98,24 +98,34 @@
     }
     placeBar();
   }
-  // Reconcile headings only when a section crosses the reading line. Reading
-  // their current positions here also handles jumps over several sections;
-  // cached positions would be stale after a jump in the opposite direction.
-  var observer;
-  function observeHeadings() {
-    if (observer) observer.disconnect();
+  // A jump can skip the reading line entirely. Find the last heading above
+  // it in the current layout, including after images load or tables reflow.
+  var pending = false;
+  function updateSection() {
+    pending = false;
+    var last = heads.length - 1;
+    var root = document.scrollingElement;
+    if (root.scrollTop > 0 && root.scrollTop + root.clientHeight >= root.scrollHeight - 1) {
+      activate(heads[last].id);
+      return;
+    }
     var offset = parseFloat(getComputedStyle(heads[0]).scrollMarginTop) + 4;
-    observer = new IntersectionObserver(function () {
-      var current = heads[0];
-      heads.forEach(function (heading) {
-        if (heading.getBoundingClientRect().top <= offset) current = heading;
-      });
-      activate(current.id);
-    }, { rootMargin: '0px 0px -' + Math.max(0, window.innerHeight - offset) + 'px 0px', threshold: 0 });
-    heads.forEach(function (heading) { observer.observe(heading); });
+    var first = 0;
+    while (first < last) {
+      var mid = Math.ceil((first + last) / 2);
+      if (heads[mid].getBoundingClientRect().top <= offset) first = mid;
+      else last = mid - 1;
+    }
+    activate(heads[first].id);
   }
-  observeHeadings();
-  window.addEventListener('resize', function () { observeHeadings(); placeBar(); });
+  function scheduleUpdate() {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(updateSection);
+  }
+  window.addEventListener('scroll', scheduleUpdate, { passive: true });
+  window.addEventListener('resize', function () { scheduleUpdate(); placeBar(); });
+  if ('ResizeObserver' in window) new ResizeObserver(scheduleUpdate).observe(main);
   disclosure.addEventListener('toggle', placeBar);
   rail.addEventListener('click', function (event) {
     var link = event.target.closest('a[data-target]');
@@ -134,7 +144,5 @@
   }
   document.addEventListener('click', closeOutside);
   document.addEventListener('focusin', closeOutside);
-  var initial = heads[0].id;
-  try { initial = decodeURIComponent(window.location.hash.slice(1)) || initial; } catch (error) {}
-  activate(links[initial] ? initial : heads[0].id);
+  scheduleUpdate();
 })();

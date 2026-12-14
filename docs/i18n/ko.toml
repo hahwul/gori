@@ -112,6 +112,10 @@ install_copy = "복사"
 install_copied = "복사됨"
 
 [docs]
+guide_paths = "읽을 경로 고르기"
+guide_quick_start = "처음이라면 빠른 시작"
+guide_practice = "실습은 플레이북"
+table_scroll = "옆으로 밀어 다른 열 보기"
 navigation = "문서 둘러보기"
 manual = "문서"
 book = "gori 실전 가이드"

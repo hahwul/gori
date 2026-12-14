@@ -34,7 +34,7 @@ gori run project scope add --kind=include --type=host  --pattern=api.example.com
 gori run project scope add --kind=exclude --type=regex --pattern='\.(css|js|png|woff2?)$'
 ```
 
-스코프는 **허용 목록(allowlist)**으로 평가됩니다. include 규칙 중 하나 이상이 매칭하고 exclude 규칙이 하나도 매칭하지 않을 때 플로우가 스코프 안에 듭니다. 이 정의가 다음 두 단계를 좌우합니다.
+스코프는 <strong>허용 목록(allowlist)</strong>으로 평가됩니다. include 규칙 중 하나 이상이 매칭하고 exclude 규칙이 하나도 매칭하지 않을 때 플로우가 스코프 안에 듭니다. 이 정의가 다음 두 단계를 좌우합니다.
 
 **체크포인트.** `gori run project scope`(또는 Scope 서브탭)에 두 규칙이 모두 나열됩니다. TUI에서는 아직 걸러지는 것이 없습니다. 이제 `gori run`은 이 스코프 밖 호스트로 보내는 액티브 전송을 거부합니다.
 

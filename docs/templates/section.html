@@ -7,11 +7,19 @@
 <div class="docs-container docs-index">
   {% include "partials/sidebar.html" %}
   <main id="main" class="docs-main">
+    {% if page.section != "guide" %}
     <nav class="document-path" aria-label="{{ "docs.path" | t }}"><a href="{{ base_url }}{{ lang_prefix }}/">{{ site.title | e }}</a><span aria-hidden="true">/</span><span>{{ page.title | e }}</span></nav>
+    {% endif %}
     <header class="document-heading section-heading">
       <p class="doc-kicker">{% if page.section == "guide" %}{{ "docs.catalog" | t }}{% elif page.section == "reference" %}{{ "docs.reference_kicker" | t }}{% else %}{{ "nav.start" | t }}{% endif %}</p>
       <h1>{{ page.title | e }}<span class="title-cursor" aria-hidden="true">_</span></h1>
       <p class="section-description">{{ page.description | e }}</p>
+      {% if page.section == "guide" %}
+      <nav class="guide-paths" id="topics" aria-label="{{ "docs.guide_paths" | t }}">
+        <a href="{{ base_url }}{{ lang_prefix }}/getting-started/quick-start/">{{ "docs.guide_quick_start" | t }} <span aria-hidden="true">→</span></a>
+        <a href="{{ base_url }}{{ lang_prefix }}/playbooks/">{{ "docs.guide_practice" | t }} <span aria-hidden="true">→</span></a>
+      </nav>
+      {% endif %}
     </header>
     <div class="toc-placeholder" aria-hidden="true"></div>
     {% include "partials/catalog.html" %}
