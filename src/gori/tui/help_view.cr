@@ -31,12 +31,11 @@ module Gori::Tui
     # {section title, items} — the source of the rendered rows.
     SECTIONS = [
       {"GLOBAL", [
-        # How the rest of this page is written. Nothing else in the app says what the caret
-        # stands for, and it is on every footer. `key`, not a letter: every other row in this
-        # column is a live key, and `⇧X` is the wipe chord. `retag` leaves `^key` alone.
-        Item.new("^key · ⇧key · ⌥key", "Ctrl+key · Shift+key · Alt/Option+key · ↵ Enter · ↹ Tab"),
-        Item.new("^P", "command palette (or click ⌘)", "app.palette"),
-        Item.new("space", "focus-area action menu"),
+        Item.new("^key · ⇧key · ⌥key", "Ctrl+key · Shift+key · Alt/Option+key"),
+        Item.new("Space", "show actions for this pane"),
+        Item.new("^P", "command palette · find an action by name (or click ⌘)", "app.palette"),
+        Item.new("?", "show shortcuts for the current tab · ? again opens Help", "help.hotkeys"),
+        Item.new("/", "in Help, search by tab name, key or action"),
         # The family's bare key (`Verb::Family#chord`, #1295): no `space` needed on a tab that sends flows.
         # Read from History's opener, so a user who put a Global verb on `>` (which then wins it,
         # `Keymap.global_claims`) is shown `space → >` instead of a bare key that is not this.
@@ -51,28 +50,12 @@ module Gori::Tui
         Item.new("i", "toggle intercept", "intercept.toggle"),
         Item.new("s", "toggle scope lens (or click scope:on(N))", "scope.toggle-lens"),
         Item.new("{capture.toggle} · {intercept.toggle} · {scope.toggle-lens}", "a tab binding the letter answers it in its body"),
-        # The header's standing chips, named once (#1842): nothing else says what they stand
-        # for. `Chrome.top_bar_chips` draws scope and probe always and notify while something
-        # is unread; `listen_chip` owns the three states of the dot.
-        Item.new("header", "scope: the lens · probe: scan mode · notify:N unread, when any"),
-        Item.new("● address", "green capturing · yellow OFF · red (N) failed writes · click toggles"),
-        # Every filter bar leads an applied filter with `: ` in place of its idle prompt, and
-        # nothing said what the colon was. History's key stands for the family: each bar has
-        # its own filter verb, and they share a default.
-        Item.new(": query", "on a filter bar or a border: the filter in force · {history.query} edits it"),
-        Item.new("/ filter", "on a border or the line under sub-tabs: the key that opens that list's filter"),
         Item.new("^P →", "Match & Replace — open the Rewriter tab", "rules.edit"),
         Item.new("^P →", "Notifications — the notification center (or click the notify badge)", "app.notifications"),
         Item.new("^, / ⚙", "preferences — every setting (also ^P → Settings)", "settings.open"),
         Item.new("^B", "reveal whitespace (·→␍␊)", "view.reveal-ws"),
         Item.new("^D / ^C ×2", "quit gori"),
         Item.new("q", "back to projects (on the tab bar)"),
-        # `?` is the popup, not this tab: looking a key up must not cost the pane you were in,
-        # and the popup opens on the section for the tab you asked from. `?` again inside it
-        # is the way here. Like the two `^P →` rows above, the rows below have no chord, so
-        # each spells `^P → <palette title>` across both columns (the titles do not fit
-        # KEY_W), and `binding_label` follows a chord if one is ever bound.
-        Item.new("?", "this page as a popup, opening on the tab you are in — ? again inside it opens this Help tab", "help.hotkeys"),
         Item.new("^P →", "Go to Help — this tab, with its Query and About pages", "tab.help"),
         Item.new("^P →", "Query language reference — the Query page as a popup (also `?` on an empty filter bar)", "help.query"),
         Item.new("^P →", "Guided tour — a mock UI, then back here (also `gori tutorial`)", "help.tour"),
@@ -106,7 +89,20 @@ module Gori::Tui
         Item.new("space ▸ Sub-tabs…", "the strip's actions from ANY pane, one level down — the strip's own letters, the same on every tab"),
         Item.new("^1-9", "sub-tab N — the ⇧1-9 alias for terminals that deliver Ctrl+digit"),
         Item.new("Settings: Tabs", "one list — ⇧K/⇧J move a row, and the rows above the seam are the bar"),
+        Item.new("{issue.next-item} · {issue.prev-item}", "next · previous item in Issues, Probe or History detail"),
         Item.new("esc", "pop back to the tab bar"),
+      ]},
+      {"SCREEN LABELS", [
+        # The header's standing chips, named once (#1842): nothing else says what they stand
+        # for. `Chrome.top_bar_chips` draws scope and probe always and notify while something
+        # is unread; `listen_chip` owns the three states of the dot.
+        Item.new("header", "scope: the lens · probe: scan mode · notify:N unread, when any"),
+        Item.new("● address", "green capturing · yellow OFF · red (N) failed writes · click toggles"),
+        # Every filter bar leads an applied filter with `: ` in place of its idle prompt, and
+        # nothing said what the colon was. History's key stands for the family: each bar has
+        # its own filter verb, and they share a default.
+        Item.new(": query", "on a filter bar or a border: the filter in force · {history.query} edits it"),
+        Item.new("/ filter", "on a border or the line under sub-tabs: the key that opens that list's filter"),
       ]},
       {"MOUSE", [
         Item.new("click tab", "switch to it"),
@@ -118,13 +114,13 @@ module Gori::Tui
       ]},
       {"HISTORY", [
         Item.new("↑/↓ · ↵", "move · open the flow"),
-        Item.new("^R", "send the flow to Repeater", "history.repeater"),
-        Item.new("⇧I", "send the flow to the Fuzzer", "history.fuzz"),
-        Item.new("⇧F", "create an issue", "issue.create"),
+        Item.new("⇧B", "back to live — jump to the newest flow and follow it", "history.back-to-live"),
         # `+N` is `HistoryView#unseen_count`: rows newer than the newest one on screen while
         # following, so the flows that arrived since follow went off.
         Item.new("{space:history.toggle-follow}", "follow newest · ⌁follow +N: N new while off · click the chip to toggle", "history.toggle-follow"),
-        Item.new("⇧B", "back to live — jump to the newest flow and follow it", "history.back-to-live"),
+        Item.new("^R", "send the flow to Repeater", "history.repeater"),
+        Item.new("⇧I", "send the flow to the Fuzzer", "history.fuzz"),
+        Item.new("⇧F", "create an issue", "issue.create"),
         Item.new("/", "filter (query language — see the Query page)", "history.query"),
         Item.new("v", "view… — a saved filter under the bar; the {history.view}:name chip names it", "history.view"),
         Item.new("y", "copy flow", "history.copy"),
@@ -305,71 +301,68 @@ module Gori::Tui
         Item.new("^E", "open the field in $EDITOR"),
         Item.new("^B", "reveal whitespace"),
       ]},
-      {"OTHER TABS", [
-        Item.new("Sitemap", "↑/↓ · {sitemap.query} filter · ↵ open/fold · {sitemap.mark-toggle} mark · {sitemap.mark-all} all · {sitemap.toggle-grouping} fold · {scope.toggle-lens} scope · {space:sitemap.tag} tag · {space:sitemap.js-scan} js"),
+      {"TARGET", [
+        Item.new("Sitemap", "↑/↓ · {sitemap.query} filter · ↵ open/fold"),
+        Item.new("{sitemap.mark-toggle} · {sitemap.mark-all}", "mark a row · mark all"),
+        Item.new("{sitemap.toggle-grouping} · {scope.toggle-lens}", "fold groups · toggle scope"),
+        Item.new("{space:sitemap.tag}", "tag"),
+        Item.new("{space:sitemap.js-scan}", "JS scan"),
         # A Discover run's suppression counters (`Discover::RunStats`), under the tab they
         # are drawn on: abbreviations with no other legend.
         Item.new("fp-cut · dedup", "Discover: soft-404 look-alikes dropped · URLs already seen"),
         Item.new("tmpl · clust", "Discover: skipped as one URL shape · as one repeated page"),
         Item.new("drift", "Discover: probes dropped once a directory's baseline went stale"),
         Item.new("Params: R", "↩ there: the value came back in a response (reflected) — try injection"),
-        # `⇧X clear` sits in the LIST half, where the chord fires — and it is on this row at all
-        # for the reason the Probe and Authorize rows carry theirs: a wipe has to be named where
-        # it can be read before it is pressed. Marks make that sharper here than anywhere else,
-        # since `d` acts on the marked set and this one does not.
-        Item.new("Issues", "list: {issues.mark-toggle} mark · {issues.mark-all} all · ⇧arrows range · {issues.clear} clear · notes: {editor.insert}/{editor.insert-enter} edit · {issue.select-line} line · {issue.copy} copy · space cmds"),
-        # The retest (#1036) is menu-reachable but its chord is shifted, so this row is where
-        # an operator learns it — the same argument the wipes above make for being named where
-        # they can be read before they are pressed. Its card is also the one place that SENDS
-        # from the Issues tab.
-        Item.new("{issue.retest}", "in an Issue: open its RETEST card — ordered Repeater steps, their assertions, and the last run"),
-        # RELATED's keys, named here because none of them is in the space menu's first screen
-        # and because ↵ changed meaning: it SHOWS the selected row's exchange in place (frozen
-        # copy or live source), where it used to teleport on a live row and open a modal on a
-        # frozen one. A fuzz/miner row has no one exchange, so there ↵ opens the session.
-        #
-        # The card's FIRST row is the flow the issue was filed from — there is no separate
-        # `flow` line above it and no `o` to open it any more, which is why this row names
-        # what the list holds as well as what the keys do.
-        Item.new("RELATED row 1", "the flow the issue was filed from — {issue.goto-link} opens it in History"),
-        Item.new("in RELATED", "↵ view the row's exchange (a fuzz/miner session: open it) · {issue.goto-link} source · {issue.freeze-link} freeze · {issue.repeater-flow} repeater"),
-        # `{space:probe.scope-toggle}`, NOT `{scope.toggle-lens}`: `s` on this tab is
-        # `probe.open-evidence` (go to source) since the key audit's F2, so the Global lens is
-        # the menu entry `probe.scope-toggle` here. The token would have printed the Global
-        # chord and been wrong on the one tab this row is about.
-        Item.new("Probe", "↑/↓ ↵ open · {probe.open-evidence} source · {probe.mode} mode · {probe.dismiss-selected} dismiss · {probe.toggle-closed} all · {probe.filter} filter · {space:probe.scope-toggle} scope · {probe.clear} clear findings"),
-        # The Probe band's standing chips: on screen all session with no other legend.
-        Item.new("Probe band", "+CLOSED lit: dismissed shown too ({probe.toggle-closed}) · C H M L I: per severity"),
-        # Evidence is hidden until the project freezes its first snapshot, so this row is where
-        # an operator who just enabled the tab learns its keys — and `{evidence.delete}` is the
-        # only one that destroys bytes no source can hand back, which is why it is named here
-        # rather than left to the space menu. Link/unlink are menu-only (`L` · `u`).
-        #
-        # No `↑/↓` on this one row: it is the longest on the Shortcuts page and sits against
-        # `HelpPopupOverlay::MAX_W` (help_popup_overlay_spec measures it), so the list arrows —
-        # the one thing on the row that is true of every list in the app — are what comes off.
-        Item.new("Evidence", "↵ open · {evidence.copy} copy · {evidence.filter} filter · {evidence.compare} compare · {evidence.issue} issue · {evidence.source} source · {evidence.repeater} repeater · {evidence.delete} delete · space cmds"),
-        # The drill-in STEP, keyed by the chord like the Comparer's pair rather than folded into
-        # the two tab rows above — both sit within a few columns of the popup's width cap
-        # (help_popup_overlay_spec), and a row that trails off into `…` is worse than no row.
-        # One row for three tabs because it is one contract; History's own `detail` row above
-        # names it too, where an operator reading about History will already be looking.
-        Item.new("{issue.next-item} · {issue.prev-item}", "in an Issues · Probe · History detail: next · previous item, in place"),
-        # Authorize had no row at all while `TAB_SECTION` pointed its Shortcuts popup here — so
-        # the one tab whose keys are `^R`/`⇧R`/`^X` and nothing an operator can guess opened on
-        # a section that never named it.
-        Item.new("Authorize", "↑/↓ request · ⇥ identity · {authorize.run} run · {authorize.run-all} all · {authorize.identities} identities · {authorize.clear} clear queue"),
-        Item.new("Notes", "{editor.insert}/{editor.insert-enter} edit · {notes.select-line} line · ⇧arrows select · {notes.copy} copy · space cmds (Copy selected when highlighted)"),
-        # No pane inventory: the chip strip names all six on screen, no sibling row lists sub-panes,
-        # and the parenthetical was what pushed this row past `HelpPopupOverlay::MAX_W` when the
-        # sixth pane arrived — it would have broken again at the seventh. Keys only, like the rest.
-        # Tokens, like the Notes row: the description pane defers both keys to the keymap
-        # (`ProjectController#handle_desc_read`), and the vim keyset respells select-line.
-        Item.new("Project", "←/→ sub-tab · ↓/↵ enter · desc: {editor.insert}/{editor.insert-enter} edit · {project.select-line} line · {project.copy} copy · space cmds"),
-        # ACTIVITY is a Project sub-tab, so its keys hang off the row above rather than earning
-        # a section — but `⇧X` there deletes the durable audit trail, which is the one key on
-        # this tab that must be named somewhere the operator can read before pressing it.
-        Item.new("  activity", "{activity.filter-source} source · {activity.filter-level} level · {activity.filter-actor} actor · {activity.find} filter · ↵ open · {activity.copy} copy · {activity.clear} clear the feed"),
+      ]},
+      {"ISSUES", [
+        Item.new("{issues.mark-toggle} · {issues.mark-all}", "mark a row · mark all"),
+        Item.new("⇧arrows", "select a range"),
+        Item.new("{editor.insert} / {editor.insert-enter}", "edit issue notes"),
+        Item.new("{issue.select-line} · {issue.copy}", "notes · select line · copy"),
+        Item.new("{issue.retest}", "open RETEST for steps, assertions and the last run"),
+        Item.new("RELATED row 1", "the original flow · {issue.goto-link} opens it in History"),
+        Item.new("↵", "RELATED · view exchange or open session"),
+        Item.new("{issue.goto-link} · {issue.freeze-link} · {issue.repeater-flow}", "RELATED · source · freeze · Repeater"),
+        Item.new("⇧X", "clear all issues", "issues.clear"),
+      ]},
+      {"PROBE", [
+        Item.new("↑/↓ · ↵", "move · open finding"),
+        Item.new("{probe.open-evidence} · {probe.mode}", "show source · change mode"),
+        Item.new("{probe.dismiss-selected} · {probe.toggle-closed}", "dismiss · show dismissed"),
+        Item.new("{probe.filter}", "filter findings"),
+        # The global lens chord goes to source here. Show the tab's menu route.
+        Item.new("{space:probe.scope-toggle}", "toggle scope"),
+        Item.new("Probe band", "+CLOSED includes dismissed findings · C H M L I show severity"),
+        Item.new("⇧X", "clear all findings", "probe.clear"),
+      ]},
+      {"EVIDENCE", [
+        Item.new("↵", "open evidence", "evidence.open"),
+        Item.new("{evidence.copy} · {evidence.filter}", "copy · filter"),
+        Item.new("{evidence.compare} · {evidence.issue}", "compare · open issue"),
+        Item.new("{evidence.source} · {evidence.repeater}", "show source · send to Repeater"),
+        Item.new("Space", "more actions"),
+        Item.new("{evidence.delete}", "delete evidence"),
+      ]},
+      {"AUTHORIZE", [
+        Item.new("↑/↓ · ↹", "choose request · switch identity"),
+        Item.new("{authorize.run} · {authorize.run-all}", "run pending · run all"),
+        Item.new("{authorize.identities}", "manage identities"),
+        Item.new("⇧X", "clear queue and results", "authorize.clear"),
+      ]},
+      {"NOTES", [
+        Item.new("{editor.insert} / {editor.insert-enter}", "edit note"),
+        Item.new("{notes.select-line} · ⇧arrows", "select line · extend selection"),
+        Item.new("{notes.copy}", "copy selection or whole note"),
+        Item.new("Space", "more actions in READ mode"),
+      ]},
+      {"PROJECT", [
+        Item.new("←/→ · ↓/↵", "switch sub-tab · enter pane"),
+        Item.new("{editor.insert} / {editor.insert-enter}", "edit description"),
+        Item.new("{project.select-line} · {project.copy}", "description · select line · copy"),
+        Item.new("Space", "more actions in READ mode"),
+        Item.new("{activity.filter-source} · {activity.filter-level} · {activity.filter-actor}", "activity · source · level · actor"),
+        Item.new("{activity.find} · ↵ · {activity.copy}", "activity · filter · open · copy"),
+        Item.new("⇧X", "clear the activity feed", "activity.clear"),
       ]},
       {"INTERCEPT", [
         Item.new("/", "Condition", "intercept.filter"),
@@ -438,56 +431,10 @@ module Gori::Tui
       ]},
     ]
 
-    # Which SECTIONS entry a tab's shortcuts live under. Read by the palette's Shortcuts
-    # popup, which opens scrolled to the section for the tab you were on — the popup exists
-    # for the "I'm here, what can I press" moment, and landing on GLOBAL every time would
-    # make the operator scroll for the answer they came with.
-    #
-    # The tabs with no section of their own share OTHER TABS, one row each — plus a second,
-    # indented row under Project for its ACTIVITY sub-tab, which is where the one destructive
-    # key on that tab lives. :target is the one entry here with no row of its own yet; :help is
-    # absent from this table entirely so opening from Help lands at the top (the whole sheet is
-    # already what that tab shows). A spec pins every Chrome::TABS symbol either here or
-    # deliberately out, and pins every title named here against SECTIONS — a typo'd title would
-    # otherwise silently degrade to "open at the top".
-    TAB_SECTION = {
-      :history     => "HISTORY",
-      :repeater    => "REPEATER",
-      :fuzzer      => "FUZZER",
-      :miner       => "MINER",
-      :oast        => "OAST",
-      :sequencer   => "SEQUENCER",
-      :decoder     => "DECODER",
-      :jwt         => "JWT",
-      :cookie      => "COOKIE",
-      :comparer    => "COMPARER",
-      :rewriter    => "REWRITER",
-      :colormarker => "COLORMARKER",
-      :target      => "OTHER TABS",
-      :sitemap     => "OTHER TABS",
-      :issues      => "OTHER TABS",
-      :evidence    => "OTHER TABS",
-      :probe       => "OTHER TABS",
-      :authorize   => "OTHER TABS",
-      :notes       => "OTHER TABS",
-      :project     => "OTHER TABS",
-      :intercept   => "INTERCEPT",
-    }
-
-    # Where in OTHER TABS each tab sharing it lands: the key column of its first row there.
-    # Without it the popup opened at the section's top, Sitemap's and Discover's rows, with
-    # the tab's own row up to a screen below. :target has no row of its own, so Sitemap's
-    # (its first card). A spec pins every label against a real row of that section.
-    TAB_ROW = {
-      :target    => "Sitemap",
-      :sitemap   => "Sitemap",
-      :issues    => "Issues",
-      :evidence  => "Evidence",
-      :probe     => "Probe",
-      :authorize => "Authorize",
-      :notes     => "Notes",
-      :project   => "Project",
-    }
+    # The shortcut headings follow the tab IDs. Sitemap lives under Target.
+    def self.tab_section(tab : Symbol) : String
+      tab == :sitemap ? "TARGET" : tab.to_s.upcase
+    end
 
     @shortcut_lines = ShortcutLines.new
     @search_lines = ShortcutLines.new
@@ -569,29 +516,45 @@ module Gori::Tui
       Row.new(:item, keys.compact, desc, keys, label)
     end
 
-    # Filter a grouped reference list while retaining the heading for every surviving item.
-    # The Help tab and its popup use the same projection so `/` cannot disagree between the
-    # two surfaces about what a query matches or leave empty headings behind.
-    def self.search_rows(rows : Array(Row), query : String) : Array(Row)
+    # Search the same rows in both surfaces. A tab name finds its entire
+    # section first. For other terms the popup leads with matches from
+    # the tab that opened it. The Query reference stays a text search.
+    def self.search_rows(rows : Array(Row), query : String, *, shortcuts : Bool = false, preferred : String? = nil) : Array(Row)
       return rows if query.empty?
       needle = query.downcase
-      out = [] of Row
+      section = exact_section(rows, query) if shortcuts
+      preferred = section || preferred
+      first = [] of Row
+      rest = [] of Row
+      dest = rest
       head = nil.as(Row?)
+      whole = false
       rows.each do |row|
         case row.kind
         when :head
           head = row
+          whole = row.a == section
+          dest = row.a == preferred ? first : rest
         when :item
-          next unless "#{row.a} #{row.b} #{row.shortcut.try(&.full)}".downcase.includes?(needle) ||
-                      (row.shortcut && Shortcut.legend(row.b).downcase.includes?(needle))
+          next unless whole || matches?(row, needle)
           if h = head
-            out << h
+            dest << h
             head = nil
           end
-          out << row
+          dest << row
         end
       end
-      out
+      first.concat(rest)
+    end
+
+    private def self.exact_section(rows : Array(Row), query : String) : String?
+      title = query.upcase
+      title if rows.any? { |row| row.kind == :head && row.a == title }
+    end
+
+    private def self.matches?(row : Row, needle : String) : Bool
+      return true if "#{row.a} #{row.b} #{row.shortcut.try(&.full)}".downcase.includes?(needle)
+      !!row.shortcut && Shortcut.legend(row.b).downcase.includes?(needle)
     end
 
     def searching? : Bool
@@ -924,7 +887,7 @@ module Gori::Tui
       if (hit = @matches) && rows.same?(hit[0]) && @search_query == hit[1]
         return hit[2]
       end
-      matches = HelpView.search_rows(rows, @search_query)
+      matches = HelpView.search_rows(rows, @search_query, shortcuts: page == :shortcuts)
       @matches = {rows, @search_query, matches}
       matches
     end

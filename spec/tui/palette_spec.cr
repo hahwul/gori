@@ -676,7 +676,7 @@ describe Gori::Tui::PaletteState, "what a newcomer types" do
   end
 
   it "opens on the row that says the query, not one that scatters it" do
-    {"cert" => "ca.export", "theme" => "settings.theme"}.each do |q, id|
+    {"cert" => "ca.export", "theme" => "settings.theme", "back to live" => "history.back-to-live"}.each do |q, id|
       palette = typed.call(q)
       palette.selected_verb.try(&.id).should eq(id), "#{q} → #{palette.results.first(3).map(&.id)}"
       palette.results.map(&.id).should_not contain("history.clear") # c…e…r…t

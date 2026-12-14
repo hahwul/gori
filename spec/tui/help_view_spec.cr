@@ -69,12 +69,6 @@ describe Gori::Tui::HelpView do
       .not_nil!.a.should eq(Gori::Hotkeys.binding_label(registry, "history.clear", ""))
   end
 
-  # ⇧X is the clear-all chord in four scopes and only History has a section of its own, so the
-  # other three are named in OTHER TABS rows whose key column is the TAB NAME. Those rows spell
-  # the chord as a `{verb.id}` token now, so this reads the RENDERED row (shortcut_rows, the
-  # sheet both surfaces draw) rather than the SECTIONS literal: the check is that the row names
-  # the key the registry actually binds. (Authorize had no row at all until this rollout, though
-  # TAB_SECTION already pointed its Shortcuts popup at the section.)
   # A key column of `^P`, five times over, said nothing about which palette entry to pick.
   # Each chordless row spells `^P → <title>` across its two columns, with the title the
   # palette actually lists, so typing it finds the row.
@@ -89,20 +83,26 @@ describe Gori::Tui::HelpView do
     HelpView.shortcut_rows(registry).none?(&.b.includes?("hold-mode")).should be_true
   end
 
-  it "names the clear-all chord in every tab that has one" do
+  it "names the pending and all actions in the order of their Authorize shortcuts" do
     registry = Gori::Verbs.registry
-    rows = HelpView.shortcut_rows(registry)
-    {"Probe" => "probe.clear", "Authorize" => "authorize.clear", "  activity" => "activity.clear"}
-      .each do |label, verb_id|
-        row = rows.find { |r| r.kind == :item && r.a == label }
-        row.should_not be_nil, "OTHER TABS has no #{label} row"
-        chord = Gori::Hotkeys.binding_label(registry, verb_id, "")
-        chord.should eq("⇧X"), verb_id
-        row.not_nil!.b.should contain(chord), "the #{label} row does not name #{verb_id}'s #{chord}"
-      end
+    ids = {"authorize.run", "authorize.run-all"}
+    keys = ids.map { |id| Gori::Hotkeys.binding_label(registry, id, "") }.join(" · ")
+    _, _, row = help_item_rows(registry).find! { |(section, _, r)| section == "AUTHORIZE" && r.a == keys }
+    row.b.should eq(ids.map { |id| registry[id].title.downcase }.join(" · "))
   end
 
-  # Composite rows (`^R · ^X` run/stop) and the OTHER TABS summaries name their chords as
+  it "names the clear-all chord in every tab that has one" do
+    registry = Gori::Verbs.registry
+    rows = help_item_rows(registry)
+    {"HISTORY" => "history.clear", "ISSUES" => "issues.clear", "PROBE" => "probe.clear",
+     "AUTHORIZE" => "authorize.clear", "PROJECT" => "activity.clear"}.each do |section, id|
+      _, _, row = rows.find! { |(name, item, _)| name == section && item.verb_id == id }
+      row.a.should eq("⇧X"), id
+      row.b.should contain("clear"), id
+    end
+  end
+
+  # Composite rows (`^R · ^X` run/stop) and the tab summaries name their chords as
   # `{verb.id}` tokens now. Two things keep that honest: every token must name a verb the
   # registry binds to SOMETHING (a typo would otherwise print as a literal `{sitemap.qeury}`),
   # and a rebind has to reach both columns — the key column of a composite row and the
@@ -319,6 +319,19 @@ describe Gori::Tui::HelpView do
       "e\u0301".each_char { |char| view.handle_search_key(help_view_key(char), :shortcuts) }
       view.handle_search_key(Termisu::Event::Key.new(Termisu::Input::Key::Backspace), :shortcuts)
       view.search_query.should be_empty
+    end
+
+    it "finds a whole section by name without changing the Query reference" do
+      view = HelpView.new(Gori::Verbs.registry)
+      view.handle_search_key(help_view_key('/'), :shortcuts)
+      "NoTeS".each_char { |char| view.handle_search_key(help_view_key(char)) }
+      b = MemoryBackend.new(80, 12)
+      view.render(Screen.new(b), Rect.new(0, 0, 80, 12))
+      b.row(1).should contain("NOTES")
+      b.contains?("edit note").should be_true
+      b.contains?("copy selection or whole note").should be_true
+      rows = [HelpView::Row.new(:head, "FIELDS", ""), HelpView::Row.new(:item, "status", "code")]
+      HelpView.search_rows(rows, "fields").should be_empty
     end
 
     it "activates from the real Slash key and filters the Shortcuts pane with its heading" do

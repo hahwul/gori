@@ -64,8 +64,8 @@ module Gori::Tui
 
     def self.shortcuts(view : HelpView, tab : Symbol) : self
       lines = view.popup_lines
-      start = lines.landing(landing_scroll(view.rows, tab))
-      new("SHORTCUTS", view.rows, HelpView::KEY_W, start, lines)
+      index = landing_scroll(view.rows, tab)
+      new("SHORTCUTS", view.rows, HelpView::KEY_W, lines.landing(index), lines, view.rows[index].a)
     end
 
     # The QL reference. `title`/`rows` are supplied by the caller rather than derived here so
@@ -77,19 +77,10 @@ module Gori::Tui
       new(title, rows, HelpView::QUERY_KEY_W, 0)
     end
 
-    # Where the Shortcuts page opens: the `:head` row for the tab the operator came from, so
-    # the popup answers the question they arrived with instead of making them scroll for it.
-    # 0 (the top) for a tab with no section of its own and for Help itself. A tab that shares
-    # OTHER TABS lands on its own row there (`HelpView::TAB_ROW`), not on the section's head.
-    #
-    # `render` clamps this against the card height afterwards, so a section near the tail
-    # (COLORMARKER, OVERLAYS) in a tall terminal settles ABOVE its head rather than at it —
-    # correct, and the reason the spec asserts the head is visible rather than at offset 0.
+    # Help itself and unknown tabs start at GLOBAL.
     def self.landing_scroll(rows : Array(HelpView::Row), tab : Symbol) : Int32
-      return 0 unless title = HelpView::TAB_SECTION[tab]?
-      return 0 unless head = rows.index { |r| r.kind == :head && r.a == title }
-      return head unless label = HelpView::TAB_ROW[tab]?
-      rows.index(head) { |r| r.kind == :item && r.a == label } || head
+      title = HelpView.tab_section(tab)
+      rows.index { |row| row.kind == :head && row.a == title } || 0
     end
 
     @search_lines = HelpView::ShortcutLines.new
@@ -106,7 +97,8 @@ module Gori::Tui
     end
 
     def initialize(@title : String, @all : Array(HelpView::Row), @key_w : Int32, @scroll : Int32,
-                   @shortcut_lines : HelpView::ShortcutLines = HelpView::ShortcutLines.new)
+                   @shortcut_lines : HelpView::ShortcutLines = HelpView::ShortcutLines.new,
+                   @section : String? = nil)
       @rows = @all
       @query = ""
       @qcx = 0
@@ -127,10 +119,13 @@ module Gori::Tui
     def shortcut_hints : HintRow
       row = HintRow.new
       @searching ? row.note("Type to search") : row.add("/", "Search")
+      row.add("?", "Help tab", :primary) if !@searching && on_full
       row.arrows("Scroll", :primary)
       row.add("PgUp/PgDn", "Page", :secondary, compact: "⇞/⇟")
-      row.add("?", "Help tab", :secondary) if !@searching && on_full
+      # Both routes leave this card. Reserve them together before the
+      # companion takes space, with Esc first for a very narrow status bar.
       row.add("Esc", @searching ? "Clear" : "Close", :exit)
+      row.command("p", "Palette", :exit) if on_palette
       row
     end
 
@@ -263,6 +258,8 @@ module Gori::Tui
     # at intent; these rows are prose sentences, where almost any few letters appear in almost
     # any of them and fuzzy matching narrows nothing.
     #
+    # A shortcut section can also be found by name. Otherwise a match
+    # from the current tab leads the same hits the Help tab would show.
     # A surviving item keeps its section head, so a hit still says WHERE the key applies —
     # `y` means different things in HISTORY and in JWT. Heads whose section emptied are
     # dropped, and the :gap spacers go with them (they separate sections that are no longer
@@ -273,7 +270,7 @@ module Gori::Tui
         @scroll = @search_origin_scroll
         return
       end
-      @rows = HelpView.search_rows(@all, @query)
+      @rows = HelpView.search_rows(@all, @query, shortcuts: !@section.nil?, preferred: @section)
       @scroll = 0
     end
 
@@ -384,7 +381,8 @@ module Gori::Tui
         screen.input_line(px, box.y + 1, @query, @qcx, @preedit, Theme.text_bright,
           Theme.panel, width: {box.right - 2 - px, 1}.max)
       else
-        screen.text(box.x + 2, box.y + 1, "/ search", Theme.muted, Theme.panel, width: {box.w - 4, 1}.max)
+        prompt = @section ? "/ search tab, key or action" : "/ search"
+        screen.text(box.x + 2, box.y + 1, prompt, Theme.muted, Theme.panel, width: {box.w - 4, 1}.max)
         screen.desired_cursor = nil # clear any editor caret drawn by the pane underneath
       end
     end

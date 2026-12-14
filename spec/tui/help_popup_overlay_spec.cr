@@ -123,6 +123,20 @@ describe Gori::Tui::HelpPopupOverlay do
   end
 
   describe "the context-aware landing" do
+    it "shows Back to live and its key on the first History screen and in search" do
+      {40, 80, 120}.each do |width|
+        h = OverlayHarness.new(shortcuts(:history), area: Layout.compute(width, 24).body)
+        landing = h.render
+        landing.contains?("Shift+B").should be_true, "Back to live at #{width}"
+        landing.contains?("back to live").should be_true
+        begin_search(h)
+        h.type("back to live")
+        hit = h.render
+        hit.contains?("HISTORY").should be_true
+        hit.contains?("Shift+B").should be_true
+      end
+    end
+
     it "opens on the section for the tab you came from" do
       h = OverlayHarness.new(shortcuts(:repeater))
       rendered = h.render
@@ -161,47 +175,47 @@ describe Gori::Tui::HelpPopupOverlay do
       Gori::Settings.editor_keyset = old_keyset if old_keyset
     end
 
-    it "lands on the tab's own row inside OTHER TABS" do
-      # The section opens on Sitemap's and Discover's rows; Probe's own was ten rows below.
+    it "lands on each tab's own heading with its first shortcut visible, even at 40 columns" do
+      view = HelpView.new(registry)
+      Chrome::TABS.each do |(tab, label)|
+        next if tab == :help
+        title = label.upcase
+        idx = HelpPopupOverlay.landing_scroll(view.rows, tab)
+        view.rows[idx].a.should eq(title)
+        view.rows[idx + 1].kind.should eq(:item)
+        popup = HelpPopupOverlay.shortcuts(view, tab)
+        {40, 80, 120}.each do |width|
+          area = Layout.compute(width, 24).body
+          backend = OverlayHarness.new(popup, area: area).render
+          backend.contains?(title).should be_true, "#{tab} at #{width}"
+          backend.contains?(view.rows[idx + 1].key_label.not_nil!).should be_true, "#{tab} at #{width}"
+        end
+      end
+    end
+
+    it "opens Sitemap on Target and falls back to GLOBAL from Help or an unknown tab" do
       rows = HelpView.shortcut_rows(registry)
-      head = rows.index { |r| r.kind == :head && r.a == "OTHER TABS" }.not_nil!
-      HelpView::TAB_ROW.each do |tab, label|
-        HelpView::TAB_SECTION[tab].should eq("OTHER TABS")
-        idx = HelpPopupOverlay.landing_scroll(rows, tab)
-        idx.should be > head
-        rows[idx].a.should eq(label), "#{tab} lands on #{rows[idx].a.inspect}, not its #{label} row"
-        rows[head + 1...idx].none?(&.kind.== :head).should be_true, "#{tab}'s #{label} row is not in OTHER TABS"
-      end
-      # Every tab sharing the section has a row to land on.
-      HelpView::TAB_SECTION.each do |tab, title|
-        HelpView::TAB_ROW.has_key?(tab).should be_true, "no TAB_ROW for #{tab}" if title == "OTHER TABS"
-      end
-      # The popup draws from that offset, so the row is the first one under the filter.
-      h = OverlayHarness.new(shortcuts(:probe))
-      backend = h.render
-      box = h.overlay.as(HelpPopupOverlay).overlay_box(Rect.new(0, 0, 80, 24)).not_nil!
-      backend.row(box.y + HelpPopupOverlay::LIST_OFFSET).should contain("Probe")
-    end
-
-    it "opens at the top from Help itself and from an unmapped tab" do
-      HelpPopupOverlay.landing_scroll(HelpView.shortcut_rows(registry), :help).should eq(0)
-    end
-
-    it "maps every real tab to a section that exists" do
-      # Two failure modes, both silent: a tab missing from TAB_SECTION quietly opens at the
-      # top, and a typo'd title does the same. Neither is visible from the map itself.
-      titles = HelpView::SECTIONS.map { |(t, _)| t }
-      HelpView::TAB_SECTION.each do |tab, title|
-        titles.should contain(title), "TAB_SECTION[#{tab}] names a section that does not exist: #{title}"
-      end
-      Chrome::TABS.each do |(sym, _)|
-        next if sym == :help # deliberately absent — the whole sheet is what that tab already shows
-        HelpView::TAB_SECTION.has_key?(sym).should be_true, "no TAB_SECTION entry for the #{sym} tab"
-      end
+      rows[HelpPopupOverlay.landing_scroll(rows, :sitemap)].a.should eq("TARGET")
+      [:help, :unknown].each { |tab| HelpPopupOverlay.landing_scroll(rows, tab).should eq(0) }
     end
   end
 
   describe "the explicit / search" do
+    it "puts the current tab first without hiding other tabs, then honors a named section" do
+      ov = shortcuts(:issues)
+      h = OverlayHarness.new(ov)
+      begin_search(h)
+      h.type("copy")
+      ov.rows.first.a.should eq("ISSUES")
+      ov.rows.any? { |r| r.kind == :head && r.a == "NOTES" }.should be_true
+      h.press(Termisu::Input::Key::Escape)
+      begin_search(h)
+      h.type("notes")
+      ov.rows.first.a.should eq("NOTES")
+      ov.rows[1].b.should eq("edit note")
+      ov.rows.any?(&.b.includes?("issue notes")).should be_true
+    end
+
     it "narrows to matching rows and keeps each survivor's section head" do
       ov = shortcuts
       before = ov.rows.size
@@ -284,6 +298,22 @@ describe Gori::Tui::HelpPopupOverlay do
   end
 
   describe "key routing" do
+    it "advertises only available routes and follows the command modifier" do
+      old = Gori::Settings.command_modifier
+      ov = shortcuts(:notes)
+      ov.footer_text.should_not contain("Palette")
+      ov.on_palette = -> { nil }
+      Gori::Settings.command_modifier = "ctrl"
+      ov.footer_text.should contain("Ctrl+P:Palette")
+      status = Chrome.status_row(ov.shortcut_hints, ov.title, 40)
+      status.should match(/(Ctrl\+P|\^P):Palette/)
+      status.should contain("Esc:Close")
+      Gori::Settings.command_modifier = "alt"
+      ov.footer_text.should contain("#{Gori::Hotkeys.alt_key_name(Gori::Verb::OsProfile.active)}+P:Palette")
+    ensure
+      Gori::Settings.command_modifier = old if old
+    end
+
     it "hops to the palette on ^P" do
       ov = shortcuts
       hopped = 0

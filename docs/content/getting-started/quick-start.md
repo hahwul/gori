@@ -157,7 +157,8 @@ Try each of these:
 | `↑` / `↓` (or `j` / `k`) | Move the selection |
 | `Enter` | Open request/response detail |
 | `/` | Filter with the [query language](/reference/query-language/) |
-| `Space` `Z` `f` | Toggle follow-newest (tail) |
+| `Shift+B` | Jump to the newest flow and turn Follow on |
+| `Space` `Z` `f` | Toggle Follow on or off |
 | `y` | Copy the selected flow |
 
 Press `/` and type a filter, then `Enter`:
