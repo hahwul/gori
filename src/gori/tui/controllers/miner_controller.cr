@@ -65,7 +65,7 @@ module Gori::Tui
     def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
       row = HintRow.new(@host.session.registry, menu: menu)
       unless v = current_view
-        row.note("Start from History or Repeater", :primary)
+        row.note("Start from History or Repeater", :primary, compact: "From History")
         row.escape("Tabs")
         return row
       end

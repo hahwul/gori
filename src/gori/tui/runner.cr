@@ -3814,11 +3814,11 @@ module Gori::Tui
         return Overlay.footer(ov)
       end
       if row = focused_hints
-        return row
+        return row.navigation!
       end
       return NavigationHints.palette(@palette, command_body) if @overlay.palette?
       return NavigationHints.tabs(@session.registry, @menu_more) if @focus == :menu
-      return strip_hints if @focus == :subtabs
+      return strip_hints.navigation! if @focus == :subtabs
       NavigationHints.tabs(@session.registry, @menu_more)
     end
 

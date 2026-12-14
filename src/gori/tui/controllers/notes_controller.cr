@@ -386,8 +386,8 @@ module Gori::Tui
         if selection_active?
           row.binding("notes.copy", "Copy") unless row.binding("editor.yank-line", "Copy")
         else
-          row.binding("editor.yank-line", "Copy line", :extra, repeat: true)
-          row.binding("editor.delete-line", "Delete line", :extra, repeat: true)
+          row.binding("editor.yank-line", "Copy line", repeat: true)
+          row.binding("editor.delete-line", "Delete line", repeat: true)
         end
       end
       row.editor_navigation(insert)

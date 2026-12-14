@@ -13,7 +13,7 @@ private def history_footer(view : HistoryView, width = 80, *, detail = false)
   here = ActionContext.capture(registry, detail: detail, focus: :body, scope: Gori::Verb::Scope::Body, pane_section: :common)
   hints = HistoryHints.build(view, registry, HintRow::Menu.new(here, ctx), detail: detail, ascii: false)
   focus = detail ? "DETAIL" : view.querying? ? "EDITOR" : "BODY"
-  Chrome.render_status(Screen.new(backend), rect, focus: focus, hints: hints, companion: Mascot::Frame.new)
+  Chrome.render_status(Screen.new(backend), rect, focus: focus, hints: hints.navigation!, companion: Mascot::Frame.new)
   backend.row(rect.y)
 end
 
@@ -36,12 +36,13 @@ end
 describe HistoryHints do
   it "fits the list around the badge and companion, promoting the toggle when follow is off" do
     with_hint_list do |_, view, _|
-      history_footer(view, 40).should contain("Space:Menu Esc:Tabs")
-      history_footer(view).should contain("↑↓:Move  ↵:Open  /:Filter  ⇧X:Clear  Space:Menu  Esc:Tabs")
-      history_footer(view, 120).should contain("Enter:Open  /:Filter  Ctrl+R:Repeater  Shift+F:Issue  Shift+X:Clear")
+      history_footer(view, 40).should contain("↵:Open Space:Menu Esc:Tabs")
+      history_footer(view).should contain("Enter:Open  /:Filter  Ctrl+R:Repeater  Space:Menu  Esc:Tabs")
+      history_footer(view, 120).should contain("↑↓:Move  Enter:Open  /:Filter  Ctrl+R:Repeater  Space:Menu  Esc:Tabs")
+      history_footer(view, 120).should_not contain(":Clear")
       view.toggle_follow
       chip = Gori::Hotkeys.menu_chip(Gori::Verbs.registry, "history.toggle-follow")
-      history_footer(view).should contain("#{chip}:Toggle follow")
+      history_footer(view).should contain("#{chip}:Follow")
     end
   end
 

@@ -11,7 +11,7 @@
 - MCP `get_note` accepts a numeric ID or `"current"` and checks `if_revision` for project switches and edits. Preview the first or last lines with `preview_lines` and `preview_from`, set a byte cap with `preview_bytes` and omit the title with `include_title: false` (#2179, #2181, #2182, #2184, #2186)
 - MCP note schemas reject empty bodies, blank search terms and overlong revisions. Note and pagination errors identify the field to fix. Startup guidance names `decode` correctly (#2176, #2180)
 - TUI scrollbars have a solid, draggable thumb. Click the track or the cell just inside it to jump through lists, text panes and popups (#2171)
-- The TUI highlights shortcuts in footers, menus, dialogs and empty panels. Filter bars, Help and notices follow your bindings, and Fuzzer hints respect the focused pane (#2172)
+- The TUI highlights shortcuts that match your bindings and focused pane across tabs, menus, dialogs and Help. On narrow screens the footer prioritizes the current action, menu and exit (#2172)
 - MCP project-only guidance warns when the selection can change and when `create_project` can write under `--read-only`. Project creation identifies malformed descriptions correctly and rejects blank tag replacements so only an explicit empty list clears existing tags (#2174)
 - MCP `list_projects` errors identify which search or pagination field was invalid (#2174)
 - `gori run help notes` shows examples and explains how to retry edits. Project list help explains when note-only projects are hidden (#2173)

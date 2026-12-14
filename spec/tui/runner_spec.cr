@@ -295,13 +295,30 @@ describe Gori::Tui::Runner do
       runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
       Gori::Tui::Chrome::TABS.each do |tab, _|
         runner.focus_tab(tab, :body)
+        settle_history(runner.history, store) if tab == :history
         [120, 40, 80].each do |width|
           y = Gori::Tui::Layout.compute(width, 24, Gori::Settings.statusline_active?).status.y
           line = runner.paint(width, 24).row(y)
           line.should match(/Esc:[A-Za-z]+/), "#{tab} at #{width}: #{line.inspect}"
           line.should_not contain("space cmds")
+          # A menu and an exit alone tell a new user nothing about the tab.
+          if width == 40 && line.includes?("Space:Menu")
+            line.partition("Space:Menu")[0].should contain(":"), "#{tab}: #{line.inspect}"
+          end
         end
       end
+    end
+  end
+
+  it "keeps the tab bar's help and palette discoverable at minimum width" do
+    TuiContract.with_session("runner-tab-entry") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:history, :menu)
+      rect = Gori::Tui::Layout.compute(40, 24, Gori::Settings.statusline_active?).status
+      line = runner.paint(40, 24).row(rect.y)
+      line.should contain(":Open")
+      line.should contain(":Palette")
+      line.should contain("?:Help")
     end
   end
 

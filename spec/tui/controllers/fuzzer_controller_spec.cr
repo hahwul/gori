@@ -225,6 +225,13 @@ describe "FuzzerController — CONFIG footer on an 80-column row" do
       rows = [] of Symbol
       6.times do
         rows << v.config_row
+        small = Chrome.status_row(ctl.shortcut_hints(ctl.footer_menu).navigation!, "BODY", 40)
+        small.should contain("Space:Menu")
+        small.should contain("Esc:Strip")
+        unless ConsoleGlyphs.ascii?
+          action = {:set => "Edit set", :add => "Add", :mode => "Next mode"}[v.config_row]? || "Advanced"
+          small.should contain(":#{action}"), small
+        end
         hint = ctl.footer_text(menu: ctl.footer_menu)
         ctl.footer_text(57, ctl.footer_menu).should end_with("Space:Menu  Esc:Strip"), hint
         v.form_move(1)
