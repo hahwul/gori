@@ -355,7 +355,7 @@ module Gori::Tui
       # "SPACE", because there is no focused sub-area to name. A banner always wins.
       # From the strip itself there is no pane bucket to name, but the card should still say
       # what it is scoped to — so the strip's own label stands in.
-      @section_label = banner || (context.empty? ? (strip_focus?(section, subtabs) ? SUBTAB_LABEL : "") : section_label(section))
+      @section_label = banner || (context.empty? ? (strip_focus?(section, subtabs) ? SUBTAB_LABEL : "") : SpaceMenu.section_label(section))
       measure(ctx)
     end
 
@@ -460,7 +460,7 @@ module Gori::Tui
       buckets = [] of {String, Array(Entry)}
       buckets << {SECTION_LABELS[:common], common} unless common.empty?
       buckets << {SUBTAB_LABEL, strip} unless strip.empty?
-      buckets << {section_label(section), context} unless context.empty?
+      buckets << {SpaceMenu.section_label(section), context} unless context.empty?
       {buckets, context}
     end
 
@@ -469,7 +469,7 @@ module Gori::Tui
       subtabs && Verb::Registry::SUBTAB_SECTIONS.includes?(section)
     end
 
-    private def section_label(section : Symbol) : String
+    def self.section_label(section : Symbol) : String
       SECTION_LABELS[section]? || section.to_s.upcase
     end
 

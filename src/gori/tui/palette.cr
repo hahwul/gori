@@ -5,6 +5,7 @@ require "../verb"
 require "./shortcut"
 require "./viewport"
 require "./action_context"
+require "./space_menu"
 
 module Gori::Tui
   # The command palette overlay (Ctrl-P). Its empty-query browse is the GORI-WIDE app-control
@@ -37,6 +38,7 @@ module Gori::Tui
       # The focused tab's actions, captured at ^P (see #capture) and ranked per keystroke.
       @tab_all = [] of Verb::Definition
       @tab_titles = {} of String => String
+      @area_label = nil.as(String?)
       @banner = nil.as(String?)
       @tab_count = 0 # leading @results entries that are tab matches
       # ^P was pressed with the strip or the tab bar focused, where the SUB-TABS rows are at
@@ -51,7 +53,13 @@ module Gori::Tui
     # picked tab row in the state it will run in. nil ⇒ Global only.
     def capture(here : ActionContext?, ctx : Verb::ExecContext) : Nil
       @tab_all = here ? @registry.for_view(here.scope, here.section, ctx, here.subtabs) : [] of Verb::Definition
-      @tab_titles = @tab_all.to_h { |v| {v.id, ctx.space_menu_title(v.id) || v.title} }
+      @tab_titles.clear
+      @tab_all.each do |verb|
+        if title = ctx.space_menu_title(verb.id)
+          @tab_titles[verb.id] = title unless title == verb.title
+        end
+      end
+      @area_label = here && here.section != :common ? SpaceMenu.section_label(here.section) : nil
       @banner = here.try(&.banner)
       @strip_focus = here ? Verb::Registry::SUBTAB_SECTIONS.includes?(here.section) && here.subtabs : false
     end
@@ -147,10 +155,11 @@ module Gori::Tui
     # With no such row the scattered ones stay — `stp` still finds what an abbreviation
     # means — but the cursor starts on the first one that destroys nothing.
     def refresh(ctx : Verb::ExecContext) : Nil
-      tab = @query.empty? ? [] of Verb::Definition : @registry.rank(@tab_all, @query)
-      app = @registry.for_scope(Verb::Scope::Global, ctx, @query)
-      q = @query.downcase.strip # `cert ` on the way to `cert path` is still `cert`
-      said = ->(v : Verb::Definition) { Verb::Registry.strong?(v, q) }
+      query = @query.strip
+      tab = query.empty? ? [] of Verb::Definition : @registry.rank(@tab_all, query, titles: @tab_titles)
+      app = @registry.for_scope(Verb::Scope::Global, ctx, query)
+      q = query.downcase # `cert ` on the way to `cert path` is still `cert`
+      said = ->(v : Verb::Definition) { Verb::Registry.strong?(v, q, @tab_titles[v.id]?) }
       scattered = !q.empty? && tab.none?(&said) && app.none?(&said)
       unless q.empty? || scattered
         tab.select!(&said)
@@ -197,7 +206,8 @@ module Gori::Tui
       Frame.tee_divider(screen, box, box.y + 2) if top > box.y + 2
 
       if @results.empty?
-        screen.text(box.x + 3, top, "no commands match", Theme.muted, Theme.panel, width: box.w - 4)
+        message = @area_label ? "No match · try another pane" : "no commands match"
+        screen.text(box.x + 3, top, message, Theme.muted, Theme.panel, width: box.w - 4)
         return
       end
       list_h = box.bottom - 1 - top
@@ -222,7 +232,7 @@ module Gori::Tui
     # The empty query line's placeholder, or nil without captured tab actions.
     def search_hint : String?
       return nil if @tab_all.empty?
-      "type to search — this tab's #{Gori.plural(@tab_all.size, "action")} too"
+      "Search #{@area_label || "this tab"} (#{@tab_all.size}) + app"
     end
 
     # One result row at `ry`: selection bar, category sigil, title, and the hint column.

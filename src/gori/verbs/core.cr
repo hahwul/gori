@@ -261,7 +261,7 @@ module Gori
       # --- intercept (hold-and-decide; P4) ---
       r.register Verb::Definition.new(
         "intercept.toggle", "Toggle intercept", "Hold requests/responses for a human decision", Verb::Scope::Global,
-        [Verb::Chord.new("i")]) { |ctx| ctx.intercept_toggle; nil }
+        [Verb::Chord.new("i")], keywords: ["catch on/off", "catch off"]) { |ctx| ctx.intercept_toggle; nil }
 
       # Forward / drop / forward-all are Intercept-scope keymap verbs (rebindable).
       # The queue defers bare f/d/⇧F to the keymap; space-menu mnemonics stay f/d/a.

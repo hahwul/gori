@@ -102,6 +102,8 @@ Press `Ctrl-P` on any tab and start typing the name of what you want.
 
 - **With nothing typed**, the palette lists the app-wide commands: settings, **Open browser**, **Go to** a tab, **Guided tour**, and the like.
 - **Once you type**, it also searches the actions of the pane you opened it from. Those come first under `THIS TAB`, and app-wide matches follow under `APP`.
+- **Check the search field for the current pane.** `Search TEMPLATE (16) + app` means 16 actions are available from Template, plus app-wide commands. If an action is missing, focus its pane and reopen the palette.
+- **Use the label you saw.** With text selected in Notes, search for `Copy selection` or `Copy`. `Catch on/off` finds **Toggle intercept**. In Fuzzer's Template pane, `Quick List` finds **Add List payload set**.
 - **The right-hand column shows the shorter route.** `shift-i` is a key, and `␣ > c` is a menu path: `Space`, then `>`, then `c`.
 - `↑` / `↓` select, `↵` runs, `Esc` closes. Opened over a flow's detail, it searches the detail's actions, and `Esc` returns you to it.
 - If you have rows marked, the title reads `COMMANDS · 3 MARKED`, and the action you pick applies to all of them.

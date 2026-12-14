@@ -374,7 +374,7 @@ describe Gori::Tui::PaletteState, "tab actions" do
     scoped.render(Screen.new(b), Rect.new(0, 0, 80, 24))
     24.times do |y|
       # The query line is the one difference: its placeholder promises the tab search.
-      next b.row(y).should(contain("type to search")) if a.row(y).includes?("›")
+      next b.row(y).should(contain("Search this tab")) if a.row(y).includes?("›")
       b.row(y).should eq(a.row(y))
       80.times { |x| b.fg_at(x, y).should eq(a.fg_at(x, y)) }
     end
@@ -392,14 +392,100 @@ describe Gori::Tui::PaletteState, "tab actions" do
     palette.results.map(&.id).should eq(["demo.global"]) # the browse itself is unchanged
     backend = MemoryBackend.new(80, 24)
     palette.render(Screen.new(backend), Rect.new(0, 0, 80, 24))
-    backend.contains?("type to search — this tab's 1 action too").should be_true
+    backend.contains?("Search this tab (1) + app").should be_true
 
     "zi".each_char { |c| palette.append(c, ctx) }
     typed = MemoryBackend.new(80, 24)
     palette.render(Screen.new(typed), Rect.new(0, 0, 80, 24))
-    typed.contains?("type to search").should be_false
+    typed.contains?("Search this tab").should be_false
 
     PaletteState.new(reg).search_hint.should be_nil # no captured tab, nothing to promise
+  end
+
+  it "searches the title captured at open and keeps the original name on the same row" do
+    ctx = FakeExecContext.new
+    reg = Gori::Verb::Registry.new
+    reg.register(Gori::Verb::Definition.new("demo.copy", "Copy line", "", Gori::Verb::Scope::Body) { |_| nil })
+    reg.register(Gori::Verb::Definition.new("demo.global", "Selection", "", Gori::Verb::Scope::Global) { |_| nil })
+    ctx.menu_titles["demo.copy"] = "Copy selection"
+    palette = PaletteState.new(reg)
+    palette.capture(history_body, ctx)
+    ctx.menu_titles.clear
+    ["Selection", "Copy selection ", "Copy line", "copy"].each do |query|
+      palette.reset(ctx)
+      query.each_char { |c| palette.append(c, ctx) }
+      palette.tab_count.should eq(1)
+      palette.selected_verb.should eq(reg["demo.copy"])
+      b = MemoryBackend.new(40, 8)
+      palette.render(Screen.new(b), Rect.new(0, 0, 40, 8))
+      b.contains?("Copy selection").should be_true
+    end
+
+    palette.capture(history_body, ctx)
+    palette.reset(ctx)
+    "selection".each_char { |c| palette.append(c, ctx) }
+    palette.results.map(&.id).should eq(["demo.global"])
+  end
+
+  it "shows the focused pane at 40 columns and keeps Quick List in its original scope" do
+    ctx = FakeExecContext.new
+    ctx.current_tab = :fuzzer
+    reg = Gori::Verbs.registry
+    palette = PaletteState.new(reg)
+    [:template, :config].each do |pane|
+      ctx.focused_section = pane
+      here = ActionContext.capture(reg, detail: false, focus: :body, scope: Gori::Verb::Scope::Fuzzer, pane_section: pane)
+      palette.capture(here, ctx)
+      palette.reset(ctx)
+      b = MemoryBackend.new(40, 8)
+      palette.render(Screen.new(b), Rect.new(0, 0, 40, 8))
+      b.contains?("Search #{pane.to_s.upcase} (").should be_true
+      b.contains?(") + app").should be_true
+
+      ["Quick List", "Add List payload set"].each do |query|
+        palette.reset(ctx)
+        query.each_char { |c| palette.append(c, ctx) }
+        if pane == :template
+          palette.selected_verb.try(&.id).should eq("fuzz.list-paste")
+        else
+          palette.results.should be_empty
+          empty = MemoryBackend.new(40, 8)
+          palette.render(Screen.new(empty), Rect.new(0, 0, 40, 8))
+          empty.contains?("try another pane").should be_true
+        end
+      end
+    end
+  end
+
+  it "selects the catch toggle from Intercept even when other rows contain 'on' inside a word" do
+    ctx = FakeExecContext.new
+    ctx.current_tab = :intercept
+    palette = PaletteState.new(Gori::Verbs.registry)
+    palette.capture(ActionContext.new(Gori::Verb::Scope::Intercept, :common), ctx)
+    {"Catch on" => "intercept.toggle", "Catch off" => "intercept.toggle", "Catch on/off" => "intercept.toggle",
+     "Catch direction" => "intercept.direction", "Catch condition" => "intercept.filter"}.each do |query, id|
+      palette.reset(ctx)
+      query.each_char { |c| palette.append(c, ctx) }
+      palette.selected_verb.try(&.id).should eq(id), "#{query} → #{palette.results.map(&.id)}"
+    end
+  end
+
+  it "matches the whole count in a marked title, including a separated query" do
+    ctx = FakeExecContext.new
+    ctx.selected = 1_i64
+    ctx.menu_titles["history.delete"] = "Delete 13 flows"
+    palette = PaletteState.new(Gori::Verbs.registry)
+    palette.capture(ActionContext.new(Gori::Verb::Scope::Body, :common, banner: "13 MARKED"), ctx)
+    ["delete 3 flows", "delete 1", "3 flows", "delete 1 3 flows"].each do |query|
+      palette.reset(ctx)
+      query.each_char { |c| palette.append(c, ctx) }
+      palette.results.map(&.id).should_not contain("history.delete"), query
+    end
+    ["delete flow", "delete flows", "delete 13 flows", "13 flows"].each do |query|
+      palette.reset(ctx)
+      query.each_char { |c| palette.append(c, ctx) }
+      palette.results.map(&.id).should contain("history.delete"), query
+    end
   end
 
   it "ranks tab matches ahead of Global ones, under a THIS TAB header" do
@@ -560,6 +646,12 @@ describe Gori::Tui::PaletteState, "what a newcomer types" do
     palette.reset(ctx)
     q.each_char { |c| palette.append(c, ctx) }
     palette
+  end
+
+  it "finds Toggle intercept by the Catch labels in Help and the empty state" do
+    ["Catch on/off", "Catch on", "Catch off", "Toggle intercept"].each do |query|
+      typed.call(query).selected_verb.try(&.id).should eq("intercept.toggle")
+    end
   end
 
   it "lands each word within the first three rows" do
