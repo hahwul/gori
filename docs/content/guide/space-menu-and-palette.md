@@ -17,6 +17,8 @@ gori has hundreds of actions, and you do not need to learn their keys up front. 
 
 Both show each action's key beside it, so you pick up the shortcuts as you use them. `?` opens the full key sheet as a popup, starting at the tab you are on.
 
+Press `/` in the popup to search. Type `notes` to see the whole Notes section or `copy` to see matching shortcuts from the current tab first. `Esc` clears the search and returns you to your place. While browsing, press `?` to open the Help tab or `Ctrl-P` to switch to the palette.
+
 > **Learn it hands-on.** `gori tutorial` (or `Ctrl-P` → **Guided tour** from inside a session) has a lesson on each, on a mock UI where nothing you press is real.
 
 ## The space menu {#space-menu}

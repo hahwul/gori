@@ -45,7 +45,7 @@ describe "the editor keyset, from the surfaces" do
     with_keyset("vim") do
       rows = Gori::Tui::HelpView.shortcut_rows(r)
       rows.find(&.b.==("select the current line · extend selection")).not_nil!.a.should eq("⇧V · ⇧arrows")
-      rows.find(&.a.==("Project")).not_nil!.b.should contain("⇧V line · y copy")
+      rows.find!(&.b.==("description · select line · copy")).a.should eq("⇧V · y")
       rows.none? { |row| row.a.starts_with?("x ·") || row.b.includes?(" x line") }.should be_true
     end
   end
