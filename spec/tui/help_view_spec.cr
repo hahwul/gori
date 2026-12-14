@@ -10,7 +10,7 @@ end
 # Each SECTIONS item beside the row `shortcut_rows` rendered for it. Paired by position, not by
 # text: several descriptions repeat across sections (the Copy rows, the two rule lists).
 private def help_item_rows(registry : Gori::Verb::Registry?) : Array({String, HelpView::Item, HelpView::Row})
-  items = HelpView::SECTIONS.flat_map { |(title, its)| its.map { |i| {title, i} } }
+  items = HelpView::SECTIONS.flat_map { |(title, its)| its.select(&.visible?(registry)).map { |i| {title, i} } }
   rows = HelpView.shortcut_rows(registry).select(&.kind.== :item)
   rows.size.should eq(items.size)
   items.zip(rows).map { |((title, item), row)| {title, item, row} }
@@ -338,6 +338,65 @@ describe Gori::Tui::HelpView do
   end
 
   describe "the explicit / search" do
+    it "finds navigation keys before prose without changing the Query reference" do
+      rows = HelpView.shortcut_rows(Gori::Verbs.registry)
+      hits = HelpView.search_rows(rows, "End", shortcuts: true, preferred: "HISTORY")
+      hits.first.a.should eq("HISTORY")
+      hits[1].a.should eq("Home / End")
+      hits[1].b.should contain("sort")
+      hits.any?(&.b.includes?("send the flow")).should be_true
+      {"PgUp" => {"PageUp", "page up"}, "PgDn" => {"PgDown", "Page Down", "pagedown"},
+       "Ctrl+Home" => {"ctrl-home", "^Home"}, "Shift+End" => {"shift-end", "⇧End"},
+       "Alt+End" => {"option-end", "⌥End"}}.each do |key, aliases|
+        expected = HelpView.search_rows(rows, key, shortcuts: true)
+        expected.size.should be > 1, key
+        aliases.each { |name| HelpView.search_rows(rows, name, shortcuts: true).should eq(expected), name }
+      end
+      HelpView.search_rows(rows, "Page Down").should be_empty
+      Gori::Verb::Chord.parse("ctrl-home").should be_nil
+    end
+
+    it "shows line editing in context and keeps direct tab keys first" do
+      rows = HelpView.shortcut_rows(Gori::Verbs.registry)
+      {"Ctrl+A", "Ctrl+E", "Ctrl+W", "Ctrl+U"}.each do |query|
+        hits = HelpView.search_rows(rows, query, shortcuts: true, preferred: "HISTORY")
+        hits[1].b.should contain("filter"), query
+      end
+      HelpView.search_rows(rows, "Ctrl+W", shortcuts: true, preferred: "REPEATER")[1].b.should contain("close")
+      {"Ctrl+Left", "Alt+Right", "Option+Left", "Ctrl+Backspace", "Alt+Backspace"}.each do |query|
+        HelpView.search_rows(rows, query, shortcuts: true)[1].b.should contain("word"), query
+      end
+    end
+
+    it "shows only active editor motions and distinguishes READ undo from INS" do
+      old = Gori::Settings.editor_keyset
+      overrides = Gori::Settings.keymap_overrides
+      registry = Gori::Verbs.registry
+      Gori::Settings.editor_keyset = "helix"
+      view = HelpView.new(registry)
+      view.rows.any?(&.b.includes?("top of pane")).should be_false
+      HelpView.search_rows(view.rows, "^Z", shortcuts: true)[1].b.should contain("READ")
+      Gori::Settings.editor_keyset = "vim"
+      view.reload(registry)
+      {"g", "Shift+G", "w", "b", "a", "Shift+A", "Shift+I"}.each do |key|
+        hits = HelpView.search_rows(view.rows, key, shortcuts: true, preferred: "NOTES")
+        hits.first.a.should eq("EDITORS"), key
+        hits[1].key_label.should eq(key)
+      end
+      undo = HelpView.search_rows(view.rows, "u", shortcuts: true, preferred: "NOTES")[1]
+      undo.key_label.should eq("u · Ctrl+Z")
+      HelpView.search_rows(view.rows, "^Z", shortcuts: true)[1].should eq(undo)
+      Gori::Settings.keymap_overrides = {"editor.top" => ["shift-q"]}
+      view.reload(registry)
+      HelpView.search_rows(view.rows, "Shift+Q", shortcuts: true, preferred: "NOTES")[1].b.should contain("top of pane")
+      Gori::Settings.keymap_overrides = {"editor.top" => [] of String}
+      view.reload(registry)
+      view.rows.any?(&.b.includes?("top of pane")).should be_false
+    ensure
+      Gori::Settings.editor_keyset = old if old
+      Gori::Settings.keymap_overrides = overrides if overrides
+    end
+
     it "puts each tab's single key ahead of incidental letters, including the slash key" do
       rows = HelpView.shortcut_rows(Gori::Verbs.registry)
       Chrome::TABS.each do |tab, label|

@@ -26,7 +26,15 @@ module Gori::Tui
     # `{verb.id}` token instead, in either column; `shortcut_rows` expands them through the
     # same keymap (Hotkeys.expand). The `verb_id` form is kept for the single-chord rows
     # because it also carries the fallback the registry-less render prints.
-    record Item, key : String, desc : String, verb_id : String? = nil, read_copy : String? = nil
+    record Item, key : String, desc : String, verb_id : String? = nil, read_copy : String? = nil,
+      aliases : Array(String)? = nil do
+      # Optional READ motions have no fallback key. Show them only when
+      # the current keyset or a saved binding actually supplies one.
+      def visible?(registry) : Bool
+        return true unless key.empty?
+        !!(registry && (id = verb_id) && Hotkeys.binding_for(registry, id))
+      end
+    end
 
     # {section title, items} — the source of the rendered rows.
     SECTIONS = [
@@ -59,11 +67,15 @@ module Gori::Tui
         Item.new("^P →", "Go to Help — this tab, with its Query and About pages", "tab.help"),
         Item.new("^P →", "Query language reference — the Query page as a popup (also `?` on an empty filter bar)", "help.query"),
         Item.new("^P →", "Guided tour — a mock UI, then back here (also `gori tutorial`)", "help.tour"),
-        Item.new("Settings: Hotkeys", "rebind any shortcut below (^P → Settings: Hotkeys)"),
+        Item.new("Settings: Hotkeys", "change rebindable shortcuts (^P → Settings: Hotkeys)"),
         Item.new("gori wizard", "re-run the first-run setup (bind · theme · Miss Ring) from a shell"),
       ]},
       {"TABS & FOCUS", [
         Item.new("←/→", "switch tab (on the tab bar)"),
+        Item.new("[", "previous tab outside text input", "nav.prev-tab"),
+        Item.new("]", "next tab outside text input", "nav.next-tab"),
+        Item.new("Home / End", "first / last row in lists and Help popups"),
+        Item.new("PgUp / PgDn", "move one page in the focused list or pane"),
         Item.new("↹ / ⇧↹", "focus ring: tab bar ↔ panes"),
         Item.new("↵ / ↓", "enter the tab body"),
         Item.new("/", "filter, on a tab that has one — from the tab bar too, where it enters the tab first"),
@@ -118,6 +130,8 @@ module Gori::Tui
         # `+N` is `HistoryView#unseen_count`: rows newer than the newest one on screen while
         # following, so the flows that arrived since follow went off.
         Item.new("{space:history.toggle-follow}", "follow newest · ⌁follow +N: N new while off · click the chip to toggle", "history.toggle-follow"),
+        Item.new("Home / End", "list: first / last flow in current sort order"),
+        Item.new("PgUp / PgDn", "page through the list or focused preview"),
         Item.new("^R", "send the flow to Repeater", "history.repeater"),
         Item.new("⇧I", "send the flow to the Fuzzer", "history.fuzz"),
         Item.new("⇧F", "create an issue", "issue.create"),
@@ -134,6 +148,8 @@ module Gori::Tui
         # one tab over. Through `{verb.id}` like every other row, so a rebind moves it.
         Item.new("detail", "↑/↓ move · {detail.next-item}/{detail.prev-item} step flow · {detail.select-line} line · ⇧arrows select · {detail.copy} copy · space cmds"),
         Item.new("{detail.toggle-hex} · {detail.toggle-ws} · {detail.toggle-pretty} · {detail.toggle-unicode}", "in detail: hex · whitespace · pretty · Unicode escapes"),
+        Item.new("Ctrl+A / Ctrl+E", "filter: move to the start / end of the line"),
+        Item.new("Ctrl+W / Ctrl+U", "filter: delete previous word / to line start"),
       ]},
       {"REPEATER", [
         Item.new("^R", "send the request", "repeater.send"),
@@ -204,6 +220,7 @@ module Gori::Tui
         Item.new("set editor", "↹/↑↓ fields · List: ^S saves it as a wordlist · Project: captured data · esc applies"),
         Item.new("{fuzz.run} · {fuzz.stop}", "run · stop"),
         Item.new("↑/↓ · ↵", "results: select · open detail"),
+        Item.new("⇧E", "save results", "fuzz.save-results"),
         Item.new("{space:fuzz.sort} · {fuzz.matched}", "sort · matched-only (the MATCH chip)"),
         Item.new("v", "results: status and length distribution (the DIST chip)", "fuzz.dist"),
         Item.new("§N", "on TEMPLATE's border: N markers placed"),
@@ -270,6 +287,7 @@ module Gori::Tui
         Item.new("{sequence.run} · {sequence.stop}", "run collection · stop"),
         Item.new("↹", "cycle config → samples → analysis"),
         Item.new("↑/↓ · ↵", "samples: select · open detail"),
+        Item.new("⇧E", "export report", "sequence.export"),
         Item.new("^W · e", "close · rename the sub-tab (on the strip)"),
       ]},
       {"COMPARER", [
@@ -283,6 +301,19 @@ module Gori::Tui
         Item.new("{space:history.compare}", "Send to Comparer, from History — fills the active sub-tab", "history.compare"),
       ]},
       {"EDITORS", [
+        Item.new("Home / End", "line start / end in text and History detail"),
+        Item.new("⇧Home / ⇧End", "select to line start / end"),
+        Item.new("Ctrl+Home / Ctrl+End", "buffer start / end · Alt/Option also works", aliases: %w[alt+home alt+end]),
+        Item.new("Ctrl+← / Ctrl+→", "move by word · Alt/Option also works", aliases: %w[^left ^right ⌥← ⌥→]),
+        Item.new("Ctrl+Backspace", "delete word to left in INS · Alt/Option too", aliases: %w[⌥⌫]),
+        Item.new("^Z", "undo in READ and INS", "editor.undo", aliases: %w[^z]),
+        Item.new("", "READ: top of pane", "editor.top"),
+        Item.new("", "READ: bottom of pane", "editor.bottom"),
+        Item.new("", "READ: next word", "editor.word-next"),
+        Item.new("", "READ: previous word", "editor.word-prev"),
+        Item.new("", "READ: append after the caret", "editor.append"),
+        Item.new("", "READ: append at line end", "editor.append-line-end"),
+        Item.new("", "READ: insert at line start", "editor.insert-line-start"),
         Item.new("^G · ^F", "go to line · find (↵/↑↓ step)"),
         Item.new("  where", "Repeater · History detail · Intercept · Notes · Project · Decoder · Fuzzer"),
         Item.new("^F then tab", "find & replace — ↵ swaps every match (one undo step); editable panes only"),
@@ -296,6 +327,9 @@ module Gori::Tui
       ]},
       {"TARGET", [
         Item.new("Sitemap", "↑/↓ · {sitemap.query} filter · ↵ open/fold"),
+        Item.new("o", "Sitemap: open flow", "sitemap.open-flow"),
+        Item.new("⇧G", "Sitemap: fold query variants", "sitemap.toggle-query-fold"),
+        Item.new("⇧E", "Sitemap: export OpenAPI", "sitemap.export"),
         Item.new("{sitemap.mark-toggle} · {sitemap.mark-all}", "mark a row · mark all"),
         Item.new("{sitemap.toggle-grouping} · {scope.toggle-lens}", "fold groups · toggle scope"),
         Item.new("{space:sitemap.tag}", "tag"),
@@ -306,8 +340,12 @@ module Gori::Tui
         Item.new("tmpl · clust", "Discover: skipped as one URL shape · as one repeated page"),
         Item.new("drift", "Discover: probes dropped once a directory's baseline went stale"),
         Item.new("Params: R", "↩ there: the value came back in a response (reflected) — try injection"),
+        Item.new("⇧Y", "Params: copy all names", "params.copy-names"),
+        Item.new("n", "Diff: add note", "diff.note"),
       ]},
       {"ISSUES", [
+        Item.new("n", "new issue", "issues.new"),
+        Item.new("⇧E", "export issues", "issues.export-key"),
         Item.new("{issues.mark-toggle} · {issues.mark-all}", "mark a row · mark all"),
         Item.new("⇧arrows", "select a range"),
         Item.new("{editor.insert} / {editor.insert-enter}", "edit issue notes"),
@@ -330,6 +368,7 @@ module Gori::Tui
       ]},
       {"EVIDENCE", [
         Item.new("↵", "open evidence", "evidence.open"),
+        Item.new("⇧E", "export evidence", "evidence.export"),
         Item.new("{evidence.copy} · {evidence.filter}", "copy · filter"),
         Item.new("{evidence.compare} · {evidence.issue}", "compare · open issue"),
         Item.new("{evidence.source} · {evidence.repeater}", "show source · send to Repeater"),
@@ -464,7 +503,7 @@ module Gori::Tui
       SECTIONS.each_with_index do |(title, items), si|
         rows << Row.new(:gap, "", "") if si > 0
         rows << Row.new(:head, title, "")
-        items.each { |item| rows << resolve_item(registry, item) }
+        items.each { |item| rows << resolve_item(registry, item) if item.visible?(registry) }
       end
       rows
     end
@@ -498,7 +537,7 @@ module Gori::Tui
       if registry && key != "^P →" && (id = item.verb_id) && id != "settings.open"
         full = Shortcut.guide(registry, id).try(&.full) || full
       end
-      shortcut_row(Shortcut.new(full, short), Hotkeys.retag(desc), registry, item.verb_id)
+      shortcut_row(Shortcut.new(full, short), Hotkeys.retag(desc), registry, item.verb_id, item.aliases)
     end
 
     # The primary binding falls back to the pinned Ctrl+Y when READ copy
@@ -531,7 +570,13 @@ module Gori::Tui
 
     # For long palette routes keep the complete key on the left and move
     # the searchable action title to the description, just as in GLOBAL.
-    private def self.shortcut_row(keys : Shortcut, desc : String, registry, id) : Row
+    private def self.shortcut_row(keys : Shortcut, desc : String, registry, id, aliases = nil) : Row
+      # INS always claims Ctrl+Z. Only show two keys when the READ
+      # keyset gives undo a different chord (u under Vim).
+      if id == "editor.undo" && keys.compact != (ins = Hotkeys.retag("^Z"))
+        keys = Shortcut.new("#{keys.full} · #{Shortcut.legend(ins)}", "#{keys.compact} · #{ins}")
+        desc = "undo in READ · undo in INS"
+      end
       label = keys.fit(KEY_W)
       if !label && registry && id && (verb = registry[id]?) && verb.palette_only?
         if palette = Shortcut.guide(registry, "app.palette")
@@ -539,16 +584,16 @@ module Gori::Tui
           desc = "#{verb.title} — #{desc}"
         end
       end
-      Row.new(:item, keys.compact, desc, keys, label, Lookup.new(keys, desc))
+      Row.new(:item, keys.compact, desc, keys, label, Lookup.new(keys, desc, aliases))
     end
 
     # Fold only when searched. The two Help surfaces share the same rows;
     # a keymap reload replaces them and their cached spellings together.
     class Lookup
-      def initialize(@shortcut : Shortcut, @desc : String)
+      def initialize(@shortcut : Shortcut, @desc : String, @aliases : Array(String)? = nil)
       end
 
-      def_equals_and_hash @shortcut, @desc
+      def_equals_and_hash @shortcut, @desc, @aliases
 
       getter text : String do
         "#{@shortcut.compact} #{@desc} #{@shortcut.full} #{Shortcut.legend(@desc)}".downcase
@@ -570,6 +615,7 @@ module Gori::Tui
           end
         end
         parts.concat(full.split(/ · | \/ /)) unless compact == full
+        parts.concat(aliases) if aliases = @aliases
         parts
       end
 
@@ -581,9 +627,28 @@ module Gori::Tui
     # Keep the original order within each group. Carry the header with
     # each hit so a key in a different tab never appears under this one.
     private class Search
+      # These keys belong to the focused widget, outside the rebindable
+      # chord grammar. Match a whole search, never the end of "send".
+      private def navigation_key(query)
+        return unless query.valid_encoding?
+        case query
+        when "pgup", "pageup", "page up"               then "pgup"
+        when "pgdn", "pgdown", "pagedown", "page down" then "pgdn"
+        when "home", "end"                             then query
+        when /\A(?:ctrl[+-]|\^)(home|end)\z/           then "ctrl+#{$1}"
+        when /\A(?:shift[+-]|⇧)(home|end)\z/           then "⇧#{$1}"
+        when /\A(?:(?:alt|option)[+-]|⌥)(home|end)\z/  then "alt+#{$1}"
+        end
+      end
+
       def initialize(query : String, @preferred : String?, @section : String?)
+        # The popup knows the tab but not its focused pane. Prefer the
+        # tab's own key, then shared editing keys on tabs with editors.
+        @secondary = "EDITORS" if EDITOR_TABS.includes?(@preferred)
         @needle = query.downcase
-        if chord = Shortcut.search_chord(query)
+        if nav = navigation_key(@needle)
+          @key = @needle = nav
+        elsif chord = Shortcut.search_chord(query)
           label = Shortcut.chord(chord, false)
           @key = label.compact.downcase
           @needle = label.full.downcase
@@ -591,6 +656,8 @@ module Gori::Tui
       end
 
       @key : String?
+      @secondary : String?
+      private EDITOR_TABS = %w[NOTES REPEATER FUZZER INTERCEPT PROJECT DECODER JWT COOKIE ISSUES]
 
       def select(rows : Array(Row)) : Array(Row)
         groups = StaticArray(Array({Int32, Int32}), 4).new { [] of {Int32, Int32} }
@@ -621,7 +688,11 @@ module Gori::Tui
         return unless lookup = row.lookup
         here = @section.nil? && section == @preferred
         if key = @key
-          return here ? 0 : 2 if lookup.exact?(key, @needle)
+          if lookup.exact?(key, @needle)
+            return 0 if here
+            return 1 if section == @secondary
+            return 2
+          end
           return unless lookup.text.includes?(@needle) || lookup.text.includes?(key)
           # An incidental letter in the current tab must not bury the
           # actual key in another tab.
