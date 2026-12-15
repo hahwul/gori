@@ -1,0 +1,211 @@
+require "../../spec_helper"
+require "../../support/probe_harness"
+
+private def page_hits(store, html : String) : Array(String?)
+  detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", body: html)
+  probe_check(Gori::Probe::Passive::VulnerableJsLibrary.new, detail).map(&.evidence)
+end
+
+private def script_hits(store, target : String, body : String, *, ct = "application/javascript", status = 200,
+                        fetch = "Sec-Fetch-Site: same-origin\r\n") : Array(String?)
+  detail = probe_capture_flow(store, "HTTP/1.1 #{status} OK\r\nContent-Type: #{ct}\r\n\r\n",
+    target: target, content_type: ct, body: body, status: status, req_headers: fetch)
+  probe_check(Gori::Probe::Passive::VulnerableJsLibrary.new, detail).map(&.evidence)
+end
+
+private def tag(src : String) : String
+  %(<html><head><script src="#{src}"></script></head><body>hi</body></html>)
+end
+
+private JQ    = "jQuery 1.12.4: XSS in htmlPrefilter (CVE-2020-11022) fixed in 3.5.0"
+private JQ341 = "jQuery 3.4.1: XSS in htmlPrefilter (CVE-2020-11022) fixed in 3.5.0"
+private NG    = "AngularJS 1.8.2: end of life since 2022 with known sandbox escapes and XSS"
+private BS3   = "Bootstrap 3.3.7: XSS in tooltip data-template (CVE-2019-8331) fixed in 3.4.1"
+private BS4   = "Bootstrap 4.1.3: XSS in tooltip data-template (CVE-2019-8331) fixed in 4.3.1"
+private LD    = "lodash 4.17.15: command injection in template (CVE-2021-23337) fixed in 4.17.21"
+private HB    = "Handlebars 4.0.5: code execution compiling a template (CVE-2021-23369) fixed in 4.7.7"
+private MO    = "moment 2.29.1: ReDoS in date parsing (CVE-2017-18214/CVE-2022-31129) fixed in 2.29.4"
+private DP    = "DOMPurify 2.0.12: mutation XSS sanitizer bypass (CVE-2020-26870) fixed in 2.0.17"
+
+# {row, `<script src>` of an HTML page, expected evidence or nil for a refusal}
+private PAGE_ROWS = [
+  {"version in the file name", "https://code.jquery.com/jquery-1.12.4.min.js", JQ},
+  {"version in a cdnjs path", "https://cdnjs.cloudflare.com/ajax/libs/jquery/3.4.1/jquery.min.js", JQ341},
+  {"version after @ in an npm CDN path", "https://cdn.jsdelivr.net/npm/jquery@3.4.1/dist/jquery.min.js", JQ341},
+  {"WordPress core ?ver=", "/wp-includes/js/jquery/jquery.js?ver=1.12.4", JQ},
+  {"slim build", "/js/jquery-1.12.4.slim.min.js", JQ},
+  {"relative URL in upper case", "/JS/JQUERY-1.12.4.MIN.JS", JQ},
+  {"scheme-relative URL", "//ajax.googleapis.com/ajax/libs/jquery/1.12.4/jquery.min.js", JQ},
+  {"AngularJS on cdnjs", "https://cdnjs.cloudflare.com/ajax/libs/angular.js/1.8.2/angular.min.js", NG},
+  {"AngularJS on Google's CDN", "https://ajax.googleapis.com/ajax/libs/angularjs/1.8.2/angular.min.js", NG},
+  {"Bootstrap 3 under twitter-bootstrap", "https://cdnjs.cloudflare.com/ajax/libs/twitter-bootstrap/3.3.7/js/bootstrap.min.js", BS3},
+  {"Bootstrap 4 bundle", "https://cdn.jsdelivr.net/npm/bootstrap@4.1.3/dist/js/bootstrap.bundle.min.js", BS4},
+  {"lodash on an npm CDN", "https://unpkg.com/lodash@4.17.15/lodash.min.js", LD},
+  {"Handlebars file name with -v", "/js/handlebars-v4.0.5.js", HB},
+  {"moment on cdnjs", "https://cdnjs.cloudflare.com/ajax/libs/moment.js/2.29.1/moment.min.js", MO},
+  {"moment with locales", "https://cdn.jsdelivr.net/npm/moment@2.29.1/min/moment-with-locales.min.js", MO},
+  {"DOMPurify", "https://cdn.jsdelivr.net/npm/dompurify@2.0.12/dist/purify.min.js", DP},
+  {"jQuery 3.5.0, the fixed version", "https://code.jquery.com/jquery-3.5.0.min.js", nil},
+  {"jQuery 3.7.1", "https://code.jquery.com/jquery-3.7.1.min.js", nil},
+  {"Bootstrap 3.4.1", "/ajax/libs/twitter-bootstrap/3.4.1/js/bootstrap.min.js", nil},
+  {"Bootstrap 4.3.1", "/npm/bootstrap@4.3.1/dist/js/bootstrap.min.js", nil},
+  {"Bootstrap 5.3.0", "/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js", nil},
+  {"lodash 4.17.21", "/npm/lodash@4.17.21/lodash.min.js", nil},
+  {"Handlebars 4.7.7", "/ajax/libs/handlebars.js/4.7.7/handlebars.min.js", nil},
+  {"moment 2.29.4", "/ajax/libs/moment.js/2.29.4/moment.min.js", nil},
+  {"DOMPurify 2.0.17", "/npm/dompurify@2.0.17/dist/purify.min.js", nil},
+  {"pre-release of the fixed version", "/js/jquery-3.5.0-rc1.min.js", nil},
+  {"a vendor backport suffix", "/wp-includes/js/jquery/jquery.js?ver=1.12.4-wp", nil},
+  {"a build-metadata suffix", "/npm/jquery@1.12.4+patched/dist/jquery.min.js", nil},
+  {"jquery-ui in the file name", "/js/jquery-ui-1.12.1.min.js", nil},
+  {"jquery-ui on cdnjs", "/ajax/libs/jqueryui/1.12.1/jquery-ui.min.js", nil},
+  {"jquery-migrate", "https://code.jquery.com/jquery-migrate-1.4.1.min.js", nil},
+  {"jquery.validate", "/ajax/libs/jquery-validate/1.19.1/jquery.validate.min.js", nil},
+  {"moment-timezone", "https://cdn.jsdelivr.net/npm/moment-timezone@0.5.31/builds/moment-timezone-with-data.min.js", nil},
+  {"a lodash per-method package", "https://cdn.jsdelivr.net/npm/lodash.merge@4.6.2/index.js", nil},
+  {"angular-route beside AngularJS", "/ajax/libs/angular.js/1.8.2/angular-route.min.js", nil},
+  {"Angular 2+ core", "https://unpkg.com/@angular/core@12.0.0/bundles/core.umd.js", nil},
+  {"library name inside a longer name", "/js/myjquery-1.2.3.js", nil},
+  {"a plugin named after the library", "/js/jquery-1.2.3-plugin.js", nil},
+  {"an unrelated number in the path", "/static/1.2.3/jquery.min.js", nil},
+  {"an app version in the path", "/assets/v2.1/jquery.min.js", nil},
+  {"a ?v= cache-buster", "/js/jquery.min.js?v=1.2", nil},
+  {"?ver= under wp-content, WordPress's own version", "/wp-content/plugins/x/js/lodash.min.js?ver=4.9.8", nil},
+  {"?ver= outside WordPress, an app release", "/assets/js/jquery.min.js?ver=2.0", nil},
+  {"Handlebars runtime build", "/ajax/libs/handlebars.js/4.0.5/handlebars.runtime.min.js", nil},
+  {"lodash core build", "/npm/lodash@4.17.15/lodash.core.min.js", nil},
+  {"no version anywhere", "/js/jquery.min.js", nil},
+  {"a major version only", "/ajax/libs/jquery/1/jquery.min.js", nil},
+]
+
+# {row, JavaScript response URL, its body, expected evidence or nil}
+private SCRIPT_ROWS = [
+  {"own URL", "/js/jquery-1.12.4.min.js", "!function(e,t){}", JQ},
+  {"minified jQuery banner", "/static/vendor.js", "/*! jQuery v1.12.4 | (c) jQuery Foundation | jquery.org/license */\n!function(){}", JQ},
+  {"jQuery dev banner", "/static/vendor.js", "/*!\n * jQuery JavaScript Library v3.4.1\n * https://jquery.com/\n */\n(function(){})", JQ341},
+  {"banner after a BOM and CRLF", "/static/vendor.js", "﻿/*!\r\n * jQuery JavaScript Library v1.12.4\r\n */", JQ},
+  {"AngularJS minified banner", "/static/a.js", "/*\n AngularJS v1.8.2\n (c) 2010-2020 Google LLC. http://angularjs.org\n License: MIT\n*/\n(function(){})", NG},
+  {"AngularJS @license banner", "/static/a.js", "/**\n * @license AngularJS v1.8.2\n * (c) 2010-2020 Google LLC.\n */", NG},
+  {"Bootstrap banner", "/static/b.js", "/*!\n * Bootstrap v3.3.7 (http://getbootstrap.com)\n * Copyright 2011-2016 Twitter, Inc.\n */", BS3},
+  {"lodash 3 banner", "/static/l.js", "/**\n * @license\n * lodash 3.10.1 (Custom Build) <https://lodash.com/>\n */",
+   "lodash 3.10.1: command injection in template (CVE-2021-23337) fixed in 4.17.21"},
+  {"Handlebars banner", "/static/h.js", "/**!\n\n @license\n handlebars v4.0.5\n\nCopyright (C) 2011-2016 by Yehuda Katz\n*/", HB},
+  {"moment banner", "/static/m.js", "//! moment.js\n//! version : 2.29.1\n//! authors : Tim Wood\n", MO},
+  {"DOMPurify banner", "/static/p.js", "/*! @license DOMPurify 2.0.12 | (c) Cure53 and other contributors | Released under the Apache license 2.0 */", DP},
+  {"lodash 4 banner naming Underscore's version", "/static/l.js", "/** @license Lodash lodash.com/license | Underscore.js 1.8.3 underscorejs.org/LICENSE */", nil},
+  {"Bootstrap datepicker banner", "/static/d.js", "/*!\n * Datepicker for Bootstrap v1.9.0 (https://github.com/uxsolutions/bootstrap-datepicker)\n */", nil},
+  {"jQuery UI banner", "/static/u.js", "/*! jQuery UI - v1.12.1 - 2016-09-14\n* http://jqueryui.com */", nil},
+  {"jQuery Migrate banner", "/static/u.js", "/*! jQuery Migrate v1.4.1 | (c) jQuery Foundation and other contributors | jquery.org/license */", nil},
+  {"Angular 2+ banner", "/static/core.js", "/**\n * @license Angular v12.0.0\n * (c) 2010-2021 Google LLC. https://angular.io/\n */", nil},
+  {"a comment mentioning an old version", "/static/app.js", "// jQuery v1.12.4 was replaced by 3.6.0 here\nvar x = 1;", nil},
+  {"a banner past the leading comment", "/static/app.js", "var x = 1;\n/*! jQuery v1.12.4 | (c) jQuery Foundation */", nil},
+  {"a pre-release banner", "/static/app.js", "/*! jQuery v3.5.0-rc1 | (c) JS Foundation */", nil},
+  {"a fixed banner", "/static/app.js", "/*! jQuery v3.6.0 | (c) OpenJS Foundation and other contributors | jquery.org/license */", nil},
+]
+
+describe Gori::Probe::Passive::VulnerableJsLibrary do
+  PAGE_ROWS.each do |(row, src, expected)|
+    it(expected ? "fires on a page: #{row}" : "refuses on a page: #{row}") do
+      with_store do |store|
+        page_hits(store, tag(src)).should eq(expected ? [expected] : [] of String?)
+      end
+    end
+  end
+
+  SCRIPT_ROWS.each do |(row, target, body, expected)|
+    it(expected ? "fires on a script: #{row}" : "refuses on a script: #{row}") do
+      with_store do |store|
+        script_hits(store, target, body).should eq(expected ? [expected] : [] of String?)
+      end
+    end
+  end
+
+  it "reads single-quoted and unquoted src attributes" do
+    with_store do |store|
+      page_hits(store, %(<script type='text/javascript' src='/js/jquery-1.12.4.min.js'></script>)).should eq([JQ])
+      page_hits(store, %(<SCRIPT defer src=/js/jquery-1.12.4.min.js></SCRIPT>)).should eq([JQ])
+    end
+  end
+
+  it "reports each library and version once per page" do
+    with_store do |store|
+      html = tag("/js/jquery-1.12.4.min.js") + tag("https://code.jquery.com/jquery-1.12.4.min.js") +
+             tag("/ajax/libs/twitter-bootstrap/3.3.7/js/bootstrap.min.js")
+      page_hits(store, html).should eq([JQ, BS3])
+    end
+  end
+
+  it "reads a script tag past the 64 KiB body prefix" do
+    with_store do |store|
+      page_hits(store, "<html><body>" + "<p>filler text</p>\n" * 5000 + tag("/js/jquery-1.12.4.min.js")).should eq([JQ])
+    end
+  end
+
+  it "refuses a script tag inside an HTML comment" do
+    with_store do |store|
+      page_hits(store, %(<!-- <script src="/js/jquery-1.12.4.min.js"></script> -->)).should be_empty
+      page_hits(store, %(<!-- old --><script src="/js/jquery-1.12.4.min.js"></script>)).should eq([JQ])
+    end
+  end
+
+  it "refuses a version that is only page text" do
+    with_store do |store|
+      page_hits(store, "<p>Upgraded from jQuery v1.12.4 to 3.5.1.</p>").should be_empty
+      page_hits(store, %(<pre>&lt;script src="/js/jquery-1.12.4.min.js"&gt;&lt;/script&gt;</pre>)).should be_empty
+    end
+  end
+
+  it "refuses a stylesheet and a CSS banner" do
+    with_store do |store|
+      page_hits(store, %(<link rel="stylesheet" href="/ajax/libs/twitter-bootstrap/3.3.7/css/bootstrap.min.css">)).should be_empty
+      script_hits(store, "/css/bootstrap.min.css", "/*!\n * Bootstrap v3.3.7 (http://getbootstrap.com)\n */", ct: "text/css").should be_empty
+    end
+  end
+
+  it "reads a script response only when the site fetched it for itself" do
+    with_store do |store|
+      own = "/js/jquery-1.12.4.min.js"
+      script_hits(store, own, "x", fetch: "Sec-Fetch-Site: same-site\r\n").should eq([JQ])
+      script_hits(store, own, "x", fetch: "Referer: https://acme.test/app\r\n").should eq([JQ])
+      script_hits(store, own, "x", fetch: "Referer: https://ACME.test./app\r\n").should eq([JQ])
+      script_hits(store, own, "x", fetch: "Sec-Fetch-Site: cross-site\r\nReferer: https://acme.test/\r\n").should be_empty
+      script_hits(store, own, "x", fetch: "Referer: https://shop.example/\r\n").should be_empty
+      script_hits(store, own, "x", fetch: "Referer: not a url \xff\r\n").should be_empty
+      script_hits(store, own, "x", fetch: "").should be_empty
+    end
+  end
+
+  it "refuses a script that did not load" do
+    with_store do |store|
+      script_hits(store, "/js/jquery-1.12.4.min.js", "not found", status: 404).should be_empty
+    end
+  end
+
+  it "never raises on hostile markup and URLs" do
+    with_store do |store|
+      bad = String.new(Bytes[0x2f, 0x6a, 0x71, 0x75, 0x65, 0x72, 0x79, 0x2d, 0x31, 0x2e, 0xff, 0x2e, 0x6a, 0x73])
+      pages = [
+        %(<script src="#{bad}"></script>),
+        %(<script src="/js/#{"a" * 100_000}/jquery-1.12.4.min.js"></script>),
+        "<script src=" * 20_000,
+        tag("/js/jquery-1.12.4.min.js") * 300,
+        tag("/ajax/libs/jquery/99999.99999.99999/jquery.min.js"),
+      ]
+      found = pages.map do |html|
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", body: html)
+        probe_check(Gori::Probe::Passive::VulnerableJsLibrary.new, detail).map(&.evidence)
+      end
+      found.should eq([[] of String?, [JQ], [] of String?, [JQ], [] of String?])
+      js = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n",
+        target: bad, content_type: "application/javascript", body: "/*! jQuery v1.\xff */",
+        req_headers: "Sec-Fetch-Site: same-origin\r\n")
+      probe_check(Gori::Probe::Passive::VulnerableJsLibrary.new, js).should be_empty
+    end
+  end
+
+  it "runs from the passive scan" do
+    with_store do |store|
+      probe_codes_of(probe_analyze_html(store, tag("/js/jquery-1.12.4.min.js"))).should contain("vulnerable_js_library")
+    end
+  end
+end

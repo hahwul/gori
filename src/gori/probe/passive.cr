@@ -42,6 +42,7 @@ require "./passive/jsonp"
 require "./passive/cloud_bucket_listing"
 require "./passive/password_hash_exposed"
 require "./passive/graphql_suggestions"
+require "./passive/vulnerable_js_library"
 require "./passive/ntlm_info_leak"
 require "./passive/https_downgrade_redirect"
 require "./passive/sql_in_param"
@@ -97,6 +98,7 @@ module Gori
         CloudBucketListing.new,
         PasswordHashExposed.new,
         GraphqlSuggestions.new,
+        VulnerableJsLibrary.new,
         NtlmInfoLeak.new,
         HttpsDowngradeRedirect.new,
         SqlInParam.new,
