@@ -96,6 +96,13 @@ class Gori::Proxy::H2::StreamGate
     true
   end
 
+  # Why the sandbox refuses the request head an intercept edit produced, or nil: the judgement
+  # `sandbox_refuses_locked` made before the hold was about the head as it arrived.
+  private def edit_sandbox_refusal(block : HeadRewrite::Block) : String?
+    return nil unless @ordered && @interceptor.sandbox_enabled?
+    sandbox_unjudgeable_reason(block) || (sandbox_blocked_url(block) ? SANDBOX_REASON : nil)
+  end
+
   # Why this request head has no URL the sandbox can judge, or nil when it has one. A head past
   # the h1 head limit is given no `head` (`HeadRewrite#finish`) for a different reason than a
   # methodless one, and the flow is told which.

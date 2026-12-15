@@ -51,11 +51,13 @@ private def with_sandbox_proxy(rules : Array({String, String, String}), sandbox 
   scope = Gori::Scope.load(store)
   rules.each { |(k, t, p)| scope.add(k, t, p).should be_true }
   scope.enable_sandbox if sandbox
-  proxy = Gori::Proxy::Server.new("127.0.0.1", 0, SandboxConnSink.new, interceptor: Gori::Interceptor.new(scope))
+  interceptor = Gori::Interceptor.new(scope)
+  proxy = Gori::Proxy::Server.new("127.0.0.1", 0, SandboxConnSink.new, interceptor: interceptor)
   proxy.start
   begin
-    yield proxy
+    yield proxy, interceptor
   ensure
+    interceptor.release_all
     proxy.stop
     store.close
     delete_db_files(path)
@@ -142,5 +144,50 @@ describe "HTTP/1 Sandbox: an origin string include" do
                            "Host: 127.0.0.1:#{origin}\r\nConnection: close\r\n\r\n").should start_with("HTTP/1.1 403")
       heads.should be_empty
     end
+  end
+end
+
+# Holds every request and forwards it with `from` replaced by `to`, as an intercept edit does.
+private def edit_held_requests(interceptor : Gori::Interceptor, from : String, to : String) : Nil
+  interceptor.toggle
+  spawn do
+    400.times do
+      interceptor.pending.each do |item|
+        interceptor.forward(item.id, String.new(item.raw).sub(from, to).to_slice) if item.kind.request?
+      end
+      sleep 5.milliseconds
+    end
+  end
+end
+
+# An edit is forwarded to the socket the held request chose, so the Sandbox has to judge what the
+# edit made of it: the judgement before the hold was about other bytes.
+describe "HTTP/1 Sandbox: an intercept edit" do
+  rules = [{"include", "host", "127.0.0.1"}, {"exclude", "string", "/admin"}]
+
+  { {"/hello", "/admin/users"}, {"Host: 127.0.0.1:", "Host: 127.0.0.2:"} }.each do |(from, to)|
+    it "refuses a held in-scope request edited to #{to}" do
+      heads = [] of String
+      origin = start_recording_origin(heads)
+      with_sandbox_proxy(rules) do |proxy, interceptor|
+        edit_held_requests(interceptor, from, to)
+        reply = exchange(proxy.port, "GET /hello HTTP/1.1\r\nHost: 127.0.0.1:#{origin}\r\nConnection: close\r\n\r\n")
+        reply.should start_with("HTTP/1.1 403")
+        reply.should contain("X-Gori-Sandbox: blocked")
+      end
+      heads.should be_empty
+    end
+  end
+
+  it "forwards an edit that stays in scope" do
+    heads = [] of String
+    origin = start_recording_origin(heads)
+    with_sandbox_proxy(rules) do |proxy, interceptor|
+      edit_held_requests(interceptor, "/hello", "/edited")
+      exchange(proxy.port, "GET /hello HTTP/1.1\r\nHost: 127.0.0.1:#{origin}\r\nConnection: close\r\n\r\n")
+        .should start_with("HTTP/1.1 200")
+    end
+    heads.size.should eq(1)
+    heads.first.should start_with("GET /edited ")
   end
 end

@@ -606,20 +606,8 @@ module Gori::Proxy
       # We record the attempt as an aborted flow (visible in History) and answer the client
       # a distinct 403 so a sandbox block never reads like an upstream failure. The scope
       # URL is built lazily inside the interceptor, only while the sandbox is on.
-      if ic = @interceptor
-        if ic.sandbox_blocks?(scheme, host, gate_target, port)
-          record_blocked_request(record_req, scheme, host, port, created_at)
-          write_sandbox_block(Gori::Url.request_url(scheme, host, gate_target, port))
-          return false
-        end
-        # Refused for the `Host` it carries, not the URL gori dials: say so, or the client reads
-        # an in-scope URL named as out of scope and has nothing to fix.
-        if named = host_header_refusal(ic, sent_req, scheme, host, port, gate_target)
-          record_blocked_request(record_req, scheme, host, port, created_at,
-            "#{Gori::Outbound::SANDBOX_ERROR}: the Host header names #{ClientConn.printable(named)}")
-          write_sandbox_block(Gori::Url.request_url(scheme, host, gate_target, port), host_header: named)
-          return false
-        end
+      if (ic = @interceptor) && sandbox_refused?(ic, record_req, sent_req, scheme, host, port, gate_target, created_at)
+        return false
       end
 
       # Ambiguous/illegal request framing (CL+TE, non-final chunked, bad
@@ -910,6 +898,12 @@ module Gori::Proxy
       # the human chose to send (e.g. a deliberately CL-mismatched smuggling probe).
       sent_head, edited_body = split_message(decision.bytes)
       sent_req = Codec::Http1.parse_request_head(sent_head)
+      # An edit is a new request to the same socket: its path and `Host` are judged again, or a
+      # held in-scope request is the way past every exclude. The attempt is recorded as edited.
+      if decision.bytes != held &&
+         sandbox_refused?(ic, sent_req, sent_req, scheme, host, port, Codec::Http1.gate_target(sent_req), created_at)
+        return false
+      end
       # An edit replaces what the client sent, so History keeps the CLIENT'S OWN bytes beside
       # the flow (#1378, V44) — `req.raw_head` and the body before any Match&Replace — and
       # marks it edited. A forward that changed nothing keeps nothing: the flow is the original.
@@ -3410,6 +3404,28 @@ module Gori::Proxy
       @req_advisory = req.advisory
       req.client_tag ||= @request_client_tag
       @sink.on_request(req)
+    end
+
+    # The Sandbox's answer for one request about to be forwarded: true when it was refused, the
+    # attempt recorded as an aborted flow (`record_req`) and the client answered a distinct 403.
+    # `sent_req` is the request as it will go out; `gate_target` is its `Codec::Http1.gate_target`.
+    private def sandbox_refused?(ic : Gori::Interceptor, record_req : Codec::RawRequest, sent_req : Codec::RawRequest,
+                                 scheme : String, host : String, port : Int32, gate_target : String,
+                                 created_at : Int64) : Bool
+      if ic.sandbox_blocks?(scheme, host, gate_target, port)
+        record_blocked_request(record_req, scheme, host, port, created_at)
+        write_sandbox_block(Gori::Url.request_url(scheme, host, gate_target, port))
+        return true
+      end
+      # Refused for the `Host` it carries, not the URL gori dials: say so, or the client reads
+      # an in-scope URL named as out of scope and has nothing to fix.
+      if named = host_header_refusal(ic, sent_req, scheme, host, port, gate_target)
+        record_blocked_request(record_req, scheme, host, port, created_at,
+          "#{Gori::Outbound::SANDBOX_ERROR}: the Host header names #{ClientConn.printable(named)}")
+        write_sandbox_block(Gori::Url.request_url(scheme, host, gate_target, port), host_header: named)
+        return true
+      end
+      false
     end
 
     # HTTP/1's half of `H2::StreamGate#sandbox_blocked_url`: the Sandbox also judges the request

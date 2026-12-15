@@ -1198,6 +1198,44 @@ describe Gori::Proxy::H2::StreamGate do
     end
   end
 
+  # The verdict above was about the head as held. An edit writes another one, and it goes to
+  # the same connection, so it is judged again and refused the way the client's own would be.
+  it "judges an edited head again: an edit onto a refused path never reaches the origin" do
+    with_ic do |ic, scope|
+      scope.add("include", "string", "https://api.example.com/api/")
+      scope.enable_sandbox
+      rig = Rig.new(ic)
+
+      rig.c2s.accept(headers(1_u32, rig.enc_out.encode(request("/api/x"))))
+      settle
+      item = ic.pending.first
+      ic.forward(item.id, String.new(item.raw).sub("/api/x", "/admin").to_slice)
+      settle
+
+      rig.to_origin.should be_empty
+      rst = rig.to_client
+      rst.map(&.frame_type).should eq([Frame::Type::RstStream])
+      IO::ByteFormat::BigEndian.decode(UInt32, rst.first.payload).should eq(Gate::CANCEL)
+      rig.sink.responses.first.error.should eq(Gate::SANDBOX_REASON)
+    end
+  end
+
+  it "forwards an edited head that stays in scope with the sandbox on" do
+    with_ic do |ic, scope|
+      scope.add("include", "string", "https://api.example.com/api/")
+      scope.enable_sandbox
+      rig = Rig.new(ic)
+
+      rig.c2s.accept(headers(1_u32, rig.enc_out.encode(request("/api/x"))))
+      settle
+      item = ic.pending.first
+      ic.forward(item.id, String.new(item.raw).sub("/api/x", "/api/y").to_slice)
+      settle
+
+      head_of(rig.to_origin, 1_u32).not_nil!.find { |(n, _)| n == ":path" }.not_nil![1].should eq("/api/y")
+    end
+  end
+
   # The bytes go over this one connection whatever the client spells in `:scheme`, so the gate
   # judges the TRANSPORT's scheme, as h1 judges the tunnel's (`ClientConn#@scheme`).
   describe "the URL the sandbox tests takes the transport's scheme, not the peer's :scheme" do
