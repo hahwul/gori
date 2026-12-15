@@ -1579,6 +1579,20 @@ describe "Sandbox: case and default ports in url-level rules" do
       sql.should eq(["127.0.0.1", "2130706433", "[::ffff:127.0.0.1]"])
     end
   end
+
+  it "lets the History lens find every spelling of an address an IPv6 host rule names" do
+    with_store do |store|
+      flows = [{"::1", "/a"}, {"[0:0:0:0:0:0:0:1]", "/b"}, {"0::0001", "/c"}, {"::2", "/d"}]
+      flows.each { |(h, t)| capture(store, h, t) }
+      scope = Gori::Scope.load(store)
+      scope.add("include", "host", "::1")
+      scope.enable
+      sql = store.search(scope.filter, 50).map(&.host).sort!
+      mem = flows.select { |(h, t)| scope.in_scope_url?(url_of("http", h, t), h) }.map(&.[0]).sort!
+      sql.should eq(mem)
+      sql.should eq(["0::0001", "::1", "[0:0:0:0:0:0:0:1]"])
+    end
+  end
 end
 
 describe "Bypass hosts and excludes" do
