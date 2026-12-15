@@ -110,6 +110,7 @@ module Gori::Tui
         # is unread; `listen_chip` owns the three states of the dot.
         Item.new("header", "scope: the lens · probe: scan mode · notify:N unread, when any"),
         Item.new("● address", "green capturing · yellow OFF · red (N) failed writes · click toggles"),
+        Item.new("● address · view", "another gori holds the capture, and this window is view-only"),
         # Every filter bar leads an applied filter with `: ` in place of its idle prompt, and
         # nothing said what the colon was. History's key stands for the family: each bar has
         # its own filter verb, and they share a default.

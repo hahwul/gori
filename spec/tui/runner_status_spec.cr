@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "file_utils"
 require "../support/memory_backend"
 
 include Gori::Tui
@@ -92,6 +93,56 @@ describe "Runner.bind_error_line" do
     Runner.bind_error_line("another gori instance already holds this database's capture lock", false, false, "/p")
       .should start_with("view-only — ")
     Runner.bind_error_line("Address in use", true, false, "/p").should contain("set a free port")
+  end
+end
+
+# A toast that points a client at the proxy says when nothing answers there, and offers `c`
+# only for a proxy this window can start.
+describe "Runner.capture_off_note" do
+  endpoint = ->(listening : Bool, peer : Bool) do
+    Gori::Session::CaptureEndpoint.new("127.0.0.1", 8070, listening, "/ca/root.crt.pem", peer: peer)
+  end
+
+  it "adds nothing while the proxy is listening" do
+    Runner.capture_off_note(endpoint.call(true, false)).should eq("")
+    Runner.capture_off_note(endpoint.call(true, true)).should eq("")
+  end
+
+  it "offers c for this window's own capture, and not for another instance's" do
+    Runner.capture_off_note(endpoint.call(false, false)).should contain("start it with c")
+    peer = Runner.capture_off_note(endpoint.call(false, true))
+    peer.should contain("the gori that holds this project")
+    peer.should_not contain("with c")
+  end
+end
+
+# The top bar's address. A view-only window is told apart by the word: its chip would otherwise
+# read exactly like the holder's, with a click it refuses.
+describe "Runner.listen_label" do
+  it "marks a proxy another gori holds, and only that one" do
+    own = Gori::Session::CaptureEndpoint.new("127.0.0.1", 8070, true, "/ca/root.crt.pem", peer: false)
+    peer = Gori::Session::CaptureEndpoint.new("127.0.0.1", 60_100, true, "/ca/root.crt.pem", peer: true)
+    Runner.listen_label(own).should eq("localhost:8070")
+    Runner.listen_label(peer).should eq("localhost:60100 · view")
+  end
+end
+
+# `--ca-dir` is per process, so the capture a view-only window points a browser at may sign
+# with a CA this window never loaded. Pinning this window's CA there fails every handshake.
+describe "Runner.ca_spki" do
+  it "pins the certificate another instance published, and this session's own otherwise" do
+    root = File.tempname("gori-ca-spki")
+    begin
+      own = Gori::Proxy::Tls::CertAuthority.load_or_create(File.join(root, "own"))
+      other = Gori::Proxy::Tls::CertAuthority.load_or_create(File.join(root, "other"))
+      other.spki_sha256_base64.should_not eq(own.spki_sha256_base64)
+      mine = Gori::Session::CaptureEndpoint.new("127.0.0.1", 8070, true, own.ca_cert_path, peer: false)
+      theirs = Gori::Session::CaptureEndpoint.new("127.0.0.1", 8071, true, other.ca_cert_path, peer: true)
+      Runner.ca_spki(mine, own).should eq(own.spki_sha256_base64)
+      Runner.ca_spki(theirs, own).should eq(other.spki_sha256_base64)
+    ensure
+      FileUtils.rm_rf(root)
+    end
   end
 end
 

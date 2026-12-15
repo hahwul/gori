@@ -9,6 +9,61 @@ private def pending_request(target : String)
     source: Gori::FlowSource::Kind::Proxy)
 end
 
+# A project to open sessions on, with the bind settings isolated from a developer's live proxy:
+# `Session.open` replaces its Config bind with the effective Settings bind.
+private def with_endpoint_project(&)
+  root = File.tempname("gori-session-endpoint")
+  Dir.mkdir_p(root)
+  prev_host = Gori::Settings.bind_host
+  prev_port = Gori::Settings.bind_port
+  prev_cli_port = Gori::Settings.cli_bind_port
+  begin
+    Gori::Settings.path_override = File.join(root, "settings.json")
+    Gori::Settings.project_bind_host = nil
+    Gori::Settings.project_bind_port = nil
+    Gori::Settings.cli_bind_port = nil
+    Gori::Settings.bind_host = "127.0.0.1"
+    Gori::Settings.bind_port = 0
+    yield root, Gori::ProjectRegistry.new(File.join(root, "projects")).create("endpoint")
+  ensure
+    Gori::Settings.path_override = nil
+    Gori::Settings.bind_host = prev_host
+    Gori::Settings.bind_port = prev_port
+    Gori::Settings.cli_bind_port = prev_cli_port
+    FileUtils.rm_rf(root)
+  end
+end
+
+# A capturing session and a second, view-only one on the same project, with the call that
+# closes the holder: an example that ends the capture early uses it, so the holder is closed
+# once either way.
+#
+# The viewer loads a CA of its own, as a second gori started with another `--ca-dir` does: the
+# endpoint has to name the holder's.
+private def with_endpoint_sessions(&)
+  with_endpoint_project do |root, project|
+    config = Gori::Config.new(listen: "127.0.0.1", port: 0)
+    ca = Gori::Proxy::Tls::CertAuthority.load_or_create(File.join(root, "ca"))
+    viewer_ca = Gori::Proxy::Tls::CertAuthority.load_or_create(File.join(root, "viewer-ca"))
+    holder = Gori::Session.open(config, ca, Gori::Verbs.registry, project)
+    open = true
+    close_holder = -> do
+      holder.close if open
+      open = false
+    end
+    begin
+      viewer = Gori::Session.open(config, viewer_ca, Gori::Verbs.registry, project)
+      begin
+        yield holder, viewer, ca, close_holder
+      ensure
+        viewer.close
+      end
+    ensure
+      close_holder.call
+    end
+  end
+end
+
 describe Gori::Session, "#close" do
   # Pending rows are project-wide and belong to the instance holding the capture lock. A second,
   # view-only instance closing must not turn the capturer's in-flight flows into errors.
@@ -42,6 +97,106 @@ describe Gori::Session, "#close" do
       Gori::Settings.bind_host = prev_host
       Gori::Settings.bind_port = prev_port
       FileUtils.rm_rf(root)
+    end
+  end
+end
+
+# A view-only window binds nothing, so its own `proxy.port` is only the port it would take.
+# What it tells a browser, a shell or the operator has to be the holder's address.
+describe Gori::Session, "#capture_endpoint" do
+  it "is the holder's own listener" do
+    with_endpoint_sessions do |holder, _viewer, _ca, _close|
+      endpoint = holder.capture_endpoint
+      endpoint.port.should eq(holder.proxy.port)
+      endpoint.listening.should be_true
+      endpoint.peer?.should be_false
+    end
+  end
+
+  it "is the holder's listener in a view-only window, not the port that window would take" do
+    with_endpoint_sessions do |holder, viewer, ca, _close|
+      viewer.capturing_lock_held?.should be_false
+      viewer.proxy.port.should_not eq(holder.proxy.port)
+      endpoint = viewer.capture_endpoint
+      endpoint.host.should eq("127.0.0.1")
+      endpoint.port.should eq(holder.proxy.port)
+      endpoint.listening.should be_true
+      endpoint.peer?.should be_true
+      endpoint.ca_cert_path.should eq(File.expand_path(ca.ca_cert_path))
+    end
+  end
+
+  it "follows the holder pausing capture, at most one probe interval late" do
+    with_endpoint_sessions do |holder, viewer, _ca, _close|
+      now = Time.instant
+      port = holder.proxy.port
+      viewer.capture_endpoint(now).listening.should be_true
+      holder.toggle_capture.should be_false
+      viewer.capture_endpoint(now).listening.should be_true
+      later = viewer.capture_endpoint(now + Gori::Session::PEER_CAPTURE_TTL)
+      later.listening.should be_false
+      later.port.should eq(port)
+      later.peer?.should be_true
+    end
+  end
+
+  it "falls back to its own address once the holder closes" do
+    with_endpoint_sessions do |_holder, viewer, _ca, close_holder|
+      now = Time.instant
+      viewer.capture_endpoint(now).peer?.should be_true
+      close_holder.call
+      endpoint = viewer.capture_endpoint(now + Gori::Session::PEER_CAPTURE_TTL)
+      endpoint.peer?.should be_false
+      endpoint.listening.should be_false
+      endpoint.port.should eq(viewer.proxy.port)
+    end
+  end
+
+  it "does not believe the marker a killed holder left behind" do
+    with_endpoint_project do |root, project|
+      ca = Gori::Proxy::Tls::CertAuthority.load_or_create(File.join(root, "ca"))
+      held = Gori::CaptureLock.try_at(project.capture_lock_path).not_nil!
+      begin
+        Gori::CaptureStatus.write_at(project.capture_status_path, "127.0.0.1", 45_678, true)
+        viewer = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0), ca, Gori::Verbs.registry, project)
+        begin
+          now = Time.instant
+          viewer.capture_endpoint(now).port.should eq(45_678)
+          held.close
+          endpoint = viewer.capture_endpoint(now + Gori::Session::PEER_CAPTURE_TTL)
+          endpoint.peer?.should be_false
+          endpoint.port.should eq(viewer.proxy.port)
+
+          # Found dead once, the marker is left alone: each probe takes the lock for an
+          # instant, and a capture starting in that instant would be refused.
+          File.delete(project.capture_lock_path)
+          viewer.capture_endpoint(now + Gori::Session::PEER_CAPTURE_TTL * 2).peer?.should be_false
+          File.exists?(project.capture_lock_path).should be_false
+
+          # The next capture replaces the marker, and that one is believed again.
+          held = Gori::CaptureLock.try_at(project.capture_lock_path).not_nil!
+          Gori::CaptureStatus.write_at(project.capture_status_path, "127.0.0.1", 45_679, true)
+          revived = viewer.capture_endpoint(now + Gori::Session::PEER_CAPTURE_TTL * 3)
+          revived.peer?.should be_true
+          revived.port.should eq(45_679)
+        ensure
+          viewer.close
+        end
+      ensure
+        held.close
+      end
+    end
+  end
+
+  it "takes its own listener back when the view-only window takes over capture" do
+    with_endpoint_sessions do |_holder, viewer, _ca, close_holder|
+      viewer.capture_endpoint.peer?.should be_true
+      close_holder.call
+      viewer.toggle_capture.should be_true
+      endpoint = viewer.capture_endpoint
+      endpoint.peer?.should be_false
+      endpoint.listening.should be_true
+      endpoint.port.should eq(viewer.proxy.port)
     end
   end
 end

@@ -66,6 +66,35 @@ describe Gori::CaptureStatus do
   end
 end
 
+describe Gori::CaptureStatus, ".live_at" do
+  it "reports a marker only while its lock is held" do
+    with_root do |root|
+      lock_path = Gori::CaptureLock.path(root)
+      marker = Gori::CaptureStatus.path(root)
+      lock = Gori::CaptureLock.try_at(lock_path).not_nil!
+      Gori::CaptureStatus.write_at(marker, "127.0.0.1", 45_678, true)
+      begin
+        Gori::CaptureStatus.live_at(lock_path, marker).not_nil!.port.should eq(45_678)
+      ensure
+        lock.close
+      end
+      # What a killed capture leaves: the marker, and a lock nobody holds.
+      File.exists?(marker).should be_true
+      Gori::CaptureStatus.live_at(lock_path, marker).should be_nil
+    end
+  end
+
+  # The probe takes the lock to answer, so a project with no marker must not be probed: a
+  # capture that starts in that instant would find its own lock taken.
+  it "does not touch the lock of a project that has no marker" do
+    with_root do |root|
+      lock_path = Gori::CaptureLock.path(root)
+      Gori::CaptureStatus.live_at(lock_path, Gori::CaptureStatus.path(root)).should be_nil
+      File.exists?(lock_path).should be_false
+    end
+  end
+end
+
 describe Gori::CaptureLock do
   it "reports held? when flock is contended on the same lock file" do
     dir = File.tempname("gori-lock-held")

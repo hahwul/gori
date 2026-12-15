@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A view-only TUI window shows the address of the gori that captures the project, not its own port where nothing listens. Open browser, Copy env, Android setup and the statusline use that address (#2198)
 - MCP `send_request` keeps its argument descriptions in Codex and shows inline response size limits in the tool summary (#2193)
 - Press `?` then `/` to find navigation, editing and tab shortcuts by name or key. Exact keys come first, and both Help and Hotkeys recognize `Ctrl+R`, `ctrl-r` and `^R` (#2172)
 - MCP `list_issues` shows how to combine title and status filters in `query` when either is passed as a separate argument (#2189)

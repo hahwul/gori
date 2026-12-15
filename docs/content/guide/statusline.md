@@ -149,9 +149,9 @@ Each run receives a JSON context on stdin describing the live session, so script
 |-------|------|-------------|
 | `version` | integer | Context schema version (currently `1`) |
 | `project` | string | Active project name |
-| `capturing` | bool | Whether the proxy is currently capturing |
+| `capturing` | bool | Whether the project's proxy is listening. In a view-only window this is the state of the gori that holds the capture |
 | `flows` | integer | Number of captured flows |
-| `proxy.host` / `proxy.port` / `proxy.addr` | string / integer / string | The address the proxy is listening on |
+| `proxy.host` / `proxy.port` / `proxy.addr` | string / integer / string | The address the project's proxy is listening on. A view-only window reports the address of the gori that holds the capture, and its own configured address when no gori holds it |
 | `upstream` | string | The **catch-all** upstream proxy address/URI, or empty when connecting directly. A destination matched by an [upstream rule](/reference/config/#upstream-rules) routes elsewhere; this field does not reflect that |
 | `upstream_rules` | integer | Number of [upstream rules](/reference/config/#upstream-rules) in effect. Non-zero means routing is per-destination and `upstream` alone does not describe where traffic goes |
 | `upstream_env` | string | The process proxy variable routing traffic when `upstream` is empty and no rule claims the host, e.g. `HTTPS_PROXY → http proxy corp.example:3128`, qualified with `· destinations no upstream rule claims` once a rule table narrows it (`the project destination filter admits` when the project's **Destination host** narrows it, both joined with `and`); empty when nothing can reach the environment (a project pin, a non-empty `upstream`, or a `*` rule). Never carries credentials |

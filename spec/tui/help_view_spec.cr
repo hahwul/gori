@@ -684,7 +684,7 @@ describe "HelpView chip legend (#1842)" do
   end
 
   it "keeps every legend row inside the page at 100 columns" do
-    ["header", "● address", ": query", "§N", "Mode formula", "Probe band", "fp-cut · dedup", "tmpl · clust", "drift"].each do |key|
+    ["header", "● address", "● address · view", ": query", "§N", "Mode formula", "Probe band", "fp-cut · dedup", "tmpl · clust", "drift"].each do |key|
       Screen.display_width(row.call(key).b).should be <= 100 - 2 - 4 - HelpView::KEY_W - HelpView::KEY_GAP
     end
   end

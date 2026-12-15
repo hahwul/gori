@@ -149,9 +149,9 @@ printf '\n'
 |-------|------|-------------|
 | `version` | integer | 컨텍스트 스키마 버전 (현재 `1`) |
 | `project` | string | 활성 프로젝트 이름 |
-| `capturing` | bool | 프록시가 현재 캡처 중인지 여부 |
+| `capturing` | bool | 프로젝트의 프록시가 리스닝 중인지 여부. view-only 창에서는 캡처를 잡고 있는 gori의 상태입니다 |
 | `flows` | integer | 캡처한 플로우 수 |
-| `proxy.host` / `proxy.port` / `proxy.addr` | string / integer / string | 프록시가 리스닝 중인 주소 |
+| `proxy.host` / `proxy.port` / `proxy.addr` | string / integer / string | 프로젝트의 프록시가 리스닝 중인 주소. view-only 창은 캡처를 잡고 있는 gori의 주소를 알려 주고, 캡처를 잡은 gori가 없으면 자신의 설정 주소를 알려 줍니다 |
 | `upstream` | string | **캐치올** 업스트림 프록시 주소/URI, 직접 연결이면 비어 있음. [업스트림 규칙](/ko/reference/config/#upstream-rules)에 걸린 목적지는 다른 경로로 나가며, 이 필드에는 반영되지 않음 |
 | `upstream_rules` | integer | 적용 중인 [업스트림 규칙](/ko/reference/config/#upstream-rules) 수. 0이 아니면 라우팅이 목적지별로 갈라지므로 `upstream` 하나로는 트래픽 경로를 설명할 수 없음 |
 | `upstream_env` | string | `upstream`이 비어 있고 규칙에도 걸리지 않을 때 트래픽을 보내는 프로세스 프록시 환경변수, 예: `HTTPS_PROXY → http proxy corp.example:3128`. 규칙 테이블이 범위를 좁히면 `· destinations no upstream rule claims`가 덧붙음(프로젝트의 **Destination host**가 좁히면 `the project destination filter admits`, 둘 다면 `and`로 이어짐); 환경변수에 닿는 경로가 없으면(프로젝트 고정, 비어 있지 않은 `upstream`, `*` 규칙) 비어 있음. 자격증명은 절대 담지 않음 |

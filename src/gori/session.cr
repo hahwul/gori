@@ -557,6 +557,68 @@ module Gori
       @proxy.listening?
     end
 
+    # Where a client reaches this project's proxy: the address to dial, whether anything
+    # answers there, and the root CA that proxy signs with. `peer?` says the proxy is another
+    # instance's, which this window watches but cannot stop.
+    record CaptureEndpoint, host : String, port : Int32, listening : Bool,
+      ca_cert_path : String, peer : Bool do
+      def peer? : Bool
+        peer
+      end
+    end
+
+    # How long a view-only window trusts its last look at the holder's capture status.
+    PEER_CAPTURE_TTL = 1.second
+
+    # The proxy a client of this project should be pointed at. For the capture-lock holder
+    # that is its own listener. A view-only window never binds one, so `proxy.host`/`port`
+    # there are only the address it WOULD take, and naming them sends a browser or a shell
+    # to a port nothing listens on: it reports the holder's published address instead. With
+    # no live holder (it closed, or was killed) it is this session's own address again,
+    # not listening, which is where `c` would start capture.
+    #
+    # Every surface that tells the operator, a browser or a script where the proxy is reads
+    # this. `proxy.host`/`port` stay for the ones that manage this session's own socket.
+    def capture_endpoint(now : Time::Instant = Time.instant) : CaptureEndpoint
+      unless capturing_lock_held?
+        if status = peer_capture_status(now)
+          return CaptureEndpoint.new(status.host, status.port, status.listening,
+            status.ca_cert_path || @ca.ca_cert_path, peer: true)
+        end
+      end
+      CaptureEndpoint.new(@proxy.host, @proxy.port, capturing?, @ca.ca_cert_path, peer: false)
+    end
+
+    @peer_capture : {Time::Instant, CaptureStatus::Status?}? = nil
+    # The marker last found with nobody holding its lock: what a killed capture leaves.
+    @dead_marker : File::Info? = nil
+
+    # The holder's status, re-read at most once per `PEER_CAPTURE_TTL`: the top bar asks on
+    # every frame, and each answer is a flock probe plus a file read.
+    #
+    # The probe takes the lock for an instant when nobody holds it, and a capture starting
+    # in that instant would be refused. So a marker found dead is not probed again until it
+    # is replaced, which the next capture does as soon as it holds the lock.
+    private def peer_capture_status(now : Time::Instant) : CaptureStatus::Status?
+      if (cached = @peer_capture) && now - cached[0] < PEER_CAPTURE_TTL
+        return cached[1]
+      end
+      marker = File.info?(@project.capture_status_path)
+      status = nil
+      if marker && !Session.same_marker?(marker, @dead_marker)
+        status = CaptureStatus.live_at(@project.capture_lock_path, @project.capture_status_path)
+        @dead_marker = status ? nil : marker
+      end
+      @peer_capture = {now, status}
+      status
+    end
+
+    # Whether `marker` is the file `seen` was: a marker is replaced by rename, so a new one
+    # is a new file even when it is written within the clock tick of the old one.
+    def self.same_marker?(marker : File::Info, seen : File::Info?) : Bool
+      !seen.nil? && marker.same_file?(seen) && marker.modification_time == seen.modification_time
+    end
+
     # True when THIS session owns the project's capture lock (vs view-only, where
     # another instance holds it). Lets the TUI tell "port taken, but we own capture"
     # (advise: free the port) from "another instance owns this project" (advise:

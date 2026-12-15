@@ -205,10 +205,10 @@ module Gori::Tui
         if rules_tab?
           @rules.render(screen, content, focused)
         else
-          proxy = @host.session.proxy
+          endpoint = @host.session.capture_endpoint
           @probe.sync_preview(@host.session.store) # the preview's URLs, only when the cursor moved
           @probe.render(screen, content, focused: focused,
-            listen: {proxy.host, proxy.port}, capturing: @host.session.capturing?)
+            listen: {endpoint.host, endpoint.port}, capturing: endpoint.listening)
         end
       end
     end
