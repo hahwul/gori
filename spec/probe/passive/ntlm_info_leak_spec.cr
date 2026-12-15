@@ -19,13 +19,17 @@ private def av_pairs(pairs : Array({Int32, String}), *, eol = true) : Bytes
   io.to_slice
 end
 
-# An NTLMSSP message (MS-NLMP §2.2.1.2) with `info` as its target-info buffer at offset 56.
-private def ntlm_message(info : Bytes, *, type = 2, info_len : Int32? = nil, info_offset : Int32? = nil) : Bytes
+# An NTLMSSP message (MS-NLMP §2.2.1.2) with `info` as its target-info buffer at offset 56 and
+# an optional TargetName after it.
+private def ntlm_message(info : Bytes, *, type = 2, info_len : Int32? = nil, info_offset : Int32? = nil,
+                         name = Bytes.empty, name_len : Int32? = nil, flags = 0xe2898215_u32) : Bytes
   io = IO::Memory.new
   io.write("NTLMSSP\0".to_slice)
   io.write_bytes(type.to_u32, LE)
-  8.times { io.write_byte(0_u8) }         # TargetNameFields
-  io.write_bytes(0xe2898215_u32, LE)      # NegotiateFlags
+  io.write_bytes((name_len || name.size).to_u16, LE) # TargetNameFields
+  io.write_bytes(name.size.to_u16, LE)
+  io.write_bytes((56 + info.size).to_u32, LE)
+  io.write_bytes(flags, LE)               # NegotiateFlags
   io.write(Bytes[1, 2, 3, 4, 5, 6, 7, 8]) # ServerChallenge
   8.times { io.write_byte(0_u8) }         # Reserved
   len = info_len || info.size
@@ -34,8 +38,36 @@ private def ntlm_message(info : Bytes, *, type = 2, info_len : Int32? = nil, inf
   io.write_bytes((info_offset || 56).to_u32, LE)
   io.write(Bytes[10, 0, 0x63, 0x45, 0, 0, 0, 15]) # Version
   io.write(info)
+  io.write(name)
   io.to_slice
 end
+
+private def utf16(s : String) : Bytes
+  io = IO::Memory.new
+  s.to_utf16.each { |u| io.write_bytes(u, LE) }
+  io.to_slice
+end
+
+# A type-2 message with a TargetName and no target-info block: NTLMSSP_NEGOTIATE_TARGET_INFO
+# (0x00800000) is clear and the payload starts right after the 40-byte fixed part, as servers
+# that predate NTLMv2 target info and Squid's `ntlm_fake_auth` helper send it.
+private def target_name_only(name : Bytes, *, flags = 0x00018205_u32, name_len : Int32? = nil) : Bytes
+  io = IO::Memory.new
+  io.write("NTLMSSP\0".to_slice)
+  io.write_bytes(2_u32, LE)
+  io.write_bytes((name_len || name.size).to_u16, LE)
+  io.write_bytes(name.size.to_u16, LE)
+  io.write_bytes(40_u32, LE)
+  io.write_bytes(flags, LE) # UNICODE | REQUEST_TARGET | NTLM | ALWAYS_SIGN | TARGET_TYPE_DOMAIN
+  io.write(Bytes[1, 2, 3, 4, 5, 6, 7, 8])
+  8.times { io.write_byte(0_u8) }
+  io.write(name)
+  io.to_slice
+end
+
+# The sample challenge of the Davenport NTLM write-up: a 48-byte header with no Version field.
+private DAVENPORT = "TlRMTVNTUAACAAAADAAMADAAAAABAoEAASNFZ4mrze8AAAAAAAAAAGIAYgA8AAAARABPAE0AQQBJAE4AAgAMAEQATwBNAEEASQBOAAEADABT" \
+                    "AEUAUgBWAEUAUgAEABQAZABvAG0AYQBpAG4ALgBjAG8AbQADACIAcwBlAHIAdgBlAHIALgBkAG8AbQBhAGkAbgAuAGMAbwBtAAAAAAA="
 
 private CORP = [{2, "CORP"}, {1, "WEB01"}, {4, "corp.example.local"}, {3, "web01.corp.example.local"},
                 {5, "corp.example.local"}, {7, "\u0001\u0002\u0003\u0004"}]
@@ -69,7 +101,22 @@ end
 private ROWS = [
   {"type-2 challenge under WWW-Authenticate: NTLM", 401, "WWW-Authenticate: NTLM #{b64(TYPE2)}\r\n", CORP_EVIDENCE},
   {"Negotiate wrapping NTLM in SPNEGO", 401, "WWW-Authenticate: Negotiate #{b64(spnego(TYPE2))}\r\n", CORP_EVIDENCE},
-  {"Proxy-Authenticate on a 407", 407, "Proxy-Authenticate: NTLM #{b64(TYPE2)}\r\n", CORP_EVIDENCE},
+  {"TargetName only, UTF-16LE", 401, "WWW-Authenticate: NTLM #{b64(target_name_only(utf16("CORP")))}\r\n", "Target domain CORP"},
+  {"TargetName only, OEM", 401, "WWW-Authenticate: NTLM #{b64(target_name_only("CORP".to_slice, flags: 0x00018204_u32))}\r\n", "Target domain CORP"},
+  {"TargetName only, a server target", 401, "WWW-Authenticate: NTLM #{b64(target_name_only(utf16("WEB01"), flags: 0x00028205_u32))}\r\n", "Target server WEB01"},
+  {"TargetName when the AV pairs name nothing", 401,
+   "WWW-Authenticate: NTLM #{b64(ntlm_message(av_pairs([{6, "\u0002\u0000"}]), name: utf16("CORP")))}\r\n", "Target domain CORP"},
+  {"target info first, TargetName ignored", 401,
+   "WWW-Authenticate: NTLM #{b64(ntlm_message(av_pairs([{2, "CORP"}]), name: utf16("OTHER")))}\r\n", "NetBIOS domain CORP"},
+  {"the Davenport sample", 401, "WWW-Authenticate: NTLM #{DAVENPORT}\r\n",
+   "NetBIOS domain DOMAIN; NetBIOS computer SERVER; DNS domain domain.com; DNS computer server.domain.com"},
+  {"the Davenport sample without padding", 401, "WWW-Authenticate: NTLM #{DAVENPORT.rstrip('=')}\r\n",
+   "NetBIOS domain DOMAIN; NetBIOS computer SERVER; DNS domain domain.com; DNS computer server.domain.com"},
+  {"Proxy-Authenticate on a 407, an intermediary's challenge", 407, "Proxy-Authenticate: NTLM #{b64(TYPE2)}\r\n", nil},
+  {"TargetName length past the blob", 401, "WWW-Authenticate: NTLM #{b64(target_name_only(utf16("CORP"), name_len: 400))}\r\n", nil},
+  {"TargetName that lies beside a target info that names nothing", 401,
+   "WWW-Authenticate: NTLM #{b64(ntlm_message(av_pairs([{6, "\u0002\u0000"}]), name: utf16("CORP"), name_len: 400))}\r\n", nil},
+  {"no target info and an empty TargetName", 401, "WWW-Authenticate: NTLM #{b64(target_name_only(Bytes.empty))}\r\n", nil},
   {"NTLM after a Basic header line", 401, "WWW-Authenticate: Basic realm=\"x\"\r\nWWW-Authenticate: NTLM #{b64(TYPE2)}\r\n", CORP_EVIDENCE},
   {"NTLM last in one comma list", 401, "WWW-Authenticate: Basic realm=\"a, b\", Negotiate, NTLM #{b64(TYPE2)}\r\n", CORP_EVIDENCE},
   {"lower-case scheme", 401, "WWW-Authenticate: ntlm #{b64(TYPE2)}\r\n", CORP_EVIDENCE},
