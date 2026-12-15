@@ -5,6 +5,7 @@ weight = 90
 
 [extra]
 group = "커스터마이즈"
+shot = "preferences"
 +++
 
 gori에 저장되는 모든 환경설정은 **Preferences** 모달 한 곳에서 편집합니다. 앱 안에서든 프로젝트 선택기에서든 같은 모달입니다.
@@ -22,6 +23,11 @@ gori에 저장되는 모든 환경설정은 **Preferences** 모달 한 곳에서
 ## 이동하기 {#moving-around}
 
 모달 위쪽에는 그룹 스트립(다섯 개 그룹)이 있고, 그 아래에 포커스된 그룹의 섹션이 놓입니다. `Ctrl-,`로 열면 스트립에서 시작하고, 팔레트로 바로 들어가면 필드에서 시작합니다.
+
+<figure class="tui-shot">
+  <img src="/images/tui/preferences.svg" alt="Preferences 상단에서 Appearance를 선택해 아래에 Theme과 Display 섹션이 보이는 모습" width="1206" height="520" loading="lazy" decoding="async">
+  <figcaption><strong>Appearance</strong>에서 <code>↓</code>를 누르면 <strong>Theme</strong>으로, 한 번 더 누르면 <strong>Display</strong>의 첫 항목으로 이동합니다.</figcaption>
+</figure>
 
 | 키 | 동작 |
 |----|------|
@@ -107,6 +113,11 @@ Placement는 *세션에서의* 비용을 결정합니다 (선택 화면에는 �
 |------|------|
 | **Network** | Bind IP, Bind Port, Upstream proxy, Proxy host, Proxy port, Proxy TLS CA, Verify proxy TLS, Verify upstream TLS, Info page and CA download, Connect timeout (s), Idle timeout (s), Capture body limit (MiB), HTTP/2, Strip HTTP/3 Alt-Svc, TLS passthrough, Upstream rules(읽기 전용), Environment proxy(읽기 전용), Outbound TLS(읽기 전용), Host overrides(오프너) |
 | **Tabs** | 오프너: 하나로 이어진 목록이며, 경계선 위의 행이 탭 바의 번호 슬롯입니다. `⇧K` / `⇧J`로 행을 옮기고 `space`로 경계선 너머로 보냅니다. **Tab bar slots**가 켜져 있으면 열 번째는 거부됩니다(대신 `⇧K`로 행을 맞바꿔 올립니다). 바 밖의 탭도 `0`으로 계속 접근할 수 있습니다 |
+
+<figure class="tui-shot">
+  <img src="/images/tui/tab-bar.svg" alt="탭 바 편집기에서 아홉 칸이 모두 찬 상태. 9번은 Notes이고 구분선 바로 아래의 Miner가 선택되어 있습니다." width="1206" height="520" loading="lazy" decoding="async">
+  <figcaption>번호가 붙는 탭은 구분선 위에 있습니다. 이 상태에서 <code>Shift+K</code>를 누르면 Miner가 9번에 들어가고 Notes는 구분선 아래로 이동합니다.</figcaption>
+</figure>
 
 여기의 Network는 **전역 기본값**입니다. 프로젝트는 **Project** 탭에서 자체 바인드 주소, 포트, 업스트림을 고정할 수 있고 그 프로젝트에서는 그쪽이 우선합니다. 전체 우선순위는 [설정](/ko/getting-started/configuration/#network)을 참고하세요.
 
