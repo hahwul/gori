@@ -106,10 +106,11 @@ module Gori
           head = detail.request_head
           body = detail.request_body
           unless same_bytes?(head, @@memo_head) && same_bytes?(body, @@memo_body) &&
-                 opts.aggressive == @@memo_aggressive
+                 opts.aggressive == @@memo_aggressive && detail.request_body_truncated? == @@memo_truncated
             @@memo_head = head
             @@memo_body = body
             @@memo_aggressive = opts.aggressive
+            @@memo_truncated = detail.request_body_truncated?
             @@memo.clear
           end
           return @@memo[locations] if @@memo.has_key?(locations)
@@ -119,6 +120,7 @@ module Gori
         @@memo_head : Bytes? = nil
         @@memo_body : Bytes? = nil
         @@memo_aggressive = false
+        @@memo_truncated = false
         @@memo = {} of Array(Miner::Location) => Surface?
 
         private def self.same_bytes?(a : Bytes?, b : Bytes?) : Bool
@@ -144,7 +146,7 @@ module Gori
           want_form = locations.includes?(Miner::Location::Form)
           want_json = locations.includes?(Miner::Location::Json)
           body = detail.request_body
-          if (want_form || want_json) && body && !body.empty?
+          if (want_form || want_json) && body && body_eligible?(detail)
             # Full head parse ONLY when a body exists — reuse HeaderList#get? so the Content-Type
             # last-match / case-insensitive semantics stay identical to the old per-rule reads. A
             # bodyless query-only GET/HEAD never reaches here, so its dedup key never allocates the
@@ -401,6 +403,24 @@ module Gori
             lines[i] = "#{line[0...colon]}:#{crumbs.join(';')}"
             break
           end
+        end
+
+        # Whether the captured request body is one a probe can rebuild: present, within BODY_CAP,
+        # whole, unobfuscated, unframed by Transfer-Encoding and unencoded, with exactly one
+        # injectable Content-Type. Asked here, where body slots are made, so no rule that takes
+        # slots from `enumerate` can splice into a chunk or a gzip stream.
+        def self.body_eligible?(detail : Store::FlowDetail) : Bool
+          body = detail.request_body || return false
+          return false if body.empty? || body.size > BODY_CAP || detail.request_body_truncated?
+          return false if Proxy::Codec::Http1.obfuscated_header?(detail.request_head)
+          req = Proxy::Codec::Http1.parse_request_head(detail.request_head)
+          return false if req.malformed? || req.headers.get?("Transfer-Encoding")
+          return false unless req.headers.get_all("Content-Encoding").all? { |v| v.strip.downcase == "identity" }
+          types = req.headers.get_all("Content-Type")
+          return false unless types.size == 1
+          media = types.first.split(';', 2).first.strip.downcase
+          media == "application/x-www-form-urlencoded" || media == "application/json" ||
+            (media.starts_with?("application/") && media.ends_with?("+json"))
         end
 
         # The request's Content-Type (last match, case-insensitive, lower-cased), or "".
