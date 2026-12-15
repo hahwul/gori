@@ -221,6 +221,7 @@ module Gori
       "cloud_bucket_listing"           => "The storage bucket answers an anonymous list request with its object keys. Remove the public list grant (s3:ListBucket for everyone, Azure container-level public access, GCS allUsers storage.objects.list) while keeping public read only on the objects that need it, then review the listed keys for backups, exports and other files that were never meant to be public.",
       "password_hash_exposed"          => "Stop serializing the password hash: exclude the column from API models and responses explicitly (an allowlist of fields, not a blocklist). Treat the exposed hashes as compromised, since they can be cracked offline, and force a reset for the affected accounts.",
       "graphql_field_suggestions"      => "Turn off field suggestions in production (Apollo Server: hideSchemaDetailsFromClientErrors; graphql-js/Envelope/Yoga: a plugin that strips \"Did you mean\" from validation errors). Disabling introspection alone does not hide a schema that the error messages spell out one guess at a time.",
+      "ntlm_info_leak"                 => "Any client that starts an NTLM handshake receives the server's NetBIOS and DNS computer, domain and forest names. Disable NTLM on internet-facing endpoints (prefer Kerberos, or modern authentication in front of Exchange/ADFS/IIS), or restrict the endpoint to internal networks.",
       "https_downgrade_redirect"       => "Redirect to https:// URLs only. A redirect from HTTPS to HTTP sends the next request, any cookie without Secure, and the landing page in cleartext. Fix the redirect target (often an absolute URL built from a hard-coded scheme or a proxy that hides the original scheme) and send Strict-Transport-Security.",
     } of String => String
 
@@ -369,6 +370,7 @@ module Gori
       "cloud_bucket_listing"      => {548, "Exposure of Information Through Directory Listing"},
       "password_hash_exposed"     => {522, "Insufficiently Protected Credentials"},
       "graphql_field_suggestions" => {209, "Generation of Error Message Containing Sensitive Information"},
+      "ntlm_info_leak"            => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
       "https_downgrade_redirect"  => {319, "Cleartext Transmission of Sensitive Information"},
       # --- active confirmations: forged tokens, query operators, lookups ----------------
       "jwt_signature_not_verified" => {347, "Improper Verification of Cryptographic Signature"},

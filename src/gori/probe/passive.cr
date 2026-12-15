@@ -42,6 +42,7 @@ require "./passive/jsonp"
 require "./passive/cloud_bucket_listing"
 require "./passive/password_hash_exposed"
 require "./passive/graphql_suggestions"
+require "./passive/ntlm_info_leak"
 require "./passive/https_downgrade_redirect"
 require "./custom_rule"
 
@@ -95,6 +96,7 @@ module Gori
         CloudBucketListing.new,
         PasswordHashExposed.new,
         GraphqlSuggestions.new,
+        NtlmInfoLeak.new,
         HttpsDowngradeRedirect.new,
       ] of Rule
 
