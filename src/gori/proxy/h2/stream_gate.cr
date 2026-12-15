@@ -204,7 +204,7 @@ module Gori::Proxy::H2
       # The queue entry, while a human still owns the decision.
       property item : Gori::Interceptor::Item?
       property? dropped = false
-      # Why the sandbox refuses the head an edit produced (`edit_sandbox_refusal`), or nil.
+      # Why the sandbox refuses the head a hold releases (`held_sandbox_refusal`), or nil.
       property refusal : String?
       property? ready = false
       # Frames that arrived for this stream after its head was deferred, in arrival order —
@@ -1007,10 +1007,10 @@ module Gori::Proxy::H2
         # Unedited, a body rule's rewrite (`decided` + `rebuilt`, already set) goes out as shown.
         edit = decision.bytes != item.raw
         slot.decided = decided = edit ? edited(slot, block, decision) : (slot.decided || block)
-        # An edit is a new head for the same connection, so the sandbox judges it again, or a
-        # held in-scope stream is the way past every exclude. Refused as a drop is, with the
-        # sandbox's reason.
-        slot.refusal = edit_sandbox_refusal(decided) if edit && decided != block
+        # What is released is judged again: an edit is a new head for the same connection, or
+        # a held in-scope stream is the way past every exclude, and the scope may have changed
+        # while this one waited. Refused as a drop is, with the sandbox's reason.
+        slot.refusal = held_sandbox_refusal(decided)
         # An edit that actually changed what goes out (a refused one forwards the peer's own
         # `block`) keeps the message as it was held beside the flow, as h1 does (#1378, V54) —
         # the client's request or the origin's response. The held message is the h1-shaped

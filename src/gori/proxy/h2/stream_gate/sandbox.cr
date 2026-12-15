@@ -96,9 +96,10 @@ class Gori::Proxy::H2::StreamGate
     true
   end
 
-  # Why the sandbox refuses the request head an intercept edit produced, or nil: the judgement
-  # `sandbox_refuses_locked` made before the hold was about the head as it arrived.
-  private def edit_sandbox_refusal(block : HeadRewrite::Block) : String?
+  # Why the sandbox refuses the request head a hold releases, or nil: the judgement
+  # `sandbox_refuses_locked` made before the hold was about the head as it arrived, under the
+  # scope as it was then.
+  private def held_sandbox_refusal(block : HeadRewrite::Block) : String?
     return nil unless @ordered && @interceptor.sandbox_enabled?
     sandbox_unjudgeable_reason(block) || (sandbox_blocked_url(block) ? SANDBOX_REASON : nil)
   end
