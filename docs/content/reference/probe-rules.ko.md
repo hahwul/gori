@@ -71,6 +71,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `graphql_suggestions` | GraphQL field suggestions | `infoleak` | 유효한 필드·인자·타입 이름을 제안하는("Did you mean …") GraphQL 오류를 표시합니다. introspection을 꺼도 이 제안으로 스키마를 복원할 수 있습니다. |
 | `ntlm_info_leak` | NTLM challenge discloses internal names | `infoleak` | WWW-Authenticate/Proxy-Authenticate에 실린 NTLM type-2 챌린지를 디코딩해, 그 안에 드러난 Windows 도메인·컴퓨터·포리스트 이름을 보고합니다. |
 | `https_downgrade_redirect` | HTTPS to HTTP redirect | `headers` | https 응답이 브라우저를 평문 http:// URL로 리다이렉트하는 경우를 표시합니다. |
+| `sql_in_param` | SQL statement in request parameter | `infoleak` | 클라이언트가 작성해 서버에 실행을 맡기는 완전한 SQL 문이 값으로 들어 있는 쿼리·폼·JSON 파라미터를 표시합니다. |
 
 ## 액티브 룰 {#active}
 

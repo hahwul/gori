@@ -223,6 +223,7 @@ module Gori
       "graphql_field_suggestions"      => "Turn off field suggestions in production (Apollo Server: hideSchemaDetailsFromClientErrors; graphql-js/Envelope/Yoga: a plugin that strips \"Did you mean\" from validation errors). Disabling introspection alone does not hide a schema that the error messages spell out one guess at a time.",
       "ntlm_info_leak"                 => "Any client that starts an NTLM handshake receives the server's NetBIOS and DNS computer, domain and forest names. Disable NTLM on internet-facing endpoints (prefer Kerberos, or modern authentication in front of Exchange/ADFS/IIS), or restrict the endpoint to internal networks.",
       "https_downgrade_redirect"       => "Redirect to https:// URLs only. A redirect from HTTPS to HTTP sends the next request, any cookie without Secure, and the landing page in cleartext. Fix the redirect target (often an absolute URL built from a hard-coded scheme or a proxy that hides the original scheme) and send Strict-Transport-Security.",
+      "sql_in_param"                   => "Do not accept SQL from the client. Replace the parameter with named operations or a constrained filter the server translates into parameterized queries, and run anything that must stay under a database role limited to the data it needs. Until then, treat the endpoint as SQL injection by design.",
     } of String => String
 
     TECH_REMEDIATION = "Detected technology — informational; recorded as a project fact."
@@ -372,6 +373,7 @@ module Gori
       "graphql_field_suggestions" => {209, "Generation of Error Message Containing Sensitive Information"},
       "ntlm_info_leak"            => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
       "https_downgrade_redirect"  => {319, "Cleartext Transmission of Sensitive Information"},
+      "sql_in_param"              => {89, "Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"},
       # --- active confirmations: forged tokens, query operators, lookups ----------------
       "jwt_signature_not_verified" => {347, "Improper Verification of Cryptographic Signature"},
       "nosql_operator_injection"   => {943, "Improper Neutralization of Special Elements in Data Query Logic"},

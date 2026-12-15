@@ -33,6 +33,21 @@ JSON_BODY = begin
   io.to_slice.dup
 end
 
+# The same payload with the `updated_at` / `deleted` / `selected` fields real API records carry.
+# Those names hold the substrings `SqlInParam` pre-scans for, so this shape takes its slow path
+# (the body is copied and searched for a string that opens with a SQL keyword) where JSON_BODY
+# is turned away by the byte scan alone.
+JSON_RECORD_BODY = begin
+  io = IO::Memory.new
+  io << %({"items":[)
+  400.times do |i|
+    io << "," if i > 0
+    io << %({"id":) << i << %(,"name":"item) << i << %(","updated_at":"2026-12-01T10:00:00Z","deleted":false,"selected":true,"note":"ordinary text value ) << i << "\"}"
+  end
+  io << "]}"
+  io.to_slice.dup
+end
+
 JSON_REQ_HEAD = ("POST /api/v1/search?q=widgets&lang=en&page=2&sort=desc HTTP/1.1\r\n" \
                  "Host: api.example.com\r\nContent-Type: application/json\r\n" \
                  "Accept: application/json\r\nOrigin: https://app.example.com\r\n\r\n").to_slice
@@ -74,6 +89,9 @@ end
 
 JSON_FLOW = flow("POST", "/api/v1/search?q=widgets&lang=en&page=2&sort=desc",
   "application/json; charset=utf-8", JSON_REQ_HEAD, JSON_BODY, JSON_RESP_HEAD, JSON_RESP_BODY)
+
+JSON_RECORD_FLOW = flow("POST", "/api/v1/items", "application/json; charset=utf-8",
+  JSON_REQ_HEAD, JSON_RECORD_BODY, JSON_RESP_HEAD, JSON_RESP_BODY)
 
 HTML_FLOW = flow("GET", "/dashboard", "text/html; charset=utf-8",
   ("GET /dashboard HTTP/1.1\r\nHost: app.example.com\r\n\r\n").to_slice, nil,
@@ -270,6 +288,7 @@ BIG_JS_GZIP_FLOW = flow("GET", "/static/app.min.js", "application/javascript",
 
 SHAPES = {
   "JSON API POST flow"   => JSON_FLOW,
+  "JSON records POST"    => JSON_RECORD_FLOW,
   "HTML document flow"   => HTML_FLOW,
   "HTML doc, 200 KiB"    => BIG_HTML_FLOW,
   "binary asset 180 KiB" => BIN_FLOW,

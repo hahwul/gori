@@ -44,6 +44,7 @@ require "./passive/password_hash_exposed"
 require "./passive/graphql_suggestions"
 require "./passive/ntlm_info_leak"
 require "./passive/https_downgrade_redirect"
+require "./passive/sql_in_param"
 require "./custom_rule"
 
 module Gori
@@ -98,6 +99,7 @@ module Gori
         GraphqlSuggestions.new,
         NtlmInfoLeak.new,
         HttpsDowngradeRedirect.new,
+        SqlInParam.new,
       ] of Rule
 
       # WS-only subset used when a flow was already fully analyzed and new WebSocket frames arrive.
