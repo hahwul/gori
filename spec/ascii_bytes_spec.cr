@@ -29,6 +29,16 @@ describe Gori::AsciiBytes do
     end
   end
 
+  describe ".index_ci" do
+    it "finds every occurrence, in and past a 32-byte block, from an offset" do
+      hay = ("x" * 40 + "SeLeCt" + "y" * 3 + "select" + "z" * 50).to_slice
+      Gori::AsciiBytes.index_ci(hay, "select".to_slice).should eq(40)
+      Gori::AsciiBytes.index_ci(hay, "select".to_slice, 41).should eq(49)
+      Gori::AsciiBytes.index_ci(hay, "select".to_slice, 50).should be_nil
+      Gori::AsciiBytes.index_ci("ab".to_slice, "abc".to_slice).should be_nil
+    end
+  end
+
   describe ".contains_ci?" do
     describe "empty and size boundaries" do
       it "returns true for an empty needle regardless of hay" do

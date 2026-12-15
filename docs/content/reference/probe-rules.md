@@ -69,6 +69,10 @@ Passive rules read traffic you have already captured (History flows and Repeater
 | `cloud_bucket_listing` | Public cloud bucket listing | `infoleak` | Flags an S3, GCS or Azure Blob bucket that lists its objects to an anonymous request. |
 | `password_hash_exposed` | Password hash in response | `infoleak` | Flags a bcrypt, argon2, crypt(3), PBKDF2 or scrypt password hash returned as a JSON value. |
 | `graphql_suggestions` | GraphQL field suggestions | `infoleak` | Flags GraphQL errors that suggest valid field, argument or type names ("Did you mean …"), which recover the schema even with introspection disabled. |
+| `vulnerable_js_library` | Outdated JavaScript library | `client` | Flags a page that loads a jQuery, AngularJS, Bootstrap, lodash or DOMPurify version with a published advisory, read from its script URL or banner. |
+| `ntlm_info_leak` | NTLM challenge discloses internal names | `infoleak` | Decodes an NTLM type-2 challenge in WWW-Authenticate and reports the Windows domain, computer and forest names it discloses. |
+| `https_downgrade_redirect` | HTTPS to HTTP redirect | `headers` | Flags an https response that redirects the browser to a cleartext http:// URL. |
+| `sql_in_param` | SQL statement in request parameter | `infoleak` | Flags a query, form or JSON parameter whose value is a complete SQL statement the client wrote for the server to run. |
 
 ## Active rules {#active}
 

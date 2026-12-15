@@ -222,6 +222,10 @@ module Gori
       "password_hash_exposed"          => "Stop serializing the password hash: exclude the column from API models and responses explicitly (an allowlist of fields, not a blocklist). Treat the exposed hashes as compromised, since they can be cracked offline, and force a reset for the affected accounts.",
       "verbose_error"                  => "Sending a parameter as an array instead of a scalar made the server return a stack trace or a framework debug page (the evidence names which). Validate the type of every parameter at the boundary and answer a wrong one with a plain 400, catch unhandled exceptions in a handler that returns a generic error page, and turn debug output off in production. Log the detail server-side only.",
       "graphql_field_suggestions"      => "Turn off field suggestions in production (Apollo Server: hideSchemaDetailsFromClientErrors; graphql-js/Envelope/Yoga: a plugin that strips \"Did you mean\" from validation errors). Disabling introspection alone does not hide a schema that the error messages spell out one guess at a time.",
+      "vulnerable_js_library"          => "Upgrade the library to at least the fixed version the evidence names, or remove it if nothing uses it. AngularJS has no fixed version: migrate off it. Check bundled and self-hosted copies too, not only the CDN reference that was flagged.",
+      "ntlm_info_leak"                 => "Any client that starts an NTLM handshake receives the server's NetBIOS and DNS computer, domain and forest names. Disable NTLM on internet-facing endpoints (prefer Kerberos, or modern authentication in front of Exchange/ADFS/IIS), or restrict the endpoint to internal networks.",
+      "https_downgrade_redirect"       => "Redirect to https:// URLs only. A redirect from HTTPS to HTTP sends the next request, any cookie without Secure, and the landing page in cleartext. Fix the redirect target (often an absolute URL built from a hard-coded scheme or a proxy that hides the original scheme) and send Strict-Transport-Security.",
+      "sql_in_param"                   => "Do not accept SQL from the client. Replace the parameter with named operations or a constrained filter the server translates into parameterized queries, and run anything that must stay under a database role limited to the data it needs. Until then, treat the endpoint as SQL injection by design.",
     } of String => String
 
     TECH_REMEDIATION = "Detected technology — informational; recorded as a project fact."
@@ -369,6 +373,10 @@ module Gori
       "cloud_bucket_listing"      => {548, "Exposure of Information Through Directory Listing"},
       "password_hash_exposed"     => {522, "Insufficiently Protected Credentials"},
       "graphql_field_suggestions" => {209, "Generation of Error Message Containing Sensitive Information"},
+      "vulnerable_js_library"     => {1395, "Dependency on Vulnerable Third-Party Component"},
+      "ntlm_info_leak"            => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
+      "https_downgrade_redirect"  => {319, "Cleartext Transmission of Sensitive Information"},
+      "sql_in_param"              => {89, "Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"},
       # --- active confirmations: forged tokens, query operators, lookups ----------------
       "jwt_signature_not_verified" => {347, "Improper Verification of Cryptographic Signature"},
       "nosql_operator_injection"   => {943, "Improper Neutralization of Special Elements in Data Query Logic"},

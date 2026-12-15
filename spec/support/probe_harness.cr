@@ -49,3 +49,11 @@ def probe_analyze_html(store, body : String)
   probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n",
     content_type: "text/html", body: body)
 end
+
+# One passive rule's `check`, run directly. `Passive.analyze` logs and swallows a raising rule,
+# so a refusal spec driven through it passes vacuously when the rule crashes.
+def probe_check(rule : Gori::Probe::Passive::Rule, detail : Gori::Store::FlowDetail) : Array(Gori::Probe::Detection)
+  acc = [] of Gori::Probe::Detection
+  rule.check(Gori::Probe::Passive::Context.new(detail), acc)
+  acc
+end
