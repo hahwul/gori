@@ -74,6 +74,49 @@ module Gori
       container(bytes, root_start(bytes)).try { |r| r if r.object? }
     end
 
+    # The root object's members as {raw key bytes, value start, value end}, read at the top
+    # level only: nil when the root is not an object, the top level is malformed or cut short, or
+    # it holds more than `max` members. Bounded work for a remote-chosen body: nested values are
+    # stepped over byte by byte (strings whole), nothing below the root is validated or
+    # materialised, and keys are not decoded.
+    def shallow_members(bytes : Bytes, max : Int32) : Array({Bytes, Int32, Int32})?
+      i = skip_ws(bytes, 0)
+      return nil unless i < bytes.size && bytes[i] == '{'.ord
+      out = [] of {Bytes, Int32, Int32}
+      i = skip_ws(bytes, i + 1)
+      return (skip_ws(bytes, i + 1) == bytes.size ? out : nil) if i < bytes.size && bytes[i] == '}'.ord
+      loop do
+        return nil unless out.size < max && i < bytes.size && bytes[i] == '"'.ord
+        key_end = string_end(bytes, i)
+        key = bytes[i + 1, {key_end - i - 2, 0}.max]
+        i = skip_ws(bytes, key_end)
+        return nil unless i < bytes.size && bytes[i] == ':'.ord
+        v = skip_ws(bytes, i + 1)
+        return nil unless v < bytes.size
+        e = case bytes[v]
+            when '{'.ord, '['.ord then skip_container(bytes, v)
+            when '"'.ord          then string_end(bytes, v)
+            else                       scalar_end(bytes, v)
+            end
+        return nil if e == v
+        out << {key, v, e}
+        i = skip_ws(bytes, e)
+        return nil unless i < bytes.size
+        if bytes[i] == '}'.ord
+          return skip_ws(bytes, i + 1) == bytes.size ? out : nil
+        end
+        return nil unless bytes[i] == ','.ord
+        i = skip_ws(bytes, i + 1)
+      end
+    end
+
+    private def skip_ws(bytes : Bytes, i : Int32) : Int32
+      while i < bytes.size && whitespace?(bytes[i])
+        i += 1
+      end
+      i
+    end
+
     # Object nodes reachable from the root, breadth-first (shallow-first) in document order,
     # capped at `cap` — the order `JSON::Any` hashes would be walked in, duplicates included.
     # nil when `bytes` is not exactly one JSON value; empty when it is one that holds no object.

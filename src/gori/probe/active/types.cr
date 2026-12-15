@@ -336,8 +336,10 @@ module Gori
         # plausible client identity. An allowlist, not a blocklist: a blocklist cannot name every
         # credential header (`X-Api-Key`, `X-Auth-Token`, …), so a hit would not be "readable
         # without credentials", and it would leak the capture's framing, conditional and `Upgrade`
-        # headers into a request for a different path.
-        ANONYMOUS_KEEP = Set{"host", "user-agent", "accept"}
+        # headers into a request for a different path. Accept is `*/*`, never the capture's: an
+        # `text/event-stream` or a vendor type there gets a 406 from a negotiating server (Spring)
+        # for every path, and the origin is never asked again.
+        ANONYMOUS_KEEP = Set{"host", "user-agent"}
 
         protected def anonymous_get(head : Bytes, path : String) : Bytes
           rebuild(head, nil) do |lines|
@@ -345,9 +347,20 @@ module Gori
               name = header_name(lines[i])
               lines.delete_at(i) unless name && ANONYMOUS_KEEP.includes?(name)
             end
+            lines << "Accept: */*"
             rl = lines[0].split(' ')
             lines[0] = "GET #{path} #{rl[2]}" if rl.size == 3
           end
+        end
+
+        # A capture that can seed a once-per-origin anonymous GET: any method, since the probe
+        # never re-sends it, but not a request line or header block a lenient parser would read
+        # differently.
+        protected def origin_seed?(detail : Store::FlowDetail) : Bool
+          head = detail.request_head
+          return false if Proxy::Codec::Http1.obfuscated_header?(head)
+          _, _, malformed = Proxy::Codec::Http1.parse_request_line(head)
+          !malformed
         end
 
         # `scheme://authority` of a captured absolute URL.

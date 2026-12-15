@@ -11,12 +11,13 @@ module Gori
       # only when someone already fetched it; this asks every origin once for the five paths the
       # common generators serve by default (Swashbuckle, springdoc, springfox, FastAPI and friends).
       #
-      # A hit is the document itself: a 2xx whose decoded body is one valid JSON object with a
+      # A hit is the document itself: a 2xx whose decoded body is one JSON object with a
       # top-level `openapi` (3.x) or `swagger` (2.x) version string and a top-level `paths`
       # object. Nothing that merely mentions either word qualifies, nor does a nested copy, an
-      # HTML page, a redirect to a login, or a body that stops being JSON partway. The whole
-      # decoded document is parsed, not a capped prefix, because a generator that sorts keys
-      # (kin-openapi marshals through a map) puts a large `components` ahead of `openapi`.
+      # HTML page, a redirect to a login, a top level cut short, or one wider than any spec
+      # (MAX_TOP_LEVEL). The whole decoded top level is read, not a capped prefix, because a
+      # generator that sorts keys (kin-openapi marshals through a map) puts a large `components`
+      # ahead of `openapi`; values below it are stepped over, not validated. A UTF-8 BOM is skipped.
       # A random `.json` path goes first: when it answers with a spec too, the origin serves one
       # for every path and nothing is reported.
       #
@@ -26,8 +27,9 @@ module Gori
       # Like `exposed_files_active`, the paths sit at the origin root, so they can fall outside a
       # path-prefix scope include: the capture put the origin in scope, and only the Sandbox or an
       # explicit exclude (`Outbound#sweep_block`, judged on the probe's own target) stops them.
-      # Anonymous GET, never the captured method, body or credentials, so any well-formed capture
-      # seeds it: an origin seen only through POSTs (a GraphQL or RPC host) is asked too.
+      # Anonymous GET (`anonymous_get`), never the captured method, body, credentials or Accept,
+      # so any well-formed capture seeds it (`origin_seed?`): a POST-only GraphQL or RPC host is
+      # asked too.
       #
       # Known misses: a YAML spec (the passive rule reads JSON only, so there is nothing to fold
       # into), a spec under any other path, one behind authentication, and one larger than the
@@ -48,11 +50,11 @@ module Gori
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
-          eligible?(detail) ? key_string(detail) : nil
+          origin_seed?(detail) ? key_string(detail) : nil
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
-          return nil unless eligible?(detail)
+          return nil unless origin_seed?(detail)
           control = "/gori-#{Random::Secure.hex(8)}.json"
           followups = PATHS.map { |p| anonymous_get(detail.request_head, p) }
           Plan.new(anonymous_get(detail.request_head, control), [Param.new("path", control, "")], key_string(detail), followups)
@@ -80,38 +82,37 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        private def eligible?(detail : Store::FlowDetail) : Bool
-          head = detail.request_head
-          return false if Proxy::Codec::Http1.obfuscated_header?(head)
-          _, _, malformed = Proxy::Codec::Http1.parse_request_line(head)
-          !malformed
-        end
-
         private def key_string(detail : Store::FlowDetail) : String
           row = detail.row
           "#{info.id}|#{row.scheme}://#{row.host}:#{row.port}"
         end
 
-        # ponytail: parses the whole decoded body (up to the sender's 8 MiB read ceiling) once per
-        # 2xx JSON-object answer, at most five per origin; a streaming top-level scan if that shows up.
+        # A real spec has about a dozen top-level fields (openapi, info, servers, paths,
+        # components, tags, x-… extensions); a top level wider than this is not one.
+        MAX_TOP_LEVEL = 64
+        BOM           = Bytes[0xEF, 0xBB, 0xBF]
+
+        # One byte pass over at most the sender's 8 MiB read ceiling per 2xx answer, six per origin
+        # with the control, reading only the top level (`JsonSpans.shallow_members`).
         private def spec?(result : Repeater::Result) : Bool
           return false unless Evidence.complete?(result) && (200..299).includes?(probe_status(result))
           decoded, _ = Proxy::Codec::ContentDecode.decode(result.head, result.body, Proxy::Codec::Body::CAPTURE_READ_MAX)
           bytes = decoded || result.body || return false
-          root = JsonSpans.root_object(bytes) || return false
+          bytes = bytes[BOM.size..] if bytes.size >= BOM.size && bytes[0, BOM.size] == BOM
+          members = JsonSpans.shallow_members(bytes, MAX_TOP_LEVEL) || return false
           version = paths = false
-          root.members.each do |m|
-            case m.key
-            when "openapi" then version ||= string_starting?(bytes, m, '3')
-            when "swagger" then version ||= string_starting?(bytes, m, '2')
-            when "paths"   then paths ||= bytes[m.value_start] == '{'.ord
+          members.each do |(key, from, to)|
+            case String.new(key)
+            when "openapi" then version ||= string_starting?(bytes, from, to, '3')
+            when "swagger" then version ||= string_starting?(bytes, from, to, '2')
+            when "paths"   then paths ||= bytes[from] == '{'.ord
             end
           end
           version && paths
         end
 
-        private def string_starting?(bytes : Bytes, m : JsonSpans::Member, major : Char) : Bool
-          m.string?(bytes) && m.value_end - m.value_start > 2 && bytes[m.value_start + 1] == major.ord
+        private def string_starting?(bytes : Bytes, from : Int32, to : Int32, major : Char) : Bool
+          bytes[from] == '"'.ord && to - from > 2 && bytes[from + 1] == major.ord
         end
       end
     end

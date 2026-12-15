@@ -33,6 +33,31 @@ private def page_flow(store, method = "GET", target = "/shop", host = "acme.test
     req_headers: "Cookie: sid=abc123\r\nAuthorization: Bearer opaque-token\r\nUser-Agent: Mozilla/5.0\r\n")
 end
 
+private MISSING = {"404 Not Found", "Content-Type: text/html\r\n", "<h1>Not Found</h1>"}
+
+private def accept_of(req : String) : String
+  req.split("\r\n").find(&.downcase.starts_with?("accept:")).try(&.partition(':')[2].strip) || "*/*"
+end
+
+# Spring MVC content negotiation for a handler declared `produces = "application/json"`, how
+# springdoc maps /v3/api-docs: 406 unless a range in Accept admits it.
+private def springdoc
+  ProbeSimOrigin.new(->(req : String) {
+    if path_of(req) != "/v3/api-docs"
+      MISSING
+    elsif accept_of(req).split(',').map(&.partition(';')[0].strip.downcase).any? { |r| {"*/*", "application/*", "application/json"}.includes?(r) }
+      {"200 OK", JSON_CT, OPENAPI}
+    else
+      {"406 Not Acceptable", "", ""}
+    end
+  })
+end
+
+private def seeded_by(store, accept : String)
+  probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/api/orders",
+    req_headers: "Accept: #{accept}\r\nUser-Agent: Mozilla/5.0\r\n")
+end
+
 private def run(store, origin) : Array(Gori::Probe::Detection)
   probe_run_only(ID, page_flow(store), origin)
 end
@@ -98,6 +123,30 @@ describe A::ApiDocsActive do
           w.should_not contain("Content-Type")
         end
         rule.dedup_key(flow).should eq(rule.dedup_key(page_flow(store)))
+      end
+    end
+
+    # The origin is asked once, by whichever capture reaches the scan first.
+    it "whatever Accept the seeding capture carried (an EventSource stream, a vendor type)" do
+      with_store do |store|
+        {"*/*", "text/event-stream", "application/vnd.api+json", "application/vnd.acme.v2+json", "text/xml",
+         "application/x-protobuf", "text/vnd.turbo-stream.html, text/html, application/xhtml+xml"}.each do |accept|
+          origin = springdoc
+          probe_run_only(ID, seeded_by(store, accept), origin).size.should eq(1), accept
+          origin.wire.each { |w| accept_of(w).should eq("*/*") }
+        end
+      end
+    end
+
+    # A static swagger.json written by `File.WriteAllText(path, json, Encoding.UTF8)` or Windows
+    # PowerShell's `Out-File -Encoding utf8` starts with EF BB BF; the passive check reads it too.
+    it "on a spec file saved with a UTF-8 byte order mark" do
+      with_store do |store|
+        bom = "\xEF\xBB\xBF" + OPENAPI
+        seen = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+          target: "/swagger/v1/swagger.json", content_type: "application/json", body: bom)
+        Gori::Probe::Passive.analyze(seen).map(&.code).should contain("api_docs_exposed")
+        run(store, origin_with({"/swagger/v1/swagger.json" => {"200 OK", JSON_CT, bom}})).size.should eq(1)
       end
     end
 
@@ -176,6 +225,24 @@ describe A::ApiDocsActive do
         {"[" * 2_000_000, %({"a":) * 100_000 + "1" + "}" * 100_000, %({"openapi":"3.0.0","paths":#{"[" * 600}#{"]" * 600}})}.each do |body|
           run(store, origin_with({"/openapi.json" => {"200 OK", JSON_CT, body}})).should be_empty
         end
+      end
+    end
+
+    # A real spec has a handful of top-level fields; a hostile 7 MiB answer of escaped keys used to
+    # cost ~590 MiB of allocation, and the control and all five paths are read.
+    it "a top level wider than any spec, without allocating many times the answer's size" do
+      with_store do |store|
+        body = "{" + (%("\\u0061":1,) * 700_000) + %("b":1})
+        origin = ProbeSimOrigin.new(->(req : String) { path_of(req) == "/openapi.json" ? {"200 OK", JSON_CT, body} : MISSING })
+        flow = seeded_by(store, "*/*")
+        before = GC.stats.total_bytes
+        probe_run_only(ID, flow, origin).should be_empty
+        allocated = GC.stats.total_bytes - before
+        allocated.should be < 16_u64 * body.bytesize, "allocated #{allocated // (1024 * 1024)} MiB for a #{body.bytesize // (1024 * 1024)} MiB answer"
+        wide = "{" + (1..65).map { |i| %("x-#{i}":1,) }.join + %("openapi":"3.0.0","paths":{}})
+        run(store, origin_with({"/openapi.json" => {"200 OK", JSON_CT, wide}})).should be_empty
+        narrow = "{" + (1..60).map { |i| %("x-#{i}":1,) }.join + %("openapi":"3.0.0","paths":{}})
+        run(store, origin_with({"/openapi.json" => {"200 OK", JSON_CT, narrow}})).size.should eq(1)
       end
     end
 
