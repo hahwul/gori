@@ -113,6 +113,7 @@ Active rules send requests of their own. The automatic pipeline runs them only o
 | `log4shell_oast` | Log4Shell JNDI lookup (out-of-band) | `active` | 1 | needs OAST | Once per origin, puts an obfuscated JNDI lookup of an OAST host in User-Agent, Referer and X-Api-Version; flags the finding when the server resolves it. |
 | `api_docs_active` | API documentation exposed (active) | `infoleak` | 5 |  | Once per origin, requests `/openapi.json`, `/swagger.json`, `/v3/api-docs` and `/swagger/v1/swagger.json` without credentials; confirms each as a JSON document with a top-level OpenAPI 3 or Swagger 2 version key and a `paths` object, against a random-path control. Recorded under `api_docs_exposed`. |
 | `websocket_origin_active` | Cross-site WebSocket hijacking (active) | `headers` | 2 |  | Re-sends an accepted, cookie-bearing HTTP/1.1 WebSocket handshake from a foreign Origin, once with the cookies and once without; flags it when only the cookie handshake is upgraded. No frames are sent. Recorded under `ws_cross_site_cookie`. |
+| `verbose_error` | Verbose error on malformed input | `infoleak` | 1 |  | Sends the first query, form or JSON parameter as an array instead of a scalar (`name[]=value`, `["value"]`) and flags a server stack trace or framework debug page that the captured response did not show. No payload is sent. |
 
 ## Custom rules {#custom}
 

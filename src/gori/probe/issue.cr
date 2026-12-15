@@ -220,6 +220,7 @@ module Gori
       "jsonp_credentialed"             => "A JSONP endpoint wraps data in a caller-named function and answers cookie-bearing requests, so any site can load it with <script src> and read the user's data. Replace JSONP with a JSON endpoint behind a CORS allowlist; if it must stay, serve only public data on it, or require a non-cookie credential or an unguessable per-session token in the URL.",
       "cloud_bucket_listing"           => "The storage bucket answers an anonymous list request with its object keys. Remove the public list grant (s3:ListBucket for everyone, Azure container-level public access, GCS allUsers storage.objects.list) while keeping public read only on the objects that need it, then review the listed keys for backups, exports and other files that were never meant to be public.",
       "password_hash_exposed"          => "Stop serializing the password hash: exclude the column from API models and responses explicitly (an allowlist of fields, not a blocklist). Treat the exposed hashes as compromised, since they can be cracked offline, and force a reset for the affected accounts.",
+      "verbose_error"                  => "Sending a parameter as an array instead of a scalar made the server return a stack trace or a framework debug page (the evidence names which). Validate the type of every parameter at the boundary and answer a wrong one with a plain 400, catch unhandled exceptions in a handler that returns a generic error page, and turn debug output off in production. Log the detail server-side only.",
       "graphql_field_suggestions"      => "Turn off field suggestions in production (Apollo Server: hideSchemaDetailsFromClientErrors; graphql-js/Envelope/Yoga: a plugin that strips \"Did you mean\" from validation errors). Disabling introspection alone does not hide a schema that the error messages spell out one guess at a time.",
     } of String => String
 
@@ -371,6 +372,7 @@ module Gori
       # --- active confirmations: forged tokens, query operators, lookups ----------------
       "jwt_signature_not_verified" => {347, "Improper Verification of Cryptographic Signature"},
       "nosql_operator_injection"   => {943, "Improper Neutralization of Special Elements in Data Query Logic"},
+      "verbose_error"              => {209, "Generation of Error Message Containing Sensitive Information"},
       "log4shell_oast"             => {917, "Improper Neutralization of Special Elements used in an Expression Language Statement ('Expression Language Injection')"},
     }
 
