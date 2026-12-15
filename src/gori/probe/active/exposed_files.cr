@@ -42,13 +42,6 @@ module Gori
         DS_STORE_MAGIC = Bytes[0, 0, 0, 1, 0x42, 0x75, 0x64, 0x31]
         SERVER_STATUS  = /<h1>Apache Server Status for /
 
-        # The probe is a fresh, anonymous GET, so it keeps only routing and a plausible client
-        # identity from the captured flow and drops everything else. An allowlist, not a blocklist:
-        # a blocklist cannot name every credential header (`X-Api-Key`, `X-Auth-Token`, …), so a hit
-        # would not be "readable without credentials" as the finding claims, and it also leaked the
-        # captured flow's framing/conditional/`Upgrade` headers into a probe for a different path.
-        KEEP = Set{"host", "user-agent", "accept"}
-
         def info : RuleInfo
           RuleInfo.new("exposed_files_active", "Exposed configuration files (active)",
             "Requests a short list of leftover files (.git/config, .env, .DS_Store, server-status, " \
@@ -69,8 +62,8 @@ module Gori
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           return nil unless eligible?(detail)
           control = "/gori-#{Random::Secure.hex(8)}.txt"
-          followups = TARGETS.map { |t| fetch(detail.request_head, t.path) }
-          Plan.new(fetch(detail.request_head, control), [Param.new("path", control, "")], key_string(detail), followups)
+          followups = TARGETS.map { |t| anonymous_get(detail.request_head, t.path) }
+          Plan.new(anonymous_get(detail.request_head, control), [Param.new("path", control, "")], key_string(detail), followups)
         end
 
         # [control, one per TARGETS entry].
@@ -109,17 +102,6 @@ module Gori
           "#{info.id}|#{row.scheme}://#{row.host}:#{row.port}"
         end
 
-        private def fetch(head : Bytes, path : String) : Bytes
-          rebuild(head, nil) do |lines|
-            (lines.size - 1).downto(1) do |i|
-              name = header_name(lines[i])
-              lines.delete_at(i) unless name && KEEP.includes?(name)
-            end
-            rl = lines[0].split(' ')
-            lines[0] = "GET #{path} #{rl[2]}" if rl.size == 3
-          end
-        end
-
         private def matches?(t : Target, result : Repeater::Result, body : Bytes) : Bool
           case t.label
           when ".DS_Store"
@@ -156,12 +138,6 @@ module Gori
         # The leading SCAN_PREFIX bytes, scrubbed: every signature sits at the top of its file.
         private def text(body : Bytes) : String
           String.new(body[0, {body.size, Passive::ExposedConfig::SCAN_PREFIX}.min]).scrub
-        end
-
-        # `scheme://authority` of a captured absolute URL.
-        private def origin_url(url : String) : String
-          start = (url.index("://") || return url) + 3
-          (cut = url.index('/', start)) ? url[0...cut] : url
         end
       end
     end

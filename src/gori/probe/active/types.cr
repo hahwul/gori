@@ -7,6 +7,7 @@ require "../../proxy/codec/content_decode"
 require "../../miner/inject"
 require "../../fuzz/content_length"
 require "./insertion_points"
+require "../../json_spans"
 
 module Gori
   module Probe
@@ -349,6 +350,74 @@ module Gori
           b = body || Bytes.empty
           io.write(b) unless b.empty?
           Fuzz::ContentLength.sync(io.to_slice, false)
+        end
+
+        # A fresh, anonymous GET for a path the capture never asked for keeps only routing and a
+        # plausible client identity. An allowlist, not a blocklist: a blocklist cannot name every
+        # credential header (`X-Api-Key`, `X-Auth-Token`, …), so a hit would not be "readable
+        # without credentials", and it would leak the capture's framing, conditional and `Upgrade`
+        # headers into a request for a different path.
+        ANONYMOUS_KEEP = Set{"host", "user-agent", "accept"}
+
+        protected def anonymous_get(head : Bytes, path : String) : Bytes
+          rebuild(head, nil) do |lines|
+            (lines.size - 1).downto(1) do |i|
+              name = header_name(lines[i])
+              lines.delete_at(i) unless name && ANONYMOUS_KEEP.includes?(name)
+            end
+            rl = lines[0].split(' ')
+            lines[0] = "GET #{path} #{rl[2]}" if rl.size == 3
+          end
+        end
+
+        # `scheme://authority` of a captured absolute URL.
+        protected def origin_url(url : String) : String
+          start = (url.index("://") || return url) + 3
+          (cut = url.index('/', start)) ? url[0...cut] : url
+        end
+
+        # The request with ONE slot's shape changed and every other byte verbatim: a query or form
+        # key gains `key_suffix` (wire-ready, e.g. `%5B%5D`), or a JSON string value is wrapped in
+        # `json_open`…`json_close`. Content-Length re-synced for a body change.
+        protected def reshaped(detail : Store::FlowDetail, path : String, slot : InsertionPoints::Slot,
+                               key_suffix : String, json_open : String, json_close : String) : Bytes
+          _, target, _ = Proxy::Codec::Http1.parse_request_line(detail.request_head)
+          query = Active.origin_form(target).partition('?')[2]
+          body = detail.request_body || Bytes.empty
+          case slot.loc
+          when .query?
+            query = renamed_pair(query, slot, key_suffix)
+          when .form?
+            body = renamed_pair(String.new(body), slot, key_suffix).to_slice
+          else
+            body = wrapped_json(body, slot.name, json_open, json_close)
+          end
+          bytes = rebuild_query(detail.request_head, body, path, query)
+          slot.loc.query? ? bytes : Fuzz::ContentLength.sync(bytes, true)
+        end
+
+        private def renamed_pair(pairs : String, slot : InsertionPoints::Slot, key_suffix : String) : String
+          list = pairs.split('&')
+          list[slot.index] = "#{slot.raw_name}#{key_suffix}=#{slot.raw_value}"
+          list.join('&')
+        end
+
+        # Every top-level member named `name` with a string value is wrapped, so a first-wins and a
+        # last-wins parser both read the new shape.
+        private def wrapped_json(body : Bytes, name : String, open : String, close : String) : Bytes
+          root = JsonSpans.root_object(body) || return body
+          io = IO::Memory.new(body.size + 32)
+          pos = 0
+          root.members.each do |m|
+            next unless m.key == name && m.string?(body)
+            io.write(body[pos, m.value_start - pos])
+            io << open
+            io.write(body[m.value_start, m.value_end - m.value_start])
+            io << close
+            pos = m.value_end
+          end
+          io.write(body[pos, body.size - pos])
+          io.to_slice
         end
 
         # The probe response's status, 0 when its head does not parse.
