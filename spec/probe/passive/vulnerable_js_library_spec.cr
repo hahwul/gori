@@ -22,10 +22,9 @@ private JQ341 = "jQuery 3.4.1: XSS in htmlPrefilter (CVE-2020-11022) fixed in 3.
 private NG    = "AngularJS 1.8.2: end of life since 2022 with known sandbox escapes and XSS"
 private BS3   = "Bootstrap 3.3.7: XSS in tooltip data-template (CVE-2019-8331) fixed in 3.4.1"
 private BS4   = "Bootstrap 4.1.3: XSS in tooltip data-template (CVE-2019-8331) fixed in 4.3.1"
-private LD    = "lodash 4.17.15: command injection in template (CVE-2021-23337) fixed in 4.17.21"
-private HB    = "Handlebars 4.0.5: code execution compiling a template (CVE-2021-23369) fixed in 4.7.7"
-private MO    = "moment 2.29.1: ReDoS in date parsing (CVE-2017-18214/CVE-2022-31129) fixed in 2.29.4"
-private DP    = "DOMPurify 2.0.12: mutation XSS sanitizer bypass (CVE-2020-26870) fixed in 2.0.17"
+private LD    = "lodash 4.17.15: prototype pollution (CVE-2020-8203) and template command injection (CVE-2021-23337) fixed by 4.17.21"
+private DP    = "DOMPurify 2.0.12: mutation XSS sanitizer bypass (CVE-2024-45801/CVE-2024-47875) fixed in 2.5.4"
+private DP3   = "DOMPurify 3.0.5: mutation XSS sanitizer bypass (CVE-2024-45801/CVE-2024-47875) fixed in 3.1.3"
 
 # {row, `<script src>` of an HTML page, expected evidence or nil for a refusal}
 private PAGE_ROWS = [
@@ -41,21 +40,31 @@ private PAGE_ROWS = [
   {"Bootstrap 3 under twitter-bootstrap", "https://cdnjs.cloudflare.com/ajax/libs/twitter-bootstrap/3.3.7/js/bootstrap.min.js", BS3},
   {"Bootstrap 4 bundle", "https://cdn.jsdelivr.net/npm/bootstrap@4.1.3/dist/js/bootstrap.bundle.min.js", BS4},
   {"lodash on an npm CDN", "https://unpkg.com/lodash@4.17.15/lodash.min.js", LD},
-  {"Handlebars file name with -v", "/js/handlebars-v4.0.5.js", HB},
-  {"moment on cdnjs", "https://cdnjs.cloudflare.com/ajax/libs/moment.js/2.29.1/moment.min.js", MO},
-  {"moment with locales", "https://cdn.jsdelivr.net/npm/moment@2.29.1/min/moment-with-locales.min.js", MO},
-  {"DOMPurify", "https://cdn.jsdelivr.net/npm/dompurify@2.0.12/dist/purify.min.js", DP},
+  {"DOMPurify 2.x", "https://cdn.jsdelivr.net/npm/dompurify@2.0.12/dist/purify.min.js", DP},
+  {"DOMPurify 2.4.0", "https://cdn.jsdelivr.net/npm/dompurify@2.4.0/dist/purify.min.js",
+   "DOMPurify 2.4.0: mutation XSS sanitizer bypass (CVE-2024-45801/CVE-2024-47875) fixed in 2.5.4"},
+  {"DOMPurify 3.0.5 on cdnjs", "https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.5/purify.min.js", DP3},
+  {"a dot between name and version", "/js/jquery.1.12.4.min.js", JQ},
+  {"a Django content hash", "/static/js/jquery-1.12.4.min.55e7cbb9ba48.js", JQ},
+  {"a Sprockets content hash", "/assets/jquery-1.12.4.min-0f3e8d5c7a9b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d.js", JQ},
+  {"a content hash straight after the version", "/static/js/jquery-1.12.4.55e7cbb9ba48.js", JQ},
   {"jQuery 3.5.0, the fixed version", "https://code.jquery.com/jquery-3.5.0.min.js", nil},
   {"jQuery 3.7.1", "https://code.jquery.com/jquery-3.7.1.min.js", nil},
   {"Bootstrap 3.4.1", "/ajax/libs/twitter-bootstrap/3.4.1/js/bootstrap.min.js", nil},
   {"Bootstrap 4.3.1", "/npm/bootstrap@4.3.1/dist/js/bootstrap.min.js", nil},
   {"Bootstrap 5.3.0", "/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js", nil},
   {"lodash 4.17.21", "/npm/lodash@4.17.21/lodash.min.js", nil},
-  {"Handlebars 4.7.7", "/ajax/libs/handlebars.js/4.7.7/handlebars.min.js", nil},
-  {"moment 2.29.4", "/ajax/libs/moment.js/2.29.4/moment.min.js", nil},
-  {"DOMPurify 2.0.17", "/npm/dompurify@2.0.17/dist/purify.min.js", nil},
+  {"DOMPurify 2.5.4", "/npm/dompurify@2.5.4/dist/purify.min.js", nil},
+  {"DOMPurify 3.1.3", "/npm/dompurify@3.1.3/dist/purify.min.js", nil},
+  {"DOMPurify 3.2.0 (the config-dependent 3.2.4 fix is not listed)", "/npm/dompurify@3.2.0/dist/purify.min.js", nil},
+  {"Handlebars, not listed", "/js/handlebars-v4.0.5.js", nil},
+  {"moment, not listed", "/ajax/libs/moment.js/2.29.1/moment.min.js", nil},
+  {"jquery.ui", "/js/jquery.ui.1.8.24.min.js", nil},
+  {"jquery.mobile", "/js/jquery.mobile-1.4.5.min.js", nil},
+  {"a plugin named with the dot form", "/js/jquery.1.2.3.plugin.js", nil},
+  {"a fourth version part", "/js/jquery-1.12.4.1.min.js", nil},
+  {"WordPress's 1.12.4-wp backport", "/wp-includes/js/jquery/jquery.js?ver=1.12.4-wp", nil},
   {"pre-release of the fixed version", "/js/jquery-3.5.0-rc1.min.js", nil},
-  {"a vendor backport suffix", "/wp-includes/js/jquery/jquery.js?ver=1.12.4-wp", nil},
   {"a build-metadata suffix", "/npm/jquery@1.12.4+patched/dist/jquery.min.js", nil},
   {"jquery-ui in the file name", "/js/jquery-ui-1.12.1.min.js", nil},
   {"jquery-ui on cdnjs", "/ajax/libs/jqueryui/1.12.1/jquery-ui.min.js", nil},
@@ -72,7 +81,6 @@ private PAGE_ROWS = [
   {"a ?v= cache-buster", "/js/jquery.min.js?v=1.2", nil},
   {"?ver= under wp-content, WordPress's own version", "/wp-content/plugins/x/js/lodash.min.js?ver=4.9.8", nil},
   {"?ver= outside WordPress, an app release", "/assets/js/jquery.min.js?ver=2.0", nil},
-  {"Handlebars runtime build", "/ajax/libs/handlebars.js/4.0.5/handlebars.runtime.min.js", nil},
   {"lodash core build", "/npm/lodash@4.17.15/lodash.core.min.js", nil},
   {"no version anywhere", "/js/jquery.min.js", nil},
   {"a major version only", "/ajax/libs/jquery/1/jquery.min.js", nil},
@@ -88,9 +96,14 @@ private SCRIPT_ROWS = [
   {"AngularJS @license banner", "/static/a.js", "/**\n * @license AngularJS v1.8.2\n * (c) 2010-2020 Google LLC.\n */", NG},
   {"Bootstrap banner", "/static/b.js", "/*!\n * Bootstrap v3.3.7 (http://getbootstrap.com)\n * Copyright 2011-2016 Twitter, Inc.\n */", BS3},
   {"lodash 3 banner", "/static/l.js", "/**\n * @license\n * lodash 3.10.1 (Custom Build) <https://lodash.com/>\n */",
-   "lodash 3.10.1: command injection in template (CVE-2021-23337) fixed in 4.17.21"},
-  {"Handlebars banner", "/static/h.js", "/**!\n\n @license\n handlebars v4.0.5\n\nCopyright (C) 2011-2016 by Yehuda Katz\n*/", HB},
-  {"moment banner", "/static/m.js", "//! moment.js\n//! version : 2.29.1\n//! authors : Tim Wood\n", MO},
+   "lodash 3.10.1: prototype pollution (CVE-2020-8203) and template command injection (CVE-2021-23337) fixed by 4.17.21"},
+  {"jQuery 1.7/1.8 minified banner", "/js/jquery.min.js", "/*! jQuery v1.8.3 jquery.com | jquery.org/license */\n(function(e,t){})(window);",
+   "jQuery 1.8.3: XSS in htmlPrefilter (CVE-2020-11022) fixed in 3.5.0"},
+  {"slim banner listing excluded modules", "/js/jquery.slim.min.js",
+   "/*! jQuery v3.4.1 -ajax,-ajax/jsonp,-ajax/load,-effects,-effects/Tween,-effects/animatedSelector | (c) JS Foundation and other contributors | jquery.org/license */\n!function(e,t){}", JQ341},
+  {"a plugin header naming a jQuery requirement", "/js/plugin.js", "/*!\n * jQuery v1.7.0 (or newer) is required\n */", nil},
+  {"a Handlebars runtime banner, not listed", "/js/handlebars.runtime.min.js", "/**!\n\n @license\n handlebars v4.7.6\n\nCopyright (C) 2011-2019 by Yehuda Katz\n*/\n!function(a,b){}", nil},
+  {"a moment banner, not listed", "/static/m.js", "//! moment.js\n//! version : 2.29.1\n//! authors : Tim Wood\n", nil},
   {"DOMPurify banner", "/static/p.js", "/*! @license DOMPurify 2.0.12 | (c) Cure53 and other contributors | Released under the Apache license 2.0 */", DP},
   {"lodash 4 banner naming Underscore's version", "/static/l.js", "/** @license Lodash lodash.com/license | Underscore.js 1.8.3 underscorejs.org/LICENSE */", nil},
   {"Bootstrap datepicker banner", "/static/d.js", "/*!\n * Datepicker for Bootstrap v1.9.0 (https://github.com/uxsolutions/bootstrap-datepicker)\n */", nil},
@@ -117,6 +130,14 @@ describe Gori::Probe::Passive::VulnerableJsLibrary do
       with_store do |store|
         script_hits(store, target, body).should eq(expected ? [expected] : [] of String?)
       end
+    end
+  end
+
+  it "reads a script WP Rocket deferred, but no other data- attribute" do
+    with_store do |store|
+      page_hits(store, %(<script type="rocketlazyloadscript" data-rocket-src="/wp-includes/js/jquery/jquery.js?ver=1.12.4"></script>))
+        .should eq([JQ])
+      page_hits(store, %(<script data-src="/js/jquery-1.12.4.min.js"></script>)).should be_empty
     end
   end
 
