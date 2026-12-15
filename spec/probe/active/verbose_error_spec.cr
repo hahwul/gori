@@ -10,6 +10,62 @@ private UNSAFE = A::Options.new(allow_unsafe: true)
 
 private PYTHON_TRACE = "Traceback (most recent call last):\n  File \"/app/views.py\", line 42, in search\n    q = request.args[\"q\"].lower()\nAttributeError: 'list' object has no attribute 'lower'"
 
+# Express 4 with NODE_ENV unset: `finalhandler` escapes the stack, then replaces every newline
+# with `<br>` and every double space with ` &nbsp;`, so the whole trace is ONE line.
+private EXPRESS_DEFAULT = "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Error</title>\n</head>\n<body>\n" \
+                          "<pre>TypeError: q.trim is not a function<br> &nbsp; &nbsp;at /srv/app/routes/search.js:12:19" \
+                          "<br> &nbsp; &nbsp;at Layer.handle [as handle_request] (/srv/app/node_modules/express/lib/router/layer.js:95:5)" \
+                          "<br> &nbsp; &nbsp;at next (/srv/app/node_modules/express/lib/router/route.js:149:13)" \
+                          "<br> &nbsp; &nbsp;at Route.dispatch (/srv/app/node_modules/express/lib/router/route.js:119:3)" \
+                          "<br> &nbsp; &nbsp;at Function.process_params (/srv/app/node_modules/express/lib/router/index.js:346:12)</pre>\n</body>\n</html>\n"
+
+# Laravel with APP_DEBUG=true answering a request that expects JSON
+# (`Handler::convertExceptionToArray`, encoded JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES).
+private LARAVEL_JSON = <<-JSON
+  {
+      "message": "trim(): Argument #1 ($string) must be of type string, array given",
+      "exception": "TypeError",
+      "file": "/var/www/html/app/Http/Controllers/SearchController.php",
+      "line": 17,
+      "trace": [
+          {
+              "file": "/var/www/html/app/Http/Controllers/SearchController.php",
+              "line": 17,
+              "function": "trim"
+          },
+          {
+              "file": "/var/www/html/vendor/laravel/framework/src/Illuminate/Routing/Controller.php",
+              "line": 54,
+              "function": "index",
+              "class": "App\\\\Http\\\\Controllers\\\\SearchController",
+              "type": "->"
+          },
+          {
+              "file": "/var/www/html/vendor/laravel/framework/src/Illuminate/Routing/ControllerDispatcher.php",
+              "line": 43,
+              "function": "callAction",
+              "class": "Illuminate\\\\Routing\\\\Controller",
+              "type": "->"
+          }
+      ]
+  }
+  JSON
+
+# ASP.NET Core in Development, the developer exception page's text form (a non-HTML Accept):
+# a minimal API whose required `string q` is no longer bound once the key is `q[]`.
+private ASPNET_MINIMAL = "Microsoft.AspNetCore.Http.BadHttpRequestException: Required parameter \"string q\" was not provided from query string.\r\n" \
+                         "   at Microsoft.AspNetCore.Http.RequestDelegateFactory.Log.RequiredParameterNotProvided(HttpContext httpContext, String parameterType, String parameterName, String source, Boolean shouldThrow)\r\n" \
+                         "   at lambda_method5(Closure, Object, HttpContext)\r\n" \
+                         "   at Microsoft.AspNetCore.Diagnostics.DeveloperExceptionPageMiddlewareImpl.Invoke(HttpContext context)\r\n\r\n" \
+                         "HEADERS\r\n=======\r\nAccept: */*\r\nHost: acme.test\r\n"
+
+# The same page for a handler that indexes a dictionary with the now-missing key. The exception
+# type lives one namespace below `System`, as most BCL exceptions an app meets do.
+private ASPNET_KEY = "System.Collections.Generic.KeyNotFoundException: The given key 'q' was not present in the dictionary.\r\n" \
+                     "   at System.Collections.Generic.Dictionary`2.get_Item(TKey key)\r\n" \
+                     "   at Acme.Web.Controllers.SearchController.Index() in /src/Acme.Web/Controllers/SearchController.cs:line 31\r\n" \
+                     "   at Microsoft.AspNetCore.Diagnostics.DeveloperExceptionPageMiddlewareImpl.Invoke(HttpContext context)\r\n"
+
 private def search_flow(store, target = "/search?q=shoes&page=2", body = PAGE, status = 200,
                         resp_head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n")
   probe_capture_flow(store, resp_head, target: target, body: body, status: status)
@@ -87,6 +143,30 @@ describe A::VerboseError do
       end
     end
 
+    it "on default debug answers: Express finalhandler HTML, Laravel's JSON envelope, ASP.NET Core's developer page" do
+      with_store do |store|
+        {
+          {"500 Internal Server Error", HTML, EXPRESS_DEFAULT, "Node.js stack frame"},
+          {"500 Internal Server Error", "Content-Type: application/json\r\n", LARAVEL_JSON, "Laravel exception (APP_DEBUG)"},
+          {"400 Bad Request", "Content-Type: text/plain; charset=utf-8\r\n", ASPNET_MINIMAL, ".NET exception"},
+          {"500 Internal Server Error", "Content-Type: text/plain; charset=utf-8\r\n", ASPNET_KEY, ".NET exception"},
+        }.each do |(status, headers, body, label)|
+          run(store, origin({status, headers, body})).map { |d| d.evidence.not_nil!.partition(',')[0] }.should eq([label]), label
+        end
+        frame_only = ASPNET_KEY.lines.reject(&.includes?("KeyNotFoundException")).join("\n")
+        run(store, origin({"500 Internal Server Error", "Content-Type: text/plain\r\n", frame_only})).map { |d| d.evidence.not_nil!.partition(',')[0] }
+          .should eq([".NET stack frame"])
+      end
+    end
+
+    it "on a runtime diagnostic printed into the page, on a 2xx and on a 5xx" do
+      with_store do |store|
+        php = "<b>Warning</b>:  trim() expects parameter 1 to be string, array given in <b>/var/www/search.php</b> on line <b>9</b><br />#{PAGE}"
+        run(store, origin({"200 OK", HTML, php})).size.should eq(1)
+        run(store, origin({"500 Internal Server Error", HTML, "SQLSTATE[42000]: Syntax error"}), search_flow(store, target: "/s?q=2")).size.should eq(1)
+      end
+    end
+
     it "when only a later parameter is the one the handler reads, in query, form and JSON" do
       with_store do |store|
         crash = {"500 Internal Server Error", "Content-Type: text/plain\r\n", PYTHON_TRACE}
@@ -125,6 +205,12 @@ describe A::VerboseError do
         })
         dets = run(store, backend, post_flow(store, "application/x-www-form-urlencoded", "authenticity_token=t0k&name=bob"), UNSAFE)
         dets.map(&.evidence).should eq(["Python traceback, 1 param sent as an array (form: name)"])
+        {"_wpnonce", "_csrf-frontend", "csrfToken", "_xsrf", "XSRF-TOKEN", "nonce", "__RequestVerificationToken"}.each do |token|
+          flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", method: "POST",
+            target: "/submit", req_headers: "Content-Type: application/x-www-form-urlencoded\r\n",
+            req_body: "#{token}=t0k&name=bob", body: PAGE)
+          String.new(rule.plan(flow, UNSAFE).not_nil!.request).should end_with("#{token}=t0k&name%5B%5D=bob"), token
+        end
         json = post_flow(store, "application/json", %({"_csrf":"t0k","name":"bob"}))
         String.new(rule.plan(json, UNSAFE).not_nil!.request).should end_with(%({"_csrf":"t0k","name":["bob"]}))
       end
@@ -132,6 +218,60 @@ describe A::VerboseError do
   end
 
   describe "refuses" do
+    # Spring, Django, Flask, ASP.NET and Go read `q[]` as a different key, so an OPTIONAL filter
+    # is simply absent and the handler renders its unfiltered default, which on a tracker, forum,
+    # log viewer or docs search lists user-written text.
+    it "a trace on a 2xx answer: an unfiltered default listing that quotes a user-reported trace" do
+      with_store do |store|
+        empty = "<html><body><h1>Issues</h1><p>No issues match label:billing.</p></body></html>"
+        listing = "<html><body><h1>Issues</h1><ul>" \
+                  "<li><a href=\"/issues/412\">Invoice total crashes</a><pre>java.lang.NullPointerException: null\n" \
+                  "\tat com.acme.billing.InvoiceService.total(InvoiceService.java:88)</pre></li>" \
+                  "<li><a href=\"/issues/411\">Typo on the pricing page</a></li></ul></body></html>"
+        flow = search_flow(store, target: "/issues?q=label%3Abilling", body: empty)
+        tracker = ProbeSimOrigin.new(->(req : String) {
+          req.lines.first.includes?("?q=") ? {"200 OK", HTML, empty} : {"200 OK", HTML, listing}
+        })
+        run(store, tracker, flow).should be_empty
+        run(store, origin({"200 OK", HTML, "<pre>#{PYTHON_TRACE}</pre>"}), search_flow(store, target: "/s?q=3")).should be_empty
+      end
+    end
+
+    it "a runtime diagnostic the captured page already printed" do
+      with_store do |store|
+        flow = search_flow(store, body: "<b>Notice</b>:  Undefined index: q in <b>/var/www/search.php</b> on line <b>4</b>")
+        rule.plan(flow).should be_nil
+        rule.dedup_key(flow).should be_nil
+      end
+    end
+
+    it "a body it cannot rebuild: chunked, encoded, truncated or over the cap (no body slots)" do
+      with_store do |store|
+        form = "Content-Type: application/x-www-form-urlencoded\r\n"
+        chunked = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: "POST", target: "/api/users",
+          req_headers: "#{form}Transfer-Encoding: chunked\r\n", req_body: "e\r\nname=bob&age=7\r\n0\r\n\r\n", body: PAGE)
+        rule.plan(chunked, UNSAFE).should be_nil
+        rule.dedup_key(chunked, UNSAFE).should be_nil
+        gz = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: "POST", target: "/api/users",
+          req_headers: "#{form}Content-Encoding: gzip\r\n", req_body: "name=bob", body: PAGE)
+        rule.plan(gz, UNSAFE).should be_nil
+        big = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: "POST", target: "/api/users",
+          req_headers: form, req_body: "name=#{"x" * (A::BODY_CAP + 1)}", body: PAGE)
+        rule.plan(big, UNSAFE).should be_nil
+        d = post_flow(store, "application/x-www-form-urlencoded", "name=bob")
+        cut = Gori::Store::FlowDetail.new(d.row, d.http_version, d.request_head, d.request_body,
+          d.response_head, d.response_body, request_body_truncated: true)
+        rule.plan(cut, UNSAFE).should be_nil
+        # A query beside a chunked body is still probed, and the body goes out byte for byte.
+        with_query = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: "POST", target: "/api/users?q=1",
+          req_headers: "#{form}Transfer-Encoding: chunked\r\n", req_body: "e\r\nname=bob&age=7\r\n0\r\n\r\n", body: PAGE)
+        sent = String.new(rule.plan(with_query, UNSAFE).not_nil!.request)
+        sent.should start_with("POST /api/users?q%5B%5D=1 HTTP/1.1\r\n")
+        sent.should end_with("\r\n\r\ne\r\nname=bob&age=7\r\n0\r\n\r\n")
+        sent.should_not contain("Content-Length")
+      end
+    end
+
     it "a flow whose only parameters are anti-CSRF tokens" do
       with_store do |store|
         only = post_flow(store, "application/x-www-form-urlencoded", "_token=t0k&csrfmiddlewaretoken=x")
@@ -183,8 +323,9 @@ describe A::VerboseError do
     it "error pages that only name an exception, carry no trace, or differ by a request id" do
       with_store do |store|
         {
-          {"200 OK", HTML, "<p>A Traceback (most recent call last): line starts every Python crash report.</p>"},
-          {"200 OK", HTML, "<p>Catch java.lang.NullPointerException early; see the ActiveRecord::Base guide.</p>"},
+          {"500 Internal Server Error", HTML, "<p>A Traceback (most recent call last): line starts every Python crash report.</p>"},
+          {"500 Internal Server Error", HTML, "<p>Catch java.lang.NullPointerException early; see the ActiveRecord::Base guide.</p>"},
+          {"500 Internal Server Error", HTML, "<p>Catch System.Collections.Generic.KeyNotFoundException when a key is absent.</p>"},
           {"500 Internal Server Error", HTML, "<h1>Something went wrong</h1><p>Request id 8f3a1c</p>"},
           {"403 Forbidden", HTML, "<h1>Request blocked</h1><p>Incident ID: 1739-22a. Contact the site owner.</p>"},
           {"200 OK", HTML, PAGE.sub("12 items", "12 items, served 2026-12-15T10:00:00Z")},

@@ -5,6 +5,7 @@ require "./evidence"
 require "./insertion_points"
 require "../passive/body_leaks"
 require "../passive/debug_mode_exposed"
+require "../secret_params"
 require "../../utf8"
 
 module Gori
@@ -20,7 +21,8 @@ module Gori
       # cache-buster) and the one the handler reads may be any of them. A validator that rejects
       # on the first bad parameter answers the same either way. The one stack where reshaping all
       # of them is worse is an anti-CSRF token: a broken token is refused (403/419/422) before the
-      # handler that would have crashed runs, so those names (ANTI_CSRF) stay scalar. In a JSON
+      # handler that would have crashed runs, so those names (`SecretParams.anti_csrf?`) stay
+      # scalar. In a JSON
       # body every top-level member is wrapped, numbers, booleans, null and nested values included:
       # `[v]` is valid JSON for any `v`, and a typed binder trips on an int field as surely as on a
       # string one.
@@ -39,26 +41,32 @@ module Gori
       # views, so a trace inside a JSON error envelope or an escaped HTML page counts. It refuses:
       #   * a captured response that is missing, cut short, a 304, or already shows a signature;
       #   * a signature that the request itself carries (percent-decoded too), so an error page
-      #     that echoes a captured value shaped like a trace does not count.
-      # Status is not read: a framework that renders its trace on a 200 counts.
+      #     that echoes a captured value shaped like a trace does not count;
+      #   * a trace, exception or debug page (`Shown::OnError`) on a 1xx/2xx/3xx answer. A key
+      #     reshaped into `name[]` is simply absent to Spring, Django, Flask, ASP.NET and Go, so an
+      #     optional filter drops out and the handler renders its unfiltered default, which on a
+      #     tracker, forum or log viewer quotes user-written traces. A runtime diagnostic printed
+      #     into the page (`Shown::Inline`: PHP display_errors, SQLSTATE) still counts on a 2xx.
+      #
+      # Body slots exist only for a body the probe can rebuild (`InsertionPoints.body_eligible?`).
       #
       # GET by default, and never HEAD, whose answer has no body to read; any other method only
       # under allow_unsafe. One probe per endpoint and parameter set.
       #
       # Known misses: a trace past the first 64 KiB of the answer, a handler whose parameters all
       # sit past the cap or that accepts arrays for every one it reads, a JSON body with no string
-      # member (no slot, so nothing gates it in), and a stack whose error page matches no
-      # signature in the shared tables.
+      # member (no slot, so nothing gates it in), a stack whose error page matches no signature
+      # in the shared tables, and an API that returns its trace inside a 200 envelope (refused
+      # above with the unfiltered listing it cannot be told apart from).
       class VerboseError < Rule
-        # {prefilter, pattern, label}; the prefilter is the debug table's own, nil for a pattern
-        # PCRE already anchors on a literal.
-        class_getter signatures : Array({Regex?, Regex, String}) do
-          Passive::BodyLeaks.error_signatures.map { |(pattern, label)| {nil.as(Regex?), pattern, label} } +
-            Passive::DebugModeExposed.signatures.map { |(prefilter, pattern, label, _)| {prefilter, pattern, label} }
-        end
+        alias Shown = Passive::BodyLeaks::Shown
 
-        ANTI_CSRF = Set{"authenticity_token", "csrfmiddlewaretoken", "_csrf", "_csrf_token", "csrf_token",
-                        "csrf", "_token", "__requestverificationtoken"}
+        # {prefilter, pattern, label, where it shows}; the prefilter is the debug table's own, nil
+        # for a pattern PCRE already anchors on a literal. A debug page is an error page.
+        class_getter signatures : Array({Regex?, Regex, String, Shown}) do
+          Passive::BodyLeaks.error_signatures.map { |(pattern, label, shown)| {nil.as(Regex?), pattern, label, shown} } +
+            Passive::DebugModeExposed.signatures.map { |(prefilter, pattern, label, _)| {prefilter, pattern, label, Shown::OnError} }
+        end
 
         def info : RuleInfo
           RuleInfo.new("verbose_error", "Verbose error on malformed input",
@@ -74,7 +82,7 @@ module Gori
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = gate(detail, opts) || return nil
-          request = reshaped(detail, s.path, slots, "%5B%5D", "[", "]") { |m, _| !ANTI_CSRF.includes?(m.key.downcase) }
+          request = reshaped(detail, s.path, slots, "%5B%5D", "[", "]") { |m, _| !SecretParams.anti_csrf?(m.key) }
           Plan.new(request, slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) },
             InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots))
         end
@@ -83,7 +91,8 @@ module Gori
           return [] of Detection unless Evidence.complete?(result)
           return [] of Detection if plan.params.empty?
           sent = String.new(plan.request).scrub
-          label = signature(views(decoded_text(result)), views(url_decoded(sent)) + [sent]) || return [] of Detection
+          error = probe_status(result) >= 400
+          label = signature(views(decoded_text(result)), views(url_decoded(sent)) + [sent], error) || return [] of Detection
           [Detection.new("verbose_error", Category::INFOLEAK, detail.row.host, detail.row.url,
             "Verbose error on malformed input", Store::Severity::Low,
             "#{label}, #{sent_as_arrays(plan.params)}"[0, 120], detail.row.id)]
@@ -93,7 +102,7 @@ module Gori
 
         private def gate(detail : Store::FlowDetail, opts : Options) : {InsertionPoints::Surface, Array(InsertionPoints::Slot)}?
           s, slots = injectables(detail, opts, MAX_PARAMS, MAX_PARAMS_AGGRESSIVE) || return nil
-          slots = slots.reject { |slot| ANTI_CSRF.includes?(slot.name.downcase) }
+          slots = slots.reject { |slot| SecretParams.anti_csrf?(slot.name) }
           return nil if slots.empty? || !clean_baseline?(detail)
           {s, slots}
         end
@@ -105,9 +114,11 @@ module Gori
           "#{sent} (#{by_loc.join("; ")})"
         end
 
-        # The first signature present in some view of the answer and in no view of `refused`.
-        private def signature(answer : Array(String), refused : Array(String)) : String?
-          VerboseError.signatures.each do |(prefilter, pattern, label)|
+        # The first signature present in some view of the answer and in no view of `refused`; an
+        # `OnError` one only when the answer is an error (`error`).
+        private def signature(answer : Array(String), refused : Array(String), error : Bool) : String?
+          VerboseError.signatures.each do |(prefilter, pattern, label, shown)|
+            next if shown.on_error? && !error
             next unless answer.any? { |t| (prefilter.nil? || prefilter.matches?(t)) && pattern.matches?(t) }
             return label unless refused.any? { |t| pattern.matches?(t) }
           end
@@ -128,7 +139,7 @@ module Gori
           unless memo && memo.to_unsafe == body.to_unsafe && memo.size == body.size
             @memo_body = body
             text = Utf8.text(decoded_body(head, body) || Bytes.empty)
-            @memo_clean = signature(views(text), [] of String).nil?
+            @memo_clean = signature(views(text), [] of String, true).nil?
           end
           @memo_clean
         end
