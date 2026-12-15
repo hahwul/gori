@@ -216,9 +216,9 @@ module Gori::Tui
     # so the Sitemap sub-tab draws under the shared Target frame + sub-tab strip.
     def render_content(screen : Screen, content : Rect, focus : Symbol) : Nil
       focused = focus == :body
-      proxy = @host.session.proxy
+      endpoint = @host.session.capture_endpoint
       @sitemap.render(screen, content, focused: focused,
-        listen: {proxy.host, proxy.port}, capturing: @host.session.capturing?)
+        listen: {endpoint.host, endpoint.port}, capturing: endpoint.listening)
     end
 
     def handle_click(rect : Rect, mx : Int32, my : Int32) : Bool

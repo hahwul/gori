@@ -61,6 +61,9 @@ module Gori::Tui
     # The SETTINGS bind rows show the configured value, which a `-l`/`-p` flag or a startup port
     # fallback can leave different — `bind_run_note` says so beside them.
     @live_bind : {String, Int32}? = nil
+    # The address a client of this project is pointed at, for the overview. Handed in per
+    # frame: it is the live listener, and in a view-only window the holder's.
+    @proxy : {String, Int32}? = nil
 
     # The body shows ONE card at a time, picked by the shell's sub-tab strip (@focus ==
     # :subtabs owns ←/→; the card underneath is only focused once you drop in with ↓/↵).
@@ -2162,12 +2165,14 @@ module Gori::Tui
     # — the two are mutually exclusive tiers of the shell's focus ring, so a focused strip
     # must leave the card below at rest.
     def render(screen : Screen, rect : Rect, focused : Bool = true, strip_focused : Bool = false,
-               capturing : Bool = false, live_bind : {String, Int32}? = nil) : Nil
+               capturing : Bool = false, live_bind : {String, Int32}? = nil,
+               proxy : {String, Int32}? = nil) : Nil
       return if rect.empty?
       # Read per frame, never cached in `reload`: capture toggles while this tab sits open, and
       # a stale "capturing" on the address an operator is about to point a client at is a lie.
       @capturing = capturing
       @live_bind = live_bind
+      @proxy = proxy
       oh = overview_h(rect)
       band = Rect.new(rect.x, rect.y, rect.w, oh)
       vw = viz_width(band.w)
@@ -2337,7 +2342,8 @@ module Gori::Tui
     # The address and the state mark alone, for a column too narrow for the word. The long
     # form is built on this one, so the two cannot name different addresses or states.
     private def proxy_short : String
-      addr = BindAddress.display(Settings.effective_bind_host, Settings.effective_bind_port)
+      host, port = @proxy || {Settings.effective_bind_host, Settings.effective_bind_port}
+      addr = BindAddress.display(host, port)
       "#{addr} #{@capturing ? "●" : "‖"}"
     end
 
@@ -3093,7 +3099,8 @@ module Gori::Tui
 
     # The rule lives in `Settings.bind_run_note`, shared with Preferences › Network.
     private def bind_run_note(fi : Int32) : String?
-      # Not while capture is off or this session is view-only: nothing is listening then.
+      # Not while capture is off or this session is view-only: nothing of its own is
+      # listening then.
       return nil unless @capturing && (live = @live_bind) && fi <= SETTINGS_BIND_PORT_INDEX
       Settings.bind_run_note(fi == SETTINGS_BIND_PORT_INDEX, @set_values[fi], live)
     end

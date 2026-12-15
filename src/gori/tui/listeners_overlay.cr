@@ -102,7 +102,8 @@ module Gori::Tui
     private def draw_footer(screen : Screen, box : Rect) : Nil
       y = box.bottom - 2 # box.bottom - 1 is the card's bottom border (Frame.card)
       return if y <= box.y + 1
-      primary = Gori::BindAddress.display(@session.proxy.host, @session.proxy.port, terse: true)
+      endpoint = @session.capture_endpoint
+      primary = Gori::BindAddress.display(endpoint.host, endpoint.port, terse: true)
       screen.text(box.x + 3, y, "#{primary} is the proxy address · edit settings.json, then r",
         Theme.muted, Theme.panel, width: {box.w - 4, 1}.max)
     end

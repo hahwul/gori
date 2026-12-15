@@ -362,6 +362,56 @@ private def drive_statusline(ctl : StatuslineController) : String
 end
 
 describe Gori::Tui::StatuslineController do
+  # A view-only window binds nothing. The script has to hear where the project's proxy is,
+  # which is the other instance's listener.
+  it "names the capturing instance's proxy from a view-only window" do
+    posix_only!("a /bin/sh command line (cmd.exe has no printf, cat or sleep)")
+    with_statusline_settings do
+      root = File.tempname("gori-statusline-viewer")
+      Dir.mkdir_p(root)
+      prev_port = Gori::Settings.bind_port
+      prev_cli_port = Gori::Settings.cli_bind_port
+      Gori::Settings.bind_port = 0
+      Gori::Settings.cli_bind_port = nil
+      # `create`, not `temp`: a temp project is removed by the first session to close, under
+      # the other one.
+      project = Gori::ProjectRegistry.new(root).create("statusline-viewer")
+      ca = Gori::Proxy::Tls::CertAuthority.load_or_create(STATUSLINE_CA_ROOT)
+      config = Gori::Config.new(listen: "127.0.0.1", port: 0)
+      begin
+        holder = Gori::Session.open(config, ca, Gori::Verbs.registry, project)
+        begin
+          viewer = Gori::Session.open(config, ca, Gori::Verbs.registry, project)
+          begin
+            ctl = StatuslineController.new(viewer, Gori::Tui::Jobs.new)
+            begin
+              viewer.capturing?.should be_false
+              Gori::Settings.statusline_enabled = true
+              Gori::Settings.statusline_command = "cat"
+              Gori::Settings.statusline_interval = 1
+              Gori::Settings.statusline_timeout = 10
+              ctx = JSON.parse(drive_statusline(ctl))
+
+              ctx["capturing"].as_bool.should be_true
+              ctx["proxy"]["port"].as_i.should eq(holder.proxy.port)
+              ctx["proxy"]["addr"].as_s.should eq(Gori::BindAddress.authority(holder.proxy.host, holder.proxy.port))
+            ensure
+              ctl.stop
+            end
+          ensure
+            viewer.close
+          end
+        ensure
+          holder.close
+        end
+      ensure
+        Gori::Settings.bind_port = prev_port
+        Gori::Settings.cli_bind_port = prev_cli_port
+        FileUtils.rm_rf(root) if Dir.exists?(root)
+      end
+    end
+  end
+
   it "hands the script a context describing the live session" do
     posix_only!("a /bin/sh command line (cmd.exe has no printf, cat or sleep)")
     with_statusline_settings do

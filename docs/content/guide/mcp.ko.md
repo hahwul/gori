@@ -206,7 +206,7 @@ gori mcp --workspace=/path/to/engagement --pin-project --tools=@recon
 
 - `--workspace=DIR`은 DIR을 정규 경로로 바인딩합니다. 처음 시작할 때 DIR의 basename을 이름으로 프로젝트를 만들고, 이후에는 에이전트가 어느 디렉터리에서 돌든 같은 프로젝트를 제공합니다. 프로젝트 이름을 바꿔도 바인딩은 유지됩니다. 존재하지 않는 디렉터리는 거부합니다. 서버는 이유를 담아 unbound로 시작하고, `--pin-project`면 1로 종료합니다. `--workspace`는 `--db`, `--project`, `--use-active-project`, `--no-project`와 함께 쓸 수 없습니다.
 - 아래 `gori run` 명령에 쓸 데이터베이스는 `gori run project list --query=DIR --format json`에서 `workspace`가 DIR의 정규 경로인 행을 고르면 됩니다(쿼리는 부분 일치). 그 행에 `db_path`와 `id`가 있습니다. 모든 명령에 `--db=<db_path>`를 넘기세요.
-- 프로젝트는 다른 프로젝트처럼 `$GORI_HOME/projects/`에 있으므로 운영자는 TUI 프로젝트 선택기에서 열 수 있고, 선택기 검색은 바인딩된 경로로도 찾습니다. TUI, 캡처, 여러 MCP 서버가 동시에 열어도 됩니다. DIR에는 아무것도 쓰지 않습니다.
+- 프로젝트는 다른 프로젝트처럼 `$GORI_HOME/projects/`에 있으므로 운영자는 TUI 프로젝트 선택기에서 열 수 있고, 선택기 검색은 바인딩된 경로로도 찾습니다. TUI, 캡처, 여러 MCP 서버가 동시에 열어도 됩니다. 캡처가 도는 동안 연 TUI는 view-only입니다. 그 캡처의 주소를 표시하고, **Open browser**와 **Copy env**도 클라이언트를 그 주소로 보냅니다. DIR에는 아무것도 쓰지 않습니다.
 - `--pin-project`는 에이전트를 그 프로젝트에 묶어 둡니다. `--tools`로 카탈로그가 모델 컨텍스트를 얼마나 쓸지 정하며, 개수와 크기는 시작 로그에 나옵니다. `--read-only`는 액션 도구를 뺍니다.
 
 ### 에이전트 자체 트래픽 캡처

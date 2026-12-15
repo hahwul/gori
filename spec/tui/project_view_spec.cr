@@ -600,6 +600,23 @@ describe "ProjectView PROJECT SETTINGS pane" do
     end
   end
 
+  # The overview names the address a client is pointed at. That is the live listener, which
+  # a port fallback or another instance's capture puts somewhere the settings do not say.
+  it "shows the live proxy address in the overview, not the configured one" do
+    with_store do |store|
+      reset_projnet
+      view = ProjectView.new(Gori::Scope.load(store), Gori::HostOverrides.load(store))
+      view.reload(Gori::Project.new("t", File.tempname("gori-live-proxy")), store)
+      b = MemoryBackend.new(120, 30)
+      view.render(Screen.new(b), Rect.new(0, 0, 120, 30), focused: true, capturing: true,
+        proxy: {"127.0.0.1", 60_100})
+      b.contains?("localhost:60100").should be_true
+      b.contains?("localhost:#{Gori::Settings.effective_bind_port}").should be_false
+    end
+  ensure
+    reset_projnet
+  end
+
   it "marks a field · project when a per-project override is active" do
     with_store do |store|
       reset_projnet

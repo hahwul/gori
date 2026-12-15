@@ -504,14 +504,16 @@ module Gori::Tui
     # The JSON context handed to the script on stdin. Built on the MAIN fiber (reads
     # Session/Store), then passed to the worker as an opaque string.
     private def build_context_json : String
-      proxy = @session.proxy
-      host = proxy.host
-      port = proxy.port
+      # The project's proxy, which in a view-only window is another instance's: a script
+      # that prints where to point a client must not name a port nothing listens on.
+      endpoint = @session.capture_endpoint
+      host = endpoint.host
+      port = endpoint.port
       JSON.build do |j|
         j.object do
           j.field "version", 1
           j.field "project", @session.project.name
-          j.field "capturing", @session.capturing?
+          j.field "capturing", endpoint.listening
           j.field "flows", @session.store.count
           j.field "proxy" do
             j.object do

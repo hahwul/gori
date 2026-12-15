@@ -567,9 +567,9 @@ module Gori::Tui
       # the environment forced us onto. `commit_project_network` writes every network field
       # whenever ANY one of them is dirty, so a baseline seeded from the fallback turns an edit
       # to the idle timeout into a silent re-pin of the wrong port. The LIVE port is shown by
-      # every surface that answers "where am I listening": the top-bar chip
+      # every surface that answers "where is the proxy": the top-bar chip
       # (#listen_chip_label), the status line, the listeners overlay, the traffic empty states
-      # — all of which read `@session.proxy.port` directly — plus the toast above.
+      # — all of which read `Session#capture_endpoint` — plus the toast above.
       startup_step(:input) { announce_env_syntax_migration }
       # Landing on History is entering it: `on_enter` is where a saved view that has gone
       # missing gets said (HistoryController holds it until then). Not over a bind or env-migration
@@ -761,6 +761,10 @@ module Gori::Tui
                 project_controller.view.project = @session.project
                 dirty = true
               end
+              # A view-only window draws the holder's address and state, which the holder
+              # publishes in a sidecar file. An idle headless capture commits nothing when it
+              # starts or stops, so without this the chip kept the old address until a key.
+              dirty = true if capture_endpoint_moved?
               # Courier replies to the lines `app.tell-agent` posted (#1090). Beside the presence
               # scan and OUTSIDE the data_version branch for a different reason than it: the
               # cursor is what makes this idempotent, so the DB-version gate buys nothing, and it
@@ -3465,7 +3469,7 @@ module Gori::Tui
         listen: listen_chip_label,
         scope: scope_label, probe: probe_label, rules: rules_label, intercept: intercept_label,
         sandbox: sandbox_label,
-        unread: @notifications.unread, capturing: @session.capturing?,
+        unread: @notifications.unread, capturing: @session.capture_endpoint.listening,
         write_failures: @session.store.write_failures, bypass: Settings.passthrough_count,
         listeners: listener_chip_count, listener_errors: @session.listener_errors.size,
         authorize: authorize_chip_label, session: session_slot_chip, agents: agent_chip,
@@ -3610,7 +3614,24 @@ module Gori::Tui
     # BindAddress render every other surface shows, so a wildcard still reads as a
     # dialable "localhost:8070" rather than the unusable "0.0.0.0:8070".
     private def listen_chip_label : String
-      BindAddress.display(@session.proxy.host, @session.proxy.port, terse: true)
+      Runner.listen_label(@session.capture_endpoint)
+    end
+
+    # `· view` marks a proxy another gori holds. Without it a view-only window's chip reads
+    # exactly like the holder's, and its click and `c` are refused with no reason on screen.
+    def self.listen_label(endpoint : Session::CaptureEndpoint) : String
+      addr = BindAddress.display(endpoint.host, endpoint.port, terse: true)
+      endpoint.peer? ? "#{addr} · view" : addr
+    end
+
+    @capture_endpoint_drawn : Session::CaptureEndpoint? = nil
+
+    # True when the project's proxy moved, started or stopped since the last ask.
+    private def capture_endpoint_moved? : Bool
+      endpoint = @session.capture_endpoint
+      return false if endpoint == @capture_endpoint_drawn
+      @capture_endpoint_drawn = endpoint
+      true
     end
 
     # The probe chip, always present like scope: passive scanning is on by default, so an
@@ -4636,9 +4657,10 @@ module Gori::Tui
     def open_tutorial : Nil
       borrowed = !Settings.mouse
       @term.enable_mouse if borrowed
+      endpoint = @session.capture_endpoint
       begin
         Tutorial.new(@term, Tutorial::Handoff::Session, @session.registry,
-          proxy: {@session.proxy.host, @session.proxy.port}).run
+          proxy: {endpoint.host, endpoint.port}).run
       ensure
         @term.disable_mouse if borrowed
       end
@@ -6504,7 +6526,9 @@ module Gori::Tui
       # Copy the path so it's actionable (paste into `--cacert`, a cert import, or a
       # file manager) — a transient toast you can't select is useless for the one
       # step that unblocks HTTPS capture.
-      path = @session.ca.ca_cert_path
+      # The CA a client has to trust is the one the project's proxy signs with, which in a
+      # view-only window is the holder's (`--ca-dir` is per process).
+      path = @session.capture_endpoint.ca_cert_path
       Clipboard.copy(path)
       @toast = "root CA path copied to clipboard: #{path}"
     end
@@ -7765,6 +7789,11 @@ module Gori::Tui
     # the refusal is a toast rather than a line the repaint scrolls away.
     private def open_shell_here : Nil
       unless @session.capturing?
+        # Not opened against another instance's proxy: a request that one holds would hang
+        # in this shell, behind a gate this window can neither see nor release.
+        if @session.capture_endpoint.peer?
+          return @toast = "view-only — another gori holds this project's capture; use Copy env to point another pane at it"
+        end
         return @toast = "capture is off — start it (c) first; a shell pointed at a closed listener captures nothing"
       end
       # Held requests are forwarded from the Intercept tab, which is not on screen while the shell
@@ -7886,11 +7915,12 @@ module Gori::Tui
     # the target pane evaluates its own environment (its own GODEBUG, NODE_EXTRA_CA_CERTS, and
     # tool CA variables) rather than inheriting gori's (#1250).
     private def copy_shell_env : Nil
-      if problem = ShellEnv.ca_problem(@session.ca.ca_cert_path)
+      endpoint = @session.capture_endpoint
+      if problem = ShellEnv.ca_problem(endpoint.ca_cert_path)
         return @toast = "shell: #{problem}"
       end
-      authority = ShellEnv.dial_authority(@session.proxy.host, @session.proxy.port)
-      ca_dir = File.dirname(@session.ca.ca_cert_path)
+      authority = ShellEnv.dial_authority(endpoint.host, endpoint.port)
+      ca_dir = File.dirname(endpoint.ca_cert_path)
       syntax = ShellEnv::Syntax.for_shell(ENV["SHELL"]?)
       text = Runner.copy_shell_command(authority, ca_dir, syntax)
       copied = Clipboard.copy(text)
@@ -7898,9 +7928,16 @@ module Gori::Tui
         if copied == 0
           "clipboard is off (Settings) — run `gori run shell --print` in the other pane instead"
         else
-          off = @session.capturing? ? "" : " (capture is off — start it with c)"
-          "copied #{syntax.posix? ? "sh" : syntax.to_s.downcase} env for proxy http://#{authority} — paste it into another pane#{off}"
+          "copied #{syntax.posix? ? "sh" : syntax.to_s.downcase} env for proxy http://#{authority} — paste it into another pane#{Runner.capture_off_note(endpoint)}"
         end
+    end
+
+    # The tail of a toast that just pointed a client at the proxy, while nothing answers
+    # there. `c` starts this window's capture and nothing else, so it is not offered for a
+    # proxy another instance holds.
+    def self.capture_off_note(endpoint : Session::CaptureEndpoint) : String
+      return "" if endpoint.listening
+      endpoint.peer? ? " (capture is off in the gori that holds this project)" : " (capture is off — start it with c)"
     end
 
     # After a child that owned the terminal (`$EDITOR`, a shell) returns it.
@@ -7923,15 +7960,27 @@ module Gori::Tui
     # handled either way.
     private def launch_browser(browser : Browser::Found?) : Nil
       return unless browser
+      endpoint = @session.capture_endpoint
+      if problem = ShellEnv.ca_problem(endpoint.ca_cert_path)
+        return @toast = "browser: #{problem}"
+      end
       spec = Browser::LaunchSpec.new(
-        proxy_host: @session.proxy.host,
-        proxy_port: @session.proxy.port,
-        ca_cert_path: @session.ca.ca_cert_path,
-        spki_sha256: @session.ca.spki_sha256_base64,
+        proxy_host: endpoint.host,
+        proxy_port: endpoint.port,
+        ca_cert_path: endpoint.ca_cert_path,
+        spki_sha256: Runner.ca_spki(endpoint, @session.ca),
         profile_root: Browser.default_profile_root)
       @toast = Browser.launch(browser, spec)
     rescue ex
       @toast = "browser launch failed: #{ex.message}"
+    end
+
+    # The pin for the CA the endpoint's proxy signs with. Another instance chose its own CA
+    # (`--ca-dir` is per process), so its pin comes from the certificate it published and
+    # not from the one this session loaded.
+    def self.ca_spki(endpoint : Session::CaptureEndpoint, own : Proxy::Tls::CertAuthority) : String
+      return own.spki_sha256_base64 unless endpoint.peer?
+      Proxy::Tls::Cert.read_pem(endpoint.ca_cert_path).spki_sha256_base64
     end
   end
 end

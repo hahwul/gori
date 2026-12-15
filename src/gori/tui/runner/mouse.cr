@@ -553,7 +553,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     tag = Chrome.top_bar_chip_at(rect, mx, my, scope: scope_label, probe: probe_label,
       rules: rules_label, intercept: intercept_label, sandbox: sandbox_label,
       listen: listen_chip_label,
-      unread: @notifications.unread, capturing: @session.capturing?,
+      unread: @notifications.unread, capturing: @session.capture_endpoint.listening,
       write_failures: @session.store.write_failures, bypass: Settings.passthrough_count,
       listeners: listener_chip_count, listener_errors: @session.listener_errors.size,
       authorize: authorize_chip_label, session: session_slot_chip, agents: agent_chip,

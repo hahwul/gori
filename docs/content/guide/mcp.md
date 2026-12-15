@@ -207,7 +207,7 @@ gori mcp --workspace=/path/to/engagement --pin-project --tools=@recon
 
 - `--workspace=DIR` binds DIR by its canonical path. The first start creates the project, named after DIR's basename, and every later start serves the same one, whatever directory the agent runs in. Renaming the project keeps the binding. A directory that does not exist is refused: the server starts unbound with the reason, or exits 1 under `--pin-project`. `--workspace` cannot be combined with `--db`, `--project`, `--use-active-project` or `--no-project`.
 - To find the project's database for the `gori run` commands below, run `gori run project list --query=DIR --format json` and take the row whose `workspace` is DIR's canonical path (the query is a substring match). It carries `db_path` and `id`. Pass `--db=<db_path>` to every command.
-- The project lives in `$GORI_HOME/projects/` like any other, so the operator opens it from the TUI's project picker, whose search also matches the bound path. The TUI, a capture and any number of MCP servers can have it open at once. Nothing is written into DIR.
+- The project lives in `$GORI_HOME/projects/` like any other, so the operator opens it from the TUI's project picker, whose search also matches the bound path. The TUI, a capture and any number of MCP servers can have it open at once. A TUI opened while a capture runs is view-only: it shows that capture's address, and its **Open browser** and **Copy env** point clients at it. Nothing is written into DIR.
 - `--pin-project` keeps the agent on that project. `--tools` sets how much of the model's context the catalogue takes, and the startup log reports the count and size. `--read-only` removes the action tools.
 
 ### Capturing the agents' own traffic

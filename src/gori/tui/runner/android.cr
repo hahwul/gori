@@ -39,11 +39,12 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
 
   # `mode` nil is undo.
   private def start_android(adb : String, serial : String, mode : Android::Mode?) : Nil
-    host, port, ca = @session.proxy.host, @session.proxy.port, @session.ca.ca_cert_path
+    endpoint = @session.capture_endpoint
+    host, port, ca = endpoint.host, endpoint.port, endpoint.ca_cert_path
     if mode && !Android.reverse_reaches?(host)
       return status("android: adb reverse reaches gori on loopback, and it listens on #{host} — bind 127.0.0.1 or all interfaces")
     end
-    off = @session.capturing? ? "" : " (capture is off — start it with c)"
+    off = Runner.capture_off_note(endpoint)
     job = @jobs.start(:android, "android #{serial}")
     events = @android_events
     cancel = [false]

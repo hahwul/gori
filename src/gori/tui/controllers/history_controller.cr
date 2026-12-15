@@ -117,7 +117,7 @@ module Gori::Tui
       @history.reveal = @host.reveal? # propagate the global whitespace-reveal pref
       @history.pretty = @host.pretty? # propagate the global pretty-print pref
       # List (optionally + bottom Req/Res preview) or full detail drill-in.
-      proxy = @host.session.proxy
+      endpoint = @host.session.capture_endpoint
       # `detail_shown?`, not `overlay == :detail`: a card over the flow (^P, a form) keeps it
       # drawn behind, not the list it would close onto.
       if @host.detail_shown?
@@ -138,7 +138,7 @@ module Gori::Tui
         @history.refresh_preview(@host.session.store) if @history.preview_enabled?
         BodyChrome.framed(screen, rect, body_focused) do |inner|
           @history.render_list(screen, inner, focused: body_focused,
-            listen: {proxy.host, proxy.port}, capturing: @host.session.capturing?)
+            listen: {endpoint.host, endpoint.port}, capturing: endpoint.listening)
         end
       end
     end

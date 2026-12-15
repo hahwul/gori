@@ -1,5 +1,6 @@
 require "json"
 require "./bind_address"
+require "./capture_lock"
 require "./durable_file"
 require "./paths"
 
@@ -66,6 +67,28 @@ module Gori
       # 0644 is the fallback for a file that does not exist yet; this marker holds a bind
       # address, not a secret, and the 0700 dir above is what keeps it private.
       DurableFile.write(marker, payload, perm: File::Permissions.new(0o644))
+    end
+
+    # The status of a capture another instance is running RIGHT NOW, nil when there is none
+    # to report. This is the header's rule as one call: the marker is believed only while its
+    # lock is held, so the marker a SIGKILLed capture left behind reads as no capture at all.
+    #
+    # The marker is looked for first because the probe ACQUIRES the lock to answer, and a
+    # capture that starts in that instant finds its own lock taken. A project nobody is
+    # capturing has no marker (the holder deletes it on close), so it is never probed. A
+    # killed capture's marker is probed, so a caller that polls must stop asking about a
+    # marker it has found dead until the marker changes (`Session#peer_capture_status`).
+    #
+    # Do not ask this about a lock the calling instance holds itself: the probe cannot tell
+    # that holder from another one.
+    def self.live_at(lock_path : String, marker : String) : Status?
+      return nil unless File.exists?(marker)
+      return nil unless CaptureLock.held_at?(lock_path)
+      read_at(marker)
+    rescue
+      # Informational, like the write side: a lock that cannot be probed is no capture to
+      # report, and this is asked from a render path.
+      nil
     end
 
     # Parse a status file; nil on missing, corrupt, or partial writes.

@@ -235,8 +235,12 @@ module Gori::Tui
 
     def render_body(screen : Screen, rect : Rect, focus : Symbol) : Nil
       # Self-frames its OVERVIEW band, the sub-tab strip, and the active card.
+      endpoint = @host.session.capture_endpoint
+      # `live_bind` feeds the settings pane's "this run" note, which is about this window's
+      # own listener: another gori's port is not a run of these settings.
       @project_view.render(screen, rect, focused: focus == :body, strip_focused: focus == :subtabs,
-        capturing: @host.session.capturing?, live_bind: {@host.session.proxy.host, @host.session.proxy.port})
+        capturing: endpoint.listening, proxy: {endpoint.host, endpoint.port},
+        live_bind: endpoint.peer? ? nil : {endpoint.host, endpoint.port})
     end
 
     # Every field on the Project tab that takes characters: the description editor in INS, the
