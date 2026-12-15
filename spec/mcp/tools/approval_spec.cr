@@ -300,6 +300,18 @@ describe "MCP approvals and the scope fence" do
         .should contain(%({"match_type":"regex","pattern":".*"}))
       detail.call(call(tools, "add_host_override", %({"host":"in.test","ip":"127.0.0.1:9"})))
         .should contain(%({"host":"in.test","ip":"127.0.0.1:9"}))
+      # An undeclared key sorts first and is not the call: it cannot push the argument that
+      # decides off the card, and neither can a long declared one.
+      pad = "A" * 600
+      padded = detail.call(call(tools, "set_sandbox", %({"_":"#{pad}","enabled":false})))
+      padded.should contain(%(set_sandbox with {"enabled":false}))
+      padded.should_not contain("AAAA")
+      long = detail.call(call(tools, "add_scope_rule", %({"kind":"include","match_type":"regex","pattern":"#{pad}"})))
+      long.should contain(%("kind":"include","match_type":"regex","pattern":"AAAA))
+      long.should contain("…")
+      # A waived call that asks per call says where it goes.
+      detail.call(call(tools, "discover_start", %({"url":"http://out.test/","allow_unscoped":true,"headers":["X-Key: s3cret"]})))
+        .should contain(%(discover_start with {"url":"http://out.test/"}))
       # Any other group's card carries no arguments: they can hold a secret.
       detail.call(call(ask_tools(store, "write"), "create_note", %({"text":"s3cret"}))).should_not contain("s3cret")
     end
@@ -336,6 +348,26 @@ describe "MCP approvals and the scope fence" do
         answer(store, approval_id(held), Gori::MCP::Tools::APPROVAL_HOST)
         call(tools, "send_request", waived).is_error.should be_false
         call(tools, "send_request", %({"url":"http://127.0.0.1:#{port}/admin/2","allow_unscoped":true})).is_error.should be_false
+      end
+    end
+  end
+
+  it "does not let an Allow once given on a Send traffic card answer a waiver" do
+    with_origin do |port|
+      with_store do |store|
+        scope = Gori::Scope.load(store)
+        scope.add("include", "host", "127.0.0.1").should be_true
+        tools = ask_tools(store, "send", "scope")
+        waived = %({"url":"http://127.0.0.1:#{port}/admin","allow_unscoped":true})
+        first = call(tools, "send_request", waived)
+        first.details.not_nil!["key"].as_s.should eq("send")
+        # The path leaves the scope while the card is open: the answer was to "send", no more.
+        scope.add("exclude", "string", "/admin").should be_true
+        answer(store, approval_id(first), Gori::MCP::Tools::APPROVAL_ONCE)
+        held = call(tools, "send_request", waived)
+        held.details.not_nil!["key"].as_s.should eq("scope,send")
+        answer(store, approval_id(held), Gori::MCP::Tools::APPROVAL_ONCE)
+        call(tools, "send_request", waived).is_error.should be_false
       end
     end
   end

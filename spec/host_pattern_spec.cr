@@ -22,6 +22,17 @@ describe Gori::HostPattern do
       c.matches?("acme.test").should be_false
     end
 
+    # A glob is not an address, so it cannot be folded like the host it is matched against:
+    # one written in an expanded spelling still matches that address.
+    it "matches an IPv6 glob written in an expanded or zero-padded spelling" do
+      Gori::HostPattern::Compiled.new("[fd00:0:0:0:1:*]").matches?("[fd00:0:0:0:1:0:0:5]").should be_true
+      Gori::HostPattern::Compiled.new("[fd00:0:0:0:1:*]").matches?("[fd00::1:0:0:5]").should be_true
+      Gori::HostPattern::Compiled.new("2001:0db8:*").matches?("2001:db8::1").should be_true
+      Gori::HostPattern::Compiled.new("fd00::1:*").matches?("[fd00:0:0:0:1:0:0:5]").should be_true
+      Gori::HostPattern::Compiled.new("[fd00:0:0:0:2:*]").matches?("[fd00:0:0:0:1:0:0:5]").should be_false
+      Gori::HostPattern::Compiled.new("*.acme.test").matches?("fd00::1").should be_false
+    end
+
     it "matches an IPv6 literal bracketed or bare, in either direction" do
       Gori::HostPattern::Compiled.new("::1").matches?("[::1]").should be_true
       Gori::HostPattern::Compiled.new("[::1]").matches?("::1").should be_true

@@ -1000,7 +1000,7 @@ describe SettingsView do
   # One row per Settings::MCP_PERMISSIONS group, all on at the factory default and cycling
   # on → ask → off (#1585); a save sets exactly the groups cycled and leaves a key this gori
   # does not draw where it was.
-  it "edits the MCP permission groups and resets them to all on" do
+  it "edits the MCP permission groups and resets them to their defaults" do
     dir = File.tempname("gori-settings-mcp-perms")
     Dir.mkdir_p(dir)
     prev_home = ENV["GORI_HOME"]?
@@ -1027,7 +1027,9 @@ describe SettingsView do
 
       v.reset_to_defaults
       v.save
-      Gori::Settings::MCP_PERMISSIONS.all? { |perm| Gori::Settings.mcp_permission_state(perm.key) == "on" }.should be_true
+      # The factory default, which asks for scope: a reset must not be the way to switch it on.
+      Gori::Settings::MCP_PERMISSIONS.map { |perm| Gori::Settings.mcp_permission_state(perm.key) }
+        .should eq(%w[on on on ask on on])
     ensure
       Gori::Settings.mcp_denied_permissions = prev
       Gori::Settings.mcp_asked_permissions = prev_asked

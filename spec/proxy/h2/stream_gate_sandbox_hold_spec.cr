@@ -162,4 +162,24 @@ describe "Sandbox: a held h2 stream forwarded unedited" do
       rig.to_origin.should be_empty
     end
   end
+
+  # A hold that fails open (`MAX_DEFERRED_BYTES`) releases without a decision, so the judgement
+  # sits at the release, not at the operator's answer.
+  it "is refused when the hold fails open after an exclude for it was added" do
+    with_ic do |ic, scope|
+      scope.add("include", "host", "api.example.com")
+      scope.enable_sandbox
+      rig = Rig.new(ic)
+      rig.c2s.accept(headers(1_u32, rig.enc_out.encode(request("/hello")), Frame::END_HEADERS))
+      settle
+      scope.add("exclude", "string", "/hello").should be_true
+      chunk = Bytes.new(16384, 0x41_u8)
+      (Gate::MAX_DEFERRED_BYTES // 16384 + 2).times do
+        rig.c2s.accept(Frame::Header.new(Frame::Type::Data.value, 0_u8, 1_u32, chunk))
+      end
+      settle
+      ic.pending_count.should eq(0)
+      rig.to_origin.select { |f| f.frame_type.in?(Frame::Type::Headers, Frame::Type::Data) }.should be_empty
+    end
+  end
 end

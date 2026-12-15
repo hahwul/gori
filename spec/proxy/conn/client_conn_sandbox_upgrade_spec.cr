@@ -48,4 +48,35 @@ describe "Sandbox: a non-WebSocket 101 upgrade" do
     end
     heads.none?(&.starts_with?("GET /admin")).should be_true
   end
+
+  # The tunnel is what closes the origin socket, so a refusal has to: left open, the origin
+  # keeps the upgraded session and the descriptor waits for the collector.
+  it "closes the origin connection it refuses to tunnel" do
+    closed = Channel(Bool).new(1)
+    server = TCPServer.new("127.0.0.1", 0)
+    spawn do
+      if conn = server.accept?
+        conn.read_timeout = 3.seconds
+        Gori::Proxy::Codec::Http1.read_head(conn)
+        conn << "HTTP/1.1 101 Switching Protocols\r\nUpgrade: tcp\r\nConnection: Upgrade\r\n\r\n"
+        conn.flush
+        eof = (conn.read_byte.nil? rescue false)
+        closed.send(eof)
+        conn.close rescue nil
+      end
+    end
+    sandbox_relay_proxy(rules) do |proxy|
+      client = TCPSocket.new("127.0.0.1", proxy.port)
+      client.read_timeout = 3.seconds
+      client << "GET /ok HTTP/1.1\r\nHost: 127.0.0.1:#{server.local_address.port}\r\nUpgrade: tcp\r\nConnection: Upgrade\r\n\r\n"
+      client.flush
+      sandbox_relay_read_reply(client).should start_with("HTTP/1.1 101")
+      select
+      when eof = closed.receive then eof.should be_true
+      when timeout(2.seconds) then fail "the origin connection was left open"
+      end
+      client.close
+    end
+    server.close
+  end
 end

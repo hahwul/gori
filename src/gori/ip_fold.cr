@@ -26,6 +26,15 @@ module Gori
       dotted == host ? host : dotted
     end
 
+    # The two expanded spellings of an IPv6 `host` (eight groups, bare and zero-padded), for a
+    # glob written against one of them: a glob is not an address, so it cannot be folded to the
+    # canonical text the host now has. Empty for anything else.
+    def self.expanded_v6(host : String) : Array(String)
+      addr, pct, zone = host.partition('%')
+      f = Socket::IPAddress.parse_v6_fields?(addr) || return [] of String
+      [f.join(':', &.to_s(16)), f.join(':', &.to_s(16).rjust(4, '0'))].map { |s| "#{s}#{pct}#{zone}" }
+    end
+
     # Does the platform resolver read a leading zero in a FOUR-part dotted quad as octal? Linux
     # does (`0177.0.0.1` is 127.0.0.1); Darwin and Windows read those fields as decimal
     # (177.0.0.1). Every shorter form reads a leading zero as octal everywhere. The same split as

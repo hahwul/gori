@@ -471,9 +471,10 @@ module Gori::Tui
                   Settings::DEFAULT_MCP_CHANNELS ? "on" : "off",
                   Settings::DEFAULT_MCP_USAGE_LOG ? "on" : "off",
                 ]
-                when :mcp_permissions then Settings::MCP_PERMISSIONS.map { "on" } # every group allowed
-                when :mcp_features    then Settings::MCP_FEATURES.map { "on" }    # every feature exposed
-                else                       [Settings::DEFAULT_BIND_HOST, Settings::DEFAULT_BIND_PORT.to_s,
+                when :mcp_permissions
+                  Settings::MCP_PERMISSIONS.map { |perm| Settings::DEFAULT_MCP_ASKED_PERMISSIONS.includes?(perm.key) ? "ask" : "on" }
+                when :mcp_features then Settings::MCP_FEATURES.map { "on" } # every feature exposed
+                else                    [Settings::DEFAULT_BIND_HOST, Settings::DEFAULT_BIND_PORT.to_s,
                       "none", "", "",
                       Settings::DEFAULT_UPSTREAM_PROXY_CA,
                       Settings::DEFAULT_UPSTREAM_PROXY_INSECURE ? "off" : "on",

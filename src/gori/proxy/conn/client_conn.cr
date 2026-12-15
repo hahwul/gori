@@ -2838,6 +2838,9 @@ module Gori::Proxy
                                      req : Codec::RawRequest, host : String, port : Int32, target : String) : Nil
       if (ic = @interceptor) && !ic.blind_relay_allowed?(host, port)
         ::Log.warn { "upgrade #{Gori::Url.location(host, target)}: closed, the Sandbox cannot judge an opaque tunnel to this host" }
+        # The tunnel is what closes this socket on the other arm, and `handle_response` has
+        # already detached it from the reuse slot.
+        upstream.close rescue nil
         return
       end
       moved = Pump.blind_tunnel(@io, upstream) # non-WS upgrade: raw pipe until close

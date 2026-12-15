@@ -6901,7 +6901,8 @@ that may not write the scope now cannot work outside it either.
   Layer 1 like a waived send: lifted with the group on, a host card in ask, refused when off.
   A preset and an operator-saved provider are still operator configuration.
 - **A card says what it asks, and its answer covers that.** A fence writer's card carries the
-  call's arguments, which are the call the answer is bound to. A long host shows its tail on
+  call's declared arguments, each clipped on its own, and a waived per-call tool's card carries
+  where it goes. They are the call the answer is bound to. A long host shows its tail on
   the question line, where its owner is. A host grant given on a card that named only Send
   traffic no longer answers a waiver (`Store::MCP_WAIVER_GRANTS_KEY`), and "Always (this
   server)" ends at a rebind, since the agent chooses where it rebinds.
