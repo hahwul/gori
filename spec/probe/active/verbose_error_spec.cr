@@ -45,9 +45,9 @@ describe A::VerboseError do
         d.code.should eq("verbose_error")
         d.severity.should eq(Gori::Store::Severity::Low)
         d.category.should eq(Gori::Probe::Category::INFOLEAK)
-        d.evidence.should eq("query param `q` sent as an array: Python traceback")
+        d.evidence.should eq("Python traceback, 2 params sent as arrays (query: q, page)")
         backend.wire.size.should eq(1)
-        backend.wire.first.should start_with("GET /search?q%5B%5D=shoes&page=2 HTTP/1.1\r\n")
+        backend.wire.first.should start_with("GET /search?q%5B%5D=shoes&page%5B%5D=2 HTTP/1.1\r\n")
         Gori::Probe::REMEDIATION.has_key?("verbose_error").should be_true
         Gori::Probe.cwe_id("verbose_error").should eq("CWE-209")
       end
@@ -59,9 +59,9 @@ describe A::VerboseError do
         flow = post_flow(store, "application/x-www-form-urlencoded", "name=bob&role=user")
         backend = origin({"200 OK", HTML, php})
         dets = run(store, backend, flow, UNSAFE)
-        dets.map(&.evidence).should eq(["form param `name` sent as an array: PHP error output"])
-        backend.wire.first.should end_with("\r\n\r\nname%5B%5D=bob&role=user")
-        backend.wire.first.should contain("Content-Length: 24\r\n")
+        dets.map(&.evidence).should eq(["PHP error output, 2 params sent as arrays (form: name, role)"])
+        backend.wire.first.should end_with("\r\n\r\nname%5B%5D=bob&role%5B%5D=user")
+        backend.wire.first.should contain("Content-Length: 30\r\n")
       end
     end
 
@@ -71,8 +71,8 @@ describe A::VerboseError do
         flow = post_flow(store, "application/json", %({"name":"bob","age":7}))
         backend = origin({"500 Internal Server Error", "Content-Type: application/json\r\n", envelope})
         dets = run(store, backend, flow, UNSAFE)
-        dets.map(&.evidence).should eq(["json param `name` sent as an array: Node.js stack frame"])
-        backend.wire.first.should end_with(%({"name":["bob"],"age":7}))
+        dets.map(&.evidence).should eq(["Node.js stack frame, 1 param sent as an array (json: name)"])
+        backend.wire.first.should end_with(%({"name":["bob"],"age":[7]}))
       end
     end
 
@@ -80,15 +80,66 @@ describe A::VerboseError do
       with_store do |store|
         escaped = "<pre>File &quot;/app/views.py&quot;, line 42, in search</pre>"
         run(store, origin({"500 Internal Server Error", HTML, escaped})).map(&.evidence)
-          .should eq(["query param `q` sent as an array: Python stack frame"])
+          .should eq(["Python stack frame, 2 params sent as arrays (query: q, page)"])
         django = "<h1>MultiValueDictKeyError</h1><table><tr><th>Django Version:</th><td>4.2</td></tr></table>"
         run(store, origin({"500 Internal Server Error", HTML, django}), search_flow(store, target: "/s?q=1")).map(&.evidence)
-          .should eq(["query param `q` sent as an array: Django debug page (DEBUG=True)"])
+          .should eq(["Django debug page (DEBUG=True), 1 param sent as an array (query: q)"])
+      end
+    end
+
+    it "when only a later parameter is the one the handler reads, in query, form and JSON" do
+      with_store do |store|
+        crash = {"500 Internal Server Error", "Content-Type: text/plain\r\n", PYTHON_TRACE}
+        query = ProbeSimOrigin.new(->(req : String) { req.includes?("&q%5B%5D=shoes ") ? crash : {"200 OK", HTML, PAGE} })
+        run(store, query, search_flow(store, target: "/search?utm_source=mail&_=1712&q=shoes")).size.should eq(1)
+        form = ProbeSimOrigin.new(->(req : String) { req.ends_with?("&name%5B%5D=bob") ? crash : {"200 OK", HTML, PAGE} })
+        run(store, form, post_flow(store, "application/x-www-form-urlencoded", "lang=en&page=1&name=bob"), UNSAFE).size.should eq(1)
+        json = ProbeSimOrigin.new(->(req : String) { req.includes?(%("name":["bob"])) ? crash : {"200 OK", HTML, PAGE} })
+        run(store, json, post_flow(store, "application/json", %({"lang":"en","page":"1","name":"bob"})), UNSAFE).size.should eq(1)
+      end
+    end
+
+    it "when the handler reads a non-string JSON member, wrapping every member as valid JSON" do
+      with_store do |store|
+        body = %({"name":"bob","id":5,"admin":false,"tags":["a"],"meta":{"x":1},"note":null})
+        crash = {"500 Internal Server Error", "Content-Type: text/plain\r\n", "java.lang.IllegalStateException: expected int\n\tat com.acme.Api.get(Api.java:42)"}
+        backend = ProbeSimOrigin.new(->(req : String) { req.includes?(%("id":[5])) ? crash : {"200 OK", HTML, PAGE} })
+        run(store, backend, post_flow(store, "application/json", body), UNSAFE).size.should eq(1)
+        sent = backend.wire.first.split("\r\n\r\n", 2)[1]
+        sent.should eq(%({"name":["bob"],"id":[5],"admin":[false],"tags":[["a"]],"meta":[{"x":1}],"note":[null]}))
+        JSON.parse(sent)["meta"][0]["x"].should eq(1)
+      end
+    end
+
+    it "keeps an anti-CSRF token scalar so the handler still runs" do
+      with_store do |store|
+        crash = {"500 Internal Server Error", "Content-Type: text/plain\r\n", PYTHON_TRACE}
+        backend = ProbeSimOrigin.new(->(req : String) {
+          if !req.includes?("authenticity_token=t0k&")
+            {"422 Unprocessable Entity", HTML, "invalid token"}
+          elsif req.includes?("name%5B%5D=bob")
+            crash
+          else
+            {"200 OK", HTML, PAGE}
+          end
+        })
+        dets = run(store, backend, post_flow(store, "application/x-www-form-urlencoded", "authenticity_token=t0k&name=bob"), UNSAFE)
+        dets.map(&.evidence).should eq(["Python traceback, 1 param sent as an array (form: name)"])
+        json = post_flow(store, "application/json", %({"_csrf":"t0k","name":"bob"}))
+        String.new(rule.plan(json, UNSAFE).not_nil!.request).should end_with(%({"_csrf":"t0k","name":["bob"]}))
       end
     end
   end
 
   describe "refuses" do
+    it "a flow whose only parameters are anti-CSRF tokens" do
+      with_store do |store|
+        only = post_flow(store, "application/x-www-form-urlencoded", "_token=t0k&csrfmiddlewaretoken=x")
+        rule.plan(only, UNSAFE).should be_nil
+        rule.dedup_key(only, UNSAFE).should be_nil
+      end
+    end
+
     it "an endpoint whose captured response already shows a signature" do
       with_store do |store|
         flow = search_flow(store, body: "<pre>#{PYTHON_TRACE}</pre>")

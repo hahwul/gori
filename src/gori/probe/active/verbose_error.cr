@@ -10,11 +10,20 @@ require "../../utf8"
 module Gori
   module Probe
     module Active
-      # Information disclosure, not injection: one request in which the first query, form or JSON
-      # parameter arrives as an ARRAY instead of a scalar (`name%5B%5D=value`, or `"name":["value"]`),
-      # every other byte the captured one. The value itself is the captured one, so no payload
-      # is sent. It fires when the answer carries a server stack trace or a framework debug page
-      # that the captured response for the same request did not.
+      # Information disclosure, not injection: one request in which every query, form or JSON
+      # parameter arrives as an ARRAY instead of a scalar (`name%5B%5D=value`, `"name":["value"]`),
+      # every other byte the captured one. The values are the captured ones, so no payload is sent.
+      # It fires when the answer carries a server stack trace or a framework debug page that the
+      # captured response for the same request did not.
+      #
+      # Every parameter at once, not the first: the first is often inert (`utm_source`, `page`, a
+      # cache-buster) and the one the handler reads may be any of them. A validator that rejects
+      # on the first bad parameter answers the same either way. The one stack where reshaping all
+      # of them is worse is an anti-CSRF token: a broken token is refused (403/419/422) before the
+      # handler that would have crashed runs, so those names (ANTI_CSRF) stay scalar. In a JSON
+      # body every top-level member is wrapped, numbers, booleans, null and nested values included:
+      # `[v]` is valid JSON for any `v`, and a typed binder trips on an int field as surely as on a
+      # string one.
       #
       # Why the array shape and not an empty or oversized value: it breaks the type every common
       # stack assumes, in one request. PHP, Express (qs) and Rails parse `name[]` as an array, which
@@ -36,9 +45,10 @@ module Gori
       # GET by default, and never HEAD, whose answer has no body to read; any other method only
       # under allow_unsafe. One probe per endpoint and parameter set.
       #
-      # Known misses: a trace past the first 64 KiB of the answer, a server that ignores the
-      # first parameter (the others are not tried, to stay at one request), and a stack whose
-      # error page matches no signature in the shared tables.
+      # Known misses: a trace past the first 64 KiB of the answer, a handler whose parameters all
+      # sit past the cap or that accepts arrays for every one it reads, a JSON body with no string
+      # member (no slot, so nothing gates it in), and a stack whose error page matches no
+      # signature in the shared tables.
       class VerboseError < Rule
         # {prefilter, pattern, label}; the prefilter is the debug table's own, nil for a pattern
         # PCRE already anchors on a literal.
@@ -47,9 +57,12 @@ module Gori
             Passive::DebugModeExposed.signatures.map { |(prefilter, pattern, label, _)| {prefilter, pattern, label} }
         end
 
+        ANTI_CSRF = Set{"authenticity_token", "csrfmiddlewaretoken", "_csrf", "_csrf_token", "csrf_token",
+                        "csrf", "_token", "__requestverificationtoken"}
+
         def info : RuleInfo
           RuleInfo.new("verbose_error", "Verbose error on malformed input",
-            "Sends one query, form or JSON parameter as an array instead of a scalar; flags a server " \
+            "Sends every query, form or JSON parameter as an array instead of a scalar, in one request; flags a server " \
             "stack trace or framework debug page that the captured response did not show.",
             Category::INFOLEAK)
         end
@@ -61,27 +74,35 @@ module Gori
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = gate(detail, opts) || return nil
-          slot = slots.first
-          Plan.new(reshaped(detail, s.path, slot, "%5B%5D", "[", "]"),
-            [Param.new(slot.loc.label, slot.name, slot.raw_value)],
+          request = reshaped(detail, s.path, slots, "%5B%5D", "[", "]") { |m, _| !ANTI_CSRF.includes?(m.key.downcase) }
+          Plan.new(request, slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) },
             InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots))
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           return [] of Detection unless Evidence.complete?(result)
-          param = plan.params.first? || return [] of Detection
+          return [] of Detection if plan.params.empty?
           sent = String.new(plan.request).scrub
           label = signature(views(decoded_text(result)), views(url_decoded(sent)) + [sent]) || return [] of Detection
           [Detection.new("verbose_error", Category::INFOLEAK, detail.row.host, detail.row.url,
             "Verbose error on malformed input", Store::Severity::Low,
-            "#{param.location} param `#{param.name}` sent as an array: #{label}"[0, 120], detail.row.id)]
+            "#{label}, #{sent_as_arrays(plan.params)}"[0, 120], detail.row.id)]
         rescue
           [] of Detection
         end
 
         private def gate(detail : Store::FlowDetail, opts : Options) : {InsertionPoints::Surface, Array(InsertionPoints::Slot)}?
-          found = injectables(detail, opts, MAX_PARAMS, MAX_PARAMS_AGGRESSIVE) || return nil
-          clean_baseline?(detail) ? found : nil
+          s, slots = injectables(detail, opts, MAX_PARAMS, MAX_PARAMS_AGGRESSIVE) || return nil
+          slots = slots.reject { |slot| ANTI_CSRF.includes?(slot.name.downcase) }
+          return nil if slots.empty? || !clean_baseline?(detail)
+          {s, slots}
+        end
+
+        # "3 params sent as arrays (query: q, page; json: name)".
+        private def sent_as_arrays(params : Array(Param)) : String
+          by_loc = params.group_by(&.location).map { |loc, ps| "#{loc}: #{ps.map(&.name).join(", ")}" }
+          sent = params.size == 1 ? "1 param sent as an array" : "#{params.size} params sent as arrays"
+          "#{sent} (#{by_loc.join("; ")})"
         end
 
         # The first signature present in some view of the answer and in no view of `refused`.
