@@ -44,7 +44,10 @@ describe "Store#mcp_host_grants (#1585)" do
   it "drops a host's grants, bare or with any port, in the override key form" do
     with_store do |store|
       %w[acme.test ACME.test.:8443 acme.test:443 acme.testx other.test:443].each { |g| store.add_mcp_host_grant(g).should be_true }
+      store.add_mcp_host_grant("acme.test:443", Gori::Store::MCP_WAIVER_GRANTS_KEY).should be_true
+      store.add_mcp_host_grant("other.test", Gori::Store::MCP_WAIVER_GRANTS_KEY).should be_true
       store.drop_mcp_host_grants("Acme.Test")
+      store.mcp_host_grants(Gori::Store::MCP_WAIVER_GRANTS_KEY).should eq(["other.test"])
       store.mcp_host_grants.should eq(["acme.testx", "other.test:443"])
       store.drop_mcp_host_grants("none.test")
       store.mcp_host_grants.should eq(["acme.testx", "other.test:443"])

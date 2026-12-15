@@ -262,8 +262,8 @@ module Gori
           "Fetch (or inline-parse) the source map a captured JS response points at " \
           "(//# sourceMappingURL / SourceMap header) and recover the endpoints hidden in its " \
           "original sources, feeding them through the same extractor scan_js_endpoints uses. " \
-          "ACTIVE: a real outbound request unless the map is an inline data: URI; gated by scope " \
-          "(refused unless allow_unscoped). The recovered references are stored against the flow, " \
+          "ACTIVE: a real outbound request unless the map is an inline data: URI; gated by scope. " \
+          "The recovered references are stored against the flow, " \
           "so list_js_endpoints then lists them." do |s|
           s.field "flow_id", intprop("the captured JS flow whose source map to unpack (required)")
           s.field "allow_unscoped", boolprop("fetch even when the map's host is outside (or without) a configured scope (default false)")

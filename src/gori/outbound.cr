@@ -175,10 +175,14 @@ module Gori
     # the allowlist refuses passes only when granted, like a waived one. `hosts` holds bare
     # hosts (any port) and `host:port` entries. Layer 2 is untouched: a granted host is still
     # stopped by the sandbox and, for a sweep, by an exclude.
-    record Approval, every_send : Bool, waiver : Bool, hosts : Array(String) do
-      def granted?(host : String, port : Int32?) : Bool
+    #
+    # `waiver_hosts` are the grants that answer a held waiver, for a surface that records which
+    # question a grant was given on; left nil, `hosts` answers both.
+    record Approval, every_send : Bool, waiver : Bool, hosts : Array(String), waiver_hosts : Array(String)? = nil do
+      def granted?(host : String, port : Int32?, waived : Bool = false) : Bool
+        list = waived ? (waiver_hosts || hosts) : hosts
         h = host.downcase
-        hosts.includes?(h) || (!port.nil? && hosts.includes?("#{h}:#{port}"))
+        list.includes?(h) || (!port.nil? && list.includes?("#{h}:#{port}"))
       end
     end
 
@@ -340,11 +344,10 @@ module Gori
                 end
       pending = nil
       if a = @approval
-        granted = a.granted?(host, port)
         if blocked && a.waiver
-          blocked = !granted
+          blocked = !a.granted?(host, port, waived: true)
           pending = PENDING_WAIVER if blocked
-        elsif !blocked && a.every_send && !granted
+        elsif !blocked && a.every_send && !a.granted?(host, port)
           blocked = true
           pending = PENDING_SEND
         end

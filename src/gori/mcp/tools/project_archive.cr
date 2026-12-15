@@ -163,7 +163,7 @@ module Gori
           reg = registry
           return archive_import_preview(reg, prepared, source, name) unless confirm
           project = begin
-            prepared.import_into(reg, name, rename_hint: ARCHIVE_RENAME_HINT)
+            prepared.import_into(reg, name, rename_hint: ARCHIVE_RENAME_HINT, fence: !scope_held?)
           rescue ex : ProjectRegistry::SidecarBusy
             return busy(ex.to_s)
           rescue ex : Gori::Error
@@ -226,9 +226,13 @@ module Gori
             # an unbound server, switch_project) moves the binding, and this one does not.
             j.field "switched", false
             j.field "note", archive_import_note(reg, project)
+            j.field "scope_note", ARCHIVE_SCOPE_NOTE if scope_held?
           end
         end)
       end
+
+      ARCHIVE_SCOPE_NOTE = "The archive's scope rules, scope lens flag and Sandbox flag were not imported: " \
+                           "\"Change scope & sandbox\" is not on for this server, so the operator sets this project's scope."
 
       private def archive_import_note(reg : ProjectRegistry, project : Project) : String
         binding = (bound = @project_name || @db_path) ? "still bound to #{bound.inspect}" : "still unbound"

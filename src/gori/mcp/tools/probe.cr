@@ -540,7 +540,7 @@ module Gori
         # nothing. Refuse up front (mirrors `gori run probe`'s include-count check) — an
         # excludes-only scope counts as "no includes" here, not as a configured allowlist.
         if scope.include_count == 0 && !allow_unscoped
-          return err("active probe scan needs a scope INCLUDE rule (or allow_unscoped:true); with no include rule every active probe is gated out, so outbound requests are refused by default",
+          return err("active probe scan needs a scope INCLUDE rule#{waiver_spelling.try { |w| " (or #{w})" }}; with no include rule every active probe is gated out, so outbound requests are refused by default",
             "SCOPE_BLOCKED", field: "active", details: JSON.parse({"scope_decision" => "unscoped"}.to_json))
         end
         {scope, scope.configured?}

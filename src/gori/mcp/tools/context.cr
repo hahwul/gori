@@ -10,6 +10,19 @@ require "../../redact/wire"
 module Gori
   module MCP
     class Tools
+      # What decides whether this server may send, in `list_scope`'s words. The waiver is named
+      # only where it is served (`waiver_spelling`).
+      private def active_send_gate_note(configured : Bool) : String
+        unless_waived = waiver_spelling.try { |w| " unless you pass #{w}" }
+        if configured
+          "active requests (send_request, send_websocket, fuzz_*, mine_*, probe active) are matched against " \
+          "the rules below whatever `enabled` says; an unmatched target is refused SCOPE_BLOCKED#{unless_waived}"
+        else
+          "no scope rules are configured, so EVERY active request is refused SCOPE_BLOCKED#{unless_waived} — " \
+          "#{add_scope_rule_hint} to change that"
+        end
+      end
+
       @[Tool("list_scope")]
       private def list_scope : Result
         scope = Scope.load(store)
@@ -31,11 +44,7 @@ module Gori
             # said ("whether the scope lens/gate ... [is] enabled"), and an agent whose send was
             # refused would reach for `set_scope_enabled` — the one call that cannot fix it.
             j.field "active_send_gate", scope.configured? ? "rules" : "unscoped"
-            j.field "active_send_gate_note",
-              scope.configured? ? "active requests (send_request, send_websocket, fuzz_*, mine_*, probe active) " \
-                                  "are matched against the rules below whatever `enabled` says; an unmatched " \
-                                  "target is refused SCOPE_BLOCKED unless you pass allow_unscoped:true" : "no scope rules are configured, so EVERY active request is refused " \
-                                                                                                        "SCOPE_BLOCKED unless you pass allow_unscoped:true — #{add_scope_rule_hint} to change that"
+            j.field "active_send_gate_note", active_send_gate_note(scope.configured?)
             j.field "rules" do
               j.array do
                 store.scope_rules.each do |(id, kind, match_type, pattern)|
