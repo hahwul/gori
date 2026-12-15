@@ -111,6 +111,7 @@ Active rules send requests of their own. The automatic pipeline runs them only o
 | `nosql_operator_injection` | NoSQL operator injection | `active` | 4-8 |  | Rewrites each query, form or JSON parameter as an equal / not-equal operator pair (`name[$eq]` / `name[$ne]`); flags a parameter whose equal leg matches the baseline while its not-equal leg diverges. |
 | `exposed_files_active` | Exposed configuration files (active) | `infoleak` | 8 |  | Once per origin, requests `.git/config`, `.env`, `.DS_Store`, `server-status`, `actuator/env`, `.htpasswd` and `phpinfo.php` without credentials; confirms each by its own signature against a random-path control. Recorded under `exposed_config`. |
 | `log4shell_oast` | Log4Shell JNDI lookup (out-of-band) | `active` | 1 | needs OAST | Once per origin, puts an obfuscated JNDI lookup of an OAST host in User-Agent, Referer and X-Api-Version; flags the finding when the server resolves it. |
+| `api_docs_active` | API documentation exposed (active) | `infoleak` | 5 |  | Once per origin, requests `/openapi.json`, `/swagger.json`, `/v3/api-docs` and `/swagger/v1/swagger.json` without credentials; confirms each as a JSON document with a top-level OpenAPI 3 or Swagger 2 version key and a `paths` object, against a random-path control. Recorded under `api_docs_exposed`. |
 
 ## Custom rules {#custom}
 

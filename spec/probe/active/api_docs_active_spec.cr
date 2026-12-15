@@ -1,0 +1,190 @@
+require "compress/gzip"
+require "../../spec_helper"
+require "../../support/probe_harness"
+require "../../support/probe_sim_origin"
+
+private alias A = Gori::Probe::Active
+private ID = "api_docs_active"
+
+private OPENAPI = %({"openapi":"3.0.1","info":{"title":"Shop","version":"1"},"paths":{"/orders":{"get":{}}}})
+private SWAGGER = %({"swagger":"2.0","info":{"title":"Shop"},"paths":{"/orders":{}}})
+private INDEX   = "<!doctype html><html><body><div id=app>Acme shop loading</div></body></html>"
+private JSON_CT = "Content-Type: application/json\r\n"
+
+private def path_of(req : String) : String
+  req.lines.first.split(' ')[1]
+end
+
+private def gzip(s : String) : String
+  io = IO::Memory.new
+  Compress::Gzip::Writer.open(io) { |gz| gz << s }
+  String.new(io.to_slice)
+end
+
+# Serves `hits` by path and a plain 404 for everything else.
+private def origin_with(hits : Hash(String, {String, String, String}))
+  ProbeSimOrigin.new(->(req : String) {
+    hits[path_of(req)]? || {"404 Not Found", "Content-Type: text/html\r\n", "<h1>Not Found</h1>"}
+  })
+end
+
+private def page_flow(store, method = "GET", target = "/shop", host = "acme.test")
+  probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: method, target: target, host: host,
+    req_headers: "Cookie: sid=abc123\r\nAuthorization: Bearer opaque-token\r\nUser-Agent: Mozilla/5.0\r\n")
+end
+
+private def run(store, origin) : Array(Gori::Probe::Detection)
+  probe_run_only(ID, page_flow(store), origin)
+end
+
+describe A::ApiDocsActive do
+  rule = A::ApiDocsActive.new
+
+  describe "fires" do
+    it "on an OpenAPI 3 spec, folded into the passive api_docs_exposed row" do
+      with_store do |store|
+        origin = origin_with({"/openapi.json" => {"200 OK", JSON_CT, OPENAPI}})
+        dets = run(store, origin)
+        dets.size.should eq(1)
+        d = dets.first
+        d.code.should eq("api_docs_exposed")
+        d.evidence.should eq("OpenAPI/Swagger specification")
+        d.severity.should eq(Gori::Store::Severity::Low)
+        d.url.should eq("https://acme.test/openapi.json")
+        origin.wire.size.should eq(5)
+        path_of(origin.wire.first).should match(/\A\/gori-[0-9a-f]{16}\.json\z/)
+        origin.wire.each do |w|
+          w.should start_with("GET ")
+          w.should_not contain("Cookie")
+          w.should_not contain("Authorization")
+        end
+      end
+    end
+
+    it "on a Swagger 2 spec served with a charset parameter" do
+      with_store do |store|
+        dets = run(store, origin_with({"/swagger.json" => {"200 OK", "Content-Type: application/json; charset=utf-8\r\n", SWAGGER}}))
+        dets.map(&.url).should eq(["https://acme.test/swagger.json"])
+      end
+    end
+
+    it "on a vendor JSON type and on a spec labelled text/plain" do
+      with_store do |store|
+        dets = run(store, origin_with({
+          "/v3/api-docs"  => {"200 OK", "Content-Type: application/vnd.oai.openapi+json;version=3.0\r\n", OPENAPI},
+          "/openapi.json" => {"200 OK", "Content-Type: text/plain\r\n", OPENAPI},
+        }))
+        dets.map(&.url).sort!.should eq(["https://acme.test/openapi.json", "https://acme.test/v3/api-docs"])
+      end
+    end
+
+    it "on a gzip-encoded spec" do
+      with_store do |store|
+        dets = run(store, origin_with({"/swagger/v1/swagger.json" => {"200 OK", "#{JSON_CT}Content-Encoding: gzip\r\n", gzip(OPENAPI)}}))
+        dets.map(&.url).should eq(["https://acme.test/swagger/v1/swagger.json"])
+      end
+    end
+
+    it "on a spec far past BODY_CAP whose sorted keys put components ahead of openapi" do
+      with_store do |store|
+        schemas = (1..4000).map { |i| %("Model#{i}":{"type":"object","description":"#{"x" * 60}"}) }.join(',')
+        big = %({"components":{"schemas":{#{schemas}}},"info":{"title":"Shop"},"openapi":"3.0.3","paths":{"/a":{}}})
+        big.bytesize.should be > 300 * 1024
+        run(store, origin_with({"/openapi.json" => {"200 OK", JSON_CT, big}})).size.should eq(1)
+      end
+    end
+  end
+
+  describe "refuses" do
+    it "a catch-all single-page app that answers 200 for every path" do
+      with_store do |store|
+        spa = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "Content-Type: text/html\r\n", INDEX} })
+        run(store, spa).should be_empty
+      end
+    end
+
+    it "every hit when the random-path control answers with a spec too" do
+      with_store do |store|
+        everywhere = ProbeSimOrigin.new(->(_req : String) { {"200 OK", JSON_CT, OPENAPI} })
+        run(store, everywhere).should be_empty
+      end
+    end
+
+    it "JSON that only mentions openapi or swagger, or carries the keys with the wrong shape" do
+      with_store do |store|
+        {
+          %({"error":"swagger is disabled","docs":"see the openapi page"}),
+          %({"openapi":{"enabled":true},"paths":{}}),
+          %({"swagger":"2.0","paths":["/a"]}),
+          %({"openapi":"3.0.0","info":{}}),
+          %({"openapi":"1.0","paths":{}}),
+          %({"data":{"openapi":"3.0.0","paths":{"/a":{}}}}),
+          %([{"openapi":"3.0.0","paths":{}}]),
+        }.each do |body|
+          run(store, origin_with({"/openapi.json" => {"200 OK", JSON_CT, body}})).should be_empty, body
+        end
+      end
+    end
+
+    it "an HTML page that embeds a spec" do
+      with_store do |store|
+        page = "<html><script>const spec = #{OPENAPI};</script></html>"
+        run(store, origin_with({"/openapi.json" => {"200 OK", "Content-Type: text/html\r\n", page}})).should be_empty
+      end
+    end
+
+    it "a redirect to a login page and a spec behind a 401" do
+      with_store do |store|
+        run(store, origin_with({
+          "/openapi.json" => {"302 Found", "Location: /login\r\n#{JSON_CT}", OPENAPI},
+          "/swagger.json" => {"401 Unauthorized", JSON_CT, SWAGGER},
+        })).should be_empty
+      end
+    end
+
+    it "a 200 whose JSON stops partway" do
+      with_store do |store|
+        run(store, origin_with({"/openapi.json" => {"200 OK", JSON_CT, OPENAPI[0, OPENAPI.size - 9]}})).should be_empty
+      end
+    end
+
+    it "a second row for a spec the passive rule already reported" do
+      with_store do |store|
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+          target: "/openapi.json", content_type: "application/json", body: OPENAPI)
+        passive = Gori::Probe::Passive.analyze(detail).select(&.code.==("api_docs_exposed"))
+        passive.size.should eq(1)
+        store.upsert_probe_issues(passive)
+        store.upsert_probe_issues(run(store, origin_with({"/openapi.json" => {"200 OK", JSON_CT, OPENAPI}})))
+        rows = store.probe_issues.select(&.code.==("api_docs_exposed"))
+        rows.size.should eq(1)
+        rows.first.affected.should eq(["https://acme.test/openapi.json"])
+      end
+    end
+
+    it "an unsafe captured method, even under allow_unsafe" do
+      with_store do |store|
+        rule.plan(page_flow(store, method: "POST")).should be_nil
+        rule.plan(page_flow(store, method: "POST"), A::Options.new(allow_unsafe: true)).should be_nil
+        rule.dedup_key(page_flow(store, method: "POST")).should be_nil
+        String.new(rule.plan(page_flow(store, method: "HEAD")).not_nil!.followups.first).should start_with("GET /openapi.json HTTP/1.1\r\n")
+      end
+    end
+  end
+
+  it "probes each origin once, with a dedup key equal to the plan's" do
+    with_store do |store|
+      a = page_flow(store, target: "/shop?x=1")
+      key = rule.dedup_key(a).not_nil!
+      key.should eq("#{ID}|https://acme.test:443")
+      key.should eq(rule.plan(a).not_nil!.dedup_key)
+      seen = Set(String).new
+      probe_run_only(ID, a, origin_with({"/openapi.json" => {"200 OK", JSON_CT, OPENAPI}}), seen: seen).size.should eq(1)
+      again = origin_with({"/openapi.json" => {"200 OK", JSON_CT, OPENAPI}})
+      probe_run_only(ID, page_flow(store, target: "/cart"), again, seen: seen).should be_empty
+      again.wire.should be_empty
+      rule.dedup_key(page_flow(store, host: "api.acme.test")).should_not eq(key)
+      rule.requests_per_flow.should eq(5..5)
+    end
+  end
+end
