@@ -391,22 +391,17 @@ describe "Chrome top-bar chip hit-testing" do
     backend2.row(0)[srect2.x, srect2.w].should eq("scope:off")
   end
 
-  it "keeps notify/scope hit-test rects in sync with the drawn row even when the project name is squeezed" do
-    # Narrow rect: chips (notify:3 · scope:99 · 127.0.0.1:8080 · ⌘ · ⚙) leave the
-    # project name almost no room — exercises the "name squeezed to zero width" branch.
+  it "drops unread before project identity without leaving an invisible click target" do
     rect = Rect.new(0, 0, 45, 1)
     backend = MemoryBackend.new(45, 1)
-    Chrome.render_top_bar(Screen.new(backend), rect,
-      project: "a very long project name", listen: "127.0.0.1:8080",
-      scope: "scope:99", unread: 3)
-
-    nrect = Chrome.top_bar_chip_rect(rect, :notify, scope: "scope:99", listen: "127.0.0.1:8080",
-      unread: 3).not_nil!
-    backend.row(0)[nrect.x, nrect.w].should eq("notify:3")
-
-    srect = Chrome.top_bar_chip_rect(rect, :scope, scope: "scope:99", listen: "127.0.0.1:8080",
-      unread: 3).not_nil!
-    backend.row(0)[srect.x, srect.w].should eq("scope:99")
+    args = {project: "a very long project name", listen: "127.0.0.1:8080", scope: "scope:99", unread: 3}
+    Chrome.render_top_bar(Screen.new(backend), rect, **args)
+    row = backend.row(0)
+    row.should contain("a ver")
+    row.should_not contain("notify:3")
+    hits = (0...45).map { |x| Chrome.top_bar_chip_at(rect, x, 0, **args) }
+    hits.should_not contain(:notify)
+    hits.each_index.select { |x| hits[x] == :scope }.map { |x| row[x] }.join.should eq("scope:99")
   end
 
   it "returns a rect matching the drawn far-right palette chip (⌘), right of the listen chip" do

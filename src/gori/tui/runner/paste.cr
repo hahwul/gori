@@ -21,6 +21,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # exactly this set and the second one arrived as a copy of the first.
   private def paste_body_context? : Bool
     return false unless @focus == :body && @overlay.none? && !modal_overlay?
+    return false if @tabs[@active_tab]?.try { |tab| tab.subtab_filter_editing? || tab.subtab_no_match? }
     return false if @space_menu_open || copy_as_shown? || send_to_shown?
     !(@goto_open || @search_open || @rename_open || @tag_edit_open)
   end

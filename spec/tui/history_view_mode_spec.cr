@@ -209,7 +209,7 @@ describe "HistoryView — view mode" do
       text = screen_text(view)
       # The bar's own branch, not the first-run card: the note explains WHY (the view is also
       # narrowing) and the hint points back at the thing they just typed.
-      text.should contain("/ to edit the filter")
+      text.should contain("/ to edit the filter · v to change view")
       text.should contain("v:history+repeater also narrows to")
     end
   end

@@ -247,8 +247,27 @@ report-all-keys, xterm의 `modifyOtherKeys`)를 gori가 버립니다. 그래서 
 `COMMANDS · 3 MARKED`로 바뀌고, 일괄 동작이 그 행 전부에 적용됩니다. 검색어가
 비어 있으면 앱 명령만 나열합니다.
 
+검색 결과가 없으면 같은 탭에서 해당 명령을 쓸 수 있는 다른 패널을 안내하기도 합니다.
+안내가 보일 때 `Enter`를 눌러도 명령은 실행되지 않습니다. `Esc`로 팔레트를 닫고 안내된 패널로
+이동한 뒤 팔레트를 다시 여세요.
+
 History 플로우 상세 위에서 열면 팔레트는 상세의 동작을 찾습니다. 팔레트에서 `Esc`를 누르면 그
 상세로 돌아가고, 고른 동작은 화면에 떠 있는 플로우에 적용됩니다.
+
+### 탭과 노트로 돌아가기 {#return-to-tab}
+
+`Ctrl-P`에서 **Go back**, **Go forward**, **Recent tabs**를 검색하면 현재 프로젝트 창에서
+방문한 탭으로 돌아갈 수 있습니다. **Hotkeys**에서 원하는 단축키를 지정할 수도 있습니다.
+프로젝트를 정상적으로 닫으면 이동 기록 중 마지막 탭 이름만 저장합니다. 다음에 열 때도
+해당 탭이 탭 바에 있으면 그곳에서 시작합니다. 임시 프로젝트는 위치를 저장하지 않습니다.
+
+Notes에서 **Reopen closed note**를 검색하면 마지막으로 닫은 노트의 본문을 링크 없이 새 노트로
+복구합니다. 빈 노트는 건너뛰고 최대 12개, 합계 8MiB까지 메모리에 보관합니다. 프로젝트 창을
+닫으면 복구 기록도 사라집니다.
+
+저장 오류 메시지가 사라졌다면 팔레트에서 **Notifications**를 열고 `e`를 누르세요.
+경고와 오류만 모아 볼 수 있고, 한 번 더 누르면 전체 알림으로 돌아갑니다.
+`j`로 읽기 전용 백그라운드 작업 목록을 열고 닫을 수 있습니다.
 
 ### 팔레트에만 있는 동작 {#palette-only}
 
@@ -277,7 +296,7 @@ space 메뉴에는 자주 누르는 것을 두고, 나머지는 팔레트가 맡
 | Discover | Previous run · Next run | 팔레트 |
 | Sequencer | Export report (JSON)… | 팔레트 (**Export report**는 `Space` `E` 그대로) |
 | Project | Refresh feed (ACTIVITY) · Change prefix (ENV) | 팔레트 |
-| Notes | Go to line | 팔레트 |
+| Notes | Go to line, Reopen closed note | 팔레트 |
 
 ### 포커스와 무관하게, 탭당 하나의 메뉴 {#one-menu-per-tab-whatever-has-focus}
 
@@ -296,6 +315,10 @@ Cookie, Comparer, Notes입니다.
 `Ctrl-N` / `Ctrl-W`는 어디서나 동작합니다.
 
 ### 아홉 스트립에서 똑같은 아홉 글자 {#the-same-nine-letters-on-all-nine-strips}
+
+필터에 맞는 서브탭이 없으면 편집기 자리에 빈 결과 안내가 나타납니다. 편집 내용과 마크는
+그대로 유지되며, 검색 결과가 다시 나타날 때까지 숨은 탭을 조작할 수 없습니다.
+`Esc`로 필터를 지우거나, 필터를 적용한 뒤 `/`로 검색어를 수정하세요.
 
 모든 스트립이 같은 글자를 씁니다. 해당 액션이 없는 탭은 그 행을 빼고, 그 글자를 다른 데
 쓰지 않습니다.

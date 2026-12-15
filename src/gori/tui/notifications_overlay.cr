@@ -37,13 +37,21 @@ module Gori::Tui
     # empty, or when the cursor has never landed on a note.
     @anchor : Int32?
 
-    def initialize(@store : Notifications)
+    enum Page
+      All
+      Alerts
+      Jobs
+    end
+
+    getter page : Page
+
+    def initialize(@store : Notifications, @jobs : Jobs? = nil, @page = Page::All)
       @selected = 0
       # Seeded at open — the Runner builds a fresh overlay per open_notifications, so this
       # IS the open — which covers the cursor the operator never moved. `latest` is the
       # newest note, i.e. row 0 of the newest-first list, and is O(1) where `all` reverses
       # the whole ring.
-      @anchor = @store.latest.try(&.id)
+      @anchor = @page.all? ? @store.latest.try(&.id) : notes.first?.try(&.id)
     end
 
     # Put the cursor back on ONE note by id, rather than on the newest (#1090). The detail
@@ -62,11 +70,38 @@ module Gori::Tui
 
     def reset : Nil
       @selected = 0
-      @anchor = @store.latest.try(&.id)
+      @anchor = notes.first?.try(&.id)
+    end
+
+    def entry_count : Int32
+      notes.size
     end
 
     def notes : Array(Notifications::Note)
-      @store.all
+      case @page
+      when .alerts? then @store.all.select(&.level.in?(:warn, :error))
+      when .jobs?   then @jobs.try(&.overview.map { |job| job_note(job) }) || [] of Notifications::Note
+      else               @store.all
+      end
+    end
+
+    # A snapshot for the existing wrapped detail reader, never pushed to the
+    # unread ring, linked to an action, or persisted as a second event.
+    private def job_note(job : Jobs::Job) : Notifications::Note
+      level = case job.state
+              when :error   then :error
+              when :done    then :success
+              when :stopped then :warn
+              else               :info
+              end
+      detail = [job.label, job.note].compact.join("\n")
+      Notifications::Note.new(job.id, level, job.status_line, source: "jobs",
+        detail: detail, created_at: job.started_at)
+    end
+
+    private def toggle_page(page : Page) : Nil
+      @page = @page == page ? Page::All : page
+      reset
     end
 
     # Where the cursor sits in `list`. The overlay holds no snapshot on purpose — `notes`
@@ -101,7 +136,11 @@ module Gori::Tui
     end
 
     def title : String
-      "NOTIFICATIONS"
+      case @page
+      when .alerts? then "WARNINGS & ERRORS"
+      when .jobs?   then "BACKGROUND JOBS"
+      else               "NOTIFICATIONS"
+      end
     end
 
     # `↵ open` covers both of the things ↵ does — jump to a note's result, or open the long
@@ -116,10 +155,12 @@ module Gori::Tui
       if selected_note
         row.arrows("Select", :primary)
         row.enter("Open", :essential)
-        row.add("v/Space", "Detail", compact: "v")
+        row.add("v/Space", "Detail", compact: "v") unless @page.jobs?
         row.add("y", "Copy", :secondary)
-        row.add("c", "Clear", :secondary)
+        row.add("c", "Clear", :secondary) if @page.all?
       end
+      row.add("e", @page.alerts? ? "All" : "Alerts", :primary)
+      row.add("j", @page.jobs? ? "All" : "Jobs", :primary) if @jobs
       row.add("Esc", "Close", :exit)
       row
     end
@@ -164,7 +205,11 @@ module Gori::Tui
         return :commit
       elsif c == 'y'
         copy_selected
-      elsif c == 'c'
+      elsif c == 'e'
+        toggle_page(Page::Alerts)
+      elsif c == 'j' && @jobs
+        toggle_page(Page::Jobs)
+      elsif c == 'c' && @page.all?
         # Guarded on `!ctrl? && !alt?` above so ^C (which reports 'c') never wipes the store.
         @store.clear
         reset
@@ -223,7 +268,7 @@ module Gori::Tui
         @flash = "nothing to copy"
         return
       end
-      text = note.message
+      text = @page.jobs? ? [note.message, note.detail].compact.join("\n") : note.message
       written = Clipboard.copy(text)
       @flash = "copied #{written}b#{Clipboard.note(written, text)}"
     end
@@ -250,14 +295,19 @@ module Gori::Tui
       # used to call it per row, and the window must be computed against the SAME index the
       # highlight uses or the two disagree the first time a drain prepends.
       list = notes
-      Frame.card(screen, box, "NOTIFICATIONS", border: Theme.border_focus)
+      Frame.card(screen, box, title, border: Theme.border_focus)
       meta = Gori.plural(list.size, "item")
-      Frame.border_meta(screen, box, "NOTIFICATIONS", meta, bg: Theme.panel)
+      Frame.border_meta(screen, box, title, meta, bg: Theme.panel)
 
       cap = list_capacity(box)
       @list_last_h = cap
       if list.empty?
-        screen.text(box.x + 3, box.y + 2, "(no notifications yet)", Theme.muted, Theme.panel) if cap > 0
+        empty = case @page
+                when .alerts? then "No warnings or errors"
+                when .jobs?   then "No recent jobs"
+                else               "(no notifications yet)"
+                end
+        screen.text(box.x + 3, box.y + 2, empty, Theme.muted, Theme.panel, width: box.w - 5) if cap > 0
         return
       end
       sel = index_in(list)

@@ -451,7 +451,7 @@ describe Gori::Tui::PaletteState, "tab actions" do
           palette.results.should be_empty
           empty = MemoryBackend.new(40, 8)
           palette.render(Screen.new(empty), Rect.new(0, 0, 40, 8))
-          empty.contains?("try another pane").should be_true
+          empty.contains?("Try TEMPLATE").should be_true
         end
       end
     end
@@ -808,5 +808,24 @@ describe Gori::Tui::PaletteState, "Burp and Caido words" do
     }.each do |q, id|
       top.call(history_body, q, false).should eq(id), q
     end
+  end
+end
+
+describe "Navigation help on a palette miss" do
+  it "names the other pane without making its action executable" do
+    ctx = FakeExecContext.new
+    reg = Gori::Verb::Registry.new
+    reg.register(Gori::Verb::Definition.new("demo.spelling", "Check spelling", "",
+      Gori::Verb::Scope::Notes, section: :editor) { |_| nil })
+    state = PaletteState.new(reg)
+    state.capture(ActionContext.new(Gori::Verb::Scope::Notes, :subtab), ctx)
+    state.reset(ctx)
+    "spelling".each_char { |c| state.append(c, ctx) }
+    be = MemoryBackend.new(60, 12)
+    state.render(Screen.new(be), Rect.new(0, 0, 60, 12))
+    be.contains?("Try EDITOR").should be_true
+    be.contains?("Check spelling").should be_true
+    state.selected_verb.should be_nil
+    state.results.should be_empty
   end
 end

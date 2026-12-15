@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The TUI remembers the last visible tab for each project. Use Go back, Go forward and Recent tabs in the palette to revisit tabs in this window.
+- Empty sub-tab searches protect hidden editors until you clear or change the filter. Narrow screens give the project name and selection counts priority, and History labels Follow when it is off.
+- The palette suggests a pane when a command belongs elsewhere. In Notifications, press `e` for warnings and errors or `j` for background jobs.
+- In Notes, Reopen closed note recovers text as a new note without links while the project window stays open. Failed saves appear in Notifications.
+
 - MCP **Change scope & sandbox** now defaults to `ask`. An agent changes scope rules, the Sandbox or a host override, or sends with `allow_unscoped`, only after you approve it in gori. Set it to `on` in Settings → AI → MCP permissions to restore the old behaviour
 - MCP: with **Change scope & sandbox** off, an agent can no longer send outside the scope. `allow_unscoped` is refused, host override writes are refused, an imported archive brings no scope rules or Sandbox flag (also in ask), and an out-of-scope OAST `server` is refused or approved per host
 - MCP approval cards show the arguments of a scope, Sandbox or host override change and the end of a long host. A host grant given for Send traffic no longer approves a later waiver, and **Always (this server)** ends when the server binds another project

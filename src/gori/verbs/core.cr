@@ -40,8 +40,8 @@ module Gori
       # `notify:N` badge only by default — a Global bare letter is reserved for
       # L2 session breath (c/i/s). Rebind via settings:hotkeys if you want a chord.
       r.register Verb::Definition.new(
-        "app.notifications", "Notifications", "Open the notification center (background-job results)",
-        Verb::Scope::Global, category: Verb::Category::System) { |ctx| ctx.open_notifications; nil }
+        "app.notifications", "Notifications", "Read notifications, warnings, errors and background jobs",
+        Verb::Scope::Global, category: Verb::Category::System, keywords: %w[jobs errors alerts warnings]) { |ctx| ctx.open_notifications; nil }
 
       # The TLS-passthrough list (#497). Palette + the `bypass:N` top-bar chip, no chord —
       # a bypassed host is rare and the chip is how you find out it happened; this entry is
@@ -360,6 +360,16 @@ module Gori
       r.register Verb::Definition.new(
         "nav.prev-tab", "Previous tab", "Focus the previous tab", Verb::Scope::Global,
         [Verb::Chord.new("[")], category: Verb::Category::Navigation) { |ctx| ctx.cycle_tab(-1); nil }
+
+      r.register Verb::Definition.new(
+        "nav.back", "Go back", "Return to the last visited tab", Verb::Scope::Global,
+        category: Verb::Category::Navigation) { |ctx| ctx.navigate_tabs(-1); nil }
+      r.register Verb::Definition.new(
+        "nav.forward", "Go forward", "Return to the next visited tab", Verb::Scope::Global,
+        category: Verb::Category::Navigation) { |ctx| ctx.navigate_tabs(1); nil }
+      r.register Verb::Definition.new(
+        "nav.recent", "Recent tabs…", "Choose a recently visited tab", Verb::Scope::Global,
+        category: Verb::Category::Navigation) { |ctx| ctx.open_recent_tabs; nil }
 
       # Positional tab jump: digit N focuses the Nth SLOT on the bar (the order on the bar) —
       # so the numbers follow the user's settings:tabs order/visibility. Hidden, so the

@@ -41,8 +41,7 @@ module Gori::Tui
       property question_state : Symbol?
 
       def initialize(@id, @level, @message, @goto = nil, @source = "app", @detail = nil,
-                     @addressed = false, @question_id = nil)
-        @created_at = Time.instant
+                     @addressed = false, @question_id = nil, @created_at = Time.instant)
         @read = false
         @question_state = nil
       end

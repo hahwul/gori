@@ -39,6 +39,7 @@ private class PairRunner < Runner
   def prepare : Nil
     @backend = MemoryBackend.new(80, 24)
     @overlay = OverlayKind::None
+    @tabs = {} of Symbol => Gori::Tui::TabController
     @focus = :menu # off the body: an unswallowed pair falls back to a plain click
     @clicks = 0
     @script = [] of Symbol

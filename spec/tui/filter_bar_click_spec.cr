@@ -254,3 +254,13 @@ describe "SitemapController — clicking the filter bar" do
     end
   end
 end
+
+describe "History filter status without colour" do
+  it "labels Follow off before new rows arrive and keeps it clickable" do
+    view = HistoryView.new
+    view.toggle_follow
+    history_bar(view, 34)[:follow].should eq("follow:off")
+    view.toggle_follow
+    history_bar(view, 34)[:follow].should eq("⌁follow")
+  end
+end

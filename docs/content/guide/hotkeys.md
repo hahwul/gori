@@ -256,8 +256,27 @@ Each tab row shows its fast path on the right: its key if it has one, else its m
 `COMMANDS · 3 MARKED`, as in the space menu, and a batch action acts on all of
 them. With the query empty, the palette lists only the app commands.
 
+If there are no matches, the palette can suggest another pane on the same tab.
+Press `Esc`, focus that pane and reopen the palette. Pressing `Enter` on a suggestion
+leaves the current pane unchanged.
+
 Opened over a History flow detail, the palette searches the detail's actions. `Esc` from the
 palette returns you to that detail, and an action you pick runs against the flow on screen.
+
+### Returning to a tab or note {#return-to-tab}
+
+In `Ctrl-P`, search for **Go back**, **Go forward** or **Recent tabs** to revisit
+tabs in this project window. You can assign shortcuts in **Hotkeys**. On a normal
+exit, gori saves only the last tab name for navigation. It opens that tab again if
+it is still on the tab bar. Temporary projects skip this step.
+
+In Notes, search for **Reopen closed note** to restore the most recently closed
+text as a new note without links. The window keeps up to 12 nonblank notes in
+memory, with an 8 MiB total limit. Closing the project ends recovery.
+
+To find a save error after its message disappears, open **Notifications** from
+the palette and press `e` for warnings and errors. Press `e` again to see all
+notifications. The `j` key toggles the read-only background jobs list.
 
 ### Actions only the palette lists {#palette-only}
 
@@ -286,7 +305,7 @@ works, and Help names the route: the key, or `^P → <name>` for an action with 
 | Discover | Previous run · Next run | palette |
 | Sequencer | Export report (JSON)… | palette (**Export report** keeps `Space` `E`) |
 | Project | Refresh feed (ACTIVITY) · Change prefix (ENV) | palette |
-| Notes | Go to line | palette |
+| Notes | Go to line, Reopen closed note | palette |
 
 ### One menu per tab, whatever has focus
 
@@ -304,6 +323,10 @@ letters are the same either way: `n` from the strip is `T` `n` from a pane. **Pa
 (`U`, Repeater) also keeps its own row in the panes, and `Ctrl-N` / `Ctrl-W` work everywhere.
 
 ### The same nine letters on all nine strips
+
+If a sub-tab filter hides every tab, the empty result takes the place of the
+editor. Edits and marks stay intact. Press `Esc` to clear the filter or, after
+applying it, `/` to edit it. Hidden tabs stay protected until a match returns.
 
 Every strip uses the same letters. A tab that lacks an action omits the row and never
 uses that letter for something else.

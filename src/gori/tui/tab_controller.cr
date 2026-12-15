@@ -768,6 +768,14 @@ module Gori::Tui
       hidden
     end
 
+    # Never treat the last visible editor as the result of an empty search.
+    # Fast path for the common case avoids building labels on each key.
+    def subtab_no_match? : Bool
+      return false if @subtab_filter.blank? || !subtab_filter_enabled? || subtab_count.zero?
+      filter = Repeater::SubtabFilter.parse(@subtab_filter)
+      filter_subjects.none? { |subject| filter.matches?(subject) }
+    end
+
     # Absolute indices of the sub-tabs the filter keeps visible (all when unfiltered).
     def visible_indices : Array(Int32)
       h = subtab_hidden
@@ -854,6 +862,7 @@ module Gori::Tui
 
     # `t` on the strip — flip the chip's mark. No-op on a strip without identity.
     def toggle_subtab_mark(idx : Int32) : Nil
+      return if subtab_no_match?
       return unless ref = subtab_ref(idx)
       @subtab_marks.toggle(ref)
     end
@@ -1438,7 +1447,25 @@ module Gori::Tui
       else
         render_filter_rule_label(screen, content)
       end
-      yield body
+      if subtab_no_match?
+        render_empty_filter(screen, body)
+      else
+        yield body
+      end
+    end
+
+    private def render_empty_filter(screen : Screen, body : Rect) : Nil
+      return if body.empty?
+      lines = ["No matching sub-tabs", "Esc clears the filter"]
+      if (hidden = hidden_marked_count) > 0
+        lines << "#{hidden} marked but hidden"
+      end
+      top = body.y + {(body.h - lines.size) // 2, 0}.max
+      lines.each_with_index do |line, i|
+        break if top + i >= body.bottom
+        x = body.x + {(body.w - Screen.draw_width(line)) // 2, 0}.max
+        screen.text(x, top + i, line, i == 0 ? Theme.text_bright : Theme.muted, width: body.right - x)
+      end
     end
 
     # A filter that is not being typed takes no rows of its own: it rides the strip's

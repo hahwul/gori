@@ -6948,3 +6948,19 @@ Not changed: a hand-authored raw send is judged on its first request line, so a 
 pipelined behind it is not (P7: the bytes are the operator's, and a smuggling probe is a
 legitimate send). Transparent mode still judges the name the client claims and dials the
 address the kernel reports, as the config reference says.
+
+### 2026-12-15 — Tab navigation, recovery and empty filters
+
+The palette can name another pane on a miss. Only the captured view and the app
+supply executable rows. Navigation history follows the visited tabs and focus
+levels in one project window. Back and forward leave Esc and the tab order alone.
+At a normal exit only the tab name is written to a private preference keyed by
+the database path. Ignore temporary projects and unavailable tabs.
+
+A filter with no matching sub-tabs covers the editor. The filter owns input
+until a match returns or the user clears it. Existing marks survive the search.
+A closed note can supply text for a new note in the same window. Drop its id
+and links and keep at most 12 text copies totalling 8 MiB in memory.
+
+The notification center reads a live jobs overview and a filtered alerts page.
+Opening a job detail never inserts a notification or changes the activity log.

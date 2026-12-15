@@ -4,6 +4,7 @@ require "../../support/memory_backend"
 class Gori::Tui::NotesController
   def attach_preedit_note_for_spec(view : Gori::Tui::NotesView) : Nil
     @notes = view
+    clear_subtab_filter
   end
 end
 
@@ -14,6 +15,7 @@ private class PreeditRunner < Gori::Tui::Runner
     controller = Gori::Tui::NotesController.allocate
     controller.attach_preedit_note_for_spec(view)
     @tabs = {:notes => controller.as(Gori::Tui::TabController)}
+    @tab_history = Gori::Tui::TabHistory.new
     @active_tab = :notes
     @focus = :body
     @overlay = Gori::Tui::OverlayKind::None
