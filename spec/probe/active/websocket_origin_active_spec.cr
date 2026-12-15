@@ -146,6 +146,17 @@ describe A::WebSocketOriginActive do
       end
     end
 
+    it "a public socket whose edge demands only a bot-management cookie" do
+      with_store do |store|
+        flow = ws_flow(store, req_headers: "#{HANDSHAKE}Cookie: cf_clearance=ok1; sid=abc123\r\n")
+        edge = ProbeSimOrigin.new(->(req : String) { req.includes?("cf_clearance=ok1") ? upgrade(req) : DENIED })
+        run(store, edge, flow).should be_empty
+        header(edge.wire[1], "Cookie").should eq("cf_clearance=ok1")
+        session = cookie_authed
+        run(store, session, flow).size.should eq(1)
+      end
+    end
+
     it "when the cookie-less leg did not complete" do
       with_store do |store|
         flow = ws_flow(store)
