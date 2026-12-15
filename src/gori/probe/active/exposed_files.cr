@@ -20,10 +20,10 @@ module Gori
       # Findings fold into the passive rule's `exposed_config` issue (the `graphql_introspection`
       # pattern), so an active confirmation joins the passive one instead of duplicating it.
       #
-      # It sends GET for paths the capture never asked for, without the capture's Cookie or
-      # Authorization (the finding is "readable without credentials"), so it never re-sends the
-      # captured method or body; it rides only on a captured GET/HEAD, which carries no body
-      # framing to strip. One probe set per origin (scheme, host, port).
+      # It sends an anonymous GET (`anonymous_get`: Host, User-Agent and `Accept: */*`, no body)
+      # for paths the capture never asked for, so the finding is "readable without credentials"
+      # and the captured method, body and framing never ride along. Any well-formed capture
+      # therefore seeds it, a POST-only origin included. One probe set per origin.
       class ExposedFiles < Rule
         record Target, path : String, label : String
 
@@ -56,11 +56,11 @@ module Gori
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
-          eligible?(detail) ? key_string(detail) : nil
+          origin_seed?(detail) ? key_string(detail) : nil
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
-          return nil unless eligible?(detail)
+          return nil unless origin_seed?(detail)
           control = "/gori-#{Random::Secure.hex(8)}.txt"
           followups = TARGETS.map { |t| anonymous_get(detail.request_head, t.path) }
           Plan.new(anonymous_get(detail.request_head, control), [Param.new("path", control, "")], key_string(detail), followups)
@@ -88,13 +88,6 @@ module Gori
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           detections_all(plan, [result], detail)
-        end
-
-        private def eligible?(detail : Store::FlowDetail) : Bool
-          head = detail.request_head
-          return false if Proxy::Codec::Http1.obfuscated_header?(head)
-          method, _, malformed = Proxy::Codec::Http1.parse_request_line(head)
-          !malformed && SAFE_METHODS.includes?(method.upcase)
         end
 
         private def key_string(detail : Store::FlowDetail) : String

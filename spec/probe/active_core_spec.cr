@@ -707,9 +707,10 @@ describe "Gori::Probe::Active (manual run estimate)" do
       a = Gori::Probe::Analyzer.new(store, Gori::Scope.load(store),
         Channel(Gori::Store::FlowEvent).new(1), Gori::Probe::Mode::Passive, true)
       # No param/CORS/denied signal ⇒ only the method-independent checks apply: insecure_http_methods
-      # (OPTIONS/TRACE) and api_docs_active (anonymous GETs per origin); the targeted param checks do not.
+      # (OPTIONS/TRACE) and the per-origin anonymous GETs of exposed_files_active and api_docs_active;
+      # the targeted param checks do not.
       post = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/x?q=1", method: "POST")
-      a.active_estimate(post).map(&.info.id).should eq(["insecure_http_methods", "api_docs_active"])
+      a.active_estimate(post).map(&.info.id).should eq(["insecure_http_methods", "exposed_files_active", "api_docs_active"])
       # …but the allow_unsafe estimate (the run popup's opt-in) surfaces the reflectable-param check.
       unsafe_est = a.active_estimate(post, Gori::Probe::Active::Options.new(allow_unsafe: true))
       unsafe_est.map(&.info.id).should contain("reflected_param")
