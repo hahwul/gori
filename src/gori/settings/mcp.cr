@@ -127,8 +127,14 @@ module Gori::Settings
   # raised, the file is not JSON, or it could not be read) the in-memory sets say "all allowed"
   # about a file nobody finished reading. The section is then read on its own from the raw
   # file, and when even that is impossible every group is denied, with the reason on stderr.
+  #
+  # A section that is there and is not an object is a switch nobody can read, not an absent
+  # one: it denies every group too, as `mcp_features` does (`mcp_enforced_disabled_features`).
   def self.mcp_enforced_denials : {Set(String), Set(String), String?}
-    return {mcp_denied_permissions.dup, mcp_asked_permissions.dup, nil} unless load_degraded?
+    unless load_degraded?
+      return invalid_mcp_permissions if @@mcp_permissions_malformed
+      return {mcp_denied_permissions.dup, mcp_asked_permissions.dup, nil}
+    end
     root = begin
       JSON.parse(read_text)
     rescue
@@ -136,10 +142,19 @@ module Gori::Settings
     end
     if root && (h = root.as_h?)
       node = h["mcp_permissions"]?
+      return invalid_mcp_permissions if malformed_mcp_features?(node)
       asked = mcp_asks_from(node)
       return {(mcp_denials_from(node) || Set(String).new) - asked, asked, nil}
     end
     {MCP_PERMISSION_KEYS.to_set, Set(String).new, "#{path} could not be read, so every MCP permission group is off until it is fixed"}
+  end
+
+  # Only a full settings load records this, like `@@mcp_features_malformed`.
+  @@mcp_permissions_malformed = false
+
+  private def self.invalid_mcp_permissions : {Set(String), Set(String), String}
+    {MCP_PERMISSION_KEYS.to_set, Set(String).new,
+     "#{path}: mcp_permissions must be an object, so every MCP permission group is off until it is fixed"}
   end
 
   # The rule an older gori applies to the whole section, `"ask"` included, so it stays the

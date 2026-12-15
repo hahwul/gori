@@ -458,6 +458,29 @@ describe "Settings mcp section" do
       end
     end
 
+    # The permission section is the security switch: present and unreadable is not "all on".
+    it "fails closed on a malformed permissions section and recovers on the next load" do
+      with_mcp_home do |dir|
+        path = File.join(dir, "settings.json")
+        {"false", "[]", %("off"), "null", "0"}.each do |value|
+          File.write(path, %({"mcp_permissions":#{value}}))
+          Gori::Settings.load
+          denied, asked, warning = Gori::Settings.mcp_enforced_denials
+          denied.should eq(Gori::Settings::MCP_PERMISSION_KEYS.to_set)
+          asked.should be_empty
+          warning.not_nil!.should contain("mcp_permissions must be an object")
+        end
+        # The degraded path reads the section on its own, and holds it to the same rule.
+        File.write(path, %({"mcp_permissions":[],"theme":{"mode":7}}))
+        Gori::Settings.load
+        Gori::Settings.mcp_enforced_denials[0].should eq(Gori::Settings::MCP_PERMISSION_KEYS.to_set)
+
+        File.write(path, %({"mcp_permissions":{"send":false}}))
+        Gori::Settings.load
+        Gori::Settings.mcp_enforced_denials.should eq({Set{"send"}, Set(String).new, nil})
+      end
+    end
+
     it "fails closed on a malformed features section and recovers on the next load" do
       with_mcp_home do |dir|
         path = File.join(dir, "settings.json")
