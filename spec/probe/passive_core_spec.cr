@@ -712,8 +712,9 @@ describe "Gori::Probe::Passive (new patterns)" do
         "#0 /var/www/app.php(42): Foo->bar()\n#1 {main}", # real PHP trace frame
         "ActiveRecord::RecordNotFound: Couldn't find User",
         "ActiveRecord::Rollback: transaction rolled back", # AR class the whitelist used to miss
-        "<pre>TypeError: q.trim is not a function<br> &nbsp; &nbsp;at /srv/app/routes/search.js:12:19</pre>", # Express finalhandler
-        %({"message":"x","exception":"TypeError","file":"/var/www/app/Http/Search.php","line":17}),         # Laravel APP_DEBUG
+        # Express's finalhandler page, then Laravel's APP_DEBUG JSON envelope.
+        "<pre>TypeError: q.trim is not a function<br> &nbsp; &nbsp;at /srv/app/routes/search.js:12:19</pre>",
+        %({"message":"x","exception":"TypeError","file":"/var/www/app/Http/Search.php","line":17}),
         "System.Collections.Generic.KeyNotFoundException: The given key 'q' was not present.",
         "   at Acme.Web.SearchController.Index() in /src/Acme.Web/SearchController.cs:line 31",
         "Microsoft.AspNetCore.Http.BadHttpRequestException: Required parameter \"string q\" was not provided.",
