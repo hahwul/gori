@@ -23,6 +23,11 @@ Open Preferences with `Ctrl-,` (or the `⚙` chip in the top bar), go to **Appea
 
 The picker is a vertical, scrollable list. Each row shows a small swatch of the theme's palette, and selecting a row previews it live. `Enter` applies and saves the choice, and `Esc` reverts.
 
+<figure class="tui-shot">
+  <img src="/images/tui/appearance-themes.svg" alt="Theme picker with a row of colour swatches beside each theme name" width="1206" height="466" loading="lazy" decoding="async">
+  <figcaption>Move between <strong>dancheong</strong> and <strong>hanji</strong> with <code>↑</code> and <code>↓</code> to compare a dark theme with a light one.</figcaption>
+</figure>
+
 `Ctrl-,` works in the project picker too, so you can set your theme on first launch before opening a project. Every form section is editable there, but Theme is the only opener that works. The other openers (Tabs, Env, Hotkeys, the Keyset playground, hostname overrides, and User-Agents) need a project open.
 
 Here is the same History view in six of the built-ins:

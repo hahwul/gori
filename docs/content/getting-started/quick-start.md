@@ -22,6 +22,11 @@ The first launch runs a short [setup wizard](#first-run-wizard) (theme and the M
 
 At the picker, select **New project**, enter a name and press `Enter`. Your first project opens at once. For a later one `Enter` moves on to the optional description and tags (three `Enter` in all), and `↓` reaches those fields on the first one too. On the tags row, `,` or `Enter` adds a tag and `Tab` completes one of the tags your other projects already use. Type `#tag` in the picker's search to find the projects carrying it. The guided tour returns you to this picker when it finishes on first launch.
 
+<figure class="tui-shot">
+  <img src="/images/tui/new-project.svg" alt="New project form with storefront in the name field and the optional description and tags blank" width="891" height="430" loading="lazy" decoding="async">
+  <figcaption>Look for <strong>Enter:Create</strong> in the footer. The name alone is enough to create your first project.</figcaption>
+</figure>
+
 To find which project captured something (a token, a host, an endpoint), press `Ctrl-F` at the picker and type it. gori searches the flows of every project by host and path, and by body text once you have typed three characters, then lists the hits under each project. `Enter` opens that project with the flow's detail showing. `Esc` stops a search that is still running, and closes the search once it has finished.
 
 By default the proxy listens on `127.0.0.1:8070`. Override it for a single run (a project's own bind still wins when set):
@@ -235,6 +240,11 @@ gori wizard
 ```
 
 On the first launch the wizard opens on the theme step when the default address (`127.0.0.1:8070`) is free, and `Shift-Tab` steps back to the bind step. `gori wizard` always starts there. The listen IP defaults to `127.0.0.1` (this computer only), and `0.0.0.0` lets other devices reach the proxy. The first `Enter` moves from IP to port, and the next continues. The choice becomes the shared default in `settings.json`. A project can pin a different address from its Project tab. If the port is busy, `Enter` again keeps it. `Esc` twice skips the wizard.
+
+<figure class="tui-shot">
+  <img src="/images/tui/wizard-companion.svg" alt="Setup wizard with Show Miss Ring selected, a preview on the right and Motion set to lively" width="882" height="394" loading="lazy" decoding="async">
+  <figcaption>Choose <strong>Show Miss Ring</strong> to reveal <strong>Motion</strong>. Use <code>←</code> and <code>→</code> to try the motion settings before continuing.</figcaption>
+</figure>
 
 The final **Review** step recaps what you picked, names your [editor keyset](/guide/hotkeys/#editor-keysets) and where to change it (the wizard never sets it), and carries one editable row: **Shortcuts**, which `←`/`→` flips between `Ctrl` and `Option (⌥)` for gori's built-in chord family (`^P` `^N` `^W` `^1-9`). Choosing Option adds `⌥` aliases and keeps Ctrl. Use it when your terminal or multiplexer never delivers the Ctrl form. See [Command modifier](/guide/hotkeys/#command-modifier) for the macOS Option-as-Meta requirement.
 

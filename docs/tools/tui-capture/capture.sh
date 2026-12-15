@@ -16,7 +16,7 @@
 # Env:    SHOTS="theme:subdir …"   which palettes to shoot and where under tui/.
 #           default: "goridark: goriday:light"  (dark → tui/, light → tui/light/)
 #           e.g. SHOTS="goriday:light" to refresh only the light set.
-#         ONLY="scenes themes readme"  which groups to shoot (default: all three).
+#         ONLY="ui scenes themes readme"  which groups to shoot (default: all four).
 #           e.g. ONLY=readme to refresh just the README hero shot.
 #
 # The captures are deliberately reproducible but not pixel-identical run to run
@@ -36,7 +36,7 @@ COLS=132 ROWS=26 PORT=8091
 # not a capture: that tab is pure local compute and the guide's shot has always used the
 # token every reader recognises.
 JWT_SAMPLE="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiYWRtaW4iOnRydWUsImlhdCI6MTUxNjIzOTAyMn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
-ONLY="${ONLY:-scenes themes readme}"
+ONLY="${ONLY:-ui scenes themes readme}"
 want() { case " $ONLY " in *" $1 "*) return 0;; *) return 1;; esac; }
 
 [ -x "$GORI" ] || { echo "gori binary not found/executable at $GORI (run 'shards build' first)"; exit 1; }
@@ -45,7 +45,9 @@ command -v tmux >/dev/null || { echo "tmux is required"; exit 1; }
 # the child exits 127, the row captures as `⋯ (exit 127)` — in the caution colour, which
 # reads as a deliberate warning in the SVG — and that gets committed as the documented
 # picture of the feature. Refuse up front instead.
-command -v jq >/dev/null || { echo "jq is required (the statusline scene's command is a jq program)"; exit 1; }
+if want scenes; then
+  command -v jq >/dev/null || { echo "jq is required (the statusline scene's command is a jq program)"; exit 1; }
+fi
 
 WORK="$(mktemp -d)"
 export GORI_HOME="$WORK/home"
@@ -65,11 +67,13 @@ write_settings() {
     companion='"companion":{"enabled":true,"placement":"body","motion":"lively","notices":true},'
   fi
   cat > "$GORI_HOME/settings.json" <<JSON
-{"theme":"$1","mouse":true,"pretty_bodies":true,$companion
+{"theme":"$1","update":{"check_enabled":false},"mouse":true,"pretty_bodies":true,$companion
  "network":{"bind_host":"127.0.0.1","bind_port":8070,"upstream_proxy":""}}
 JSON
 }
 write_settings goridark
+# Catch loader failures before tmux can capture a shell prompt as a UI frame.
+"$GORI" --version >/dev/null
 
 # The statusline scenes are the shots that have to turn a feature ON: it ships off, so there
 # is nothing to photograph until settings say so. Written from python rather than a heredoc
@@ -180,26 +184,6 @@ seed_all() {
   seed https://example.com/
 }
 
-# Seed, then check what actually landed: httpbin.org has flaky days, and a
-# History full of 503 rows makes the docs read as "tool is broken". One 5xx is
-# deliberate (/status/500); tolerate one flake on top, else wipe and reseed.
-echo "▸ seeding a throwaway project with real flows…"
-for attempt in 1 2 3; do
-  "$GORI" run capture --listen 127.0.0.1 --port "$PORT" >/dev/null 2>&1 &
-  CAP=$!; sleep 2
-  seed_all
-  sleep 1; kill "$CAP" 2>/dev/null || true; sleep 1
-  bad="$(sqlite3 "$DB" 'SELECT COUNT(*) FROM flows WHERE status >= 500;' 2>/dev/null || echo 99)"
-  # Count what landed too. On a busy machine the capture proxy is not listening yet when the
-  # first seed goes out, every curl fails quietly, and an EMPTY project has no 5xx rows: it
-  # passed, and every scene was shot as the first-run card.
-  got="$(sqlite3 "$DB" 'SELECT COUNT(*) FROM flows;' 2>/dev/null || echo 0)"
-  [ "${bad:-99}" -le 2 ] && [ "${got:-0}" -ge 8 ] && break
-  echo "▸ seeding landed $got flows, $bad of them 5xx; retrying…"
-  rm -f "$DB" "$DB-wal" "$DB-shm"
-done
-[ "${got:-0}" -ge 8 ] || { echo "seeding never landed (got ${got:-0} flows): is the network up and port $PORT free?"; exit 1; }
-
 # A provider, an idle listener session, and four callbacks, written straight
 # into the throwaway DB for the OAST scene. The tab hydrates its Callbacks table
 # from `oast_callbacks`, so this is the whole shot — nothing registers with a
@@ -222,7 +206,6 @@ INSERT INTO oast_callbacks (session_id,created_at,provider_uid,protocol,method,s
  (1,$((now + 4000000)),'cb-4','dns','A','198.51.100.7','ux9u36vnxl7cfjfk6kgyp75ihzbesxa9u.oast.pro',X'00',NULL);
 SQL
 }
-seed_oast
 
 # The Project scene's DESCRIPTION pane renders whatever `settings.description`
 # holds, and the throwaway project this script creates has none — so the pane
@@ -235,7 +218,6 @@ seed_description() {
     "INSERT OR REPLACE INTO settings (key, value)
      VALUES ('description', 'Staging assessment for httpbingo.org and the GitHub API. Scope is on for both hosts; findings go to Issues.');"
 }
-seed_description
 
 # The Notes tab is one of the nine slots, so the showcase strip has a button for it — and an
 # empty project shot the onboarding card instead of the thing the tab is for. Notes live in
@@ -261,7 +243,6 @@ INSERT OR REPLACE INTO settings (key, value) VALUES ('notes.docs', json_object(
 ));
 SQL
 }
-seed_notes
 
 # _shoot <name> <rows> <title> <subcmd> <preamble:0|1> <tmux-keys...>
 # Launches `gori <subcmd>` in a fresh tmux pane, optionally walks the project
@@ -279,7 +260,7 @@ _shoot() {
   tmux kill-session -t goricap 2>/dev/null || true
   TERM=xterm-256color tmux new-session -d -s goricap -x "$cols" -y "$rows"
   tmux send-keys -t goricap \
-    "cd $REPO && clear && PATH=$(dirname "$GORI"):\$PATH GORI_HOME=$GORI_HOME TERM=xterm-256color '$GORI' $subcmd 2>/dev/null" C-m
+    "cd $REPO && clear && PATH=$(dirname "$GORI"):\$PATH GORI_HOME=$GORI_HOME TERM=xterm-256color exec '$GORI' $subcmd 2>/dev/null" C-m
   sleep 3
   if [ "$preamble" = 1 ]; then
     # preamble: open the "default" project from the picker
@@ -289,7 +270,7 @@ _shoot() {
   for k in "$@"; do
     case "$k" in
       SLEEP*) sleep "${k#SLEEP}";;
-      *)      tmux send-keys -t goricap $k;;
+      *)      tmux send-keys -t goricap "$k";;
     esac
   done
   sleep 0.5
@@ -324,22 +305,30 @@ PY
 #   SCENES=project docs/tools/tui-capture/capture.sh
 run_scene() {
   local name="$1" rows="$2" title="$3"; shift 3
-  if [ -n "${SCENES:-}" ]; then
-    case " $SCENES " in *" $name "*) ;; *) return 0;; esac
-  fi
-  _shoot "$name" "$rows" "$title" "tui --port $PORT --db '$DB'" 0 "$@"
+  run_capture "$name" "$rows" "$title" "tui --port $PORT --db '$DB'" "$@"
 }
 
-# run_tour <name> <rows> <title> <tmux-keys...> — `gori tutorial` (no picker).
-# Honours SCENES like run_scene does: without it, re-shooting one frame still spent half a
-# minute driving the guided tour and rewrote its two SVGs with a fresh (identical-looking,
-# not identical) capture, which is exactly the noise SCENES exists to avoid.
-run_tour() {
-  local name="$1" rows="$2" title="$3"; shift 3
+# The picker, wizard and tutorial pass their own command here.
+run_capture() {
+  local name="$1" rows="$2" title="$3" subcmd="$4"; shift 4
   if [ -n "${SCENES:-}" ]; then
     case " $SCENES " in *" $name "*) ;; *) return 0;; esac
   fi
-  _shoot "$name" "$rows" "$title" "tutorial" 0 "$@"
+  _shoot "$name" "$rows" "$title" "$subcmd" 0 "$@"
+}
+
+# Keep the picker empty and the Notes background clear behind the dialogs.
+# Spell Home and tab one letter at a time so tmux types them as search text.
+shoot_ui() {
+  local DB="$WORK/storefront.db"
+  SHOT_COLS=96 run_capture new-project 20 "gori · New project" "" C-n storefront
+  SHOT_COLS=96 run_capture wizard-companion 18 "gori · Setup wizard" wizard Enter Enter Enter Up
+  SHOT_COLS=112 run_scene help-search 20 "gori · Help" 3 "?" / H o m e
+  run_scene preferences 26 "gori · Preferences" 9 C-p settings:display Enter Up Up
+  run_scene appearance-themes 23 "gori · Theme picker" 9 C-p settings:theme Enter
+  run_scene tab-bar 26 "gori · Tab bar" 9 C-p settings:tabs Enter Down Down Down Down Down Down Down Down Down
+  run_scene hotkeys 23 "gori · Hotkeys" 9 C-p settings:hotkeys Enter / t a b Down Down Down Down
+  run_scene keyset-playground 30 "gori · Keyset playground" 9 C-p settings:keys Enter SLEEP0.3 Down Down Enter SLEEP0.5 Down Tab SLEEP0.3 V
 }
 
 # run_strip <name> <aria> <tmux-keys...> — the same TUI as run_scene, rendered as its LAST
@@ -422,7 +411,7 @@ shoot_all() {
   # ↵), then types the sample token and sends the caret Home so INPUT shows where the token
   # STARTS — typing leaves the view on its tail, which reads as a truncated blob.
   run_scene jwt          26 "gori · JWT"                       0 SLEEP0.6 jwt SLEEP0.5 Enter SLEEP1.2 Enter SLEEP0.3 "$JWT_SAMPLE" SLEEP1 Home SLEEP0.3 Escape SLEEP0.6
-  run_tour  tutorial     26 "gori · Guided tour"               SLEEP1.5
+  run_capture tutorial 26 "gori · Guided tour" tutorial SLEEP1.5
   # LAST, and it puts settings back: this is the only scene that edits settings.json for a
   # FEATURE, and every scene above is the plain install with the mascot switched off (see
   # write_settings — she ships on, and she would cover the corner). Same History screen as the first shot
@@ -531,6 +520,44 @@ shoot_readme() {
   SHOT_COLS=180 SHOT_ARIA="gori TUI — the History tab listing captured HTTP flows" \
     run_scene readme 38 "𝓰𝓸𝓻𝓲" 3 SLEEP0.4 Enter SLEEP1
 }
+
+# The UI set needs no seed traffic. Run it before creating the default project.
+if want ui; then
+  for spec in $SHOTS; do
+    theme="${spec%%:*}" subdir="${spec#*:}"
+    OUT="$TUI_ROOT${subdir:+/$subdir}"
+    mkdir -p "$OUT"
+    write_settings "$theme"
+    echo "▸ capturing $theme UI → $OUT"
+    shoot_ui
+  done
+  if ! want scenes && ! want themes && ! want readme; then exit 0; fi
+  write_settings goridark
+fi
+
+# Seed, then check what actually landed: httpbin.org has flaky days, and a
+# History full of 503 rows makes the docs read as "tool is broken". One 5xx is
+# deliberate (/status/500); tolerate one flake on top, else wipe and reseed.
+echo "▸ seeding a throwaway project with real flows…"
+for attempt in 1 2 3; do
+  "$GORI" run capture --listen 127.0.0.1 --port "$PORT" >/dev/null 2>&1 &
+  CAP=$!; sleep 2
+  seed_all
+  sleep 1; kill "$CAP" 2>/dev/null || true; sleep 1
+  bad="$(sqlite3 "$DB" 'SELECT COUNT(*) FROM flows WHERE status >= 500;' 2>/dev/null || echo 99)"
+  # Count what landed too. On a busy machine the capture proxy is not listening yet when the
+  # first seed goes out, every curl fails quietly, and an EMPTY project has no 5xx rows: it
+  # passed, and every scene was shot as the first-run card.
+  got="$(sqlite3 "$DB" 'SELECT COUNT(*) FROM flows;' 2>/dev/null || echo 0)"
+  [ "${bad:-99}" -le 2 ] && [ "${got:-0}" -ge 8 ] && break
+  echo "▸ seeding landed $got flows, $bad of them 5xx; retrying…"
+  rm -f "$DB" "$DB-wal" "$DB-shm"
+done
+[ "${got:-0}" -ge 8 ] || { echo "seeding never landed (got ${got:-0} flows): is the network up and port $PORT free?"; exit 1; }
+
+seed_oast
+seed_description
+seed_notes
 
 # One pass per "theme:subdir" spec in $SHOTS. Every pass photographs the same project:
 # only the theme in settings.json changes between them.
