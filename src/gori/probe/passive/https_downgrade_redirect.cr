@@ -22,14 +22,19 @@ module Gori
       # `https`), an `https://` Location carrying `http://` inside its query (a `next=` value,
       # not the redirect), a request already made over `http` (nothing to downgrade), a Location
       # on a non-redirect status (a 201, a 200), two different Location headers (browsers refuse
-      # the response), a same-host redirect whose own response sends HSTS (the browser upgrades
-      # it before sending), and a redirect to a loopback host (RFC 8252 §7.3 has native OAuth
+      # the response), and a redirect to a loopback address (RFC 8252 §7.3 has native OAuth
       # clients receive their code at `http://127.0.0.1`, which never leaves the machine).
       #
+      # A browser also refuses for itself when this very response sends HSTS (RFC 6797 §8.1,
+      # §8.3): it notes the policy before following the redirect, so an http URL on the same
+      # host, or on a subdomain under `includeSubDomains`, is upgraded before any byte leaves.
+      # That exemption needs a browser: a request with no `Sec-Fetch-*` header and no `Mozilla/`
+      # User-Agent (OkHttp, curl, a mobile SDK) keeps no HSTS state and still fires.
+      #
       # Known FNs: a `Refresh` header or `<meta http-equiv=refresh>` to http, and a script
-      # redirect. Known FP left open: a target host on the HSTS preload list, or one an earlier
-      # response's `includeSubDomains` covers, is upgraded by the browser, and one flow cannot
-      # show either.
+      # redirect. Known FP left open: a target host on the HSTS preload list, or covered by
+      # another response's `includeSubDomains`, is upgraded by a browser, and this flow does not
+      # show it.
       class HttpsDowngradeRedirect < Rule
         def info : RuleInfo
           RuleInfo.new("https_downgrade_redirect", "HTTPS to HTTP redirect",
@@ -46,9 +51,8 @@ module Gori
           return unless host = http_host(location)
           return if loopback?(host)
           own = ctx.host.downcase.lchop('[').rchop(']').rchop('.')
-          same = host == own
-          return if same && hsts?(resp.headers) && !Socket::IPAddress.valid?(own)
-          evidence = same ? "same host" : "to #{evidence_text(host)}"
+          return if browser?(ctx.req.headers) && upgraded_by_hsts?(resp.headers, own, host)
+          evidence = host == own ? "same host" : "to #{evidence_text(host)}"
           acc << Detection.new("https_downgrade_redirect", Category::HEADERS, ctx.host, ctx.url,
             "HTTPS response redirects to HTTP", Store::Severity::Low, evidence, ctx.fid)
         end
@@ -80,17 +84,29 @@ module Gori
           host.empty? ? nil : host
         end
 
-        # RFC 6797 §8.1 and §8.3: the browser notes the HSTS policy of this secure response before
-        # it follows the redirect, so the http:// URL on the same host is upgraded before any
-        # byte leaves. The first header counts, as in `SecurityHeaders`; an IP-literal host is
-        # never noted, so the caller skips this for one.
-        private def hsts?(headers : Proxy::Codec::HeaderList) : Bool
+        # Does this response's own HSTS cover `host`: the request host itself, or a subdomain
+        # of it under `includeSubDomains`? The first header counts, as in `SecurityHeaders`, and
+        # an IP-literal host is never noted (RFC 6797 §8.1).
+        private def upgraded_by_hsts?(headers : Proxy::Codec::HeaderList, own : String, host : String) : Bool
+          return false if Socket::IPAddress.valid?(own)
           return false unless value = headers.get_all("Strict-Transport-Security").first?
-          (SecurityHeaders.hsts_max_age(value) || 0) > 0
+          return false unless (SecurityHeaders.hsts_max_age(value) || 0) > 0
+          host == own || (host.ends_with?(".#{own}") && include_subdomains?(value))
+        end
+
+        private def include_subdomains?(value : String) : Bool
+          value.split(';').any? { |d| d.strip.compare("includeSubDomains", case_insensitive: true) == 0 }
+        end
+
+        # A browser keeps HSTS state; another client follows the redirect in cleartext.
+        private def browser?(headers : Proxy::Codec::HeaderList) : Bool
+          return true if {"Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest"}.any? { |h| headers.has?(h) }
+          headers.get?("User-Agent").try(&.includes?("Mozilla/")) || false
         end
 
         private def loopback?(host : String) : Bool
-          host == "localhost" || host.ends_with?(".localhost") || host.starts_with?("127.") || host == "::1"
+          return true if host == "localhost" || host.ends_with?(".localhost") || host == "::1"
+          Socket::IPAddress.valid_v4?(host) && host.starts_with?("127.")
         end
       end
     end

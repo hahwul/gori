@@ -41,9 +41,30 @@ private ROWS = [
   {"loopback IPv4 (an RFC 8252 OAuth callback)", ["http://127.0.0.1:8765/callback?code=abc"], 302, "https", nil},
   {"localhost", ["http://localhost:3000/cb"], 302, "https", nil},
   {"loopback IPv6", ["http://[::1]:9000/cb"], 302, "https", nil},
+  {"a hostname that starts with 127.", ["http://127.example.com/"], 302, "https", "to 127.example.com"},
+  {"a subdomain of localhost", ["http://app.localhost/cb"], 302, "https", nil},
   {"a scheme with no host", ["http:///"], 302, "https", nil},
   {"ftp Location", ["ftp://acme.test/"], 302, "https", nil},
   {"https scheme in mixed case", ["HtTpS://acme.test/"], 302, "https", nil},
+]
+
+# {row, Strict-Transport-Security, Location, request host, request headers, expected or nil}
+BROWSER   = "Sec-Fetch-Site: none\r\n"
+private HSTS_ROWS = [
+  {"same host under the response's own HSTS", "max-age=31536000", "http://acme.test/", "acme.test", BROWSER, nil},
+  {"same host, a Mozilla/ User-Agent", "max-age=31536000", "http://acme.test/", "acme.test", "User-Agent: Mozilla/5.0 (X11)\r\n", nil},
+  {"apex to www under includeSubDomains", "max-age=63072000; includeSubDomains; preload", "http://www.acme.test/", "acme.test", BROWSER, nil},
+  {"a deeper subdomain under includeSubDomains", "max-age=63072000; includeSubDomains", "http://a.b.acme.test/x", "acme.test", BROWSER, nil},
+  {"max-age=0", "max-age=0", "http://acme.test/", "acme.test", BROWSER, "same host"},
+  {"a junk max-age", "max-age=junk", "http://acme.test/", "acme.test", BROWSER, "same host"},
+  {"another host", "max-age=31536000", "http://other.test/", "acme.test", BROWSER, "to other.test"},
+  {"an IP-literal host, never noted", "max-age=31536000", "http://10.0.0.5/", "10.0.0.5", BROWSER, "same host"},
+  {"a subdomain without includeSubDomains", "max-age=63072000", "http://www.acme.test/", "acme.test", BROWSER, "to www.acme.test"},
+  {"a look-alike host under includeSubDomains", "max-age=63072000; includeSubDomains", "http://evilacme.test/", "acme.test", BROWSER, "to evilacme.test"},
+  {"www to apex under includeSubDomains", "max-age=63072000; includeSubDomains", "http://acme.test/", "www.acme.test", BROWSER, "to acme.test"},
+  {"same host for an OkHttp client", "max-age=31536000", "http://acme.test/v1/users/", "acme.test", "User-Agent: okhttp/4.12.0\r\n", "same host"},
+  {"same host with no client headers", "max-age=31536000", "http://acme.test/", "acme.test", "", "same host"},
+  {"includeSubDomains for a curl client", "max-age=63072000; includeSubDomains", "http://www.acme.test/", "acme.test", "User-Agent: curl/8.5.0\r\n", "to www.acme.test"},
 ]
 
 describe Gori::Probe::Passive::HttpsDowngradeRedirect do
@@ -75,19 +96,14 @@ describe Gori::Probe::Passive::HttpsDowngradeRedirect do
     end
   end
 
-  it "refuses a same-host downgrade the response's own HSTS upgrades, and only that" do
-    with_store do |store|
-      hsts = ->(sts : String, location : String, host : String) do
+  HSTS_ROWS.each do |(row, sts, location, host, req_headers, expected)|
+    it(expected ? "fires despite HSTS: #{row}" : "refuses, HSTS upgrades it: #{row}") do
+      with_store do |store|
         head = "HTTP/1.1 301 Moved\r\nStrict-Transport-Security: #{sts}\r\nLocation: #{location}\r\n\r\n"
-        probe_check(Gori::Probe::Passive::HttpsDowngradeRedirect.new,
-          probe_capture_flow(store, head, status: 301, host: host, content_type: nil)).map(&.evidence)
+        hits = probe_check(Gori::Probe::Passive::HttpsDowngradeRedirect.new,
+          probe_capture_flow(store, head, status: 301, host: host, content_type: nil, req_headers: req_headers)).map(&.evidence)
+        hits.should eq(expected ? [expected] : [] of String?)
       end
-      hsts.call("max-age=31536000", "http://acme.test/", "acme.test").should be_empty
-      hsts.call("max-age=31536000; includeSubDomains", "http://acme.test/x", "acme.test").should be_empty
-      hsts.call("max-age=0", "http://acme.test/", "acme.test").should eq(["same host"])
-      hsts.call("max-age=junk", "http://acme.test/", "acme.test").should eq(["same host"])
-      hsts.call("max-age=31536000", "http://other.test/", "acme.test").should eq(["to other.test"])
-      hsts.call("max-age=31536000", "http://10.0.0.5/", "10.0.0.5").should eq(["same host"])
     end
   end
 
