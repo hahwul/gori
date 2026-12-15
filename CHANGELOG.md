@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- MCP: with **Change scope & sandbox** off, an agent can no longer send outside the scope. `allow_unscoped` is refused, host override writes are refused, an imported archive brings no scope rules or Sandbox flag (also in ask), and an out-of-scope OAST `server` is refused or approved per host
+- MCP approval cards show the arguments of a scope, Sandbox or host override change and the end of a long host. A host grant given for Send traffic no longer approves a later waiver, and **Always (this server)** ends when the server binds another project
+- MCP `send_request` with `save_as_repeater` and `minimize_repeater` with `apply` now need **Edit project data**
+- A `mcp_permissions` settings section that is not an object turns every MCP permission group off instead of on
+- The Sandbox judges every request released from the intercept queue again, edited or not, holds an include that names a port to that port on active sends and in Discover, and matches an IPv6 address under every spelling
+- With the Sandbox on, a non-WebSocket `101` upgrade is relayed only to a host a blind `CONNECT` could reach, a transparent connection refuses `CONNECT`, and the reverse TLS and h2c listeners no longer contact a host the Sandbox blocks
 - A view-only TUI window shows the address of the gori that captures the project, not its own port where nothing listens. Open browser, Copy env, Android setup and the statusline use that address (#2198)
 - MCP `send_request` keeps its argument descriptions in Codex and shows inline response size limits in the tool summary (#2193)
 - Press `?` then `/` to find navigation, editing and tab shortcuts by name or key. Exact keys come first, and both Help and Hotkeys recognize `Ctrl+R`, `ctrl-r` and `^R` (#2172)
