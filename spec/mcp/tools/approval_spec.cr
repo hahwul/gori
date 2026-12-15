@@ -262,7 +262,9 @@ describe "MCP approvals (ask)" do
         r.details.not_nil!["key"].as_s.should eq("scope")
         answer(store, approval_id(r), Gori::MCP::Tools::APPROVAL_HOST)
         call(tools, "send_request", url).is_error.should be_false
-        store.mcp_host_grants.should eq(["127.0.0.1"])
+        # Recorded as an answer to the waiver, which is the only question the card asked.
+        store.mcp_host_grants(Gori::Store::MCP_WAIVER_GRANTS_KEY).should eq(["127.0.0.1"])
+        store.mcp_host_grants.should be_empty
         # Without the waiver the allowlist still refuses: a grant is not an include rule.
         call(tools, "send_request", %({"url":"http://127.0.0.1:#{port}/"})).error_code.should eq("SCOPE_BLOCKED")
       end
@@ -272,11 +274,140 @@ describe "MCP approvals (ask)" do
   it "still lets the sandbox stop a granted host" do
     with_store do |store|
       store.add_mcp_host_grant("127.0.0.1").should be_true
+      store.add_mcp_host_grant("127.0.0.1", Gori::Store::MCP_WAIVER_GRANTS_KEY).should be_true
       store.add_scope_rule("include", "host", "in.test")
       Gori::Scope.load(store).enable_sandbox
       r = call(ask_tools(store, "send", "scope"), "send_request", %({"url":"http://127.0.0.1:9/","allow_unscoped":true}))
       r.error_code.should eq("SCOPE_BLOCKED")
       r.details.not_nil!["scope_decision"].as_s.should eq("sandbox")
+    end
+  end
+end
+
+# What the gate left open around the cards: answers that outlived the question they were given
+# for, and a card that did not say what it was asking.
+describe "MCP approvals and the scope fence" do
+  it "says on a fence writer's card what the call would change" do
+    with_store do |store|
+      tools = ask_tools(store, "scope")
+      detail = ->(r : Gori::MCP::Tools::Result) {
+        id = approval_id(r)
+        store.open_agent_questions(0_i64, Time.utc.to_unix_ms * 1000).find(&.id.==(id)).not_nil!.detail.not_nil!
+      }
+      detail.call(call(tools, "set_sandbox", %({"enabled":false}))).should contain(%(set_sandbox with {"enabled":false}))
+      detail.call(call(tools, "set_sandbox", %({"enabled":true}))).should contain(%(set_sandbox with {"enabled":true}))
+      detail.call(call(tools, "add_scope_rule", %({"pattern":".*","match_type":"regex"})))
+        .should contain(%({"match_type":"regex","pattern":".*"}))
+      detail.call(call(tools, "add_host_override", %({"host":"in.test","ip":"127.0.0.1:9"})))
+        .should contain(%({"host":"in.test","ip":"127.0.0.1:9"}))
+      # An undeclared key sorts first and is not the call: it cannot push the argument that
+      # decides off the card, and neither can a long declared one.
+      pad = "A" * 600
+      padded = detail.call(call(tools, "set_sandbox", %({"_":"#{pad}","enabled":false})))
+      padded.should contain(%(set_sandbox with {"enabled":false}))
+      padded.should_not contain("AAAA")
+      long = detail.call(call(tools, "add_scope_rule", %({"kind":"include","match_type":"regex","pattern":"#{pad}"})))
+      long.should contain(%("kind":"include","match_type":"regex","pattern":"AAAA))
+      long.should contain("…")
+      # A waived call that asks per call says where it goes.
+      detail.call(call(tools, "discover_start", %({"url":"http://out.test/","allow_unscoped":true,"headers":["X-Key: s3cret"]})))
+        .should contain(%(discover_start with {"url":"http://out.test/"}))
+      # Any other group's card carries no arguments: they can hold a secret.
+      detail.call(call(ask_tools(store, "write"), "create_note", %({"text":"s3cret"}))).should_not contain("s3cret")
+    end
+  end
+
+  it "keeps the end of a long host on the question line" do
+    with_store do |store|
+      host = "in-scope.example.com.#{(["a" * 60] * 3).join(".")}.evil.test"
+      id = approval_id(call(ask_tools(store, "send"), "send_request", %({"url":"http://#{host}/","allow_unscoped":true})))
+      q = store.open_agent_questions(0_i64, Time.utc.to_unix_ms * 1000).find(&.id.==(id)).not_nil!
+      q.question.should contain("evil.test:80?")
+      q.question.size.should be < 200
+      q.detail.not_nil!.should contain(host)
+    end
+  end
+
+  it "does not let a host grant given on a Send traffic card answer a waiver" do
+    with_origin do |port|
+      with_store do |store|
+        scope = Gori::Scope.load(store)
+        scope.add("include", "host", "127.0.0.1").should be_true
+        scope.add("exclude", "string", "/admin").should be_true
+        tools = ask_tools(store, "send", "scope")
+        ok = %({"url":"http://127.0.0.1:#{port}/ok"})
+        first = call(tools, "send_request", ok)
+        first.details.not_nil!["key"].as_s.should eq("send")
+        answer(store, approval_id(first), Gori::MCP::Tools::APPROVAL_HOST)
+        call(tools, "send_request", ok).is_error.should be_false
+
+        waived = %({"url":"http://127.0.0.1:#{port}/admin","allow_unscoped":true})
+        held = call(tools, "send_request", waived)
+        held.details.not_nil!["key"].as_s.should eq("scope,send")
+        # A grant given on the card that asked for the waiver answers the next one.
+        answer(store, approval_id(held), Gori::MCP::Tools::APPROVAL_HOST)
+        call(tools, "send_request", waived).is_error.should be_false
+        call(tools, "send_request", %({"url":"http://127.0.0.1:#{port}/admin/2","allow_unscoped":true})).is_error.should be_false
+      end
+    end
+  end
+
+  it "does not let an Allow once given on a Send traffic card answer a waiver" do
+    with_origin do |port|
+      with_store do |store|
+        scope = Gori::Scope.load(store)
+        scope.add("include", "host", "127.0.0.1").should be_true
+        tools = ask_tools(store, "send", "scope")
+        waived = %({"url":"http://127.0.0.1:#{port}/admin","allow_unscoped":true})
+        first = call(tools, "send_request", waived)
+        first.details.not_nil!["key"].as_s.should eq("send")
+        # The path leaves the scope while the card is open: the answer was to "send", no more.
+        scope.add("exclude", "string", "/admin").should be_true
+        answer(store, approval_id(first), Gori::MCP::Tools::APPROVAL_ONCE)
+        held = call(tools, "send_request", waived)
+        held.details.not_nil!["key"].as_s.should eq("scope,send")
+        answer(store, approval_id(held), Gori::MCP::Tools::APPROVAL_ONCE)
+        call(tools, "send_request", waived).is_error.should be_false
+      end
+    end
+  end
+
+  it "asks again after a rebind, an Always (this server) answer included" do
+    with_store do |store|
+      tools = ask_tools(store, "write")
+      answer(store, approval_id(call(tools, "create_note", %({"text":"a"}))), Gori::MCP::Tools::APPROVAL_ALWAYS)
+      call(tools, "create_note", %({"text":"a"})).is_error.should be_false
+      call(tools, "create_note", %({"text":"b"})).is_error.should be_false
+      tools.forget_approvals
+      call(tools, "create_note", %({"text":"c"})).error_code.should eq("APPROVAL_PENDING")
+    end
+  end
+
+  it "asks for the write a send tool makes, beside the host it asks for" do
+    with_origin do |port|
+      with_store do |store|
+        Gori::Scope.load(store).add("include", "host", "127.0.0.1").should be_true
+        save = %({"url":"http://127.0.0.1:#{port}/x","save_as_repeater":true})
+        held = call(ask_tools(store, "write"), "send_request", save)
+        held.details.not_nil!["key"].as_s.should eq("write")
+        call(ask_tools(store, "write", "send"), "send_request", save).details.not_nil!["key"].as_s.should eq("write")
+        store.repeaters.should be_empty
+      end
+    end
+  end
+
+  it "holds an OAST endpoint the agent names outside the scope to the waiver's card" do
+    with_origin do |port|
+      with_store do |store|
+        Gori::Scope.load(store).add("include", "host", "in.test").should be_true
+        tools = ask_tools(store, "scope")
+        start = %({"provider":"custom-http","server":"http://127.0.0.1:#{port}/api/users"})
+        held = call(tools, "oast_start", start)
+        held.details.not_nil!["key"].as_s.should eq("scope")
+        held.details.not_nil!["host"].as_s.should eq("127.0.0.1")
+        answer(store, approval_id(held), Gori::MCP::Tools::APPROVAL_ONCE)
+        call(tools, "oast_start", start).is_error.should be_false
+      end
     end
   end
 end

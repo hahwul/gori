@@ -1128,8 +1128,17 @@ module Gori::Proxy::H2
       cross
     end
 
+    # What a deferred slot releases is judged again, however it came to be released (a forward,
+    # an edit, a hold that failed open): an edit is a new head for the same connection, or a
+    # held in-scope stream is the way past every exclude, and the scope may have changed while
+    # this one waited. Refused as a drop is, with the sandbox's reason.
+    private def release_refusal(slot : Slot) : String?
+      (slot.decided || slot.pending).try { |b| held_sandbox_refusal(b) }
+    end
+
     private def release_locked(slot : Slot) : Array(CrossRst)
       return drop_locked(slot) if slot.dropped?
+      release_refusal(slot).try { |reason| return drop_locked(slot, reason) }
       return drop_unsendable_locked(slot) if (slot.decided || slot.pending).try(&.unsendable)
       body = slot.rebuilt
       if b = slot.decided || slot.pending

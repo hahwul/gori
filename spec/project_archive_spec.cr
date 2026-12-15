@@ -1460,6 +1460,7 @@ describe Gori::ProjectArchive do
 
   it "drops the Sandbox bypass hosts and says so, keeping the scope rules" do
     Gori::ProjectArchive::BYPASS_SETTING_KEY.should eq(Gori::Scope::SETTING_BYPASS)
+    Gori::ProjectArchive::FENCE_SETTING_KEYS.should eq([Gori::Scope::SETTING_ENABLED, Gori::Scope::SETTING_SANDBOX])
     with_archive_project do |registry, project, store, root|
       scope = Gori::Scope.load(store)
       scope.sync([{"include", "host", "acme.test"}], sandbox: true, bypass: ["api.model.test", "*.acme.test"]).not_nil!
@@ -1489,6 +1490,7 @@ describe Gori::ProjectArchive do
   it "drops the hosts approved for agent sends" do
     with_archive_project do |registry, project, store, root|
       store.add_mcp_host_grant("acme.test").should be_true
+      store.add_mcp_host_grant("acme.test", Gori::Store::MCP_WAIVER_GRANTS_KEY).should be_true
       archive_path = export_archive(project, File.join(root, "grants.gori"))
       prepared = Gori::ProjectArchive.prepare_import(archive_path)
       begin
@@ -1496,6 +1498,7 @@ describe Gori::ProjectArchive do
         copied = Gori::Store.open(imported.db_path)
         begin
           copied.mcp_host_grants.should be_empty
+          copied.mcp_host_grants(Gori::Store::MCP_WAIVER_GRANTS_KEY).should be_empty
         ensure
           copied.close
         end

@@ -9,7 +9,7 @@ require "file_utils"
 # spec/project_archive_spec.cr.
 
 # An isolated GORI_HOME holding one registry project, "Source", with a server bound to it.
-private def with_archive_server(allow_actions = true, &)
+private def with_archive_server(allow_actions = true, denied = Set(String).new, asked = Set(String).new, &)
   root = File.tempname("gori-mcp-archive")
   Dir.mkdir_p(root)
   prev = ENV["GORI_HOME"]?
@@ -22,7 +22,7 @@ private def with_archive_server(allow_actions = true, &)
   store = Gori::Store.open(project.db_path)
   tools = Gori::MCP::Tools.new(store, allow_actions: allow_actions, verify_upstream: false,
     project_name: project.name, project_slug: registry.slug_of(project), db_path: project.db_path,
-    project_id: registry.id_of(project))
+    project_id: registry.id_of(project), denied_permissions: denied, asked_permissions: asked)
   begin
     yield tools, registry, project, store, work
   ensure
@@ -460,6 +460,60 @@ describe "MCP import_project" do
       body["note"].as_s.should contain("still unbound")
       registry.find("Fresh").should_not be_nil
       archive_call(unbound, "list_history", {} of String => String).error_code.should eq("NO_PROJECT")
+    end
+  end
+end
+
+# An archive is a file the agent chose, and its scope rules are a fence. A server that may not
+# write a scope (`scope` off, or in ask) imports it with none, the state `create_project` gives,
+# so a send from the imported project still meets the allowlist the agent cannot write.
+describe "MCP import_project and the scope permission" do
+  export_with_fence = ->(tools : Gori::MCP::Tools, store : Gori::Store, work : String) do
+    scope = Gori::Scope.load(store)
+    scope.add("include", "host", "wide.test").should be_true
+    scope.enable_sandbox.should be_true
+    scope.enable.should be_true
+    path = File.join(work, "fence.gori")
+    archive_call(tools, "export_project", {"path" => path}).is_error.should be_false
+    path
+  end
+
+  it "keeps the archive's scope while Change scope & sandbox is on" do
+    with_archive_server do |tools, registry, _, store, work|
+      path = export_with_fence.call(tools, store, work)
+      r = archive_call(tools, "import_project", {"path" => path, "name" => "Copy", "confirm" => true})
+      r.is_error.should be_false
+      JSON.parse(r.text)["scope_note"]?.should be_nil
+      copy = Gori::Store.open(registry.find("Copy").not_nil!.db_path)
+      begin
+        scope = Gori::Scope.load(copy)
+        scope.rules.map(&.pattern).should eq(["wide.test"])
+        scope.sandbox?.should be_true
+      ensure
+        copy.close
+      end
+    end
+  end
+
+  { {"off", Set{"scope"}, Set(String).new}, {"ask", Set(String).new, Set{"scope"}} }.each do |(state, denied, asked)|
+    it "imports no scope rules and neither scope flag while it is #{state}" do
+      with_archive_server do |on, _, _, store, work|
+        path = export_with_fence.call(on, store, work)
+        with_archive_server(denied: denied, asked: asked) do |tools, registry, _, _, _|
+          r = archive_call(tools, "import_project", {"path" => path, "name" => "Copy", "confirm" => true})
+          r.is_error.should be_false
+          JSON.parse(r.text)["scope_note"].as_s.should contain("were not imported")
+          copy = Gori::Store.open(registry.find("Copy").not_nil!.db_path)
+          begin
+            scope = Gori::Scope.load(copy)
+            scope.rules.should be_empty
+            scope.sandbox?.should be_false
+            scope.enabled?.should be_false
+          ensure
+            copy.close
+          end
+        end
+      end
     end
   end
 end

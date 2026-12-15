@@ -67,5 +67,6 @@ describe "Gori::ScopeUrl.judged" do
     Gori::ScopeUrl.normal("http://[::ffff:127.0.0.1]:8080/x").should eq("http://127.0.0.1:8080/x")
     Gori::ScopeUrl.normal("http://2130706433/x").should eq("http://127.0.0.1/x")
     Gori::ScopeUrl.host("[::1]").should eq("[::1]")
+    Gori::ScopeUrl.host("[0:0:0:0:0:0:0:1]").should eq("[::1]")
   end
 end

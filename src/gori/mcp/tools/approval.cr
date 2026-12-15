@@ -44,7 +44,10 @@ module Gori
       # One approval this server put to the operator: the call it holds, the groups it asks
       # for, and the host:port for a per-host one.
       record PendingApproval, id : Int64, tool : String, digest : String, groups : Array(String),
-        host : String?, port : Int32?, expires_at : Int64
+        host : String?, port : Int32?, expires_at : Int64, facts : String? = nil
+
+      APPROVAL_HOST_SHOWN =  80
+      APPROVAL_FACT_MAX   = 120
 
       @asked_permissions = Set(String).new
       @approvals = {} of Int64 => PendingApproval
@@ -54,18 +57,50 @@ module Gori
       # repeater), and the calls a "Deny" refuses once. Per project: cleared on a rebind.
       @once_grants = {} of {String, String} => Set(String)
       @once_hosts = {} of {String, String} => Set(String)
+      # The once-hosts answered on a card that asked for the waiver as well.
+      @once_waivers = {} of {String, String} => Set(String)
       @deny_once = Set({String, String}).new
-      # "Always (this server)": memory only, so it ends with this process.
+      # "Always (this server)": memory only, so it ends with this process, or at a rebind.
       @always_groups = Set(String).new
       # For the call in flight: its digest, and the groups an "Allow once" lifted for it.
       @calling_digest = nil.as(String?)
       @call_approved = Set(String).new
       @call_hosts = Set(String).new
+      @call_waivers = Set(String).new
 
       # The groups in `ask` on this server, in Preferences order — for `instructions`.
       def asked_groups : Array(Settings::McpPermission)
         Settings.mcp_permission_groups(@asked_permissions)
       end
+
+      # What a call was asked to do, for its card: the tool name alone reads the same for
+      # `set_sandbox` on and off, for an include of everything and an exclude of one host, and
+      # for a waived crawl of any seed. The arguments are the call the answer is bound to
+      # (`call_digest`), so they are gori's fact, not the agent's account of it. Only declared
+      # ones, each clipped on its own: an undeclared `_` key sorts first, and a long one would
+      # push the argument that decides off the card. A fence writer shows them all; a waived
+      # call shows where it goes, and nothing that may hold a secret.
+      private def approval_facts(name : String, h : Hash(String, JSON::Any)) : String?
+        keys = approval_fact_keys(name, h)
+        return nil if keys.empty?
+        pairs = keys.sort!.map do |k|
+          v = JSON.build { |j| canonical_json(h[k], j) }
+          "#{k.to_json}:#{v.size > APPROVAL_FACT_MAX ? "#{v[0, APPROVAL_FACT_MAX]}…" : v}"
+        end
+        "{#{pairs.join(",")}}"
+      end
+
+      private def approval_fact_keys(name : String, h : Hash(String, JSON::Any)) : Array(String)
+        declared = declared_args[name]? || return [] of String
+        keys = h.keys.select { |k| declared.includes?(k) }
+        return keys if TOOL_PERMISSIONS[name]? == "scope" || FENCE_TOOLS.includes?(name)
+        bool_value(h["allow_unscoped"]?) ? keys & APPROVAL_TARGET_ARGS : [] of String
+      end
+
+      # The arguments that say where a waived call goes.
+      APPROVAL_TARGET_ARGS = %w[url urls target flow_id flow_ids repeater_id]
+
+      @calling_facts = nil.as(String?)
 
       # The groups that still ask for the call in flight.
       private def approval_asks : Set(String)
@@ -78,11 +113,13 @@ module Gori
         return nil if @asked_permissions.empty?
         digest = call_digest(name, h)
         @calling_digest = digest
+        @calling_facts = approval_facts(name, h)
         settle_approvals
         key = {name, digest}
         return approval_denied(name) if @deny_once.delete(key)
         @call_approved = @once_grants.delete(key) || Set(String).new
         @call_hosts = @once_hosts.delete(key) || Set(String).new
+        @call_waivers = @once_waivers.delete(key) || Set(String).new
         return nil if APPROVAL_FREE_TOOLS.includes?(name) || READ_ONLY_TOOLS.includes?(name)
         groups = call_approval_groups(name, h)
         groups.empty? ? nil : pending_approval(groups)
@@ -97,6 +134,9 @@ module Gori
         if (g = call_permission(name, h, asks)) && !(g == "send" && per_host)
           groups << g
         end
+        # A per-host send that also writes still asks for the write: `call_permission` named
+        # `send` first.
+        groups << "write" if asks.includes?("write") && call_writes?(name, h) && !groups.includes?("write")
         # `unknown_args` already refused the flag on a tool that does not take it.
         waives = !per_host && bool_arg(h, "allow_unscoped", false)
         groups << "scope" if waives && asks.includes?("scope") && !groups.includes?("scope")
@@ -123,10 +163,7 @@ module Gori
         tool = @calling || ""
         digest = @calling_digest || ""
         key = {tool, digest}
-        # This call did not run, so what an "Allow once" already lifted for it waits for the
-        # retry beside the new answer (a `write` card, then an `exec` one, for one rule).
-        (@once_grants[key] ||= Set(String).new).concat(@call_approved) unless @call_approved.empty?
-        (@once_hosts[key] ||= Set(String).new).concat(@call_hosts) unless @call_hosts.empty?
+        keep_once_answers(key)
         titles = Settings.mcp_permission_groups(groups).join(", ", &.title)
         st = @store
         unless st && @allow_actions && !st.read_only?
@@ -136,12 +173,20 @@ module Gori
         end
         now = Time.utc.to_unix_ms * 1000
         approval = @approvals.each_value.find { |a| a.tool == tool && a.digest == digest && a.expires_at > now } ||
-                   approval_card(st, PendingApproval.new(0_i64, tool, digest, groups, host, port, 0_i64), titles, now)
+                   approval_card(st, PendingApproval.new(0_i64, tool, digest, groups, host, port, 0_i64, @calling_facts), titles, now)
         return approval if approval.is_a?(Result)
         err("this '#{tool}' call is waiting for the operator's approval in gori (approval id #{approval.id}; " \
             "\"#{titles}\" is set to ask). Do not wait on it: carry on, and when the operator's answer arrives " \
             "as an operator message with in_reply_to = #{approval.id}, retry this same call unchanged.",
           "APPROVAL_PENDING", retryable: true, details: approval_details(approval))
+      end
+
+      # This call did not run, so what an "Allow once" already lifted for it waits for the
+      # retry beside the new answer (a `write` card, then an `exec` one, for one rule).
+      private def keep_once_answers(key : {String, String}) : Nil
+        (@once_grants[key] ||= Set(String).new).concat(@call_approved) unless @call_approved.empty?
+        (@once_hosts[key] ||= Set(String).new).concat(@call_hosts) unless @call_hosts.empty?
+        (@once_waivers[key] ||= Set(String).new).concat(@call_waivers) unless @call_waivers.empty?
       end
 
       private def approval_details(a : PendingApproval) : JSON::Any
@@ -154,9 +199,12 @@ module Gori
         expires_at = (Time.utc + AgentQuestion::EXPIRES_DEFAULT_MINUTES.minutes).to_unix_ms * 1000
         host, port, tool = want.host, want.port, want.tool
         target = host ? " to #{host}#{":#{port}" if port}" : ""
-        question = "Allow #{tool}#{target}?"
-        detail = "#{session_label} asked gori mcp to run #{tool}#{target}. #{titles} is set to ask in " \
-                 "Preferences › AI › MCP permissions."
+        # The question is one clipped line, and a hostname's owner is at its END: a long host
+        # shows its tail there, and whole in the detail.
+        shown = host && host.size > APPROVAL_HOST_SHOWN ? " to …#{host[-APPROVAL_HOST_SHOWN..]}#{":#{port}" if port}" : target
+        question = "Allow #{tool}#{shown}?"
+        detail = "#{session_label} asked gori mcp to run #{tool}#{target}#{want.facts.try { |f| " with #{f}" }}. " \
+                 "#{titles} is set to ask in Preferences › AI › MCP permissions."
         # Every per-host tool passes the dialled port, so a host card always offers host:port.
         choices = host ? [APPROVAL_ONCE, APPROVAL_HOST, APPROVAL_HOST_PORT, APPROVAL_DENY] : [APPROVAL_ONCE, APPROVAL_ALWAYS, APPROVAL_DENY]
         label = session_label
@@ -207,13 +255,17 @@ module Gori
       # it answered run once, rather than turning the operator's yes into a second question.
       private def grant_host(st : Store, key : {String, String}, a : PendingApproval, grant : String?) : Nil
         return unless grant
-        ok = st.add_mcp_host_grant(grant)
+        # Each list takes what the card asked: one that named only the waiver grants no send.
+        ok = true
+        ok &&= st.add_mcp_host_grant(grant) unless a.groups == ["scope"]
+        ok &&= st.add_mcp_host_grant(grant, Store::MCP_WAIVER_GRANTS_KEY) if a.groups.includes?("scope")
         allow_once(key, a) unless ok
       end
 
       private def allow_once(key : {String, String}, a : PendingApproval) : Nil
         if h = a.host
           (@once_hosts[key] ||= Set(String).new) << "#{h}:#{a.port}"
+          (@once_waivers[key] ||= Set(String).new) << "#{h}:#{a.port}" if a.groups.includes?("scope")
         else
           (@once_grants[key] ||= Set(String).new).concat(a.groups)
         end
@@ -226,15 +278,18 @@ module Gori
       private def forget_host_approvals(host : String) : Nil
         key = OverrideHost.key(host)
         names = ->(g : String) { OverrideHost.key(Store.grant_host(g)) == key }
-        @once_hosts.each_value { |set| set.subtract(set.select(&names)) }
+        {@once_hosts, @once_waivers}.each(&.each_value { |set| set.subtract(set.select(&names)) })
         @approvals.reject! { |_, a| a.host.try(&names) || false }
       end
 
-      # A rebind to another project: an answer given there is not one for this project.
+      # A rebind to another project: an answer given there is not one for this project, an
+      # "Always (this server)" included, since the agent chooses where it rebinds.
       def forget_approvals : Nil
+        @always_groups.clear
         @approvals.clear
         @once_grants.clear
         @once_hosts.clear
+        @once_waivers.clear
         @deny_once.clear
       end
 
@@ -266,7 +321,9 @@ module Gori
         waiver = allow_unscoped && asks.includes?("scope")
         every = asks.includes?("send")
         return nil unless waiver || every
-        Outbound::Approval.new(every_send: every, waiver: waiver, hosts: (@store.try(&.mcp_host_grants) || [] of String) + @call_hosts.to_a)
+        Outbound::Approval.new(every_send: every, waiver: waiver,
+          hosts: (@store.try(&.mcp_host_grants) || [] of String) + @call_hosts.to_a,
+          waiver_hosts: (@store.try(&.mcp_host_grants(Store::MCP_WAIVER_GRANTS_KEY)) || [] of String) + @call_waivers.to_a)
       end
     end
   end

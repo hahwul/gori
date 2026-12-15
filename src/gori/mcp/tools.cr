@@ -589,7 +589,20 @@ module Gori
 
       def self.denied_permission(denied : Set(String)?, name : String) : String?
         return nil if denied.nil? || denied.empty?
-        (key = TOOL_PERMISSIONS[name]?) && denied.includes?(key) ? key : nil
+        held_group(denied, name)
+      end
+
+      # Writers outside the `scope` group that move the fence all the same: a host override
+      # decides which address an in-scope name is dialled at. Each is held to `scope` AS WELL AS
+      # its own group, the way `exec` is an additional gate, so no stored setting reads looser.
+      FENCE_TOOLS = Set{"add_host_override", "update_host_override", "delete_host_override"}
+
+      # The group among `groups` that `name` sits behind: its own, or `scope` for a fence writer.
+      def self.held_group(groups : Set(String), name : String) : String?
+        if (key = TOOL_PERMISSIONS[name]?) && groups.includes?(key)
+          return key
+        end
+        "scope" if FENCE_TOOLS.includes?(name) && groups.includes?("scope")
       end
 
       # The Preferences feature (`Settings::MCP_FEATURES` key) that withholds `name` on this
@@ -625,16 +638,24 @@ module Gori
 
       private def call_permission(name : String, h, groups : Set(String)) : String?
         return nil if groups.empty?
-        if (key = TOOL_PERMISSIONS[name]?) && groups.includes?(key)
+        if key = Tools.held_group(groups, name)
           return key
         end
         # `exec` is refused inside the handlers instead: see `exec_refusal`.
-        # A read tool whose one argument WRITES a file sits behind `write` for that call.
-        if name == "export_openapi" && groups.includes?("write") && describes?(h, "output_path")
-          return "write"
-        end
+        return "write" if groups.includes?("write") && call_writes?(name, h)
         return nil unless groups.includes?("send")
         call_sends?(name, h) ? "send" : nil
+      end
+
+      # A tool outside `write` whose one argument writes: a file (`export_openapi`), or a
+      # repeater the send tool saves or rewrites. It sits behind `write` for that call.
+      private def call_writes?(name : String, h) : Bool
+        case name
+        when "export_openapi"    then describes?(h, "output_path")
+        when "send_request"      then bool_arg(h, "save_as_repeater", false)
+        when "minimize_repeater" then bool_arg(h, "apply", false)
+        else                          false
+        end
       end
 
       # Whether this call of a tool outside the `send` group dials anyway: the one mode of
@@ -1054,8 +1075,51 @@ module Gori
       end
 
       def scope_remedy(verdict : ScopeCheck, passes_exclude : Bool = false) : String
-        Outbound.remedy(verdict, "allow_unscoped:true", add_include: can_add_include?, edit_exclude: can_edit_exclude?,
+        Outbound.remedy(verdict, waiver_spelling, add_include: can_add_include?, edit_exclude: can_edit_exclude?,
           waiver_passes_exclude: passes_exclude)
+      end
+
+      # "Change scope & sandbox" is off: this server may not move the fence, by a scope tool, by
+      # the per-call waiver, or by a writer outside the group that moves it (`FENCE_TOOLS`).
+      def scope_denied? : Bool
+        @denied_permissions.includes?("scope")
+      end
+
+      # Off, or in ask with no answer covering the call in flight: what this call brings is not
+      # the operator's choice, so it may not carry a fence of its own (`import_project`).
+      def scope_held? : Bool
+        scope_denied? || approval_asks.includes?("scope")
+      end
+
+      # How a refusal spells the waiver, or nil on a server that does not serve it.
+      def waiver_spelling : String?
+        scope_denied? ? nil : "allow_unscoped:true"
+      end
+
+      # `allow_unscoped` lifts the scope allowlist for one call, so with "Change scope & sandbox"
+      # off it is not served: it leaves every schema (`tool`), and a call that sets it is told who
+      # can lift it. In ask it stays, and waits for the operator's approval of the host
+      # (`outbound_approval`). A false or null is dropped, as `strip_withheld` drops one.
+      private def strip_waiver(name : String, h : Hash(String, JSON::Any)) : Hash(String, JSON::Any) | Result
+        return h unless scope_denied? && (v = h["allow_unscoped"]?)
+        declared_args # lists the catalogue, which is what fills `@waiver_tools`
+        return h unless @waiver_tools.includes?(name)
+        if !v.raw.nil? && bool_value(v) != false
+          return err("'allow_unscoped' is not served here: the operator switched \"Change scope & sandbox\" off in " \
+                     "gori Preferences › AI › MCP permissions, so this server sends only where the project's " \
+                     "scope rules allow. Ask the operator to add a scope include rule.", "TOOL_DISABLED",
+            field: "allow_unscoped")
+        end
+        h.reject("allow_unscoped")
+      end
+
+      # The tools whose schema carried `allow_unscoped` before `tool` withheld it.
+      @waiver_tools = Set(String).new
+
+      private def withhold_waiver(name : String, sb : SchemaBuilder) : Nil
+        return unless scope_denied? && sb.properties.any? { |(pname, _)| pname == "allow_unscoped" }
+        @waiver_tools << name
+        sb.properties.reject! { |(pname, _)| pname == "allow_unscoped" }
       end
 
       # `Outbound.agent` spelled for this server's refusals: the ones a core engine phrases
@@ -1065,11 +1129,14 @@ module Gori
       # not hold — the call that triggered it was the one asked about.
       def agent_outbound(scope : Scope, allow_unscoped : Bool, *, waiver : Bool = true,
                          approval : Bool = true) : Outbound
+        # The one home of "no waiver while the group is off": a caller that reads the flag past
+        # `strip_waiver`, or lifts the allowlist for the agent on its own, gets none either.
+        allow_unscoped &&= !scope_denied?
         held = approval ? outbound_approval(allow_unscoped) : nil
         # Under an asked-for waiver the allowlist stays on, and the approval decides (#1585).
         ob = Outbound.agent(scope, allow_unscoped && !held.try(&.waiver))
         ob.approval = held
-        ob.waiver = "allow_unscoped:true" if waiver
+        ob.waiver = waiver_spelling if waiver
         ob.can_add_include = can_add_include?
         ob.can_edit_exclude = can_edit_exclude?
         ob
@@ -1836,6 +1903,8 @@ module Gori
         refresh_global_libraries
         stripped = strip_withheld(name, h)
         return stripped if stripped.is_a?(Result)
+        stripped = strip_waiver(name, stripped)
+        return stripped if stripped.is_a?(Result)
         h = stripped
         if (bad = unknown_args(name, h)) && !bad.empty?
           message = "unknown argument#{bad.size > 1 ? "s" : ""} for '#{name}': #{bad.join(", ")}. " \
@@ -2184,7 +2253,12 @@ module Gori
         return nil if Oast::Presets.all.any? { |pr| URI.parse(pr.host).host.try(&.downcase) == host.downcase }
         scheme = uri.scheme.presence || "https"
         port = uri.port || URI.default_port(scheme) || 443
-        return nil unless why = agent_outbound(Scope.load(store), true).send_block(scheme, host, uri.request_target, port)
+        # Naming a host outside the scope is the waiver, so it is held as one: lifted while
+        # "Change scope & sandbox" is on, the operator's to approve in ask, refused when off.
+        ob = agent_outbound(Scope.load(store), true)
+        sc = ob.check_request(scheme, host, uri.request_target, port)
+        return scope_blocked(sc, "OAST #{field}", field: field) if sc.blocked?
+        return nil unless why = ob.send_block(scheme, host, uri.request_target, port)
         err("OAST #{field} #{host} is #{why}: with the Sandbox on, an agent may use a built-in preset " \
             "(oast_presets) or a provider the operator saved (provider_id). Ask the operator to save " \
             "this one or turn Sandbox off", "SCOPE_BLOCKED", field: field)
@@ -2598,12 +2672,12 @@ module Gori
       private def permission_denied(name : String, key : String) : Result
         log_permission_denial(name, key)
         title = Settings.mcp_permission(key).try(&.title) || key
-        what = if TOOL_PERMISSIONS[name]? == key
+        what = if TOOL_PERMISSIONS[name]? == key || FENCE_TOOLS.includes?(name)
                  "tool '#{name}'"
                else
                  why = case key
                        when "exec"  then "it runs a local command"
-                       when "write" then "it writes a file"
+                       when "write" then name == "export_openapi" ? "it writes a file" : "it writes project data"
                        else              "it sends traffic"
                        end
                  "this '#{name}' call (#{why})"
@@ -3378,6 +3452,7 @@ module Gori
           sb.properties.reject! { |(pname, _)| withheld.includes?(pname) }
           sb.required.reject! { |r| withheld.includes?(r) }
         end
+        withhold_waiver(name, sb)
         required = sb.required
         # Taken before the aliases are added, and after `withheld`, so a hint never names an
         # argument this server does not take.

@@ -110,7 +110,8 @@ module Gori
           # typo can never unwind onto the proxy hot path (mirrors SQLite GLOB's tolerance,
           # which is what keeps the live scope lens and the History SQL view consistent).
           begin
-            File.match?(@glob_text, host)
+            File.match?(@glob_text, host) ||
+              (@glob_text.includes?(':') && IpFold.expanded_v6(host).any? { |h| File.match?(@glob_text, h) })
           rescue File::BadPatternError
             false
           end

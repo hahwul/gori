@@ -410,7 +410,7 @@ module Gori::Proxy
       # configured rather than derived, so this can only fire on a listener the operator
       # pointed at a host their own sandbox excludes — but Layer 2 is the layer that must be
       # identical on every surface, so it is applied here exactly as everywhere else.
-      return close_client(client) if (ic = @interceptor) && ic.sandbox_blocks_host?(host)
+      return close_client(client) if (ic = @interceptor) && ic.sandbox_blocks_connect?(host, port)
       # `stream` and not `client`: on the common path `peek` consumed nothing and the two ARE
       # the same socket, with the ClientHello still in its buffer for OpenSSL to read. They
       # differ only when `route_prefix` had to READ the second record byte to answer
@@ -469,7 +469,7 @@ module Gori::Proxy
         end
         return close_client(client)
       end
-      return close_client(client) if (ic = @interceptor) && ic.sandbox_blocks_host?(host)
+      return close_client(client) if (ic = @interceptor) && ic.sandbox_blocks_connect?(host, port)
       # Built for its four lenses and its dial: `origin_dst` is what arms `dial_pin`, so a
       # transparent h2c connection is dialled at the address the kernel named, exactly as the
       # cleartext and TLS branches are (#529).

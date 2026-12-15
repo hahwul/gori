@@ -18,12 +18,21 @@ module Gori
     def self.fold(host : String) : String
       return host if host.empty?
       if host.includes?(':')
-        return mapped_v4(host) || host
+        return mapped_v4(host) || canonical_v6(host) || host
       end
       return host unless numeric_candidate?(host)
       v = inet_aton_u32?(host, octal_quad: OCTAL_QUAD) || return host
       dotted = dotted_quad(v)
       dotted == host ? host : dotted
+    end
+
+    # The two expanded spellings of an IPv6 `host` (eight groups, bare and zero-padded), for a
+    # glob written against one of them: a glob is not an address, so it cannot be folded to the
+    # canonical text the host now has. Empty for anything else.
+    def self.expanded_v6(host : String) : Array(String)
+      addr, pct, zone = host.partition('%')
+      f = Socket::IPAddress.parse_v6_fields?(addr) || return [] of String
+      [f.join(':', &.to_s(16)), f.join(':', &.to_s(16).rjust(4, '0'))].map { |s| "#{s}#{pct}#{zone}" }
     end
 
     # Does the platform resolver read a leading zero in a FOUR-part dotted quad as octal? Linux
@@ -82,6 +91,16 @@ module Gori
       f = Socket::IPAddress.parse_v6_fields?(h) || return nil
       return nil unless f[0] == 0 && f[1] == 0 && f[2] == 0 && f[3] == 0 && f[4] == 0 && f[5] == 0xffff
       dotted_quad((f[6].to_u32 << 16) | f[7].to_u32)
+    end
+
+    # An IPv6 literal in the one text RFC 5952 gives its address (`0:0:0:0:0:0:0:1` and `0::0001`
+    # are `::1`), or nil when `h` is not one. Compared as text, an exclude written for `::1` did
+    # not hold against the other spellings of it. A zone id names a link, so it stays on the end
+    # as written: `fe80::1%en0` is not `fe80::1%en1`.
+    private def self.canonical_v6(h : String) : String?
+      addr, pct, zone = h.partition('%')
+      f = Socket::IPAddress.parse_v6_fields?(addr) || return nil
+      "#{Socket::IPAddress.v6(f, 0_u16).address}#{pct}#{zone}"
     end
 
     private def self.dotted_quad(v : UInt32) : String

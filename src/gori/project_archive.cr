@@ -103,6 +103,8 @@ module Gori
     # `Scope::SETTING_BYPASS`, spelled here because this file loads before the Scope
     # (spec/project_archive_spec.cr holds the two equal).
     BYPASS_SETTING_KEY = "scope_bypass_hosts"
+    # `Scope::SETTING_ENABLED` and `Scope::SETTING_SANDBOX`, spelled here for the same reason.
+    FENCE_SETTING_KEYS = ["scope_enabled", "scope_sandbox"]
 
     record Inventory,
       flows : Int64,
@@ -214,9 +216,13 @@ module Gori
 
       # *rename_hint* finishes the sentence for an archive whose own name is unusable, in the
       # caller's words: how THAT surface names a different project.
+      #
+      # `fence: false` registers the project with no scope rules and neither scope flag: an
+      # importer that may not write a scope must not bring one in an archive it chose.
       def import_into(registry : ProjectRegistry, name : String? = nil, *,
-                      rename_hint : String = DEFAULT_RENAME_HINT) : Project
+                      rename_hint : String = DEFAULT_RENAME_HINT, fence : Bool = true) : Project
         raise Gori::Error.new("project archive is already closed") if @closed
+        ProjectArchive.drop_fence(@database_path) unless fence
         registry.import_database(target_name(name), @database_path, tags: @manifest.tag_strings)
       rescue ex : Gori::Error
         raise explain_name_error(ex, name, rename_hint)
@@ -1093,6 +1099,15 @@ module Gori
                 "(SELECT id FROM flows WHERE state = #{Store::FlowState::Pending.value})")
     end
 
+    # Delete the scope rules, the scope lens flag and the Sandbox flag from the database at `path`
+    # (`PreparedImport#import_into(fence: false)`).
+    protected def self.drop_fence(path : String) : Nil
+      DB.open(Store.sqlite_url(path, "busy_timeout=5000")) do |db|
+        db.exec("DELETE FROM scope_rules")
+        FENCE_SETTING_KEYS.each { |key| db.exec("DELETE FROM settings WHERE key = ?", key) }
+      end
+    end
+
     private def self.sanitize_import_database(path : String) : Nil
       DB.open(Store.sqlite_url(path, "busy_timeout=5000")) do |db|
         db.using_connection do |conn|
@@ -1110,7 +1125,7 @@ module Gori
               # probes that fire at the stored flows the moment the copy is opened.
               conn.exec("DELETE FROM settings WHERE key = ?", Probe::MODE_SETTING_KEY)
               # The same for the hosts an operator approved for agent sends (#1585).
-              conn.exec("DELETE FROM settings WHERE key = ?", Store::MCP_HOST_GRANTS_KEY)
+              conn.exec("DELETE FROM settings WHERE key IN (?, ?)", Store::MCP_HOST_GRANTS_KEY, Store::MCP_WAIVER_GRANTS_KEY)
               # Read from disk every time the project opens, unasked: a path on the author's
               # machine names, on this one, whatever file the operator never chose. Machine-local,
               # like the host overrides; the importer points it at their own descriptors.

@@ -44,11 +44,11 @@ module Gori::Discover
     # `exclude_url` is the same url WITH its port and is asked of the EXCLUDE side ONLY, and
     # only when there is a distinct one (a default port has none). Before it, an
     # `exclude string ":8443"` held on the proxy and not here, so one scope described two
-    # different sets depending on which tool was asking (#884). The sandbox test stays on the
-    # port-free url: it is `sandbox && !allowlisted?`, and the allowlist is the include side.
+    # different sets depending on which tool was asking (#884). The sandbox reads both, and
+    # the dialled port off the port-bearing one, so an include that names a port holds to it.
     def allowed?(url : String, host : String, exclude_url : String?) : Bool
       refresh
-      return false if @scope.sandbox_blocks?(url, host) || @scope.excluded?(url, host)
+      return false if @scope.sandbox_blocks_request?([exclude_url, url].compact, host) || @scope.excluded?(url, host)
       !(exclude_url && @scope.excluded?(exclude_url, host))
     end
 

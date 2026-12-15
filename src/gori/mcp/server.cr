@@ -948,7 +948,7 @@ module Gori
         gated = advertised("send_request", "send_websocket", "fuzz_start", "mine_start", "authorize_start", "cache_deception_check")
         " Action tools are enabled: #{clauses.join(", ")} make real outbound requests or " \
         "mutate issues/rules." + (gated ? " Active requests are gated by the project scope: a target outside — or without — a " \
-                                          "configured scope is refused (SCOPE_BLOCKED) unless you pass allow_unscoped:true." : "")
+                                          "configured scope is refused (SCOPE_BLOCKED)#{@tools.waiver_spelling.try { |w| " unless you pass #{w}" }}." : "")
       end
 
       # …and its `--read-only` counterpart, where naming an ABSENT tool is the whole point:

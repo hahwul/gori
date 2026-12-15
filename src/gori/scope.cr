@@ -1381,10 +1381,12 @@ module Gori
     #
     # An IPv4 ADDRESS pattern goes through the UDF too: the live gate folds every spelling of an
     # address (`IpFold`: `2130706433`, `[::ffff:127.0.0.1]`), and the host column keeps the one
-    # the client sent, which a native `=` on the quad would not find.
+    # the client sent, which a native `=` on the quad would not find. An IPv6 pattern (anything
+    # with a `:`; a host rule names no port) goes through it for the same reason.
     def self.sql_native_host?(pattern : String) : Bool
       pattern.ascii_only? && !pattern.includes?('{') && !pattern.includes?('}') &&
-        HostPattern.bare(pattern) == pattern && !pattern.matches?(/\A\d{1,3}(?:\.\d{1,3}){3}\z/)
+        HostPattern.bare(pattern) == pattern && !pattern.matches?(/\A\d{1,3}(?:\.\d{1,3}){3}\z/) &&
+        !pattern.includes?(':')
     end
 
     # The pattern with its :PORT stripped AND surrounding brackets peeled, for the

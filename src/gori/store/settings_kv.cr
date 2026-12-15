@@ -48,9 +48,13 @@ module Gori
     # belongs to one engagement, and dropped on archive import (`ProjectArchive`): an approval
     # is authorization, never data a snapshot may carry in.
     MCP_HOST_GRANTS_KEY = "mcp_host_grants"
+    # The hosts approved on a card that asked for the scope waiver as well. Kept apart: an
+    # "Always this host" answered on a card that named only Send traffic is not an answer to a
+    # later waiver for that host, past an exclude or after its include was removed.
+    MCP_WAIVER_GRANTS_KEY = "mcp_waiver_grants"
 
-    def mcp_host_grants : Array(String)
-      raw = setting(MCP_HOST_GRANTS_KEY) || return [] of String
+    def mcp_host_grants(key : String = MCP_HOST_GRANTS_KEY) : Array(String)
+      raw = setting(key) || return [] of String
       Array(String).from_json(raw)
     rescue JSON::ParseException
       [] of String
@@ -58,20 +62,22 @@ module Gori
 
     # Add one grant; whether it is now stored. Two servers granting at once can drop one;
     # the loser is asked again.
-    def add_mcp_host_grant(grant : String) : Bool
-      grants = mcp_host_grants
+    def add_mcp_host_grant(grant : String, key : String = MCP_HOST_GRANTS_KEY) : Bool
+      grants = mcp_host_grants(key)
       return true if grants.includes?(grant)
-      set_setting(MCP_HOST_GRANTS_KEY, (grants << grant).to_json)
+      set_setting(key, (grants << grant).to_json)
     end
 
     # Drop every grant for `host` (bare or with any port), compared in `OverrideHost.key` form:
     # a host override repointing that name means an approval given for it named a server it no
     # longer dials.
     def drop_mcp_host_grants(host : String) : Nil
-      key = OverrideHost.key(host)
-      grants = mcp_host_grants
-      kept = grants.reject { |g| OverrideHost.key(Store.grant_host(g)) == key }
-      set_setting(MCP_HOST_GRANTS_KEY, kept.to_json) unless kept.size == grants.size
+      name = OverrideHost.key(host)
+      {MCP_HOST_GRANTS_KEY, MCP_WAIVER_GRANTS_KEY}.each do |key|
+        grants = mcp_host_grants(key)
+        kept = grants.reject { |g| OverrideHost.key(Store.grant_host(g)) == name }
+        set_setting(key, kept.to_json) unless kept.size == grants.size
+      end
     end
 
     # The host half of a grant: `host:port` loses its port, a bare host is itself.

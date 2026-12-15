@@ -115,7 +115,7 @@ Placement는 *세션에서의* 비용을 결정합니다 (선택 화면에는 �
 | 섹션 | 필드 |
 |------|------|
 | **MCP server** | Channel delivery (off), Usage log (off) |
-| **MCP permissions** | Send traffic, Intercept control, Edit project data, Change scope & sandbox, Manage projects, Run local commands (각각 `on`·`ask`·`off`, 기본값은 모두 `on`) |
+| **MCP permissions** | Send traffic, Intercept control, Edit project data, Change scope & sandbox, Manage projects, Run local commands (각각 `on`·`ask`·`off`. 기본값은 `on`이고 Change scope & sandbox만 `ask`) |
 | **MCP features** | 워크벤치 탭마다 체크박스 하나, Target부터 Notes까지 (기본값은 모두 켜짐) |
 
 **MCP server**에는 `gori mcp` 서버에 대한 스위치가 둘 있습니다. **Channel delivery**는 "Tell the agent…" 메시지를 붙어 있는 에이전트에게 전달하는 방식에 관한 것입니다. inbox socket, Codex queue, tool-result, `operator_messages` poll 계층은 항상 동작합니다. **Channel delivery**는 그 *뒤에* `claude/channel` push를 놓습니다. 전달을 확인할 수 있는 경로가 하나도 답하지 않았을 때에만 시도합니다. 개발 채널 플래그로 Claude Code를 띄워야 하는 research preview라 기본은 off입니다. 이 값은 `gori mcp` 프로세스가 시작할 때 읽으므로, 이미 떠 있는 에이전트는 받았던 답을 그대로 유지합니다. [gori가 보내는 메시지](/ko/guide/mcp/#messages-from-gori)를 참고하세요.

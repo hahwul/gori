@@ -606,20 +606,8 @@ module Gori::Proxy
       # We record the attempt as an aborted flow (visible in History) and answer the client
       # a distinct 403 so a sandbox block never reads like an upstream failure. The scope
       # URL is built lazily inside the interceptor, only while the sandbox is on.
-      if ic = @interceptor
-        if ic.sandbox_blocks?(scheme, host, gate_target, port)
-          record_blocked_request(record_req, scheme, host, port, created_at)
-          write_sandbox_block(Gori::Url.request_url(scheme, host, gate_target, port))
-          return false
-        end
-        # Refused for the `Host` it carries, not the URL gori dials: say so, or the client reads
-        # an in-scope URL named as out of scope and has nothing to fix.
-        if named = host_header_refusal(ic, sent_req, scheme, host, port, gate_target)
-          record_blocked_request(record_req, scheme, host, port, created_at,
-            "#{Gori::Outbound::SANDBOX_ERROR}: the Host header names #{ClientConn.printable(named)}")
-          write_sandbox_block(Gori::Url.request_url(scheme, host, gate_target, port), host_header: named)
-          return false
-        end
+      if (ic = @interceptor) && sandbox_refused?(ic, record_req, sent_req, scheme, host, port, gate_target, created_at)
+        return false
       end
 
       # Ambiguous/illegal request framing (CL+TE, non-final chunked, bad
@@ -910,6 +898,7 @@ module Gori::Proxy
       # the human chose to send (e.g. a deliberately CL-mismatched smuggling probe).
       sent_head, edited_body = split_message(decision.bytes)
       sent_req = Codec::Http1.parse_request_head(sent_head)
+      return false if released_refused?(ic, record_req, sent_req, decision.bytes != held, scheme, host, port, created_at)
       # An edit replaces what the client sent, so History keeps the CLIENT'S OWN bytes beside
       # the flow (#1378, V44) — `req.raw_head` and the body before any Match&Replace — and
       # marks it edited. A forward that changed nothing keeps nothing: the flow is the original.
@@ -1452,8 +1441,7 @@ module Gori::Proxy
             # `Upgrade: SPDY/3.1` and the Docker Engine API `Upgrade: tcp` — is relayed
             # byte-exact and deliberately NOT decoded (see `Pump`). Record its notice only
             # after the tunnel returns, when its direction byte counts are known (#736).
-            moved = Pump.blind_tunnel(@io, upstream) # non-WS upgrade: raw pipe until close
-            record_opaque_upgrade(flow_id, resp, req, host, sent_req.target, moved)
+            relay_opaque_upgrade(upstream, flow_id, resp, req, host, port, sent_req.target)
           end
         ensure
           @client_socket.try(&.gori_proxy_upstream = nil)
@@ -2843,6 +2831,22 @@ module Gori::Proxy
     # `NOTICE_DIRECTION` is one column that cannot say which way the bytes went, so the sentence
     # does (see the constant's own doc). Best-effort, like its WebSocket sibling: a capture write
     # that fails must never take down a connection that has already finished its work.
+    # An opaque tunnel carries requests no gate reads (h2c names its own targets), so it opens
+    # only where a blind `CONNECT` would (`Scope#blind_relay_allowed?`). The 101 has already
+    # been relayed, so the refusal is the close.
+    private def relay_opaque_upgrade(upstream : IO, flow_id : Int64, resp : Codec::RawResponse,
+                                     req : Codec::RawRequest, host : String, port : Int32, target : String) : Nil
+      if (ic = @interceptor) && !ic.blind_relay_allowed?(host, port)
+        ::Log.warn { "upgrade #{Gori::Url.location(host, target)}: closed, the Sandbox cannot judge an opaque tunnel to this host" }
+        # The tunnel is what closes this socket on the other arm, and `handle_response` has
+        # already detached it from the reuse slot.
+        upstream.close rescue nil
+        return
+      end
+      moved = Pump.blind_tunnel(@io, upstream) # non-WS upgrade: raw pipe until close
+      record_opaque_upgrade(flow_id, resp, req, host, target, moved)
+    end
+
     private def record_opaque_upgrade(flow_id : Int64, resp : Codec::RawResponse,
                                       req : Codec::RawRequest, host : String, target : String,
                                       moved : {a_to_b: Int64, b_to_a: Int64}) : Nil
@@ -2909,8 +2913,12 @@ module Gori::Proxy
       # the same way (`Tls::Tunnel#intercept`), and there the client DID negotiate a proxy hop —
       # gori answered its `CONNECT`. A second `CONNECT` inside that tunnel is a client testing an
       # upstream proxy through gori, which worked before this guard existed and still does.
-      if @listener_pinned && (fixed = @fixed_host)
-        return refuse_connect_on_pinned(req, fixed, host, port)
+      #
+      # A transparent connection is pinned as well, to the address the kernel reported
+      # (`@origin_dst`): a `CONNECT` there would dial that address on a port the client picks,
+      # judged by a name it also picks.
+      if pin = pinned_destination
+        return refuse_connect_on_pinned(req, pin[0], host, port, pin[1])
       end
 
       bypass = !!@interceptor.try(&.bypass_host?(host, port))
@@ -3412,6 +3420,37 @@ module Gori::Proxy
       @sink.on_request(req)
     end
 
+    # What a hold releases is judged again: an edit is a new request to the same socket, or a
+    # held in-scope request is the way past every exclude, and the scope may have changed while
+    # this one waited. An edited attempt is recorded as edited.
+    private def released_refused?(ic : Gori::Interceptor, record_req : Codec::RawRequest, sent_req : Codec::RawRequest,
+                                  edited : Bool, scheme : String, host : String, port : Int32, created_at : Int64) : Bool
+      sandbox_refused?(ic, edited ? sent_req : record_req, sent_req, scheme, host, port,
+        Codec::Http1.gate_target(sent_req), created_at)
+    end
+
+    # The Sandbox's answer for one request about to be forwarded: true when it was refused, the
+    # attempt recorded as an aborted flow (`record_req`) and the client answered a distinct 403.
+    # `sent_req` is the request as it will go out; `gate_target` is its `Codec::Http1.gate_target`.
+    private def sandbox_refused?(ic : Gori::Interceptor, record_req : Codec::RawRequest, sent_req : Codec::RawRequest,
+                                 scheme : String, host : String, port : Int32, gate_target : String,
+                                 created_at : Int64) : Bool
+      if ic.sandbox_blocks?(scheme, host, gate_target, port)
+        record_blocked_request(record_req, scheme, host, port, created_at)
+        write_sandbox_block(Gori::Url.request_url(scheme, host, gate_target, port))
+        return true
+      end
+      # Refused for the `Host` it carries, not the URL gori dials: say so, or the client reads
+      # an in-scope URL named as out of scope and has nothing to fix.
+      if named = host_header_refusal(ic, sent_req, scheme, host, port, gate_target)
+        record_blocked_request(record_req, scheme, host, port, created_at,
+          "#{Gori::Outbound::SANDBOX_ERROR}: the Host header names #{ClientConn.printable(named)}")
+        write_sandbox_block(Gori::Url.request_url(scheme, host, gate_target, port), host_header: named)
+        return true
+      end
+      false
+    end
+
     # HTTP/1's half of `H2::StreamGate#sandbox_blocked_url`: the Sandbox also judges the request
     # under the authority its `Host` header names, when that is not the one gori dials. The bytes
     # go out as sent (P7), and an origin behind a shared front end — a CDN, a virtual-hosting
@@ -3660,10 +3699,19 @@ module Gori::Proxy
     # 502, which would read as "the origin is down", and not a dropped connection, which would
     # read as gori being broken — and recorded, because a client doing this is either misconfigured
     # or probing, and both are worth seeing.
+    # Where this connection is pinned, when it is one that takes no `CONNECT`: a listener's
+    # fixed destination, or the address the kernel reported for a transparent connection.
+    private def pinned_destination : {String, Int32}?
+      if @listener_pinned && (fixed = @fixed_host)
+        return {fixed, @fixed_port}
+      end
+      @origin_dst
+    end
+
     private def refuse_connect_on_pinned(req : Codec::RawRequest, fixed : String,
-                                         host : String, port : Int32) : Bool
+                                         host : String, port : Int32, fixed_port : Int32) : Bool
       message = "CONNECT refused: this listener serves a fixed destination " \
-                "(#{Gori::BindAddress.authority(fixed, @fixed_port)}) and is not a forward proxy, " \
+                "(#{Gori::BindAddress.authority(fixed, fixed_port)}) and is not a forward proxy, " \
                 "so it will not open a tunnel to #{Gori::BindAddress.authority(host, port)}. " \
                 "Point the client at gori's proxy listener if it needs one"
       ::Log.warn { message }

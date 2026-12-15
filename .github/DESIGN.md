@@ -6879,3 +6879,72 @@ Aim for six items on wide navigation rows. Remove trailing extras and secondary
 items first, preserving primary actions, contextual instructions and decisions.
 This budget applies to the main footer. Dialogs, inline hints and toasts retain
 their own layouts. The Space menu and palette keep their full command sets.
+
+### 2026-12-15 — "Change scope & sandbox" holds the send too, and an answer covers what it was asked
+
+Supersedes the "It fences the fence, not the send" bullet of 2026-09-28 (#1348), and refines
+2026-10-11 (OAST endpoints) and #1585 (approvals). That bullet left three ways around the group
+on purpose, and ask had since closed the first of them, so off was weaker than ask. An agent
+that may not write the scope now cannot work outside it either.
+
+- **Off refuses the waiver.** `allow_unscoped` leaves every schema, a call that sets it is
+  `TOOL_DISABLED`, and no remedy, hint or instruction names it (`Tools#waiver_spelling`).
+  `agent_outbound` drops it as well, so a handler that reads the flag by another path gets none.
+- **A writer that moves the fence is held to `scope` as well as its own group.** The host
+  override writers decide which address an in-scope name is dialled at (`Tools::FENCE_TOOLS`),
+  ANDed the way `exec` is, so no stored setting reads looser.
+- **An import brings no fence the importer may not write.** With the group off or in ask,
+  `import_project` registers the archive without its scope rules, lens flag and Sandbox flag
+  (`import_into(fence: false)`): the archive is a file the agent chose. The CLI and the TUI keep
+  them, and a project the agent creates has no rules, which fails closed.
+- **An OAST endpoint the agent names is a host it chose.** Outside the scope it now passes
+  Layer 1 like a waived send: lifted with the group on, a host card in ask, refused when off.
+  A preset and an operator-saved provider are still operator configuration.
+- **A card says what it asks, and its answer covers that.** A fence writer's card carries the
+  call's declared arguments, each clipped on its own, and a waived per-call tool's card carries
+  where it goes. They are the call the answer is bound to. A long host shows its tail on
+  the question line, where its owner is. A host grant given on a card that named only Send
+  traffic no longer answers a waiver (`Store::MCP_WAIVER_GRANTS_KEY`), and "Always (this
+  server)" ends at a rebind, since the agent chooses where it rebinds.
+- **`mcp_permissions` fails closed like `mcp_features`.** A section that is present and not an
+  object denies every group.
+
+- **The group asks by default.** On let an agent turn the Sandbox off or add an include in the
+  default install, which made every rule above opt-in. `scope` is now the one group an absent
+  key does not switch on (`Settings::DEFAULT_MCP_ASKED_PERMISSIONS`); on is written as
+  `"scope": true`, which an older gori also reads as on. An install that never named the group
+  moves to ask on upgrade, on purpose. A `write: false` written before the split still reads
+  as scope off.
+
+Not changed: an existing project the agent switches to keeps its own scope, and a provider
+saved before the Sandbox was turned on is not judged again at dial.
+
+### 2026-12-15 — the Sandbox judges what is dialled, after every rewrite
+
+Refines 2026-11-29. Each of these judged a spelling or a moment other than the one dialled.
+
+- **A released hold is judged again.** The pre-hold verdict covered the head that was held,
+  under the scope as it was then. An edited head went out unjudged on h1 and h2, and so did an
+  unedited one after the scope changed. Every forward from the intercept queue now meets the
+  Sandbox before the dial, and a refused one is recorded as blocked.
+- **An active send holds a port-naming include to its port.** `send_block` and `sweep_block`
+  asked the port-free question, so an include for `:443` admitted any port on that host. Both
+  now ask `sandbox_blocks_request?` with the dialled port, as the proxy does, and Discover's
+  `StoreScope#allowed?` asks the same predicate.
+- **An opaque upgrade is a blind relay.** A `101` that is not a WebSocket opened a byte tunnel
+  no gate read (h2c names its own targets). It now opens only where a blind `CONNECT` would
+  (`Scope#blind_relay_allowed?`); elsewhere the connection closes after the `101`.
+- **A transparent connection takes no `CONNECT`.** It is pinned to the address the kernel
+  reported, so a `CONNECT` dialled that address on a port the client picked, and a bypass name
+  made it unrecorded. Refused as on a pinned listener.
+- **A listener asks the CONNECT question before it dials.** The reverse TLS and h2c
+  prior-knowledge paths asked the coarse host test and probed an origin `connect_verdict`
+  blocks. Both now ask `sandbox_blocks_connect?`.
+- **An IPv6 literal is one address.** `IpFold` folds every spelling to the canonical text, so an
+  exclude written as `::1` also matches `0:0:0:0:0:0:0:1`, and the SQL lens routes a colon
+  pattern through `gori_host_match`.
+
+Not changed: a hand-authored raw send is judged on its first request line, so a second request
+pipelined behind it is not (P7: the bytes are the operator's, and a smuggling probe is a
+legitimate send). Transparent mode still judges the name the client claims and dials the
+address the kernel reports, as the config reference says.

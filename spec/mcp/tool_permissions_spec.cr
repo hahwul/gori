@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "http/server"
 require "../support/mcp_harness"
 
 # Preferences › AI › MCP permissions: coarse switches over groups of `gori mcp` tools
@@ -197,9 +198,12 @@ describe "MCP tool permissions" do
       scope.sandbox?.should be_false
       scope.rules.should be_empty
 
-      # Sandbox's own refusal names the operator, not two tools the agent cannot call.
+      # Sandbox's own refusal names the operator, not a tool the agent cannot call.
       scope.enable_sandbox.should be_true
-      blocked = tools.call("send_request", JSON.parse(%({"url":"http://out.test/","allow_unscoped":true})))
+      filter = Gori::MCP::ToolFilter.parse("*,-set_sandbox", Gori::MCP::Tools::TOOL_NAMES,
+        Gori::MCP::Tools::TOOL_DEPENDENCIES).as(Gori::MCP::ToolFilter)
+      blocked = Gori::MCP::Tools.new(store, true, false, tool_filter: filter)
+        .call("send_request", JSON.parse(%({"url":"http://out.test/","allow_unscoped":true})))
       blocked.error_code.should eq("SCOPE_BLOCKED")
       blocked.text.should contain("ask the operator to turn Sandbox off")
       scope.disable_sandbox.should be_true
@@ -242,7 +246,8 @@ describe "MCP tool permissions" do
 
       out = off.call("send_request", JSON.parse(%({"url":"http://out.test/"})))
       out.error_code.should eq("SCOPE_BLOCKED")
-      out.text.should contain("pass allow_unscoped:true, or ask the operator to add a scope include rule")
+      out.text.should contain("ask the operator to add a scope include rule")
+      out.text.should_not contain("allow_unscoped")
       tools_for(store).call("send_request", JSON.parse(%({"url":"http://out.test/"})))
         .text.should contain("add a scope include rule or pass allow_unscoped:true")
 
@@ -271,14 +276,131 @@ describe "MCP tool permissions" do
         false, true, nil, 1)
       tools_for(store).call("create_session_slot", JSON.parse(%({"name":"s","refresh":[#{rid}]}))).is_error.should be_false
       refresh = JSON.parse(off.call("refresh_session_slot", JSON.parse(%({"name":"s"}))).text).to_json
-      refresh.should contain("pass allow_unscoped:true, or ask the operator to add a scope include rule")
+      refresh.should contain("ask the operator to add a scope include rule")
+      refresh.should_not contain("allow_unscoped")
 
       # …and so does a retest step, which the retest engine refuses on the run's behalf.
       iid = store.insert_issue("idor", Gori::Store::Severity::High, "out.test", nil)
       tools_for(store).call("add_retest_step", JSON.parse(
         %({"issue_id":#{iid},"repeater_id":#{rid},"assertion":"status:403"}))).is_error.should be_false
       off.call("run_retest", JSON.parse(%({"issue_id":#{iid}})))
-        .text.should contain("pass allow_unscoped:true, or ask the operator to add a scope include rule")
+        .text.should match(/— ask the operator to add a scope include rule/)
+    end
+  end
+
+  # The waiver lifts the scope allowlist for one call. With the group off it is the fence the
+  # agent may not move, so it leaves every schema and a call that sets it is refused; `ask`
+  # keeps it and holds it to the operator's approval (spec/mcp/tools/approval_spec.cr).
+  it "does not serve allow_unscoped while Change scope & sandbox is off" do
+    with_store do |store|
+      Gori::Scope.load(store).add("include", "host", "in.test").should be_true
+      schemas = ->(t : Gori::MCP::Tools) {
+        JSON.parse(JSON.build { |j| t.list(j) }).as_a.select(&.dig?("inputSchema", "properties", "allow_unscoped")).map(&.["name"].as_s)
+      }
+      schemas.call(tools_for(store)).should contain("send_request")
+      off = denied_tools(store, "scope")
+      schemas.call(off).should be_empty
+
+      waived = off.call("send_request", JSON.parse(%({"url":"http://out.test/","allow_unscoped":true})))
+      waived.error_code.should eq("TOOL_DISABLED")
+      waived.text.should contain("Change scope & sandbox")
+      off.call("probe_scan", JSON.parse(%({"active":true,"allow_unscoped":"true"}))).error_code.should eq("TOOL_DISABLED")
+      # A false asks for what this server does anyway, and is dropped, not called unknown.
+      off.call("send_request", JSON.parse(%({"url":"http://out.test/","allow_unscoped":false})))
+        .error_code.should eq("SCOPE_BLOCKED")
+      # A tool that never took the argument still says so.
+      off.call("list_scope", JSON.parse(%({"allow_unscoped":true}))).error_code.should eq("INVALID_ARGUMENT")
+      # Nothing the agent reads first offers a waiver this server does not serve.
+      instructions_of(store, Set{"scope"}).should_not contain("allow_unscoped")
+      instructions_of(store, Set(String).new).should contain("unless you pass allow_unscoped:true")
+      off.call("list_scope", JSON.parse("{}")).text.should_not contain("allow_unscoped")
+      off.call("probe_scan", JSON.parse(%({"active":true}))).text.should_not contain("allow_unscoped")
+
+      denied_tools(store, "write").call("send_request", JSON.parse(%({"url":"http://out.test/"})))
+        .text.should contain("add a scope include rule or pass allow_unscoped:true")
+    end
+  end
+
+  # A host override decides the address an in-scope name is dialled at, so its writers are held
+  # to `scope` as well as `write`: with either off they are not served.
+  it "holds the host override writers to Change scope & sandbox as well as Edit project data" do
+    with_store do |store|
+      writers = %w[add_host_override update_host_override delete_host_override]
+      add = JSON.parse(%({"host":"in.test","ip":"127.0.0.1:9"}))
+      %w[scope write].each do |group|
+        off = denied_tools(store, group)
+        writers.each { |name| off.serves?(name).should be_false }
+        off.serves?("list_host_overrides").should be_true
+        r = off.call("add_host_override", add)
+        r.error_code.should eq("TOOL_DISABLED")
+        r.text.should contain(Gori::Settings.mcp_permission(group).not_nil!.title)
+      end
+      Gori::HostOverrides.load(store).entries.should be_empty
+
+      ask = Gori::MCP::Tools.new(store, allow_actions: true, verify_upstream: false, asked_permissions: Set{"scope"})
+      pending = ask.call("add_host_override", add)
+      pending.error_code.should eq("APPROVAL_PENDING")
+      pending.details.not_nil!["key"].as_s.should eq("scope")
+      Gori::HostOverrides.load(store).entries.should be_empty
+
+      tools_for(store).call("add_host_override", add).is_error.should be_false
+    end
+  end
+
+  # An OAST endpoint the agent names is a host it chose: outside the scope it is the waiver,
+  # so it is refused with the group off, as `allow_unscoped` is, and nothing is polled.
+  it "refuses an out-of-scope OAST endpoint the agent names while Change scope & sandbox is off" do
+    hits = [] of String
+    server = HTTP::Server.new do |ctx|
+      hits << ctx.request.resource
+      ctx.response.print("[]")
+    end
+    port = server.bind_unused_port("127.0.0.1").port
+    spawn { server.listen }
+    sleep 10.milliseconds
+    begin
+      with_store do |store|
+        Gori::Scope.load(store).add("include", "host", "in.test").should be_true
+        url = "http://127.0.0.1:#{port}/api/users"
+        start = JSON.parse(%({"provider":"custom-http","server":"#{url}"}))
+        off = denied_tools(store, "scope")
+        refused = off.call("oast_start", start)
+        refused.error_code.should eq("SCOPE_BLOCKED")
+        refused.field.should eq("server")
+        refused.text.should_not contain("allow_unscoped")
+        off.call("create_oast_provider", JSON.parse(%({"name":"mine","kind":"custom-http","host":"#{url}"})))
+          .error_code.should eq("SCOPE_BLOCKED")
+        store.oast_providers.should be_empty
+        hits.should be_empty
+
+        # Control: with the group on, the same endpoint registers and is polled.
+        on = tools_for(store)
+        started = on.call("oast_start", start)
+        started.is_error.should be_false
+        on.call("oast_poll", JSON.parse(%({"session_id":#{JSON.parse(started.text)["session_id"].to_json}})))
+        hits.should eq(["/api/users"])
+      end
+    ensure
+      server.close
+    end
+  end
+
+  # "Edit project data" covers every repeater write, the two a send tool makes through an
+  # argument included.
+  it "holds a send tool's repeater write to Edit project data" do
+    with_store do |store|
+      Gori::Scope.load(store).add("include", "host", "127.0.0.1").should be_true
+      request = "GET /x?a=1 HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n"
+      made = tools_for(store).call("create_repeater", JSON.parse({"target" => "http://127.0.0.1:9", "request" => request}.to_json))
+      id = JSON.parse(made.text)["id"].as_i64
+      off = denied_tools(store, "write")
+      saved = off.call("send_request", JSON.parse(%({"url":"http://127.0.0.1:9/x","save_as_repeater":true})))
+      saved.error_code.should eq("TOOL_DISABLED")
+      saved.text.should contain("Edit project data")
+      off.call("minimize_repeater", JSON.parse(%({"repeater_id":#{id},"apply":true}))).error_code.should eq("TOOL_DISABLED")
+      store.repeaters.size.should eq(1)
+      # The same tools without the writing argument are still Send traffic's.
+      off.call("send_request", JSON.parse(%({"url":"http://127.0.0.1:9/x"}))).error_code.should_not eq("TOOL_DISABLED")
     end
   end
 

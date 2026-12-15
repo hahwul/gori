@@ -132,14 +132,14 @@ module Gori
     # address in any spelling the resolver accepts as its dotted quad (`IpFold`, brackets and all
     # for a mapped `[::ffff:a.b.c.d]`), and an internationalized name in its ASCII (punycode)
     # form, which is what a client puts in SNI and `Host`. Any other bracketed IPv6 literal keeps
-    # its brackets.
+    # its brackets around the one text of its address (`[0:0:0:0:0:0:0:1]` is `[::1]`).
     def self.host(host : String) : String
       h = host.downcase
       bracketed = h.starts_with?('[') && h.ends_with?(']')
       h = h.rstrip('.') unless bracketed
       bare = bracketed ? h[1...-1] : h
       ip = IpFold.fold(bare)
-      return ip unless ip == bare
+      return bracketed && ip.includes?(':') ? "[#{ip}]" : ip unless ip == bare
       ascii(h)
     end
 
