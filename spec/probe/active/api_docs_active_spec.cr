@@ -148,6 +148,14 @@ describe A::ApiDocsActive do
       end
     end
 
+    it "hostile nesting without raising" do
+      with_store do |store|
+        {"[" * 2_000_000, %({"a":) * 100_000 + "1" + "}" * 100_000, %({"openapi":"3.0.0","paths":#{"[" * 600}#{"]" * 600}})}.each do |body|
+          run(store, origin_with({"/openapi.json" => {"200 OK", JSON_CT, body}})).should be_empty
+        end
+      end
+    end
+
     it "a second row for a spec the passive rule already reported" do
       with_store do |store|
         detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
