@@ -112,6 +112,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `exposed_files_active` | Exposed configuration files (active) | `infoleak` | 8 |  | 오리진마다 한 번, 자격 증명 없이 `.git/config`, `.env`, `.DS_Store`, `server-status`, `actuator/env`, `.htpasswd`, `phpinfo.php`를 요청합니다. 각 파일은 고유 서명으로 확인하고, 무작위 경로 control과 비교합니다. `exposed_config`로 기록됩니다. |
 | `log4shell_oast` | Log4Shell JNDI lookup (out-of-band) | `active` | 1 | OAST 필요 | 오리진마다 한 번, OAST 호스트를 가린 JNDI lookup을 User-Agent, Referer, X-Api-Version에 넣습니다. 서버가 그 호스트를 조회하면 발견으로 올립니다. |
 | `api_docs_active` | API documentation exposed (active) | `infoleak` | 5 |  | 오리진마다 한 번, 자격 증명 없이 `/openapi.json`, `/swagger.json`, `/v3/api-docs`, `/swagger/v1/swagger.json`을 요청합니다. 최상위에 OpenAPI 3 또는 Swagger 2 버전 키와 `paths` 객체가 있는 JSON 문서인지 무작위 경로 control과 비교해 확인합니다. `api_docs_exposed`로 기록됩니다. |
+| `websocket_origin_active` | Cross-site WebSocket hijacking (active) | `headers` | 2 |  | 서버가 수락했고 쿠키가 실린 HTTP/1.1 WebSocket 핸드셰이크를 외부 Origin으로 쿠키와 함께 한 번, 쿠키 없이 한 번 다시 보냅니다. 쿠키가 있는 쪽만 업그레이드되면 표시합니다. 프레임은 보내지 않습니다. `ws_cross_site_cookie`로 기록됩니다. |
 
 ## 커스텀 룰 {#custom}
 
