@@ -93,6 +93,13 @@ JSON_FLOW = flow("POST", "/api/v1/search?q=widgets&lang=en&page=2&sort=desc",
 JSON_RECORD_FLOW = flow("POST", "/api/v1/items", "application/json; charset=utf-8",
   JSON_REQ_HEAD, JSON_RECORD_BODY, JSON_RESP_HEAD, JSON_RESP_BODY)
 
+# A query value padded to 4 KiB after a SQL table name: the shape that held a backtracking
+# `SqlInParam` matcher for 1.4 s. Measures that its reader stays linear in the value.
+SQL_PADDED_TARGET = "/api/report?q=" + URI.encode_www_form("select * from a" + " " * 4000 + "!")
+SQL_PADDED_FLOW   = flow("GET", SQL_PADDED_TARGET, "application/json; charset=utf-8",
+  ("GET #{SQL_PADDED_TARGET} HTTP/1.1\r\nHost: api.example.com\r\n\r\n").to_slice, nil,
+  JSON_RESP_HEAD, JSON_RESP_BODY)
+
 HTML_FLOW = flow("GET", "/dashboard", "text/html; charset=utf-8",
   ("GET /dashboard HTTP/1.1\r\nHost: app.example.com\r\n\r\n").to_slice, nil,
   HTML_RESP_HEAD, HTML_BODY)
@@ -289,6 +296,7 @@ BIG_JS_GZIP_FLOW = flow("GET", "/static/app.min.js", "application/javascript",
 SHAPES = {
   "JSON API POST flow"   => JSON_FLOW,
   "JSON records POST"    => JSON_RECORD_FLOW,
+  "SQL-padded query"     => SQL_PADDED_FLOW,
   "HTML document flow"   => HTML_FLOW,
   "HTML doc, 200 KiB"    => BIG_HTML_FLOW,
   "binary asset 180 KiB" => BIN_FLOW,

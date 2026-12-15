@@ -2,6 +2,7 @@ require "uri"
 require "../../raw_json"
 require "../../ascii_bytes"
 require "./rule"
+require "./sql_statement"
 
 module Gori
   module Probe
@@ -11,36 +12,54 @@ module Gori
       # the statement. This is the design flaw itself, read from one request, not an injection
       # test, and the statement also hands every client the table and column names.
       #
-      # Signals, all required:
-      #   * a query parameter, an urlencoded form field, or a JSON string value (at any depth)
-      #     whose value, percent-decoded once more if it still holds an escape, opens with a
-      #     statement keyword after whitespace;
-      #   * the statement's structure, keywords in order: `SELECT <columns> FROM <table>`,
-      #     `INSERT INTO <table> … VALUES (` / `SELECT` / `SET col =`, `UPDATE <table> SET col =`,
-      #     `DELETE FROM <table>`, or `WITH name AS (SELECT`;
-      #   * one mark no English sentence makes: for SELECT a `*`, a column list, a function call,
-      #     a qualified, underscored or quoted name, a trailing `;`, or a WHERE with a comparison,
-      #     a JOIN, ORDER/GROUP BY or LIMIT; for DELETE a WHERE with a comparison, a `;`, or such
-      #     a table name. INSERT and UPDATE carry theirs in their structure.
+      # A query parameter, an urlencoded form field, or a JSON string at any depth is read when
+      # its value (percent-decoded once more if it still holds an escape) opens with SELECT,
+      # INSERT, UPDATE, DELETE or WITH and a space. Two tiers then decide, listed in `TIERS`:
+      #   * the parameter NAME says SQL: it contains `sql`, or is `statement` or `stmt`. The
+      #     statement's structure is enough: keywords in order (`SELECT … FROM <table>`,
+      #     `INSERT INTO <table> … VALUES (`, `UPDATE <table> SET col =`, `DELETE FROM <table>`,
+      #     `WITH x AS (SELECT`), anything after the table. Medium.
+      #   * any other name: the structure, plus a mark no English sentence carries (a `*`, a
+      #     column list, a call, a literal, a qualified, quoted or underscored name, a subquery,
+      #     or after the table a comparison, `IS NULL`, `IN (`, `BETWEEN`, `LIKE`, ORDER/GROUP BY,
+      #     LIMIT, UNION SELECT or a final `;`); no sentence text after the statement (three
+      #     ordinary words in a row, a blank line then a word, `slow?`); and a 2xx response that
+      #     is not HTML. Low, and the evidence says "neutral name".
+      # In both tiers a table that is an article or determiner (`the`, `my`, …) is a sentence.
       #
-      # Refused look-alikes: prose that opens with a keyword ("Select a plan from the list",
-      # "Delete from my account"), a sentence with SQL words in the middle, a search for
-      # "update", a GraphQL document, a JSON filter DSL whose KEYS are `select`/`from`, a SQL
-      # word in a parameter NAME, and a Base64 or hex blob. Evidence is the parameter name and
-      # the leading keyword, never the statement.
+      # Refused look-alikes: "Select a plan from the list", `Select "United States" from the
+      # dropdown`, "Delete from my account", a chat prompt or forum post that opens with a
+      # statement and goes on in prose, a site search answered with an HTML results page, a
+      # search for "update", a GraphQL document, a JSON filter DSL whose KEYS are `select`/`from`,
+      # a SQL word in a parameter NAME, and a Base64 or hex blob. Evidence is the parameter name,
+      # the tier and the leading keyword, never the statement.
       #
-      # Known FNs: a bare `SELECT name FROM users` (the shape of "Select one from below"), a
-      # statement after a leading comment, a keyword escaped past its first letter
-      # (`%53%45LECT`, JSON `\u0053ELECT`), a JSON statement behind more than 64 other strings
-      # holding the same keyword fragment (`selected`, `deleted`), and multipart bodies. A database console
-      # (phpMyAdmin, Redash, Metabase) that sends SQL by design is a true hit of this
-      # definition, and is dismissed as accepted by design.
+      # A documented query API under a neutral name (Salesforce `q=SELECT … FROM Account`, Cosmos
+      # DB, Elasticsearch `_sql`) fires at Low. It is a by-design query interface to review and
+      # dismiss, not an injection.
+      #
+      # Known misses: a neutral name answered with HTML, a neutral name whose statement is
+      # followed by prose, a neutral-name `SELECT name FROM users` (the shape of "Select one
+      # from below"), statement kinds outside the five keywords, a leading SQL comment, a keyword
+      # escaped past its first letter (`%53%45LECT`, JSON `SELECT`), more than 64 values
+      # that open with a keyword before the statement, a form past its 1024th field, and
+      # multipart bodies.
       class SqlInParam < Rule
         def info : RuleInfo
           RuleInfo.new("sql_in_param", "SQL statement in request parameter",
             "Flags a query, form or JSON parameter whose value is a complete SQL statement the client wrote for the server to run.",
             Category::INFOLEAK)
         end
+
+        # How each tier reads a statement, and what it reports.
+        record Tier, structure_only : Bool, severity : Store::Severity, label : String
+
+        TIERS = {
+          sql_name: Tier.new(true, Store::Severity::Medium, ""),
+          neutral:  Tier.new(false, Store::Severity::Low, ", neutral name"),
+        }
+
+        SQL_NAMES = Set{"statement", "stmt"}
 
         # Necessary substrings of the keywords: `ele` of SELECT and DELETE (and of the SELECT a
         # WITH holds), `nsert`, `pdate`. A whole keyword would open on `in`, `se` or `de`, pairs
@@ -54,70 +73,51 @@ module Gori
         FORM_CT = "x-www-form-urlencoded".to_slice
         JSON_CT = "json".to_slice
 
-        MAX_PARAMS =   64
-        MAX_VALUE  = 4096
-        MAX_DEPTH  =   32
+        # Values that open with a keyword, read per request; the budget an ordinary field never
+        # spends. MAX_FIELDS bounds the form walk itself, MAX_GATE_HITS the JSON byte scan.
+        MAX_CANDIDATES =   64
+        MAX_FIELDS     = 1024
+        MAX_GATE_HITS  = 1024
+        MAX_VALUE      = 4096
+        MAX_DEPTH      =   32
 
-        IDENT  = "(?:[a-z_][\\w$]{0,63}|\"[^\"\\n]{1,64}\"|`[^`\\n]{1,64}`|\\[[^\\]\\n]{1,64}\\])"
-        QIDENT = "#{IDENT}(?:\\.#{IDENT}){0,2}"
-        ITEM   = "(?:\\*|" + QIDENT + "(?:\\.\\*)?|[a-z_]\\w*\\s*\\([^()]{0,256}\\)|'[^'\\n]{0,256}'|\\d+(?:\\.\\d+)?)(?:\\s+as\\s+" + IDENT + ")?"
-        ALIAS  = "(?:\\s+(?:as\\s+)?" + IDENT + ")??"
-        WHERE  = "where\\s+" + QIDENT + "\\s*(?:=|<>|!=|<=|>=|<|>|in\\s*\\(|like\\s+')"
-        CLAUSE = "(?:#{WHERE}|(?:(?:inner|cross|(?:left|right|full)(?:\\s+outer)?)\\s+)?join\\s+#{QIDENT}|(?:order|group)\\s+by\\s+#{QIDENT}|limit\\s+\\d)"
-
-        private def self.rx(source : String) : Regex
-          Utf8.tolerant(Regex.new("\\A\\s*" + source, Regex::Options::IGNORE_CASE))
-        end
-
-        # Each statement shape, with the capture groups `statement` reads. The SELECT and DELETE
-        # shapes end in a capture that is set when a clause or `;` follows the table.
-        class_getter select_stmt : Regex do
-          rx("\\(?\\s*select\\s+(?:(?:distinct|all)\\s+)?(?:top\\s*\\(?\\d+\\)?\\s+)?" \
-             "(#{ITEM}(?:\\s*,\\s*#{ITEM})*)\\s+from\\s+(#{QIDENT})#{ALIAS}\\s*(?:\\)?\\s*(;)?\\s*\\z|(#{CLAUSE}))")
-        end
-        class_getter delete_stmt : Regex do
-          rx("delete\\s+from\\s+(#{QIDENT})#{ALIAS}\\s*(?:(;)?\\s*\\z|(#{WHERE}))")
-        end
-        class_getter insert_stmt : Regex do
-          rx("insert\\s+(?:(?:ignore|or\\s+(?:replace|ignore))\\s+)?into\\s+#{QIDENT}\\s*" \
-             "(?:\\(\\s*#{QIDENT}(?:\\s*,\\s*#{QIDENT})*\\s*\\)\\s*)?(?:values\\s*\\(|select\\s|set\\s+#{QIDENT}\\s*=|default\\s+values)")
-        end
-        class_getter update_stmt : Regex { rx("update\\s+#{QIDENT}#{ALIAS}\\s+set\\s+#{QIDENT}\\s*=") }
-        class_getter with_stmt : Regex { rx("with\\s+(?:recursive\\s+)?#{IDENT}\\s+as\\s*\\(\\s*select\\s") }
-
-        # A name no prose word is: qualified, underscored, quoted, bracketed or backticked.
-        class_getter marked_name : Regex { /[._"`\[]/ }
-        # A select list no sentence is: `*`, a list, a call, a quoted literal, or a marked name.
-        # Not a bare number: "Select 2 from the menu" is prose.
-        class_getter marked_list : Regex { /[*,(._"`\[']/ }
+        record Hit, label : String, keyword : String, severity : Store::Severity
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          target = ctx.req.target
-          qi = target.byte_index('?')
-          hit = qi.try { |i| in_form(target.byte_slice(i + 1), "query") if keyword?(target.to_slice[i + 1..]) }
-          hit ||= in_body(ctx)
-          return unless hit
-          acc << Detection.new("sql_in_param", Category::INFOLEAK, ctx.host, ctx.url,
-            "SQL statement in request parameter", Store::Severity::Medium,
-            "#{hit[0]}: #{hit[1]}", ctx.fid)
+          budget = MAX_CANDIDATES
+          each_candidate(ctx) do |name, value, where|
+            break if (budget -= 1) < 0
+            next unless hit = judge(ctx, name, value, where)
+            acc << Detection.new("sql_in_param", Category::INFOLEAK, ctx.host, ctx.url,
+              "SQL statement in request parameter", hit.severity, "#{hit.label}: #{hit.keyword}", ctx.fid)
+            break
+          end
         end
 
         private def keyword?(bytes : Bytes) : Bool
           NEEDLES.any? { |n| AsciiBytes.contains_ci?(bytes, n) }
         end
 
-        # {evidence label, keyword} of the first parameter holding a statement. Only a form or
-        # JSON body has parameters, and only its first BODY_CAP bytes are ever read. The raw
-        # bytes answer the keyword question unless the body is content-encoded, where the
-        # keyword only exists after decoding.
-        private def in_body(ctx : Context) : {String, String}?
+        # Every {name, value, where} whose value opens with a keyword: the query first, then a
+        # form or JSON body. Only a form or JSON body has parameters, and only its first BODY_CAP
+        # bytes are ever read. The raw bytes answer the keyword question unless the body is
+        # content-encoded, where the keyword only exists after decoding.
+        private def each_candidate(ctx : Context, & : String, String, String ->) : Nil
+          target = ctx.req.target
+          if (qi = target.byte_index('?')) && keyword?(target.to_slice[qi + 1..])
+            form_candidates(target.byte_slice(qi + 1)) { |name, value| yield name, value, "query" }
+          end
           body = ctx.detail.request_body
           return if body.nil? || body.empty?
           return unless ct = ctx.req.headers.get?("Content-Type")
           form = AsciiBytes.contains_ci?(ct.to_slice, FORM_CT)
           return unless form || AsciiBytes.contains_ci?(ct.to_slice, JSON_CT)
           return unless text = candidate_text(ctx, body, form)
-          form ? in_form(text, "form") : in_json(text)
+          if form
+            form_candidates(text) { |name, value| yield name, value, "form" }
+          else
+            json_candidates(text) { |name, value| yield name, value, "JSON" }
+          end
         end
 
         private def candidate_text(ctx : Context, body : Bytes, form : Bool) : String?
@@ -130,18 +130,87 @@ module Gori
           text if form ? keyword?(text.to_slice) : json_statement?(text.to_slice)
         end
 
+        # `URI::Params` also splits on `;`, which ends a statement and would cut it off.
+        private def form_candidates(encoded : String, & : String, String ->) : Nil
+          fields = 0
+          URI::Params.parse(encoded.gsub(';', "%3B")) do |name, value|
+            break if (fields += 1) > MAX_FIELDS
+            value = URI.decode_www_form(value) if !opens_statement?(value) && value.includes?('%')
+            yield name, value if opens_statement?(value)
+          end
+        end
+
+        private def json_candidates(text : String, & : String, String ->) : Nil
+          strings = [] of {String, String}
+          begin
+            collect(RawJson.parse(text), "JSON", 0, strings)
+          rescue JSON::ParseException
+            return
+          end
+          strings.each { |(name, value)| yield name, value }
+        end
+
+        # Every string that opens with a keyword, with the key it sits under (an array element
+        # takes its array's).
+        private def collect(node : JSON::Any, name : String, depth : Int32, found : Array({String, String})) : Nil
+          return if depth > MAX_DEPTH || found.size >= MAX_CANDIDATES
+          if s = node.as_s?
+            found << {name, s} if opens_statement?(s)
+          elsif h = node.as_h?
+            h.each { |k, v| collect(v, k, depth + 1, found) }
+          elsif a = node.as_a?
+            a.each { |v| collect(v, name, depth + 1, found) }
+          end
+        end
+
+        private def judge(ctx : Context, name : String, value : String, where : String) : Hit?
+          v = value.bytesize > MAX_VALUE ? value.byte_slice(0, MAX_VALUE) : value
+          return unless (statement = SqlStatement.parse(v)) && !statement.determiner
+          tier = sql_name?(name) ? TIERS[:sql_name] : TIERS[:neutral]
+          unless tier.structure_only
+            return unless statement.marked && !statement.prose && answered_as_data?(ctx)
+          end
+          Hit.new("#{evidence_text(name)} (#{where}#{tier.label})", statement.keyword, tier.severity)
+        end
+
+        private def sql_name?(name : String) : Bool
+          down = name.downcase
+          down.includes?("sql") || SQL_NAMES.includes?(down)
+        end
+
+        # A results page is not evidence that the server ran what it was sent.
+        private def answered_as_data?(ctx : Context) : Bool
+          return false unless resp = ctx.response
+          (200..299).includes?(resp.status) && !ctx.html?
+        end
+
+        # The value opens, after whitespace and one `(`, with a keyword and a space.
+        private def opens_statement?(value : String) : Bool
+          bytes = value.to_slice
+          i = skip_space(bytes, 0)
+          i = skip_space(bytes, i + 1) if i < bytes.size && bytes[i] == '('.ord
+          KEYWORDS.any? { |k| keyword_at?(bytes, i, k) }
+        end
+
+        private def skip_space(bytes : Bytes, i : Int32) : Int32
+          while i < bytes.size && AsciiBytes.whitespace?(bytes[i])
+            i += 1
+          end
+          i
+        end
+
         # Does a JSON string holding one of NEEDLES open with a keyword and a space, after
         # leading whitespace (raw or `\n`-escaped) and one `(`? Read from the bytes: the
         # `updated_at`, `deleted` and `selected` keys most API records carry pass the substring
         # scan, and the text getter plus a regex over every quote cost 70µs and 51 KB on the
         # bench's `JSON records POST`. Each hit walks back to its string's opening quote, never
-        # past the previous hit, so the walk is linear in the body; MAX_PARAMS hits per needle
-        # bound the calls, the same budget the form and JSON readers get.
+        # past the previous hit, so the walk is linear in the body. MAX_GATE_HITS bounds the
+        # calls for a body made of nothing but the fragment.
         private def json_statement?(bytes : Bytes) : Bool
           NEEDLES.each do |needle|
             at = 0
             floor = 0
-            MAX_PARAMS.times do
+            MAX_GATE_HITS.times do
               break unless pos = AsciiBytes.index_ci(bytes, needle, at)
               at = pos + needle.size
               next unless spelled_keyword?(bytes, pos - 1)
@@ -198,63 +267,6 @@ module Gori
 
         private def escaped_space?(bytes : Bytes, i : Int32) : Bool
           i + 1 < bytes.size && bytes[i] == '\\'.ord && (bytes[i + 1] == 'n'.ord || bytes[i + 1] == 'r'.ord || bytes[i + 1] == 't'.ord)
-        end
-
-        # `URI::Params` also splits on `;`, which ends a statement and would cut it off.
-        private def in_form(encoded : String, where : String) : {String, String}?
-          count = 0
-          URI::Params.parse(encoded.gsub(';', "%3B")) do |name, value|
-            break if (count += 1) > MAX_PARAMS
-            if keyword = statement(value) || (value.includes?('%') ? statement(URI.decode_www_form(value)) : nil)
-              return {"#{evidence_text(name)} (#{where})", keyword}
-            end
-          end
-          nil
-        end
-
-        private def in_json(text : String) : {String, String}?
-          strings = [] of {String, String}
-          collect(RawJson.parse(text), "JSON", 0, strings)
-          strings.each do |(name, value)|
-            if keyword = statement(value)
-              return {"#{evidence_text(name)} (JSON)", keyword}
-            end
-          end
-          nil
-        rescue JSON::ParseException
-          nil
-        end
-
-        # Every string value with the key it sits under (an array element takes its array's).
-        private def collect(node : JSON::Any, name : String, depth : Int32, found : Array({String, String})) : Nil
-          return if depth > MAX_DEPTH || found.size >= MAX_PARAMS
-          if s = node.as_s?
-            found << {name, s}
-          elsif h = node.as_h?
-            h.each { |k, v| collect(v, k, depth + 1, found) }
-          elsif a = node.as_a?
-            a.each { |v| collect(v, name, depth + 1, found) }
-          end
-        end
-
-        # The statement's leading keyword, uppercased; nil unless the value is a marked statement.
-        private def statement(value : String) : String?
-          v = value.bytesize > MAX_VALUE ? value.byte_slice(0, MAX_VALUE) : value
-          if m = SqlInParam.select_stmt.match(v)
-            "SELECT" if marked_select?(m)
-          elsif m = SqlInParam.delete_stmt.match(v)
-            "DELETE" if m[2]? || m[3]? || SqlInParam.marked_name.matches?(m[1])
-          elsif SqlInParam.insert_stmt.matches?(v)
-            "INSERT"
-          elsif SqlInParam.update_stmt.matches?(v)
-            "UPDATE"
-          elsif SqlInParam.with_stmt.matches?(v)
-            "WITH"
-          end
-        end
-
-        private def marked_select?(m : Regex::MatchData) : Bool
-          !!(m[3]? || m[4]? || SqlInParam.marked_name.matches?(m[2]) || SqlInParam.marked_list.matches?(m[1]))
         end
       end
     end
