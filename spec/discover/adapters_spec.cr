@@ -178,3 +178,30 @@ describe Gori::Discover::StoreScope do
     end
   end
 end
+
+# Discover's Layer 2 (`StoreScope#allowed?`) asked exactly as `Discover::Engine` asks it: the
+# port-free gate url, the host, and the port-bearing exclude spelling.
+private def discover_allows?(scope : Gori::Scope, url : String) : Bool
+  p = Gori::Discover::Url.parse(url).not_nil!
+  Gori::Discover::StoreScope.new(scope).allowed?(Gori::Discover::Url.gate_url(p), p.host, Gori::Discover::Url.exclude_url(p))
+end
+
+describe "Sandbox: Discover and an include that names a port" do
+  {"string" => "https://shop.test:443/", "regex" => "^https://shop\\.test:443/"}.each do |type, pattern|
+    it "holds a #{type} include that names :443 to that port" do
+      with_store do |store|
+        scope = Gori::Scope.load(store)
+        scope.add("include", type, pattern).should be_true
+        scope.enable_sandbox
+        ob = Gori::Outbound.agent(scope, true)
+
+        # control: the sweep gate every other tool asks refuses the other port
+        ob.sweep_block("https", "shop.test", "/x", 443).should be_nil
+        ob.sweep_block("https", "shop.test", "/x", 8443).should eq(Gori::Outbound::SANDBOX_SWEEP_ERROR)
+        discover_allows?(scope, "https://shop.test/x").should be_true
+
+        discover_allows?(scope, "https://shop.test:8443/x").should be_false
+      end
+    end
+  end
+end
