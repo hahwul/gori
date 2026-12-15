@@ -279,6 +279,57 @@ describe Gori::Outbound do
       end
     end
 
+    # An include that names a port admits that port only, as on the proxy. The gate used to be
+    # asked about the port-free url alone and read the port back off it, so a rule spelling the
+    # scheme's default port was satisfied by any dialled port.
+    {"string" => "https://shop.test:443/", "regex" => "^https://shop\\.test:443/"}.each do |type, pattern|
+      it "holds a #{type} INCLUDE that names :443 to that port" do
+        with_scope do |scope, _store|
+          scope.add("include", type, pattern).should be_true
+          scope.enable_sandbox
+          ob = Gori::Outbound.agent(scope, true)
+
+          Gori::Interceptor.new(scope).sandbox_blocks?("https", "shop.test", "/x", 8443).should be_true
+          ob.send_block("https", "shop.test", "/x", 443).should be_nil
+          ob.sweep_block("https", "shop.test", "/x", 443).should be_nil
+          ob.send_block("https", "shop.test", "/x", 8443).should eq(Gori::Outbound::SANDBOX_ERROR)
+          ob.sweep_block("https", "shop.test", "/x", 8443).should eq(Gori::Outbound::SANDBOX_SWEEP_ERROR)
+        end
+      end
+    end
+
+    it "admits the port an INCLUDE names when it is not the default" do
+      with_scope do |scope, _store|
+        scope.add("include", "string", "https://shop.test:8443/").should be_true
+        scope.enable_sandbox
+        ob = Gori::Outbound.agent(scope, true)
+
+        ob.send_block("https", "shop.test", "/x", 8443).should be_nil
+        ob.sweep_block("https", "shop.test", "/x", 8443).should be_nil
+        ob.send_block("https", "shop.test", "/x", 443).should eq(Gori::Outbound::SANDBOX_ERROR)
+      end
+    end
+
+    # An address is one address under every spelling: an exclude written for `::1` holds
+    # against `0:0:0:0:0:0:0:1` on each gate, as one written for a quad does (`IpFold`).
+    it "holds an IPv6 EXCLUDE against another spelling of the address" do
+      with_scope do |scope, _store|
+        scope.add("include", "host", "*").should be_true
+        scope.add("exclude", "host", "::1").should be_true
+        scope.enable_sandbox
+        ob = Gori::Outbound.agent(scope, false)
+
+        ["::1", "0:0:0:0:0:0:0:1", "0::0001"].each do |addr|
+          scope.connect_verdict(addr, 8443).should eq(:blocked)
+          Gori::Interceptor.new(scope).sandbox_blocks?("http", "[#{addr}]", "/", 8080).should be_true
+          ob.check_request("http", "[#{addr}]", "/", 8080).blocked?.should be_true
+          ob.send_block("http", "[#{addr}]", "/", 8080).should eq(Gori::Outbound::SANDBOX_ERROR)
+          ob.sweep_block("http", "[#{addr}]", "/", 8080).should eq(Gori::Outbound::EXCLUDE_SWEEP_ERROR)
+        end
+        ob.send_block("http", "[::2]", "/", 8080).should be_nil
+      end
+    end
+
     # A deliberate Repeater send is stopped by SANDBOX alone (an exclude is an automation
     # carve-out — see the spec above), and that has to stay true of the port-bearing spelling:
     # sandbox off + a port exclude must NOT refuse the send, sandbox on must.

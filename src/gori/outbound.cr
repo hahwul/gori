@@ -399,13 +399,13 @@ module Gori
       #
       # Asked TWICE, and only the second call carries the port: an exclude naming `:8443` used
       # to hold on the proxy and not here, so a sweep kept hammering a port the operator had
-      # carved out (#884). The allowlist below stays on the port-free url — see
-      # `Outbound.exclude_url`.
+      # carved out (#884).
       return EXCLUDE_SWEEP_ERROR if s.excluded?(url, host)
-      if pu = Outbound.exclude_url(scheme, host, target, port)
-        return EXCLUDE_SWEEP_ERROR if s.excluded?(pu, host)
-      end
-      s.sandbox_blocks?(url, host) ? SANDBOX_SWEEP_ERROR : nil
+      pu = Outbound.exclude_url(scheme, host, target, port)
+      return EXCLUDE_SWEEP_ERROR if pu && s.excluded?(pu, host)
+      # The allowlist is asked about both spellings and the dialled port, as the proxy asks
+      # (`Interceptor#gate_spellings`): an include that names a port admits that port only.
+      s.sandbox_blocks_request?([url, pu].compact, host, port) ? SANDBOX_SWEEP_ERROR : nil
     end
 
     # The refusal reason for ONE hand-authored Repeater send, or nil to proceed. Sandbox
@@ -416,15 +416,11 @@ module Gori
       refresh
       s = @scope
       return nil unless s
-      return SANDBOX_ERROR if s.sandbox_blocks?(Outbound.scope_url(scheme, host, target), host)
-      # The port-bearing half of the SAME sandbox decision, gated on `sandbox?` so an exclude
-      # still does not stop a hand-authored send on its own — `sandbox_blocks?` is
-      # `sandbox && !allowlisted?`, and `allowlisted?` already folds in the excludes it can
-      # see. This adds only the ones it could not: the rules that name a port (#884).
-      # Mirrors `Interceptor#sandbox_blocks?`, which splits the same way on the proxy path.
-      return nil unless s.sandbox?
-      pu = Outbound.exclude_url(scheme, host, target, port)
-      pu && s.excluded?(pu, host) ? SANDBOX_ERROR : nil
+      # Both spellings and the dialled port, as the proxy asks (`Interceptor#gate_spellings`): an
+      # include that names a port admits that port only, and an exclude that names one (#884)
+      # holds. With the sandbox off this is false, so an exclude alone stops nothing here.
+      spellings = [Outbound.scope_url(scheme, host, target), Outbound.exclude_url(scheme, host, target, port)].compact
+      s.sandbox_blocks_request?(spellings, host, port) ? SANDBOX_ERROR : nil
     end
 
     # ── the project request budget ───────────────────────────────────────────────
