@@ -98,7 +98,7 @@ describe A::WebSocketOriginActive do
       with_store do |store|
         {
           ->(req : String) { upgrade(req, CAPTURED) },
-          ->(req : String) { {"101 Switching Protocols", "Connection: Upgrade\r\nSec-WebSocket-Accept: x\r\n", ""} },
+          ->(_req : String) { {"101 Switching Protocols", "Connection: Upgrade\r\nSec-WebSocket-Accept: x\r\n", ""} },
           ->(req : String) {
             s, h, b = upgrade(req)
             {s, h.sub("Connection: Upgrade\r\n", ""), b}
