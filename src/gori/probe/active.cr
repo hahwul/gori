@@ -29,6 +29,9 @@ require "./active/insecure_http_methods"
 require "./active/jwt_signature_not_verified"
 require "./active/nosql_operator_injection"
 require "./active/exposed_files"
+require "./active/api_docs_active"
+require "./active/websocket_origin_active"
+require "./active/verbose_error"
 require "./active/log4shell_oast"
 require "../outbound"
 require "../scope"
@@ -61,7 +64,8 @@ module Gori
                RateLimitBypass.new, ForbiddenMethodBypass.new,
                InsecureHttpMethods.new, JwtSignatureNotVerified.new,
                NosqlOperatorInjection.new, ExposedFiles.new,
-               Log4ShellOast.new] of Rule
+               Log4ShellOast.new, ApiDocsActive.new,
+               WebSocketOriginActive.new, VerboseError.new] of Rule
 
       # The WHOLE probe request, marked as bytes the session-binding pass must copy through
       # untouched (`Fuzz::Backend#send`'s `verbatim`). Not a convenience — the provenance of

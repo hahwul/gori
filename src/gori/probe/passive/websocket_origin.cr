@@ -23,7 +23,7 @@ module Gori
           return unless headers.get_all("Sec-Fetch-Mode") == ["websocket"]
           origins = headers.get_all("Origin")
           return unless origins.size == 1 && origin_differs?(origins.first, ctx)
-          return unless headers.get_all("Cookie").any? { |value| cookie_present?(value) }
+          return unless headers.get_all("Cookie").any? { |value| WebSocketOrigin.cookie_present?(value) }
           return if ctx.row.status == 101 && !accepted_upgrade?(ctx, headers)
 
           path = Url.origin_path(ctx.row.target).partition('?')[0].partition('#')[0]
@@ -40,13 +40,19 @@ module Gori
 
         private def accepted_upgrade?(ctx : Context, headers : Proxy::Codec::HeaderList) : Bool
           return false unless (response = ctx.raw_response) && response.status == 101 && ctx.req.method == "GET"
-          return false unless headers.lists?("Connection", "Upgrade") && response.headers.lists?("Connection", "Upgrade")
-          return false unless Proxy::WS::Handshake.upgrades_to_websocket?(response.headers)
+          return false unless headers.lists?("Connection", "Upgrade")
           keys = headers.get_all("Sec-WebSocket-Key")
           return false unless keys.size == 1
           key = keys.first
           return false unless key.bytesize == 24 && key.ascii_only? && WebSocketOrigin.key.matches?(key)
-          response.headers.get_all("Sec-WebSocket-Accept") == [Proxy::WS::Handshake.accept_value(key)]
+          WebSocketOrigin.accepts_key?(response.headers, key)
+        end
+
+        # A 101's headers complete the upgrade for the handshake that sent `key`: Connection
+        # and Upgrade name it, and exactly one Sec-WebSocket-Accept answers that key.
+        def self.accepts_key?(headers : Proxy::Codec::HeaderList, key : String) : Bool
+          headers.lists?("Connection", "Upgrade") && Proxy::WS::Handshake.upgrades_to_websocket?(headers) &&
+            headers.get_all("Sec-WebSocket-Accept") == [Proxy::WS::Handshake.accept_value(key)]
         end
 
         private def origin_differs?(value : String, ctx : Context) : Bool
@@ -63,7 +69,7 @@ module Gori
             origin[1].compare(ctx.scheme, case_insensitive: true) != 0
         end
 
-        private def cookie_present?(value : String) : Bool
+        def self.cookie_present?(value : String) : Bool
           value.split(';') do |pair|
             name, sep, data = pair.partition('=')
             return true unless name.strip.empty? || sep.empty? || data.strip.empty?

@@ -84,12 +84,26 @@ describe A::ExposedFiles do
     end
   end
 
-  it "rides only on a captured GET or HEAD, and always sends GET" do
+  it "is seeded by any well-formed capture, and always sends a bodiless anonymous GET" do
     with_store do |store|
-      rule.plan(page_flow(store, method: "POST")).should be_nil
-      rule.plan(page_flow(store, method: "POST"), A::Options.new(allow_unsafe: true)).should be_nil
+      post = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: "POST", target: "/graphql",
+        req_headers: "Content-Type: application/json\r\nAccept: text/event-stream\r\nCookie: sid=abc123\r\n",
+        req_body: %({"query":"{ me { id } }"}))
+      rule.dedup_key(post).should eq(rule.dedup_key(page_flow(store)))
+      origin = leaky_origin
+      probe_run_only(ID, post, origin).size.should eq(3)
+      origin.wire.each do |w|
+        w.should start_with("GET ")
+        w.should end_with("Accept: */*\r\n\r\n")
+        w.should_not contain("Content-Type")
+        w.should_not contain("Cookie")
+        w.should_not contain("event-stream")
+      end
       plan = rule.plan(page_flow(store, method: "HEAD")).not_nil!
       String.new(plan.followups.first).should start_with("GET /.git/config HTTP/1.1\r\n")
+      obf = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", req_headers: "Transfer-Encoding : chunked\r\n")
+      rule.plan(obf).should be_nil
+      rule.dedup_key(obf).should be_nil
     end
   end
 
