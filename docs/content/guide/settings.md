@@ -115,7 +115,7 @@ Network here is the **global default**. A project can pin its own bind address, 
 | Section | Fields |
 |---------|--------|
 | **MCP server** | Channel delivery (off), Usage log (off) |
-| **MCP permissions** | Send traffic, Intercept control, Edit project data, Change scope & sandbox, Manage projects, Run local commands (each `on`, `ask` or `off`; all `on` by default) |
+| **MCP permissions** | Send traffic, Intercept control, Edit project data, Change scope & sandbox, Manage projects, Run local commands (each `on`, `ask` or `off`; `on` by default, except Change scope & sandbox, which is `ask`) |
 | **MCP features** | One checkbox per workbench tab, from Target to Notes (all on by default) |
 
 **MCP server** holds two switches for the `gori mcp` server. **Channel delivery** concerns how it delivers a "Tell the agent…" message to an attached agent. The inbox-socket, Codex-queue, tool-result and `operator_messages`-poll layers always run. **Channel delivery** adds the `claude/channel` push *behind* them, tried only when no route that can confirm delivery has answered. It is off by default because it is a research preview that needs Claude Code launched with a development-channels flag. It is read when a `gori mcp` process starts, so an agent already running keeps the answer it was given. See [Messages from gori](/guide/mcp/#messages-from-gori).

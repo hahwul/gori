@@ -72,7 +72,7 @@ Free-text search (`body:`) reads an index built off the capture commit, and a re
 
 ### Permissions from Preferences {#permissions-from-preferences}
 
-`--read-only` is decided where the agent is installed. For a switch you flip from gori itself, **Settings → AI → MCP permissions** has one row per group of tools, each **on**, **ask** or **off**, all on by default:
+`--read-only` is decided where the agent is installed. For a switch you flip from gori itself, **Settings → AI → MCP permissions** has one row per group of tools, each **on**, **ask** or **off**. All are on by default except **Change scope & sandbox**, which asks: an agent changes the scope, turns the Sandbox off or sends outside the scope only after you approve it in gori.
 
 | Group | What turning it off withholds |
 |-------|-------------------------------|

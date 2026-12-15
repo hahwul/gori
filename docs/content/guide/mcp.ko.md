@@ -72,7 +72,7 @@ gori mcp --read-only
 
 ### Preferences에서 권한 정하기 {#permissions-from-preferences}
 
-`--read-only`는 에이전트에 설치할 때 정해집니다. gori 안에서 바꾸는 스위치는 **Settings → AI → MCP permissions**에 있습니다. 도구 묶음마다 행이 하나씩 있고, 각 행은 **on**, **ask**, **off** 중 하나이며 기본은 모두 켜져 있습니다:
+`--read-only`는 에이전트에 설치할 때 정해집니다. gori 안에서 바꾸는 스위치는 **Settings → AI → MCP permissions**에 있습니다. 도구 묶음마다 행이 하나씩 있고, 각 행은 **on**, **ask**, **off** 중 하나입니다. 기본은 모두 on이고 **Change scope & sandbox**만 ask입니다. 에이전트는 gori에서 승인을 받은 뒤에만 scope를 바꾸거나 sandbox를 끄거나 scope 밖으로 요청을 보낼 수 있습니다.
 
 | 묶음 | 끄면 빠지는 도구 |
 |------|------------------|

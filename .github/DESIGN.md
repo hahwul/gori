@@ -6908,8 +6908,15 @@ that may not write the scope now cannot work outside it either.
 - **`mcp_permissions` fails closed like `mcp_features`.** A section that is present and not an
   object denies every group.
 
-Not changed: the group's default stays on, an existing project the agent switches to keeps its
-own scope, and a provider saved before the Sandbox was turned on is not judged again at dial.
+- **The group asks by default.** On let an agent turn the Sandbox off or add an include in the
+  default install, which made every rule above opt-in. `scope` is now the one group an absent
+  key does not switch on (`Settings::DEFAULT_MCP_ASKED_PERMISSIONS`); on is written as
+  `"scope": true`, which an older gori also reads as on. An install that never named the group
+  moves to ask on upgrade, on purpose. A `write: false` written before the split still reads
+  as scope off.
+
+Not changed: an existing project the agent switches to keeps its own scope, and a provider
+saved before the Sandbox was turned on is not judged again at dial.
 
 ### 2026-12-15 — the Sandbox judges what is dialled, after every rewrite
 

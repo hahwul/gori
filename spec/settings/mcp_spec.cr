@@ -22,7 +22,7 @@ private def with_mcp_home(&)
     Gori::Settings.mcp_channels = Gori::Settings::DEFAULT_MCP_CHANNELS
     Gori::Settings.mcp_usage_log = Gori::Settings::DEFAULT_MCP_USAGE_LOG
     Gori::Settings.mcp_denied_permissions = Set(String).new
-    Gori::Settings.mcp_asked_permissions = Set(String).new
+    Gori::Settings.mcp_asked_permissions = Gori::Settings::DEFAULT_MCP_ASKED_PERMISSIONS.dup
     Gori::Settings.mcp_disabled_features = Set(String).new
     yield dir
   ensure
@@ -191,10 +191,33 @@ describe "Settings mcp section" do
   end
 
   describe "permissions" do
-    it "allows every group by default and writes nothing for it" do
+    it "allows every group but scope by default, asks for scope, and writes nothing for it" do
       with_mcp_home do
-        Gori::Settings::MCP_PERMISSIONS.all? { |p| Gori::Settings.mcp_permission_state(p.key) == "on" }.should be_true
+        Gori::Settings::MCP_PERMISSIONS.map { |p| Gori::Settings.mcp_permission_state(p.key) }
+          .should eq(%w[on on on ask on on])
         Gori::Settings.document_keys.should_not contain("mcp_permissions")
+      end
+    end
+
+    # The fence is the operator's to move, so `scope` is the one group an absent key does not
+    # switch on: a file that never named it asks, and on is written.
+    it "reads an absent scope as ask and writes scope on as true" do
+      with_mcp_home do |dir|
+        path = File.join(dir, "settings.json")
+        ["{}", %({"mcp_permissions":{}}), %({"mcp_permissions":{"send":false}})].each do |doc|
+          File.write(path, doc)
+          Gori::Settings.load
+          Gori::Settings.mcp_permission_state("scope").should eq("ask")
+          Gori::Settings.mcp_enforced_denials[1].should eq(Set{"scope"})
+        end
+        Gori::Settings.set_mcp_permission_state("send", "on")
+        Gori::Settings.set_mcp_permission_state("scope", "on")
+        Gori::Settings.save.should be_true
+        JSON.parse(File.read(path))["mcp_permissions"].as_h.should eq({"scope" => JSON::Any.new(true)})
+        Gori::Settings.set_mcp_permission_state("scope", "off")
+        Gori::Settings.load
+        Gori::Settings.mcp_permission_state("scope").should eq("on")
+        Gori::Settings.mcp_enforced_denials.should eq({Set(String).new, Set(String).new, nil})
       end
     end
 
@@ -206,7 +229,7 @@ describe "Settings mcp section" do
         Gori::Settings.document_keys.should contain("mcp_permissions")
         Gori::Settings.document_keys.should_not contain("mcp")
         perms = JSON.parse(Gori::Settings.export_document(["mcp_permissions"]))["mcp_permissions"].as_h
-        perms.should eq({"send" => JSON::Any.new(false)})
+        perms.should eq({"send" => JSON::Any.new(false), "scope" => JSON::Any.new("ask")})
       end
     end
 
@@ -295,7 +318,7 @@ describe "Settings mcp section" do
           Gori::Settings.set_mcp_permission_state("projects", "off")
           Gori::Settings.save.should be_true
           JSON.parse(File.read(File.join(dir, "settings.json")))["mcp_permissions"].as_h
-            .should eq({"projects" => JSON::Any.new(false), "send" => JSON::Any.new("ask")})
+            .should eq({"projects" => JSON::Any.new(false), "scope" => JSON::Any.new("ask"), "send" => JSON::Any.new("ask")})
           Gori::Settings.mcp_asked_permissions = Set(String).new
           Gori::Settings.mcp_denied_permissions = Set(String).new
           Gori::Settings.load
@@ -318,8 +341,10 @@ describe "Settings mcp section" do
       it "keeps scope on beside an asked write across a save and load" do
         with_mcp_home do
           Gori::Settings.set_mcp_permission_state("write", "ask")
+          Gori::Settings.set_mcp_permission_state("scope", "on")
           Gori::Settings.save.should be_true
           Gori::Settings.mcp_asked_permissions = Set(String).new
+          Gori::Settings.set_mcp_permission_state("scope", "off")
           Gori::Settings.load
           Gori::Settings.mcp_permission_state("write").should eq("ask")
           Gori::Settings.mcp_permission_state("scope").should eq("on")
@@ -330,7 +355,7 @@ describe "Settings mcp section" do
         with_mcp_home do |dir|
           File.write(File.join(dir, "settings.json"), %({"mcp_permissions":{"exec":"ask"}}))
           Gori::Settings.load
-          Gori::Settings.mcp_enforced_denials.should eq({Set(String).new, Set{"exec"}, nil})
+          Gori::Settings.mcp_enforced_denials.should eq({Set(String).new, Set{"exec", "scope"}, nil})
         end
       end
     end
@@ -340,7 +365,7 @@ describe "Settings mcp section" do
         with_mcp_home do |dir|
           File.write(File.join(dir, "settings.json"), %({"mcp_permissions":{"send":false}}))
           Gori::Settings.load
-          Gori::Settings.mcp_enforced_denials.should eq({Set{"send"}, Set(String).new, nil})
+          Gori::Settings.mcp_enforced_denials.should eq({Set{"send"}, Set{"scope"}, nil})
         end
       end
 
@@ -477,7 +502,7 @@ describe "Settings mcp section" do
 
         File.write(path, %({"mcp_permissions":{"send":false}}))
         Gori::Settings.load
-        Gori::Settings.mcp_enforced_denials.should eq({Set{"send"}, Set(String).new, nil})
+        Gori::Settings.mcp_enforced_denials.should eq({Set{"send"}, Set{"scope"}, nil})
       end
     end
 

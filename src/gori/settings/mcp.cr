@@ -75,8 +75,8 @@ module Gori::Settings
   # only when its value IS a literal. spec/settings/mcp_spec.cr holds the two in step.
   MCP_PERMISSION_KEYS = %w[send intercept write scope projects exec]
 
-  # Every group is allowed by default, which is what `gori mcp` did before the switches
-  # existed. Stored as the DENIED keys, because that is the only thing the file records: a
+  # Every group but `scope` is allowed by default, which is what `gori mcp` did before the
+  # switches existed. Stored as the DENIED keys, because that is the only thing the file records: a
   # default install writes no `mcp_permissions` section at all. A key this gori does not know
   # (a newer gori's group) is kept and written back, never dropped — it grants nothing here.
   #
@@ -92,7 +92,12 @@ module Gori::Settings
   # approval in the TUI (`Tools#approval_gate`). Stored beside the denials as `"<key>": "ask"`,
   # which an older gori reads as off — any non-boolean is a denial there — so a downgrade fails
   # closed and needs no migration. Never also in `mcp_denied_permissions`.
-  class_property mcp_asked_permissions : Set(String) = Set(String).new
+  #
+  # `scope` asks by default: the fence around what an agent may reach is the operator's to
+  # move, so an agent moves it, or works outside it, only with an answer. A file that does not
+  # name `scope` therefore reads as ask, and on is written as `"scope": true`.
+  DEFAULT_MCP_ASKED_PERMISSIONS = Set{"scope"}
+  class_property mcp_asked_permissions : Set(String) = DEFAULT_MCP_ASKED_PERMISSIONS.dup
 
   # The three states a group's Preferences row cycles through, in that order.
   MCP_PERMISSION_STATES = %w[on ask off]
@@ -143,8 +148,9 @@ module Gori::Settings
     if root && (h = root.as_h?)
       node = h["mcp_permissions"]?
       return invalid_mcp_permissions if malformed_mcp_features?(node)
-      asked = mcp_asks_from(node)
-      return {(mcp_denials_from(node) || Set(String).new) - asked, asked, nil}
+      denied = mcp_denials_from(node) || Set(String).new
+      asked = mcp_asks_from(node, denied)
+      return {denied - asked, asked, nil}
     end
     {MCP_PERMISSION_KEYS.to_set, Set(String).new, "#{path} could not be read, so every MCP permission group is off until it is fixed"}
   end
@@ -176,10 +182,13 @@ module Gori::Settings
   end
 
   # The keys stored as exactly `"ask"`. An unknown key is kept, like an unknown denial, so a
-  # newer gori's group round-trips; it asks for nothing here.
-  private def self.mcp_asks_from(node : JSON::Any?) : Set(String)
-    return Set(String).new unless h = node.try(&.as_h?)
-    h.compact_map { |k, v| k if v.as_s? == "ask" }.to_set
+  # newer gori's group round-trips; it asks for nothing here. An absent `scope` is its default,
+  # ask, unless `denied` (the first pass) already turned it off beside a denied `write`.
+  private def self.mcp_asks_from(node : JSON::Any?, denied : Set(String)) : Set(String)
+    return DEFAULT_MCP_ASKED_PERMISSIONS.dup unless h = node.try(&.as_h?)
+    asked = h.compact_map { |k, v| k if v.as_s? == "ask" }.to_set
+    asked.add("scope") unless h.has_key?("scope") || denied.includes?("scope")
+    asked
   end
 
   # Tolerant mcp section: absent/non-object keeps current.
@@ -194,7 +203,7 @@ module Gori::Settings
   # names is one somebody turned back on. Absent or non-object keeps the current set.
   private def self.parse_mcp_permissions(node : JSON::Any?) : Nil
     if denied = mcp_denials_from(node)
-      asked = mcp_asks_from(node)
+      asked = mcp_asks_from(node, denied)
       self.mcp_denied_permissions = denied - asked
       self.mcp_asked_permissions = asked
     end
@@ -204,7 +213,7 @@ module Gori::Settings
   # per field serialize_mcp / serialize_mcp_permissions write.
   private def self.reset_mcp_permissions : Nil
     self.mcp_denied_permissions = Set(String).new
-    self.mcp_asked_permissions = Set(String).new
+    self.mcp_asked_permissions = DEFAULT_MCP_ASKED_PERMISSIONS.dup
   end
 
   # Omitted entirely while every field is at its factory default, so a default install's
@@ -214,14 +223,14 @@ module Gori::Settings
     {"usage_log", mcp_usage_log?, DEFAULT_MCP_USAGE_LOG}
 
   private def self.serialize_mcp_permissions(j : JSON::Builder) : Nil
-    return if mcp_denied_permissions.empty? && mcp_asked_permissions.empty?
+    return if mcp_denied_permissions.empty? && mcp_asked_permissions == DEFAULT_MCP_ASKED_PERMISSIONS
     j.field "mcp_permissions" do
       j.object do
         mcp_denied_permissions.to_a.sort!.each { |k| j.field k, false }
         mcp_asked_permissions.to_a.sort!.each { |k| j.field k, "ask" }
-        # See `mcp_denials_from`: without it, `write` off (or `ask`, which an older reader takes
-        # for off) and `scope` on reads back with `scope` off.
-        j.field "scope", true if mcp_permission_state("write") != "on" && mcp_permission_state("scope") == "on"
+        # On is the one state an absent key does not mean (`mcp_asks_from`, and beside a denied
+        # `write`, `mcp_denials_from`), so it is written.
+        j.field "scope", true if mcp_permission_state("scope") == "on"
       end
     end
   end
