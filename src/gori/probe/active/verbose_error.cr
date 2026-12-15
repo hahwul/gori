@@ -5,6 +5,7 @@ require "./evidence"
 require "./insertion_points"
 require "../passive/body_leaks"
 require "../passive/debug_mode_exposed"
+require "../../utf8"
 
 module Gori
   module Probe
@@ -39,9 +40,11 @@ module Gori
       # first parameter (the others are not tried, to stay at one request), and a stack whose
       # error page matches no signature in the shared tables.
       class VerboseError < Rule
-        class_getter signatures : Array({Regex, String}) do
-          Passive::BodyLeaks.error_signatures +
-            Passive::DebugModeExposed.signatures.map { |(_, pattern, label, _)| {pattern, label} }
+        # {prefilter, pattern, label}; the prefilter is the debug table's own, nil for a pattern
+        # PCRE already anchors on a literal.
+        class_getter signatures : Array({Regex?, Regex, String}) do
+          Passive::BodyLeaks.error_signatures.map { |(pattern, label)| {nil.as(Regex?), pattern, label} } +
+            Passive::DebugModeExposed.signatures.map { |(prefilter, pattern, label, _)| {prefilter, pattern, label} }
         end
 
         def info : RuleInfo
@@ -83,8 +86,8 @@ module Gori
 
         # The first signature present in some view of the answer and in no view of `refused`.
         private def signature(answer : Array(String), refused : Array(String)) : String?
-          VerboseError.signatures.each do |(pattern, label)|
-            next unless answer.any? { |t| pattern.matches?(t) }
+          VerboseError.signatures.each do |(prefilter, pattern, label)|
+            next unless answer.any? { |t| (prefilter.nil? || prefilter.matches?(t)) && pattern.matches?(t) }
             return label unless refused.any? { |t| pattern.matches?(t) }
           end
           nil
@@ -103,7 +106,7 @@ module Gori
           memo = @memo_body
           unless memo && memo.to_unsafe == body.to_unsafe && memo.size == body.size
             @memo_body = body
-            text = String.new(decoded_body(head, body) || Bytes.empty).scrub
+            text = Utf8.text(decoded_body(head, body) || Bytes.empty)
             @memo_clean = signature(views(text), [] of String).nil?
           end
           @memo_clean
