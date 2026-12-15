@@ -51,7 +51,7 @@ describe A::ApiDocsActive do
         d.evidence.should eq("OpenAPI/Swagger specification")
         d.severity.should eq(Gori::Store::Severity::Low)
         d.url.should eq("https://acme.test/openapi.json")
-        origin.wire.size.should eq(5)
+        origin.wire.size.should eq(6)
         path_of(origin.wire.first).should match(/\A\/gori-[0-9a-f]{16}\.json\z/)
         origin.wire.each do |w|
           w.should start_with("GET ")
@@ -75,6 +75,29 @@ describe A::ApiDocsActive do
           "/openapi.json" => {"200 OK", "Content-Type: text/plain\r\n", OPENAPI},
         }))
         dets.map(&.url).sort!.should eq(["https://acme.test/openapi.json", "https://acme.test/v3/api-docs"])
+      end
+    end
+
+    it "on a springfox Swagger 2 spec at /v2/api-docs" do
+      with_store do |store|
+        dets = run(store, origin_with({"/v2/api-docs" => {"200 OK", JSON_CT, SWAGGER}}))
+        dets.map(&.url).should eq(["https://acme.test/v2/api-docs"])
+      end
+    end
+
+    it "seeded by a POST-only capture, still as anonymous GETs" do
+      with_store do |store|
+        flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: "POST", target: "/graphql",
+          req_headers: "Content-Type: application/json\r\nCookie: sid=abc123\r\n", req_body: %({"query":"{ me { id } }"}))
+        origin = origin_with({"/openapi.json" => {"200 OK", JSON_CT, OPENAPI}})
+        probe_run_only(ID, flow, origin).size.should eq(1)
+        origin.wire.each do |w|
+          w.should start_with("GET ")
+          w.should end_with("\r\n\r\n")
+          w.should_not contain("Cookie")
+          w.should_not contain("Content-Type")
+        end
+        rule.dedup_key(flow).should eq(rule.dedup_key(page_flow(store)))
       end
     end
 
@@ -170,11 +193,15 @@ describe A::ApiDocsActive do
       end
     end
 
-    it "an unsafe captured method, even under allow_unsafe" do
+    it "a malformed or obfuscated capture" do
       with_store do |store|
-        rule.plan(page_flow(store, method: "POST")).should be_nil
-        rule.plan(page_flow(store, method: "POST"), A::Options.new(allow_unsafe: true)).should be_nil
-        rule.dedup_key(page_flow(store, method: "POST")).should be_nil
+        bad = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/a b")
+        rule.plan(bad).should be_nil
+        rule.dedup_key(bad).should be_nil
+        obf = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", req_headers: "Transfer-Encoding : chunked\r\n")
+        Gori::Proxy::Codec::Http1.obfuscated_header?(obf.request_head).should be_true
+        rule.plan(obf).should be_nil
+        rule.dedup_key(obf).should be_nil
         String.new(rule.plan(page_flow(store, method: "HEAD")).not_nil!.followups.first).should start_with("GET /openapi.json HTTP/1.1\r\n")
       end
     end
@@ -192,7 +219,7 @@ describe A::ApiDocsActive do
       probe_run_only(ID, page_flow(store, target: "/cart"), again, seen: seen).should be_empty
       again.wire.should be_empty
       rule.dedup_key(page_flow(store, host: "api.acme.test")).should_not eq(key)
-      rule.requests_per_flow.should eq(5..5)
+      rule.requests_per_flow.should eq(6..6)
     end
   end
 end

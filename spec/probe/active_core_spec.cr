@@ -680,8 +680,8 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # to any GET (their own OPTIONS/TRACE and file fetches, deduped per host / per origin).
       # sqli_time_based also gates on the query param but is off-by-default, so the estimate omits it.
       est.map(&.info.id).sort!.should eq(["api_docs_active", "backslash_powered", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti", "verbose_error"])
-      # reflected_param (1) + cors_reflection (1) + backslash_powered (≤8) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) + nosql_operator_injection (≤8) + exposed_files_active (8) + api_docs_active (5) + verbose_error (1) = 50
-      est.sum(&.requests.end).should eq(50)
+      # reflected_param (1) + cors_reflection (1) + backslash_powered (≤8) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) + nosql_operator_injection (≤8) + exposed_files_active (8) + api_docs_active (6) + verbose_error (1) = 51
+      est.sum(&.requests.end).should eq(51)
     end
   end
 
@@ -706,10 +706,10 @@ describe "Gori::Probe::Active (manual run estimate)" do
     with_store do |store|
       a = Gori::Probe::Analyzer.new(store, Gori::Scope.load(store),
         Channel(Gori::Store::FlowEvent).new(1), Gori::Probe::Mode::Passive, true)
-      # No param/CORS/denied signal ⇒ only insecure_http_methods (OPTIONS/TRACE, path/param- and
-      # method-independent) applies; the targeted param checks do not.
+      # No param/CORS/denied signal ⇒ only the method-independent checks apply: insecure_http_methods
+      # (OPTIONS/TRACE) and api_docs_active (anonymous GETs per origin); the targeted param checks do not.
       post = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/x?q=1", method: "POST")
-      a.active_estimate(post).map(&.info.id).should eq(["insecure_http_methods"])
+      a.active_estimate(post).map(&.info.id).should eq(["insecure_http_methods", "api_docs_active"])
       # …but the allow_unsafe estimate (the run popup's opt-in) surfaces the reflectable-param check.
       unsafe_est = a.active_estimate(post, Gori::Probe::Active::Options.new(allow_unsafe: true))
       unsafe_est.map(&.info.id).should contain("reflected_param")

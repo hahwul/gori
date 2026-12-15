@@ -8,8 +8,8 @@ module Gori
   module Probe
     module Active
       # The active complement of the passive `api_docs_exposed` spec check. That rule sees a spec
-      # only when someone already fetched it; this asks every origin once for the four paths the
-      # common generators serve by default (Swashbuckle, springdoc, FastAPI and friends).
+      # only when someone already fetched it; this asks every origin once for the five paths the
+      # common generators serve by default (Swashbuckle, springdoc, springfox, FastAPI and friends).
       #
       # A hit is the document itself: a 2xx whose decoded body is one valid JSON object with a
       # top-level `openapi` (3.x) or `swagger` (2.x) version string and a top-level `paths`
@@ -26,17 +26,18 @@ module Gori
       # Like `exposed_files_active`, the paths sit at the origin root, so they can fall outside a
       # path-prefix scope include: the capture put the origin in scope, and only the Sandbox or an
       # explicit exclude (`Outbound#sweep_block`, judged on the probe's own target) stops them.
-      # Anonymous GET, never the captured method or credentials.
+      # Anonymous GET, never the captured method, body or credentials, so any well-formed capture
+      # seeds it: an origin seen only through POSTs (a GraphQL or RPC host) is asked too.
       #
       # Known misses: a YAML spec (the passive rule reads JSON only, so there is nothing to fold
       # into), a spec under any other path, one behind authentication, and one larger than the
       # sender's 8 MiB read ceiling, which arrives incomplete.
       class ApiDocsActive < Rule
-        PATHS = ["/openapi.json", "/swagger.json", "/v3/api-docs", "/swagger/v1/swagger.json"]
+        PATHS = ["/openapi.json", "/swagger.json", "/v3/api-docs", "/v2/api-docs", "/swagger/v1/swagger.json"]
 
         def info : RuleInfo
           RuleInfo.new("api_docs_active", "API documentation exposed (active)",
-            "Requests four well-known OpenAPI/Swagger spec paths once per origin; confirms each by the " \
+            "Requests five well-known OpenAPI/Swagger spec paths once per origin; confirms each by the " \
             "document's top-level version key and paths object against a random-path control.",
             Category::INFOLEAK)
         end
@@ -82,8 +83,8 @@ module Gori
         private def eligible?(detail : Store::FlowDetail) : Bool
           head = detail.request_head
           return false if Proxy::Codec::Http1.obfuscated_header?(head)
-          method, _, malformed = Proxy::Codec::Http1.parse_request_line(head)
-          !malformed && SAFE_METHODS.includes?(method.upcase)
+          _, _, malformed = Proxy::Codec::Http1.parse_request_line(head)
+          !malformed
         end
 
         private def key_string(detail : Store::FlowDetail) : String
