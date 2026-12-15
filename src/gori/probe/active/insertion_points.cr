@@ -417,8 +417,11 @@ module Gori
           return false if req.malformed? || req.headers.get?("Transfer-Encoding")
           return false unless req.headers.get_all("Content-Encoding").all? { |v| v.strip.downcase == "identity" }
           types = req.headers.get_all("Content-Type")
-          return false unless types.size == 1
-          media = types.first.split(';', 2).first.strip.downcase
+          types.size == 1 && injectable_type?(types.first)
+        end
+
+        private def self.injectable_type?(value : String) : Bool
+          media = value.split(';', 2).first.strip.downcase
           media == "application/x-www-form-urlencoded" || media == "application/json" ||
             (media.starts_with?("application/") && media.ends_with?("+json"))
         end

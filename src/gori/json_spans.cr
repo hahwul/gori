@@ -81,33 +81,43 @@ module Gori
     # materialised, and keys are not decoded.
     def shallow_members(bytes : Bytes, max : Int32) : Array({Bytes, Int32, Int32})?
       i = skip_ws(bytes, 0)
-      return nil unless i < bytes.size && bytes[i] == '{'.ord
+      return nil unless at?(bytes, i, '{')
       out = [] of {Bytes, Int32, Int32}
       i = skip_ws(bytes, i + 1)
-      return (skip_ws(bytes, i + 1) == bytes.size ? out : nil) if i < bytes.size && bytes[i] == '}'.ord
+      return closed_at?(bytes, i) ? out : nil if at?(bytes, i, '}')
       loop do
-        return nil unless out.size < max && i < bytes.size && bytes[i] == '"'.ord
-        key_end = string_end(bytes, i)
-        key = bytes[i + 1, {key_end - i - 2, 0}.max]
-        i = skip_ws(bytes, key_end)
-        return nil unless i < bytes.size && bytes[i] == ':'.ord
-        v = skip_ws(bytes, i + 1)
-        return nil unless v < bytes.size
-        e = case bytes[v]
-            when '{'.ord, '['.ord then skip_container(bytes, v)
-            when '"'.ord          then string_end(bytes, v)
-            else                       scalar_end(bytes, v)
-            end
-        return nil if e == v
-        out << {key, v, e}
-        i = skip_ws(bytes, e)
-        return nil unless i < bytes.size
-        if bytes[i] == '}'.ord
-          return skip_ws(bytes, i + 1) == bytes.size ? out : nil
-        end
-        return nil unless bytes[i] == ','.ord
+        return nil unless out.size < max && at?(bytes, i, '"')
+        member = shallow_member(bytes, i) || return nil
+        out << member
+        i = skip_ws(bytes, member[2])
+        return closed_at?(bytes, i) ? out : nil if at?(bytes, i, '}')
+        return nil unless at?(bytes, i, ',')
         i = skip_ws(bytes, i + 1)
       end
+    end
+
+    # {raw key, value start, value end} for the member whose key opens at `i`, or nil.
+    private def shallow_member(bytes : Bytes, i : Int32) : {Bytes, Int32, Int32}?
+      key_end = string_end(bytes, i)
+      colon = skip_ws(bytes, key_end)
+      return nil unless at?(bytes, colon, ':')
+      v = skip_ws(bytes, colon + 1)
+      return nil unless v < bytes.size
+      e = case bytes[v]
+          when '{'.ord, '['.ord then skip_container(bytes, v)
+          when '"'.ord          then string_end(bytes, v)
+          else                       scalar_end(bytes, v)
+          end
+      e == v ? nil : {bytes[i + 1, {key_end - i - 2, 0}.max], v, e}
+    end
+
+    private def at?(bytes : Bytes, i : Int32, c : Char) : Bool
+      i < bytes.size && bytes[i] == c.ord
+    end
+
+    # The root's closing brace sits at `i` and nothing but whitespace follows it.
+    private def closed_at?(bytes : Bytes, i : Int32) : Bool
+      skip_ws(bytes, i + 1) == bytes.size
     end
 
     private def skip_ws(bytes : Bytes, i : Int32) : Int32

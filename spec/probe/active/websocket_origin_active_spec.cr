@@ -139,7 +139,7 @@ describe A::WebSocketOriginActive do
       with_store do |store|
         plain = cookie_authed
         run(store, plain, ws_flow(store, req_headers: "#{HANDSHAKE}Origin: https://acme.test\r\nCookie: sid=abc123\r\n")).size.should eq(1)
-        plain.wire.each { |w| w.should_not contain("Sec-Fetch") }
+        plain.wire.each(&.should_not(contain("Sec-Fetch")))
         fetch = cookie_authed
         meta = "#{HANDSHAKE}Sec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: websocket\r\nSec-Fetch-Dest: empty\r\nCookie: sid=abc123\r\n"
         run(store, fetch, ws_flow(store, req_headers: meta)).size.should eq(1)
