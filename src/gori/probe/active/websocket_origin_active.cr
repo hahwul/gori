@@ -18,11 +18,19 @@ module Gori
       # Two handshakes, both from the foreign origin, each with a fresh key:
       #   1. with the cookies: must come back 101 with the upgrade completed for THAT key, so a
       #      canned or cached 101 does not count;
-      #   2. without them (bar edge cookies, see EDGE_COOKIE_PREFIXES): must NOT come back 101.
-      #      If it does, the socket opens for anyone and the
-      #      cookie is not what authenticates it: a token in the URL or in Sec-WebSocket-Protocol
-      #      (which a cross-site page cannot know), an in-band login after the upgrade, or a
-      #      public feed. None of those is hijackable through the victim's cookie.
+      #   2. without them (bar edge cookies, see EDGE_COOKIE_PREFIXES): must be REFUSED outright.
+      #      A 101 means the socket opens for anyone and the cookie is not what authenticates it:
+      #      a token in the URL or in Sec-WebSocket-Protocol (which a cross-site page cannot
+      #      know), an in-band login after the upgrade, or a public feed. None of those is
+      #      hijackable through the victim's cookie.
+      #
+      # "Refused" is a 3xx (the redirect to a login page) or a 4xx other than 408 and 429: the
+      # server judged this request and said no. 408, 429 and every 5xx (an overloaded edge's
+      # 502/503/504 included) say nothing about the cookie, and a 2xx that is not an upgrade is
+      # some other responder (an SPA shell, an edge page) answering the path; all of those refuse
+      # the finding. Neither leg is retried, so a refusal that is itself transient yet looks
+      # definite (a WAF's momentary 403) cannot be told apart from a real one in one flow; the
+      # cookie leg's 101 can, since it must complete the upgrade for the key it sent.
       # One foreign origin is enough. `.example` is reserved, so no allowlist entry legitimately
       # covers it, and a host-substring allowlist keyed on the target cannot match a host that
       # shares no label with it. A server that accepts it accepts arbitrary origins.
@@ -75,7 +83,7 @@ module Gori
           return [] of Detection unless Evidence.complete?(with_cookie) && Evidence.complete?(without)
           return [] of Detection unless probe_status(with_cookie) == 101 &&
                                         Passive::WebSocketOrigin.accepts_key?(response_headers(with_cookie), plan.params[0].canary)
-          return [] of Detection if probe_status(without) == 101
+          return [] of Detection unless refused?(probe_status(without))
           row = detail.row
           path = Url.origin_path(row.target).partition('?')[0].partition('#')[0]
           [Detection.new("ws_cross_site_cookie", Category::HEADERS, row.host,
@@ -128,6 +136,10 @@ module Gori
             EDGE_COOKIE_PREFIXES.any? { |p| crumb_name.starts_with?(p) }
           end
           crumbs.empty? ? "" : "Cookie:#{crumbs.join(';')}"
+        end
+
+        private def refused?(status : Int32) : Bool
+          (300..399).includes?(status) || ((400..499).includes?(status) && status != 408 && status != 429)
         end
 
         private def new_key : String

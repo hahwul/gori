@@ -91,9 +91,31 @@ describe A::WebSocketOriginActive do
         origin.wire[0].scan(/^Cookie:/im).size.should eq(2)
       end
     end
+
+    it "when the cookie-less leg is a definite refusal: 400, 401, 403, 404 or a redirect to login" do
+      with_store do |store|
+        {
+          {"400 Bad Request", "", ""}, {"401 Unauthorized", "", ""}, {"403 Forbidden", "", ""},
+          {"404 Not Found", "", ""}, {"302 Found", "Location: /login\r\n", ""},
+        }.each do |refusal|
+          backend = ProbeSimOrigin.new(->(req : String) { req.includes?("sid=abc123") ? upgrade(req) : refusal })
+          run(store, backend).size.should eq(1), refusal[0]
+        end
+      end
+    end
   end
 
   describe "refuses" do
+    it "when the cookie-less leg failed transiently or was answered by another responder" do
+      with_store do |store|
+        {"408 Request Timeout", "429 Too Many Requests", "500 Internal Server Error", "502 Bad Gateway",
+         "503 Service Unavailable", "504 Gateway Timeout", "200 OK"}.each do |status|
+          backend = ProbeSimOrigin.new(->(req : String) { req.includes?("sid=abc123") ? upgrade(req) : {status, "", ""} })
+          run(store, backend).should be_empty, status
+        end
+      end
+    end
+
     it "a 101 that does not complete the upgrade for the key it sent" do
       with_store do |store|
         {
