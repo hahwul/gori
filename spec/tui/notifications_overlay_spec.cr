@@ -292,3 +292,57 @@ describe "a notification with nowhere to jump" do
     ov.inspect_requested?.should be_false
   end
 end
+
+describe "Notification pages" do
+  it "filters alerts, supports End and protects the entire ring against filtered clear" do
+    s = store("first")
+    s.push(:warn, "check")
+    s.push(:success, "saved")
+    s.push(:error, "refused")
+    ov = NotificationsOverlay.new(s)
+    h = OverlayHarness.new(ov)
+    h.press(Termisu::Input::Key::LowerE, 'e')
+    ov.notes.map(&.message).should eq(["refused", "check"])
+    h.press(Termisu::Input::Key::End)
+    ov.selected_note.try(&.message).should eq("check")
+    h.press(Termisu::Input::Key::LowerC, 'c')
+    h.press(Termisu::Input::Key::LowerE, 'e')
+    ov.notes.size.should eq(4)
+  end
+
+  it "tracks live progress by job id without modifying notifications" do
+    s = store("notice")
+    jobs = Jobs.new
+    id = jobs.start(:import, "first")
+    ov = NotificationsOverlay.new(s, jobs)
+    h = OverlayHarness.new(ov)
+    h.press(Termisu::Input::Key::LowerJ, 'j')
+    jobs.progress(id, 2, 7)
+    jobs.pause(id, true)
+    jobs.start(:import, "second")
+    h.rendered?("paused 2/7").should be_true
+    jobs.finish(id, :error, "read failed")
+    ov.selected_note.try(&.detail).should eq("first\nread failed")
+    ov.selected_note.try(&.level).should eq(:error)
+    ov.selected_note.try(&.goto).should be_nil
+    h.press(Termisu::Input::Key::LowerC, 'c')
+    s.unread.should eq(1)
+    h.press(Termisu::Input::Key::LowerJ, 'j')
+    ov.selected_note.try(&.message).should eq("notice")
+  end
+end
+
+describe "Notification retention under sustained use" do
+  it "retains a bounded ring and pages to surviving items after 50,000 events" do
+    s = Notifications.new
+    ov = NotificationsOverlay.new(s)
+    50_000.times { |i| s.push(:info, "record #{i}") }
+    ov.entry_count.should eq(Gori::Settings.notify_retention)
+    ov.selected_note.try(&.message).should eq("record 49999")
+    h = OverlayHarness.new(ov)
+    h.press(Termisu::Input::Key::End)
+    ov.selected_note.try(&.message).should eq("record #{50_000 - Gori::Settings.notify_retention}")
+    h.press(Termisu::Input::Key::Home)
+    ov.selected_note.try(&.message).should eq("record 49999")
+  end
+end

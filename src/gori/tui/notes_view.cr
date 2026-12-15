@@ -640,7 +640,12 @@ module Gori::Tui
           @saved_texts[n.id] = n.text
         end
       end
-      @deleted_ids.each { |id| @saved_texts.delete(id) }
+      # Keep deletion ids for the merge, but release both copies of the
+      # committed text. Only the controller's bounded undo list needs it.
+      @deleted_ids.each do |id|
+        @saved_texts.delete(id)
+        @baseline.delete(id)
+      end
       # The list is our edits now, not a merge of any stored row — see `reload`.
       @merged_raw = nil
       # …and `@dirty` only comes down on a write that COMMITTED. Clearing it regardless meant

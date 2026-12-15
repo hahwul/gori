@@ -37,6 +37,8 @@ module Gori::Tui
       @scroll = 0 # top visible row — keeps the selection on-screen past the fold
       # The focused tab's actions, captured at ^P (see #capture) and ranked per keystroke.
       @tab_all = [] of Verb::Definition
+      @other_panes = [] of Verb::Definition
+      @suggestion = nil.as(Verb::Definition?)
       @tab_titles = {} of String => String
       @area_label = nil.as(String?)
       @banner = nil.as(String?)
@@ -53,8 +55,14 @@ module Gori::Tui
     # picked tab row in the state it will run in. nil ⇒ Global only.
     def capture(here : ActionContext?, ctx : Verb::ExecContext) : Nil
       @tab_all = here ? @registry.for_view(here.scope, here.section, ctx, here.subtabs) : [] of Verb::Definition
+      # Other panes can supply a location hint only. They never join the
+      # executable results, even when the operator presses Enter on a miss.
+      @other_panes.clear
+      if here
+        @other_panes = @registry.for_scope(here.scope, ctx).reject { |v| @tab_all.includes?(v) }
+      end
       @tab_titles.clear
-      @tab_all.each do |verb|
+      (@tab_all + @other_panes).each do |verb|
         if title = ctx.space_menu_title(verb.id)
           @tab_titles[verb.id] = title unless title == verb.title
         end
@@ -167,6 +175,9 @@ module Gori::Tui
       end
       @tab_count = tab.size
       @results = tab + app
+      @suggestion = if @results.empty? && q.size >= 2
+                      @registry.rank(@other_panes, query, titles: @tab_titles).find(&said)
+                    end
       @selected = (@results.index { |v| !v.group.in?(:danger, :wipe) } || 0) if scattered && @selected == 0
       @selected = @selected.clamp(0, {@results.size - 1, 0}.max)
     end
@@ -206,8 +217,7 @@ module Gori::Tui
       Frame.tee_divider(screen, box, box.y + 2) if top > box.y + 2
 
       if @results.empty?
-        message = @area_label ? "No match · try another pane" : "no commands match"
-        screen.text(box.x + 3, top, message, Theme.muted, Theme.panel, width: box.w - 4)
+        draw_miss(screen, box, top)
         return
       end
       list_h = box.bottom - 1 - top
@@ -226,6 +236,19 @@ module Gori::Tui
         else
           screen.text(box.x + 3, ry, "─ #{row[0]} ─", Theme.muted, Theme.panel)
         end
+      end
+    end
+
+    private def draw_miss(screen : Screen, box : Rect, top : Int32) : Nil
+      if other = @suggestion
+        pane = SpaceMenu.section_label(other.section)
+        screen.text(box.x + 3, top, "Try #{pane}", Theme.accent, Theme.panel, width: box.w - 4)
+        if top + 1 < box.bottom - 1
+          screen.text(box.x + 3, top + 1, @tab_titles[other.id]? || other.title, Theme.muted, Theme.panel, width: box.w - 4)
+        end
+      else
+        message = @area_label ? "No match · try another pane" : "no commands match"
+        screen.text(box.x + 3, top, message, Theme.muted, Theme.panel, width: box.w - 4)
       end
     end
 

@@ -22,6 +22,22 @@ private def render_text(view : NotesView, w = 80, h = 10) : MemoryBackend
 end
 
 describe Gori::Tui::NotesView do
+  it "releases both copies of a deleted note after the close commits" do
+    with_store do |store|
+      view = NotesView.new
+      view.reload(store)
+      view.set_current_text("first draft")
+      id = view.current_note_id
+      view.save(store).should be_true
+      view.@baseline[id].should eq("first draft")
+      view.@saved_texts[id].should eq("first draft")
+      view.close_note_at(view.current_index)
+      view.save(store).should be_true
+      view.@baseline.has_key?(id).should be_false
+      view.@saved_texts.has_key?(id).should be_false
+    end
+  end
+
   it "moves to document edges and extends the READ selection with modified Home and End" do
     [Termisu::Input::Modifier::Ctrl, Termisu::Input::Modifier::Alt].each do |modifier|
       view = NotesView.new

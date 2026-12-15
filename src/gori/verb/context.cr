@@ -114,6 +114,8 @@ module Gori
       # numbered slots and everything settings:tabs keeps off the bar — where ↵ jumps
       # (force-showing a hidden tab, exactly as the named "Go to …" verbs do).
       abstract def open_tab_goto : Nil
+      abstract def open_recent_tabs : Nil
+      abstract def navigate_tabs(direction : Int32) : Nil
       # Palette flow-id jump: prompt for one captured flow and open it in History.
       abstract def open_flow_goto : Nil
       # Horizontal tab-bar navigation (←/→ on the menu). Like cycle_tab(±1), but → past

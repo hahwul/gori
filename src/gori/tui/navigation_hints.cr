@@ -29,6 +29,18 @@ module Gori::Tui
       row
     end
 
+    def self.empty_strip(editing : Bool) : HintRow
+      row = HintRow.new
+      if editing
+        row.note("No matches", :primary)
+        row.enter("Apply")
+      else
+        row.add("/", "Edit filter", :essential)
+      end
+      row.add("Esc", "Clear", :exit)
+      row.navigation!
+    end
+
     def self.find_stop : HintRow
       row = HintRow.new
       row.enter("List", :essential)
@@ -38,7 +50,7 @@ module Gori::Tui
     end
 
     def self.strip(registry : Verb::Registry, *, fixed : Bool, create : Bool, close : Bool,
-                   find : Bool, mark : Bool, rename : Bool, marked : Int32, notes_menu : HintRow::Menu? = nil,
+                   find : Bool, mark : Bool, rename : Bool, marked : Int32, hidden : Int32 = 0, notes_menu : HintRow::Menu? = nil,
                    ascii : Bool = ConsoleGlyphs.ascii?) : HintRow
       row = HintRow.new(registry, ascii, menu: notes_menu)
       row.arrows("Switch", :secondary, horizontal: true)
@@ -51,7 +63,10 @@ module Gori::Tui
         strip_commands(row, create, close, !notes_menu.nil?)
         row.add("Space", "Menu", :essential)
       end
-      row.note("#{marked} marked", :context) if marked > 0
+      if marked > 0
+        label = hidden > 0 ? "#{marked} marked · #{hidden} hidden" : "#{marked} marked"
+        row.note(label, :context)
+      end
       row.add("Esc", marked > 0 ? "Unmark" : "Tabs", :exit)
       row
     end

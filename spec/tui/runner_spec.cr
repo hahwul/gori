@@ -55,6 +55,10 @@ private class RunnerSpecShell < Gori::Tui::Runner
     discover_controller.view
   end
 
+  def scratchpad : Gori::Tui::NotesController
+    notes_controller
+  end
+
   def toast : String?
     @toast
   end
@@ -437,6 +441,96 @@ describe Gori::Tui::Runner do
       end
     ensure
       Gori::Settings.command_modifier = saved
+    end
+  end
+
+  it "retains the save failure in Alerts while the note stays editable" do
+    TuiContract.with_session("failed-note-save") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:notes)
+      ctl = runner.scratchpad
+      ctl.view.replace_current("unsaved draft")
+      session.store.close
+      ctl.save_notes.should be_false
+      ctl.view.dirty?.should be_true
+      ctl.view.current_text.should eq("unsaved draft")
+      alerts = Gori::Tui::NotificationsOverlay.new(runner.notifications, page: Gori::Tui::NotificationsOverlay::Page::Alerts)
+      alerts.selected_note.not_nil!.message.should contain("esc to retry")
+    end
+  end
+
+  it "keeps a hidden note intact until Esc clears an empty filter" do
+    TuiContract.with_session("empty-note-filter") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:notes)
+      runner.notes_new
+      runner.type("draft")
+      runner.press(Termisu::Input::Key::Escape)
+      runner.focus_pane(:subtabs)
+      ctl = runner.scratchpad
+      id = ctl.view.current_note_id
+      count = ctl.subtab_count
+      runner.type("/zzznomatch")
+      runner.press(Termisu::Input::Key::Enter)
+      ctl.subtab_no_match?.should be_true
+      runner.type("t")
+      runner.feed(TuiContract.ctrl('w'))
+      runner.type("y")
+      runner.press(Termisu::Input::Key::Space)
+      runner.space_menu_open?.should be_false
+      ctl.subtab_mark_count.should eq(0)
+      ctl.subtab_count.should eq(count)
+      runner.press(Termisu::Input::Key::Escape)
+      ctl.subtab_no_match?.should be_false
+      ctl.view.current_note_id.should eq(id)
+      ctl.view.current_text.should eq("draft")
+    end
+  end
+
+  it "omits hidden note actions from a palette opened through the top bar" do
+    TuiContract.with_session("notes-empty-palette") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:notes)
+      runner.notes_new
+      runner.focus_pane(:subtabs)
+      runner.type("/zzznomatch")
+      runner.press(Termisu::Input::Key::Enter)
+      runner.scratchpad.subtab_no_match?.should be_true
+
+      # The top bar enters here directly, without a Ctrl-P key event.
+      runner.open_palette
+      runner.type("duplicate sub-tab")
+      runner.@palette.tab_count.should eq(0)
+      runner.close_palette
+      runner.open_space_menu
+      runner.space_menu_open?.should be_false
+    end
+  end
+
+  it "rechecks a note filter if the last match disappears under a menu" do
+    TuiContract.with_session("notes-stale-menu") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:notes)
+      runner.notes_new
+      ctl = runner.scratchpad
+      ctl.view.replace_current("draft")
+      runner.focus_pane(:subtabs)
+      runner.type("/draft")
+      runner.press(Termisu::Input::Key::Enter)
+      count = ctl.subtab_count
+      runner.open_palette
+      runner.type("duplicate sub-tab")
+      runner.@palette.selected_verb.not_nil!.id.should eq("notes.duplicate-subtab")
+      ctl.view.replace_current("renamed")
+      ctl.subtab_no_match?.should be_true
+      runner.press(Termisu::Input::Key::Enter)
+      ctl.subtab_count.should eq(count)
+      ctl.view.replace_current("draft")
+      runner.open_space_menu
+      runner.space_menu_open?.should be_true
+      ctl.view.replace_current("renamed")
+      runner.run_from_space_menu("notes.duplicate-subtab")
+      ctl.subtab_count.should eq(count)
     end
   end
 

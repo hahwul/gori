@@ -23,6 +23,7 @@ require "./controllers/evidence_controller"
 require "./controllers/probe_controller"
 require "./controllers/project_controller"
 require "./navigation_hints"
+require "./tab_history"
 require "./timing_report_overlay"
 require "./controllers/repeater_controller"
 require "./controllers/fuzzer_controller"
@@ -207,7 +208,7 @@ module Gori::Tui
       @scope = @session.scope
       @palette = PaletteState.new(@session.registry)
       @space_menu = SpaceMenu.new(@session.registry)
-      # Land on History — where traffic arrives and where the first-run steps live — but never
+      # Resume the last visible tab, with History as the first-run default. Never land
       # on a hidden tab (settings:tabs may hide it). Settings is loaded (cli.cr) before Runner.new.
       @evidence_available = @session.store.count_evidence > 0
       # A layout saved before the nine slots may name more visible tabs than the bar holds.
@@ -216,7 +217,8 @@ module Gori::Tui
       # (it is not initialised yet at this point in the ladder).
       fold_notice = Runner.settle_tab_slots
       vis = available_tabs(Chrome.visible_tabs(Settings.tab_prefs)).map(&.first)
-      @active_tab = Runner.landing_tab(vis)
+      @active_tab = LastTab.read(@session.project, vis) || Runner.landing_tab(vis)
+      @tab_history = TabHistory.new
       # Custom Colormarker colours are absolute hexes (unlike the theme-relative built-ins), so
       # the render-side resolver keeps its own name→hue map. Prime it from settings now, and
       # re-sync it whenever the colour set changes (the data-version poll below, keyed on the
@@ -576,6 +578,7 @@ module Gori::Tui
       # toast, which matter more; the note then waits for the next entry, as it did when Project was home.
       startup_step(:input) { history_controller.on_enter if @active_tab == :history && @toast.nil? }
       startup_step(:input) { project_controller.reload }
+      startup_step(:input) { on_enter_tab } unless @active_tab.in?(:history, :project)
       startup_step(:input) { open_focus_flow }
       # Replies an agent sent while no window was open (#1322): one note, before the first
       # paint so Miss Ring has it to say. After `Runner#initialize` seeded the reply cursor,
@@ -998,6 +1001,7 @@ module Gori::Tui
         rescue IO::Error
         end
       end
+      LastTab.save(@session.project, @active_tab) if @outcome.in?(:back, :quit)
       @outcome
     end
 
@@ -1528,6 +1532,8 @@ module Gori::Tui
       # xterm mode 1002 reports pointer motion continuously, and a drag would otherwise retry
       # (and log) the broken render at the mouse's rate.
       @safe_frame = nil if ev.is_a?(Termisu::Event::Key)
+      # Sample before dispatch so rapid tab switches between paints count too.
+      @tab_history.visit(@active_tab, @focus) if ev.is_a?(Termisu::Event::Key) || (ev.is_a?(Termisu::Event::Mouse) && ev.press?)
       # The operator did something (see the run loop's `wake_on_input`). Set per event, so a
       # key drained behind a resize in the same burst still counts.
       @operator_input = true if ev.is_a?(Termisu::Event::Key) || ev.is_a?(Termisu::Event::Mouse)
@@ -1743,6 +1749,7 @@ module Gori::Tui
         return handle_rename_key(ev) if @rename_open     # the sub-tab rename prompt
         return handle_tag_edit_key(ev) if @tag_edit_open # the Repeater tag editor
       end
+      return if handle_strip_filter_key(ev)
       # ^G "go to line" / ^F "find" — both open a bottom prompt for the focused
       # multi-line view (editors move the cursor, read-only panes scroll). Modifier
       # keys, so they work inside text editors without conflicting with typing.
@@ -1855,13 +1862,6 @@ module Gori::Tui
       # answers for whichever pane is showing.
       if @overlay.none? && @focus == :body && (lf = @tabs[@active_tab]?) && lf.list_filter_editing?
         return if lf.handle_list_filter_key(ev)
-      end
-      # Sub-tab filter (issue #121): the `/` bar captures keys until Enter/Esc. Opened
-      # from the strip (not the body), so it's not gated on @focus. Generic across the
-      # workbench tabs — only the active tab's controller can be in filter-edit mode.
-      if @overlay.none? && (ctl = @tabs[@active_tab]?) && ctl.subtab_filter_editing?
-        ctl.handle_subtab_filter_key(ev)
-        return
       end
       # Esc over a READ selection clears it and goes no further — vim's Esc out of `V`. Ahead
       # of every pane's own Esc (an open issue's included), which would leave the pane with
@@ -3151,6 +3151,7 @@ module Gori::Tui
       was = @space_menu_here
       close_space_menu
       return unless verb
+      return if no_matching_subtabs?
       before = space_menu_blockers
       @toast = verb.call(self) || @toast
       return unless point && was
@@ -3804,6 +3805,9 @@ module Gori::Tui
     end
 
     private def focused_hints : HintRow?
+      if @overlay.none? && (ctl = @tabs[@active_tab]?) && ctl.subtab_no_match?
+        return NavigationHints.empty_strip(ctl.subtab_filter_editing?)
+      end
       if @overlay.detail?
         return HistoryHints.build(history_controller.view, @session.registry,
           HintRow::Menu.new(action_context(with_banner: false), self), detail: true)
@@ -3852,7 +3856,7 @@ module Gori::Tui
         find: controller.try(&.subtab_find_shown?) || false,
         create: subtab_new_supported?, close: subtab_close_supported?,
         mark: subtab_marks_shown?, rename: renameable_subtabs?,
-        marked: subtab_marked_count, notes_menu: @active_tab == :notes ? hint_menu : nil)
+        marked: subtab_marked_count, hidden: controller.try(&.hidden_marked_count) || 0, notes_menu: @active_tab == :notes ? hint_menu : nil)
     end
 
     private def render_body(screen : Screen, rect : Rect) : Nil
@@ -4363,7 +4367,9 @@ module Gori::Tui
     # change — an open History detail answers `@overlay.detail?` only while nothing sits on top
     # of it — so they are evaluated once, against the tab as it was when ^P was pressed.
     def open_palette : Nil
-      @palette.capture(action_context, self)
+      # The top-bar button can open the palette without a key event. Keep
+      # app commands available, but never offer actions on a hidden editor.
+      @palette.capture(no_matching_subtabs? ? nil : action_context, self)
       @palette_return = Runner.palette_return(@overlay)
       @overlay = OverlayKind::Palette
       @palette.reset(self)
@@ -4398,7 +4404,7 @@ module Gori::Tui
     # in, rather than trusted; a Global row keeps its own listing (same as before #1282).
     private def run_palette_verb(verb : Verb::Definition) : Nil
       close_overlay
-      if @palette.tab_verb?(verb) && !verb.available?(self)
+      if @palette.tab_verb?(verb) && (no_matching_subtabs? || !verb.available?(self))
         @toast = Runner.not_available_toast(verb.title, any_more: true)
         return
       end
@@ -4544,8 +4550,8 @@ module Gori::Tui
     # Only the detail card passes one: it hands the operator back to the row they opened it
     # from, which a fresh overlay would otherwise miss whenever a drain landed while the card
     # was up. The verb, the badge and the chip want the newest, so they pass nil.
-    private def open_notifications_at(anchor : Int32?) : Nil
-      ov = NotificationsOverlay.new(@notifications)
+    private def open_notifications_at(anchor : Int32?, page = NotificationsOverlay::Page::All) : Nil
+      ov = NotificationsOverlay.new(@notifications, @jobs, page)
       ov.anchor_to(anchor) if anchor
       # ↵ on a row means "open this one", and what that opens depends on what the note
       # carries. A note with a `detail` (#1090) has a long form the 60-column row could only
@@ -4585,7 +4591,7 @@ module Gori::Tui
         if asked = question
           open_question_card(asked[0], from_ring: asked[1])
         elsif note = detail_note
-          open_note_detail(note, from_ring: true)
+          open_note_detail(note, from_page: ov.page)
         end
         nil
       }
@@ -4596,21 +4602,20 @@ module Gori::Tui
       # palette). Order matters either way — closing after open_palette would drop it.
       ov.on_palette = -> { leave_overlay; open_palette }
       open_overlay(ov)
-      @notifications.mark_all_read
-      mark_agent_replies_seen
+      if page.all?
+        @notifications.mark_all_read
+        mark_agent_replies_seen
+      end
     end
 
     # One notification's long form (#1090), opened with ↵ on a ring row that carries a
     # `detail`. Read-only, so there is no on_commit.
     #
-    # `from_ring` is what decides whether esc lands back in the notification center: the
-    # card pops back only when the ring is where it came from, so a later open-site (a
-    # toast's "read it", the Activity pane) does not conjure a modal the operator never
-    # opened. Raising it from `on_close` is the same ordering rule the open-site above
-    # states — the shell has dropped the previous modal by the time this runs.
-    private def open_note_detail(note : Notifications::Note, *, from_ring : Bool = false) : Nil
+    # The page and row id together identify the reading position. A job id
+    # can coincide with a notification id and must never select that note.
+    private def open_note_detail(note : Notifications::Note, *, from_page : NotificationsOverlay::Page) : Nil
       ov = NoteDetailOverlay.new(note)
-      ov.on_close = -> { open_notifications_at(note.id) } if from_ring
+      ov.on_close = -> { open_notifications_at(note.id, from_page) }
       open_overlay(ov)
     end
 
@@ -5002,6 +5007,7 @@ module Gori::Tui
     # while the bar's own bare keys still resolve Sidebar → Global (`current_scope`), so a
     # dropped space there reaches Global, not the row (the R1 guard's tab-bar sweep).
     def open_space_menu : Nil
+      return if no_matching_subtabs?
       here = action_context
       @space_menu_here = here # what a sticky family re-opens against (#run_space_verb)
       # captures the scope+section + populates entries
@@ -5610,6 +5616,25 @@ module Gori::Tui
     # no filter, could not reach a tab that WAS on the bar, and carried a key table of its own.
     # One component fewer is part of the point.
     def open_tab_goto : Nil
+      show_tabs(false)
+    end
+
+    def open_recent_tabs : Nil
+      show_tabs(true)
+    end
+
+    def navigate_tabs(direction : Int32) : Nil
+      place = @tab_history.move(direction) { |tab| tab != :evidence || @evidence_available }
+      unless place
+        @toast = direction < 0 ? "No earlier tab" : "No later tab"
+        return
+      end
+      pane = place.focus
+      pane = :menu if pane == :subtabs && !@tabs[place.tab]?.try(&.subtab_strip_shown?)
+      focus_tab(place.tab, pane)
+    end
+
+    private def show_tabs(recent : Bool) : Nil
       tabs, off_bar, slots = effective_bar
       numbered = Chrome.numbered_slots(slots)
       # Rows come from the BAR, not from the catalog: the strip in its own order (so the digits
@@ -5629,7 +5654,12 @@ module Gori::Tui
         next if on_bar.includes?(sym)
         rows << TabGotoPicker::Row.new(sym, label, nil, Chrome.tab_summary(sym))
       end
-      picker = TabGotoPicker.new(rows)
+      if recent
+        by_tab = rows.to_h { |row| {row.sym, row} }
+        rows = @tab_history.recent.compact_map { |tab| by_tab[tab]? unless tab == @active_tab }
+        return @toast = "No other tabs visited" if rows.empty?
+      end
+      picker = TabGotoPicker.new(rows, recent: recent)
       # Opens on the ACTIVE tab, like the sub-tab picker on the active chip: ↵ with no query
       # stays put, and ↑/↓ walk out from where the operator is standing.
       if cur = rows.index { |r| r.sym == @active_tab }
@@ -6651,6 +6681,8 @@ module Gori::Tui
                  history_controller.view.marked_hidden_count
                elsif issues_mark_menu_count > 0
                  issues_controller.view.marked_hidden_count
+               elsif subtab_mark_menu_count > 0
+                 @tabs[@active_tab].hidden_marked_count
                else
                  0
                end

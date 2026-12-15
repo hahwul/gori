@@ -2952,7 +2952,7 @@ describe Gori::Tui::HistoryView do
       view.unseen_count.should eq(2)
       backend = MemoryBackend.new(100, 12)
       view.render_list(Screen.new(backend), Rect.new(0, 0, 100, 12))
-      backend.row(0).should contain("⌁follow +2")
+      backend.row(0).should contain("follow:off +2")
 
       view.toggle_follow # back on the live tail: the count is spent
       after = MemoryBackend.new(100, 12)

@@ -230,3 +230,39 @@ describe "Chrome top bar — the project name outlasts the chips" do
     row.should contain("OFF · 127.0.0.1:8070")
   end
 end
+
+describe "Project identity on split terminals" do
+  it "yields passive chips before obscuring the project and keeps the click map in sync" do
+    [36, 56].each do |width|
+      b = MemoryBackend.new(width, 1)
+      rect = Rect.new(0, 0, width, 1)
+      Chrome.render_top_bar(Screen.new(b), rect, project: "demo", scope: "scope:off(7)",
+        unread: 1, listen: "localhost:18997")
+      b.row(0).should contain("demo")
+      b.row(0).should contain("localhost:18997")
+      hits = (0...width).map do |x|
+        Chrome.top_bar_chip_at(rect, x, 0, project: "demo", scope: "scope:off(7)",
+          unread: 1, listen: "localhost:18997")
+      end
+      hits.includes?(:notify).should eq(b.row(0).includes?("notify:1"))
+    end
+  end
+end
+
+describe "Large filtered tab sets" do
+  it "keeps the active tab visible through resize and noncontiguous filtering" do
+    labels = Array.new(1_000) { |i| "#{i + 1}:문서 #{i}" }
+    hidden = (0...labels.size).select(&.odd?).to_set
+    start = 0
+    [36, 76, 116, 36].each do |width|
+      rect = Rect.new(0, 0, width, 1)
+      screen = Screen.new(MemoryBackend.new(width, 1))
+      [998, 408, 0, 996].each do |active|
+        start = Chrome.render_tab_strip(screen, rect, labels, active, true, start, hidden)
+        targets = Chrome.strip_segments(rect, labels, active, start, hidden)
+        targets.map(&.[0]).should contain(active)
+        targets.all? { |(i, r)| i.even? && r.x >= 0 && r.right <= width }.should be_true
+      end
+    end
+  end
+end

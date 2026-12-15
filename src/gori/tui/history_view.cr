@@ -1114,6 +1114,15 @@ module Gori::Tui
       QL.query_hint(@query)
     end
 
+    private def query_recovery_hint : String
+      return "esc clears the filter" if @querying
+      hint = "#{key_label("history.query", "/")} to edit the filter"
+      if active_view || @hide_static
+        hint += " · #{key_label("history.view", "v")} to change view"
+      end
+      hint
+    end
+
     # The view and the hide-static lens — the standing modes that AND over the bar. Both named
     # when both are on: either can be the one that emptied the list.
     private def standing_lens_note : String?
@@ -3393,7 +3402,7 @@ module Gori::Tui
             # An INVALID query (all terms bad, or a broken regex) reads as "no flows match"
             # unless we say why — @query_note distinguishes it from a genuine empty result, and
             # names the view when a view is also narrowing.
-            {@query_note || "no flows match", @querying ? "esc clears the filter" : "/ to edit the filter"}
+            {@query_note || "no flows match", query_recovery_hint}
           elsif v = active_view
             # A view with a blank bar. Named before the Scope lens for the same reason the bar
             # is: it is the more specific of the two, and "s clears the scope lens" on a
@@ -4514,7 +4523,7 @@ module Gori::Tui
         return
       end
 
-      chips = state ? [{screen.fit(state, {rect.w - 3, 0}.max), Theme.muted}] : ql_bar_chips.map { |(_, text, color)| {text, color} }
+      chips = state ? [{screen.fit(state, {rect.w - 3, 0}.max), Theme.muted}] : ql_bar_chips(rect.w).map { |(_, text, color)| {text, color} }
       lx = Frame.right_text_chain(screen, rect.right - 1, rect.y, rect.x + 2, chips)
 
       left_w = {lx - (rect.x + 1) - 1, 0}.max
@@ -4546,7 +4555,7 @@ module Gori::Tui
     # (count, mark) and drop INDIVIDUALLY on a narrow bar, so a hit-test that rebuilt this
     # geometry by hand would have to repeat both rules and would drift the first time one of
     # them changed here.
-    private def ql_bar_chips : Array({Symbol, String, Color})
+    private def ql_bar_chips(width : Int32) : Array({Symbol, String, Color})
       chips = [] of {Symbol, String, Color}
       if filtering?
         # @rows is capped at PAGE by the search LIMIT; show "N+" at the cap so the count
@@ -4562,10 +4571,12 @@ module Gori::Tui
       # answers. The chip stays CLICKABLE and stays accent-when-on, which is the discoverability
       # the `s scope` chip beside it is carrying for its own toggle.
       unseen = unseen_count
-      chips << if @follow || unseen == 0
-        {:follow, "⌁follow", @follow ? Theme.accent : Theme.muted}
+      chips << if @follow
+        {:follow, "⌁follow", Theme.accent}
+      elsif unseen == 0
+        {:follow, "follow:off", Theme.muted}
       else
-        {:follow, "⌁follow +#{unseen}", Theme.yellow}
+        {:follow, "follow:off +#{unseen}", Theme.yellow}
       end
       # LEFT of `⌁follow` — the chain draws rightmost-first, so it is pushed after it. Always
       # shown, like the scope chip and for the same reason: a mode nothing advertises is a mode
@@ -4577,7 +4588,15 @@ module Gori::Tui
       # is the `v` picker's top row, which the `v:` chip beside this already points at — so a
       # muted `static:shown` would spend a dozen columns of a crowded bar announcing a default.
       chips << {:static, "static:hidden", Theme.accent} if @hide_static
-      chips << {:mark, mark_chip_text.not_nil!, Theme.accent} if mark_chip_text
+      if mark = mark_chip_text
+        chips << {:mark, mark, Theme.accent}
+        # On split terminals give the selection and Follow priority over
+        # redundant inactive indicators. Keep paint and click order identical.
+        if chips.sum { |(_, label, _)| Screen.draw_width(label) + 1 } > width - 2
+          chips.reject! { |(tag, _, _)| (tag == :scope && !scope_on) || (tag == :view && !active_view) }
+          chips.sort_by! { |(tag, _, _)| tag == :mark ? 0 : (tag == :follow ? 1 : 2) }
+        end
+      end
       chips
     end
 
@@ -4592,7 +4611,7 @@ module Gori::Tui
       list_rect, _ = list_split(rect)
       return nil if list_rect.empty?
       Frame.right_text_chain_hit(mx, my, list_rect.y, list_rect.right - 1, list_rect.x + 2,
-        ql_bar_chips.map { |(tag, text, _)| {tag, text} })
+        ql_bar_chips(list_rect.w).map { |(tag, text, _)| {tag, text} })
     end
 
     # True when (mx, my) is on the filter bar row itself — the query readout / `/ filter` hint

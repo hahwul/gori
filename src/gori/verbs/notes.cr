@@ -19,6 +19,10 @@ module Gori
         Verb::Scope::Notes, [Verb::Chord.new("w", ctrl: true)],
         available: in_notes, intent: :close, section: :subtab) { |ctx| ctx.notes_close; nil }
 
+      r.register Verb::Definition.new(
+        "notes.reopen", "Reopen closed note", "Recover text from this window as a new note without links",
+        Verb::Scope::Notes, available: in_notes, menu: :palette, keywords: %w[undo restore recover]) { |ctx| ctx.reopen_note; nil }
+
       # Content-only clone (new note id; entity_links are not copied). Tagged :subtab so
       # it fronts the strip's Space menu; 'd' is free in COMMON ∪ :subtab.
       r.register Verb::Definition.new(
