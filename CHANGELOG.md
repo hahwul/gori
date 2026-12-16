@@ -8,6 +8,10 @@
 - The palette suggests a pane when a command belongs elsewhere. In Notifications, press `e` for warnings and errors or `j` for background jobs.
 - In Notes, Reopen closed note recovers text as a new note without links while the project window stays open. Failed saves appear in Notifications.
 
+- Fixed a Linux startup failure that could stop `gori mcp` and other commands with an undefined symbol error (#2207)
+- `gori mcp` rejects missing values, blank selectors and empty tool lists before they can drop `--read-only` or expose unintended tools with `--pin-project` (#2207)
+- MCP installers recognize quoted TOML server names and leave unreadable or unexpectedly shaped client settings untouched (#2207)
+- MCP accepts a UTF-8 BOM at startup, rejects invalid UTF-8 before running a tool and keeps multiline JSON replies on one line (#2207)
 - MCP **Change scope & sandbox** now defaults to `ask`. An agent changes scope rules, the Sandbox or a host override, or sends with `allow_unscoped`, only after you approve it in gori. Set it to `on` in Settings → AI → MCP permissions to restore the old behaviour
 - MCP: with **Change scope & sandbox** off, an agent can no longer send outside the scope. `allow_unscoped` is refused, host override writes are refused, an imported archive brings no scope rules or Sandbox flag (also in ask), and an out-of-scope OAST `server` is refused or approved per host
 - MCP approval cards show the arguments of a scope, Sandbox or host override change and the end of a long host. A host grant given for Send traffic no longer approves a later waiver, and **Always (this server)** ends when the server binds another project

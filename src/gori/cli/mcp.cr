@@ -76,6 +76,15 @@ module Gori::CLI
       end
       p.on("--json", "With --usage: print the report as JSON") { usage_json = true }
     end
+    # OptionParser consumes even a following --read-only as a required value.
+    # Leave --project=--read-only and subtraction patterns like --tools -get_* intact.
+    args.each_with_index do |flag, i|
+      break if flag == "--"
+      next unless MCP_VALUE_OPTIONS.includes?(flag) && (value = args[i + 1]?)
+      if value.starts_with?("--") || value.in?("-h", "-v", "-V")
+        on_arg_error.call("gori mcp: missing value for #{flag} (use #{flag}=VALUE for a literal flag)")
+      end
+    end
     if error = extra_args_error("mcp", stray_args(parser, args), parser)
       on_arg_error.call(error)
     end
@@ -402,7 +411,11 @@ module Gori::CLI
   private def self.mcp_option_value(flag : String, value : String, previous : String?,
                                     on_error : Proc(String, NoReturn)) : String
     on_error.call("gori mcp: #{flag} may only be specified once") if previous
-    on_error.call("gori mcp: #{flag} needs a non-empty value") if value.empty?
+    on_error.call("gori mcp: #{flag} needs a non-empty value") if value.blank?
+    # Check before --pin-project appends subtractions, which alone select almost everything.
+    if flag == "--tools" && value.split(',').all?(&.blank?)
+      on_error.call("gori mcp: --tools: no tool patterns given")
+    end
     value
   end
 

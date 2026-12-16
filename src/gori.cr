@@ -16,6 +16,16 @@ module Gori
   end
 end
 
+# The Linux loader can reject large Crystal binaries before main, including
+# `gori mcp` (e.g. an undefined environ with a Crystal method as its version).
+# The CLI now needs the same workaround as the spec runner in ci.yml. Neither
+# exports symbols for plugins. Put the flag after Crystal's -rdynamic via LibC.
+{% if flag?(:linux) && !flag?(:static) %}
+  @[Link(ldflags: "-Wl,--no-export-dynamic")]
+  lib LibC
+  end
+{% end %}
+
 require "./gori/win32_signal"
 require "./gori/json_nesting"
 require "./gori/local_time"

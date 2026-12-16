@@ -698,6 +698,37 @@ describe Gori::MCP::Install do
   end
 
   describe ".install_toml" do
+    it "does not replace an unexpected array of gori tables" do
+      original = "[[mcp_servers.gori]]\ncommand = \"keep\"\n"
+      with_toml(original) do |path|
+        expect_raises(Exception, "must be a table") do
+          Gori::MCP::Install.install_toml(path, "/new", ["mcp"])
+        end
+        File.read(path).should eq(original)
+      end
+    end
+
+    it "replaces quoted and spaced table paths and leaves literal dotted keys alone" do
+      existing = <<-TOML
+        [ "mcp_servers" . 'gori' ] # installed by another client
+        command = "old"
+        tool_timeout_sec = 120
+        [mcp_servers."gori".env]
+        OLD = "old"
+        [mcp_servers."gori.env"]
+        command = "keep"
+        TOML
+      with_toml(existing) do |path|
+        2.times { Gori::MCP::Install.install_toml(path, "/new", ["mcp"]) }
+        updated = File.read(path)
+        updated.should_not contain("old")
+        updated.should contain("tool_timeout_sec = 120")
+        doc = Gori::MCP::Install::TomlDoc.parse(updated)
+        doc.dig("mcp_servers", "gori").not_nil!.string?("command").should eq("/new")
+        doc.dig("mcp_servers", "gori.env").not_nil!.string?("command").should eq("keep")
+      end
+    end
+
     it "raises the client's tool timeout past 60 s, and keeps one already set on a re-install" do
       with_toml(nil) do |path|
         Gori::MCP::Install.install_toml(path, "/opt/gori", ["mcp"])
@@ -989,6 +1020,21 @@ describe Gori::MCP::Install do
           old_home ? (ENV[INSTALL_HOME_ENV] = old_home) : ENV.delete(INSTALL_HOME_ENV)
           old_xdg ? (ENV["XDG_CONFIG_HOME"] = old_xdg) : ENV.delete("XDG_CONFIG_HOME")
           old_appdata ? (ENV["APPDATA"] = old_appdata) : ENV.delete("APPDATA")
+        end
+      end
+    end
+
+    it "leaves an unexpected mcpServers value and malformed UTF-8 untouched" do
+      [%({"mcpServers":[{"name":"other"}]}), %({"name":"bad\xff"})].each do |raw|
+        File.tempfile("client", ".json") do |file|
+          file.close
+          File.write(file.path, raw)
+          expect_raises(Exception, "Refusing to overwrite") do
+            Gori::MCP::Install.install_json(file.path, "/bin/gori", ["mcp"])
+          end
+          File.read(file.path).should eq(raw)
+        ensure
+          file.delete
         end
       end
     end
