@@ -29,6 +29,7 @@ require "./active/insecure_http_methods"
 require "./active/jwt_signature_not_verified"
 require "./active/nosql_operator_injection"
 require "./active/exposed_files"
+require "./active/ops_endpoints"
 require "./active/api_docs_active"
 require "./active/websocket_origin_active"
 require "./active/verbose_error"
@@ -64,7 +65,7 @@ module Gori
                SsrfOast.new, CmdInjectionOast.new, XxeOast.new, RfiOast.new,
                RateLimitBypass.new, ForbiddenMethodBypass.new,
                InsecureHttpMethods.new, JwtSignatureNotVerified.new,
-               NosqlOperatorInjection.new, ExposedFiles.new,
+               NosqlOperatorInjection.new, ExposedFiles.new, OpsEndpoints.new,
                Log4ShellOast.new, ApiDocsActive.new,
                WebSocketOriginActive.new, VerboseError.new,
                OAuthRedirectUri.new] of Rule

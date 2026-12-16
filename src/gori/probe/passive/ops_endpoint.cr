@@ -1,0 +1,306 @@
+require "./rule"
+require "../../json_spans"
+
+module Gori
+  module Probe
+    module Passive
+      # A response body that IS the output of an operations or diagnostics endpoint (category
+      # "infoleak"): a Prometheus scrape, Go's pprof index or expvar, nginx `stub_status`,
+      # PHP-FPM status, Apache `server-status`, a Spring Boot Actuator index, a JVM heap dump.
+      # Each one is recognised by the machine format its software emits, never by the path: a
+      # `/metrics` that answers HTML is not one, and a pprof index mounted elsewhere still is.
+      #
+      # Fires on a 2xx response whose body opens with the kind's own shape, under the type that
+      # software sends:
+      #   * Prometheus: `text/plain` with a `version=` parameter, or `application/openmetrics-text`,
+      #     opening on `# HELP`/`# TYPE`, where the first sample after a `# TYPE name <type>` line
+      #     is that metric (or its `_bucket`/`_sum`/`_count`/… series) with a numeric value;
+      #   * Go pprof index: the `<html><head><title>/debug/pprof/</title>` opening that
+      #     `net/http/pprof` writes byte for byte, plus its "full goroutine stack dump" link;
+      #   * Go expvar: a JSON object opened `{\n"` (the handler's own layout) whose top level holds
+      #     a `cmdline` array and a `memstats` object;
+      #   * nginx `stub_status`: its exact four lines and nothing else;
+      #   * PHP-FPM status: its first five plain-text lines, or its `?json` form, in the order
+      #     php-fpm writes them;
+      #   * Apache `server-status`: both its `<title>Apache Status</title>` and its
+      #     `<h1>Apache Server Status for` heading in the first KiB of an HTML page;
+      #   * Spring Boot Actuator index: a JSON object whose only member is `_links`, listing at
+      #     least two known endpoint ids at `self.href + "/" + id`, one of them beyond the
+      #     `health` and `info` a default install exposes;
+      #   * JVM heap dump: the HPROF magic at byte 0 (`JAVA PROFILE 1.0.x`, NUL, an identifier
+      #     size of 4 or 8).
+      #
+      # Refuses: an HTML page quoting any of these (it fails the type or the opening bytes), a
+      # HAL API whose `_links` are not actuator ids, a cut-short JSON document, a non-2xx page that
+      # echoes the path, a raw file a code host serves (`Content-Disposition: attachment` or a
+      # `sandbox` CSP), a Prometheus-looking file under plain `text/plain` (a raw view carries no
+      # `version=`), and a default actuator index listing only `health`/`info`.
+      #
+      # "Complete" is per kind. The JSON kinds need the whole document, so a capture cut by the
+      # body cap is refused. Prometheus and the HTML and text kinds are confirmed from their
+      # opening lines, which a cap cannot cut. A heap dump is always larger than the cap, so its
+      # magic alone decides, and only it ignores the download headers: a heap dump is the finding
+      # however it is served.
+      #
+      # Known misses: an exporter that sends plain `text/plain` with no `version=`, a Prometheus
+      # page that opens on a sample instead of `# HELP`/`# TYPE`, expvar output larger than the
+      # body cap, a gzip-wrapped heap dump without `Content-Encoding`, PHP-FPM's `?html`/`?xml`
+      # forms, Go's goroutine text dumps, the pprof profiles themselves, and an actuator index
+      # exposing a single endpoint (a links-only HAL root looks the same). Apache `server-status`
+      # is also asked for by the active `exposed_files_active`, which reports it here.
+      # Known FP: a code host that serves a raw nginx or PHP-FPM fixture as `text/plain` with no
+      # download header or sandbox CSP.
+      #
+      # P6: this reads every texty 2xx body. Dispatch is on the first byte after an optional BOM
+      # and whitespace, so a body that is none of these costs one comparison, and an HTML page
+      # (the `<` branch) a scan of its first KiB.
+      class OpsEndpoint < Rule
+        record Kind, label : String, severity : Store::Severity
+
+        # Severity follows what the endpoint hands over. A heap dump holds the process's memory,
+        # live credentials and session tokens included. pprof and expvar print the command line
+        # (flags often carry secrets) and pprof serves full goroutine stacks and on-demand CPU
+        # profiles that load the process. server-status lists client addresses and request lines.
+        # An actuator index past `health`/`info` maps endpoints that are reachable. Metrics and
+        # FPM status describe the deployment; stub_status is five counters.
+        PROMETHEUS = Kind.new("Prometheus metrics", Store::Severity::Low)
+        PPROF      = Kind.new("Go pprof index", Store::Severity::Medium)
+        EXPVAR     = Kind.new("Go expvar", Store::Severity::Medium)
+        NGINX      = Kind.new("nginx stub_status", Store::Severity::Info)
+        PHP_FPM    = Kind.new("PHP-FPM status", Store::Severity::Low)
+        APACHE     = Kind.new("Apache server-status", Store::Severity::Medium)
+        ACTUATOR   = Kind.new("Spring Boot Actuator index", Store::Severity::Medium)
+        HEAP_DUMP  = Kind.new("JVM heap dump", Store::Severity::High)
+
+        TITLE = "Operations or diagnostics endpoint exposed"
+
+        def info : RuleInfo
+          RuleInfo.new("ops_endpoint_exposed", "Operations endpoint exposed",
+            "Detects operations and diagnostics output served to clients by its machine format: " \
+            "Prometheus metrics, Go pprof and expvar, nginx stub_status, PHP-FPM status, Apache " \
+            "server-status, a Spring Boot Actuator index, and JVM heap dumps.",
+            Category::INFOLEAK)
+        end
+
+        def check(ctx : Context, acc : Array(Detection)) : Nil
+          return unless (resp = ctx.response) && (200..299).includes?(resp.status)
+          return unless text = ctx.body_text
+          return unless kind = OpsEndpoint.kind(text, ctx.ct_low)
+          return if kind != HEAP_DUMP && OpsEndpoint.user_file?(resp.headers)
+          acc << Detection.new("ops_endpoint_exposed", Category::INFOLEAK, ctx.host, ctx.url,
+            TITLE, kind.severity, kind.label, ctx.fid)
+        end
+
+        # Which endpoint `text` is the output of, judged by its format and `ct_low` (the
+        # Content-Type, downcased). Shared with the active `exposed_files_active` and `ops_endpoints_active`.
+        def self.kind(text : String, ct_low : String?) : Kind?
+          kind = format_of(text)
+          kind if kind && sent_as?(kind, ct_low)
+        end
+
+        # The endpoint whose format the body has, by its first byte.
+        private def self.format_of(text : String) : Kind?
+          b = text.to_slice
+          i = lead(b)
+          case b[i]?
+          when '#'.ord then PROMETHEUS if prometheus?(b, i)
+          when '{'.ord then json_kind(text, b, i)
+          when 'A'.ord then NGINX if OpsEndpoint.nginx_status.matches?(text)
+          when 'p'.ord then PHP_FPM if OpsEndpoint.fpm_text.matches?(text)
+          when 'J'.ord then HEAP_DUMP if i == 0 && hprof?(b)
+          when '<'.ord then html_kind(text, b, i)
+          end
+        end
+
+        # The Content-Type that endpoint's software sends.
+        private def self.sent_as?(kind : Kind, ct_low : String?) : Bool
+          json = ct_low.try(&.includes?("json")) || false
+          case kind
+          when PROMETHEUS       then prometheus_type?(ct_low)
+          when EXPVAR, ACTUATOR then json
+          when PHP_FPM          then json || plain?(ct_low)
+          when NGINX            then plain?(ct_low)
+          when PPROF, APACHE    then ct_low.try(&.starts_with?("text/html")) || false
+          else                       true
+          end
+        end
+
+        # A response that declares itself a downloaded or sandboxed user file: what a code host's
+        # raw view or a file share sends, and what no status endpoint sends.
+        def self.user_file?(headers : Proxy::Codec::HeaderList) : Bool
+          return true if headers.get_all("Content-Disposition").any?(&.lstrip.downcase.starts_with?("attachment"))
+          headers.get_all("Content-Security-Policy").any? do |v|
+            v.split(';').any? { |d| d.strip.downcase.split(' ', 2)[0] == "sandbox" }
+          end
+        end
+
+        # Anchored at the first byte and bounded, so a body that is not one fails at once.
+        class_getter nginx_status : Regex { Utf8.tolerant(/\AActive connections: \d{1,20} ?\nserver accepts handled requests\n ?\d{1,20} \d{1,20} \d{1,20} ?\nReading: \d{1,20} Writing: \d{1,20} Waiting: \d{1,20} ?\n?\z/) }
+        class_getter fpm_text : Regex { Utf8.tolerant(/\Apool:[ \t]+\S[^\n]{0,255}\nprocess manager:[ \t]+(?:static|dynamic|ondemand)\nstart time:[ \t]+\S[^\n]{0,63}\nstart since:[ \t]+\d{1,20}\naccepted conn:[ \t]+\d{1,20}\n/) }
+        class_getter fpm_json : Regex { Utf8.tolerant(/\A\{"pool":"[^"\\]{1,256}","process manager":"(?:static|dynamic|ondemand)","start time":\d{1,20},"start since":\d{1,20},"accepted conn":\d{1,20},/) }
+
+        PPROF_HEAD  = "<html>\n<head>\n<title>/debug/pprof/</title>".to_slice
+        PPROF_DUMP  = %(<a href="goroutine?debug=2">full goroutine stack dump</a>)
+        APACHE_HEAD = {"<title>Apache Status</title>".to_slice, "<h1>Apache Server Status for ".to_slice}
+        HTML_WINDOW = 1024
+
+        PROMETHEUS_TYPES = {"counter", "gauge", "histogram", "summary", "untyped",
+                            "unknown", "info", "stateset", "gaugehistogram"}
+        SERIES_SUFFIXES = {"_bucket", "_sum", "_count", "_total", "_created", "_info", "_gcount", "_gsum"}
+
+        # Every endpoint id Spring Boot ships.
+        ACTUATOR_IDS = Set{"auditevents", "beans", "caches", "conditions", "configprops", "env",
+                           "flyway", "health", "heapdump", "httpexchanges", "httptrace", "info",
+                           "integrationgraph", "jolokia", "liquibase", "logfile", "loggers",
+                           "mappings", "metrics", "prometheus", "quartz", "sbom",
+                           "scheduledtasks", "sessions", "shutdown", "startup", "threaddump"}
+
+        HPROF_MAGIC = "JAVA PROFILE 1.0.".to_slice
+
+        # Where the content starts: past a UTF-8 BOM and ASCII whitespace.
+        def self.lead(b : Bytes) : Int32
+          i = b.size >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF ? 3 : 0
+          while i < b.size && b[i].unsafe_chr.ascii_whitespace?
+            i += 1
+          end
+          i
+        end
+
+        private def self.plain?(ct_low : String?) : Bool
+          ct_low.nil? || ct_low.starts_with?("text/plain")
+        end
+
+        # A Prometheus client names its format version in the type; a raw `.txt` does not.
+        private def self.prometheus_type?(ct_low : String?) : Bool
+          return false unless ct_low
+          ct_low.starts_with?("application/openmetrics-text") ||
+            (ct_low.starts_with?("text/plain") && ct_low.includes?("version="))
+        end
+
+        # The first line is `# HELP` or `# TYPE`, and the first sample is the metric the last
+        # `# TYPE` line declared. Reads at most 64 lines.
+        private def self.prometheus?(b : Bytes, i : Int32) : Bool
+          return false unless starts_at?(b, i, "# HELP ".to_slice) || starts_at?(b, i, "# TYPE ".to_slice)
+          declared = nil
+          64.times do
+            break if i >= b.size
+            nl = b.index('\n'.ord.to_u8, i) || b.size
+            line = b[i, nl - i]
+            i = nl + 1
+            line = line[0, line.size - 1] if line.size > 0 && line[-1] == '\r'.ord
+            next if line.empty?
+            if line[0] == '#'.ord
+              declared = type_name(line) || declared
+              next
+            end
+            return !declared.nil? && sample_of?(line, declared)
+          end
+          false
+        end
+
+        # `name` from `# TYPE name <type>`, or nil.
+        private def self.type_name(line : Bytes) : Bytes?
+          return unless starts_at?(line, 0, "# TYPE ".to_slice)
+          rest = line[7..]
+          sp = rest.index(' '.ord.to_u8) || return
+          name = rest[0, sp]
+          return unless metric_name?(name) && PROMETHEUS_TYPES.includes?(String.new(rest[sp + 1..]))
+          name
+        end
+
+        private def self.metric_name?(name : Bytes) : Bool
+          return false if name.empty? || name[0].unsafe_chr.ascii_number?
+          name.all? { |c| ch = c.unsafe_chr; ch.ascii_alphanumeric? || ch == '_' || ch == ':' }
+        end
+
+        # `name[suffix][{labels}] value[ timestamp]` with a numeric value.
+        private def self.sample_of?(line : Bytes, name : Bytes) : Bool
+          return false unless starts_at?(line, 0, name)
+          i = name.size
+          if i < line.size && line[i] == '_'.ord
+            suffix = SERIES_SUFFIXES.find { |s| starts_at?(line, i, s.to_slice) } || return false
+            i += suffix.bytesize
+          end
+          i = skip_labels(line, i) if i < line.size && line[i] == '{'.ord
+          return false unless i < line.size && line[i] == ' '.ord
+          value = line[i + 1..]
+          value = value[0, value.index(' '.ord.to_u8) || value.size]
+          !value.empty? && !String.new(value).to_f?.nil?
+        end
+
+        # Past the `}` closing a label set opened at `i`, honouring quoted values; the line's end
+        # when it never closes.
+        private def self.skip_labels(line : Bytes, i : Int32) : Int32
+          quoted = false
+          i += 1
+          while i < line.size
+            c = line[i]
+            if quoted
+              i += 1 if c == '\\'.ord
+              quoted = false if c == '"'.ord
+            elsif c == '"'.ord
+              quoted = true
+            elsif c == '}'.ord
+              return i + 1
+            end
+            i += 1
+          end
+          line.size
+        end
+
+        private def self.json_kind(text : String, b : Bytes, i : Int32) : Kind?
+          return PHP_FPM if i == 0 && OpsEndpoint.fpm_json.matches?(text)
+          return (expvar?(b) ? EXPVAR : nil) if i == 0 && starts_at?(b, 0, "{\n\"".to_slice)
+          ACTUATOR if actuator?(text, b, i)
+        end
+
+        private def self.expvar?(b : Bytes) : Bool
+          return false unless members = JsonSpans.shallow_members(b, 1024)
+          members.any? { |(k, s, _)| k == "cmdline".to_slice && b[s] == '['.ord } &&
+            members.any? { |(k, s, _)| k == "memstats".to_slice && b[s] == '{'.ord }
+        end
+
+        private def self.actuator?(text : String, b : Bytes, i : Int32) : Bool
+          j = i + 1
+          while j < b.size && b[j].unsafe_chr.ascii_whitespace?
+            j += 1
+          end
+          return false unless starts_at?(b, j, %("_links").to_slice)
+          root = JSON.parse(text).as_h? || return false
+          return false unless root.size == 1 && (links = root["_links"]?.try(&.as_h?))
+          base = href(links["self"]?) || return false
+          ids = links.keys.select { |id| ACTUATOR_IDS.includes?(id) && href(links[id]) == "#{base}/#{id}" }
+          ids.size >= 2 && ids.any? { |id| id != "health" && id != "info" }
+        rescue JSON::ParseException
+          false
+        end
+
+        private def self.href(link : JSON::Any?) : String?
+          link.try(&.as_h?).try(&.["href"]?).try(&.as_s?)
+        end
+
+        private def self.html_kind(text : String, b : Bytes, i : Int32) : Kind?
+          return PPROF if starts_at?(b, i, PPROF_HEAD) && text.includes?(PPROF_DUMP)
+          window = b[0, {b.size, HTML_WINDOW}.min]
+          APACHE if APACHE_HEAD.all? { |needle| find?(window, needle) }
+        end
+
+        private def self.hprof?(b : Bytes) : Bool
+          n = HPROF_MAGIC.size
+          return false unless b.size >= n + 6 && starts_at?(b, 0, HPROF_MAGIC)
+          b[n].unsafe_chr.ascii_number? && b[n + 1] == 0 && b[n + 2] == 0 && b[n + 3] == 0 &&
+            b[n + 4] == 0 && (b[n + 5] == 4 || b[n + 5] == 8)
+        end
+
+        private def self.starts_at?(b : Bytes, i : Int32, needle : Bytes) : Bool
+          i + needle.size <= b.size && b[i, needle.size] == needle
+        end
+
+        private def self.find?(window : Bytes, needle : Bytes) : Bool
+          first = needle[0]
+          (0..window.size - needle.size).any? { |j| window[j] == first && window[j, needle.size] == needle }
+        end
+      end
+    end
+  end
+end
