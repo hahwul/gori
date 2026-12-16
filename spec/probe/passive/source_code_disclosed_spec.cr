@@ -60,6 +60,7 @@ private ROWS = [
   {"a JSP comment that never closes", "text/plain", "<%-- license\n<%@ page %>", 200, "", nil},
   {"a script template string", "text/html", html("<script type=\"text/template\"><?php echo 1 ?></script>"), 200, "", nil},
   {"an HTML comment", "text/html", html("<!-- <?php echo 1 ?> -->"), 200, "", nil},
+  {"an HTML comment holding a '>' before the tag", "text/html", html("<!-- a > b <?php echo 1 ?> -->"), 200, "", nil},
   {"a textarea", "text/html", html("<textarea><?php echo 1 ?></textarea>"), 200, "", nil},
   {"a title", "text/html", "<html><head><title>Learn <?php in a day</title></head><body></body></html>", 200, "", nil},
   {"a style element", "text/html", html("<style>/* <?php echo 1 ?> */</style>"), 200, "", nil},
