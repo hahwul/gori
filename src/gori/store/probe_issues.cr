@@ -138,6 +138,7 @@ module Gori
       "vulnerable_js_library", "ntlm_info_leak", "https_downgrade_redirect", "sql_in_param",
       "cookie_no_secure", "cookie_no_httponly", "cookie_no_samesite",
       "cookie_samesite_none_insecure", "cookie_prefix_violation", "cookie_broad_domain",
+      "oauth_redirect_unchecked",
     }
 
     def self.accumulate_evidence?(code : String) : Bool

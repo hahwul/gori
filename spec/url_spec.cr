@@ -188,6 +188,45 @@ describe Gori::Url do
     end
   end
 
+  describe ".redirect_target" do
+    # {Location, page scheme, where a browser goes or nil}.
+    rows = [
+      {"https://probe.example/cb?code=1", "https", {"https", "probe.example"}},
+      {"//probe.example/cb", "https", {"https", "probe.example"}},
+      {"\\\\probe.example/cb", "https", {"https", "probe.example"}},
+      {"/\\probe.example", "https", {"https", "probe.example"}},
+      {"\\/probe.example", "https", {"https", "probe.example"}},
+      {"https:\\\\probe.example", "https", {"https", "probe.example"}},
+      {"https:/\\probe.example", "https", {"https", "probe.example"}},
+      {"HTTPS://Probe.Example./x", "https", {"https", "probe.example"}},
+      {"  \t https://probe.example", "https", {"https", "probe.example"}},
+      {"ht\ntps://pro\tbe.example", "https", {"https", "probe.example"}},
+      {"https://acme.test@probe.example/", "https", {"https", "probe.example"}},
+      {"https://probe.example@acme.test/", "https", {"https", "acme.test"}},
+      {"https://probe%2Eexample/", "https", {"https", "probe.example"}},
+      {"https://[::1]:8443/", "https", {"https", "::1"}},
+      {"https://probe.example:8443\\x", "https", {"https", "probe.example"}},
+      # Another special scheme skips every slash after the colon.
+      {"http:probe.example", "https", {"http", "probe.example"}},
+      {"http:/probe.example", "https", {"http", "probe.example"}},
+      {"http:\\\\\\probe.example", "https", {"http", "probe.example"}},
+      # The page's own scheme with one slash is a path on the page's host.
+      {"https:/probe.example", "https", nil},
+      {"https:probe.example", "https", nil},
+      {"/login?next=https://probe.example", "https", nil},
+      {"login", "https", nil},
+      {"javascript:alert(1)//probe.example", "https", nil},
+      {"com.acme.app://probe.example", "https", nil},
+      {"https://", "https", nil},
+      {"", "https", nil},
+    ]
+    rows.each do |loc, base, want|
+      it "reads #{loc.inspect} from an #{base} page as #{want.inspect}" do
+        Gori::Url.redirect_target(loc, base).should eq(want)
+      end
+    end
+  end
+
   describe ".location" do
     it "returns an absolute-form target verbatim rather than gluing the host onto it" do
       Gori::Url.location("127.0.0.1", "http://127.0.0.1:19594/upper")

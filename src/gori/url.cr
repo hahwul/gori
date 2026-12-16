@@ -1,3 +1,4 @@
+require "uri"
 require "./ascii_bytes"
 
 module Gori
@@ -215,6 +216,53 @@ module Gori
     # Is every byte of `bytes` an ASCII digit (and there is at least one)?
     def self.digits?(bytes : Bytes) : Bool
       !bytes.empty? && bytes.all? { |b| '0'.ord <= b <= '9'.ord }
+    end
+
+    # The schemes the URL standard calls special, `file` aside: their `\` reads as `/`, and an
+    # authority follows however many slashes come after the scheme.
+    SPECIAL_SCHEMES = {"http", "https", "ws", "wss", "ftp"}
+
+    # Where a browser goes for a redirect `Location` read against a page of (lowercase) `base_scheme`, as
+    # {scheme, host}: the host lowercased, percent-decoded, without brackets or a trailing dot.
+    # nil when the redirect stays on the page's host (a path) or names a non-special scheme.
+    # The URL standard's reading, not RFC 3986's:
+    #   * leading and trailing C0 controls and spaces are dropped, and tab, CR and LF anywhere;
+    #   * `\` is `/`, so `\\host`, `/\host` and `https:\\host` all name `host`;
+    #   * with the page's own scheme (`https:` from an https page) two slashes must follow, as for
+    #     a scheme-relative URL, so `https:/host` is the path `/host` on the page's host;
+    #   * with another special scheme every slash after the colon is skipped, so `http:host`,
+    #     `http:/host` and `http:\\\host` all name `host`;
+    #   * the authority ends at `/`, `\`, `?` or `#`, and its host follows the last `@`.
+    def self.redirect_target(location : String, base_scheme : String) : {String, String}?
+      s = location.scrub.strip { |c| c.ord <= 0x20 }
+      s = s.delete("\t\n\r") if s.to_slice.any? { |b| b == 9 || b == 10 || b == 13 } # no copy in the common case
+      scheme = base_scheme
+      rest = s
+      if (colon = s.index(':')) && scheme_name?(s[0, colon])
+        named = s[0, colon].downcase
+        return nil unless SPECIAL_SCHEMES.includes?(named)
+        rest = s[(colon + 1)..]
+        return redirect_host(named, rest.lstrip("/\\")) unless named == scheme
+      end
+      return nil unless rest.size >= 2 && rest[0].in?('/', '\\') && rest[1].in?('/', '\\')
+      redirect_host(scheme, rest.lstrip("/\\"))
+    end
+
+    private def self.redirect_host(scheme : String, after : String) : {String, String}?
+      authority = (cut = after.each_char.index(&.in?('/', '\\', '?', '#'))) ? after[0, cut] : after
+      authority = authority[((authority.rindex('@') || -1) + 1)..]
+      host = if authority.starts_with?('[')
+               authority[1, (authority.index(']') || authority.size) - 1]
+             else
+               authority.partition(':')[0]
+             end
+      host = URI.decode(host).downcase.rchop('.')
+      host.empty? ? nil : {scheme, host}
+    end
+
+    # RFC 3986 §3.1: a letter, then letters, digits, `+`, `-` and `.`.
+    private def self.scheme_name?(s : String) : Bool
+      !s.empty? && s[0].ascii_letter? && s.each_char.all? { |c| c.ascii_alphanumeric? || c.in?('+', '-', '.') }
     end
   end
 end
