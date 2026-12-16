@@ -63,7 +63,8 @@ module Gori
         REDIRECTS  = {301, 302, 303, 307, 308}
         DELIVERED  = {"code", "access_token", "id_token"}
 
-        record Target, method : String, path : String, query : String, in_body : Bool, client_id : String,
+        # `body` is the form body when it, not the query, carries the parameters.
+        record Target, method : String, path : String, query : String, body : String?, client_id : String,
           redirect_uri : String
 
         def info : RuleInfo
@@ -85,7 +86,7 @@ module Gori
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           t = target(detail, opts) || return nil
           legs = probe_uris(t.redirect_uri)
-          location = t.in_body ? "body" : "query"
+          location = t.body ? "body" : "query"
           requests = legs.map { |leg| request_with(detail, t, leg[1]) }
           Plan.new(requests[0], legs.map { |leg| Param.new(location, "redirect_uri", leg[0]) }, key_string(detail, t),
             requests[1..])
@@ -173,9 +174,8 @@ module Gori
 
         # The captured request with every `redirect_uri` pair's value replaced, form-encoded.
         private def request_with(detail : Store::FlowDetail, t : Target, uri : String) : Bytes
-          if t.in_body
-            body = replaced(String.new(detail.request_body.not_nil!), uri)
-            rebuild_query(detail.request_head, body.to_slice, t.path, t.query)
+          if body = t.body
+            rebuild_query(detail.request_head, replaced(body, uri).to_slice, t.path, t.query)
           else
             rebuild_query(detail.request_head, detail.request_body, t.path, replaced(t.query, uri))
           end
@@ -195,25 +195,36 @@ module Gori
         # The authorization request this rule can probe, else nil; see the class comment.
         private def target(detail : Store::FlowDetail, opts : Options) : Target?
           return nil unless REDIRECTS.includes?(detail.row.status)
-          head = detail.request_head
-          return nil if Proxy::Codec::Http1.obfuscated_header?(head)
-          req = Proxy::Codec::Http1.parse_request_head(head)
-          return nil if req.malformed?
-          method = req.method.upcase
-          return nil unless method == "GET" || (method == "POST" && opts.allow_unsafe)
+          req = request(detail, opts) || return nil
           path, _, query = Active.origin_form(req.target).partition('?')
-          params = parse(query)
-          in_body = !(params.has_key?("response_type") && params.has_key?("client_id"))
-          if in_body
-            return nil unless method == "POST" && form?(req) && InsertionPoints.body_rebuildable?(detail)
-            params = parse(String.new(detail.request_body.not_nil!))
-          end
+          body = form_body(detail, req, query)
+          client_id, uri = authorization(parse(body || query)) || return nil
+          Target.new(req.method.upcase, path, query, body, client_id, uri)
+        end
+
+        # A well-formed GET, or a POST when unsafe methods are allowed.
+        private def request(detail : Store::FlowDetail, opts : Options) : Proxy::Codec::RawRequest?
+          return nil if Proxy::Codec::Http1.obfuscated_header?(detail.request_head)
+          req = Proxy::Codec::Http1.parse_request_head(detail.request_head)
+          method = req.method.upcase
+          req if !req.malformed? && (method == "GET" || (method == "POST" && opts.allow_unsafe))
+        end
+
+        # The form body, when it and not the query carries the request and can be rebuilt.
+        private def form_body(detail : Store::FlowDetail, req : Proxy::Codec::RawRequest, query : String) : String?
+          in_query = parse(query)
+          return nil if in_query.has_key?("response_type") && in_query.has_key?("client_id")
+          return nil unless req.method.upcase == "POST" && form?(req) && InsertionPoints.body_rebuildable?(detail)
+          detail.request_body.try { |b| String.new(b) }
+        end
+
+        # {client_id, redirect_uri} of an authorization request whose redirect this can judge.
+        private def authorization(params : URI::Params) : {String, String}?
           return nil if value(params, "request_uri") || value(params, "request") || value(params, "response_type").nil?
           return nil unless value(params, "response_mode").in?(nil, "query", "fragment")
           client_id = value(params, "client_id") || return nil
           uris = params.fetch_all("redirect_uri")
-          return nil unless uris.size == 1 && !uris[0].empty?
-          Target.new(method, path, query, in_body, client_id, uris[0])
+          {client_id, uris[0]} if uris.size == 1 && !uris[0].empty?
         end
 
         private def form?(req : Proxy::Codec::RawRequest) : Bool
