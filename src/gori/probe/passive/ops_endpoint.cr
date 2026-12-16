@@ -152,8 +152,9 @@ module Gori
         class_getter fpm_text : Regex { Utf8.tolerant(/\Apool:[ \t]+\S[^\n]{0,255}\nprocess manager:[ \t]+(?:static|dynamic|ondemand)\nstart time:[ \t]+\S[^\n]{0,63}\nstart since:[ \t]+\d{1,20}\naccepted conn:[ \t]+\d{1,20}\n/) }
         class_getter fpm_json : Regex { Utf8.tolerant(/\A\{"pool":"[^"\\]{1,256}","process manager":"(?:static|dynamic|ondemand)","start time":\d{1,20},"start since":\d{1,20},"accepted conn":\d{1,20},/) }
 
-        # mod_status `?auto`: the worker pair and the scoreboard, each on its own line.
-        class_getter auto_workers : Regex { Utf8.tolerant(/(?:\A|\n)BusyWorkers: \d{1,10}\nIdleWorkers: \d{1,10}\n/) }
+        # mod_status `?auto`: the worker pair and the scoreboard, each on its own line. Newer
+        # 2.4 releases print a graceful-worker count between the pair.
+        class_getter auto_workers : Regex { Utf8.tolerant(/(?:\A|\n)BusyWorkers: \d{1,10}\n(?:GracefulWorkers: \d{1,10}\n)?IdleWorkers: \d{1,10}\n/) }
         class_getter auto_scoreboard : Regex { Utf8.tolerant(/\nScoreboard: [_SRWKDCLGI.]{1,65535}(?:\n|\z)/) }
         AUTO_OPENINGS = {"Total Accesses: ".to_slice, "BusyWorkers: ".to_slice}
         AUTO_VERSION  = "ServerVersion: Apache/".to_slice

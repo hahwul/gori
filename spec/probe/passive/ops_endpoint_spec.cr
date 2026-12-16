@@ -120,6 +120,8 @@ private ROWS = [
   {"Actuator index under plain json, a custom base path", "application/json", ACTUATOR.gsub("/actuator", "/manage"), 200, "", "Spring Boot Actuator index"},
   {"JVM heap dump", "application/octet-stream", hprof, 200, "", "JVM heap dump"},
   {"Apache server-status?auto from httpd 2.4", "text/plain; charset=ISO-8859-1", APACHE_AUTO_24, 200, "", "Apache server-status"},
+  {"Apache server-status?auto with a graceful-worker line between the pair", "text/plain; charset=ISO-8859-1", APACHE_AUTO_24.sub("\nIdleWorkers:", "\nGracefulWorkers: 0\nIdleWorkers:"), 200, "", "Apache server-status"},
+  {"server-status?auto with another line between the worker pair", "text/plain", APACHE_AUTO_24.sub("\nIdleWorkers:", "\nOtherWorkers: 0\nIdleWorkers:"), 200, "", nil},
   {"Apache server-status?auto from httpd 2.2", "text/plain; charset=ISO-8859-1", APACHE_AUTO_22, 200, "", "Apache server-status"},
   {"Tengine's stub_status with its request_time column", "text/plain", TENGINE, 200, "", "nginx stub_status"},
   {"an actuator index exposing Spring Cloud's gateway and refresh", ACTUATOR_CT, actuator_index(["health", "gateway", "refresh"]), 200, "", "Spring Boot Actuator index"},
