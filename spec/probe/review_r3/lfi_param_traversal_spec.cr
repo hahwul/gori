@@ -39,8 +39,10 @@ private def r3_lfi(detail : Gori::Store::FlowDetail, origin : ProbeSimOrigin) : 
 end
 
 # The textbook vulnerable app: `include 'header.php'; include 'pages/'.$_GET['page']; include
-# 'footer.php';`. The path is resolved with `..` folded and nothing confines it. A failed
-# include is a warning, not a fatal: with display_errors off the page is header + footer, 200.
+# 'footer.php';`. The path is resolved with `..` folded as text (PHP's stream layer does this
+# as far as I remember it; Node `path.join` and Go `filepath.Join` certainly do) and nothing
+# confines it. A failed include is a warning, not a fatal: with display_errors off the page is
+# header + footer, 200.
 # `layout` receives the raw request target, for layouts that print their own URL.
 private def r3_include_app(pages : Hash(String, String), &layout : String -> String) : ProbeSimOrigin
   ProbeSimOrigin.new(->(req : String) {
@@ -147,6 +149,38 @@ describe "review r3: lfi_param_traversal (Fuzz::Shape comparator)" do
       r3_lfi(detail, origin).should be_empty
       # the jail holds: nothing above the directory is served through this handler
       origin.wire.size.should eq(3)
+    end
+  end
+
+  # FN, present before this change. The handler below is the plain vulnerable one: it opens
+  # BASE + value and nothing confines it (the first assertion walks out of BASE and back). It
+  # runs on the real filesystem, and there `x/../docs/readme.txt` is ENOENT, because the kernel
+  # looks `x` up before it applies `..`. Only a runtime that folds `..` as text before opening
+  # (Node `path.join`, Go `filepath.Join`, Java `normalize()`, PHP's stream layer as far as I
+  # remember it) answers the fold; Python `open`, Ruby `File.read`, Java `new File` and C do
+  # not, on Linux or macOS. For a value that names a directory the fold can go through that
+  # directory instead (second assertion), at no extra request.
+  it "FAILS (FN): fires on a handler that opens BASE + value straight from the filesystem" do
+    with_store do |store|
+      dir = File.tempname("r3-lfi")
+      begin
+        Dir.mkdir_p(File.join(dir, "docs"))
+        File.write(File.join(dir, "docs", "readme.txt"), "Acme readme: anvils ship on Tuesdays.\n")
+        origin = ProbeSimOrigin.new(->(req : String) {
+          path = File.join(dir, r3_query(req, "file"))
+          File.file?(path) ? {"200 OK", "Content-Type: text/plain\r\n", File.read(path)} : {"404 Not Found", R3_HTML, "<h1>Not Found</h1>"}
+        })
+        get = ->(value : String) {
+          origin.send("GET /download?file=#{URI.encode_www_form(value)} HTTP/1.1\r\nHost: acme.test\r\n\r\n".to_slice)
+        }
+        String.new(get.call("../#{File.basename(dir)}/docs/readme.txt").head).should start_with("HTTP/1.1 200")
+        String.new(get.call("docs/../docs/readme.txt").head).should start_with("HTTP/1.1 200")
+        String.new(get.call("x/../docs/readme.txt").head).should start_with("HTTP/1.1 404")
+        detail = r3_capture(store, "/download?file=docs/readme.txt", "Acme readme: anvils ship on Tuesdays.\n")
+        r3_lfi(detail, origin).should eq(["lfi_param_traversal"])
+      ensure
+        FileUtils.rm_rf(dir)
+      end
     end
   end
 
