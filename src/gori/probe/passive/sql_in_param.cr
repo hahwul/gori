@@ -56,7 +56,7 @@ module Gori
 
         TIERS = {
           sql_name: Tier.new(true, Store::Severity::Medium, ""),
-          neutral:  Tier.new(false, Store::Severity::Low, ", neutral name"),
+          neutral:  Tier.new(false, Store::Severity::Low, "; neutral name"),
         }
 
         SQL_NAMES = Set{"statement", "stmt"}

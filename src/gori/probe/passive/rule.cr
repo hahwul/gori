@@ -17,10 +17,10 @@ module Gori
         abstract def info : RuleInfo
 
         # Target-chosen text bound for stored evidence: controls and bidi overrides dropped,
-        # ", " broken up because `Store.merge_evidence` splits on it, and capped. Non-ASCII
+        # every comma dropped because `Store.merge_evidence` splits on ", ", and capped. Non-ASCII
         # letters are kept, since a disclosed name can legitimately carry them.
         protected def evidence_text(s : String, max : Int32 = 64) : String
-          cleaned = s.scrub.gsub(/[\p{Cc}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/, "").gsub(", ", " ").strip
+          cleaned = s.scrub.gsub(/[\p{Cc}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/, "").gsub(/,\s*/, " ").strip
           cleaned.size > max ? cleaned[0, max] : cleaned
         end
       end

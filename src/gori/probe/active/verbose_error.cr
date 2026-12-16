@@ -48,7 +48,7 @@ module Gori
       #     tracker, forum or log viewer quotes user-written traces. A runtime diagnostic printed
       #     into the page (`Shown::Inline`: PHP display_errors, SQLSTATE) still counts on a 2xx.
       #
-      # Body slots exist only for a body the probe can rebuild (`InsertionPoints.body_eligible?`).
+      # Body slots exist only for a body the probe can rebuild (`InsertionPoints.body_rebuildable?`).
       #
       # GET by default, and never HEAD, whose answer has no body to read; any other method only
       # under allow_unsafe. One probe per endpoint and parameter set.

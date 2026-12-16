@@ -1327,3 +1327,22 @@ describe "Gori::Probe::Passive::SecretInUrl (JWT tightening)" do
     end
   end
 end
+
+describe "Gori::Probe::Passive::BodyLeaks (error signatures on a hostile body)" do
+  it "reads a 64 KiB body built to make a signature backtrack in linear time" do
+    bodies = {
+      "System. segments"                => "System." * 9362 + "XException",
+      "Microsoft. segments"             => "Microsoft.A." * 5400 + "X",
+      ".NET frames with no source"      => "at a() in " * 6500,
+      ".NET frames never closed"        => "at a(" * 13000,
+      "Express frames with no position" => "<br> &nbsp; &nbsp;at x " * 2800,
+      "Laravel members never completed" => %("exception":"A","file":") * 2700,
+    }
+    bodies.each do |name, body|
+      elapsed = Time.measure do
+        Gori::Probe::Passive::BodyLeaks.error_signatures.each { |(pattern, _, _)| pattern.matches?(body) }
+      end
+      elapsed.total_milliseconds.should be < 100.0, "#{name}: #{elapsed.total_milliseconds} ms"
+    end
+  end
+end

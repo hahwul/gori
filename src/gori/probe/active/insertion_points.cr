@@ -146,7 +146,7 @@ module Gori
           want_form = locations.includes?(Miner::Location::Form)
           want_json = locations.includes?(Miner::Location::Json)
           body = detail.request_body
-          if (want_form || want_json) && body && body_eligible?(detail)
+          if (want_form || want_json) && body && body_rebuildable?(detail)
             # Full head parse ONLY when a body exists — reuse HeaderList#get? so the Content-Type
             # last-match / case-insensitive semantics stay identical to the old per-rule reads. A
             # bodyless query-only GET/HEAD never reaches here, so its dedup key never allocates the
@@ -405,18 +405,25 @@ module Gori
           end
         end
 
-        # Whether the captured request body is one a probe can rebuild: present, within BODY_CAP,
-        # whole, unobfuscated, unframed by Transfer-Encoding and unencoded, with exactly one
-        # injectable Content-Type. Asked here, where body slots are made, so no rule that takes
-        # slots from `enumerate` can splice into a chunk or a gzip stream.
-        def self.body_eligible?(detail : Store::FlowDetail) : Bool
+        # Whether the captured request body is one a probe can rebuild: present, whole,
+        # unobfuscated, unframed by Transfer-Encoding and unencoded. Asked here, where body slots
+        # are made, so no rule that takes slots from `enumerate` can splice into a chunk or a gzip
+        # stream. Which media types hold slots stays `enumerate`'s question (`text/json` counts).
+        def self.body_rebuildable?(detail : Store::FlowDetail) : Bool
           body = detail.request_body || return false
-          return false if body.empty? || body.size > BODY_CAP || detail.request_body_truncated?
+          return false if body.empty? || detail.request_body_truncated?
           return false if Proxy::Codec::Http1.obfuscated_header?(detail.request_head)
           req = Proxy::Codec::Http1.parse_request_head(detail.request_head)
           return false if req.malformed? || req.headers.get?("Transfer-Encoding")
-          return false unless req.headers.get_all("Content-Encoding").all? { |v| v.strip.downcase == "identity" }
-          types = req.headers.get_all("Content-Type")
+          req.headers.get_all("Content-Encoding").all? { |v| v.strip.downcase == "identity" }
+        end
+
+        # The stricter gate the out-of-band rules keep for a body they plant a URL in: also
+        # within BODY_CAP, with exactly one Content-Type that is a form or JSON media type.
+        def self.body_eligible?(detail : Store::FlowDetail) : Bool
+          body = detail.request_body
+          return false unless body && body.size <= BODY_CAP && body_rebuildable?(detail)
+          types = Proxy::Codec::Http1.parse_request_head(detail.request_head).headers.get_all("Content-Type")
           types.size == 1 && injectable_type?(types.first)
         end
 

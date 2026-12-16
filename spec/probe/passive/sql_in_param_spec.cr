@@ -35,42 +35,42 @@ private JSON_CT = "application/json"
 # other name is the second (a mark, no prose after it, a 2xx non-HTML answer; Low).
 private ROWS = [
   # Second tier: a neutral name and a marked statement.
-  {"SELECT * in a query parameter", "/api/report?q=SELECT+*+FROM+users+WHERE+id%3D1", nil, nil, "q (query, neutral name): SELECT"},
-  {"mixed case", "/api/r?q=SeLeCt%20*%20FrOm%20users", nil, nil, "q (query, neutral name): SELECT"},
-  {"leading newline and spaces", "/api/r?q=%0A%20%20SELECT%20*%20FROM%20users", nil, nil, "q (query, neutral name): SELECT"},
-  {"double URL-encoding", "/api/r?q=SELECT%2520*%2520FROM%2520users", nil, nil, "q (query, neutral name): SELECT"},
-  {"percent-encoded first letter", "/api/r?q=%53ELECT+*+FROM+users", nil, nil, "q (query, neutral name): SELECT"},
-  {"a trailing semicolon", "/api/r?q=SELECT+name+FROM+users;", nil, nil, "q (query, neutral name): SELECT"},
-  {"a WHERE comparison", "/api/r?q=select+name+from+users+where+id+%3D+7", nil, nil, "q (query, neutral name): SELECT"},
-  {"a JOIN condition", "/api/r?q=select+name+from+users+u+join+orders+o+on+o.uid%3Du.id", nil, nil, "q (query, neutral name): SELECT"},
-  {"ORDER BY and LIMIT", "/api/r?q=select+name+from+users+order+by+name+limit+10", nil, nil, "q (query, neutral name): SELECT"},
-  {"a function call", "/api/r?q=select+count(*)+from+orders", nil, nil, "q (query, neutral name): SELECT"},
-  {"an underscored table", "/api/r?q=select+name+from+user_accounts", nil, nil, "q (query, neutral name): SELECT"},
-  {"a qualified column", "/api/r?q=select+u.name+from+users+u", nil, nil, "q (query, neutral name): SELECT"},
-  {"a CTE", "/api/r?q=WITH+t+AS+(SELECT+1)+SELECT+*+FROM+t", nil, nil, "q (query, neutral name): WITH"},
-  {"`WHERE 1=1 AND …`", as_query("SELECT * FROM users WHERE 1=1 AND status = 'active'"), nil, nil, "q (query, neutral name): SELECT"},
-  {"IS NULL", as_query("SELECT * FROM orders WHERE deleted_at IS NULL"), nil, nil, "q (query, neutral name): SELECT"},
-  {"a comma join", as_query("SELECT * FROM users u, orders o WHERE u.id = o.user_id"), nil, nil, "q (query, neutral name): SELECT"},
-  {"a subquery wrapper", as_query("SELECT * FROM (SELECT id, name FROM users) t WHERE t.id > 5"), nil, nil, "q (query, neutral name): SELECT"},
-  {"FORMAT JSON", as_query("SELECT name, engine FROM system.tables FORMAT JSON"), nil, nil, "q (query, neutral name): SELECT"},
-  {"a nested call", as_query("SELECT COALESCE(SUM(amount), 0) FROM orders"), nil, nil, "q (query, neutral name): SELECT"},
-  {"GROUP BY ordinal", as_query("SELECT day, count(*) FROM events GROUP BY 1 ORDER BY 1"), nil, nil, "q (query, neutral name): SELECT"},
-  {"a function on the WHERE column", as_query("SELECT * FROM users WHERE LOWER(email) = 'a@b.c'"), nil, nil, "q (query, neutral name): SELECT"},
-  {"a parenthesised WHERE", as_query("SELECT * FROM t WHERE (a = 1 OR b = 2)"), nil, nil, "q (query, neutral name): SELECT"},
-  {"BETWEEN", as_query("SELECT * FROM users WHERE id BETWEEN 1 AND 10"), nil, nil, "q (query, neutral name): SELECT"},
-  {"LIKE a bind placeholder", as_query("SELECT * FROM products WHERE name LIKE ?"), nil, nil, "q (query, neutral name): SELECT"},
-  {"WITH (NOLOCK)", as_query("SELECT TOP 10 * FROM Orders WITH (NOLOCK)"), nil, nil, "q (query, neutral name): SELECT"},
-  {"a UNION", as_query("SELECT id FROM users UNION SELECT id FROM admins"), nil, nil, "q (query, neutral name): SELECT"},
-  {"a trailing line comment", as_query("SELECT * FROM users -- all of them"), nil, nil, "q (query, neutral name): SELECT"},
-  {"DELETE WHERE 1=1", as_query("DELETE FROM sessions WHERE 1=1"), nil, nil, "q (query, neutral name): DELETE"},
-  {"DELETE WHERE IS NULL", as_query("DELETE FROM sessions WHERE expires_at IS NULL"), nil, nil, "q (query, neutral name): DELETE"},
+  {"SELECT * in a query parameter", "/api/report?q=SELECT+*+FROM+users+WHERE+id%3D1", nil, nil, "q (query; neutral name): SELECT"},
+  {"mixed case", "/api/r?q=SeLeCt%20*%20FrOm%20users", nil, nil, "q (query; neutral name): SELECT"},
+  {"leading newline and spaces", "/api/r?q=%0A%20%20SELECT%20*%20FROM%20users", nil, nil, "q (query; neutral name): SELECT"},
+  {"double URL-encoding", "/api/r?q=SELECT%2520*%2520FROM%2520users", nil, nil, "q (query; neutral name): SELECT"},
+  {"percent-encoded first letter", "/api/r?q=%53ELECT+*+FROM+users", nil, nil, "q (query; neutral name): SELECT"},
+  {"a trailing semicolon", "/api/r?q=SELECT+name+FROM+users;", nil, nil, "q (query; neutral name): SELECT"},
+  {"a WHERE comparison", "/api/r?q=select+name+from+users+where+id+%3D+7", nil, nil, "q (query; neutral name): SELECT"},
+  {"a JOIN condition", "/api/r?q=select+name+from+users+u+join+orders+o+on+o.uid%3Du.id", nil, nil, "q (query; neutral name): SELECT"},
+  {"ORDER BY and LIMIT", "/api/r?q=select+name+from+users+order+by+name+limit+10", nil, nil, "q (query; neutral name): SELECT"},
+  {"a function call", "/api/r?q=select+count(*)+from+orders", nil, nil, "q (query; neutral name): SELECT"},
+  {"an underscored table", "/api/r?q=select+name+from+user_accounts", nil, nil, "q (query; neutral name): SELECT"},
+  {"a qualified column", "/api/r?q=select+u.name+from+users+u", nil, nil, "q (query; neutral name): SELECT"},
+  {"a CTE", "/api/r?q=WITH+t+AS+(SELECT+1)+SELECT+*+FROM+t", nil, nil, "q (query; neutral name): WITH"},
+  {"`WHERE 1=1 AND …`", as_query("SELECT * FROM users WHERE 1=1 AND status = 'active'"), nil, nil, "q (query; neutral name): SELECT"},
+  {"IS NULL", as_query("SELECT * FROM orders WHERE deleted_at IS NULL"), nil, nil, "q (query; neutral name): SELECT"},
+  {"a comma join", as_query("SELECT * FROM users u, orders o WHERE u.id = o.user_id"), nil, nil, "q (query; neutral name): SELECT"},
+  {"a subquery wrapper", as_query("SELECT * FROM (SELECT id, name FROM users) t WHERE t.id > 5"), nil, nil, "q (query; neutral name): SELECT"},
+  {"FORMAT JSON", as_query("SELECT name, engine FROM system.tables FORMAT JSON"), nil, nil, "q (query; neutral name): SELECT"},
+  {"a nested call", as_query("SELECT COALESCE(SUM(amount), 0) FROM orders"), nil, nil, "q (query; neutral name): SELECT"},
+  {"GROUP BY ordinal", as_query("SELECT day, count(*) FROM events GROUP BY 1 ORDER BY 1"), nil, nil, "q (query; neutral name): SELECT"},
+  {"a function on the WHERE column", as_query("SELECT * FROM users WHERE LOWER(email) = 'a@b.c'"), nil, nil, "q (query; neutral name): SELECT"},
+  {"a parenthesised WHERE", as_query("SELECT * FROM t WHERE (a = 1 OR b = 2)"), nil, nil, "q (query; neutral name): SELECT"},
+  {"BETWEEN", as_query("SELECT * FROM users WHERE id BETWEEN 1 AND 10"), nil, nil, "q (query; neutral name): SELECT"},
+  {"LIKE a bind placeholder", as_query("SELECT * FROM products WHERE name LIKE ?"), nil, nil, "q (query; neutral name): SELECT"},
+  {"WITH (NOLOCK)", as_query("SELECT TOP 10 * FROM Orders WITH (NOLOCK)"), nil, nil, "q (query; neutral name): SELECT"},
+  {"a UNION", as_query("SELECT id FROM users UNION SELECT id FROM admins"), nil, nil, "q (query; neutral name): SELECT"},
+  {"a trailing line comment", as_query("SELECT * FROM users -- all of them"), nil, nil, "q (query; neutral name): SELECT"},
+  {"DELETE WHERE 1=1", as_query("DELETE FROM sessions WHERE 1=1"), nil, nil, "q (query; neutral name): DELETE"},
+  {"DELETE WHERE IS NULL", as_query("DELETE FROM sessions WHERE expires_at IS NULL"), nil, nil, "q (query; neutral name): DELETE"},
   {"Salesforce SOQL, a documented query API", "/services/data/v58.0/query?q=" + URI.encode_www_form("SELECT Id, Name FROM Account WHERE Name = 'Acme' LIMIT 10"),
-   nil, nil, "q (query, neutral name): SELECT"},
-  {"UPDATE in a form body", "/api/run", FORM, "query=UPDATE+users+SET+role%3D%27admin%27+WHERE+id%3D1", "query (form, neutral name): UPDATE"},
-  {"DELETE with WHERE in a form", "/api/run", FORM, "q=DELETE+FROM+sessions+WHERE+user_id+%3D+7", "q (form, neutral name): DELETE"},
-  {"DELETE of an underscored table", "/api/run", FORM, "q=DELETE+FROM+user_sessions", "q (form, neutral name): DELETE"},
-  {"nested JSON string", "/api/run", JSON_CT, %({"report":{"filters":[{"raw":"DELETE FROM sessions WHERE user_id = 7"}]}}), "raw (JSON, neutral name): DELETE"},
-  {"JSON array element", "/api/run", JSON_CT, %({"statements":["SELECT * FROM t"]}), "statements (JSON, neutral name): SELECT"},
+   nil, nil, "q (query; neutral name): SELECT"},
+  {"UPDATE in a form body", "/api/run", FORM, "query=UPDATE+users+SET+role%3D%27admin%27+WHERE+id%3D1", "query (form; neutral name): UPDATE"},
+  {"DELETE with WHERE in a form", "/api/run", FORM, "q=DELETE+FROM+sessions+WHERE+user_id+%3D+7", "q (form; neutral name): DELETE"},
+  {"DELETE of an underscored table", "/api/run", FORM, "q=DELETE+FROM+user_sessions", "q (form; neutral name): DELETE"},
+  {"nested JSON string", "/api/run", JSON_CT, %({"report":{"filters":[{"raw":"DELETE FROM sessions WHERE user_id = 7"}]}}), "raw (JSON; neutral name): DELETE"},
+  {"JSON array element", "/api/run", JSON_CT, %({"statements":["SELECT * FROM t"]}), "statements (JSON; neutral name): SELECT"},
   # First tier: the name says SQL.
   {"a column list under sql", "/api/r?sql=select%20id,%20name%20from%20accounts", nil, nil, "sql (query): SELECT"},
   {"a bare statement under sql", "/api/r?sql=SELECT+name+FROM+users", nil, nil, "sql (query): SELECT"},
@@ -176,7 +176,7 @@ describe Gori::Probe::Passive::SqlInParam do
       target = as_query("select * from users where id = 1")
       sql_hits(store, target: target, resp_ct: "text/html").should be_empty
       sql_hits(store, target: target, status: 500).should be_empty
-      sql_hits(store, target: target).should eq(["q (query, neutral name): SELECT"])
+      sql_hits(store, target: target).should eq(["q (query; neutral name): SELECT"])
       sql_hits(store, target: as_query("select * from users where id = 1", "sql"), resp_ct: "text/html")
         .should eq(["sql (query): SELECT"])
     end
@@ -212,18 +212,25 @@ describe Gori::Probe::Passive::SqlInParam do
     end
   end
 
+  it "stores one label per parameter, whichever tier wrote it" do
+    neutral = "q (query; neutral name): SELECT"
+    named = "sql (form): SELECT"
+    Gori::Store.merge_evidence(neutral, neutral).should eq(neutral)
+    Gori::Store.merge_evidence(Gori::Store.merge_evidence(neutral, named), neutral).should eq("#{neutral}, #{named}")
+  end
+
   it "never raises on hostile parameters, and bounds the work" do
     with_store do |store|
       bad = String.new(Bytes[0x2f, 0x3f, 0x71, 0xff, 0x3d, 0x53, 0x45, 0x4c, 0x45, 0x43, 0x54, 0x25, 0x46, 0x46])
       cases = [
         {bad, nil, nil, nil},
-        {"/r?q=SELECT+*+FROM+users+WHERE+x%3D%27#{"a" * 500_000}%27", nil, nil, "q (query, neutral name): SELECT"},
+        {"/r?q=SELECT+*+FROM+users+WHERE+x%3D%27#{"a" * 500_000}%27", nil, nil, "q (query; neutral name): SELECT"},
         {"/r?" + (1..10_000).map { |i| "p#{i}=select" }.join('&') + "&late=SELECT+*+FROM+t", nil, nil, nil},
         {"/run", JSON_CT, "[" * 5000 + "]" * 5000, nil},
         {"/run", JSON_CT, %({"a":"\xff\xfeSELECT * FROM t"}), nil},
-        {"/run", JSON_CT, "{" + (1..1000).map { |i| %("k#{i}":"select") }.join(',') + %(,"late":"SELECT * FROM t"}), "late (JSON, neutral name): SELECT"},
+        {"/run", JSON_CT, "{" + (1..1000).map { |i| %("k#{i}":"select") }.join(',') + %(,"late":"SELECT * FROM t"}), "late (JSON; neutral name): SELECT"},
         {"/run", FORM, "q=SELECT%FF*%FFFROM%FFt&r=%%%", nil},
-        {"/r?name%ff%fe=SELECT+*+FROM+t", nil, nil, "name�� (query, neutral name): SELECT"},
+        {"/r?name%ff%fe=SELECT+*+FROM+t", nil, nil, "name�� (query; neutral name): SELECT"},
       ]
       cases.each do |(target, ct, body, expected)|
         detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",

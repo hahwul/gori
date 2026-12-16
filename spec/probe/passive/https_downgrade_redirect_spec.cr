@@ -107,6 +107,16 @@ describe Gori::Probe::Passive::HttpsDowngradeRedirect do
     end
   end
 
+  it "keeps a comma-laden host from splitting the stored evidence into labels" do
+    with_store do |store|
+      ["http://a, evil-label/", "http://a,, evil-label/", "http://a,,, evil-label/"].each do |location|
+        evidence = downgrades(store, [location]).map(&.evidence).first.not_nil!
+        evidence.should_not contain(",")
+        Gori::Store.merge_evidence(evidence, evidence).should eq(evidence)
+      end
+    end
+  end
+
   it "runs from the passive scan" do
     with_store do |store|
       probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 302 Found\r\nLocation: http://acme.test/\r\n\r\n",

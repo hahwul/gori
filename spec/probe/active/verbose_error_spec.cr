@@ -245,7 +245,7 @@ describe A::VerboseError do
       end
     end
 
-    it "a body it cannot rebuild: chunked, encoded, truncated or over the cap (no body slots)" do
+    it "a body it cannot rebuild: chunked, encoded or truncated (no body slots)" do
       with_store do |store|
         form = "Content-Type: application/x-www-form-urlencoded\r\n"
         chunked = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: "POST", target: "/api/users",
@@ -255,9 +255,6 @@ describe A::VerboseError do
         gz = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: "POST", target: "/api/users",
           req_headers: "#{form}Content-Encoding: gzip\r\n", req_body: "name=bob", body: PAGE)
         rule.plan(gz, UNSAFE).should be_nil
-        big = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: "POST", target: "/api/users",
-          req_headers: form, req_body: "name=#{"x" * (A::BODY_CAP + 1)}", body: PAGE)
-        rule.plan(big, UNSAFE).should be_nil
         d = post_flow(store, "application/x-www-form-urlencoded", "name=bob")
         cut = Gori::Store::FlowDetail.new(d.row, d.http_version, d.request_head, d.request_body,
           d.response_head, d.response_body, request_body_truncated: true)
