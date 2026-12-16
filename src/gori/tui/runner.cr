@@ -2296,9 +2296,9 @@ module Gori::Tui
         return false
       end
       # Some cards save or delete directly in handle_key. Use live geometry before dispatch,
-      # since a resize and a key can arrive in the same batch. Confirm dialogs also need to
-      # receive their cancel keys; their :commit outcome still checks visibility below.
-      ov.is_a?(ConfirmDialog) || overlay_commit_visible?(ov, ev)
+      # since a resize and a key can arrive in the same batch.
+      return ov.accepts_key?(ev, command_body) if ov.is_a?(ConfirmDialog)
+      overlay_commit_visible?(ov, ev)
     end
 
     # :stay stays open; :cancel closes; :commit runs the injected commit closure and

@@ -24,12 +24,24 @@ private class MouseProjectPicker < ProjectPicker
     handle_picker_mouse(ev)
   end
 
+  def answer_after_resize : Nil
+    @backend = MemoryBackend.new(40, 13)
+    handle_confirm(Termisu::Event::Key.new(Termisu::Input::Key::LowerY))
+  end
+
   private def commit_confirmed : Nil
     @commits += 1
   end
 end
 
 describe "ProjectPicker mouse confirmation" do
+  it "ignores a delete answer between resize and repaint" do
+    picker = MouseProjectPicker.allocate
+    picker.prepare
+    picker.answer_after_resize
+    picker.commits.should eq(0)
+  end
+
   it "activates the visible Delete button only on a left press" do
     picker = MouseProjectPicker.allocate
     x, y = picker.prepare

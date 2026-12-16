@@ -206,6 +206,7 @@ describe "ConfirmDialog — Overlay contract" do
   it "routes clicks: the buttons act, the card body holds, outside dismisses" do
     dlg = ConfirmDialog.new("DELETE", "Delete this?", confirm_label: "delete")
     h = OverlayHarness.new(dlg)
+    h.render
     box = h.box.not_nil!
     confirm_rect, cancel_rect = dlg.button_rects(box)
     # Pin the row against the box, not against button_rects — handle_click resolves through
@@ -285,29 +286,28 @@ describe "ConfirmDialog on a short pane" do
     backend.contains?("…").should be_false
   end
 
-  # Between `MIN_H` and the message's own height the card keeps what it can afford: the
-  # heading in its border and the two buttons. Losing the sentence is a cost; losing the card
-  # is the defect.
-  it "keeps the card down to MIN_H" do
+  it "keeps the message and both clickable buttons down to MIN_H" do
     dlg = ConfirmDialog.new("CLEAR HISTORY", "Delete ALL 143 History flows?", confirm_label: "clear")
     (ConfirmDialog::MIN_H..7).each do |h|
       backend = render_dialog(dlg, 76, h)
-      backend.contains?("CLEAR HISTORY").should be_true # (h=#{h})
-      backend.contains?("clear").should be_true         # (h=#{h})
-      backend.contains?("cancel").should be_true        # (h=#{h})
+      area = Rect.new(0, 0, 76, h)
+      backend.contains?("CLEAR HISTORY").should be_true
+      backend.contains?(dlg.message).should be_true
+      dlg.message_fits?(area).should be_true
+      y = backend.grid.index(&.join.includes?("[y] clear")).not_nil!
+      dlg.handle_click(area, backend.row(y).index!("[y] clear"), y).should eq(:commit)
+      dlg.handle_click(area, backend.row(y).index!("[n] cancel"), y).should eq(:cancel)
     end
   end
 
-  # Under MIN_H there is nowhere to put the buttons that is not a border, so the card declines
-  # — and then the answer has to decline with it. `n`/esc stay live: cancelling an unreadable
-  # confirm costs a keystroke, committing one costs the data.
   it "refuses to commit while it is not on screen, and stays up so a resize can rescue it" do
     dlg = ConfirmDialog.new("CLEAR HISTORY", "Delete ALL 143 History flows?", confirm_label: "clear")
     short = Rect.new(0, 0, 76, ConfirmDialog::MIN_H - 1)
     dlg.render(Screen.new(MemoryBackend.new(76, 8)), short)
-    dlg.@drawn.should be_false
 
     y = Termisu::Event::Key.new(Termisu::Input::Key::LowerY)
+    dlg.accepts_key?(y, short).should be_false
+    dlg.accepts_key?(Termisu::Event::Key.new(Termisu::Input::Key::Escape), short).should be_true
     dlg.handle_key(y).should eq(:stay)
     dlg.move # lights confirm (a danger card opens on cancel)
     dlg.handle_key(Termisu::Event::Key.new(Termisu::Input::Key::Enter)).should eq(:cancel)
@@ -315,8 +315,9 @@ describe "ConfirmDialog on a short pane" do
     dlg.handle_key(Termisu::Event::Key.new(Termisu::Input::Key::Escape)).should eq(:cancel)
 
     # A taller window puts the card back, and the same key is then a real answer.
-    dlg.render(Screen.new(MemoryBackend.new(76, 24)), Rect.new(0, 0, 76, 18))
-    dlg.@drawn.should be_true
+    full = Rect.new(0, 0, 76, 18)
+    dlg.render(Screen.new(MemoryBackend.new(76, 24)), full)
+    dlg.accepts_key?(y, full).should be_true
     dlg.handle_key(y).should eq(:commit)
   end
 
@@ -346,20 +347,59 @@ describe "ConfirmDialog scrollable disclosure" do
     dlg.handle_key(yes).should eq(:commit)
   end
 
-  it "scrolls the message with the wheel without changing the selected button" do
-    dlg = ConfirmDialog.new("DELETE", "First line\nLast line")
-    render_dialog(dlg, 76, 6)
-    dlg.handle_wheel(3)
-    backend = render_dialog(dlg, 76, 6)
+  it "keeps a scrollable row above three stacked buttons on a 40×12 terminal" do
+    area = Layout.compute(40, 12).body
+    dlg = ConfirmDialog.new("DELETE", "First line\nLast line", alt_label: "cursor row")
+    backend = MemoryBackend.new(40, 12)
+    dlg.render(Screen.new(backend), area)
+    backend.contains?("First line").should be_true
+    backend.contains?("↓").should be_true
+    backend.contains?("Last line").should be_false
+    dlg.message_fits?(area).should be_false
+    alt = Termisu::Event::Key.new(Termisu::Input::Key::LowerC)
+    dlg.handle_key(alt).should eq(:stay)
+    dlg.handle_key(Termisu::Event::Key.new(Termisu::Input::Key::Down))
+    dlg.handle_key(alt).should eq(:stay)
+    dlg.render(Screen.new(backend), area)
     backend.contains?("Last line").should be_true
+    backend.contains?("↓").should be_false
+    backend.contains?("[y] confirm").should be_true
+    backend.contains?("[n] cancel").should be_true
+    y = backend.grid.index(&.join.includes?("[c] cursor row")).not_nil!
+    dlg.handle_click(area, backend.row(y).index!("[c] cursor row"), y).should eq(:commit)
+    dlg.alt_selected?.should be_true
+  end
+
+  it "ignores a click at the new button position until the resized card is drawn" do
+    dlg = ConfirmDialog.new("DELETE", "First line\nLast line")
+    render_dialog(dlg)
+    area = Rect.new(0, 0, 76, 6)
+    button, _ = dlg.button_rects(dlg.overlay_box(area))
+    dlg.handle_click(area, button.x, button.y).should eq(:stay)
     dlg.confirm_selected?.should be_false
+  end
+
+  it "scrolls one page at most per wheel notch without changing the selected button" do
+    dlg = ConfirmDialog.new("DELETE", "First line\nMiddle warning\nLast line")
+    yes = Termisu::Event::Key.new(Termisu::Input::Key::LowerY)
+    render_dialog(dlg, 76, 4)
+    dlg.handle_wheel(3)
+    render_dialog(dlg, 76, 4).contains?("Middle warning").should be_true
+    dlg.handle_key(yes).should eq(:stay)
+    dlg.handle_wheel(3)
+    render_dialog(dlg, 76, 4).contains?("Last line").should be_true
+    dlg.confirm_selected?.should be_false
+    dlg.handle_wheel(-3)
+    dlg.handle_key(yes).should eq(:stay)
+    render_dialog(dlg, 76, 4).contains?("Middle warning").should be_true
   end
 end
 
 describe "ConfirmDialog disclosure after resize" do
   it "blocks confirmation when no message row fits, then recovers on enlargement" do
     dlg = ConfirmDialog.new("DELETE", "All saved runs are deleted.")
-    render_dialog(dlg, 76, 4)
+    backend = render_dialog(dlg, 76, ConfirmDialog::MIN_H - 1)
+    backend.contains?("esc to cancel").should be_true
     yes = Termisu::Event::Key.new(Termisu::Input::Key::LowerY)
     dlg.handle_key(yes).should eq(:stay)
     dlg.footer_text.should contain("taller")
