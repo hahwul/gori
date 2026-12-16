@@ -15,8 +15,8 @@ module Gori
       #
       # For one in-scope flow it replaces each query-parameter value with a template-polyglot
       # arithmetic marker wrapped in a unique per-parameter canary, and sends TWO requests:
-      #   A: <canary>{{7*7}}${7*7}#{7*7}<%= 7*7 %><canary>   (product 49)
-      #   B: <canary>{{7*8}}${7*8}#{7*8}<%= 7*8 %><canary>   (product 56)
+      #   A: <canary>{{7*7}}${7*7}#{7*7}<%= 7*7 %>@(7*7)<canary>   (product 49)
+      #   B: <canary>{{7*8}}${7*8}#{7*8}<%= 7*8 %>@(7*8)<canary>   (product 56)
       # It flags High for a parameter ONLY when the region BETWEEN that parameter's canary pair
       # contains `49` in A AND `56` in B. Three FP guards stack:
       #   * canary-region anchoring — the product is read only between our fresh per-request canaries,
@@ -25,6 +25,14 @@ module Gori
       #     proof of arithmetic evaluation, not reflection (a verbatim echo carries `7*7`, never `49`);
       #   * the DOUBLE product — a coincidental constant would have to read `49` in A and `56` in B at
       #     the same canary region, which distinct fresh canaries make impossible.
+      #
+      # Engines covered: `{{}}` Jinja2, Twig, Tornado, Pebble, Nunjucks; `${}` FreeMarker, JSP EL;
+      # `#{}` Pug, Spring EL templates; `<%= %>` ERB, EJS; `@()` Razor. Known misses:
+      # Mako evaluates `${}` but rejects the whole template at the `<%=` python block, so it never
+      # renders; Thymeleaf evaluates only inside `[[…]]` or an attribute; Smarty, Velocity, Go
+      # templates, Django, Handlebars and Liquid have no arithmetic form here. Each would need its
+      # own expression and its own pair of requests.
+      #
       # Gated to body-comparable methods (GET by default, HEAD out; Options#allow_unsafe widens), since
       # the confirmation reads response bodies. Insertion points come from the shared
       # `InsertionPoints` model (query today).
@@ -38,7 +46,7 @@ module Gori
 
         def info : RuleInfo
           RuleInfo.new("ssti", "Server-side template injection",
-            "Injects a template arithmetic polyglot and flags a parameter whose value is evaluated.",
+            "Injects a template arithmetic polyglot (Jinja2, Twig, FreeMarker, ERB, Razor and others) and flags a parameter whose value is evaluated.",
             Category::ACTIVE)
         end
 
@@ -113,10 +121,13 @@ module Gori
           text[(i + canary.size)...j]
         end
 
-        # The template polyglot `<canary>{{E}}${E}#{E}<%= E %><canary>` for expression E, built by
-        # concatenation so Crystal never interprets the `#{` as its own interpolation.
+        # The template polyglot `<canary>{{E}}${E}#{E}<%= E %>@(E)<canary>` for expression E, built
+        # by concatenation so Crystal never interprets the `#{` as its own interpolation. `@(E)`
+        # follows `%>` on purpose: Razor reads an `@` after a letter or digit (the canary) as an
+        # e-mail address and leaves it unevaluated.
         private def polyglot(canary : String, expr : String) : String
-          canary + "{{" + expr + "}}" + "${" + expr + "}" + "\#{" + expr + "}" + "<%= " + expr + " %>" + canary
+          canary + "{{" + expr + "}}" + "${" + expr + "}" + "\#{" + expr + "}" + "<%= " + expr + " %>" +
+            "@(" + expr + ")" + canary
         end
       end
     end

@@ -44,7 +44,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `graphql_introspection` | GraphQL introspection | `infoleak` | 켜져 있는 GraphQL introspection을 탐지합니다. API 스키마 전체가 드러납니다. |
 | `jwt` | JWT weaknesses | `headers` | Authorization/Cookie/Set-Cookie에 실린 JWT를 디코드해 alg:none, 비표준 알고리즘, 키 주입 헤더 파라미터(jku/x5u/jwk), 만료 누락, 민감한 클레임 이름을 표시합니다. |
 | `sourcemap` | Source map exposure | `infoleak` | 소스맵을 가리키는 프로덕션 JavaScript를 표시합니다. 소스맵이 있으면 원본 소스를 복원할 수 있습니다. |
-| `sri` | Missing Subresource Integrity | `headers` | 지원되는 integrity 메타데이터 없이 불러오는 크로스 오리진 스크립트와 스타일시트를 표시합니다(공급망 노출). |
+| `sri` | Missing Subresource Integrity | `headers` | 지원되는 integrity 메타데이터 없이 불러오는 크로스 오리진 스크립트와 스타일시트를 표시합니다(공급망 노출). Google Fonts 스타일시트는 브라우저마다 CSS가 달라 하나의 해시로 고정할 수 없으므로 표시하지 않습니다. |
 | `directory_listing` | Directory listing | `infoleak` | Apache/nginx가 자동 생성한 디렉터리 인덱스를 탐지합니다. 누구에게나 파일 목록을 보여 줍니다. |
 | `exposed_config` | Exposed configuration files | `infoleak` | 클라이언트에 제공되는 서버 설정·진단 파일을 탐지합니다(.env, .git/config, phpinfo(), .htpasswd, wp-config 자격 증명, Spring actuator env). |
 | `serialized_object` | Serialized object exposure | `infoleak` | 쿠키, 파라미터, hidden 필드에 실린 네이티브 직렬화 블롭(Java, .NET BinaryFormatter/ViewState, PHP)을 탐지합니다. 안전하지 않은 역직렬화의 공격 표면입니다. |
@@ -95,13 +95,13 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `sqli_boolean_based` | Boolean-based blind SQL injection | `active` | 4-8 |  | 파라미터마다 항상 참인 SQL 조건과 항상 거짓인 조건을 덧붙여, 참 쪽은 baseline과 같고 거짓 쪽은 달라지는 파라미터를 표시합니다(오류도 반사도 없는 블라인드 인젝션). |
 | `sqli_time_based` | Time-based blind SQL injection | `active` | 6-10 | 기본 비활성 | 파라미터마다 서버 측 지연(SLEEP/pg_sleep/WAITFOR)을 주입하고, baseline과 점점 늘린 두 번의 지연에 걸쳐 응답 지연 시간으로 확인합니다. 프로브마다 지연만큼 기다리기 때문에 기본 비활성으로 출하됩니다. |
 | `graphql_introspection_active` | GraphQL introspection (active) | `infoleak` | 1 |  | GraphQL 엔드포인트에 introspection 쿼리를 보내 스키마가 노출되는지 확인합니다. |
-| `lfi_param_traversal` | Parameter path traversal | `active` | 3 |  | 파일 파라미터를 접힌 `..`(file=x/../doc) 경로로 다시 가져와, 바이트 단위로 같은 응답이 오면 표시합니다. |
-| `open_redirect` | Open redirect | `active` | 1 |  | 리다이렉트 파라미터를 외부 호스트로 바꾸고, Location이 그 호스트를 따라가면 표시합니다. |
+| `lfi_param_traversal` | Parameter path traversal | `active` | 3 |  | 파일 파라미터를 접힌 `..`(file=x/../doc) 경로로 다시 가져와, 같은 내용이 돌아오면 표시합니다. CSRF 값이나 타임스탬프처럼 요청마다 바뀌는 토큰은 차이로 보지 않습니다. |
+| `open_redirect` | Open redirect | `active` | 1-2 |  | 리다이렉트 파라미터를 외부 호스트(절대 URL, 이어서 스킴 상대 URL)로 바꾸고, Location이 그 호스트를 따라가면 표시합니다. |
 | `host_header_injection` | Host header injection | `active` | 1 |  | 합성한 X-Forwarded-Host를 보내고, 그 값이 절대 URL의 authority로 반사되면 표시합니다. |
 | `crlf_injection` | CRLF header injection | `active` | 1 |  | 요청 파라미터(쿼리/폼/JSON)에 인코딩된 CRLF와 헤더를 주입하고, 응답 헤더로 반사되면 표시합니다. |
 | `path_normalization_bypass` | Access-control bypass (path normalization) | `active` | 7-8 |  | 거부된(401/403) 경로를 정규화 트릭으로 다시 요청하고, 존재하지 않는 경로가 받는 페이지와 다른 2xx로 우회되면 표시합니다. |
 | `url_rewrite_bypass` | Access-control bypass (URL-rewrite headers) | `active` | 3 |  | 401/403/404로 응답한 경로를 X-Original-URL/X-Rewrite-URL에 담아 /를 요청하고, 2xx로 제공되면 표시합니다. |
-| `ssti` | Server-side template injection | `active` | 2 |  | 템플릿 산술 폴리글롯을 주입하고, 값이 평가되는 파라미터를 표시합니다. |
+| `ssti` | Server-side template injection | `active` | 2 |  | 템플릿 산술 폴리글롯(Jinja2, Twig, FreeMarker, ERB, Razor 등)을 주입하고, 값이 평가되는 파라미터를 표시합니다. |
 | `nextjs_action_no_auth` | Next.js server action missing authorization | `active` | 1 | unsafe 필요 | Next.js 서버 액션(Next-Action)을 세션 쿠키/Authorization을 뺀 채 재전송하고, 여전히 2xx로 성공하면 표시합니다. |
 | `request_smuggling` | HTTP request smuggling / desync (CL.TE/TE.CL/TE.TE, 0.CL-by-Expect, CL.0, H2.CL/H2.TE) | `active` | 6-17 | 기본 비활성 · unsafe 필요 | 불완전한 CL.TE/TE.CL/TE.TE 또는 완전한 Expect: 100-continue 프레이밍 프로브(h1), 혹은 H2.CL/H2.TE 다운그레이드 프로브(h2)를 보내고, 타이밍 hang으로 프런트엔드/백엔드 디싱크를 표시합니다. CL.0과 차분 확인은 aggressive+unsafe에서 실행됩니다. 기본 비활성이며 POST 본문을 보냅니다. |
 | `ssrf_oast` | Blind SSRF (out-of-band) | `active` | 1 | OAST 필요 | 쿼리, 폼, JSON의 URL 파라미터 하나를 OAST 페이로드로 향하게 하고, 서버에서 콜백이 오면 발견으로 올립니다. |

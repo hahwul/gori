@@ -72,6 +72,22 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
     end
   end
 
+  # The false leg is sent once, so one transient refusal on it alone reads as the oracle. A truth
+  # value never produces these statuses: a limiter or a gateway did.
+  it "does NOT fire when only the false leg hit a transient refusal" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      plan = rule.plan(detail).not_nil!
+      [408, 429, 502, 503, 504].each do |status|
+        results = [resp(BASELINE_BODY), resp(BASELINE_BODY), resp(EMPTY_BODY, status: status), resp(BASELINE_BODY)]
+        rule.detections_all(plan, results, detail).should be_empty, status.to_s
+      end
+      # A 500 is what an injected false predicate often does produce, so it still fires.
+      results = [resp(BASELINE_BODY), resp(BASELINE_BODY), resp(EMPTY_BODY, status: 500), resp(BASELINE_BODY)]
+      rule.detections_all(plan, results, detail).size.should eq(1)
+    end
+  end
+
   it "does NOT fire when the false leg also matches the baseline (inert parameter)" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")

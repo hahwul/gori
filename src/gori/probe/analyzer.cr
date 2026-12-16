@@ -1050,10 +1050,7 @@ module Gori
         results = [result]
         # Verbatim here too — a differential whose baseline resolved `$id` and whose followup
         # did not would be measuring the substitution rather than the target.
-        plan.followups.each do |req|
-          break if rule.stop_after?(plan, results)
-          results << sender.send(req, Fuzz::Backend.all_verbatim(req))
-        end
+        Active.send_followups(rule, plan, sender, results)
         # THEN the pipeline group (if any): the request-smuggling / desync rule's same-connection
         # probe sequence, sent on ONE dedicated socket via `send_pipeline`, results appended in
         # order → `detections_all` sees `[primary, followups…, pipeline…]`. Empty for every other

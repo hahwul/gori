@@ -164,6 +164,16 @@ module Gori
         plan
       end
 
+      # The followups, in order, until the rule says the results so far settle it
+      # (`Rule#stop_after?`). One home for both send loops: `analyze` below and
+      # `Analyzer#execute_active`.
+      def self.send_followups(rule : Rule, plan : Plan, sender : Fuzz::Backend, results : Array(Repeater::Result)) : Nil
+        plan.followups.each do |req|
+          break if rule.stop_after?(plan, results)
+          results << sender.send(req, Fuzz::Backend.all_verbatim(req))
+        end
+      end
+
       # Synchronously execute enabled Active rules against a flow (for headless / CLI scans).
       # `outbound` is the REQUIRED scope decision (Gori::Outbound): a Sandbox block or an
       # explicit exclude rule HARD-blocks the probe at the socket seam even when the caller
@@ -283,10 +293,7 @@ module Gori
             # Same verbatim marking as the primary above — a followup is built by the same
             # rule from the same captured request, so a differential whose baseline resolved
             # `$id` and whose followup did not would be measuring the substitution.
-            plan.followups.each do |req|
-              break if rule.stop_after?(plan, results)
-              results << sender.send(req, Fuzz::Backend.all_verbatim(req))
-            end
+            send_followups(rule, plan, sender, results)
             # THEN the pipeline group (if any): a same-connection sequence sent on ONE dedicated
             # socket via `send_pipeline`, results appended in order so `detections_all` sees
             # `[primary, followups…, pipeline…]`. Only the request-smuggling / desync rule ships

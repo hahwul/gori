@@ -19,6 +19,14 @@ module Gori
       #     actually enforce `integrity` on today.
       # Evidence is the external HOST, not the URL, so one issue per host names its third
       # parties (they accumulate across flows) without dragging cache-busted paths along.
+      #
+      # Not reported: `fonts.googleapis.com`, whose CSS is negotiated on the User-Agent, so no
+      # single hash fits every browser and an `integrity` blocks the stylesheet somewhere.
+      # Still reported, on purpose: evergreen loaders such as Google Tag Manager, Stripe.js or
+      # reCAPTCHA. They change in place, so pinning them is impractical, but the exposure is
+      # real and the remedy is to accept it or self-host, not to stop knowing about it.
+      # Known false positive: a third party that sends no CORS headers cannot be checked by
+      # the browser at all; this rule cannot see the subresource's response to tell.
       class Sri < Rule
         def info : RuleInfo
           RuleInfo.new("sri", "Missing Subresource Integrity",
@@ -33,6 +41,8 @@ module Gori
         class_getter supported_integrity : Regex { /(?:\A|[\t\n\f\r ])sha(?:256|384|512)(?:[-?\t\n\f\r ]|\z)/ }
 
         MAX_HOSTS = 5 # distinct third-party hosts reported per flow
+
+        UA_NEGOTIATED_CSS_HOST = "fonts.googleapis.com"
 
         # An HTML comment. `TAG` happily matches a `<script src>` INSIDE one, and a commented-out
         # third-party snippet — a disabled analytics tag, an A/B script kept "for later", a
@@ -236,6 +246,7 @@ module Gori
           # also part of the tuple even when BOTH schemes explicitly name the same port.
           bare, port = Proxy::Upstream.split_host_port(host, scheme == "https" ? 443 : 80)
           return nil if scheme == ctx.scheme.downcase && bare == ctx.host.downcase && port == ctx.row.port
+          return nil if bare == UA_NEGOTIATED_CSS_HOST
           safe_host(host)
         end
 
