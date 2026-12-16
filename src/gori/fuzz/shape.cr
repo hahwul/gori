@@ -282,9 +282,11 @@ module Gori
 
       # The fingerprint of one response. `body` is the DECODED body `Matcher#build` holds;
       # `head` the raw response head (status line + headers), empty for a failed send.
+      # `unit_cap` is for a caller that has already capped the body and must compare all of it
+      # (the probe traversal rule asks whether two pages are the same file, not the same answer).
       def self.compute(status : Int32?, grpc_status : Int32?, error : String?, incomplete : Bool,
                        timed_out : Bool, head : Bytes, body : Bytes,
-                       needles : Array(Bytes) = NO_NEEDLES) : Int64
+                       needles : Array(Bytes) = NO_NEEDLES, unit_cap : Int32 = BODY_UNITS) : Int64
         h = FNV_OFFSET
         h = mix(h, VERSION)
         h = mix(h, status ? 'R'.ord.to_u8 : 'E'.ord.to_u8)
@@ -297,7 +299,7 @@ module Gori
           h = mix_head(h, head, needles)
           h = mix(h, 'B'.ord.to_u8)
           raw = body.size > BODY_RAW_MAX ? body[0, BODY_RAW_MAX] : body
-          h, whole = mix_text(h, raw, needles, BODY_UNITS)
+          h, whole = mix_text(h, raw, needles, unit_cap)
           h = mix(h, whole && raw.size == body.size ? 1_u8 : 0_u8)
         end
         h.to_i64!
