@@ -469,6 +469,13 @@ module Gori
           first ? detections(plan, first, detail) : [] of Detection
         end
 
+        # Asked before each followup is sent, with the results so far (primary first). True stops
+        # the plan there, so a leg that only matters when the earlier ones were negative is never
+        # sent once they were positive. `detections_all` then sees fewer results than followups.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          false
+        end
+
         # Static identity for the Rules sub-tab (list + per-rule enable/disable). One RuleInfo
         # per class; the analyzer skips a rule when its `info.id` is in the project disabled set.
         abstract def info : RuleInfo
