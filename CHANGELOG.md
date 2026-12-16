@@ -2,85 +2,37 @@
 
 ## Unreleased
 
-- Confirmation dialogs keep the question visible in short terminals and wait for a redraw before accepting answers after a resize (#2213)
-- Editing filters, prompts and target fields keeps combined Hangul syllables and emoji intact. Single-line fields scroll far enough to show wide characters under the cursor (#2206)
-- `just seed-demo` fills every Project Activity filter and follows one shop order through History, Notes and Decoder (#2202)
-- The TUI remembers the last visible tab for each project. Use Go back, Go forward and Recent tabs in the palette to revisit tabs in this window.
-- Empty sub-tab searches protect hidden editors until you clear or change the filter. Narrow screens give the project name and selection counts priority, and History labels Follow when it is off.
-- The palette suggests a pane when a command belongs elsewhere. In Notifications, press `e` for warnings and errors or `j` for background jobs.
-- In Notes, Reopen closed note recovers text as a new note without links while the project window stays open. Failed saves appear in Notifications.
+## v0.11.0
 
-- `gori mcp` rejects missing values, blank selectors and empty tool lists before they can drop `--read-only` or expose unintended tools with `--pin-project` (#2208)
-- MCP installers recognize quoted TOML server names and leave unreadable or unexpectedly shaped client settings untouched (#2208)
-- MCP accepts a UTF-8 BOM at startup, rejects invalid UTF-8 before running a tool and keeps multiline JSON replies on one line (#2208)
-- MCP **Change scope & sandbox** now defaults to `ask`. An agent changes scope rules, the Sandbox or a host override, or sends with `allow_unscoped`, only after you approve it in gori. Set it to `on` in Settings → AI → MCP permissions to restore the old behaviour
-- MCP: with **Change scope & sandbox** off, an agent can no longer send outside the scope. `allow_unscoped` is refused, host override writes are refused, an imported archive brings no scope rules or Sandbox flag (also in ask), and an out-of-scope OAST `server` is refused or approved per host
-- MCP approval cards show the arguments of a scope, Sandbox or host override change and the end of a long host. A host grant given for Send traffic no longer approves a later waiver, and **Always (this server)** ends when the server binds another project
-- MCP `send_request` with `save_as_repeater` and `minimize_repeater` with `apply` now need **Edit project data**
-- A `mcp_permissions` settings section that is not an object turns every MCP permission group off instead of on
-- The Sandbox judges every request released from the intercept queue again, edited or not, holds an include that names a port to that port on active sends and in Discover, and matches an IPv6 address under every spelling
-- With the Sandbox on, a non-WebSocket `101` upgrade is relayed only to a host a blind `CONNECT` could reach, a transparent connection refuses `CONNECT`, and the reverse TLS and h2c listeners no longer contact a host the Sandbox blocks
-- A view-only TUI window shows the address of the gori that captures the project, not its own port where nothing listens. Open browser, Copy env, Android setup and the statusline use that address (#2198)
-- MCP `send_request` keeps its argument descriptions in Codex and shows inline response size limits in the tool summary (#2193)
-- Press `?` then `/` to find navigation, editing and tab shortcuts by name or key. Exact keys come first, and both Help and Hotkeys recognize `Ctrl+R`, `ctrl-r` and `^R` (#2172)
-- MCP `list_issues` shows how to combine title and status filters in `query` when either is passed as a separate argument (#2189)
-- Repeated MCP `list_notes` and `get_note` calls are faster on unchanged note sets up to 8 MiB and 100,000 entries. Each read still checks for edits by other sessions (#2185)
-- Use `gori mcp --tools=@notes` for notes in one project. `list_projects` accepts `brief: true` to skip paths and database counts (#2181)
-- MCP publishes output schemas for project status, project listings and all four note writes (#2181)
-- MCP `append_note` adds a line to the latest saved text. Pass a note read’s `revision` as `if_revision` to protect any note write against concurrent edits (#2178)
-- MCP `list_notes` supports selected fields, sorting by UTF-8 size and body search that skips Markdown headings even with a leading BOM or CR line endings. Pass the first page’s `revision` as `if_revision` to detect edits between pages (#2176, #2179, #2181, #2182)
-- MCP `get_note` accepts a numeric ID or `"current"` and checks `if_revision` for project switches and edits. Preview the first or last lines with `preview_lines` and `preview_from`, set a byte cap with `preview_bytes` and omit the title with `include_title: false` (#2179, #2181, #2182, #2184, #2186)
-- MCP note schemas reject empty bodies, blank search terms and overlong revisions. Note and pagination errors identify the field to fix. Startup guidance names `decode` correctly (#2176, #2180)
-- The command palette shows which pane it searches and finds actions by their current menu labels or original names, including Quick List and Catch on/off (#2172)
-- TUI scrollbars have a solid, draggable thumb. Click the track or the cell just inside it to jump through lists, text panes and popups (#2171)
-- The TUI highlights shortcuts for the focused pane and reflects changes to the READ copy key in Help. Narrow footers prioritize the current action, menu and exit (#2172)
-- MCP project-only guidance warns when the selection can change and when `create_project` can write under `--read-only`. Project creation identifies malformed descriptions correctly and rejects blank tag replacements so only an explicit empty list clears existing tags (#2174)
-- MCP `list_projects` errors identify which search or pagination field was invalid (#2174)
-- Linux builds of gori start reliably when the loader would otherwise fail with an undefined symbol before reaching the command (#2207)
-- `gori run` keeps JSON errors readable for malformed arguments and continues when project, History or Notes listing notices cannot reach stderr. Project creation rejects repeated `--description` and Decoder rejects repeated `--input` (#2207)
-- `gori run help notes` shows examples and explains how to retry edits. Project list help explains when note-only projects are hidden (#2173)
-- `gori run notes` rejects repeated `--id`, `--position` or `--text` options. JSON note records include `project_id` to distinguish notes with the same number in different projects (#2173, #2207)
-- `gori run notes --json --meta` returns a revision. Pass it to `--if-revision` to reject writes after a change or project switch (#2173)
-- Note summaries limit titles to 120 characters and flag shortened titles in JSON. `notes update` and `notes append` accept `--brief` to omit the body from JSON (#2173)
-- `gori run project list --json --meta` distinguishes hidden projects from a search with no matches. Project listings stay readable with invalid UTF-8 in saved metadata (#2173, #2207)
-- Invalid note IDs and failed project creation return structured errors under `--json` (#2173)
-- The classic Windows console uses ASCII borders, key symbols and a plain wordmark. Windows Terminal uses Unicode chrome (#2155)
-- On Windows, an IPv6 wildcard proxy listener accepts both IPv4 and IPv6 clients (#2155)
-- TUI project forms and Help search delete whole characters, including combined letters and emoji. Project creation returns to a missing name, tag fields and list filters stay within their panes, list filters show text selections, and editor carets stay aligned when scrolling or drawing wide characters.
-- On Windows, `gori run capture --parent-pid` follows the original process across PID reuse and reports when a process cannot be monitored (#2155)
-- MCP client installation uses the Windows profile for home-relative configuration when a shell sets a different HOME (#2155)
-- Probe: four new passive checks flag a JSONP endpoint answering a cookie-bearing request, a cloud storage bucket that lists anonymously, a password hash returned in JSON, and GraphQL errors that suggest schema names (#2154). Four more flag a jQuery, AngularJS, Bootstrap, lodash or DOMPurify version with a published advisory, an NTLM challenge that names internal Windows hosts, an HTTPS response that redirects to HTTP, and a SQL statement sent as a request parameter (#2203)
-- Probe: four new active checks confirm a JWT accepted without signature verification, NoSQL operator injection by an `$eq`/`$ne` pair, leftover files such as `.git/config` and `.env` once per origin against a random-path control, and an out-of-band Log4Shell JNDI lookup (#2154)
-- Probe: three new active checks confirm an OpenAPI/Swagger spec at its default paths once per origin, cross-site WebSocket hijacking by a foreign-Origin handshake upgraded with the session cookie but refused without it, and a stack trace drawn out by sending the parameters as arrays. The per-origin file and spec checks now start from any captured request, and stack-trace detection also recognises Express, Laravel and ASP.NET Core debug output (#2203)
-- Probe: two new passive checks flag an operations endpoint by its output format (Prometheus metrics, Go pprof and expvar, nginx stub_status, PHP-FPM status, Apache server-status, a Spring Boot Actuator index, a JVM heap dump) and PHP, JSP or ASP.NET source served instead of executed. Two new active checks ask each origin once for `/metrics`, `/actuator` and `/debug/pprof/`, and re-send a signed-in OAuth authorization request with only `redirect_uri` changed to flag a redirect to the unregistered host (#2204)
-- Probe: active checks miss less. CORS also tries a look-alike of the trusted origin and, once per host, the null origin; open redirect tries a scheme-relative `//host` and reads `Location` as a browser does; parameter path traversal recognises a page that renders a token or timestamp; template injection covers Razor (#2204)
-- Probe: fewer false findings from a boolean SQL injection leg that was rate-limited, a CORS echo on a redirect, and Google Fonts stylesheets flagged for missing Subresource Integrity (#2204)
-- Probe: active checks no longer rewrite a chunked, compressed or truncated request body, which sent a malformed probe (#2203)
-- Probe: fewer false findings from duplicated or meta-delivered security headers, IP-literal hosts, the target's own internal address, analytics-only cookies, placeholder secrets, script-read CSRF cookies and catch-all pages behind a path-normalization bypass. A reflected `<` behind escaped quotes and PHP serialized arrays are now reported (#2154)
-- Probe: the passive scan allocates far less per flow on HTML, JavaScript, gzip-encoded and large JSON POST traffic, and the active gate no longer re-parses a request body once per rule (#2154)
-- Discover: far fewer false findings. Dotfile, extension and sub-path words are judged against a soft-404 baseline of their own shape, an echoed path is cut out before a page is compared, a soft-404 with a per-request token or a varying length no longer reports the wordlist, a SPA's script literals are graded like guesses, and `--extensions` no longer hides real pages.
-- Discover: a 429 (or a 503 with `Retry-After`) is retried after a run-wide back-off of at most 30 s instead of being reported as a finding, and a rate limiter or block page that starts mid-run leaks far fewer rows under concurrency.
-- Discover: sweeps finish sooner and spend fewer requests. A probe miss is no longer fingerprinted (2 to 4x faster against large soft-404 pages on nearby targets), calibration probes go out in parallel, bodies are requested gzip-compressed, at most two directories per id-shaped template (`/users/<n>/`) are swept, and a non-HTML, non-JSON hit such as `.env` is no longer treated as a directory.
-- Discover: the directories between the seed's and a crawled link's are swept too (`/app/` and `/app/users/` for a link to `/app/users/5/profile`), never above the seed's own directory.
-- Discover says more about how a run ended: a crawl cut short by a mid-run scope change is reported as partial on MCP and in the TUI, a seed that answered 404, 401/403 or a redirect is named on every surface, and skipped id-shaped directories are counted. `gori run discover --no-store` runs without a project, and `^R` on an empty Discover tab starts a crawl from a typed URL.
-- Fuzzer: auto-calibration (`--ac`) no longer reports a payload the page merely echoes back, calibrates a sniper run one position at a time and through the run's processors, and no longer hides a `--mt`, `--mr`, `--mh` or `--mg` hit whose body matches the baseline.
-- Fuzzer: `--param NAME` (MCP `params`) sweeps one parameter's value, a run with no match rule ends with its rarest response shapes, a run whose payload sets produce no request is refused on every surface, and a target that never answers stops the run after its first wave. Under `--max-requests`, a payload the cap stopped unsent no longer shows as an errored row.
-- Fuzzer results: the cursor stays on its row while a sorted or matched-only list fills, length and time sort largest first, an opened row bands its payload in the response, and a time-based hit against a slow target no longer ends the run as unanswered. Every surface counts failed rows apart from retries and reports responses answered as rate-limited (429, or 503 with `Retry-After`), and `gori run fuzz` prints the matched count on its last line.
-- Fuzzer runs: a rate-limited answer (429, or 503 with `Retry-After`) is waited out and re-sent up to twice (`--no-backoff`, MCP `backoff: false`, or the Advanced toggle keeps it as the row), a target that stops answering mid-run ends the run after three waves of failures, and a built-in preset's already percent-encoded lines are no longer encoded twice.
-- Fuzzer in the TUI: `{` and `}` step to the previous and next result from an open detail, a grouped row shows its cluster's length and time spread, Advanced has header and gRPC status match rows, and **Send flow to…** offers the Fuzzer from Sitemap, Probe, an Issue and Params (Params marks the parameter).
-- Fuzzer setup: `^R` asks first when the mode leaves a payload set unused or the body will go out unframed, a new payload set opens on the type you added last, a new tab's `Host` follows the first target you type, and the Advanced row shows the match, filter and rate settings in force. `gori run fuzz create` accepts `--keep interesting`.
-- Fuzzer: the TUI no longer tops out near 2,300 results/s against a fast target, MCP fuzz jobs no longer keep every response body in memory after a run, and HTTP/2 sweeps spend fewer writes on large responses.
-- On Windows, project databases and workspaces resolve to their filesystem names, including Unicode case variants and DOS short paths, and the capture lock agrees across aliases. Path completion follows backslashes, and reserved device names stay out of project directories, wordlists and note exports (#2155)
-- On Windows, concurrent gori processes lock the CA directory and Open browser skips the system's `certutil.exe` when trusting the CA in Firefox. Statusline timeouts stop child processes, and `gori update` checks install-folder permissions before downloading and clears other leftovers when an old binary is still running (#2155)
-- Settings, custom themes, User-Agent lists and operator JSON documents saved with a UTF-8 byte-order mark load instead of being treated as corrupt. The external editor command honours quotes, so a program path with spaces works (#2155)
-- On Windows, gori waits for you to confirm a Notepad save before reading your edits (#2155)
-- On Windows, the external editor and `gori run shell --` can open batch launchers such as `code --wait` and `npm` (#2155)
-- On Windows and Linux, Settings and the setup wizard call the modifier Alt rather than Option (#2155)
-- The Windows keymap offers Alt+comma for Preferences and Alt+V for Repeater and Fuzzer transport in Windows Terminal (#2155)
-- On Windows, process hook commands preserve backslashes in unquoted paths (#2155)
-- On Windows, TUI escape sequences reach the console when stdout is redirected, and local consoles copy text through the Windows clipboard (#2155)
-- Docs search jumps to sections, long outlines follow your place, and terminal screenshots open in a zoomable viewer. Quick Start and the Guide now show setup, preferences and keyboard controls in both themes, alongside improved navigation, shortcut labels, Korean emphasis and mobile tables (#2177, #2195, #2197, #2201)
-- History shows Back to live (`Shift+B`, rebindable) in the footer when Follow is off. It selects the newest flow in either sort order and turns Follow on, even on repeated presses (#2170, #2172)
+### New features
+
+- Probe adds 10 passive and 10 active checks, including exposed data, vulnerable JavaScript libraries, JWT verification and OAuth redirects (#2154, #2203, #2204)
+- Fuzzer can target one parameter with `--param` or MCP `params` and highlights rare responses when no match rule is set (#2157)
+- `gori mcp --tools=@notes` supports note search, previews and appending text. MCP and CLI revision checks protect edits against concurrent changes (#2173, #2178, #2179, #2181, #2186)
+- The TUI remembers each project's last tab and lets you revisit recent tabs or recover closed notes in the same window (#2200)
+- Search Help by key or action with `?` then `/`, drag scrollbars, or press `Shift+B` in History to resume following live traffic (#2170, #2171, #2172)
+
+### Changes
+
+- MCP **Change scope & sandbox** now defaults to `ask`. Agents need approval for scope changes, Sandbox changes, host overrides and out-of-scope sends (#2199)
+- Saving a request to Repeater or applying minimization through MCP now requires **Edit project data** (#2199)
+- MCP startup guidance omits workspace paths and asks clients to check operator messages only when a project is selected (#2174)
+- Discover covers intermediate directories, skips redundant paths and can run without a project via `gori run discover --no-store` (#2157)
+- Discover and Fuzzer back off and retry rate-limited requests. Fuzzer stops when a target stops responding (#2157)
+- The docs add section search, zoomable screenshots and a visual guide to setup and shortcuts (#2197, #2201)
+- The demo project follows one order across History, Notes and Decoder (#2202)
+
+### Fixes
+
+- Sandbox rechecks intercepted requests on release and enforces scope across port restrictions, IPv6 aliases and proxy upgrades (#2199)
+- MCP rejects ambiguous startup options that could disable `--read-only` or expose unintended tools, and preserves unrecognized client settings during installation (#2208)
+- Probe reports fewer false positives and leaves compressed, chunked or truncated request bodies intact (#2154, #2203, #2204)
+- Discover filters out more soft 404s, and Fuzzer calibration ignores echoed payloads while preserving explicit matches (#2157)
+- View-only windows show the address of the proxy capturing the project (#2198)
+- TUI edits preserve combined Hangul syllables and emoji, and confirmation dialogs stay readable after resizing (#2153, #2206, #2213)
+- `gori run` keeps JSON errors readable for malformed arguments and rejects duplicate input options (#2173, #2207)
+- Windows fixes cover console rendering, clipboard access, external editors, project paths and dual-stack listeners (#2155)
+- Linux builds no longer fail at startup with an undefined symbol (#2207, #2208)
 
 ## v0.10.1
 
@@ -109,11 +61,11 @@
 - TUI confirmation buttons accept only left mouse clicks. Setup preserves existing settings when skipped, can retry saving, and brackets IPv6 addresses that include a port (#2053, #2054, #2059, #2074, #2078, #2088)
 - The project picker returns to the list after import and preserves archive path drafts when resized. Project keeps inline drafts and restores the full Activity feed when the active filter is closed (#2111, #2112, #2126, #2130, #2141)
 - History, Issues and Probe keep the current detail selected when its row is clicked again or a neighbor disappears. Find and replace explains blocked edits, and Ctrl+Z works in READ mode in Notes, Decoder, JWT and Cookie (#2060, #2099, #2102)
-- MCP honors `--use-active-project` over inherited selectors and retains workspace metadata when selecting by database path or the active TUI. Startup instructions quote project names, omit the registered workspace path and recommend only advertised tools (#2072, #2073, #2174)
+- MCP honors `--use-active-project` over inherited selectors, retains workspace metadata when selecting by database path or the active TUI, and recommends only tools the server advertises (#2072, #2073)
 - MCP recovers request IDs for parse errors where possible, rejects invalid parameter objects, and exits if writing to the client fails (#2069, #2071, #2075)
 - MCP distinguishes a detached TUI's last recorded selection from a live one and reports unknown presence when it cannot access presence markers. Query diagnostics explain split field terms and identify when separate dropped terms widen the query (#2107, #2108, #2131, #2132, #2133, #2134)
 - MCP flags redacted headers and trailers and preserves the original response body in `get_flow` when redacting an original request trailer. MCP body reads and Repeater previews distinguish partial decodes from complete bodies (#2106, #2120, #2124, #2125, #2147)
-- The MCP handshake asks clients to check operator messages only when a project is selected. Operator message delivery and usage are recorded after replies are flushed, and the usage report combines counts for profiles with the same label (#2080, #2089, #2105, #2129, #2150, #2151, #2174)
+- The MCP handshake puts the `operator_messages` instruction near the beginning. Operator message delivery and usage are recorded after replies are flushed, and the usage report combines counts for profiles with the same label (#2080, #2089, #2105, #2129, #2150, #2151)
 
 ## v0.10.0
 
