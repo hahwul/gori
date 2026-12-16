@@ -388,6 +388,44 @@ describe "Gori::Probe::Active::LfiParamTraversal" do
     end
   end
 
+  # An included page carries a per-request token, so no two renders are byte-identical.
+  page = ->(token : String, content : String) do
+    %(<html><form><input type="hidden" name="csrf" value="#{token}"></form><main>#{content}</main>) +
+    %(<footer>rendered at 1734300000</footer></html>)
+  end
+
+  it "fires when the folded page differs from the capture only by per-request tokens" do
+    with_store do |store|
+      base = page.call("q8Lr2ZtX0pWm4KcN7bVd3HsJ", "About acme: we sell anvils")
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/i?page=about.html", body: base)
+      plan = probe.plan(detail).not_nil!
+      fold = page.call("Zt7Yp1WqX9cRb4MnL2kHs8Dv", "About acme: we sell anvils").sub("1734300000", "1734300042")
+      probe.detections_all(plan, [resp.call(200, fold), resp.call(200, fold), resp.call(404, "nope")], detail)
+        .map(&.code).should eq(["lfi_param_traversal"])
+    end
+  end
+
+  it "refuses token-tolerant matches that are not the same page" do
+    with_store do |store|
+      base = page.call("q8Lr2ZtX0pWm4KcN7bVd3HsJ", "About acme: we sell anvils")
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/i?page=about.html", body: base)
+      plan = probe.plan(detail).not_nil!
+      # A catch-all layout with a fresh token per render: the control matches too.
+      same = page.call("Zt7Yp1WqX9cRb4MnL2kHs8Dv", "About acme: we sell anvils")
+      ctrl = page.call("Hn3Kd8Qw2Ls6Pz1Xc5Vb9Mj", "About acme: we sell anvils")
+      probe.detections_all(plan, [resp.call(200, same), resp.call(200, same), resp.call(200, ctrl)], detail).should be_empty
+      # The include failed inside the same layout: one sentence differs, the tokens alone do not.
+      failed = page.call("Zt7Yp1WqX9cRb4MnL2kHs8Dv", "About acme: file not found")
+      probe.detections_all(plan, [resp.call(200, failed), resp.call(200, failed), resp.call(404, "nope")], detail).should be_empty
+      # A single word differs.
+      word = page.call("Zt7Yp1WqX9cRb4MnL2kHs8Dv", "About acme: we sell hammers")
+      probe.detections_all(plan, [resp.call(200, word), resp.call(200, word), resp.call(404, "nope")], detail).should be_empty
+      # The same page, but not served as a success.
+      same_err = page.call("Zt7Yp1WqX9cRb4MnL2kHs8Dv", "About acme: we sell anvils")
+      probe.detections_all(plan, [resp.call(500, same_err), resp.call(403, same_err), resp.call(404, "nope")], detail).should be_empty
+    end
+  end
+
   it "does not fire on a catch-all where the control also matches the baseline" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/dl?file=doc.pdf", body: "PDFDATA")
