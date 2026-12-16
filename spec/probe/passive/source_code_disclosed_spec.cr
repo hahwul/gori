@@ -73,6 +73,7 @@ private ROWS = [
   {"an unclosed script before the tag", "text/html", html("<script>var x; <?php echo 1 ?>"), 200, "", nil},
   {"an unclosed textarea before the tag", "text/html", html("<textarea><?php echo 1 ?>"), 200, "", nil},
   {"a script whose end tag only looks like one", "text/html", html("<script>a = '</scripts>'; <?php echo 1 ?></script>"), 200, "", nil},
+  {"a tag inside a plain-text XML file", "text/plain", "<?xml version=\"1.0\"?>\n<a><?php echo 1 ?></a>\n", 200, "", nil},
   {"a tag in the middle of a text file", "text/plain", "Example:\n<?php echo 1; ?>\n", 200, "", nil},
   {"a 404 page echoing the path", "text/html", html("Not found: <?php echo 1 ?>"), 404, "", nil},
   {"a 500", "text/plain", PHP, 500, "", nil},
