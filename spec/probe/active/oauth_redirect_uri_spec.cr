@@ -42,8 +42,8 @@ private def auth_flow(store, query = QUERY, resp = CAPTURED, status = 302, metho
     method: method, req_headers: req_headers, req_body: req_body, content_type: nil)
 end
 
-private HIGH   = Gori::Store::Severity::High
-private MEDIUM = Gori::Store::Severity::Medium
+private HIGH = Gori::Store::Severity::High
+private LOW  = Gori::Store::Severity::Low
 
 # {name, server, severity or nil, requests sent}.
 private ROWS = [
@@ -51,9 +51,9 @@ private ROWS = [
   {"a code delivered to any host", server("?code=#{SECRET}&state=xyz") { true }, HIGH, 1},
   {"a fragment-delivered access_token", server("#access_token=#{SECRET}&token_type=bearer") { true }, HIGH, 1},
   {"an id_token in the query", server("?id_token=#{SECRET}") { true }, HIGH, 1},
-  {"an error-only redirect (open redirector)", server("?error=invalid_scope&state=xyz") { true }, MEDIUM, 1},
-  {"a bare redirect without code or error", server("") { true }, MEDIUM, 1},
-  {"an empty code beside an error", server("?code=&error=access_denied") { true }, MEDIUM, 1},
+  {"an error-only redirect (open redirector)", server("?error=invalid_scope&state=xyz") { true }, LOW, 1},
+  {"a bare redirect without code or error", server("") { true }, LOW, 1},
+  {"an empty code beside an error", server("?code=&error=access_denied") { true }, LOW, 1},
   {"an undotted suffix match on the registered host", server("?code=#{SECRET}") { |u| (URI.parse(u).host || "").ends_with?("acme.com") }, HIGH, 2},
   {"a prefix match on the registered origin", server("?code=#{SECRET}", &.starts_with?("https://app.acme.com")), HIGH, 2},
   {"a substring match on the registered host", server("?code=#{SECRET}", &.includes?("app.acme.com")), HIGH, 2},
@@ -135,7 +135,7 @@ describe A::OAuthRedirectUri do
       q = "response_type=code&client_id=app1&redirect_uri=https%3A%2F%2Fapp.acme.com%3A8443%2Fauth%2Fcb%3Fx%3D1"
       plan = rule.plan(auth_flow(store, q)).not_nil!
       ([plan.request] + plan.followups).map { |r| sent_uri(String.new(r)) }.should eq([
-        "https://gori-oauth-probe.example/auth/cb?x=1", "https://app.acme.com.gori-oauth-acme.com:8443/auth/cb?x=1",
+        "https://gori-oauth-probe.example:8443/auth/cb?x=1", "https://app.acme.com.gori-oauth-acme.com:8443/auth/cb?x=1",
       ])
     end
   end
@@ -209,6 +209,18 @@ describe A::OAuthRedirectUri do
       origin.wire.size.should eq(2)
       probe_run_only(ID, auth_flow(store, QUERY.sub("client_id=app1", "client_id=app2")), origin, seen: seen)
       origin.wire.size.should eq(4)
+    end
+  end
+
+  it "keeps the credential evidence when it follows an error-only finding on the same host" do
+    with_store do |store|
+      probe_run_only(ID, auth_flow(store), ProbeSimOrigin.new(server("?error=access_denied") { true })).each { |d| store.upsert_probe_issue(d) }
+      app2 = auth_flow(store, QUERY.sub("client_id=app1", "client_id=app2"))
+      probe_run_only(ID, app2, ProbeSimOrigin.new(server("?code=#{SECRET}") { true })).each { |d| store.upsert_probe_issue(d) }
+      issue = store.probe_issues.find(&.code.==("oauth_redirect_unchecked")).not_nil!
+      issue.severity.should eq(HIGH)
+      issue.title.should eq("OAuth credential sent to an unregistered redirect_uri")
+      issue.evidence.should eq("redirected to a foreign host without a code or token, code sent to a foreign host")
     end
   end
 

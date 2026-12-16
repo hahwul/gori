@@ -28,8 +28,10 @@ module Gori
       # one slash, userinfo, case, a trailing dot), is the probe host that leg sent. A code,
       # `access_token` or `id_token` in its query or fragment means a credential went to a host
       # the client does not own: High. A redirect without one (only `error=`, typically) is the
-      # authorization endpoint working as an open redirector (RFC 9700 §4.11.2): Medium. Evidence
-      # names the parameters, never their values.
+      # authorization endpoint working as an open redirector (RFC 9700 §4.11.2): Low, since the
+      # user lands on a page the attacker chose but hands over nothing. Evidence names the
+      # parameters, never their values, and accumulates, so a credential leg found after an
+      # error-only one is not hidden behind the first evidence.
       #
       # Refused: an exact-match server's 400 or error page; a redirect to the login page with
       # the probe URI nested in a parameter; a redirect to the registered URI that ignored the
@@ -107,7 +109,7 @@ module Gori
             names = delivered(location)
             return [if names.empty?
               Detection.new("oauth_redirect_unchecked", Category::ACTIVE, row.host, url,
-                "OAuth authorization endpoint redirects to an unregistered redirect_uri", Store::Severity::Medium,
+                "OAuth authorization endpoint redirects to an unregistered redirect_uri", Store::Severity::Low,
                 "redirected to #{where} without a code or token", row.id)
             else
               Detection.new("oauth_redirect_unchecked", Category::ACTIVE, row.host, url,
@@ -164,12 +166,9 @@ module Gori
           end
           cut = after.each_char.index(&.in?('/', '?', '#'))
           rest = cut ? after[cut..] : ""
-          legs = [{PROBE_HOST, "#{scheme}://#{PROBE_HOST}#{rest}"}]
-          if look = LookAlike.host(auth[0], "gori-oauth")
-            port = auth[1] || (scheme == "https" ? 443 : 80)
-            legs << {look, "#{scheme}://#{Url.authority(scheme, look, port)}#{rest}"}
-          end
-          legs
+          port = auth[1] || (scheme == "https" ? 443 : 80)
+          hosts = [PROBE_HOST, LookAlike.host(auth[0], "gori-oauth")].compact
+          hosts.map { |host| {host, "#{scheme}://#{Url.authority(scheme, host, port)}#{rest}"} }
         end
 
         # The captured request with every `redirect_uri` pair's value replaced, form-encoded.
