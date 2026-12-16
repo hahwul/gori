@@ -98,7 +98,7 @@ module Gori
           rhead = detail.response_head
           return nil unless rhead
           resp = Proxy::Codec::Http1.parse_response_head(rhead)
-          return nil unless does_cors?(resp.headers)
+          return nil unless does_cors?(resp.headers) && judgeable?(resp.status)
           key_string(detail, method.upcase, target)
         end
 
@@ -110,7 +110,7 @@ module Gori
           rhead = detail.response_head
           return nil unless rhead
           resp = Proxy::Codec::Http1.parse_response_head(rhead)
-          return nil unless does_cors?(resp.headers)
+          return nil unless does_cors?(resp.headers) && judgeable?(resp.status)
           sent = legs(detail).map { |leg| Param.new("header", "Origin", leg.origin) }
           requests = sent.map do |param|
             rebuild_with_headers(detail.request_head, detail.request_body, DROPPED, ["Origin: #{param.canary}"])
@@ -120,6 +120,13 @@ module Gori
 
         def requests_per_flow : Range(Int32, Int32)
           1..2
+        end
+
+        # A capture answered by a redirect would be replayed into the same redirect, which no leg
+        # can judge. Planning it spends requests for nothing, and for the per-host null check it
+        # would spend the host's one probe. A 304 is replayed without its validators.
+        private def judgeable?(status : Int32) : Bool
+          status == 304 || !(300..399).includes?(status)
         end
 
         # In sending order.

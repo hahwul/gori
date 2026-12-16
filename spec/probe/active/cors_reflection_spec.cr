@@ -256,6 +256,24 @@ describe A::CorsNullOrigin do
     end
   end
 
+  it "does not let a redirecting capture spend the host's one probe" do
+    with_store do |store|
+      seen = Set(String).new
+      trusts_null = allowlist(&.==("null"))
+      origin = ProbeSimOrigin.new(->(req : String) {
+        req.starts_with?("GET / ") ? {"302 Found", "Vary: Origin\r\nLocation: /login\r\n", ""} : trusts_null.call(req)
+      }, API)
+      landing = probe_capture_flow(store, "HTTP/1.1 302 Found\r\nVary: Origin\r\nLocation: /login\r\n\r\n",
+        host: "api.acme.com", target: "/", status: 302, content_type: nil)
+      rule.plan(landing).should be_nil
+      rule.dedup_key(landing).should be_nil
+      A::CorsReflection.new.plan(landing).should be_nil
+      probe_run_only(NULL_ID, landing, origin, seen: seen).should be_empty
+      probe_run_only(NULL_ID, cors_flow(store), origin, seen: seen).map(&.code).should eq(["cors_null_origin"])
+      origin.wire.size.should eq(1)
+    end
+  end
+
   it "sends once per host, whatever the path" do
     with_store do |store|
       seen = Set(String).new
