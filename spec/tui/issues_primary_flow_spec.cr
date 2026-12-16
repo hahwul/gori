@@ -153,6 +153,22 @@ describe "`r` on the Issues detail" do
     end
   end
 
+  # The Fuzzer opens a captured flow and has no path for a frozen copy: from one, Send to
+  # Fuzzer said RELATED held no captured flow while the live flow sat a row away.
+  it "gives the Fuzzer the live flow when the cursor is on a frozen copy" do
+    with_store do |store|
+      primary = answered_flow(store, "/one")
+      other = answered_flow(store, "/two")
+      issue = store.insert_issue("t", Gori::Store::Severity::Low, "acme.test", primary)
+      store.freeze_evidence(issue, Gori::Evidence.from_flow(store.get_flow(other).not_nil!))[1].ok?.should be_true
+
+      view = detail(store)
+      view.move_links(view.related_rows.index!(&.frozen?))
+      view.repeater_target_row.not_nil!.frozen?.should be_true
+      view.fuzz_target_flow.should eq(primary)
+    end
+  end
+
   # …and the first flow row when it does not. A fuzz session is a template plus a run with no
   # single exchange; `r` falls back rather than refusing, because that is what it meant before
   # it looked at the cursor at all.

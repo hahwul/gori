@@ -56,9 +56,13 @@ describe "FuzzerView sorted-view throttle" do
     view.append_result(fuzz_result(1, 200, 20))
     view.selected_result.try(&.status).should eq(500)
 
-    # Ending the run drops the throttle: the next read rebuilds and the row appears.
+    view.results_selected_index.should eq(0)
+
+    # Ending the run drops the throttle: the next read rebuilds and the 200 sorts in above.
+    # The cursor has picked nothing, so it stays at the top.
     view.finish_run
     view.selected_result.try(&.status).should eq(200)
+    view.results_selected_index.should eq(0)
   end
 
   it "keeps the default index view perfectly live, with no throttle at all" do
@@ -80,11 +84,133 @@ describe "FuzzerView sorted-view throttle" do
     view = loaded_fuzzer
     view.begin_run(nil)
     view.cycle_sort # :status
-    view.append_result(fuzz_result(0, 500, 10))
-    view.append_result(fuzz_result(1, 200, 20))
+    view.append_result(fuzz_result(0, 500, 30))
+    view.append_result(fuzz_result(1, 200, 10))
+    view.append_result(fuzz_result(2, 300, 20))
     view.selected_result.try(&.status).should eq(200)
-    view.cycle_sort # :length — a different shape, so the cache key misses immediately
-    view.selected_result.try(&.length).should eq(10)
+    view.cycle_sort.should eq("sort: length↓") # a different shape, so the cache key misses immediately
+    # The cursor stays on the 200. Length is largest first, so that short row
+    # leaves the top — the proof the view rebuilt on this frame, not later.
+    view.selected_result.try(&.status).should eq(200)
+    view.results_selected_index.should eq(2)
+    view.select_result_row(0)
+    view.selected_result.try(&.status).should eq(500)
+  end
+end
+
+# `@sel` is a position. A copied view is rebuilt as rows arrive, so the cursor, and the detail
+# opened on it, slid onto whichever row took that position.
+describe "FuzzerView selection across a live re-sort" do
+  it "stays on its row when later rows sort in above it" do
+    view = loaded_fuzzer
+    view.begin_run(nil)
+    view.cycle_sort # :status
+    view.append_result(fuzz_result(0, 500, 10))
+    view.open_detail
+    view.selected_result.try(&.index).should eq(0)
+    view.append_result(fuzz_result(1, 200, 20))
+    view.append_result(fuzz_result(2, 301, 20))
+    view.finish_run
+    view.selected_result.try(&.index).should eq(0)
+    view.results_selected_index.should eq(2)
+  end
+
+  # Held at the first row too, the cursor sank with it and the viewport followed: the longest
+  # responses a largest-first order puts on top arrived off-screen.
+  it "leaves an untouched cursor at the top, and holds one the operator moved" do
+    view = loaded_fuzzer
+    view.begin_run(nil)
+    view.cycle_sort # :status
+    view.cycle_sort.should eq("sort: length↓")
+    view.append_result(fuzz_result(0, 200, 10))
+    view.append_result(fuzz_result(1, 200, 5))
+    view.selected_result.try(&.index).should eq(0)
+    view.append_result(fuzz_result(2, 200, 900))
+    view.finish_run
+    view.selected_result.try(&.index).should eq(2)
+    view.results_move(1)
+    view.selected_result.try(&.index).should eq(0)
+    view.begin_run(nil)
+    view.finish_run
+  end
+
+  it "stays on its row when the matched-only lens is turned off" do
+    view = loaded_fuzzer
+    view.begin_run(nil)
+    [fuzz_result(0, 404, 1), fuzz_result(1, 404, 1), fuzz_result(2, 200, 1, matched: true)].each { |r| view.append_result(r) }
+    view.finish_run
+    view.toggle_matched_only
+    view.selected_result.try(&.index).should eq(2)
+    view.toggle_matched_only
+    view.selected_result.try(&.index).should eq(2)
+  end
+end
+
+describe "FuzzerView RESULTS under a lens that hides every row" do
+  it "says so instead of drawing the setup checklist" do
+    view = loaded_fuzzer
+    view.focus_pane(:results)
+    view.begin_run(2_i64)
+    2.times { |i| view.append_result(fuzz_result(i, 404, 1)) }
+    view.finish_run
+    view.toggle_matched_only
+    b = MemoryBackend.new(120, 30)
+    view.render(Screen.new(b), Rect.new(0, 0, 120, 30))
+    text = (0...30).map { |y| b.row(y) }.join("\n")
+    text.should contain("no matched rows")
+    text.should_not contain("Mark a position")
+  end
+end
+
+describe "FuzzerView RESULTS chrome" do
+  # How far a row's payload sits from the header's `payload`, in cells.
+  payload_offset = ->(first : Int32, sent : Int64) do
+    view = loaded_fuzzer
+    view.focus_pane(:results)
+    view.begin_run(nil)
+    view.append_result(fuzz_result(first, 200, 7))
+    view.append_result(fuzz_result(first + 1, nil, 0, error: "connection refused"))
+    view.apply_progress(Gori::Fuzz::Progress.new(sent, nil, 0_i64, 1_i64, failed: 1_i64))
+    view.finish_run
+    b = MemoryBackend.new(140, 30)
+    view.render(Screen.new(b), Rect.new(0, 0, 140, 30))
+    rows = (0...30).map { |y| b.row(y) }
+    header = rows.find(&.includes?("payload  ")).not_nil!
+    row = rows.find(&.includes?("p#{first}")).not_nil!
+    {row.index("p#{first}").not_nil! - header.index("payload").not_nil!, view, rows}
+  end
+
+  it "keeps the columns under their header past result 9,999" do
+    small, _, _ = payload_offset.call(3, 5_i64)
+    large, _, _ = payload_offset.call(12_345, 12_347_i64)
+    large.should eq(small)
+  end
+
+  it "counts failed rows on the border, and says the distribution covers the window" do
+    _, view, rows = payload_offset.call(12_345, 12_347_i64)
+    view.results_count_label.should contain(" · 1 err")
+    rows.any?(&.includes?("DIST · last 2")).should be_true
+  end
+end
+
+describe "FuzzerView detail" do
+  it "bands the opened row's payload, and takes it back when a search closes" do
+    view = loaded_fuzzer
+    r = Gori::Fuzz::Result.new(0_i64, ["<script>"], 0, 200, 20_i64, 2, 1, 1000_i64, nil, false, false, nil,
+      "HTTP/1.1 200 OK\r\n\r\n".to_slice, "echo <script> here".to_slice)
+    view.append_result(r)
+    view.open_detail
+    b = MemoryBackend.new(120, 30)
+    view.render(Screen.new(b), Rect.new(0, 0, 120, 30))
+    y = (0...30).find { |row| b.row(row).includes?("echo <script> here") }.not_nil!
+    x = b.row(y).index("<script>").not_nil!
+    plain = b.bg_at(b.row(y).index("echo").not_nil!, y)
+    b.bg_at(x, y).should_not eq(plain)
+    view.detail_search_hl = "echo"
+    view.detail_search_hl = ""
+    b2 = MemoryBackend.new(120, 30)
+    view.render(Screen.new(b2), Rect.new(0, 0, 120, 30))
+    b2.bg_at(x, y).should_not eq(plain)
   end
 end
 
@@ -2704,5 +2830,78 @@ describe "Gori::Tui::FuzzerView RESULTS border on a narrow card" do
     view.render(Screen.new(b), rect)
     row = (0...rect.h).map { |y| b.row(y) }.find!(&.includes?("RESULTS"))
     row.should contain("MATCH")
+  end
+end
+
+# A ^N tab's scaffold says `Host: example.com`. The Repeater mirrors the first target edit into
+# that line; the Fuzzer did not, so a sweep of the real target went out under the placeholder.
+describe "FuzzerView#sync_host_to_target_once" do
+  retarget = ->(view : FuzzerView, url : String) do
+    "https://example.com".size.times { view.target_backspace }
+    url.each_char { |c| view.target_insert(c) }
+  end
+
+  it "moves the scaffold Host line to the first real target, when focus leaves the field" do
+    view = FuzzerView.new
+    view.load_blank
+    retarget.call(view, "http://127.0.0.1:8081")
+    view.pane_advance(1)
+    view.template_text.should contain("Host: 127.0.0.1:8081")
+    retarget.call(view, "http://other.test") # one-shot: a second edit is the operator's
+    view.focus_pane(:target)
+    view.pane_advance(1)
+    view.template_text.should contain("Host: 127.0.0.1:8081")
+  end
+
+  it "leaves a Host line the operator wrote, and a tab that was not opened blank" do
+    view = FuzzerView.new
+    view.load_blank
+    view.load_request("https://example.com", "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n", false, "")
+    view.focus_pane(:target)
+    retarget.call(view, "http://127.0.0.1:8081")
+    view.pane_advance(1)
+    view.template_text.should contain("Host: example.com")
+  end
+end
+
+describe "FuzzerView#advanced_set" do
+  it "names the rules and pacing in force, including the ones the card has no row for" do
+    view = loaded_fuzzer
+    view.advanced_set.should be_empty
+    view.matcher.match_status = "200"
+    view.matcher.filter_header = "x-cache: hit"
+    view.config.rps = 5.0
+    view.config.throttle_ms = 250
+    view.advanced_set.should eq(["match status 200", "filter header x-cache: hit", "5 rps", "delay 250ms"])
+    b = MemoryBackend.new(220, 30)
+    view.render(Screen.new(b), Rect.new(0, 0, 220, 30))
+    (0...30).map { |y| b.row(y) }.join("\n").should contain("match status 200 · filter header")
+  end
+end
+
+describe "FuzzerView#auto_mark" do
+  it "says how many positions landed in the Cookie header" do
+    view = FuzzerView.new
+    view.load_request("https://h", "GET /?x=1 HTTP/1.1\r\nHost: h\r\nCookie: sid=abc; theme=dark\r\n\r\n", false, "")
+    view.auto_mark.should eq("auto-marked 3 positions · 2 in Cookie")
+  end
+end
+
+# Comparing two answers was esc, a move and ↵ for each one.
+describe "FuzzerView#detail_step_result" do
+  it "opens the neighbouring row on the pane being read, and stops at the ends" do
+    view = loaded_fuzzer
+    3.times { |i| view.append_result(fuzz_result(i, 200, 10 + i)) }
+    view.focus_pane(:results)
+    view.detail_step_result(1).should be_nil # not in the detail
+    view.open_detail
+    view.detail_step_pane(-1) # → request
+    view.detail_step_result(1).should eq("result 2 of 3")
+    view.selected_result.try(&.index).should eq(1)
+    view.focus.should eq(:detail)
+    view.@detail_pane.should eq(:request)
+    view.detail_step_result(1)
+    view.detail_step_result(1).should be_nil
+    view.detail_step_result(-1).should eq("result 2 of 3")
   end
 end

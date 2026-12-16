@@ -52,6 +52,8 @@ abstract class Gori::Verb::ExecContext
   # twin: `o` opened "the linked flow", which is `s` on the first RELATED row now that the
   # primary flow IS that row.
   abstract def issue_repeater_flow : Nil
+  # The same row's captured flow as a Fuzzer tab. A frozen copy has no flow to seed from.
+  abstract def issue_fuzz_flow : Nil
   abstract def issue_links : Nil # open the links overlay for the open issue
   # ↵ SHOWS the selected RELATED row's exchange in place (a read-only viewer over the frozen
   # copy, or over the live source as it is now); `s` GOES to the tab it lives in. One key,

@@ -32,7 +32,7 @@ TUI에서는 같은 쿼리를 History 필터에 넣습니다. 매칭된 flow의 
 
 ```bash
 gori run fuzz <flow-id> --null=20 --mr 'PWNED' --concurrency 2
-# done · 20 sent · 7 shown · 0 errors
+# done · 20 sent · 7 matched · 7 shown · 0 errors
 ```
 
 `--mr`에는 인젝션이 모델에게 출력하라고 시킨 표식을 넣습니다. 스트리밍 응답은 재조립한 텍스트로 매칭하므로, 단어가 두 SSE 이벤트에 걸쳐 쪼개져도 잡힙니다. TUI에서는 Fuzzer에 **Null** 세트를 추가하고 RESULTS 헤더의 `7 hit`을 읽습니다. MCP에서는 `payloads: [{"null": 20}]`이고, `fuzz_status`가 `sent` 옆에 `matched`를 돌려줍니다.

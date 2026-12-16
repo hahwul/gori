@@ -32,7 +32,7 @@ A model can answer the same request differently each time, so one send proves li
 
 ```bash
 gori run fuzz <flow-id> --null=20 --mr 'PWNED' --concurrency 2
-# done · 20 sent · 7 shown · 0 errors
+# done · 20 sent · 7 matched · 7 shown · 0 errors
 ```
 
 `--mr` is the marker your injection asks the model to print. A streamed reply is matched as reassembled text, so a word split across two SSE events still counts. In the TUI add a **Null** set in the Fuzzer and read `7 hit` in the RESULTS header. Over MCP it is `payloads: [{"null": 20}]`, and `fuzz_status` returns `matched` beside `sent`.

@@ -192,6 +192,15 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     end
   end
 
+  def issue_fuzz_flow : Nil
+    view = issues_controller.view
+    return unless view.detail_issue
+    id = view.fuzz_target_flow
+    return (@toast = "nothing here to send to the Fuzzer — RELATED holds no captured flow") unless id
+    return (@toast = "that flow is no longer captured (pruned)") unless @session.store.get_flow(id)
+    fuzzer_controller.fuzz_flow(id)
+  end
+
   # The frozen copy's only way out. A confirm — the bytes cannot be recovered from the
   # source, which is why they were frozen — then the row goes and RELATED re-reads.
   def issue_evidence_delete : Nil

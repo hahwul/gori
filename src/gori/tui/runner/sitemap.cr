@@ -110,6 +110,18 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     end
   end
 
+  # The cursor endpoint's captured request as a Fuzzer tab. Cursor-only, marks or not: the
+  # tab is marked and given payloads by hand before anything is sent.
+  def sitemap_fuzz : Nil
+    ep = sitemap_controller.view.selected_endpoint
+    return (@toast = "select an endpoint to send") unless ep
+    if id = sitemap_flow_id(ep)
+      fuzzer_controller.fuzz_flow(id)
+    else
+      @toast = "no captured request for this path — capture it, or use Discover"
+    end
+  end
+
   # `a` — put the cursor row into the project scope, through the SAME popup the Project
   # tab's `a` opens, pre-filled from where the cursor sits: a host row seeds a `host` rule,
   # a path row seeds a "host/path" `string` rule (see SitemapView#selected_scope_seed).

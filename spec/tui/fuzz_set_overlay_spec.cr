@@ -623,3 +623,12 @@ describe "FuzzSetOverlay numeric fields" do
     ov.handle_key(okey(Termisu::Input::Key::Escape)).should eq(:commit)
   end
 end
+
+describe "FuzzSetOverlay.for_new" do
+  it "opens on the given type and preset, and on sqli when none was used yet" do
+    FuzzSetOverlay.for_new(:preset).build_spec.should eq(SetSpec.new(:preset, "sqli"))
+    FuzzSetOverlay.for_new(:preset, "xss").build_spec.should eq(SetSpec.new(:preset, "xss"))
+    FuzzSetOverlay.for_new(:numbers).build_spec.not_nil!.kind.should eq(:numbers)
+    FuzzSetOverlay.for_new(:file).build_spec.should be_nil # Wordlist, with no path yet
+  end
+end

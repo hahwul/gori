@@ -45,6 +45,23 @@ module Gori::Fuzz
       @@cache[key] ||= EmbeddedList.parse(raw)
     end
 
+    # A line that is already a percent-encoded value: at least one `%XX` escape, and nothing
+    # else but bytes that cannot end or split a query or form value.
+    PREENCODED = /\A(?:[A-Za-z0-9\-._~\/]|%[0-9A-Fa-f]{2})*%[0-9A-Fa-f]{2}(?:[A-Za-z0-9\-._~\/]|%[0-9A-Fa-f]{2})*\z/
+
+    # The built-in lines of `name` that `AutoEncode` must not encode again. A curated list's
+    # escape is the test: encoded once more it reached the application as text, and the probe
+    # of the origin's own decoder tested nothing. A user's merge file is not read here: its
+    # `100%` needs the encoding, and gori cannot tell which the operator meant.
+    def self.preencoded(name : String) : Array(String)
+      return [] of String if PRINTF.includes?(normalize(name))
+      builtin(name).select(&.matches?(PREENCODED))
+    end
+
+    # Presets whose `%` is a printf conversion: `%08x` reads as the escape `%08` and an `x`,
+    # and sent as written the origin decodes it to a control byte before the application sees it.
+    PRINTF = {"format-string"}
+
     # Built-in payloads, then the optional user file (read at runtime). De-duped, order
     # preserved (built-in first) — the same contract as `Discover::Wordlist.load`. An
     # unknown preset name, or a missing / unreadable merge file, raises `Gori::Error`.

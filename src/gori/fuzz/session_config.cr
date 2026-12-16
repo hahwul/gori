@@ -54,6 +54,12 @@ module Gori::Fuzz
                    @macro_on_failure = "")
     end
 
+    # Written only when OFF: on is the default, and a tab saved before the key existed reads
+    # as on, so the bytes of every existing tab stay as they were.
+    private def write_backoff(j : JSON::Builder) : Nil
+      j.field "backoff", false unless @config.limit_backoff?
+    end
+
     def to_json : String
       JSON.build do |j|
         j.object do
@@ -84,6 +90,7 @@ module Gori::Fuzz
           j.field "follow", @config.follow_redirects?
           j.field "calibrate", @config.auto_calibrate?
           j.field "keep_alive", @config.keep_alive?
+          write_backoff(j)
           j.field "update_cl", @config.update_content_length?
           j.field "reframe_grpc", @config.reframe_grpc?
           j.field "tls_preset", @config.tls_preset
@@ -153,6 +160,7 @@ module Gori::Fuzz
       # A session persisted before this key existed reads as nil ⇒ keep the ctor default
       # (on). `|| false` here would silently turn keep-alive off for every saved tab.
       @config.keep_alive = obj["keep_alive"]?.try(&.as_bool?) != false
+      @config.limit_backoff = obj["backoff"]?.try(&.as_bool?) != false
       # Same nil-means-default reading as keep_alive above: a session saved before this
       # key existed must keep the ctor default (on), not silently start sending desyncs.
       @config.update_content_length = obj["update_cl"]?.try(&.as_bool?) != false

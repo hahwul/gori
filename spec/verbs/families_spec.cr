@@ -50,6 +50,18 @@ describe "Send flow to… (#1274 WP9)" do
     family.letter(:to_sequencer).should eq(Gori::Tui::SendMenu.destinations.find!(&.tab.==(:sequencer)).key)
   end
 
+  # Sitemap, Probe, an Issue and Params could hand a request to the Repeater or the Miner and
+  # not to the Fuzzer. The four rows live inside the family: no key and no level-1 letter.
+  it "offers Send to Fuzzer inside the family on Sitemap, Probe, Issues and Params" do
+    ids = members(:to_fuzzer).map(&.id)
+    added = %w[sitemap.fuzz probe.fuzz-evidence probe.fuzz-flow issue.fuzz-flow params.fuzz]
+    (added - ids).should be_empty
+    members(:to_fuzzer).select { |v| added.includes?(v.id) }.each do |v|
+      v.chords.should be_empty, v.id
+      v.pinned?.should be_false, v.id
+    end
+  end
+
   it "keeps Send to Repeater on its level-1 letter wherever it was one" do
     members(:to_repeater).each do |v|
       v.pinned?.should be_true, v.id

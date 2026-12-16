@@ -107,6 +107,16 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     @toast = "this finding has no sample evidence"
   end
 
+  # The same sample flow as a Fuzzer tab. Evidence that lives only in a Repeater tab has no
+  # captured flow to seed from.
+  def probe_fuzz_flow : Nil
+    return unless i = probe_target_now
+    fid = i.sample_flow_id
+    return (@toast = "this finding has no captured flow to fuzz") unless fid
+    return (@toast = "evidence no longer captured (pruned)") unless @session.store.get_flow(fid)
+    fuzzer_controller.fuzz_flow(fid)
+  end
+
   # History list / open detail → the selected (or open) flow, or every MARKED flow (#442).
   # The popup then shows the summed per-rule estimate, so N>1 is confirm-gated by a request
   # count exactly as one flow already was.

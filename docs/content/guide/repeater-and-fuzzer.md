@@ -418,6 +418,14 @@ Requests gori cannot prove unambiguous never share a socket, regardless of the s
 
 `gori run fuzz` reports the connections a run used: `connections · 50 dialed · 2950 reused`.
 
+### When the Target Pushes Back
+
+A `429`, or a `503` that names `Retry-After`, is the origin answering the client and not the payload. The run holds every worker for the wait the origin asks (30 s at most; 1 s, then 2 s, when it names none) and sends that payload again, up to twice. A payload still rate-limited after that keeps the answer as its row, and the run ends by counting those rows as not tested. Lower `--rate` to avoid the wait.
+
+To test the limiter itself, turn the wait off: `--no-backoff`, MCP `backoff: false`, or **Wait out 429 and re-send** in Advanced. Each rate-limited answer is then the row. A race (`--race`) never waits.
+
+A target that stops answering ends the run. At the start that takes `max(concurrency, 10)` connection failures or timeouts in a row; once anything has answered it takes three times as many, so one dropped burst does not end a long sweep. An HTTP status of any kind counts as an answer, and so does a timeout that your own `--mt` rule matched.
+
 ### Running Headless
 
 ```bash

@@ -438,6 +438,9 @@ module Gori
         fjob.requests = p.requests
         fjob.matched = p.matched
         fjob.errors = p.errors
+        fjob.failed = p.failed
+        fjob.limited = p.limited
+        fjob.backed_off = p.backed_off
         fjob.blocked = p.blocked
         fjob.blocked_reason = p.blocked_reason
         fjob.grpc_stale = p.grpc_stale
@@ -523,6 +526,7 @@ module Gori
             j.field "matched", fjob.matched
             emit_match_note(j, fjob)
             j.field "errors", fjob.errors
+            emit_limited_note(j, fjob)
             # A refused send never reached the network, but it does produce an errored
             # Result — so a fully-refused run used to report `sent:N, matched:0, errors:N,
             # error:null` with an empty result list, which an agent reads as "the payloads
@@ -668,7 +672,7 @@ module Gori
 
       # A finished job every send of which failed: `done` over zero answers is a dead target.
       private def fuzz_all_failed?(fjob : FuzzJob) : Bool
-        fjob.status == :done && Fuzz.all_failed?(fjob.sent, fjob.errors, fjob.matched)
+        fjob.status == :done && Fuzz.all_failed?(fjob.sent, fjob.failed, fjob.matched)
       end
 
       private def fuzz_incomplete_reason(fjob : FuzzJob) : String?
@@ -682,11 +686,20 @@ module Gori
         nil
       end
 
+      # Answered, but as a rate limit: those payloads were not tested, and nothing else in
+      # `sent`/`errors` says so. Only emitted for a run where it happened.
+      private def emit_limited_note(j : JSON::Builder, fjob : FuzzJob) : Nil
+        return unless note = Fuzz.limited_note(fjob.limited, fjob.backed_off)
+        j.field "rate_limited", fjob.limited
+        j.field "rate_limit_waits", fjob.backed_off
+        j.field "rate_limited_note", note
+      end
+
       # With no predicate every response passes, so a reflection sweep reads as all hits. Not
       # said when nothing answered: there was no response to count as matched.
       private def emit_match_note(j : JSON::Builder, fjob : FuzzJob) : Nil
         return if fjob.engine.matcher_constrained? || fjob.engine.auto_calibrate?
-        return if fjob.sent > 0 && fjob.errors >= fjob.sent
+        return if fjob.sent > 0 && fjob.failed >= fjob.sent
         hint = fjob.engine.extracting? ? "pass match:{regex:…}" : "pass match:{regex:…} or extract"
         j.field "match_note", "no match/filter rule, so every response counts as matched; " \
                               "#{hint} to find a reflection, or fuzz_results{clusters:true} to see the rare response shapes"
@@ -972,7 +985,7 @@ module Gori
             if missing = ex.detail
               "none of 'marks' occurs in the request (#{missing}), so the template has no §…§ positions"
             else
-              "template has no §…§ positions (add markers, name a token with 'marks', or pass auto:true; " \
+              "template has no §…§ positions (add markers, name a parameter with 'params' or a token with 'marks', or pass auto:true; " \
               "a {\"null\":N} set alone repeats the request as it is)"
             end
           end
@@ -1702,6 +1715,7 @@ module Gori
           max_requests: cap,
           # Absent ⇒ the Config default (on); only an explicit `false` opts out.
           keep_alive: bool_arg(h, "keep_alive", true))
+        cfg.limit_backoff = bool_arg(h, "backoff", true)
         # Knobs the Config and the CLI have both always had, and MCP could not reach. Set
         # after construction rather than added to the already-nine-argument ctor.
         #
@@ -1799,6 +1813,7 @@ module Gori
         s.field "sni", strprop("TLS SNI override, independent of Host (vhost confusion / domain fronting)")
         s.field "tls_preset", strprop("ClientHello fingerprint for the run: #{Settings::TLS_PRESET_NAMES.join(" | ")}. Approximate, NOT byte-exact JA3; https only")
         s.field "keep_alive", boolprop("reuse connections (default true). false dials per request (connection-scoped rate limits, LB pinning)")
+        s.field "backoff", boolprop("wait out a 429 (or a 503 with Retry-After) and re-send it, up to twice (default true). false keeps the rate-limited answer as the row, for a run that tests the limiter")
         s.field "http2", boolprop("use real HTTP/2 (default false; a run seeded from an h2 flow selects it)")
         s.field "max_requests", intprop("caller cap on total requests")
         s.field "update_content_length", boolprop("recompute Content-Length after each splice, adding one if absent (default true). FALSE sends the template's framing verbatim (smuggling tests); a body with neither CL nor chunked then goes out UNFRAMED (read as empty)")

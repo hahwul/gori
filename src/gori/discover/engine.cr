@@ -668,9 +668,6 @@ module Gori::Discover
     # loud enough to read.
     MAX_RECALIBRATIONS = 2
 
-    # The longest a rate-limited answer may hold the run (`Engine#limited_wait`).
-    MAX_BACKOFF = 30.seconds
-
     # Bogus probes per shape measurement — the fewest `Calibrate.build` calibrates on.
     SHAPE_PROBES = 2
 
@@ -828,7 +825,6 @@ module Gori::Discover
     @seed_state : DirState? = nil
     @pending_seed_fetches : Array(Outcome)
     @dispatch_seq : Int64 = 0_i64
-    @backoff_until : Time::Instant? = nil
 
     def initialize(seed_url : String, @words : Array(String), backend : Backend,
                    @config : Config, @scope : ScopePolicy = OpenScope.new)
@@ -2603,44 +2599,9 @@ module Gori::Discover
     # It becomes an error, so `send_with_retries` re-sends it within `retries` like a dead
     # socket, after the run-wide back-off it asked for.
     private def unless_limited(raw : Repeater::Result) : Repeater::Result
-      return raw unless wait = limited_wait(raw)
+      return raw unless wait = limited_wait(raw, @config.retry_pause)
       back_off(wait)
       Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "rate limited (HTTP #{raw.response.try(&.status)})")
-    end
-
-    # How long a rate-limited answer asks the run to wait, or nil when `raw` is not one. Capped
-    # at MAX_BACKOFF: a `Retry-After` of an hour would otherwise park the whole run.
-    private def limited_wait(raw : Repeater::Result) : Time::Span?
-      return nil unless resp = raw.response
-      after = resp.headers.get?("retry-after")
-      return nil unless resp.status == 429 || (resp.status == 503 && after)
-      asked = after.try { |v| retry_after(v) }
-      asked ? {asked, MAX_BACKOFF}.min : @config.retry_pause
-    end
-
-    # `Retry-After` is delay-seconds or an HTTP-date (RFC 9110 §10.2.3).
-    private def retry_after(value : String) : Time::Span?
-      v = value.strip
-      if n = v.to_i?
-        return n >= 0 ? n.seconds : nil
-      end
-      HTTP.parse_time(v).try { |at| {at - Time.utc, Time::Span.zero}.max }
-    end
-
-    # Hold EVERY sender until the origin's wait is over, not just the one that was told: twenty
-    # workers each retrying on their own clock keep the limiter tripped.
-    private def back_off(wait : Time::Span) : Nil
-      till = Time.instant + wait
-      @backoff_until = {@backoff_until || till, till}.max
-    end
-
-    # Wait out a run-wide back-off, in `nap`'s stop-aware slices. False when the run stopped.
-    private def wait_backoff : Bool
-      while (till = @backoff_until) && (now = Time.instant) < till
-        nap(till - now)
-        return false if stopped?
-      end
-      true
     end
 
     # A keep-alive pool's stale re-send, asked as `paced_fetch` asks a fetch: the project

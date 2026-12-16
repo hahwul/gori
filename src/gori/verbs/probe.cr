@@ -100,6 +100,10 @@ module Gori
         "probe.repeater-evidence", "Send to Repeater", "Send the selected finding's sample flow to Repeater",
         Verb::Scope::Probe, [Verb::Chord.new("r")], group: :send, intent: :to_repeater, pinned: true) { |ctx| ctx.probe_repeater_flow; nil }
 
+      r.register Verb::Definition.new(
+        "probe.fuzz-evidence", "Send to Fuzzer", "Open the selected finding's sample flow as a Fuzzer tab",
+        Verb::Scope::Probe, group: :send, intent: :to_fuzzer, keywords: ["send to intruder", "send to automate"]) { |ctx| ctx.probe_fuzz_flow; nil }
+
       # Re-run the ACTIVE checks against the selected issue's sample flow (menu-only 'A') — opens
       # a confirm with the expected request count. 'a' is toggle-closed; capital 'A' is free.
       r.register Verb::Definition.new(
@@ -193,6 +197,10 @@ module Gori
       r.register Verb::Definition.new(
         "probe.repeater-flow", "Send to Repeater", "Send the sample flow to the Repeater tab",
         Verb::Scope::ProbeDetail, [Verb::Chord.new("r")], intent: :to_repeater, pinned: true, keywords: ["evidence"]) { |ctx| ctx.probe_repeater_flow; nil }
+
+      r.register Verb::Definition.new(
+        "probe.fuzz-flow", "Send to Fuzzer", "Open the sample flow as a Fuzzer tab",
+        Verb::Scope::ProbeDetail, intent: :to_fuzzer, keywords: ["evidence", "send to intruder", "send to automate"]) { |ctx| ctx.probe_fuzz_flow; nil }
 
       r.register Verb::Definition.new(
         "probe.promote", "Promote to issue", "Create an Issue from this finding", Verb::Scope::ProbeDetail,

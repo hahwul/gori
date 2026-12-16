@@ -238,6 +238,7 @@ module Gori::Tui
       @run_result_count = 0_i64
       @run_matched_count = 0_i64
       @run_error_count = 0_i64
+      @run_failed_count = 0_i64 # rows that failed: `error_count` also counts retry attempts
       # The template snapshot the CURRENT run's results were generated from — the RESULT
       # detail must reconstruct each request against this, not the live @editor buffer,
       # which the user may have edited (adding/removing §…§ markers) since the run.
@@ -325,7 +326,8 @@ module Gori::Tui
       @chain_pane = ChainPane.new
       @chain_focused = false
       @chain_marker_cursor = 0
-      @show_dist = true # the DIST sidebar beside RESULTS (toggled with `v`)
+      @show_dist = true            # the DIST sidebar beside RESULTS (toggled with `v`)
+      @link_host_to_target = false # armed by `load_blank`; see `sync_host_to_target_once`
       @dist_cache = nil.as(DistData?)
       @dist_cache_rev = -1_i64
       @dist_cache_w = -1
@@ -473,6 +475,7 @@ module Gori::Tui
       @sni = sni
       @scx = @sni.size
       @target_field = :url
+      @link_host_to_target = false
       @editor.set_text(request_text)
       # A Repeater/reconstruction seed and ^N are DRAFTS: the operator authored (or gori
       # rebuilt) those bytes, so a `$KEY` in them is a variable reference they meant.
@@ -488,8 +491,27 @@ module Gori::Tui
     # RepeaterView#load_blank; the ⇧I/from-Repeater paths keep template focus since their
     # URL is already real).
     def load_blank : Nil
-      load_request("https://example.com", "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n", false, "")
+      load_request(BLANK_TARGET, "GET / HTTP/1.1\r\n#{BLANK_HOST_LINE}\r\n\r\n", false, "")
       @focus = :target
+      @link_host_to_target = true
+    end
+
+    BLANK_TARGET    = "https://example.com"
+    BLANK_HOST_LINE = "Host: example.com"
+
+    # A ^N tab starts on the placeholder target and its `Host:` line. The first time the target
+    # moves off it, the scaffold line follows, as `RepeaterView#sync_host_to_target_once` does
+    # for a new Repeater tab: this tab had no such step, so a sweep of the real target carried
+    # `Host: example.com`. One-shot, and only while the line is still the scaffold's: a Host
+    # the operator typed is the payload. Called when focus leaves the target and at run prep.
+    def sync_host_to_target_once : Nil
+      return unless @link_host_to_target
+      return if @target == BLANK_TARGET
+      scheme, host, port = Repeater::FlowRequest.parse_target(Env.expand(@target))
+      return if host.empty?
+      @link_host_to_target = false
+      idx = @editor.text.split('\n').index(BLANK_HOST_LINE)
+      @editor.replace_line(idx, "Host: #{Repeater::FlowRequest.authority(scheme, host, port)}") if idx
     end
 
     def restore(rec : Store::FuzzSessionRecord) : Nil
@@ -665,6 +687,7 @@ module Gori::Tui
     end
 
     private def set_focus(pane : Symbol) : Nil
+      sync_host_to_target_once if @focus == :target && pane != :target
       @target_mode = InputMode::Read if pane != :target # INS is per visit, as RepeaterView#set_focus
       @focus = pane
       @target_field = :url
@@ -832,6 +855,17 @@ module Gori::Tui
     end
 
     # --- marking -------------------------------------------------------------
+    # Mark one named query, cookie or body parameter's value (`--param`). nil when the
+    # request carries no such name, or already holds a marker.
+    def mark_param(name : String) : String?
+      before = @editor.text
+      text = Fuzz::Template.auto_mark(before, Set{name})
+      return nil if text == before
+      @editor.remark_keeping_eols(text)
+      @dirty = true
+      "marked #{name}: add a payload set and run"
+    end
+
     def auto_mark : String
       before = @editor.text
       text = Fuzz::Template.auto_mark(before)
@@ -852,7 +886,16 @@ module Gori::Tui
       @editor.remark_keeping_eols(text)
       @dirty = true
       n = Fuzz::Template.parse(text).position_count
-      "auto-marked #{Gori.plural(n, "position")}"
+      "auto-marked #{Gori.plural(n, "position")}#{auto_mark_breakdown(text)}"
+    end
+
+    # Cookie values are marked with the rest, and a sweep that also rewrites the session
+    # cookie is rarely the one that was meant: say how many went there. `text` had no §
+    # before this pass, so every § on the line is a delimiter.
+    private def auto_mark_breakdown(text : String) : String
+      head = text.partition(/\r?\n\r?\n/)[0]
+      n = head.split('\n').skip(1).select(&.lstrip.downcase.starts_with?("cookie:")).sum(&.count(Fuzz::Template::MARKER)) // 2
+      n.zero? ? "" : " · #{n} in Cookie"
     end
 
     # Flip the run transport between HTTP/1.1 and HTTP/2 (`^V`), picking which engine the
@@ -1143,12 +1186,14 @@ module Gori::Tui
       @run_result_count = {@run_result_count, p.sent}.max
       @run_matched_count = {@run_matched_count, p.matched}.max
       @run_error_count = {@run_error_count, p.errors}.max
+      @run_failed_count = {@run_failed_count, p.failed}.max
     end
 
     def append_result(r : Fuzz::Result) : Nil
       @run_result_count += 1
       @run_matched_count += 1 if r.matched?
       @run_error_count += 1 if r.error
+      @run_failed_count += 1 if r.failed?
       @clusters.add(r)
       # The window keeps index order, so a concurrent run's late result lands ABOVE rows
       # already drawn (#1432). In the identity view that shifts every row below it by one;
@@ -1191,6 +1236,16 @@ module Gori::Tui
 
     def error_count : Int64
       {@run_error_count, @progress.try(&.errors) || 0_i64}.max
+    end
+
+    # Rows that failed, the unit `Fuzz.all_failed?` compares to `result_count`.
+    def failed_count : Int64
+      {@run_failed_count, @progress.try(&.failed) || 0_i64}.max
+    end
+
+    # Rows the origin answered as a rate limit (`Fuzz::Progress#limited`).
+    def limited_count : Int64
+      @progress.try(&.limited) || 0_i64
     end
 
     def retained_result_count : Int32
@@ -1334,6 +1389,7 @@ module Gori::Tui
       @run_result_count = run.sent
       @run_matched_count = run.matched
       @run_error_count = run.errors
+      @run_failed_count = run.errors
       @results_rev += 1
       @run_total = run.total
       @progress = Fuzz::Progress.new(run.sent, run.total, run.matched, run.errors)
@@ -1481,7 +1537,10 @@ module Gori::Tui
         keep_interesting: @config.keep.interesting?,
         macro_steps: @s_macro_steps, macro_every: @s_macro_every,
         macro_expect: @s_macro_expect, macro_on_failure: @s_macro_on_failure,
-        plan_options: @session_options.try(&.to_json) || @session_options_raw || "")
+        plan_options: @session_options.try(&.to_json) || @session_options_raw || "",
+        m_header: @matcher.match_header.to_s, f_header: @matcher.filter_header.to_s,
+        m_grpc: @matcher.match_grpc.to_s, f_grpc: @matcher.filter_grpc.to_s,
+        backoff: @config.limit_backoff?)
     end
 
     # Write the overlay's edited knobs back into the engine buffers (regexes stay as
@@ -1523,6 +1582,11 @@ module Gori::Tui
       # payload is the only evidence for (see `Fuzz::Matcher#match_time`).
       @matcher.match_time = blank_nil(s.m_time)
       @matcher.filter_time = blank_nil(s.f_time)
+      @matcher.match_header = blank_nil(s.m_header)
+      @matcher.filter_header = blank_nil(s.f_header)
+      @matcher.match_grpc = blank_nil(s.m_grpc)
+      @matcher.filter_grpc = blank_nil(s.f_grpc)
+      @config.limit_backoff = s.backoff
       # `stop_on` buffers stay as typed — `commit_buffers` compiles them at build/persist time,
       # so a half-typed condition never breaks the overlay. `keep` is a plain policy the archive
       # reads (`Fuzz::Keep`); the toggle picks between its two values.
@@ -1826,6 +1890,7 @@ module Gori::Tui
       if err = saved_session_error
         return {nil, err}
       end
+      sync_host_to_target_once # ^R from the target field never passes `set_focus`
       commit_buffers
       if err = regex_error
         return {nil, err} # don't silently run match-everything on a bad pattern
@@ -2210,14 +2275,21 @@ module Gori::Tui
       end
       order = [:index, :status, :length, :words, :time]
       i = order.index(@sort) || 0
+      held = selected_result
       @sort = order[(i + 1) % order.size]
-      "sort: #{@sort}"
+      reselect(held)
+      "sort: #{sort_label}"
     end
 
     # The `o` chip on the RESULTS border: the sort column, or the cluster order while grouped.
     # One spelling for the draw and the hit-test.
     private def sort_chip : String
-      @grouped ? @group_order.label : @sort.to_s
+      @grouped ? @group_order.label : sort_label
+    end
+
+    # The sort column as the chip and the toast spell it: length and time are largest first.
+    private def sort_label : String
+      @sort.in?(:length, :time) ? "#{@sort}↓" : @sort.to_s
     end
 
     getter? grouped : Bool
@@ -2264,6 +2336,7 @@ module Gori::Tui
       @run_result_count = 0_i64
       @run_matched_count = 0_i64
       @run_error_count = 0_i64
+      @run_failed_count = 0_i64
     end
 
     # The {pane, index}-keyed detail caches and the Array `@detail_read` is pointed at, together.
@@ -2290,8 +2363,10 @@ module Gori::Tui
     end
 
     def toggle_matched_only : String
+      held = @grouped ? nil : selected_result
       @matched_only = !@matched_only
       @sel = 0
+      reselect(held)
       @matched_only ? "showing matched only" : "showing all results"
     end
 
@@ -2300,7 +2375,32 @@ module Gori::Tui
       @focus = :detail
       @detail_pane = :response
       @detail_read.reset
+      @detail_read.search_hl = payload_needle
       decode_detail # parse the decoded-protocol panes for the row we're opening
+    end
+
+    # Open the next or previous row without leaving the detail, on the pane being read when
+    # the new row has it. Comparing two answers was esc, a move and ↵ for each one. nil at
+    # either end of the list.
+    def detail_step_result(d : Int32) : String?
+      return nil unless @focus == :detail
+      before = @sel
+      results_move(d)
+      return nil if @sel == before
+      pane = @detail_pane
+      open_detail
+      @detail_pane = pane if detail_panes.includes?(pane)
+      "result #{@sel + 1} of #{sorted_results.size}"
+    end
+
+    # The opened row's own payload, banded in its request and response the way a ^F match is:
+    # whether it came back, and where, is the first thing a reflection sweep is read for.
+    # "" for a payload too short to mean anything as a match, or one that spans lines.
+    private def payload_needle : String
+      return "" unless r = selected_result
+      payload = r.position.try { |i| r.payloads[i]? } || r.payloads.first?
+      return "" unless payload && payload.valid_encoding? && payload.bytesize >= Fuzz::Shape::MIN_NEEDLE
+      payload.includes?('\n') ? "" : payload
     end
 
     def detail_cursor_at_top? : Bool
@@ -2365,7 +2465,8 @@ module Gori::Tui
     end
 
     def detail_search_hl=(q : String) : Nil
-      @detail_read.search_hl = q
+      # A closed ^F prompt hands back "": the row's payload takes the band again.
+      @detail_read.search_hl = q.empty? ? payload_needle : q
     end
 
     # --- ^G/^F over the TEMPLATE editor -------------------------------------
@@ -2606,21 +2707,23 @@ module Gori::Tui
       if cached = reusable_sorted_cache
         return cached
       end
-      held = held_index_row
+      held = held_row
       rows = @matched_only ? @results.select(&.matched?) : @results.to_a
       sorted =
         if @grouped
           group_rows(rows)
         else
+          # Length and time put the largest first: the outlier is what a sweep is sorted for,
+          # and a list growing at its far end hid it behind `End` on every refresh.
           case @sort
           when :status then rows.sort_by { |r| r.status || -1 }
-          when :length then rows.sort_by(&.length)
+          when :length then rows.sort_by { |r| -r.length }
           when :words  then rows.sort_by(&.words)
-          when :time   then rows.sort_by(&.duration_us)
+          when :time   then rows.sort_by { |r| -r.duration_us }
           else              rows
           end
         end
-      if held && (at = sorted.bsearch_index { |r| r.index >= held.index })
+      if held && (at = row_position(sorted, held))
         @sel = at
       end
       @sorted_cache = sorted
@@ -2632,14 +2735,42 @@ module Gori::Tui
       sorted
     end
 
-    # Matched-only under `o:index` is index-ordered like the identity view, so a late hit lands
-    # above the cursor there too (#1432) — the copy `append_result` cannot shift. The row the
-    # cursor is on in the cache being replaced, when that cache has this same shape, for the
-    # rebuild to find again (the next row on, when the window has evicted it).
-    private def held_index_row : Fuzz::Result?
-      return nil unless @sort == :index && @matched_only && !@grouped
-      return nil unless @sorted_cache_sort == :index && @sorted_cache_matched && @sorted_cache_group.nil?
-      @sorted_cache.try(&.[@sel]?)
+    # A copied view is rebuilt under the cursor while a run streams: a late hit lands above it
+    # in index order (#1432), and every other order reshuffles as rows arrive. `@sel` is a
+    # position, so the cursor, and an open detail with it, moved to whatever row took that
+    # position. This is the row the cursor is on in the cache being replaced, when that cache
+    # has this same shape, for the rebuild to find again: a grouped header by its cluster (its
+    # representative row can change), any other row by its result index.
+    private def held_row : {Int64?, Int64}?
+      # A cursor still on the first row has picked nothing: it stays at the top, where a
+      # largest-first order puts the row worth reading. Held there, it sank with its row and
+      # took the viewport along.
+      return nil if @sel == 0 && @focus != :detail
+      return nil unless (cache = @sorted_cache) && (row = cache[@sel]?)
+      return nil unless @sorted_cache_sort == @sort && @sorted_cache_matched == @matched_only && @sorted_cache_group == group_key
+      line = @grouped ? @group_lines[@sel]? : nil
+      {line.try { |l| l.header ? l.cluster.id : nil }, row.index}
+    end
+
+    # Where `held` is in the rebuilt list. Index order answers with the next row on once the
+    # window has evicted it; any other order only with the row itself.
+    private def row_position(sorted : Indexable(Fuzz::Result), held : {Int64?, Int64}) : Int32?
+      cluster, index = held
+      if @grouped
+        return @group_lines.index { |l| l.header && l.cluster.id == cluster } if cluster
+        return (0...sorted.size).find { |i| sorted[i].index == index && !@group_lines[i]?.try(&.header) }
+      end
+      return sorted.bsearch_index { |r| r.index >= index } if @sort == :index
+      sorted.index { |r| r.index == index }
+    end
+
+    # Put the cursor back on `row` after the operator changed the view's shape under it (the
+    # sort column, the matched-only lens), so the row being read stays the row selected.
+    private def reselect(row : Fuzz::Result?) : Nil
+      return unless row
+      if at = row_position(sorted_results, {nil.as(Int64?), row.index})
+        @sel = at
+      end
     end
 
     # Does the current view shape COPY @results, or hand it back as-is? `:index` with no
@@ -3319,8 +3450,29 @@ module Gori::Tui
       screen.fill(Rect.new(inner.x, y, inner.w, 1), bg) if foc
       screen.text(inner.x + 1, y, "Advanced", foc ? Theme.text_bright : Theme.muted, bg)
       dx = inner.x + 10
-      summary = @session_options.try(&.summary) || "Engine · Match · Filter"
+      summary = (advanced_set + [@session_options.try(&.summary)].compact).join(" · ").presence || "Engine · Match · Filter"
       screen.text(dx, y, "#{summary}  ⏎", Theme.muted, bg, width: {inner.right - dx, 1}.max) if dx < inner.right
+    end
+
+    # The match/filter rules and pacing this tab will run with, for the CONFIG row. It read
+    # "Engine · Match · Filter" whatever was set, so a rule left over from the last sweep was
+    # found only by opening the card; and a tab prepared by `gori run fuzz create` or MCP can
+    # carry header, line, gRPC and delay settings the card has no row for.
+    def advanced_set : Array(String)
+      m = @matcher
+      parts = [] of String
+      { {"status", m.match_status, m.filter_status}, {"size", m.match_size, m.filter_size},
+       {"words", m.match_words, m.filter_words}, {"lines", m.match_lines, m.filter_lines},
+       {"time", m.match_time, m.filter_time}, {"grpc", m.match_grpc, m.filter_grpc},
+       {"header", m.match_header, m.filter_header},
+       {"regex", m.match_regex.try(&.source), m.filter_regex.try(&.source)},
+      }.each do |name, match, filter|
+        parts << "match #{name} #{match}" if match.presence
+        parts << "filter #{name} #{filter}" if filter.presence
+      end
+      @config.rps.try { |rps| parts << "#{rps.to_s.rchop(".0")} rps" }
+      @config.throttle_ms.try { |ms| parts << "delay #{ms}ms" }
+      parts
     end
 
     # A passive read-out of the run size (mode × sets × markers) at the CONFIG foot. NOT a
@@ -3445,7 +3597,7 @@ module Gori::Tui
       req = p ? p.requests : 0_i64
       if @running
         extra = req > (p ? p.sent : 0_i64) ? " · #{req} req" : ""
-        "running #{p ? p.sent : 0}/#{@run_total || "?"}#{extra} · #{hit_label}"
+        "running #{p ? p.sent : 0}/#{@run_total || "?"}#{extra} · #{hit_label}#{error_chip}"
       else
         extra = req > result_count ? " · #{req} requests" : ""
         window = results_windowed? ? " · showing #{retained_result_count}" : ""
@@ -3460,8 +3612,15 @@ module Gori::Tui
         # The row the run ended on (issue #1270), standing — the row itself can be scrolled
         # away, windowed out, or hidden by the matched-only lens.
         stop = FuzzerView.stop_chip(@run_stop_idx)
-        fit_count_label(width, "#{extra} · #{hit_label}", "#{stop}#{window}#{archive}#{saved}#{shapes_chip}")
+        fit_count_label(width, "#{extra} · #{hit_label}#{error_chip}", "#{stop}#{window}#{archive}#{saved}#{shapes_chip}")
       end
+    end
+
+    # ` · N err`, standing beside the hit count. The completion toast names the errors once
+    # and the next keypress replaces it; after that a run where most sends failed read
+    # `5000 sent · 0 hit`.
+    private def error_chip : String
+      (n = failed_count) > 0 ? " · #{n} err" : ""
     end
 
     # Where the RESULTS count starts on the card's top border: past ` RESULTS `.
@@ -3499,6 +3658,21 @@ module Gori::Tui
       end
     end
 
+    private def render_no_results(screen : Screen, inner : Rect, body_focused : Bool, menu : Shortcut::Menu?) : Nil
+      if @matched_only && !@results.empty?
+        # The lens hid every row the pane holds: no hit, or hits the display window has let go.
+        # The setup checklist drew here, over a run that had results.
+        screen.text(inner.x + 1, inner.y, matched_empty_line, Theme.muted, Theme.bg, width: {inner.w - 2, 0}.max)
+        return
+      end
+      # No column header over an empty list: it is a legend for a table that is not drawn, and
+      # it sat directly on the onboarding card's roof. The card takes the whole interior
+      # instead. `results_row_at` already refuses every click here (it bounds-checks against
+      # `sorted_results.size`), so dropping the row cannot desynchronise the hit-test.
+      keys = TrafficEmptyState::FuzzKeys.new(@registry, menu, @focus, pane_insert?(@focus), body_focused && !@chain_focused)
+      TrafficEmptyState.render(screen, inner, variant: :fuzzer_results, running: @running, fuzz_step: run_step, fuzz_keys: keys)
+    end
+
     private def render_results(screen : Screen, rect : Rect, body_focused : Bool, menu : Shortcut::Menu?) : Nil
       focused = body_focused && @focus == :results
       return if rect.w < 2 || rect.h < 2
@@ -3517,19 +3691,11 @@ module Gori::Tui
       view = sorted_results
       @sel = @sel.clamp(0, {view.size - 1, 0}.max)
       adjust_scroll(inner.h, view.size)
-      if view.empty?
-        # No column header over an empty list: it is a legend for a table that is not drawn, and
-        # it sat directly on the onboarding card's roof. The card takes the whole interior
-        # instead. `results_row_at` already refuses every click here (it bounds-checks against
-        # `sorted_results.size`), so dropping the row cannot desynchronise the hit-test.
-        keys = TrafficEmptyState::FuzzKeys.new(@registry, menu, @focus, pane_insert?(@focus), body_focused && !@chain_focused)
-        TrafficEmptyState.render(screen, inner, variant: :fuzzer_results, running: @running, fuzz_step: run_step, fuzz_keys: keys)
-        return
-      end
+      return render_no_results(screen, inner, body_focused, menu) if view.empty?
       # Grouped, the first column is the cluster's size (`▸×12`, `▾` when open) and a member's
       # index is indented under it, so the column is two cells wider.
       # Three lead cells: the cursor `▎`, the hit `✓`, a gap — see render_result_row.
-      header = @grouped ? "   ×N    payload                 status  len      words   time" : "   #   payload                 status  len      words   time"
+      header = "   #{(@grouped ? "×N" : "#").ljust(index_width)}payload                 status  len      words   time"
       if (extract_cols = view.first?.try(&.extractors)) && !extract_cols.empty?
         header = "#{header}#{" " * (TIME_COL_W - 4)}#{extract_cells(extract_cols.map(&.label.upcase))}"
       end
@@ -3633,6 +3799,7 @@ module Gori::Tui
         line += "  ⚠ incomplete" if r.incomplete?
         line += "  ⟳ ×#{r.resent_count}" if r.resent?
         line += "  #{STOP_ROW_MARK}" if stop
+        line += range_note(group)
         line += window_note(group)
         # For a gRPC target the h2 `:status` to the left is 200 by definition; THIS is the
         # call's real outcome. Only rendered when the response carried it, so a non-gRPC row
@@ -3660,6 +3827,23 @@ module Gori::Tui
       end
     end
 
+    # On a grouped header: how far the cluster's members spread around the one row shown for
+    # them. A shape groups answers that are built alike, so a member that took 5 s among
+    # 12 ms ones, or came back longer, sat folded behind the representative's numbers.
+    # Length when the two ends print differently; time when the slowest is at least twice
+    # the fastest and 100 ms apart, since no two round trips are equal. ASCII `..`: a dash
+    # is ambiguous-width on a CJK terminal.
+    private def range_note(group : GroupLine?) : String
+      return "" unless group && group.header
+      c = group.cluster
+      lo, hi = Fmt.size(c.length_min), Fmt.size(c.length_max)
+      note = lo == hi ? "" : "  len #{lo}..#{hi}"
+      if c.duration_max >= c.duration_min * 2 && c.duration_max - c.duration_min >= 100_000
+        note += "  time #{Fmt.dur(c.duration_min)}..#{Fmt.dur(c.duration_max)}"
+      end
+      note
+    end
+
     # On a grouped header whose cluster outgrew the display window: how many of its members
     # the window still lists, so an open `▾×5000` over three rows does not read as complete.
     private def window_note(group : GroupLine?) : String
@@ -3673,10 +3857,25 @@ module Gori::Tui
     # The first column: the row's index, or grouped (#1351) the cluster size on a header row
     # (`▸×12` folded, `▾×12` open) and the index indented beneath it on a member row.
     private def index_cell(r : Fuzz::Result, group : GroupLine?) : String
-      return r.index.to_s.ljust(4) unless @grouped
-      return "  #{r.index}".ljust(6) unless group && group.header
+      w = index_width
+      return r.index.to_s.ljust(w) unless @grouped
+      return "  #{r.index}".ljust(w) unless group && group.header
       glyph = @expanded.includes?(group.cluster.id) ? '▾' : '▸'
-      "#{glyph}×#{group.cluster.count}".ljust(6)
+      "#{glyph}×#{group.cluster.count}".ljust(w)
+    end
+
+    # The first column's width: four cells (six grouped), or what the run's highest index
+    # needs. A fixed four put every cell after it a column off its header from row 10,000.
+    private def index_width : Int32
+      {4, result_count.to_s.size}.max + (@grouped ? 2 : 0)
+    end
+
+    # RESULTS under a matched-only lens that leaves nothing to list.
+    private def matched_empty_line : String
+      key = (reg = @registry) ? Hotkeys.expand(reg, "{fuzz.matched}") : "m"
+      hits = @run_selective ? matched_count : 0_i64
+      what = hits > 0 ? "#{Gori.plural(hits, "hit")} outside the #{retained_result_count} rows shown" : "no matched rows"
+      "#{what} · #{key} shows all results"
     end
 
     # The payload cell, exactly PAYLOAD_COL_W display COLUMNS wide — never `String#size`.
@@ -3703,10 +3902,12 @@ module Gori::Tui
     # Status bars + Len/Words/Time sparkline histograms over ALL @results (NOT the
     # matched/sort-filtered view) so the outlier you're filtering out still shows and
     # the picture stays stable while you re-sort. Read-only; data cached on @results_rev.
+    # @results is the display window, so past it the title says how many rows that is.
 
     private def render_dist(screen : Screen, rect : Rect, focused : Bool = false) : Nil
       return if rect.w < 2 || rect.h < 2
-      Frame.card(screen, rect, "DIST", bg: Theme.bg, border: Frame.pane_border(focused))
+      title = results_windowed? ? "DIST · last #{retained_result_count}" : "DIST"
+      Frame.card(screen, rect, title, bg: Theme.bg, border: Frame.pane_border(focused))
       inner = rect.inset(1, 1)
       return if inner.empty?
       if @results.empty?

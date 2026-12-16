@@ -477,6 +477,9 @@ module Gori::Fuzz
     getter grpc_requests : Int64 = 0_i64
     getter grpc_stale : Int64 = 0_i64
     getter grpc_stale_reason : String? = nil
+    # Rows the origin answered as a rate limit (`Fuzz::Progress#limited`). Counted here because
+    # `build` is the one place every row's raw response passes.
+    getter limited : Int64 = 0_i64
 
     def initialize(@keep_bodies : Symbol = :matched, @auto_calibrate : Bool = false)
     end
@@ -664,6 +667,10 @@ module Gori::Fuzz
         position, {masked_length, masked_words})
     end
 
+    private def note_limited(raw : Repeater::Result) : Nil
+      @limited += 1 if raw.rate_limited?
+    end
+
     # `resent_count` is the number of CONFIG-retry re-sends `Engine#run_one` made after a
     # network error (0 unless `--retries` fired); it is passed in because the retry loop lives
     # in the engine, not here — this is the one build site for every Fuzz::Result, so the count
@@ -673,6 +680,7 @@ module Gori::Fuzz
       # The OUTGOING request, before anything is said about the response: a payload that
       # changed the gRPC message length leaves the 5-byte prefix declaring the old one.
       note_grpc_framing(job.bytes) if @grpc_template
+      note_limited(raw)
       body = decode(raw)
       status = raw.response.try(&.status)
       # The call's real outcome for a gRPC target — `status` is 200 for every gRPC response
@@ -895,6 +903,13 @@ module Gori::Fuzz
     # timeouts of wall clock to report the row it had already earned on the first.
     def timeout_matchable? : Bool
       !@match_time_c.nil?
+    end
+
+    # Whether this run's own status rule, or its stop condition's, names `status`. The ENGINE
+    # reads it for the same reason: a rate-limited answer is re-sent before the matcher sees
+    # it, so `--mc 429` matched nothing and `--stop-on status:429` never stopped.
+    def names_status?(status : Int32) : Bool
+      @match_status_c.try(&.any?(&.matches?(status))) || @stop_condition.try(&.names_status?(status)) || false
     end
 
     # True when ANY match/filter dimension is set — the run carries a success/rejection

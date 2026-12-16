@@ -216,3 +216,28 @@ describe "FuzzerView grouped by response shape" do
     end
   end
 end
+
+# A shape folds answers built alike behind one row, so the member that took 5 s, or came back
+# longer, was hidden behind the representative's numbers.
+describe "FuzzerView grouped header ranges" do
+  it "shows the spread of length and time on the header, and nothing when there is none" do
+    view = FuzzerView.new
+    view.load_request("https://h", "GET /?x=1 HTTP/1.1\r\nHost: h\r\n\r\n", false, "")
+    view.focus_pane(:results)
+    view.begin_run(4_i64)
+    row = ->(idx : Int32, shape : Int64, len : Int64, us : Int64) do
+      Gori::Fuzz::Result.new(idx.to_i64, ["p#{idx}"], nil, 200, len, 3, 1, us, nil, false, false, nil, shape: shape)
+    end
+    [row.call(0, 0xa_i64, 100_i64, 12_000_i64), row.call(1, 0xa_i64, 4096_i64, 5_100_000_i64),
+     row.call(2, 0xb_i64, 50_i64, 12_000_i64), row.call(3, 0xb_i64, 50_i64, 15_000_i64)].each { |r| view.append_result(r) }
+    view.finish_run("done")
+    view.toggle_grouped
+    b = MemoryBackend.new(160, 30)
+    view.render(Screen.new(b), Rect.new(0, 0, 160, 30))
+    rows = (0...30).map { |y| b.row(y) }
+    spread = rows.find(&.includes?("p0")).not_nil!
+    spread.should contain("len 100B..4.0KB")
+    spread.should contain("time 12")
+    rows.find(&.includes?("p2")).not_nil!.should_not contain("..")
+  end
+end

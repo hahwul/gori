@@ -271,6 +271,10 @@ module Gori
         Verb::Scope::IssuesDetail, [Verb::Chord.new("r")], group: :send, intent: :to_repeater, pinned: true) { |ctx| ctx.issue_repeater_flow; nil }
 
       r.register Verb::Definition.new(
+        "issue.fuzz-flow", "Send to Fuzzer", "Open the selected related flow as a Fuzzer tab (the first flow row when the cursor is on none)",
+        Verb::Scope::IssuesDetail, group: :send, intent: :to_fuzzer, keywords: ["send to intruder", "send to automate"]) { |ctx| ctx.issue_fuzz_flow; nil }
+
+      r.register Verb::Definition.new(
         "issue.links", "Manage links", "View/add/remove related History/Repeater/Fuzzer/Miner URLs",
         Verb::Scope::IssuesDetail, intent: :link) { |ctx| ctx.issue_links; nil }
 
