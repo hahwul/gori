@@ -106,6 +106,33 @@ describe "gori mcp arguments" do
     end
   end
 
+  it "refuses blank selectors and an empty filter even when pinning adds exclusions" do
+    %w[--db --project --workspace].each do |flag|
+      expect_raises(Gori::CLI::McpArgumentErrorForSpec, "#{flag} needs a non-empty value") do
+        Gori::CLI.mcp_args_for_spec(["#{flag}=  ", "--pin-project", "unexpected-positional"])
+      end
+    end
+    expect_raises(Gori::CLI::McpArgumentErrorForSpec, "no tool patterns") do
+      Gori::CLI.mcp_args_for_spec(["--tools=, ,", "--pin-project", "unexpected-positional"])
+    end
+  end
+
+  it "does not consume a following option as a missing value" do
+    %w[--db --project --workspace --tools --since].each do |flag|
+      %w[--read-only --pin-project --install-codex --tools=@notes --].each do |other|
+        expect_raises(Gori::CLI::McpArgumentErrorForSpec, "missing value for #{flag}") do
+          Gori::CLI.mcp_args_for_spec([flag, other, "unexpected-positional"])
+        end
+      end
+    end
+  end
+
+  it "keeps explicit flag-like names and separate subtraction patterns" do
+    expect_raises(Gori::CLI::McpArgumentErrorForSpec, "takes no arguments") do
+      Gori::CLI.mcp_args_for_spec(%w[--project=--read-only --tools -delete_note unexpected-positional])
+    end
+  end
+
   it "refuses repeated project selectors in either option form" do
     %w[--db --project --workspace].each do |flag|
       expect_raises(Gori::CLI::McpArgumentErrorForSpec, "#{flag} may only be specified once") do

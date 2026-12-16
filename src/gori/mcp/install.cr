@@ -306,22 +306,22 @@ module Gori
         # ~/.claude.json (the user's entire CLI state: projects, auth, other MCP servers),
         # so a transient/hand-edit parse error must never wipe it.
         raw, bom = read_config(config_path)
-        config = if File.file?(config_path)
-                   if raw.strip.empty?
-                     Hash(String, JSON::Any).new
-                   else
-                     begin
-                       JSON.parse(raw).as_h
-                     rescue
-                       raise "Refusing to overwrite #{config_path}: it exists but isn't a valid JSON object. " \
-                             "Fix or remove it, then re-run the installer."
-                     end
-                   end
-                 else
+        config = if raw.blank?
                    Hash(String, JSON::Any).new
+                 else
+                   begin
+                     JSON.parse(raw).as_h
+                   rescue JSON::ParseException | TypeCastError
+                     raise "Refusing to overwrite #{config_path}: it exists but isn't a valid JSON object. " \
+                           "Fix or remove it, then re-run the installer."
+                   end
                  end
 
-        mcp_servers = config["mcpServers"]?.try(&.as_h?) || Hash(String, JSON::Any).new
+        servers = config["mcpServers"]?
+        if servers && !servers.as_h?
+          raise "Refusing to overwrite #{config_path}: mcpServers must be a JSON object."
+        end
+        mcp_servers = servers.try(&.as_h) || Hash(String, JSON::Any).new
         existing_gori = mcp_servers[SERVER_NAME]?.try(&.as_h?)
         json_args = args.map { |a| JSON::Any.new(a) }
 
@@ -361,8 +361,8 @@ module Gori
 
       # The timeout an earlier install (or the operator) already set on gori's entry, as its
       # raw number, so a re-install does not quietly reset it to the default.
-      private def self.kept_tool_timeout(doc : TomlDoc?) : String?
-        v = doc.try(&.dig("mcp_servers", SERVER_NAME)).try(&.table["tool_timeout_sec"]?)
+      private def self.kept_tool_timeout(doc : TomlDoc) : String?
+        v = doc.dig("mcp_servers", SERVER_NAME).try(&.table["tool_timeout_sec"]?)
         v.str if v && v.kind.other? && v.str.matches?(/\A\d+(\.\d+)?\z/)
       end
 
@@ -375,14 +375,14 @@ module Gori
         # we did not understand is how adding one entry costs the rest. It cost exactly that:
         # a `[mcp_servers.gori]` sitting inside a `"""…"""` example block used to match the
         # header scan, and everything from there to the next real table was deleted.
-        doc = nil.as(TomlDoc?)
-        unless existing.strip.empty?
-          begin
-            doc = TomlDoc.parse(existing)
-          rescue ex : TomlError
-            raise "Refusing to overwrite #{config_path}: it exists but isn't valid TOML " \
-                  "(#{ex.message}). Fix or remove it, then re-run the installer."
-          end
+        doc = begin
+          TomlDoc.parse(existing)
+        rescue ex : TomlError
+          raise "Refusing to overwrite #{config_path}: it exists but isn't valid TOML " \
+                "(#{ex.message}). Fix or remove it, then re-run the installer."
+        end
+        if (entry = doc.dig("mcp_servers").try(&.table[SERVER_NAME]?)) && !entry.table?
+          raise "Refusing to overwrite #{config_path}: mcp_servers.gori must be a table."
         end
 
         table = "mcp_servers.#{SERVER_NAME}"
@@ -392,16 +392,7 @@ module Gori
           io << "tool_timeout_sec = #{kept_tool_timeout(doc) || TOML_TOOL_TIMEOUT_SEC}\n"
         end
 
-        # An INLINE entry (`gori = { command = … }` under `[mcp_servers]`, or a dotted
-        # `mcp_servers.gori.command = …`) is invisible to a header scan, and appending
-        # `[mcp_servers.gori]` beside one is not an upsert — it is
-        # `Cannot declare ('mcp_servers','gori') twice`, which Codex refuses to load, and which
-        # re-running does not repair (the second run replaces its own table and leaves the
-        # inline key exactly where it was). So drop that assignment's own lines first; the
-        # re-parse below is what checks the result.
-        source = doc ? drop_toml_inline_entry(existing, doc, ["mcp_servers", SERVER_NAME]) : existing
-
-        updated = upsert_toml_table(source, table, body)
+        updated = upsert_toml_table(existing, table, body, doc)
         # Read the splice back BEFORE it reaches disk — the same guard, for the same reason, as
         # `verify_yaml_entry!` above. Line editing goes wrong in ways a value comparison catches
         # and an eyeball does not, and the failure this installer is worst at is the quiet one:
@@ -428,25 +419,17 @@ module Gori
               "Add it to mcp_servers by hand instead."
       end
 
-      # Delete the LINES of any `key = value` that assigns *path* (or something under it) from
-      # outside its own table — the inline spellings `upsert_toml_table`'s header scan cannot
-      # see. A `command = …` written under a real `[mcp_servers.gori]` header is NOT one of
-      # these: that table is the header scan's job, and it replaces the whole thing.
-      #
-      # Every other line keeps its own bytes, terminator included: splitting on '\n' and
-      # rejoining on '\n' is lossless for CRLF and for a file with no final newline alike.
-      private def self.drop_toml_inline_entry(content : String, doc : TomlDoc,
-                                              path : Array(String)) : String
+      # Dotted keys and inline entries can assign the same server outside its table.
+      # Keep line numbers in the original document for the header pass below.
+      private def self.toml_inline_lines(doc : TomlDoc, path : Array(String)) : Set(Int32)
         drop = Set(Int32).new
         doc.assignments.each do |a|
-          next unless a[:table].size < path.size # inside the table itself → header scan's job
+          next unless a[:table].size < path.size
           full = a[:table] + a[:key]
-          next unless full.size >= path.size && full[0, path.size] == path
+          next unless full[0, path.size] == path
           (a[:first]..a[:last]).each { |i| drop << i }
         end
-        return content if drop.empty?
-        lines = content.split('\n')
-        lines.each_with_index.reject { |(_, i)| drop.includes?(i) }.map { |(l, _)| l }.join('\n')
+        drop
       end
 
       # --- YAML clients (Hermes) ------------------------------------------------
@@ -813,6 +796,7 @@ module Gori
       # root, a second one was appended, and last-key-wins dropped every other server.
       private def self.read_config(path : String) : {String, Bool}
         raw = File.file?(path) ? File.read(path) : ""
+        raise "Refusing to overwrite #{path}: invalid UTF-8." unless raw.valid_encoding?
         {raw.lchop('\uFEFF'), raw.starts_with?('\uFEFF')}
       end
 
@@ -820,51 +804,32 @@ module Gori
       # dotted subtables (`[header.foo]`), even if they are non-contiguous. *body* is
       # the raw key=value lines (no header). Other content is preserved.
       #
-      # A line that only LOOKS like a table header — one sitting inside a `"""…"""` or `'''…'''`
-      # block, which is where a config file keeps its own worked example — is not one, and is
-      # skipped by both scans below. Without that, the `[mcp_servers.gori]` inside
-      #
-      #     instructions = """
-      #     Example config:
-      #     [mcp_servers.gori]
-      #     command = "gori"
-      #     """
-      #
-      #     model = "gpt-5"
-      #
-      # matched, and everything from it to the next real `[` — the rest of the string, its
-      # closing delimiter, and `model` — was deleted, leaving a file whose next line is an
-      # unterminated string. Deliberately not parse-and-re-emit, for the reason
-      # `upsert_yaml_server` gives at length: this is a file the user reads and edits, and a
-      # canonical re-emit hands it back with every comment gone.
-      def self.upsert_toml_table(content : String, header : String, body : String) : String
+      # Use the reader's decoded paths and line numbers. A quoted or spaced key
+      # can name the same table, and a header inside a string is just text.
+      def self.upsert_toml_table(content : String, header : String, body : String,
+                                 doc : TomlDoc = TomlDoc.parse(content)) : String
+        path = header.split('.')
+        drop = toml_inline_lines(doc, path)
         chomped = content.empty? ? [] of String : content.chomp.split('\n')
-        in_string = toml_string_body_lines(chomped)
         keep = [] of String
         i = 0
         while i < chomped.size
-          stripped = toml_header_text(chomped[i].strip)
-          if !in_string[i] && (stripped == "[#{header}]" || stripped.starts_with?("[#{header}."))
-            # Drop this table header and its body (until the next unrelated table).
+          if (table = doc.headers[i]?) && table[0, path.size] == path
             start = i += 1
             while i < chomped.size
-              s = toml_header_text(chomped[i].strip)
-              if !in_string[i] && s.starts_with?('[') &&
-                 !(s == "[#{header}]" || s.starts_with?("[#{header}."))
-                break
-              end
+              break if (next_table = doc.headers[i]?) && next_table[0, path.size] != path
               i += 1
             end
-            # …but not a comment block sitting above the next table with a blank line between
+            # Preserve a comment block sitting above the next table with a blank line between
             # it and gori's body: that one describes the NEXT table, and went with gori's
             # before. A comment glued to gori's last line is gori's own (a disabled key) and
             # goes with it, as it always did.
             if i < chomped.size
               c = i
-              while c > start && !in_string[c - 1] && chomped[c - 1].strip.empty?
+              while c > start && chomped[c - 1].strip.empty?
                 c -= 1
               end
-              while c > start && !in_string[c - 1] && chomped[c - 1].strip.starts_with?('#')
+              while c > start && chomped[c - 1].strip.starts_with?('#')
                 c -= 1
               end
               while c < i && chomped[c].strip.empty?
@@ -874,7 +839,7 @@ module Gori
             end
             next
           end
-          keep << chomped[i]
+          keep << chomped[i] unless drop.includes?(i)
           i += 1
         end
 
@@ -900,12 +865,6 @@ module Gori
         result.ends_with?('\n') ? result : result + "\n"
       end
 
-      # A header line as its table name reads, without a trailing comment: `[mcp_servers.gori] # x`
-      # was not seen as gori's table, so every install appended a second one and was refused.
-      private def self.toml_header_text(stripped : String) : String
-        stripped.starts_with?('[') ? stripped.sub(/\]\s*#.*\z/, "]") : stripped
-      end
-
       def self.toml_string(value : String) : String
         # Always quote: paths and flags may contain special TOML characters. A control
         # character other than tab may not appear raw in a basic string, and a client whose
@@ -928,69 +887,6 @@ module Gori
 
       def self.toml_string_array(values : Array(String)) : String
         "[" + values.map { |v| toml_string(v) }.join(", ") + "]"
-      end
-
-      # Which lines are a CONTINUATION inside a multi-line string, i.e. lines whose first
-      # character is already inside a `"""` / `'''` block. Standalone from the reader below
-      # because `upsert_toml_table` is reachable on its own and has to be safe there too.
-      #
-      # Tracks only what decides that question: the two multi-line delimiters, the two
-      # single-line string forms (so a `"""` INSIDE `"a \" b"` is not an opener), backslash
-      # escapes in the basic forms, and `#` comments. Everything else is one character.
-      private def self.toml_string_body_lines(lines : Array(String)) : Array(Bool)
-        inside = Array(Bool).new(lines.size, false)
-        open = nil.as(String?)
-        lines.each_with_index do |line, idx|
-          inside[idx] = !open.nil?
-          i = 0
-          while i < line.size
-            if delim = open
-              if line[i, 3] == delim
-                open = nil
-                i += 3
-              elsif delim == "\"\"\"" && line[i] == '\\'
-                i += 2 # an escaped delimiter does not close the string
-              else
-                i += 1
-              end
-              next
-            end
-            case line[i]
-            when '#'
-              break # a comment runs to the end of the line
-            when '"'
-              if line[i, 3] == "\"\"\""
-                open = "\"\"\""
-                i += 3
-              else
-                i = toml_skip_quoted(line, i, escapes: true)
-              end
-            when '\''
-              if line[i, 3] == "'''"
-                open = "'''"
-                i += 3
-              else
-                i = toml_skip_quoted(line, i, escapes: false)
-              end
-            else
-              i += 1
-            end
-          end
-        end
-        inside
-      end
-
-      # Index just past the single-line string opening at *at*, or the end of the line when it
-      # is unterminated (which the reader below reports as the error it is).
-      private def self.toml_skip_quoted(line : String, at : Int32, escapes : Bool) : Int32
-        quote = line[at]
-        i = at + 1
-        while i < line.size
-          c = line[i]
-          return i + 1 if c == quote
-          i += (escapes && c == '\\' ? 2 : 1)
-        end
-        i
       end
 
       # --- a minimal TOML reader ------------------------------------------------------------
@@ -1065,16 +961,16 @@ module Gori
         end
       end
 
-      # A parsed document: the root table, plus where each top-level assignment SAT, which is
-      # what lets `drop_toml_inline_entry` remove one by line without re-emitting the file.
+      # Source positions let the installer replace a table without reformatting its siblings.
       class TomlDoc
         alias Assignment = NamedTuple(table: Array(String), key: Array(String),
           first: Int32, last: Int32)
 
         getter root : TomlValue
         getter assignments : Array(Assignment)
+        getter headers : Hash(Int32, Array(String))
 
-        def initialize(@root : TomlValue, @assignments : Array(Assignment))
+        def initialize(@root : TomlValue, @assignments : Array(Assignment), @headers : Hash(Int32, Array(String)))
         end
 
         def self.parse(content : String) : TomlDoc
@@ -1108,6 +1004,7 @@ module Gori
           @current = @root
           @current_path = [] of String
           @assignments = [] of TomlDoc::Assignment
+          @headers = {} of Int32 => Array(String)
         end
 
         def parse : TomlDoc
@@ -1120,12 +1017,13 @@ module Gori
               read_assignment
             end
           end
-          TomlDoc.new(@root, @assignments)
+          TomlDoc.new(@root, @assignments, @headers)
         end
 
         # --- statements -------------------------------------------------------------------
 
         private def read_header : Nil
+          first = @line
           take # '['
           array_table = peek == '['
           take if array_table
@@ -1163,6 +1061,7 @@ module Gori
               raise_at "cannot declare #{quoted(path)} twice"
             end
           end
+          @headers[first] = path
           @current_path = path
         end
 

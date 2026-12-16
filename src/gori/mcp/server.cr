@@ -131,8 +131,12 @@ module Gori
         drained = Channel(Nil).new(1)
         spawn(name: "mcp-worker") { work_loop(work, drained) }
         begin
+          first_line = true
           @input.each_line do |line|
             break if @closed
+            # Some UTF-8 writers put a BOM at the start of the stream, before initialize.
+            line = line.lchop('\uFEFF') if first_line
+            first_line = false
             line = line.strip
             next if line.empty?
             read_line(line, work)
@@ -187,6 +191,12 @@ module Gori
       # everything else to the worker AS A CLOSURE — so ordering, batching and every error
       # path stay exactly the code they were, just running one fiber over.
       private def read_line(line : String, work : Channel(Proc(Nil))) : Nil
+        # Crystal accepts invalid bytes inside quoted strings. Reject the frame
+        # before dispatch so a write cannot persist text the client can't read back.
+        unless line.valid_encoding?
+          bad_id = (recover_id(line) rescue nil)
+          return work.send(-> { write_error(bad_id, -32700, "Parse error: invalid UTF-8") })
+        end
         root = begin
           JSON.parse(line)
         rescue ex : JSON::ParseException
@@ -1415,6 +1425,9 @@ module Gori
         # A plain-message tool result (no error_code, so not the error branch above):
         # content[0].text carries it alone, exactly as before.
         return unless kind
+        # Raw JSON can contain formatting newlines. After validation, literal
+        # CR/LF can only be whitespace outside strings. Keep the stdio frame whole.
+        text = text.tr("\r\n", "  ") if text.includes?('\n') || text.includes?('\r')
         j.field("structuredContent") do
           case kind
           when .begin_object? then j.raw(text)

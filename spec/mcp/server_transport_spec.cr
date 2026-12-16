@@ -181,6 +181,32 @@ describe Gori::MCP::Server do
       end
     end
 
+    it "accepts a UTF-8 BOM before the handshake only at the start of the stream" do
+      replies = mcp_drive(nil, "\uFEFF#{INIT}", "\uFEFF#{INIT}")
+      replies.first["result"]["serverInfo"]["name"].as_s.should eq("gori")
+      replies.last["error"]["code"].as_i.should eq(-32700)
+    end
+
+    it "rejects invalid UTF-8 inside a string before writing and keeps serving" do
+      with_store do |store|
+        bad = %({"jsonrpc":"2.0","id":"요청","method":"tools/call","params":{"name":"create_note","arguments":{"text":"bad\xff"}}})
+        good = %({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_notes"}})
+        replies = mcp_drive(store, bad, good)
+        replies.size.should eq(2)
+        replies.first["id"].as_s.should eq("요청")
+        replies.first["error"]["code"].as_i.should eq(-32700)
+        mcp_tool_payload(replies.last)["notes"].as_a.should be_empty
+      end
+    end
+
+    it "keeps multiline structured JSON on one stdio line without changing string escapes" do
+      server = Gori::MCP::Server.new(nil, allow_actions: false, verify_upstream: false)
+      text = "[\r\n  \"한글\\n두 줄\"\n]"
+      frame = server.spec_structured(text)
+      frame.should_not match(/[\r\n]/)
+      JSON.parse(frame)["structuredContent"]["items"].should eq(JSON.parse(text))
+    end
+
     # structuredContent is copied through from the tool's own JSON text rather than parsed
     # and rebuilt. These pin the two things the copy has to keep doing: the MCP object shape
     # (an array payload is wrapped under `items`), and the refusal to emit anything that is
