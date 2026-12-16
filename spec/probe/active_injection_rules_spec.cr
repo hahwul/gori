@@ -897,6 +897,22 @@ describe "Gori::Probe::Active::Ssti" do
     end
   end
 
+  # Razor evaluates only `@(…)`, and only where `@` does not follow a letter or digit (that reads
+  # as an e-mail address). Every other marker passes through as text.
+  it "flags a Razor engine, which evaluates only @(…)" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
+      plan = probe.plan(detail).not_nil!
+      razor = ->(req : Bytes) do
+        v = query_value(String.new(req), "q")
+        out = v.gsub(/(?<![0-9A-Za-z])@\((\d+)\*(\d+)\)/) { "#{$1.to_i * $2.to_i}" }
+        resp.call("<p>Hello #{out}</p>")
+      end
+      results = [razor.call(plan.request), razor.call(plan.followups[0])]
+      probe.detections_all(plan, results, detail).map(&.code).should eq(["ssti"])
+    end
+  end
+
   it "does not fire on verbatim reflection, a single product, or a stray number outside the region" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
