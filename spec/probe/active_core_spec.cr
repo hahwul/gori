@@ -636,7 +636,14 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # aggressive flow: 2 baselines + 5 variants × 2 timing probes [CL.TE/TE.CL/TE.TE/Expect/
       # Expect-obf] + 1 Expect control + a 4-member CL.TE/CL.0 differential group = 17) and sqli_time_based (2
       # baselines + 2 families × 2 delays × 2 params) — see Probe::DEFAULT_DISABLED_RULES.
-      cap = rule.info.id == "request_smuggling" ? 17 : (rule.info.id == "sqli_time_based" ? 10 : 8)
+      # exposed_files_active is default-on but keyed per ORIGIN, not per flow: its control plus
+      # ten fixed paths are sent once for a whole host, whatever the capture holds.
+      cap = case rule.info.id
+            when "request_smuggling"    then 17
+            when "exposed_files_active" then 11
+            when "sqli_time_based"      then 10
+            else                             8
+            end
       r.end.should be <= cap
     end
     by_id = Gori::Probe::Active::RULES.to_h { |rule| {rule.info.id, rule.requests_per_flow} }
@@ -680,8 +687,8 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # to any GET (their own OPTIONS/TRACE and file fetches, deduped per host / per origin).
       # sqli_time_based also gates on the query param but is off-by-default, so the estimate omits it.
       est.map(&.info.id).sort!.should eq(["api_docs_active", "backslash_powered", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti", "verbose_error"])
-      # reflected_param (1) + cors_reflection (1) + backslash_powered (≤8) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) + nosql_operator_injection (≤8) + exposed_files_active (8) + api_docs_active (6) + verbose_error (1) = 51
-      est.sum(&.requests.end).should eq(51)
+      # reflected_param (1) + cors_reflection (1) + backslash_powered (≤8) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) + nosql_operator_injection (≤8) + exposed_files_active (11) + api_docs_active (6) + verbose_error (1) = 54
+      est.sum(&.requests.end).should eq(54)
     end
   end
 

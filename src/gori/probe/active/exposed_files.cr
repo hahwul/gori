@@ -1,6 +1,7 @@
 require "./types"
 require "./evidence"
 require "../passive/exposed_config"
+require "../passive/ops_endpoint"
 require "../../proxy/codec/http1"
 
 module Gori
@@ -18,35 +19,44 @@ module Gori
       # the origin is not telling files apart and every hit is dropped.
       #
       # Findings fold into the passive rule's `exposed_config` issue (the `graphql_introspection`
-      # pattern), so an active confirmation joins the passive one instead of duplicating it.
+      # pattern), so an active confirmation joins the passive one instead of duplicating it. The
+      # operations endpoints (`server-status`, `/metrics`, `/actuator`, `/debug/pprof/`) are
+      # confirmed by the passive `ops_endpoint_exposed` formats and fold into that issue instead.
+      # Only index pages are asked for: never a heap dump or a CPU profile, which make the target
+      # do real work and can run to hundreds of megabytes.
       #
       # It sends an anonymous GET (`anonymous_get`: Host, User-Agent and `Accept: */*`, no body)
       # for paths the capture never asked for, so the finding is "readable without credentials"
       # and the captured method, body and framing never ride along. Any well-formed capture
       # therefore seeds it, a POST-only origin included. One probe set per origin.
       class ExposedFiles < Rule
-        record Target, path : String, label : String
+        private alias Ops = Passive::OpsEndpoint
+
+        # `ops`: the endpoint format that confirms the path, for an operations endpoint.
+        record Target, path : String, label : String, ops : Ops::Kind? = nil
 
         TARGETS = [
           Target.new("/.git/config", ".git/config"),
           Target.new("/.env", ".env file"),
           Target.new("/.DS_Store", ".DS_Store"),
-          Target.new("/server-status", "Apache server-status"),
+          Target.new("/server-status", Ops::APACHE.label, Ops::APACHE),
           Target.new("/actuator/env", "Spring actuator env"),
           Target.new("/.htpasswd", ".htpasswd credentials"),
           Target.new("/phpinfo.php", "phpinfo() output"),
+          Target.new("/metrics", Ops::PROMETHEUS.label, Ops::PROMETHEUS),
+          Target.new("/actuator", Ops::ACTUATOR.label, Ops::ACTUATOR),
+          Target.new("/debug/pprof/", Ops::PPROF.label, Ops::PPROF),
         ]
 
-        # The two artifacts the passive rule has no signature for. `.DS_Store` opens with its
-        # Bud1 buddy-allocator magic; mod_status prints this heading on every status page.
+        # The one artifact neither passive rule has a signature for: `.DS_Store` opens with its
+        # Bud1 buddy-allocator magic.
         DS_STORE_MAGIC = Bytes[0, 0, 0, 1, 0x42, 0x75, 0x64, 0x31]
-        SERVER_STATUS  = /<h1>Apache Server Status for /
 
         def info : RuleInfo
           RuleInfo.new("exposed_files_active", "Exposed configuration files (active)",
             "Requests a short list of leftover files (.git/config, .env, .DS_Store, server-status, " \
-            "actuator/env, .htpasswd, phpinfo) once per origin; confirms each by its own signature " \
-            "against a random-path control.",
+            "actuator/env, .htpasswd, phpinfo, metrics, actuator, debug/pprof) once per origin; " \
+            "confirms each by its own signature against a random-path control.",
             Category::INFOLEAK)
         end
 
@@ -78,8 +88,13 @@ module Gori
             r = results[i + 1]?
             next unless r && Evidence.complete?(r) && served?(r)
             next unless matches?(t, r, body(r))
-            out << Detection.new("exposed_config", Category::INFOLEAK, detail.row.host, base + t.path,
-              "Server configuration or diagnostic file exposed", severity(t), t.label, detail.row.id)
+            out << if kind = t.ops
+              Detection.new("ops_endpoint_exposed", Category::INFOLEAK, detail.row.host, base + t.path,
+                Ops::TITLE, kind.severity, t.label, detail.row.id)
+            else
+              Detection.new("exposed_config", Category::INFOLEAK, detail.row.host, base + t.path,
+                "Server configuration or diagnostic file exposed", severity(t), t.label, detail.row.id)
+            end
           end
           out
         rescue
@@ -96,11 +111,12 @@ module Gori
         end
 
         private def matches?(t : Target, result : Repeater::Result, body : Bytes) : Bool
+          if kind = t.ops
+            return Ops.kind(Utf8.text(body), response_content_type(result)) == kind
+          end
           case t.label
           when ".DS_Store"
             body.size >= DS_STORE_MAGIC.size && body[0, DS_STORE_MAGIC.size] == DS_STORE_MAGIC
-          when "Apache server-status"
-            SERVER_STATUS.matches?(text(body))
           when ".env file"
             ct = response_content_type(result)
             !ct.includes?("html") && !ct.includes?("javascript") && Passive::ExposedConfig.dotenv.matches?(text(body))
@@ -112,9 +128,8 @@ module Gori
 
         private def severity(t : Target) : Store::Severity
           case t.label
-          when ".DS_Store"            then Store::Severity::Low
-          when "Apache server-status" then Store::Severity::Medium
-          when ".env file"            then Store::Severity::High
+          when ".DS_Store" then Store::Severity::Low
+          when ".env file" then Store::Severity::High
           else
             Passive::ExposedConfig.signatures.find { |s| s[1] == t.label }.try(&.[2]) || Store::Severity::Medium
           end
