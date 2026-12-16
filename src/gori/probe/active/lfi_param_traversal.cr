@@ -148,14 +148,13 @@ module Gori
           Fuzz::Shape.compute(200, nil, nil, false, false, Bytes.empty, body, needles, Int32::MAX)
         end
 
-        # The captured value and every value this rule sent, raw and decoded, longest first so a
-        # folded value masks as one span rather than around the captured value inside it. One
-        # list for every body, so all four are masked alike.
+        # The captured value and every value this rule sent, raw and decoded. One list for every
+        # body, so all four are masked alike. A folded value starts before the captured value it
+        # contains, so the left-to-right scan masks it as one span.
         private def needles(raw : String) : Array(Bytes)
           values = [raw, decode(raw)]
           list = [FOLD, ENC_FOLD, CONTROL, ""].flat_map { |pre| values.map { |v| pre + v } }
-          list.uniq.select { |v| v.bytesize >= Fuzz::Shape::MIN_NEEDLE }
-            .sort_by! { |v| -v.bytesize }.map(&.to_slice)
+          list.uniq.select { |v| v.bytesize >= Fuzz::Shape::MIN_NEEDLE }.map(&.to_slice)
         end
 
         private def decode(s : String) : String
