@@ -651,29 +651,33 @@ describe "Gori::Probe::Active::LfiParamTraversal on served pages" do
     end
   end
 
-  it "misses a handler that opens BASE + value on the real filesystem (known miss)" do
-    with_store do |store|
-      dir = File.tempname("lfi-fs")
-      begin
-        Dir.mkdir_p(File.join(dir, "docs"))
-        File.write(File.join(dir, "docs", "readme.txt"), "Acme readme: anvils ship on Tuesdays.\n")
-        origin = ProbeSimOrigin.new(->(req : String) {
-          path = File.join(dir, lfi_query(req, "file"))
-          File.file?(path) ? {"200 OK", "Content-Type: text/plain\r\n", File.read(path)} : {"404 Not Found", LFI_HTML, "<h1>Not Found</h1>"}
-        })
-        get = ->(value : String) {
-          origin.send("GET /download?file=#{URI.encode_www_form(value)} HTTP/1.1\r\nHost: acme.test\r\n\r\n".to_slice)
-        }
-        # The handler is unconfined, yet the kernel resolves `x` before `..`.
-        String.new(get.call("../#{File.basename(dir)}/docs/readme.txt").head).should start_with("HTTP/1.1 200")
-        String.new(get.call("x/../docs/readme.txt").head).should start_with("HTTP/1.1 404")
-        detail = lfi_capture(store, "/download?file=docs/readme.txt", "Acme readme: anvils ship on Tuesdays.\n")
-        lfi_run(detail, origin).should be_empty
-      ensure
-        FileUtils.rm_rf(dir)
+  # POSIX only: the miss comes from the kernel looking `x` up before `..`. Windows folds the
+  # path as text first, so the same handler serves the file there.
+  {% unless flag?(:win32) %}
+    it "misses a handler that opens BASE + value on the real filesystem (known miss)" do
+      with_store do |store|
+        dir = File.tempname("lfi-fs")
+        begin
+          Dir.mkdir_p(File.join(dir, "docs"))
+          File.write(File.join(dir, "docs", "readme.txt"), "Acme readme: anvils ship on Tuesdays.\n")
+          origin = ProbeSimOrigin.new(->(req : String) {
+            path = File.join(dir, lfi_query(req, "file"))
+            File.file?(path) ? {"200 OK", "Content-Type: text/plain\r\n", File.read(path)} : {"404 Not Found", LFI_HTML, "<h1>Not Found</h1>"}
+          })
+          get = ->(value : String) {
+            origin.send("GET /download?file=#{URI.encode_www_form(value)} HTTP/1.1\r\nHost: acme.test\r\n\r\n".to_slice)
+          }
+          # The handler is unconfined, yet the kernel resolves `x` before `..`.
+          String.new(get.call("../#{File.basename(dir)}/docs/readme.txt").head).should start_with("HTTP/1.1 200")
+          String.new(get.call("x/../docs/readme.txt").head).should start_with("HTTP/1.1 404")
+          detail = lfi_capture(store, "/download?file=docs/readme.txt", "Acme readme: anvils ship on Tuesdays.\n")
+          lfi_run(detail, origin).should be_empty
+        ensure
+          FileUtils.rm_rf(dir)
+        end
       end
     end
-  end
+  {% end %}
 end
 
 describe "Gori::Probe::Active::OpenRedirect" do
