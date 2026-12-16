@@ -154,6 +154,8 @@ private ROWS = [
   {"known miss: a Spring Boot 1.x discovery page in its links form", "application/vnd.spring-boot.actuator.v1+json;charset=UTF-8", BOOT1_LINKS, 200, "", nil},
   {"a HAL API root whose resources are named like actuator ids", "application/hal+json", HAL_SESSIONS, 200, "", nil},
   {"a HAL service root linking health and metrics under self", "application/hal+json", HAL_SERVICE, 200, "", nil},
+  {"an index whose links sit outside self", ACTUATOR_CT, actuator_index(["health", "env"]).gsub("/actuator/", "/"), 200, "", nil},
+  {"known miss: an index listing one endpoint beside self", ACTUATOR_CT, actuator_index(["env"]), 200, "", nil},
   {"an actuator-shaped index whose self link omits templated", ACTUATOR_CT, actuator_index(["health", "env"]).sub(%("templated":false},), "},"), 200, "", nil},
   {"an actuator-shaped index whose self link is templated", ACTUATOR_CT, actuator_index(["health", "env"]).sub(%("templated":false},), %("templated":true},)), 200, "", nil},
   {"an actuator index cut short", ACTUATOR_CT, ACTUATOR[0, ACTUATOR.size - 20], 200, "", nil},

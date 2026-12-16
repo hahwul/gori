@@ -67,6 +67,7 @@ private ROWS = [
   {"an xmp element in upper case", "text/html", html("<XMP><?php echo 1 ?></XMP>"), 200, "", nil},
   {"a plaintext element", "text/html", html("<plaintext><?php echo 1 ?>"), 200, "", nil},
   {"a CDATA section", "text/html", html("<svg><![CDATA[ <?php echo 1 ?> ]]></svg>"), 200, "", nil},
+  {"a CDATA section holding a '>' before the tag", "text/html", html("<svg><![CDATA[ a > b <?php echo 1 ?> ]]></svg>"), 200, "", nil},
   {"an attribute value", "text/html", html("<button data-clipboard-text=\"<?php echo 1; ?>\">Copy</button>"), 200, "", nil},
   {"an attribute value holding a '>' before the tag", "text/html", html("<a title=\"a > <?php echo 1 ?>\">x</a>"), 200, "", nil},
   {"an unquoted attribute value", "text/html", html("<input value=<?php echo 1 ?>>"), 200, "", nil},
