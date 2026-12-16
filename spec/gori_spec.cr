@@ -2,6 +2,6 @@ require "./spec_helper"
 
 describe Gori do
   it "exposes a version" do
-    Gori::VERSION.should eq("0.10.1")
+    Gori::VERSION.should eq("0.11.0")
   end
 end
