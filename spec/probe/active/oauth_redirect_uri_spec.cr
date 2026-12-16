@@ -53,6 +53,7 @@ private ROWS = [
   {"an id_token in the query", server("?id_token=#{SECRET}") { true }, HIGH, 1},
   {"an error-only redirect (open redirector)", server("?error=invalid_scope&state=xyz") { true }, MEDIUM, 1},
   {"a bare redirect without code or error", server("") { true }, MEDIUM, 1},
+  {"an empty code beside an error", server("?code=&error=access_denied") { true }, MEDIUM, 1},
   {"an undotted suffix match on the registered host", server("?code=#{SECRET}") { |u| (URI.parse(u).host || "").ends_with?("acme.com") }, HIGH, 2},
   {"a prefix match on the registered origin", server("?code=#{SECRET}", &.starts_with?("https://app.acme.com")), HIGH, 2},
   {"a substring match on the registered host", server("?code=#{SECRET}", &.includes?("app.acme.com")), HIGH, 2},
@@ -78,6 +79,7 @@ private ROWS = [
   {"the probe host on a non-redirect status", ->(req : String) { {"201 Created", "Location: #{sent_uri(req)}?code=#{SECRET}\r\n", ""} }, nil, 2},
   {"a 200 page linking to the probe host", ->(req : String) { {"200 OK", "Content-Type: text/html\r\n", "<a href=\"#{sent_uri(req)}?code=x\">continue</a>"} }, nil, 2},
   {"a custom-scheme Location", fixed("#{FOREIGN}://cb?code=#{SECRET}"), nil, 2},
+  {"a wss: Location to the probe host", fixed("wss://#{FOREIGN}/cb?code=#{SECRET}"), nil, 2},
 ]
 
 describe A::OAuthRedirectUri do
@@ -161,6 +163,10 @@ describe A::OAuthRedirectUri do
       {"a capture that answered 400", ->(s : Gori::Store) { auth_flow(s, resp: "HTTP/1.1 400 Bad Request\r\n\r\n", status: 400) }},
       {"a malformed request line", ->(s : Gori::Store) { auth_flow(s, target: "/oauth/authorize?#{QUERY} x") }},
       {"an obfuscated header", ->(s : Gori::Store) { auth_flow(s, req_headers: "Cookie : sid=abc123\r\n") }},
+      {"a chunked form POST, even with unsafe methods", ->(s : Gori::Store) {
+        auth_flow(s, target: "/oauth/authorize", method: "POST", req_body: QUERY,
+          req_headers: "Content-Type: application/x-www-form-urlencoded\r\nTransfer-Encoding: chunked\r\n")
+      }},
       {"a POST without unsafe methods", ->(s : Gori::Store) {
         auth_flow(s, target: "/oauth/authorize", method: "POST", req_body: QUERY,
           req_headers: "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: #{QUERY.bytesize}\r\n")
@@ -170,8 +176,10 @@ describe A::OAuthRedirectUri do
       it name do
         with_store do |store|
           d = build.call(store)
+          unsafe = A::Options.new(allow_unsafe: true)
           rule.plan(d).should be_nil
           rule.dedup_key(d).should be_nil
+          rule.plan(d, unsafe).should be_nil unless name.includes?("without unsafe")
         end
       end
     end
