@@ -44,7 +44,7 @@ Passive rules read traffic you have already captured (History flows and Repeater
 | `graphql_introspection` | GraphQL introspection | `infoleak` | Detects enabled GraphQL introspection, which exposes the full API schema. |
 | `jwt` | JWT weaknesses | `headers` | Decodes JWTs carried in Authorization/Cookie/Set-Cookie and flags alg:none, non-standard algorithms, key-injection header parameters (jku/x5u/jwk), missing expiry, and sensitive claim names. |
 | `sourcemap` | Source map exposure | `infoleak` | Flags production JavaScript that points at its source map, from which the original sources can be reconstructed. |
-| `sri` | Missing Subresource Integrity | `headers` | Flags cross-origin scripts and stylesheets without supported integrity metadata (supply-chain exposure). |
+| `sri` | Missing Subresource Integrity | `headers` | Flags cross-origin scripts and stylesheets without supported integrity metadata (supply-chain exposure). Google Fonts stylesheets are not reported, since their CSS differs per browser and no single hash fits. |
 | `directory_listing` | Directory listing | `infoleak` | Detects an Apache/nginx auto-generated directory index, which enumerates files for anyone who asks. |
 | `exposed_config` | Exposed configuration files | `infoleak` | Detects server configuration and diagnostic artifacts served to clients: .env, .git/config, phpinfo(), .htpasswd, wp-config credentials, and Spring actuator env. |
 | `serialized_object` | Serialized object exposure | `infoleak` | Detects native-serialization blobs (Java, .NET BinaryFormatter/ViewState, PHP) in cookies, parameters, and hidden fields: the insecure-deserialization attack surface. |
