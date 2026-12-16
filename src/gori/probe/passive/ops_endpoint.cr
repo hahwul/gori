@@ -92,7 +92,7 @@ module Gori
         end
 
         # Which endpoint `text` is the output of, judged by its format and `ct_low` (the
-        # Content-Type, downcased). Shared with the active `exposed_files_active`.
+        # Content-Type, downcased). Shared with the active `exposed_files_active` and `ops_endpoints_active`.
         def self.kind(text : String, ct_low : String?) : Kind?
           kind = format_of(text)
           kind if kind && sent_as?(kind, ct_low)

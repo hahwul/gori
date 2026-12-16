@@ -10,9 +10,6 @@ private DOTENV     = "APP_ENV=production\nDB_PASSWORD=hunter2-not-real\nREDIS_HO
 private INDEX      = "<!doctype html><html><body><div id=app>Acme shop loading</div></body></html>"
 
 private SERVER_STATUS = "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 3.2 Final//EN\">\n<html><head>\n<title>Apache Status</title>\n</head><body>\n<h1>Apache Server Status for acme.test (via 10.0.0.5)</h1>\n"
-private METRICS       = "# HELP up Whether the target is up.\n# TYPE up gauge\nup 1\n"
-private ACTUATOR      = %({"_links":{"self":{"href":"https://acme.test/actuator","templated":false},"health":{"href":"https://acme.test/actuator/health","templated":false},"env":{"href":"https://acme.test/actuator/env","templated":false}}})
-private PPROF         = "<html>\n<head>\n<title>/debug/pprof/</title>\n</head>\n<body>\n<a href=\"goroutine?debug=2\">full goroutine stack dump</a>\n</body>\n</html>"
 
 private def path_of(req : String) : String
   req.lines.first.split(' ')[1]
@@ -47,7 +44,7 @@ describe A::ExposedFiles do
       dets.first.url.should eq("https://acme.test/.git/config")
       dets.first.severity.should eq(Gori::Store::Severity::High)
       dets.last.severity.should eq(Gori::Store::Severity::Low)
-      origin.wire.size.should eq(11)
+      origin.wire.size.should eq(8)
       path_of(origin.wire.first).should match(/\A\/gori-[0-9a-f]{16}\.txt\z/)
       origin.wire.each do |w|
         w.should start_with("GET ")
@@ -112,44 +109,19 @@ describe A::ExposedFiles do
     end
   end
 
-  it "confirms each operations endpoint by its format and folds it into ops_endpoint_exposed" do
+  it "confirms server-status by its format and folds it into ops_endpoint_exposed" do
     with_store do |store|
-      ops = ProbeSimOrigin.new(->(req : String) {
+      status = ProbeSimOrigin.new(->(req : String) {
         case path_of(req)
         when "/server-status" then {"200 OK", "Content-Type: text/html; charset=ISO-8859-1\r\n", SERVER_STATUS}
-        when "/metrics"       then {"200 OK", "Content-Type: text/plain; version=0.0.4; charset=utf-8\r\n", METRICS}
-        when "/actuator"      then {"200 OK", "Content-Type: application/vnd.spring-boot.actuator.v3+json\r\n", ACTUATOR}
-        when "/debug/pprof/"  then {"200 OK", "Content-Type: text/html; charset=utf-8\r\n", PPROF}
         else                       {"404 Not Found", "Content-Type: text/html\r\n", "<h1>Not Found</h1>"}
         end
       })
-      dets = probe_run_only(ID, page_flow(store), ops)
-      dets.map(&.evidence).should eq(["Apache server-status", "Prometheus metrics", "Spring Boot Actuator index", "Go pprof index"])
-      dets.map(&.code).uniq!.should eq(["ops_endpoint_exposed"])
-      dets.map(&.severity).should eq([Gori::Store::Severity::Medium, Gori::Store::Severity::Low, Gori::Store::Severity::Medium, Gori::Store::Severity::Medium])
-      dets[1].url.should eq("https://acme.test/metrics")
-      ops.wire.map { |w| path_of(w) }.should_not contain("/actuator/heapdump")
-    end
-  end
-
-  it "does not take a page that only resembles an operations endpoint" do
-    with_store do |store|
-      lookalike = ProbeSimOrigin.new(->(req : String) {
-        case path_of(req)
-        when "/metrics"      then {"200 OK", "Content-Type: text/plain; charset=utf-8\r\n", METRICS}
-        when "/actuator"     then {"200 OK", "Content-Type: application/hal+json\r\n", %({"_links":{"self":{"href":"https://acme.test/actuator"},"health":{"href":"https://acme.test/actuator/health"}}})}
-        when "/debug/pprof/" then {"200 OK", "Content-Type: text/html\r\n", INDEX}
-        else                      {"404 Not Found", "", "nope"}
-        end
-      })
-      probe_run_only(ID, page_flow(store), lookalike).should be_empty
-    end
-  end
-
-  it "drops every hit on an origin that answers any path with metrics" do
-    with_store do |store|
-      metrics = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "Content-Type: text/plain; version=0.0.4\r\n", METRICS} })
-      probe_run_only(ID, page_flow(store), metrics).should be_empty
+      dets = probe_run_only(ID, page_flow(store), status)
+      dets.map { |d| {d.code, d.evidence, d.severity, d.url} }.should eq([
+        {"ops_endpoint_exposed", "Apache server-status", Gori::Store::Severity::Medium, "https://acme.test/server-status"},
+      ])
+      status.wire.map { |w| path_of(w) }.should_not contain("/metrics")
     end
   end
 

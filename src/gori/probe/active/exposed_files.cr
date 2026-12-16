@@ -19,11 +19,10 @@ module Gori
       # the origin is not telling files apart and every hit is dropped.
       #
       # Findings fold into the passive rule's `exposed_config` issue (the `graphql_introspection`
-      # pattern), so an active confirmation joins the passive one instead of duplicating it. The
-      # operations endpoints (`server-status`, `/metrics`, `/actuator`, `/debug/pprof/`) are
-      # confirmed by the passive `ops_endpoint_exposed` formats and fold into that issue instead.
-      # Only index pages are asked for: never a heap dump or a CPU profile, which make the target
-      # do real work and can run to hundreds of megabytes.
+      # pattern), so an active confirmation joins the passive one instead of duplicating it.
+      # `server-status` is confirmed by the passive `ops_endpoint_exposed` format and folds into
+      # that issue instead; the other operations endpoints are `ops_endpoints_active`'s, which
+      # reuses this rule's plumbing with its own targets.
       #
       # It sends an anonymous GET (`anonymous_get`: Host, User-Agent and `Accept: */*`, no body)
       # for paths the capture never asked for, so the finding is "readable without credentials"
@@ -43,10 +42,12 @@ module Gori
           Target.new("/actuator/env", "Spring actuator env"),
           Target.new("/.htpasswd", ".htpasswd credentials"),
           Target.new("/phpinfo.php", "phpinfo() output"),
-          Target.new("/metrics", Ops::PROMETHEUS.label, Ops::PROMETHEUS),
-          Target.new("/actuator", Ops::ACTUATOR.label, Ops::ACTUATOR),
-          Target.new("/debug/pprof/", Ops::PPROF.label, Ops::PPROF),
         ]
+
+        # The paths one plan asks for after its control, in order.
+        def targets : Array(Target)
+          TARGETS
+        end
 
         # The one artifact neither passive rule has a signature for: `.DS_Store` opens with its
         # Bud1 buddy-allocator magic.
@@ -55,13 +56,13 @@ module Gori
         def info : RuleInfo
           RuleInfo.new("exposed_files_active", "Exposed configuration files (active)",
             "Requests a short list of leftover files (.git/config, .env, .DS_Store, server-status, " \
-            "actuator/env, .htpasswd, phpinfo, metrics, actuator, debug/pprof) once per origin; " \
-            "confirms each by its own signature against a random-path control.",
+            "actuator/env, .htpasswd, phpinfo) once per origin; confirms each by its own signature " \
+            "against a random-path control.",
             Category::INFOLEAK)
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          n = TARGETS.size + 1
+          n = targets.size + 1
           n..n
         end
 
@@ -72,7 +73,7 @@ module Gori
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           return nil unless origin_seed?(detail)
           control = "/gori-#{Random::Secure.hex(8)}.txt"
-          followups = TARGETS.map { |t| anonymous_get(detail.request_head, t.path) }
+          followups = targets.map { |t| anonymous_get(detail.request_head, t.path) }
           Plan.new(anonymous_get(detail.request_head, control), [Param.new("path", control, "")], key_string(detail), followups)
         end
 
@@ -81,10 +82,10 @@ module Gori
           control = results[0]?
           return [] of Detection unless control && Evidence.complete?(control)
           control_body = body(control)
-          return [] of Detection if served?(control) && TARGETS.any? { |t| matches?(t, control, control_body) }
+          return [] of Detection if served?(control) && targets.any? { |t| matches?(t, control, control_body) }
           base = origin_url(detail.row.url)
           out = [] of Detection
-          TARGETS.each_with_index do |t, i|
+          targets.each_with_index do |t, i|
             r = results[i + 1]?
             next unless r && Evidence.complete?(r) && served?(r)
             next unless matches?(t, r, body(r))
