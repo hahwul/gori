@@ -91,7 +91,7 @@ module Gori
             # depth is bounded: an open repeat was quadratic on a body of `System.` segments.
             {/\b(?:System|Microsoft)(?:\.[A-Z]\w*){0,8}\.[A-Z]\w*Exception(?::|\r?\n\s*at )/, ".NET exception", Shown::OnError},
             # A .NET frame with its source position, the shape a developer exception page prints.
-            {/\bat [\w.`<>$]{1,256}\([^)\r\n]{0,256}\) in [^\r\n]{1,400}?\.cs:line \d+/, ".NET stack frame", Shown::OnError},
+            {/\bat [\w.`<>$]+\([^)\r\n]*\) in [^\r\n]*\.cs:line \d+/, ".NET stack frame", Shown::OnError},
             # Rails: any ActiveRecord class, but only when error-shaped (`: message` / newline-
             # `at`), so a real error (RecordNotFound, Rollback, StatementInvalid, …) is caught
             # while the ubiquitous doc mention "ActiveRecord::Base guide" is not.
