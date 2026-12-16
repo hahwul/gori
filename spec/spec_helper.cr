@@ -22,6 +22,7 @@ ENV["GORI_HOME"] = GORI_TEST_HOME
 # developer's shell would re-aim every `gori run` default and `--request` run a spec drives.
 ENV.keys.each { |key| ENV.delete(key) if key == "GORI_SHELL" || key == "GORI_PROXY" || key == "GORI_PROJECT" || key.starts_with?("GORI_SHELL_ORIG_") }
 
+require "../src/gori/linux_link"
 require "../src/gori"
 
 # Several examples feed Settings a deliberately unparseable file. The warning that earns

@@ -31,6 +31,7 @@
 - The TUI highlights shortcuts for the focused pane and reflects changes to the READ copy key in Help. Narrow footers prioritize the current action, menu and exit (#2172)
 - MCP project-only guidance warns when the selection can change and when `create_project` can write under `--read-only`. Project creation identifies malformed descriptions correctly and rejects blank tag replacements so only an explicit empty list clears existing tags (#2174)
 - MCP `list_projects` errors identify which search or pagination field was invalid (#2174)
+- Linux builds of gori start reliably when the loader would otherwise fail with an undefined symbol before reaching the command (#2207)
 - `gori run help notes` shows examples and explains how to retry edits. Project list help explains when note-only projects are hidden (#2173)
 - `gori run notes` rejects repeated `--id` or `--position` options. JSON note records include `project_id` to distinguish notes with the same number in different projects (#2173)
 - `gori run notes --json --meta` returns a revision. Pass it to `--if-revision` to reject writes after a change or project switch (#2173)
