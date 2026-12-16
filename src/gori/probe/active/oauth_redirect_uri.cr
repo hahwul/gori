@@ -145,7 +145,7 @@ module Gori
         # The credential parameter names in the Location's query and fragment, in order.
         private def delivered(location : String) : Array(String)
           start = location.each_char.index(&.in?('?', '#')) || return [] of String
-          location[start..].split(/[?#&]/).compact_map do |pair|
+          location[start..].scrub.split(/[?#&]/).compact_map do |pair|
             name, _, value = pair.partition('=')
             name if DELIVERED.includes?(name) && !value.empty?
           end.uniq!
