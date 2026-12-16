@@ -68,18 +68,22 @@ module Gori
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (resp = ctx.response) && (200..299).includes?(resp.status)
           return unless text = ctx.body_text
-          b = text.to_slice
-          i = OpsEndpoint.lead(b)
-          opens_tag = i + 1 < b.size && b[i] == '<'.ord && (b[i + 1] == '?'.ord || b[i + 1] == '%'.ord)
-          return unless opens_tag || ctx.html?
+          return unless found = SourceCodeDisclosed.find(text, ctx.html?)
           essence = MediaType.essence(ctx.content_type)
           return unless essence.nil? || PAGE_TYPES.includes?(essence)
           return if OpsEndpoint.user_file?(resp.headers)
+          acc << Detection.new("source_code_disclosed", Category::INFOLEAK, ctx.host, ctx.url,
+            "Server-side source code disclosed", found[1], found[0], ctx.fid)
+        end
 
-          if opens_tag && (lang = SourceCodeDisclosed.leading_language(b, i))
-            acc << det(ctx, "#{lang} source at body start", Store::Severity::Medium)
-          elsif ctx.html? && SourceCodeDisclosed.inline_php_tag.matches?(text) && SourceCodeDisclosed.inline_php?(b)
-            acc << det(ctx, "PHP open tag in HTML", Store::Severity::Low)
+        # {evidence, severity} for source in `text`; the inline scan runs only on an HTML page.
+        def self.find(text : String, html : Bool) : {String, Store::Severity}?
+          b = text.to_slice
+          i = OpsEndpoint.lead(b)
+          if b[i]? == '<'.ord && (lang = leading_language(b, i))
+            {"#{lang} source at body start", Store::Severity::Medium}
+          elsif html && inline_php_tag.matches?(text) && inline_php?(b)
+            {"PHP open tag in HTML", Store::Severity::Low}
           end
         end
 
@@ -99,28 +103,38 @@ module Gori
         def self.inline_php?(b : Bytes) : Bool
           i = 0
           while lt = b.index('<'.ord.to_u8, i)
-            i = lt + 1
-            break unless nxt = b[i]?
-            if nxt == '?'.ord
-              return true if php_tag?(b, lt)
-            elsif starts_at?(b, lt, "<!--".to_slice)
-              i = (index_of(b, "-->".to_slice, lt + 4) || return false) + 3
-            elsif ci_at?(b, lt, "<![cdata[")
-              i = (index_of(b, "]]>".to_slice, lt + 9) || return false) + 3
-            elsif nxt.unsafe_chr.ascii_letter?
-              j = i
-              while j < b.size && b[j].unsafe_chr.ascii_alphanumeric?
-                j += 1
-              end
-              name = String.new(b[i, j - i]).downcase
-              return false if name == "plaintext"
-              i = tag_end(b, j) || return false
-              if RAW_ELEMENTS.includes?(name)
-                i = close_tag(b, name, i) || return false
-              end
-            end
+            return true if php_tag?(b, lt)
+            i = past_markup(b, lt) || return false
           end
           false
+        end
+
+        # Where the scan resumes after the `<` at `lt`: past a comment, a CDATA section or a
+        # start tag (and the content of a raw element). nil when the rest of the body is held
+        # as text.
+        private def self.past_markup(b : Bytes, lt : Int32) : Int32?
+          if starts_at?(b, lt, "<!--".to_slice)
+            close = index_of(b, "-->".to_slice, lt + 4) || return
+            close + 3
+          elsif ci_at?(b, lt, "<![cdata[")
+            close = index_of(b, "]]>".to_slice, lt + 9) || return
+            close + 3
+          elsif (c = b[lt + 1]?) && c.unsafe_chr.ascii_letter?
+            past_element(b, lt + 1)
+          else
+            lt + 1
+          end
+        end
+
+        private def self.past_element(b : Bytes, i : Int32) : Int32?
+          j = i
+          while j < b.size && b[j].unsafe_chr.ascii_alphanumeric?
+            j += 1
+          end
+          name = String.new(b[i, j - i]).downcase
+          return if name == "plaintext"
+          after = tag_end(b, j) || return
+          RAW_ELEMENTS.includes?(name) ? close_tag(b, name, after) : after
         end
 
         private def self.php_tag?(b : Bytes, i : Int32) : Bool
@@ -128,6 +142,17 @@ module Gori
         end
 
         private def self.directive_language(b : Bytes, i : Int32) : String?
+          name, attrs = directive(b, i) || return
+          down = name.downcase
+          return "classic ASP" if CLASSIC_DIRECTIVES.includes?(down)
+          return ASPNET_ATTRIBUTES.any? { |a| attrs.includes?(a) } ? "ASP.NET" : "JSP" if name == "page"
+          return "JSP" if JSP_DIRECTIVES.includes?(name)
+          "ASP.NET" if ASPNET_DIRECTIVES.includes?(down)
+        end
+
+        # {name, attributes lowercased without spaces} of the directive after `<%@`, closed by
+        # `%>` within 1 KiB; nil otherwise.
+        private def self.directive(b : Bytes, i : Int32) : {String, String}?
           while i < b.size && b[i].unsafe_chr.ascii_whitespace?
             i += 1
           end
@@ -139,15 +164,7 @@ module Gori
           return unless b[j].unsafe_chr.ascii_whitespace? || b[j] == '='.ord || b[j] == '%'.ord
           close = index_of(b, "%>".to_slice, j)
           return unless close && close - j <= 1024
-          name = String.new(b[i, j - i])
-          down = name.downcase
-          return "classic ASP" if CLASSIC_DIRECTIVES.includes?(down)
-          if name == "page"
-            attrs = String.new(b[j, close - j]).downcase.delete(' ')
-            return ASPNET_ATTRIBUTES.any? { |a| attrs.includes?(a) } ? "ASP.NET" : "JSP"
-          end
-          return "JSP" if JSP_DIRECTIVES.includes?(name)
-          "ASP.NET" if ASPNET_DIRECTIVES.includes?(down)
+          {String.new(b[i, j - i]), String.new(b[j, close - j]).downcase.delete(' ')}
         end
 
         # Past the `>` closing a start tag whose name ends at `j`. A quote opens a value only
@@ -200,11 +217,6 @@ module Gori
             from = at + 1
           end
           nil
-        end
-
-        private def det(ctx : Context, evidence : String, severity : Store::Severity) : Detection
-          Detection.new("source_code_disclosed", Category::INFOLEAK, ctx.host, ctx.url,
-            "Server-side source code disclosed", severity, evidence, ctx.fid)
         end
       end
     end

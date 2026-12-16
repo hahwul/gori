@@ -94,16 +94,34 @@ module Gori
         # Which endpoint `text` is the output of, judged by its format and `ct_low` (the
         # Content-Type, downcased). Shared with the active `exposed_files_active`.
         def self.kind(text : String, ct_low : String?) : Kind?
+          kind = format_of(text)
+          kind if kind && sent_as?(kind, ct_low)
+        end
+
+        # The endpoint whose format the body has, by its first byte.
+        private def self.format_of(text : String) : Kind?
           b = text.to_slice
           i = lead(b)
-          return if i >= b.size
-          case b[i]
-          when '#'.ord then PROMETHEUS if prometheus_type?(ct_low) && prometheus?(b, i)
-          when '{'.ord then json_kind(text, b, i) if ct_low.try(&.includes?("json"))
-          when 'A'.ord then NGINX if plain?(ct_low) && OpsEndpoint.nginx_status.matches?(text)
-          when 'p'.ord then PHP_FPM if plain?(ct_low) && OpsEndpoint.fpm_text.matches?(text)
+          case b[i]?
+          when '#'.ord then PROMETHEUS if prometheus?(b, i)
+          when '{'.ord then json_kind(text, b, i)
+          when 'A'.ord then NGINX if OpsEndpoint.nginx_status.matches?(text)
+          when 'p'.ord then PHP_FPM if OpsEndpoint.fpm_text.matches?(text)
           when 'J'.ord then HEAP_DUMP if i == 0 && hprof?(b)
-          when '<'.ord then html_kind(text, b, i) if ct_low.try(&.starts_with?("text/html"))
+          when '<'.ord then html_kind(text, b, i)
+          end
+        end
+
+        # The Content-Type that endpoint's software sends.
+        private def self.sent_as?(kind : Kind, ct_low : String?) : Bool
+          json = ct_low.try(&.includes?("json")) || false
+          case kind
+          when PROMETHEUS       then prometheus_type?(ct_low)
+          when EXPVAR, ACTUATOR then json
+          when PHP_FPM          then json || plain?(ct_low)
+          when NGINX            then plain?(ct_low)
+          when PPROF, APACHE    then ct_low.try(&.starts_with?("text/html")) || false
+          else                       true
           end
         end
 
