@@ -66,6 +66,9 @@ module Gori::Tui
       @fuzz_io_events = Channel(IoEvent).new(256)
       @auto_load_considered = Set(Int64).new
       @spool = Fuzz::Spool.new
+      # `new_set_kind`'s memory: the last set added, and whether the List shortcut asked.
+      @last_new_set = nil.as(SetSpec?)
+      @list_requested = false
       @spool_runs = {} of FuzzerView => Fuzz::Spool::Run
       @workers = Hash(FuzzerView, Int32).new(0)
       @cancelled_views = Set(FuzzerView).new
@@ -167,6 +170,7 @@ module Gori::Tui
       when :detail
         row.arrows("Move")
         row.arrows("Pane", horizontal: true)
+        row.add("{ }", "Prev/Next", :secondary)
         row.command("f", "Find", :essential)
         row.menu_exit(selection_active? ? "Unmark" : "Back")
       else
@@ -186,7 +190,7 @@ module Gori::Tui
         row.edit
         row.verb("fuzz.run", "Run")
         row.verb("fuzz.pretty-template", "Pretty", :secondary)
-        row.verb("fuzz.insert-marker", "Mark", :secondary)
+        row.verb("fuzz.mark-word", "Mark", :secondary) # one key to a position; ^T only opens one
         row.command("o", "Config", :secondary)
         row.menu_exit(selection_active? ? "Unmark" : "Strip")
       end
@@ -396,7 +400,16 @@ module Gori::Tui
     # a newline-native editor (one value per line, paste splits automatically).
     def fuzz_list_paste : Nil
       return unless current_view
+      @list_requested = true
       @host.open_fuzz_set_editor(nil)
+    end
+
+    # The type a NEW payload-set card opens on, and the preset when that type is Preset: the
+    # last set added in this project session, or List for `fuzz_list_paste` and a first set.
+    def new_set_kind : {Symbol, String?}
+      listed, @list_requested = @list_requested, false
+      return {:list, nil} if listed
+      (last = @last_new_set) ? {last.kind, last.kind == :preset ? last.value : nil} : {:list, nil}
     end
 
     def fuzz_pretty_template : Nil
@@ -422,7 +435,13 @@ module Gori::Tui
     # Advanced knobs. (A running sweep reads its own `Config` copy, `Fuzz::Plan.build`.)
     def apply_fuzz_set(v : FuzzerView, edit_index : Int32?, spec : SetSpec?) : Nil
       return unless tab = tab_for_edit(v)
+      # An empty list, a blank path or bytes that do not parse build no set. The card closed
+      # the same way as on an apply, so say which it was.
+      unless spec
+        return @host.status(edit_index ? "payload set unchanged: the card had nothing to apply" : "no payload set added: the card had nothing to apply")
+      end
       v.apply_set(edit_index, spec)
+      @last_new_set = spec if edit_index.nil?
       Settings.record_recent_wordlist(spec.value) if spec && spec.kind == :file
       save_tab(tab)
     end
@@ -690,7 +709,11 @@ module Gori::Tui
       when key.left?               then selecting ? v.detail_move(0, -1, selecting: true) : v.detail_step_pane(-1)
       when key.right?              then selecting ? v.detail_move(0, 1, selecting: true) : v.detail_step_pane(1)
       when (c = ev.char || key.to_char) && !ev.ctrl? && !ev.alt? && !c.control?
-        return false # x/y + Global breath → keymap
+        # `}` / `{`: the next / previous result, read in place. Punctuation the tab binds
+        # nowhere else, as the Issues detail uses the pair; a letter here would be one the
+        # space menu or the sub-tab strip already means something else by.
+        return false unless c == '}' || c == '{' # x/y + Global breath → keymap
+        v.detail_step_result(c == '}' ? 1 : -1).try { |msg| @host.status(msg) }
       end
       true
     end
@@ -1131,7 +1154,9 @@ module Gori::Tui
         when "condition_met" then ev.stop_reason ? " (#{ev.stop_reason})" : " (condition met)"
         else                      ""
         end
-      level, msg = FuzzerController.done_line(v, "#{wire} on #{v.summary}#{ending}", macro_failure_note(p))
+      note = "#{macro_failure_note(p)}#{FuzzerController.run_notes(v, p)}"
+      level, msg = FuzzerController.done_line(v, "#{wire} on #{v.summary}#{ending}",
+        Hotkeys.expand_menu_paths(@host.session.registry, note))
       log_event(v, level, msg)
       @host.notifications.push(level, msg, goto_for(v), source: "fuzzer")
       # No ✓ on a run that mostly failed. Not `:error` either: that kind pushes the line into the
@@ -1150,14 +1175,40 @@ module Gori::Tui
     def self.done_line(v : FuzzerView, where : String, note : String) : {Symbol, String}
       total = v.result_count
       errors = v.error_count
+      # ROWS that failed. `errors` also counts retry attempts, so a run whose retries all
+      # answered read as "all N failed".
+      failed = v.failed_count
       matched = v.run_selective? ? v.matched_count : 0
-      return {:error, "Fuzzer: all #{total} failed#{where}#{note}"} if Fuzz.all_failed?(total.to_i64, errors.to_i64, matched.to_i64)
+      return {:error, "Fuzzer: all #{total} failed#{where}#{note}"} if Fuzz.all_failed?(total.to_i64, failed.to_i64, matched.to_i64)
       sent = "#{total} sent#{errors > 0 ? ", #{Gori.plural(errors, "error")}" : ""}#{where}"
-      mostly_failed = errors * 2 > total
+      mostly_failed = failed * 2 > total
       return {mostly_failed ? :warn : :info, "Fuzzer: #{sent} — no match rule#{note}"} unless v.run_selective?
       n = v.matched_count
       level = mostly_failed ? :warn : n > 0 ? :success : :info
       {level, "Fuzzer: #{Gori.plural(n, "hit")} / #{sent}#{note}"}
+    end
+
+    # What the run knows that the counts do not say, after the completion line. The CLI prints
+    # each of these as its own note; here they share the one line an operator who was not
+    # watching reads.
+    #   * no match rule: how many distinct answers came back, and where to see them grouped
+    #     (the CLI ends the same run with its rarest shapes);
+    #   * rate-limited answers: those payloads were not tested;
+    #   * a gRPC length prefix a payload left stale (`Fuzz::Progress#grpc_stale`).
+    def self.run_notes(v : FuzzerView, p : Fuzz::Progress) : String
+      String.build do |s|
+        if !v.run_selective? && !v.grouped? && (n = v.clusters.size) > 1
+          s << " · " << Gori.plural(n, "shape") << ": {space:fuzz.group}"
+        end
+        if (l = p.limited) > 0
+          s << " · " << l << " rate-limited (429/503), not tested"
+        elsif (b = p.backed_off) > 0
+          s << " · waited out " << b << " rate-limited (429/503)"
+        end
+        if p.grpc_stale > 0
+          s << " · gRPC length prefix stale on " << p.grpc_stale << " of " << p.grpc_requests
+        end
+      end
     end
 
     # A macro that FAILED is the reason some rows are errors rather than answers, and the
@@ -1289,17 +1340,26 @@ module Gori::Tui
       # ^R over a sweep with no hits was friction with nothing to protect. It is NOT a danger
       # card either — ↵ runs, so `^R ↵` always runs, and the card is a pause that names the hits.
       unsaved = v.results_saveable? && v.results_have_findings? ? replace_unsaved_line(v) : nil
+      # What makes this run not the one the tab looks set up for. It was said only on the
+      # run-start line, after the first requests had gone, where the next keypress replaced it.
+      warned = run_warnings(v)
       if bound.nil? || bound > CONFIRM_THRESHOLD
         e = engine
         # Name the archive policy: `keep: interesting` spools only the interesting rows, so the
         # confirm should not promise "every result is spooled" (issue #1240).
         spooled = v.config.keep.interesting? ? "Only interesting results (matched + error/re-send/incomplete/stop) are spooled" : "Every result is privately spooled"
         # One card, not two in a row: the large-run question gains the unsaved line.
-        @host.confirm("RUN FUZZ", "Send #{bound ? bound.to_s : "an unknown number of"} requests to #{v.target_origin}?\n#{spooled}; the pane keeps at most 5,000 rows / 64 MiB.#{payload_confirm(v)}#{unsaved.try { |u| "\n#{u}" }}",
+        @host.confirm("RUN FUZZ", "Send #{bound ? bound.to_s : "an unknown number of"} requests to #{v.target_origin}?\n#{spooled}; the pane keeps at most 5,000 rows / 64 MiB.#{payload_confirm(v)}#{warned.try { |w| "\n#{w}" }}#{unsaved.try { |u| "\n#{u}" }}",
           confirm_label: "run", danger: false) { start_run(v, e, total) }
       elsif unsaved
         e = engine
-        @host.confirm("REPLACE UNSAVED RESULTS", "Start a new run?\n#{unsaved}",
+        @host.confirm("REPLACE UNSAVED RESULTS", "Start a new run?#{warned.try { |w| "\n#{w}" }}\n#{unsaved}",
+          confirm_label: "run", danger: false) { start_run(v, e, total) }
+      elsif warned
+        # Not a danger card: ↵ runs, as on the two above. A CL desync test leaves a body
+        # unframed on purpose, and `^R ↵` still sends it.
+        e = engine
+        @host.confirm("RUN FUZZ", "Send #{bound} requests to #{v.target_origin}?\n#{warned}",
           confirm_label: "run", danger: false) { start_run(v, e, total) }
       else
         start_run(v, engine, total)
@@ -1445,6 +1505,15 @@ module Gori::Tui
     private def payload_confirm(v : FuzzerView) : String
       lines = v.payload_reports.map { |r| "\npayload-from: #{r.summary}" }
       lines.join
+    end
+
+    # The two findings of the plan that cost a whole run, for the confirm card: a body the
+    # origin will read as empty, and payload sets the mode never draws from.
+    private def run_warnings(v : FuzzerView) : String?
+      lines = [] of String
+      lines << "Warning: #{FuzzerView::UNFRAMED_BODY_NOTE}" if v.unframed_body?
+      lines << "Note: #{v.unused_sets_note}" unless v.unused_payload_sets.zero?
+      lines.empty? ? nil : lines.join("\n")
     end
 
     # Payload-set rows this run's MODE will never draw from, on the same run-start line and for
@@ -1833,12 +1902,15 @@ module Gori::Tui
     end
 
     # ⇧I from History (or Issues evidence): open a captured flow as a fuzz session.
-    def fuzz_flow(id : Int64) : Nil
+    # `param` (the Params tab's row) marks that parameter's value on the way in, as `--param`
+    # does; a name the request does not carry marks nothing and the tab opens unmarked.
+    def fuzz_flow(id : Int64, param : String? = nil) : Nil
       return unless detail = @host.session.store.get_flow(id)
       view = new_fuzzer_view
       view.load(detail)
+      marked = param.try { |name| view.mark_param(name) }
       open_session(view, id)
-      @host.status("fuzzer: #{view.summary} — #{setup_hint}")
+      @host.status(marked ? "fuzzer: #{view.summary} — #{marked}" : "fuzzer: #{view.summary} — #{setup_hint}")
     end
 
     # Turn a Repeater request (or any reconstructed request) into a fuzz session.

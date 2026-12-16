@@ -716,7 +716,10 @@ module Gori::Fuzz
       # builder exists: `--auto`, MCP `auto:true` and the TUI's `^A params` mark the same
       # positions, so they have to encode for the same ones — and the TUI, which has no
       # processor UI at all, could not have opted in by itself.
-      auto_encode = AutoEncode.build(template, options.processors, options.auto_encode?)
+      # A built-in preset's already-encoded lines, per set. None under a processor: its output
+      # is no longer the preset's line.
+      preencoded = options.processors.empty? ? gen_sets.map { |s| preencoded_lines(s.source) } : [] of Set(String)
+      auto_encode = AutoEncode.build(template, options.processors, options.auto_encode?, preencoded)
       # The shared decoder registry applies each position's inline `¦chain` at render time.
       # Wired here so a new surface cannot forget it and silently send un-transformed payloads.
       generator = Generator.new(marked, gen_sets, config, registry: Decoder.shared_registry,
@@ -864,6 +867,10 @@ module Gori::Fuzz
 
     # A payload a field's DECLARATION cannot hold, refused before the first dial — the nil-guard
     # kept out of `build` so a run with no field position adds no branch to it.
+    private def self.preencoded_lines(source : PayloadSource) : Set(String)
+      source.as?(PresetSource).try { |p| Presets.preencoded(p.name).to_set } || Set(String).new
+    end
+
     private def self.refuse_unencodable_fields(grpc_fields : GrpcFieldTemplate?,
                                                sets : Array(PayloadSet), base_count : Int32) : Nil
       return unless grpc_fields

@@ -81,6 +81,13 @@ module Gori
         @error = @error.try { |e| ConnPool.transport_detail(e) || e }
       end
 
+      # A 429, or a 503 naming `Retry-After`: the origin is answering the CLIENT, not the
+      # request. Discover backs off on it and the Fuzzer counts it (`Fuzz::Progress#limited`).
+      def rate_limited? : Bool
+        return false unless resp = @response
+        resp.status == 429 || (resp.status == 503 && !resp.headers.get?("retry-after").nil?)
+      end
+
       # When each event of an event-stream response arrived (`Sse::Arrivals`), so the History
       # row a send records keeps them (#1631). nil when the response is not one, or untimed.
       getter event_times : Array(Int64)?

@@ -49,7 +49,16 @@ module Gori::Tui
     macro_every : String = "",
     macro_expect : String = "",
     macro_on_failure : String = "",
-    plan_options : String = ""
+    plan_options : String = "",
+    # A response-header substring (`name: value`, case-insensitive) and a gRPC status spec
+    # (`7`, `>0`, `1-16`): `--mh/--fh` and `--mg/--fg`. A tab prepared by the CLI or MCP could
+    # carry them, and the card had no row to show or clear them. DEFAULTED like the rest.
+    m_header : String = "",
+    f_header : String = "",
+    m_grpc : String = "",
+    f_grpc : String = "",
+    # `Fuzz::Config#limit_backoff?`. Defaults ON, as the engine does.
+    backoff : Bool = true
 
   # The full-area popup for the Fuzzer's advanced run settings. Every engine / match
   # / filter knob gets its OWN labeled row (no more horizontal fields walked by ↑/↓,
@@ -75,6 +84,8 @@ module Gori::Tui
       # are enforced against. Blank = no cap, which is what every TUI run used to be.
       {:max_requests, "Max requests", :text},
       {:keep_alive, "Keep-alive", :toggle},
+      # Off for the run that tests the limiter itself: each 429 is then the row.
+      {:backoff, "Wait out 429 and re-send", :toggle},
       {:follow, "Follow redirects", :toggle},
       {:calibrate, "Auto-calibrate", :toggle},
       {:match, "match", :header},
@@ -86,12 +97,16 @@ module Gori::Tui
       # a time-based blind payload is the one class whose entire signal is this row: status,
       # size and body come back identical whether the sleep fired or not.
       {:m_time, "Match time (ms)", :text},
+      {:m_header, "Match header", :text},
+      {:m_grpc, "Match gRPC status", :text},
       {:m_regex, "Match regex", :text},
       {:filter, "filter", :header},
       {:f_status, "Filter status", :text},
       {:f_size, "Filter size", :text},
       {:f_words, "Filter words", :text},
       {:f_time, "Filter time (ms)", :text},
+      {:f_header, "Filter header", :text},
+      {:f_grpc, "Filter gRPC status", :text},
       {:f_regex, "Filter regex", :text},
       {:stop, "stop", :header},
       # `stop_on` (issue #1240) — `gori run fuzz --stop-after-matches` / `--stop-on`, MCP
@@ -174,6 +189,7 @@ module Gori::Tui
       @follow = snap.follow
       @calibrate = snap.calibrate
       @keep_alive = snap.keep_alive
+      @backoff = snap.backoff
       @update_cl = snap.update_cl
       @reframe_grpc = snap.reframe_grpc
       @keep_interesting = snap.keep_interesting
@@ -196,6 +212,10 @@ module Gori::Tui
         :grpc_fields      => TextField.new(snap.grpc_fields),
         :tls_preset       => TextField.new(snap.tls_preset),
         :m_time           => TextField.new(snap.m_time),
+        :m_header         => TextField.new(snap.m_header),
+        :f_header         => TextField.new(snap.f_header),
+        :m_grpc           => TextField.new(snap.m_grpc),
+        :f_grpc           => TextField.new(snap.f_grpc),
         :f_time           => TextField.new(snap.f_time),
         :stop_after       => TextField.new(snap.stop_after),
         :stop_on          => TextField.new(snap.stop_on),
@@ -232,7 +252,8 @@ module Gori::Tui
       if current[2] == :toggle
         row.add("Space/Enter", "Toggle", compact: "Space/↵")
       else
-        row.enter(@sel == ROWS.size - 1 ? "Apply" : "Next")
+        # No ↵ on the last row: it applies nothing there (see `handle_key`), and esc is the key.
+        row.enter("Next") unless @sel == ROWS.size - 1
         row.arrows("Cursor", horizontal: true)
       end
       row.escape("Apply")
@@ -283,6 +304,7 @@ module Gori::Tui
       when :follow           then @follow = !@follow
       when :calibrate        then @calibrate = !@calibrate
       when :keep_alive       then @keep_alive = !@keep_alive
+      when :backoff          then @backoff = !@backoff
       when :update_cl        then @update_cl = !@update_cl
       when :reframe_grpc     then @reframe_grpc = !@reframe_grpc
       when :keep_interesting then @keep_interesting = !@keep_interesting
@@ -326,7 +348,10 @@ module Gori::Tui
         keep_interesting: @keep_interesting,
         macro_steps: @fields[:macro_steps].value, macro_every: @fields[:macro_every].value,
         macro_expect: @fields[:macro_expect].value, macro_on_failure: @fields[:macro_on_failure].value,
-        plan_options: @fields[:plan_options].value)
+        plan_options: @fields[:plan_options].value,
+        m_header: @fields[:m_header].value, f_header: @fields[:f_header].value,
+        m_grpc: @fields[:m_grpc].value, f_grpc: @fields[:f_grpc].value,
+        backoff: @backoff)
     end
 
     # --- rendering ----------------------------------------------------------
@@ -375,6 +400,7 @@ module Gori::Tui
       case key
       when :follow           then @follow
       when :keep_alive       then @keep_alive
+      when :backoff          then @backoff
       when :update_cl        then @update_cl
       when :reframe_grpc     then @reframe_grpc
       when :keep_interesting then @keep_interesting

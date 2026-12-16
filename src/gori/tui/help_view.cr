@@ -224,6 +224,7 @@ module Gori::Tui
         Item.new("set editor", "↹/↑↓ fields · List: ^S saves it as a wordlist · Project: captured data · esc applies"),
         Item.new("{fuzz.run} · {fuzz.stop}", "run · stop"),
         Item.new("↑/↓ · ↵", "results: select · open detail"),
+        Item.new("{ · }", "detail: previous · next result, on the pane being read"),
         Item.new("⇧E", "save results", "fuzz.save-results"),
         Item.new("{space:fuzz.sort} · {fuzz.matched}", "sort · matched-only (the MATCH chip)"),
         Item.new("v", "results: status and length distribution (the DIST chip)", "fuzz.dist"),

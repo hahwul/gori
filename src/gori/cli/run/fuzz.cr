@@ -77,6 +77,7 @@ module Gori
         race_warmup_file : String? = nil
         follow = false
         keep_alive = true
+        backoff = true
         update_cl = true
         verbatim = false
         reframe_grpc = false
@@ -183,6 +184,7 @@ module Gori
           p.on("--race-warmup=FILE", "Race mode: send+read this raw request on each connection before it holds the race request") { |v| race_warmup_file = v }
           p.on("--follow-redirects", "Follow same-origin redirects") { follow = true }
           p.on("--no-keep-alive", "Dial a fresh connection for every request (default: reuse, on HTTP/1.1 and h2 alike)") { keep_alive = false }
+          p.on("--no-backoff", "Keep a rate-limited answer (429, or 503 with Retry-After) as the row instead of waiting and re-sending it (default: wait, up to 30s, and re-send up to twice)") { backoff = false }
           # The Repeater's `--verbatim`, by the same name and with the same meaning: the template
           # goes out as written (see `Fuzz::PlanOptions#verbatim?`). It used to stop only the
           # Content-Length resync, so a bare-LF head was still promoted to CRLF and `$VAR`s still
@@ -366,7 +368,8 @@ module Gori
         # archive to filter, so say so rather than let the flag do nothing (the "knob that
         # silently did nothing" shape the refusals above exist to close). --record-history is a
         # separate mechanism (History flows), unaffected by --keep.
-        if keep.interesting? && !save_results
+        # A prepared tab stores it for the run it will be saved from, as MCP `create_fuzzer` does.
+        if keep.interesting? && !save_results && !prepare
           abort "gori run fuzz: --keep applies to `fuzz save` (the permanent result archive); " \
                 "this run persists no archive. Use `gori run fuzz save … --keep interesting`."
         end
@@ -439,6 +442,7 @@ module Gori
           matcher: matcher, verify: !insecure, sni: sni,
           overrides: cli_host_overrides(proj.name, proj.db, flow_id, repeater_id),
           project: payload_store)
+        options.config.limit_backoff = backoff
         # Gate outbound traffic through the ONE seam every surface shares (Gori::Outbound):
         # the up-front check refuses an out-of-scope host unless --allow-unscoped, and the
         # sender enforces Sandbox mode + explicit exclude rules on EVERY send regardless of
@@ -617,7 +621,7 @@ module Gori
             if missing = ex.detail
               "no positions — no --mark token occurs in the request (#{missing})"
             else
-              "no positions — add §…§ markers, --auto, or --mark TOKEN (or repeat the request as it is: --null=N alone)"
+              "no positions — add §…§ markers, --auto, --param NAME, or --mark TOKEN (or repeat the request as it is: --null=N alone)"
             end
           end
         in Fuzz::PlanError::Reason::NoTarget
@@ -716,10 +720,12 @@ module Gori
       private def self.note_fuzz_auto_encode(plan : Fuzz::Plan) : Nil
         n = plan.auto_encode.positions.size
         return if n == 0
+        kept = plan.auto_encode.verbatim_count
         STDERR.puts "gori run fuzz: note: URL-encoding payloads for #{n} query/form " \
                     "position#{n == 1 ? "" : "s"} — pass --no-encode to send them raw " \
                     "(that includes an already-encoded payload: %00 → %2500, so the %00 / " \
-                    "%c0%af / %2e%2e%2f probes aimed at the origin's own decoder arrive as text)"
+                    "%c0%af / %2e%2e%2f probes aimed at the origin's own decoder arrive as text)" \
+                    "#{kept > 0 ? "; the preset's #{kept} already-encoded line#{kept == 1 ? "" : "s"} go out as written" : ""}"
       end
 
       # WHICH schema-known gRPC fields this run sweeps, and through which rpc. Once, up front,
@@ -1099,7 +1105,8 @@ module Gori
               save_status = Fuzz.terminal_status(ev.progress, ev.stopped, max_requests, had_error, ev.stop_reason)
               saved.try(&.finish(ev.progress.sent, ev.progress.matched, ev.progress.errors,
                 save_status, stop_idx: ev.stop_index))
-              fuzz_done(ev, shown, pool, max_requests, race, engine.matcher_constrained?, reframe_grpc)
+              fuzz_done(ev, shown, pool, max_requests, race, engine.matcher_constrained?, reframe_grpc,
+                judged: engine.matcher_constrained? || engine.auto_calibrate?)
               shapes.try { |c| note_fuzz_shapes(c, ev.progress) }
             when Fuzz::ErrorEvent
               # The engine follows setup errors with Done. Defer the terminal write to that
@@ -1318,7 +1325,7 @@ module Gori
       private def self.fuzz_done(ev : Fuzz::DoneEvent, emitted : Int32, pool : Fuzz::Pool?,
                                  max_requests : Int64? = nil, race : Int32? = nil,
                                  matcher_constrained : Bool = false,
-                                 reframe_grpc : Bool = false) : Nil
+                                 reframe_grpc : Bool = false, judged : Bool = false) : Nil
         STDERR.print "\r" if STDERR.tty? # clear the in-place meter (none was drawn when piped)
         # `requests` only when it DIFFERS from the payload count — retries and redirect hops
         # are the two things that make them diverge, and a run with neither should not grow a
@@ -1334,7 +1341,12 @@ module Gori
                  else
                    ""
                  end
-        STDERR.puts "done · #{p.sent} sent#{extra} · #{emitted} shown · #{p.errors} errors#{ending}"
+        # The hit count, in the one line a pipe or a CI log keeps: `shown` also counts error and
+        # re-sent rows, and the TTY meter that names the hits is not drawn when piped. Only for a
+        # run something judged; with no rule every answer "matches" and the shapes note says so.
+        hits = judged ? " · #{p.matched} matched" : ""
+        STDERR.puts "done · #{p.sent} sent#{extra}#{hits} · #{emitted} shown · #{p.errors} errors#{ending}"
+        Fuzz.limited_note(p.limited, p.backed_off).try { |n| STDERR.puts "gori run fuzz: note: #{n}" }
         warn_fuzz_budget(p, max_requests)
         warn_fuzz_grpc_framing(p, reframe_grpc)
         warn_fuzz_ws_notes(p)
@@ -1410,7 +1422,7 @@ module Gori
       # The MCP `match_note` in CLI words, then the rarest response shapes in `fuzz show
       # --clusters`' rows. Silent when nothing answered (`Fuzz.all_failed?` said it already).
       def self.note_fuzz_shapes(shapes : Fuzz::Clusters, p : Fuzz::Progress, err : IO = STDERR) : Nil
-        return if p.sent == 0 || Fuzz.all_failed?(p.sent, p.errors, p.matched)
+        return if p.sent == 0 || Fuzz.all_failed?(p.sent, p.failed, p.matched)
         err.puts "no match/filter rule, so every response counts as matched — pass --mc/--fc/--mr " \
                  "to judge them, or --ac to drop the target's noise"
         return if shapes.size < 2

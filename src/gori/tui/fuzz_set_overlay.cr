@@ -32,8 +32,10 @@ module Gori::Tui
 
     def initialize(@edit_index : Int32? = nil)
       @ptype = :list
-      @preset_name = Gori::Fuzz::Presets.names.first? || "sqli" # the built-in preset selector's value
-      @sel = 0                                                  # row cursor: 0 = the Type selector, then the type's fields
+      # The built-in preset selector's value. `names.first` is alphabetical, so the card
+      # opened on bad-strings and the list every guide starts from was four presses away.
+      @preset_name = Gori::Fuzz::Presets.exists?("sqli") ? "sqli" : (Gori::Fuzz::Presets.names.first? || "sqli")
+      @sel = 0 # row cursor: 0 = the Type selector, then the type's fields
       @fields = {
         :from    => TextField.new("1"),
         :to      => TextField.new("100"),
@@ -73,6 +75,23 @@ module Gori::Tui
     # Open pre-seeded to List (the ^L / "Add a List payload set" verb).
     def self.for_list : FuzzSetOverlay
       new
+    end
+
+    # Open a new set on the type the last one was added with, preset included, with that
+    # type's fields at their defaults. A second wordlist or preset was the full walk from
+    # List again.
+    def self.for_new(kind : Symbol, preset : String? = nil) : FuzzSetOverlay
+      ov = new
+      ov.start_on(kind, preset)
+      ov
+    end
+
+    protected def start_on(kind : Symbol, preset : String?) : Nil
+      ptype = kind == :file ? :wordlist : kind
+      @ptype = ptype if PTYPES.includes?(ptype)
+      if (name = preset) && Gori::Fuzz::Presets.exists?(name)
+        @preset_name = name
+      end
     end
 
     # Open seeded from an existing set for in-place editing.

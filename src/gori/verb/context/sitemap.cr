@@ -13,6 +13,7 @@ abstract class Gori::Verb::ExecContext
   abstract def sitemap_toggle_js_refs : Nil    # show/hide the paths captured JavaScript references (#1243)
   abstract def sitemap_js_scan : Nil           # scan captured JavaScript for referenced endpoints (sends nothing)
   abstract def sitemap_repeater : Nil          # send the selected/marked endpoints to Repeater
+  abstract def sitemap_fuzz : Nil              # open the cursor endpoint's captured request in the Fuzzer
   abstract def sitemap_open_flow : Nil         # open the selected endpoint's captured flow in History
   abstract def sitemap_scope_add : Nil         # seed the scope-rule popup from the cursor row (host, or host+path)
   abstract def sitemap_export : Nil            # the marked/cursor endpoints as an OpenAPI document (asks for the path)

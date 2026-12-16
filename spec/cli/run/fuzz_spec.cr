@@ -72,7 +72,7 @@ describe "gori run fuzz — a run with no match rule ends with its rarest shapes
     Gori::CLI::Run.note_fuzz_shapes(one, Gori::Fuzz::Progress.new(1_i64, 1_i64, 1_i64, 0_i64), io)
     io.to_s.lines.size.should eq(1)
     dead = IO::Memory.new
-    Gori::CLI::Run.note_fuzz_shapes(one, Gori::Fuzz::Progress.new(3_i64, 3_i64, 0_i64, 3_i64), dead)
+    Gori::CLI::Run.note_fuzz_shapes(one, Gori::Fuzz::Progress.new(3_i64, 3_i64, 0_i64, 3_i64, failed: 3_i64), dead)
     dead.to_s.should eq("")
   end
 end

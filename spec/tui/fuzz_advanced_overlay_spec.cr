@@ -67,8 +67,8 @@ describe Gori::Tui::FuzzAdvancedOverlay do
 
   it "renders every field on its own labeled row" do
     ov = FuzzAdvancedOverlay.new(blank_snapshot)
-    backend = MemoryBackend.new(120, 30)
-    ov.render(Screen.new(backend), Rect.new(0, 0, 120, 30))
+    backend = MemoryBackend.new(120, 40)
+    ov.render(Screen.new(backend), Rect.new(0, 0, 120, 40))
     backend.contains?("ADVANCED").should be_true
     backend.contains?("Concurrency").should be_true
     backend.contains?("Match status").should be_true
@@ -274,9 +274,11 @@ describe Gori::Tui::FuzzAdvancedOverlay do
     end
     sections.should eq([
       {"engine", ["Concurrency", "Rate (rps)", "Timeout (s)", "Retries", "Max requests",
-                  "Keep-alive", "Follow redirects", "Auto-calibrate"]},
-      {"match", ["Match status", "Match size", "Match words", "Match time (ms)", "Match regex"]},
-      {"filter", ["Filter status", "Filter size", "Filter words", "Filter time (ms)", "Filter regex"]},
+                  "Keep-alive", "Wait out 429 and re-send", "Follow redirects", "Auto-calibrate"]},
+      {"match", ["Match status", "Match size", "Match words", "Match time (ms)", "Match header",
+                 "Match gRPC status", "Match regex"]},
+      {"filter", ["Filter status", "Filter size", "Filter words", "Filter time (ms)", "Filter header",
+                  "Filter gRPC status", "Filter regex"]},
       {"stop", ["Stop after N hits", "Stop on (DIM:SPEC)", "Keep interesting only"]},
       {"wire", ["Auto Content-Length", "TLS fingerprint", "Race (N conns)",
                 "gRPC reframe (unary)", "gRPC field(s)"]},
@@ -338,5 +340,25 @@ describe Gori::Tui::FuzzAdvancedOverlay do
     (downs_to(:macro_on_failure) - downs_to(:stop_after)).times { h.press(Termisu::Input::Key::Up) }
     h.rendered?("Stop after N hits").should be_true
     h.rendered?("─ stop ─").should be_true # the header too, not just its first row
+  end
+end
+
+describe "FuzzAdvancedOverlay header, gRPC and rate-limit rows" do
+  it "round-trips them through the view, so a prepared tab's rules can be read and cleared" do
+    view = FuzzerView.new
+    view.load_request("https://h", "GET /?x=1 HTTP/1.1\r\nHost: h\r\n\r\n", false, "")
+    view.matcher.filter_header = "x-cache: hit"
+    view.matcher.match_grpc = ">0"
+    snap = FuzzAdvancedOverlay.new(view.advanced_snapshot).snapshot
+    {snap.f_header, snap.m_grpc, snap.backoff}.should eq({"x-cache: hit", ">0", true})
+    view.apply_advanced(snap.copy_with(f_header: "", m_header: "set-cookie", backoff: false))
+    view.matcher.filter_header.should be_nil
+    view.matcher.match_header.should eq("set-cookie")
+    view.matcher.match_grpc.should eq(">0")
+    view.config.limit_backoff?.should be_false
+    view.config_json.should contain(%("backoff":false))
+    again = FuzzerView.new
+    again.restore(Gori::Store::FuzzSessionRecord.new(1_i64, "https://h", "", false, nil, view.config_json, nil, 0))
+    again.config.limit_backoff?.should be_false
   end
 end

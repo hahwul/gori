@@ -259,3 +259,59 @@ describe Gori::Fuzz::Template do
     String.new(tmpl.render(["hi"])).should end_with(body)
   end
 end
+
+# A curated preset's own escape went out encoded a second time (`%41` as `%2541`), so the
+# probe reached the application as text. Provenance decides, not a sniff for `%`.
+describe "fuzz auto URL-encoding and a built-in preset's own escapes" do
+  it "recognises an already percent-encoded line and nothing else" do
+    re = Gori::Fuzz::Presets::PREENCODED
+    {"a%41b", "%41", "x/%2e"}.each { |s| s.matches?(re).should be_true, s }
+    {"100%", "50%off", "a b%41", "plain", "a&b%41", ""}.each { |s| s.matches?(re).should be_false, s }
+  end
+
+  it "sends such a line as written, and still encodes every other value" do
+    tpl = Gori::Fuzz::Template.parse("GET /?q=§a§ HTTP/1.1\r\nHost: h\r\n\r\n")
+    none = [] of Gori::Fuzz::Processor
+    enc = Gori::Fuzz::AutoEncode.build(tpl, none, true, [Set{"a%41b"}])
+    enc.apply(["a%41b"], 0).should eq(["a%41b"])
+    enc.apply(["c%41d"], 0).should eq(["c%2541d"])
+    Gori::Fuzz::AutoEncode.build(tpl, none, true).apply(["a%41b"], 0).should eq(["a%2541b"])
+  end
+
+  it "judges a position by the set it draws from, so another set's same text is encoded" do
+    tpl = Gori::Fuzz::Template.parse("GET /?q=§a§&r=§b§ HTTP/1.1\r\nHost: h\r\n\r\n")
+    enc = Gori::Fuzz::AutoEncode.build(tpl, [] of Gori::Fuzz::Processor, true, [Set{"a%41b"}, Set(String).new])
+    enc.apply(["a%41b", "a%41b"], nil).should eq(["a%41b", "a%2541b"])
+  end
+
+  # `%08x` reads as the escape `%08` and an `x`: sent as written, the origin decoded the
+  # conversion away before the application saw it.
+  it "keeps no line of a preset whose percent sign is a printf conversion" do
+    Gori::Fuzz::Presets.preencoded("format-string").should be_empty
+    Gori::Fuzz::Presets.builtin("format-string").any?(&.matches?(Gori::Fuzz::Presets::PREENCODED)).should be_true
+  end
+
+  it "takes those lines from the built-in list only" do
+    Gori::Fuzz::Presets.names.each do |name|
+      kept = Gori::Fuzz::Presets.preencoded(name)
+      (kept - Gori::Fuzz::Presets.builtin(name)).should be_empty, name
+      kept.all?(&.matches?(Gori::Fuzz::Presets::PREENCODED)).should be_true, name
+    end
+    Gori::Fuzz::Presets.names.sum { |name| Gori::Fuzz::Presets.preencoded(name).size }.should be > 0
+  end
+end
+
+describe "Fuzz::Plan and a preset's already-encoded lines" do
+  it "hands them to the run's encoder for a preset set, and none for a typed list" do
+    text = "GET /?q=§a§ HTTP/1.1\r\nHost: h\r\n\r\n"
+    build = ->(source : F::PayloadSource) do
+      F::Plan.build(F::PlanOptions.new(text, default_target: "http://h", sources: [source] of F::PayloadSource), ungated_outbound)
+    end
+    name = F::Presets.names.find! { |n| !F::Presets.preencoded(n).empty? }
+    build.call(F::PresetSource.new(name)).auto_encode.verbatim_count.should eq(F::Presets.preencoded(name).to_set.size)
+    build.call(F::InlineList.new(["a%41b"])).auto_encode.verbatim_count.should eq(0)
+    prefixed = F::PlanOptions.new(text, default_target: "http://h", sources: [F::PresetSource.new(name)] of F::PayloadSource,
+      processors: [F::Prefix.new("x")] of F::Processor)
+    F::Plan.build(prefixed, ungated_outbound).auto_encode.verbatim_count.should eq(0)
+  end
+end

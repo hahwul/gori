@@ -1223,6 +1223,12 @@ module Gori
         property requests = 0_i64
         property matched = 0_i64
         property errors = 0_i64
+        # Rows that failed (`Fuzz::Progress#failed`): `errors` also counts retry attempts.
+        property failed = 0_i64
+        # Rows answered as a rate limit (`Fuzz::Progress#limited`).
+        property limited = 0_i64
+        # Rate-limited answers the run waited out and re-sent (`Fuzz::Progress#backed_off`).
+        property backed_off = 0_i64
         # Refused before the socket — see `Fuzz::Backend#blocked`. Tracked separately from
         # `errors` because a caller cannot act on a number that mixes "the target timed out"
         # with "gori never sent this".

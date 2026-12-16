@@ -28,6 +28,7 @@ abstract class Gori::Verb::ExecContext
   abstract def probe_open_flow : Nil     # open the issue's sample flow in History
   abstract def probe_open_affected : Nil # open the AFFECTED URL under the caret in History
   abstract def probe_repeater_flow : Nil # send the issue's sample flow to Repeater
+  abstract def probe_fuzz_flow : Nil     # open the issue's sample flow in the Fuzzer
   abstract def probe_promote : Nil       # create a Issue from the open issue
 
   # probe active scan — manual, on-demand run of the request-sending active rules against ONE

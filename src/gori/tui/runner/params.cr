@@ -80,6 +80,16 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     end
   end
 
+  # CROSS-TAB: the row's newest carrying flow as a Fuzzer tab, with this parameter's value
+  # already marked: the row names what to sweep, so the tab opens one payload set from a run.
+  def params_fuzz : Nil
+    row = params_controller.view.selected_row
+    return (@toast = "select a parameter first") unless row
+    id = params_controller.carrying_flow_id(row)
+    return (@toast = params_gone) unless id
+    fuzzer_controller.fuzz_flow(id, param: row.name)
+  end
+
   # CROSS-TAB: mine the row's endpoint (its newest carrying flow as the base request), with
   # the names seen on the origin's OTHER endpoints tested first. Its own names are left out on
   # purpose — Miner skips a name the base request already carries (`already-in-request`).

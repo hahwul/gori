@@ -1083,6 +1083,8 @@ module Gori::Fuzz
     @sent : Int64
     @matched : Int64
     @errors : Int64
+    # Rows that ended as a failure (`Progress#failed`), without the retry attempts `@errors` adds.
+    @failed : Int64 = 0_i64
     # PAYLOAD-unit refusals, counted on the ENGINE rather than read off `@backend.blocked`. The
     # backend increments on EVERY refused `send` call, so a gate-refused payload that `--retries`
     # re-sent — and a redirect hop the gate refused — each bumped it, and `all_blocked`
@@ -1113,9 +1115,13 @@ module Gori::Fuzz
     # The macro's abort is reported ONCE, however many workers see it.
     @macro_abort_sent : Bool = false
     # `check_unanswered`'s state: whether anything but a transport failure has come back, and
-    # how many results in a row have been transport failures until then.
+    # how many results in a row have been transport failures.
     @answered : Bool = false
     @unanswered : Int32 = 0
+    @probing : Bool = false
+    @limit_streak : Int32 = 0
+    # Rate-limited answers that were re-sent after a run-wide pause (`Config#limit_backoff?`).
+    @backed_off : Int64 = 0_i64
 
     def initialize(@generator : Generator, @matcher : Matcher, backend : Backend, @config : Config,
                    @request_macro : Gori::RequestMacro::Lane? = nil)
@@ -1450,7 +1456,10 @@ module Gori::Fuzz
       # error too — otherwise a sweep reports `0 errors` while sending the untransformed
       # payload. `||` not `+2`: one request is one error even if it both failed on the wire
       # AND carried a chain that could not run.
-      @errors += 1 if result.error || result.chain_error
+      if result.failed?
+        @errors += 1
+        @failed += 1
+      end
       # Every SUPERSEDED attempt was a failed send too: `run_one` only re-sends after a
       # network error, so `resent_count` is exactly the count of earlier attempts that failed
       # and were replaced. The line above counts the FINAL result; without this one a POST
@@ -1514,30 +1523,40 @@ module Gori::Fuzz
 
     # ── per-request ──────────────────────────────────────────────────────────────
 
+    # One attempt at `job`, or nil when nothing left gori:
+    #   * the run was stopped while every worker waited out a rate limit (`wait_backoff`), or
+    #     while the candidate waited at a gate (`candidate_send`);
+    #   * the budget refused it. Returning the cap marker as a retry's row read a dead origin
+    #     as "the budget ran out", as in Discover/Miner/Sequencer's `send_with_retries`.
+    # The payload spans ride with the bytes: `Sender` needs them to tell the operator's test
+    # case from the template it was spliced into (see `Backend#send`). Through the
+    # request-time macro's gate when the run has one (#1350), and per ATTEMPT: a retry is a
+    # request, so a `request` cadence gives it a value of its own.
+    private def attempt(job : Job) : Repeater::Result?
+      # Every worker held by a rate limit is released at the same instant, with the jobs the
+      # dispatcher kept pacing into the queue behind them. Each takes a rate slot of its own,
+      # or the burst trips the limiter the run has just waited out.
+      held = @backoff_until.try { |till| Time.instant < till }
+      return nil unless wait_backoff
+      return nil if held && !pace(pace_interval)
+      raw = candidate_send { @backend.send(job.bytes, job.payload_spans) }
+      raw unless raw.try(&.error) == CappedBackend::CAP_ERROR
+    end
+
     private def run_one(job : Job) : Result?
       if frames = job.ws_frames
         return run_one_ws(job, frames)
       end
       attempts = 0
       resent_count = 0
+      limit_tries = 0
       failed = nil.as(Repeater::Result?)
       loop do
-        # The payload spans ride with the bytes: `Sender` needs them to tell the operator's
-        # test case from the template it was spliced into (see `Backend#send`).
-        #
-        # Through the request-time macro's gate when the run has one (#1350), and per ATTEMPT: a
-        # retry is a request, so a `request` cadence gives it a value of its own.
-        raw = candidate_send { @backend.send(job.bytes, job.payload_spans) }
-        # nil: this attempt was never sent (stopped at a gate). A RETRY's earlier attempt was, so
-        # its failure is still the row.
-        return failed.try { |f| @matcher.build(job, f, resent_count: resent_count - 1) } unless raw
-        # The budget refused this attempt, so nothing was sent. A retry's row is the failure it
-        # was retrying (returning the cap marker read a dead origin as "the budget ran out", as in
-        # Discover/Miner/Sequencer's `send_with_retries`); a first attempt has no row at all, or
-        # `sent` and `errors` counted a payload that never left.
-        if raw.error == CappedBackend::CAP_ERROR
-          return failed.try { |f| @matcher.build(job, f, resent_count: resent_count - 1) }
-        end
+        # nil: this attempt was never sent (`attempt`). A RETRY's earlier attempt was, so its
+        # failure is still the row; a first attempt has no row at all, or `sent` and `errors`
+        # counted a payload that never left.
+        raw = attempt(job)
+        return failed.try { |f| @matcher.build(job, f, resent_count: {resent_count - 1, 0}.max) } unless raw
         # The macro failed, so the candidate was never sent. Its row stands in for it, is never
         # retried (the macro would only fail again, against the endpoint that just failed), and
         # is checked for the run-ending case.
@@ -1583,8 +1602,47 @@ module Gori::Fuzz
             next
           end
         end
+        if resend_limited?(raw, limit_tries)
+          # Not a `resent_count`: that one is failed sends, and it is added to `errors`.
+          limit_tries += 1
+          failed = raw
+          next
+        end
+        note_limit_streak(raw, limit_tries)
         raw = follow_redirects(raw, job.bytes) if @config.follow_redirects? && raw.error.nil?
         return @matcher.build(job, raw, resent_count: resent_count)
+      end
+    end
+
+    # Re-sends of one payload after a rate-limited answer. Two: the wait the origin asked
+    # for, then one more, after which the answer stands as the row and is counted `limited`.
+    LIMIT_RESENDS = 2
+
+    # Whether `raw` is a rate-limited answer to wait out and send again. Starts the run-wide
+    # pause when it is: `Retry-After` when the origin names one, else 1 s and then 2 s.
+    private def resend_limited?(raw : Repeater::Result, tries : Int32) : Bool
+      return false unless @config.limit_backoff? && tries < LIMIT_RESENDS && !@stopped
+      return false if @limit_streak >= LIMIT_GIVE_UP
+      # The run's own rule asks for this answer (`--mc 429`, `--stop-on status:429`): it is the
+      # row, as a timeout is under `--mt` (`retryable?`).
+      return false if raw.response.try { |r| @matcher.names_status?(r.status) }
+      return false unless wait = limited_wait(raw, (1 << tries).seconds)
+      back_off(wait)
+      @backed_off += 1
+      true
+    end
+
+    # Payloads in a row still rate-limited after their re-sends before the run stops waiting.
+    # A locked-out client is not let back in by waiting: 5,000 payloads behind two 30 s pauses
+    # each is hours, so the rest keep the answer as their row and are counted `limited`.
+    LIMIT_GIVE_UP = 3
+
+    private def note_limit_streak(raw : Repeater::Result, tries : Int32) : Nil
+      return if @limit_streak >= LIMIT_GIVE_UP
+      if !raw.rate_limited?
+        @limit_streak = 0
+      elsif tries >= LIMIT_RESENDS
+        @limit_streak += 1
       end
     end
 
@@ -1713,23 +1771,53 @@ module Gori::Fuzz
     UNANSWERED_CLASSES = {Shape::ErrorClass::Refused, Shape::ErrorClass::Timeout,
                           Shape::ErrorClass::Dns, Shape::ErrorClass::Tls}
     UNANSWERED_MIN = 10
+    # Once something has answered, this many times the opening threshold must fail in a row:
+    # three full waves, so a dropped burst or one slow stretch does not end a long sweep.
+    UNANSWERED_WAVES = 3
 
-    # End a run whose target has never answered: the first `max(concurrency, 10)` results are
-    # all transport failures. A hung origin otherwise costs one timeout per payload, about 2 h
-    # for 5000. Never once anything else came back (an HTTP status, any other error), never in
-    # a race. Ends like a macro abort: `stop`, then the ErrorEvent every surface reads as failed.
+    # End a run whose target is not answering: `max(concurrency, 10)` results in a row at the
+    # start, or three times that mid-run, are all transport failures, and mid-run the template's
+    # own request fails too (`alive?`). A hung origin otherwise
+    # costs one timeout per payload, about 2 h for 5000, and a target that died at request 300
+    # reported the other 4,700 as rows. Anything else that comes back (an HTTP status, any
+    # other error) starts the count again. Never in a race. Ends like a macro abort: `stop`,
+    # then the ErrorEvent every surface reads as failed.
+    # A row the run's own matcher calls a hit is an answer too: under `--mt` a timeout IS the
+    # finding (`retryable?`), and a sweep whose first payloads all slept ended as a dead target.
     private def check_unanswered(result : Result) : Nil
-      return if @answered || @race_count || @stopped
-      unless result.status.nil? && (klass = Shape.error_class(result.error)) && UNANSWERED_CLASSES.includes?(klass)
+      return if @race_count || @stopped
+      unless !result.matched? && result.status.nil? && (klass = Shape.error_class(result.error)) && UNANSWERED_CLASSES.includes?(klass)
         @answered = true
+        @unanswered = 0
         return
       end
       @unanswered += 1
-      return if @unanswered < {@concurrency, UNANSWERED_MIN}.max
+      floor = {@concurrency, UNANSWERED_MIN}.max
+      return if @probing || @unanswered < (@answered ? floor * UNANSWERED_WAVES : floor)
+      if @answered && alive?
+        @unanswered = 0
+        return
+      end
+      return if @stopped
       stop
-      @events.send(ErrorEvent.new("target not answering: the first #{@unanswered} sends all failed " \
-                                  "(#{klass.label}: #{result.error.to_s[0, 160]}) and nothing has answered — " \
-                                  "stopped; check the target's host, port and scheme"))
+      what = @answered ? "target stopped answering: the last #{@unanswered} sends all failed" : "target not answering: the first #{@unanswered} sends all failed"
+      tail = @answered ? "stopped; the payloads after them were not sent" : "and nothing has answered — stopped; check the target's host, port and scheme"
+      @events.send(ErrorEvent.new("#{what} (#{klass.label}: #{result.error.to_s[0, 160]}) #{tail}"))
+    end
+
+    # Whether the request the run started from still gets an answer. Mid-run the failures may
+    # belong to the payloads and not the target: a WAF that drops them without a reply, or a
+    # payload that sleeps past the timeout on a run with no `--mt`. One request per threshold,
+    # through the same gate, budget and rate as a payload.
+    private def alive? : Bool
+      @probing = true
+      return false unless pace(pace_interval)
+      raw = candidate_send { @backend.send(@generator.baseline_request, nil) }
+      !raw.nil? && raw.error.nil?
+    rescue
+      false
+    ensure
+      @probing = false
     end
 
     # End the run when the macro has ended it: a failure under `stop`, or too many in a row. The
@@ -1976,7 +2064,8 @@ module Gori::Fuzz
       Progress.new(@sent, total, @matched, @errors, @blocked, @backend.budget_refusal || @blocked_reason,
         @backend.sent + @backend.extra_requests,
         @matcher.grpc_stale, @matcher.grpc_requests, @matcher.grpc_stale_reason,
-        @backend.ws_notes, @backend.ws_note_reason, @request_macro.try(&.tally))
+        @backend.ws_notes, @backend.ws_note_reason, @request_macro.try(&.tally),
+        @failed, @matcher.limited, @backed_off)
     end
   end
 end

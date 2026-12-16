@@ -6333,7 +6333,7 @@ module Gori::Tui
         if (i = edit_index) && (spec = v.set_specs[i]?)
           FuzzSetOverlay.editing(spec, i)
         else
-          FuzzSetOverlay.for_list
+          FuzzSetOverlay.for_new(*fuzzer_controller.new_set_kind)
         end
       ov.on_commit = -> {
         fuzzer_controller.apply_fuzz_set(v, ov.edit_index, ov.build_spec)
@@ -6854,7 +6854,7 @@ module Gori::Tui
     # endpoint's token, a detail overlay shows one flow, the scope form edits one pattern,
     # and Params narrows to one row's subtree; the rest (query / fold / scope-lens) are
     # selection-independent, so a cursor note there would be noise.
-    SITEMAP_CURSOR_ONLY = {"sitemap.discover", "sitemap.sequence", "sitemap.open-flow", "sitemap.scope-add", "sitemap.params"}
+    SITEMAP_CURSOR_ONLY = {"sitemap.discover", "sitemap.sequence", "sitemap.open-flow", "sitemap.scope-add", "sitemap.params", "sitemap.fuzz"}
 
     # Retitle the Sitemap's menu entries while marks are set, so the menu says what will
     # actually happen — "Tag 3 paths". MUST return nil when nothing is marked, so every

@@ -477,6 +477,29 @@ describe "FuzzerController#fuzz_run over unsaved results" do
     end
   end
 
+  # The unused-set sentence was on the run-start line only: after the first requests had gone,
+  # on a toast the next keypress replaced.
+  it "asks before a run whose mode leaves a payload set unused, and ↵ runs it" do
+    with_fuzzer_controller do |_, session|
+      host = DecliningFuzzHost.new(session)
+      ctl = FuzzerController.new(host)
+      ctl.fuzz_from_request("http://a.invalid", "GET /?x=§1§&y=§2§ HTTP/1.1\r\nHost: a.invalid\r\n\r\n", false, nil)
+      view = ctl.current_view.not_nil!
+      view.apply_set(nil, SetSpec.list(["a"]))
+      view.apply_set(nil, SetSpec.list(["b"])) # sniper draws from the first set only
+      ctl.fuzz_run
+      host.asked.size.should eq(1)
+      title, message, danger = host.asked.first
+      title.should eq("RUN FUZZ")
+      message.should contain("1 payload set will not be used")
+      danger.should be_false
+      view.running?.should be_false
+      host.pending.not_nil!.call
+      view.running?.should be_true
+      ctl.stop_all
+    end
+  end
+
   it "folds the question into the large-run card, which ↵ still runs" do
     with_fuzzer_controller do |_, session|
       host = DecliningFuzzHost.new(session)
@@ -698,6 +721,106 @@ describe "FuzzerController after stop_all" do
       end
       engine.stopped?.should be_true
       engine.events.closed?.should be_true
+    end
+  end
+end
+
+# `errors` counts retry attempts; held against the row count it called a run whose retries all
+# answered "all N failed".
+describe "FuzzerController.done_line — retried rows" do
+  it "judges failure on rows that failed, and still prints the attempts as errors" do
+    view = FuzzerView.new
+    view.load_request("https://h", "GET /?x=1 HTTP/1.1\r\nHost: h\r\n\r\n", false, "")
+    view.begin_run(2_i64)
+    2.times do |i|
+      view.append_result(Gori::Fuzz::Result.new(i.to_i64, ["p#{i}"], nil, 404, 1_i64, 1, 1, 1_i64, nil, false, false, nil))
+    end
+    view.apply_progress(Gori::Fuzz::Progress.new(2_i64, 2_i64, 0_i64, 2_i64))
+    view.finish_run("done")
+    FuzzerController.done_line(view, " on GET /", "")
+      .should eq({:info, "Fuzzer: 2 sent, 2 errors on GET / — no match rule"})
+  end
+end
+
+describe "FuzzerController.run_notes" do
+  view = ->(statuses : Array(Int32)) do
+    v = FuzzerView.new
+    v.load_request("https://h", "GET /?x=1 HTTP/1.1\r\nHost: h\r\n\r\n", false, "")
+    v.begin_run(statuses.size.to_i64)
+    statuses.each_with_index do |st, i|
+      shape = Gori::Fuzz::Shape.compute(st, nil, nil, false, false, "HTTP/1.1 #{st} X\r\n\r\n".to_slice, Bytes.empty, Gori::Fuzz::Shape::NO_NEEDLES)
+      v.append_result(Gori::Fuzz::Result.new(i.to_i64, ["p#{i}"], nil, st, 1_i64, 1, 1, 1_i64, nil, true, false, nil, shape: shape))
+    end
+    v.finish_run("done")
+    v
+  end
+
+  it "points a run with no match rule at its response shapes" do
+    p = Gori::Fuzz::Progress.new(3_i64, 3_i64, 3_i64, 0_i64)
+    FuzzerController.run_notes(view.call([200, 200, 500]), p).should eq(" · 2 shapes: {space:fuzz.group}")
+    FuzzerController.run_notes(view.call([200, 200]), p).should eq("")
+  end
+
+  it "says how many answers were a rate limit, and how many gRPC prefixes went out stale" do
+    p = Gori::Fuzz::Progress.new(3_i64, 3_i64, 3_i64, 0_i64, limited: 2_i64, grpc_stale: 1_i64, grpc_requests: 3_i64)
+    FuzzerController.run_notes(view.call([200, 200]), p)
+      .should eq(" · 2 rate-limited (429/503), not tested · gRPC length prefix stale on 1 of 3")
+  end
+end
+
+# Every "+ Add" opened the payload card on List, so a second wordlist or preset was the whole
+# walk across the type row again.
+describe "FuzzerController#new_set_kind" do
+  it "is the last set added, preset included, and List for the List shortcut" do
+    with_fuzzer_controller do |_, session|
+      host = FakeHost.new(session)
+      ctl = FuzzerController.new(host)
+      ctl.fuzz_from_request("http://a.invalid", "GET /?x=§1§ HTTP/1.1\r\nHost: a.invalid\r\n\r\n", false, nil)
+      view = ctl.current_view.not_nil!
+      ctl.new_set_kind.should eq({:list, nil})
+      ctl.apply_fuzz_set(view, nil, SetSpec.new(:preset, "xss"))
+      ctl.new_set_kind.should eq({:preset, "xss"})
+      ctl.apply_fuzz_set(view, 0, SetSpec.list(["a"])) # an edit is not a new set
+      ctl.new_set_kind.should eq({:preset, "xss"})
+      ctl.fuzz_list_paste
+      ctl.new_set_kind.should eq({:list, nil})
+      ctl.new_set_kind.should eq({:preset, "xss"})
+    end
+  end
+end
+
+describe "FuzzerController#apply_fuzz_set" do
+  it "says so when the card built no set, instead of closing as if it had applied" do
+    with_fuzzer_controller do |_, session|
+      host = FakeHost.new(session)
+      ctl = FuzzerController.new(host)
+      ctl.fuzz_from_request("http://a.invalid", "GET /?x=§1§ HTTP/1.1\r\nHost: a.invalid\r\n\r\n", false, nil)
+      view = ctl.current_view.not_nil!
+      ctl.apply_fuzz_set(view, nil, nil)
+      host.statuses.last.should contain("no payload set added")
+      view.set_specs.should be_empty
+    end
+  end
+end
+
+# The Params tab's Send to Fuzzer: the row names the parameter, so the tab opens with it marked.
+describe "FuzzerController#fuzz_flow with a parameter" do
+  it "marks that parameter's value, and opens unmarked when the request has no such name" do
+    with_fuzzer_controller do |ctl, session|
+      store = session.store
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "http", host: "h.test", port: 80,
+        method: "GET", target: "/s?q=one&page=2", http_version: "HTTP/1.1",
+        head: "GET /s?q=one&page=2 HTTP/1.1\r\nHost: h.test\r\n\r\n".to_slice,
+        body: nil, source: Gori::FlowSource::Kind::Proxy,
+        source_surface: Gori::FlowSource::Surface::Tui, source_ref: nil))
+      store.flush
+      ctl.fuzz_flow(id, param: "page")
+      ctl.current_view.not_nil!.template_text.should contain("/s?q=one&page=§2§ ")
+      ctl.fuzz_flow(id, param: "absent")
+      ctl.current_view.not_nil!.template_text.should contain("/s?q=one&page=2 ")
+      ctl.fuzz_flow(id)
+      ctl.current_view.not_nil!.template_text.should_not contain("§")
     end
   end
 end

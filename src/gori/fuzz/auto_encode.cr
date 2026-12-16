@@ -51,6 +51,12 @@ module Gori::Fuzz
   # the encoding it needs. The surfaces say so instead (`gori run fuzz`'s up-front note, the
   # `--no-encode` help, MCP `no_encode`, the CLI reference and the fuzz playbook).
   #
+  # The one exception is provenance, not a sniff: a BUILT-IN preset's own line that is already
+  # a percent-encoded value (`Presets.preencoded`) goes out as written. gori curated that
+  # list, so its escape is the test and never a `100%`; a wordlist, a typed list and a
+  # preset's user merge file keep the default above. Per position, by the set that position
+  # draws from, so another set's identical text is still encoded.
+  #
   # The encoder is `Encode.new(:url)` — the SAME processor `--encode url` builds, not a new
   # one and not the Decoder catalog's `url-encode` (which is form-style: it turns a space
   # into `+`). One spelling of "URL-encoded" per surface.
@@ -63,7 +69,14 @@ module Gori::Fuzz
     # Positions this run encodes for, by index into `Template#positions`.
     getter positions : Set(Int32)
 
-    def initialize(@positions : Set(Int32))
+    # `verbatim` is indexed like the generator's sets (`Generator#set_for`): one entry per
+    # position, or a single entry every position shares.
+    def initialize(@positions : Set(Int32), @verbatim : Array(Set(String)) = [] of Set(String))
+    end
+
+    # How many payload values this run sends as written (`Presets.preencoded`).
+    def verbatim_count : Int32
+      @verbatim.sum(&.size)
     end
 
     # The no-op: an explicit `--encode`, `--no-encode`, or a template with no query/form
@@ -76,14 +89,15 @@ module Gori::Fuzz
     # `Encode` anywhere in `processors` their spelling of the wire bytes (anywhere, not last:
     # `--encode url --suffix '&x=1'` has already produced the `%3C` this must not wrap); a
     # position carrying its own `¦chain` opts out individually.
-    def self.build(template : Template, processors : Array(Processor), enabled : Bool) : AutoEncode
+    def self.build(template : Template, processors : Array(Processor), enabled : Bool,
+                   verbatim : Array(Set(String)) = [] of Set(String)) : AutoEncode
       return none unless enabled && processors.none? { |p| p.is_a?(Encode) }
       set = Set(Int32).new
       template.urlencoded_positions.each do |k|
         next unless (pos = template.positions[k]?) && pos.chain.empty?
         set << k
       end
-      new(set)
+      new(set, verbatim)
     end
 
     def none? : Bool
@@ -113,6 +127,7 @@ module Gori::Fuzz
       encoded = nil.as(Array(String)?)
       payloads.each_with_index do |v, k|
         next unless (active.nil? || active == k) && @positions.includes?(k)
+        next if (@verbatim[k]? || @verbatim[0]?).try(&.includes?(v))
         out = ENCODER.apply(v)
         next if out.same?(v)
         (encoded ||= payloads.dup)[k] = out

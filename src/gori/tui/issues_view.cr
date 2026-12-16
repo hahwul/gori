@@ -675,6 +675,14 @@ module Gori::Tui
       @detail_related.find { |r| repeater_target?(r) }
     end
 
+    # `repeater_target_row` for the Fuzzer, which opens a captured flow and has no path for a
+    # frozen copy: the cursor's live flow, else the first one.
+    def fuzz_target_flow : Int64?
+      live = ->(r : RelatedRow) { !r.frozen? && repeater_target?(r) }
+      row = selected_related.try { |s| s if live.call(s) } || @detail_related.find { |r| live.call(r) }
+      row.try(&.live).try(&.link.ref_id)
+    end
+
     # A frozen copy always carries a request. A live row does only when it is a flow that still
     # resolves: a fuzz or miner session has no single exchange, a stale row has no bytes left,
     # and a live REPEATER row is already a Repeater tab — `s` opens it, and duplicating a tab

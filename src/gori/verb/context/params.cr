@@ -12,6 +12,8 @@ abstract class Gori::Verb::ExecContext
   abstract def params_export : Nil              # the visible names as a wordlist file
   # Mine the row's endpoint, the names seen on the host's OTHER endpoints seeded first.
   abstract def params_mine : Nil
+  # Open the row's newest carrying flow in the Fuzzer with this parameter's value marked.
+  abstract def params_fuzz : Nil
   # The Sitemap's `p`: open Params narrowed to the cursor row (host or subtree).
   abstract def sitemap_params : Nil
   abstract def params_rows_shown? : Bool # a scan is on screen with a row under the cursor

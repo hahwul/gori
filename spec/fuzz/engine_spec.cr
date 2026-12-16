@@ -79,6 +79,42 @@ private def unanswered_run(concurrency : Int32, answer : Int32 -> Answer) : {Int
   {results, error}
 end
 
+# Fails every payload and answers the template's own request: a WAF that drops what it
+# dislikes without a reply, or a payload that sleeps past the timeout.
+private class PayloadDroppingBackend < F::Backend
+  getter probes = 0
+
+  def origin : F::Origin
+    F::Origin.new("http", "h", 80)
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    target = String.new(bytes).split(' ')[1]
+    @probes += 1 if target == "/?q=a"
+    if target == "/?q=a" || target == "/?q=1"
+      head = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_slice
+      return Gori::Repeater::Result.new(head, Bytes.new(0), Gori::Proxy::Codec::Http1.parse_response_head(head), 1_i64)
+    end
+    Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 1_i64, "read timed out", timed_out: true)
+  end
+end
+
+describe "Fuzz::Engine — failing payloads against a live target" do
+  it "asks the template's own request before stopping mid-run, and goes on when it answers" do
+    cfg = F::Config.new(concurrency: 1, retries: 0)
+    gen = F::Generator.new(F::Template.parse("GET /?q=§a§ HTTP/1.1\r\nHost: h\r\n\r\n"),
+      [F::PayloadSet.new(F::InlineList.new((1..100).map(&.to_s)))], cfg)
+    backend = PayloadDroppingBackend.new
+    results = 0
+    error = nil.as(String?)
+    F::Engine.new(gen, F::Matcher.new, backend, cfg).run do |ev|
+      results += 1 if ev.is_a?(F::ResultEvent)
+      error = ev.message if ev.is_a?(F::ErrorEvent)
+    end
+    {results, error, backend.probes}.should eq({100, nil, 3})
+  end
+end
+
 describe "Fuzz::Engine — a target that never answers, in a race" do
   it "never stops a race group, which is sent whole" do
     cfg = F::Config.new(race_count: 12, concurrency: 1, retries: 0)
@@ -106,8 +142,15 @@ describe "Fuzz::Engine — a target that never answers" do
     error.not_nil!.should contain("the first 20 sends")
   end
 
-  it "never stops once anything answered, and never on an HTTP status" do
-    results, error = unanswered_run(1, ->(n : Int32) { (n == 0 ? 200 : refused).as(Answer) })
+  # A target that died at request 300 of 5,000 reported the other 4,700 as rows.
+  it "stops mid-run after three waves of transport failures in a row" do
+    results, error = unanswered_run(1, ->(n : Int32) { (n < 5 ? 200 : refused).as(Answer) })
+    results.should eq(35) # 5 answers, then 3 × max(concurrency, 10)
+    error.not_nil!.should start_with("target stopped answering: the last 30 sends all failed")
+  end
+
+  it "starts the count again at every answer, and never stops on an HTTP status" do
+    results, error = unanswered_run(1, ->(n : Int32) { (n % 25 == 0 ? 200 : refused).as(Answer) })
     {results, error}.should eq({100, nil})
     results, error = unanswered_run(1, ->(_n : Int32) { 500.as(Answer) })
     {results, error}.should eq({100, nil})
@@ -202,5 +245,155 @@ describe "Fuzz::Engine max_requests accounting" do
     progress.sent.should eq(rows.size)
     progress.requests.should eq(12)
     F.terminal_status(progress, false, 12_i64).should eq("budget_exhausted")
+  end
+end
+
+# A backend whose answer is built by the example: a timed-out send, a rate-limited one.
+private class RawBackend < F::Backend
+  getter calls = 0
+
+  def initialize(&@answer : Int32 -> Gori::Repeater::Result)
+  end
+
+  def origin : F::Origin
+    F::Origin.new("http", "h", 80)
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    n = @calls
+    @calls += 1
+    @answer.call(n)
+  end
+end
+
+private def raw_status(status : Int32, extra : String = "") : Gori::Repeater::Result
+  head = "HTTP/1.1 #{status} X\r\n#{extra}Content-Length: 0\r\n\r\n".to_slice
+  Gori::Repeater::Result.new(head, Bytes.new(0), Gori::Proxy::Codec::Http1.parse_response_head(head), 1_i64)
+end
+
+private def raw_run(cfg : F::Config, matcher : F::Matcher, words : Int32, &answer : Int32 -> Gori::Repeater::Result) : {Int32, String?, F::Progress?}
+  gen = F::Generator.new(F::Template.parse("GET /?q=§a§ HTTP/1.1\r\nHost: h\r\n\r\n"),
+    [F::PayloadSet.new(F::InlineList.new((1..words).map(&.to_s)))], cfg)
+  results = 0
+  error = nil.as(String?)
+  done = nil.as(F::Progress?)
+  F::Engine.new(gen, matcher, RawBackend.new(&answer), cfg).run do |ev|
+    results += 1 if ev.is_a?(F::ResultEvent)
+    error = ev.message if ev.is_a?(F::ErrorEvent)
+    done = ev.progress if ev.is_a?(F::DoneEvent)
+  end
+  {results, error, done}
+end
+
+# Under `--mt` a timeout is the finding. A sleep-payload sweep whose first sends all slept past
+# the timeout ended "target not answering", an error verdict over rows the run had matched.
+describe "Fuzz::Engine — a time-based hit is an answer" do
+  timeout = ->(_n : Int32) { Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 3_000_000_i64, "read timed out", timed_out: true) }
+
+  it "does not end a run whose timeouts its own matcher calls hits" do
+    matcher = F::Matcher.new
+    matcher.match_time = ">=1000"
+    results, error, done = raw_run(F::Config.new(concurrency: 1, retries: 0), matcher, 30, &timeout)
+    {results, error}.should eq({30, nil})
+    done.not_nil!.matched.should eq(30)
+  end
+
+  it "still ends one whose timeouts match nothing" do
+    results, error, _ = raw_run(F::Config.new(concurrency: 1, retries: 0), F::Matcher.new, 30, &timeout)
+    results.should eq(10)
+    error.not_nil!.should start_with("target not answering")
+  end
+end
+
+# `errors` counts every superseded retry attempt, so it is not the number to hold against
+# `sent`: a run whose first attempts all failed and whose retries all answered was "all failed".
+describe "Fuzz::Progress#failed" do
+  it "counts rows, not attempts" do
+    cfg = F::Config.new(concurrency: 1, retries: 1, retry_pause: 0.seconds)
+    _, _, done = raw_run(cfg, F::Matcher.new, 4) do |n|
+      n.even? ? Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "connection reset by peer") : raw_status(404)
+    end
+    p = done.not_nil!
+    {p.sent, p.errors, p.failed}.should eq({4_i64, 4_i64, 0_i64})
+    F.all_failed?(p.sent, p.failed).should be_false
+    F.all_failed?(p.sent, p.errors).should be_true # the unit mix this field replaces
+  end
+end
+
+# A 429 is a real response, so it was neither an error nor a note: a sweep the origin stopped
+# listening to ended `N sent · 0 errors`.
+describe "Fuzz::Progress#limited" do
+  it "counts a 429 and a 503 that names Retry-After, and leaves the rows as answers" do
+    cfg = F::Config.new(concurrency: 1, retries: 0)
+    cfg.limit_backoff = false
+    _, _, done = raw_run(cfg, F::Matcher.new, 5) do |n|
+      case n
+      when 0 then raw_status(200)
+      when 1 then raw_status(429)
+      when 2 then raw_status(503, "Retry-After: 5\r\n")
+      when 3 then raw_status(503)
+      else        raw_status(429)
+      end
+    end
+    p = done.not_nil!
+    {p.sent, p.limited, p.errors, p.matched}.should eq({5_i64, 3_i64, 0_i64, 5_i64})
+  end
+
+  it "has a sentence only when something was limited" do
+    F.limited_note(0_i64).should be_nil
+    F.limited_note(3_i64).not_nil!.should contain("3 answered as rate-limited")
+    F.limited_note(0_i64, 2_i64).not_nil!.should contain("every payload was tested")
+  end
+end
+
+# A 429 was a row like any other: the payload behind it was never tested, and the sweep went on
+# at the rate that had tripped the limiter.
+describe "Fuzz::Engine — a rate-limited answer is waited out and re-sent" do
+  it "re-sends after the wait the origin names, and the row is the real answer" do
+    calls = 0
+    results, _, done = raw_run(F::Config.new(concurrency: 1, retries: 0), F::Matcher.new, 3) do |n|
+      calls = n + 1
+      n == 1 ? raw_status(429, "Retry-After: 0\r\n") : raw_status(200)
+    end
+    p = done.not_nil!
+    {results, calls}.should eq({3, 4})
+    {p.sent, p.limited, p.backed_off, p.errors}.should eq({3_i64, 0_i64, 1_i64, 0_i64})
+  end
+
+  # A locked-out client is not let back in by waiting, and each payload cost two pauses.
+  it "stops waiting once three payloads in a row stay limited" do
+    calls = 0
+    _, _, done = raw_run(F::Config.new(concurrency: 1, retries: 0), F::Matcher.new, 5) do |n|
+      calls = n + 1
+      raw_status(429, "Retry-After: 0\r\n")
+    end
+    p = done.not_nil!
+    {calls, p.limited, p.backed_off}.should eq({11, 5_i64, 6_i64})
+  end
+
+  # `--mc 429` finds what trips a limiter and `--stop-on status:429` is a safety stop: the
+  # re-send answered 200, so the run matched nothing and never stopped.
+  it "keeps the answer as the row when the run's own rule or stop condition names it" do
+    answer = ->(n : Int32) { n == 1 ? raw_status(429, "Retry-After: 0\r\n") : raw_status(200) }
+    matcher = F::Matcher.new
+    matcher.match_status = "429"
+    _, _, done = raw_run(F::Config.new(concurrency: 1, retries: 0), matcher, 3, &answer)
+    {done.not_nil!.matched, done.not_nil!.backed_off}.should eq({1_i64, 0_i64})
+    stop = F::Matcher.new
+    stop.match_status = "429"
+    matcher = F::Matcher.new
+    matcher.stop_condition = stop
+    results, _, done = raw_run(F::Config.new(concurrency: 1, retries: 0), matcher, 3, &answer)
+    {results, done.not_nil!.backed_off}.should eq({2, 0_i64})
+  end
+
+  it "gives up after two re-sends and counts the row as limited" do
+    calls = 0
+    _, _, done = raw_run(F::Config.new(concurrency: 1, retries: 0), F::Matcher.new, 1) do |n|
+      calls = n + 1
+      raw_status(503, "Retry-After: 0\r\n")
+    end
+    p = done.not_nil!
+    {calls, p.limited, p.backed_off}.should eq({3, 1_i64, 2_i64})
   end
 end

@@ -1,3 +1,5 @@
+require "http/common"
+
 module Gori
   # The outbound rate-limit policy the four request-driving engines share: Discover, Fuzz,
   # Miner and Sequencer.
@@ -83,6 +85,45 @@ module Gori
         break unless left.positive?
         sleep({left, NAP_SLICE}.min)
       end
+    end
+
+    # The longest a rate-limited answer may hold a run (`limited_wait`).
+    MAX_BACKOFF = 30.seconds
+
+    @backoff_until : Time::Instant? = nil
+
+    # How long a rate-limited answer asks the run to wait, or nil when `raw` (a
+    # `Repeater::Result`) is not one. `fallback` is the wait when it names none. Capped at
+    # MAX_BACKOFF: a `Retry-After` of an hour would otherwise park the whole run.
+    private def limited_wait(raw, fallback : Time::Span) : Time::Span?
+      return nil unless raw.rate_limited?
+      asked = raw.response.try(&.headers.get?("retry-after")).try { |v| retry_after(v) }
+      asked ? {asked, MAX_BACKOFF}.min : fallback
+    end
+
+    # `Retry-After` is delay-seconds or an HTTP-date (RFC 9110 §10.2.3).
+    private def retry_after(value : String) : Time::Span?
+      v = value.strip
+      if n = v.to_i?
+        return n >= 0 ? n.seconds : nil
+      end
+      HTTP.parse_time(v).try { |at| {at - Time.utc, Time::Span.zero}.max }
+    end
+
+    # Hold EVERY sender until the origin's wait is over, not just the one that was told: twenty
+    # workers each retrying on their own clock keep the limiter tripped.
+    private def back_off(wait : Time::Span) : Nil
+      till = Time.instant + wait
+      @backoff_until = {@backoff_until || till, till}.max
+    end
+
+    # Wait out a run-wide back-off, in `nap`'s stop-aware slices. False when the run stopped.
+    private def wait_backoff : Bool
+      while (till = @backoff_until) && (now = Time.instant) < till
+        nap(till - now)
+        return false if stopped?
+      end
+      true
     end
 
     # A non-blocking channel send: deliver `value` if the buffer has room, drop it otherwise.

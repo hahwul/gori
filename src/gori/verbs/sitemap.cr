@@ -176,6 +176,12 @@ module Gori
         "sitemap.repeater", "Send to Repeater", "Open the selected — or every marked — endpoint's captured request in Repeater",
         Verb::Scope::Sitemap, [Verb::Chord.new("r")], mnemonic: 'r', intent: :to_repeater, pinned: true, group: :send) { |ctx| ctx.sitemap_repeater; nil }
 
+      # A member of Send flow to… only: no key and no level-1 row of its own. Cursor-only
+      # (SITEMAP_CURSOR_ONLY): a Fuzzer tab is set up by hand before it runs.
+      r.register Verb::Definition.new(
+        "sitemap.fuzz", "Send to Fuzzer", "Open the selected endpoint's captured request as a Fuzzer tab",
+        Verb::Scope::Sitemap, intent: :to_fuzzer, group: :send, keywords: ["send to intruder", "send to automate"]) { |ctx| ctx.sitemap_fuzz; nil }
+
       # `p` — the parameter inventory (#1231) for the cursor row: a host row lists every
       # endpoint on it, any other row the endpoints under it (a `{uuid}` fold included).
       r.register Verb::Definition.new(

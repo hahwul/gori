@@ -309,6 +309,12 @@ module Gori
       # capture, or the stop condition. The one predicate every surface keeps rows by — the
       # CLI's printed rows, MCP's live cache and the archive's `keep: interesting` — so the
       # three cannot come to disagree about which unmatched row was worth keeping.
+      # The row did not get an answer to judge: a send error, or a chain that could not build
+      # its payload. One row counts once however many times it was retried.
+      def failed? : Bool
+        !error.nil? || !chain_error.nil?
+      end
+
       def interesting? : Bool
         matched? || !error.nil? || !chain_error.nil? || retried? || resent? || incomplete? || stop_hit?
       end
@@ -387,7 +393,29 @@ module Gori
       # render a run whose macro failed as `50 sent · 0 errors` only ever sees events. The
       # skipped candidates ARE errors (their rows carry `RequestMacro::ERROR_PREFIX`), so
       # `errors` already says so; this is what says WHY.
-      request_macro : Gori::RequestMacro::Tally? = nil
+      request_macro : Gori::RequestMacro::Tally? = nil,
+      # ROWS that ended as a failure, the unit that compares to `sent`. `errors` also counts
+      # every superseded retry attempt, so a run whose first attempts all failed and whose
+      # retries all answered had `errors >= sent` and read as "all failed" (`Fuzz.all_failed?`).
+      failed : Int64 = 0_i64,
+      # Rows the origin answered as a rate limit (`Repeater::Result#rate_limited?`). Each is a
+      # real response and stays matchable, but its payload was not tested, and a run of them
+      # otherwise ends `N sent · 0 errors`.
+      limited : Int64 = 0_i64,
+      # Rate-limited answers the run waited out and sent again (`Config#limit_backoff?`). Those
+      # payloads were tested; the count is why the run took longer than its rate says.
+      backed_off : Int64 = 0_i64
+
+    # The sentence a surface adds to a finished run when the origin rate-limited part of it.
+    def self.limited_note(limited : Int64, backed_off : Int64 = 0_i64) : String?
+      if limited > 0
+        "#{limited} answered as rate-limited (429/503)#{backed_off > 0 ? " even after a pause" : ""}, so " \
+        "#{limited == 1 ? "that payload was" : "those payloads were"} not tested: lower the rate and re-run"
+      elsif backed_off > 0
+        "#{backed_off} rate-limited (429/503) #{backed_off == 1 ? "answer was" : "answers were"} waited out and " \
+        "re-sent, so every payload was tested: a lower rate avoids the wait"
+      end
+    end
 
     # The prefix `Engine#follow_redirects` puts on a row's `error` when a hop it CHOSE to follow
     # failed — the gate refused the origin's `Location`, or the hop's socket died — while the
@@ -595,6 +623,11 @@ module Gori
       # turn h2 ON for any sweep seeded from a captured h2 flow, so the default workflow
       # against a modern target was the one paying a handshake per payload.
       property? keep_alive : Bool
+      # A 429, or a 503 naming `Retry-After`, holds every worker for the wait it asks and is
+      # re-sent, up to `Engine::LIMIT_RESENDS` times, so the payload is tested instead of
+      # counted as `limited`. On by default. Off for the run where the limiter is the subject:
+      # each rate-limited answer is then the row, as it was before this existed.
+      property? limit_backoff : Bool = true
       # Race condition (last-byte-sync) mode: nil = off (the ordinary Mode-driven sweep runs).
       # N = dial N dedicated connections to the origin, hold back the request's final byte on
       # each, then release every held-back byte in one tight write loop so the target receives

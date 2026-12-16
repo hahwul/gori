@@ -66,6 +66,12 @@ module Gori
         Verb::Scope::Params, [Verb::Chord.new("m")], available: rows_shown, group: :send,
         intent: :to_miner) { |ctx| ctx.params_mine; nil }
 
+      r.register Verb::Definition.new(
+        "params.fuzz", "Send to Fuzzer",
+        "Open the newest request that carried this parameter as a Fuzzer tab, with its value marked",
+        Verb::Scope::Params, available: rows_shown, group: :send, intent: :to_fuzzer,
+        keywords: ["send to intruder", "send to automate"]) { |ctx| ctx.params_fuzz; nil }
+
       # `esc` peels one layer: a Sitemap-node filter first, then focus up to the strip — the
       # Sitemap's marks work the same way.
       r.register(Verb::Definition.new(
