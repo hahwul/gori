@@ -48,6 +48,7 @@ module Gori
         @client_scripts_nocomment : Array(String)?
         @client_code : Array(String)?
         @client_source_index : Array(JsScan::SourceIndex)?
+        @subresource_tags : Array({Int32, String})?
         @ct_low : String?
         @ct_low_done = false
         @cache_control : Array(String)?
@@ -382,6 +383,23 @@ module Gori
             @detail.response_head, @detail.response_body, STRUCTURED_BODY_CAP)
           bytes = decoded || @detail.response_body
           @structured_body_text = (bytes && !bytes.empty?) ? Utf8.text(bytes[0, {bytes.size, STRUCTURED_BODY_CAP}.min]) : nil
+        end
+
+        # Both tag types in ONE pattern: scanning for them separately walked the same (up to
+        # 256 KiB) document twice.
+        class_getter subresource_tag : Regex { Utf8.tolerant(/<(?:script|link)(?=[\t\n\f\r \/>])(?:[^"'<>]++|"[^"]*"|'[^']*')*>/i) }
+
+        # Every `<script>` and `<link>` start tag of an HTML page, with its byte offset in
+        # `client_body_text`. Scanned once for Sri and VulnerableJsLibrary: the scan is most of
+        # either rule's cost on a large page (~60µs over 200 KiB, bench/probe_passive_bench).
+        def subresource_tags : Array({Int32, String})
+          @subresource_tags ||= begin
+            tags = [] of {Int32, String}
+            if html? && (text = client_body_text)
+              text.scan(Context.subresource_tag) { |m| tags << {m.byte_begin(0), m[0]} }
+            end
+            tags
+          end
         end
 
         # RAW executable JS fragments (inline <script> bodies for HTML, whole body for JS),

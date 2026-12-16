@@ -1,8 +1,6 @@
 require "./types"
 require "./evidence"
 require "./insertion_points"
-require "../../json_spans"
-require "../../fuzz/content_length"
 require "../../discover/fingerprint"
 
 module Gori
@@ -107,43 +105,7 @@ module Gori
         # `"name":{"$op":value}` (JSON), every other byte the captured one.
         private def with_operator(detail : Store::FlowDetail, path : String, slot : InsertionPoints::Slot,
                                   op : String) : Bytes
-          _, target, _ = Proxy::Codec::Http1.parse_request_line(detail.request_head)
-          query = Active.origin_form(target).partition('?')[2]
-          body = detail.request_body || Bytes.empty
-          case slot.loc
-          when .query?
-            query = renamed(query, slot, op)
-          when .form?
-            body = renamed(String.new(body), slot, op).to_slice
-          else
-            body = wrapped_json(body, slot.name, op)
-          end
-          bytes = rebuild_query(detail.request_head, body, path, query)
-          slot.loc.query? ? bytes : Fuzz::ContentLength.sync(bytes, true)
-        end
-
-        private def renamed(pairs : String, slot : InsertionPoints::Slot, op : String) : String
-          list = pairs.split('&')
-          list[slot.index] = "#{slot.raw_name}%5B%24#{op}%5D=#{slot.raw_value}"
-          list.join('&')
-        end
-
-        # Every top-level string member named `name` wrapped as `{"$op":<value>}`, the value's
-        # own bytes kept. A duplicated key is wrapped at every occurrence, as `InsertionPoints` does.
-        private def wrapped_json(body : Bytes, name : String, op : String) : Bytes
-          root = JsonSpans.root_object(body) || return body
-          io = IO::Memory.new(body.size + 32)
-          pos = 0
-          root.members.each do |m|
-            next unless m.key == name && m.string?(body)
-            io.write(body[pos, m.value_start - pos])
-            io << %({"\\u0024#{op}":)
-            io.write(body[m.value_start, m.value_end - m.value_start])
-            io << '}'
-            pos = m.value_end
-          end
-          io.write(body[pos, body.size - pos])
-          io.to_slice
+          reshaped(detail, path, [slot], "%5B%24#{op}%5D", %({"\\u0024#{op}":), "}") { |m, body| m.key == slot.name && m.string?(body) }
         end
 
         private def stable_baseline(results : Array(Repeater::Result)) : {Int32, UInt64}?

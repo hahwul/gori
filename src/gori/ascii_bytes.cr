@@ -21,12 +21,19 @@ module Gori
     # is walked position by position. `b | fold == lower` is `downcase(b) == lower` exactly:
     # for a lowercase letter only it and its capital OR to it, and any other byte has no fold.
     def self.contains_ci?(hay : Bytes, needle : Bytes) : Bool
+      !index_ci(hay, needle).nil?
+    end
+
+    # The first byte offset at or after `offset` where `hay` holds `needle` (ASCII
+    # case-insensitive), or nil. `needle` MUST already be lowercase. The scan `contains_ci?`
+    # describes, for a caller that needs every occurrence rather than the first.
+    def self.index_ci(hay : Bytes, needle : Bytes, offset : Int32 = 0) : Int32?
       n = needle.size
-      return true if n == 0
-      return false if hay.size < n
+      return offset if n == 0 && offset <= hay.size
+      return nil if hay.size < n
       ptr = hay.to_unsafe
       limit = hay.size - n # the last start position
-      i = 0
+      i = offset
       if n >= 2
         first = needle.unsafe_fetch(0)
         second = needle.unsafe_fetch(1)
@@ -42,7 +49,7 @@ module Gori
           if hit != 0
             k = 0
             while k < CI_BLOCK
-              return true if match_ci_at?(ptr, i &+ k, needle)
+              return i &+ k if match_ci_at?(ptr, i &+ k, needle)
               k &+= 1
             end
           end
@@ -50,10 +57,10 @@ module Gori
         end
       end
       while i <= limit
-        return true if match_ci_at?(ptr, i, needle)
+        return i if match_ci_at?(ptr, i, needle)
         i &+= 1
       end
-      false
+      nil
     end
 
     private CI_BLOCK = 32

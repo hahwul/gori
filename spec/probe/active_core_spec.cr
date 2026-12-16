@@ -676,12 +676,12 @@ describe "Gori::Probe::Active (manual run estimate)" do
       est = a.active_estimate(detail)
       # reflected_param, cors_reflection, backslash_powered all apply — plus crlf_injection, ssti,
       # sqli_error_based and sqli_boolean_based, which reuse the same reflectable-query-param gate;
-      # nosql_operator_injection reuses it too. insecure_http_methods and exposed_files_active apply
+      # nosql_operator_injection and verbose_error reuse it too. insecure_http_methods, exposed_files_active and api_docs_active apply
       # to any GET (their own OPTIONS/TRACE and file fetches, deduped per host / per origin).
       # sqli_time_based also gates on the query param but is off-by-default, so the estimate omits it.
-      est.map(&.info.id).sort!.should eq(["backslash_powered", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti"])
-      # reflected_param (1) + cors_reflection (1) + backslash_powered (≤8) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) + nosql_operator_injection (≤8) + exposed_files_active (8) = 44
-      est.sum(&.requests.end).should eq(44)
+      est.map(&.info.id).sort!.should eq(["api_docs_active", "backslash_powered", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti", "verbose_error"])
+      # reflected_param (1) + cors_reflection (1) + backslash_powered (≤8) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) + nosql_operator_injection (≤8) + exposed_files_active (8) + api_docs_active (6) + verbose_error (1) = 51
+      est.sum(&.requests.end).should eq(51)
     end
   end
 
@@ -696,9 +696,9 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # RULES order (cors_reflection disabled): reflected_param, backslash_powered, sqli_error_based,
       # sqli_boolean_based, then the other reflectable-query-param rules crlf_injection and ssti,
       # then the host-level insecure_http_methods, nosql_operator_injection on the same param, and
-      # the per-origin exposed_files_active. sqli_time_based sits in the registry between them but
+      # the per-origin exposed_files_active and api_docs_active, then verbose_error on the param. sqli_time_based sits in the registry between them but
       # is off-by-default, so it is omitted.
-      a.active_estimate(detail).map(&.info.id).should eq(["reflected_param", "backslash_powered", "sqli_error_based", "sqli_boolean_based", "crlf_injection", "ssti", "insecure_http_methods", "nosql_operator_injection", "exposed_files_active"])
+      a.active_estimate(detail).map(&.info.id).should eq(["reflected_param", "backslash_powered", "sqli_error_based", "sqli_boolean_based", "crlf_injection", "ssti", "insecure_http_methods", "nosql_operator_injection", "exposed_files_active", "api_docs_active", "verbose_error"])
     end
   end
 
@@ -706,18 +706,19 @@ describe "Gori::Probe::Active (manual run estimate)" do
     with_store do |store|
       a = Gori::Probe::Analyzer.new(store, Gori::Scope.load(store),
         Channel(Gori::Store::FlowEvent).new(1), Gori::Probe::Mode::Passive, true)
-      # No param/CORS/denied signal ⇒ only insecure_http_methods (OPTIONS/TRACE, path/param- and
-      # method-independent) applies; the targeted param checks do not.
+      # No param/CORS/denied signal ⇒ only the method-independent checks apply: insecure_http_methods
+      # (OPTIONS/TRACE) and the per-origin anonymous GETs of exposed_files_active and api_docs_active;
+      # the targeted param checks do not.
       post = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/x?q=1", method: "POST")
-      a.active_estimate(post).map(&.info.id).should eq(["insecure_http_methods"])
+      a.active_estimate(post).map(&.info.id).should eq(["insecure_http_methods", "exposed_files_active", "api_docs_active"])
       # …but the allow_unsafe estimate (the run popup's opt-in) surfaces the reflectable-param check.
       unsafe_est = a.active_estimate(post, Gori::Probe::Active::Options.new(allow_unsafe: true))
       unsafe_est.map(&.info.id).should contain("reflected_param")
       # GET with no params + no ACAO has nothing param-shaped to test, opt-in or not; only the
-      # origin-level file check joins the host-level one.
+      # origin-level file and spec checks join the host-level one.
       bare = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/nothing")
-      a.active_estimate(bare).map(&.info.id).should eq(["insecure_http_methods", "exposed_files_active"])
-      a.active_estimate(bare, Gori::Probe::Active::Options.new(allow_unsafe: true)).map(&.info.id).should eq(["insecure_http_methods", "exposed_files_active"])
+      a.active_estimate(bare).map(&.info.id).should eq(["insecure_http_methods", "exposed_files_active", "api_docs_active"])
+      a.active_estimate(bare, Gori::Probe::Active::Options.new(allow_unsafe: true)).map(&.info.id).should eq(["insecure_http_methods", "exposed_files_active", "api_docs_active"])
     end
   end
 

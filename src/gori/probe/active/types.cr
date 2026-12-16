@@ -7,6 +7,7 @@ require "../../proxy/codec/content_decode"
 require "../../miner/inject"
 require "../../fuzz/content_length"
 require "./insertion_points"
+require "../../json_spans"
 
 module Gori
   module Probe
@@ -225,26 +226,6 @@ module Gori
           (per >= 2 && per.even?) ? per : nil
         end
 
-        # Whether the captured request body is one an injected value can be spliced into: present,
-        # within BODY_CAP, unobfuscated and unencoded, with exactly one injectable Content-Type.
-        protected def body_eligible?(detail : Store::FlowDetail) : Bool
-          body = detail.request_body || return false
-          return false if body.empty? || body.size > BODY_CAP || detail.request_body_truncated?
-          return false if Proxy::Codec::Http1.obfuscated_header?(detail.request_head)
-          req = Proxy::Codec::Http1.parse_request_head(detail.request_head)
-          return false if req.malformed? || req.headers.get?("Transfer-Encoding")
-          return false unless req.headers.get_all("Content-Encoding").all? { |v| v.strip.downcase == "identity" }
-          types = req.headers.get_all("Content-Type")
-          return false unless types.size == 1
-          injectable_type?(types.first)
-        end
-
-        protected def injectable_type?(value : String) : Bool
-          media = value.split(';', 2).first.strip.downcase
-          media == "application/x-www-form-urlencoded" || media == "application/json" ||
-            (media.starts_with?("application/") && media.ends_with?("+json"))
-        end
-
         protected def path_only(origin_target : String) : String
           qi = origin_target.index('?')
           qi ? origin_target[0...qi] : origin_target
@@ -349,6 +330,90 @@ module Gori
           b = body || Bytes.empty
           io.write(b) unless b.empty?
           Fuzz::ContentLength.sync(io.to_slice, false)
+        end
+
+        # A fresh, anonymous GET for a path the capture never asked for keeps only routing and a
+        # plausible client identity. An allowlist, not a blocklist: a blocklist cannot name every
+        # credential header (`X-Api-Key`, `X-Auth-Token`, …), so a hit would not be "readable
+        # without credentials", and it would leak the capture's framing, conditional and `Upgrade`
+        # headers into a request for a different path. Accept is `*/*`, never the capture's: an
+        # `text/event-stream` or a vendor type there gets a 406 from a negotiating server (Spring)
+        # for every path, and the origin is never asked again.
+        ANONYMOUS_KEEP = Set{"host", "user-agent"}
+
+        protected def anonymous_get(head : Bytes, path : String) : Bytes
+          rebuild(head, nil) do |lines|
+            (lines.size - 1).downto(1) do |i|
+              name = header_name(lines[i])
+              lines.delete_at(i) unless name && ANONYMOUS_KEEP.includes?(name)
+            end
+            lines << "Accept: */*"
+            rl = lines[0].split(' ')
+            lines[0] = "GET #{path} #{rl[2]}" if rl.size == 3
+          end
+        end
+
+        # A capture that can seed a once-per-origin anonymous GET: any method, since the probe
+        # never re-sends it, but not a request line or header block a lenient parser would read
+        # differently.
+        protected def origin_seed?(detail : Store::FlowDetail) : Bool
+          head = detail.request_head
+          return false if Proxy::Codec::Http1.obfuscated_header?(head)
+          _, _, malformed = Proxy::Codec::Http1.parse_request_line(head)
+          !malformed
+        end
+
+        # `scheme://authority` of a captured absolute URL.
+        protected def origin_url(url : String) : String
+          start = (url.index("://") || return url) + 3
+          (cut = url.index('/', start)) ? url[0...cut] : url
+        end
+
+        # The request with the given slots' shape changed and every other byte verbatim: each query
+        # or form key gains `key_suffix` (wire-ready, e.g. `%5B%5D`), and when a JSON slot is among
+        # them every top-level member the block accepts is wrapped in `json_open`…`json_close`.
+        # Content-Length re-synced for a body change.
+        protected def reshaped(detail : Store::FlowDetail, path : String, slots : Array(InsertionPoints::Slot),
+                               key_suffix : String, json_open : String, json_close : String,
+                               & : JsonSpans::Member, Bytes -> Bool) : Bytes
+          _, target, _ = Proxy::Codec::Http1.parse_request_line(detail.request_head)
+          query = Active.origin_form(target).partition('?')[2]
+          body = detail.request_body || Bytes.empty
+          in_query = slots.select(&.loc.query?)
+          in_form = slots.select(&.loc.form?)
+          query = renamed_pairs(query, in_query, key_suffix) unless in_query.empty?
+          body = renamed_pairs(String.new(body), in_form, key_suffix).to_slice unless in_form.empty?
+          json = slots.any?(&.loc.json?)
+          if json
+            original = body
+            body = wrapped_json(original, json_open, json_close) { |m| yield m, original }
+          end
+          bytes = rebuild_query(detail.request_head, body, path, query)
+          in_form.empty? && !json ? bytes : Fuzz::ContentLength.sync(bytes, true)
+        end
+
+        private def renamed_pairs(pairs : String, slots : Array(InsertionPoints::Slot), key_suffix : String) : String
+          list = pairs.split('&')
+          slots.each { |slot| list[slot.index] = "#{slot.raw_name}#{key_suffix}=#{slot.raw_value}" }
+          list.join('&')
+        end
+
+        # Every top-level member the block accepts is wrapped; a duplicated key is wrapped at every
+        # occurrence, so a first-wins and a last-wins parser both read the new shape.
+        private def wrapped_json(body : Bytes, open : String, close : String, & : JsonSpans::Member -> Bool) : Bytes
+          root = JsonSpans.root_object(body) || return body
+          io = IO::Memory.new(body.size + 32)
+          pos = 0
+          root.members.each do |m|
+            next unless yield m
+            io.write(body[pos, m.value_start - pos])
+            io << open
+            io.write(body[m.value_start, m.value_end - m.value_start])
+            io << close
+            pos = m.value_end
+          end
+          io.write(body[pos, body.size - pos])
+          io.to_slice
         end
 
         # The probe response's status, 0 when its head does not parse.

@@ -69,6 +69,10 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `cloud_bucket_listing` | Public cloud bucket listing | `infoleak` | 익명 요청에 객체 목록을 내주는 S3, GCS, Azure Blob 버킷을 표시합니다. |
 | `password_hash_exposed` | Password hash in response | `infoleak` | JSON 값으로 반환된 bcrypt, argon2, crypt(3), PBKDF2, scrypt 비밀번호 해시를 표시합니다. |
 | `graphql_suggestions` | GraphQL field suggestions | `infoleak` | 유효한 필드·인자·타입 이름을 제안하는("Did you mean …") GraphQL 오류를 표시합니다. introspection을 꺼도 이 제안으로 스키마를 복원할 수 있습니다. |
+| `vulnerable_js_library` | Outdated JavaScript library | `client` | 스크립트 URL이나 배너에서 버전을 읽어, 공개된 보안 권고가 있는 jQuery, AngularJS, Bootstrap, lodash, DOMPurify 버전을 불러오는 페이지를 표시합니다. |
+| `ntlm_info_leak` | NTLM challenge discloses internal names | `infoleak` | WWW-Authenticate에 실린 NTLM type-2 챌린지를 디코딩해, 그 안에 드러난 Windows 도메인·컴퓨터·포리스트 이름을 보고합니다. |
+| `https_downgrade_redirect` | HTTPS to HTTP redirect | `headers` | https 응답이 브라우저를 평문 http:// URL로 리다이렉트하는 경우를 표시합니다. |
+| `sql_in_param` | SQL statement in request parameter | `infoleak` | 클라이언트가 작성해 서버에 실행을 맡기는 완전한 SQL 문이 값으로 들어 있는 쿼리·폼·JSON 파라미터를 표시합니다. |
 
 ## 액티브 룰 {#active}
 
@@ -109,8 +113,11 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `insecure_http_methods` | Insecure HTTP methods | `active` | 2 |  | OPTIONS와 TRACE를 보내 Cross-Site Tracing(TRACE)과 Allow 헤더에 광고된 위험한 메서드를 표시합니다. |
 | `jwt_signature_not_verified` | JWT signature not verified | `active` | 5 |  | JWT로 인증한 요청을 서명을 훼손한 토큰과 alg:none 토큰으로 재전송합니다. 변조한 토큰이 원래 토큰과 똑같이 처리되고, 토큰을 뺀 control은 거부되면 표시합니다. |
 | `nosql_operator_injection` | NoSQL operator injection | `active` | 4-8 |  | 쿼리, 폼, JSON 파라미터마다 같음 / 같지 않음 연산자 쌍(`name[$eq]` / `name[$ne]`)으로 바꿔 보냅니다. 같음 쪽은 baseline과 같고 같지 않음 쪽은 다르면 표시합니다. |
-| `exposed_files_active` | Exposed configuration files (active) | `infoleak` | 8 |  | 오리진마다 한 번, 자격 증명 없이 `.git/config`, `.env`, `.DS_Store`, `server-status`, `actuator/env`, `.htpasswd`, `phpinfo.php`를 요청합니다. 각 파일은 고유 서명으로 확인하고, 무작위 경로 control과 비교합니다. `exposed_config`로 기록됩니다. |
+| `exposed_files_active` | Exposed configuration files (active) | `infoleak` | 8 |  | 캡처된 요청이 어떤 메서드든 오리진마다 한 번, 자격 증명 없는 GET으로 `.git/config`, `.env`, `.DS_Store`, `server-status`, `actuator/env`, `.htpasswd`, `phpinfo.php`를 요청합니다. 각 파일은 고유 서명으로 확인하고, 무작위 경로 control과 비교합니다. `exposed_config`로 기록됩니다. |
 | `log4shell_oast` | Log4Shell JNDI lookup (out-of-band) | `active` | 1 | OAST 필요 | 오리진마다 한 번, OAST 호스트를 가린 JNDI lookup을 User-Agent, Referer, X-Api-Version에 넣습니다. 서버가 그 호스트를 조회하면 발견으로 올립니다. |
+| `api_docs_active` | API documentation exposed (active) | `infoleak` | 6 |  | 캡처된 요청이 어떤 메서드든 오리진마다 한 번, 자격 증명 없는 GET으로 `/openapi.json`, `/swagger.json`, `/v3/api-docs`, `/v2/api-docs`, `/swagger/v1/swagger.json`을 요청합니다. 최상위에 OpenAPI 3 또는 Swagger 2 버전 키와 `paths` 객체가 있는 JSON 문서인지 무작위 경로 control과 비교해 확인합니다. `api_docs_exposed`로 기록됩니다. |
+| `websocket_origin_active` | Cross-site WebSocket hijacking (active) | `headers` | 2 |  | 서버가 수락했고 쿠키가 실린 HTTP/1.1 WebSocket 핸드셰이크를 접두사·부분 문자열·점 없는 접미사 허용 목록을 통과하도록 만든 외부 Origin(`https://<host>.gori-ws-<기본 도메인>`)으로 쿠키와 함께 한 번, 쿠키 없이 한 번 다시 보냅니다. 비밀 이름의 URL 값이나 자격 증명 모양의 서브프로토콜이 실린 핸드셰이크는 건너뜁니다. 쿠키가 있는 쪽은 업그레이드되고 쿠키 없는 쪽은 분명히 거절(3xx, 또는 408/429를 뺀 4xx)되면 표시합니다. 프레임은 보내지 않습니다. `ws_cross_site_cookie`로 기록됩니다. |
+| `verbose_error` | Verbose error on malformed input | `infoleak` | 1 |  | 요청 하나에서 모든 쿼리, 폼, JSON 파라미터를 스칼라 대신 배열(`name[]=value`, `["value"]`)로 보냅니다. anti-CSRF 토큰은 그대로 둡니다. 캡처된 응답에 없던 서버 스택 트레이스나 프레임워크 디버그 페이지가 나오면 표시합니다. 트레이스는 4xx/5xx 응답일 때만 셉니다. 페이로드는 보내지 않습니다. |
 
 ## 커스텀 룰 {#custom}
 

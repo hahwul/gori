@@ -43,7 +43,17 @@ module Gori
         # dot is either escaped (`\.`) or inside a character class — and a negated class such as
         # `[^)]*` has always crossed newlines regardless of the flag. Check that before adding
         # `/m` to a fourth.
-        class_getter error_signatures : Array({Regex, String}) do
+        # Where each signature shows up, as data on the entry: `OnError` is a trace or exception that
+        # an error handler renders, so a 2xx page carrying one is quoting it (an issue tracker, a
+        # forum, docs); `Inline` is a runtime diagnostic printed into whatever page was being built
+        # (PHP's display_errors, a driver's SQLSTATE), so it counts on any status. The passive
+        # check reads both alike; `verbose_error` reads an `OnError` entry only on a 4xx/5xx.
+        enum Shown
+          Inline
+          OnError
+        end
+
+        class_getter error_signatures : Array({Regex, String, Shown}) do
           [
             # A real CPython traceback is ALWAYS the header followed by its first `File "…",
             # line N` frame, so the frame is required here — the header ALONE is prose (a
@@ -55,29 +65,42 @@ module Gori
             # JSON-escaped form (`File \\"/app/x.py\\", line 42`), the shape an API error
             # response embeds a traceback in — the `[^"]*` path already spans the backslashes
             # of a Windows path either way.
-            {/Traceback \(most recent call last\):[\s\S]{0,40}?File \\?"[^"]*", line \d+/, "Python traceback"},
+            {/Traceback \(most recent call last\):[\s\S]{0,40}?File \\?"[^"]*", line \d+/, "Python traceback", Shown::OnError},
             # A real CPython frame (`File "x.py", line N`) — the exact shape, so a bare
             # "app.py:42" path reference (the old colon form's false positive) stays out.
-            {/File "[^"]*\.py", line \d+/, "Python stack frame"},
+            {/File "[^"]*\.py", line \d+/, "Python stack frame", Shown::OnError},
             # Ruby backtrace frame: the `:in ` distinguishes a real frame from a config path.
-            {/\.rb:\d+:in /, "Ruby backtrace frame"},
-            {/\bat [\w.$]+\([\w]+\.java:\d+\)/, "Java stack frame"},
-            {/^\s+at [\w.$<>]+ \([^)]*:\d+:\d+\)/m, "Node.js stack frame"},
-            {/\bORA-\d{5}\b/, "Oracle error"},
-            {/\bSQLSTATE\[/, "SQL error"},
+            {/\.rb:\d+:in /, "Ruby backtrace frame", Shown::OnError},
+            {/\bat [\w.$]+\([\w]+\.java:\d+\)/, "Java stack frame", Shown::OnError},
+            {/^\s+at [\w.$<>]+ \([^)]*:\d+:\d+\)/m, "Node.js stack frame", Shown::OnError},
+            # Express's default handler (finalhandler) escapes the stack onto ONE line, each
+            # newline a `<br>` and each indent `&nbsp;`, which the line-anchored frame above
+            # cannot see. The markup plus a `path:line:col` is that page and nothing else.
+            {/<br> &nbsp; &nbsp;at \S[^<]*?:\d+:\d+/, "Node.js stack frame", Shown::OnError},
+            {/\bORA-\d{5}\b/, "Oracle error", Shown::Inline},
+            {/\bSQLSTATE\[/, "SQL error", Shown::Inline},
             # A Java/.NET exception only counts as a disclosure when error-shaped: followed by a
             # `: message` or a newline-`at` frame — not when merely named in prose.
-            {/\bjava\.lang\.[A-Z]\w+(?:Error|Exception)(?::|\r?\n\s*at )/, "Java exception"},
+            {/\bjava\.lang\.[A-Z]\w+(?:Error|Exception)(?::|\r?\n\s*at )/, "Java exception", Shown::OnError},
             # Require a real stack-frame shape (start-of-line `at …(` call site) like the sibling
             # Java/Node frames — a bare "…at org.springframework.Foo…" in prose must NOT match.
-            {/^\s*at org\.springframework\.[\w.$]{4,}\(/m, "Spring framework trace"},
-            {/\bSystem\.[A-Z]\w+Exception(?::|\r?\n\s*at )/, ".NET exception"},
+            {/^\s*at org\.springframework\.[\w.$]{4,}\(/m, "Spring framework trace", Shown::OnError},
+            # Any namespace depth under System or Microsoft (`System.Collections.Generic.
+            # KeyNotFoundException`, `Microsoft.AspNetCore.Http.BadHttpRequestException`), with the
+            # same error-shaped tail, so a type merely named in prose still does not match. The
+            # depth is bounded: an open repeat was quadratic on a body of `System.` segments.
+            {/\b(?:System|Microsoft)(?:\.[A-Z]\w*){0,8}\.[A-Z]\w*Exception(?::|\r?\n\s*at )/, ".NET exception", Shown::OnError},
+            # A .NET frame with its source position, the shape a developer exception page prints.
+            {/\bat [\w.`<>$]+\([^)\r\n]*\) in [^\r\n]*\.cs:line \d+/, ".NET stack frame", Shown::OnError},
             # Rails: any ActiveRecord class, but only when error-shaped (`: message` / newline-
             # `at`), so a real error (RecordNotFound, Rollback, StatementInvalid, …) is caught
             # while the ubiquitous doc mention "ActiveRecord::Base guide" is not.
-            {/\bActiveRecord::[A-Z]\w+(?::|\r?\n\s*at )/, "Rails error"},
-            {/\b(?:NoMethodError|NameError|NoMatchingPatternError)(?::| \()/, "Ruby error"},
-            {/PHP (?:Fatal error|Parse error|Warning|Notice):/, "PHP error"},
+            {/\bActiveRecord::[A-Z]\w+(?::|\r?\n\s*at )/, "Rails error", Shown::OnError},
+            {/\b(?:NoMethodError|NameError|NoMatchingPatternError)(?::| \()/, "Ruby error", Shown::OnError},
+            # Laravel with APP_DEBUG answering a JSON request: the exception class, its file and
+            # its line as adjacent members, never one of them alone.
+            {/"exception"\s*:\s*"[\w\\]+"\s*,\s*"file"\s*:\s*"[^"]+\.php"\s*,\s*"line"\s*:\s*\d+/, "Laravel exception (APP_DEBUG)", Shown::OnError},
+            {/PHP (?:Fatal error|Parse error|Warning|Notice):/, "PHP error", Shown::Inline},
             # The same errors as rendered TO A BROWSER, which the `PHP ` prefix above never sees.
             # That prefix is the LOG spelling (error_log, or display_errors with html_errors=Off);
             # a page served by the web SAPI with display_errors on emits
@@ -89,15 +112,15 @@ module Gori
             # Warning/Notice/Fatal would anchor on prose. The optional `</b>`/`<b>` admit both
             # html_errors settings from one pattern. Precision tier is the `\.php\(\d+\)` frame
             # below: a page QUOTING the error matches too, exactly as it does there.
-            {/\.php(?:<\/b>)? on line (?:<b>)?\d+/, "PHP error output"},
+            {/\.php(?:<\/b>)? on line (?:<b>)?\d+/, "PHP error output", Shown::Inline},
             # A real PHP stack/trace frame ("… /var/www/app.php(42): …") — the paren+line form
             # a path reference lacks; keeps the FP-prone bare "app.php:42" colon form out.
-            {/\.php\(\d+\)/, "PHP stack frame"},
+            {/\.php\(\d+\)/, "PHP stack frame", Shown::Inline},
             # A Go panic dump: the `goroutine N [state]:` header is the runtime's exact shape,
             # so a prose mention of "goroutine" does not match.
-            {/\bgoroutine \d+ \[[\w ]+\]:/, "Go stack trace"},
-            {/^Stack trace:\s*(?:\n|#\d)/m, "stack trace"},
-          ].map { |(pat, label)| {Utf8.tolerant(pat), label} }
+            {/\bgoroutine \d+ \[[\w ]+\]:/, "Go stack trace", Shown::OnError},
+            {/^Stack trace:\s*(?:\n|#\d)/m, "stack trace", Shown::Inline},
+          ].map { |(pat, label, shown)| {Utf8.tolerant(pat), label, shown} }
         end
 
         # An active sub-resource (script/iframe) loaded over plain http on an https page —
@@ -165,7 +188,7 @@ module Gori
           # that PCRE's first-byte optimization uses to skip a clean body in ~memchr time.
           # A single `Regex.union` alternation is ~5× SLOWER (measured, bench/probe_bench):
           # it defeats that per-pattern prefilter, so the loop stays.
-          BodyLeaks.error_signatures.each do |(pat, label)|
+          BodyLeaks.error_signatures.each do |(pat, label, _)|
             acc << leak(ctx, "error_stack_leak", "Error/stack trace disclosed", Store::Severity::Medium, label) if pat.matches?(text)
           end
           Secrets.patterns.each do |(pat, label)|

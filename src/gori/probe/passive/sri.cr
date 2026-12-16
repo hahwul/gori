@@ -26,9 +26,6 @@ module Gori
             Category::HEADERS)
         end
 
-        # Both tag types in ONE pattern: scanning for them separately walked the same (up to
-        # 256 KiB) document twice.
-        class_getter tag : Regex { Utf8.tolerant(/<(?:script|link)(?=[\t\n\f\r \/>])(?:[^"'<>]++|"[^"]*"|'[^']*')*>/i) }
         class_getter stylesheet_token : Regex { /(?:\A|[\t\n\f\r ])stylesheet(?:[\t\n\f\r ]|\z)/i }
         # Empty or unsupported-only metadata is ignored by SRI. Do not require the digest
         # to have a correct length: recognized but mismatching hashes BLOCK the resource.
@@ -59,10 +56,10 @@ module Gori
           return if text.nil? || text.empty?
           comments = comment_spans(text)
           hosts = [] of String
-          text.scan(Sri.tag) do |m|
+          ctx.subresource_tags.each do |(at, tag)|
             break if hosts.size >= MAX_HOSTS
-            next if in_comment?(comments, m.byte_begin(0))
-            next unless h = external_ref(m[0], ctx)
+            next if in_comment?(comments, at)
+            next unless h = external_ref(tag, ctx)
             hosts << h unless hosts.includes?(h)
           end
           hosts.each do |h|

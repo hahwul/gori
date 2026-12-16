@@ -20,10 +20,10 @@ module Gori
       # Findings fold into the passive rule's `exposed_config` issue (the `graphql_introspection`
       # pattern), so an active confirmation joins the passive one instead of duplicating it.
       #
-      # It sends GET for paths the capture never asked for, without the capture's Cookie or
-      # Authorization (the finding is "readable without credentials"), so it never re-sends the
-      # captured method or body; it rides only on a captured GET/HEAD, which carries no body
-      # framing to strip. One probe set per origin (scheme, host, port).
+      # It sends an anonymous GET (`anonymous_get`: Host, User-Agent and `Accept: */*`, no body)
+      # for paths the capture never asked for, so the finding is "readable without credentials"
+      # and the captured method, body and framing never ride along. Any well-formed capture
+      # therefore seeds it, a POST-only origin included. One probe set per origin.
       class ExposedFiles < Rule
         record Target, path : String, label : String
 
@@ -42,13 +42,6 @@ module Gori
         DS_STORE_MAGIC = Bytes[0, 0, 0, 1, 0x42, 0x75, 0x64, 0x31]
         SERVER_STATUS  = /<h1>Apache Server Status for /
 
-        # The probe is a fresh, anonymous GET, so it keeps only routing and a plausible client
-        # identity from the captured flow and drops everything else. An allowlist, not a blocklist:
-        # a blocklist cannot name every credential header (`X-Api-Key`, `X-Auth-Token`, …), so a hit
-        # would not be "readable without credentials" as the finding claims, and it also leaked the
-        # captured flow's framing/conditional/`Upgrade` headers into a probe for a different path.
-        KEEP = Set{"host", "user-agent", "accept"}
-
         def info : RuleInfo
           RuleInfo.new("exposed_files_active", "Exposed configuration files (active)",
             "Requests a short list of leftover files (.git/config, .env, .DS_Store, server-status, " \
@@ -63,14 +56,14 @@ module Gori
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
-          eligible?(detail) ? key_string(detail) : nil
+          origin_seed?(detail) ? key_string(detail) : nil
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
-          return nil unless eligible?(detail)
+          return nil unless origin_seed?(detail)
           control = "/gori-#{Random::Secure.hex(8)}.txt"
-          followups = TARGETS.map { |t| fetch(detail.request_head, t.path) }
-          Plan.new(fetch(detail.request_head, control), [Param.new("path", control, "")], key_string(detail), followups)
+          followups = TARGETS.map { |t| anonymous_get(detail.request_head, t.path) }
+          Plan.new(anonymous_get(detail.request_head, control), [Param.new("path", control, "")], key_string(detail), followups)
         end
 
         # [control, one per TARGETS entry].
@@ -97,27 +90,9 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        private def eligible?(detail : Store::FlowDetail) : Bool
-          head = detail.request_head
-          return false if Proxy::Codec::Http1.obfuscated_header?(head)
-          method, _, malformed = Proxy::Codec::Http1.parse_request_line(head)
-          !malformed && SAFE_METHODS.includes?(method.upcase)
-        end
-
         private def key_string(detail : Store::FlowDetail) : String
           row = detail.row
           "#{info.id}|#{row.scheme}://#{row.host}:#{row.port}"
-        end
-
-        private def fetch(head : Bytes, path : String) : Bytes
-          rebuild(head, nil) do |lines|
-            (lines.size - 1).downto(1) do |i|
-              name = header_name(lines[i])
-              lines.delete_at(i) unless name && KEEP.includes?(name)
-            end
-            rl = lines[0].split(' ')
-            lines[0] = "GET #{path} #{rl[2]}" if rl.size == 3
-          end
         end
 
         private def matches?(t : Target, result : Repeater::Result, body : Bytes) : Bool
@@ -156,12 +131,6 @@ module Gori
         # The leading SCAN_PREFIX bytes, scrubbed: every signature sits at the top of its file.
         private def text(body : Bytes) : String
           String.new(body[0, {body.size, Passive::ExposedConfig::SCAN_PREFIX}.min]).scrub
-        end
-
-        # `scheme://authority` of a captured absolute URL.
-        private def origin_url(url : String) : String
-          start = (url.index("://") || return url) + 3
-          (cut = url.index('/', start)) ? url[0...cut] : url
         end
       end
     end

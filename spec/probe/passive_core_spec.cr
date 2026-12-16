@@ -696,6 +696,9 @@ describe "Gori::Probe::Passive (new patterns)" do
         "See the ActiveRecord::Base guide.",         # a class name in prose, not a Rails error
         "Import org.springframework.boot to start.", # a package name, not a Spring trace frame
         "Throws System.ArgumentException on null.",  # a .NET type named in prose
+        "Catch System.Collections.Generic.KeyNotFoundException when a key is absent.",
+        "Microsoft.AspNetCore.Http.BadHttpRequestException is raised for a bad body.",
+        %({"exception":"TypeError","hint":"see /docs/errors.php"}), # Laravel-shaped keys, not the envelope
         "Handle java.lang.IllegalStateException gracefully.",
       }.each do |prose|
         dets = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", content_type: "text/html", body: prose)
@@ -709,6 +712,12 @@ describe "Gori::Probe::Passive (new patterns)" do
         "#0 /var/www/app.php(42): Foo->bar()\n#1 {main}", # real PHP trace frame
         "ActiveRecord::RecordNotFound: Couldn't find User",
         "ActiveRecord::Rollback: transaction rolled back", # AR class the whitelist used to miss
+        # Express's finalhandler page, then Laravel's APP_DEBUG JSON envelope.
+        "<pre>TypeError: q.trim is not a function<br> &nbsp; &nbsp;at /srv/app/routes/search.js:12:19</pre>",
+        %({"message":"x","exception":"TypeError","file":"/var/www/app/Http/Search.php","line":17}),
+        "System.Collections.Generic.KeyNotFoundException: The given key 'q' was not present.",
+        "   at Acme.Web.SearchController.Index() in /src/Acme.Web/SearchController.cs:line 31",
+        "Microsoft.AspNetCore.Http.BadHttpRequestException: Required parameter \"string q\" was not provided.",
       }.each do |leak|
         dets = probe_analyze(store, resp_head: "HTTP/1.1 500 Server Error\r\n\r\n", status: 500,
           content_type: "text/html", body: leak)
@@ -1315,6 +1324,25 @@ describe "Gori::Probe::Passive::SecretInUrl (JWT tightening)" do
       probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: "/cb?tok=#{PROBE_JWT}")).should contain("secret_in_url")
       # Long first two segments but a 1-char signature: the old `[...]+` tail false-matched this.
       probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: "/cb?data=eyJhbGciOiJIUzI1.eyJzdWIiOiIx.z")).should_not contain("secret_in_url")
+    end
+  end
+end
+
+describe "Gori::Probe::Passive::BodyLeaks (error signatures on a hostile body)" do
+  it "reads a 64 KiB body built to make a signature backtrack in linear time" do
+    bodies = {
+      "System. segments"                => "System." * 9362 + "XException",
+      "Microsoft. segments"             => "Microsoft.A." * 5400 + "X",
+      ".NET frames with no source"      => "at a() in " * 6500,
+      ".NET frames never closed"        => "at a(" * 13000,
+      "Express frames with no position" => "<br> &nbsp; &nbsp;at x " * 2800,
+      "Laravel members never completed" => %("exception":"A","file":") * 2700,
+    }
+    bodies.each do |name, body|
+      elapsed = Time.measure do
+        Gori::Probe::Passive::BodyLeaks.error_signatures.each { |(pattern, _, _)| pattern.matches?(body) }
+      end
+      elapsed.total_milliseconds.should be < 100.0, "#{name}: #{elapsed.total_milliseconds} ms"
     end
   end
 end

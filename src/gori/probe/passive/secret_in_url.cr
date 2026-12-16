@@ -74,7 +74,17 @@ module Gori
         end
 
         private def normalize(name : String) : String
-          decode(name).downcase.delete("-_")
+          SecretInUrl.normalize(name)
+        end
+
+        def self.normalize(name : String) : String
+          (URI.decode_www_form(name) rescue name).scrub.downcase.delete("-_")
+        end
+
+        # A parameter name that marks its value as a credential or session id (High or Medium tier).
+        def self.credential_name?(name : String) : Bool
+          n = normalize(name)
+          HIGH_PARAMS.includes?(n) || MED_PARAMS.includes?(n)
         end
 
         private def display_name(name : String) : String

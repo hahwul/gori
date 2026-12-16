@@ -52,6 +52,41 @@ describe "Gori::Probe::Active::InsertionPoints" do
       end
     end
 
+    it "gives JSON slots to every JSON media type, a large body and a doubled Content-Type" do
+      with_store do |store|
+        all = [Loc::Query, Loc::Form, Loc::Json]
+        ["text/json", "application/x-json", "application/vnd.api+json; charset=utf-8"].each do |type|
+          flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/p", method: "POST",
+            req_headers: "Content-Type: #{type}\r\n", req_body: %({"q":"x"}))
+          IP.enumerate(flow, Gori::Probe::Active::Options::DEFAULT, all).not_nil!.slots.map(&.name).should eq(["q"])
+        end
+        big = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/p", method: "POST",
+          req_headers: "Content-Type: application/json\r\n",
+          req_body: %({"q":"#{"x" * (Gori::Probe::Active::BODY_CAP + 1)}"}))
+        IP.enumerate(big, Gori::Probe::Active::Options::DEFAULT, all).not_nil!.slots.map(&.name).should eq(["q"])
+        doubled = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/p", method: "POST",
+          req_headers: "Content-Type: text/plain\r\nContent-Type: application/json\r\n", req_body: %({"q":"x"}))
+        IP.enumerate(doubled, Gori::Probe::Active::Options::DEFAULT, all).not_nil!.slots.map(&.name).should eq(["q"])
+      end
+    end
+
+    it "gives no body slots to a chunked, encoded or truncated body" do
+      with_store do |store|
+        all = [Loc::Query, Loc::Form, Loc::Json]
+        json = "Content-Type: application/json\r\n"
+        ["Transfer-Encoding: chunked\r\n", "Content-Encoding: gzip\r\n"].each do |extra|
+          flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/p?a=1", method: "POST",
+            req_headers: json + extra, req_body: %({"q":"x"}))
+          IP.enumerate(flow, Gori::Probe::Active::Options::DEFAULT, all).not_nil!.slots.map(&.name).should eq(["a"])
+        end
+        d = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/p?a=1", method: "POST",
+          req_headers: json, req_body: %({"q":"x"}))
+        cut = Gori::Store::FlowDetail.new(d.row, d.http_version, d.request_head, d.request_body,
+          d.response_head, d.response_body, request_body_truncated: true)
+        IP.enumerate(cut, Gori::Probe::Active::Options::DEFAULT, all).not_nil!.slots.map(&.name).should eq(["a"])
+      end
+    end
+
     it "enumerates headers + cookies only under aggressive, skipping forbidden + request-critical" do
       with_store do |store|
         d = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/", method: "POST",

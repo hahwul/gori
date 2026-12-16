@@ -15,6 +15,14 @@ module Gori
         # Static identity for the Rules sub-tab (list + per-rule enable/disable). One RuleInfo
         # per class; the analyzer skips a rule when its `info.id` is in the project disabled set.
         abstract def info : RuleInfo
+
+        # Target-chosen text bound for stored evidence: controls and bidi overrides dropped,
+        # every comma dropped because `Store.merge_evidence` splits on ", ", and capped. Non-ASCII
+        # letters are kept, since a disclosed name can legitimately carry them.
+        protected def evidence_text(s : String, max : Int32 = 64) : String
+          cleaned = s.scrub.gsub(/[\p{Cc}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/, "").gsub(/,\s*/, " ").strip
+          cleaned.size > max ? cleaned[0, max] : cleaned
+        end
       end
     end
   end

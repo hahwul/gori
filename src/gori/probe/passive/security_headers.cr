@@ -49,7 +49,7 @@ module Gori
             # Parse max-age ONCE and branch on the Int64? — the disabled/short/evidence path used
             # to call hsts_max_age up to three times for the same value, and each call scrubs,
             # downcases, and runs a PCRE match. Every HTTPS response with HSTS reaches this.
-            age = hsts.try { |v| hsts_max_age(v) }
+            age = hsts.try { |v| SecurityHeaders.hsts_max_age(v) }
             if hsts.nil? || age.nil? || age == 0
               acc << hdr(ctx, "missing_hsts", "Missing or disabled HSTS header", Store::Severity::Medium)
             elsif age < SHORT_HSTS_MAX_AGE
@@ -79,7 +79,7 @@ module Gori
         # sanitizes the wire bytes (P7), and accumulates with an explicit Int64 overflow guard.
         # The normal valid-header path is ~6x faster than the old PCRE and 144 B lighter
         # (bench/probe_security_headers_bench).
-        private def hsts_max_age(value : String) : Int64?
+        def self.hsts_max_age(value : String) : Int64?
           bytes = value.to_slice
           found = false
           parsed = nil.as(Int64?)
@@ -104,14 +104,14 @@ module Gori
           found ? parsed : nil
         end
 
-        private def max_age_name?(bytes : Bytes, start : Int32, finish : Int32) : Bool
+        private def self.max_age_name?(bytes : Bytes, start : Int32, finish : Int32) : Bool
           finish - start == HSTS_MAX_AGE.size &&
             AsciiBytes.starts_with_ci?(bytes[start, HSTS_MAX_AGE.size], HSTS_MAX_AGE)
         end
 
         # Value bounds after OWS and one optional matching quote pair. A one-sided quote makes the
         # directive invalid; quotes are syntax and are excluded from the returned half-open span.
-        private def hsts_value_bounds(bytes : Bytes, start : Int32, finish : Int32) : {Int32, Int32}?
+        private def self.hsts_value_bounds(bytes : Bytes, start : Int32, finish : Int32) : {Int32, Int32}?
           left = skip_ows(bytes, start, finish)
           right = trim_ows_end(bytes, left, finish)
           return nil if left == right
@@ -122,7 +122,7 @@ module Gori
           {left + 1, right - 1}
         end
 
-        private def decimal_i64(bytes : Bytes, start : Int32, finish : Int32) : Int64?
+        private def self.decimal_i64(bytes : Bytes, start : Int32, finish : Int32) : Int64?
           return nil if start == finish
           value = 0_i64
           i = start
@@ -137,8 +137,8 @@ module Gori
           value
         end
 
-        private def byte_index(bytes : Bytes, start : Int32, needle : UInt8,
-                               finish : Int32 = bytes.size) : Int32
+        private def self.byte_index(bytes : Bytes, start : Int32, needle : UInt8,
+                                    finish : Int32 = bytes.size) : Int32
           i = start
           while i < finish && bytes.unsafe_fetch(i) != needle
             i += 1
@@ -146,7 +146,7 @@ module Gori
           i
         end
 
-        private def skip_ows(bytes : Bytes, start : Int32, finish : Int32) : Int32
+        private def self.skip_ows(bytes : Bytes, start : Int32, finish : Int32) : Int32
           i = start
           while i < finish && ows?(bytes.unsafe_fetch(i))
             i += 1
@@ -154,7 +154,7 @@ module Gori
           i
         end
 
-        private def trim_ows_end(bytes : Bytes, start : Int32, finish : Int32) : Int32
+        private def self.trim_ows_end(bytes : Bytes, start : Int32, finish : Int32) : Int32
           i = finish
           while i > start && ows?(bytes.unsafe_fetch(i - 1))
             i -= 1
@@ -162,7 +162,7 @@ module Gori
           i
         end
 
-        private def ows?(byte : UInt8) : Bool
+        private def self.ows?(byte : UInt8) : Bool
           byte == 0x20_u8 || byte == 0x09_u8
         end
 
