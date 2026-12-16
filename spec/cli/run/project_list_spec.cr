@@ -426,3 +426,40 @@ describe "project list --meta" do
     result["projects"].as_a.should be_empty
   end
 end
+
+describe "gori run project metadata" do
+  it "keeps legacy bytes on disk while returning valid JSON with and without --meta" do
+    with_gori_home do |registry|
+      invalid = String.new(Bytes[0x61, 0xff])
+      project = registry.create("demo")
+      with_project_store(project) { |store| store.set_setting(Gori::Project::DESCRIPTION_KEY, invalid).should be_true }
+      File.write(File.join(project.dir, Gori::ProjectRegistry::NAME_FILE), invalid)
+      [false, true].each do |meta|
+        args = %w[project list --all --json]
+        args << "--meta" if meta
+        output = stdout_captured { Gori::CLI::Run.dispatch(args) }
+        output.valid_encoding?.should be_true
+        result = JSON.parse(output)
+        row = (meta ? result["projects"] : result)[0]
+        row["description"].as_s.should eq("a\u{fffd}")
+        row["name"].as_s.should eq("a\u{fffd}")
+      end
+      with_project_store(project) { |store| store.setting(Gori::Project::DESCRIPTION_KEY).should eq(invalid) }
+    end
+  end
+
+  it "still resolves the default project when the notice stream is closed" do
+    with_gori_home do |registry|
+      registry.create("demo")
+      previous = Gori::CLI::Run.default_project_io
+      Gori::CLI::Run.default_project_io = IO::Memory.new.tap(&.close)
+      Gori::CLI::Run.reset_default_project_notice_for_spec
+      begin
+        Gori::CLI::Run.resolve_read_project_for_spec(nil, nil).name.should eq("demo")
+      ensure
+        Gori::CLI::Run.default_project_io = previous
+        Gori::CLI::Run.reset_default_project_notice_for_spec
+      end
+    end
+  end
+end

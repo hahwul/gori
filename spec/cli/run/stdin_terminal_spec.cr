@@ -181,7 +181,7 @@ describe "gori run — stdin doors refuse a terminal" do
     # and lets the read — and the echo — happen anyway.
     it "aborts with the verdict before the shared reader reads" do
       body = method_body(cli_source("run.cr"), "read_stdin_text")
-      body.should match(/if err = stdin_terminal_error\([^\n]*\n\s*abort err\n\s*end/)
+      body.should match(/if err = stdin_terminal_error\([^\n]*\n\s*usage_abort err\n\s*end/)
       body.index!("stdin_terminal_error(").should be < body.index!("gets_to_end")
     end
 

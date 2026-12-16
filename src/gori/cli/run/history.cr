@@ -416,7 +416,7 @@ module Gori
           if err = history_count_clash(column_specs, no_columns, format, !redaction.mode.nil?, include_sensitive)
             usage_abort(err)
           end
-          STDERR.puts "gori run history: --limit does not apply to --count" if limit_given
+          listing_notice "gori run history: --limit does not apply to --count" if limit_given
         end
         ad_hoc = DisplayColumns.parse_specs(column_specs)
         usage_abort("gori run history: #{ad_hoc}") if ad_hoc.is_a?(String)
@@ -431,7 +431,7 @@ module Gori
         # is untouched on purpose (an interchange document has to carry the message in full to
         # be replayable), but that is a paragraph for the docs, not a claim to make here.
         if include_sensitive && !format.in?(:json, :jsonl)
-          STDERR.puts "gori run history: --include-sensitive only changes a --format json/jsonl listing"
+          listing_notice "gori run history: --include-sensitive only changes a --format json/jsonl listing"
         end
         # Refused rather than ignored. A profile redacts BODIES, and `--format har` is the only
         # listing format that carries one — so `--redact` on the text/json listing would hand
@@ -503,7 +503,7 @@ module Gori
             if scope.configured?
               scope_filter = scope.filter(force: true)
             else
-              STDERR.puts "gori run history: --in-scope, but no scope rules are configured — nothing is in scope"
+              listing_notice "gori run history: --in-scope, but no scope rules are configured — nothing is in scope"
               scope_unconfigured = true
             end
           end
@@ -519,7 +519,7 @@ module Gori
             # Two states where a `scope:` query runs CLEAN and lists nothing; an empty listing
             # cannot say which. Worded once, in `Run`, so the next surface to want them cannot
             # word them differently.
-            Run.scope_query_notes(q, lens, in_scope).each { |n| STDERR.puts "gori run history: #{n}" }
+            Run.scope_query_notes(q, lens, in_scope).each { |n| listing_notice "gori run history: #{n}" }
             # A query that fails to compile to ANY clause (e.g. `status:>=foo`)
             # yields the match-all EMPTY filter — silently dumping every flow,
             # the opposite of what the user asked. Refuse it instead.
@@ -619,7 +619,7 @@ module Gori
             # configured set: naming a flag the operator never passed would print this on every
             # `--format har` run in any project that has a column, which is stderr noise in a
             # script rather than a warning about anything they did.
-            STDERR.puts "gori run history: --column is not carried by --format har (the values are in each entry's headers/content)" unless column_specs.empty?
+            listing_notice "gori run history: --column is not carried by --format har (the values are in each entry's headers/content)" unless column_specs.empty?
             # `emit_har` writes the page oldest first by reversing a newest-first one; a
             # `--since` page already is oldest first.
             emit_har(store, since_id ? rows.reverse : rows, query, view_label, limit, truncated, redaction, hide_static, cursor_flag)
@@ -627,13 +627,13 @@ module Gori
             # Said on STDERR in the streaming formats too, for the reason the empty note below
             # gives: STDOUT is a pipe, and the consumer reading it cannot see the flags the
             # command was invoked with.
-            (note = history_truncation_note(truncated, limit, rank, cursor_flag)) && STDERR.puts("gori run history: #{note}")
+            (note = history_truncation_note(truncated, limit, rank, cursor_flag)) && listing_notice("gori run history: #{note}")
             # The same sentence the text and HAR branches print, on the same channel. JSON-Lines
             # answered an empty listing with ZERO bytes and a silent STDERR — so "I saw no
             # traffic" and "a standing --view/--in-scope lens excluded all of it" read identically
             # to the one consumer that cannot see the flags it was invoked with. STDOUT stays a
             # pure stream either way (this is STDERR), so a pipe is unaffected.
-            STDERR.puts empty_listing_note(query, view_label, in_scope, hide_static, cursor_note) if rows.empty?
+            listing_notice empty_listing_note(query, view_label, in_scope, hide_static, cursor_note) if rows.empty?
             # One extra read per row for the head the projection does not carry — that is what
             # buys `headers` on the row (`Output.flow_row_fields`). Heads are small and
             # this streams row by row, so a large `-n` costs queries, not memory.
@@ -665,9 +665,9 @@ module Gori
               end
             end
           elsif rows.empty?
-            STDERR.puts empty_listing_note(query, view_label, in_scope, hide_static, cursor_note)
+            listing_notice empty_listing_note(query, view_label, in_scope, hide_static, cursor_note)
           else
-            (note = history_truncation_note(truncated, limit, rank, cursor_flag)) && STDERR.puts("gori run history: #{note}")
+            (note = history_truncation_note(truncated, limit, rank, cursor_flag)) && listing_notice("gori run history: #{note}")
             # `include_sensitive: true` on purpose — the text listing is out of #1002's scope
             # (it is the interactive read, not the feed a script or an agent captures) and the
             # note above promises the flag changes `--format json` alone. Stated at the call
@@ -760,7 +760,7 @@ module Gori
           end
         puts format.in?(:json, :jsonl) ? {count: n}.to_json : n
         if n.zero? && (hint = query.try { |q| QL.missing_colon_hint(q) })
-          STDERR.puts "gori run history: #{hint}"
+          listing_notice "gori run history: #{hint}"
         end
       end
 
@@ -952,9 +952,9 @@ module Gori
         report = Export::Har.log(STDOUT, details, ws: har_ws_lookup(store, matcher, clean_ws))
         STDOUT.puts
         redact_notes(reports, choice, "history")
-        report.notes.each { |n| STDERR.puts "gori run history: #{n}" }
+        report.notes.each { |n| listing_notice "gori run history: #{n}" }
         if report.written == 0
-          STDERR.puts "gori run history: #{empty_har_note(query, view, hide_static)}"
+          listing_notice "gori run history: #{empty_har_note(query, view, hide_static)}"
           # ...and, if the page was CUT, that the export never saw the rest. An empty HAR is
           # normally "this project has nothing exportable", and for a project of imported URLs
           # or in-flight flows the newest `-n` can all lack a response while older ones carry
@@ -962,7 +962,7 @@ module Gori
           # operator away from 150 flows that `-n 200` would have exported. The cut is a fact
           # here (`limit_probe`), so say it rather than let the empty note stand for it.
           if note = history_truncation_note(truncated, limit, nil, cursor)
-            STDERR.puts "gori run history: #{note}"
+            listing_notice "gori run history: #{note}"
           end
         elsif truncated
           # A file handed to someone else must not quietly be the newest 50 of 5000.
@@ -974,7 +974,7 @@ module Gori
           # row (`limit_probe`), which answers it outright.
           #
           # A cursor page continues from its own last entry (`_goriFlowId`), not from a bigger -n.
-          STDERR.puts "gori run history: #{cursor ? history_truncation_note(truncated, limit, nil, cursor) : "stopped at the --limit of #{Gori.plural(limit, "flow")}; raise -n to export more"}"
+          listing_notice "gori run history: #{cursor ? history_truncation_note(truncated, limit, nil, cursor) : "stopped at the --limit of #{Gori.plural(limit, "flow")}; raise -n to export more"}"
         end
       end
 
