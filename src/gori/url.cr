@@ -222,7 +222,7 @@ module Gori
     # authority follows however many slashes come after the scheme.
     SPECIAL_SCHEMES = {"http", "https", "ws", "wss", "ftp"}
 
-    # Where a browser goes for a redirect `Location` read against a page of `base_scheme`, as
+    # Where a browser goes for a redirect `Location` read against a page of (lowercase) `base_scheme`, as
     # {scheme, host}: the host lowercased, percent-decoded, without brackets or a trailing dot.
     # nil when the redirect stays on the page's host (a path) or names a non-special scheme.
     # The URL standard's reading, not RFC 3986's:
@@ -234,8 +234,9 @@ module Gori
     #     `http:/host` and `http:\\\host` all name `host`;
     #   * the authority ends at `/`, `\`, `?` or `#`, and its host follows the last `@`.
     def self.redirect_target(location : String, base_scheme : String) : {String, String}?
-      s = location.scrub.strip { |c| c.ord <= 0x20 }.delete("\t\n\r")
-      scheme = base_scheme.downcase
+      s = location.scrub.strip { |c| c.ord <= 0x20 }
+      s = s.delete("\t\n\r") if s.to_slice.any? { |b| b == 9 || b == 10 || b == 13 } # no copy in the common case
+      scheme = base_scheme
       rest = s
       if (colon = s.index(':')) && scheme_name?(s[0, colon])
         named = s[0, colon].downcase
