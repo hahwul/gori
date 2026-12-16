@@ -89,8 +89,11 @@ describe "FuzzerView sorted-view throttle" do
     view.append_result(fuzz_result(2, 300, 20))
     view.selected_result.try(&.status).should eq(200)
     view.cycle_sort.should eq("sort: length↓") # a different shape, so the cache key misses immediately
-    # Largest first, at the top.
-    view.results_selected_index.should eq(0)
+    # The cursor stays on the 200. Length is largest first, so that short row
+    # leaves the top — the proof the view rebuilt on this frame, not later.
+    view.selected_result.try(&.status).should eq(200)
+    view.results_selected_index.should eq(2)
+    view.select_result_row(0)
     view.selected_result.try(&.status).should eq(500)
   end
 end
