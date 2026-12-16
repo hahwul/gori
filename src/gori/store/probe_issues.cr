@@ -136,6 +136,7 @@ module Gori
       "missing_sri", "jwt_sensitive_claims", "secret_in_url", "exposed_config",
       "serialized_object", "internal_host_leak",
       "vulnerable_js_library", "ntlm_info_leak", "https_downgrade_redirect", "sql_in_param",
+      "ops_endpoint_exposed",
       "cookie_no_secure", "cookie_no_httponly", "cookie_no_samesite",
       "cookie_samesite_none_insecure", "cookie_prefix_violation", "cookie_broad_domain",
     }

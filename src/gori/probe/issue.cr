@@ -226,6 +226,7 @@ module Gori
       "ntlm_info_leak"                 => "Any client that starts an NTLM handshake receives the server's NetBIOS and DNS computer, domain and forest names. Disable NTLM on internet-facing endpoints (prefer Kerberos, or modern authentication in front of Exchange/ADFS/IIS), or restrict the endpoint to internal networks.",
       "https_downgrade_redirect"       => "Redirect to https:// URLs only. A redirect from HTTPS to HTTP sends the next request, any cookie without Secure, and the landing page in cleartext. Fix the redirect target (often an absolute URL built from a hard-coded scheme or a proxy that hides the original scheme) and send Strict-Transport-Security.",
       "sql_in_param"                   => "Do not accept SQL from the client. Replace the parameter with named operations or a constrained filter the server translates into parameterized queries, and run anything that must stay under a database role limited to the data it needs. Until then, treat the endpoint as SQL injection by design.",
+      "ops_endpoint_exposed"           => "An operations or diagnostics endpoint answers clients (the evidence names which). Bind it to an internal interface or port, or require authentication at the edge: Prometheus /metrics, Go's /debug/pprof and /debug/vars, nginx stub_status, PHP-FPM status, Apache server-status and Spring Boot Actuator are meant for monitoring systems, not the internet. A heap dump hands over process memory, so treat every secret the process held as compromised and rotate it. For Spring Boot, expose only health over the web (`management.endpoints.web.exposure.include=health`); for Go, serve pprof and expvar from a separate internal listener instead of the default mux.",
     } of String => String
 
     TECH_REMEDIATION = "Detected technology — informational; recorded as a project fact."
@@ -377,6 +378,7 @@ module Gori
       "ntlm_info_leak"            => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
       "https_downgrade_redirect"  => {319, "Cleartext Transmission of Sensitive Information"},
       "sql_in_param"              => {89, "Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"},
+      "ops_endpoint_exposed"      => {497, "Exposure of Sensitive System Information to an Unauthorized Control Sphere"},
       # --- active confirmations: forged tokens, query operators, lookups ----------------
       "jwt_signature_not_verified" => {347, "Improper Verification of Cryptographic Signature"},
       "nosql_operator_injection"   => {943, "Improper Neutralization of Special Elements in Data Query Logic"},
