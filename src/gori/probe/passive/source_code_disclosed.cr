@@ -63,7 +63,7 @@ module Gori
                         "noframes", "noscript"}
 
         # The prefilter: a page without a raw tag anywhere never reaches the walk.
-        INLINE_PHP = Utf8.tolerant(/<\?php\s/i)
+        class_getter inline_php_tag : Regex { Utf8.tolerant(/<\?php\s/i) }
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (resp = ctx.response) && (200..299).includes?(resp.status)
@@ -78,7 +78,7 @@ module Gori
 
           if opens_tag && (lang = SourceCodeDisclosed.leading_language(b, i))
             acc << det(ctx, "#{lang} source at body start", Store::Severity::Medium)
-          elsif ctx.html? && INLINE_PHP.matches?(text) && SourceCodeDisclosed.inline_php?(b)
+          elsif ctx.html? && SourceCodeDisclosed.inline_php_tag.matches?(text) && SourceCodeDisclosed.inline_php?(b)
             acc << det(ctx, "PHP open tag in HTML", Store::Severity::Low)
           end
         end

@@ -99,8 +99,8 @@ module Gori
           case b[i]
           when '#'.ord then PROMETHEUS if prometheus_type?(ct_low) && prometheus?(b, i)
           when '{'.ord then json_kind(text, b, i) if ct_low.try(&.includes?("json"))
-          when 'A'.ord then NGINX if plain?(ct_low) && NGINX_STATUS.matches?(text)
-          when 'p'.ord then PHP_FPM if plain?(ct_low) && FPM_TEXT.matches?(text)
+          when 'A'.ord then NGINX if plain?(ct_low) && OpsEndpoint.nginx_status.matches?(text)
+          when 'p'.ord then PHP_FPM if plain?(ct_low) && OpsEndpoint.fpm_text.matches?(text)
           when 'J'.ord then HEAP_DUMP if i == 0 && hprof?(b)
           when '<'.ord then html_kind(text, b, i) if ct_low.try(&.starts_with?("text/html"))
           end
@@ -116,9 +116,9 @@ module Gori
         end
 
         # Anchored at the first byte and bounded, so a body that is not one fails at once.
-        NGINX_STATUS = Utf8.tolerant(/\AActive connections: \d{1,20} ?\nserver accepts handled requests\n ?\d{1,20} \d{1,20} \d{1,20} ?\nReading: \d{1,20} Writing: \d{1,20} Waiting: \d{1,20} ?\n?\z/)
-        FPM_TEXT     = Utf8.tolerant(/\Apool:[ \t]+\S[^\n]{0,255}\nprocess manager:[ \t]+(?:static|dynamic|ondemand)\nstart time:[ \t]+\S[^\n]{0,63}\nstart since:[ \t]+\d{1,20}\naccepted conn:[ \t]+\d{1,20}\n/)
-        FPM_JSON     = Utf8.tolerant(/\A\{"pool":"[^"\\]{1,256}","process manager":"(?:static|dynamic|ondemand)","start time":\d{1,20},"start since":\d{1,20},"accepted conn":\d{1,20},/)
+        class_getter nginx_status : Regex { Utf8.tolerant(/\AActive connections: \d{1,20} ?\nserver accepts handled requests\n ?\d{1,20} \d{1,20} \d{1,20} ?\nReading: \d{1,20} Writing: \d{1,20} Waiting: \d{1,20} ?\n?\z/) }
+        class_getter fpm_text : Regex { Utf8.tolerant(/\Apool:[ \t]+\S[^\n]{0,255}\nprocess manager:[ \t]+(?:static|dynamic|ondemand)\nstart time:[ \t]+\S[^\n]{0,63}\nstart since:[ \t]+\d{1,20}\naccepted conn:[ \t]+\d{1,20}\n/) }
+        class_getter fpm_json : Regex { Utf8.tolerant(/\A\{"pool":"[^"\\]{1,256}","process manager":"(?:static|dynamic|ondemand)","start time":\d{1,20},"start since":\d{1,20},"accepted conn":\d{1,20},/) }
 
         PPROF_HEAD  = "<html>\n<head>\n<title>/debug/pprof/</title>".to_slice
         PPROF_DUMP  = %(<a href="goroutine?debug=2">full goroutine stack dump</a>)
@@ -230,7 +230,7 @@ module Gori
         end
 
         private def self.json_kind(text : String, b : Bytes, i : Int32) : Kind?
-          return PHP_FPM if i == 0 && FPM_JSON.matches?(text)
+          return PHP_FPM if i == 0 && OpsEndpoint.fpm_json.matches?(text)
           return (expvar?(b) ? EXPVAR : nil) if i == 0 && starts_at?(b, 0, "{\n\"".to_slice)
           ACTUATOR if actuator?(text, b, i)
         end
