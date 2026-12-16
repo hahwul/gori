@@ -56,6 +56,46 @@ private HAL = %({"_links":{"self":{"href":"https://acme.test/api/orders/1"},"ite
 private HAL_LOOKALIKE = %({"_links":{"self":{"href":"https://acme.test/api"},"metrics":{"href":"https://acme.test/reports/metrics"},) +
                         %("env":{"href":"https://acme.test/reports/env"}}})
 
+private APACHE_AUTO_24 = "acme.test\nServerVersion: Apache/2.4.58 (Ubuntu)\nServerMPM: event\n" \
+                         "Server Built: 2024-04-18T15:13:41\nCurrentTime: Wednesday, 16-Dec-2026 10:00:00 UTC\n" \
+                         "ServerUptimeSeconds: 3600\nLoad1: 0.00\nTotal Accesses: 120\nTotal kBytes: 340\n" \
+                         "CPULoad: .00138889\nUptime: 3600\nReqPerSec: .0333333\nBusyWorkers: 1\n" \
+                         "IdleWorkers: 49\nProcesses: 2\nStopping: 0\nConnsTotal: 1\n" \
+                         "Scoreboard: _____W______________________________________________....................\n"
+private APACHE_AUTO_22 = "Total Accesses: 120\nTotal kBytes: 340\nCPULoad: .00138889\nUptime: 3600\n" \
+                         "ReqPerSec: .0333333\nBytesPerSec: 96.7111\nBytesPerReq: 2901.33\nBusyWorkers: 1\n" \
+                         "IdleWorkers: 9\nScoreboard: _W________......\n"
+private TENGINE = "Active connections: 1 \nserver accepts handled requests request_time\n" \
+                  " 1140 1140 1140 75806 \nReading: 0 Writing: 1 Waiting: 0 \n"
+
+private def link(base : String, id : String) : String
+  %("#{id}":{"href":"#{base}/#{id}","templated":false})
+end
+
+private def actuator_index(ids : Array(String), base = "http://acme.test/actuator") : String
+  %({"_links":{"self":{"href":"#{base}","templated":false},#{ids.map { |id| link(base, id) }.join(",")}}})
+end
+
+private LONG_TASK_TIMER = begin
+  labels = %({exception="none",method="GET",outcome="SUCCESS",status="200",uri="UNKNOWN",})
+  "# HELP http_server_requests_active_seconds  \n# TYPE http_server_requests_active_seconds summary\n" \
+  "http_server_requests_active_seconds_active_count#{labels} 1.0\n" \
+  "http_server_requests_active_seconds_duration_sum#{labels} 0.006\n" \
+  "# HELP jvm_threads_live_threads The current number of live threads\n" \
+  "# TYPE jvm_threads_live_threads gauge\njvm_threads_live_threads 24.0\n"
+end
+
+private BOOT1_HAL = %({"_links":{"self":{"href":"http://acme.test/actuator"},"env":{"href":"http://acme.test/env"},) +
+                    %("heapdump":{"href":"http://acme.test/heapdump"},"trace":{"href":"http://acme.test/trace"},) +
+                    %("dump":{"href":"http://acme.test/dump"},"autoconfig":{"href":"http://acme.test/autoconfig"}}})
+private BOOT1_LINKS = %({"links":[{"rel":"self","href":"http://acme.test/actuator"},{"rel":"env","href":"http://acme.test/env"},) +
+                      %({"rel":"heapdump","href":"http://acme.test/heapdump"},{"rel":"trace","href":"http://acme.test/trace"},) +
+                      %({"rel":"dump","href":"http://acme.test/dump"}]})
+private HAL_SESSIONS = %({"_links":{"self":{"href":"https://acme.test/api"},"sessions":{"href":"https://acme.test/api/sessions"},) +
+                       %("speakers":{"href":"https://acme.test/api/speakers"},"info":{"href":"https://acme.test/api/info"}}})
+private HAL_SERVICE = %({"_links":{"self":{"href":"https://acme.test/v1"},"health":{"href":"https://acme.test/v1/health"},) +
+                      %("metrics":{"href":"https://acme.test/v1/metrics"},"orders":{"href":"https://acme.test/v1/orders"}}})
+
 private def hprof(id_size = 8_u8, lead = "")
   String.new(lead.to_slice + "JAVA PROFILE 1.0.2".to_slice + Bytes[0, 0, 0, 0, id_size, 0, 0, 1, 0x8c, 0xff, 0xfe, 0x01, 0x02, 0xc3, 0x28])
 end
@@ -79,6 +119,12 @@ private ROWS = [
   {"Spring Boot Actuator index listing env and heapdump", ACTUATOR_CT, ACTUATOR, 200, "", "Spring Boot Actuator index"},
   {"Actuator index under plain json, a custom base path", "application/json", ACTUATOR.gsub("/actuator", "/manage"), 200, "", "Spring Boot Actuator index"},
   {"JVM heap dump", "application/octet-stream", hprof, 200, "", "JVM heap dump"},
+  {"Apache server-status?auto from httpd 2.4", "text/plain; charset=ISO-8859-1", APACHE_AUTO_24, 200, "", "Apache server-status"},
+  {"Apache server-status?auto from httpd 2.2", "text/plain; charset=ISO-8859-1", APACHE_AUTO_22, 200, "", "Apache server-status"},
+  {"Tengine's stub_status with its request_time column", "text/plain", TENGINE, 200, "", "nginx stub_status"},
+  {"an actuator index exposing Spring Cloud's gateway and refresh", ACTUATOR_CT, actuator_index(["health", "gateway", "refresh"]), 200, "", "Spring Boot Actuator index"},
+  {"a Spring Boot 2 actuator index", "application/vnd.spring-boot.actuator.v2+json;charset=UTF-8", actuator_index(["health", "info", "env", "beans"]), 200, "", "Spring Boot Actuator index"},
+  {"a Prometheus page whose first family is a Micrometer LongTaskTimer", PROM_CT, LONG_TASK_TIMER, 200, "", "Prometheus metrics"},
   {"JVM heap dump with 4-byte identifiers", nil, hprof(4_u8), 200, "", "JVM heap dump"},
   {"JVM heap dump served as an attachment", "application/octet-stream", hprof, 200, "Content-Disposition: attachment; filename=\"heapdump\"\r\n", "JVM heap dump"},
 
@@ -104,6 +150,14 @@ private ROWS = [
   {"an actuator-shaped _links next to other members", ACTUATOR_CT, ACTUATOR.rchop("}") + %(,"total":3}), 200, "", nil},
   {"the default actuator index: health and info only", ACTUATOR_CT, ACTUATOR_DEFAULT, 200, "", nil},
   {"known miss: an actuator index listing one endpoint", ACTUATOR_CT, %({"_links":{"self":{"href":"https://acme.test/actuator"},"env":{"href":"https://acme.test/actuator/env"}}}), 200, "", nil},
+  {"known miss: a Spring Boot 1.x discovery page", "application/hal+json;charset=UTF-8", BOOT1_HAL, 200, "", nil},
+  {"known miss: a Spring Boot 1.x discovery page in its links form", "application/vnd.spring-boot.actuator.v1+json;charset=UTF-8", BOOT1_LINKS, 200, "", nil},
+  {"a HAL API root whose resources are named like actuator ids", "application/hal+json", HAL_SESSIONS, 200, "", nil},
+  {"a HAL service root linking health and metrics under self", "application/hal+json", HAL_SERVICE, 200, "", nil},
+  {"an index whose links sit outside self", ACTUATOR_CT, actuator_index(["health", "env"]).gsub("/actuator/", "/"), 200, "", nil},
+  {"known miss: an index listing one endpoint beside self", ACTUATOR_CT, actuator_index(["env"]), 200, "", nil},
+  {"an actuator-shaped index whose self link omits templated", ACTUATOR_CT, actuator_index(["health", "env"]).sub(%("templated":false},), "},"), 200, "", nil},
+  {"an actuator-shaped index whose self link is templated", ACTUATOR_CT, actuator_index(["health", "env"]).sub(%("templated":false},), %("templated":true},)), 200, "", nil},
   {"an actuator index cut short", ACTUATOR_CT, ACTUATOR[0, ACTUATOR.size - 20], 200, "", nil},
   {"expvar without memstats", "application/json", "{\n\"cmdline\": [\"/srv/api\"],\n\"requests\": 4\n}\n", 200, "", nil},
   {"expvar whose cmdline is a string", "application/json", "{\n\"cmdline\": \"/srv/api\",\n\"memstats\": {}\n}\n", 200, "", nil},
@@ -113,6 +167,14 @@ private ROWS = [
   {"stub_status with trailing text", "text/plain", NGINX + "see https://nginx.org/\n", 200, "", nil},
   {"stub_status missing a line", "text/plain", NGINX.sub("server accepts handled requests\n", ""), 200, "", nil},
   {"stub_status as HTML", "text/html", NGINX, 200, "", nil},
+  {"stub_status with a fourth column under the plain heading", "text/plain", TENGINE.sub(" request_time", ""), 200, "", nil},
+  {"stub_status with the request_time heading and three columns", "text/plain", NGINX.sub("requests\n", "requests request_time\n"), 200, "", nil},
+  {"server-status?auto without a scoreboard", "text/plain", APACHE_AUTO_22.sub(/Scoreboard: .*\n/, ""), 200, "", nil},
+  {"server-status?auto without its worker pair", "text/plain", APACHE_AUTO_22.sub("IdleWorkers: 9\n", ""), 200, "", nil},
+  {"server-status?auto under text/html", "text/html", APACHE_AUTO_24, 200, "", nil},
+  {"worker and scoreboard lines without the ?auto opening", "text/plain", "Example output:\nmore text\nBusyWorkers: 1\nIdleWorkers: 9\nScoreboard: _W\n", 200, "", nil},
+  {"a text file that only opens like server-status?auto", "text/plain", "Total Accesses: see the manual\n", 200, "", nil},
+  {"a line that is not a sample between families", PROM_CT, "# TYPE a counter\nrm -rf /tmp\n# TYPE b gauge\nb 1\n", 200, "", nil},
   {"a raw stub_status fixture under a sandbox CSP", "text/plain", NGINX, 200, "Content-Security-Policy: sandbox\r\n", nil},
   {"PHP-FPM with an unknown process manager", "text/plain", FPM.sub("dynamic", "auto"), 200, "", nil},
   {"PHP-FPM status cut after two lines", "text/plain", "pool: www\nprocess manager: static\n", 200, "", nil},
@@ -155,8 +217,20 @@ describe Ops do
     ])
   end
 
+  it "rates an actuator index that adds only metrics endpoints as the metrics page" do
+    with_store do |store|
+      {["health", "prometheus"]            => Gori::Store::Severity::Low,
+       ["health", "metrics", "prometheus"] => Gori::Store::Severity::Low,
+       ["health", "prometheus", "env"]     => Gori::Store::Severity::Medium,
+      }.each do |ids, severity|
+        dets = ops(store, ACTUATOR_CT, actuator_index(ids))
+        dets.map { |d| {d.evidence, d.severity} }.should eq([{"Spring Boot Actuator index", severity}])
+      end
+    end
+  end
+
   it "keeps every kind label safe to accumulate" do
-    {Ops::PROMETHEUS, Ops::PPROF, Ops::EXPVAR, Ops::NGINX, Ops::PHP_FPM, Ops::APACHE, Ops::ACTUATOR, Ops::HEAP_DUMP}.each do |k|
+    {Ops::PROMETHEUS, Ops::PPROF, Ops::EXPVAR, Ops::NGINX, Ops::PHP_FPM, Ops::APACHE, Ops::ACTUATOR, Ops::ACTUATOR_METRICS, Ops::HEAP_DUMP}.each do |k|
       k.label.should_not contain(",")
       Gori::Store.merge_evidence(k.label, k.label).should eq(k.label)
     end
@@ -177,6 +251,10 @@ describe Ops do
         {"text/plain", "pool: " + " " * n},
         {"text/html", "<html>\n<head>\n<title>/debug/pprof/</title>" + "<" * n},
         {"text/html", "<" * n},
+        {"text/plain", "Total Accesses: 1\n" + "BusyWorkers: 1\n" * (n // 15)},
+        {"text/plain", "x\nServerVersion: Apache/2\nBusyWorkers: 1\nIdleWorkers: 1\n" + "\nScoreboard: " * (n // 12)},
+        {"text/plain", "Total Accesses: 1\nBusyWorkers: 1\nIdleWorkers: 1\nScoreboard: " + "_" * n + "x"},
+        {PROM_CT, "# TYPE a gauge\n" + "b{x=\"1\"} 1\n" * (n // 11)},
       }
       bodies.each do |(ct, body)|
         detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: #{ct}\r\n\r\n", content_type: ct, body: body)

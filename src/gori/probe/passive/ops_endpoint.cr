@@ -13,20 +13,27 @@ module Gori
       # Fires on a 2xx response whose body opens with the kind's own shape, under the type that
       # software sends:
       #   * Prometheus: `text/plain` with a `version=` parameter, or `application/openmetrics-text`,
-      #     opening on `# HELP`/`# TYPE`, where the first sample after a `# TYPE name <type>` line
-      #     is that metric (or its `_bucket`/`_sum`/`_count`/… series) with a numeric value;
+      #     opening on `# HELP`/`# TYPE`, where, within 64 lines of sample-shaped lines and
+      #     comments, a sample after a `# TYPE name <type>` line is that metric (or its
+      #     `_bucket`/`_sum`/`_count`/… series) with a numeric value;
       #   * Go pprof index: the `<html><head><title>/debug/pprof/</title>` opening that
       #     `net/http/pprof` writes byte for byte, plus its "full goroutine stack dump" link;
       #   * Go expvar: a JSON object opened `{\n"` (the handler's own layout) whose top level holds
       #     a `cmdline` array and a `memstats` object;
-      #   * nginx `stub_status`: its exact four lines and nothing else;
+      #   * nginx `stub_status`: its exact four lines and nothing else, or Tengine's variant with
+      #     the extra `request_time` column;
       #   * PHP-FPM status: its first five plain-text lines, or its `?json` form, in the order
       #     php-fpm writes them;
       #   * Apache `server-status`: both its `<title>Apache Status</title>` and its
-      #     `<h1>Apache Server Status for` heading in the first KiB of an HTML page;
-      #   * Spring Boot Actuator index: a JSON object whose only member is `_links`, listing at
-      #     least two known endpoint ids at `self.href + "/" + id`, one of them beyond the
-      #     `health` and `info` a default install exposes;
+      #     `<h1>Apache Server Status for` heading in the first KiB of an HTML page, or the `?auto`
+      #     text form (httpd 2.4's server name then `ServerVersion: Apache/`, or 2.2's opening
+      #     `Total Accesses:`/`BusyWorkers:` line) with its `BusyWorkers`/`IdleWorkers` pair and a
+      #     `Scoreboard:` line;
+      #   * Spring Boot Actuator index: a JSON object whose only member is `_links`, whose `self`
+      #     link carries `"templated":false` (Spring Boot 2+ writes it on every link; Spring
+      #     HATEOAS omits it when false), listing at least two known endpoint ids, Spring Cloud's
+      #     included, at `self.href + "/" + id`, one of them beyond the `health` and `info` a
+      #     default install exposes;
       #   * JVM heap dump: the HPROF magic at byte 0 (`JAVA PROFILE 1.0.x`, NUL, an identifier
       #     size of 4 or 8).
       #
@@ -46,7 +53,9 @@ module Gori
       # page that opens on a sample instead of `# HELP`/`# TYPE`, expvar output larger than the
       # body cap, a gzip-wrapped heap dump without `Content-Encoding`, PHP-FPM's `?html`/`?xml`
       # forms, Go's goroutine text dumps, the pprof profiles themselves, and an actuator index
-      # exposing a single endpoint (a links-only HAL root looks the same). Apache `server-status`
+      # exposing a single endpoint (a links-only HAL root looks the same), and Spring Boot 1.x's
+      # discovery page (its links sit at the root, not under `self`, and it predates the
+      # `templated` member). Apache `server-status`
       # is also asked for by the active `exposed_files_active`, which reports it here.
       # Known FP: a code host that serves a raw nginx or PHP-FPM fixture as `text/plain` with no
       # download header or sandbox CSP.
@@ -61,8 +70,9 @@ module Gori
         # live credentials and session tokens included. pprof and expvar print the command line
         # (flags often carry secrets) and pprof serves full goroutine stacks and on-demand CPU
         # profiles that load the process. server-status lists client addresses and request lines.
-        # An actuator index past `health`/`info` maps endpoints that are reachable. Metrics and
-        # FPM status describe the deployment; stub_status is five counters.
+        # An actuator index past `health`/`info` maps endpoints that are reachable; one that adds
+        # only metrics endpoints rates as the metrics page it points at. Metrics and FPM status
+        # describe the deployment; stub_status is five counters.
         PROMETHEUS = Kind.new("Prometheus metrics", Store::Severity::Low)
         PPROF      = Kind.new("Go pprof index", Store::Severity::Medium)
         EXPVAR     = Kind.new("Go expvar", Store::Severity::Medium)
@@ -70,7 +80,9 @@ module Gori
         PHP_FPM    = Kind.new("PHP-FPM status", Store::Severity::Low)
         APACHE     = Kind.new("Apache server-status", Store::Severity::Medium)
         ACTUATOR   = Kind.new("Spring Boot Actuator index", Store::Severity::Medium)
-        HEAP_DUMP  = Kind.new("JVM heap dump", Store::Severity::High)
+        # An index whose endpoints beyond `health`/`info` are all in ACTUATOR_METRICS_IDS.
+        ACTUATOR_METRICS = Kind.new("Spring Boot Actuator index", Store::Severity::Low)
+        HEAP_DUMP        = Kind.new("JVM heap dump", Store::Severity::High)
 
         TITLE = "Operations or diagnostics endpoint exposed"
 
@@ -95,7 +107,8 @@ module Gori
         # Content-Type, downcased). Shared with the active `exposed_files_active` and `ops_endpoints_active`.
         def self.kind(text : String, ct_low : String?) : Kind?
           kind = format_of(text)
-          kind if kind && sent_as?(kind, ct_low)
+          return kind if kind && sent_as?(kind, ct_low)
+          APACHE if plain?(ct_low) && apache_auto?(text)
         end
 
         # The endpoint whose format the body has, by its first byte.
@@ -116,12 +129,12 @@ module Gori
         private def self.sent_as?(kind : Kind, ct_low : String?) : Bool
           json = ct_low.try(&.includes?("json")) || false
           case kind
-          when PROMETHEUS       then prometheus_type?(ct_low)
-          when EXPVAR, ACTUATOR then json
-          when PHP_FPM          then json || plain?(ct_low)
-          when NGINX            then plain?(ct_low)
-          when PPROF, APACHE    then ct_low.try(&.starts_with?("text/html")) || false
-          else                       true
+          when PROMETHEUS                         then prometheus_type?(ct_low)
+          when EXPVAR, ACTUATOR, ACTUATOR_METRICS then json
+          when PHP_FPM                            then json || plain?(ct_low)
+          when NGINX                              then plain?(ct_low)
+          when PPROF, APACHE                      then ct_low.try(&.starts_with?("text/html")) || false
+          else                                         true
           end
         end
 
@@ -135,9 +148,15 @@ module Gori
         end
 
         # Anchored at the first byte and bounded, so a body that is not one fails at once.
-        class_getter nginx_status : Regex { Utf8.tolerant(/\AActive connections: \d{1,20} ?\nserver accepts handled requests\n ?\d{1,20} \d{1,20} \d{1,20} ?\nReading: \d{1,20} Writing: \d{1,20} Waiting: \d{1,20} ?\n?\z/) }
+        class_getter nginx_status : Regex { Utf8.tolerant(/\AActive connections: \d{1,20} ?\nserver accepts handled requests(?:\n ?\d{1,20} \d{1,20} \d{1,20}| request_time\n ?\d{1,20} \d{1,20} \d{1,20} \d{1,20}) ?\nReading: \d{1,20} Writing: \d{1,20} Waiting: \d{1,20} ?\n?\z/) }
         class_getter fpm_text : Regex { Utf8.tolerant(/\Apool:[ \t]+\S[^\n]{0,255}\nprocess manager:[ \t]+(?:static|dynamic|ondemand)\nstart time:[ \t]+\S[^\n]{0,63}\nstart since:[ \t]+\d{1,20}\naccepted conn:[ \t]+\d{1,20}\n/) }
         class_getter fpm_json : Regex { Utf8.tolerant(/\A\{"pool":"[^"\\]{1,256}","process manager":"(?:static|dynamic|ondemand)","start time":\d{1,20},"start since":\d{1,20},"accepted conn":\d{1,20},/) }
+
+        # mod_status `?auto`: the worker pair and the scoreboard, each on its own line.
+        class_getter auto_workers : Regex { Utf8.tolerant(/(?:\A|\n)BusyWorkers: \d{1,10}\nIdleWorkers: \d{1,10}\n/) }
+        class_getter auto_scoreboard : Regex { Utf8.tolerant(/\nScoreboard: [_SRWKDCLGI.]{1,65535}(?:\n|\z)/) }
+        AUTO_OPENINGS = {"Total Accesses: ".to_slice, "BusyWorkers: ".to_slice}
+        AUTO_VERSION  = "ServerVersion: Apache/".to_slice
 
         PPROF_HEAD  = "<html>\n<head>\n<title>/debug/pprof/</title>".to_slice
         PPROF_DUMP  = %(<a href="goroutine?debug=2">full goroutine stack dump</a>)
@@ -148,12 +167,17 @@ module Gori
                             "unknown", "info", "stateset", "gaugehistogram"}
         SERIES_SUFFIXES = {"_bucket", "_sum", "_count", "_total", "_created", "_info", "_gcount", "_gsum"}
 
-        # Every endpoint id Spring Boot ships.
+        # Every endpoint id Spring Boot ships, and Spring Cloud's.
         ACTUATOR_IDS = Set{"auditevents", "beans", "caches", "conditions", "configprops", "env",
                            "flyway", "health", "heapdump", "httpexchanges", "httptrace", "info",
                            "integrationgraph", "jolokia", "liquibase", "logfile", "loggers",
                            "mappings", "metrics", "prometheus", "quartz", "sbom",
-                           "scheduledtasks", "sessions", "shutdown", "startup", "threaddump"}
+                           "scheduledtasks", "sessions", "shutdown", "startup", "threaddump",
+                           "gateway", "refresh", "restart", "pause", "resume", "features",
+                           "serviceregistry", "busrefresh", "busenv", "bus-refresh", "bus-env",
+                           "bindings", "channels", "archaius", "hystrix.stream"}
+        ACTUATOR_DEFAULT_IDS = {"health", "info"}
+        ACTUATOR_METRICS_IDS = {"metrics", "prometheus"}
 
         HPROF_MAGIC = "JAVA PROFILE 1.0.".to_slice
 
@@ -177,25 +201,49 @@ module Gori
             (ct_low.starts_with?("text/plain") && ct_low.includes?("version="))
         end
 
-        # The first line is `# HELP` or `# TYPE`, and the first sample is the metric the last
-        # `# TYPE` line declared. Reads at most 64 lines.
+        # The first line is `# HELP` or `# TYPE`, every other line is a comment or a sample, and
+        # some sample is the metric the last `# TYPE` line declared. Reads at most 64 lines.
         private def self.prometheus?(b : Bytes, i : Int32) : Bool
           return false unless starts_at?(b, i, "# HELP ".to_slice) || starts_at?(b, i, "# TYPE ".to_slice)
           declared = nil
           64.times do
             break if i >= b.size
-            nl = b.index('\n'.ord.to_u8, i) || b.size
-            line = b[i, nl - i]
-            i = nl + 1
-            line = line[0, line.size - 1] if line.size > 0 && line[-1] == '\r'.ord
+            line, i = line_at(b, i)
             next if line.empty?
             if line[0] == '#'.ord
               declared = type_name(line) || declared
               next
             end
-            return !declared.nil? && sample_of?(line, declared)
+            return false unless sample?(line)
+            return true if declared && sample_of?(line, declared)
           end
           false
+        end
+
+        # The line starting at `i` without its CR LF, and where the next one starts.
+        private def self.line_at(b : Bytes, i : Int32) : {Bytes, Int32}
+          nl = b.index('\n'.ord.to_u8, i) || b.size
+          line = b[i, nl - i]
+          line = line[0, line.size - 1] if line.size > 0 && line[-1] == '\r'.ord
+          {line, nl + 1}
+        end
+
+        # Any metric's sample: its name, labels and a numeric value.
+        private def self.sample?(line : Bytes) : Bool
+          j = 0
+          while j < line.size && (line[j].unsafe_chr.ascii_alphanumeric? || line[j] == '_'.ord || line[j] == ':'.ord)
+            j += 1
+          end
+          metric_name?(line[0, j]) && sample_of?(line, line[0, j])
+        end
+
+        # mod_status `?auto` output: an opening line of its own (2.2) or a server name and then
+        # `ServerVersion: Apache/` (2.4), followed by the worker pair and the scoreboard.
+        private def self.apache_auto?(text : String) : Bool
+          b = text.to_slice
+          first = b[0, {b.size, 257}.min].index('\n'.ord.to_u8) || return false
+          return false unless AUTO_OPENINGS.any? { |o| starts_at?(b, 0, o) } || starts_at?(b, first + 1, AUTO_VERSION)
+          OpsEndpoint.auto_workers.matches?(text) && OpsEndpoint.auto_scoreboard.matches?(text)
         end
 
         # `name` from `# TYPE name <type>`, or nil.
@@ -251,7 +299,7 @@ module Gori
         private def self.json_kind(text : String, b : Bytes, i : Int32) : Kind?
           return PHP_FPM if i == 0 && OpsEndpoint.fpm_json.matches?(text)
           return (expvar?(b) ? EXPVAR : nil) if i == 0 && starts_at?(b, 0, "{\n\"".to_slice)
-          ACTUATOR if actuator?(text, b, i)
+          actuator(text, b, i)
         end
 
         private def self.expvar?(b : Bytes) : Bool
@@ -260,19 +308,28 @@ module Gori
             members.any? { |(k, s, _)| k == "memstats".to_slice && b[s] == '{'.ord }
         end
 
-        private def self.actuator?(text : String, b : Bytes, i : Int32) : Bool
+        private def self.actuator(text : String, b : Bytes, i : Int32) : Kind?
           j = i + 1
           while j < b.size && b[j].unsafe_chr.ascii_whitespace?
             j += 1
           end
-          return false unless starts_at?(b, j, %("_links").to_slice)
-          root = JSON.parse(text).as_h? || return false
-          return false unless root.size == 1 && (links = root["_links"]?.try(&.as_h?))
-          base = href(links["self"]?) || return false
-          ids = links.keys.select { |id| ACTUATOR_IDS.includes?(id) && href(links[id]) == "#{base}/#{id}" }
-          ids.size >= 2 && ids.any? { |id| id != "health" && id != "info" }
+          return unless starts_at?(b, j, %("_links").to_slice)
+          root = JSON.parse(text).as_h? || return
+          return unless root.size == 1 && (links = root["_links"]?.try(&.as_h?))
+          own = links["self"]?.try(&.as_h?) || return
+          return unless own["templated"]?.try(&.as_bool?) == false
+          actuator_kind(links, own["href"]?.try(&.as_s?) || return)
         rescue JSON::ParseException
-          false
+          nil
+        end
+
+        # The ids listed at `base/id`: at least two, one beyond the default pair; Low when the
+        # rest are all metrics endpoints.
+        private def self.actuator_kind(links : Hash(String, JSON::Any), base : String) : Kind?
+          ids = links.keys.select { |id| ACTUATOR_IDS.includes?(id) && href(links[id]) == "#{base}/#{id}" }
+          extra = ids.reject { |id| ACTUATOR_DEFAULT_IDS.includes?(id) }
+          return if ids.size < 2 || extra.empty?
+          extra.all? { |id| ACTUATOR_METRICS_IDS.includes?(id) } ? ACTUATOR_METRICS : ACTUATOR
         end
 
         private def self.href(link : JSON::Any?) : String?

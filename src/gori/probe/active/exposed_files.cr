@@ -89,9 +89,9 @@ module Gori
             r = results[i + 1]?
             next unless r && Evidence.complete?(r) && served?(r)
             next unless matches?(t, r, body(r))
-            out << if kind = t.ops
+            out << if found = ops_kind(t, r, body(r))
               Detection.new("ops_endpoint_exposed", Category::INFOLEAK, detail.row.host, base + t.path,
-                Ops::TITLE, kind.severity, t.label, detail.row.id)
+                Ops::TITLE, found.severity, t.label, detail.row.id)
             else
               Detection.new("exposed_config", Category::INFOLEAK, detail.row.host, base + t.path,
                 "Server configuration or diagnostic file exposed", severity(t), t.label, detail.row.id)
@@ -112,9 +112,7 @@ module Gori
         end
 
         private def matches?(t : Target, result : Repeater::Result, body : Bytes) : Bool
-          if kind = t.ops
-            return Ops.kind(Utf8.text(body), response_content_type(result)) == kind
-          end
+          return !ops_kind(t, result, body).nil? if t.ops
           case t.label
           when ".DS_Store"
             body.size >= DS_STORE_MAGIC.size && body[0, DS_STORE_MAGIC.size] == DS_STORE_MAGIC
@@ -125,6 +123,13 @@ module Gori
             sig = Passive::ExposedConfig.signatures.find { |s| s[1] == t.label }
             !sig.nil? && sig[0].matches?(text(body))
           end
+        end
+
+        # The format the body has when it is the one `t` expects. A kind may vary its severity
+        # by content (an actuator index that adds only metrics endpoints), so the label decides.
+        private def ops_kind(t : Target, result : Repeater::Result, body : Bytes) : Ops::Kind?
+          found = Ops.kind(Utf8.text(body), response_content_type(result))
+          found if found && found.label == t.ops.try(&.label)
         end
 
         private def severity(t : Target) : Store::Severity

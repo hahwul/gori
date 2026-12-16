@@ -17,23 +17,31 @@ module Gori
       #     1 KiB, optionally after `<%-- … --%>` comments. JSP's lowercase `page`, `taglib`,
       #     `include`; ASP.NET's `Page`, `Control`, `Master`, `WebHandler`, …; classic ASP's
       #     `LANGUAGE`/`CODEPAGE`. A lowercase `page` with ASP.NET attributes is ASP.NET;
-      #   * or, at Low, an HTML page carries a raw `<?php` and whitespace in its markup. A browser
+      #   * or, at Low, an HTML page that opens with markup carries a raw `<?php` and whitespace
+      #     in its markup. A browser
       #     reads that as a bogus comment and shows nothing, so no page that teaches PHP can
       #     display it that way; it is a template the server did not run.
       #
       # Refuses: JSON, JavaScript, CSS, XML and every other type (code inside a string or a
-      # bundle), a download (`Content-Disposition: attachment`) or a sandbox-CSP raw view, an
+      # bundle), JSON or JSONP served under PHP's default `text/html` (the body does not open
+      # with markup), any `Content-Disposition` (a raw view or a download names its file; a script
+      # the server failed to run carries none) or a sandbox-CSP raw view, an
       # `<?xml` declaration or other processing instruction, the short tags `<?=` and `<? ` and a
       # bare `<%` (EJS and underscore templates use them), and inside an HTML page a `<?php` in
       # script, style, textarea, title, xmp, iframe, noembed, noframes, noscript, plaintext, a
-      # comment, CDATA or an attribute value, where a page can hold it as text. Escaped source
-      # (`&lt;?php`) is text, not code. A response to a request that itself carried `<?php` or
-      # `<%@`, raw or percent-encoded, in its target or body is refused too: an upload preview or
-      # a reflection echoes the operator's own payload, which says nothing about the server.
+      # comment, a bogus comment (`<!…>`), CDATA, an end tag's attributes or an attribute value
+      # (a quote inside an unquoted value is data, as in the tokenizer), where a page can hold
+      # it as text. A script that holds `<!--` is left to the tokenizer's escaped states, which
+      # the walk does not model, so the rest of the page is refused. Escaped source (`&lt;?php`)
+      # is text, not code. A response to a request that itself carried `<?php` or `<%@`, raw or
+      # percent-encoded, anywhere in its head (target, User-Agent, Referer, cookies) or body is
+      # refused too: an upload preview or a reflection echoes the operator's own payload, which
+      # says nothing about the server.
       #
       # Known misses: short open tags, a PHP file that opens with HTML or a shebang before its
       # first `<?php`, JSP or ASP files with no directive, ColdFusion and the other server
-      # template languages, and source served under a type outside the list above.
+      # template languages, source served under a type outside the list above, and anything
+      # past the first 64 KiB of the decoded body (`Context::BODY_CAP`), which is all it reads.
       # Known FPs: a code host's or paste site's raw view that sends neither an attachment
       # header nor a sandbox CSP, and a CMS that stores a raw `<?php` in page markup. A served
       # `wp-config.php` also fires `exposed_config` for its credentials; the two findings are
@@ -78,22 +86,25 @@ module Gori
           return unless found = SourceCodeDisclosed.find(text, ctx.html?)
           essence = MediaType.essence(ctx.content_type)
           return unless essence.nil? || PAGE_TYPES.includes?(essence)
-          return if OpsEndpoint.user_file?(resp.headers) || SourceCodeDisclosed.echoed?(ctx)
+          return if resp.headers.has?("Content-Disposition") || OpsEndpoint.user_file?(resp.headers)
+          return if SourceCodeDisclosed.echoed?(ctx)
           acc << Detection.new("source_code_disclosed", Category::INFOLEAK, ctx.host, ctx.url,
             "Server-side source code disclosed", found[1], found[0], ctx.fid)
         end
 
         # The request carried a source opener, so the response may be echoing it.
         def self.echoed?(ctx : Context) : Bool
-          sent = "#{ctx.req.target}\n#{ctx.request_body_text}".downcase
+          sent = "#{ctx.request_head_text}\n#{ctx.request_body_text}".downcase
           REQUEST_OPENERS.any? { |o| sent.includes?(o) }
         end
 
-        # {evidence, severity} for source in `text`; the inline scan runs only on an HTML page.
+        # {evidence, severity} for source in `text`, which must open with markup; the inline scan
+        # runs only on an HTML page.
         def self.find(text : String, html : Bool) : {String, Store::Severity}?
           b = text.to_slice
           i = OpsEndpoint.lead(b)
-          if b[i]? == '<'.ord && (lang = leading_language(b, i))
+          return unless b[i]? == '<'.ord
+          if lang = leading_language(b, i)
             {"#{lang} source at body start", Store::Severity::Medium}
           elsif html && inline_php_tag.matches?(text) && inline_php?(b)
             {"PHP open tag in HTML", Store::Severity::Low}
@@ -122,21 +133,29 @@ module Gori
           false
         end
 
-        # Where the scan resumes after the `<` at `lt`: past a comment, a CDATA section or a
-        # start tag (and the content of a raw element). nil when the rest of the body is held
-        # as text.
+        # Where the scan resumes after the `<` at `lt`: past a comment, a CDATA section, a bogus
+        # comment, an end tag or a start tag (and the content of a raw element). nil when the
+        # rest of the body is held as text.
         private def self.past_markup(b : Bytes, lt : Int32) : Int32?
+          c = b[lt + 1]? || return
           if starts_at?(b, lt, "<!--".to_slice)
-            close = index_of(b, "-->".to_slice, lt + 4) || return
-            close + 3
+            past(b, "-->", lt + 4)
           elsif ci_at?(b, lt, "<![cdata[")
-            close = index_of(b, "]]>".to_slice, lt + 9) || return
-            close + 3
-          elsif (c = b[lt + 1]?) && c.unsafe_chr.ascii_letter?
+            past(b, "]]>", lt + 9)
+          elsif c == '!'.ord || (c == '/'.ord && !b[lt + 2]?.try(&.unsafe_chr.ascii_letter?))
+            past(b, ">", lt + 2)
+          elsif c == '/'.ord
+            tag_end(b, lt + 2)
+          elsif c.unsafe_chr.ascii_letter?
             past_element(b, lt + 1)
           else
             lt + 1
           end
+        end
+
+        # Past the first `close` at or after `from`, or nil.
+        private def self.past(b : Bytes, close : String, from : Int32) : Int32?
+          index_of(b, close.to_slice, from).try(&.+(close.bytesize))
         end
 
         private def self.past_element(b : Bytes, i : Int32) : Int32?
@@ -147,7 +166,10 @@ module Gori
           name = String.new(b[i, j - i]).downcase
           return if name == "plaintext"
           after = tag_end(b, j) || return
-          RAW_ELEMENTS.includes?(name) ? close_tag(b, name, after) : after
+          return after unless RAW_ELEMENTS.includes?(name)
+          close = end_tag(b, name, after) || return
+          return if name == "script" && index_of(b, "<!--".to_slice, after).try(&.< close)
+          tag_end(b, close + 2 + name.bytesize)
         end
 
         private def self.php_tag?(b : Bytes, i : Int32) : Bool
@@ -180,33 +202,37 @@ module Gori
           {String.new(b[i, j - i]), String.new(b[j, close - j]).downcase.delete(' ')}
         end
 
-        # Past the `>` closing a start tag whose name ends at `j`. A quote opens a value only
-        # after `=`, as in the HTML tokenizer. nil when the tag never closes.
+        # Past the `>` closing a tag whose attributes start at `j`, read as the HTML tokenizer
+        # does: a value follows `=`, and a quote opens one only right there. nil when the tag
+        # never closes.
         private def self.tag_end(b : Bytes, j : Int32) : Int32?
-          quote = 0_u8
-          after_eq = false
           while j < b.size
             c = b[j]
-            if quote != 0
-              quote = 0_u8 if c == quote
-            elsif c == '>'.ord
-              return j + 1
-            elsif after_eq && (c == '"'.ord || c == '\''.ord)
-              quote = c
-            end
-            after_eq = quote == 0 && (c == '='.ord || (after_eq && c.unsafe_chr.ascii_whitespace?))
-            j += 1
+            return j + 1 if c == '>'.ord
+            j = c == '='.ord ? (value_end(b, j + 1) || return) : j + 1
           end
           nil
         end
 
-        # Past the end tag `</name>` that closes a raw element, or nil when there is none.
-        private def self.close_tag(b : Bytes, name : String, i : Int32) : Int32?
+        # Past an attribute value that starts at `j`: a quoted one past its closing quote, an
+        # unquoted one at the whitespace or `>` that ends it (a quote inside is data).
+        private def self.value_end(b : Bytes, j : Int32) : Int32?
+          while j < b.size && b[j].unsafe_chr.ascii_whitespace?
+            j += 1
+          end
+          c = b[j]? || return
+          return b.index(c, j + 1).try(&.+(1)) if c == '"'.ord || c == '\''.ord
+          while j < b.size && !b[j].unsafe_chr.ascii_whitespace? && b[j] != '>'.ord
+            j += 1
+          end
+          j
+        end
+
+        # Where the end tag `</name` that closes a raw element starts, or nil when there is none.
+        private def self.end_tag(b : Bytes, name : String, i : Int32) : Int32?
           while lt = index_of(b, "</".to_slice, i)
             k = lt + 2 + name.bytesize
-            if ci_at?(b, lt + 2, name) && (k >= b.size || b[k].unsafe_chr.ascii_whitespace? || b[k] == '>'.ord || b[k] == '/'.ord)
-              return tag_end(b, k)
-            end
+            return lt if ci_at?(b, lt + 2, name) && (k >= b.size || b[k].unsafe_chr.ascii_whitespace? || b[k] == '>'.ord || b[k] == '/'.ord)
             i = lt + 2
           end
           nil
