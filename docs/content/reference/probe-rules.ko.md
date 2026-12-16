@@ -87,7 +87,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | ID | 이름 | 범주 | 비용 | 비고 | 검사 내용 |
 |----|------|----------|------|-------|----------------|
 | `reflected_param` | Reflected parameter | `active` | 1 |  | 쿼리·폼·JSON 파라미터에 canary를 보내고, 인코딩되지 않고 반사되면 표시합니다(잠재적 XSS). |
-| `cors_reflection` | CORS arbitrary origin | `cors` | 1 |  | 서버가 임의의 Origin을 Allow-Credentials: true와 함께 반사하는지 프로브합니다. |
+| `cors_reflection` | CORS arbitrary origin | `cors` | 1-3 |  | CORS를 하는 엔드포인트에 외부 Origin으로 요청을 다시 보내고, 거절되었을 때만 대상 호스트를 품은 유사 Origin(`https://<host>.gori-cors-<기본 도메인>`), 그다음 `null`을 보냅니다. 2xx 응답이 바로 그 Origin을 `Allow-Credentials: true`와 함께 돌려주면 표시합니다. `cors_arbitrary_origin`, `cors_reflected_origin`, `cors_null_origin` 중 하나로 기록됩니다. |
 | `forbidden_bypass` | Access-control bypass (IP headers) | `active` | 2 |  | 거부된(401/403) 요청을 위조한 클라이언트 IP 헤더와 함께 재전송하고, 2xx로 우회되면 표시합니다. |
 | `nginx_alias_traversal` | NGINX alias traversal | `active` | 1-2 |  | 정적 자산을 접힌 `..`(/static../static/…) 경로로 다시 가져와, 바이트 단위로 같은 응답이 오면 표시합니다. |
 | `backslash_powered` | Backslash-powered scanning | `active` | 4-8 |  | 쿼리·폼·JSON 파라미터마다 `\`와 `\\`를 덧붙여, 백슬래시 하나는 응답을 바꾸지만 둘은 그렇지 않은 파라미터를 표시합니다(서버 측 문자열 해석). |
@@ -117,6 +117,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `log4shell_oast` | Log4Shell JNDI lookup (out-of-band) | `active` | 1 | OAST 필요 | 오리진마다 한 번, OAST 호스트를 가린 JNDI lookup을 User-Agent, Referer, X-Api-Version에 넣습니다. 서버가 그 호스트를 조회하면 발견으로 올립니다. |
 | `api_docs_active` | API documentation exposed (active) | `infoleak` | 6 |  | 캡처된 요청이 어떤 메서드든 오리진마다 한 번, 자격 증명 없는 GET으로 `/openapi.json`, `/swagger.json`, `/v3/api-docs`, `/v2/api-docs`, `/swagger/v1/swagger.json`을 요청합니다. 최상위에 OpenAPI 3 또는 Swagger 2 버전 키와 `paths` 객체가 있는 JSON 문서인지 무작위 경로 control과 비교해 확인합니다. `api_docs_exposed`로 기록됩니다. |
 | `websocket_origin_active` | Cross-site WebSocket hijacking (active) | `headers` | 2 |  | 서버가 수락했고 쿠키가 실린 HTTP/1.1 WebSocket 핸드셰이크를 접두사·부분 문자열·점 없는 접미사 허용 목록을 통과하도록 만든 외부 Origin(`https://<host>.gori-ws-<기본 도메인>`)으로 쿠키와 함께 한 번, 쿠키 없이 한 번 다시 보냅니다. 비밀 이름의 URL 값이나 자격 증명 모양의 서브프로토콜이 실린 핸드셰이크는 건너뜁니다. 쿠키가 있는 쪽은 업그레이드되고 쿠키 없는 쪽은 분명히 거절(3xx, 또는 408/429를 뺀 4xx)되면 표시합니다. 프레임은 보내지 않습니다. `ws_cross_site_cookie`로 기록됩니다. |
+| `oauth_redirect_uri` | OAuth redirect_uri not validated | `active` | 1-2 |  | 리다이렉트로 응답받은 인가 요청을 `redirect_uri`만 바꿔 다시 보냅니다. 호스트를 외부 호스트로, 거절되었을 때만 등록된 호스트를 품은 유사 호스트로 바꿉니다. 브라우저가 읽는 방식으로 읽은 `Location`이 그 호스트로 가면 표시합니다. 코드나 토큰이 실리면 High, 아니면 Medium입니다. 엔드포인트와 `client_id`마다 한 번 보내며 PAR, JAR, `form_post`, unsafe 메서드를 허용하지 않은 POST는 건너뜁니다. `oauth_redirect_unchecked`로 기록됩니다. |
 | `verbose_error` | Verbose error on malformed input | `infoleak` | 1 |  | 요청 하나에서 모든 쿼리, 폼, JSON 파라미터를 스칼라 대신 배열(`name[]=value`, `["value"]`)로 보냅니다. anti-CSRF 토큰은 그대로 둡니다. 캡처된 응답에 없던 서버 스택 트레이스나 프레임워크 디버그 페이지가 나오면 표시합니다. 트레이스는 4xx/5xx 응답일 때만 셉니다. 페이로드는 보내지 않습니다. |
 
 ## 커스텀 룰 {#custom}
