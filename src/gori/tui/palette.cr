@@ -105,8 +105,7 @@ module Gori::Tui
 
     def backspace(ctx : Verb::ExecContext) : Nil
       return if @qcx == 0
-      @query = @query[0, @qcx - 1] + @query[@qcx..]
-      @qcx -= 1
+      @query, @qcx = LineEdit.apply(:backspace, @query, @qcx)
       @selected = 0
       refresh(ctx)
     end
@@ -129,9 +128,9 @@ module Gori::Tui
           refresh(ctx)
         end
       elsif key.left?
-        @qcx = {@qcx - 1, 0}.max
+        @qcx = LineEdit.move(@query, @qcx, -1)
       elsif key.right?
-        @qcx = {@qcx + 1, @query.size}.min
+        @qcx = LineEdit.move(@query, @qcx, 1)
       else
         return false
       end
@@ -234,7 +233,7 @@ module Gori::Tui
         if idx = row[1]
           draw_entry(screen, box, ry, idx, overrides)
         else
-          screen.text(box.x + 3, ry, "─ #{row[0]} ─", Theme.muted, Theme.panel)
+          screen.text(box.x + 3, ry, "─ #{row[0]} ─", Theme.muted, Theme.panel, width: box.w - 4)
         end
       end
     end

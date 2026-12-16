@@ -262,6 +262,20 @@ describe Gori::Tui::Screen do
   # field's click-to-cursor goes through Screen.column_for, which floors each CODEPOINT to
   # ≥1. `parse_printable` accepts U+200B / U+FEFF / a combining mark unfiltered, and a URL
   # carrying a zero-width char is a stock filter-bypass payload — reachable input here.
+  it "scrolls enough to show the whole glyph under a wide caret" do
+    {"한", "👩‍💻"}.each do |glyph|
+      backend = MemoryBackend.new(8, 1)
+      screen = Screen.new(backend)
+      screen.cell(5, 0, '│', Theme.border)
+      value = "abcd#{glyph}z"
+      start = screen.input_line(0, 0, value, 4, "", Theme.text, width: 5, prev_start: 0)
+      screen.desired_cursor.should eq({3, 0})
+      backend.cluster_grid[0][3].should eq(glyph)
+      backend.grid[0][5].should eq('│')
+      Screen.input_click(value, start, 3).should eq(4)
+    end
+  end
+
   it "never opens an input_line window on a combining mark" do
     value = "ab" + "e\u0301" * 10 # ten é, each a base + combining acute
     start = Screen.input_start(value, value.size, "", 6)

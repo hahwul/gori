@@ -48,6 +48,15 @@ describe Gori::Tui::IssueForm do
     form.issue_title.should eq("abc")
   end
 
+  it "moves across an entire decomposed syllable in a title" do
+    h = OverlayHarness.new(IssueForm.new)
+    h.type("a한")
+    h.press(Termisu::Input::Key::Left)
+    h.type("b")
+    h.press(Termisu::Input::Key::Delete)
+    h.overlay.as(IssueForm).issue_title.should eq("ab")
+  end
+
   # Guarded by `!ev.ctrl? && !ev.alt?`: a chord is a command, not text, and without the
   # guard every unhandled Ctrl/Alt combination would type its letter into the title.
   it "ignores printables carried on a ctrl or alt chord" do

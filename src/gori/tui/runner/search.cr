@@ -20,18 +20,10 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # and tag prompts all typed append-only before this — strictly less than the bars beside
   # them, on the most-typed prompt in the app.
   private def prompt_edit(ev : Termisu::Event::Key, text : String, cx : Int32) : {String, Int32}?
-    key = ev.key
     cx = cx.clamp(0, text.size)
-    if key.backspace?
-      return {text, cx} if cx == 0
-      {text[0, cx - 1] + text[cx..], cx - 1}
-    elsif act = LineEdit.action(ev) # before the bare arrows: a modified arrow is a different request
+    if act = LineEdit.field_action(ev)
       LineEdit.apply(act, text, cx)
-    elsif key.left?
-      {text, {cx - 1, 0}.max}
-    elsif key.right?
-      {text, {cx + 1, text.size}.min}
-    elsif (c = ev.char || key.to_char) && !c.control? && !ev.ctrl? && !ev.alt? # control? drops Tab/\n etc. (Space stays)
+    elsif c = LineEdit.typed_char(ev)
       {text[0, cx] + c + text[cx..], cx + 1}
     end
   end

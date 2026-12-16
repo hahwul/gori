@@ -164,6 +164,16 @@ describe "the TARGET row selection" do
       end
     end
 
+    it "includes the final combining mark when copying a word by double-click" do
+      prefix = "https://example.com/"
+      each_target_view("#{prefix}cafe\u0301/next") do |v, name|
+        x, y = url_cell(prefix.size + 3)
+        v.target_click_to_cursor(Rect.new(0, 0, 120, 20), x, y)
+        v.target_select_word.should be_true, name
+        v.target_copy_text.should eq("cafe\u0301"), name
+      end
+    end
+
     it "a double-click on a wide glyph's right half selects the word before the slash" do
       prefix = "https://example.com/"
       each_target_view("#{prefix}서울/next") do |v, name|
@@ -326,6 +336,26 @@ end
 # A zero-width char is drawn as its six-column `⟨ZWSP⟩` badge, and the window kept one cell
 # for the caret: a caret on it at the right edge stamped the badge over the card border.
 describe "the TARGET row caret on a wide glyph" do
+  it "paints, selects and erases the same cluster in both target fields" do
+    glyph = "👩‍💻"
+    each_target_view("#{URL}#{glyph}") do |v, name|
+      v.target_end
+      v.target_read_move(-1, selecting: true)
+      v.target_copy_text.should eq(glyph), name
+      b, s = target_frame(v)
+      cx, cy = s.desired_cursor.not_nil!
+      b.cluster_grid[cy][cx].should eq(glyph), name
+      v.enter_target_insert!
+      v.target_move(1)
+      v.target_backspace
+      v.target.should eq(URL), name
+      v.toggle_sni_field
+      glyph.each_char { |c| v.target_insert(c) }
+      v.target_backspace
+      v.sni.should eq(""), name
+    end
+  end
+
   it "keeps the caret's glyph inside the card" do
     each_target_view("https://example.com/" + ("x" * 120) + "\u200By") do |v, name|
       v.target_end

@@ -253,7 +253,7 @@ module Gori::Tui
       elsif search_edit(ev)
       elsif key.backspace?
         search_backspace
-      elsif c = bare_char(ev)
+      elsif c = LineEdit.typed_char(ev)
         search_insert(c)
       end
       :stay
@@ -318,7 +318,6 @@ module Gori::Tui
     end
 
     private def search_insert(ch : Char) : Nil
-      return if ch.control?
       @search_preedit = ""
       @search_query = @search_query[0, @search_qcx] + ch + @search_query[@search_qcx..]
       @search_qcx += 1
@@ -328,8 +327,7 @@ module Gori::Tui
     private def search_backspace : Nil
       return if @search_qcx == 0
       @search_preedit = ""
-      @search_query = @search_query[0, @search_qcx - 1] + @search_query[@search_qcx..]
-      @search_qcx -= 1
+      @search_query, @search_qcx = LineEdit.apply(:backspace, @search_query, @search_qcx)
       refilter
     end
 
@@ -343,9 +341,9 @@ module Gori::Tui
         @search_preedit = ""
         refilter if LineEdit.mutating?(act)
       elsif key.left?
-        @search_qcx = {@search_qcx - 1, 0}.max
+        @search_qcx = LineEdit.move(@search_query, @search_qcx, -1)
       elsif key.right?
-        @search_qcx = {@search_qcx + 1, @search_query.size}.min
+        @search_qcx = LineEdit.move(@search_query, @search_qcx, 1)
       else
         return false
       end

@@ -171,6 +171,17 @@ describe "TabController#subtab_search_rows" do
     end
   end
 
+  it "takes modified Backspace before bare Backspace in the sub-tab filter" do
+    with_session do |host|
+      rc = RepeaterController.new(host)
+      rc.start_subtab_filter
+      "xyzzy".each_char { |c| rc.handle_subtab_filter_key(Termisu::Event::Key.new(Termisu::Input::Key.from_char(c), char: c)) }
+      rc.subtab_no_match?.should be_true
+      rc.handle_subtab_filter_key(Termisu::Event::Key.new(Termisu::Input::Key::Backspace, Termisu::Input::Modifier::Alt))
+      rc.subtab_hidden.should be_nil
+    end
+  end
+
   it "drops a Repeater strip filter that would hide the tab ^N just opened" do
     with_session do |host|
       rc = RepeaterController.new(host)

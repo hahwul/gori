@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Editing filters, prompts and target fields keeps combined Hangul syllables and emoji intact. Single-line fields scroll far enough to show wide characters under the cursor (#2206)
 - `just seed-demo` fills every Project Activity filter and follows one shop order through History, Notes and Decoder (#2202)
 - The TUI remembers the last visible tab for each project. Use Go back, Go forward and Recent tabs in the palette to revisit tabs in this window.
 - Empty sub-tab searches protect hidden editors until you clear or change the filter. Narrow screens give the project name and selection counts priority, and History labels Follow when it is off.

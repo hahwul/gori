@@ -57,24 +57,12 @@ module Gori::Tui::TargetField
   end
 
   def target_backspace : Nil
-    if @target_field == :sni
-      return if @scx == 0
-      @sni = "#{@sni[0, @scx - 1]}#{@sni[@scx..]}"
-      @scx -= 1
-    else
-      return if @tcx == 0
-      @target = "#{@target[0, @tcx - 1]}#{@target[@tcx..]}"
-      @tcx -= 1
-    end
-    @dirty = true
+    target_line_edit(:backspace)
   end
 
   def target_move(d : Int32) : Nil
-    if @target_field == :sni
-      @scx = (@scx + d).clamp(0, @sni.size)
-    else
-      @tcx = (@tcx + d).clamp(0, @target.size)
-    end
+    cx = LineEdit.move(target_active_line, target_active_cx, d)
+    @target_field == :sni ? (@scx = cx) : (@tcx = cx)
     # Cursor navigation is not a content edit — do NOT dirty (caret is never persisted),
     # mirroring edit_move/goto_request_line and the hex editor's arrows.
   end
@@ -114,7 +102,9 @@ module Gori::Tui::TargetField
   def target_read_move(dc : Int32, selecting : Bool = false) : Nil
     return if target_insert?
     line = target_active_line
-    cx = @target_read.move_cx(target_active_cx, dc, line.size, selecting: selecting)
+    from = target_active_cx
+    to = LineEdit.move(line, from, dc)
+    cx = @target_read.move_cx(from, to - from, line.size, selecting: selecting)
     @target_field == :sni ? (@scx = cx) : (@tcx = cx)
   end
 
@@ -179,19 +169,12 @@ module Gori::Tui::TargetField
   # takes a column, so the caret is windowed into what the marks leave and never sits under
   # one. A narrower window only moves `start` right, so the marks only ever get added, and the
   # loop settles by its third pass.
-  #
-  # The caret is given its glyph's whole width, not one cell: the character under it can be a
-  # CJK glyph or a zero-width char drawn as its six-column `⟨ZWSP⟩` badge, and a window that
-  # reserved one cell parked that badge across the trailing `…` and the card border. The
-  # extra columns ride in as `input_window`'s preedit, which it measures and never draws.
   private def target_window(value : String, cx : Int32, w : Int32, prev : Int32) : Int32
     return 0 if w < 3 # no room for a mark and a caret: draw from the start, as before
-    caret_cols = cx < value.size ? Screen.grapheme_cols(value[cx].to_s) : 1
-    pad = " " * (caret_cols - 1)
     lead = trail = 0
     start = 0
     3.times do
-      start = Screen.input_window(value, cx, pad, w - lead - trail, prev)
+      start = Screen.input_window(value, cx, "", w - lead - trail, prev)
       l = start > 0 ? 1 : 0
       t = target_tail_cut?(value, start, w - l) ? 1 : 0
       break if l <= lead && t <= trail
@@ -219,6 +202,7 @@ module Gori::Tui::TargetField
     base = field_base(rect, prefix)
     w = {rect.right - base - 1, 1}.max
     sni = prefix == SNI_PREFIX
+    cx = Screen.cluster_end(value, cx) if active
     start = active ? target_window(value, cx, w, sni ? @sni_drawn_start : @url_drawn_start) : 0
     sni ? (@sni_drawn_start = start) : (@url_drawn_start = start)
     lead = start > 0 ? 1 : 0
@@ -256,7 +240,7 @@ module Gori::Tui::TargetField
     cursor_x = tx + Screen.draw_width(value[start, {cx - start, 0}.max])
     limit = tx + tw - (target_tail_cut?(value, start, tw) ? 1 : 0)
     return unless cursor_x < limit
-    ch = cx < value.size ? value[cx] : ' '
+    ch = Screen.caret_glyph(value, cx)
     ch = ' ' if cursor_x + Screen.grapheme_cols(ch.to_s) > limit
     screen.cell(cursor_x, row, ch, Theme.bg, insert ? Theme.accent : Theme.accent_bg)
     screen.cursor(cursor_x, row)

@@ -60,8 +60,8 @@ module Gori::Tui
       return nil unless press && press[0].same?(line) && (character = press[1])
       return nil unless span = LineEdit.word_span(line, character)
       a, b = span
-      @anchor = a
-      b
+      @anchor = Screen.cluster_start(line, a)
+      Screen.cluster_end(line, b)
     end
 
     def selection_span(cx : Int32) : {Int32, Int32}?

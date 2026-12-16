@@ -99,6 +99,16 @@ describe Gori::Tui::PaletteState do
     Gori::Verb::Registry.score(hotkeys, "re").not_nil!.should be < Gori::Verb::Registry.score(title_start, "re").not_nil!
   end
 
+  it "does not split an emoji while editing the palette query" do
+    ctx = FakeExecContext.new
+    palette = PaletteState.new(Gori::Verbs.registry)
+    palette.reset(ctx)
+    "a👩‍💻b".each_char { |c| palette.append(c, ctx) }
+    palette.edit(Termisu::Event::Key.new(Termisu::Input::Key::Left), ctx)
+    palette.backspace(ctx)
+    palette.query.should eq("ab")
+  end
+
   it "moves the selection within results" do
     ctx = FakeExecContext.new
     palette = PaletteState.new(Gori::Verbs.registry)
@@ -516,6 +526,14 @@ describe Gori::Tui::PaletteState, "tab actions" do
     box = palette.overlay_box(Rect.new(0, 0, 80, 24))
     palette.row_at(box, box.x + 5, tab_header).should be_nil
     palette.row_at(box, box.x + 5, app_header + 1).should eq(1)
+
+    # A narrow body still has room for a result, but not for a full header.
+    narrow = Rect.new(0, 0, 14, 12)
+    small = MemoryBackend.new(20, 12)
+    palette.render(Screen.new(small), narrow)
+    box = palette.overlay_box(narrow)
+    small.grid[box.y + 3][box.right - 1].should eq('│')
+    small.row(box.y + 3)[box.right..].strip.should be_empty
 
     # The group header yields to the selected command when there is one row.
     short = Rect.new(0, 0, 40, 4)

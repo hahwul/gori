@@ -290,12 +290,11 @@ module Gori::Tui
 
     def backspace_title : Nil
       return if @cx == 0
-      @issue_title = "#{@issue_title[0, @cx - 1]}#{@issue_title[@cx..]}"
-      @cx -= 1
+      @issue_title, @cx = LineEdit.apply(:backspace, @issue_title, @cx)
     end
 
     def move_title(d : Int32) : Nil
-      @cx = (@cx + d).clamp(0, @issue_title.size)
+      @cx = LineEdit.move(@issue_title, @cx, d)
     end
 
     def set_preedit(text : String) : Nil
