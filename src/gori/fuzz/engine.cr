@@ -1786,7 +1786,7 @@ module Gori::Fuzz
     # finding (`retryable?`), and a sweep whose first payloads all slept ended as a dead target.
     private def check_unanswered(result : Result) : Nil
       return if @race_count || @stopped
-      unless !result.matched? && result.status.nil? && (klass = Shape.error_class(result.error)) && UNANSWERED_CLASSES.includes?(klass)
+      unless klass = unanswered_class(result)
         @answered = true
         @unanswered = 0
         return
@@ -1800,9 +1800,26 @@ module Gori::Fuzz
       end
       return if @stopped
       stop
-      what = @answered ? "target stopped answering: the last #{@unanswered} sends all failed" : "target not answering: the first #{@unanswered} sends all failed"
-      tail = @answered ? "stopped; the payloads after them were not sent" : "and nothing has answered — stopped; check the target's host, port and scheme"
-      @events.send(ErrorEvent.new("#{what} (#{klass.label}: #{result.error.to_s[0, 160]}) #{tail}"))
+      @events.send(ErrorEvent.new(unanswered_message(result, klass)))
+    end
+
+    # A transport failure the run may treat as silence. A matched row is an answer: under
+    # `--mt` a timeout is the finding, and must not end the sweep as a dead target.
+    private def unanswered_class(result : Result) : Shape::ErrorClass?
+      return nil if result.matched? || !result.status.nil?
+      klass = Shape.error_class(result.error)
+      klass if klass && UNANSWERED_CLASSES.includes?(klass)
+    end
+
+    private def unanswered_message(result : Result, klass : Shape::ErrorClass) : String
+      if @answered
+        what = "target stopped answering: the last #{@unanswered} sends all failed"
+        tail = "stopped; the payloads after them were not sent"
+      else
+        what = "target not answering: the first #{@unanswered} sends all failed"
+        tail = "and nothing has answered — stopped; check the target's host, port and scheme"
+      end
+      "#{what} (#{klass.label}: #{result.error.to_s[0, 160]}) #{tail}"
     end
 
     # Whether the request the run started from still gets an answer. Mid-run the failures may
