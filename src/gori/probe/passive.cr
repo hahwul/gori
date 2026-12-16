@@ -47,6 +47,7 @@ require "./passive/ntlm_info_leak"
 require "./passive/https_downgrade_redirect"
 require "./passive/sql_in_param"
 require "./passive/ops_endpoint"
+require "./passive/source_code_disclosed"
 require "./custom_rule"
 
 module Gori
@@ -104,6 +105,7 @@ module Gori
         HttpsDowngradeRedirect.new,
         SqlInParam.new,
         OpsEndpoint.new,
+        SourceCodeDisclosed.new,
       ] of Rule
 
       # WS-only subset used when a flow was already fully analyzed and new WebSocket frames arrive.

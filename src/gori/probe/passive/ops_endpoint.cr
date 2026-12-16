@@ -138,7 +138,8 @@ module Gori
 
         HPROF_MAGIC = "JAVA PROFILE 1.0.".to_slice
 
-        private def self.lead(b : Bytes) : Int32
+        # Where the content starts: past a UTF-8 BOM and ASCII whitespace.
+        def self.lead(b : Bytes) : Int32
           i = b.size >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF ? 3 : 0
           while i < b.size && b[i].unsafe_chr.ascii_whitespace?
             i += 1
