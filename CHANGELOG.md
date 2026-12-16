@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Confirmation dialogs keep the question visible in short terminals and wait for a redraw before accepting answers after a resize (#2209)
+- Confirmation dialogs keep the question visible in short terminals and wait for a redraw before accepting answers after a resize (#2213)
 - Editing filters, prompts and target fields keeps combined Hangul syllables and emoji intact. Single-line fields scroll far enough to show wide characters under the cursor (#2206)
 - `just seed-demo` fills every Project Activity filter and follows one shop order through History, Notes and Decoder (#2202)
 - The TUI remembers the last visible tab for each project. Use Go back, Go forward and Recent tabs in the palette to revisit tabs in this window.
