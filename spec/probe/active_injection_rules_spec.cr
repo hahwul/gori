@@ -686,6 +686,21 @@ describe "Gori::Probe::Active::OpenRedirect" do
     end
   end
 
+  # A browser reads `\` as `/` in an http(s) URL. Only a server that rewrote our probe would
+  # answer this way, since neither leg sends a backslash.
+  # Pending: wire `Url.redirect_target` (track A) into `redirects_to_probe?` at integration.
+  pending "flags a Location spelled with backslashes that a browser resolves to the probe host" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n",
+        target: "/login?next=%2Fdashboard", status: 302)
+      plan = probe.plan(detail).not_nil!
+      ["/\\gori-redir-probe.example/", "https:\\\\gori-redir-probe.example/"].each do |loc|
+        probe.detections_all(plan, [resp.call(302, "/dashboard"), resp.call(302, loc)], detail)
+          .map(&.code).should eq(["open_redirect"]), loc
+      end
+    end
+  end
+
   it "surfaces through the full Active.analyze dispatch (plan → send → detections)" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 302 Found\r\nLocation: https://acme.test/cb\r\n\r\n",
