@@ -321,6 +321,34 @@ describe "Gori::Probe::Active::GraphqlIntrospection" do
   end
 end
 
+# A backend whose answer is a function of the request, so a spec can simulate a server's logic
+# and count what the analyzer actually sent.
+private class SimBackend < Gori::Fuzz::Backend
+  getter origin : Gori::Fuzz::Origin = Gori::Fuzz::Origin.new("https", "acme.test", 443)
+  getter sent = [] of String
+
+  def initialize(&@answer : String -> {String, String})
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    req = String.new(bytes)
+    @sent << req
+    head, body = @answer.call(req)
+    Gori::Repeater::Result.new(head.to_slice, body.empty? ? Bytes.empty : body.to_slice, nil, 1_i64)
+  end
+end
+
+# The stored disabled set that leaves only rule `id` running (a default-OFF id in the set is ON).
+private def only_rule(id : String) : Set(String)
+  Gori::Probe::Active::RULES.map(&.info.id).to_set - Gori::Probe::DEFAULT_DISABLED_RULES - Set{id}
+end
+
+# The decoded value of query param `name` in a raw request.
+private def query_value(req : String, name : String) : String
+  target = req.split(' ', 3)[1]
+  URI::Params.parse(target.partition('?')[2])[name]? || ""
+end
+
 describe "Gori::Probe::Active::LfiParamTraversal" do
   probe = Gori::Probe::Active::LfiParamTraversal.new
   resp = ->(status : Int32, body : String) do
@@ -555,6 +583,68 @@ describe "Gori::Probe::Active::OpenRedirect" do
       end
       plain = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/login?next=https%3A%2F%2Facme.test%2Fcb")
       probe.dedup_key(plain).should be_nil
+    end
+  end
+
+  # The usual return-URL guard: a value with a scheme is refused, a path is followed. `//host` is
+  # a path to that check and an off-site redirect to a browser.
+  it "follows a scheme-relative probe when the endpoint refuses an absolute one" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n",
+        target: "/login?next=%2Fdashboard", status: 302)
+      server = SimBackend.new do |req|
+        v = query_value(req, "next")
+        {"HTTP/1.1 302 F\r\nLocation: #{v.includes?("://") || !v.starts_with?('/') ? "/dashboard" : v}\r\n\r\n", ""}
+      end
+      dets = Gori::Probe::Active.analyze(detail, outbound: ungated_outbound, overrides: nil, backend: server,
+        disabled: only_rule("open_redirect"))
+      dets.map(&.code).should eq(["open_redirect"])
+      dets.first.evidence.not_nil!.should contain("scheme-relative")
+      server.sent.size.should eq(2)
+    end
+  end
+
+  it "sends the scheme-relative leg only when the absolute probe was negative" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n",
+        target: "/login?next=%2Fdashboard", status: 302)
+      server = SimBackend.new { |req| {"HTTP/1.1 302 F\r\nLocation: #{query_value(req, "next")}\r\n\r\n", ""} }
+      dets = Gori::Probe::Active.analyze(detail, outbound: ungated_outbound, overrides: nil, backend: server,
+        disabled: only_rule("open_redirect"))
+      dets.map(&.code).should eq(["open_redirect"])
+      server.sent.size.should eq(1)
+    end
+  end
+
+  it "mirrors the captured encoding in the scheme-relative leg" do
+    with_store do |store|
+      encoded = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n",
+        target: "/login?next=%2Fdashboard", status: 302)
+      String.new(probe.plan(encoded).not_nil!.followups[0]).should contain("next=%2F%2Fgori-redir-probe.example ")
+      literal = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n",
+        target: "/login?next=/dashboard", status: 302)
+      String.new(probe.plan(literal).not_nil!.followups[0]).should contain("next=//gori-redir-probe.example ")
+    end
+  end
+
+  # The second leg is read exactly like the first: only the Location's own authority counts.
+  it "refuses a scheme-relative answer that does not leave the site" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n",
+        target: "/login?next=%2Fdashboard", status: 302)
+      plan = probe.plan(detail).not_nil!
+      refused = resp.call(302, "/dashboard")
+      [
+        "https://acme.test//gori-redir-probe.example", # app prefixed its own origin
+        "/gori-redir-probe.example",                   # app collapsed the double slash
+        "//gori-redir-probe.example@evil.test/",       # userinfo trick
+        "/dashboard?next=//gori-redir-probe.example",  # probe only in a sub-param
+      ].each do |loc|
+        probe.detections_all(plan, [refused, resp.call(302, loc)], detail).should be_empty, loc
+      end
+      probe.detections_all(plan, [refused, resp.call(200, "//gori-redir-probe.example/")], detail).should be_empty
+      probe.detections_all(plan, [refused, resp.call(302, "//gori-redir-probe.example/x")], detail)
+        .map(&.code).should eq(["open_redirect"])
     end
   end
 

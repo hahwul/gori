@@ -96,7 +96,7 @@ Active rules send requests of their own. The automatic pipeline runs them only o
 | `sqli_time_based` | Time-based blind SQL injection | `active` | 6-10 | off by default | Injects a server-side delay (SLEEP/pg_sleep/WAITFOR) into each parameter and confirms it in the response latency across a baseline and two increasing delays. Ships off by default because every probe waits for its delay. |
 | `graphql_introspection_active` | GraphQL introspection (active) | `infoleak` | 1 |  | Sends an introspection query to a GraphQL endpoint and confirms the schema is exposed. |
 | `lfi_param_traversal` | Parameter path traversal | `active` | 3 |  | Re-fetches a file parameter through a folded `..` (file=x/../doc) and flags a byte-identical hit. |
-| `open_redirect` | Open redirect | `active` | 1 |  | Replaces a redirect parameter with an external host and flags a Location that follows it. |
+| `open_redirect` | Open redirect | `active` | 1-2 |  | Replaces a redirect parameter with an external host, absolute then scheme-relative, and flags a Location that follows it. |
 | `host_header_injection` | Host header injection | `active` | 1 |  | Sends a synthetic X-Forwarded-Host and flags it reflected as an absolute-URL authority. |
 | `crlf_injection` | CRLF header injection | `active` | 1 |  | Injects an encoded CRLF + header in request parameters (query/form/JSON) and flags a reflected response header. |
 | `path_normalization_bypass` | Access-control bypass (path normalization) | `active` | 7-8 |  | Re-requests a denied (401/403) path through normalization tricks and flags a 2xx bypass that differs from the page an unknown path gets. |

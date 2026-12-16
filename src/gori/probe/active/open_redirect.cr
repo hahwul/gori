@@ -17,7 +17,10 @@ module Gori
       # parameter demonstrably DROVE — the param's value carries the same authority as an absolute
       # `Location`, or IS the path of a relative one — it re-sends ONE request with that parameter
       # replaced by a synthetic external host, and flags High only when the response `Location`
-      # redirects to OUR probe host.
+      # redirects to OUR probe host. Only when that answer is negative does it send a SECOND, the
+      # same host scheme-relative (`//gori-redir-probe.example`): the common return-URL guard
+      # refuses a value with a scheme and follows anything starting with `/`, and a browser
+      # resolves `Location: //host` off-site. 1..2 requests per flow.
       #
       # Low-FP by construction:
       #   * gated to a parameter whose value already accounts for the captured redirect target — a
@@ -34,12 +37,15 @@ module Gori
         # passes the parameter through verbatim (no decode). `plan` mirrors the captured value's form.
         PROBE_LITERAL = "https://gori-redir-probe.example"
         PROBE_VALUE   = "https%3A%2F%2Fgori-redir-probe.example"
+        # The same host scheme-relative, for the second leg. Same encoding choice as above.
+        RELATIVE_LITERAL = "//gori-redir-probe.example"
+        RELATIVE_VALUE   = "%2F%2Fgori-redir-probe.example"
 
         REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 
         def info : RuleInfo
           RuleInfo.new("open_redirect", "Open redirect",
-            "Replaces a redirect parameter with an external host and flags a Location that follows it.",
+            "Replaces a redirect parameter with an external host, absolute then scheme-relative, and flags a Location that follows it.",
             Category::ACTIVE)
         end
 
@@ -48,12 +54,23 @@ module Gori
           key_string(detail, g[0], g[1], g[4])
         end
 
+        def requests_per_flow : Range(Int32, Int32)
+          1..2 # absolute probe, then the scheme-relative one only if the first was negative
+        end
+
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           g = gate(detail, opts) || return nil
           method_up, path, pairs, idx, name = g
-          value = probe_value_for(pairs[idx])
-          request = rebuild_query(detail.request_head, detail.request_body, path, with_replaced(pairs, idx, value))
-          Plan.new(request, [Param.new("query", name, "")], key_string(detail, method_up, path, name))
+          literal = literal?(pairs[idx])
+          request = rebuild_query(detail.request_head, detail.request_body, path,
+            with_replaced(pairs, idx, literal ? PROBE_LITERAL : PROBE_VALUE))
+          relative = rebuild_query(detail.request_head, detail.request_body, path,
+            with_replaced(pairs, idx, literal ? RELATIVE_LITERAL : RELATIVE_VALUE))
+          Plan.new(request, [Param.new("query", name, "")], key_string(detail, method_up, path, name), [relative])
+        end
+
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          results.any? { |r| redirects_to_probe?(r) }
         end
 
         # Mirror the captured value's encoding: an unencoded delimiter in the driving value means
@@ -67,25 +84,36 @@ module Gori
         # and would have been sent percent-encoded to an app that just proved it does not decode:
         # the probe would land in `Location` as a literal `https%3A%2F%2F…`, which parses to no
         # authority at all, and the rule would report clean on an endpoint it never really asked.
-        private def probe_value_for(pair : String) : String
+        private def literal?(pair : String) : Bool
           eq = pair.index('=')
           raw = eq ? pair[(eq + 1)..] : ""
-          raw.includes?('/') ? PROBE_LITERAL : PROBE_VALUE
+          raw.includes?('/')
+        end
+
+        # results = [absolute probe, scheme-relative probe?]; the second is absent when the first
+        # already redirected to the probe host (`stop_after?`).
+        def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
+          leg = results.first(2).index { |r| redirects_to_probe?(r) } || return [] of Detection
+          name = plan.params.first?.try(&.name) || "?"
+          via = leg == 0 ? "" : " (scheme-relative)"
+          [Detection.new("open_redirect", Category::ACTIVE, detail.row.host, detail.row.url,
+            "Open redirect (parameter controls Location)", Store::Severity::High,
+            "param `#{name}` redirected to #{PROBE_HOST}#{via}"[0, 120], detail.row.id)]
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
-          return [] of Detection unless result.ok?
+          detections_all(plan, [result], detail)
+        end
+
+        # A 3xx whose `Location` has OUR probe host as its own authority, as a browser resolves it.
+        private def redirects_to_probe?(result : Repeater::Result) : Bool
+          return false unless result.ok?
           resp = Proxy::Codec::Http1.parse_response_head(result.head)
-          return [] of Detection unless REDIRECT_STATUSES.includes?(resp.status)
-          loc = resp.headers.get?("Location") || return [] of Detection
-          auth = Active.url_authority(loc) || return [] of Detection
-          return [] of Detection unless auth[0] == PROBE_HOST
-          name = plan.params.first?.try(&.name) || "?"
-          [Detection.new("open_redirect", Category::ACTIVE, detail.row.host, detail.row.url,
-            "Open redirect (parameter controls Location)", Store::Severity::High,
-            "param `#{name}` redirected to #{PROBE_HOST}"[0, 120], detail.row.id)]
+          return false unless REDIRECT_STATUSES.includes?(resp.status)
+          loc = resp.headers.get?("Location") || return false
+          Active.url_authority(loc).try(&.[0]) == PROBE_HOST
         rescue
-          [] of Detection
+          false
         end
 
         # Shared gate for plan + dedup_key. Returns {METHOD, path, query pairs, index of the param
