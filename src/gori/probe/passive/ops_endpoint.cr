@@ -45,7 +45,8 @@ module Gori
       # Known misses: an exporter that sends plain `text/plain` with no `version=`, a Prometheus
       # page that opens on a sample instead of `# HELP`/`# TYPE`, expvar output larger than the
       # body cap, a gzip-wrapped heap dump without `Content-Encoding`, PHP-FPM's `?html`/`?xml`
-      # forms, Go's goroutine text dumps and the pprof profiles themselves. Apache `server-status`
+      # forms, Go's goroutine text dumps, the pprof profiles themselves, and an actuator index
+      # exposing a single endpoint (a links-only HAL root looks the same). Apache `server-status`
       # is also asked for by the active `exposed_files_active`, which reports it here.
       # Known FP: a code host that serves a raw nginx or PHP-FPM fixture as `text/plain` with no
       # download header or sandbox CSP.

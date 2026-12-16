@@ -33,6 +33,7 @@ private ROWS = [
   {"a raw PHP tag after a closed script holding one", "text/html", html("<script>var a = \"<?php \";</script><p><?php echo 1 ?></p>"), 200, "", "PHP open tag in HTML"},
   {"a raw PHP tag inside <pre>", "text/html", html("<pre><?php echo 1; ?></pre>"), 200, "", "PHP open tag in HTML"},
   {"a raw PHP tag after a quoted '>' in an attribute", "text/html", html("<a title=\"a > b\">x</a><?php echo 1 ?>"), 200, "", "PHP open tag in HTML"},
+  {"a raw PHP tag after an apostrophe in an unquoted attribute", "text/html", html("<input value=it's><?php echo 1 ?>"), 200, "", "PHP open tag in HTML"},
   {"known FP: a code host raw view with no download header", "text/plain; charset=utf-8", PHP, 200, "", "PHP source at body start"},
 
   {"a JSON body carrying code as a string", "application/json", %({"snippet":"<?php echo 1; ?>"}), 200, "", nil},
@@ -65,6 +66,7 @@ private ROWS = [
   {"a plaintext element", "text/html", html("<plaintext><?php echo 1 ?>"), 200, "", nil},
   {"a CDATA section", "text/html", html("<svg><![CDATA[ <?php echo 1 ?> ]]></svg>"), 200, "", nil},
   {"an attribute value", "text/html", html("<button data-clipboard-text=\"<?php echo 1; ?>\">Copy</button>"), 200, "", nil},
+  {"an attribute value holding a '>' before the tag", "text/html", html("<a title=\"a > <?php echo 1 ?>\">x</a>"), 200, "", nil},
   {"an unquoted attribute value", "text/html", html("<input value=<?php echo 1 ?>>"), 200, "", nil},
   {"highlighted source", "text/html", html("<code>&lt;?php echo 1; ?&gt;</code>"), 200, "", nil},
   {"an unclosed comment before the tag", "text/html", html("<!-- x <?php echo 1 ?>"), 200, "", nil},
