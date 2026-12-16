@@ -34,6 +34,7 @@ private ROWS = [
   {"a raw PHP tag inside <pre>", "text/html", html("<pre><?php echo 1; ?></pre>"), 200, "", "PHP open tag in HTML"},
   {"a raw PHP tag after a quoted '>' in an attribute", "text/html", html("<a title=\"a > b\">x</a><?php echo 1 ?>"), 200, "", "PHP open tag in HTML"},
   {"a raw PHP tag after an apostrophe in an unquoted attribute", "text/html", html("<input value=it's><?php echo 1 ?>"), 200, "", "PHP open tag in HTML"},
+  {"a .bak file under Debian's x-trash type", "application/x-trash", PHP, 200, "", "PHP source at body start"},
   {"known FP: a code host raw view with no download header", "text/plain; charset=utf-8", PHP, 200, "", "PHP source at body start"},
 
   {"a JSON body carrying code as a string", "application/json", %({"snippet":"<?php echo 1; ?>"}), 200, "", nil},
@@ -98,6 +99,21 @@ describe Src do
         else
           dets.should be_empty
         end
+      end
+    end
+  end
+
+  # {row, method, target, request body, Content-Type, response body}
+  [
+    {"an upload preview echoing the file", "POST", "/upload", "------b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.php\"\r\n\r\n<?PHP echo 1; ?>\r\n------b--\r\n", "text/plain", PHP},
+    {"a reflected query parameter, percent-encoded", "GET", "/preview?src=%3C%3Fphp%20echo%201", nil, "text/html", html("<p><?php echo 1</p>")},
+    {"a reflected JSP directive", "POST", "/render", "tpl=<%@ page import=\"x\" %>", "text/html", JSP},
+  ].each do |(row, method, target, req_body, ct, body)|
+    it "refuses: #{row}" do
+      with_store do |store|
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: #{ct}\r\n\r\n", method: method,
+          target: target, req_body: req_body, content_type: ct, body: body)
+        probe_check(Src.new, detail).should be_empty
       end
     end
   end

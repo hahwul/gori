@@ -27,7 +27,9 @@ module Gori
       # bare `<%` (EJS and underscore templates use them), and inside an HTML page a `<?php` in
       # script, style, textarea, title, xmp, iframe, noembed, noframes, noscript, plaintext, a
       # comment, CDATA or an attribute value, where a page can hold it as text. Escaped source
-      # (`&lt;?php`) is text, not code.
+      # (`&lt;?php`) is text, not code. A response to a request that itself carried `<?php` or
+      # `<%@`, raw or percent-encoded, in its target or body is refused too: an upload preview or
+      # a reflection echoes the operator's own payload, which says nothing about the server.
       #
       # Known misses: short open tags, a PHP file that opens with HTML or a shebang before its
       # first `<?php`, JSP or ASP files with no directive, ColdFusion and the other server
@@ -46,8 +48,13 @@ module Gori
             Category::INFOLEAK)
         end
 
+        # `application/x-trash` is what Debian's mime.types gives `.bak`, `.old` and `~` files.
         PAGE_TYPES = {"text/html", "application/xhtml+xml", "text/plain", "application/octet-stream",
-                      "application/x-httpd-php", "application/x-php", "text/x-php"}
+                      "application/x-httpd-php", "application/x-httpd-php-source", "application/x-php",
+                      "text/x-php", "application/x-trash"}
+
+        # What a request carrying source would hold, lowercased: raw and percent-encoded.
+        REQUEST_OPENERS = {"<?php", "%3c%3fphp", "<%@", "%3c%25@", "%3c%25%40"}
 
         JSP_DIRECTIVES    = {"page", "taglib", "include", "tag", "attribute", "variable"}
         ASPNET_DIRECTIVES = {"page", "control", "master", "import", "register", "assembly", "webhandler",
@@ -71,9 +78,15 @@ module Gori
           return unless found = SourceCodeDisclosed.find(text, ctx.html?)
           essence = MediaType.essence(ctx.content_type)
           return unless essence.nil? || PAGE_TYPES.includes?(essence)
-          return if OpsEndpoint.user_file?(resp.headers)
+          return if OpsEndpoint.user_file?(resp.headers) || SourceCodeDisclosed.echoed?(ctx)
           acc << Detection.new("source_code_disclosed", Category::INFOLEAK, ctx.host, ctx.url,
             "Server-side source code disclosed", found[1], found[0], ctx.fid)
+        end
+
+        # The request carried a source opener, so the response may be echoing it.
+        def self.echoed?(ctx : Context) : Bool
+          sent = "#{ctx.req.target}\n#{ctx.request_body_text}".downcase
+          REQUEST_OPENERS.any? { |o| sent.includes?(o) }
         end
 
         # {evidence, severity} for source in `text`; the inline scan runs only on an HTML page.
