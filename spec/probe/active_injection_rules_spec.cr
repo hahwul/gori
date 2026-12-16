@@ -654,6 +654,10 @@ describe "Gori::Probe::Active::OpenRedirect" do
     end
   end
 
+  it "costs 1..2 requests per flow" do
+    probe.requests_per_flow.should eq(1..2)
+  end
+
   it "mirrors the captured encoding in the scheme-relative leg" do
     with_store do |store|
       encoded = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n",
@@ -686,15 +690,15 @@ describe "Gori::Probe::Active::OpenRedirect" do
     end
   end
 
-  # A browser reads `\` as `/` in an http(s) URL. Only a server that rewrote our probe would
-  # answer this way, since neither leg sends a backslash.
+  # A browser reads `\` as `/` and skips extra slashes in an http(s) URL. A server that answers
+  # `"/" + next` turns the `//host` leg into `///host`; the backslash forms need a rewrite.
   # Pending: wire `Url.redirect_target` (track A) into `redirects_to_probe?` at integration.
-  pending "flags a Location spelled with backslashes that a browser resolves to the probe host" do
+  pending "flags a backslash or extra-slash Location that a browser resolves to the probe host" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n",
         target: "/login?next=%2Fdashboard", status: 302)
       plan = probe.plan(detail).not_nil!
-      ["/\\gori-redir-probe.example/", "https:\\\\gori-redir-probe.example/"].each do |loc|
+      ["/\\gori-redir-probe.example/", "https:\\\\gori-redir-probe.example/", "///gori-redir-probe.example/"].each do |loc|
         probe.detections_all(plan, [resp.call(302, "/dashboard"), resp.call(302, loc)], detail)
           .map(&.code).should eq(["open_redirect"]), loc
       end
