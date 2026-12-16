@@ -853,29 +853,15 @@ module Gori::Tui
       end
     end
 
-    # Delete confirmation: ←/→ or Tab choose, `y` delete, `n`/esc cancel, ↵ acts
-    # on the selection (which defaults to cancel). Other keys are swallowed.
-    #
-    # This is the picker's OWN key ladder — it drives ConfirmDialog as a plain state object
-    # and never reaches `ConfirmDialog#handle_key`, so the answer rule comes from the shared
-    # `ConfirmDialog.affirmative?` rather than being spelled out a second time here. It has to
-    # be shared: the two ladders drifted once already, and the arm that missed the ctrl/alt
-    # guard was this one — where "yes" means `rm_rf` on the project directory or a VACUUM,
-    # neither of which can be taken back.
+    # Ctrl-C is the picker's global abort. The dialog handles the other cancel keys
+    # even when a resize has hidden the question.
     private def handle_confirm(ev : Termisu::Event::Key) : Project | Symbol?
       @preedit = ""
-      dlg = @confirm
-      return nil if dlg.nil?
-      # ctrl-c is the picker's global abort; ConfirmDialog does not answer it. Everything else —
-      # the y/⇧Y with its ctrl-guard, the arrow/tab button moves, ↵-on-the-selection AND the
-      # `@drawn` gate that refuses to COMMIT a card a short window is hiding — is
-      # ConfirmDialog#handle_key's own ladder. Delegate to it rather than re-spelling it here: the
-      # gate (#912) lived only in handle_key, and this second copy of the ladder never got it, so
-      # a resize below MIN_H after arming let `y` run `rm_rf` on a project with nothing on screen.
-      # One ladder, both call sites — the way `affirmative?` is already shared.
+      return nil unless dlg = @confirm
       return cancel_confirm if ev.ctrl_c?
       w, h = @backend.size
-      return nil unless ev.key.escape? || ev.key.n? || confirmation_visible?(dlg, Rect.new(0, 0, w, h))
+      area = Rect.new(0, 0, w, h)
+      return nil unless dlg.accepts_key?(ev, confirmation_visible?(dlg, area) ? area : nil)
       case dlg.handle_key(ev)
       when :commit then commit_confirmed
       when :cancel then cancel_confirm

@@ -30,10 +30,7 @@ module Gori::Tui
     # heading, a blank over the buttons, the button row, and a blank under it.
     CHROME_H = 6
 
-    # …and the fewest it can be drawn in at all: the top border (which carries the heading),
-    # the button row at `bottom - 3`, and the bottom border. Under this there is nowhere to put
-    # the buttons that is not a border, so `render` declines and `handle_key` refuses to
-    # commit — see `@drawn`.
+    # Two borders, one readable line and one button row. Stacked buttons add rows.
     MIN_H = 4
 
     # The card's heading (`DELETE ISSUE`), NOT the shell's focus badge — that is `title`
@@ -56,22 +53,19 @@ module Gori::Tui
       # `open`/`run`/`save` on the button and answered ↵ with "no", so the hand that had
       # learnt ↵ = go had to learn `y` for these alone.
       @selected = @danger ? :cancel : :confirm
-      # Did the last frame actually put this card on screen? A terminal too short for even
-      # `MIN_H` gets no card at all, and the only cue left is the shell's `CONFIRM` focus badge
-      # — which names no action, no target and no consequence. ProjectPicker already refuses
-      # to ARM a delete it cannot draw ("a delete you cannot read is a delete you cannot have
-      # confirmed"); this is the same rule one step later, where a RESIZE after arming can also
-      # reach it, and it covers every confirm the Runner raises rather than that one open site.
-      #
-      # "The last frame did not REFUSE to draw me" — not "a frame has run". The shell draws
-      # before it reads a key, so this is never stale there; starting it false instead would
-      # make every non-rendering driver (the spec harness, ProjectPicker's own ladder) unable
-      # to answer a card that is in fact on screen.
-      @drawn = true
       @scroll = 0
       @scroll_max = 0
       @message_room = 1
       @can_confirm = true
+    end
+
+    # The shell and project picker can receive an answer in the same batch as the
+    # opening key or a resize. Only accept input for the layout the user has seen.
+    @painted_area : Rect?
+
+    def accepts_key?(ev : Termisu::Event::Key, area : Rect?) : Bool
+      ev.key.escape? || ev.key.n? || (ev.key.enter? && @selected == :cancel) ||
+        (!area.nil? && @painted_area == area)
     end
 
     # --- Overlay contract (see overlay.cr) ---
@@ -128,12 +122,6 @@ module Gori::Tui
     # UpperY on purpose, and a shifted/caps-locked `Y` is the advertised mnemonic. `n`/esc
     # stay unguarded too: a modified key that CANCELS costs one keystroke, one that COMMITS
     # destroys data, so the strictness is spent only where the harm is.
-    #
-    # Extracted as a class method because ProjectPicker drives this card as a plain state
-    # object through its own key ladder (`handle_confirm`) and never reaches `handle_key` —
-    # so the rule lived in two places and only one of them got the guard, leaving `^Y` wired
-    # to `rm_rf` on a project. One predicate, both call sites: the next answer key that needs
-    # a rule cannot land in one ladder and miss the other.
     def self.affirmative?(ev : Termisu::Event::Key) : Bool
       ev.key.y? && !ev.ctrl? && !ev.alt?
     end
@@ -175,7 +163,7 @@ module Gori::Tui
         move(1)
         :stay
       when key.enter?
-        return :cancel if @selected == :cancel || !@drawn
+        return :cancel if @selected == :cancel || @message_room == 0
         @can_confirm ? :commit : :stay
       else :stay
       end
@@ -185,7 +173,7 @@ module Gori::Tui
     # selection is set first, so `alt_selected?` read by the commit closure says which answer
     # was given. Refused (stay) on a card that is not drawn or not read to the end.
     private def answer(button : Symbol) : Symbol
-      return :stay unless @drawn && @can_confirm
+      return :stay unless @can_confirm
       @selected = button
       :commit
     end
@@ -195,6 +183,7 @@ module Gori::Tui
     def handle_click(area : Rect, mx : Int32, my : Int32) : Symbol
       box = overlay_box(area)
       return :cancel unless box.contains?(mx, my)
+      return :stay unless @painted_area == area
       case button_at(box, mx, my)
       when :confirm then answer(:confirm)
       when :alt     then answer(:alt)
@@ -203,9 +192,12 @@ module Gori::Tui
       end
     end
 
-    # The wheel scrolls disclosure, never the selected destructive button.
+    # A wheel notch normally moves three lines. Limit it to one page so a one-row
+    # message can be read in full with the mouse.
     def handle_wheel(step : Int32) : Nil
-      @scroll = (@scroll + step).clamp(0, @scroll_max)
+      delta = step.clamp(-@message_room, @message_room)
+      @scroll = (@scroll + delta).clamp(0, @scroll_max)
+      @can_confirm = false if @scroll < @scroll_max
     end
 
     # Step between the buttons (←/→ or Tab). With only two choices the direction is
@@ -227,34 +219,40 @@ module Gori::Tui
       @selected == :alt
     end
 
-    # Whether every wrapped message line can be read in `area` without the compact-card
-    # fallback folding the tail into an ellipsized row. A few decisions (project archives,
-    # for example) must show their full disclosure before the operator can continue.
+    # Archive confirmations require the entire disclosure to fit without scrolling.
     def message_fits?(area : Rect) : Bool
       box = overlay_box(area)
       return false if box.empty?
-      display_lines(area).size <= message_room(box)
+      display_lines(area).size <= message_area(box).h
     end
 
     # Centered card over `area` (the body rect). The card sizes to the widest of
     # message / title / button row.
     def render(screen : Screen, area : Rect) : Nil
-      @drawn = false
+      @painted_area = nil
       @can_confirm = false
       @message_room = 0
       box = overlay_box(area)
-      return if box.empty?
-      @drawn = true
+      if box.empty?
+        @scroll_max = 0
+        Overlay.too_small(screen, area, "resize to confirm", "esc to cancel")
+        return
+      end
       Frame.card(screen, box, @heading, border: Theme.border_focus)
       lines = display_lines(area)
-      @message_room = message_room(box)
-      @scroll_max = {lines.size - @message_room, 0}.max
-      @scroll = Viewport.clamp_scroll(@scroll, @message_room, lines.size)
-      @can_confirm = @message_room > 0 && @scroll == @scroll_max
-      lines.skip(@scroll).first(@message_room).each_with_index do |line, i|
-        screen.text(box.x + 3, box.y + 2 + i, line, Theme.text, Theme.panel, width: box.w - 6)
+      body = message_area(box)
+      @message_room = body.h
+      @scroll_max = {lines.size - body.h, 0}.max
+      @scroll = Viewport.clamp_scroll(@scroll, body.h, lines.size)
+      lines.skip(@scroll).first(body.h).each_with_index do |line, i|
+        screen.text(body.x, body.y + i, line, Theme.text, Theme.panel, width: body.w)
+      end
+      if @scroll < @scroll_max
+        screen.text(body.right + 1, body.bottom - 1, "↓", Theme.yellow, Theme.panel, width: 1)
       end
       render_buttons(screen, box)
+      @painted_area = area
+      @can_confirm = @scroll == @scroll_max
     end
 
     # Inverts render's centering math: the centered card rect for `area`. Pure;
@@ -338,8 +336,13 @@ module Gori::Tui
       button_row_width(labels) > width - 2 ? labels.size - 1 : 0
     end
 
-    private def message_room(box : Rect) : Int32
-      {box.h - (CHROME_H - 1) - extra_button_rows(box.w), 0}.max
+    # Drop the padding below the buttons first, then the blank under the heading.
+    # The first button row always starts at the bottom edge of the message area.
+    private def message_area(box : Rect, extra = extra_button_rows(box.w)) : Rect
+      height = box.h - extra
+      top = height == MIN_H ? 1 : 2
+      rows = {height - (CHROME_H - 1), 1}.max
+      Rect.new(box.x + TEXT_INSET // 2, box.y + top, box.w - TEXT_INSET, rows)
     end
 
     # Rendering and hit testing share the same bounded button rectangles.
@@ -347,7 +350,7 @@ module Gori::Tui
       return [] of {Symbol, String, Rect} if box.empty?
       labels = buttons
       extra = extra_button_rows(box.w, labels)
-      y = box.bottom - 3 - extra
+      y = message_area(box, extra).bottom
       x = box.x + (box.w - button_row_width(labels)) // 2
       labels.map do |(action, text)|
         width = {btn_width(text), box.w - 2}.min

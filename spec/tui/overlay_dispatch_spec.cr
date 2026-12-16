@@ -605,12 +605,39 @@ class Gori::Tui::Runner
 end
 
 describe "Runner modal dispatch in an unusable terminal" do
+  it "waits for the first paint and the new disclosure after a resize in the same batch" do
+    dialog = ConfirmDialog.new("DELETE NOTE", "Discard the saved note?\nCannot undo.", alt_label: "one")
+    commits = 0
+    dialog.on_commit = -> { commits += 1; false }
+    runner = Runner.allocate
+    full = MemoryBackend.new(80, 24)
+    small = MemoryBackend.new(80, 10)
+    yes = skey(Termisu::Input::Key::LowerY)
+    runner.dispatch_modal_for_spec(full, dialog, yes)
+    dialog.confirm_selected?.should be_false
+    dialog.render(Screen.new(full), Layout.compute(80, 24).body)
+    dialog.move
+    {Termisu::Input::Key::LowerY, Termisu::Input::Key::LowerC, Termisu::Input::Key::Enter}.each do |key|
+      runner.dispatch_modal_for_spec(small, dialog, skey(key))
+    end
+    commits.should eq(0)
+    dialog.confirm_selected?.should be_true
+    area = Layout.compute(80, 10).body
+    dialog.render(Screen.new(small), area)
+    runner.dispatch_modal_for_spec(small, dialog, yes)
+    commits.should eq(0)
+    runner.dispatch_modal_for_spec(small, dialog, skey(Termisu::Input::Key::Down))
+    dialog.render(Screen.new(small), area)
+    runner.dispatch_modal_for_spec(small, dialog, yes)
+    commits.should eq(1)
+  end
+
   it "refuses unseen and previously drawn confirmations until the window is usable" do
     {false, true}.each do |previously_drawn|
       {Termisu::Input::Key::LowerY, Termisu::Input::Key::Enter}.each do |key|
         dialog = ConfirmDialog.new("DELETE NOTE", "Discard the saved note?")
         render = MemoryBackend.new(80, 24)
-        dialog.render(Screen.new(render), Rect.new(0, 0, 80, 18)) if previously_drawn
+        dialog.render(Screen.new(render), Layout.compute(80, 24).body) if previously_drawn
         dialog.move # select confirm for Enter
         commits = 0
         dialog.on_commit = -> { commits += 1; false }
@@ -619,7 +646,7 @@ describe "Runner modal dispatch in an unusable terminal" do
           runner.dispatch_modal_for_spec(MemoryBackend.new(w, h), dialog, skey(key))
         end
         commits.should eq(0)
-        dialog.render(Screen.new(render), Rect.new(0, 0, 80, 18))
+        dialog.render(Screen.new(render), Layout.compute(80, 24).body)
         runner.dispatch_modal_for_spec(render, dialog, skey(key))
         commits.should eq(1)
       end
