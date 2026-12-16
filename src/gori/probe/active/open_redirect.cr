@@ -3,6 +3,7 @@ require "./types"
 require "../../miner/inject"
 require "../../fuzz/content_length"
 require "../../proxy/codec/http1"
+require "../../url"
 
 module Gori
   module Probe
@@ -69,8 +70,10 @@ module Gori
           Plan.new(request, [Param.new("query", name, "")], key_string(detail, method_up, path, name), [relative])
         end
 
+        # The page's scheme is not in reach here and decides how `https:/host` reads, so this stops
+        # only on a hit under both readings. A hit under one costs the second leg, never a finding.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          results.any? { |r| redirects_to_probe?(r) }
+          results.any? { |r| {"http", "https"}.all? { |scheme| redirects_to_probe?(r, scheme) } }
         end
 
         # Mirror the captured value's encoding: an unencoded delimiter in the driving value means
@@ -93,7 +96,7 @@ module Gori
         # results = [absolute probe, scheme-relative probe?]; the second is absent when the first
         # already redirected to the probe host (`stop_after?`).
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          leg = results.first(2).index { |r| redirects_to_probe?(r) } || return [] of Detection
+          leg = results.first(2).index { |r| redirects_to_probe?(r, detail.row.scheme) } || return [] of Detection
           name = plan.params.first?.try(&.name) || "?"
           via = leg == 0 ? "" : " (scheme-relative)"
           [Detection.new("open_redirect", Category::ACTIVE, detail.row.host, detail.row.url,
@@ -106,12 +109,13 @@ module Gori
         end
 
         # A 3xx whose `Location` has OUR probe host as its own authority, as a browser resolves it.
-        private def redirects_to_probe?(result : Repeater::Result) : Bool
+        private def redirects_to_probe?(result : Repeater::Result, page_scheme : String) : Bool
           return false unless result.ok?
           resp = Proxy::Codec::Http1.parse_response_head(result.head)
           return false unless REDIRECT_STATUSES.includes?(resp.status)
           loc = resp.headers.get?("Location") || return false
-          Active.url_authority(loc).try(&.[0]) == PROBE_HOST
+          to = Url.redirect_target(loc, page_scheme) || return false
+          to[0].in?("http", "https") && to[1] == PROBE_HOST
         rescue
           false
         end

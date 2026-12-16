@@ -693,7 +693,7 @@ describe "Gori::Probe::Active::OpenRedirect" do
   # A browser reads `\` as `/` and skips extra slashes in an http(s) URL. A server that answers
   # `"/" + next` turns the `//host` leg into `///host`; the backslash forms need a rewrite.
   # Pending: wire `Url.redirect_target` (track A) into `redirects_to_probe?` at integration.
-  pending "flags a backslash or extra-slash Location that a browser resolves to the probe host" do
+  it "flags a backslash or extra-slash Location that a browser resolves to the probe host" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n",
         target: "/login?next=%2Fdashboard", status: 302)
@@ -701,6 +701,22 @@ describe "Gori::Probe::Active::OpenRedirect" do
       ["/\\gori-redir-probe.example/", "https:\\\\gori-redir-probe.example/", "///gori-redir-probe.example/"].each do |loc|
         probe.detections_all(plan, [resp.call(302, "/dashboard"), resp.call(302, loc)], detail)
           .map(&.code).should eq(["open_redirect"]), loc
+      end
+    end
+  end
+
+  it "reads a one-slash Location by the page's scheme, as a browser does" do
+    with_store do |store|
+      {"https" => {"https:/gori-redir-probe.example/" => false, "http:/gori-redir-probe.example/" => true},
+       "http"  => {"https:/gori-redir-probe.example/" => true, "http:/gori-redir-probe.example/" => false}}.each do |scheme, rows|
+        detail = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n",
+          target: "/login?next=%2Fdashboard", status: 302, scheme: scheme)
+        plan = probe.plan(detail).not_nil!
+        rows.each do |loc, hit|
+          probe.detections_all(plan, [resp.call(302, loc)], detail).empty?.should eq(!hit), "#{scheme} page, #{loc}"
+          probe.stop_after?(plan, [resp.call(302, loc)]).should be_false
+        end
+        probe.stop_after?(plan, [resp.call(302, "//gori-redir-probe.example/")]).should be_true
       end
     end
   end
