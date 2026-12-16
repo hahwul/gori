@@ -23,7 +23,7 @@ module Gori
 
         # nil for an IPv6 literal, which no name can embed.
         def self.host(host : String, tag : String) : String?
-          h = host.downcase
+          h = host.downcase.rchop('.') # a fully qualified `api.acme.com.`
           return nil if Socket::IPAddress.valid_v6?(h.lchop('[').rchop(']'))
           return "#{h}.#{tag}-probe.example" if Socket::IPAddress.valid_v4?(h)
           "#{h}.#{tag}-#{base_domain(h)}"
