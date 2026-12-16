@@ -170,6 +170,7 @@ describe Src do
         "<p>" + "<!x" * (n // 3) + tail,
         "<p><a b=" + "c=\"" * (n // 3) + tail,
         "<p>" + "<script><!--</script>" * (n // 21) + tail,
+        "<html>" + "<script></script>" * (n // 17) + tail,
         "<%@ page " + "a" * n,
         "<%--" * (n // 4),
         "<%-- --%>" * (n // 9) + "<%@ page %>",

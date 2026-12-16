@@ -35,8 +35,9 @@ module Gori
       # values, and accumulates, so a credential leg found after a redirect-only one is not hidden
       # behind the first evidence.
       #
-      # This rule owns `redirect_uri` on an authorization request it plans: `open_redirect` asks
-      # `plans?` and declines that parameter there, so the foreign host is sent once.
+      # `open_redirect` probes the same parameter on its own and may report beside this rule. It
+      # is left to: making it decline here would silently drop its finding whenever an operator
+      # switches this rule off, and no rule can see the disabled set.
       #
       # Refused: an exact-match server's 400 or error page; a redirect to the login page with
       # the probe URI nested in a parameter; a redirect to the registered URI that ignored the
@@ -91,11 +92,6 @@ module Gori
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           t = target(detail, opts) || return nil
           key_string(detail, t)
-        end
-
-        # Whether this rule probes the flow's `redirect_uri`; `open_redirect` declines it then.
-        def plans?(detail : Store::FlowDetail, opts : Options) : Bool
-          !dedup_key(detail, opts).nil?
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?

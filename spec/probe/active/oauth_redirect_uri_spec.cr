@@ -244,15 +244,15 @@ describe A::OAuthRedirectUri do
     end
   end
 
-  describe "owns redirect_uri on the authorization request, beside open_redirect" do
-    follows = server("?code=#{SECRET}&state=xyz") { true }
+  describe "beside open_redirect, which probes the same parameter" do
     error_only = server("?error=invalid_scope&state=xyz") { true }
 
-    it "open_redirect declines the parameter this rule plans" do
+    it "leaves open_redirect its own probe, so switching this rule off drops no finding" do
       with_store do |store|
         d = auth_flow(store)
-        A::OpenRedirect.new.plan(d).should be_nil
-        probe_run_only("open_redirect", d, ProbeSimOrigin.new(follows)).should be_empty
+        A::OpenRedirect.new.plan(d).not_nil!.params.map(&.name).should eq(["redirect_uri"])
+        follows_any = ->(req : String) { redirect(sent_uri(req)) }
+        probe_run_only("open_redirect", d, ProbeSimOrigin.new(follows_any)).map(&.code).should eq(["open_redirect"])
       end
     end
 
@@ -267,31 +267,6 @@ describe A::OAuthRedirectUri do
         oauth = probe_run_only(ID, auth_flow(store), ProbeSimOrigin.new(error_only))
         generic.map(&.severity).should eq(oauth.map(&.severity))
         oauth.first.title.should eq(REDIRECT_TITLE)
-      end
-    end
-
-    it "sends a foreign-host redirect_uri once and reports one finding" do
-      with_store do |store|
-        d = auth_flow(store)
-        origin = ProbeSimOrigin.new(follows)
-        dets = probe_run_only("open_redirect", d, origin) + probe_run_only(ID, d, origin)
-        dets.map(&.code).should eq(["oauth_redirect_unchecked"])
-        origin.wire.count { |w| (URI.parse(sent_uri(w)).host || "").ends_with?("-probe.example") }.should eq(1)
-      end
-    end
-
-    it "leaves open_redirect a redirect_uri parameter on a request that is not an authorization request" do
-      with_store do |store|
-        d = probe_capture_flow(store, "HTTP/1.1 302 Found\r\nLocation: https://app.acme.com/cb\r\n\r\n",
-          host: "auth.acme.com", target: "/logout?redirect_uri=https%3A%2F%2Fapp.acme.com%2Fcb", status: 302, content_type: nil)
-        A::OpenRedirect.new.plan(d).not_nil!.params.map(&.name).should eq(["redirect_uri"])
-      end
-    end
-
-    it "leaves open_redirect a parameter of its own on the same request" do
-      with_store do |store|
-        q = "#{QUERY}&return_to=https%3A%2F%2Fapp.acme.com%2Fcb"
-        A::OpenRedirect.new.plan(auth_flow(store, q)).not_nil!.params.map(&.name).should eq(["return_to"])
       end
     end
   end
