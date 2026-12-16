@@ -33,6 +33,13 @@ module Gori
       # timeout (ACTIVE_TIMEOUT, 10 s) so a real sleep returns rather than erroring; a leg that
       # DID error or time out is skipped, not read as a signal.
       #
+      # A `SLEEP` inside a WHERE runs once per row it is evaluated on, so k rows delay each leg by
+      # k × its delay. Both legs share k and every threshold is a floor, so this scales the signal
+      # rather than skewing it. Two known misses follow from it: with no row reached the delay
+      # never runs, and from three rows on (fewer on a slow origin) the long leg outlasts
+      # ACTIVE_TIMEOUT and its family is skipped. `OR SLEEP` would reach a row every time, but it
+      # delays once per row of the whole table, which turns a probe into a denial of service.
+      #
       # A confirmed injection reports Critical, outranking `error_based_sqli`'s High. The differential
       # reads only LATENCY, but a delay landing requires a body-bearing request, so — like the sibling
       # rules — HEAD is out and by default GET only (widened under `allow_unsafe`). Insertion points

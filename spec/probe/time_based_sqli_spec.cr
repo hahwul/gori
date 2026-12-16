@@ -91,6 +91,31 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
     end
   end
 
+  # A SLEEP in a WHERE runs once per row it is evaluated on. Both legs share the multiplier, and
+  # every threshold is a floor, so k rows scale the signal instead of misjudging it.
+  it "fires when the delay runs once per row (both legs multiplied)" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      plan = rule.plan(detail).not_nil!
+      results = [tresp(T0), tresp(T0), tresp(T0), tresp(T0),
+                 tresp(T0 + 8_100_000), tresp(T0 + 4_100_000)] # two rows: 2 × 4 s, 2 × 2 s
+      rule.detections_all(plan, results, detail).size.should eq(1)
+    end
+  end
+
+  # Known miss: from three rows on, the long leg (3 × 4 s) outlasts the 10 s read timeout. A
+  # timed-out leg is not evidence, so the family is skipped rather than read as the long delay.
+  it "declines when a per-row delay makes the long leg time out (known miss)" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      plan = rule.plan(detail).not_nil!
+      timed_out = Gori::Repeater::Result.new("HTTP/1.1 200 X\r\n\r\n".to_slice, nil, nil, 10_000_000_i64,
+        "read timeout", true, timed_out: true)
+      results = [tresp(T0), tresp(T0), tresp(T0), tresp(T0), timed_out, tresp(T0 + 6_100_000)]
+      rule.detections_all(plan, results, detail).should be_empty
+    end
+  end
+
   it "declines on a high-variance baseline (its own jitter could satisfy the thresholds)" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
