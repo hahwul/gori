@@ -249,8 +249,13 @@ module Gori
           # also part of the tuple even when BOTH schemes explicitly name the same port.
           bare, port = Proxy::Upstream.split_host_port(host, scheme == "https" ? 443 : 80)
           return nil if scheme == ctx.scheme.downcase && bare == ctx.host.downcase && port == ctx.row.port
-          return nil if link && !userinfo && bare == UA_NEGOTIATED_CSS_HOST
+          return nil if ua_negotiated_css?(link, userinfo, bare)
           safe_host(host)
+        end
+
+        # A stylesheet `<link>` from the Google Fonts host, read with no userinfo in the way.
+        private def ua_negotiated_css?(link : Bool, userinfo : Bool, bare : String) : Bool
+          link && !userinfo && bare == UA_NEGOTIATED_CSS_HOST
         end
 
         private def scheme_http?(scheme : String) : Bool
