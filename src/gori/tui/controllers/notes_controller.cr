@@ -16,6 +16,13 @@ module Gori::Tui
   class NotesController < TabController
     @created_notice : String?
 
+    # Session-only undo keeps plain text, never an editor, deleted identity
+    # or outgoing links. Both the count and aggregate retained bytes are bounded.
+    CLOSED_LIMIT = 12
+    CLOSED_MIB   =  8
+    CLOSED_BYTES = CLOSED_MIB * 1024 * 1024
+    @closed = [] of String
+
     def initialize(host : Host)
       super(host)
       @notes = NotesView.new
@@ -439,7 +446,7 @@ module Gori::Tui
     # needs the quit confirm, which lives in `runner.cr`.
     def save_notes(refused : String = "notes NOT saved — project busy; your text is still here, esc to retry") : Bool
       unless @notes.save(@host.session.store)
-        @host.status(refused)
+        @host.status(refused, :error)
         return false
       end
       count = @notes.saved_copy_count
@@ -526,14 +533,14 @@ module Gori::Tui
       @host.status("#{msg} (#{@notes.count} open)") if saved
     end
 
-    # Close the current note (^W) — after a confirm, since the text is discarded. A
+    # Close the current note (^W) — after a confirm, since it leaves the project. A
     # blank note has nothing to lose, so it closes immediately. NotesView keeps ≥1.
     # ^W closes the MARKED sub-tabs when the strip carries marks, the active one otherwise
     # (`target_subtab_indices` — the one target rule). A lone blank note still closes without
     # asking; a batch always asks, because it can discard notes that are not on screen.
     def notes_close : Nil
       if refs = batch_subtab_refs
-        @host.confirm("CLOSE NOTES", "Close #{marked_subtab_phrase(refs.size)}?\nTheir text and links will be removed.",
+        @host.confirm("CLOSE NOTES", "Close #{marked_subtab_phrase(refs.size)}?\nRemoves notes and links from the project.\nText recovery in this window only (#{CLOSED_LIMIT} notes, #{CLOSED_MIB} MiB total).",
           confirm_label: "close", danger: true) { close_marked_notes(refs) }
         return
       end
@@ -548,7 +555,10 @@ module Gori::Tui
       end
       # By identity at answer time: a peer reload under the modal can move the selection.
       ref = subtab_ref(@notes.current_index)
-      loss = links.empty? ? "Its text will be discarded." : "Its text and #{Gori.plural(links.size, "link")} will be removed."
+      loss = links.empty? ? "Removes this note from the project." : "Removes this note and #{Gori.plural(links.size, "link")}."
+      unless @notes.current_blank?
+        loss += @notes.current_text.bytesize > CLOSED_BYTES ? "\nOver #{CLOSED_MIB} MiB. Cannot reopen." : "\nReopen text only in this window."
+      end
       @host.confirm("CLOSE NOTE", "Close “#{@notes.current_label}”?\n#{loss}",
         confirm_label: "close", danger: true) do
         (idx = ref && subtab_index_of(ref)) ? do_notes_close(idx) : @host.status("already closed")
@@ -574,8 +584,7 @@ module Gori::Tui
       close_note_at(idx)
       refresh_link_preview
       @host.status("closed note (#{@notes.count} open)")
-      # The confirm said "discarded": the close is a delete, so it lands now rather than at
-      # the next exit path (a peer listing the notes meanwhile still saw it).
+      # A close deletes the persisted note now so peers see the change immediately.
       save_notes(CLOSE_REFUSED)
     end
 
@@ -592,9 +601,33 @@ module Gori::Tui
     # `entity_links` for the life of the project. That one is dropped here, where the only
     # copy of it is being discarded (`NotesView#unpersisted?`).
     private def close_note_at(idx : Int32) : Nil
+      text = @notes.note_at(idx).try(&.area.text)
       return unless closed_id = @notes.close_note_at(idx)
+      remember_closed(text) if text
       return unless @notes.unpersisted?(closed_id)
       @host.session.store.delete_links_for_owner(Store::LinkOwnerKind::Note, closed_id)
+    end
+
+    private def remember_closed(text : String) : Nil
+      return if text.bytesize > CLOSED_BYTES || text.blank?
+      @closed << text
+      while @closed.size > CLOSED_LIMIT || @closed.sum(&.bytesize) > CLOSED_BYTES
+        @closed.shift
+      end
+    end
+
+    def reopen_note : Nil
+      text = @closed.pop?
+      return @host.status("No closed note in this project window") unless text
+      @notes.new_note
+      @notes.set_current_text(text)
+      @notes.exit_insert!
+      reveal_active_subtab
+      refresh_link_preview
+      @host.focus_body
+      # Keep a write refusal or a concurrent-edit warning visible.
+      return unless save_notes && @notes.saved_copy_count.zero?
+      @host.status("Recovered note text as a new note without links")
     end
 
     # Copy selection (or current line) in READ mode.

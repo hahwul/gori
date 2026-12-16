@@ -465,7 +465,7 @@ module Gori::Tui
     # Safety-critical readouts (`:sandbox`, `:intercept`, `:ask`, error `:listeners`, and
     # `:listen` carrying Capture OFF / DB write failures) stay pinned on screen rather than
     # getting clipped off the right edge by `render_chips`.
-    TOP_OVERFLOW_YIELDING = {:scope_off, :notify, :agents, :session, :scope, :probe, :authorize, :listeners_ok, :bypass}
+    TOP_OVERFLOW_YIELDING = {:agents, :session, :scope, :probe, :authorize, :listeners_ok, :bypass}
 
     private def self.fit_top_chips(chips : Array(Chip), rect : Rect, name_x : Int32, project : String) : Array(Chip)
       want = {Screen.display_width("· #{project}"), TOP_NAME_RESERVE}.min
@@ -474,12 +474,18 @@ module Gori::Tui
         break if chips_width(chips) <= room
         chips = chips.reject { |c| c.tag == tag && !(tag == :probe && c.label.ends_with?(":active")) }
       end
+      # Keep enough of the project name to identify the window before giving
+      # space to an inactive scope label or an unread count. Warnings still win.
+      identity_room = rect.right - name_x - 1 - TOP_NAME_GAP - {want, 8}.min
+      if chips_width(chips) > identity_room
+        chips = chips.reject { |c| c.tag == :scope && c.label.includes?(":off") }
+        chips = chips.reject { |c| c.tag == :notify } if chips_width(chips) > identity_room
+      end
       max_room = rect.right - name_x - 1
       TOP_OVERFLOW_YIELDING.each do |rule|
         break if chips_width(chips) <= max_room
         chips = chips.reject do |c|
           case rule
-          when :scope_off    then c.tag == :scope && c.label.includes?(":off")
           when :listeners_ok then c.tag == :listeners && c.color != Theme.red
           else                    c.tag == rule
           end

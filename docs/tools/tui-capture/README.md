@@ -11,7 +11,7 @@ light theme).
 1. `capture.sh` spins up a throwaway project under a temp `GORI_HOME`, seeds it
    with real traffic (httpbingo / github / example.com through the proxy), then
    drives a real TUI inside a `tmux` session and grabs each screen with
-   `tmux capture-pane -e` (truecolor ANSI). Frames are shot at 132 columns so
+   `tmux capture-pane -e` (truecolor ANSI). Most frames are shot at 132 columns so
    they read as a full-width terminal in the docs. After seeding, the script
    counts 5xx rows in the throwaway DB and reseeds if the upstream was flaky.
    The guided-tour shot (`tutorial.svg`) is captured from `gori tutorial` in
@@ -37,9 +37,16 @@ docs/tools/tui-capture/capture.sh  # writes docs/static/images/tui/*.svg
 Requirements: `bash`, `tmux`, `python3`, `curl`, `sqlite3`, `jq` (the statusline scenes'
 commands are jq programs).
 
-Set `ONLY` to shoot a subset of the three groups (`scenes themes readme`):
+The `ui` group captures the first project form and wizard before opening an
+empty local project for Help and the settings dialogs. It skips traffic seeding
+and the startup update check, so it only needs the built binary, Bash, tmux and
+Python 3. The narrower wizard, project form and Help frames keep their text
+legible in the article column.
+
+Set `ONLY` to shoot a subset of the four groups (`ui scenes themes readme`).
 
 ```bash
+ONLY=ui docs/tools/tui-capture/capture.sh       # setup, navigation and preferences
 ONLY=readme docs/tools/tui-capture/capture.sh   # just the README hero
 ```
 
@@ -48,6 +55,7 @@ one frame: every capture carries live timestamps and durations, so a full run
 rewrites all of them and buries the change you meant to make.
 
 ```bash
+ONLY=ui SCENES="preferences hotkeys" docs/tools/tui-capture/capture.sh
 ONLY=scenes SCENES=project docs/tools/tui-capture/capture.sh
 ONLY=scenes SCENES="project issues" docs/tools/tui-capture/capture.sh
 ```

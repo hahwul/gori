@@ -348,3 +348,109 @@ describe "Gori::Tui::NotesController — whose links the row shows" do
     end
   end
 end
+
+describe "Empty sub-tab filters" do
+  it "hides the body and prevents adding an invisible mark until recovery" do
+    with_notes_controller do |ctl|
+      ctl.view.replace_current("Draft body")
+      id = ctl.view.current_note_id
+      ctl.start_subtab_filter
+      "zzznomatch".each_char { |c| ctl.handle_subtab_filter_key(Termisu::Event::Key.new(Termisu::Input::Key::LowerZ, char: c)) }
+      ctl.subtab_no_match?.should be_true
+      ctl.commit_subtab_filter
+      ctl.toggle_subtab_mark(ctl.subtab_index)
+      ctl.subtab_mark_count.should eq(0)
+      [36, 76, 116].each do |width|
+        rows = notes_rows(ctl, width, 14).join("\n")
+        rows.should contain("No matching sub-tabs")
+        rows.should_not contain("Draft body")
+      end
+      ctl.clear_subtab_filter
+      ctl.view.current_note_id.should eq(id)
+      ctl.view.current_text.should eq("Draft body")
+      ctl.subtab_no_match?.should be_false
+    end
+  end
+end
+
+describe "Reopen closed note" do
+  it "keeps undo local to this window even when another opens the project" do
+    with_notes_controller do |ctl|
+      host = ctl.@host.as(NotesFakeHost)
+      ctl.view.set_current_text("window-only draft")
+      ctl.save_notes.should be_true
+      ctl.notes_close
+
+      other = NotesController.new(NotesFakeHost.new(host.session, :notes))
+      other.reload
+      count = other.subtab_count
+      other.reopen_note
+      other.subtab_count.should eq(count)
+      Gori::Notes.load(host.session.store).notes.map(&.text).should_not contain("window-only draft")
+      ctl.reopen_note
+      ctl.view.current_text.should eq("window-only draft")
+    end
+  end
+
+  it "preserves the conflict warning when reopening saves a concurrent edit" do
+    with_notes_controller do |ctl|
+      host = ctl.@host.as(NotesFakeHost)
+      ctl.view.set_current_text("to recover")
+      ctl.notes_close
+      ctl.view.set_current_text("original")
+      ctl.save_notes.should be_true
+      id = ctl.view.current_note_id
+      ctl.view.replace_current("local edit")
+      Gori::Notes.update(host.session.store, id, "peer edit").should eq(Gori::Notes::Write::Committed)
+      ctl.reopen_note
+      ctl.view.current_text.should eq("to recover")
+      stored = Gori::Notes.load(host.session.store).notes.map(&.text)
+      ["local edit", "peer edit", "to recover"].each { |text| stored.should contain(text) }
+      host.statuses.last.should contain("notes changed in another session")
+    end
+  end
+
+  it "drops the oldest text at the limit and skips blank notes" do
+    with_notes_controller do |ctl|
+      limit = NotesController::CLOSED_LIMIT
+      (limit + 1).times do |i|
+        ctl.notes_new
+        ctl.view.set_current_text("draft #{i}")
+        ctl.notes_close
+      end
+      ctl.notes_new
+      ctl.view.set_current_text("  ")
+      ctl.notes_close
+      limit.downto(1) do |i|
+        ctl.reopen_note
+        ctl.view.current_text.should eq("draft #{i}")
+      end
+      count = ctl.subtab_count
+      ctl.reopen_note
+      ctl.subtab_count.should eq(count)
+    end
+  end
+
+  it "recovers text in reverse close order with fresh ids in READ" do
+    with_notes_controller do |ctl|
+      ids = ["첫 번째", "Second"].map do |text|
+        ctl.notes_new
+        ctl.view.set_current_text(text)
+        ctl.save_notes.should be_true
+        id = ctl.view.current_note_id
+        ctl.notes_close
+        id
+      end
+      ["Second", "첫 번째"].each do |text|
+        ctl.reopen_note
+        ctl.view.current_text.should eq(text)
+        ids.should_not contain(ctl.view.current_note_id)
+        ctl.view.insert_mode?.should be_false
+        ctl.view.dirty?.should be_false
+      end
+      count = ctl.subtab_count
+      ctl.reopen_note
+      ctl.subtab_count.should eq(count)
+    end
+  end
+end

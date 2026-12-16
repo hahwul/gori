@@ -5,6 +5,7 @@ weight = 90
 
 [extra]
 group = "Customize"
+shot = "preferences"
 +++
 
 Every persisted preference in gori is edited from one surface, the **Preferences** modal. It is the same modal in the app and in the project picker.
@@ -22,6 +23,11 @@ The palette entries and the modal's sections come from the same list, so every s
 ## Moving Around
 
 The modal has a group strip across the top (five groups) and the focused group's sections below it. Focus starts on the strip when you open with `Ctrl-,`, and on a field when you jump in from the palette.
+
+<figure class="tui-shot">
+  <img src="/images/tui/preferences.svg" alt="Preferences with Appearance selected in the top row and the Theme and Display sections below" width="1206" height="520" loading="lazy" decoding="async">
+  <figcaption>With <strong>Appearance</strong> selected, press <code>↓</code> to reach <strong>Theme</strong>. Press <code>↓</code> again to move into <strong>Display</strong>.</figcaption>
+</figure>
 
 | Key | Action |
 |-----|--------|
@@ -107,6 +113,11 @@ Placement decides what she costs *in a session* (the picker has only one spot). 
 |---------|--------|
 | **Network** | Bind IP, Bind Port, Upstream proxy, Proxy host, Proxy port, Proxy TLS CA, Verify proxy TLS, Verify upstream TLS, Info page and CA download, Connect timeout (s), Idle timeout (s), Capture body limit (MiB), HTTP/2, Strip HTTP/3 Alt-Svc, TLS passthrough, Upstream rules (read-only), Environment proxy (read-only), Outbound TLS (read-only), Host overrides (opener) |
 | **Tabs** | Opener: one ordered list, where the rows above the seam are the bar's numbered slots. `⇧K` / `⇧J` move a row and `space` sends it across the seam; while **Tab bar slots** is on, a tenth is refused (`⇧K` trades a row in instead). Everything off the bar stays reachable with `0` |
+
+<figure class="tui-shot">
+  <img src="/images/tui/tab-bar.svg" alt="Tab bar editor with all nine slots filled, Notes in slot 9 and Miner selected below the divider" width="1206" height="520" loading="lazy" decoding="async">
+  <figcaption>The divider marks the end of the numbered slots. Press <code>Shift+K</code> here to put Miner in slot 9 and move Notes below the divider.</figcaption>
+</figure>
 
 Network here is the **global default**. A project can pin its own bind address, port, and upstream from the **Project** tab, and those win for that project. See [Configuration](/getting-started/configuration/#network) for the full precedence order.
 

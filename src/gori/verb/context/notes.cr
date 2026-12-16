@@ -3,6 +3,7 @@
 abstract class Gori::Verb::ExecContext
   # notes: the multi-note scratchpad (sub-tab actions; the body's text editing
   # stays inline, these power the space menu reachable from the sub-tab strip)
+  abstract def reopen_note : Nil
   abstract def notes_new : Nil              # open a fresh blank note sub-tab
   abstract def notes_close : Nil            # close the active note sub-tab (keeps ≥1)
   abstract def notes_duplicate_subtab : Nil # clone the active note's text into a new sibling

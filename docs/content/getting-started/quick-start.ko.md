@@ -22,6 +22,11 @@ gori
 
 프로젝트 선택 화면에서 **New project**를 고르고 이름을 입력한 뒤 `Enter`를 누르세요. 첫 프로젝트는 바로 열립니다. 이후 프로젝트는 `Enter`가 선택 사항인 설명과 태그로 넘어가므로 모두 세 번 누르고, 첫 프로젝트에서도 `↓`로 그 칸에 갈 수 있습니다. 태그 칸에서는 `,`나 `Enter`로 태그를 추가하고, `Tab`으로 다른 프로젝트에서 이미 쓰는 태그를 완성합니다. 선택 화면 검색창에 `#태그`를 입력하면 그 태그가 붙은 프로젝트를 찾습니다. 첫 실행에서 가이드 투어를 마치면 이 화면으로 돌아옵니다.
 
+<figure class="tui-shot">
+  <img src="/images/tui/new-project.svg" alt="이름에 storefront를 입력하고 설명과 태그는 비워 둔 새 프로젝트 화면" width="891" height="430" loading="lazy" decoding="async">
+  <figcaption>하단에 <strong>Enter:Create</strong>가 보이면 이름만 입력해도 첫 프로젝트를 만들 수 있습니다.</figcaption>
+</figure>
+
 토큰, 호스트, 엔드포인트 등을 어느 프로젝트에서 캡처했는지 찾으려면 프로젝트 선택 화면에서 `Ctrl-F`를 누르고 입력하세요. gori가 모든 프로젝트의 플로우를 호스트와 경로로 검색하고, 세 글자 이상 입력하면 본문 텍스트로도 검색한 뒤 결과를 프로젝트별로 보여 줍니다. `Enter`를 누르면 그 플로우의 상세 화면이 펼쳐진 채로 해당 프로젝트가 열립니다. `Esc`는 아직 진행 중인 검색을 멈추고, 검색이 끝난 뒤에는 검색 창을 닫습니다.
 
 기본적으로 프록시는 `127.0.0.1:8070`에서 수신합니다. 한 번만 재정의하려면(프로젝트에 바인드가 설정되어 있으면 그쪽이 우선합니다):
@@ -235,6 +240,11 @@ gori wizard
 ```
 
 첫 실행에서는 기본 주소(`127.0.0.1:8070`)를 쓸 수 있으면 마법사가 테마 스텝에서 시작하고, `Shift-Tab`으로 바인드 스텝에 돌아갈 수 있습니다. `gori wizard`는 항상 바인드 스텝에서 시작합니다. 수신 IP의 기본값 `127.0.0.1`은 이 컴퓨터에서만 접속할 수 있고, `0.0.0.0`을 고르면 다른 기기에서도 접속할 수 있습니다. 첫 `Enter`는 IP에서 포트로 이동하고 다음 `Enter`는 계속 진행합니다. 이 값은 `settings.json`의 공유 기본값이 됩니다. 프로젝트별 주소는 Project 탭에서 따로 고정할 수 있습니다. 포트가 이미 사용 중이면 `Enter`를 한 번 더 눌러 그대로 유지할 수 있습니다. `Esc`를 두 번 누르면 마법사를 건너뜁니다.
+
+<figure class="tui-shot">
+  <img src="/images/tui/wizard-companion.svg" alt="설정 마법사에서 Show Miss Ring을 선택한 모습. 오른쪽에 미리보기가 있고 Motion은 lively로 설정되어 있습니다." width="882" height="394" loading="lazy" decoding="async">
+  <figcaption><strong>Show Miss Ring</strong>을 고르면 <strong>Motion</strong>이 나타납니다. 다음 단계로 넘어가기 전에 <code>←</code>와 <code>→</code>로 움직임을 바꿔 보세요.</figcaption>
+</figure>
 
 마지막 **Review** 스텝은 선택한 값을 요약하고, 현재 [에디터 키셋](/ko/guide/hotkeys/#editor-keysets)과 바꾸는 곳을 알려 줍니다(마법사는 키셋을 바꾸지 않습니다). 편집할 수 있는 행은 **Shortcuts** 하나입니다. `←`/`→`로 gori 내장 키 조합 패밀리(`^P` `^N` `^W` `^1-9`)의 모디파이어를 `Ctrl`과 `Option (⌥)` 사이에서 전환합니다. Option을 고르면 Ctrl은 그대로 두고 `⌥` 별칭을 추가합니다. 터미널이나 멀티플렉서가 Ctrl 형태를 전달하지 않을 때 쓰세요. macOS의 Option-as-Meta 요구사항은 [커맨드 모디파이어](/ko/guide/hotkeys/#command-modifier)를 참고하세요.
 

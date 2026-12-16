@@ -9,6 +9,7 @@
 #   Probe                                                             — passive scan + active findings + custom rules
 #   Decoder                                                           — pre-loaded conversion sub-tabs
 #   Authorize                                                         — the identities (session slots) to replay as
+#   Project → Activity                                                — timestamped events and an agent handoff
 #   Env (bindings)                                                    — project env vars a Repeater tab uses
 #
 # The JWT and Comparer tabs keep NO per-project state, so nothing can be seeded into them.
@@ -50,6 +51,7 @@ require "openssl/hmac"
 require "uri"
 require "../src/gori"
 require "../src/gori/project_registry"
+require "./seed_demo/activity"
 
 include Gori
 
@@ -93,7 +95,7 @@ def add_flow(store : S, created_at : Int64, *,
   resp_head = String.build do |b|
     b << http << ' ' << status << ' ' << reason << "\r\n"
     b << "Server: nginx/1.25.3\r\n"
-    b << "Date: Thu, 19 Jun 2026 09:00:00 GMT\r\n"
+    b << "Date: " << HTTP.format_time(Time.unix(created_at // 1_000_000)) << "\r\n"
     b << "Content-Type: " << ctype << "\r\n" if ctype
     b << "Content-Length: " << (resp_body.try(&.bytesize) || 0) << "\r\n"
     resp_headers.each { |k, v| b << k << ": " << v << "\r\n" }
@@ -358,7 +360,8 @@ project = registry.create("demo",
   "Fuzzer/Miner/Sequencer sessions; Rewriter rules + session bindings; project env vars; " \
   "colormarker rules; an OAST listener with callbacks; passive AND active probe findings; " \
   "MCP/JSON-RPC, LLM and Connect RPC calls; a rewritten flow; " \
-  "and entity links tying issues and notes to related workbench items.")
+  "and the story of order A-1042 across History, Activity, Notes and Decoder.",
+  tags: %w[demo storefront api])
 store = S.open(project.db_path)
 puts "• created project 'demo' at #{project.db_path}"
 
@@ -2458,6 +2461,7 @@ store.insert_extract_rule("request_id", "host:api.demo.test",
 # --- Project env vars (the ENV namespace, the BUILD-time layer) -------------
 # Global vars live in settings.json; these are the project's own and follow the db, not
 # the operator. They stay literal in every editor and expand only at send time.
+FS.surface = FS::Surface::Cli
 Env.save_project(store, [
   {"API", "https://api.demo.test"},
   {"SHOP", "https://shop.demo.test"},
@@ -2518,6 +2522,28 @@ store.insert_oast_callback(oast_session, "cb-http-0002", "http", "GET", "203.0.1
 store.flush
 puts "• inserted OAST provider + session + 2 callbacks (dns, http)"
 
+# Follow one order from checkout through a delayed carrier update. These
+# are ordinary captures, also referenced by the Notes and Activity panes.
+receipt = %({"order":"A-1042","status":"paid","items":[{"sku":"BW-0042","qty":2}],"total":3998,"currency":"USD"})
+shipped = %({"order":"A-1042","status":"shipped","carrier":"Demo Parcel","eta":null})
+order_path = "/v1/orders/A-1042"
+ids[:checkout] = add_flow(store, t.call(155), host: "api.demo.test", method: "POST", target: order_path,
+  req_body: %({"cart_id":9,"delivery":"standard"}), status: 201, reason: "Created",
+  resp_headers: {"Location" => order_path}, ctype: "application/json", resp_body: receipt, dur_us: 243_000_i64)
+add_flow(store, t.call(156), host: "api.demo.test", target: order_path,
+  status: 200, reason: "OK", ctype: "application/json", resp_body: receipt)
+add_flow(store, t.call(157), host: "api.demo.test", target: "#{order_path}/shipment", method: "POST",
+  req_body: %({"carrier":"Demo Parcel"}), status: 202, reason: "Accepted",
+  ctype: "application/json", resp_body: %({"status":"queued"}))
+ids[:shipped] = add_flow(store, t.call(170), host: "api.demo.test", target: order_path,
+  status: 200, reason: "OK", ctype: "application/json", resp_body: shipped)
+ids[:tracking] = add_flow(store, t.call(176), host: "api.demo.test", target: "#{order_path}/tracking",
+  status: 503, reason: "Service Unavailable", resp_headers: {"Retry-After" => "60"},
+  ctype: "application/json", resp_body: %({"error":"carrier feed delayed"}), dur_us: 1_302_000_i64)
+ids[:eta] = add_flow(store, t.call(177), host: "api.demo.test", target: "#{order_path}/tracking",
+  status: 200, reason: "OK", ctype: "application/json",
+  resp_body: %({"order":"A-1042","status":"in transit","eta_days":2}))
+
 # --- Hostname overrides (per-project /etc/hosts) ----------------------------
 # The fictional .test hosts resolve to loopback (they don't exist in real DNS); this
 # documents that and shows the override feature. www.hahwul.com is left untouched so
@@ -2529,6 +2555,7 @@ store.add_host_override("auth.demo.test", "127.0.0.1")
 store.add_host_override("legacy.demo.test", "127.0.0.1")
 
 # --- Sitemap tags (persisted per (host, path)) ------------------------------
+store.set_sitemap_tag("api.demo.test", order_path, "A-1042 · checkout")
 store.set_sitemap_tag("shop.demo.test", "/search", "xss")
 store.set_sitemap_tag("shop.demo.test", "/admin", "authz")
 store.set_sitemap_tag("api.demo.test", "/v1/debug", "leak")
@@ -2546,6 +2573,8 @@ store.set_sitemap_tag("auth.demo.test", "/oauth/token", "oauth")
 # rather than an empty input: run each chain (^R) and read the result.
 Tui::DecoderSessions.to_json([
   {URI.encode_www_form(Base64.strict_encode(saml_xml)), "url-decode > base64-decode", "SAML assertion"},
+  {Base64.strict_encode(receipt), "base64-decode", "Order A-1042 · receipt"},
+  {URI.encode_www_form("배송 중 · Demo Parcel"), "url-decode", "A-1042 · 배송 상태"},
   {jwt, "jwt-decode", "session JWT"},
   {flask_cookie, "cookie-decode", "Flask session cookie"},
   {"ZGVtbzptZXRyaWNzLXB3", "base64-decode", "Basic auth creds"},
@@ -2556,7 +2585,7 @@ Tui::DecoderSessions.to_json([
 store.set_setting(S::REWRITER_SAMPLE_KEY,
   replay_req("GET", "api.demo.test", "/v1/users/1",
     {"Authorization" => "Bearer #{jwt}", "User-Agent" => "gori-demo/1.0"}))
-puts "• inserted 5 decoder sub-tabs + a rewriter preview sample"
+puts "• inserted 7 decoder sub-tabs + a rewriter preview sample"
 
 # --- Probe custom rules (project-scoped) — folded into the passive scan below --
 store.insert_probe_custom_rule("Framework version banner",
@@ -2571,7 +2600,7 @@ store.insert_probe_custom_rule("Internal 10.x host leaked",
 store.insert_probe_custom_rule("Client-side debug header",
   "Requests that carry an X-Debug header — a leftover from local development.",
   "request", "header", "string", "X-Debug:", S::Severity::Info)
-puts "• inserted 5 host overrides + 10 sitemap tags + 4 custom probe rules"
+puts "• inserted 5 host overrides + 11 sitemap tags + 4 custom probe rules"
 
 # --- Entity links (issues + notes → history / repeater / fuzz / miner) ------
 # insert_issue already auto-links the primary flow_id; add cross-workbench refs.
@@ -2629,10 +2658,14 @@ puts "• inserted entity links on issues + notes"
 # (the before/after pair `c` compares), one snapshot shared by two issues, and an ORPHAN —
 # the copy whose last Issue link was removed, which only the project-wide archive can find.
 frozen_ids = [] of Int64
+evidence_events = [] of String
 { {f1, :xss}, {f1, :login}, {f2, :idor}, {f3, :err500} }.each do |(issue, key)|
   next unless detail = store.get_flow(ids[key])
-  id, status = store.freeze_evidence(issue, Gori::Evidence.from_flow(detail))
-  frozen_ids << id if status.ok?
+  snap = Gori::Evidence.from_flow(detail)
+  id, status = store.freeze_evidence(issue, snap)
+  next unless status.ok?
+  frozen_ids << id
+  evidence_events << "issue ##{issue}: frozen evidence ##{id} from #{snap.source_kind.tag} ##{snap.source_id} (#{Tui::Fmt.size(snap.bytes)})"
 end
 store.link_evidence(frozen_ids[2], f4) if frozen_ids.size > 2   # one copy, two findings
 store.unlink_evidence(frozen_ids[3], f3) if frozen_ids.size > 3 # …and one kept without any
@@ -2718,6 +2751,9 @@ store.update_repeater_response(ids[:repeater_bound], Bytes.empty, nil,
 # lenses this dataset actually rewards — each one is a query that returns a different
 # slice of the same 120-odd flows. The global half of the library lives in settings.json;
 # these are the project's own, and they follow the db rather than the operator.
+store.insert_saved_view("Order A-1042", "path:#{order_path}")
+store.insert_saved_view("MCP calls", "rpc:tools/")
+store.insert_saved_view("event streams", "proto:sse")
 store.insert_saved_view("errors", "status:5xx OR status:4xx")
 store.insert_saved_view("sent by gori", "src:gori")
 store.insert_saved_view("sockets", "proto:ws OR proto:wss")
@@ -2791,13 +2827,33 @@ store.update_issue(h2, notes: "The quarterly sales report under /api/v3/... is s
                               "the ISSUES list right-aligns the host against it, and a right-to-left run is where " \
                               "a cell laid out by character count comes apart.")
 
-puts "• inserted act-six list stress: 3 repeater responses (1 dial failure), 7 saved views, " \
+puts "• inserted act-six list stress: 3 repeater responses (1 dial failure), #{store.saved_views.size} saved views, " \
      "4 session slots, and Hangul/RTL names on a colour rule, a rewrite rule, a binding, " \
      "a sitemap tag, a repeater tab and 2 issues"
 
 # --- Notes doc (multi-tab, stable ids for entity_links) --------------------
 NOTE_TOOLS = 3_i64
 NOTE_START = 4_i64
+NOTE_ORDER = 5_i64
+
+[:checkout, :shipped, :tracking, :eta].each do |key|
+  store.add_link(S::LinkOwnerKind::Note, NOTE_ORDER, S::LinkRefKind::Flow, ids[key])
+end
+
+note_order = <<-ORDER
+  # Order A-1042
+
+  Two Blue Widgets at $19.99 each. The receipt total is $39.98.
+
+  - Checkout returned 201. The next read showed the order as paid.
+  - Demo Parcel queued the shipment (202). The next order snapshot showed shipped.
+  - Tracking returned 503 with a 60-second retry delay. One minute later the
+    carrier reported the parcel in transit with an estimate of two days.
+
+  The four linked captures show the receipt, shipment and both tracking responses.
+  The History view "Order A-1042" also includes the intermediate reads and writes.
+  Search Activity for A-1042 to read the handoff, or decode the receipt in Decoder.
+  ORDER
 
 note_main = <<-NOTES
 # Demo engagement — recon notes
@@ -2938,17 +2994,17 @@ note_tools = <<-NOTES3
 
 Which tab does what on this demo (send a selection to a tool with Space → the tool's key).
 
-- **Rewriter** — 7 match&replace rules. Two are ON (add `X-Frame-Options`, strip the
-  `Server` banner); five are staged OFF (redact `Bearer …` via regex, a body-rewrite proof,
-  a forced CSP, a request-body privilege flip, and a SHORT-CIRCUIT that answers the JS
+- **Rewriter** — 9 match&replace rules. Two are ON (add `X-Frame-Options`, strip the
+  `Server` banner); seven are staged OFF (redact `Bearer …` via regex, a body-rewrite proof,
+  a forced CSP, two JSON edits, a Korean order status edit, and a SHORT-CIRCUIT that answers the JS
   bundle locally). Toggle one on, then re-send from Repeater to watch it take effect.
-- **Rewriter → bindings** — 5 extract rules (the READ half). `token` (jsonpath) and `sid`
+- **Rewriter → bindings** — 6 extract rules (the READ half). `token` (jsonpath) and `sid`
   (cookie) are lifted from /api/login and published as `#{bind_token("token")}` / `#{bind_token("sid")}`.
 - **Env (^E)** — 5 project vars: `#{env_token("API")}`, `#{env_token("SHOP")}`, `#{env_token("AUTH")}`,
   `#{env_token("UA")}`, `#{env_token("ADMIN_ID")}`. The "bound #{bind_token("token")}" Repeater tab is
   written entirely in them; they expand only at send time.
-- **Colormarker** — 7 row-colour rules (first match wins): 5xx red, 401/403 orange,
-  legacy.demo.test purple, websocket blue, the token exchange green, gRPC/SSE green strip.
+- **Colormarker** — 9 row-colour rules (first match wins), including a strip for gori
+  traffic and a blue marker for Korean hosts. The GraphQL rule is staged.
 - **OAST** — the out-of-band listener. It holds the DNS + HTTP callbacks the server made
   when it fetched our payload host (proof of the blind SSRF). Polling is paused on load.
 - **Sequencer** — "sid randomness" re-collects the login cookie and grades its entropy;
@@ -2956,9 +3012,9 @@ Which tab does what on this demo (send a selection to a tool with Space → the 
 - **JWT** — two real HS256 tokens to try: the session token and the OIDC `id_token` from
   /oauth/token. Decode the claims, run the weak-secret attack (it recovers the key),
   then re-forge `{"role":"admin"}` or try alg:none.
-- **Decoder** — opens with 5 sub-tabs already loaded: the SAML assertion (url → base64),
+- **Decoder** — opens with 7 sub-tabs already loaded: the SAML assertion (url → base64),
   the session JWT, the Flask cookie (`cookie-decode` auto-detects the framework), the
-  Basic-auth credentials, and a hash of the DSN leaked by the bundle.
+  Basic-auth credentials, a DSN hash, and the receipt and shipping label for A-1042.
 - **Cookie workbench** — three signed cookies on legacy.demo.test: Flask (/admin/dashboard),
   Django (/py/portal), Rack (/rb/orders). Crack them with
   `gori run cookie --crack --secrets #{COOKIE_SECRET},dev,changeme <cookie>`; the Flask and
@@ -2968,7 +3024,7 @@ Which tab does what on this demo (send a selection to a tool with Space → the 
 - **Probe** — passive findings over every seeded flow, plus 4 project custom rules and 4
   seeded ACTIVE findings (reflected param, open redirect, CORS, blind SSRF) with their
   out-of-band probe records. Mode is Passive; live active probing needs live traffic.
-- **Target** — Sitemap (10 tagged paths across 6 hosts) + Discover.
+- **Target** — Sitemap (12 tagged paths, including order A-1042) + Discover.
 - **Settings → network** — 5 hostname overrides point the fictional .test hosts at loopback.
 NOTES3
 
@@ -2981,21 +3037,21 @@ note_start = <<-NOTES4
    Look at the PROTO column: HTTP/HTTPS, WS/WSS, GRPC/GRPCS, SSE/SSES and one STUB row are
    all present. `proto:grpc` finds the cleartext AND the TLS gRPC calls; `proto:grpcs` only
    the TLS ones. See the "Protocols on this target" section of the recon note for the tour.
-   Then look at the SRC column beside it: five rows say something other than `PROXY`, and
-   they are the ones the target's own client never sent. `src:gori` selects them (a yellow
-   strip marks them too); `src:proxy` reads History as traffic that really happened. See
+   In the SRC column, four rows were sent by gori and one came from a HAR import.
+   Use `src:gori` for the four sends, `src:import` for the import and `src:proxy`
+   for captured traffic. See
    "Where these flows came from" in the recon note.
 2. **A binary body** — open `GET /avatars/1.png` (cdn.demo.test): no text rendering, so
    the pane falls back to hex. `GET /ko/notice` is EUC-KR — bytes that are not UTF-8.
-3. **The Decoder** already has five sub-tabs loaded. Run the SAML one, then the Flask
+3. **The Decoder** already has seven sub-tabs loaded. Run the SAML one, then the Flask
    cookie one (`cookie-decode` auto-detects Flask vs Rack vs Django).
 4. **JWT** — send the login token (Space → JWT), crack the secret, re-forge the payload.
 5. **Repeater** — "bound #{bind_token("token")}" is written in `#{env_token("API")}` /
    `#{bind_token("token")}`. Open the env overlay (^E)
    to see where those come from, then look at the "WS chat" tab: a WebSocket session with
    four outbound frames queued.
-6. **Issues** — 18 of them, deliberately across all four triage states. The two on
-   legacy.demo.test are cookie findings; the .env one is Critical. Two more come from the
+6. **Issues** — 20 of them, deliberately across all four triage states. Look for the
+   cookie findings on legacy.demo.test and the Critical .env issue. Two more come from the
    protocol traffic: a session JWT on a cleartext WebSocket, and an unauthenticated gRPC
    admin service on h2c.
 7. **Probe** — passive findings from the traffic plus four active ones. The list defaults
@@ -3004,14 +3060,19 @@ note_start = <<-NOTES4
    SSRF to the OAST tab, which holds the DNS + HTTP callbacks that proved it.
 8. **www.hahwul.com** — the only REAL host here. Its Repeater tab ("hahwul home") genuinely
    re-sends over the network, so Repeater → Comparer against a live response works.
+9. **Project → Activity** — search for `A-1042` to follow a handoff from the operator
+   to the notes agent. Filter by source, level or actor. Open a bindings warning to
+   see its History row, or a job completion to visit the corresponding tool.
+   The "Order A-1042" note links to the receipt and the delayed tracking update.
 NOTES4
 
-store.set_setting(Notes::DOCS_KEY, Notes.serialize(0, [
+store.set_setting(Notes::DOCS_KEY, Notes.serialize(3, [
   Notes::NoteEntry.new(NOTE_MAIN, note_main),
   Notes::NoteEntry.new(NOTE_LINKS, note_links),
   Notes::NoteEntry.new(NOTE_TOOLS, note_tools),
   Notes::NoteEntry.new(NOTE_START, note_start),
-], 5_i64))
+  Notes::NoteEntry.new(NOTE_ORDER, note_order),
+], NOTE_ORDER + 1))
 
 # --- Act seven: what the newest panes read ---------------------------------
 # Every flow above predates the decoders added since 0.8.1, so their panes opened empty on a
@@ -3229,24 +3290,9 @@ store.dismiss_probe_by_code("missing_permissions_policy")
 codes = store.probe_issues.map(&.code).tally.to_a.sort_by { |(_, n)| -n }
 puts "• probe: #{store.count_probe_issues} issues over #{codes.size} codes; tech=#{store.probe_tech_summary.join(", ")}"
 
-# --- Event feed (#124) — the job/action log MCP `list_events` tails ---------
-# The trail this engagement would have left. Seeded so the feed is not empty on a fresh
-# project and `goto_tab`/`goto_session_id` have something to jump to.
-store.insert_event("discover", "job_done", "info", "discover finished: 6 hosts, 41 endpoints, 3 new",
-  goto_tab: "target")
-store.insert_event("probe", "issue", "warn", "probe: blind SSRF confirmed out-of-band on api.demo.test",
-  goto_tab: "probe", flow_id: ids[:ssrf])
-store.insert_event("mcp", "action", "info", "agent created issue \"Deployed .env readable\"",
-  goto_tab: "issues", flow_id: ids[:dotenv])
-store.insert_event("fuzz", "job_done", "info", "fuzz \"user id enum\" finished: 10 sent, 2 matched",
-  goto_tab: "fuzzer", goto_session_id: ids[:fuzz_users])
-store.insert_event("oast", "callback", "warn", "OAST: HTTP callback from 203.0.113.10 for a1b2c3d4",
-  goto_tab: "oast")
-store.insert_event("repeater", "send", "info", "repeater \"IDOR probe\" → 200 in 34ms",
-  goto_tab: "repeater", goto_session_id: ids[:repeater_idor])
+event_count = DemoActivity.new(store, base).seed(ids, evidence_events, rows.size, users.size)
 store.flush
-
 store.close
-puts "• notes (4 tabs) + 7 scope patterns + 6 events written"
+puts "• notes (5 tabs) + 7 scope patterns + #{event_count} activity events written"
 puts "\n✓ demo project ready — launch ./bin/gori and pick 'demo'."
 puts "  Start with Notes → \"Start here — a 10-minute tour\"."

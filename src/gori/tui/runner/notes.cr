@@ -11,6 +11,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # --- notes scratchpad (sub-tab actions). The body's text editing stays inline
   # in NotesController; these power the space menu reachable from the sub-tab strip. ---
   forward notes_new : Nil, to: notes_controller
+  forward reopen_note : Nil, to: notes_controller
 
   def notes_close : Nil
     notes_controller.notes_close

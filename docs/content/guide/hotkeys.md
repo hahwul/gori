@@ -5,7 +5,7 @@ weight = 110
 
 [extra]
 group = "Customize"
-shot = "command-palette"
+shot = "hotkeys"
 +++
 
 gori's keyboard shortcuts are rebindable from the **Hotkeys** editor. Reach it from Preferences (`Ctrl-,` → **Editor & Keys** → **Hotkeys**, then `↵`), or jump straight there with **`settings:hotkeys`** in the command palette (`Ctrl-P`). The editor lists every rebindable action grouped by where it fires (GLOBAL, HISTORY, REPEATER, FUZZER, INTERCEPT, …). Pick a row and press a new key.
@@ -69,6 +69,11 @@ Type `End` in Help to see what it does in each pane. In History, `Home` and
 the newest flow in either order, press `Shift+B`. Help also accepts `PgDn`,
 `PageDown` and `Page Down`. Pressing Home or End in the Help popup scrolls
 the results. In the Hotkeys search field, those keys move the text cursor.
+
+<figure class="tui-shot">
+  <img src="/images/tui/help-search.svg" alt="Help results for Home grouped under History, Tabs &amp; Focus and Editors" width="1026" height="412" loading="lazy" decoding="async">
+  <figcaption>Press <code>?</code>, then <code>/</code> and type <code>Home</code>. Read the heading above each match to see where the shortcut applies.</figcaption>
+</figure>
 
 In a text editor, `Home` and `End` move within the line. Hold Ctrl to jump
 to the start or end of the buffer. In the History filter, `Ctrl+A` and
@@ -157,6 +162,11 @@ The editor opens a working copy. Nothing is saved until you press `Enter`, and `
 | `←` / `→` | Cycle the OS default profile (see below) |
 | `Enter` | Save + apply (live, no restart) |
 | `Esc` | Discard and close |
+
+<figure class="tui-shot">
+  <img src="/images/tui/hotkeys.svg" alt="Hotkeys filtered by tab, with Go to tab selected and its current shortcut 0 on the right" width="1206" height="466" loading="lazy" decoding="async">
+  <figcaption>Search for <code>tab</code> and select <strong>Go to tab…</strong>. Press <code>Enter</code> to leave the search field, then <code>e</code> to rebind the selected action.</figcaption>
+</figure>
 
 When you start a rebind the footer shows *"press a key to bind"*. Press the chord you want, modifiers included, except the ones listed under *Reserved keys* below. If the key is reserved or already used by another action in the same place, the editor refuses it and tells you why. Capture stays open so you can try another key.
 
@@ -256,8 +266,27 @@ Each tab row shows its fast path on the right: its key if it has one, else its m
 `COMMANDS · 3 MARKED`, as in the space menu, and a batch action acts on all of
 them. With the query empty, the palette lists only the app commands.
 
+If there are no matches, the palette can suggest another pane on the same tab.
+Press `Esc`, focus that pane and reopen the palette. Pressing `Enter` on a suggestion
+leaves the current pane unchanged.
+
 Opened over a History flow detail, the palette searches the detail's actions. `Esc` from the
 palette returns you to that detail, and an action you pick runs against the flow on screen.
+
+### Returning to a tab or note {#return-to-tab}
+
+In `Ctrl-P`, search for **Go back**, **Go forward** or **Recent tabs** to revisit
+tabs in this project window. You can assign shortcuts in **Hotkeys**. On a normal
+exit, gori saves only the last tab name for navigation. It opens that tab again if
+it is still on the tab bar. Temporary projects skip this step.
+
+In Notes, search for **Reopen closed note** to restore the most recently closed
+text as a new note without links. The window keeps up to 12 nonblank notes in
+memory, with an 8 MiB total limit. Closing the project ends recovery.
+
+To find a save error after its message disappears, open **Notifications** from
+the palette and press `e` for warnings and errors. Press `e` again to see all
+notifications. The `j` key toggles the read-only background jobs list.
 
 ### Actions only the palette lists {#palette-only}
 
@@ -286,7 +315,7 @@ works, and Help names the route: the key, or `^P → <name>` for an action with 
 | Discover | Previous run · Next run | palette |
 | Sequencer | Export report (JSON)… | palette (**Export report** keeps `Space` `E`) |
 | Project | Refresh feed (ACTIVITY) · Change prefix (ENV) | palette |
-| Notes | Go to line | palette |
+| Notes | Go to line, Reopen closed note | palette |
 
 ### One menu per tab, whatever has focus
 
@@ -304,6 +333,10 @@ letters are the same either way: `n` from the strip is `T` `n` from a pane. **Pa
 (`U`, Repeater) also keeps its own row in the panes, and `Ctrl-N` / `Ctrl-W` work everywhere.
 
 ### The same nine letters on all nine strips
+
+If a sub-tab filter hides every tab, the empty result takes the place of the
+editor. Edits and marks stay intact. Press `Esc` to clear the filter or, after
+applying it, `/` to edit it. Hidden tabs stay protected until a match returns.
 
 Every strip uses the same letters. A tab that lacks an action omits the row and never
 uses that letter for something else.
@@ -454,6 +487,11 @@ on the REQUEST pane has **Raw request**, the same text.
 gori's text panes are **modal**: `Esc` and `i` move between READ and INSERT, and in READ the bare letters are commands. The shipped grammar is helix-shaped: select first, then act. `x` selects the line, then `y` copies it or `d` deletes it, and `p` pastes. vim spells the same edits `yy`, `dd` and `p`, or `V` then `y` / `d`.
 
 **Preferences → Editor & Keys → Keys → Editor keyset** (`Ctrl-,`), or **`settings:keys`** in the palette, switches it. Typing `vim`, `helix` or `keyset` into the palette (`Ctrl-P`) finds that row too. The first-run wizard (`gori wizard`) does not ask. Its Review step shows the keyset in use and points here. The **Keyset playground** row under Editor keyset opens a three-line practice pad that answers in the keyset you are trying, with every READ-mode key of that keyset listed beneath it, so you can try `x` `d` against `dd` before choosing. `↑`/`↓` switch keysets, and `⇥`, `↵` or any letter moves into the pad. The playground does not change your keyset. Pick it on the Editor keyset row above. The pad's copies stay in gori's paste register and never reach your clipboard, and the playground puts the register back as it was when it closes.
+
+<figure class="tui-shot">
+  <img src="/images/tui/keyset-playground.svg" alt="Keyset playground with vim-ish active, a line selected in the practice pad and READ shortcuts below" width="1206" height="592" loading="lazy" decoding="async">
+  <figcaption>Choose <strong>vim-ish</strong>, press <code>Tab</code> to enter the pad, then <code>Shift+V</code> to select a line. Your saved keyset stays the same.</figcaption>
+</figure>
 
 | Keyset | Select line | Delete line | Copy line | Paste | Undo | Find | Append | Top / bottom |
 |--------|-------------|-------------|-----------|-------|------|------|--------|--------------|

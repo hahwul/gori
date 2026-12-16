@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `just seed-demo` fills every Project Activity filter and follows one shop order through History, Notes and Decoder (#2202)
+- The TUI remembers the last visible tab for each project. Use Go back, Go forward and Recent tabs in the palette to revisit tabs in this window.
+- Empty sub-tab searches protect hidden editors until you clear or change the filter. Narrow screens give the project name and selection counts priority, and History labels Follow when it is off.
+- The palette suggests a pane when a command belongs elsewhere. In Notifications, press `e` for warnings and errors or `j` for background jobs.
+- In Notes, Reopen closed note recovers text as a new note without links while the project window stays open. Failed saves appear in Notifications.
+
 - MCP **Change scope & sandbox** now defaults to `ask`. An agent changes scope rules, the Sandbox or a host override, or sends with `allow_unscoped`, only after you approve it in gori. Set it to `on` in Settings → AI → MCP permissions to restore the old behaviour
 - MCP: with **Change scope & sandbox** off, an agent can no longer send outside the scope. `allow_unscoped` is refused, host override writes are refused, an imported archive brings no scope rules or Sandbox flag (also in ask), and an out-of-scope OAST `server` is refused or approved per host
 - MCP approval cards show the arguments of a scope, Sandbox or host override change and the end of a long host. A host grant given for Send traffic no longer approves a later waiver, and **Always (this server)** ends when the server binds another project
@@ -59,7 +65,7 @@
 - The Windows keymap offers Alt+comma for Preferences and Alt+V for Repeater and Fuzzer transport in Windows Terminal (#2155)
 - On Windows, process hook commands preserve backslashes in unquoted paths (#2155)
 - On Windows, TUI escape sequences reach the console when stdout is redirected, and local consoles copy text through the Windows clipboard (#2155)
-- Docs search jumps to sections, long outlines follow your place, and terminal screenshots open in a zoomable viewer. The Guide links to Quick Start and Playbooks, with clearer shortcuts, Korean emphasis and mobile tables across the docs (#2177, #2195, #2197)
+- Docs search jumps to sections, long outlines follow your place, and terminal screenshots open in a zoomable viewer. Quick Start and the Guide now show setup, preferences and keyboard controls in both themes, alongside improved navigation, shortcut labels, Korean emphasis and mobile tables (#2177, #2195, #2197, #2201)
 - History shows Back to live (`Shift+B`, rebindable) in the footer when Follow is off. It selects the newest flow in either sort order and turns Follow on, even on repeated presses (#2170, #2172)
 
 ## v0.10.1

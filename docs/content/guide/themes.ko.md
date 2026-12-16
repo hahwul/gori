@@ -23,6 +23,11 @@ gori는 내장 컬러 테마 32개를 제공합니다. `goridark`(기본값), `g
 
 선택기는 세로로 스크롤되는 목록입니다. 각 행은 테마 팔레트의 작은 스와치를 보여주며, 행을 선택하면 실시간으로 미리보기가 나타납니다. `Enter`는 선택을 적용해 저장하고, `Esc`는 되돌립니다.
 
+<figure class="tui-shot">
+  <img src="/images/tui/appearance-themes.svg" alt="각 테마 이름 오른쪽에 대표 색상이 나란히 표시된 테마 선택기" width="1206" height="466" loading="lazy" decoding="async">
+  <figcaption><code>↑</code>와 <code>↓</code>로 <strong>dancheong</strong>과 <strong>hanji</strong>를 오가며 어두운 테마와 밝은 테마를 비교해 보세요.</figcaption>
+</figure>
+
 `Ctrl-,`는 프로젝트 선택기에서도 동작하므로, 프로젝트를 열기 전 첫 실행에서 테마를 정할 수 있습니다. 폼 섹션은 모두 그곳에서도 편집할 수 있지만, 오프너는 Theme만 동작합니다. 나머지 오프너(Tabs, Env, Hotkeys, 키셋 연습장, 호스트네임 오버라이드, User-Agents)는 프로젝트를 열어야 합니다.
 
 같은 History 뷰를 내장 테마 여섯 개에서 나란히 본 모습입니다.

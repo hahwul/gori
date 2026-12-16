@@ -34,6 +34,9 @@ private class FindPromptRunner < Runner
   property match_buffer = TextArea.new
 
   def prepare(value : String, caret : Int32, *, replace : Bool = false) : Nil
+    @tab_history = TabHistory.new
+    @active_tab = :notes
+    @focus = :body
     @backend = MemoryBackend.new(40, 24)
     @paste_newline = PasteNewline.new
     @paste_stall = PasteStall.new

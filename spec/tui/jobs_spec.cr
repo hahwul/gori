@@ -90,3 +90,14 @@ describe Gori::Tui::Notifications do
     n.all.first.message.should eq("m#{Notifications::CAP + 9}")
   end
 end
+
+describe "Jobs overview" do
+  it "keeps live work first and orders each group by recency" do
+    jobs = Jobs.new
+    live = jobs.start(:import, "old")
+    jobs.finish(jobs.start(:import, "complete"), :done, "done")
+    jobs.finish(jobs.start(:import, "cancelled"), :stopped, "cancelled")
+    jobs.overview.map(&.state).should eq([:running, :stopped, :done])
+    jobs.overview.first.id.should eq(live)
+  end
+end

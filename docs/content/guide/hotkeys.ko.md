@@ -5,7 +5,7 @@ weight = 110
 
 [extra]
 group = "커스터마이즈"
-shot = "command-palette"
+shot = "hotkeys"
 +++
 
 gori의 단축키는 **Hotkeys** 편집기에서 재지정합니다. Preferences(`Ctrl-,` → **Editor & Keys** → **Hotkeys**에서 `↵`)로 들어가거나, 커맨드 팔레트(`Ctrl-P`)의 <strong>`settings:hotkeys`</strong>로 바로 갈 수 있습니다. 에디터는 재지정 가능한 모든 동작을 발생 위치별(GLOBAL, HISTORY, REPEATER, FUZZER, INTERCEPT, …)로 묶어 나열합니다. 행을 고르고 새 키를 누르세요.
@@ -69,6 +69,11 @@ Help에서 `End`를 검색하면 영역별 동작을 확인할 수 있습니다.
 `PgDn`, `PageDown`, `Page Down`은 모두 같은 키로 검색됩니다.
 Help 팝업에서 Home이나 End를 누르면 검색 결과가 스크롤되고,
 Hotkeys 검색창에서는 입력 커서가 이동합니다.
+
+<figure class="tui-shot">
+  <img src="/images/tui/help-search.svg" alt="Help에서 Home을 검색한 결과가 History, Tabs &amp; Focus, Editors로 나뉜 모습" width="1026" height="412" loading="lazy" decoding="async">
+  <figcaption><code>?</code>를 누르고 <code>/</code>로 검색을 연 뒤 <code>Home</code>을 입력하세요. 각 결과 위의 제목을 보면 어느 영역에서 쓰는 키인지 알 수 있습니다.</figcaption>
+</figure>
 
 편집기에서 `Home`과 `End`는 현재 줄의 처음과 끝으로 이동합니다. Ctrl을 함께 누르면
 전체 텍스트의 처음과 끝으로 이동합니다. History 필터에서는 `Ctrl+A`와 `Ctrl+E`로
@@ -152,6 +157,11 @@ Intercept 큐에서 `?`를 누르면 도움말 맨 위에 Condition이 나옵니
 | `←` / `→` | OS 기본 프로파일 순환(아래 참고) |
 | `Enter` | 저장 + 적용(실시간, 재시작 없음) |
 | `Esc` | 버리고 닫기 |
+
+<figure class="tui-shot">
+  <img src="/images/tui/hotkeys.svg" alt="Hotkeys에서 tab으로 검색해 Go to tab을 선택한 모습. 오른쪽에 현재 단축키 0이 보입니다." width="1206" height="466" loading="lazy" decoding="async">
+  <figcaption><code>tab</code>을 검색해 <strong>Go to tab…</strong>을 선택하세요. <code>Enter</code>로 검색창을 나온 뒤 <code>e</code>를 누르면 선택한 동작에 새 키를 지정할 수 있습니다.</figcaption>
+</figure>
 
 재지정을 시작하면 푸터에 *"press a key to bind"*가 표시됩니다. 아래 *예약된 키*에 나열된 키를 제외하고, 원하는 키 조합을 수식 키와 함께 누르세요. 키가 예약되어 있거나 같은 위치의 다른 동작에서 이미 사용 중이면, 에디터가 거부하고 이유를 알려줍니다. 키 입력 대기 상태가 유지되므로 다른 키를 눌러 보면 됩니다.
 
@@ -247,8 +257,27 @@ report-all-keys, xterm의 `modifyOtherKeys`)를 gori가 버립니다. 그래서 
 `COMMANDS · 3 MARKED`로 바뀌고, 일괄 동작이 그 행 전부에 적용됩니다. 검색어가
 비어 있으면 앱 명령만 나열합니다.
 
+검색 결과가 없으면 같은 탭에서 해당 명령을 쓸 수 있는 다른 패널을 안내하기도 합니다.
+안내가 보일 때 `Enter`를 눌러도 명령은 실행되지 않습니다. `Esc`로 팔레트를 닫고 안내된 패널로
+이동한 뒤 팔레트를 다시 여세요.
+
 History 플로우 상세 위에서 열면 팔레트는 상세의 동작을 찾습니다. 팔레트에서 `Esc`를 누르면 그
 상세로 돌아가고, 고른 동작은 화면에 떠 있는 플로우에 적용됩니다.
+
+### 탭과 노트로 돌아가기 {#return-to-tab}
+
+`Ctrl-P`에서 **Go back**, **Go forward**, **Recent tabs**를 검색하면 현재 프로젝트 창에서
+방문한 탭으로 돌아갈 수 있습니다. **Hotkeys**에서 원하는 단축키를 지정할 수도 있습니다.
+프로젝트를 정상적으로 닫으면 이동 기록 중 마지막 탭 이름만 저장합니다. 다음에 열 때도
+해당 탭이 탭 바에 있으면 그곳에서 시작합니다. 임시 프로젝트는 위치를 저장하지 않습니다.
+
+Notes에서 **Reopen closed note**를 검색하면 마지막으로 닫은 노트의 본문을 링크 없이 새 노트로
+복구합니다. 빈 노트는 건너뛰고 최대 12개, 합계 8MiB까지 메모리에 보관합니다. 프로젝트 창을
+닫으면 복구 기록도 사라집니다.
+
+저장 오류 메시지가 사라졌다면 팔레트에서 **Notifications**를 열고 `e`를 누르세요.
+경고와 오류만 모아 볼 수 있고, 한 번 더 누르면 전체 알림으로 돌아갑니다.
+`j`로 읽기 전용 백그라운드 작업 목록을 열고 닫을 수 있습니다.
 
 ### 팔레트에만 있는 동작 {#palette-only}
 
@@ -277,7 +306,7 @@ space 메뉴에는 자주 누르는 것을 두고, 나머지는 팔레트가 맡
 | Discover | Previous run · Next run | 팔레트 |
 | Sequencer | Export report (JSON)… | 팔레트 (**Export report**는 `Space` `E` 그대로) |
 | Project | Refresh feed (ACTIVITY) · Change prefix (ENV) | 팔레트 |
-| Notes | Go to line | 팔레트 |
+| Notes | Go to line, Reopen closed note | 팔레트 |
 
 ### 포커스와 무관하게, 탭당 하나의 메뉴 {#one-menu-per-tab-whatever-has-focus}
 
@@ -296,6 +325,10 @@ Cookie, Comparer, Notes입니다.
 `Ctrl-N` / `Ctrl-W`는 어디서나 동작합니다.
 
 ### 아홉 스트립에서 똑같은 아홉 글자 {#the-same-nine-letters-on-all-nine-strips}
+
+필터에 맞는 서브탭이 없으면 편집기 자리에 빈 결과 안내가 나타납니다. 편집 내용과 마크는
+그대로 유지되며, 검색 결과가 다시 나타날 때까지 숨은 탭을 조작할 수 없습니다.
+`Esc`로 필터를 지우거나, 필터를 적용한 뒤 `/`로 검색어를 수정하세요.
 
 모든 스트립이 같은 글자를 씁니다. 해당 액션이 없는 탭은 그 행을 빼고, 그 글자를 다른 데
 쓰지 않습니다.
@@ -442,6 +475,11 @@ History 상세에는 **Copy flow** 행이 없습니다. REQUEST 패널에서 `Sp
 gori의 텍스트 패널은 **모달**입니다. `Esc`와 `i`로 READ와 INSERT를 오가고, READ에서는 맨 글자가 명령입니다. 기본으로 제공되는 문법은 helix 형태로, 먼저 선택하고 그다음 동작합니다. `x`로 줄을 선택한 뒤 `y`로 복사하거나 `d`로 지우고, `p`로 붙여넣습니다. vim에서는 같은 편집을 `yy`, `dd`, `p`, 또는 `V` 다음 `y` / `d`로 씁니다.
 
 **Preferences → Editor & Keys → Keys → Editor keyset**(`Ctrl-,`) 또는 팔레트의 <strong>`settings:keys`</strong>에서 전환합니다. 팔레트(`Ctrl-P`)에 `vim`, `helix`, `keyset`을 입력해도 이 항목이 나옵니다. 첫 실행 마법사(`gori wizard`)는 키셋을 묻지 않습니다. Review 스텝에서 현재 키셋과 이곳을 알려 줍니다. Editor keyset 아래의 **Keyset playground** 행은 시험 중인 키셋으로 동작하는 세 줄짜리 연습 패드를 열고, 그 키셋의 READ 모드 키를 모두 그 아래에 보여 줍니다. 고르기 전에 `x` `d`와 `dd`를 직접 눌러 볼 수 있습니다. `↑`/`↓`로 키셋을 바꾸고, `⇥`, `↵`, 아무 글자를 누르면 패드로 들어갑니다. playground는 키셋을 바꾸지 않습니다. 키셋은 바로 위의 Editor keyset 행에서 고르세요. 패드에서 복사한 내용은 gori의 붙여넣기 레지스터에만 남고 클립보드에는 들어가지 않으며, playground는 닫힐 때 레지스터를 원래대로 되돌립니다.
+
+<figure class="tui-shot">
+  <img src="/images/tui/keyset-playground.svg" alt="Keyset playground에서 vim-ish로 연습 중인 모습. 한 줄이 선택되어 있고 아래에 READ 단축키가 표시됩니다." width="1206" height="592" loading="lazy" decoding="async">
+  <figcaption><strong>vim-ish</strong>를 고르고 <code>Tab</code>으로 연습 칸에 들어가 <code>Shift+V</code>로 한 줄을 선택해 보세요. 저장된 키셋은 그대로 유지됩니다.</figcaption>
+</figure>
 
 | 키셋 | 줄 선택 | 줄 삭제 | 줄 복사 | 붙여넣기 | 실행 취소 | 찾기 | 뒤에 삽입 | 맨 위 / 맨 아래 |
 |------|---------|---------|---------|----------|-----------|------|-----------|-----------------|

@@ -3,6 +3,29 @@
 # and rendering). Each controller decides its own `subtab_strip_shown?` threshold; the
 # shell only routes.
 class Gori::Tui::Runner < Gori::Verb::ExecContext
+  # Check again at activation because the last match can disappear while
+  # a menu is open, for example after another window renames a note.
+  private def no_matching_subtabs? : Bool
+    @tabs[@active_tab]?.try(&.subtab_no_match?) || false
+  end
+
+  # Empty results own input until cleared. Even when a peer removes the last
+  # match while focus is inside an editor, no key should reach that hidden tab.
+  private def handle_strip_filter_key(ev : Termisu::Event::Key) : Bool
+    return false unless @overlay.none? && (ctl = @tabs[@active_tab]?)
+    if ctl.subtab_filter_editing?
+      ctl.handle_subtab_filter_key(ev)
+      return true
+    end
+    return false unless ctl.subtab_no_match?
+    if ev.key.escape?
+      ctl.clear_subtab_filter
+    elsif ev.char == '/' && !ev.ctrl? && !ev.alt?
+      ctl.start_subtab_filter
+    end
+    true
+  end
+
   # A navigable sub-tab strip is showing — gates entry into :subtabs (and the strip
   # click/rename paths). Each controller decides its own threshold (Repeater/Fuzzer/
   # Notes/Decoder ≥1 so a single session is still labelled + space-menu reachable).

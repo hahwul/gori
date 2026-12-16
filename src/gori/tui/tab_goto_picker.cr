@@ -45,7 +45,7 @@ module Gori::Tui
 
     @indexed : Array({Row, String, String}) # each row with its filter haystack + its slot digit
 
-    def initialize(@rows : Array(Row))
+    def initialize(@rows : Array(Row), *, @recent = false)
       # Precompute each row's haystack ONCE (not per keystroke), as SubtabPicker does. The
       # slot digit rides beside it so "3" finds slot 3 — the bar spells the number, so the
       # picker has to answer to it. The SUMMARY is in the haystack too: the card shows it, so
@@ -69,7 +69,7 @@ module Gori::Tui
     end
 
     def title : String
-      "GO TO TAB"
+      @recent ? "RECENT TABS" : "GO TO TAB"
     end
 
     def shortcut_hints : HintRow

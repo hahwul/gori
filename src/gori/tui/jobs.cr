@@ -32,6 +32,12 @@ module Gori::Tui
         @state = :running
       end
 
+      def status_line : String
+        status = running? && paused? ? "paused" : state.to_s
+        progress = sent.try { |n| total.try { |limit| " #{n}/#{limit}" } || " #{n}" }
+        "#{status}#{progress} · #{kind} ##{id}"
+      end
+
       def running? : Bool
         @state == :running
       end
@@ -82,6 +88,12 @@ module Gori::Tui
     # skip its success side effects (log/notification/status) when an ErrorEvent already fired.
     def errored?(id : Int32) : Bool
       (j = find(id)) ? j.state == :error : false
+    end
+
+    # Read-only overview. Keep unfinished work above the bounded recent history.
+    def overview : Array(Job)
+      running, finished = @jobs.reverse.partition(&.running?)
+      running.concat(finished)
     end
 
     def active : Array(Job)
