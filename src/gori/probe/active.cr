@@ -281,7 +281,10 @@ module Gori
             # Same verbatim marking as the primary above — a followup is built by the same
             # rule from the same captured request, so a differential whose baseline resolved
             # `$id` and whose followup did not would be measuring the substitution.
-            plan.followups.each { |req| results << sender.send(req, Fuzz::Backend.all_verbatim(req)) }
+            plan.followups.each do |req|
+              break if rule.stop_after?(plan, results)
+              results << sender.send(req, Fuzz::Backend.all_verbatim(req))
+            end
             # THEN the pipeline group (if any): a same-connection sequence sent on ONE dedicated
             # socket via `send_pipeline`, results appended in order so `detections_all` sees
             # `[primary, followups…, pipeline…]`. Only the request-smuggling / desync rule ships
