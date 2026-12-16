@@ -43,28 +43,30 @@ private def auth_flow(store, query = QUERY, resp = CAPTURED, status = 302, metho
 end
 
 private HIGH = Gori::Store::Severity::High
-private LOW  = Gori::Store::Severity::Low
 
-# {name, server, severity or nil, requests sent}.
+private CREDENTIAL_TITLE = "OAuth credential sent to an unregistered redirect_uri"
+private REDIRECT_TITLE   = "OAuth authorization endpoint redirects to an unregistered redirect_uri"
+
+# {name, server, :credential / :redirect_only / nil (refused), requests sent}. Both findings are High.
 private ROWS = [
   # fires
-  {"a code delivered to any host", server("?code=#{SECRET}&state=xyz") { true }, HIGH, 1},
-  {"a fragment-delivered access_token", server("#access_token=#{SECRET}&token_type=bearer") { true }, HIGH, 1},
-  {"an id_token in the query", server("?id_token=#{SECRET}") { true }, HIGH, 1},
-  {"an error-only redirect (open redirector)", server("?error=invalid_scope&state=xyz") { true }, LOW, 1},
-  {"a bare redirect without code or error", server("") { true }, LOW, 1},
-  {"an empty code beside an error", server("?code=&error=access_denied") { true }, LOW, 1},
-  {"an undotted suffix match on the registered host", server("?code=#{SECRET}") { |u| (URI.parse(u).host || "").ends_with?("acme.com") }, HIGH, 2},
-  {"a prefix match on the registered origin", server("?code=#{SECRET}", &.starts_with?("https://app.acme.com")), HIGH, 2},
-  {"a substring match on the registered host", server("?code=#{SECRET}", &.includes?("app.acme.com")), HIGH, 2},
-  {"backslashes after the scheme", fixed("https:\\\\#{FOREIGN}/cb?code=#{SECRET}"), HIGH, 1},
-  {"backslash and slash, no scheme", fixed("/\\#{FOREIGN}/cb?code=#{SECRET}"), HIGH, 1},
+  {"a code delivered to any host", server("?code=#{SECRET}&state=xyz") { true }, :credential, 1},
+  {"a fragment-delivered access_token", server("#access_token=#{SECRET}&token_type=bearer") { true }, :credential, 1},
+  {"an id_token in the query", server("?id_token=#{SECRET}") { true }, :credential, 1},
+  {"an error-only redirect (open redirector)", server("?error=invalid_scope&state=xyz") { true }, :redirect_only, 1},
+  {"a bare redirect without code or error", server("") { true }, :redirect_only, 1},
+  {"an empty code beside an error", server("?code=&error=access_denied") { true }, :redirect_only, 1},
+  {"an undotted suffix match on the registered host", server("?code=#{SECRET}") { |u| (URI.parse(u).host || "").ends_with?("acme.com") }, :credential, 2},
+  {"a prefix match on the registered origin", server("?code=#{SECRET}", &.starts_with?("https://app.acme.com")), :credential, 2},
+  {"a substring match on the registered host", server("?code=#{SECRET}", &.includes?("app.acme.com")), :credential, 2},
+  {"backslashes after the scheme", fixed("https:\\\\#{FOREIGN}/cb?code=#{SECRET}"), :credential, 1},
+  {"backslash and slash, no scheme", fixed("/\\#{FOREIGN}/cb?code=#{SECRET}"), :credential, 1},
   # From an http page this is a path, and the plan does not know the page's scheme, so the
   # look-alike leg still goes out.
-  {"one slash after a different scheme", fixed("http:/#{FOREIGN}/cb?code=#{SECRET}"), HIGH, 2},
-  {"the registered host as userinfo before the probe host", fixed("https://app.acme.com@#{FOREIGN}/cb?code=#{SECRET}"), HIGH, 1},
-  {"an upper-case host with a trailing dot", fixed("HTTPS://GORI-OAUTH-PROBE.EXAMPLE./cb?code=#{SECRET}"), HIGH, 1},
-  {"two identical Location headers", fixed("https://#{FOREIGN}/cb?code=#{SECRET}", "https://#{FOREIGN}/cb?code=#{SECRET}"), HIGH, 1},
+  {"one slash after a different scheme", fixed("http:/#{FOREIGN}/cb?code=#{SECRET}"), :credential, 2},
+  {"the registered host as userinfo before the probe host", fixed("https://app.acme.com@#{FOREIGN}/cb?code=#{SECRET}"), :credential, 1},
+  {"an upper-case host with a trailing dot", fixed("HTTPS://GORI-OAUTH-PROBE.EXAMPLE./cb?code=#{SECRET}"), :credential, 1},
+  {"two identical Location headers", fixed("https://#{FOREIGN}/cb?code=#{SECRET}", "https://#{FOREIGN}/cb?code=#{SECRET}"), :credential, 1},
   # refuses
   {"an exact-match server's error page", server("") { |u| u == "https://app.acme.com/cb" }, nil, 2},
   {"a dotted suffix match", server("?code=#{SECRET}") { |u| (URI.parse(u).host || "").ends_with?(".acme.com") }, nil, 2},
@@ -86,16 +88,17 @@ describe A::OAuthRedirectUri do
   rule = A::OAuthRedirectUri.new
 
   describe "fires and refuses" do
-    ROWS.each do |name, handler, severity, sent|
-      it "#{severity ? "fires (#{severity})" : "refuses"}: #{name}, after #{sent} request(s)" do
+    ROWS.each do |name, handler, kind, sent|
+      it "#{kind ? "fires (#{kind})" : "refuses"}: #{name}, after #{sent} request(s)" do
         with_store do |store|
           origin = ProbeSimOrigin.new(handler, Gori::Fuzz::Origin.new("https", "auth.acme.com", 443))
           dets = probe_run_only(ID, auth_flow(store), origin)
           origin.wire.size.should eq(sent)
           origin.wire.map { |w| URI.parse(sent_uri(w)).host }.should eq([FOREIGN, LOOK_ALIKE].first(sent))
-          if severity
+          if kind
             dets.map(&.code).should eq(["oauth_redirect_unchecked"])
-            dets.first.severity.should eq(severity)
+            dets.first.severity.should eq(HIGH)
+            dets.first.title.should eq(kind == :credential ? CREDENTIAL_TITLE : REDIRECT_TITLE)
             dets.first.url.should eq("https://auth.acme.com/oauth/authorize")
             dets.first.evidence.to_s.should_not contain(SECRET)
           else
@@ -140,20 +143,22 @@ describe A::OAuthRedirectUri do
     end
   end
 
-  it "sends one foreign leg for a custom-scheme redirect_uri" do
-    with_store do |store|
-      plan = rule.plan(auth_flow(store, "response_type=code&client_id=app1&redirect_uri=com.acme.app%3A%2Fcb")).not_nil!
-      plan.followups.should be_empty
-      sent_uri(String.new(plan.request)).should eq("https://gori-oauth-probe.example/")
-    end
-  end
-
   describe "no plan" do
     # {name, flow builder}.
     no_plan = [
       {"a PAR request (request_uri)", ->(s : Gori::Store) { auth_flow(s, "#{QUERY}&request_uri=urn%3Aietf%3Apar%3A1") }},
       {"a JAR request (request)", ->(s : Gori::Store) { auth_flow(s, "#{QUERY}&request=eyJhbGciOiJub25lIn0.e30.") }},
       {"no redirect_uri", ->(s : Gori::Store) { auth_flow(s, "response_type=code&client_id=app1&state=xyz") }},
+      {"a capture redirected to the login page (no session yet)", ->(s : Gori::Store) {
+        auth_flow(s, resp: "HTTP/1.1 302 Found\r\nLocation: /login\r\n\r\n")
+      }},
+      {"a capture redirected to another host than the registered one", ->(s : Gori::Store) {
+        auth_flow(s, resp: "HTTP/1.1 302 Found\r\nLocation: https://sso.acme.com/login?next=x\r\n\r\n")
+      }},
+      {"a custom-scheme redirect_uri (no host to compare)", ->(s : Gori::Store) {
+        auth_flow(s, "response_type=code&client_id=app1&redirect_uri=com.acme.app%3A%2Fcb",
+          "HTTP/1.1 302 Found\r\nLocation: com.acme.app:/cb?code=REAL\r\n\r\n")
+      }},
       {"two redirect_uri parameters", ->(s : Gori::Store) { auth_flow(s, "#{QUERY}&redirect_uri=https%3A%2F%2Fother.test%2F") }},
       {"an empty redirect_uri", ->(s : Gori::Store) { auth_flow(s, "response_type=code&client_id=app1&redirect_uri=") }},
       {"no client_id", ->(s : Gori::Store) { auth_flow(s, "response_type=code&redirect_uri=https%3A%2F%2Fapp.acme.com%2Fcb") }},
@@ -212,15 +217,102 @@ describe A::OAuthRedirectUri do
     end
   end
 
-  it "keeps the credential evidence when it follows an error-only finding on the same host" do
+  it "keeps the credential evidence when it follows a redirect-only finding on the same host" do
     with_store do |store|
       probe_run_only(ID, auth_flow(store), ProbeSimOrigin.new(server("?error=access_denied") { true })).each { |d| store.upsert_probe_issue(d) }
       app2 = auth_flow(store, QUERY.sub("client_id=app1", "client_id=app2"))
       probe_run_only(ID, app2, ProbeSimOrigin.new(server("?code=#{SECRET}") { true })).each { |d| store.upsert_probe_issue(d) }
       issue = store.probe_issues.find(&.code.==("oauth_redirect_unchecked")).not_nil!
       issue.severity.should eq(HIGH)
-      issue.title.should eq("OAuth credential sent to an unregistered redirect_uri")
+      issue.title.should eq(REDIRECT_TITLE)
       issue.evidence.should eq("redirected to a foreign host without a code or token, code sent to a foreign host")
+    end
+  end
+
+  it "does not let a session-less capture spend the endpoint before the signed-in one" do
+    with_store do |store|
+      # Never checks redirect_uri; wants a session before it redirects anywhere.
+      server = ->(req : String) {
+        req.includes?("\r\nCookie: sid=") ? redirect("#{sent_uri(req)}?code=#{SECRET}&state=xyz") : redirect("/login")
+      }
+      anonymous = auth_flow(store, resp: "HTTP/1.1 302 Found\r\nLocation: /login\r\n\r\n", req_headers: "")
+      origin = ProbeSimOrigin.new(server)
+      seen = Set(String).new
+      probe_run_only(ID, anonymous, origin, seen: seen).should be_empty
+      origin.wire.should be_empty
+      probe_run_only(ID, auth_flow(store), origin, seen: seen).map(&.severity).should eq([HIGH])
+    end
+  end
+
+  describe "owns redirect_uri on the authorization request, beside open_redirect" do
+    follows = server("?code=#{SECRET}&state=xyz") { true }
+    error_only = server("?error=invalid_scope&state=xyz") { true }
+
+    it "open_redirect declines the parameter this rule plans" do
+      with_store do |store|
+        d = auth_flow(store)
+        A::OpenRedirect.new.plan(d).should be_nil
+        probe_run_only("open_redirect", d, ProbeSimOrigin.new(follows)).should be_empty
+      end
+    end
+
+    it "rates a redirect-only answer as open_redirect rates a followed redirect" do
+      with_store do |store|
+        plain = probe_capture_flow(store, "HTTP/1.1 302 Found\r\nLocation: https://app.acme.com/home\r\n\r\n",
+          host: "auth.acme.com", target: "/go?next=https%3A%2F%2Fapp.acme.com%2Fhome", status: 302, content_type: nil)
+        generic = probe_run_only("open_redirect", plain, ProbeSimOrigin.new(->(req : String) {
+          next_value = URI::Params.parse(req.lines.first.split(' ')[1].partition('?')[2])["next"]
+          redirect(next_value)
+        }))
+        oauth = probe_run_only(ID, auth_flow(store), ProbeSimOrigin.new(error_only))
+        generic.map(&.severity).should eq(oauth.map(&.severity))
+        oauth.first.title.should eq(REDIRECT_TITLE)
+      end
+    end
+
+    it "sends a foreign-host redirect_uri once and reports one finding" do
+      with_store do |store|
+        d = auth_flow(store)
+        origin = ProbeSimOrigin.new(follows)
+        dets = probe_run_only("open_redirect", d, origin) + probe_run_only(ID, d, origin)
+        dets.map(&.code).should eq(["oauth_redirect_unchecked"])
+        origin.wire.count { |w| (URI.parse(sent_uri(w)).host || "").ends_with?("-probe.example") }.should eq(1)
+      end
+    end
+
+    it "leaves open_redirect a parameter of its own on the same request" do
+      with_store do |store|
+        q = "#{QUERY}&return_to=https%3A%2F%2Fapp.acme.com%2Fcb"
+        A::OpenRedirect.new.plan(auth_flow(store, q)).not_nil!.params.map(&.name).should eq(["return_to"])
+      end
+    end
+  end
+
+  describe "reads the Location's parameters as a client does" do
+    it "does not count a code the sent redirect_uri's own query carried" do
+      with_store do |store|
+        query = "response_type=code&client_id=app1&redirect_uri=https%3A%2F%2Fapp.acme.com%2Fcb%3Fcode%3Dinvite42"
+        d = auth_flow(store, query, "HTTP/1.1 302 Found\r\nLocation: https://app.acme.com/cb?code=invite42&code=REAL\r\n\r\n")
+        refuses = ->(req : String) { redirect("#{sent_uri(req)}&error=access_denied") }
+        dets = probe_run_only(ID, d, ProbeSimOrigin.new(refuses))
+        dets.map(&.title).should eq([REDIRECT_TITLE])
+      end
+    end
+
+    it "does not count `?code=` inside an error_uri value" do
+      with_store do |store|
+        refuses = ->(req : String) {
+          redirect("#{sent_uri(req)}?error=invalid_request&error_uri=https://auth.acme.com/help?code=E42")
+        }
+        probe_run_only(ID, auth_flow(store), ProbeSimOrigin.new(refuses)).map(&.title).should eq([REDIRECT_TITLE])
+      end
+    end
+
+    it "still counts a code in the fragment after a query" do
+      with_store do |store|
+        dets = probe_run_only(ID, auth_flow(store), ProbeSimOrigin.new(server("?state=xyz#code=#{SECRET}") { true }))
+        dets.map(&.evidence).should eq(["code sent to a foreign host"])
+      end
     end
   end
 

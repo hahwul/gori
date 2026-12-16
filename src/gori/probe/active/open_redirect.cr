@@ -1,5 +1,6 @@
 require "uri"
 require "./types"
+require "./oauth_redirect_uri"
 require "../../miner/inject"
 require "../../fuzz/content_length"
 require "../../proxy/codec/http1"
@@ -43,6 +44,10 @@ module Gori
         RELATIVE_VALUE   = "%2F%2Fgori-redir-probe.example"
 
         REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+
+        # `OAuthRedirectUri` owns `redirect_uri` on an authorization request it plans; this rule
+        # declines that parameter there, so the foreign host goes out once and is rated once.
+        OAUTH = OAuthRedirectUri.new
 
         def info : RuleInfo
           RuleInfo.new("open_redirect", "Open redirect",
@@ -135,6 +140,9 @@ module Gori
           return nil if query.empty?
           pairs = query.split('&')
           found = first_driving_param(pairs, loc) || return nil
+          if found[1] == "redirect_uri" && OAUTH.plans?(detail, opts)
+            found = first_driving_param(pairs, loc, "redirect_uri") || return nil
+          end
           {method_up, path, pairs, found[0], found[1]}
         end
 
@@ -153,7 +161,7 @@ module Gori
         # Widening this widens only WHAT IS PROBED, never what is reported: `detections` still
         # fires solely when the probe response's `Location` parses to PROBE_HOST as its own
         # authority. So a wrong guess here costs one request, not a false finding.
-        private def first_driving_param(pairs : Array(String), loc : String) : {Int32, String}?
+        private def first_driving_param(pairs : Array(String), loc : String, skip : String? = nil) : {Int32, String}?
           loc_auth = Active.url_authority(loc)
           pairs.each_with_index do |pair, i|
             next if pair.empty?
@@ -170,7 +178,7 @@ module Gori
               else
                 relative_driver?(loc, value)
               end
-            return {i, decode(raw_name)} if drives
+            return {i, decode(raw_name)} if drives && decode(raw_name) != skip
           end
           nil
         end

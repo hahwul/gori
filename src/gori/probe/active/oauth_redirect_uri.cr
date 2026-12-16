@@ -26,12 +26,17 @@ module Gori
       # A leg counts only when the answer is a 301/302/303/307/308 with exactly one distinct
       # `Location` whose host, read as a browser reads it (`Url.redirect_target`: backslashes,
       # one slash, userinfo, case, a trailing dot), is the probe host that leg sent. A code,
-      # `access_token` or `id_token` in its query or fragment means a credential went to a host
-      # the client does not own: High. A redirect without one (only `error=`, typically) is the
-      # authorization endpoint working as an open redirector (RFC 9700 §4.11.2): Low, since the
-      # user lands on a page the attacker chose but hands over nothing. Evidence names the
-      # parameters, never their values, and accumulates, so a credential leg found after an
-      # error-only one is not hidden behind the first evidence.
+      # `access_token` or `id_token` in its query (the pairs after the first `?`) or fragment,
+      # other than a pair the sent `redirect_uri` already carried, means a credential went to a
+      # host the client does not own. A redirect without one (only `error=`, typically) is the
+      # authorization endpoint working as an open redirector (RFC 9700 §4.11.2). Both are High,
+      # the rating `open_redirect` gives a followed redirect, so the tool rates one behaviour one
+      # way; the title and evidence say which it was. Evidence names the parameters, never their
+      # values, and accumulates, so a credential leg found after a redirect-only one is not hidden
+      # behind the first evidence.
+      #
+      # This rule owns `redirect_uri` on an authorization request it plans: `open_redirect` asks
+      # `plans?` and declines that parameter there, so the foreign host is sent once.
       #
       # Refused: an exact-match server's 400 or error page; a redirect to the login page with
       # the probe URI nested in a parameter; a redirect to the registered URI that ignored the
@@ -42,9 +47,11 @@ module Gori
       # `response_mode` other than query or fragment (form_post and web_message answer 200, JARM
       # wraps the code in a JWT); a POST unless unsafe methods are allowed; a malformed or
       # obfuscated request, or a body `InsertionPoints.body_rebuildable?` refuses. And a capture
-      # whose answer was not a redirect: a consent or login page shows the server wants the user
-      # before it redirects anywhere, and a request that changes only `redirect_uri` would most
-      # likely get the same page back, so the two requests would learn nothing.
+      # whose answer was not a redirect to the registered `redirect_uri`'s host: a consent page,
+      # or the redirect to a login page a browse makes before it has a session, shows the server
+      # wants the user before it redirects anywhere, so a request that changes only
+      # `redirect_uri` would most likely get the same answer back. Such a capture would also
+      # spend the endpoint's dedup key before the signed-in capture that can show the bug.
       #
       # Dedup is per authorization endpoint and `client_id`, so a browse that hits the endpoint
       # thirty times sends the legs once.
@@ -57,8 +64,9 @@ module Gori
       #
       # Known misses: a server that shows a consent page for an unregistered URI, a non-standard
       # server that does not form-decode `redirect_uri`, an allowlist a look-alike cannot pass (an
-      # unescaped regex dot), path-prefix matching (see above), and a redirect by script or
-      # `Refresh`. Known false positive: a client registered with a wildcard host pattern on
+      # unescaped regex dot), path-prefix matching (see above), a native app's custom-scheme
+      # `redirect_uri` (no host for the captured redirect to land on), and a redirect by script
+      # or `Refresh`. Known false positive: a client registered with a wildcard host pattern on
       # purpose, which RFC 9700 forbids but some servers allow.
       class OAuthRedirectUri < Rule
         PROBE_HOST = "gori-oauth-probe.example"
@@ -85,12 +93,17 @@ module Gori
           key_string(detail, t)
         end
 
+        # Whether this rule probes the flow's `redirect_uri`; `open_redirect` declines it then.
+        def plans?(detail : Store::FlowDetail, opts : Options) : Bool
+          !dedup_key(detail, opts).nil?
+        end
+
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           t = target(detail, opts) || return nil
-          legs = probe_uris(t.redirect_uri)
+          uris = probe_uris(t.redirect_uri)
           location = t.body ? "body" : "query"
-          requests = legs.map { |leg| request_with(detail, t, leg[1]) }
-          Plan.new(requests[0], legs.map { |leg| Param.new(location, "redirect_uri", leg[0]) }, key_string(detail, t),
+          requests = uris.map { |uri| request_with(detail, t, uri) }
+          Plan.new(requests[0], uris.map { |uri| Param.new(location, "redirect_uri", uri) }, key_string(detail, t),
             requests[1..])
         end
 
@@ -101,15 +114,16 @@ module Gori
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           row = detail.row
           results.each_with_index do |result, i|
-            host = plan.params[i]?.try(&.canary) || break
+            sent = plan.params[i]?.try(&.canary) || break
+            host = probe_host(sent)
             location = landed(result, host, row.scheme) || next
             where = i == 0 ? "a foreign host" : "a look-alike host (#{host})"
             path = Url.origin_path(row.target).partition('?')[0]
             url = Url.request_url(row.scheme, row.host, path, row.port)
-            names = delivered(location)
+            names = delivered(location, sent)
             return [if names.empty?
               Detection.new("oauth_redirect_unchecked", Category::ACTIVE, row.host, url,
-                "OAuth authorization endpoint redirects to an unregistered redirect_uri", Store::Severity::Low,
+                "OAuth authorization endpoint redirects to an unregistered redirect_uri", Store::Severity::High,
                 "redirected to #{where} without a code or token", row.id)
             else
               Detection.new("oauth_redirect_unchecked", Category::ACTIVE, row.host, url,
@@ -127,8 +141,12 @@ module Gori
         # http one), so a doubt costs the next leg rather than a finding.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
           last = results.last
-          host = plan.params[results.size - 1]?.try(&.canary)
-          !last.ok? || host.nil? || {"http", "https"}.all? { |scheme| landed(last, host, scheme) }
+          sent = plan.params[results.size - 1]?.try(&.canary) || return true
+          !last.ok? || {"http", "https"}.all? { |scheme| landed(last, probe_host(sent), scheme) }
+        end
+
+        private def probe_host(uri : String) : String
+          Active.url_authority(uri).try(&.[0]) || PROBE_HOST
         end
 
         # The Location when `result` redirects a browser on a `base_scheme` page to `host`, else nil.
@@ -136,39 +154,43 @@ module Gori
           return nil unless result.ok?
           resp = Proxy::Codec::Http1.parse_response_head(result.head)
           return nil unless REDIRECTS.includes?(resp.status)
-          values = resp.headers.get_all("Location")
-          location = values.first?.try(&.strip) || return nil
-          return nil unless values.all? { |v| v.strip == location }
+          location = single_location(resp.headers) || return nil
           to = Url.redirect_target(location, base_scheme) || return nil
           to[0].in?("http", "https") && to[1] == host ? location : nil
         rescue
           nil
         end
 
-        # The credential parameter names in the Location's query and fragment, in order.
-        private def delivered(location : String) : Array(String)
-          start = location.each_char.index(&.in?('?', '#')) || return [] of String
-          location[start..].scrub.split(/[?#&]/).compact_map do |pair|
+        # The credential parameter names in the Location's query and fragment, in order, read as
+        # a client reads them: `&`-separated pairs after the first `?` and after the `#`. A pair
+        # the sent redirect_uri's own query carried was not issued by the server.
+        private def delivered(location : String, sent : String) : Array(String)
+          own = pairs(sent.partition('#')[0].partition('?')[2])
+          head, _, fragment = location.scrub.partition('#')
+          (pairs(head.partition('?')[2]) + pairs(fragment)).compact_map do |pair|
             name, _, value = pair.partition('=')
-            name if DELIVERED.includes?(name) && !value.empty?
+            name if DELIVERED.includes?(name) && !value.empty? && !own.includes?(pair)
           end.uniq!
         end
 
-        # [{probe host, redirect_uri}] in sending order: the registered URI with its host
-        # swapped. A redirect_uri with no http(s) host (a native app's custom scheme) gets a
-        # foreign https URI and no look-alike leg.
-        private def probe_uris(registered : String) : Array({String, String})
+        private def pairs(s : String) : Array(String)
+          s.split('&', remove_empty: true)
+        end
+
+        # The redirect_uris to send, in order: the registered URI with its host swapped. A
+        # redirect_uri that is not http(s) gets a foreign https URI and no look-alike leg.
+        private def probe_uris(registered : String) : Array(String)
           scheme, _, after = registered.partition("://")
           scheme = scheme.downcase
           auth = Active.url_authority(registered)
           unless scheme.in?("http", "https") && auth
-            return [{PROBE_HOST, "https://#{PROBE_HOST}/"}]
+            return ["https://#{PROBE_HOST}/"]
           end
           cut = after.each_char.index(&.in?('/', '?', '#'))
           rest = cut ? after[cut..] : ""
           port = auth[1] || (scheme == "https" ? 443 : 80)
           hosts = [PROBE_HOST, LookAlike.host(auth[0], "gori-oauth")].compact
-          hosts.map { |host| {host, "#{scheme}://#{Url.authority(scheme, host, port)}#{rest}"} }
+          hosts.map { |host| "#{scheme}://#{Url.authority(scheme, host, port)}#{rest}" }
         end
 
         # The captured request with every `redirect_uri` pair's value replaced, form-encoded.
@@ -198,7 +220,23 @@ module Gori
           path, _, query = Active.origin_form(req.target).partition('?')
           body = form_body(detail, req, query)
           client_id, uri = authorization(parse(body || query)) || return nil
+          return nil unless redirected_to?(detail, uri)
           Target.new(req.method.upcase, path, query, body, client_id, uri)
+        end
+
+        # Did the captured answer redirect to the registered redirect_uri's host?
+        private def redirected_to?(detail : Store::FlowDetail, registered : String) : Bool
+          rhead = detail.response_head || return false
+          location = single_location(Proxy::Codec::Http1.parse_response_head(rhead).headers) || return false
+          to = Url.redirect_target(location, detail.row.scheme) || return false
+          to[1] == Active.url_authority(registered).try(&.[0])
+        end
+
+        # The Location when every Location field agrees (browsers refuse two different ones).
+        private def single_location(headers : Proxy::Codec::HeaderList) : String?
+          values = headers.get_all("Location")
+          location = values.first?.try(&.strip) || return nil
+          location if values.all? { |v| v.strip == location }
         end
 
         # A well-formed GET, or a POST when unsafe methods are allowed.

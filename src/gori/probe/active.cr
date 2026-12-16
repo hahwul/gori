@@ -54,7 +54,7 @@ module Gori
       # active.cr need not require passive.cr).
       NO_DISABLED = Set(String).new
 
-      RULES = [PRIMARY, CorsReflection.new, ForbiddenBypass.new,
+      RULES = [PRIMARY, CorsReflection.new, CorsNullOrigin.new, ForbiddenBypass.new,
                NginxAliasTraversal.new, BackslashPowered.new,
                ErrorBasedSqli.new, BooleanBlindSqli.new, TimeBlindSqli.new,
                GraphqlIntrospection.new, LfiParamTraversal.new,

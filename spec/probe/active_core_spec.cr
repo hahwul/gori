@@ -659,8 +659,10 @@ describe "Gori::Probe::Active (manual run estimate)" do
     # ceiling (2 baselines + 5 variants × 2 timing probes + 1 Expect control + a 4-member CL.TE/CL.0 differential = 17).
     by_id["request_smuggling"].should eq(6..17)
     by_id["reflected_param"].should eq(1..1)
-    # cors_reflection: a foreign origin, then a look-alike, then `null`, each only when the last was refused.
-    by_id["cors_reflection"].should eq(1..3)
+    # cors_reflection: a foreign origin, then a look-alike only when the first was refused;
+    # `null` once per host, in cors_null_active.
+    by_id["cors_reflection"].should eq(1..2)
+    by_id["cors_null_active"].should eq(1..1)
   end
 
   it "estimate_label renders a fixed count and a range" do
@@ -681,21 +683,21 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # nosql_operator_injection and verbose_error reuse it too. insecure_http_methods, exposed_files_active, ops_endpoints_active and api_docs_active apply
       # to any GET (their own OPTIONS/TRACE and file fetches, deduped per host / per origin).
       # sqli_time_based also gates on the query param but is off-by-default, so the estimate omits it.
-      est.map(&.info.id).sort!.should eq(["api_docs_active", "backslash_powered", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "ops_endpoints_active", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti", "verbose_error"])
-      # reflected_param (1) + cors_reflection (≤3) + backslash_powered (≤8) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) + nosql_operator_injection (≤8) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (6) + verbose_error (1) = 57
+      est.map(&.info.id).sort!.should eq(["api_docs_active", "backslash_powered", "cors_null_active", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "ops_endpoints_active", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti", "verbose_error"])
+      # reflected_param (1) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤8) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) + nosql_operator_injection (≤8) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (6) + verbose_error (1) = 57
       est.sum(&.requests.end).should eq(57)
     end
   end
 
   it "omits a disabled active rule from the estimate" do
     with_store do |store|
-      store.set_probe_disabled_rules(Set{"cors_reflection"})
+      store.set_probe_disabled_rules(Set{"cors_reflection", "cors_null_active"})
       detail = probe_capture_flow(store,
         "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: https://evil.test\r\nContent-Type: text/html\r\n\r\n",
         target: "/search?q=hi")
       a = Gori::Probe::Analyzer.new(store, Gori::Scope.load(store),
         Channel(Gori::Store::FlowEvent).new(1), Gori::Probe::Mode::Passive, true)
-      # RULES order (cors_reflection disabled): reflected_param, backslash_powered, sqli_error_based,
+      # RULES order (both CORS rules disabled): reflected_param, backslash_powered, sqli_error_based,
       # sqli_boolean_based, then the other reflectable-query-param rules crlf_injection and ssti,
       # then the host-level insecure_http_methods, nosql_operator_injection on the same param, and
       # the per-origin exposed_files_active, ops_endpoints_active and api_docs_active, then verbose_error on the param. sqli_time_based sits in the registry between them but
@@ -794,9 +796,9 @@ end
 
 # `Rule#stop_after?` is read by BOTH send loops: `Active.analyze` (headless) and
 # `Analyzer#execute_active` (TUI). cors_reflection stops after a leg that echoes its origin
-# without credentials, so one request goes out instead of three.
+# without credentials, so one request goes out instead of two.
 describe "Gori::Probe::Active::Rule#stop_after? (both send loops)" do
-  [{true, 1}, {false, 3}].each do |echo, expected|
+  [{true, 1}, {false, 2}].each do |echo, expected|
     it "Active.analyze sends #{expected} cors_reflection request(s) when the server #{echo ? "echoes" : "does not echo"}" do
       with_cors_server(echo) do |port, seen|
         with_store do |store|
