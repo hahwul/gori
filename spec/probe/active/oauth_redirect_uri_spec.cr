@@ -280,6 +280,14 @@ describe A::OAuthRedirectUri do
       end
     end
 
+    it "leaves open_redirect a redirect_uri parameter on a request that is not an authorization request" do
+      with_store do |store|
+        d = probe_capture_flow(store, "HTTP/1.1 302 Found\r\nLocation: https://app.acme.com/cb\r\n\r\n",
+          host: "auth.acme.com", target: "/logout?redirect_uri=https%3A%2F%2Fapp.acme.com%2Fcb", status: 302, content_type: nil)
+        A::OpenRedirect.new.plan(d).not_nil!.params.map(&.name).should eq(["redirect_uri"])
+      end
+    end
+
     it "leaves open_redirect a parameter of its own on the same request" do
       with_store do |store|
         q = "#{QUERY}&return_to=https%3A%2F%2Fapp.acme.com%2Fcb"

@@ -146,7 +146,7 @@ module Gori
           return target unless sent.size == 1 && (origin = sent[0].strip) == echoed
           scheme = origin.partition("://")[0].downcase
           auth = Active.url_authority(origin) || return target
-          return target unless scheme.in?("http", "https") && auth[0] != target[1]
+          return target unless scheme.in?("http", "https")
           {scheme, auth[0], auth[1] || (scheme == "https" ? 443 : 80)}
         end
 
