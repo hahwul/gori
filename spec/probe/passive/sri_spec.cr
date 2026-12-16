@@ -219,6 +219,35 @@ describe Gori::Probe::Passive::Sri do
     end
   end
 
+  it "keeps the exemption for the icon stylesheet endpoint" do
+    with_store do |store|
+      body = %(<link rel="stylesheet" href="https://fonts.googleapis.com/icon?family=Material+Icons">)
+      probe_check(Gori::Probe::Passive::Sri.new, capture_flow(store, body: body)).should be_empty
+    end
+  end
+
+  # The reason is a property of the stylesheet endpoints, not of the host.
+  it "still reports a script loaded from the Google Fonts host" do
+    with_store do |store|
+      body = %(<script src="https://fonts.googleapis.com/loader.js"></script>)
+      probe_check(Gori::Probe::Passive::Sri.new, capture_flow(store, body: body)).map(&.evidence)
+        .should eq(["fonts.googleapis.com"])
+    end
+  end
+
+  # A browser ends the authority at `\`, so these load from evil.test; the rule cannot be sure
+  # which host it read, so it does not exempt them.
+  it "still reports a Google Fonts reference whose authority carries a backslash or userinfo" do
+    with_store do |store|
+      [%(<script src="https://evil.test\\@fonts.googleapis.com/x.js"></script>),
+       %(<link rel="stylesheet" href="https://evil.test\\@fonts.googleapis.com/css">),
+       %(<link rel="stylesheet" href="https://evil.test\\fonts.googleapis.com/css">),
+       %(<link rel="stylesheet" href="https://evil.test@fonts.googleapis.com/css">)].each do |body|
+        probe_check(Gori::Probe::Passive::Sri.new, capture_flow(store, body: body)).should_not be_empty, body
+      end
+    end
+  end
+
   it "still reports look-alikes of the Google Fonts host and other third parties" do
     with_store do |store|
       body = %(<link rel="stylesheet" href="https://fonts.googleapis.com.evil.test/css">) +

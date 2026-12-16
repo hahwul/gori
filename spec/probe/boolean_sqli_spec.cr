@@ -1,5 +1,6 @@
 require "../spec_helper"
 require "../support/probe_harness"
+require "../support/probe_sim_origin"
 require "../../src/gori/probe/active/boolean_sqli"
 
 private alias P = Gori::Probe
@@ -72,19 +73,49 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
     end
   end
 
-  # The false leg is sent once, so one transient refusal on it alone reads as the oracle. A truth
-  # value never produces these statuses: a limiter or a gateway did.
+  # The false leg is sent once, so one transient refusal on it alone reads as the oracle.
   it "does NOT fire when only the false leg hit a transient refusal" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
       plan = rule.plan(detail).not_nil!
-      [408, 429, 502, 503, 504].each do |status|
+      [408, 429, 503, 504].each do |status|
         results = [resp(BASELINE_BODY), resp(BASELINE_BODY), resp(EMPTY_BODY, status: status), resp(BASELINE_BODY)]
         rule.detections_all(plan, results, detail).should be_empty, status.to_s
       end
       # A 500 is what an injected false predicate often does produce, so it still fires.
       results = [resp(BASELINE_BODY), resp(BASELINE_BODY), resp(EMPTY_BODY, status: 500), resp(BASELINE_BODY)]
       rule.detections_all(plan, results, detail).size.should eq(1)
+    end
+  end
+
+  it "declines when a limiter answers only the false leg" do
+    with_store do |store|
+      n = 0
+      origin = ProbeSimOrigin.new(->(_req : String) {
+        n += 1
+        n == 3 ? {"429 Too Many Requests", "Retry-After: 1\r\n", "slow down"} : {"200 OK", "Content-Type: text/html\r\n", BASELINE_BODY}
+      })
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n",
+        target: "/users?name=alice", body: BASELINE_BODY)
+      probe_run_only("sqli_boolean_based", detail, origin).should be_empty
+      origin.wire.size.should eq(4)
+    end
+  end
+
+  # Behind API Gateway or an ALB a Lambda that throws is a 502, and so is a Node worker that dies
+  # behind nginx: a handler crashing on an empty result reads 502 on the false leg only.
+  it "fires when the false predicate crashes a handler behind a gateway (502)" do
+    with_store do |store|
+      origin = ProbeSimOrigin.new(->(req : String) {
+        if URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["name"]?.try(&.ends_with?("' AND '1'='2"))
+          {"502 Bad Gateway", "Content-Type: application/json\r\n", %({"message": "Internal server error"})}
+        else
+          {"200 OK", "Content-Type: text/html\r\n", BASELINE_BODY}
+        end
+      })
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n",
+        target: "/users?name=alice", body: BASELINE_BODY)
+      probe_run_only("sqli_boolean_based", detail, origin).map(&.code).should eq(["sqli_boolean_based"])
     end
   end
 

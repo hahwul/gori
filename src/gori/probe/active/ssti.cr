@@ -29,9 +29,9 @@ module Gori
       # Engines covered: `{{}}` Jinja2, Twig, Tornado, Pebble, Nunjucks; `${}` FreeMarker, JSP EL;
       # `#{}` Pug, Spring EL templates; `<%= %>` ERB, EJS; `@()` Razor. Known misses:
       # Mako evaluates `${}` but rejects the whole template at the `<%=` python block, so it never
-      # renders; Thymeleaf evaluates only inside `[[…]]` or an attribute; Smarty, Velocity, Go
-      # templates, Django, Handlebars and Liquid have no arithmetic form here. Each would need its
-      # own expression and its own pair of requests.
+      # renders; Thymeleaf evaluates only inside `[[…]]` or an attribute; Go templates, Django and
+      # Handlebars have no inline arithmetic; Smarty, Velocity and Liquid spell arithmetic in forms
+      # this polyglot does not carry. Each would need its own expression.
       #
       # Gated to body-comparable methods (GET by default, HEAD out; Options#allow_unsafe widens), since
       # the confirmation reads response bodies. Insertion points come from the shared
@@ -123,8 +123,7 @@ module Gori
 
         # The template polyglot `<canary>{{E}}${E}#{E}<%= E %>@(E)<canary>` for expression E, built
         # by concatenation so Crystal never interprets the `#{` as its own interpolation. `@(E)`
-        # follows `%>` on purpose: Razor reads an `@` after a letter or digit (the canary) as an
-        # e-mail address and leaves it unevaluated.
+        # follows `%>` rather than the alphanumeric canary, so no letter or digit precedes its `@`.
         private def polyglot(canary : String, expr : String) : String
           canary + "{{" + expr + "}}" + "${" + expr + "}" + "\#{" + expr + "}" + "<%= " + expr + " %>" +
             "@(" + expr + ")" + canary
