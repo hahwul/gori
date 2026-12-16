@@ -469,6 +469,13 @@ module Gori
           first ? detections(plan, first, detail) : [] of Detection
         end
 
+        # Asked before each followup with the results so far (primary first): true sends no more.
+        # A rule whose later legs matter only when the earlier ones were negative overrides it, so
+        # a hit or a definite answer costs no further request. Every other rule sends them all.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          false
+        end
+
         # Static identity for the Rules sub-tab (list + per-rule enable/disable). One RuleInfo
         # per class; the analyzer skips a rule when its `info.id` is in the project disabled set.
         abstract def info : RuleInfo

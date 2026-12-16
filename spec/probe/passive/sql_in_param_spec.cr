@@ -198,7 +198,8 @@ describe Gori::Probe::Passive::SqlInParam do
         [{as_query(value, "sql"), nil, nil}, {"/run", FORM, form(value, "sql")},
          {"/run", JSON_CT, {"sql" => value}.to_json}].each do |(target, ct, body)|
           elapsed = Time.measure { sql_hits(store, target: target, method: body ? "POST" : "GET", ct: ct, body: body) }
-          elapsed.total_milliseconds.should be < 20.0
+          # Each measurement includes a store write; the stall this guards against was 1.4 s.
+          elapsed.total_milliseconds.should be < 100.0
         end
       end
     end

@@ -19,6 +19,16 @@ module Gori
       #     actually enforce `integrity` on today.
       # Evidence is the external HOST, not the URL, so one issue per host names its third
       # parties (they accumulate across flows) without dragging cache-busted paths along.
+      #
+      # Not reported: a stylesheet `<link>` from `fonts.googleapis.com`, whose CSS is negotiated
+      # on the User-Agent, so no single hash fits every browser and an `integrity` blocks it
+      # somewhere. Only that element kind, and only with no userinfo `@` in the authority: a
+      # browser ends the authority at `\`, so `evil.test\@fonts.googleapis.com` loads from evil.test.
+      # Still reported, on purpose: evergreen loaders such as Google Tag Manager, Stripe.js or
+      # reCAPTCHA. They change in place, so pinning them is impractical, but the exposure is
+      # real and the remedy is to accept it or self-host, not to stop knowing about it.
+      # Known false positive: a third party that sends no CORS headers cannot be checked by
+      # the browser at all; this rule cannot see the subresource's response to tell.
       class Sri < Rule
         def info : RuleInfo
           RuleInfo.new("sri", "Missing Subresource Integrity",
@@ -33,6 +43,8 @@ module Gori
         class_getter supported_integrity : Regex { /(?:\A|[\t\n\f\r ])sha(?:256|384|512)(?:[-?\t\n\f\r ]|\z)/ }
 
         MAX_HOSTS = 5 # distinct third-party hosts reported per flow
+
+        UA_NEGOTIATED_CSS_HOST = "fonts.googleapis.com"
 
         # An HTML comment. `TAG` happily matches a `<script src>` INSIDE one, and a commented-out
         # third-party snippet — a disabled analytics tag, an A/B script kept "for later", a
@@ -112,7 +124,7 @@ module Gori
           return nil if guarded
           return nil if link && !Sri.stylesheet_token.matches?(rel || "")
           return nil unless url
-          external_host(url, ctx)
+          external_host(url, ctx, link)
         end
 
         private def attributes(tag : String, link : Bool) : {String?, String?, Bool}
@@ -202,7 +214,7 @@ module Gori
         # The reference's host when it is absolute/protocol-relative AND its origin differs
         # from the page's; nil otherwise (relative path, `data:`/`blob:`/`javascript:`, or the
         # page's own origin).
-        private def external_host(url : String, ctx : Context) : String?
+        private def external_host(url : String, ctx : Context, link : Bool) : String?
           rest = url.lstrip
           # A protocol-relative reference is fetched over the PAGE's scheme, so that is the
           # scheme its omitted port defaults from.
@@ -217,7 +229,8 @@ module Gori
           end
           # Authority ends at the first path/query/fragment delimiter; drop any userinfo.
           authority = rest.split(/[\/?#]/, 2)[0]
-          authority = authority.split('@', 2)[1] if authority.includes?('@')
+          userinfo = authority.includes?('@')
+          authority = authority.split('@', 2)[1] if userinfo
           host = authority.downcase.strip
           return nil if host.empty?
           # Compare {host, port} against the flow's, and only both together are right. The host
@@ -236,7 +249,13 @@ module Gori
           # also part of the tuple even when BOTH schemes explicitly name the same port.
           bare, port = Proxy::Upstream.split_host_port(host, scheme == "https" ? 443 : 80)
           return nil if scheme == ctx.scheme.downcase && bare == ctx.host.downcase && port == ctx.row.port
+          return nil if ua_negotiated_css?(link, userinfo, bare)
           safe_host(host)
+        end
+
+        # A stylesheet `<link>` from the Google Fonts host, read with no userinfo in the way.
+        private def ua_negotiated_css?(link : Bool, userinfo : Bool, bare : String) : Bool
+          link && !userinfo && bare == UA_NEGOTIATED_CSS_HOST
         end
 
         private def scheme_http?(scheme : String) : Bool

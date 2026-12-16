@@ -29,9 +29,11 @@ require "./active/insecure_http_methods"
 require "./active/jwt_signature_not_verified"
 require "./active/nosql_operator_injection"
 require "./active/exposed_files"
+require "./active/ops_endpoints"
 require "./active/api_docs_active"
 require "./active/websocket_origin_active"
 require "./active/verbose_error"
+require "./active/oauth_redirect_uri"
 require "./active/log4shell_oast"
 require "../outbound"
 require "../scope"
@@ -52,7 +54,7 @@ module Gori
       # active.cr need not require passive.cr).
       NO_DISABLED = Set(String).new
 
-      RULES = [PRIMARY, CorsReflection.new, ForbiddenBypass.new,
+      RULES = [PRIMARY, CorsReflection.new, CorsNullOrigin.new, ForbiddenBypass.new,
                NginxAliasTraversal.new, BackslashPowered.new,
                ErrorBasedSqli.new, BooleanBlindSqli.new, TimeBlindSqli.new,
                GraphqlIntrospection.new, LfiParamTraversal.new,
@@ -63,9 +65,10 @@ module Gori
                SsrfOast.new, CmdInjectionOast.new, XxeOast.new, RfiOast.new,
                RateLimitBypass.new, ForbiddenMethodBypass.new,
                InsecureHttpMethods.new, JwtSignatureNotVerified.new,
-               NosqlOperatorInjection.new, ExposedFiles.new,
+               NosqlOperatorInjection.new, ExposedFiles.new, OpsEndpoints.new,
                Log4ShellOast.new, ApiDocsActive.new,
-               WebSocketOriginActive.new, VerboseError.new] of Rule
+               WebSocketOriginActive.new, VerboseError.new,
+               OAuthRedirectUri.new] of Rule
 
       # The WHOLE probe request, marked as bytes the session-binding pass must copy through
       # untouched (`Fuzz::Backend#send`'s `verbatim`). Not a convenience — the provenance of
@@ -160,6 +163,16 @@ module Gori
         return nil unless plan
         seen.try &.<<(plan.dedup_key)
         plan
+      end
+
+      # The followups, in order, until the rule says the results so far settle it
+      # (`Rule#stop_after?`). One home for both send loops: `analyze` below and
+      # `Analyzer#execute_active`.
+      def self.send_followups(rule : Rule, plan : Plan, sender : Fuzz::Backend, results : Array(Repeater::Result)) : Nil
+        plan.followups.each do |req|
+          break if rule.stop_after?(plan, results)
+          results << sender.send(req, Fuzz::Backend.all_verbatim(req))
+        end
       end
 
       # Synchronously execute enabled Active rules against a flow (for headless / CLI scans).
@@ -281,7 +294,7 @@ module Gori
             # Same verbatim marking as the primary above — a followup is built by the same
             # rule from the same captured request, so a differential whose baseline resolved
             # `$id` and whose followup did not would be measuring the substitution.
-            plan.followups.each { |req| results << sender.send(req, Fuzz::Backend.all_verbatim(req)) }
+            send_followups(rule, plan, sender, results)
             # THEN the pipeline group (if any): a same-connection sequence sent on ONE dedicated
             # socket via `send_pipeline`, results appended in order so `detections_all` sees
             # `[primary, followups…, pipeline…]`. Only the request-smuggling / desync rule ships

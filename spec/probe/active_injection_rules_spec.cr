@@ -1,5 +1,6 @@
 require "../spec_helper"
 require "../support/probe_harness"
+require "../support/probe_sim_origin"
 
 # A backend that returns one fixed response for every probe, so an Active.analyze integration test
 # can drive the full plan → send → detections dispatch without a socket.
@@ -321,6 +322,34 @@ describe "Gori::Probe::Active::GraphqlIntrospection" do
   end
 end
 
+# A backend whose answer is a function of the request, so a spec can simulate a server's logic
+# and count what the analyzer actually sent.
+private class SimBackend < Gori::Fuzz::Backend
+  getter origin : Gori::Fuzz::Origin = Gori::Fuzz::Origin.new("https", "acme.test", 443)
+  getter sent = [] of String
+
+  def initialize(&@answer : String -> {String, String})
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    req = String.new(bytes)
+    @sent << req
+    head, body = @answer.call(req)
+    Gori::Repeater::Result.new(head.to_slice, body.empty? ? Bytes.empty : body.to_slice, nil, 1_i64)
+  end
+end
+
+# The stored disabled set that leaves only rule `id` running (a default-OFF id in the set is ON).
+private def only_rule(id : String) : Set(String)
+  Gori::Probe::Active::RULES.map(&.info.id).to_set - Gori::Probe::DEFAULT_DISABLED_RULES - Set{id}
+end
+
+# The decoded value of query param `name` in a raw request.
+private def query_value(req : String, name : String) : String
+  target = req.split(' ', 3)[1]
+  URI::Params.parse(target.partition('?')[2])[name]? || ""
+end
+
 describe "Gori::Probe::Active::LfiParamTraversal" do
   probe = Gori::Probe::Active::LfiParamTraversal.new
   resp = ->(status : Int32, body : String) do
@@ -357,6 +386,44 @@ describe "Gori::Probe::Active::LfiParamTraversal" do
       plan = probe.plan(detail).not_nil!
       probe.detections_all(plan, [resp.call(403, "blocked"), resp.call(200, "PDFDATA"), resp.call(404, "nope")], detail)
         .size.should eq(1)
+    end
+  end
+
+  # An included page carries a per-request token, so no two renders are byte-identical.
+  page = ->(token : String, content : String) do
+    %(<html><form><input type="hidden" name="csrf" value="#{token}"></form><main>#{content}</main>) +
+    %(<footer>rendered at 1734300000</footer></html>)
+  end
+
+  it "fires when the folded page differs from the capture only by per-request tokens" do
+    with_store do |store|
+      base = page.call("q8Lr2ZtX0pWm4KcN7bVd3HsJ", "About acme: we sell anvils")
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/i?page=about.html", body: base)
+      plan = probe.plan(detail).not_nil!
+      fold = page.call("Zt7Yp1WqX9cRb4MnL2kHs8Dv", "About acme: we sell anvils").sub("1734300000", "1734300042")
+      probe.detections_all(plan, [resp.call(200, fold), resp.call(200, fold), resp.call(404, "nope")], detail)
+        .map(&.code).should eq(["lfi_param_traversal"])
+    end
+  end
+
+  it "refuses token-tolerant matches that are not the same page" do
+    with_store do |store|
+      base = page.call("q8Lr2ZtX0pWm4KcN7bVd3HsJ", "About acme: we sell anvils")
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/i?page=about.html", body: base)
+      plan = probe.plan(detail).not_nil!
+      # A catch-all layout with a fresh token per render: the control matches too.
+      same = page.call("Zt7Yp1WqX9cRb4MnL2kHs8Dv", "About acme: we sell anvils")
+      ctrl = page.call("Hn3Kd8Qw2Ls6Pz1Xc5Vb9Mj", "About acme: we sell anvils")
+      probe.detections_all(plan, [resp.call(200, same), resp.call(200, same), resp.call(200, ctrl)], detail).should be_empty
+      # The include failed inside the same layout: one sentence differs, the tokens alone do not.
+      failed = page.call("Zt7Yp1WqX9cRb4MnL2kHs8Dv", "About acme: file not found")
+      probe.detections_all(plan, [resp.call(200, failed), resp.call(200, failed), resp.call(404, "nope")], detail).should be_empty
+      # A single word differs.
+      word = page.call("Zt7Yp1WqX9cRb4MnL2kHs8Dv", "About acme: we sell hammers")
+      probe.detections_all(plan, [resp.call(200, word), resp.call(200, word), resp.call(404, "nope")], detail).should be_empty
+      # The same page, but not served as a success.
+      same_err = page.call("Zt7Yp1WqX9cRb4MnL2kHs8Dv", "About acme: we sell anvils")
+      probe.detections_all(plan, [resp.call(500, same_err), resp.call(403, same_err), resp.call(404, "nope")], detail).should be_empty
     end
   end
 
@@ -433,6 +500,184 @@ describe "Gori::Probe::Active::LfiParamTraversal" do
       probe.plan(post).should be_nil
     end
   end
+end
+
+# Served pages for the traversal rule: each origin is a function of the request, driven through
+# `Active.analyze`, so the rule's own plan is what reaches it.
+
+# ~50 KB of inline CSS: under the 64 KiB the rule decodes, over the fuzz shape's 16,384 units.
+private LFI_BIG_HEAD = String.build do |io|
+  io << "<!doctype html><html><head><title>Acme</title><style>\n"
+  700.times { |i| io << ".c" << i << "-primary{color:#fff;background-color:#0d6efd;border-color:#0d6efd}\n" }
+  io << "</style></head><body><nav><a href=\"/\">Home</a></nav>\n"
+end
+private LFI_SMALL_HEAD = "<!doctype html><html><head><title>Acme</title></head><body><nav><a href=\"/\">Home</a></nav>\n"
+private LFI_FOOTER     = "<footer>Acme Ltd</footer></body></html>"
+private LFI_HTML       = "Content-Type: text/html\r\n"
+private LFI_PAGES      = {"about.html" => "<main><h1>About</h1><p>We sell anvils.</p></main>",
+                          "home.html"  => "<main><h1>Welcome</h1><p>Pick a product to begin.</p></main>"}
+
+private def lfi_target(req : String) : String
+  req.split(' ', 3)[1]
+end
+
+private def lfi_query(req : String, name : String) : String
+  URI::Params.parse(lfi_target(req).partition('?')[2])[name]? || ""
+end
+
+private def lfi_capture(store, target : String, body : String) : Gori::Store::FlowDetail
+  probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", target: target, body: body)
+end
+
+private def lfi_run(detail : Gori::Store::FlowDetail, origin : ProbeSimOrigin) : Array(String)
+  probe_run_only("lfi_param_traversal", detail, origin).map(&.code)
+end
+
+# `include 'pages/'.$_GET['page']` between a header and a footer, with `..` folded as text and
+# nothing confining it. A failed include leaves header + footer, 200. `layout` gets the target.
+private def lfi_include_app(&layout : String -> String) : ProbeSimOrigin
+  ProbeSimOrigin.new(->(req : String) {
+    inner = LFI_PAGES[Path.posix(lfi_query(req, "page")).normalize.to_s]? || ""
+    {"200 OK", LFI_HTML, layout.call(lfi_target(req)) + inner + LFI_FOOTER}
+  })
+end
+
+describe "Gori::Probe::Active::LfiParamTraversal on served pages" do
+  it "fires on an include app under a small layout" do
+    with_store do |store|
+      origin = lfi_include_app { LFI_SMALL_HEAD }
+      detail = lfi_capture(store, "/index.php?page=about.html", LFI_SMALL_HEAD + LFI_PAGES["about.html"] + LFI_FOOTER)
+      lfi_run(detail, origin).should eq(["lfi_param_traversal"])
+      origin.wire.size.should eq(3)
+    end
+  end
+
+  it "fires when the failed-include control shares a layout longer than the fuzz shape window" do
+    with_store do |store|
+      origin = lfi_include_app { LFI_BIG_HEAD }
+      detail = lfi_capture(store, "/index.php?page=about.html", LFI_BIG_HEAD + LFI_PAGES["about.html"] + LFI_FOOTER)
+      lfi_run(detail, origin).should eq(["lfi_param_traversal"])
+    end
+  end
+
+  it "refuses a fold that returned a different page behind a long shared layout" do
+    with_store do |store|
+      origin = ProbeSimOrigin.new(->(req : String) {
+        v = lfi_query(req, "page")
+        v = "home.html" if v.includes?("..")
+        if inner = LFI_PAGES[v]?
+          {"200 OK", LFI_HTML, LFI_BIG_HEAD + inner + LFI_FOOTER}
+        else
+          {"404 Not Found", LFI_HTML, "<h1>Not Found</h1>"}
+        end
+      })
+      detail = lfi_capture(store, "/view?page=about.html", LFI_BIG_HEAD + LFI_PAGES["about.html"] + LFI_FOOTER)
+      lfi_run(detail, origin).should be_empty
+    end
+  end
+
+  it "fires when the vulnerable page prints its own URL" do
+    with_store do |store|
+      layout = ->(target : String) {
+        LFI_SMALL_HEAD + %(<link rel="canonical" href="https://acme.test#{HTML.escape(target)}">\n)
+      }
+      origin = lfi_include_app { |target| layout.call(target) }
+      detail = lfi_capture(store, "/index.php?page=about.html",
+        layout.call("/index.php?page=about.html") + LFI_PAGES["about.html"] + LFI_FOOTER)
+      lfi_run(detail, origin).should eq(["lfi_param_traversal"])
+    end
+  end
+
+  it "refuses a catch-all that echoes the value it was sent" do
+    with_store do |store|
+      page = ->(target : String) {
+        LFI_SMALL_HEAD + %(<p>You asked for #{HTML.escape(lfi_query("GET #{target} HTTP/1.1", "page"))}</p>) +
+        LFI_PAGES["about.html"] + LFI_FOOTER
+      }
+      origin = ProbeSimOrigin.new(->(req : String) { {"200 OK", LFI_HTML, page.call(lfi_target(req))} })
+      detail = lfi_capture(store, "/index.php?page=about.html", page.call("/index.php?page=about.html"))
+      lfi_run(detail, origin).should be_empty
+    end
+  end
+
+  it "fires when the control answers another status with a body that differs only in numbers" do
+    with_store do |store|
+      origin = ProbeSimOrigin.new(->(req : String) {
+        found = Path.posix(lfi_query(req, "file")).normalize.to_s == "doc.pdf"
+        found ? {"200 OK", "Content-Type: application/json\r\n", %({"exists":1,"size":48213})} : {"404 Not Found", "Content-Type: application/json\r\n", %({"exists":0,"size":0})}
+      })
+      detail = lfi_capture(store, "/api/stat?file=doc.pdf", %({"exists":1,"size":48213}))
+      lfi_run(detail, origin).should eq(["lfi_param_traversal"])
+    end
+  end
+
+  it "misses a control that differs from the capture only in numbers under the same status (known miss)" do
+    with_store do |store|
+      origin = ProbeSimOrigin.new(->(req : String) {
+        found = Path.posix(lfi_query(req, "file")).normalize.to_s == "doc.pdf"
+        {"200 OK", "Content-Type: application/json\r\n",
+         found ? %({"exists":1,"size":48213,"mtime":1734300000}) : %({"exists":0,"size":0,"mtime":0})}
+      })
+      detail = lfi_capture(store, "/api/stat?file=doc.pdf", %({"exists":1,"size":48213,"mtime":1734300000}))
+      lfi_run(detail, origin).should be_empty
+    end
+  end
+
+  it "fires on a fold refused with another report that differs only in numbers (known false positive)" do
+    with_store do |store|
+      reports = {"2023.csv" => "month,orders,revenue\n1,118,20450.10\n2,131,22871.55\n",
+                 "2024.csv" => "month,orders,revenue\n1,164,31022.40\n2,170,32990.05\n"}
+      origin = ProbeSimOrigin.new(->(req : String) {
+        v = lfi_query(req, "file")
+        v = "2024.csv" if v.includes?("..")
+        data = reports[v]?
+        data ? {"200 OK", "Content-Type: text/csv\r\n", data} : {"404 Not Found", LFI_HTML, "<h1>Not Found</h1>"}
+      })
+      detail = lfi_capture(store, "/export?file=2023.csv", reports["2023.csv"])
+      lfi_run(detail, origin).should eq(["lfi_param_traversal"])
+    end
+  end
+
+  it "fires on a normaliser that confines the result, such as werkzeug safe_join (known false positive)" do
+    with_store do |store|
+      files = {"doc.pdf" => "%PDF-1.7 acme price list"}
+      origin = ProbeSimOrigin.new(->(req : String) {
+        name = Path.posix(lfi_query(req, "file")).normalize.to_s
+        data = files[name]? unless name.starts_with?('/') || name == ".." || name.starts_with?("../")
+        data ? {"200 OK", "Content-Type: application/pdf\r\n", data} : {"404 Not Found", LFI_HTML, "<h1>Not Found</h1>"}
+      })
+      detail = lfi_capture(store, "/download?file=doc.pdf", files["doc.pdf"])
+      lfi_run(detail, origin).should eq(["lfi_param_traversal"])
+    end
+  end
+
+  # POSIX only: the miss comes from the kernel looking `x` up before `..`. Windows folds the
+  # path as text first, so the same handler serves the file there.
+  {% unless flag?(:win32) %}
+    it "misses a handler that opens BASE + value on the real filesystem (known miss)" do
+      with_store do |store|
+        dir = File.tempname("lfi-fs")
+        begin
+          Dir.mkdir_p(File.join(dir, "docs"))
+          File.write(File.join(dir, "docs", "readme.txt"), "Acme readme: anvils ship on Tuesdays.\n")
+          origin = ProbeSimOrigin.new(->(req : String) {
+            path = File.join(dir, lfi_query(req, "file"))
+            File.file?(path) ? {"200 OK", "Content-Type: text/plain\r\n", File.read(path)} : {"404 Not Found", LFI_HTML, "<h1>Not Found</h1>"}
+          })
+          get = ->(value : String) {
+            origin.send("GET /download?file=#{URI.encode_www_form(value)} HTTP/1.1\r\nHost: acme.test\r\n\r\n".to_slice)
+          }
+          # The handler is unconfined, yet the kernel resolves `x` before `..`.
+          String.new(get.call("../#{File.basename(dir)}/docs/readme.txt").head).should start_with("HTTP/1.1 200")
+          String.new(get.call("x/../docs/readme.txt").head).should start_with("HTTP/1.1 404")
+          detail = lfi_capture(store, "/download?file=docs/readme.txt", "Acme readme: anvils ship on Tuesdays.\n")
+          lfi_run(detail, origin).should be_empty
+        ensure
+          FileUtils.rm_rf(dir)
+        end
+      end
+    end
+  {% end %}
 end
 
 describe "Gori::Probe::Active::OpenRedirect" do
@@ -555,6 +800,103 @@ describe "Gori::Probe::Active::OpenRedirect" do
       end
       plain = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/login?next=https%3A%2F%2Facme.test%2Fcb")
       probe.dedup_key(plain).should be_nil
+    end
+  end
+
+  # The usual return-URL guard: a value with a scheme is refused, a path is followed. `//host` is
+  # a path to that check and an off-site redirect to a browser.
+  it "follows a scheme-relative probe when the endpoint refuses an absolute one" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n",
+        target: "/login?next=%2Fdashboard", status: 302)
+      server = SimBackend.new do |req|
+        v = query_value(req, "next")
+        {"HTTP/1.1 302 F\r\nLocation: #{v.includes?("://") || !v.starts_with?('/') ? "/dashboard" : v}\r\n\r\n", ""}
+      end
+      dets = Gori::Probe::Active.analyze(detail, outbound: ungated_outbound, overrides: nil, backend: server,
+        disabled: only_rule("open_redirect"))
+      dets.map(&.code).should eq(["open_redirect"])
+      dets.first.evidence.not_nil!.should contain("scheme-relative")
+      server.sent.size.should eq(2)
+    end
+  end
+
+  it "sends the scheme-relative leg only when the absolute probe was negative" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n",
+        target: "/login?next=%2Fdashboard", status: 302)
+      server = SimBackend.new { |req| {"HTTP/1.1 302 F\r\nLocation: #{query_value(req, "next")}\r\n\r\n", ""} }
+      dets = Gori::Probe::Active.analyze(detail, outbound: ungated_outbound, overrides: nil, backend: server,
+        disabled: only_rule("open_redirect"))
+      dets.map(&.code).should eq(["open_redirect"])
+      server.sent.size.should eq(1)
+    end
+  end
+
+  it "costs 1..2 requests per flow" do
+    probe.requests_per_flow.should eq(1..2)
+  end
+
+  it "mirrors the captured encoding in the scheme-relative leg" do
+    with_store do |store|
+      encoded = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n",
+        target: "/login?next=%2Fdashboard", status: 302)
+      String.new(probe.plan(encoded).not_nil!.followups[0]).should contain("next=%2F%2Fgori-redir-probe.example ")
+      literal = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n",
+        target: "/login?next=/dashboard", status: 302)
+      String.new(probe.plan(literal).not_nil!.followups[0]).should contain("next=//gori-redir-probe.example ")
+    end
+  end
+
+  # The second leg is read exactly like the first: only the Location's own authority counts.
+  it "refuses a scheme-relative answer that does not leave the site" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n",
+        target: "/login?next=%2Fdashboard", status: 302)
+      plan = probe.plan(detail).not_nil!
+      refused = resp.call(302, "/dashboard")
+      [
+        "https://acme.test//gori-redir-probe.example", # app prefixed its own origin
+        "/gori-redir-probe.example",                   # app collapsed the double slash
+        "//gori-redir-probe.example@evil.test/",       # userinfo trick
+        "/dashboard?next=//gori-redir-probe.example",  # probe only in a sub-param
+      ].each do |loc|
+        probe.detections_all(plan, [refused, resp.call(302, loc)], detail).should be_empty, loc
+      end
+      probe.detections_all(plan, [refused, resp.call(200, "//gori-redir-probe.example/")], detail).should be_empty
+      probe.detections_all(plan, [refused, resp.call(302, "//gori-redir-probe.example/x")], detail)
+        .map(&.code).should eq(["open_redirect"])
+    end
+  end
+
+  # A browser reads `\` as `/` and skips extra slashes in an http(s) URL. A server that answers
+  # `"/" + next` turns the `//host` leg into `///host`; the backslash forms need a rewrite.
+  # Pending: wire `Url.redirect_target` (track A) into `redirects_to_probe?` at integration.
+  it "flags a backslash or extra-slash Location that a browser resolves to the probe host" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n",
+        target: "/login?next=%2Fdashboard", status: 302)
+      plan = probe.plan(detail).not_nil!
+      ["/\\gori-redir-probe.example/", "https:\\\\gori-redir-probe.example/", "///gori-redir-probe.example/"].each do |loc|
+        probe.detections_all(plan, [resp.call(302, "/dashboard"), resp.call(302, loc)], detail)
+          .map(&.code).should eq(["open_redirect"]), loc
+      end
+    end
+  end
+
+  it "reads a one-slash Location by the page's scheme, as a browser does" do
+    with_store do |store|
+      {"https" => {"https:/gori-redir-probe.example/" => false, "http:/gori-redir-probe.example/" => true},
+       "http"  => {"https:/gori-redir-probe.example/" => true, "http:/gori-redir-probe.example/" => false}}.each do |scheme, rows|
+        detail = probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: /dashboard\r\n\r\n",
+          target: "/login?next=%2Fdashboard", status: 302, scheme: scheme)
+        plan = probe.plan(detail).not_nil!
+        rows.each do |loc, hit|
+          probe.detections_all(plan, [resp.call(302, loc)], detail).empty?.should eq(!hit), "#{scheme} page, #{loc}"
+          probe.stop_after?(plan, [resp.call(302, loc)]).should be_false
+        end
+        probe.stop_after?(plan, [resp.call(302, "//gori-redir-probe.example/")]).should be_true
+      end
     end
   end
 
@@ -766,6 +1108,22 @@ describe "Gori::Probe::Active::Ssti" do
       dets.first.code.should eq("ssti")
       dets.first.severity.should eq(Gori::Store::Severity::High)
       dets.first.evidence.not_nil!.should eq("q")
+    end
+  end
+
+  # A simulated Razor: it evaluates only `@(…)` not preceded by a letter or digit, and every
+  # other marker passes through as text.
+  it "flags a Razor engine, which evaluates only @(…)" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
+      plan = probe.plan(detail).not_nil!
+      razor = ->(req : Bytes) do
+        v = query_value(String.new(req), "q")
+        out = v.gsub(/(?<![0-9A-Za-z])@\((\d+)\*(\d+)\)/) { "#{$1.to_i * $2.to_i}" }
+        resp.call("<p>Hello #{out}</p>")
+      end
+      results = [razor.call(plan.request), razor.call(plan.followups[0])]
+      probe.detections_all(plan, results, detail).map(&.code).should eq(["ssti"])
     end
   end
 

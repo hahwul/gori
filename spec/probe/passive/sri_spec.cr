@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../support/probe_harness"
 
 # --- file-local harness (mirrors spec/probe_spec.cr's private with_store/capture_flow) ---
 
@@ -205,6 +206,58 @@ describe Gori::Probe::Passive::Sri do
       dets = sri(store, %(<script src="https://cdn.example.com:8443/v1.js"></script>),
         "app.test", 8443)
       dets.map(&.evidence).should eq(["cdn.example.com:8443"])
+    end
+  end
+
+  # Google Fonts negotiates its CSS on the User-Agent, so no single hash fits every browser and
+  # an `integrity` would block the stylesheet somewhere. Nothing to remediate with SRI.
+  it "does not report the Google Fonts stylesheet, which no single hash can pin" do
+    with_store do |store|
+      body = %(<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">) +
+             %(<link rel=stylesheet href="//FONTS.googleapis.com/css?family=Roboto">)
+      probe_check(Gori::Probe::Passive::Sri.new, capture_flow(store, body: body)).should be_empty
+    end
+  end
+
+  it "keeps the exemption for the icon stylesheet endpoint" do
+    with_store do |store|
+      body = %(<link rel="stylesheet" href="https://fonts.googleapis.com/icon?family=Material+Icons">)
+      probe_check(Gori::Probe::Passive::Sri.new, capture_flow(store, body: body)).should be_empty
+    end
+  end
+
+  # The reason is a property of the stylesheet endpoints, not of the host.
+  it "still reports a script loaded from the Google Fonts host" do
+    with_store do |store|
+      body = %(<script src="https://fonts.googleapis.com/loader.js"></script>)
+      probe_check(Gori::Probe::Passive::Sri.new, capture_flow(store, body: body)).map(&.evidence)
+        .should eq(["fonts.googleapis.com"])
+    end
+  end
+
+  # A browser ends the authority at `\`, so these load from evil.test; the rule cannot be sure
+  # which host it read, so it does not exempt them.
+  it "still reports a Google Fonts reference whose authority carries a backslash or userinfo" do
+    with_store do |store|
+      [%(<script src="https://evil.test\\@fonts.googleapis.com/x.js"></script>),
+       %(<link rel="stylesheet" href="https://evil.test\\@fonts.googleapis.com/css">),
+       %(<link rel="stylesheet" href="https://evil.test\\fonts.googleapis.com/css">),
+       %(<link rel="stylesheet" href="https://evil.test@fonts.googleapis.com/css">)].each do |body|
+        probe_check(Gori::Probe::Passive::Sri.new, capture_flow(store, body: body)).should_not be_empty, body
+      end
+    end
+  end
+
+  it "still reports look-alikes of the Google Fonts host and other third parties" do
+    with_store do |store|
+      body = %(<link rel="stylesheet" href="https://fonts.googleapis.com.evil.test/css">) +
+             %(<link rel="stylesheet" href="https://evilfonts.googleapis.com/css">) +
+             %(<script src="https://fonts.gstatic.com/x.js"></script>) +
+             %(<script src="https://www.googletagmanager.com/gtag/js?id=G-1"></script>) +
+             %(<script src="https://js.stripe.com/v3/"></script>)
+      probe_check(Gori::Probe::Passive::Sri.new, capture_flow(store, body: body)).map(&.evidence)
+        .should eq(["fonts.googleapis.com.evil.test", "evilfonts.googleapis.com", "fonts.gstatic.com",
+                    "www.googletagmanager.com", "js.stripe.com"])
     end
   end
 

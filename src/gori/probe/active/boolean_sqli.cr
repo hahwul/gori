@@ -43,6 +43,14 @@ module Gori
       #     differs from the baseline and the param is skipped. It also suppresses an INERT param,
       #     whose TRUE and FALSE legs are both unchanged, so the FALSE leg matches the baseline and
       #     the differential is empty. Only "TRUE == baseline AND FALSE != baseline" fires.
+      #   * a FALSE leg answered 408/429/503/504 declines its pair. Each leg is sent once, so a
+      #     single transient refusal on the FALSE leg alone would read as the oracle. 404, 500 and
+      #     502 stay signals: a handler that crashes on an empty result is a 502 behind API Gateway,
+      #     an ALB or nginx in front of a dying worker.
+      #
+      # Known false positive: a page that rotates between variants can hand both baselines and
+      # the TRUE leg one variant and the FALSE leg the other. Only re-sending the FALSE leg would
+      # tell the two apart, and that request does not fit the 8-request default budget.
       #
       # A confirmed blind injection is a stronger, more directly exploitable result than a single
       # error echo, so this reports Critical — outranking `error_based_sqli`'s High. Insertion
@@ -62,6 +70,9 @@ module Gori
         # (`Discover::Options#simhash_distance`), reused so the two calibrations agree on what a
         # dynamic-token-insensitive "same page" means.
         SIMHASH_DISTANCE = 3
+
+        # Statuses a limiter or an overloaded gateway answers with.
+        TRANSIENT_STATUSES = {408, 429, 503, 504}
 
         # A TRUE/FALSE breakout pair, URL-encoded (wire-ready) so `InsertionPoints::Change#suffix`
         # splices it onto the param's raw value with no re-encode (the RAW strategy). The two legs
@@ -167,6 +178,7 @@ module Gori
             truthy = results[start + j + 1]?
             j += 2
             next unless truthy && falsy && Evidence.complete?(truthy) && Evidence.complete?(falsy)
+            next if TRANSIENT_STATUSES.includes?(probe_status(falsy))
             return true if same?(fingerprint(truthy), base) && !same?(fingerprint(falsy), base)
           end
           false

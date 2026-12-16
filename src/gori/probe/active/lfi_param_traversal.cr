@@ -4,6 +4,7 @@ require "./insertion_points"
 require "../../miner/types"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/content_decode"
+require "../../fuzz/shape"
 
 module Gori
   module Probe
@@ -19,11 +20,30 @@ module Gori
       #     file=doc.pdf  ->  file=x/../doc.pdf   (and an encoded  x/%2e%2e/  variant)
       # plus a CONTROL that cannot normalize back:
       #     file=x/zzznope/doc.pdf
-      # On a vulnerable server the folded value resolves to the very same file and returns
-      # byte-identical content to the captured baseline, while the control (a real, non-existent
-      # subdirectory) does NOT. That control is the crucial guard a bare byte-diff on a *value* needs:
-      # a catch-all / SPA router that returns the same page for EVERY value would byte-match the fold
-      # with no traversal bug — but it also matches the control, so `control != baseline` suppresses it.
+      # On a vulnerable server the folded value resolves to the very same file and returns the same
+      # content as the captured baseline, while the control (a real, non-existent subdirectory) does
+      # NOT. That control is the crucial guard a bare diff on a *value* needs: a catch-all / SPA
+      # router that returns the same page for EVERY value would match the fold with no traversal
+      # bug — but it also matches the control, so `control != baseline` suppresses it.
+      #
+      # "The same content" is the body's `Fuzz::Shape`: exact equality once digit runs, ids, hex
+      # and long random tokens are folded. A byte compare missed every included page that renders
+      # a CSRF token, a nonce or a timestamp, since no two renders of it are byte-identical. It is
+      # still equality, not a near-duplicate radius: one changed word is a different page. The
+      # shape reads the whole decoded body the rule keeps (BODY_CAP), not the fuzz window, so a
+      # long shared layout cannot hide the part that differs. Each value the rule sent, and the
+      # captured one, is masked as a needle, so a page that prints its own URL still matches.
+      # The control is judged by the SAME comparator, so a catch-all whose renders differ only by
+      # such tokens, or that echoes the value, stays suppressed. A control answered with another
+      # status than the capture's is a different answer whatever its body.
+      #
+      # Known false positives: a fold refused with another document that differs from the
+      # capture only in numbers reads as the same file; and a server that normalises `..` and
+      # then confines the result (werkzeug `safe_join`, Go `http.Dir`) is reported, since the rule
+      # proves `..` was folded, not that the read escaped.
+      # Known misses: a control that differs from the capture only in numbers under the same
+      # status suppresses the finding; and a handler that opens BASE + value on a real filesystem
+      # answers `x/../doc` with ENOENT, because the kernel looks `x` up before applying `..`.
       #
       # Non-intrusive: it re-reads a file the browser already fetched (no `/etc/passwd`). Gated hard:
       #   * GET by default (the confirmation compares BODIES → HEAD out); Options#allow_unsafe widens
@@ -55,7 +75,7 @@ module Gori
 
         def info : RuleInfo
           RuleInfo.new("lfi_param_traversal", "Parameter path traversal",
-            "Re-fetches a file parameter through a folded `..` (file=x/../doc) and flags a byte-identical hit.",
+            "Re-fetches a file parameter through a folded `..` (file=x/../doc) and flags the same content coming back.",
             Category::ACTIVE)
         end
 
@@ -76,27 +96,31 @@ module Gori
             InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(prefix: CONTROL)}]),
           ]
           key = InsertionPoints.dedup_key("lfi_param_traversal", detail, s.method, s.path, [slot])
-          Plan.new(fold, [Param.new(slot.loc.label, slot.name, "")], key, followups)
+          # `canary` carries the captured raw value: detections_all masks it and the sent variants.
+          Plan.new(fold, [Param.new(slot.loc.label, slot.name, slot.raw_value)], key, followups)
         end
 
-        # The differential: flag High iff a folded variant (literal or encoded `..`) returned
-        # byte-identical content to the CAPTURED baseline AND the control did not. results = [fold,
+        # The differential: flag High iff a folded variant (literal or encoded `..`) returned the
+        # same content as the CAPTURED baseline AND the control did not. results = [fold,
         # enc-fold, control].
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          base = decoded_body(detail.response_head, detail.response_body)
-          return [] of Detection if base.nil? || base.empty?
+          base_body = decoded_body(detail.response_head, detail.response_body)
+          return [] of Detection if base_body.nil? || base_body.empty?
+          needles = needles(plan.params.first?.try(&.canary) || "")
+          base = shape(base_body, needles) || return [] of Detection
           control = results[2]?
           return [] of Detection unless control && control.ok?
-          control_body = decoded_body(control.head, control.body)
           # A catch-all that already serves the baseline for the control (a nonexistent subdir) has no
-          # traversal signal — the byte-match below would fire on everything, so suppress it here.
-          return [] of Detection if control_body && control_body == base
-          hit = matching_fold(results, base) || return [] of Detection
+          # traversal signal — the match below would fire on everything, so suppress it here.
+          if probe_status(control) == detail.row.status
+            return [] of Detection if shape(decoded_body(control.head, control.body), needles) == base
+          end
+          hit = matching_fold(results, base, needles) || return [] of Detection
 
           name = plan.params.first?.try(&.name) || "?"
           [Detection.new("lfi_param_traversal", Category::ACTIVE, detail.row.host, detail.row.url,
             "Parameter path traversal (file read via folded `..`)", Store::Severity::High,
-            "param `#{name}`: folded `..` (#{hit}) returned byte-identical content; control differs"[0, 120],
+            "param `#{name}`: folded `..` (#{hit}) returned the same content; control differs"[0, 120],
             detail.row.id)]
         rescue
           [] of Detection
@@ -107,15 +131,36 @@ module Gori
         end
 
         # The label of the first folded variant (literal or encoded `..`) whose 2xx response
-        # byte-matches the captured baseline, or nil if neither did.
-        private def matching_fold(results : Array(Repeater::Result), base : Bytes) : String?
+        # matches the captured baseline's shape, or nil if neither did.
+        private def matching_fold(results : Array(Repeater::Result), base : Int64, needles : Array(Bytes)) : String?
           [{results[0]?, FOLD}, {results[1]?, ENC_FOLD}].each do |(r, label)|
             next unless r && r.ok?
             next unless (200..299).includes?(probe_status(r))
-            b = decoded_body(r.head, r.body)
-            return label if b && b == base
+            return label if shape(decoded_body(r.head, r.body), needles) == base
           end
           nil
+        end
+
+        # The body's shape alone, over all of it: status and head are held fixed, since only
+        # content is compared, and `decoded_body` already capped it at BODY_CAP.
+        private def shape(body : Bytes?, needles : Array(Bytes)) : Int64?
+          return nil unless body
+          Fuzz::Shape.compute(200, nil, nil, false, false, Bytes.empty, body, needles, Int32::MAX)
+        end
+
+        # The captured value and every value this rule sent, raw and decoded. One list for every
+        # body, so all four are masked alike. A folded value starts before the captured value it
+        # contains, so the left-to-right scan masks it as one span.
+        private def needles(raw : String) : Array(Bytes)
+          values = [raw, decode(raw)]
+          list = [FOLD, ENC_FOLD, CONTROL, ""].flat_map { |pre| values.map { |v| pre + v } }
+          list.uniq.select { |v| v.bytesize >= Fuzz::Shape::MIN_NEEDLE }.map(&.to_slice)
+        end
+
+        private def decode(s : String) : String
+          URI.decode_www_form(s)
+        rescue
+          s
         end
 
         # Shared gate for plan + dedup_key. Returns {surface, the first path-like slot (name

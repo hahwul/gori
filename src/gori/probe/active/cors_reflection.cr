@@ -1,19 +1,52 @@
 require "./types"
-require "../../miner/inject"
+require "./look_alike"
+require "../../url"
 require "../../proxy/codec/http1"
 
 module Gori
   module Probe
     module Active
       # Active CORS origin-reflection probe. Passive analysis can only judge the origins the
-      # browser actually sent; it CANNOT prove a server reflects *arbitrary* origins. This rule
-      # sends ONE safe-method request with a synthetic, attacker-controlled `Origin` and reports
-      # a High issue only when the server both ECHOES that probe origin AND allows credentials
-      # — the definitive, exploitable reflected-origin CORS misconfiguration.
+      # browser actually sent; it CANNOT prove a server trusts an origin an attacker owns. This
+      # rule re-sends one safe-method request per endpoint with an `Origin` of its own, the second
+      # leg only when the first was refused (the leg table is `legs`):
+      #
+      #   1. `https://gori-cors-probe.example`, a foreign origin: echoed means ANY origin is
+      #      trusted (`cors_arbitrary_origin`);
+      #   2. a look-alike domain (`LookAlike`) built around the name the allowlist is anchored on:
+      #      the cross-origin `Origin` the capture sent when the captured response echoed it (an
+      #      API on one host trusting its front end on another), else the target's own host.
+      #      Echoed means a prefix, substring or undotted-suffix check an attacker can register a
+      #      name past (`cors_lookalike_origin`).
+      #
+      # `null` is judged once per host by `CorsNullOrigin` below, not once per path.
+      #
+      # Each answer is judged the way a browser's CORS check reads it, as the passive `Cors` rule
+      # does: exactly one Access-Control-Allow-Origin equal to the origin THIS leg sent, and
+      # exactly one Access-Control-Allow-Credentials whose value is the case-sensitive `true`.
+      #   * on a 2xx: High, a credentialed read by another site;
+      #   * on a 4xx or 5xx (a CORS layer that answers before an expired session is checked):
+      #     Medium, with evidence that the authenticated response was not observed;
+      #   * an echo without credentials, `*`, or a failed send: no finding, and no further leg,
+      #     since the server does not gate on the origin in a way a later origin could change.
+      # The run stops at any of these. A 3xx is refused and the next leg goes out: its body is
+      # never readable and the echo may be the edge's.
+      #
+      # The probe drops `If-None-Match` and `If-Modified-Since`: a capture that revalidated a
+      # cached page would otherwise get a 304 for every leg, and an attacker's page has no cached
+      # entry for the victim.
+      #
+      # Refused: an echo of a different origin than the leg sent (a fixed allowlisted value), two
+      # ACAO fields (a proxy beside the app; the browser refuses both), `TRUE`, a 3xx.
+      #
+      # Known misses: an allowlist a look-alike name cannot pass (an unescaped regex dot, a
+      # subdomain takeover), a front-end origin the capture never sent, a reflection only for an
+      # `http:` origin or another port, an IPv6-literal anchor (leg 2 is skipped: no name can embed
+      # it), and an endpoint that answers CORS only on a preflight. Known false positive: an
+      # endpoint whose 2xx carries no data worth reading.
       #
       # Gated hard to keep the scan light and low-FP: only endpoints that demonstrably DO CORS,
-      # and only GET/HEAD (no state mutation). A well-behaved allowlist rejects the probe origin,
-      # so it is never flagged.
+      # and only GET/HEAD (no state mutation).
       #
       # "Demonstrably does CORS" is Access-Control-Allow-Origin OR `Vary: Origin`, and the second
       # half is not optional. A server only emits ACAO when the REQUEST carried an Origin, and a
@@ -25,12 +58,13 @@ module Gori
       # behaviour this rule tests — the response DEPENDS on Origin — and every framework that
       # does dynamic CORS (rack-cors, django-cors-headers, Spring, Express cors) emits it whether
       # or not an Origin arrived. Widening the gate cannot manufacture a false positive:
-      # `detections` still fires only when the PROBE response echoes PROBE_ORIGIN back with
-      # credentials, so a gate that opens too eagerly costs one request, not a finding.
+      # a leg still fires only when its own probe origin comes back with credentials, so a gate
+      # that opens too eagerly costs requests, not a finding.
       class CorsReflection < Rule
         def info : RuleInfo
           RuleInfo.new("cors_reflection", "CORS arbitrary origin",
-            "Probes whether the server reflects an arbitrary Origin with Allow-Credentials: true.",
+            "Probes whether the server trusts a foreign, then a look-alike Origin with " \
+            "Allow-Credentials: true, sending the second only when the first was refused.",
             Category::CORS)
         end
 
@@ -38,6 +72,20 @@ module Gori
         # reserved TLD (RFC 2606) that never resolves — the value is only ever a header, never
         # dialed. If the server reflects THIS, it reflects anything.
         PROBE_ORIGIN = "https://gori-cors-probe.example"
+
+        # The validators a revalidating browser sends; the probe must get the full answer.
+        DROPPED = Set{"origin", "if-none-match", "if-modified-since"}
+
+        # How one leg's answer reads. Every value but Refused ends the run.
+        enum Answer
+          Refused
+          Failed
+          Uncredentialed # `*`, or an echo without credentials
+          Credentialed   # a 2xx echo with credentials
+          ErrorEcho      # a 4xx/5xx echo with credentials
+        end
+
+        record Leg, origin : String, code : String, title : String, evidence : String
 
         # The dedup key WITHOUT rebuilding the probe request — same gates as `plan` (safe method,
         # response already did CORS), same key. nil exactly when `plan` returns nil.
@@ -50,7 +98,7 @@ module Gori
           rhead = detail.response_head
           return nil unless rhead
           resp = Proxy::Codec::Http1.parse_response_head(rhead)
-          return nil unless does_cors?(resp.headers)
+          return nil unless does_cors?(resp.headers) && judgeable?(resp.status)
           key_string(detail, method.upcase, target)
         end
 
@@ -62,9 +110,51 @@ module Gori
           rhead = detail.response_head
           return nil unless rhead
           resp = Proxy::Codec::Http1.parse_response_head(rhead)
-          return nil unless does_cors?(resp.headers)
-          request = rebuild_with_origin(detail.request_head, detail.request_body, PROBE_ORIGIN)
-          Plan.new(request, [] of Param, key_string(detail, req.method.upcase, req.target))
+          return nil unless does_cors?(resp.headers) && judgeable?(resp.status)
+          sent = legs(detail).map { |leg| Param.new("header", "Origin", leg.origin) }
+          requests = sent.map do |param|
+            rebuild_with_headers(detail.request_head, detail.request_body, DROPPED, ["Origin: #{param.canary}"])
+          end
+          Plan.new(requests[0], sent, key_string(detail, req.method.upcase, req.target), requests[1..])
+        end
+
+        def requests_per_flow : Range(Int32, Int32)
+          1..2
+        end
+
+        # A capture answered by a redirect would be replayed into the same redirect, which no leg
+        # can judge. Planning it spends requests for nothing, and for the per-host null check it
+        # would spend the host's one probe. A 304 is replayed without its validators.
+        private def judgeable?(status : Int32) : Bool
+          status == 304 || !(300..399).includes?(status)
+        end
+
+        # In sending order.
+        protected def legs(detail : Store::FlowDetail) : Array(Leg)
+          legs = [Leg.new(PROBE_ORIGIN, "cors_arbitrary_origin", "CORS reflects an arbitrary origin with credentials",
+            "any origin trusted: a foreign probe origin was echoed")]
+          scheme, host, port = anchor(detail)
+          if name = LookAlike.host(host, "gori-cors")
+            origin = "#{scheme}://#{Url.authority(scheme, name, port)}"
+            legs << Leg.new(origin, "cors_lookalike_origin", "CORS trusts a look-alike origin with credentials",
+              "allowlist matched an origin that only contains #{host}: #{origin}")
+          end
+          legs
+        end
+
+        # {scheme, host, port} the look-alike is built around: the capture's own cross-origin
+        # `Origin` when the captured response echoed it, else the target.
+        private def anchor(detail : Store::FlowDetail) : {String, String, Int32}
+          row = detail.row
+          target = {row.scheme, row.host.downcase, row.port}
+          sent = Proxy::Codec::Http1.parse_request_head(detail.request_head).headers.get_all("Origin")
+          rhead = detail.response_head || return target
+          echoed = single(Proxy::Codec::Http1.parse_response_head(rhead), "Access-Control-Allow-Origin")
+          return target unless sent.size == 1 && (origin = sent[0].strip) == echoed
+          scheme = origin.partition("://")[0].downcase
+          auth = Active.url_authority(origin) || return target
+          return target unless scheme.in?("http", "https")
+          {scheme, auth[0], auth[1] || (scheme == "https" ? 443 : 80)}
         end
 
         # The captured response proves this endpoint participates in CORS — see the gate note in
@@ -81,42 +171,88 @@ module Gori
         end
 
         # The single key expression both `plan` and `dedup_key` use, so they can't drift.
-        private def key_string(detail : Store::FlowDetail, method_upcase : String, target : String) : String
+        # Dedup path: origin-form target with the query stripped (a CORS policy is per-endpoint,
+        # not per-query-value), so one probe per (host, method, path).
+        protected def key_string(detail : Store::FlowDetail, method_upcase : String, target : String) : String
           endpoint_key(detail, method_upcase, path_only(Active.origin_form(target)))
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
-          return [] of Detection unless result.ok?
-          resp = Proxy::Codec::Http1.parse_response_head(result.head)
-          # Only a reflection of OUR probe origin proves arbitrary-origin echoing; `*` or a fixed
-          # allowlisted value is not (and `*` is handled by the passive wildcard check). Judged the
-          # way the browser's CORS check reads it, as the passive `Cors` rule does: exactly one ACAO
-          # field and exactly one Allow-Credentials field whose value is the case-sensitive `true`.
-          # A proxy that adds its own ACAO beside the app's, or a `TRUE`, makes the browser refuse
-          # the response, so there is nothing to read cross-origin.
-          return [] of Detection unless single(resp, "Access-Control-Allow-Origin") == PROBE_ORIGIN
-          return [] of Detection unless single(resp, "Access-Control-Allow-Credentials") == "true"
-          [Detection.new("cors_arbitrary_origin", Category::CORS, detail.row.host, detail.row.url,
-            "CORS reflects an arbitrary origin with credentials", Store::Severity::High,
-            "confirmed by probe", detail.row.id)]
+          detections_all(plan, [result], detail)
+        end
+
+        def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
+          table = legs(detail)
+          results.each_with_index do |result, i|
+            sent = plan.params[i]?.try(&.canary) || break
+            answer = judge(result, sent)
+            next if answer.refused?
+            leg = table.find(&.origin.==(sent)) || break
+            row = detail.row
+            if answer.credentialed?
+              return [Detection.new(leg.code, Category::CORS, row.host, row.url, leg.title, Store::Severity::High,
+                leg.evidence, row.id)]
+            elsif answer.error_echo?
+              return [Detection.new(leg.code, Category::CORS, row.host, row.url, leg.title, Store::Severity::Medium,
+                "#{leg.evidence} (on an HTTP #{probe_status(result)} answer: the authenticated response was not observed)",
+                row.id)]
+            end
+            break
+          end
+          [] of Detection
         rescue
           [] of Detection
+        end
+
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          sent = plan.params[results.size - 1]?.try(&.canary) || return true
+          !judge(results.last, sent).refused?
+        end
+
+        private def judge(result : Repeater::Result, sent : String) : Answer
+          return Answer::Failed unless result.ok?
+          resp = Proxy::Codec::Http1.parse_response_head(result.head)
+          return Answer::Refused if (300..399).includes?(resp.status)
+          acao = single(resp, "Access-Control-Allow-Origin")
+          return Answer::Uncredentialed if acao == "*"
+          return Answer::Refused unless acao == sent
+          return Answer::Uncredentialed unless single(resp, "Access-Control-Allow-Credentials") == "true"
+          (200..299).includes?(resp.status) ? Answer::Credentialed : Answer::ErrorEcho
+        rescue
+          Answer::Failed
         end
 
         private def single(resp : Proxy::Codec::RawResponse, name : String) : String?
           values = resp.headers.get_all(name)
           values.first.strip if values.size == 1
         end
+      end
 
-        # Rebuild the request with a single, authoritative `Origin: <probe>` header: drop any
-        # existing Origin the browser sent, then insert ours right after the request line. The
-        # body is untouched, so Content-Length stays valid (no resync needed).
-        private def rebuild_with_origin(head : Bytes, body : Bytes?, origin : String) : Bytes
-          rebuild_with_headers(head, body, Set{"origin"}, ["Origin: #{origin}"])
+      # The `null` origin, judged by `CorsReflection`'s leg rules but sent once per host: a CORS
+      # policy that trusts `null` is a framework setting, not a per-path one, so one request per
+      # host answers it. Seeded by the first endpoint of the host that does CORS; an endpoint
+      # whose own policy differs from that one is a known miss. Recorded under the passive
+      # rule's `cors_null_origin`, which asserts the same thing: the server answers `null` with
+      # credentials, which any page can send from a sandboxed iframe.
+      class CorsNullOrigin < CorsReflection
+        def info : RuleInfo
+          RuleInfo.new("cors_null_active", "CORS null origin (active)",
+            "Once per host, re-sends a request to an endpoint that does CORS with Origin: null and flags an " \
+            "answer that trusts it with Allow-Credentials: true.",
+            Category::CORS)
         end
 
-        # Dedup path: origin-form target with the query stripped (a CORS policy is per-endpoint,
-        # not per-query-value), so one probe per (host, method, path).
+        def requests_per_flow : Range(Int32, Int32)
+          1..1
+        end
+
+        protected def legs(detail : Store::FlowDetail) : Array(Leg)
+          [Leg.new("null", "cors_null_origin", "CORS allows the null origin", "null origin trusted with credentials")]
+        end
+
+        protected def key_string(detail : Store::FlowDetail, method_upcase : String, target : String) : String
+          "#{info.id}|#{detail.row.host}:#{detail.row.port}"
+        end
       end
     end
   end

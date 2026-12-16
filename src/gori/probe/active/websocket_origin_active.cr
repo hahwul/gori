@@ -1,7 +1,7 @@
 require "base64"
-require "socket"
 require "./types"
 require "./evidence"
+require "./look_alike"
 require "../passive/websocket_origin"
 require "../passive/secret_in_url"
 require "../secret_params"
@@ -39,15 +39,8 @@ module Gori
       # definite (a WAF's momentary 403) cannot be told apart from a real one in one flow; the
       # cookie leg's 101 can, since it must complete the upgrade for the key it sent.
       #
-      # One foreign origin, built to pass every weak check an attacker can satisfy and fail the
-      # sound ones: `scheme://<host>.gori-ws-<base>` (see `probe_origin`). It starts with
-      # `scheme://<host>` (a prefix check), contains the host (a substring check) and ends with the
-      # base domain glued to a label (an undotted suffix check); it is not the target's origin and
-      # does not end in `.<host>`, so an exact or a dotted-suffix allowlist refuses it, and its own
-      # base domain is not the target's, so it is never a sibling a legitimate `*.base` allows.
-      # For a host longer than its base domain it ends with the base, not the whole host: no name
-      # ends with `api.acme.com` without sitting under `acme.com`. An IP literal gets the prefix
-      # and substring forms only, since no registrable name ends in an address.
+      # One foreign origin, `scheme://<host>.gori-ws-<base>` (`LookAlike` says which weak checks
+      # it passes and which sound ones refuse it). An IPv6 literal gets a plain foreign origin.
       #
       # A handshake that carries a secret the page must already hold cannot be replayed
       # cross-site, and both legs would replay it: a URL parameter whose name marks a credential
@@ -67,10 +60,6 @@ module Gori
       class WebSocketOriginActive < Rule
         # The SockJS transport path `/<server>/<session>/websocket`, random per connection.
         SOCKJS_TAIL = %r{/\d{3}/[^/]+/websocket\z}
-
-        # Second-level labels under a two-letter country code that a registrar sells under
-        # (`acme.co.uk`), for `base_domain`.
-        SECOND_LEVEL = Set{"co", "com", "net", "org", "gov", "edu", "ac", "ne", "or", "go"}
 
         # What a page's `new WebSocket(url, protocols)` can make a browser send, besides the
         # cookies and the headers inserted below.
@@ -111,16 +100,8 @@ module Gori
         # `scheme://<host>.gori-ws-<base domain>[:port]`, or for an IP literal
         # `scheme://<ip>.gori-ws-probe.example` (IPv6: no host prefix at all).
         def probe_origin(row : Store::FlowRow) : String
-          host = row.host.downcase
-          name = if Socket::IPAddress.valid_v6?(host.lchop('[').rchop(']'))
-                   "gori-ws-probe.example"
-                 elsif Socket::IPAddress.valid_v4?(host)
-                   "#{host}.gori-ws-probe.example"
-                 else
-                   "#{host}.gori-ws-#{base_domain(host)}"
-                 end
-          default = row.scheme == "https" ? 443 : 80
-          row.port == default ? "#{row.scheme}://#{name}" : "#{row.scheme}://#{name}:#{row.port}"
+          name = LookAlike.host(row.host, "gori-ws") || "gori-ws-probe.example"
+          "#{row.scheme}://#{Url.authority(row.scheme, name, row.port)}"
         end
 
         # [with the cookies, without them].
@@ -175,14 +156,6 @@ module Gori
             next true if Passive::SecretInUrl.jwt_value.matches?(e)
             e.scan(/[A-Za-z0-9]{16,}/).any? { |m| m[0].each_char.any?(&.ascii_number?) && m[0].each_char.any?(&.ascii_letter?) }
           end
-        end
-
-        # ponytail: two or three trailing labels, not the Public Suffix List; a PSL if a target's
-        # base domain is ever misread.
-        private def base_domain(host : String) : String
-          labels = host.split('.')
-          n = labels.size >= 3 && labels[-1].size == 2 && SECOND_LEVEL.includes?(labels[-2]) ? 3 : 2
-          labels.last(n).join('.')
         end
 
         # The cookie-less leg keeps these: a bot-management or load-balancer cookie that the edge

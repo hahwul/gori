@@ -658,7 +658,11 @@ describe "Gori::Probe::Active (manual run estimate)" do
     # floor (2 baselines + 2 downgrade variants × 2 timing probes = 6); an h1 aggressive flow is the
     # ceiling (2 baselines + 5 variants × 2 timing probes + 1 Expect control + a 4-member CL.TE/CL.0 differential = 17).
     by_id["request_smuggling"].should eq(6..17)
-    ["reflected_param", "cors_reflection"].each { |id| by_id[id].should eq(1..1) }
+    by_id["reflected_param"].should eq(1..1)
+    # cors_reflection: a foreign origin, then a look-alike only when the first was refused;
+    # `null` once per host, in cors_null_active.
+    by_id["cors_reflection"].should eq(1..2)
+    by_id["cors_null_active"].should eq(1..1)
   end
 
   it "estimate_label renders a fixed count and a range" do
@@ -676,29 +680,29 @@ describe "Gori::Probe::Active (manual run estimate)" do
       est = a.active_estimate(detail)
       # reflected_param, cors_reflection, backslash_powered all apply — plus crlf_injection, ssti,
       # sqli_error_based and sqli_boolean_based, which reuse the same reflectable-query-param gate;
-      # nosql_operator_injection and verbose_error reuse it too. insecure_http_methods, exposed_files_active and api_docs_active apply
+      # nosql_operator_injection and verbose_error reuse it too. insecure_http_methods, exposed_files_active, ops_endpoints_active and api_docs_active apply
       # to any GET (their own OPTIONS/TRACE and file fetches, deduped per host / per origin).
       # sqli_time_based also gates on the query param but is off-by-default, so the estimate omits it.
-      est.map(&.info.id).sort!.should eq(["api_docs_active", "backslash_powered", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti", "verbose_error"])
-      # reflected_param (1) + cors_reflection (1) + backslash_powered (≤8) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) + nosql_operator_injection (≤8) + exposed_files_active (8) + api_docs_active (6) + verbose_error (1) = 51
-      est.sum(&.requests.end).should eq(51)
+      est.map(&.info.id).sort!.should eq(["api_docs_active", "backslash_powered", "cors_null_active", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "ops_endpoints_active", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti", "verbose_error"])
+      # reflected_param (1) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤8) + crlf_injection (1) + ssti (2) + sqli_error_based (≤5) + sqli_boolean_based (≤8) + insecure_http_methods (2) + nosql_operator_injection (≤8) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (6) + verbose_error (1) = 57
+      est.sum(&.requests.end).should eq(57)
     end
   end
 
   it "omits a disabled active rule from the estimate" do
     with_store do |store|
-      store.set_probe_disabled_rules(Set{"cors_reflection"})
+      store.set_probe_disabled_rules(Set{"cors_reflection", "cors_null_active"})
       detail = probe_capture_flow(store,
         "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: https://evil.test\r\nContent-Type: text/html\r\n\r\n",
         target: "/search?q=hi")
       a = Gori::Probe::Analyzer.new(store, Gori::Scope.load(store),
         Channel(Gori::Store::FlowEvent).new(1), Gori::Probe::Mode::Passive, true)
-      # RULES order (cors_reflection disabled): reflected_param, backslash_powered, sqli_error_based,
+      # RULES order (both CORS rules disabled): reflected_param, backslash_powered, sqli_error_based,
       # sqli_boolean_based, then the other reflectable-query-param rules crlf_injection and ssti,
       # then the host-level insecure_http_methods, nosql_operator_injection on the same param, and
-      # the per-origin exposed_files_active and api_docs_active, then verbose_error on the param. sqli_time_based sits in the registry between them but
+      # the per-origin exposed_files_active, ops_endpoints_active and api_docs_active, then verbose_error on the param. sqli_time_based sits in the registry between them but
       # is off-by-default, so it is omitted.
-      a.active_estimate(detail).map(&.info.id).should eq(["reflected_param", "backslash_powered", "sqli_error_based", "sqli_boolean_based", "crlf_injection", "ssti", "insecure_http_methods", "nosql_operator_injection", "exposed_files_active", "api_docs_active", "verbose_error"])
+      a.active_estimate(detail).map(&.info.id).should eq(["reflected_param", "backslash_powered", "sqli_error_based", "sqli_boolean_based", "crlf_injection", "ssti", "insecure_http_methods", "nosql_operator_injection", "exposed_files_active", "ops_endpoints_active", "api_docs_active", "verbose_error"])
     end
   end
 
@@ -707,18 +711,18 @@ describe "Gori::Probe::Active (manual run estimate)" do
       a = Gori::Probe::Analyzer.new(store, Gori::Scope.load(store),
         Channel(Gori::Store::FlowEvent).new(1), Gori::Probe::Mode::Passive, true)
       # No param/CORS/denied signal ⇒ only the method-independent checks apply: insecure_http_methods
-      # (OPTIONS/TRACE) and the per-origin anonymous GETs of exposed_files_active and api_docs_active;
+      # (OPTIONS/TRACE) and the per-origin anonymous GETs of exposed_files_active, ops_endpoints_active and api_docs_active;
       # the targeted param checks do not.
       post = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/x?q=1", method: "POST")
-      a.active_estimate(post).map(&.info.id).should eq(["insecure_http_methods", "exposed_files_active", "api_docs_active"])
+      a.active_estimate(post).map(&.info.id).should eq(["insecure_http_methods", "exposed_files_active", "ops_endpoints_active", "api_docs_active"])
       # …but the allow_unsafe estimate (the run popup's opt-in) surfaces the reflectable-param check.
       unsafe_est = a.active_estimate(post, Gori::Probe::Active::Options.new(allow_unsafe: true))
       unsafe_est.map(&.info.id).should contain("reflected_param")
       # GET with no params + no ACAO has nothing param-shaped to test, opt-in or not; only the
       # origin-level file and spec checks join the host-level one.
       bare = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/nothing")
-      a.active_estimate(bare).map(&.info.id).should eq(["insecure_http_methods", "exposed_files_active", "api_docs_active"])
-      a.active_estimate(bare, Gori::Probe::Active::Options.new(allow_unsafe: true)).map(&.info.id).should eq(["insecure_http_methods", "exposed_files_active", "api_docs_active"])
+      a.active_estimate(bare).map(&.info.id).should eq(["insecure_http_methods", "exposed_files_active", "ops_endpoints_active", "api_docs_active"])
+      a.active_estimate(bare, Gori::Probe::Active::Options.new(allow_unsafe: true)).map(&.info.id).should eq(["insecure_http_methods", "exposed_files_active", "ops_endpoints_active", "api_docs_active"])
     end
   end
 
@@ -739,6 +743,90 @@ describe "Gori::Probe::Active (manual run estimate)" do
         a.run_active_now(post, allow_unsafe: true)
         sleep 50.milliseconds
         a.stop
+      end
+    end
+  end
+end
+
+# Every active rule but `only` switched off, as the store records it: a default-OFF rule is
+# switched ON by its presence, so it is left out.
+private def only_rule(id : String) : Set(String)
+  Gori::Probe::Active::RULES.map(&.info.id).reject { |i| i == id || Gori::Probe::DEFAULT_DISABLED_RULES.includes?(i) }.to_set
+end
+
+# A loopback origin that answers every request on its own connection with `acao` echoing the
+# request's Origin (no credentials), or with a fixed allowlisted origin. Returns the requests seen.
+private def with_cors_server(echo : Bool, &)
+  server = TCPServer.new("127.0.0.1", 0)
+  seen = [] of String
+  spawn do
+    while sock = server.accept?
+      begin
+        buf = Bytes.new(16384)
+        n = sock.read(buf)
+        req = String.new(buf[0, n])
+        seen << req if n > 0
+        origin = req.match(/^Origin: (.*)\r$/m).try(&.[1]) || ""
+        acao = echo ? origin : "https://app.example"
+        sock << "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: #{acao}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+        sock.flush
+      rescue
+      ensure
+        sock.close rescue nil
+      end
+    end
+  end
+  begin
+    yield server.local_address.port, seen
+  ensure
+    server.close
+  end
+end
+
+private def loopback_cors_flow(store, port : Int32) : Gori::Store::FlowDetail
+  head = "GET /api HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\n\r\n"
+  id = store.insert_flow(Gori::Store::CapturedRequest.new(created_at: 1_000_i64, scheme: "http", host: "127.0.0.1",
+    port: port, method: "GET", target: "/api", http_version: "HTTP/1.1", head: head.to_slice, body: nil,
+    source: Gori::FlowSource::Kind::Proxy))
+  store.update_response(Gori::Store::CapturedResponse.new(flow_id: id, status: 200,
+    head: "HTTP/1.1 200 OK\r\nVary: Origin\r\n\r\n".to_slice, body: nil, reason: "OK",
+    content_type: nil, duration_us: 1_i64))
+  store.get_flow(id).not_nil!
+end
+
+# `Rule#stop_after?` is read by BOTH send loops: `Active.analyze` (headless) and
+# `Analyzer#execute_active` (TUI). cors_reflection stops after a leg that echoes its origin
+# without credentials, so one request goes out instead of two.
+describe "Gori::Probe::Active::Rule#stop_after? (both send loops)" do
+  [{true, 1}, {false, 2}].each do |echo, expected|
+    it "Active.analyze sends #{expected} cors_reflection request(s) when the server #{echo ? "echoes" : "does not echo"}" do
+      with_cors_server(echo) do |port, seen|
+        with_store do |store|
+          Gori::Probe::Active.analyze(loopback_cors_flow(store, port), outbound: ungated_outbound, overrides: nil,
+            disabled: only_rule("cors_reflection"))
+        end
+        seen.size.should eq(expected)
+      end
+    end
+
+    it "Analyzer#execute_active sends #{expected} cors_reflection request(s) when the server #{echo ? "echoes" : "does not echo"}" do
+      with_cors_server(echo) do |port, seen|
+        with_store do |store|
+          store.set_probe_disabled_rules(only_rule("cors_reflection"))
+          scope = Gori::Scope.load(store)
+          scope.add("include", "host", "127.0.0.1")
+          a = Gori::Probe::Analyzer.new(store, scope, Channel(Gori::Store::FlowEvent).new(1), Gori::Probe::Mode::Active, false)
+          a.start
+          a.run_active_now(loopback_cors_flow(store, port))
+          # Poll to a deadline, then a grace period for any request the loop should NOT have sent.
+          deadline = Time.instant + 8.seconds
+          while seen.size < expected && Time.instant < deadline
+            sleep 20.milliseconds
+          end
+          sleep 300.milliseconds
+          a.stop
+        end
+        seen.size.should eq(expected)
       end
     end
   end

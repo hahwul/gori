@@ -1,5 +1,6 @@
 require "./rule"
 require "./security_headers"
+require "../../url"
 
 module Gori
   module Probe
@@ -12,8 +13,8 @@ module Gori
       # Signals, all required:
       #   * the request was made over `https`;
       #   * a 301, 302, 303, 307 or 308 response with exactly one distinct `Location`;
-      #   * that Location is an `http:` URL, scheme in any case, after leading space. From an
-      #     https page the browser reads `http:/host` and `http:\\host` as `http://host` too.
+      #   * that Location is an `http:` URL as a browser reads it (`Url.redirect_target`): from
+      #     an https page `http:/host` and `http:\\host` are `http://host` too.
       #
       # Evidence says whether the redirect stays on the request's host or goes elsewhere, and
       # names the other host. Never the path or query, which can carry a token.
@@ -48,7 +49,8 @@ module Gori
           return unless ctx.scheme == "https"
           return unless (resp = ctx.response) && REDIRECTS.includes?(resp.status)
           return unless location = single_location(resp.headers)
-          return unless host = http_host(location)
+          return unless (target = Url.redirect_target(location, "https")) && target[0] == "http"
+          host = target[1]
           return if loopback?(host)
           own = ctx.host.downcase.lchop('[').rchop(']').rchop('.')
           return if browser?(ctx.req.headers) && upgraded_by_hsts?(resp.headers, own, host)
@@ -62,26 +64,6 @@ module Gori
           return if values.empty?
           first = values.first.strip
           first if values.all? { |v| v.strip == first }
-        end
-
-        # The host an `http:` Location sends the browser to, lowercased and without brackets;
-        # nil for any other scheme. From an https page the WHATWG parser skips every `/` or `\`
-        # after `http:` (the scheme differs from the base), so `http:/host` and `http:\\host`
-        # land on `host` as well, and the authority ends at the first `/`, `\`, `?` or `#`.
-        private def http_host(location : String) : String?
-          return unless location.size > 5 && location[0, 5].compare("http:", case_insensitive: true) == 0
-          authority = location.scrub[5..].lstrip("/\\")
-          if cut = authority.index(/[\/\\?#]/)
-            authority = authority[0, cut]
-          end
-          authority = authority[(authority.rindex('@').try(&.+(1)) || 0)..]
-          host = if authority.starts_with?('[')
-                   authority[1, (authority.index(']') || authority.size) - 1]
-                 else
-                   authority.split(':', 2)[0]
-                 end
-          host = host.downcase.rchop('.')
-          host.empty? ? nil : host
         end
 
         # Does this response's own HSTS cover `host`: the request host itself, or a subdomain

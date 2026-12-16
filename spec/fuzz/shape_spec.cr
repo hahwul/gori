@@ -202,6 +202,15 @@ describe Gori::Fuzz::Shape do
     shape("<h1>Welcome</h1>#{filler}<footer>no</footer>").should eq(base)
   end
 
+  # `compute` grew an optional `unit_cap` for callers that compare a whole capped body (the probe
+  # traversal rule). These ids were taken before it existed, so every fuzz caller is unchanged.
+  it "keeps a long body's id when the unit cap is left at its default" do
+    body = ("<h1>Welcome</h1>" + "<p>row 7</p>\n" * 10_000).to_slice
+    head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_slice
+    F::Shape.hex(F::Shape.compute(200, nil, nil, false, false, head, body)).should eq("d8d5274e1d74713a")
+    F::Shape.hex(F::Shape.compute(200, nil, nil, false, false, head, body, ["row 7".to_slice])).should eq("5bb712f62ee06a65")
+  end
+
   it "keeps a long page that echoes the payload near its top in one shape" do
     # Search and result pages are the big ones, and they echo the query first.
     filler = "<p>row</p>\n" * 10_000
