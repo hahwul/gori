@@ -1858,3 +1858,34 @@ describe "gori run history — body columns under a redaction profile" do
     end
   end
 end
+
+module Gori::CLI::Run
+  def self.empty_listing_notice_for_spec(io : IO) : Nil
+    listing_notice(empty_listing_note(nil, nil, false), io)
+  end
+end
+
+describe "gori run history listing notices" do
+  it "can print the empty result even if the reader of stderr has gone away" do
+    reader, writer = IO.pipe
+    begin
+      writer.sync = false
+      writer.flush_on_newline = true
+      {% if IO::FileDescriptor.has_method?(:exit_on_broken_pipe=) %}
+        writer.exit_on_broken_pipe = true
+      {% end %}
+      Gori::CLI::Run.empty_listing_notice_for_spec(writer)
+      reader.gets.should eq("no flows")
+      {% if IO::FileDescriptor.has_method?(:exit_on_broken_pipe=) %}
+        writer.exit_on_broken_pipe?.should be_true
+        writer.exit_on_broken_pipe = false
+      {% end %}
+      reader.close
+      Gori::CLI::Run.empty_listing_notice_for_spec(writer)
+      writer.flush # The runtime flushes stderr again on exit.
+    ensure
+      reader.close
+      writer.close
+    end
+  end
+end

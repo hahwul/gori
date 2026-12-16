@@ -218,14 +218,14 @@ module Gori
           rows.each do |row|
             pr = row.project
             j.object do
-              j.field "name", pr.name
-              j.field "id", row.entry.id
-              j.field "slug", row.entry.slug
-              j.field "db_path", pr.db_path
+              j.field "name", pr.name.scrub
+              j.field "id", row.entry.id.try(&.scrub)
+              j.field "slug", row.entry.slug.scrub
+              j.field "db_path", pr.db_path.scrub
               j.field "db_size", pr.db_size
               # The fourth thing `--query` matches on, so a consumer filtering the same
               # way has the field to do it with rather than a match it cannot explain.
-              j.field "workspace", row.entry.workspace
+              j.field "workspace", row.entry.workspace.try(&.scrub)
               j.field "tags", row.entry.tags
               j.field "last_modified", pr.last_modified.try(&.to_unix)
               j.field "time", pr.last_modified.try { |t| LocalTime.of(t).to_s("%Y-%m-%dT%H:%M:%S%:z") }
@@ -235,7 +235,7 @@ module Gori
               # What the project is FOR, as `project create --description` and MCP
               # `create_project` store it. Written by this very command and readable
               # nowhere headless until now — MCP `project_info` is its other reader.
-              j.field "description", row.description
+              j.field "description", row.description.try(&.scrub)
               j.field "current", row.current
               j.field "tui_active", row.tui_active
             end
@@ -257,6 +257,7 @@ module Gori
                                "a tag starting with TAG)") { |v| query = once(query, v, "--query") }
           format_flag(p, [:text, :json], "Output: text (default) | json") { |f| format = f }
         end
+        usage_abort("gori run project list: --query must be valid UTF-8") if query.try(&.valid_encoding?) == false
         usage_abort("gori run project list: --meta requires --json") if meta && format != :json
         refuse_list_leftovers(leftover, "project",
           "list, create, switch, export, import, delete/rm, prune, scope, sandbox, env, network, host-override")
@@ -280,7 +281,7 @@ module Gori
         default_db = case chosen = default_project(registry, ENV[DEFAULT_PROJECT_ENV]?, read_default_pin)
                      in Tuple then chosen[0].db_path
                      in String
-                       STDERR.puts "gori run project: #{chosen}"
+                       listing_notice "gori run project: #{chosen}"
                        nil
                      in Nil then nil
                      end
@@ -289,7 +290,7 @@ module Gori
         if format == :json
           puts project_list_json(rows, hidden, meta)
         elsif entries.empty?
-          STDERR.puts "no projects yet — capture some traffic (gori run capture / the TUI) first, or create one with `gori run project create NAME`"
+          listing_notice "no projects yet — capture some traffic (gori run capture / the TUI) first, or create one with `gori run project create NAME`"
         else
           rows.each do |row|
             pr = row.project
@@ -308,7 +309,7 @@ module Gori
         # must not talk about a filter — while the sentences they DO print quote the
         # operator's own spelling, which only the raw string still has.
         project_list_notes(needle && query, entries, matched, rows, hidden, default_db).each do |line|
-          STDERR.puts "gori run project list: #{line}"
+          listing_notice "gori run project list: #{line}"
         end
       end
 
@@ -366,7 +367,7 @@ module Gori
       # --project. This is the explicit, traffic-free door (CLI parity with MCP
       # create_project). Reopening by name is not an error — it mirrors both.
       private def self.cmd_project_create(args : Array(String)) : Nil
-        description = ""
+        description = nil.as(String?)
         tags = [] of String
         tagged = false # `--tag=` given at all: on a reopen even an empty one replaces the tags
         format = :text
@@ -374,7 +375,7 @@ module Gori
         positional = parse_args(args, "gori run project create") do |p|
           p.banner = "Usage: gori run project create <name> [options]\n\n" \
                      "Create a project, or reopen the existing one with that name."
-          p.on("--description=TEXT", "Description stored in the project's settings") { |v| description = v }
+          p.on("--description=TEXT", "Description stored in the project's settings") { |v| description = once(description, v, "--description") }
           p.on("--tag=TAG", "Tag the project (repeatable, or comma-separated); on a reopen, replaces its tags") do |v|
             tagged = true
             tags.concat(v.split(','))
@@ -385,9 +386,10 @@ module Gori
         usage_abort "gori run project create: missing <name>" if positional.empty?
         usage_abort "gori run project create: too many arguments (quote a name that contains spaces)" if positional.size > 1
         name = positional[0]
+        usage_abort("gori run project create: --description must be valid UTF-8") if description.try(&.valid_encoding?) == false
 
         registry = ProjectRegistry.new(Paths.projects_dir)
-        project, created = create_project_entry(registry, name, description, tagged ? tags : nil)
+        project, created = create_project_entry(registry, name, description.to_s, tagged ? tags : nil)
 
         if format == :json
           puts(JSON.build do |j|

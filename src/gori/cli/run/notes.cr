@@ -42,7 +42,7 @@ module Gori
         previous = nil.as(String?)
         p.on("--if-revision=HASH", "Only write if the project and notes still match notes --json --meta") do |value|
           previous = once(previous, value, "--if-revision")
-          usage_abort("gori run notes: expected the revision from notes --json --meta") unless value.matches?(/\A[0-9a-f]{64}\z/)
+          usage_abort("gori run notes: expected the revision from notes --json --meta") unless value.ascii_only? && value.matches?(/\A[0-9a-f]{64}\z/)
           set.call(value)
         end
       end
@@ -139,7 +139,7 @@ module Gori
                      "else STDIN. Repeated creates add separate notes unless guarded by --if-revision."
           project_options(p, proj, "update")
           note_revision_option(p) { |value| revision = value }
-          p.on("--text=TEXT", "Note body (else positional args, else STDIN)") { |v| text = v }
+          p.on("--text=TEXT", "Note body (else positional args, else STDIN)") { |v| text = once(text, v, "--text") }
           format_flag(p, [:text, :json], "Output: text (default) | json") { |f| format = f }
         end
 
@@ -198,7 +198,7 @@ module Gori
           p.on("--position=N", "Address the note by its 1-based list position, even where N is also another note's id") { |v| position = parse_note_index(v, position) }
           project_options(p, proj, "update")
           note_revision_option(p) { |value| revision = value }
-          p.on("--text=TEXT", "The text (else the words after <n>, else STDIN)") { |v| text = v }
+          p.on("--text=TEXT", "The text (else the words after <n>, else STDIN)") { |v| text = once(text, v, "--text") }
           format_flag(p, [:text, :json], "Output: text (default) | json") { |f| format = f }
         end
 
@@ -466,7 +466,7 @@ module Gori
         if format == :json
           puts CLI::Output.notes_array_json(doc, with_text: true, project_id: project_id)
         elsif doc.empty?
-          STDERR.puts "no notes"
+          listing_notice "no notes"
         else
           doc.texts.each_with_index do |text, i|
             puts "" if i > 0
@@ -480,7 +480,7 @@ module Gori
         if format == :json
           puts CLI::Output.notes_array_json(doc, with_text: false, project_id: project_id)
         elsif doc.empty?
-          STDERR.puts "no notes"
+          listing_notice "no notes"
         else
           doc.notes.each_with_index do |entry, i|
             text = Issues::Export.scrub_controls(entry.text)

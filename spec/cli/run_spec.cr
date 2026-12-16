@@ -1574,3 +1574,17 @@ describe "gori run — a project opened over its retention cap" do
       "To keep them, raise retention.max_flows in settings.json.")
   end
 end
+
+describe "gori run with non-UTF-8 arguments" do
+  it "keeps failure JSON readable when a missing path contains invalid bytes" do
+    path = String.new(Bytes[0x61, 0xff])
+    output = Gori::CLI::Run.failure_json("missing #{path}", "not_found", "NOT_FOUND")
+    output.valid_encoding?.should be_true
+    JSON.parse(output)["error"].as_s.should eq("missing a\u{fffd}")
+  end
+
+  it "leaves a non-ASCII positional query to the query parser without running the verb regex" do
+    word = String.new(Bytes[0x73, 0xff])
+    Gori::CLI::Run.reserved_query_verb_error([word], "history", %w[show], "show").should be_nil
+  end
+end

@@ -311,3 +311,26 @@ describe "local note and project argument errors" do
     JsonRefusals.method("project.cr", "project_create_failure").should contain("failure_json(")
   end
 end
+
+describe "gori run argument refusals" do
+  it "routes single input options through the duplicate check before writing or converting" do
+    {
+      {"notes.cr", "cmd_notes_create", "text", "--text"},
+      {"notes.cr", "cmd_notes_update", "text", "--text"},
+      {"project.cr", "cmd_project_create", "description", "--description"},
+      {"decoder.cr", "cmd_decoder", "input_flag", "--input"},
+    }.each do |file, command, field, flag|
+      JsonRefusals.method(file, command).should contain("#{field} = once(#{field}, v, #{flag.inspect})")
+    end
+  end
+
+  it "uses structured errors for shared argument and input failures" do
+    %w[refuse_two_targets refuse_list_leftovers take_id require_positional_id parse_id
+      take_flow_id parse_flow_id read_stdin_text read_stdin_fallback].each do |name|
+      body = JsonRefusals.method("../run.cr", name)
+      body.should contain("usage_abort"), failure_message: name
+      body.lines.reject(&.lstrip.starts_with?('#')).join("\n").should_not match(/(?<!\w)abort[ (]/), failure_message: name
+    end
+    JsonRefusals.method("decoder.cr", "parse_render_mode").should contain("usage_abort")
+  end
+end

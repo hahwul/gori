@@ -282,6 +282,9 @@ module Gori
       # A usage refusal: the line on STDERR, and under `--json` the failed-call object on stdout
       # (`INVALID_ARGUMENT`, or `QUERY_SYNTAX` for a query, as MCP codes them).
       def self.usage_abort(message : String, code : String = "INVALID_ARGUMENT", store : Store? = nil) : NoReturn
+        # argv and file names can contain arbitrary bytes. PCRE validates the entire
+        # string even when the prefix we strip is ASCII.
+        message = message.scrub
         puts failure_json(message.sub(/\Agori run[^:]*: /, ""), "invalid_argument", code) if json_stdout?
         abort_closing(store, message)
       end
@@ -691,7 +694,7 @@ module Gori
                                           project_flag : String = "--project",
                                           db_flag : String = "--db") : Nil
         if msg = two_targets_error(project_name, db_path, prefix, project_flag, db_flag)
-          abort msg
+          usage_abort msg
         end
       end
 
@@ -795,8 +798,26 @@ module Gori
         @@said_default_project = true
         io = @@default_project_io
         return unless io
-        io.puts "gori run: using project #{CLI::Output.term_safe(project.name)} (#{source.phrase}) — " \
-                "name another with --project NAME or --db PATH"
+        listing_notice("gori run: using project #{CLI::Output.term_safe(project.name)} (#{source.phrase}) — " \
+                       "name another with --project NAME or --db PATH", io)
+      end
+
+      # An unread listing notice must not cancel the command or its JSON reply.
+      # Crystal 1.22 exits inside the write on EPIPE unless we ask for IO::Error.
+      private def self.listing_notice(message : String, io : IO = STDERR) : Nil
+        {% if IO::FileDescriptor.has_method?(:exit_on_broken_pipe=) %}
+          fd = io.as?(IO::FileDescriptor)
+          restore = fd.try(&.exit_on_broken_pipe?)
+          fd.exit_on_broken_pipe = false if fd
+        {% end %}
+        # Give line-buffered stderr the newline in the same write. A separate
+        # newline flush leaves the failed line buffered for a second EPIPE at exit.
+        io << (message.ends_with?('\n') ? message : "#{message}\n")
+      rescue IO::Error
+      ensure
+        {% if IO::FileDescriptor.has_method?(:exit_on_broken_pipe=) %}
+          fd.exit_on_broken_pipe = true if fd && restore
+        {% end %}
       end
 
       # Capture creates-or-reopens its target (unlike reads, which require an
@@ -925,11 +946,11 @@ module Gori
       # the flag the operator typed ("the request", "the notes").
       private def self.read_stdin_text(io : IO, what : String, noun : String, hint : String) : String
         if err = stdin_terminal_error(io, what: what, noun: noun, hint: hint)
-          abort err
+          usage_abort err
         end
         io.gets_to_end
       rescue ex : IO::Error
-        abort "#{what}: cannot read the #{noun} from stdin: #{ex.message}"
+        usage_abort "#{what}: cannot read the #{noun} from stdin: #{ex.message}"
       end
 
       # A secret a `--…-stdin` flag reads instead of argv, where it would sit in the process
@@ -952,7 +973,7 @@ module Gori
       def self.read_stdin_fallback(io : IO, what : String, noun : String) : String
         io.gets_to_end
       rescue ex : IO::Error
-        abort "#{what}: cannot read the #{noun} from stdin: #{ex.message}"
+        usage_abort "#{what}: cannot read the #{noun} from stdin: #{ex.message}"
       end
 
       # nil when `io` is the pipe/redirect an explicit stdin flag (or a `-` path) asks for;
@@ -1240,7 +1261,7 @@ module Gori
         JSON.build do |j|
           j.object do
             j.field "ok", false
-            j.field "error", reason
+            j.field "error", reason.scrub
             j.field "error_kind", kind
             j.field "error_code", code
             j.field "retryable", retryable
@@ -2213,7 +2234,7 @@ module Gori
       # can have, so it becomes a usage error that names the ordering.
       private def self.refuse_list_leftovers(leftover : Array(String), sub : String,
                                              verbs : String, read_verb : String = "list") : Nil
-        (msg = list_leftover_error(leftover, sub, verbs, read_verb)) && abort(msg)
+        (msg = list_leftover_error(leftover, sub, verbs, read_verb)) && usage_abort(msg)
       end
 
       # The sentence `refuse_list_leftovers` aborts with, or nil to proceed. Split out so the
@@ -2264,7 +2285,7 @@ module Gori
         first = leftover.first?
         return nil unless first
         return list_leftover_error(leftover, sub, verbs) if reserved.includes?(first)
-        return nil unless first.matches?(/\A[a-z][a-z-]*\z/)
+        return nil unless first.ascii_only? && first.matches?(/\A[a-z][a-z-]*\z/)
         return nil unless near = reserved.find { |v| v.size >= 4 && verb_typo?(first, v) }
         "gori run #{sub}: unknown subcommand '#{first}' — did you mean '#{near}'? " \
         "To search for it, pass -q '#{first}'. Verbs: #{verbs}"
@@ -2286,33 +2307,33 @@ module Gori
       # One `what` positional naming an id (`rewriter rm <id>`, `intercept get <item-id>`):
       # missing, too many and not-a-number, each refused in the words these commands use.
       private def self.take_id(rest : Array(String), prefix : String, what : String, noun : String) : Int64
-        abort "#{prefix}: missing #{what}" if rest.empty?
-        abort "#{prefix}: too many arguments (expected one #{what})" if rest.size > 1
-        rest[0].to_i64? || abort("#{prefix}: invalid #{noun} '#{rest[0]}'")
+        usage_abort "#{prefix}: missing #{what}" if rest.empty?
+        usage_abort "#{prefix}: too many arguments (expected one #{what})" if rest.size > 1
+        rest[0].to_i64? || usage_abort("#{prefix}: invalid #{noun} '#{rest[0]}'")
       end
 
       # The `<id>` positional of `retest`/`evidence` verbs: too many, absent, then `parse_id`.
       private def self.require_positional_id(positional : Array(String), cmd : String,
                                              noun : String, parse_cmd : String) : Int64
-        abort "#{cmd}: too many arguments (expected one <#{noun}>, got: #{positional.join(" ")})" if positional.size > 1
+        usage_abort "#{cmd}: too many arguments (expected one <#{noun}>, got: #{positional.join(" ")})" if positional.size > 1
         v = positional.first?
-        abort "#{cmd}: <#{noun}> is required" if v.nil?
+        usage_abort "#{cmd}: <#{noun}> is required" if v.nil?
         parse_id(v, parse_cmd, "<#{noun}>")
       end
 
       # An integer id out of a flag value or positional (`--issue`, `<id>`).
       private def self.parse_id(v : String, cmd : String, flag : String) : Int64
-        v.to_i64? || abort("#{cmd}: invalid #{flag} #{v.inspect} (expected an integer)")
+        v.to_i64? || usage_abort("#{cmd}: invalid #{flag} #{v.inspect} (expected an integer)")
       end
 
       private def self.take_flow_id(rest : Array(String), sub : String) : Int64
-        abort "gori run #{sub}: missing <flow-id>" if rest.empty?
-        abort "gori run #{sub}: too many arguments (expected one <flow-id>, got: #{rest.join(" ")})" if rest.size > 1
+        usage_abort "gori run #{sub}: missing <flow-id>" if rest.empty?
+        usage_abort "gori run #{sub}: too many arguments (expected one <flow-id>, got: #{rest.join(" ")})" if rest.size > 1
         parse_flow_id(rest[0], "gori run #{sub}")
       end
 
       private def self.parse_flow_id(v : String, cmd : String = "gori run") : Int64
-        v.to_i64? || abort "#{cmd}: invalid flow id '#{v}'"
+        v.to_i64? || usage_abort "#{cmd}: invalid flow id '#{v}'"
       end
 
       private def self.parse_port(v : String) : Int32

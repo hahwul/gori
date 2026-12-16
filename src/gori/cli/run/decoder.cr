@@ -28,7 +28,7 @@ module Gori
                      "  printf hello | gori run decoder sha256\n" \
                      "  gori run decoder base64-decode --output hex <base64-of-binary>\n\n" \
                      "Run 'gori run decoder list' for every converter name."
-          p.on("--input=STR", "Value to convert (else 2nd positional arg, else STDIN)") { |v| input_flag = v }
+          p.on("--input=STR", "Value to convert (else 2nd positional arg, else STDIN)") { |v| input_flag = once(input_flag, v, "--input") }
           p.on("-oMODE", "--output=MODE", "Render final bytes: auto (default) | text | base64 | hex") { |v| output_mode = parse_render_mode(v) }
           format_flag(p, [:text, :json], "Output: text (default) | json (per-step detail)") { |f| format = f }
         end
@@ -150,7 +150,7 @@ module Gori
         when "text"   then Decoder::RenderAs::Text
         when "base64" then Decoder::RenderAs::Base64
         when "hex"    then Decoder::RenderAs::Hex
-        else               abort "gori run decoder: invalid --output '#{v}' (auto|text|base64|hex)"
+        else               usage_abort "gori run decoder: invalid --output '#{v}' (auto|text|base64|hex)"
         end
       end
 
