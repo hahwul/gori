@@ -262,6 +262,16 @@ describe Gori::Tui::HelpPopupOverlay do
       ov.rows.first.kind.should eq(:head)
     end
 
+    it "erases a whole emoji from the shortcut search" do
+      ov = shortcuts
+      h = OverlayHarness.new(ov)
+      begin_search(h)
+      h.type("hex👩‍💻")
+      ov.query.should eq("hex👩‍💻")
+      h.press(Termisu::Input::Key::Backspace)
+      ov.query.should eq("hex")
+    end
+
     it "restores the full list on backspace" do
       ov = shortcuts
       all = ov.rows.size

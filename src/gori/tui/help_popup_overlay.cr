@@ -180,15 +180,10 @@ module Gori::Tui
     end
 
     private def handle_printable_key(ev : Termisu::Event::Key) : Nil
-      return unless c = bare_char(ev)
+      return unless c = LineEdit.typed_char(ev)
       return query_char(c) if @searching
       return begin_search if c == '/'
       on_full.try(&.call) if c == '?'
-    end
-
-    private def bare_char(ev : Termisu::Event::Key) : Char?
-      return nil if ev.ctrl? || ev.alt?
-      ev.char
     end
 
     private def begin_search : Nil
@@ -216,9 +211,7 @@ module Gori::Tui
       @preedit = text
     end
 
-    def query_char(ch : Char) : Nil
-      return unless @searching
-      return if ch.control?
+    private def query_char(ch : Char) : Nil
       @preedit = "" # a committed char ends any in-progress composition
       @query = @query[0, @qcx] + ch + @query[@qcx..]
       @qcx += 1
@@ -229,8 +222,7 @@ module Gori::Tui
       return unless @searching
       return if @qcx == 0
       @preedit = ""
-      @query = @query[0, @qcx - 1] + @query[@qcx..]
-      @qcx -= 1
+      @query, @qcx = LineEdit.apply(:backspace, @query, @qcx)
       refilter
     end
 
@@ -244,9 +236,9 @@ module Gori::Tui
         @preedit = ""
         refilter if LineEdit.mutating?(act)
       elsif key.left?
-        @qcx = {@qcx - 1, 0}.max
+        @qcx = LineEdit.move(@query, @qcx, -1)
       elsif key.right?
-        @qcx = {@qcx + 1, @query.size}.min
+        @qcx = LineEdit.move(@query, @qcx, 1)
       else
         return false
       end

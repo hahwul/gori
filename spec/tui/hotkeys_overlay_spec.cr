@@ -111,6 +111,15 @@ describe HotkeysOverlay do
       end
     end
 
+    it "restores the match after erasing one composed glyph" do
+      h = OverlayHarness.new(fresh_overlay)
+      start_hotkey_search(h)
+      h.type("toggle capture👩‍💻")
+      h.rendered?("Toggle capture").should be_false
+      h.press(Termisu::Input::Key::Backspace)
+      h.rendered?("Toggle capture").should be_true
+    end
+
     it "shows IME preedit only after / activates search" do
       o = fresh_overlay
       h = OverlayHarness.new(o)

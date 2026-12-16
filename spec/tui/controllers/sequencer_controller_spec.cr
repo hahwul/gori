@@ -23,17 +23,17 @@ private def with_sequencer_controller(&)
   end
 end
 
-# A finished 50-sample manual run on SAMPLES. Drains until the run reports done instead of
+# A finished manual run on SAMPLES. Drains until the run reports done instead of
 # trusting one yield to deliver every event.
-private def collected_samples(ctl : SequencerController) : SequencerView
-  ctl.sequence_from_text((1..50).map { |i| "token_#{i}" }.join("\n"))
+private def collected_samples(ctl : SequencerController, count = 50) : SequencerView
+  ctl.sequence_from_text((1..count).map { |i| "token_#{i}" }.join("\n"))
   view = ctl.current_view.not_nil!
   100.times do
     Fiber.yield
     ctl.drain_events
     break unless view.running?
   end
-  view.@samples.count(&.token).should eq(50)
+  view.@samples.count(&.token).should eq(count)
   view.focus_pane(:samples)
   view
 end
@@ -46,19 +46,7 @@ end
 describe SequencerController do
   it "follows cursor to the tail when draining streamed samples (#1429)" do
     with_sequencer_controller do |ctl, _session|
-      tokens = (1..20).map { |i| "token_#{i}" }.join("\n")
-      ctl.sequence_from_text(tokens)
-
-      view = ctl.current_view.not_nil!
-
-      # Yield so the background run fiber finishes sending events into the channel
-      Fiber.yield
-
-      # Drain the queued events on the main fiber
-      ctl.drain_events
-
-      # The cursor should follow to the last sample (index 19 of 20 samples)
-      view.@samples.count(&.token).should eq(20)
+      view = collected_samples(ctl, 20)
       view.samples_selected_index.should eq(19)
       view.running?.should be_false
     end

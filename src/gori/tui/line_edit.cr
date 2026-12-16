@@ -48,25 +48,49 @@ module Gori::Tui
       end
     end
 
-    # Whether `action` changes the text (as opposed to only moving the caret) — the bars
-    # re-run their filter after an edit and not after a motion.
-    def self.mutating?(action : Symbol) : Bool
-      action == :delete || action == :delete_word || action == :delete_to_start
+    # For prompts that also own the bare arrows and Backspace. Resolve modified keys
+    # first, including terminals that report Alt+Backspace as Backspace with a modifier.
+    def self.field_action(ev : Termisu::Event::Key) : Symbol?
+      if act = action(ev)
+        return act
+      end
+      case
+      when ev.key.left?      then :left
+      when ev.key.right?     then :right
+      when ev.key.backspace? then :backspace
+      end
     end
 
-    # `action` applied to `{text, caret}`; the caret is clamped on the way in.
+    def self.mutating?(action : Symbol) : Bool
+      action.in?(:delete, :backspace, :delete_word, :delete_to_start)
+    end
+
+    # Keep character indices for slicing. A keystroke crosses an entire displayed glyph.
+    def self.move(text : String, caret : Int32, delta : Int32) : Int32
+      to = (Screen.cluster_end(text, caret) + delta).clamp(0, text.size)
+      delta > 0 ? Screen.cluster_end(text, to) : Screen.cluster_start(text, to)
+    end
+
+    # Removing the gap can join the two neighbours into a single glyph.
+    private def self.erase(text : String, from : Int32, to : Int32) : {String, Int32}
+      return {text, from} if from == to
+      edited = text[0, from] + text[to..]
+      {edited, Screen.cluster_end(edited, from)}
+    end
+
     def self.apply(action : Symbol, text : String, caret : Int32) : {String, Int32}
-      caret = caret.clamp(0, text.size)
+      caret = Screen.cluster_end(text, caret)
       case action
-      when :word_left  then {text, word_left(text, caret)}
-      when :word_right then {text, word_right(text, caret)}
+      when :left       then {text, move(text, caret, -1)}
+      when :right      then {text, move(text, caret, 1)}
+      when :word_left  then {text, Screen.cluster_start(text, word_left(text, caret))}
+      when :word_right then {text, Screen.cluster_end(text, word_right(text, caret))}
       when :home       then {text, 0}
       when :end        then {text, text.size}
-      when :delete
-        caret < text.size ? {"#{text[0, caret]}#{text[caret + 1..]}", caret} : {text, caret}
+      when :delete     then erase(text, caret, Screen.cluster_end(text, caret + 1))
+      when :backspace  then erase(text, Screen.cluster_start(text, caret - 1), caret)
       when :delete_word
-        at = word_left(text, caret)
-        {"#{text[0, at]}#{text[caret..]}", at}
+        erase(text, Screen.cluster_start(text, word_left(text, caret)), caret)
       when :delete_to_start
         {text[caret..], 0}
       else
@@ -88,7 +112,7 @@ module Gori::Tui
     # The character a keystroke TYPES into a single-line field, or nil: never on a ⌃/⌥ chord
     # and never a control char. The last half is not `!ev.ctrl?`'s job: ^\ ^] ^^ ^_ (and ^/ on
     # xterm, 0x1F) arrive from termisu as `Key::Unknown` carrying the raw C0 byte with NO ctrl
-    # flag, and Tab reads as '\t'. A multi-line editor that takes Tab keeps its own guard.
+    # flag, and Tab reads as '\t'. Char#control? would also drop the ZWJ inside an emoji.
     def self.typed_char(ev : Termisu::Event::Key) : Char?
       c = ev.char
       c if c && !ev.ctrl? && !ev.alt? && c.ord >= 0x20 && c.ord != 0x7F # C0 and DEL only: a C1 char like NEL is text
@@ -212,13 +236,12 @@ module Gori::Tui
 
     def query_backspace : Nil
       return if @qcx == 0
-      @query = "#{@query[0, @qcx - 1]}#{@query[@qcx..]}"
-      @qcx -= 1
+      @query, @qcx = LineEdit.apply(:backspace, @query, @qcx)
       query_edited
     end
 
     def query_move(d : Int32) : Nil
-      @qcx = (@qcx + d).clamp(0, @query.size)
+      @qcx = LineEdit.move(@query, @qcx, d)
       query_caret_moved
     end
 

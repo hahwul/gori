@@ -270,12 +270,16 @@ describe Gori::Tui::TextField do
       field = TextField.new("ab 한글")
       field.home
       field.move(3)
+      # Only a one-column field cannot scroll far enough to show the caret glyph.
+      field.render(screen, 0, 1, 1, true, Theme.text, Theme.bg)
+      b.grid[1][0].should eq(' ')
+      field.select_word_at(0, 1).should be_false
+      field.home
       field.render(screen, 0, 1, 4, true, Theme.text, Theme.bg)
-      b.grid[1][3].should eq(' ')
-      field.select_word_at(3, 1).should be_false
-      field.render(screen, 0, 1, 5, true, Theme.text, Theme.bg)
-      b.grid[1][3].should eq('한')
-      field.select_word_at(4, 1).should be_true
+      field.move(3)
+      field.render(screen, 0, 1, 4, true, Theme.text, Theme.bg)
+      b.grid[1][2].should eq('한')
+      field.select_word_at(3, 1).should be_true
       field.selection_text.should eq("한글")
     end
 

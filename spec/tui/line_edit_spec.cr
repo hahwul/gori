@@ -45,7 +45,22 @@ describe Gori::Tui::LineEdit do
     LineEdit.apply(:delete_word, "abc", 0).should eq({"abc", 0})
   end
 
-  it "only reports the three edits as mutating" do
+  it "deletes whole glyphs and keeps word motions on their boundaries" do
+    glyph = "e\u0301"
+    text = "#{glyph}!"
+    LineEdit.apply(:delete, text, 0).should eq({"!", 0})
+    LineEdit.apply(:word_right, text, 0).should eq({text, glyph.size})
+    LineEdit.apply(:word_left, glyph, glyph.size).should eq({glyph, 0})
+    LineEdit.apply(:delete_word, glyph, glyph.size).should eq({"", 0})
+  end
+
+  it "keeps the caret outside a cluster formed by deleting its separator" do
+    LineEdit.apply(:backspace, "🇰x🇷", 2).should eq({"🇰🇷", 2})
+    LineEdit.apply(:delete, "🇰x🇷", 1).should eq({"🇰🇷", 2})
+  end
+
+  it "distinguishes mutations from motions" do
+    LineEdit.mutating?(:backspace).should be_true
     LineEdit.mutating?(:delete).should be_true
     LineEdit.mutating?(:delete_word).should be_true
     LineEdit.mutating?(:delete_to_start).should be_true
@@ -95,6 +110,20 @@ describe "LineEdit shell keys" do
 end
 
 describe "the `/` bars take LineEdit" do
+  it "moves and erases by the same glyphs the filter bar draws" do
+    {"한", "👩‍💻", "e\u0301"}.each do |glyph|
+      view = SitemapView.new
+      view.start_query
+      "a#{glyph}b".each_char { |c| view.query_insert(c) }
+      2.times { view.query_move(-1) }
+      view.query_insert('x')
+      view.query.should eq("ax#{glyph}b")
+      view.query_move(1)
+      view.query_backspace
+      view.query.should eq("axb")
+    end
+  end
+
   it "moves the History bar's caret by word, jumps to its ends, and deletes forward" do
     TuiContract.with_session("line-edit-history") do |session|
       TuiContract.each_controller(session) do |controller, _host|

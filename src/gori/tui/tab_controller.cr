@@ -1266,27 +1266,16 @@ module Gori::Tui
 
     def handle_subtab_filter_key(ev : Termisu::Event::Key) : Nil
       key = ev.key
-      c = ev.char || key.to_char
       if key.escape?
         clear_subtab_filter
       elsif key.enter?
         commit_subtab_filter
       elsif key.tab?
         complete_subtab_filter # History-style Tab: first suggestion for the token
-      elsif key.backspace?
-        if @filter_cx > 0
-          @subtab_filter = @subtab_filter[0, @filter_cx - 1] + @subtab_filter[@filter_cx..]
-          @filter_cx -= 1
-        end
-        @filter_preedit = ""
-      elsif act = LineEdit.action(ev) # ⌃/⌥←→, Home/End, Delete, ⌥⌫ — before the bare arrows
+      elsif act = LineEdit.field_action(ev)
         @subtab_filter, @filter_cx = LineEdit.apply(act, @subtab_filter, @filter_cx)
         @filter_preedit = ""
-      elsif key.left?
-        @filter_cx = {@filter_cx - 1, 0}.max
-      elsif key.right?
-        @filter_cx = {@filter_cx + 1, @subtab_filter.size}.min
-      elsif c && !ev.ctrl? && !ev.alt? && !c.control?
+      elsif c = LineEdit.typed_char(ev)
         @subtab_filter = @subtab_filter[0, @filter_cx] + c + @subtab_filter[@filter_cx..]
         @filter_cx += 1
         @filter_preedit = ""

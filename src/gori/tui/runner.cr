@@ -3069,13 +3069,12 @@ module Gori::Tui
       end
       return unless (body = command_body) && !@palette.overlay_box(body).empty?
 
-      c = ev.char || key.to_char
       if key.enter?
         palette_enter(ev)
       elsif @palette.edit(ev, self) # ↑/↓, ⌃/⌥←→, Home/End, Delete, ⌥⌫, ←/→ — before ⌫ and the printables
       elsif key.backspace?
         @palette.backspace(self)
-      elsif c && !c.control? && !ev.ctrl? && !ev.alt? # termisu reads Tab as '\t'
+      elsif c = LineEdit.typed_char(ev)
         @palette.append(c, self)
       end
     end

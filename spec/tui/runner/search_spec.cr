@@ -93,6 +93,19 @@ describe "find and replace feedback" do
   end
 end
 
+describe "replacement editing" do
+  it "moves over a whole glyph and honors a modified Backspace" do
+    runner = FindPromptRunner.allocate
+    runner.prepare("abc ", 4, replace: true)
+    "👩‍💻".each_char { |c| runner.feed(Termisu::Event::Key.new(Termisu::Input::Key::Unknown, char: c)) }
+    runner.search_replace_cx.should eq(7)
+    runner.press(Termisu::Input::Key::Left)
+    runner.search_replace_cx.should eq(4)
+    runner.feed(Termisu::Event::Key.new(Termisu::Input::Key::Backspace, Termisu::Input::Modifier::Alt))
+    runner.search_replace_cx.should eq(0)
+  end
+end
+
 describe "find prompt pointer input" do
   it "uses the painted scroll offset to position the caret in the query and replacement" do
     value = "0123456789abcdefghijklmnopqrstuvwxyz"

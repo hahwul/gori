@@ -784,7 +784,7 @@ module Gori::Tui
     end
 
     # First visible character index of an `input_line` field `width` columns wide: 0 until
-    # the caret (plus any preedit, plus the caret cell itself) would overflow, then far enough
+    # the caret glyph (or the preedit and its blank caret) would overflow, then far enough
     # right to keep it on screen. Walks by COLUMN width so a CJK value scrolls by columns —
     # specifically `draw_width`, the same grapheme measure as the field's renderer.
     # A zero-width char can have a visible badge in the field. The window steps
@@ -792,7 +792,14 @@ module Gori::Tui
     # A value already windowed by it fits, so it answers 0 for that slice.
     def self.input_start(value : String, cx : Int32, preedit : String, width : Int32) : Int32
       c = cluster_start(value, cx.clamp(0, value.size))
-      used = draw_width(preedit) + 1 # reserve a caret cell
+      # A one-cell reservation can leave a CJK glyph under a blank block even
+      # when scrolling by one more column would show the entire character.
+      used = if preedit.empty?
+               cols = grapheme_cols(caret_glyph(value, c).to_s)
+               cols <= width ? cols : 1
+             else
+               draw_width(preedit) + 1
+             end
       return 0 if draw_width(value[0, c]) + used <= width
       start = c
       # Whole clusters, so the window never opens on a combining mark or a ZWJ tail.
