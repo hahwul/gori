@@ -168,7 +168,7 @@ module Gori
           after = tag_end(b, j) || return
           return after unless RAW_ELEMENTS.includes?(name)
           close = end_tag(b, name, after) || return
-          return if name == "script" && index_of(b, "<!--".to_slice, after).try(&.< close)
+          return if name == "script" && index_of(b[0, close], "<!--".to_slice, after)
           tag_end(b, close + 2 + name.bytesize)
         end
 

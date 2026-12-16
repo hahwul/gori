@@ -156,29 +156,36 @@ describe Src do
     with_store do |store|
       n = 64 * 1024
       tail = "<?php echo 1 ?>"
+      # Each page is filled to just under the body cap, so its closing PHP tag is still read and
+      # the walk runs to the end. A page cut short of that tag never starts the walk.
+      fill = ->(head : String, unit : String) { head + unit * ((n - head.bytesize - tail.bytesize) // unit.bytesize) + tail }
       bodies = [
         "<script>" + "<?php " * (n // 6),
-        "<p>" + "<textarea>" * (n // 10) + tail,
-        "<a " + "\"" * n + tail,
-        "<a title=" + "\"" * n + tail,
-        "<p>" + "</" * (n // 2) + tail,
-        "<p>" + "<" * n + tail,
-        "<p>" + "<!--" * (n // 4) + tail,
-        "<p>" + "<![CDATA[" * (n // 9) + tail,
-        "<p><script>" + "</scrip" * (n // 7) + tail,
-        "<p>" + "</a b=\"" * (n // 7) + tail,
-        "<p>" + "<!x" * (n // 3) + tail,
-        "<p><a b=" + "c=\"" * (n // 3) + tail,
-        "<p>" + "<script><!--</script>" * (n // 21) + tail,
-        "<html>" + "<script></script>" * (n // 17) + tail,
+        fill.call("<p>", "<textarea>"),
+        fill.call("<a ", "\""),
+        fill.call("<a title=", "\""),
+        fill.call("<p>", "</"),
+        fill.call("<p>", "<"),
+        fill.call("<p>", "<!--"),
+        fill.call("<p>", "<![CDATA["),
+        fill.call("<p><script>", "</scrip"),
+        fill.call("<p>", "</a b=\""),
+        fill.call("<p>", "<!x"),
+        fill.call("<p><a b=", "c=\""),
+        fill.call("<p>", "<script><!--</script>"),
+        fill.call("<html>", "<script></script>"),
+        fill.call("<p>", "<b>"),
+        fill.call("<p>", "<style></style>"),
+        fill.call("<p>", "<a href='x'>"),
         "<%@ page " + "a" * n,
         "<%--" * (n // 4),
         "<%-- --%>" * (n // 9) + "<%@ page %>",
       ]
       bodies.each do |body|
         detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", content_type: "text/html", body: body)
+        body.bytesize.should be <= n if body.ends_with?(tail)
         elapsed = Time.measure { probe_check(Src.new, detail) }
-        elapsed.should be < 100.milliseconds
+        elapsed.should be < 100.milliseconds, body[0, 40]
       end
     end
   end
