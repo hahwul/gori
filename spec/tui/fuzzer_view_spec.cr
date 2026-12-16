@@ -117,8 +117,8 @@ describe "FuzzerView selection across a live re-sort" do
   it "leaves an untouched cursor at the top, and holds one the operator moved" do
     view = loaded_fuzzer
     view.begin_run(nil)
-    3.times { view.cycle_sort } # :length
-    view.sort_label.should eq("length↓")
+    view.cycle_sort # :status
+    view.cycle_sort.should eq("sort: length↓")
     view.append_result(fuzz_result(0, 200, 10))
     view.append_result(fuzz_result(1, 200, 5))
     view.selected_result.try(&.index).should eq(0)
