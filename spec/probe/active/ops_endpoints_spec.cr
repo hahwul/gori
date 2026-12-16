@@ -58,6 +58,20 @@ describe A::OpsEndpoints do
     end
   end
 
+  it "rates an actuator index that adds only prometheus as the metrics page" do
+    with_store do |store|
+      base = "https://acme.test/actuator"
+      body = %({"_links":{"self":{"href":"#{base}","templated":false},"health":{"href":"#{base}/health","templated":false},) +
+             %("prometheus":{"href":"#{base}/prometheus","templated":false}}})
+      origin = ProbeSimOrigin.new(->(req : String) {
+        path_of(req) == "/actuator" ? {"200 OK", "Content-Type: application/vnd.spring-boot.actuator.v3+json\r\n", body} : {"404 Not Found", "", "nope"}
+      })
+      probe_run_only(ID, page_flow(store), origin).map { |d| {d.evidence, d.severity} }.should eq([
+        {"Spring Boot Actuator index", Gori::Store::Severity::Low},
+      ])
+    end
+  end
+
   it "does not take a page that only resembles an operations endpoint" do
     with_store do |store|
       lookalike = ProbeSimOrigin.new(->(req : String) {

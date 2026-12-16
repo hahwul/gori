@@ -35,6 +35,7 @@ private ROWS = [
   {"a raw PHP tag after a quoted '>' in an attribute", "text/html", html("<a title=\"a > b\">x</a><?php echo 1 ?>"), 200, "", "PHP open tag in HTML"},
   {"a raw PHP tag after an apostrophe in an unquoted attribute", "text/html", html("<input value=it's><?php echo 1 ?>"), 200, "", "PHP open tag in HTML"},
   {"a .bak file under Debian's x-trash type", "application/x-trash", PHP, 200, "", "PHP source at body start"},
+  {"a raw PHP tag after an end tag with attributes", "text/html", html("<p>x</p class=\"a\"><?php echo 1 ?>"), 200, "", "PHP open tag in HTML"},
   {"known FP: a code host raw view with no download header", "text/plain; charset=utf-8", PHP, 200, "", "PHP source at body start"},
 
   {"a JSON body carrying code as a string", "application/json", %({"snippet":"<?php echo 1; ?>"}), 200, "", nil},
@@ -75,6 +76,16 @@ private ROWS = [
   {"an unclosed textarea before the tag", "text/html", html("<textarea><?php echo 1 ?>"), 200, "", nil},
   {"a script whose end tag only looks like one", "text/html", html("<script>a = '</scripts>'; <?php echo 1 ?></script>"), 200, "", nil},
   {"a tag inside a plain-text XML file", "text/plain", "<?xml version=\"1.0\"?>\n<a><?php echo 1 ?></a>\n", 200, "", nil},
+  {"a JSON object PHP served under its default text/html", "text/html; charset=UTF-8", %({"success":true,"data":{"help":"Add <?php echo do_shortcode('[gallery]'); ?> to your theme."}}), 200, "", nil},
+  {"a JSON array under text/html", "text/html; charset=UTF-8", %([{"id":1,"code":"<?php the_content(); ?>"}]), 200, "", nil},
+  {"a JSONP body under text/html", "text/html; charset=UTF-8", %(cb({"html":"<?php echo 1 ?>"})), 200, "", nil},
+  {"a script holding <!-- and a nested end tag", "text/html", html("<script><!--\ndocument.write('<script src=\"a.js\"></script>');\nvar sample = '<?php echo 1 ?>';\n//--></script>"), 200, "", nil},
+  {"the rest of a page after a script holding <!--", "text/html", html("<script><!-- x //--></script><p><?php echo 1 ?></p>"), 200, "", nil},
+  {"a bogus comment", "text/html", html("<!ELEMENT x <?php echo 1 ?>>"), 200, "", nil},
+  {"an end tag's attribute", "text/html", html("<p>x</p title=\"<?php echo 1 ?>\">"), 200, "", nil},
+  {"a quoted value after a quote inside an unquoted value", "text/html", html("<a b=c=\"x d=\"y><?php echo 1 ?>\">l</a>"), 200, "", nil},
+  {"a raw view with an inline Content-Disposition", "text/plain; charset=utf-8", PHP, 200, "Content-Disposition: inline\r\n", nil},
+  {"a raw view naming its file inline", "text/plain; charset=utf-8", PHP, 200, "Content-Disposition: inline; filename=\"index.php\"\r\n", nil},
   {"a tag in the middle of a text file", "text/plain", "Example:\n<?php echo 1; ?>\n", 200, "", nil},
   {"a 404 page echoing the path", "text/html", html("Not found: <?php echo 1 ?>"), 404, "", nil},
   {"a 500", "text/plain", PHP, 500, "", nil},
@@ -103,16 +114,20 @@ describe Src do
     end
   end
 
-  # {row, method, target, request body, Content-Type, response body}
+  shell = "<?php system($_GET['c']); ?>"
+  # {row, method, target, request headers, request body, Content-Type, response body}
   [
-    {"an upload preview echoing the file", "POST", "/upload", "------b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.php\"\r\n\r\n<?PHP echo 1; ?>\r\n------b--\r\n", "text/plain", PHP},
-    {"a reflected query parameter, percent-encoded", "GET", "/preview?src=%3C%3Fphp%20echo%201", nil, "text/html", html("<p><?php echo 1</p>")},
-    {"a reflected JSP directive", "POST", "/render", "tpl=<%@ page import=\"x\" %>", "text/html", JSP},
-  ].each do |(row, method, target, req_body, ct, body)|
+    {"an upload preview echoing the file", "POST", "/upload", "", "------b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.php\"\r\n\r\n<?PHP echo 1; ?>\r\n------b--\r\n", "text/plain", PHP},
+    {"a reflected query parameter, percent-encoded", "GET", "/preview?src=%3C%3Fphp%20echo%201", "", nil, "text/html", html("<p><?php echo 1</p>")},
+    {"a reflected JSP directive", "POST", "/render", "", "tpl=<%@ page import=\"x\" %>", "text/html", JSP},
+    {"a page reflecting a User-Agent payload", "GET", "/", "User-Agent: #{shell}\r\n", nil, "text/html", html("<p>Your browser: #{shell}</p>")},
+    {"a page reflecting a Referer payload", "GET", "/", "Referer: https://acme.test/#{shell}\r\n", nil, "text/html", html("<p>Back to #{shell}</p>")},
+    {"a text file echoing a User-Agent payload", "GET", "/", "User-Agent: #{shell}\r\n", nil, "text/plain", "#{shell}\n"},
+  ].each do |(row, method, target, req_headers, req_body, ct, body)|
     it "refuses: #{row}" do
       with_store do |store|
         detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: #{ct}\r\n\r\n", method: method,
-          target: target, req_body: req_body, content_type: ct, body: body)
+          target: target, req_headers: req_headers, req_body: req_body, content_type: ct, body: body)
         probe_check(Src.new, detail).should be_empty
       end
     end
@@ -149,6 +164,10 @@ describe Src do
         "<p>" + "<!--" * (n // 4) + tail,
         "<p>" + "<![CDATA[" * (n // 9) + tail,
         "<p><script>" + "</scrip" * (n // 7) + tail,
+        "<p>" + "</a b=\"" * (n // 7) + tail,
+        "<p>" + "<!x" * (n // 3) + tail,
+        "<p><a b=" + "c=\"" * (n // 3) + tail,
+        "<p>" + "<script><!--</script>" * (n // 21) + tail,
         "<%@ page " + "a" * n,
         "<%--" * (n // 4),
         "<%-- --%>" * (n // 9) + "<%@ page %>",
