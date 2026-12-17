@@ -19,12 +19,15 @@ module Gori
       #   [0] the request as captured     — must reproduce the refusal (a 401 or 403 again, or a
       #                                     redirect to the same Location path), or nothing more
       #                                     is sent
-      #   [1] a control naming no middleware (a fresh token) — must be refused the same way,
+      #   [1] the probe, `VALUE` below    — must be a 2xx whose body is not the refusal: it
+      #                                     differs from [0]'s, and carries no password field (a
+      #                                     sign-in page served in place of a redirect)
+      #   [2] a control naming no middleware (a fresh token) — must still be refused as captured,
       #                                     which rules out a site any unknown header flips
-      #   [2] the probe, `VALUE` below
-      # Fires High when [2] is a 2xx whose body is not the refusal: it differs from [0]'s, and
-      # carries no password field (a sign-in page served in place of a redirect). Known miss:
-      # a protected page that itself holds a password field, such as a change-password form.
+      # Fires High on all three. The control goes AFTER the probe, as in `forbidden_bypass`: a
+      # refusal that cleared on its own by the time of the probe answers the control too, and
+      # the finding is suppressed. Known miss: a protected page that itself holds a password
+      # field, such as a change-password form.
       #
       # The value. In the 12.1.6 to 13.5.6 packages `sandbox.js` skips the middleware when the
       # colon-separated list INCLUDES its name; in 14.2.24 and 15.2.2 when the name occurs at least
@@ -39,7 +42,7 @@ module Gori
         HEADER = "x-middleware-subrequest"
         VALUE  = (["middleware"] * 5 + ["src/middleware"] * 5 + ["pages/_middleware"]).join(':')
 
-        # The captured copies of these would shape [2] differently from [0].
+        # The captured copies of these would shape the probe and the control differently from [0].
         DROP = Set{HEADER, "x-middleware-subrequest-id", "if-none-match", "if-modified-since"}
 
         REDIRECTS = {301, 302, 303, 307, 308}
@@ -70,26 +73,29 @@ module Gori
         end
 
         # The captured refusal rides in the one Param: its status as `location`, its Location
-        # path as `canary`, so `stop_after?` (which sees no detail) can judge [0] and [1].
+        # path as `canary`, so `stop_after?` (which sees no detail) can judge [0].
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           path, refusal = gate(detail) || return nil
           head, body = detail.request_head, detail.request_body
           token = "gori#{Random::Secure.hex(8)}"
           Plan.new(rebuild_with_headers(head, body, DROP, [] of String),
             [Param.new(refusal[0].to_s, HEADER, refusal[1] || "")], endpoint_key(detail, "GET", path),
-            [rebuild_with_headers(head, body, DROP, ["X-Middleware-Subrequest: #{token}"]),
-             rebuild_with_headers(head, body, DROP, ["X-Middleware-Subrequest: #{VALUE}"])])
+            [rebuild_with_headers(head, body, DROP, ["X-Middleware-Subrequest: #{VALUE}"]),
+             rebuild_with_headers(head, body, DROP, ["X-Middleware-Subrequest: #{token}"])])
         end
 
+        # After [0] when the refusal does not reproduce, after [1] when the probe is not served.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          !refused_as_captured?(plan, results.last)
+          base = results.first
+          return !refused_as_captured?(plan, base) if results.size == 1
+          !served?(results.last, base)
         end
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          base, control, probe = results[0]?, results[1]?, results[2]?
-          return [] of Detection unless base && control && probe
-          return [] of Detection unless refused_as_captured?(plan, base) && refused_as_captured?(plan, control)
-          return [] of Detection unless served?(probe, base)
+          base, probe, control = results[0]?, results[1]?, results[2]?
+          return [] of Detection unless base && probe && control
+          return [] of Detection unless refused_as_captured?(plan, base) && served?(probe, base)
+          return [] of Detection unless refused_as_captured?(plan, control)
           [Detection.new("nextjs_middleware_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Next.js middleware bypassed with x-middleware-subrequest", Store::Severity::High,
             "#{detail.row.status} → #{probe_status(probe)} with x-middleware-subrequest; a random value is still refused",

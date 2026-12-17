@@ -52,8 +52,8 @@ describe R do
       o.wire.size.should eq(3)
       o.wire.map(&.lines.first).uniq!.should eq(["GET /dashboard HTTP/1.1"])
       subrequest(o.wire[0]).should be_nil
-      subrequest(o.wire[1]).not_nil!.should match(/\Agori[0-9a-f]{16}\z/)
-      subrequest(o.wire[2]).should eq(R::VALUE)
+      subrequest(o.wire[1]).should eq(R::VALUE)
+      subrequest(o.wire[2]).not_nil!.should match(/\Agori[0-9a-f]{16}\z/)
       o.wire.each { |r| r.scan(/x-middleware-subrequest:/i).size.should be <= 1 }
       o.wire.each(&.should(contain("Cookie: theme=dark")))
     end
@@ -79,10 +79,22 @@ describe R do
   end
 
   describe "refuses" do
-    it "a site any unknown header flips, without sending the probe" do
+    it "a site any unknown header flips" do
       o = ProbeSimOrigin.new(->(req : String) { subrequest(req) ? {"200 OK", "", DASHBOARD} : {"307 X", TO_LOGIN, ""} })
       run(o).should be_empty
-      o.wire.size.should eq(2)
+      o.wire.size.should eq(3)
+    end
+
+    it "a refusal that clears on its own, before the probe or right after it" do
+      {1, 2}.each do |refused|
+        sent = 0
+        o = ProbeSimOrigin.new(->(_req : String) {
+          sent += 1
+          sent <= refused ? {"307 Temporary Redirect", TO_LOGIN, ""} : {"200 OK", "Content-Type: text/html\r\n", DASHBOARD}
+        })
+        run(o).should be_empty
+        o.wire.size.should eq(refused == 1 ? 3 : 2)
+      end
     end
 
     it "an endpoint whose live answer no longer reproduces the capture, sending nothing more" do
@@ -95,10 +107,10 @@ describe R do
       o.wire.size.should eq(1)
     end
 
-    it "a patched server that ignores the header" do
+    it "a patched server that ignores the header, without sending the control" do
       o = always("307 X", TO_LOGIN, "")
       run(o).should be_empty
-      o.wire.size.should eq(3)
+      o.wire.size.should eq(2)
     end
 
     it "a 2xx that is the refusal page again, or a sign-in page served in place" do
@@ -112,6 +124,7 @@ describe R do
       {"404 Not Found", "500 Internal Server Error", "502 Bad Gateway"}.each do |status|
         o = ProbeSimOrigin.new(->(req : String) { subrequest(req) == R::VALUE ? {status, "", "x"} : {"307 X", TO_LOGIN, ""} })
         run(o).should be_empty
+        o.wire.size.should eq(2)
       end
     end
   end
@@ -124,16 +137,16 @@ describe R do
     refused = res.call("307 X", TO_LOGIN, "", false)
     served = res.call("200 OK", "", DASHBOARD, false)
 
-    it "fires only when the baseline and the control were both refused and the probe is whole" do
+    it "fires only when the baseline and the later control were both refused and the probe is whole" do
       rule = R.new
       with_store do |store|
         detail = flow(store)
         plan = rule.plan(detail).not_nil!
-        rule.detections_all(plan, [refused, refused, served], detail).size.should eq(1)
+        rule.detections_all(plan, [refused, served, refused], detail).size.should eq(1)
         rule.detections_all(plan, [refused, served, served], detail).should be_empty
-        rule.detections_all(plan, [res.call("200 OK", "", "<p>home</p>", false), refused, served], detail).should be_empty
-        rule.detections_all(plan, [refused, refused, res.call("200 OK", "", DASHBOARD, true)], detail).should be_empty
-        rule.detections_all(plan, [refused, refused], detail).should be_empty
+        rule.detections_all(plan, [res.call("200 OK", "", "<p>home</p>", false), served, refused], detail).should be_empty
+        rule.detections_all(plan, [refused, res.call("200 OK", "", DASHBOARD, true), refused], detail).should be_empty
+        rule.detections_all(plan, [refused, served], detail).should be_empty
       end
     end
   end
@@ -186,7 +199,7 @@ describe R do
       seen = Set(String).new
       o = always("307 X", TO_LOGIN, "")
       [a, b].each { |f| probe_run_only(ID, f, o, seen: seen) }
-      o.wire.size.should eq(3)
+      o.wire.size.should eq(2)
     end
     rule.requests_per_flow.should eq(1..3)
   end
