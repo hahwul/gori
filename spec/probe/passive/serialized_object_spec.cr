@@ -1,0 +1,136 @@
+require "../../spec_helper"
+require "../../support/probe_harness"
+require "../../support/serialized_vectors"
+
+private HTML_HEAD = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+
+private def e7(n : Int32) : Bytes
+  SerializedVectors.e7(n)
+end
+
+private def str(s : String) : Bytes
+  Bytes[5] + e7(s.bytesize) + s.to_slice
+end
+
+private def b64(data : Bytes) : String
+  Base64.strict_encode(data)
+end
+
+private def page(value : String, name = "__VIEWSTATE", extra = "") : String
+  %(<form>#{extra}<input type="hidden" name="#{name}" id="#{name}" value="#{value}" /></form>)
+end
+
+private def mac_codes(body : String) : Array(String)
+  out = [] of String
+  with_store do |store|
+    detail = probe_capture_flow(store, HTML_HEAD, body: body)
+    out = probe_check(Gori::Probe::Passive::SerializedObject.new, detail).map(&.code).select(&.==("viewstate_mac_disabled"))
+  end
+  out
+end
+
+# A realistic page tree: Pair(Pair(hash, Pair(null, ArrayList[Pair(Triplet(…), Hashtable)])), null),
+# with indexed strings and a typed int, the shape a WebForms page with a few controls writes.
+private def nested_state : Bytes
+  control = Bytes[16] + Bytes[30] + e7(4) + "Text".to_slice + str("Order #4411") + Bytes[103]
+  table = Bytes[23] + e7(2) + str("Visible") + Bytes[104] + Bytes[31, 0] + Bytes[2] + e7(300)
+  list = Bytes[22] + e7(2) + Bytes[15] + control + table + Bytes[100]
+  Bytes[0xff, 0x01, 15, 15] + str("-1795125307") + Bytes[15, 100] + list + Bytes[100]
+end
+
+describe "Gori::Probe::Passive::SerializedObject (viewstate_mac_disabled)" do
+  it "fires High on a MAC-less ViewState the parser reads whole" do
+    with_store do |store|
+      detail = probe_capture_flow(store, HTML_HEAD, body: page(b64(SerializedVectors::VIEWSTATE_CLASSIC)))
+      dets = probe_check(Gori::Probe::Passive::SerializedObject.new, detail)
+      hit = dets.find(&.code.==("viewstate_mac_disabled")).not_nil!
+      hit.severity.should eq(Gori::Store::Severity::High)
+      hit.evidence.should eq("__VIEWSTATE field")
+      # The surface finding is still reported beside it, unchanged.
+      dets.map(&.code).should contain("serialized_object")
+    end
+  end
+
+  it "fires on realistic nested content" do
+    Gori::Decoder::Serialized::DotnetViewState.mac(nested_state).should eq(Gori::Decoder::Serialized::DotnetViewState::Mac::Absent)
+    mac_codes(page(b64(nested_state))).should eq(["viewstate_mac_disabled"])
+  end
+
+  it "reports once per page when the field repeats" do
+    v = b64(SerializedVectors::VIEWSTATE_CLASSIC)
+    mac_codes(page(v) + page(v) + page(v)).should eq(["viewstate_mac_disabled"])
+  end
+
+  it "fires through Passive.analyze too" do
+    with_store do |store|
+      probe_codes_of(probe_analyze(store, resp_head: HTML_HEAD, body: page(b64(SerializedVectors::VIEWSTATE_CLASSIC))))
+        .should contain("viewstate_mac_disabled")
+    end
+  end
+
+  it "refuses a signed ViewState (a trailing MAC of any machineKey length)" do
+    {16, 20, 32, 48, 64}.each do |n|
+      mac_codes(page(b64(SerializedVectors::VIEWSTATE_CLASSIC + Bytes.new(n, 0x5a_u8)))).should be_empty
+    end
+  end
+
+  it "refuses a trailing run of a length no MAC has" do
+    {3, 21, 40, 65, 300}.each do |n|
+      mac_codes(page(b64(SerializedVectors::VIEWSTATE_CLASSIC + Bytes.new(n, 0x5a_u8)))).should be_empty
+    end
+  end
+
+  it "refuses a stream that does not parse whole (cut by a cap)" do
+    doc = SerializedVectors::VIEWSTATE_CLASSIC
+    {10, doc.size // 2, doc.size - 1}.each do |cut|
+      mac_codes(page(b64(doc[0, cut]))).should be_empty
+    end
+    # The fixture every older spec uses: a pair whose second value never arrives.
+    mac_codes(page("/wEPDwUKLTEyMzQ1Njc4ZGQ=")).should be_empty
+  end
+
+  it "refuses a page that splits its state over __VIEWSTATEFIELDCOUNT" do
+    count = %(<input type="hidden" name="__VIEWSTATEFIELDCOUNT" value="2" />)
+    mac_codes(page(b64(SerializedVectors::VIEWSTATE_CLASSIC), extra: count)).should be_empty
+  end
+
+  it "refuses a JSF javax.faces.ViewState, a different format" do
+    mac_codes(page(b64(SerializedVectors::VIEWSTATE_CLASSIC), name: "javax.faces.ViewState")).should be_empty
+  end
+
+  it "refuses an encrypted ViewState and empty or trivial values" do
+    mac_codes(page("AbCdEf0123456789+/xyz=")).should be_empty
+    mac_codes(page("")).should be_empty
+    mac_codes(page("/wE=")).should be_empty
+    mac_codes(page("/wEPDwUK")).should be_empty
+    mac_codes(page("/wEPDw!!notbase64!!")).should be_empty
+  end
+
+  it "does not parse a state past MAX_VIEWSTATE_B64 (a known miss, bounded cost)" do
+    wide = Bytes[0xff, 0x01, 22] + e7(20_000) + Bytes.new(20_000, 100_u8)
+    Gori::Decoder::Serialized::DotnetViewState.mac(wide).should eq(Gori::Decoder::Serialized::DotnetViewState::Mac::Absent)
+    mac_codes(page(b64(wide))).should be_empty
+  end
+
+  it "reads a hostile ViewState at the size cap quickly" do
+    # Deep nesting stops at MAX_DEPTH; a long run of nulls in an ArrayList charges MAX_ITEMS. Each
+    # page fits the 64 KiB body prefix whole, so the value's closing quote is seen and it parses.
+    deep = Bytes[0xff, 0x01] + Bytes.new(16_000, 15_u8)
+    wide = Bytes[0xff, 0x01, 22] + e7(16_000) + Bytes.new(16_000, 100_u8)
+    io = IO::Memory.new
+    io.write(Bytes[0xff, 0x01, 22] + e7(1500))
+    1500.times { io.write(Bytes[30, 8] + "abcdefgh".to_slice) }
+    strings = io.to_slice
+    [deep, wide, strings].each do |state|
+      body = page(b64(state))
+      body.bytesize.should be < Gori::Probe::Passive::Context::BODY_CAP
+      with_store do |store|
+        detail = probe_capture_flow(store, HTML_HEAD, body: body)
+        rule = Gori::Probe::Passive::SerializedObject.new
+        probe_check(rule, detail)
+        elapsed = Time.measure { probe_check(rule, detail) }
+        elapsed.total_milliseconds.should be < 20.0
+      end
+    end
+  end
+end

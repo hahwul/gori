@@ -142,4 +142,29 @@ describe Gori::Decoder::Serialized::DotnetViewState do
     r.decoded.should be_false
     r.json.should eq(%({"$partial":"malformed"}))
   end
+
+  describe ".mac" do
+    it "answers Absent only for a whole tree with nothing after it" do
+      V.mac(SerializedVectors::VIEWSTATE_CLASSIC).should eq(V::Mac::Absent)
+      V.mac(vs(Bytes[15] + str("x") + Bytes[100])).should eq(V::Mac::Absent)
+    end
+
+    it "answers Present for a trailing run of every length machineKey produces" do
+      doc = SerializedVectors::VIEWSTATE_CLASSIC
+      {16, 20, 32, 48, 64}.each do |n|
+        V.mac(doc + Bytes.new(n, 0xab_u8)).should eq(V::Mac::Present)
+      end
+    end
+
+    it "is Undecidable for any other trailing run, a cut stream, garbage or no value" do
+      doc = SerializedVectors::VIEWSTATE_CLASSIC
+      {1, 7, 21, 33, 65, 300}.each do |n|
+        V.mac(doc + Bytes.new(n, 0xab_u8)).should eq(V::Mac::Undecidable)
+      end
+      (1...doc.size).each { |cut| V.mac(doc[0, cut]).should eq(V::Mac::Undecidable) }
+      V.mac("hello, an ordinary page".to_slice).should eq(V::Mac::Undecidable)
+      V.mac(Bytes.empty).should eq(V::Mac::Undecidable)
+      V.mac(Bytes[0xff, 0x01]).should eq(V::Mac::Undecidable)
+    end
+  end
 end

@@ -47,7 +47,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `sri` | Missing Subresource Integrity | `headers` | 지원되는 integrity 메타데이터 없이 불러오는 크로스 오리진 스크립트와 스타일시트를 표시합니다(공급망 노출). Google Fonts 스타일시트는 브라우저마다 CSS가 달라 하나의 해시로 고정할 수 없으므로 표시하지 않습니다. |
 | `directory_listing` | Directory listing | `infoleak` | Apache/nginx가 자동 생성한 디렉터리 인덱스를 탐지합니다. 누구에게나 파일 목록을 보여 줍니다. |
 | `exposed_config` | Exposed configuration files | `infoleak` | 클라이언트에 제공되는 서버 설정·진단 파일을 탐지합니다(.env, .git/config, phpinfo(), .htpasswd, wp-config 자격 증명, Spring actuator env). |
-| `serialized_object` | Serialized object exposure | `infoleak` | 쿠키, 파라미터, hidden 필드에 실린 네이티브 직렬화 블롭(Java, .NET BinaryFormatter/ViewState, PHP)을 탐지합니다. 안전하지 않은 역직렬화의 공격 표면입니다. |
+| `serialized_object` | Serialized object exposure | `infoleak` | 쿠키, 파라미터, hidden 필드에 실린 네이티브 직렬화 블롭(Java, .NET BinaryFormatter/ViewState, PHP)을 탐지합니다. 안전하지 않은 역직렬화의 공격 표면입니다. 끝까지 파싱되는데 뒤에 MAC이 없는 ASP.NET ViewState도 표시합니다(`viewstate_mac_disabled`, High). |
 | `debug_mode_exposed` | Debug mode exposed | `infoleak` | 프로덕션에서 접근할 수 있는 프레임워크 디버그 모드, 대화형 디버거, 프로파일러를 탐지합니다(Symfony, Werkzeug/Flask, Django, Laravel, Rails, ASP.NET). |
 | `subdomain_takeover` | Subdomain takeover (suspected) | `infoleak` | 호스팅 제공자가 백엔드 리소스의 주인이 없다고 알리는 오류 페이지를 표시합니다(S3/GCS 버킷, GitHub Pages, Heroku, Pantheon, Shopify, Fastly, Azure, Zendesk, Vercel, Tumblr). 공격자가 가져갈 수 있는 dangling DNS 형태입니다. |
 | `cleartext_credentials` | Cleartext credential submission | `headers` | http://로 요청 본문에 실려 제출된 비밀번호와, http://로 제공된 비밀번호 입력 필드를 표시합니다. |

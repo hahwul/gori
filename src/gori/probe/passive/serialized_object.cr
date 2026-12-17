@@ -1,5 +1,7 @@
 require "uri"
+require "base64"
 require "./rule"
+require "../../decoder/serialized"
 
 module Gori
   module Probe
@@ -25,7 +27,8 @@ module Gori
         def info : RuleInfo
           RuleInfo.new("serialized_object", "Serialized object exposure",
             "Detects native-serialization blobs (Java, .NET BinaryFormatter/ViewState, PHP) in " \
-            "cookies, parameters, and hidden fields — the insecure-deserialization attack surface.",
+            "cookies, parameters, and hidden fields — the insecure-deserialization attack surface — " \
+            "and an ASP.NET ViewState that parses whole with no MAC after it.",
             Category::INFOLEAK)
         end
 
@@ -77,13 +80,15 @@ module Gori
         # field is still caught) without opening the gate onto ordinary SPA bundles.
         class_getter viewstate_marker : Regex { Utf8.tolerant(/__VIEWSTATE|javax\.faces\.ViewState/i) }
 
+        MAX_VIEWSTATE_B64 = 21_848 # 16 KiB decoded, in base64 characters
+
         def check(ctx : Context, acc : Array(Detection)) : Nil
           # evidence => severity, deduped within the flow (a cookie echoed in both the request
           # and the response would otherwise report twice); keep the higher severity per label.
           hits = {} of String => Store::Severity
 
           scan_request(ctx, hits)
-          scan_response(ctx, hits)
+          scan_response(ctx, hits, acc)
 
           hits.each do |evidence, sev|
             acc << Detection.new("serialized_object", Category::INFOLEAK, ctx.host, ctx.url,
@@ -123,8 +128,9 @@ module Gori
         # Response side is a SURFACE INDICATOR: the server emits the blob (a Set-Cookie, an
         # unencrypted ViewState hidden field) and the client posts it back, so it points at a
         # deserializer without proving the operator can drive it yet. Scored Low.
-        private def scan_response(ctx : Context, hits : Hash(String, Store::Severity)) : Nil
+        private def scan_response(ctx : Context, hits : Hash(String, Store::Severity), acc : Array(Detection)) : Nil
           return unless resp = ctx.response
+          mac_less = false
 
           resp.headers.get_all("Set-Cookie").each do |raw|
             nv = raw.split(';', 2)[0]
@@ -138,10 +144,38 @@ module Gori
           if (body = ctx.body_text) && SerializedObject.viewstate_marker.matches?(body)
             body.scan(SerializedObject.viewstate_input) do |m|
               if fmt = classify(m[2])
-                mark(hits, fmt, "#{field_label(m[1])} field", Store::Severity::Low)
+                label = field_label(m[1])
+                mark(hits, fmt, "#{label} field", Store::Severity::Low)
+                if label == "__VIEWSTATE" && !mac_less && mac_absent?(body, m[2])
+                  mac_less = true
+                  acc << Detection.new("viewstate_mac_disabled", Category::INFOLEAK, ctx.host, ctx.url,
+                    "ASP.NET ViewState without a MAC", Store::Severity::High, "__VIEWSTATE field", ctx.fid)
+                end
               end
             end
           end
+        end
+
+        # `EnableViewStateMac` off, proved by the LosFormatter parser: the value decodes, parses
+        # to its last byte, and nothing trails it (`DotnetViewState.mac`). Undecidable refuses.
+        #
+        # A page that splits its state over `__VIEWSTATEFIELDCOUNT` inputs is refused outright: a
+        # chunk boundary can fall right after the value tree, leaving the MAC in the next field,
+        # and the first chunk then reads as MAC-less.
+        #
+        # The parser renders JSON as it walks, about 9 µs per decoded KiB on a real page and 23 µs
+        # on a hostile run of one-byte nulls, so a value over MAX_VIEWSTATE_B64 characters (about
+        # 16 KiB decoded) is not read. Known miss: a larger MAC-less state, and one cut by the
+        # capture's own body limit.
+        private def mac_absent?(body : String, value : String) : Bool
+          value = value.strip
+          return false if value.bytesize > MAX_VIEWSTATE_B64
+          data = Base64.decode(value)
+          # After the parse, not before it: a naive byte search over the body is the cost the
+          # marker regex above exists to avoid, so only the rare MAC-less hit pays it.
+          Decoder::Serialized::DotnetViewState.mac(data).absent? && !body.includes?("__VIEWSTATEFIELDCOUNT")
+        rescue Base64::Error
+          false
         end
 
         # Normalise the captured field name to its canonical spelling, so a lowercase

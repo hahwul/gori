@@ -106,7 +106,33 @@ module Gori::Decoder::Serialized
       end
     end
 
+    # What the bytes after the value tree say about the MAC. `Undecidable` covers every stream
+    # that does not parse whole (a value cut by a capture cap, a `__VIEWSTATEFIELDCOUNT` chunk,
+    # an encrypted state, garbage) and a trailing run of a length no `machineKey` produces.
+    enum Mac
+      Absent
+      Present
+      Undecidable
+    end
+
+    # The typed answer `Probe::Passive::SerializedObject` reports `viewstate_mac_disabled` on,
+    # read off the reader's own state rather than its JSON. `trailer` records a run only after
+    # a value tree that opened `FF 01` parsed without a stop, so `Absent` means the stream
+    # parsed to its last byte with nothing after it.
+    def mac(data : Bytes) : Mac
+      reader = nil
+      Serialized.build(data) { |sink| reader = Reader.new(data, sink) }
+      case n = reader.try(&.mac_bytes)
+      when 0   then Mac::Absent
+      when nil then Mac::Undecidable
+      else          mac_algorithm(n) ? Mac::Present : Mac::Undecidable
+      end
+    end
+
     class Reader < Serialized::Reader
+      # The length of the trailing run `trailer` consumed: 0 for none, nil when it never ran.
+      getter mac_bytes : Int32? = nil
+
       def initialize(data : Bytes, sink : IO::Memory)
         super
         # `Token_IndexedString` and `Token_TypeRef` are indexes into tables the stream builds
@@ -137,10 +163,12 @@ module Gori::Decoder::Serialized
         return unless @ok
         n = remaining
         if n == 0
+          @mac_bytes = 0
           j.field "mac", false
           return
         end
         return if n > MAX_MAC
+        @mac_bytes = n
         raw = rest
         j.field("mac") do
           j.object do

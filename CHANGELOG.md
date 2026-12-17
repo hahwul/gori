@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Probe flags an ASP.NET ViewState sent without a MAC, proved by parsing the whole state
+
 ## v0.11.0
 
 ### New features
