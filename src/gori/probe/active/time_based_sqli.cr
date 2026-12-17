@@ -1,5 +1,6 @@
 require "./types"
 require "./insertion_points"
+require "./timing_oracle"
 
 module Gori
   module Probe
@@ -10,20 +11,9 @@ module Gori
       # response takes. The rule injects a server-side delay (`SLEEP(n)`, `pg_sleep(n)`,
       # `WAITFOR DELAY`) and confirms it in the measured latency.
       #
-      # Confirmation is deliberately NOT "one probe was slow" — a slow endpoint would false-fire on
-      # that. For each param it sends TWO baselines (no delay) plus TWO increasing delays and requires
-      # the latency to SCALE with the injected delay: the short leg must clear the baseline, the long
-      # leg must clear it by more, and the long-minus-short increment must track the requested
-      # increment (P6-respecting confirmation, per the issue). A uniformly slow endpoint answers all
-      # three in roughly the same time, so the increment is ~0 and nothing fires; only a delay the
-      # injection actually controls makes the two legs pull apart.
-      #
-      # The second baseline is the same stability guard `boolean_sqli` uses: an endpoint whose own
-      # nominal latency swings by as much as the signal we look for (the two baselines disagree by
-      # ≥ MIN_SHORT_DELTA) cannot support a timing oracle — its jitter alone could satisfy the three
-      # thresholds by chance and raise a false Critical — so the flow DECLINES rather than measures
-      # noise. The remaining reference is the SLOWER of the two baselines, so a transiently-fast
-      # baseline sample cannot inflate the deltas either.
+      # Confirmation is `TimingOracle`'s: two baselines, then per param and family a long and a
+      # short delay leg whose latency must SCALE with the requested delay, declining a flow whose
+      # two baselines disagree. Its comment carries the delays, the thresholds and why.
       #
       # P6: this rule DELIBERATELY waits. It never runs on the proxy data path — it rides the active
       # probe worker like every other active rule — but because each confirming leg costs real
@@ -52,27 +42,8 @@ module Gori
         MAX_PROBE_PARAMS            = 2
         MAX_PROBE_PARAMS_AGGRESSIVE = 5
 
-        # The two injected delays, in seconds. Increasing, with the 2 s gap between them the signal
-        # the scaling check measures. On a typical origin (sub-second baseline) the long leg lands
-        # near 4 s, well inside the analyzer's per-operation socket timeout (ACTIVE_TIMEOUT, 10 s).
-        # On a genuinely slow origin (baseline > ~6 s) the long leg can exceed that timeout and come
-        # back errored; the leg is then skipped, so a real injection there is MISSED, not misreported
-        # — the safe direction for a Critical finding.
-        DELAY_SHORT = 2
-        DELAY_LONG  = 4
-
-        MICROS_PER_SEC = 1_000_000_i64
-
-        # Confirmation thresholds (microseconds), at half the requested delay — a real server sleep
-        # overshoots (network + parse add to it, never subtract), so 50 % is a safe floor while
-        # still rejecting jitter. All three must hold:
-        #   * the SHORT leg clears the baseline by ≥ half DELAY_SHORT,
-        #   * the LONG leg clears the baseline by ≥ half DELAY_LONG,
-        #   * the LONG−SHORT increment is ≥ half the requested increment — the guard a merely-slow
-        #     endpoint fails, because its legs do not pull apart as the delay grows.
-        MIN_SHORT_DELTA_US = DELAY_SHORT * MICROS_PER_SEC // 2
-        MIN_LONG_DELTA_US  = DELAY_LONG * MICROS_PER_SEC // 2
-        MIN_INCREMENT_US   = (DELAY_LONG - DELAY_SHORT) * MICROS_PER_SEC // 2
+        DELAY_SHORT = TimingOracle::DELAY_SHORT
+        DELAY_LONG  = TimingOracle::DELAY_LONG
 
         # A delay family, its `template` an URL-encoded (wire-ready) suffix with a `{d}` placeholder
         # for the delay in seconds. `InsertionPoints::Change#suffix` splices it onto the param's raw
@@ -145,7 +116,7 @@ module Gori
         # (long, short) pairs, one pair per family. Fire a param when ANY family's two delays scale
         # with the injection. One grouped Critical Detection per host, naming the confirming DB family.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          t0 = stable_baseline(results) || return [] of Detection
+          t0 = TimingOracle.stable_baseline(results) || return [] of Detection
           per = legs_per_param(plan) || return [] of Detection
           hits = [] of String
           plan.params.each_with_index do |param, i|
@@ -161,21 +132,6 @@ module Gori
           [] of Detection
         end
 
-        # The reference baseline latency (µs), or nil to DECLINE the whole flow. Both baselines
-        # (results[0], results[1]) must have come back ok, and their latencies must agree within
-        # MIN_SHORT_DELTA — an endpoint whose nominal latency already swings by as much as the
-        # smallest delay we inject cannot support a timing oracle. The reference is the SLOWER of the
-        # two, so a transiently-fast sample can't inflate the deltas the delay legs are measured by.
-        private def stable_baseline(results : Array(Repeater::Result)) : Int64?
-          base1 = results[0]?
-          base2 = results[1]?
-          return nil unless base1 && base2 && Evidence.complete?(base1) && Evidence.complete?(base2)
-          d1 = base1.duration_us
-          d2 = base2.duration_us
-          return nil if (d1 - d2).abs >= MIN_SHORT_DELTA_US
-          {d1, d2}.max
-        end
-
         # The label of the first DB family whose (long, short) delay legs — occupying
         # `results[start, per]` as consecutive pairs — scale with the injection relative to the
         # baseline latency `t0`, or nil if none does. An errored/timed-out leg skips its family.
@@ -183,12 +139,9 @@ module Gori
                                       t0 : Int64) : String?
           fam = 0
           while fam * 2 < per
-            long = results[start + fam * 2]?
-            short = results[start + fam * 2 + 1]?
             j = fam
             fam += 1
-            next unless short && long && Evidence.complete?(short) && Evidence.complete?(long)
-            next unless scales?(t0, short.duration_us, long.duration_us)
+            next unless TimingOracle.confirms?(t0, results[start + j * 2]?, results[start + j * 2 + 1]?)
             return FAMILIES[j]?.try(&.label) || "sqli"
           end
           nil
@@ -199,15 +152,6 @@ module Gori
         # detections_all with the full set.
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           detections_all(plan, [result], detail)
-        end
-
-        # Whether the two delayed legs scale with the injected delay relative to the baseline `t0`
-        # (all durations in microseconds). The increment check is what a merely-slow endpoint fails:
-        # its legs answer in the same time, so `long - short` is ~0.
-        private def scales?(t0 : Int64, short : Int64, long : Int64) : Bool
-          short - t0 >= MIN_SHORT_DELTA_US &&
-            long - t0 >= MIN_LONG_DELTA_US &&
-            long - short >= MIN_INCREMENT_US
         end
 
         # The wire-ready suffix for one family at `seconds` delay.
