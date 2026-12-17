@@ -35,6 +35,7 @@ require "./active/websocket_origin_active"
 require "./active/verbose_error"
 require "./active/oauth_redirect_uri"
 require "./active/log4shell_oast"
+require "./active/sourcemap_active"
 require "../outbound"
 require "../scope"
 require "../fuzz/engine"
@@ -68,7 +69,7 @@ module Gori
                NosqlOperatorInjection.new, ExposedFiles.new, OpsEndpoints.new,
                Log4ShellOast.new, ApiDocsActive.new,
                WebSocketOriginActive.new, VerboseError.new,
-               OAuthRedirectUri.new] of Rule
+               OAuthRedirectUri.new, SourcemapActive.new] of Rule
 
       # The WHOLE probe request, marked as bytes the session-binding pass must copy through
       # untouched (`Fuzz::Backend#send`'s `verbatim`). Not a convenience — the provenance of

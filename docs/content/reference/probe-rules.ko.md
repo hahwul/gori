@@ -124,6 +124,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `websocket_origin_active` | Cross-site WebSocket hijacking (active) | `headers` | 2 |  | 서버가 수락했고 쿠키가 실린 HTTP/1.1 WebSocket 핸드셰이크를 접두사·부분 문자열·점 없는 접미사 허용 목록을 통과하도록 만든 외부 Origin(`https://<host>.gori-ws-<기본 도메인>`)으로 쿠키와 함께 한 번, 쿠키 없이 한 번 다시 보냅니다. 비밀 이름의 URL 값이나 자격 증명 모양의 서브프로토콜이 실린 핸드셰이크는 건너뜁니다. 쿠키가 있는 쪽은 업그레이드되고 쿠키 없는 쪽은 분명히 거절(3xx, 또는 408/429를 뺀 4xx)되면 표시합니다. 프레임은 보내지 않습니다. `ws_cross_site_cookie`로 기록됩니다. |
 | `oauth_redirect_uri` | OAuth redirect_uri not validated | `active` | 1-2 |  | 등록된 `redirect_uri`의 호스트로 리다이렉트된 인가 요청을 `redirect_uri`만 바꿔 다시 보냅니다. 호스트를 외부 호스트로, 거절되었을 때만 등록된 호스트를 품은 유사 호스트로 바꿉니다. 브라우저가 읽는 방식으로 읽은 `Location`이 그 호스트로 가면 `open_redirect`와 같은 High로 표시하고, 코드나 토큰이 함께 갔는지는 제목이 알려 줍니다. 엔드포인트와 `client_id`마다 한 번 보내며 PAR, JAR, `form_post`, unsafe 메서드를 허용하지 않은 POST는 건너뜁니다. `oauth_redirect_unchecked`로 기록됩니다. |
 | `verbose_error` | Verbose error on malformed input | `infoleak` | 1 |  | 요청 하나에서 모든 쿼리, 폼, JSON 파라미터를 스칼라 대신 배열(`name[]=value`, `["value"]`)로 보냅니다. anti-CSRF 토큰은 그대로 둡니다. 캡처된 응답에 없던 서버 스택 트레이스나 프레임워크 디버그 페이지가 나오면 표시합니다. 트레이스는 4xx/5xx 응답일 때만 셉니다. 페이로드는 보내지 않습니다. |
+| `sourcemap_active` | Source map served (active) | `infoleak` | 1 |  | GET에 대한 2xx JavaScript 응답에서, 스크립트가 가리키는 같은 오리진의 소스맵(가리키는 것이 없으면 `<script>.map`)을 캡처된 세션으로 요청하고 `version`, `sources` / `mappings` / `sections` 키로 버전 3 소스맵인지 확인합니다. 추측 요청은 디렉터리마다 한 번, 각 소스맵 요청은 한 번만 보냅니다. |
 
 ## 커스텀 룰 {#custom}
 
