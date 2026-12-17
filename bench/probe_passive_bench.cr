@@ -339,27 +339,6 @@ SIGNED_VIEWSTATE_FLOW = flow("GET", "/Default.aspx", "text/html; charset=utf-8",
   ("GET /Default.aspx HTTP/1.1\r\nHost: app.example.com\r\n\r\n").to_slice, nil,
   HTML_RESP_HEAD, SIGNED_VIEWSTATE_BODY)
 
-# A 50 KiB JSON list RESPONSE with millisecond timestamps (13-digit integers): the no-match path
-# `CardNumberExposed` takes on an ordinary API answer, every 13-digit value read and refused.
-RECORDS_RESP_BODY = begin
-  io = IO::Memory.new
-  io << %({"items":[)
-  400.times do |i|
-    io << "," if i > 0
-    io << %({"id":) << i << %(,"name":"item) << i << %(","created_ms":) << (1_765_000_000_000_i64 + i) <<
-      %(,"company":"acme","span":3,"note":"ordinary text value ) << i << "\"}"
-  end
-  io << "]}"
-  io.to_slice.dup
-end
-RECORDS_RESP_FLOW = flow("GET", "/api/v1/items", "application/json; charset=utf-8",
-  browser_get("/api/v1/items"), nil, JSON_RESP_HEAD, RECORDS_RESP_BODY)
-
-# The same list with one stored card serialized whole: the `card_number_exposed` hit.
-CARD_RESP_FLOW = flow("GET", "/api/v1/orders", "application/json; charset=utf-8",
-  browser_get("/api/v1/orders"), nil, JSON_RESP_HEAD,
-  (String.new(RECORDS_RESP_BODY).rchop("]}") + %(,{"id":401,"card":{"brand":"visa","number":"4539526018159083"}}]})).to_slice)
-
 SHAPES = {
   "JSON API POST flow"   => JSON_FLOW,
   "JSON records POST"    => JSON_RECORD_FLOW,
@@ -382,8 +361,6 @@ SHAPES = {
   "weak JWT session"       => WEAK_JWT_FLOW,
   "ViewState page"         => VIEWSTATE_FLOW,
   "signed ViewState 15KiB" => SIGNED_VIEWSTATE_FLOW,
-  "JSON list response"     => RECORDS_RESP_FLOW,
-  "JSON card in response"  => CARD_RESP_FLOW,
 }
 
 # `--rules`: where one flow's cost goes, rule by rule, in the order `Passive.analyze` runs them

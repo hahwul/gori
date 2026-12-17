@@ -49,7 +49,6 @@ require "./passive/sql_in_param"
 require "./passive/ops_endpoint"
 require "./passive/source_code_disclosed"
 require "./passive/weak_signing_secret"
-require "./passive/card_number_exposed"
 require "./custom_rule"
 
 module Gori
@@ -109,7 +108,6 @@ module Gori
         OpsEndpoint.new,
         SourceCodeDisclosed.new,
         WeakSigningSecret.new,
-        CardNumberExposed.new,
       ] of Rule
 
       # WS-only subset used when a flow was already fully analyzed and new WebSocket frames arrive.
