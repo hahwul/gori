@@ -76,6 +76,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `ops_endpoint_exposed` | Operations endpoint exposed | `infoleak` | 클라이언트에 제공되는 운영·진단 출력을 그 기계 형식으로 탐지합니다(Prometheus 메트릭, Go pprof와 expvar, nginx stub_status, PHP-FPM 상태, Apache server-status, Spring Boot Actuator 인덱스, JVM 힙 덤프). |
 | `source_code_disclosed` | Server-side source code disclosed | `infoleak` | 실행되지 않고 그대로 제공된 PHP, JSP, ASP.NET 소스를 탐지합니다. 본문이 해당 언어의 여는 태그나 페이지 지시문으로 시작하거나, HTML 페이지에 PHP 태그가 그대로 남은 경우입니다. |
 | `weak_signing_secret` | Weak token signing secret | `headers` | HMAC으로 서명된 JWT와 Flask·Django·Rack 세션 쿠키를 잘 알려진 기본 시크릿 목록으로 검증합니다. |
+| `card_number_exposed` | Payment card number in response | `infoleak` | 카드 번호 키(`card_number`, `pan`, `cc_number`, `card.number` 등) 아래 JSON 값으로 반환된 전체 결제 카드 번호를 표시합니다. Luhn 검사를 통과하고, 실제 브랜드의 길이와 맞고, 마스킹되지 않았으며, 공개된 테스트 번호가 아닌 경우만입니다. 증거에는 브랜드와 끝 네 자리만 남깁니다. |
 
 ## 액티브 룰 {#active}
 
