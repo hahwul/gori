@@ -229,6 +229,38 @@ describe Gori::Probe::Passive::WeakSigningSecret do
         restamp: stamped(Gori::FlowSource::Kind::Repeater)).map(&.evidence).should eq(["Set-Cookie session: Flask"])
     end
 
+    it "a request cookie the response expires, by an empty value, Max-Age=0 or a past Expires" do
+      tok = flask("dev")
+      {"session=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/", "session=deleted; Max-Age=0",
+       "session=x; Max-Age=-1", "session=\"\"; Path=/", "session=; Path=/",
+       "session=x; Expires=Wed, 01 Jan 2020 00:00:00 GMT"}.each do |clear|
+        run(req_headers: "Cookie: session=#{tok}\r\n", status: 302,
+          resp_head: "HTTP/1.1 302 Found\r\nLocation: /login\r\nDate: Thu, 01 Jan 2026 00:00:00 GMT\r\nSet-Cookie: #{clear}\r\n\r\n")
+          .should be_empty, clear
+      end
+      # Expiring another cookie, or re-setting this one for an hour, is no rejection.
+      run(req_headers: "Cookie: session=#{tok}\r\n", status: 302,
+        resp_head: "HTTP/1.1 302 Found\r\nLocation: /\r\nSet-Cookie: flash=; Max-Age=0\r\n\r\n").map(&.evidence)
+        .should eq(["Cookie session: Flask"])
+      run(req_headers: "Cookie: session=#{tok}\r\n",
+        resp_head: "HTTP/1.1 200 OK\r\nDate: Thu, 01 Jan 2026 00:00:00 GMT\r\nSet-Cookie: session=#{tok}; Max-Age=3600; Expires=Thu, 01 Jan 2026 01:00:00 GMT\r\n\r\n")
+        .map(&.evidence).should eq(["Cookie session: Flask", "Set-Cookie session: Flask"])
+    end
+
+    it "a Set-Cookie copying a token an unproven request carried in its target, a header or its body" do
+      tok = jwt("secret", payload: %({"sub":"alice","role":"admin"}))
+      set = "HTTP/1.1 302 Found\r\nLocation: /\r\nSet-Cookie: token=#{tok}; Path=/; HttpOnly\r\n\r\n"
+      repeater = stamped(Gori::FlowSource::Kind::Repeater)
+      with_store do |store|
+        {probe_capture_flow(store, set, status: 302, target: "/sso/callback?token=#{tok}"),
+         probe_capture_flow(store, set, status: 302, req_headers: "X-Auth-Token: #{tok}\r\n"),
+         probe_capture_flow(store, set, status: 302, method: "POST", req_body: "token=#{tok}")}.each do |detail|
+          probe_check(Rule.new, repeater.call(detail)).should be_empty
+          probe_check(Rule.new, detail).map(&.evidence).should eq(["Set-Cookie token: HS256"])
+        end
+      end
+    end
+
     it "the edit and rewrite flags exactly as the store loads them" do
       weak = jwt("secret")
       set = "HTTP/1.1 200 OK\r\nSet-Cookie: session=#{flask("dev")}\r\n\r\n"
@@ -272,6 +304,46 @@ describe Gori::Probe::Passive::WeakSigningSecret do
     it "verifies at most MAX_NEW_TOKENS unseen tokens per flow" do
       jar = (1..6).map { |i| "t#{i}=#{jwt("secret", payload: %({"n":#{i}}))}" }.join("; ")
       run(req_headers: "Cookie: #{jar}\r\n").size.should eq(Rule::MAX_NEW_TOKENS)
+    end
+
+    # The memo is observable through the budget: on the second sight of a flow the first two
+    # verdicts are remembered, so the third token is verified too.
+    it "remembers verdicts, so a token left over by the budget is verified on the next flow" do
+      rule = Rule.new
+      jar = (1..3).map { |i| "t#{i}=#{jwt("secret", payload: %({"n":#{i}}))}" }.join("; ")
+      run(req_headers: "Cookie: #{jar}\r\n", rule: rule).size.should eq(2)
+      run(req_headers: "Cookie: #{jar}\r\n", rule: rule).size.should eq(3)
+    end
+
+    it "reads at most MAX_CANDIDATES distinct values a flow" do
+      rule = Rule.new
+      toks = (1..Rule::MAX_CANDIDATES + 1).map { |i| jwt("secret", payload: %({"n":#{i}})) }
+      toks.each { |t| run(req_headers: bearer(t), rule: rule).size.should eq(1) }
+      jar = toks.map_with_index { |t, i| "t#{i}=#{t}" }.join("; ")
+      run(req_headers: "Cookie: #{jar}\r\n", rule: rule).size.should eq(Rule::MAX_CANDIDATES)
+      run(req_headers: "Cookie: a=#{toks[0]}; a=#{toks[0]}\r\n", rule: rule).size.should eq(1)
+    end
+
+    # A 60 KiB jar on the request and a response head full of candidate Set-Cookies: no request
+    # scan may run per candidate on a flow with no hit.
+    it "judges a full jar against a full Set-Cookie head quickly" do
+      jar = (0...1500).map { |i| "k#{i}=#{"v" * 36}" }.join("; ")
+      head = String.build do |io|
+        io << "HTTP/1.1 401 Unauthorized\r\n"
+        i = 0
+        while io.bytesize < Gori::Proxy::Codec::Http1::MAX_HEAD_BYTES - 64
+          io << "Set-Cookie: c" << i << "=eyJ" << i << "\r\n"
+          i += 1
+        end
+        io << "\r\n"
+      end
+      with_store do |store|
+        detail = probe_capture_flow(store, head, status: 401, req_headers: "Cookie: #{jar}\r\n")
+        rule = Rule.new
+        probe_check(rule, detail)
+        elapsed = Time.measure { probe_check(rule, detail).should be_empty }
+        elapsed.total_milliseconds.should be < 20.0
+      end
     end
 
     it "verifies a hostile jar of unseen tokens at the size cap quickly" do

@@ -19,10 +19,13 @@ module Gori
       # back through the proxy. So a `Cookie` or `Authorization` token counts only on a flow
       # the proxy captured (`FlowSource::Kind::Proxy`, which a Repeater-sourced detail and a
       # row that predates the source column are not), that nobody edited at Intercept or
-      # rewrote with Match&Replace, and that the server answered below 400. A `Set-Cookie`
-      # token was minted by the server, so it needs only the edit gates, unless it repeats a
-      # token the same request carried (a sliding session echoing the client's cookie): that
-      # one is judged under the request gates.
+      # rewrote with Match&Replace, and that the server answered below 400 without expiring
+      # that cookie (an empty value, `Max-Age=0` or a past `Expires` is a rejection). A
+      # `Set-Cookie` token was minted by the server, so it needs only the edit gates, unless it
+      # repeats a token the same request carried anywhere (a sliding session echoing the
+      # client's cookie, an SSO callback copying a query token): that one is judged under the
+      # request gates. That containment test runs only after a hit, so the common flow never
+      # scans the request for it.
       #
       # Engines, not re-derived crypto: `Jwt.crack` (HS256/384/512, gated first on the token's
       # own shape so it never raises) and `Cookie` (Flask, Django under both of its salts and the
@@ -77,6 +80,9 @@ module Gori
         # entries is about 2^-48.
         @memo = {} of UInt64 => Verdict?
 
+        # A token to verify: where it was read, the value, and whether the request carried it.
+        alias Candidate = {String, String, Bool}
+
         def check(ctx : Context, acc : Array(Detection)) : Nil
           row = ctx.row
           return if row.rewritten?
@@ -84,42 +90,79 @@ module Gori
           found = request_tokens(ctx) if proven
           if !row.intercept_edited_response? && (resp = ctx.response)
             resp.headers.each do |h|
+              break if found && found.size >= MAX_CANDIDATES
               next unless h.name.compare("Set-Cookie", case_insensitive: true) == 0 && candidate?(h.value)
               each_pair(h.value.split(';', 2)[0]) do |name, val|
-                next unless proven || !echoed?(ctx, val)
-                (found ||= [] of {String, String}) << {"Set-Cookie #{evidence_text(name, 40)}", val}
+                found = add(found, {"Set-Cookie #{evidence_text(name, 40)}", val, false})
               end
             end
           end
-          report(ctx, acc, found) if found
+          report(ctx, acc, found, proven) if found
         end
 
-        # A sliding session re-sets the cookie the client sent. Such a `Set-Cookie` proves only what
-        # the request proves, so it is judged under the request gates, not as a minted token.
-        private def echoed?(ctx : Context, token : String) : Bool
-          ctx.req.headers.any? do |h|
-            (h.name.compare("Cookie", case_insensitive: true) == 0 ||
-              h.name.compare("Authorization", case_insensitive: true) == 0) && h.value.includes?(token)
-          end
+        # `found` with `c` appended, unless it repeats one or MAX_CANDIDATES are already held.
+        private def add(found : Array(Candidate)?, c : Candidate) : Array(Candidate)
+          list = found || [] of Candidate
+          list << c unless list.size >= MAX_CANDIDATES || list.includes?(c)
+          list
         end
 
-        # {location, token} for every Bearer JWT and candidate Cookie value, or nil when none.
-        private def request_tokens(ctx : Context) : Array({String, String})?
+        # {location, token, true} for every Bearer JWT and candidate Cookie value, or nil when
+        # none. A crumb whose name the response expires is left out: the server rejected it.
+        private def request_tokens(ctx : Context) : Array(Candidate)?
           found = nil
+          expired = nil
           ctx.req.headers.each do |h|
             if h.name.compare("Authorization", case_insensitive: true) == 0
               tok = h.value.strip.lchop?("Bearer ").try(&.strip)
-              (found ||= [] of {String, String}) << {"Authorization", tok} if tok && jwt_shaped?(tok)
+              found = add(found, {"Authorization", tok, true}) if tok && jwt_shaped?(tok)
             elsif h.name.compare("Cookie", case_insensitive: true) == 0 && candidate?(h.value)
-              each_pair(h.value) { |name, val| (found ||= [] of {String, String}) << {"Cookie #{evidence_text(name, 40)}", val} }
+              expired ||= expired_names(ctx)
+              each_pair(h.value) do |name, val|
+                found = add(found, {"Cookie #{evidence_text(name, 40)}", val, true}) unless expired.includes?(name)
+              end
             end
           end
           found
         end
 
-        private def report(ctx : Context, acc : Array(Detection), found : Array({String, String})) : Nil
+        # The cookie names the response clears: an empty value, `Max-Age` of zero or less, or an
+        # `Expires` before the response's own Date (the capture time without one).
+        private def expired_names(ctx : Context) : Set(String)
+          names = Set(String).new
+          resp = ctx.response || return names
+          now = resp.headers.get?("Date").try { |d| HTTP.parse_time(d) } || Time.unix_ms(ctx.row.created_at // 1000)
+          resp.headers.each do |h|
+            next unless h.name.compare("Set-Cookie", case_insensitive: true) == 0
+            pair, _, attrs = h.value.partition(';')
+            name, _, value = pair.partition('=')
+            value = value.strip
+            names << name.strip if value.empty? || value == %("") || expires?(attrs, now)
+          end
+          names
+        end
+
+        private def expires?(attrs : String, now : Time) : Bool
+          attrs.split(';').any? do |attr|
+            key, _, value = attr.partition('=')
+            case key.strip.downcase
+            when "max-age" then (value.strip.to_i? || 1) <= 0
+            when "expires" then HTTP.parse_time(value.strip).try(&.<(now)) || false
+            else                false
+            end
+          end
+        end
+
+        # A token the request carried anywhere, in the target, a header or the body: a `Set-Cookie`
+        # repeating it (a sliding session, an SSO callback copying a query token) proves only what
+        # the request proves, so it is judged under the request gates. Asked only after a hit.
+        private def carried?(ctx : Context, token : String) : Bool
+          String.new(ctx.detail.request_head).includes?(token) || !!ctx.request_body_text.try(&.includes?(token))
+        end
+
+        private def report(ctx : Context, acc : Array(Detection), found : Array(Candidate), proven : Bool) : Nil
           budget = MAX_NEW_TOKENS
-          found.uniq.first(MAX_CANDIDATES).each do |(location, token)|
+          found.each do |(location, token, from_request)|
             next if token.bytesize > MAX_TOKEN
             key = token.hash
             verdict = if @memo.has_key?(key)
@@ -130,6 +173,7 @@ module Gori
                         remember(key, verify(token))
                       end
             next unless v = verdict
+            next if !from_request && !proven && carried?(ctx, token)
             title = v.code == "jwt_weak_secret" ? "JWT signed with a well-known secret" : "Session cookie signed with a well-known secret"
             acc << Detection.new(v.code, Category::HEADERS, ctx.host, ctx.url, title,
               Store::Severity::High, "#{location}: #{v.label}", ctx.fid)
