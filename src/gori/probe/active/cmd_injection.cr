@@ -13,8 +13,9 @@ module Gori
       # stray number elsewhere on the page sits outside the canaries; and a constant cannot read
       # as product A in one response and product B in the other. The operands are random four-digit
       # numbers per plan, so a product is an eight-digit value no page carries by chance. The
-      # region must also be free of `$((`, `*` and `set /a`, the syntax a shell consumes, so an
-      # origin that merely evaluates `a*b` in place is refused.
+      # region, trimmed of whitespace, must BE the product: a shell consumed `$((`, `*` and
+      # `set /a`, so an origin that merely evaluates `a*b` or `((a*b))` in place, leaving a `$`,
+      # a parenthesis or the command around its product, is refused.
       #
       # The payload is APPENDED to the parameter's own value (a RAW suffix), so a wrapped command
       # still receives its argument. One string reaches these contexts:
@@ -157,12 +158,12 @@ module Gori
           result.ok? && probe_status(result) < 500
         end
 
-        # The region holds the product and none of the syntax that produced it: a shell consumed
-        # `$((…))`, `*` and `set /a`. An origin that only evaluates `a*b` in place (a calculator,
-        # an eval-style search) leaves them around its product and is refused.
+        # The region is the product and nothing else once trimmed: every shell form prints it
+        # alone between its canaries (cmd.exe's `set /a` on the line after the first `echo`). An
+        # origin that only evaluates `a*b` in place (a calculator, an eval-style search) leaves
+        # the syntax around its product and is refused.
         private def evaluated?(region : String?, product : String) : Bool
-          return false unless region && region.includes?(product)
-          !region.includes?("$((") && !region.includes?('*') && !region.includes?("set /a")
+          !region.nil? && region.strip == product
         end
 
         # The text strictly between the first two occurrences of `canary`, or nil.

@@ -123,7 +123,7 @@ describe A::CmdInjection do
       end
     {% end %}
 
-    it "a product outside the canary region, a product in one leg only, and an errored send" do
+    it "a product outside the canary region, a product in either leg only, and an errored send" do
       with_store do |store|
         detail = page_flow(store)
         plan = rule.plan(detail).not_nil!
@@ -132,6 +132,7 @@ describe A::CmdInjection do
         pa, pb = prod.name, prod.canary
         rule.detections_all(plan, [resp("#{pa} #{c}x#{c}"), resp("#{pb} #{c}x#{c}")], detail).should be_empty
         rule.detections_all(plan, [resp("#{c}#{pa}#{c}"), resp("#{c}x#{c}")], detail).should be_empty
+        rule.detections_all(plan, [resp("#{c}x#{c}"), resp("#{c}#{pb}#{c}")], detail).should be_empty
         rule.detections_all(plan, [resp("#{c}#{pa}#{c}"), resp("#{c}#{pa}#{c}")], detail).should be_empty
         rule.detections_all(plan, [resp("#{c}#{pa}#{c}"), resp("", error: "connection reset")], detail).should be_empty
         rule.detections_all(plan, [resp("#{c}#{pa}#{c}"), resp("#{c}#{pb}#{c}", 503)], detail).should be_empty
@@ -161,6 +162,19 @@ describe A::CmdInjection do
     it "an origin that evaluates any a*b in place, a calculator rather than a shell" do
       calc = origin { |v| "<p>" + v.gsub(/(\d+)\*(\d+)/) { "#{$1.to_i64 * $2.to_i64}" } + "</p>" }
       run_with(calc).should be_empty
+    end
+
+    it "an origin that evaluates the parenthesised ((a*b)) in place, leaving the $ behind" do
+      calc = ProbeSimOrigin.new(->(req : String) {
+        target = req.lines.first.split(' ')[1]
+        pair = target.partition('?')[2].split('&').find(&.starts_with?("q=")) || ""
+        v = URI.decode_www_form(pair.lchop("q="))
+        {"200 OK", "Content-Type: text/html\r\n", "<p>" + v.gsub(/\(\((\d+)\*(\d+)\)\)/) { "#{$1.to_i64 * $2.to_i64}" } + "</p>"}
+      })
+      with_store do |store|
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", target: "/calc?q=1")
+        probe_run_only("cmd_injection", detail, calc).should be_empty
+      end
     end
 
     it "an origin evaluating template expressions (ssti's polyglot cannot satisfy this rule)" do
