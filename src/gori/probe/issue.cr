@@ -25,7 +25,7 @@ module Gori
     FILTER_CATEGORIES = SCAN_CATEGORIES + [Category::CUSTOM]
 
     # Built-in rules that ship DISABLED and must be explicitly enabled in the Rules sub-tab
-    # before they run. Two, for two different reasons:
+    # before they run. Three, for two different reasons:
     #   * request_smuggling — the active desync detector sends synthetic POST bodies, and under
     #     AGGRESSIVE mode its differential-confirm leg puts a COMPLETE smuggled prefix on the wire
     #     (which, against a shared back-end pool, could affect another user).
@@ -33,7 +33,8 @@ module Gori
     #     so every confirming leg deliberately WAITS multiple seconds. Harmless but slow, it would
     #     add real wall-clock to the automatic scan of every in-scope flow, so the operator opts
     #     in when they want it (the Rules sub-tab; a manual per-flow scan honours the same switch).
-    # Both are the user-decided posture: off-by-default, opt-in only.
+    #   * cmd_injection_time_based — the same latency oracle for a shell `sleep`, for the same reason.
+    # All are the user-decided posture: off-by-default, opt-in only.
     #
     # The per-project `probe_disabled_rules` store records the operator's DEVIATION FROM DEFAULT,
     # so membership FLIPS meaning for these ids: for an ordinary (default-ON) rule, being in the
@@ -42,7 +43,7 @@ module Gori
     # ordinary rule on and every default-off rule off. Read AND write BOTH go through the three
     # helpers below, so the flip lives in exactly ONE place and no surface (catalog, analyzer,
     # headless scan, the toggle commands) can drift on what "disabled" means.
-    DEFAULT_DISABLED_RULES = Set{"request_smuggling", "sqli_time_based"}
+    DEFAULT_DISABLED_RULES = Set{"request_smuggling", "sqli_time_based", "cmd_injection_time_based"}
 
     # Active rules that run OUT-OF-BAND: they plant an OAST payload and are confirmed by a later
     # callback (`Probe::OutOfBand`), so they can only send when the project has a registered OAST
@@ -166,6 +167,7 @@ module Gori
       "xxe_oast"                       => "An XML probe caused an OAST callback after declaring and referencing an external parameter entity. Disable DTD processing and external entity resolution in the XML parser, including external parameter entities and external DTD loading. Use a parser configuration that forbids network and file access.",
       "ssrf_oast"                      => "An out-of-band probe pointed this URL parameter at a gori-controlled OAST payload and the server called back to it — confirming the endpoint fetches an attacker-supplied URL (server-side request forgery). Validate the target against a strict allowlist of hosts/schemes, resolve and pin the destination IP (rejecting private/link-local/metadata ranges and DNS-rebinding), and never let a request parameter choose an arbitrary host to connect to. Blind SSRF reaches internal services, cloud metadata (169.254.169.254), and localhost admin panels.",
       "cmd_injection"                  => "A probe appended a shell arithmetic expression (with a separator, a quote break or a cmd.exe form) to this parameter, and two requests with different operands each returned their own product between the parameter's canaries, so the server passes the value to a shell that evaluates it: remote command execution. Never build a shell command from request data. Call the program directly with an argument array (no shell), validate the value against a strict allowlist, and run the service with the least privilege it needs.",
+      "cmd_injection_time_based"       => "A probe appended a shell sleep to this parameter and the response delay scaled with the requested seconds (a 4 s and a 2 s leg against two stable baselines), so the server passes the value to a shell: remote command execution with no output to see. Never build a shell command from request data. Call the program directly with an argument array (no shell), validate the value against a strict allowlist, and run the service with the least privilege it needs.",
       "cmd_injection_oast"             => "An out-of-band probe appended a shell-breakout payload to this command/diagnostic parameter and the server's shell called the OAST listener back — confirming the value is concatenated into an OS command (command injection, typically remote code execution). Do not exec user input: pass arguments to a parameterized/safe API (no shell), or map the parameter to an allowlisted operation. Reject shell metacharacters and never build a command string from a request value.",
       "rfi_oast"                       => "An out-of-band probe pointed an include-shaped parameter at a gori-controlled remote resource and the server called back — confirming remote file inclusion / execution. Do not pass request values to include/require or template loaders; use an allowlist of internal resource identifiers, disable remote URL includes, and keep uploaded or remote content non-executable.",
       "log4shell_oast"                 => "An out-of-band probe put a JNDI lookup (${jndi:ldap://…}) in request headers, with the OAST host obfuscated so only a lookup-evaluating logger could reassemble it, and the server resolved that host — a Log4Shell-class lookup injection (CVE-2021-44228), typically remote code execution. Upgrade Log4j 2 to 2.17.1 or later (2.12.4 / 2.3.2 on old Java), or remove the JndiLookup class; never log request data through a logger that evaluates lookups, and block outbound LDAP/RMI from application hosts.",
@@ -356,6 +358,7 @@ module Gori
       "xxe_oast"                  => {611, "Improper Restriction of XML External Entity Reference"},
       "ssrf_oast"                 => {918, "Server-Side Request Forgery (SSRF)"},
       "cmd_injection"             => {78, "Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"},
+      "cmd_injection_time_based"  => {78, "Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"},
       "cmd_injection_oast"        => {78, "Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"},
       "rfi_oast"                  => {98, "Improper Control of Filename for Include/Require Statement in PHP Program"},
       "jwt_alg_none"              => {347, "Improper Verification of Cryptographic Signature"},

@@ -1,0 +1,109 @@
+require "../../spec_helper"
+require "../../support/probe_harness"
+
+private alias P = Gori::Probe
+private alias Rule = Gori::Probe::Active::CmdInjectionTimeBased
+
+# A Repeater::Result whose LATENCY is what the rule reads; `error` set means the send failed.
+private def tresp(duration_us : Int64, error : String? = nil) : Gori::Repeater::Result
+  Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\n\r\n".to_slice, error ? nil : "ok".to_slice, nil, duration_us, error)
+end
+
+private T0 = 100_000_i64
+
+private def flow(store, target = "/diag?host=example.org")
+  probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target)
+end
+
+describe Gori::Probe::Active::CmdInjectionTimeBased do
+  rule = Rule.new
+
+  it "ships OFF by default" do
+    P.rule_disabled?("cmd_injection_time_based", Set(String).new).should be_true
+    P.rule_enabled?("cmd_injection_time_based", Set{"cmd_injection_time_based"}).should be_true
+  end
+
+  it "plans two baselines and a long then short sleep per parameter, appended to the value" do
+    with_store do |store|
+      plan = rule.plan(flow(store)).not_nil!
+      plan.followups.size.should eq(3)
+      String.new(plan.request).should contain("/diag?host=example.org ")
+      String.new(plan.followups[0]).should contain("/diag?host=example.org ")
+      String.new(plan.followups[1]).should contain("host=example.org%24%28sleep%204%29%20%23%27%3Bsleep%204%3B%23 ")
+      String.new(plan.followups[2]).should contain("host=example.org%24%28sleep%202%29%20%23%27%3Bsleep%202%3B%23 ")
+    end
+  end
+
+  it "caps the parameters and states its request count" do
+    with_store do |store|
+      plan = rule.plan(flow(store, "/d?a=1&b=2&c=3&d=4")).not_nil!
+      plan.params.size.should eq(Rule::MAX_PROBE_PARAMS)
+      (plan.followups.size + 1).should eq(rule.requests_per_flow.end)
+      rule.requests_per_flow.should eq(4..6)
+      rule.dedup_key(flow(store)).should eq(rule.plan(flow(store)).try(&.dedup_key))
+    end
+  end
+
+  {% unless flag?(:win32) %}
+    # A real /bin/sh with `sleep` replaced by a function that reports each call on stderr, which a
+    # command substitution does not capture: the payload must sleep exactly once in every context.
+    it "sleeps exactly once in unquoted, double-quoted and single-quoted sh contexts" do
+      {"true V", %(test -n "V"), "test -n 'V'", "echo report: V", "printf %s V | wc -c"}.each do |template|
+        io = IO::Memory.new
+        script = "sleep() { echo SLEPT$1 >&2; }; " + template.sub("V", "example.org" + Rule.payload(4))
+        Process.run("/bin/sh", ["-c", script], output: io, error: io)
+        io.to_s.scan(/SLEPT4/).size.should eq(1)
+      end
+    end
+  {% end %}
+
+  describe "fires" do
+    it "Critical when the latency scales with the injected sleep" do
+      with_store do |store|
+        detail = flow(store)
+        plan = rule.plan(detail).not_nil!
+        dets = rule.detections_all(plan, [tresp(T0), tresp(T0), tresp(T0 + 4_100_000), tresp(T0 + 2_100_000)], detail)
+        dets.map(&.code).should eq(["cmd_injection_time_based"])
+        dets.first.severity.should eq(Gori::Store::Severity::Critical)
+        dets.first.evidence.should eq("param `host`")
+      end
+    end
+
+    it "on the second parameter alone" do
+      with_store do |store|
+        detail = flow(store, "/d?a=1&host=x")
+        plan = rule.plan(detail).not_nil!
+        results = [tresp(T0), tresp(T0), tresp(T0), tresp(T0), tresp(T0 + 4_200_000), tresp(T0 + 2_200_000)]
+        rule.detections_all(plan, results, detail).map(&.evidence).should eq(["param `host`"])
+      end
+    end
+  end
+
+  describe "refuses" do
+    it "a uniformly slow endpoint, an unstable baseline, a lone slow leg, an inverted pair and an errored leg" do
+      with_store do |store|
+        detail = flow(store)
+        plan = rule.plan(detail).not_nil!
+        {
+          [tresp(T0 + 4_000_000), tresp(T0 + 4_000_000), tresp(T0 + 4_100_000), tresp(T0 + 4_100_000)],
+          [tresp(T0), tresp(T0 + 2_500_000), tresp(T0 + 4_100_000), tresp(T0 + 2_100_000)],
+          [tresp(T0), tresp(T0), tresp(T0 + 4_100_000), tresp(T0)],
+          [tresp(T0), tresp(T0), tresp(T0 + 2_100_000), tresp(T0 + 4_100_000)],
+          [tresp(T0), tresp(T0), tresp(T0 + 4_100_000, "timed out"), tresp(T0 + 2_100_000)],
+          [tresp(T0, "connection reset"), tresp(T0), tresp(T0 + 4_100_000), tresp(T0 + 2_100_000)],
+        }.each do |results|
+          rule.detections_all(plan, results, detail).should be_empty
+        end
+      end
+    end
+
+    it "HEAD, and an unsafe method unless allow_unsafe" do
+      with_store do |store|
+        rule.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/d?q=1", method: "HEAD")).should be_nil
+        post = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/d?q=1", method: "POST")
+        rule.plan(post).should be_nil
+        rule.plan(post, P::Active::Options.new(allow_unsafe: true)).should_not be_nil
+      end
+    end
+  end
+end

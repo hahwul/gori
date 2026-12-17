@@ -23,6 +23,7 @@ require "./active/ssrf_oast"
 require "./active/xxe_oast"
 require "./active/cmd_injection_oast"
 require "./active/cmd_injection"
+require "./active/cmd_injection_time_based"
 require "./active/rfi_oast"
 require "./active/ratelimit_bypass"
 require "./active/forbidden_method_bypass"
@@ -71,7 +72,7 @@ module Gori
                Log4ShellOast.new, ApiDocsActive.new,
                WebSocketOriginActive.new, VerboseError.new,
                OAuthRedirectUri.new, SourcemapActive.new,
-               CmdInjection.new] of Rule
+               CmdInjection.new, CmdInjectionTimeBased.new] of Rule
 
       # The WHOLE probe request, marked as bytes the session-binding pass must copy through
       # untouched (`Fuzz::Backend#send`'s `verbatim`). Not a convenience — the provenance of
