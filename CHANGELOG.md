@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-- Open browser checks the live proxy just before launch and reports slow startup failures. It shares profiles with `gori run browser` by browser, proxy address and CA, so you may need to sign in again after upgrading (#2215, #2217)
-- The README and guides show the current TUI, including the shortcuts for the active pane and the side-by-side request and response view.
-- Probe flags a JWT or Flask, Django or Rack session cookie signed with a well-known default secret (not one the response is clearing) and an ASP.NET ViewState sent without a MAC. New active checks confirm a served source map even when an earlier script in that directory named an unusable map, GraphQL array batching, a Next.js middleware bypass (CVE-2025-29927), Java deserialization out of band, OS command injection by shell arithmetic (with a time-based variant that ships off) and XPath injection from the SQL error probe's own responses
+## v0.11.1
+
+- Probe adds checks for default signing secrets, unsigned ViewState, exposed source maps, GraphQL batching, Next.js middleware bypass, Java deserialization and injection (#2214)
+- Open browser checks the live proxy before launch and isolates profiles by proxy and CA. You may need to sign in again (#2215, #2217)
+- The README and guides show updated TUI screenshots and shortcuts (#2216)
 
 ## v0.11.0
 
