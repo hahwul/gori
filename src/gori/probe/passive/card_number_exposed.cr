@@ -18,12 +18,19 @@ module Gori
       #     has 13 to 19 digits, passes Luhn, and its prefix and length match a real brand;
       #   * it is not a published test number (Stripe, Adyen, PayPal and Braintree documentation)
       #     and has no run of seven identical digits, the shape of a synthetic fixture;
-      #   * it does not appear in the request body, which would be the client's own input echoed.
+      #   * its digits do not appear in the request target or body once the separators a number
+      #     is written with (space, `-`, `+`, `%20`) are removed: that is the client's own input
+      #     echoed, in whatever grouping it was sent;
+      #   * the body is not an API description (`openapi` or `swagger` as its first member), whose
+      #     examples are documentation.
       # A masked value (`************4242`) fails the digit shape. Evidence is the key, the brand
-      # and the last four digits, never the number.
+      # and the last four digits, never the number. The rule reports one finding per flow, so it
+      # judges at most MAX_JUDGED numbers that pass every other signal and refuses past them: a
+      # bulk echo of the client's own cards costs a bounded scan.
       #
-      # Known misses: a PAN under an unrelated key name, in an HTML page, in a non-JSON API, and
-      # nested under `number` more than 256 bytes into its card object.
+      # Known misses: a PAN under an unrelated key name, in an HTML page, in a non-JSON API,
+      # nested under `number` more than 256 bytes into its card object, and one served after
+      # MAX_JUDGED echoed numbers.
       class CardNumberExposed < Rule
         def info : RuleInfo
           RuleInfo.new("card_number_exposed", "Payment card number in response",
@@ -45,10 +52,12 @@ module Gori
         end
         class_getter card_key : Regex { /\A(?:(?:credit|debit|payment)[_-]?)?card\z/i }
         class_getter grouped : Regex { /\A\d+(?:[ -]\d+)*\z/ }
+        class_getter api_description : Regex { /\A\s*\{\s*"(?:openapi|swagger)"\s*:/ }
 
         # How far back from a nested `number` its card object may open, and how long a key is read.
         NESTED_WINDOW = 256
         KEY_MAX       =  64
+        MAX_JUDGED    =   8
 
         # {brand, lowest prefix, highest prefix, valid lengths}. Prefixes compare as strings of
         # the same width, so `2221`..`2720` is the Mastercard 2-series range. First match wins.
@@ -134,17 +143,28 @@ module Gori
           return unless (resp = ctx.response) && (200..299).includes?(resp.status)
           return unless ctx.ct_low.try(&.includes?("json"))
           text = ctx.body_text || return
+          sent = nil
+          judged = 0
           text.scan(CardNumberExposed.value) do |m|
-            raw = m[1]? || m[2]
-            next if m[1]? && !CardNumberExposed.grouped.matches?(raw)
-            brand = CardNumberExposed.brand_of(raw.delete(" -")) || next
-            label = label_before(text.to_slice, m.byte_begin(0)) || next
-            next if sent_by_request?(ctx, raw)
+            digits, brand, label = candidate(text, m) || next
+            judged += 1
+            return if judged > MAX_JUDGED || (judged == 1 && CardNumberExposed.api_description.matches?(text))
+            next if (sent ||= request_digits(ctx)).includes?(digits)
             acc << Detection.new("card_number_exposed", Category::INFOLEAK, ctx.host, ctx.url,
               "Payment card number returned in a response", Store::Severity::Medium,
-              "#{brand} ending #{raw.delete(" -")[-4..]} in \"#{label}\"", ctx.fid)
+              "#{brand} ending #{digits[-4..]} in \"#{label}\"", ctx.fid)
             return
           end
+        end
+
+        # {digits, brand, key} for a value match that is a branded card number under a card key.
+        private def candidate(text : String, m : Regex::MatchData) : {String, String, String}?
+          raw = m[1]? || m[2]
+          return nil if m[1]? && !CardNumberExposed.grouped.matches?(raw)
+          digits = raw.delete(" -")
+          brand = CardNumberExposed.brand_of(digits) || return nil
+          label = label_before(text.to_slice, m.byte_begin(0)) || return nil
+          {digits, brand, label}
         end
 
         # The name of the member whose colon is at `colon`, when it names a card number, or
@@ -192,10 +212,10 @@ module Gori
           i
         end
 
-        # The request carried these digits, as written or bare: the client's own input echoed.
-        private def sent_by_request?(ctx : Context, raw : String) : Bool
-          body = ctx.request_body_text || return false
-          body.includes?(raw) || body.includes?(raw.delete(" -"))
+        # The request target and body without the separators a card number is written with, so
+        # a number the client sent in any grouping reads as its bare digits. Built once per flow.
+        private def request_digits(ctx : Context) : String
+          "#{ctx.req.target}\n#{ctx.request_body_text}".gsub(/ |-|\+|%20/, "")
         end
 
         # The brand of a full card number, or nil when the digits are not one: wrong length,

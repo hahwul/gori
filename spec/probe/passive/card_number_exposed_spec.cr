@@ -7,15 +7,25 @@ private RULE = P::CardNumberExposed.new
 private VISA = "4539526018159083"
 
 private def scan(body : String, *, ct = "application/json", status = 200, req_body : String? = nil,
-                 method = "GET") : Array(Gori::Probe::Detection)
+                 method = "GET", target = "/api/account", req_ct = "application/json") : Array(Gori::Probe::Detection)
   out = [] of Gori::Probe::Detection
   with_store do |store|
     flow = probe_capture_flow(store, "HTTP/1.1 #{status} OK\r\nContent-Type: #{ct}\r\n\r\n",
-      target: "/api/account", status: status, content_type: ct, body: body, method: method,
-      req_body: req_body, req_headers: req_body ? "Content-Type: application/json\r\n" : "")
+      target: target, status: status, content_type: ct, body: body, method: method,
+      req_body: req_body, req_headers: req_body ? "Content-Type: #{req_ct}\r\n" : "")
     out = probe_check(RULE, flow)
   end
   out
+end
+
+# A Luhn-valid Visa number the rule accepts (not a published test number, no run of seven).
+private def visa(rng : Random) : String
+  loop do
+    body = "4" + (1..14).map { rng.rand(10).to_s }.join
+    check = (0..9).find { |d| P::CardNumberExposed.luhn?(body + d.to_s) }.not_nil!
+    pan = body + check.to_s
+    return pan if P::CardNumberExposed.brand_of(pan)
+  end
 end
 
 private def fires?(body : String, **kw) : Bool
@@ -119,11 +129,50 @@ describe P::CardNumberExposed do
         req_body: %({"card_number":"#{VISA}"})).should be_false
       fires?(%({"card_number":"4539 5260 1815 9083"}), method: "POST",
         req_body: %({"cardNumber":"#{VISA}"})).should be_false
+      fires?(%({"card_number":"#{VISA}"}), method: "POST",
+        req_body: %({"cardNumber":"4539 5260 1815 9083"})).should be_false
+    end
+
+    it "the client's own number echoed in another digit grouping" do
+      grouped = "4539 5260 1815 9083"
+      fires?(%({"card_number":"#{grouped}","status":"saved"}), method: "POST",
+        req_body: %({"card_number":"4539-5260-1815-9083"})).should be_false
+      fires?(%({"card_number":"#{grouped}","status":"saved"}), method: "POST",
+        req_body: "card_number=4539+5260+1815+9083", req_ct: "application/x-www-form-urlencoded").should be_false
+      fires?(%({"card_number":"#{VISA}"}), target: "/api/bin?pan=4539%205260%201815%209083").should be_false
+    end
+
+    it "the client's own number echoed from the request's query string" do
+      fires?(%({"pan":"#{VISA}","bin":"453952","scheme":"visa"}), target: "/api/bin/lookup?pan=#{VISA}").should be_false
+    end
+
+    it "an example value in an OpenAPI or Swagger document" do
+      example = %({"requestBody":{"content":{"application/json":{"example":{"card_number":"#{VISA}","exp":"12/29"}}}}})
+      doc = %({"openapi":"3.0.3","info":{"title":"Payments API","version":"1"},"paths":{"/cards":{"post":#{example}}}})
+      fires?(doc).should be_false
+      fires?(%(\n  { "swagger" : "2.0", "paths":{"/cards":{"post":#{example}}}})).should be_false
     end
 
     it "a number inside an object nested in the card, or past the window" do
       fires?(%({"card":{"meta":{"number":"#{VISA}"}}})).should be_false
       fires?(%({"card":{"note":"#{"x" * 300}","number":"#{VISA}"}})).should be_false
+    end
+  end
+
+  it "fires on a number the request did not carry, and on an API description that is not first" do
+    fires?(%({"card_number":"#{VISA}"}), method: "POST", req_body: %({"card_number":"4716301661317"})).should be_true
+    fires?(%({"card_number":"#{VISA}"}), target: "/api/bin?pan=4716301661317").should be_true
+    fires?(%({"card_number":"#{VISA}","openapi":"3.0.3"})).should be_true
+    fires?(%({"info":{"openapi":"3.0.3"},"card_number":"#{VISA}"})).should be_true
+  end
+
+  it "judges MAX_JUDGED numbers, then refuses the rest" do
+    rng = Random.new(7)
+    max = P::CardNumberExposed::MAX_JUDGED
+    {max - 1 => true, max => false}.each do |echoed, fires|
+      pans = (0...echoed).map { visa(rng) }
+      body = %({"cards":[) + (pans + [VISA]).map { |p| %({"pan":"#{p}"}) }.join(",") + "]}"
+      fires?(body, method: "POST", req_body: %({"pans":#{pans.to_json}})).should eq(fires), echoed.to_s
     end
   end
 
@@ -136,20 +185,42 @@ describe P::CardNumberExposed do
     end
   end
 
-  # Millisecond timestamps are 13-digit integers on most JSON APIs; none may be materialised.
+  # Millisecond timestamps are 13-digit integers on most JSON APIs, bare or quoted; none may be
+  # materialised. A quoted run opening on 0, 7, 8 or 9 is no brand either, and with no candidate
+  # the request is never read.
   it "reads a list of millisecond timestamps without allocating" do
     body = %({"items":[) + (0...400).map { |i| %({"id":#{i},"created_ms":#{1_765_000_000_000_i64 + i}}) }.join(",") + "]}"
+    body += %({"quoted":[) + (0...400).map { |i| %({"created_ms":"#{"01789"[i % 5]}765000000#{1000 + i}"}) }.join(",") + "]}"
     with_store do |store|
       flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
-        content_type: "application/json", body: body)
+        content_type: "application/json", body: body, method: "POST", req_body: %({"note":"#{"x" * 4096}"}),
+        req_headers: "Content-Type: application/json\r\n")
       ctx = P::Context.new(flow)
       ctx.body_text
+      ctx.request_body_text
       acc = [] of Gori::Probe::Detection
       RULE.check(ctx, acc)
       before = GC.stats.total_bytes
       RULE.check(ctx, acc)
       (GC.stats.total_bytes - before).should be < 1024
       acc.should be_empty
+    end
+  end
+
+  it "judges a 64 KiB bulk echo of the client's own numbers in linear time" do
+    rng = Random.new(42)
+    pans = (0...2000).map { visa(rng) }
+    resp = %({"cards":[) + pans.map { |p| %({"pan":"#{p[0, 4]} #{p[4, 4]} #{p[8, 4]} #{p[12, 4]}"}) }.join(",") + "]}"
+    req = %({"pans":[) + pans.reverse.map { |p| %("#{p}") }.join(",") + "]}"
+    resp.bytesize.should be < P::Context::BODY_CAP
+    req.bytesize.should be < P::Context::BODY_CAP
+    with_store do |store|
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+        method: "POST", content_type: "application/json", body: resp, req_body: req,
+        req_headers: "Content-Type: application/json\r\n")
+      probe_check(RULE, flow).should be_empty
+      elapsed = Time.measure { probe_check(RULE, flow) }
+      elapsed.total_milliseconds.should be < 100.0
     end
   end
 
