@@ -28,7 +28,7 @@ The TUI, `gori run`, and MCP share one engine and one project, so scripts and AI
 the same engagement. The [capability matrix](https://gori.hahwul.com/reference/capabilities/)
 lists what each protocol and surface supports.
 
-![gori TUI: the History tab listing captured HTTP flows](docs/static/images/tui/readme.svg)
+![gori History showing HTTP, WebSocket, gRPC and SSE traffic with keyboard shortcuts along the bottom](docs/static/images/tui/readme.svg)
 
 <details>
 <summary><strong>Features</strong></summary>

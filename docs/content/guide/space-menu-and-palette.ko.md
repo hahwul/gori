@@ -98,15 +98,15 @@ gori는 시작할 때 메뉴 글자가 같은 패널에서 맨 키로 다른 동
 어느 탭에서든 `Ctrl-P`를 누르고 원하는 동작의 이름을 입력하세요.
 
 <figure class="tui-shot">
-  <img src="/images/tui/command-palette.svg" alt="History 탭 위에서 send를 입력한 gori 커맨드 팔레트. THIS TAB 아래 Send to Comparer, Send to Fuzzer, Send to Sequencer, Send to Authorize가 오른쪽에 키나 메뉴 경로와 함께 나오고, 이어서 APP 아래 일치하는 앱 명령이 나오는 화면" width="1206" height="520" loading="lazy" decoding="async">
-  <figcaption>History에서 <kbd>Ctrl-P</kbd> 후 <code>send</code> 입력. 그 탭의 동작이 각각의 키나 메뉴 경로와 함께 먼저 나오고, 앱 전역 명령이 이어집니다.</figcaption>
+  <img src="/images/tui/command-palette.svg" alt="History에서 send를 검색한 커맨드 팔레트. THIS TAB 아래 결과 다섯 개 중 Repeater에는 Ctrl+R, Comparer에는 Space → &gt; → c가 표시됩니다." width="1206" height="520" loading="lazy" decoding="async">
+  <figcaption>History에서 <kbd>Ctrl-P</kbd>를 누르고 <code>send</code>를 입력하세요. 오른쪽 열에서 각 동작의 단축키나 메뉴 경로를 확인할 수 있습니다.</figcaption>
 </figure>
 
 - **아무것도 입력하지 않으면** 앱 전역 명령이 나옵니다. 설정, **Open browser**, 탭으로 **Go to**, **Guided tour** 같은 것들입니다.
 - **입력을 시작하면** 팔레트를 연 패널의 동작도 함께 찾습니다. 그 결과가 `THIS TAB` 아래 먼저 나오고, 앱 전역 결과는 `APP` 아래 이어집니다.
 - **검색창에서 현재 패널을 확인하세요.** `Search TEMPLATE (16) + app`은 Template에서 쓸 수 있는 동작 16개와 앱 전역 명령을 함께 검색한다는 뜻입니다. 원하는 동작이 없으면 해당 패널로 이동한 뒤 팔레트를 다시 여세요.
 - **화면에서 본 이름으로 검색하세요.** Notes에서 텍스트를 선택했다면 `Copy selection`이나 `Copy`로 찾을 수 있습니다. `Catch on/off`로 **Toggle intercept**를, Fuzzer의 Template 패널에서는 `Quick List`로 **Add List payload set**을 찾을 수 있습니다.
-- **오른쪽 열은 더 짧은 경로를 보여줍니다.** `shift-i`는 단축키이고, `␣ > c`는 메뉴 경로(`Space`, `>`, `c` 순서)입니다.
+- **오른쪽 열은 더 짧은 경로를 보여줍니다.** `Shift+I`는 단축키이고, `Space → > → c`는 메뉴 경로(`Space`, `>`, `c` 순서)입니다.
 - `↑` / `↓`로 고르고, `↵`로 실행하고, `Esc`로 닫습니다. 플로우 상세 위에서 열면 상세의 동작을 찾고, `Esc`를 누르면 그 상세로 돌아갑니다.
 - 표시해 둔 행이 있으면 제목이 `COMMANDS · 3 MARKED`로 바뀌고, 고른 동작이 그 행 전부에 적용됩니다.
 

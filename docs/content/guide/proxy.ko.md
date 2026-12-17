@@ -21,8 +21,8 @@ gori를 실행하고 클라이언트를 `127.0.0.1:8070`으로 향하게 하세�
 > **HTTPS와 업스트림 검증.** HTTPS에서는 gori가 오리진 서버 인증서를 시스템 CA 트러스트 스토어로 검증합니다(표준 위치에서 자동으로 찾으며 `SSL_CERT_FILE` / `SSL_CERT_DIR`를 따릅니다). 최소 컨테이너 등에서 스토어를 찾지 못하면 검증이 실패해 해당 플로우는 오류로 기록됩니다. 이때는 `SSL_CERT_FILE=/path/to/ca-bundle.crt`를 지정하거나 `--insecure-upstream`으로 실행하세요(설정 → **Network → Verify upstream TLS**). 이는 *클라이언트*에서 gori 루트 CA를 신뢰하는 것과는 별개입니다. 클라이언트 쪽 신뢰는 gori가 트래픽을 복호화하는 데 필요합니다.
 
 <figure class="tui-shot">
-  <img src="/images/tui/response-detail.svg" alt="RESPONSE 서브탭의 gori 플로우 상세 뷰. HTTP/2 200 상태 줄과 구문 강조된 응답 헤더" width="1206" height="520">
-  <figcaption><kbd>Enter</kbd>로 플로우를 열면 요청과 응답 전체를 읽을 수 있습니다. 헤더, HTTP/2 프레임, 원시 바이트를 보는 서브탭이 있습니다.</figcaption>
+  <img src="/images/tui/response-detail.svg" alt="example.com으로 보낸 GET 요청과 HTTP/2 200 응답, 서식이 적용된 HTML 본문이 나란히 보이는 History 상세 화면" width="1206" height="520">
+  <figcaption>플로우에서 <kbd>Enter</kbd>를 눌러 요청과 응답을 비교하세요. <kbd>←</kbd>와 <kbd>→</kbd>로 패널 사이를 이동합니다.</figcaption>
 </figure>
 
 ### 클라이언트 태그 {#client-tags}
@@ -36,7 +36,7 @@ gori는 비밀번호를 요구하지도 확인하지도 않습니다. 로그인�
 `i`를 눌러 **Intercept**를 켭니다. 켜져 있으면 매칭되는 요청이 붙잡혀, 계속 진행하기 전에 포워드, 드롭, 편집할 수 있습니다. 응답 방향을 고르면 응답도 붙잡히며, `status:` 조건은 응답에만 매칭됩니다. Intercept 탭 상단의 필터 바에서 붙잡을 방향을 고르고 쿼리 언어 표현식으로 붙잡을 대상을 좁힙니다. `s` 스코프 렌즈가 켜져 있으면 조건과 관계없이 스코프 안의 트래픽만 붙잡습니다. 이 탭에서는 `c`가 붙잡을 방향을 순환하고(요청만(기본값) / 응답만 / 전체) `/`가 조건을 편집합니다. 다른 탭에서는 `c`가 캡처 토글입니다. 대기열에서 `↵`나 `e`는 붙잡힌 메시지를 바로 편집하고, `⇥`는 Repeater 편집기처럼 READ 모드로 엽니다. READ에서는 `i`나 `↵`로 입력을 시작하고, `esc`는 READ로, 한 번 더 누르면 대기열로 돌아갑니다. 인터셉트를 **끄면** 아직 붙잡혀 있던 것이 전부 원래 바이트로 흘러가므로, 포워드하지 않은 편집은 버려집니다.
 
 <figure class="tui-shot">
-  <img src="/images/tui/intercept.svg" alt="붙잡을 방향과 쿼리 조건을 위한 필터 바, 그리고 catch가 꺼졌을 때의 forward/drop을 설명하는 카드를 갖춘 gori Intercept 탭" width="1206" height="520" loading="lazy" decoding="async">
+  <img src="/images/tui/intercept.svg" alt="요청 방향을 선택하고 catch를 끈 Intercept 탭. 방향 전환과 조건 설정 단축키가 보입니다." width="1206" height="520" loading="lazy" decoding="async">
   <figcaption><strong>Intercept</strong> 탭: <kbd>i</kbd>로 catch를 토글하고, 방향을 고르고, 매칭되는 트래픽만 붙잡아 흘러가기 전에 포워드, 드롭, 편집합니다.</figcaption>
 </figure>
 

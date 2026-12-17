@@ -91,8 +91,8 @@ gori run fuzz <flow-id> --auto -w sleep-payloads.txt --mt '>=4500' --timeout 15
 타이밍은 노이즈가 많습니다(공유 오리진, 느린 홉, 우연한 일시 지연 한 번). `--mt` 행도 다른 매치처럼 믿기 전에 직접 재전송해 보세요.
 
 <figure class="tui-shot">
-  <img src="/images/tui/fuzzer.svg" alt="gori Fuzzer tab: a captured request template with one value wrapped in marker highlights, the payload set and attack mode in the CONFIG pane, a filling results table, and a status and size distribution sidebar" width="1206" height="664">
-  <figcaption><strong>Fuzzer</strong>: 템플릿에 표시된 위치 하나, CONFIG 패널의 페이로드 세트와 <code>sniper</code> 모드, 각 요청이 도착할 때마다 채워지는 결과 표.</figcaption>
+  <img src="/images/tui/fuzzer.svg" alt="Fuzzer에서 사용자 ID 10개를 테스트한 결과. 오른쪽 분포 차트에 200 응답 3건과 404 응답 7건이 표시됩니다." width="1206" height="664">
+  <figcaption><strong>Fuzzer</strong>의 <code>sniper</code> 모드에서 한 위치에 숫자 페이로드를 넣었습니다. 결과 표에서 어떤 ID로 데이터를 받았는지 확인할 수 있습니다.</figcaption>
 </figure>
 
 **체크포인트.** 요청이 도착할수록 결과 표가 채워집니다. status나 size로 정렬해 튀는 값을 위로 끌어올리세요.

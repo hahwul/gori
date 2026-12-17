@@ -98,15 +98,15 @@ gori checks at startup that a menu letter does not mean a different action as a 
 Press `Ctrl-P` on any tab and start typing the name of what you want.
 
 <figure class="tui-shot">
-  <img src="/images/tui/command-palette.svg" alt="gori command palette over the History tab with the query send: THIS TAB lists Send to Comparer, Send to Fuzzer, Send to Sequencer and Send to Authorize with their keys or menu paths on the right, then APP lists matching app commands" width="1206" height="520" loading="lazy" decoding="async">
-  <figcaption><kbd>Ctrl-P</kbd>, then <code>send</code>, on History. The tab's own actions come first, each with the key or menu path that reaches it, and app-wide commands follow.</figcaption>
+  <img src="/images/tui/command-palette.svg" alt="History command palette showing five results for send under THIS TAB, with Ctrl+R for Repeater and Space → &gt; → c for Comparer" width="1206" height="520" loading="lazy" decoding="async">
+  <figcaption>Press <kbd>Ctrl-P</kbd> in History and type <code>send</code>. The right column shows the shortcut or menu path for each action.</figcaption>
 </figure>
 
 - **With nothing typed**, the palette lists the app-wide commands: settings, **Open browser**, **Go to** a tab, **Guided tour**, and the like.
 - **Once you type**, it also searches the actions of the pane you opened it from. Those come first under `THIS TAB`, and app-wide matches follow under `APP`.
 - **Check the search field for the current pane.** `Search TEMPLATE (16) + app` means 16 actions are available from Template, plus app-wide commands. If an action is missing, focus its pane and reopen the palette.
 - **Use the label you saw.** With text selected in Notes, search for `Copy selection` or `Copy`. `Catch on/off` finds **Toggle intercept**. In Fuzzer's Template pane, `Quick List` finds **Add List payload set**.
-- **The right-hand column shows the shorter route.** `shift-i` is a key, and `␣ > c` is a menu path: `Space`, then `>`, then `c`.
+- **The right-hand column shows the shorter route.** `Shift+I` is a key, and `Space → > → c` is a menu path: `Space`, then `>`, then `c`.
 - `↑` / `↓` select, `↵` runs, `Esc` closes. Opened over a flow's detail, it searches the detail's actions, and `Esc` returns you to it.
 - If you have rows marked, the title reads `COMMANDS · 3 MARKED`, and the action you pick applies to all of them.
 
