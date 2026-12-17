@@ -97,6 +97,27 @@ describe Gori::Probe::Active::CmdInjectionTimeBased do
       end
     end
 
+    # Baselines 2 s apart (the guard trips at 1 s): measured from the slower one the legs scale, so only the stability
+    # guard declines this row.
+    it "a baseline whose own latency swings by the short delay, even when the legs scale over it" do
+      with_store do |store|
+        detail = flow(store)
+        plan = rule.plan(detail).not_nil!
+        results = [tresp(T0 + 2_000_000), tresp(T0), tresp(T0 + 6_100_000), tresp(T0 + 4_100_000)]
+        rule.detections_all(plan, results, detail).should be_empty
+      end
+    end
+
+    # The reference is the SLOWER baseline: from the faster one these legs would confirm.
+    it "legs that scale only over the faster of two stable baselines" do
+      with_store do |store|
+        detail = flow(store)
+        plan = rule.plan(detail).not_nil!
+        results = [tresp(T0), tresp(T0 + 900_000), tresp(T0 + 4_000_000), tresp(T0 + 1_800_000)]
+        rule.detections_all(plan, results, detail).should be_empty
+      end
+    end
+
     it "HEAD, and an unsafe method unless allow_unsafe" do
       with_store do |store|
         rule.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/d?q=1", method: "HEAD")).should be_nil
