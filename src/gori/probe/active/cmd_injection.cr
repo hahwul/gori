@@ -13,7 +13,7 @@ module Gori
       # stray number elsewhere on the page sits outside the canaries; and a constant cannot read
       # as product A in one response and product B in the other. The operands are random four-digit
       # numbers per plan, so a product is an eight-digit value no page carries by chance. The
-      # region, trimmed of whitespace, must BE the product: a shell consumed `$((`, `*` and
+      # region, without whitespace and `<br>`, must BE the product: a shell consumed `$((`, `*` and
       # `set /a`, so an origin that merely evaluates `a*b` or `((a*b))` in place, leaving a `$`,
       # a parenthesis or the command around its product, is refused.
       #
@@ -158,12 +158,13 @@ module Gori
           result.ok? && probe_status(result) < 500
         end
 
-        # The region is the product and nothing else once trimmed: every shell form prints it
-        # alone between its canaries (cmd.exe's `set /a` on the line after the first `echo`). An
-        # origin that only evaluates `a*b` in place (a calculator, an eval-style search) leaves
-        # the syntax around its product and is refused.
+        # The region is the product and nothing else once its whitespace and HTML line breaks
+        # are dropped: every shell form prints it alone between its canaries (cmd.exe's `set /a`
+        # on the line after the first `echo`, which an ASP page may render as `<br>`). An origin
+        # that only evaluates `a*b` in place (a calculator, an eval-style search) leaves the
+        # syntax around its product and is refused.
         private def evaluated?(region : String?, product : String) : Bool
-          !region.nil? && region.strip == product
+          !region.nil? && region.gsub(/\s|<br\s*\/?>/i, "") == product
         end
 
         # The text strictly between the first two occurrences of `canary`, or nil.

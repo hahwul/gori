@@ -101,6 +101,10 @@ describe A::CmdInjection do
       run_with(origin { |v| "<pre>#{cmd_exe(v)}</pre>" }).map(&.code).should eq(["cmd_injection"])
     end
 
+    it "on cmd.exe output rendered with <br> line breaks" do
+      run_with(origin { |v| "<div>#{cmd_exe(v).gsub("\r\n", "<br>")}</div>" }).map(&.code).should eq(["cmd_injection"])
+    end
+
     it "names only the injectable parameter" do
       {% unless flag?(:win32) %}
         o = ProbeSimOrigin.new(->(req : String) {
