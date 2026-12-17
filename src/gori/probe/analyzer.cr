@@ -107,6 +107,10 @@ module Gori
         @ws_detail = {} of Int64 => Store::FlowDetail
         @active_seen = Set(String).new
         @active_queued_keys = Set(String).new
+        # Which queued task owns a key. A sibling that arrives while the owner is still
+        # queued did not snapshot the key; if that plan then sends nothing, the sibling
+        # has to be retried or the surface is never probed.
+        @active_key_owner = {} of String => Int64
         @active_retry = Set(Int64).new
         @active_error_hosts = Set(String).new # rate-limit probe-failure notifications per host
         @h3_announced_hosts = Set(String).new # rate-limit Alt-Svc h3 event-feed entries per host
@@ -641,8 +645,11 @@ module Gori
           unless detail
             next
           end
+          # Read this BEFORE enqueue. Afterwards the flow's own keys are queued, and
+          # treating that as "still blocked" would re-admit a nil plan forever.
+          blocked = blocked_by_other_task?(detail, active_opts)
           maybe_enqueue_active(detail)
-          @active_retry.delete(id) unless active_work_pending?(detail)
+          @active_retry.delete(id) unless active_work_pending?(detail) || blocked
         end
       rescue DB::Error | SQLite3::Exception
       end
@@ -804,7 +811,10 @@ module Gori
         # port in the latter made string/regex includes miss every active probe on that origin.
         return false if @outbound.check_request(row.scheme, row.host, row.target, row.port).blocked?
         opts = active_opts
-        keys = active_keys(detail, opts)
+        keys, waiting = active_admission(detail, opts)
+        # The key belongs to a task already in the queue. Remember this flow so a plan
+        # that sends nothing (and therefore releases the key) can still be picked up.
+        remember_retry(@active_retry, detail.row.id) if waiting
         return false if keys.empty?
 
         enqueue_active(detail, opts, keys)
@@ -812,23 +822,42 @@ module Gori
         false
       end
 
-      private def active_keys(detail : Store::FlowDetail, opts : Active::Options) : Array(String)
+      # Fresh keys this flow may claim, and whether another queued task already holds
+      # a key this flow would have used. The second flag is what retries a sibling after
+      # a nil plan releases that key.
+      private def active_admission(detail : Store::FlowDetail, opts : Active::Options) : {Array(String), Bool}
         keys = [] of String
+        waiting = false
         Active::RULES.each do |rule|
           next if Probe.rule_disabled?(rule.info.id, @disabled)
           key = active_dedup_key(rule, detail, opts)
           next unless key
-          next if @active_seen.includes?(key) || @active_queued_keys.includes?(key)
-          keys << key
+          if @active_queued_keys.includes?(key)
+            waiting = true if @active_key_owner[key]? != detail.row.id
+          elsif !@active_seen.includes?(key)
+            keys << key
+          end
         end
-        keys
+        {keys, waiting}
+      end
+
+      # A key this flow wants is queued for a different flow, so its plan is not decided yet.
+      private def blocked_by_other_task?(detail : Store::FlowDetail, opts : Active::Options) : Bool
+        Active::RULES.any? do |rule|
+          next false if Probe.rule_disabled?(rule.info.id, @disabled)
+          key = active_dedup_key(rule, detail, opts)
+          !key.nil? && @active_queued_keys.includes?(key) && @active_key_owner[key]? != detail.row.id
+        end
       end
 
       private def enqueue_active(detail : Store::FlowDetail, opts : Active::Options,
                                  keys : Array(String)) : Bool
         select
         when @active_jobs.send(ActiveTask.new(detail, opts, keys))
-          keys.each { |key| @active_queued_keys << key }
+          keys.each do |key|
+            @active_queued_keys << key
+            @active_key_owner[key] = detail.row.id
+          end
           # Record admission immediately, as the old per-rule queue did. This makes a queued
           # surface claimed before its first network send, so a slow origin cannot make callers
           # observe a partially populated seen-set or enqueue duplicate work. release_active_task
@@ -993,6 +1022,7 @@ module Gori
       private def release_active_task(task : ActiveTask, processed_keys : Set(String)) : Nil
         task.keys.each do |key|
           @active_queued_keys.delete(key)
+          @active_key_owner.delete(key)
           # A rule may be disabled, become ineligible, or fail to build after admission. Do not
           # let such a key remain claimed forever; a later mode/config reload must be able to
           # recover it. Processed keys stay seen even when their outbound send failed.
