@@ -100,15 +100,20 @@ module Gori
         # XPath engines' own diagnostics: exception classes and API names that appear in a stack
         # trace or a PHP warning, never prose. `javax.xml.xpath` (JAXP), `System.Xml.XPath` and
         # its internal parser namespace (.NET), PHP's DOMXPath and SimpleXML warnings, libxml2's
-        # evaluator, lxml's and Nokogiri's exception classes, and the W3C syntax error code Saxon
+        # error line, lxml's and Nokogiri's exception classes, and the W3C syntax error code Saxon
         # and other XPath 2.0+ engines print. Lower-case, matched like SIGNATURES.
+        #
+        # Checked against installed libraries: JAXP, Nokogiri, and libxml2 2.9.13 and 2.13.9, which
+        # print `XPath error : Invalid predicate` / `Invalid expression`; the space before the colon
+        # is what keeps prose ("XPath error: …") out. Not checked against an installed library:
+        # the PHP, .NET and lxml entries and XPST0003.
         XPATH_SIGNATURES = [
           "javax.xml.xpath.xpathexpressionexception",
           "system.xml.xpath.xpathexception",
           "ms.internal.xml.xpath",
           "domxpath::",
           "simplexmlelement::xpath()",
-          "xmlxpatheval:",
+          "xpath error : invalid",
           "xpathevalerror",
           "nokogiri::xml::xpath::syntaxerror",
           "xpst0003",

@@ -158,7 +158,7 @@ describe "Gori::Probe::Active::ErrorBasedSqli (XPath, judged on the same respons
     ".NET int"  => "   at MS.Internal.Xml.XPath.XPathScanner.ScanString()",
     "DOMXPath"  => "<b>Warning</b>: DOMXPath::query(): Invalid expression in <b>/var/www/login.php</b> on line <b>12</b>",
     "SimpleXML" => "<b>Warning</b>: SimpleXMLElement::xpath(): Invalid expression in /var/www/a.php on line 9",
-    "libxml2"   => "xmlXPathEval: evaluation failed",
+    "libxml2"   => "XPath error : Invalid expression\n//user[name='a'\"']\n              ^",
     "lxml"      => "lxml.etree.XPathEvalError: Invalid predicate",
     "Nokogiri"  => "Nokogiri::XML::XPath::SyntaxError: ERROR: Invalid expression: //user[name='a'\"']",
     "Saxon"     => "XPST0003: XPath syntax error at char 14 in {//user[name='a'\"']}: Unmatched quote",
@@ -210,7 +210,7 @@ describe "Gori::Probe::Active::ErrorBasedSqli (XPath, judged on the same respons
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?user=a")
       plan = rule.plan(detail).not_nil!
-      err = "xmlXPathEval: evaluation failed"
+      err = "XPath error : Invalid predicate"
       rule.detections_all(plan, [resp(err), resp("ok"), resp(err)], detail).should be_empty
       rule.detections_all(plan, [resp("ok"), resp(err), resp(err)], detail).should be_empty
     end
