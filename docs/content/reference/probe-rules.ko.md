@@ -80,7 +80,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 
 ## 액티브 룰 {#active}
 
-액티브 룰은 직접 요청을 보냅니다. 자동 파이프라인은 프로젝트 스캔 모드가 `active`나 `aggressive`일 때만 이 룰을 실행합니다. 플로우별 **Run active scan**과 `gori run probe --active`는 어느 모드에서든 실행합니다. 기본적으로 안전한 메서드(`GET` / `HEAD`)만 다시 보내고, 고유한 표면마다 한 번씩만 테스트합니다. 두 룰은 예외입니다. `graphql_introspection_active`는 `POST` 엔드포인트를 `POST`로 유지하고(읽기 전용 쿼리), `insecure_http_methods`는 자체 `OPTIONS`와 `TRACE`를 보냅니다.
+액티브 룰은 직접 요청을 보냅니다. 자동 파이프라인은 프로젝트 스캔 모드가 `active`나 `aggressive`일 때만 이 룰을 실행합니다. 플로우별 **Run active scan**과 `gori run probe --active`는 어느 모드에서든 실행합니다. 기본적으로 안전한 메서드(`GET` / `HEAD`)만 다시 보내고, 고유한 표면마다 한 번씩만 테스트합니다. 세 룰은 예외입니다. `graphql_introspection_active`와 `graphql_batching`은 `POST` 엔드포인트를 `POST`로 유지하고(캡처된 본문 대신 고정된 읽기 전용 쿼리), `insecure_http_methods`는 자체 `OPTIONS`와 `TRACE`를 보냅니다.
 
 **비용**은 룰이 플로우 하나에 보내는 요청 수이며, Rules 서브탭이 행 옆에 보여 주는 값과 같습니다. **비고**는 기본값만으로는 실행되지 않는 룰을 표시합니다.
 
@@ -100,6 +100,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `sqli_boolean_based` | Boolean-based blind SQL injection | `active` | 4-8 |  | 파라미터마다 항상 참인 SQL 조건과 항상 거짓인 조건을 덧붙여, 참 쪽은 baseline과 같고 거짓 쪽은 달라지는 파라미터를 표시합니다(오류도 반사도 없는 블라인드 인젝션). |
 | `sqli_time_based` | Time-based blind SQL injection | `active` | 6-10 | 기본 비활성 | 파라미터마다 서버 측 지연(SLEEP/pg_sleep/WAITFOR)을 주입하고, baseline과 점점 늘린 두 번의 지연에 걸쳐 응답 지연 시간으로 확인합니다. 프로브마다 지연만큼 기다리기 때문에 기본 비활성으로 출하됩니다. |
 | `graphql_introspection_active` | GraphQL introspection (active) | `infoleak` | 1 |  | GraphQL 엔드포인트에 introspection 쿼리를 보내 스키마가 노출되는지 확인합니다. |
+| `graphql_batching` | GraphQL array batching (active) | `infoleak` | 1 |  | 캡처된 GraphQL `POST` 엔드포인트에 새 별칭을 붙인 `__typename` 쿼리 두 개를 JSON 배열 하나로 보내고, 서버가 각 쿼리에 따로 답하면 표시합니다. 그러면 요청 하나에 로그인이나 OTP 시도를 여러 번 실어 요청 단위 레이트리밋을 피할 수 있습니다. 배열 배치는 `GET`으로 표현할 수 없어 `GET` 엔드포인트는 검사하지 않습니다. |
 | `lfi_param_traversal` | Parameter path traversal | `active` | 3 |  | 파일 파라미터를 접힌 `..`(file=x/../doc) 경로로 다시 가져와, 같은 내용이 돌아오면 표시합니다. CSRF 값이나 타임스탬프처럼 요청마다 바뀌는 토큰은 차이로 보지 않습니다. |
 | `open_redirect` | Open redirect | `active` | 1-2 |  | 리다이렉트 파라미터를 외부 호스트(절대 URL, 이어서 스킴 상대 URL)로 바꾸고, Location이 그 호스트를 따라가면 표시합니다. |
 | `host_header_injection` | Host header injection | `active` | 1 |  | 합성한 X-Forwarded-Host를 보내고, 그 값이 절대 URL의 authority로 반사되면 표시합니다. |

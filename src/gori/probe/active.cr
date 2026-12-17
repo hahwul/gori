@@ -10,6 +10,7 @@ require "./active/forbidden_bypass"
 require "./active/nginx_alias_traversal"
 require "./active/backslash_powered"
 require "./active/graphql_introspection"
+require "./active/graphql_batching"
 require "./active/lfi_param_traversal"
 require "./active/open_redirect"
 require "./active/host_header_injection"
@@ -72,7 +73,7 @@ module Gori
                Log4ShellOast.new, ApiDocsActive.new,
                WebSocketOriginActive.new, VerboseError.new,
                OAuthRedirectUri.new, SourcemapActive.new,
-               CmdInjection.new, CmdInjectionTimeBased.new] of Rule
+               CmdInjection.new, CmdInjectionTimeBased.new, GraphqlBatching.new] of Rule
 
       # The WHOLE probe request, marked as bytes the session-binding pass must copy through
       # untouched (`Fuzz::Backend#send`'s `verbatim`). Not a convenience — the provenance of

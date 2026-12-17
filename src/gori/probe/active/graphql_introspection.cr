@@ -71,7 +71,7 @@ module Gori
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           g = gate(detail, opts) || return nil
           probe_method, path = g
-          request = probe_method == "POST" ? build_post(detail.request_head, path) : build_get(detail.request_head, path)
+          request = probe_method == "POST" ? GraphqlIntrospection.post(detail.request_head, path, INTROSPECTION_POST_BODY) : build_get(detail.request_head, path)
           Plan.new(request, [] of Param, key_string(detail, probe_method, path))
         end
 
@@ -107,7 +107,7 @@ module Gori
           return nil if malformed
           mu = method.upcase
           return nil unless mu == "GET" || mu == "HEAD" || mu == "POST"
-          return nil unless graphql_endpoint?(detail, target)
+          return nil unless GraphqlIntrospection.endpoint?(detail, target)
           probe_method = mu == "POST" ? "POST" : "GET"
           {probe_method, path_only(Active.origin_form(target))}
         end
@@ -123,7 +123,7 @@ module Gori
         # is a string holding a GraphQL document (same predicate as Passive::Tech#graphql?). The
         # string-value requirement keeps Elasticsearch query-DSL bodies (where `query` is an object)
         # out. Cheap path check first, so the common `/graphql` case never parses the body.
-        private def graphql_endpoint?(detail : Store::FlowDetail, target : String) : Bool
+        def self.endpoint?(detail : Store::FlowDetail, target : String) : Bool
           return true if AsciiBytes.contains_ci?(target.to_slice, GRAPHQL_PATH)
           graphql_body?(detail)
         end
@@ -131,7 +131,7 @@ module Gori
         # A captured JSON request body whose top-level `"query"` is a string holding a GraphQL
         # document. The string-value requirement keeps Elasticsearch query-DSL bodies (where `query`
         # is an object) out. Cheap byte prefilters before the JSON.parse.
-        private def graphql_body?(detail : Store::FlowDetail) : Bool
+        private def self.graphql_body?(detail : Store::FlowDetail) : Bool
           body = detail.request_body
           return false if body.nil? || body.empty?
           req = Proxy::Codec::Http1.parse_request_head(detail.request_head)
@@ -161,7 +161,7 @@ module Gori
           graphql_document?(q.lstrip)
         end
 
-        private def graphql_document?(doc : String) : Bool
+        private def self.graphql_document?(doc : String) : Bool
           doc.starts_with?('{') || doc.starts_with?("query") || doc.starts_with?("mutation") ||
             doc.starts_with?("subscription") || doc.starts_with?("fragment")
         end
@@ -172,22 +172,22 @@ module Gori
           hbytes, _, eol = Miner::Inject.split(head)
           lines = String.new(hbytes).split(eol)
           return head if lines.empty?
-          version = request_version(lines[0])
+          version = GraphqlIntrospection.request_version(lines[0])
           kept = ["GET #{path}?query=#{INTROSPECTION_GET_QUERY} #{version}"]
           lines[1..].each do |l|
-            kept << l unless body_framing_header?(l)
+            kept << l unless GraphqlIntrospection.body_framing_header?(l)
           end
           io = IO::Memory.new
           io << kept.join(eol) << eol << eol
           Fuzz::ContentLength.sync(io.to_slice, false)
         end
 
-        # POST <path> with a fixed introspection JSON body and a normalized Content-Type; Content-
-        # Length is resynced to the new body. NEVER carries the captured body (see the class comment).
+        # POST <path> with a fixed JSON `body` and a normalized Content-Type; Content-Length is
+        # resynced to the new body. NEVER carries the captured body (see the class comment).
         # Drops the captured Transfer-Encoding too: a chunked source request would otherwise keep
         # `Transfer-Encoding: chunked` while we write a flat body (ContentLength.sync no-ops on chunked),
         # producing an unframed probe the origin misparses.
-        private def build_post(head : Bytes, path : String) : Bytes
+        def self.post(head : Bytes, path : String, body : String) : Bytes
           hbytes, _, eol = Miner::Inject.split(head)
           lines = String.new(hbytes).split(eol)
           return head if lines.empty?
@@ -199,18 +199,18 @@ module Gori
           kept.insert(1, "Content-Type: application/json")
           io = IO::Memory.new
           io << kept.join(eol) << eol << eol
-          io << INTROSPECTION_POST_BODY
+          io << body
           Fuzz::ContentLength.sync(io.to_slice, true)
         end
 
-        private def request_version(request_line : String) : String
+        def self.request_version(request_line : String) : String
           parts = request_line.split(' ')
           parts.size == 3 ? parts[2] : "HTTP/1.1"
         end
 
         # Content-Length / Content-Type / Transfer-Encoding — the framing headers this rule sets or
         # drops itself; keeping a captured one would misframe the fixed probe body.
-        private def body_framing_header?(line : String) : Bool
+        def self.body_framing_header?(line : String) : Bool
           return false unless c = line.index(':')
           name = line[0...c].strip.downcase
           name == "content-length" || name == "content-type" || name == "transfer-encoding"

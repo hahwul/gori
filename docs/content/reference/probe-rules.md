@@ -80,7 +80,7 @@ Passive rules read traffic you have already captured (History flows and Repeater
 
 ## Active rules {#active}
 
-Active rules send requests of their own. The automatic pipeline runs them only once the project's scan mode is `active` or `aggressive`. A per-flow **Run active scan** and `gori run probe --active` run them in any mode. By default they re-send only safe methods (`GET` / `HEAD`), and each unique surface is tested once. Two rules are exceptions: `graphql_introspection_active` keeps a `POST` endpoint a `POST` (a read-only query), and `insecure_http_methods` sends its own `OPTIONS` and `TRACE`.
+Active rules send requests of their own. The automatic pipeline runs them only once the project's scan mode is `active` or `aggressive`. A per-flow **Run active scan** and `gori run probe --active` run them in any mode. By default they re-send only safe methods (`GET` / `HEAD`), and each unique surface is tested once. Three rules are exceptions: `graphql_introspection_active` and `graphql_batching` keep a `POST` endpoint a `POST` (a fixed read-only query in place of the captured body), and `insecure_http_methods` sends its own `OPTIONS` and `TRACE`.
 
 **Cost** is the number of requests the rule sends for one flow, the same figure the Rules sub-tab shows beside the row. **Notes** marks the rules that do not run on the defaults alone:
 
@@ -100,6 +100,7 @@ Active rules send requests of their own. The automatic pipeline runs them only o
 | `sqli_boolean_based` | Boolean-based blind SQL injection | `active` | 4-8 |  | Appends an always-true and an always-false SQL predicate to each parameter; flags a parameter whose true leg matches the baseline while its false leg diverges (blind injection with no error and no reflection). |
 | `sqli_time_based` | Time-based blind SQL injection | `active` | 6-10 | off by default | Injects a server-side delay (SLEEP/pg_sleep/WAITFOR) into each parameter and confirms it in the response latency across a baseline and two increasing delays. Ships off by default because every probe waits for its delay. |
 | `graphql_introspection_active` | GraphQL introspection (active) | `infoleak` | 1 |  | Sends an introspection query to a GraphQL endpoint and confirms the schema is exposed. |
+| `graphql_batching` | GraphQL array batching (active) | `infoleak` | 1 |  | On a captured GraphQL `POST` endpoint, sends two `__typename` queries with fresh aliases as one JSON array and flags a server that answers each in its own result: one request can then carry many login or OTP attempts past a per-request rate limit. A `GET` endpoint is not probed, since an array batch has no `GET` form. |
 | `lfi_param_traversal` | Parameter path traversal | `active` | 3 |  | Re-fetches a file parameter through a folded `..` (file=x/../doc) and flags the same content coming back. Per-request tokens such as a CSRF value or a timestamp do not count as a difference. |
 | `open_redirect` | Open redirect | `active` | 1-2 |  | Replaces a redirect parameter with an external host, absolute then scheme-relative, and flags a Location that follows it. |
 | `host_header_injection` | Host header injection | `active` | 1 |  | Sends a synthetic X-Forwarded-Host and flags it reflected as an absolute-URL authority. |
