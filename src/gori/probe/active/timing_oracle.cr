@@ -5,7 +5,7 @@ module Gori
   module Probe
     module Active
       # The latency confirmation the time-based rules share (`sqli_time_based`,
-      # `cmd_injection_time_based`). One home for the delays and the three thresholds, so a second
+      # `cmd_injection_time_based`). One home for the delays and the thresholds, so a second
       # timing rule cannot drift from the first.
       #
       # A rule sends TWO baselines (no delay) and, per candidate, a LONG then a SHORT delay leg.
@@ -30,7 +30,6 @@ module Gori
         # Each at half the requested delay: a real server sleep overshoots (network and parse add
         # to it, never subtract), so 50 % is a safe floor while still rejecting jitter.
         MIN_SHORT_DELTA_US = DELAY_SHORT * MICROS_PER_SEC // 2
-        MIN_LONG_DELTA_US  = DELAY_LONG * MICROS_PER_SEC // 2
         MIN_INCREMENT_US   = (DELAY_LONG - DELAY_SHORT) * MICROS_PER_SEC // 2
 
         # The reference baseline latency (µs) from results[0] and results[1], or nil to DECLINE.
@@ -51,12 +50,11 @@ module Gori
           scales?(t0, short.duration_us, long.duration_us)
         end
 
-        # The three floors over raw durations (µs). The increment is what a merely slow endpoint
-        # fails, because its legs do not pull apart as the delay grows.
+        # The floors over raw durations (µs). The increment is what a merely slow endpoint fails,
+        # because its legs do not pull apart as the delay grows. The long leg's own floor (half of
+        # DELAY_LONG over baseline) is the sum of these two, so it needs no check of its own.
         def self.scales?(t0 : Int64, short : Int64, long : Int64) : Bool
-          short - t0 >= MIN_SHORT_DELTA_US &&
-            long - t0 >= MIN_LONG_DELTA_US &&
-            long - short >= MIN_INCREMENT_US
+          short - t0 >= MIN_SHORT_DELTA_US && long - short >= MIN_INCREMENT_US
         end
       end
     end
