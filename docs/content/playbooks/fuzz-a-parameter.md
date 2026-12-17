@@ -91,8 +91,8 @@ The unit is milliseconds. A send that timed out counts as a match on `--mt`, sin
 Timing is noisy (a shared origin, a slow hop, one unlucky pause). Re-send a `--mt` row by hand before trusting it, as with any other match.
 
 <figure class="tui-shot">
-  <img src="/images/tui/fuzzer.svg" alt="gori Fuzzer tab: a captured request template with one value wrapped in marker highlights, the payload set and attack mode in the CONFIG pane, a filling results table, and a status and size distribution sidebar" width="1206" height="664">
-  <figcaption>The <strong>Fuzzer</strong>: one marked position in the template, a payload set and <code>sniper</code> mode in the CONFIG pane, and the results table filling as each request lands.</figcaption>
+  <img src="/images/tui/fuzzer.svg" alt="Fuzzer results for ten user IDs, with three 200 responses and seven 404 responses in the distribution chart" width="1206" height="664">
+  <figcaption>The <strong>Fuzzer</strong> used one marked position and a numeric payload set in <code>sniper</code> mode. The results table shows which IDs returned data.</figcaption>
 </figure>
 
 **Checkpoint.** The results table fills as requests land. Sort it by status or size to bring the outliers to the top.

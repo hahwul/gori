@@ -28,7 +28,7 @@
 <rect x="18.00" y="394.00" width="243.00" height="18.00" fill="#faf9f7"/>
 <rect x="18.00" y="412.00" width="243.00" height="18.00" fill="#faf9f7"/>
 <rect x="18.00" y="430.00" width="243.00" height="18.00" fill="#faf9f7"/>
-<rect x="18.00" y="484.00" width="765.00" height="18.00" fill="#faf9f7"/>
+<rect x="18.00" y="484.00" width="783.00" height="18.00" fill="#faf9f7"/>
 <rect x="18.00" y="502.00" width="1089.00" height="18.00" fill="#faf9f7"/>
 <rect x="1107.00" y="502.00" width="81.00" height="18.00" fill="#dbd6ca"/>
 <text x="36.00" y="65.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#111110" font-weight="700" xml:space="preserve">gori</text>
@@ -114,14 +114,13 @@
 <text x="297.00" y="263.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">3.</text>
 <text x="333.00" y="263.68" textLength="63.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">command</text>
 <text x="405.00" y="263.68" textLength="63.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">palette</text>
-<text x="486.00" y="263.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">^P</text>
-<text x="513.00" y="263.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">(Ctrl+P)</text>
-<text x="594.00" y="263.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">—</text>
-<text x="612.00" y="263.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">all</text>
-<text x="648.00" y="263.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">actions,</text>
-<text x="729.00" y="263.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">here</text>
-<text x="774.00" y="263.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">+</text>
-<text x="792.00" y="263.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">app-wide</text>
+<text x="486.00" y="263.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">Ctrl+P</text>
+<text x="549.00" y="263.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">—</text>
+<text x="567.00" y="263.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">all</text>
+<text x="603.00" y="263.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">actions,</text>
+<text x="684.00" y="263.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">here</text>
+<text x="729.00" y="263.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">+</text>
+<text x="747.00" y="263.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">app-wide</text>
 <text x="954.00" y="263.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="261.00" y="281.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="297.00" y="281.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">4.</text>
@@ -192,15 +191,15 @@
 <text x="261.00" y="425.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="954.00" y="425.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="261.00" y="443.68" textLength="702.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">╰────────────────────────────────────────────────────────────────────────────╯</text>
-<text x="432.00" y="497.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">↵/n</text>
-<text x="468.00" y="497.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">start</text>
-<text x="522.00" y="497.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
-<text x="540.00" y="497.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">click</text>
-<text x="594.00" y="497.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">Start</text>
-<text x="648.00" y="497.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
-<text x="666.00" y="497.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">esc</text>
-<text x="702.00" y="497.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">esc</text>
-<text x="738.00" y="497.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">leave</text>
+<text x="414.00" y="497.68" textLength="63.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">Enter/n</text>
+<text x="486.00" y="497.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">start</text>
+<text x="540.00" y="497.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
+<text x="558.00" y="497.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">click</text>
+<text x="612.00" y="497.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">Start</text>
+<text x="666.00" y="497.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
+<text x="684.00" y="497.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">esc</text>
+<text x="720.00" y="497.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">esc</text>
+<text x="756.00" y="497.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">leave</text>
 <text x="45.00" y="515.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">←</text>
 <text x="63.00" y="515.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">Prev</text>
 <text x="1116.00" y="515.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#111110" font-weight="700" xml:space="preserve">Start</text>

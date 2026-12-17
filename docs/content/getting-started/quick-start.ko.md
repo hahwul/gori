@@ -117,11 +117,11 @@ gori run android undo              # 프록시와 포트 매핑 해제
 둘 다 동작 옆에 단축키를 보여주므로, 열어 보는 것만으로도 키를 익힐 수 있습니다. 방금 캡처한 플로우로 바로 해 보세요.
 
 1. **History**에서 `↓`로 플로우를 고른 뒤 `Space`를 누릅니다. 행 왼쪽 글자는 그 행을 실행하고, 오른쪽 키(**Send to Repeater** 옆의 `^R`)는 메뉴 없이 같은 일을 합니다. `>` <strong>Send flow to…</strong>처럼 `›`가 붙은 행은 두 번째 카드를 열고, `Esc`는 한 단계 뒤로 갑니다. 메뉴가 닫힐 때까지 `Esc`를 누르세요.
-2. `Ctrl-P`를 누르고 `send`를 입력합니다. History의 동작이 `THIS TAB` 아래 먼저 나오고, 각 동작을 실행하는 키나 메뉴 경로가 함께 보입니다(`␣ > c`는 `Space`, `>`, `c` 순서). `Esc`를 누릅니다.
+2. `Ctrl-P`를 누르고 `send`를 입력합니다. History의 동작이 `THIS TAB` 아래 먼저 나오고, 각 동작을 실행하는 키나 메뉴 경로가 함께 보입니다(`Space → > → c`는 `Space`, `>`, `c` 순서). `Esc`를 누릅니다.
 
 <figure class="tui-shot">
-  <img src="/images/tui/command-palette.svg" alt="History 탭 위에서 send를 입력한 gori 커맨드 팔레트. THIS TAB 아래 보내기 동작이 키나 메뉴 경로와 함께 나오고, 이어서 APP 아래 일치하는 앱 명령이 나오는 화면" width="1206" height="520">
-  <figcaption>History에서 <code>send</code>를 입력한 커맨드 팔레트(<kbd>Ctrl-P</kbd>). 그 탭의 동작이 더 짧은 경로와 함께 먼저 나오고, 앱 전역 명령이 이어집니다.</figcaption>
+  <img src="/images/tui/command-palette.svg" alt="History에서 send를 검색한 커맨드 팔레트. THIS TAB 아래 결과 다섯 개 중 Repeater에는 Ctrl+R, Comparer에는 Space → &gt; → c가 표시됩니다." width="1206" height="520">
+  <figcaption>History에서 <kbd>Ctrl-P</kbd>를 누르고 <code>send</code>를 입력하세요. 오른쪽 열에서 각 동작의 단축키나 메뉴 경로를 확인할 수 있습니다.</figcaption>
 </figure>
 
 [space 메뉴와 팔레트](/ko/guide/space-menu-and-palette/)에서 `Z` **Display…**, `P` **Protocol…** 카드와 팔레트에만 있는 동작까지 자세히 다룹니다.
@@ -201,8 +201,8 @@ method:POST body:password
 5. 응답과 타이밍, 이전 응답 대비 diff가 오른쪽에 나타납니다. `Tab`으로 target → request → response를 순회합니다.
 
 <figure class="tui-shot">
-  <img src="/images/tui/repeater.svg" alt="편집 가능한 요청 패널이 응답 패널 옆에 있고, sent → 200 in 114ms라는 상태 줄이 보이는 gori Repeater 탭" width="1206" height="520" loading="lazy" decoding="async">
-  <figcaption><strong>Repeater</strong>는 요청의 어느 부분이든 편집해 재전송합니다. 응답, 타이밍, 마지막 응답 대비 diff가 나란히 놓입니다.</figcaption>
+  <img src="/images/tui/repeater.svg" alt="Repeater 왼쪽에 X-Gori-Test 헤더를 추가한 example.com HTTP/2 요청이 있고 오른쪽에 200 응답과 HTML 본문이 보입니다." width="1206" height="520" loading="lazy" decoding="async">
+  <figcaption><strong>Repeater</strong> 왼쪽에서 요청을 편집하고 <kbd>Ctrl-R</kbd>로 전송하세요. 오른쪽에 응답과 소요 시간이 표시됩니다.</figcaption>
 </figure>
 
 **체크포인트.** Repeater 상태 줄에 `sent → 200 in … ms` 같은 문구가 보이고, `Ctrl-R`로 원하는 만큼 재전송할 수 있습니다.
@@ -259,7 +259,7 @@ gori tutorial
 ```
 
 <figure class="tui-shot">
-  <img src="/images/tui/tutorial.svg" alt="탭과 패널, 동작 메뉴, 커맨드 팔레트, 편집 모드라는 네 가지 핵심 동작을 설명하는 gori 가이드 투어 환영 카드" width="1206" height="538" loading="lazy" decoding="async">
+  <img src="/images/tui/tutorial.svg" alt="탭과 패널 이동, space 메뉴, 커맨드 팔레트, 편집, 트래픽 캡처를 소개하는 가이드 투어 첫 화면" width="1206" height="538" loading="lazy" decoding="async">
   <figcaption>가이드 투어는 탭과 패널, space 메뉴, 팔레트, READ / INS 편집 모드를 안내합니다. 각 키를 눌러 본 뒤, 안전한 샌드박스에서 네 가지를 모두 연습하세요.</figcaption>
 </figure>
 
