@@ -142,4 +142,45 @@ describe Gori::Decoder::Serialized::DotnetViewState do
     r.decoded.should be_false
     r.json.should eq(%({"$partial":"malformed"}))
   end
+
+  describe ".mac" do
+    it "answers Absent only for a whole tree with nothing after it" do
+      V.mac(SerializedVectors::VIEWSTATE_CLASSIC).should eq(V::Mac::Absent)
+      V.mac(vs(Bytes[15] + str("x") + Bytes[100])).should eq(V::Mac::Absent)
+    end
+
+    it "answers Present for a trailing run of every length machineKey produces" do
+      doc = SerializedVectors::VIEWSTATE_CLASSIC
+      {16, 20, 32, 48, 64}.each do |n|
+        V.mac(doc + Bytes.new(n, 0xab_u8)).should eq(V::Mac::Present)
+      end
+    end
+
+    it "is Undecidable for any other trailing run, a cut stream, garbage or no value" do
+      doc = SerializedVectors::VIEWSTATE_CLASSIC
+      {1, 7, 21, 33, 65, 300}.each do |n|
+        V.mac(doc + Bytes.new(n, 0xab_u8)).should eq(V::Mac::Undecidable)
+      end
+      (1...doc.size).each { |cut| V.mac(doc[0, cut]).should eq(V::Mac::Undecidable) }
+      V.mac("hello, an ordinary page".to_slice).should eq(V::Mac::Undecidable)
+      V.mac(Bytes.empty).should eq(V::Mac::Undecidable)
+      V.mac(Bytes[0xff, 0x01]).should eq(V::Mac::Undecidable)
+    end
+
+    # One indexed string of 4000 control bytes (a 6-byte JSON escape each), then 6000 two-byte
+    # back-references to it: 16 KiB of input that renders 144 MB. `mac` stops at its budget.
+    it "is Undecidable once the walk outgrows its input, and decides a real state well inside it" do
+      io = IO::Memory.new
+      io.write(Bytes[0xff, 0x01, 22] + e7(6001))
+      io.write(Bytes[30] + e7(4000) + Bytes.new(4000, 1_u8))
+      6000.times { io.write(Bytes[31, 0]) }
+      refs = io.to_slice
+      elapsed = Time.measure { V.mac(refs).should eq(V::Mac::Undecidable) }
+      elapsed.total_milliseconds.should be < 20.0
+      V.render(refs).json.bytesize.should be > refs.size * V::MAC_OUTPUT_PER_BYTE * 16
+      escaped = vs(Bytes[5] + e7(10_000) + Bytes.new(10_000, 1_u8))
+      V.mac(escaped).should eq(V::Mac::Absent)
+      V.mac(escaped + Bytes.new(32, 0xab_u8)).should eq(V::Mac::Present)
+    end
+  end
 end

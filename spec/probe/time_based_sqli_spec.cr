@@ -116,6 +116,29 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
     end
   end
 
+  # Baselines 2 s apart (the guard trips at 1 s): measured from the slower one the string legs scale, so only the
+  # stability guard declines this row.
+  it "declines on a baseline swing even when the legs scale over the slower baseline" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      plan = rule.plan(detail).not_nil!
+      results = [tresp(T0 + 2_000_000), tresp(T0), tresp(T0), tresp(T0),
+                 tresp(T0 + 6_100_000), tresp(T0 + 4_100_000)]
+      rule.detections_all(plan, results, detail).should be_empty
+    end
+  end
+
+  # The reference is the SLOWER baseline: from the faster one these legs would confirm.
+  it "does NOT fire on legs that scale only over the faster of two stable baselines" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      plan = rule.plan(detail).not_nil!
+      results = [tresp(T0), tresp(T0 + 900_000), tresp(T0), tresp(T0),
+                 tresp(T0 + 4_000_000), tresp(T0 + 1_800_000)]
+      rule.detections_all(plan, results, detail).should be_empty
+    end
+  end
+
   it "declines on a high-variance baseline (its own jitter could satisfy the thresholds)" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")

@@ -49,21 +49,29 @@ module Gori
         TAIL_WINDOW     = 8 * 1024
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          return unless resp = ctx.response
-          # The header form, emitted instead of the comment by some bundlers/CDNs. It is a
-          # response header, so it needs no body at all and is checked for any content type.
+          if ref = SourceMap.reference(ctx)
+            emit(ctx, acc, ref)
+          end
+        end
+
+        # The map this response points at, as written: the header form first, emitted instead of
+        # the comment by some bundlers/CDNs and read for any content type, then the comment in a
+        # JS body, then the comment in the tail of a body longer than the shared prefix. Shared
+        # with `Active::SourcemapActive`, which fetches what this names.
+        def self.reference(ctx : Context) : String?
+          return nil unless resp = ctx.response
           if hdr = resp.headers.get?("SourceMap") || resp.headers.get?("X-SourceMap")
-            return emit(ctx, acc, hdr)
+            return hdr
           end
-          return unless ctx.js?
+          return nil unless ctx.js?
           text = ctx.client_body_text
-          return if text.nil? || text.empty?
+          return nil if text.nil? || text.empty?
           if SourceMap.needle.matches?(text) && (m = SourceMap.marker.match(text))
-            return emit(ctx, acc, m[1])
+            return m[1]
           end
-          return unless tail = tail_text(ctx)
+          return nil unless tail = tail_text(ctx)
           if SourceMap.needle.matches?(tail) && (m = SourceMap.marker.match(tail))
-            emit(ctx, acc, m[1])
+            m[1]
           end
         end
 
@@ -72,30 +80,44 @@ module Gori
           acc << Detection.new("sourcemap_exposed", Category::INFOLEAK, ctx.host, ctx.url,
             "Source map reference in a production script",
             inline ? Store::Severity::Low : Store::Severity::Info,
-            inline ? "inline data: URI" : safe_ref(reference), ctx.fid)
+            inline ? "inline data: URI" : SourceMap.safe_ref(reference), ctx.fid)
         end
 
         # Last TAIL_WINDOW bytes of the fully decoded body, or nil when the prefix already covered
         # the whole file (nothing left to look at). Decoding is tolerant and never raises.
-        private def tail_text(ctx : Context) : String?
+        private def self.tail_text(ctx : Context) : String?
           return nil unless ctx.body_capped?
-          body = ctx.detail.response_body
+          text, size = tail_window(ctx.detail.response_head, ctx.detail.response_body) || return nil
+          text if size > Context::CLIENT_BODY_CAP
+        end
+
+        # The comment in the last TAIL_WINDOW bytes of a response body, where bundlers append it.
+        # `Active::SourcemapActive` reads only this, never the shared prefix, when it plans a fetch;
+        # an unencoded body's tail is a slice of the stored bytes.
+        def self.tail_reference(head : Bytes?, body : Bytes?) : String?
+          text, _ = tail_window(head, body) || return nil
+          if SourceMap.needle.matches?(text) && (m = SourceMap.marker.match(text))
+            m[1]
+          end
+        end
+
+        # The decoded body's last TAIL_WINDOW bytes as text, and the decoded size.
+        private def self.tail_window(head : Bytes?, body : Bytes?) : {String, Int32}?
           return nil if body.nil? || body.empty?
-          decoded, _ = Proxy::Codec::ContentDecode.decode(ctx.detail.response_head, body, TAIL_DECODE_CAP)
+          decoded, _ = Proxy::Codec::ContentDecode.decode(head, body, TAIL_DECODE_CAP)
           bytes = decoded || body
-          return nil if bytes.size <= Context::CLIENT_BODY_CAP
           # `Utf8.text`, not `String#scrub`: this runs on every capped JS response on the fiber
           # the passive scan shares with the proxy, so ask `valid_encoding?` and repair only what
           # needs it — 70.6µs → 8.4µs over a 16 KiB valid slice. A tail cut at a fixed byte offset
           # CAN land mid-codepoint, and that case walks twice (validate, then scrub) for ~5% over
           # the old spelling; a minified bundle's last 16 KiB is ASCII far more often than not,
           # so the trade is the same one `Gori::Utf8` argues for everywhere else.
-          Utf8.text(bytes[(bytes.size - TAIL_WINDOW)..])
+          {Utf8.text(bytes[{bytes.size - TAIL_WINDOW, 0}.max..]), bytes.size}
         end
 
         # The reference is server-controlled text landing in stored evidence + the TUI: keep it
         # printable and short. A map reference is a URL/filename, so nothing real is lost.
-        private def safe_ref(ref : String) : String
+        def self.safe_ref(ref : String) : String
           cleaned = ref.scrub.gsub(/[^\x20-\x7e]/, "")
           cleaned = cleaned[0, 96] if cleaned.size > 96
           cleaned.empty? ? "sourceMappingURL" : cleaned

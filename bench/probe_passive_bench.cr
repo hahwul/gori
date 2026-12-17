@@ -79,11 +79,12 @@ HTML_RESP_HEAD = ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n
 
 def flow(method : String, target : String, ct : String?,
          req_head : Bytes, req_body : Bytes?,
-         resp_head : Bytes, resp_body : Bytes?, status : Int32 = 200) : Gori::Store::FlowDetail
+         resp_head : Bytes, resp_body : Bytes?, status : Int32 = 200,
+         source : Gori::FlowSource::Kind? = nil) : Gori::Store::FlowDetail
   row = Gori::Store::FlowRow.new(
     1_i64, 1_i64, "https", method, "app.example.com", 443, target,
     status, (resp_body.try(&.size) || 0).to_i64, Gori::Store::FlowState::Complete,
-    content_type: ct)
+    content_type: ct, source: source)
   Gori::Store::FlowDetail.new(row, "HTTP/1.1", req_head, req_body, resp_head, resp_body)
 end
 
@@ -293,6 +294,51 @@ end
 BIG_JS_GZIP_FLOW = flow("GET", "/static/app.min.js", "application/javascript",
   browser_get("/static/app.min.js"), nil, gzip_head(JS_RESP_HEAD), gzip(BIG_JS_BODY))
 
+# An ordinary browse request from the proxy: an analytics/CSRF cookie jar, an opaque session id
+# and an RS256 bearer token. `WeakSigningSecret` reads every value and must turn each away
+# before any HMAC (the no-match path every captured request takes).
+COOKIE_JAR_HEAD = ("GET /account HTTP/1.1\r\nHost: app.example.com\r\n" \
+                   "Authorization: Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJzdWIiOiJhbGljZSIsImV4cCI6MTcwMDAwMDAwMH0.#{"A" * 342}\r\n" \
+                   "Cookie: _ga=GA1.2.1234567890.1700000000; _gid=GA1.2.987654321.1700000000; " \
+                   "csrftoken=Zk3x9QmPq2LrT8vW; sessionid=8f2c1e9d0b7a4c3e5f6a1b2c3d4e5f60; theme=dark\r\n\r\n").to_slice
+COOKIE_JAR_FLOW = flow("GET", "/account", "application/json; charset=utf-8", COOKIE_JAR_HEAD, nil,
+  JSON_RESP_HEAD, JSON_RESP_BODY, source: Gori::FlowSource::Kind::Proxy)
+
+# The same request carrying an HS256 session JWT signed with a listed secret: the steady-state
+# HIT, where the verdict memo answers every flow after the first.
+WEAK_JWT      = Gori::Jwt.encode(%({"typ":"JWT"}), %({"sub":"alice","exp":1700000000}), "HS256", "secret")
+WEAK_JWT_FLOW = flow("GET", "/account", "application/json; charset=utf-8",
+  ("GET /account HTTP/1.1\r\nHost: app.example.com\r\nAuthorization: Bearer #{WEAK_JWT}\r\n\r\n").to_slice, nil,
+  JSON_RESP_HEAD, JSON_RESP_BODY, source: Gori::FlowSource::Kind::Proxy)
+
+# A WebForms page whose __VIEWSTATE parses whole with no MAC: the `viewstate_mac_disabled` hit.
+VIEWSTATE_BODY = (%(<html><body><form method="post">) \
+                  %(<input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="/wEPDwUKLTE2MjY5MTY1NQ9kFgICAw9kFgICAQ8PFgIeBFRleHQFC0hlbGxvIFdvcmxkZGRk" />) +
+                  %(<p>ordinary paragraph</p>) * 400 + %(</form></body></html>)).to_slice
+VIEWSTATE_FLOW = flow("GET", "/Default.aspx", "text/html; charset=utf-8",
+  ("GET /Default.aspx HTTP/1.1\r\nHost: app.example.com\r\n\r\n").to_slice, nil,
+  HTML_RESP_HEAD, VIEWSTATE_BODY)
+
+# The common WebForms case: a ~15 KiB state that parses whole and carries a 32-byte HMACSHA256
+# MAC. The parser runs to the end before it can say "signed", so this is the no-match cost.
+SIGNED_VIEWSTATE_BODY = begin
+  state = IO::Memory.new
+  state.write(Bytes[0xff, 0x01, 22])
+  n = 700
+  while n >= 0x80
+    state.write_byte(((n & 0x7f) | 0x80).to_u8)
+    n >>= 7
+  end
+  state.write_byte(n.to_u8)
+  700.times { |i| state.write(Bytes[15, 5, 9]); state << "ctl00_#{i.to_s.rjust(3, '0')}"; state.write(Bytes[2, 0x96, 0x01]) }
+  state.write(Bytes.new(32, 0xab_u8))
+  (%(<html><body><form method="post"><input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="#{Base64.strict_encode(state.to_slice)}" />) +
+   %(<p>ordinary paragraph</p>) * 200 + %(</form></body></html>)).to_slice
+end
+SIGNED_VIEWSTATE_FLOW = flow("GET", "/Default.aspx", "text/html; charset=utf-8",
+  ("GET /Default.aspx HTTP/1.1\r\nHost: app.example.com\r\n\r\n").to_slice, nil,
+  HTML_RESP_HEAD, SIGNED_VIEWSTATE_BODY)
+
 SHAPES = {
   "JSON API POST flow"   => JSON_FLOW,
   "JSON records POST"    => JSON_RECORD_FLOW,
@@ -303,14 +349,18 @@ SHAPES = {
   "JS bundle flow"       => JS_FLOW,
   # Must stay in the SAME order of magnitude as the plain JS bundle. A large gap here means the
   # non-ASCII slow path is back.
-  "JS bundle, non-ASCII"  => JS_I18N_FLOW,
-  "304 Not Modified"      => NOT_MODIFIED_FLOW,
-  "204 No Content POST"   => NO_CONTENT_FLOW,
-  "small JSON GET"        => SMALL_JSON_FLOW,
-  "302 redirect"          => REDIRECT_FLOW,
-  "CSS stylesheet 24 KiB" => CSS_FLOW,
-  "HTML document, gzip"   => HTML_GZIP_FLOW,
-  "JS bundle 1 MiB, gzip" => BIG_JS_GZIP_FLOW,
+  "JS bundle, non-ASCII"   => JS_I18N_FLOW,
+  "304 Not Modified"       => NOT_MODIFIED_FLOW,
+  "204 No Content POST"    => NO_CONTENT_FLOW,
+  "small JSON GET"         => SMALL_JSON_FLOW,
+  "302 redirect"           => REDIRECT_FLOW,
+  "CSS stylesheet 24 KiB"  => CSS_FLOW,
+  "HTML document, gzip"    => HTML_GZIP_FLOW,
+  "JS bundle 1 MiB, gzip"  => BIG_JS_GZIP_FLOW,
+  "browse GET cookie jar"  => COOKIE_JAR_FLOW,
+  "weak JWT session"       => WEAK_JWT_FLOW,
+  "ViewState page"         => VIEWSTATE_FLOW,
+  "signed ViewState 15KiB" => SIGNED_VIEWSTATE_FLOW,
 }
 
 # `--rules`: where one flow's cost goes, rule by rule, in the order `Passive.analyze` runs them

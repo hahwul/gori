@@ -72,7 +72,9 @@ module Gori::Decoder
       # is read, so the sink is never empty by the time a lying header is discovered.
       getter? decoded : Bool = false
 
-      def initialize(@data : Bytes, @sink : IO::Memory)
+      # `max_bytes` lowers the output ceiling for a caller that wants a verdict, not a rendering
+      # (`DotnetViewState.mac`): there the work has to stay in proportion to the input.
+      def initialize(@data : Bytes, @sink : IO::Memory, @max_bytes : Int64 = MAX_JSON_BYTES.to_i64)
         @items = 0
         @spent = 0_i64
         @stop = nil.as(String?)
@@ -119,7 +121,7 @@ module Gori::Decoder
           halt("max_items")
           return false
         end
-        if produced >= MAX_JSON_BYTES
+        if produced >= @max_bytes
           halt("max_bytes")
           return false
         end
@@ -172,7 +174,7 @@ module Gori::Decoder
           @sink = outer
         end
         @spent += scratch.bytesize
-        if produced >= MAX_JSON_BYTES
+        if produced >= @max_bytes
           @ok = false
           @stop ||= "max_bytes"
           return %({"$partial":"max_bytes"})

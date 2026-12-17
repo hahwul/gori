@@ -1,0 +1,287 @@
+require "uri"
+require "./rule"
+require "../../jwt"
+require "../../jwt/crack"
+require "../../cookie"
+
+module Gori
+  module Probe
+    module Passive
+      # An HMAC-signed session token whose key is a well-known default: the signature verifies
+      # under one of SECRETS, so anyone can mint a token the server accepts. The hit is a
+      # signature check, not a guess, so the precision work is all in WHICH tokens are tested.
+      #
+      # Sources, and only these: a response `Set-Cookie` value, a request `Cookie` value, and a
+      # request `Authorization: Bearer` JWT. Never a body: the jwt.io sample token (signed with
+      # `your-256-bit-secret`) sits on documentation pages and proves nothing about the host.
+      #
+      # A request-borne token proves nothing when the server rejected it, or when the operator
+      # put it there, which is how a token forged with gori's own JWT and Cookie tools comes
+      # back through the proxy. So a `Cookie` or `Authorization` token counts only on a flow
+      # the proxy captured (`FlowSource::Kind::Proxy`, which a Repeater-sourced detail and a
+      # row that predates the source column are not), that nobody edited at Intercept or
+      # rewrote with Match&Replace, and that the server answered below 400 without expiring
+      # that cookie (an empty value, `Max-Age=0` or a past `Expires` is a rejection). A
+      # `Set-Cookie` token was minted by the server, so it needs only the edit gates, unless it
+      # repeats a token the same request carried anywhere (a sliding session echoing the
+      # client's cookie, an SSO callback copying a query token), as sent or percent- or
+      # form-encoded: that one is judged under the request gates. The containment test and the
+      # expiry test run only after a hit, the expiry test reading only the Set-Cookie lines that
+      # name the hit cookie, so the common flow never scans the request or parses a date.
+      #
+      # Engines, not re-derived crypto: `Jwt.crack` (HS256/384/512, gated first on the token's
+      # own shape so it never raises) and `Cookie` (Flask, Django under both of its salts and the
+      # algorithm its signature length names, Rack). The empty key stays in the list: an empty
+      # HMAC key is a real misconfiguration, and neither engine matches an unsigned value with
+      # it (a JWT with no signature segment or `alg:none` is refused before any HMAC; a cookie
+      # signature is compared at its full width).
+      #
+      # Cost: tens of HMACs per DISTINCT token. A session token recurs on every request, so
+      # verdicts are memoised per token hash in a bounded table; a repeat costs one hash and a
+      # lookup. A token over MAX_TOKEN bytes is not signed at all, at most MAX_CANDIDATES values
+      # are read per flow, and at most MAX_NEW_TOKENS unseen ones are verified; one left over is
+      # verified on a later flow, since the ones before it are remembered by then. Measured
+      # worst case, two unseen 2 KiB Django cookies (both salts, every secret): about 330 µs.
+      # A Flask app that refreshes its session on every response mints a new token each time,
+      # so the memo does not help there: about 45 µs a flow.
+      #
+      # Known misses: Express `s:` signed cookies and keygrip (no engine yet), a token issued
+      # only in a JSON body, a token over MAX_TOKEN bytes, a JWT whose `alg` is spelled in lower
+      # case, and a key that is not in SECRETS.
+      class WeakSigningSecret < Rule
+        def info : RuleInfo
+          RuleInfo.new("weak_signing_secret", "Weak token signing secret",
+            "Verifies HMAC-signed JWTs and Flask, Django and Rack session cookies against a short " \
+            "list of well-known default secrets.",
+            Category::HEADERS)
+        end
+
+        # One home. `Jwt::WEAK_SECRETS` is the JWT attack family's dictionary; the rest are the
+        # placeholders framework docs, tutorials and READMEs ship.
+        SECRETS = (Gori::Jwt::WEAK_SECRETS + [
+          "your-384-bit-secret", "your-512-bit-secret", "keyboard cat", "shhhhh",
+          "shhhhhhared-secret", "secret_key", "secret-key", "SECRET_KEY", "your-secret-key",
+          "your_jwt_secret", "jwt_secret", "jwt-secret", "dev", "development", "supersecret",
+          "super secret key", "change-me", "changeit", "change_me", "s3cr3t", "mysecret",
+          "my-secret-key", "flask-secret", "you-will-never-guess", "hard to guess string",
+          "secret-key-goes-here", "default",
+        ]).uniq
+
+        MAX_TOKEN      = 2048
+        MAX_CANDIDATES =    8
+        MAX_NEW_TOKENS =    2
+        MEMO_CAP       =  256
+
+        # A verified weak token: the finding code and the format/alg named in evidence.
+        record Verdict, code : String, label : String
+
+        # token hash → verdict (nil: no listed secret signs it). Insertion-ordered, so the oldest
+        # entry goes first when the table is full. Never the token itself: this outlives the
+        # flow, and the token is a live credential. The 64-bit seeded `String#hash` and not a
+        # SHA-256: a digest of a 64 KiB jar cost ~200 µs a flow, and a collision among 256 live
+        # entries is about 2^-48.
+        @memo = {} of UInt64 => Verdict?
+
+        # A token to verify: where it was read, the value, whether the request carried it, and
+        # the name of the request cookie it came from.
+        record Candidate, location : String, token : String, from_request : Bool, cookie : String? = nil
+
+        def check(ctx : Context, acc : Array(Detection)) : Nil
+          row = ctx.row
+          return if row.rewritten?
+          proven = request_proven?(ctx)
+          found = request_tokens(ctx) if proven
+          if !row.intercept_edited_response? && (resp = ctx.response)
+            resp.headers.each do |h|
+              break if found && found.size >= MAX_CANDIDATES
+              next unless h.name.compare("Set-Cookie", case_insensitive: true) == 0 && candidate?(h.value)
+              each_pair(h.value.split(';', 2)[0]) do |name, val|
+                found = add(found, Candidate.new("Set-Cookie #{evidence_text(name, 40)}", val, false, name))
+              end
+            end
+          end
+          report(ctx, acc, found, proven) if found
+        end
+
+        # `found` with `c` appended, unless it repeats one or MAX_CANDIDATES are already held.
+        private def add(found : Array(Candidate)?, c : Candidate) : Array(Candidate)
+          list = found || [] of Candidate
+          list << c unless list.size >= MAX_CANDIDATES || list.includes?(c)
+          list
+        end
+
+        # A candidate for every Bearer JWT and candidate Cookie value, or nil when none.
+        private def request_tokens(ctx : Context) : Array(Candidate)?
+          found = nil
+          ctx.req.headers.each do |h|
+            if h.name.compare("Authorization", case_insensitive: true) == 0
+              tok = h.value.strip.lchop?("Bearer ").try(&.strip)
+              found = add(found, Candidate.new("Authorization", tok, true)) if tok && jwt_shaped?(tok)
+            elsif h.name.compare("Cookie", case_insensitive: true) == 0 && candidate?(h.value)
+              each_pair(h.value) do |name, val|
+                found = add(found, Candidate.new("Cookie #{evidence_text(name, 40)}", val, true, name))
+              end
+            end
+          end
+          found
+        end
+
+        # The response clears cookie `name`, so the server rejected it: an empty value, `Max-Age`
+        # of zero or less, or an `Expires` before the response's own Date (the capture time
+        # without one). Asked only after a hit; only Set-Cookie lines naming the cookie are read.
+        private def expired?(ctx : Context, name : String) : Bool
+          resp = ctx.response || return false
+          now = nil
+          resp.headers.each do |h|
+            next unless h.name.compare("Set-Cookie", case_insensitive: true) == 0
+            pair, _, attrs = h.value.partition(';')
+            set_name, _, value = pair.partition('=')
+            next unless set_name.strip == name
+            value = value.strip
+            return true if value.empty? || value == %("")
+            now ||= resp.headers.get?("Date").try { |d| HTTP.parse_time(d) } || Time.unix_ms(ctx.row.created_at // 1000)
+            return true if expires?(attrs, now)
+          end
+          false
+        end
+
+        private def expires?(attrs : String, now : Time) : Bool
+          attrs.split(';').any? do |attr|
+            key, _, value = attr.partition('=')
+            case key.strip.downcase
+            when "max-age" then (value.strip.to_i? || 1) <= 0
+            when "expires" then HTTP.parse_time(value.strip).try(&.<(now)) || false
+            else                false
+            end
+          end
+        end
+
+        # The request's head and body as sent and form-decoded: a `Set-Cookie` repeating a token
+        # the request carried anywhere, in either spelling (a sliding session, an SSO callback
+        # copying a query or form token), proves only what the request proves, so it is judged
+        # under the request gates. Built only after a hit, at most once per flow.
+        private def request_spellings(ctx : Context) : {String, String}
+          raw = "#{String.new(ctx.detail.request_head)}\n#{ctx.request_body_text}"
+          {raw, URI.decode_www_form(raw)}
+        end
+
+        # The named cookie is being cleared. A bearer token has no cookie name.
+        private def cookie_expired?(ctx : Context, c : Candidate) : Bool
+          name = c.cookie
+          !name.nil? && expired?(ctx, name)
+        end
+
+        # An echo counts only when the request would: proven, and still live.
+        private def echoed_rejected?(ctx : Context, c : Candidate, proven : Bool) : Bool
+          !proven || cookie_expired?(ctx, c)
+        end
+
+        private def report(ctx : Context, acc : Array(Detection), found : Array(Candidate), proven : Bool) : Nil
+          budget = MAX_NEW_TOKENS
+          sent = nil
+          found.each do |c|
+            next if c.token.bytesize > MAX_TOKEN
+            key = c.token.hash
+            verdict = if @memo.has_key?(key)
+                        @memo[key]
+                      else
+                        next if budget <= 0
+                        budget -= 1
+                        remember(key, verify(c.token))
+                      end
+            next unless v = verdict
+            if c.from_request
+              next if cookie_expired?(ctx, c)
+            elsif (sent ||= request_spellings(ctx)).any?(&.includes?(c.token))
+              next if echoed_rejected?(ctx, c, proven)
+            end
+            title = v.code == "jwt_weak_secret" ? "JWT signed with a well-known secret" : "Session cookie signed with a well-known secret"
+            acc << Detection.new(v.code, Category::HEADERS, ctx.host, ctx.url, title,
+              Store::Severity::High, "#{c.location}: #{v.label}", ctx.fid)
+          end
+        end
+
+        # Allocation-free admission for a header value: every token this rule can read holds a
+        # JSON segment (`eyJ` / `.eJ`) or Rack's `--` separator.
+        private def candidate?(value : String) : Bool
+          value.includes?("eyJ") || value.includes?(".eJ") || value.includes?("--")
+        end
+
+        # The request reached the server from a real client and the server accepted it.
+        private def request_proven?(ctx : Context) : Bool
+          row = ctx.row
+          return false unless row.source == FlowSource::Kind::Proxy && !row.intercept_edited_request?
+          return false unless ctx.response && (status = row.status)
+          100 <= status < 400
+        end
+
+        private def remember(key : UInt64, verdict : Verdict?) : Verdict?
+          @memo.shift if @memo.size >= MEMO_CAP
+          @memo[key] = verdict
+        end
+
+        private def each_pair(value : String, & : String, String ->) : Nil
+          value.split(';') do |part|
+            name, sep, val = part.partition('=')
+            next if sep.empty?
+            val = val.strip
+            val = val[1...-1] if val.size >= 2 && val.starts_with?('"') && val.ends_with?('"')
+            next unless val.bytesize <= MAX_TOKEN && (json_payload?(val) || val.includes?("--"))
+            yield name.strip, val
+          end
+        end
+
+        # --- verification ---------------------------------------------------------------
+
+        private def verify(token : String) : Verdict?
+          if jwt_shaped?(token) && (alg = Gori::Jwt.token_alg(token))
+            return jwt(token, alg)
+          end
+          cookie(token)
+        end
+
+        # Three segments under a base64url JSON header. A Flask session has the same shape, so
+        # the header's own `alg` decides which engine reads it (`verify`).
+        private def jwt_shaped?(token : String) : Bool
+          token.starts_with?("eyJ") && token.count('.') == 2
+        end
+
+        private def jwt(token : String, alg : String) : Verdict?
+          return nil unless Gori::Jwt::HMAC_DIGEST.has_key?(alg)
+          return nil if token.ends_with?('.')
+          return nil unless Gori::Jwt.crack(token, SECRETS).secret
+          Verdict.new("jwt_weak_secret", alg)
+        rescue Gori::Jwt::ForgeError
+          nil
+        end
+
+        # Structural gates before any HMAC: a signature of the width the format's digest has,
+        # and a JSON payload segment (`eyJ`, or `.eJ` when zlib-compressed). `Cookie.detect` calls
+        # anything with two dots "flask", and analytics cookies (`GA1.2.123.456`) ride every flow.
+        private def cookie(value : String) : Verdict?
+          case Gori::Cookie.detect(value)
+          when "rack"
+            Verdict.new("cookie_weak_secret", "Rack") if Gori::Cookie::Rack.crack(value, SECRETS)
+          when "flask"
+            return nil unless json_payload?(value) && value.rpartition('.')[2].size == 27
+            Verdict.new("cookie_weak_secret", "Flask") if Gori::Cookie::Flask.crack(value, SECRETS)
+          when "django"
+            return nil unless json_payload?(value) && (algo = Gori::Cookie.detect_django_algo(value))
+            {Gori::Cookie::Django::DEFAULT_SALT, Gori::Cookie::Django::SESSION_SALT}.each do |salt|
+              if Gori::Cookie::Django.crack(value, SECRETS, salt, algo)
+                return Verdict.new("cookie_weak_secret", "Django")
+              end
+            end
+            nil
+          end
+        rescue Gori::Cookie::CookieError
+          nil
+        end
+
+        private def json_payload?(value : String) : Bool
+          value.starts_with?("eyJ") || value.starts_with?(".eJ")
+        end
+      end
+    end
+  end
+end

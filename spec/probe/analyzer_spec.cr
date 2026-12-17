@@ -749,6 +749,26 @@ module Gori::Probe
       @active_retry
     end
 
+    def spec_active_seen?(key : String) : Bool
+      @active_seen.includes?(key)
+    end
+
+    def spec_active_queued?(key : String) : Bool
+      @active_queued_keys.includes?(key)
+    end
+
+    # The queued task's plan sent nothing, so its keys are no longer claimed.
+    def spec_release_unplanned : Bool
+      task = @active_jobs.receive?
+      return false unless task
+      release_active_task(task, Set(String).new)
+      true
+    end
+
+    def spec_retry_active : Nil
+      retry_active
+    end
+
     def spec_fill_active_queue(detail : Gori::Store::FlowDetail, count : Int32) : Int32
       opts = Gori::Probe::Active::Options::DEFAULT
       sent = 0
@@ -968,6 +988,44 @@ describe "Probe::Analyzer active queue admission" do
       analyzer.spec_enqueue_active(second).should be_false
       analyzer.spec_active_retry.should contain(second.row.id)
       analyzer.spec_enqueue_active(first).should be_false
+      analyzer.stop
+    end
+  end
+
+  # sourcemap_active claims a directory before it reads the reference. A data: map
+  # plans nothing and releases the key; a sibling captured while that task was queued
+  # never snapshotted the key, so the retry has to admit it.
+  it "retries a script whose directory key was released without a plan" do
+    with_store do |store|
+      Gori::Probe::Active::RULES.each do |rule|
+        set_probe_rule_enabled(store, rule.info.id, false) unless rule.info.id == "sourcemap_active"
+      end
+      scope = Gori::Scope.load(store)
+      scope.add("include", "host", "acme.test")
+      analyzer = Gori::Probe::Analyzer.new(store, scope,
+        Channel(Gori::Store::FlowEvent).new(1), Gori::Probe::Mode::Active, true)
+      inline = probe_capture_flow(store,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n",
+        target: "/static/js/a.js", content_type: "application/javascript",
+        body: "var a=1;\n//# sourceMappingURL=data:application/json,{}")
+      good = probe_capture_flow(store,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n",
+        target: "/static/js/c.js", content_type: "application/javascript",
+        body: "var c=1;\n//# sourceMappingURL=c.js.map")
+      rule = Gori::Probe::Active::SourcemapActive.new
+      key = rule.dedup_key(inline).not_nil!
+      key.should eq(rule.dedup_key(good))
+      rule.plan(inline).should be_nil
+      rule.plan(good).should_not be_nil
+
+      analyzer.spec_enqueue_active(inline).should be_true
+      analyzer.spec_enqueue_active(good).should be_false
+      analyzer.spec_active_retry.should contain(good.row.id)
+      analyzer.spec_release_unplanned.should be_true
+      analyzer.spec_active_seen?(key).should be_false
+      analyzer.spec_retry_active
+      analyzer.spec_active_queued?(key).should be_true
+      analyzer.spec_active_seen?(key).should be_true
       analyzer.stop
     end
   end

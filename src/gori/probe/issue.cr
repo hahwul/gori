@@ -25,7 +25,7 @@ module Gori
     FILTER_CATEGORIES = SCAN_CATEGORIES + [Category::CUSTOM]
 
     # Built-in rules that ship DISABLED and must be explicitly enabled in the Rules sub-tab
-    # before they run. Two, for two different reasons:
+    # before they run. Three, for two different reasons:
     #   * request_smuggling — the active desync detector sends synthetic POST bodies, and under
     #     AGGRESSIVE mode its differential-confirm leg puts a COMPLETE smuggled prefix on the wire
     #     (which, against a shared back-end pool, could affect another user).
@@ -33,7 +33,8 @@ module Gori
     #     so every confirming leg deliberately WAITS multiple seconds. Harmless but slow, it would
     #     add real wall-clock to the automatic scan of every in-scope flow, so the operator opts
     #     in when they want it (the Rules sub-tab; a manual per-flow scan honours the same switch).
-    # Both are the user-decided posture: off-by-default, opt-in only.
+    #   * cmd_injection_time_based — the same latency oracle for a shell `sleep`, for the same reason.
+    # All are the user-decided posture: off-by-default, opt-in only.
     #
     # The per-project `probe_disabled_rules` store records the operator's DEVIATION FROM DEFAULT,
     # so membership FLIPS meaning for these ids: for an ordinary (default-ON) rule, being in the
@@ -42,7 +43,7 @@ module Gori
     # ordinary rule on and every default-off rule off. Read AND write BOTH go through the three
     # helpers below, so the flip lives in exactly ONE place and no surface (catalog, analyzer,
     # headless scan, the toggle commands) can drift on what "disabled" means.
-    DEFAULT_DISABLED_RULES = Set{"request_smuggling", "sqli_time_based"}
+    DEFAULT_DISABLED_RULES = Set{"request_smuggling", "sqli_time_based", "cmd_injection_time_based"}
 
     # Active rules that run OUT-OF-BAND: they plant an OAST payload and are confirmed by a later
     # callback (`Probe::OutOfBand`), so they can only send when the project has a registered OAST
@@ -51,7 +52,8 @@ module Gori
     # them "needs OAST" and to keep their (currently-unpayable) request cost out of the enabled
     # total. One list so the catalog, the estimate, and the badge cannot drift on which rules
     # these are.
-    OOB_RULE_IDS = Set{"ssrf_oast", "cmd_injection_oast", "xxe_oast", "rfi_oast", "log4shell_oast"}
+    OOB_RULE_IDS = Set{"ssrf_oast", "cmd_injection_oast", "xxe_oast", "rfi_oast", "log4shell_oast",
+                       "java_deserialization_oast"}
 
     # Whether the analyzer/scan must SKIP rule `id`, given the project's stored disabled-id set.
     def self.rule_disabled?(id : String, stored : Set(String)) : Bool
@@ -155,7 +157,9 @@ module Gori
       "reflected_param"                => "Context-encode reflected input; this parameter echoes attacker-controlled data and may enable XSS.",
       "backslash_powered"              => "A probe found this parameter reaches a server-side string interpreter: appending a lone backslash perturbed the response while a doubled (escaped) backslash did not — the tell of an unescaped injection context (SQL, template/expression, command, …). Treat the value as untrusted: use parameterized queries / a safe API, or context-correctly escape it, then confirm the injection class manually.",
       "sqli_error_based"               => "A probe appended a quote to this parameter and the server returned a database parser error, so the value reaches a SQL statement unescaped (error-based SQL injection). Use parameterized queries / prepared statements — never string-concatenate user input into SQL — return generic errors to clients (log the detail server-side), and confirm the injection manually.",
+      "xpath_injection_error"          => "A probe appended a quote to this parameter and the response carried an XPath engine's own error (the evidence names it) that neither clean baseline had, so the value is concatenated into an XPath expression. An attacker can rewrite the query to bypass an XML-backed login or read other nodes of the document. Pass the value as an XPath variable (XPathVariableResolver, XsltArgumentList, DOMXPath with a registered variable) instead of building the expression as a string, or validate it against a strict allowlist.",
       "graphql_introspection"          => "Disable GraphQL introspection in production; the full schema it returns maps the entire API surface for an attacker.",
+      "graphql_batching"               => "A probe sent two queries as one JSON array and the server answered each, so one HTTP request can carry many operations. A rate limit or lockout that counts requests (per IP, per session, at the edge) then does not count login, OTP or password-reset attempts: an attacker sends hundreds of mutations per request. Disable array batching if no client needs it, or cap the operations per request and count each operation against the limit, and rate-limit sensitive mutations inside their resolvers.",
       "lfi_param_traversal"            => "A probe re-fetched the same resource through a folded `..` in this parameter (e.g. file=x/../doc.pdf returned the same content while a control subdir did not), so the value is used as a filesystem path with `..` resolved — a path-traversal / local-file-inclusion vector. Canonicalize the resolved path and confirm it stays within an allowlisted base directory; reject `..`, encoded separators, and absolute paths, or map the parameter to an internal id instead of a path.",
       "open_redirect"                  => "A probe confirmed this parameter controls the redirect target: replacing it with an external host made the server issue a Location to that host. Validate redirect targets against an allowlist (or permit only relative, same-origin paths), and never build a Location from an unvalidated request parameter.",
       "host_header_injection"          => "A probe set X-Forwarded-Host to an external host and the server reflected it into an absolute URL (in a cacheable or self-referential response). Build absolute URLs and email/reset links from a fixed configured canonical host — never from Host / X-Forwarded-Host — and strip X-Forwarded-Host at the edge. Reflected host values enable web-cache and password-reset poisoning.",
@@ -165,25 +169,33 @@ module Gori
       "ssti"                           => "A probe injected template expressions in this parameter and the server returned their evaluated results (7*7→49 and 7*8→56), indicating server-side template injection — frequently a path to remote code execution. Never build templates from user input; pass user data as template variables/context, use a sandboxed or logic-less engine, and validate input. Confirm the engine and impact manually.",
       "xxe_oast"                       => "An XML probe caused an OAST callback after declaring and referencing an external parameter entity. Disable DTD processing and external entity resolution in the XML parser, including external parameter entities and external DTD loading. Use a parser configuration that forbids network and file access.",
       "ssrf_oast"                      => "An out-of-band probe pointed this URL parameter at a gori-controlled OAST payload and the server called back to it — confirming the endpoint fetches an attacker-supplied URL (server-side request forgery). Validate the target against a strict allowlist of hosts/schemes, resolve and pin the destination IP (rejecting private/link-local/metadata ranges and DNS-rebinding), and never let a request parameter choose an arbitrary host to connect to. Blind SSRF reaches internal services, cloud metadata (169.254.169.254), and localhost admin panels.",
+      "cmd_injection"                  => "A probe appended a shell arithmetic expression (with a separator, a quote break or a cmd.exe form) to this parameter, and two requests with different operands each returned their own product between the parameter's canaries, so the server passes the value to a shell that evaluates it: remote command execution. Never build a shell command from request data. Call the program directly with an argument array (no shell), validate the value against a strict allowlist, and run the service with the least privilege it needs.",
+      "cmd_injection_time_based"       => "A probe appended a shell sleep to this parameter and the response delay scaled with the requested seconds (a 4 s and a 2 s leg against two stable baselines), so the server passes the value to a shell: remote command execution with no output to see. Never build a shell command from request data. Call the program directly with an argument array (no shell), validate the value against a strict allowlist, and run the service with the least privilege it needs.",
       "cmd_injection_oast"             => "An out-of-band probe appended a shell-breakout payload to this command/diagnostic parameter and the server's shell called the OAST listener back — confirming the value is concatenated into an OS command (command injection, typically remote code execution). Do not exec user input: pass arguments to a parameterized/safe API (no shell), or map the parameter to an allowlisted operation. Reject shell metacharacters and never build a command string from a request value.",
       "rfi_oast"                       => "An out-of-band probe pointed an include-shaped parameter at a gori-controlled remote resource and the server called back — confirming remote file inclusion / execution. Do not pass request values to include/require or template loaders; use an allowlist of internal resource identifiers, disable remote URL includes, and keep uploaded or remote content non-executable.",
       "log4shell_oast"                 => "An out-of-band probe put a JNDI lookup (${jndi:ldap://…}) in request headers, with the OAST host obfuscated so only a lookup-evaluating logger could reassemble it, and the server resolved that host — a Log4Shell-class lookup injection (CVE-2021-44228), typically remote code execution. Upgrade Log4j 2 to 2.17.1 or later (2.12.4 / 2.3.2 on old Java), or remove the JndiLookup class; never log request data through a logger that evaluates lookups, and block outbound LDAP/RMI from application hosts.",
+      "java_deserialization_oast"      => "An out-of-band probe replaced a Java serialized object this request carried with a URLDNS object graph (a HashMap keyed by a java.net.URL naming an OAST host), and the server resolved that host: it deserializes the value with ObjectInputStream. Any class on its classpath with a usable readObject chain then runs on attacker data, typically remote code execution (ysoserial gadget chains). Stop accepting native Java serialization from clients: use JSON or another data-only format, or sign and verify the value before reading it. Where readObject must stay, install an ObjectInputFilter (JEP 290) allowlisting the expected classes.",
       "nextjs_action_no_auth"          => "A probe re-sent this Next.js server action (Next-Action) with the session Cookie / Authorization removed and still received a comparable 2xx response. Next.js does not authenticate or authorize server actions for you — enforce authentication and per-user authorization INSIDE every 'use server' function (and treat each action as a public, unauthenticated endpoint until it does). Single-shot; confirm the unauthenticated response actually contains privileged data.",
+      "nextjs_middleware_bypass"       => "A request that Next.js middleware refused (a sign-in redirect or a 401/403) was served when it carried an x-middleware-subrequest header naming the middleware, while the same request with a random value in that header was still refused: the middleware, and every check it enforces, can be skipped from outside (CVE-2025-29927). Upgrade Next.js to 12.3.5, 13.5.9, 14.2.25, 15.2.3 or later. Until then, strip x-middleware-subrequest from incoming requests at the edge, and enforce authorization in the route or data layer as well, not in middleware alone.",
       "request_smuggling_clte"         => "A timing probe hung on a CL.TE framing conflict: the front-end framed this request by Content-Length while the back-end honoured Transfer-Encoding, so one tier blocked on a body the other had already ended — a request-smuggling / desync primitive. The front-end and back-end MUST agree on framing: reject any request carrying BOTH Content-Length and Transfer-Encoding (RFC 7230 §3.3.3), normalize/strip conflicting framing at the edge, and prefer HTTP/2 end-to-end (its length-prefixed framing removes the ambiguity). Confirm manually with the Repeater 'send group' (a complete smuggled prefix + a benign follow-up on one connection).",
       "request_smuggling_tecl"         => "A timing probe hung on a TE.CL framing conflict: the front-end honoured Transfer-Encoding (the request ended at the terminating chunk) while the back-end waited for Content-Length bytes that never arrived — a request-smuggling / desync primitive. The front-end and back-end MUST agree on framing: reject requests carrying BOTH Content-Length and Transfer-Encoding, have the edge re-chunk or strip conflicting framing, and prefer HTTP/2 end-to-end. Confirm manually with the Repeater 'send group'.",
       "request_smuggling_tete"         => "A timing probe hung on a TE.TE framing conflict: an OBFUSCATED Transfer-Encoding header (whitespace before the colon / duplicated TE) was honoured by one tier and ignored by the other, desyncing where the body ends — a request-smuggling primitive. Normalize or REJECT obfuscated Transfer-Encoding at the edge (whitespace-before-colon, obs-fold, duplicated/hidden TE), reject Content-Length + Transfer-Encoding together, and prefer HTTP/2 end-to-end. Confirm manually with the Repeater 'send group'.",
       "jwt_signature_not_verified"     => "A probe re-sent this request with the JWT's signature corrupted (or with alg:none and no signature) and the server answered exactly as it does for the genuine token, while the same request without the token was rejected — the server reads the token's claims without verifying its signature, so anyone can forge any identity or role. Verify every token's signature with a server-side key and a pinned algorithm allowlist before reading a claim; reject alg:none and unsigned tokens.",
       "nosql_operator_injection"       => "A probe rewrote this parameter as a query operator (name[$eq]=value and name[$ne]=value): the equality form returned the original page and the not-equal form a different one, so the value reaches a document-database query as an object and its operators are evaluated (NoSQL injection — typically a login or lookup bypass). Accept only the expected scalar type for each parameter (reject objects and arrays), strip or refuse keys starting with $, and build queries from typed values rather than raw request objects. An API that exposes query operators on purpose is not a finding by itself: confirm the operator works on a field the caller must not be able to filter (a password, a token, an owner id).",
       "jwt_alg_none"                   => "A token in use declares alg:none, i.e. it carries no signature. Pin the accepted algorithm server-side (never trust the token's own header), reject 'none' outright, and verify every token before reading its claims. Confirm whether the server actually accepts it with the JWT workbench / `gori run jwt --attacks`.",
+      "jwt_weak_secret"                => "A JWT this host issued or accepted verifies under a secret from gori's built-in list of well-known defaults (tutorial, README and framework placeholder keys), so anyone can sign a token with any claims and the server will accept it. Recover the key with the JWT workbench's weak-secret attacks or `gori run jwt --crack --wordlist <list>`, then rotate it: generate a long random HMAC key (at least 256 bits) kept out of source control, and invalidate every token signed with the old one.",
+      "cookie_weak_secret"             => "A Flask, Django or Rack signed session cookie this host issued or accepted verifies under a secret from gori's built-in list of well-known defaults, so anyone can forge a session (any user, any role) and, where the session is pickled or marshalled, often reach code execution. Recover the key with the Cookie workbench or `gori run cookie --crack --wordlist <list>`, then set a long random SECRET_KEY / secret_key_base kept out of source control and invalidate existing sessions.",
       "jwt_weak_alg"                   => "The token's alg is outside the standard JWS set, so how the verifier handles it is unpredictable. Use a registered algorithm (EdDSA / ES256 / RS256, or HS256 with a high-entropy secret) and validate it against a server-side allowlist.",
       "jwt_no_expiry"                  => "The token carries no exp claim, so it stays valid until the signing key changes. Issue short-lived access tokens with exp (and refresh tokens for longevity), and reject tokens without one.",
       "jwt_sensitive_claims"           => "JWT payloads are base64url, not encrypted — anything in them is readable by the client and by anyone who sees the token. Keep roles/permissions and personal data server-side (or in an encrypted JWE) and reference them by an opaque subject id.",
       "jwt_key_injection_header"       => "The token's header carries jku/x5u/jwk — it names, or embeds, the key the verifier should trust. Pin verification to a preconfigured server-side key set: never fetch a token-supplied jku/x5u URL and never trust an embedded jwk, and reject tokens whose header carries them. Otherwise an attacker signs with their own key (and jku/x5u also make the server fetch an attacker URL — SSRF).",
       "sourcemap_exposed"              => "The script points at its source map, from which the original, unminified sources are reconstructable. Stop deploying .map files to production (or serve them only to authenticated/internal clients) and drop the sourceMappingURL comment from production builds.",
+      "sourcemap_active"               => "A probe fetched the source map for this production script and the server returned a version-3 map (the evidence notes when it embeds sourcesContent, the original sources verbatim). Anyone can rebuild the unminified code, comments and internal paths from it; the Sitemap source-map unpacker shows what it holds. Stop deploying .map files to public servers (upload them to your error tracker instead), or serve them only to authenticated internal clients, and drop the sourceMappingURL comment from production builds.",
       "missing_sri"                    => "A cross-origin script/stylesheet is loaded with no integrity hash, so whoever controls that third party controls this page. Add integrity=\"sha384-…\" plus crossorigin=\"anonymous\", pin the exact version, or self-host the asset.",
       "exposed_config"                 => "A server-side configuration or diagnostic artifact is being served to clients (the evidence names which). Remove it from the web root or block it at the edge, then treat every credential it contained as compromised and rotate it: a readable .env / wp-config / .htpasswd hands over live secrets outright, a .git/config lets the whole repository be reconstructed, and phpinfo() / Spring actuator env expose paths, versions, and environment variables that make every other attack cheaper. Deny dotfiles and VCS directories at the reverse proxy rather than relying on the application not to route them.",
       "directory_listing"              => "The server auto-generated a directory index, enumerating every file in it (backups, editor leftovers, old releases). Turn the listing off (Apache `Options -Indexes`, nginx `autoindex off;`) and add an index file where a directory must stay browsable.",
       "serialized_object"              => "A native-serialization blob is carried in client-controllable data (the evidence names which format and where). Deserializing an attacker-supplied Java/.NET/PHP object graph is a direct path to remote code execution (ysoserial, ViewState gadget chains, PHP POP chains). Do not deserialize native formats across a trust boundary — use a data-only format (JSON) instead. Where native serialization is unavoidable, sign and encrypt the blob and verify its integrity BEFORE deserializing: for ASP.NET ViewState, ensure both ViewStateMac and ViewState encryption are enabled and the machine key is secret.",
+      "viewstate_mac_disabled"         => "The page hands out an ASP.NET __VIEWSTATE that parses whole with no signature after it, so EnableViewStateMac is off and the server deserializes whatever ViewState the client posts back. That is the precondition for ViewState gadget-chain remote code execution (ysoserial.net, CVE-2020-0688 class). Turn EnableViewStateMac back on (it cannot be disabled on .NET 4.5.2+ without an explicit override), set ViewStateEncryptionMode=Always, and keep the machineKey secret and unique per application.",
       "subdomain_takeover"             => "The host resolves to a cloud provider that says nothing is registered under this name — the dangling-DNS shape. Confirm the DNS record (a CNAME/ALIAS at the provider), then either re-create the resource under the account that owns the name or delete the record; leaving it live lets anyone who can register that resource name serve content, cookies and TLS under your subdomain.",
       "cleartext_credentials"          => "The password crossed the network in cleartext. Serve the endpoint over HTTPS only, redirect http:// to https:// with HSTS, and treat any credential submitted here as compromised — rotate it.",
       "cleartext_password_form"        => "The login page itself was delivered over http://, so an on-path attacker can rewrite the form (and its action) before the user types. Serve the page over HTTPS and redirect http:// to https://; a form that posts to an https:// action from an http:// page is not enough.",
@@ -303,21 +315,24 @@ module Gori
       "document_domain_set"   => {346, "Origin Validation Error"},
       "postmessage_wildcard"  => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
       # --- information disclosure --------------------------------------------------------
-      "private_ip_leak"       => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
-      "secret_in_body"        => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
-      "secret_in_ws"          => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
-      "graphql_introspection" => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
-      "jwt_sensitive_claims"  => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
-      "error_stack_leak"      => {209, "Generation of Error Message Containing Sensitive Information"},
-      "secret_in_url"         => {598, "Use of GET Request Method With Sensitive Query Strings"},
-      "secret_in_referer"     => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
-      "sourcemap_exposed"     => {540, "Inclusion of Sensitive Information in Source Code"},
-      "directory_listing"     => {548, "Exposure of Information Through Directory Listing"},
-      "exposed_config"        => {538, "Insertion of Sensitive Information into Externally-Accessible File or Directory"},
-      "serialized_object"     => {502, "Deserialization of Untrusted Data"},
-      "debug_mode_exposed"    => {489, "Active Debug Code"},
-      "internal_host_leak"    => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
-      "subdomain_takeover"    => {284, "Improper Access Control"},
+      "private_ip_leak"        => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
+      "secret_in_body"         => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
+      "secret_in_ws"           => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
+      "graphql_introspection"  => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
+      "graphql_batching"       => {799, "Improper Control of Interaction Frequency"},
+      "jwt_sensitive_claims"   => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
+      "error_stack_leak"       => {209, "Generation of Error Message Containing Sensitive Information"},
+      "secret_in_url"          => {598, "Use of GET Request Method With Sensitive Query Strings"},
+      "secret_in_referer"      => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
+      "sourcemap_exposed"      => {540, "Inclusion of Sensitive Information in Source Code"},
+      "sourcemap_active"       => {540, "Inclusion of Sensitive Information in Source Code"},
+      "directory_listing"      => {548, "Exposure of Information Through Directory Listing"},
+      "exposed_config"         => {538, "Insertion of Sensitive Information into Externally-Accessible File or Directory"},
+      "serialized_object"      => {502, "Deserialization of Untrusted Data"},
+      "viewstate_mac_disabled" => {345, "Insufficient Verification of Data Authenticity"},
+      "debug_mode_exposed"     => {489, "Active Debug Code"},
+      "internal_host_leak"     => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
+      "subdomain_takeover"     => {284, "Improper Access Control"},
       # --- client-side execution ---------------------------------------------------------
       "reflected_param"           => {79, "Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"},
       "dom_xss"                   => {79, "Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"},
@@ -336,6 +351,7 @@ module Gori
       "crlf_injection"         => {113, "Improper Neutralization of CRLF Sequences in HTTP Headers ('HTTP Request/Response Splitting')"},
       "ssti"                   => {1336, "Improper Neutralization of Special Elements Used in a Template Engine"},
       "sqli_error_based"       => {89, "Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"},
+      "xpath_injection_error"  => {643, "Improper Neutralization of Data within XPath Expressions ('XPath Injection')"},
       "backslash_powered"      => {20, "Improper Input Validation"},
       "host_header_injection"  => {20, "Improper Input Validation"},
       "request_smuggling_clte" => {444, "Inconsistent Interpretation of HTTP Requests ('HTTP Request/Response Smuggling')"},
@@ -346,11 +362,16 @@ module Gori
       "path_normalization_bypass" => {288, "Authentication Bypass Using an Alternate Path or Channel"},
       "url_rewrite_bypass"        => {288, "Authentication Bypass Using an Alternate Path or Channel"},
       "nextjs_action_no_auth"     => {306, "Missing Authentication for Critical Function"},
+      "nextjs_middleware_bypass"  => {285, "Improper Authorization"},
       "xxe_oast"                  => {611, "Improper Restriction of XML External Entity Reference"},
       "ssrf_oast"                 => {918, "Server-Side Request Forgery (SSRF)"},
+      "cmd_injection"             => {78, "Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"},
+      "cmd_injection_time_based"  => {78, "Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"},
       "cmd_injection_oast"        => {78, "Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"},
       "rfi_oast"                  => {98, "Improper Control of Filename for Include/Require Statement in PHP Program"},
       "jwt_alg_none"              => {347, "Improper Verification of Cryptographic Signature"},
+      "jwt_weak_secret"           => {1391, "Use of Weak Credentials"},
+      "cookie_weak_secret"        => {1391, "Use of Weak Credentials"},
       "jwt_key_injection_header"  => {347, "Improper Verification of Cryptographic Signature"},
       "jwt_weak_alg"              => {327, "Use of a Broken or Risky Cryptographic Algorithm"},
       "jwt_no_expiry"             => {613, "Insufficient Session Expiration"},
@@ -390,6 +411,7 @@ module Gori
       "nosql_operator_injection"   => {943, "Improper Neutralization of Special Elements in Data Query Logic"},
       "verbose_error"              => {209, "Generation of Error Message Containing Sensitive Information"},
       "log4shell_oast"             => {917, "Improper Neutralization of Special Elements used in an Expression Language Statement ('Expression Language Injection')"},
+      "java_deserialization_oast"  => {502, "Deserialization of Untrusted Data"},
     }
 
     # {id, name} for a finding code, or nil when the code is deliberately unmapped (see CWE).
