@@ -239,6 +239,12 @@ describe Gori::Probe::Passive::WeakSigningSecret do
           resp_head: "HTTP/1.1 302 Found\r\nLocation: /login\r\nDate: Thu, 01 Jan 2026 00:00:00 GMT\r\nSet-Cookie: #{clear}\r\n\r\n")
           .should be_empty, clear
       end
+      # The clearing line can still carry the token. That is a rejection of the echo too.
+      {"session=#{tok}; Max-Age=0", "session=#{tok}; Expires=Wed, 01 Jan 2020 00:00:00 GMT"}.each do |clear|
+        run(req_headers: "Cookie: session=#{tok}\r\n", status: 200,
+          resp_head: "HTTP/1.1 200 OK\r\nDate: Thu, 01 Jan 2026 00:00:00 GMT\r\nSet-Cookie: #{clear}\r\n\r\n")
+          .should be_empty, clear
+      end
       # Expiring another cookie, or re-setting this one for an hour, is no rejection.
       run(req_headers: "Cookie: session=#{tok}\r\n", status: 302,
         resp_head: "HTTP/1.1 302 Found\r\nLocation: /\r\nSet-Cookie: flash=; Max-Age=0\r\n\r\n").map(&.evidence)

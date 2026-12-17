@@ -96,7 +96,7 @@ module Gori
               break if found && found.size >= MAX_CANDIDATES
               next unless h.name.compare("Set-Cookie", case_insensitive: true) == 0 && candidate?(h.value)
               each_pair(h.value.split(';', 2)[0]) do |name, val|
-                found = add(found, Candidate.new("Set-Cookie #{evidence_text(name, 40)}", val, false))
+                found = add(found, Candidate.new("Set-Cookie #{evidence_text(name, 40)}", val, false, name))
               end
             end
           end
@@ -165,6 +165,17 @@ module Gori
           {raw, URI.decode_www_form(raw)}
         end
 
+        # The named cookie is being cleared. A bearer token has no cookie name.
+        private def cookie_expired?(ctx : Context, c : Candidate) : Bool
+          name = c.cookie
+          !name.nil? && expired?(ctx, name)
+        end
+
+        # An echo counts only when the request would: proven, and still live.
+        private def echoed_rejected?(ctx : Context, c : Candidate, proven : Bool) : Bool
+          !proven || cookie_expired?(ctx, c)
+        end
+
         private def report(ctx : Context, acc : Array(Detection), found : Array(Candidate), proven : Bool) : Nil
           budget = MAX_NEW_TOKENS
           sent = nil
@@ -180,9 +191,9 @@ module Gori
                       end
             next unless v = verdict
             if c.from_request
-              next if (name = c.cookie) && expired?(ctx, name)
-            elsif !proven
-              next if (sent ||= request_spellings(ctx)).any?(&.includes?(c.token))
+              next if cookie_expired?(ctx, c)
+            elsif (sent ||= request_spellings(ctx)).any?(&.includes?(c.token))
+              next if echoed_rejected?(ctx, c, proven)
             end
             title = v.code == "jwt_weak_secret" ? "JWT signed with a well-known secret" : "Session cookie signed with a well-known secret"
             acc << Detection.new(v.code, Category::HEADERS, ctx.host, ctx.url, title,
