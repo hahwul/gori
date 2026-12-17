@@ -92,8 +92,8 @@ module Gori
         end
 
         # The comment in the last TAIL_WINDOW bytes of a response body, where bundlers append it.
-        # `Active::SourcemapActive` reads only this, never the shared prefix: its `dedup_key` runs
-        # on every JavaScript flow, and an unencoded body's tail is a slice of the stored bytes.
+        # `Active::SourcemapActive` reads only this, never the shared prefix, when it plans a fetch;
+        # an unencoded body's tail is a slice of the stored bytes.
         def self.tail_reference(head : Bytes?, body : Bytes?) : String?
           text, _ = tail_window(head, body) || return nil
           if SourceMap.needle.matches?(text) && (m = SourceMap.marker.match(text))

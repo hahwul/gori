@@ -17,11 +17,14 @@ module Gori
       # is page-authored text: `Discover::Url.parse` percent-encodes what merely breaks a request
       # line and leaves CR and LF raw, and `Codec::Http1.request_token_safe?` then refuses them.
       #
-      # Budget, through `dedup_key`. A followed reference is keyed on the origin and the map path
-      # without its query, so each map is fetched once however many cache-busting `?v=` values
-      # point at it. A guess is keyed on the script's DIRECTORY, so a build that ships no maps
-      # costs one request per directory, not one per chunk. Accepted miss: when the first script
-      # probed in a directory has no map and a sibling has one, the sibling is never guessed.
+      # Budget, through `dedup_key`: one request per origin and script DIRECTORY, whether the map
+      # is followed or guessed, so a build of many chunks costs one fetch and the key reads the
+      # row alone, never the body (a reference can sit at the end of a 1 MiB gzip bundle, and
+      # inflating it for every JavaScript flow cost 237 µs and 1.1 MB). `plan` runs once per
+      # directory and still follows the reference of the script it is handed. Accepted miss: when
+      # the first script probed in a directory has no served map and a sibling does, the sibling
+      # is never fetched. A script whose reference is unusable (`data:`, another origin) plans
+      # nothing, which leaves the key unclaimed for the next script in that directory.
       #
       # Request: the captured one (headers and cookies kept, since a map behind the same session
       # is still served to that session) with only the target changed, minus the conditional and
@@ -44,8 +47,6 @@ module Gori
         class_getter map_key : Regex { /"(?:sources|mappings|sections)"\s*:/ }
         class_getter sources_content : Regex { /"sourcesContent"\s*:/ }
 
-        record Target, path : String, key : String
-
         def info : RuleInfo
           RuleInfo.new("sourcemap_active", "Source map served (active)",
             "Fetches the source map a captured script references (or <script>.map when it names none) " \
@@ -54,17 +55,20 @@ module Gori
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
-          target(detail).try(&.key)
+          key(detail).try(&.[1])
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
-          t = target(detail) || return nil
+          base, key = key(detail) || return nil
+          ref = reference(detail)
+          path = ref ? followed(base, ref) : guessed(base)
+          return nil unless path
           request = rebuild(detail.request_head, nil) do |lines|
             drop_headers!(lines, DROP)
             rl = lines[0].split(' ')
-            lines[0] = "GET #{t.path} #{rl[2]}" if rl.size == 3
+            lines[0] = "GET #{path} #{rl[2]}" if rl.size == 3
           end
-          Plan.new(request, [Param.new("path", t.path, "")], t.key)
+          Plan.new(request, [Param.new("path", path, "")], key)
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
@@ -89,8 +93,7 @@ module Gori
         end
 
         # The header form, then the comment in the body's tail. Not the passive rule's prefix
-        # scan: this runs on every JavaScript flow, and the shared prefix costs a 256 KiB copy and
-        # scan per flow where the tail is a slice. Known miss: a comment outside the last
+        # scan: the shared prefix costs a 256 KiB copy and scan where the tail is a slice. Known miss: a comment outside the last
         # `TAIL_WINDOW` bytes, which then reads as no reference and is guessed instead.
         private def reference(detail : Store::FlowDetail) : String?
           head = detail.response_head || return nil
@@ -99,17 +102,15 @@ module Gori
             Passive::SourceMap.tail_reference(head, detail.response_body)
         end
 
-        # The map to ask for and the key that bounds how often, or nil when this flow seeds none.
-        # `dedup_key` and `plan` both come through here, so the two cannot drift.
-        private def target(detail : Store::FlowDetail) : Target?
+        # The parsed script URL and its key, origin plus directory, from the row and the request
+        # head alone. nil when this flow seeds no fetch: not a script, or a directory path.
+        private def key(detail : Store::FlowDetail) : {Discover::Url::Parts, String}?
           return nil unless script?(detail)
           base = Discover::Url.parse(detail.row.url) || return nil
-          origin = "#{info.id}|#{base.scheme}://#{base.host}:#{base.port}"
-          if ref = reference(detail)
-            followed(base, origin, ref)
-          else
-            guessed(base, origin)
-          end
+          path = base.path
+          slash = path.rindex('/') || return nil
+          return nil if slash == path.size - 1
+          {base, "#{info.id}|#{base.scheme}://#{base.host}:#{base.port}|#{path[0..slash]}"}
         end
 
         # A well-formed GET answered 2xx with JavaScript.
@@ -120,19 +121,15 @@ module Gori
           (ct.includes?("javascript") || ct.includes?("ecmascript")) && origin_seed?(detail)
         end
 
-        private def followed(base : Discover::Url::Parts, origin : String, ref : String) : Target?
+        private def followed(base : Discover::Url::Parts, ref : String) : String?
           abs = Discover::Url.resolve(base, ref) || return nil
           map = Discover::Url.parse(abs) || return nil
           return nil unless map.scheme == base.scheme && map.host == base.host && map.port == base.port
-          return nil unless Proxy::Codec::Http1.request_token_safe?(map.path)
-          Target.new(map.path, "#{origin}|#{map.path}")
+          Proxy::Codec::Http1.request_token_safe?(map.path) ? map.path : nil
         end
 
-        private def guessed(base : Discover::Url::Parts, origin : String) : Target?
-          path = base.path
-          slash = path.rindex('/') || return nil
-          return nil if slash == path.size - 1 || !Proxy::Codec::Http1.request_token_safe?(path)
-          Target.new("#{path}.map", "#{origin}|dir:#{path[0..slash]}")
+        private def guessed(base : Discover::Url::Parts) : String?
+          Proxy::Codec::Http1.request_token_safe?(base.path) ? "#{base.path}.map" : nil
         end
       end
     end

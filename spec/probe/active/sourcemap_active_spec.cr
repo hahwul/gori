@@ -176,30 +176,59 @@ describe A::SourcemapActive do
   describe "budget" do
     rule = A::SourcemapActive.new
 
-    it "guesses once per directory and follows each map once" do
+    it "fetches once per script directory, followed or guessed" do
       with_store do |store|
         a = js_flow(store, bundle(nil), target: "/static/js/a.js")
         b = js_flow(store, bundle(nil), target: "/static/js/b.js")
         c = js_flow(store, bundle(nil), target: "/static/css/c.js")
-        rule.dedup_key(a).should eq(rule.dedup_key(b))
-        rule.dedup_key(a).should_not eq(rule.dedup_key(c))
         v1 = js_flow(store, bundle("main.js.map?v=1"), target: "/static/js/main.js")
-        v2 = js_flow(store, bundle("main.js.map?v=2"), target: "/static/js/main.1a2b.js")
-        rule.dedup_key(v1).should eq(rule.dedup_key(v2))
-        rule.dedup_key(v1).should_not eq(rule.dedup_key(a))
+        d = js_flow(store, bundle("/maps/d.js.map"), target: "/static/lib/d.js")
+        rule.dedup_key(a).should eq(rule.dedup_key(b))
+        rule.dedup_key(a).should eq(rule.dedup_key(v1))
+        rule.dedup_key(a).should_not eq(rule.dedup_key(c))
         seen = Set(String).new
         origin = serving("404 Not Found", "")
-        [a, b, c, v1, v2].each { |d| probe_run_only(ID, d, origin, seen: seen) }
-        origin.wire.map { |r| path_of(r) }.should eq(["/static/js/a.js.map", "/static/css/c.js.map", "/static/js/main.js.map"])
+        [a, b, c, v1, d].each { |f| probe_run_only(ID, f, origin, seen: seen) }
+        origin.wire.map { |r| path_of(r) }.should eq(["/static/js/a.js.map", "/static/css/c.js.map", "/maps/d.js.map"])
       end
     end
 
-    it "plans exactly what dedup_key keys" do
+    it "leaves the directory unclaimed when a script's reference is unusable" do
       with_store do |store|
-        {bundle("app.js.map"), bundle(nil), bundle("data:x")}.each do |body|
+        inline = js_flow(store, bundle("data:application/json;base64,eyJ2ZXJzaW9uIjozfQ=="), target: "/static/js/a.js")
+        foreign = js_flow(store, bundle("https://cdn.other.test/b.js.map"), target: "/static/js/b.js")
+        good = js_flow(store, bundle("c.js.map"), target: "/static/js/c.js")
+        rule.dedup_key(inline).should_not be_nil
+        rule.plan(inline).should be_nil
+        seen = Set(String).new
+        origin = serving("200 OK", MAP)
+        dets = [inline, foreign, good].flat_map { |f| probe_run_only(ID, f, origin, seen: seen) }
+        origin.wire.map { |r| path_of(r) }.should eq(["/static/js/c.js.map"])
+        dets.size.should eq(1)
+      end
+    end
+
+    it "keys a planned fetch exactly as dedup_key does" do
+      with_store do |store|
+        {bundle("app.js.map"), bundle(nil), bundle("/maps/x.map?v=2")}.each do |body|
           d = js_flow(store, body)
           rule.dedup_key(d).should eq(rule.plan(d).try(&.dedup_key))
         end
+      end
+    end
+
+    # The key reads the row, never the body: the reference of a 1 MiB gzip bundle sits at its
+    # end, and inflating it per JavaScript flow cost about 1.1 MB.
+    it "reads no body for the key" do
+      big = "var a=1;" * 131_072 + "\n//# sourceMappingURL=main.js.map\n"
+      io = IO::Memory.new
+      Compress::Gzip::Writer.open(io) { |gz| gz << big }
+      with_store do |store|
+        d = js_flow(store, String.new(io.to_slice), resp_headers: "Content-Encoding: gzip\r\n")
+        rule.dedup_key(d)
+        before = GC.stats.total_bytes
+        5.times { rule.dedup_key(d).should_not be_nil }
+        ((GC.stats.total_bytes - before) // 5).should be < 16_384
       end
     end
 
