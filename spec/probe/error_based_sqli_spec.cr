@@ -147,3 +147,81 @@ describe "Gori::Probe::Active::ErrorBasedSqli" do
     end
   end
 end
+
+describe "Gori::Probe::Active::ErrorBasedSqli (XPath, judged on the same responses)" do
+  rule = Gori::Probe::Active::ErrorBasedSqli.new
+
+  # Each engine's own message for an unterminated string literal, as it reaches a page.
+  diagnostics = {
+    "JAXP"      => "javax.xml.xpath.XPathExpressionException: javax.xml.transform.TransformerException: misquoted literal... expected double quote!",
+    ".NET"      => "System.Xml.XPath.XPathException: '//user[name='a'\"']' has an invalid token.",
+    ".NET int"  => "   at MS.Internal.Xml.XPath.XPathScanner.ScanString()",
+    "DOMXPath"  => "<b>Warning</b>: DOMXPath::query(): Invalid expression in <b>/var/www/login.php</b> on line <b>12</b>",
+    "SimpleXML" => "<b>Warning</b>: SimpleXMLElement::xpath(): Invalid expression in /var/www/a.php on line 9",
+    "libxml2"   => "xmlXPathEval: evaluation failed",
+    "lxml"      => "lxml.etree.XPathEvalError: Invalid predicate",
+    "Nokogiri"  => "Nokogiri::XML::XPath::SyntaxError: ERROR: Invalid expression: //user[name='a'\"']",
+    "Saxon"     => "XPST0003: XPath syntax error at char 14 in {//user[name='a'\"']}: Unmatched quote",
+  }
+
+  diagnostics.each do |engine, message|
+    it "fires xpath_injection_error, and no SQLi, on #{engine}'s error in the probe only" do
+      with_store do |store|
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/login?user=alice")
+        plan = rule.plan(detail).not_nil!
+        dets = rule.detections_all(plan, [resp("<p>ok</p>"), resp("<p>ok</p>"), resp("<pre>#{message}</pre>", 500)], detail)
+        dets.map(&.code).should eq(["xpath_injection_error"])
+        dets.first.severity.should eq(Gori::Store::Severity::High)
+        dets.first.evidence.not_nil!.should start_with("param `user`: ")
+      end
+    end
+  end
+
+  it "adds no request" do
+    with_store do |store|
+      plan = rule.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?a=1&b=2")).not_nil!
+      plan.followups.size.should eq(3)
+      rule.requests_per_flow.should eq(3..5)
+    end
+  end
+
+  it "does not fire on a page documenting XPath that names the class in baseline and probe" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/docs?q=xpath")
+      plan = rule.plan(detail).not_nil!
+      doc = "<p>evaluate() throws javax.xml.xpath.XPathExpressionException and DOMXPath::query() warns.</p>"
+      rule.detections_all(plan, [resp(doc), resp(doc), resp(doc + "<p>q=xpath'\"</p>")], detail).should be_empty
+    end
+  end
+
+  it "reports a SQL error as SQL injection only" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
+      plan = rule.plan(detail).not_nil!
+      results = [resp("ok"), resp("ok"), resp("Unclosed quotation mark after the character string ''\"'.")]
+      rule.detections_all(plan, results, detail).map(&.code).should eq(["sqli_error_based"])
+      # One probe leaking both is one injection, read as the SQL one.
+      both = resp("System.Data.SqlClient.SqlException: Incorrect syntax near '\"'.\n   at MS.Internal.Xml.XPath.XPathParser.Parse()")
+      rule.detections_all(plan, [resp("ok"), resp("ok"), both], detail).map(&.code).should eq(["sqli_error_based"])
+    end
+  end
+
+  it "does not fire on an XPath signature present in either baseline" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?user=a")
+      plan = rule.plan(detail).not_nil!
+      err = "xmlXPathEval: evaluation failed"
+      rule.detections_all(plan, [resp(err), resp("ok"), resp(err)], detail).should be_empty
+      rule.detections_all(plan, [resp("ok"), resp(err), resp(err)], detail).should be_empty
+    end
+  end
+
+  it "does not fire on prose about XPath, an unterminated string or an invalid expression" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?user=a")
+      plan = rule.plan(detail).not_nil!
+      prose = "<p>XPath error: invalid expression, unterminated string literal near user=a'\"</p>"
+      rule.detections_all(plan, [resp("ok"), resp("ok"), resp(prose)], detail).should be_empty
+    end
+  end
+end

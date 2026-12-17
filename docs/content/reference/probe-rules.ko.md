@@ -95,7 +95,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `forbidden_bypass` | Access-control bypass (IP headers) | `active` | 2 |  | 거부된(401/403) 요청을 위조한 클라이언트 IP 헤더와 함께 재전송하고, 2xx로 우회되면 표시합니다. |
 | `nginx_alias_traversal` | NGINX alias traversal | `active` | 1-2 |  | 정적 자산을 접힌 `..`(/static../static/…) 경로로 다시 가져와, 바이트 단위로 같은 응답이 오면 표시합니다. |
 | `backslash_powered` | Backslash-powered scanning | `active` | 4-8 |  | 쿼리·폼·JSON 파라미터마다 `\`와 `\\`를 덧붙여, 백슬래시 하나는 응답을 바꾸지만 둘은 그렇지 않은 파라미터를 표시합니다(서버 측 문자열 해석). |
-| `sqli_error_based` | Error-based SQL injection | `active` | 3-5 |  | 쿼리·폼·JSON 파라미터마다 SQL 구문을 깨는 페이로드를 덧붙이고, 정상 baseline에는 없는 데이터베이스 오류 서명이 프로브 응답에 나타나면 표시합니다. |
+| `sqli_error_based` | Error-based SQL and XPath injection | `active` | 3-5 |  | 쿼리·폼·JSON 파라미터마다 따옴표로 구문을 깨는 페이로드를 덧붙이고, 정상 baseline에는 없는 데이터베이스 또는 XPath 오류 서명이 프로브 응답에 나타나면 표시합니다. XPath 엔진의 오류는 같은 응답에서 `xpath_injection_error`로 기록합니다. |
 | `sqli_boolean_based` | Boolean-based blind SQL injection | `active` | 4-8 |  | 파라미터마다 항상 참인 SQL 조건과 항상 거짓인 조건을 덧붙여, 참 쪽은 baseline과 같고 거짓 쪽은 달라지는 파라미터를 표시합니다(오류도 반사도 없는 블라인드 인젝션). |
 | `sqli_time_based` | Time-based blind SQL injection | `active` | 6-10 | 기본 비활성 | 파라미터마다 서버 측 지연(SLEEP/pg_sleep/WAITFOR)을 주입하고, baseline과 점점 늘린 두 번의 지연에 걸쳐 응답 지연 시간으로 확인합니다. 프로브마다 지연만큼 기다리기 때문에 기본 비활성으로 출하됩니다. |
 | `graphql_introspection_active` | GraphQL introspection (active) | `infoleak` | 1 |  | GraphQL 엔드포인트에 introspection 쿼리를 보내 스키마가 노출되는지 확인합니다. |

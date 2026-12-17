@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Probe flags a JWT or Flask, Django or Rack session cookie signed with a well-known default secret and an ASP.NET ViewState sent without a MAC, and confirms a served source map with one request and OS command injection by shell arithmetic in two, with a time-based blind variant that ships off
+- Probe flags a JWT or Flask, Django or Rack session cookie signed with a well-known default secret and an ASP.NET ViewState sent without a MAC. New active checks confirm a served source map, OS command injection by shell arithmetic (with a time-based variant that ships off) and XPath injection from the SQL error probe's own responses
 
 ## v0.11.0
 

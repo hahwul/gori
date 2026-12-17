@@ -40,6 +40,13 @@ module Gori
       # numeric literal is not an escape. The two together cover both the quiet (structural) and the
       # loud (error-leaking) faces of the same injection surface. Insertion points come from the
       # shared `InsertionPoints` model (query today).
+      #
+      # The same `'"` breaks an XPath string literal, so the SAME responses are also read for an
+      # XPath library's own diagnostic (XPATH_SIGNATURES) under a second code,
+      # `xpath_injection_error`, with the identical proof: present in the probe, absent from both
+      # baselines, never sent by us. No request is added, and one rule toggle covers both, which
+      # is why this is not a sibling rule: a sibling would send the same probe twice. A probe
+      # leaking a SQL signature reports SQL injection only.
       class ErrorBasedSqli < Rule
         # Probe at most this many params per flow (in enumeration order, across all locations).
         # Bounds the request count so a wide param set stays light-touch; AGGRESSIVE raises the cap.
@@ -90,15 +97,32 @@ module Gori
           "odbc sql",
         ]
 
+        # XPath engines' own diagnostics: exception classes and API names that appear in a stack
+        # trace or a PHP warning, never prose. `javax.xml.xpath` (JAXP), `System.Xml.XPath` and
+        # its internal parser namespace (.NET), PHP's DOMXPath and SimpleXML warnings, libxml2's
+        # evaluator, lxml's and Nokogiri's exception classes, and the W3C syntax error code Saxon
+        # and other XPath 2.0+ engines print. Lower-case, matched like SIGNATURES.
+        XPATH_SIGNATURES = [
+          "javax.xml.xpath.xpathexpressionexception",
+          "system.xml.xpath.xpathexception",
+          "ms.internal.xml.xpath",
+          "domxpath::",
+          "simplexmlelement::xpath()",
+          "xmlxpatheval:",
+          "xpathevalerror",
+          "nokogiri::xml::xpath::syntaxerror",
+          "xpst0003",
+        ]
+
         # Oracle's numbered diagnostic (e.g. ORA-00933). WORD-BOUNDED so it cannot match inside a
         # larger token — without the `\b`, `aurora-12345` contains `ora-12345` and false-fires.
         # Run ONLY on the decoded+scrubbed String, so the regex can never see an invalid-UTF-8 byte.
         ORA_SIGNATURE = /\bORA-\d{5}\b/i
 
         def info : RuleInfo
-          RuleInfo.new("sqli_error_based", "Error-based SQL injection",
-            "Appends a SQL-syntax-breaking payload to each query, form or JSON parameter; flags a parameter where a " \
-            "database-error signature appears in the probe response but not in the clean baseline.",
+          RuleInfo.new("sqli_error_based", "Error-based SQL and XPath injection",
+            "Appends a quote-breaking payload to each query, form or JSON parameter; flags a parameter where a " \
+            "database or XPath error signature appears in the probe response but not in the clean baseline.",
             Category::ACTIVE)
         end
 
@@ -145,19 +169,31 @@ module Gori
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           base_body = baseline_text(results) || return [] of Detection
           base_low = base_body.downcase
-          hits = [] of String
+          sql = [] of String
+          xpath = [] of String
           plan.params.each_with_index do |param, i|
             probe = results[2 + i]?
             next unless probe && Evidence.complete?(probe)
             probe_body = decoded_text(probe)
             next if probe_body.empty?
-            sig = new_db_error(probe_body, base_body, base_low)
-            hits << "param `#{param.name}`: #{sig.inspect}" if sig
+            if sig = new_db_error(probe_body, base_body, base_low)
+              sql << "param `#{param.name}`: #{sig.inspect}"
+            elsif sig = new_signature(XPATH_SIGNATURES, probe_body.downcase, base_low)
+              xpath << "param `#{param.name}`: #{sig.inspect}"
+            end
           end
-          return [] of Detection if hits.empty?
-          [Detection.new("sqli_error_based", Category::ACTIVE, detail.row.host, detail.row.url,
-            "Error-based SQL injection (database error induced)", Store::Severity::High,
-            hits.join(", ")[0, 120], detail.row.id)]
+          out = [] of Detection
+          unless sql.empty?
+            out << Detection.new("sqli_error_based", Category::ACTIVE, detail.row.host, detail.row.url,
+              "Error-based SQL injection (database error induced)", Store::Severity::High,
+              sql.join(", ")[0, 120], detail.row.id)
+          end
+          unless xpath.empty?
+            out << Detection.new("xpath_injection_error", Category::ACTIVE, detail.row.host, detail.row.url,
+              "Error-based XPath injection (XPath engine error induced)", Store::Severity::High,
+              xpath.join(", ")[0, 120], detail.row.id)
+          end
+          out
         rescue
           [] of Detection
         end
@@ -189,13 +225,20 @@ module Gori
         # DB error string is not a secret — capped so it can't bloat the row. nil when the probe
         # leaks no new signature.
         private def new_db_error(probe_body : String, base_body : String, base_low : String) : String?
-          probe_low = probe_body.downcase
-          SIGNATURES.each do |sig|
-            return sig[0, 40] if probe_low.includes?(sig) && !base_low.includes?(sig)
+          if sig = new_signature(SIGNATURES, probe_body.downcase, base_low)
+            return sig
           end
           if m = ORA_SIGNATURE.match(probe_body)
             ora = m[0]
             return ora[0, 40] unless ORA_SIGNATURE.matches?(base_body)
+          end
+          nil
+        end
+
+        # The first of `signatures` in the probe and in neither baseline, capped for evidence.
+        private def new_signature(signatures : Array(String), probe_low : String, base_low : String) : String?
+          signatures.each do |sig|
+            return sig[0, 40] if probe_low.includes?(sig) && !base_low.includes?(sig)
           end
           nil
         end
