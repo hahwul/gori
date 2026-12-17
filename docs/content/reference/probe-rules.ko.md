@@ -109,6 +109,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `nextjs_action_no_auth` | Next.js server action missing authorization | `active` | 1 | unsafe 필요 | Next.js 서버 액션(Next-Action)을 세션 쿠키/Authorization을 뺀 채 재전송하고, 여전히 2xx로 성공하면 표시합니다. |
 | `request_smuggling` | HTTP request smuggling / desync (CL.TE/TE.CL/TE.TE, 0.CL-by-Expect, CL.0, H2.CL/H2.TE) | `active` | 6-17 | 기본 비활성 · unsafe 필요 | 불완전한 CL.TE/TE.CL/TE.TE 또는 완전한 Expect: 100-continue 프레이밍 프로브(h1), 혹은 H2.CL/H2.TE 다운그레이드 프로브(h2)를 보내고, 타이밍 hang으로 프런트엔드/백엔드 디싱크를 표시합니다. CL.0과 차분 확인은 aggressive+unsafe에서 실행됩니다. 기본 비활성이며 POST 본문을 보냅니다. |
 | `ssrf_oast` | Blind SSRF (out-of-band) | `active` | 1 | OAST 필요 | 쿼리, 폼, JSON의 URL 파라미터 하나를 OAST 페이로드로 향하게 하고, 서버에서 콜백이 오면 발견으로 올립니다. |
+| `cmd_injection` | OS command injection | `active` | 2 |  | 셸 산술 폴리글롯(`;`, `\|`, 줄바꿈, 큰따옴표·작은따옴표 탈출, cmd.exe `set /a`)을 모든 파라미터에 덧붙여 피연산자가 다른 두 요청을 보내고, 두 응답 모두 그 파라미터의 카나리 사이에 각자의 곱이 나타나면 보고합니다. |
 | `cmd_injection_oast` | Blind OS command injection (out-of-band) | `active` | 1 | OAST 필요 | 명령/진단 파라미터에 셸 브레이크아웃 OAST 페이로드를 덧붙이고, 서버의 셸에서 콜백이 오면 발견으로 올립니다. |
 | `xxe_oast` | XML external entity (out-of-band) | `active` | 1 | OAST 필요 · unsafe 필요 | XML 본문에 외부 파라미터 엔티티 하나를 추가합니다. OAST 콜백이 오면 해석된 것으로 확인합니다. unsafe 옵트인이 필요합니다. |
 | `rfi_oast` | Remote file inclusion (out-of-band) | `active` | 1 | OAST 필요 | 포함형 파라미터 하나를 언어 표식이 담긴 OAST 리소스로 향하게 하고, 서버에서 콜백이 오면 발견으로 올립니다. |
