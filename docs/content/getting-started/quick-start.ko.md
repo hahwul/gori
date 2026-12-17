@@ -46,10 +46,12 @@ HTTPS를 읽으려면 클라이언트가 gori의 루트 인증서(첫 실행 시
 TUI 안에서:
 
 1. `Ctrl-P`를 눌러 **커맨드 팔레트**를 엽니다.
-2. `browser`를 입력하고 **Open browser**를 실행합니다.
+2. `proxy browser`를 입력하고 **Open browser**를 실행합니다.
 3. 설치된 브라우저(Chrome, Chromium, Brave, Edge, Firefox, …)를 고릅니다.
 
-gori는 이미 CA를 신뢰하고 HTTP/HTTPS를 프록시로 경유하는 일회용 프로파일로 브라우저를 실행합니다. 그 브라우저에서 사이트를 방문하세요(`https://example.com`을 먼저, 그다음 테스트 중인 사이트를).
+gori는 실행 중인 프록시를 통해 HTTP와 HTTPS 요청을 보냅니다. 프록시가 꺼져 있다면 프로젝트의 캡처를 담당하는 창에서 캡처를 시작한 뒤 다시 시도하세요. 새 브라우저 창에서 `https://example.com`을 열고 테스트할 사이트를 방문하세요.
+
+gori는 `~/.gori/browser/` 아래의 전용 프로필에 쿠키와 로그인 상태를 보관합니다. 프록시 주소나 CA를 바꿨다면 해당 프로필을 쓰는 창을 모두 닫고 다시 여세요. 실행 중인 Chromium은 이전 설정을 계속 사용할 수 있습니다. Firefox는 CA별로 프로필을 따로 사용합니다.
 
 > **Firefox 참고.** CA 자동 신뢰에는 `PATH`에 있는 `certutil`(NSS)이 필요합니다. 없으면 gori가 프록시는 설정하지만 Firefox가 CA를 신뢰하지 않아 HTTPS 사이트에서 보안 경고가 뜹니다. 먼저 설치하고(macOS는 `brew install nss`, Debian/Ubuntu는 `apt install libnss3-tools`, Fedora는 `dnf install nss-tools`) 브라우저를 다시 열거나, 같은 창에서 직접 신뢰 등록하세요. `about:preferences#privacy`를 열고 **인증서 보기**, **인증기관** 탭으로 가서 `gori ca`가 출력한 파일을 **가져오기** 하면 됩니다.
 

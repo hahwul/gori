@@ -140,6 +140,23 @@ describe Gori::Session, "#capture_endpoint" do
     end
   end
 
+  it "refreshes the holder's state immediately for a client launch without waiting for a frame" do
+    with_endpoint_sessions do |holder, viewer, _ca, close_holder|
+      now = Time.instant
+      viewer.capture_endpoint(now).listening.should be_true
+      holder.toggle_capture.should be_false
+      paused = viewer.capture_endpoint(now, refresh: true)
+      paused.peer?.should be_true
+      paused.listening.should be_false
+      viewer.capture_endpoint(now).should eq(paused)
+      holder.toggle_capture.should be_true
+      viewer.capture_endpoint(now, refresh: true).port.should eq(holder.proxy.port)
+      viewer.capture_endpoint(now).listening.should be_true
+      close_holder.call
+      viewer.capture_endpoint(now, refresh: true).listening.should be_false
+    end
+  end
+
   it "falls back to its own address once the holder closes" do
     with_endpoint_sessions do |_holder, viewer, _ca, close_holder|
       now = Time.instant

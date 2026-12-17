@@ -579,7 +579,9 @@ module Gori
     #
     # Every surface that tells the operator, a browser or a script where the proxy is reads
     # this. `proxy.host`/`port` stay for the ones that manage this session's own socket.
-    def capture_endpoint(now : Time::Instant = Time.instant) : CaptureEndpoint
+    # A client launch needs a fresh answer even if a frame just read the old address.
+    def capture_endpoint(now : Time::Instant = Time.instant, *, refresh : Bool = false) : CaptureEndpoint
+      @peer_capture = nil if refresh
       unless capturing_lock_held?
         if status = peer_capture_status(now)
           return CaptureEndpoint.new(status.host, status.port, status.listening,

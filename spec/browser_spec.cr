@@ -299,8 +299,75 @@ describe Gori::Browser do
     # `firefox` and the packaged-Chrome wrappers hand off to a running instance and
     # return 0. That is a launch, not a failure — calling it one would trade #700's
     # false success for an equally wrong false failure.
-    it "treats a launcher that hands off and exits 0 as opened" do
-      Gori::Browser.launch(bin.call("handoff", "exit 0"), spec, grace: 10.seconds).should contain("opened Chromium")
+    it "warns on a clean handoff without claiming the requested proxy or CA took effect" do
+      started = Gori::Browser.start(bin.call("handoff", "exit 0"), spec, grace: 10.seconds)
+      started.ok.should be_true
+      started.running.should be_nil
+      started.warning.should be_true
+      started.status.should contain("proxy unverified")
+      started.status.should contain("retry")
+      started.status.should_not contain("CA trusted")
+      started.status.should_not contain("proxy →")
+    end
+
+    it "rejects invalid proxy settings before writing a profile or launching" do
+      found = bin.call("reject-launch", "exit 0").copy_with(id: "invalid", kind: Gori::Browser::Kind::Firefox)
+      [spec.copy_with(proxy_host: "host\";\n"), spec.copy_with(proxy_port: 0), spec.copy_with(proxy_port: 65_536)].each do |bad|
+        expect_raises(Gori::Error, /invalid browser proxy/) { Gori::Browser.start(found, bad) }
+      end
+      Dir.glob(File.join(root, "invalid-*")).should be_empty
+    end
+
+    it "keeps Firefox proxy prefs isolated by CA even without certutil and warns about HTTPS" do
+      found = bin.call("ff-no-nss", "exec /bin/sleep 30").copy_with(id: "firefox", name: "Firefox", kind: Gori::Browser::Kind::Firefox)
+      base = File.join(root, "no-nss")
+      saved = ENV["PATH"]?
+      begin
+        ENV["PATH"] = root
+        profiles = (1..2).map do |i|
+          ca = Gori::Proxy::Tls::CertAuthority.load_or_create(File.join(base, "ca-#{i}"))
+          launch = spec.copy_with(profile_root: base, ca_cert_path: ca.ca_cert_path, spki_sha256: ca.spki_sha256_base64, proxy_port: 8070 + i)
+          started = Gori::Browser.start(found, launch, grace: 50.milliseconds)
+          running = started.running.not_nil!
+          running.process.terminate
+          running.exited.receive?
+          started.warning.should be_true
+          started.status.should contain("certutil missing")
+          started.status.should contain("HTTPS")
+          File.join(base, "firefox-#{Digest::SHA256.hexdigest(ca.cert.to_der)}", "user.js")
+        end
+        profiles.uniq.size.should eq(2)
+        File.read(profiles.first).should contain(%(user_pref("network.proxy.ssl_port", 8071);))
+        File.read(profiles.last).should contain(%(user_pref("network.proxy.ssl_port", 8072);))
+      ensure
+        ENV["PATH"] = saved
+      end
+    end
+
+    it "reuses a matching legacy NSS profile but never adds a different trusted CA to it" do
+      found = bin.call("ff-nss", "exec /bin/sleep 30").copy_with(id: "firefox", name: "Firefox", kind: Gori::Browser::Kind::Firefox)
+      certutil = Gori::Browser.nss_certutil || pending!("requires NSS certutil")
+      base = File.join(root, "nss")
+      legacy = File.join(base, "firefox")
+      Dir.mkdir_p(legacy)
+      first = Gori::Proxy::Tls::CertAuthority.load_or_create(File.join(base, "ca1"))
+      other = Gori::Proxy::Tls::CertAuthority.load_or_create(File.join(base, "ca2"))
+      Process.run(certutil, ["-A", "-n", "gori Root CA", "-t", "C,,", "-i", first.ca_cert_path, "-d", "sql:#{legacy}"]).success?.should be_true
+      [first, other].each do |ca|
+        launch = spec.copy_with(profile_root: base, ca_cert_path: ca.ca_cert_path, spki_sha256: ca.spki_sha256_base64)
+        started = Gori::Browser.start(found, launch, grace: 50.milliseconds)
+        running = started.running.not_nil!
+        running.process.terminate
+        running.exited.receive?
+        started.warning.should be_false
+      end
+      File.file?(File.join(legacy, "user.js")).should be_true
+      isolated = File.join(base, "firefox-#{Digest::SHA256.hexdigest(other.cert.to_der)}")
+      {legacy => first, isolated => other}.each do |profile, ca|
+        output = IO::Memory.new
+        Process.run(certutil, ["-L", "-r", "-n", "gori Root CA", "-d", "sql:#{profile}"], output: output).success?.should be_true
+        output.to_slice.should eq(ca.cert.to_der)
+      end
     end
 
     # launch() has to pass found.id into chromium_args — the unit spec above only
