@@ -1,3 +1,4 @@
+require "uri"
 require "./rule"
 require "../../jwt"
 require "../../jwt/crack"
@@ -23,9 +24,10 @@ module Gori
       # that cookie (an empty value, `Max-Age=0` or a past `Expires` is a rejection). A
       # `Set-Cookie` token was minted by the server, so it needs only the edit gates, unless it
       # repeats a token the same request carried anywhere (a sliding session echoing the
-      # client's cookie, an SSO callback copying a query token): that one is judged under the
-      # request gates. That containment test runs only after a hit, so the common flow never
-      # scans the request for it.
+      # client's cookie, an SSO callback copying a query token), as sent or percent- or
+      # form-encoded: that one is judged under the request gates. The containment test and the
+      # expiry test run only after a hit, the expiry test reading only the Set-Cookie lines that
+      # name the hit cookie, so the common flow never scans the request or parses a date.
       #
       # Engines, not re-derived crypto: `Jwt.crack` (HS256/384/512, gated first on the token's
       # own shape so it never raises) and `Cookie` (Flask, Django under both of its salts and the
@@ -80,8 +82,9 @@ module Gori
         # entries is about 2^-48.
         @memo = {} of UInt64 => Verdict?
 
-        # A token to verify: where it was read, the value, and whether the request carried it.
-        alias Candidate = {String, String, Bool}
+        # A token to verify: where it was read, the value, whether the request carried it, and
+        # the name of the request cookie it came from.
+        record Candidate, location : String, token : String, from_request : Bool, cookie : String? = nil
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           row = ctx.row
@@ -93,7 +96,7 @@ module Gori
               break if found && found.size >= MAX_CANDIDATES
               next unless h.name.compare("Set-Cookie", case_insensitive: true) == 0 && candidate?(h.value)
               each_pair(h.value.split(';', 2)[0]) do |name, val|
-                found = add(found, {"Set-Cookie #{evidence_text(name, 40)}", val, false})
+                found = add(found, Candidate.new("Set-Cookie #{evidence_text(name, 40)}", val, false))
               end
             end
           end
@@ -107,39 +110,39 @@ module Gori
           list
         end
 
-        # {location, token, true} for every Bearer JWT and candidate Cookie value, or nil when
-        # none. A crumb whose name the response expires is left out: the server rejected it.
+        # A candidate for every Bearer JWT and candidate Cookie value, or nil when none.
         private def request_tokens(ctx : Context) : Array(Candidate)?
           found = nil
-          expired = nil
           ctx.req.headers.each do |h|
             if h.name.compare("Authorization", case_insensitive: true) == 0
               tok = h.value.strip.lchop?("Bearer ").try(&.strip)
-              found = add(found, {"Authorization", tok, true}) if tok && jwt_shaped?(tok)
+              found = add(found, Candidate.new("Authorization", tok, true)) if tok && jwt_shaped?(tok)
             elsif h.name.compare("Cookie", case_insensitive: true) == 0 && candidate?(h.value)
-              expired ||= expired_names(ctx)
               each_pair(h.value) do |name, val|
-                found = add(found, {"Cookie #{evidence_text(name, 40)}", val, true}) unless expired.includes?(name)
+                found = add(found, Candidate.new("Cookie #{evidence_text(name, 40)}", val, true, name))
               end
             end
           end
           found
         end
 
-        # The cookie names the response clears: an empty value, `Max-Age` of zero or less, or an
-        # `Expires` before the response's own Date (the capture time without one).
-        private def expired_names(ctx : Context) : Set(String)
-          names = Set(String).new
-          resp = ctx.response || return names
-          now = resp.headers.get?("Date").try { |d| HTTP.parse_time(d) } || Time.unix_ms(ctx.row.created_at // 1000)
+        # The response clears cookie `name`, so the server rejected it: an empty value, `Max-Age`
+        # of zero or less, or an `Expires` before the response's own Date (the capture time
+        # without one). Asked only after a hit; only Set-Cookie lines naming the cookie are read.
+        private def expired?(ctx : Context, name : String) : Bool
+          resp = ctx.response || return false
+          now = nil
           resp.headers.each do |h|
             next unless h.name.compare("Set-Cookie", case_insensitive: true) == 0
             pair, _, attrs = h.value.partition(';')
-            name, _, value = pair.partition('=')
+            set_name, _, value = pair.partition('=')
+            next unless set_name.strip == name
             value = value.strip
-            names << name.strip if value.empty? || value == %("") || expires?(attrs, now)
+            return true if value.empty? || value == %("")
+            now ||= resp.headers.get?("Date").try { |d| HTTP.parse_time(d) } || Time.unix_ms(ctx.row.created_at // 1000)
+            return true if expires?(attrs, now)
           end
-          names
+          false
         end
 
         private def expires?(attrs : String, now : Time) : Bool
@@ -153,30 +156,37 @@ module Gori
           end
         end
 
-        # A token the request carried anywhere, in the target, a header or the body: a `Set-Cookie`
-        # repeating it (a sliding session, an SSO callback copying a query token) proves only what
-        # the request proves, so it is judged under the request gates. Asked only after a hit.
-        private def carried?(ctx : Context, token : String) : Bool
-          String.new(ctx.detail.request_head).includes?(token) || !!ctx.request_body_text.try(&.includes?(token))
+        # The request's head and body as sent and form-decoded: a `Set-Cookie` repeating a token
+        # the request carried anywhere, in either spelling (a sliding session, an SSO callback
+        # copying a query or form token), proves only what the request proves, so it is judged
+        # under the request gates. Built only after a hit, at most once per flow.
+        private def request_spellings(ctx : Context) : {String, String}
+          raw = "#{String.new(ctx.detail.request_head)}\n#{ctx.request_body_text}"
+          {raw, URI.decode_www_form(raw)}
         end
 
         private def report(ctx : Context, acc : Array(Detection), found : Array(Candidate), proven : Bool) : Nil
           budget = MAX_NEW_TOKENS
-          found.each do |(location, token, from_request)|
-            next if token.bytesize > MAX_TOKEN
-            key = token.hash
+          sent = nil
+          found.each do |c|
+            next if c.token.bytesize > MAX_TOKEN
+            key = c.token.hash
             verdict = if @memo.has_key?(key)
                         @memo[key]
                       else
                         next if budget <= 0
                         budget -= 1
-                        remember(key, verify(token))
+                        remember(key, verify(c.token))
                       end
             next unless v = verdict
-            next if !from_request && !proven && carried?(ctx, token)
+            if c.from_request
+              next if (name = c.cookie) && expired?(ctx, name)
+            elsif !proven
+              next if (sent ||= request_spellings(ctx)).any?(&.includes?(c.token))
+            end
             title = v.code == "jwt_weak_secret" ? "JWT signed with a well-known secret" : "Session cookie signed with a well-known secret"
             acc << Detection.new(v.code, Category::HEADERS, ctx.host, ctx.url, title,
-              Store::Severity::High, "#{location}: #{v.label}", ctx.fid)
+              Store::Severity::High, "#{c.location}: #{v.label}", ctx.fid)
           end
         end
 

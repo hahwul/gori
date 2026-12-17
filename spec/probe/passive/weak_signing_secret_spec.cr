@@ -1,3 +1,4 @@
+require "uri"
 require "../../spec_helper"
 require "../../support/probe_harness"
 
@@ -261,6 +262,30 @@ describe Gori::Probe::Passive::WeakSigningSecret do
       end
     end
 
+    it "a Set-Cookie copying a token an unproven request carried percent- or form-encoded" do
+      tok = django("secret_key")
+      tok.should contain(":")
+      set = "HTTP/1.1 302 Found\r\nLocation: /\r\nSet-Cookie: sessionid=#{tok}; Path=/; HttpOnly\r\n\r\n"
+      repeater = stamped(Gori::FlowSource::Kind::Repeater)
+      with_store do |store|
+        {probe_capture_flow(store, set, status: 302, method: "POST", target: "/sso/callback",
+          req_headers: "Content-Type: application/x-www-form-urlencoded\r\n",
+          req_body: "session=#{URI.encode_www_form(tok)}&next=%2F"),
+         probe_capture_flow(store, set, status: 302, target: "/sso/callback?session=#{URI.encode_path_segment(tok)}")}.each do |detail|
+          probe_check(Rule.new, repeater.call(detail)).should be_empty
+          probe_check(Rule.new, detail).map(&.evidence).should eq(["Set-Cookie sessionid: Django"])
+        end
+        # Rack escapes its value; a request copying that spelling carried the token too.
+        data = Base64.strict_encode("\x04\b{\x06I\"\x0Fsession_id\x06:\x06ETI\"\x07xy\x06;\x00T")
+        c = Gori::Cookie::Rack.forge(data.gsub("=", "%3D"), "change_me")
+        c.should contain("%3D")
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nSet-Cookie: rack.session=#{c}; path=/\r\n\r\n",
+          req_headers: "Cookie: rack.session=#{c}\r\n")
+        probe_check(Rule.new, repeater.call(detail)).should be_empty
+        probe_check(Rule.new, detail).map(&.evidence).should contain("Set-Cookie rack.session: Rack")
+      end
+    end
+
     it "the edit and rewrite flags exactly as the store loads them" do
       weak = jwt("secret")
       set = "HTTP/1.1 200 OK\r\nSet-Cookie: session=#{flask("dev")}\r\n\r\n"
@@ -343,6 +368,52 @@ describe Gori::Probe::Passive::WeakSigningSecret do
         probe_check(rule, detail)
         elapsed = Time.measure { probe_check(rule, detail).should be_empty }
         elapsed.total_milliseconds.should be < 20.0
+      end
+    end
+
+    # Every Set-Cookie carries an Expires no date parser reads, and a bad date costs a raised
+    # exception: the expiry test may run only after a hit, never per Set-Cookie line, whether
+    # the lines name other cookies or the request's own.
+    it "parses no Set-Cookie Expires on a flow whose request token does not verify" do
+      {->(i : Int32) { "c#{i}" }, ->(_i : Int32) { "session" }}.each do |name|
+        head = String.build do |io|
+          io << "HTTP/1.1 200 OK\r\n"
+          i = 0
+          while io.bytesize < Gori::Proxy::Codec::Http1::MAX_HEAD_BYTES - 64
+            io << "Set-Cookie: " << name.call(i) << "=v; Expires=0\r\n"
+            i += 1
+          end
+          io << "\r\n"
+        end
+        with_store do |store|
+          rule = Rule.new
+          {"plain", flask("an-unlisted-secret")}.each do |value|
+            detail = probe_capture_flow(store, head, req_headers: "Cookie: session=#{value}\r\n")
+            probe_check(rule, detail)
+            elapsed = Time.measure { probe_check(rule, detail).should be_empty }
+            elapsed.total_milliseconds.should be < 20.0
+          end
+        end
+      end
+    end
+
+    # A 60 KiB request body and a Set-Cookie token that verifies under no listed secret: the
+    # request is read for the token only after a hit, so judging the flow allocates no copy of it.
+    it "reads no request body for a Set-Cookie token that does not verify" do
+      set = "HTTP/1.1 200 OK\r\nSet-Cookie: session=#{flask("an-unlisted-secret")}\r\n\r\n"
+      with_store do |store|
+        detail = stamped(Gori::FlowSource::Kind::Repeater).call(probe_capture_flow(store, set, method: "POST",
+          req_headers: "Content-Type: application/x-www-form-urlencoded\r\n", req_body: "note=#{"x" * 60_000}"))
+        rule = Rule.new
+        probe_check(rule, detail).should be_empty
+        ctx = Gori::Probe::Passive::Context.new(detail)
+        ctx.req
+        ctx.response
+        acc = [] of Gori::Probe::Detection
+        before = GC.stats.total_bytes
+        rule.check(ctx, acc)
+        (GC.stats.total_bytes - before).should be < 8 * 1024
+        acc.should be_empty
       end
     end
 
