@@ -44,7 +44,9 @@ module Gori
             Category::ACTIVE)
         end
 
-        # 2 baselines + a (long, short) pair per parameter.
+        # 2 baselines + a (long, short) pair per parameter. AGGRESSIVE raises the parameter cap and
+        # so sends up to 12, but the sub-tab annotation reports the default posture like the
+        # sibling rules.
         def requests_per_flow : Range(Int32, Int32)
           4..(2 + 2 * MAX_PROBE_PARAMS)
         end
