@@ -1,5 +1,7 @@
 require "./bind_address"
 require "./paths"
+require "./settings"
+require "./proxy/tls/key_pair"
 
 module Gori
   # Detect installed browsers and launch one pre-configured to trust gori's CA
@@ -53,7 +55,7 @@ module Gori
       end
     end
 
-    # Where launched profiles live, one directory per browser id. Shared by every surface,
+    # Where launched profiles live, per browser (and CA for Firefox). Shared by every surface,
     # so `gori run browser` reopens the profile (and the logins) the TUI's Open browser made.
     def self.default_profile_root : String
       File.join(Paths.home_dir, "browser")
@@ -154,7 +156,8 @@ module Gori
     # What `start` did: the one-line status, whether the browser is up, and — when this
     # process spawned it and it is still running — the handle on it and its CDP endpoint.
     # `running` is nil after a launcher handed off to an instance that was already open.
-    record Started, status : String, ok : Bool, running : Running? = nil, endpoint : String? = nil
+    record Started, status : String, ok : Bool, running : Running? = nil, endpoint : String? = nil,
+      warning : Bool = false
 
     # Launch `found` pre-trusted; returns a one-line status for the UI. Raises only
     # on a hard spawn failure. Creates the profile dir (and, for Firefox, writes
@@ -181,28 +184,38 @@ module Gori
         raise Gori::Error.new("#{found.name} has no DevTools Protocol port (Firefox dropped CDP " \
                               "for WebDriver BiDi) — use a Chromium-based browser")
       end
-      profile = File.join(spec.profile_root, found.id)
-      Dir.mkdir_p(profile)
+      # A peer's marker and an explicit proxy also reach this path. Reject bad
+      # addresses before interpolating them into a proxy URL or Firefox user.js.
+      if Settings.bind_host_error(spec.dial_host) || !spec.proxy_port.in?(1..65_535)
+        raise Gori::Error.new("invalid browser proxy address")
+      end
+      profile = File.expand_path(File.join(spec.profile_root, found.id))
       # A copy left by an earlier run would hand back a port nothing listens on any more, so
       # only a newer write counts. Not deleted: a browser still open on this profile owns it.
       stale = File.info?(File.join(profile, ACTIVE_PORT_FILE)).try(&.modification_time) if cdp
       # Firefox's profile has to be written BEFORE it is spawned — hence the setup call
       # sitting here, in the branch that also picks its args.
-      args, note =
+      args, warning =
         case found.kind
-        in Kind::Chromium then {chromium_args(profile, spec, found.id), "CA trusted, proxy → #{spec.dial_authority}"}
-        in Kind::Firefox  then {firefox_args(profile), setup_firefox_profile(profile, spec)}
+        in Kind::Chromium
+          Paths.ensure_dir(profile)
+          {chromium_args(profile, spec, found.id), nil}
+        in Kind::Firefox
+          setup_firefox_profile(profile, spec)
         end
-      opened = "opened #{found.name} — #{note}"
       case child = spawn_detached(found.path, args, grace)
       in String
         Started.new("#{found.name} #{child}", ok: false)
       in Nil
         raise already_open(found, profile) if cdp
-        Started.new(opened, ok: true)
+        # Chromium takes the window but ignores the new proxy and SPKI switches.
+        Started.new("#{found.name}: proxy unverified — close all profile windows and retry " \
+                    "(an existing session may still use its old proxy and CA instead of #{spec.dial_authority})",
+          ok: true, warning: true)
       in Running
         endpoint = cdp ? await_endpoint(found, profile, child, endpoint_wait, stale) : nil
-        Started.new(opened, ok: true, running: child, endpoint: endpoint)
+        note = warning || "CA trusted, proxy → #{spec.dial_authority}"
+        Started.new("opened #{found.name} — #{note}", ok: true, running: child, endpoint: endpoint, warning: !warning.nil?)
       end
     end
 
@@ -355,27 +368,50 @@ module Gori
       k == r || k.starts_with?("#{r}\\")
     end
 
-    # Writes proxy prefs and, when certutil exists, imports the CA into the
-    # profile's NSS db (sql: creates cert9.db). Returns a status note.
-    private def self.setup_firefox_profile(profile : String, spec : LaunchSpec) : String
-      File.write(File.join(profile, "user.js"), firefox_user_js(spec))
-      if certutil = nss_certutil
-        import_firefox_ca(certutil, profile, spec.ca_cert_path) ? "CA imported, proxy set" : "proxy set (CA import failed)"
-      else
-        # No certutil → the CA can't be injected into Firefox's NSS store, so HTTPS sites
-        # will show SEC_ERROR/cert warnings. Say so, not just "install certutil" — the
-        # picker already warned before launch (see BrowserPicker), so repeat the concrete
-        # fallback here too since that's the toast the user is actually looking at now.
-        "proxy set — HTTPS will show cert errors; install certutil (nss), or in this Firefox window: about:preferences#privacy → View Certificates → Authorities → Import"
+    # NSS can keep several trusted roots under the SAME nickname. Separate Firefox's
+    # persistent profiles by certificate so a CA change never adds trust to the old one.
+    # Keep logins in the original profile when its gori root is exactly this one.
+    private def self.setup_firefox_profile(legacy : String, spec : LaunchSpec) : {Array(String), String?}
+      cert = Proxy::Tls::Cert.read_pem(spec.ca_cert_path)
+      unless cert.spki_sha256_base64 == spec.spki_sha256
+        raise Gori::Error.new("CA on disk differs from the running proxy's CA — restart capture")
       end
+      der = cert.to_der
+      certutil = nss_certutil
+      profile = "#{legacy}-#{Digest::SHA256.hexdigest(der)}"
+      if certutil && !Dir.exists?(profile) && File.file?(File.join(legacy, "cert9.db"))
+        # -r returns all matching DER certificates concatenated. A mixed store cannot match.
+        profile = legacy if firefox_nss(certutil, legacy) == der
+      end
+      Paths.ensure_dir(profile)
+      DurableFile.write(File.join(profile, "user.js"), firefox_user_js(spec), perm: File::Permissions.new(0o600))
+      warning = unless certutil && firefox_nss(certutil, profile, der)
+        reason = certutil ? "CA import failed" : "NSS certutil missing"
+        "#{reason}, HTTPS may show errors. Proxy → #{spec.dial_authority}. " \
+        "Import the CA in about:preferences#privacy → View Certificates → Authorities → Import"
+      end
+      {firefox_args(profile), warning}
     end
 
-    private def self.import_firefox_ca(certutil : String, profile : String, ca_path : String) : Bool
-      Process.run(certutil,
-        ["-A", "-n", "gori Root CA", "-t", "C,,", "-i", ca_path, "-d", "sql:#{profile}"],
-        output: Process::Redirect::Close, error: Process::Redirect::Close).success?
-    rescue
-      false
+    # Read the gori root or import exactly the bytes used to choose the profile.
+    # A locked NSS database or a password prompt must not hang the picker indefinitely.
+    private def self.firefox_nss(certutil : String, profile : String, der : Bytes? = nil) : Bytes?
+      args = der ? ["-A", "-t", "C,,"] : ["-L", "-r"]
+      args.concat ["-n", "gori Root CA", "-d", "sql:#{profile}"]
+      output = IO::Memory.new
+      input = der ? IO::Memory.new(der) : Process::Redirect::Close
+      process = Process.new(certutil, args, input: input, output: output, error: Process::Redirect::Close)
+      done = Channel(Process::Status).new(1)
+      spawn { done.send(process.wait) rescue done.close }
+      select
+      when status = done.receive?
+        output.to_slice if status.try(&.success?)
+      when timeout(2.seconds)
+        process.terminate(graceful: false) rescue nil
+        nil
+      end
+    rescue File::Error | IO::Error
+      nil
     end
 
     # Start the browser without it touching gori's terminal, and reap it on a

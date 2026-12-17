@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Open browser checks that capture is running and warns when an existing browser may keep its previous proxy. Firefox uses separate profiles for different CAs (#2215)
 - Probe flags a JWT or Flask, Django or Rack session cookie signed with a well-known default secret (not one the response is clearing) and an ASP.NET ViewState sent without a MAC. New active checks confirm a served source map even when an earlier script in that directory named an unusable map, GraphQL array batching, a Next.js middleware bypass (CVE-2025-29927), Java deserialization out of band, OS command injection by shell arithmetic (with a time-based variant that ships off) and XPath injection from the SQL error probe's own responses
 
 ## v0.11.0

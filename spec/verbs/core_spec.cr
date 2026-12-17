@@ -52,6 +52,16 @@ describe "Gori::Verbs.register_core" do
       verb_intents(r, "view.refresh").should eq([:refresh_screen])
     end
 
+    it "finds the proxy browser even when History can also open a saved response" do
+      ctx = FakeExecContext.new
+      ctx.selected = 5_i64
+      palette = Gori::Tui::PaletteState.new(r)
+      palette.capture(Gori::Tui::ActionContext.new(Gori::Verb::Scope::Body, :common), ctx)
+      palette.reset(ctx)
+      "proxy browser".each_char { |c| palette.append(c, ctx) }
+      palette.selected_verb.try(&.id).should eq("browser.open")
+    end
+
     it "keeps the destructive CA verbs palette-only (no chord to fat-finger)" do
       %w[ca.export ca.regenerate ca.import browser.open shell.open android.open].each { |id| r[id].chords.should be_empty }
       verb_intents(r, "ca.export").should eq([:export_ca])

@@ -116,6 +116,17 @@ describe "Runner.capture_off_note" do
   end
 end
 
+describe "Runner.browser_proxy_problem" do
+  it "only offers a local restart for a local listener and accepts either live proxy" do
+    own = Gori::Session::CaptureEndpoint.new("127.0.0.1", 8070, false, "/ca/root.crt.pem", peer: false)
+    peer = own.copy_with(peer: true)
+    Runner.browser_proxy_problem(own).not_nil!.should contain("start capture with c")
+    Runner.browser_proxy_problem(peer).not_nil!.should contain("other gori")
+    Runner.browser_proxy_problem(own.copy_with(listening: true)).should be_nil
+    Runner.browser_proxy_problem(peer.copy_with(listening: true)).should be_nil
+  end
+end
+
 # The top bar's address. A view-only window is told apart by the word: its chip would otherwise
 # read exactly like the holder's, with a click it refuses.
 describe "Runner.listen_label" do

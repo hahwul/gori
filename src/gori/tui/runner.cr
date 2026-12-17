@@ -6595,6 +6595,9 @@ module Gori::Tui
 
     # Detect installed browsers and open the picker; if none qualify, just toast.
     def open_browser_picker : Nil
+      if problem = Runner.browser_proxy_problem(@session.capture_endpoint(refresh: true))
+        return status(problem, :error)
+      end
       found = Browser.detect
       if found.empty?
         @toast = "no supported browser found (Chrome/Chromium/Brave/Edge/Vivaldi/Firefox)"
@@ -7985,15 +7988,22 @@ module Gori::Tui
       end
     end
 
-    # Launch the picked browser pre-trusting gori's CA + routed through the proxy. Runs as
-    # the BrowserPicker's injected commit, so the shell drops the modal right after — a
-    # slow spawn still can't hold a frame, since none is drawn until the key is fully
-    # handled either way.
+    # A stopped listener's port may already belong to another project. Only the holder
+    # can restart it, and we never start capture as a side effect of opening a browser.
+    def self.browser_proxy_problem(endpoint : Session::CaptureEndpoint) : String?
+      return nil if endpoint.listening
+      endpoint.peer? ? "proxy stopped — start it in the other gori window" : "proxy stopped — start capture with c, then retry"
+    end
+
+    # The other instance can stop or rebind while the picker is open.
     private def launch_browser(browser : Browser::Found?) : Nil
       return unless browser
-      endpoint = @session.capture_endpoint
+      endpoint = @session.capture_endpoint(refresh: true)
+      if problem = Runner.browser_proxy_problem(endpoint)
+        return status(problem, :error)
+      end
       if problem = ShellEnv.ca_problem(endpoint.ca_cert_path)
-        return @toast = "browser: #{problem}"
+        return status("browser: #{problem}", :error)
       end
       spec = Browser::LaunchSpec.new(
         proxy_host: endpoint.host,
@@ -8001,9 +8011,13 @@ module Gori::Tui
         ca_cert_path: endpoint.ca_cert_path,
         spki_sha256: Runner.ca_spki(endpoint, @session.ca),
         profile_root: Browser.default_profile_root)
-      @toast = Browser.launch(browser, spec)
+      started = Browser.start(browser, spec)
+      return status(started.status, :error) unless started.ok
+      # The new window takes focus. Keep warnings readable after the toast expires.
+      @notifications.push(:warn, started.status, source: "browser") if started.warning
+      status(started.status)
     rescue ex
-      @toast = "browser launch failed: #{ex.message}"
+      status("browser launch failed: #{ex.message}", :error)
     end
 
     # The pin for the CA the endpoint's proxy signs with. Another instance chose its own CA

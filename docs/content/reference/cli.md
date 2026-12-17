@@ -244,7 +244,7 @@ Not covered: Go programs built with a toolchain older than 1.27 on macOS verify 
 
 ### run browser
 
-Open a browser that goes through a live gori and trusts only its CA. It is the palette's **Open browser** for scripts. It reuses the same profile under `~/.gori/browser/<id>`, stays in the foreground until the browser exits, and closes the browser on Ctrl-C.
+Open a browser through a running gori proxy with its CA configured. This command shares profiles with the TUI's **Open browser** under `~/.gori/browser/`. Firefox keeps a separate profile for each CA. The command stays in the foreground until the browser exits, and Ctrl-C closes the browser.
 
 ```bash
 gori run browser                                   # the first detected browser

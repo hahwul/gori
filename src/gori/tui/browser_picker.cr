@@ -57,8 +57,9 @@ module Gori::Tui
     # math. Returns nil when render would draw nothing (same w/h guard).
     def overlay_box(area : Rect) : Rect?
       w = {area.w - 4, 52}.min
-      h = {@browsers.size + 4, area.h - 2}.min
       return nil if w < 24 || area.h < 6
+      # With six rows, spend a margin row to keep the selection visible.
+      h = {@browsers.size + 4, {area.h - 2, 5}.max}.min
       area.center(w, h)
     end
 
@@ -82,7 +83,9 @@ module Gori::Tui
       end
       w = box.w
       Frame.card(screen, box, "OPEN BROWSER", border: Theme.border_focus)
-      screen.text(box.x + 2, box.y + 1, "pre-trusted · proxy auto-set", Theme.muted, Theme.panel)
+      warn = !@certutil_available && selected_browser.try(&.kind.firefox?)
+      subtitle = warn ? "No certutil · import the CA for HTTPS" : "Proxy and CA auto-setup"
+      screen.text(box.x + 2, box.y + 1, subtitle, warn ? Theme.yellow : Theme.muted, Theme.panel, width: w - 4)
       Frame.tee_divider(screen, box, box.y + 2)
 
       list_top = box.y + 3

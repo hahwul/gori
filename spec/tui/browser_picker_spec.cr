@@ -50,6 +50,26 @@ describe Gori::Tui::BrowserPicker do
     backend.contains?("firefox ⚠").should be_false
     backend.contains?("firefox").should be_true
   end
+
+  it "explains the Firefox warning before selection is committed" do
+    backend = MemoryBackend.new(80, 14)
+    picker = BrowserPicker.new(BROWSERS, false)
+    picker.move(1)
+    picker.render(Screen.new(backend), Rect.new(0, 0, 80, 14))
+    backend.contains?("No certutil · import the CA for HTTPS").should be_true
+  end
+
+  it "shows a clickable selected row at minimum height and keeps the subtitle inside the card" do
+    backend = MemoryBackend.new(40, 6)
+    area = Rect.new(0, 0, 28, 6)
+    picker = BrowserPicker.new(BROWSERS, false)
+    picker.move(1)
+    picker.render(Screen.new(backend), area)
+    box = picker.overlay_box(area).not_nil!
+    backend.row(box.y + 1)[box.right..].strip.should be_empty
+    backend.row(box.y + 3).should contain("Firefox")
+    picker.row_at(box, box.x + 3, box.y + 3).should eq(1)
+  end
 end
 
 describe "BrowserPicker — Overlay contract" do

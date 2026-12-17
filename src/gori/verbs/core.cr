@@ -123,7 +123,7 @@ module Gori
       # gori's CA and routed through the proxy, like Burp/Caido's embedded browser.
       r.register Verb::Definition.new(
         "browser.open", "Open browser", "Launch a browser pre-trusting gori's CA, routed via the proxy",
-        Verb::Scope::Global, keywords: ["burp browser", "embedded browser"]) { |ctx| ctx.open_browser_picker; nil }
+        Verb::Scope::Global, keywords: ["proxy browser", "burp browser", "embedded browser"]) { |ctx| ctx.open_browser_picker; nil }
 
       # Palette-only, beside browser.open: its terminal counterpart (#1238). A shell whose tools
       # go through the proxy and trust the CA, opened in place of the TUI or copied as export
