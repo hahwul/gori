@@ -130,7 +130,7 @@ module Gori
         # deserializer without proving the operator can drive it yet. Scored Low.
         private def scan_response(ctx : Context, hits : Hash(String, Store::Severity), acc : Array(Detection)) : Nil
           return unless resp = ctx.response
-          mac_less = false
+          parsed = false
 
           resp.headers.get_all("Set-Cookie").each do |raw|
             nv = raw.split(';', 2)[0]
@@ -146,8 +146,9 @@ module Gori
               if fmt = classify(m[2])
                 label = field_label(m[1])
                 mark(hits, fmt, "#{label} field", Store::Severity::Low)
-                if label == "__VIEWSTATE" && !mac_less && mac_absent?(body, m[2])
-                  mac_less = true
+                if label == "__VIEWSTATE" && !parsed
+                  parsed = true
+                  next unless mac_absent?(body, m[2])
                   acc << Detection.new("viewstate_mac_disabled", Category::INFOLEAK, ctx.host, ctx.url,
                     "ASP.NET ViewState without a MAC", Store::Severity::High, "__VIEWSTATE field", ctx.fid)
                 end
@@ -166,7 +167,8 @@ module Gori
         # The parser renders JSON as it walks, about 9 µs per decoded KiB on a real page and 23 µs
         # on a hostile run of one-byte nulls, so a value over MAX_VIEWSTATE_B64 characters (about
         # 16 KiB decoded) is not read. Known miss: a larger MAC-less state, and one cut by the
-        # capture's own body limit.
+        # capture's own body limit. Only the first `__VIEWSTATE` input of a page is parsed, whatever
+        # its verdict: a page repeating the field would otherwise pay the parse once per copy.
         private def mac_absent?(body : String, value : String) : Bool
           value = value.strip
           return false if value.bytesize > MAX_VIEWSTATE_B64

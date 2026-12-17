@@ -61,6 +61,11 @@ describe "Gori::Probe::Passive::SerializedObject (viewstate_mac_disabled)" do
     mac_codes(page(v) + page(v) + page(v)).should eq(["viewstate_mac_disabled"])
   end
 
+  it "parses only the first __VIEWSTATE of a page, whatever its verdict" do
+    signed = b64(SerializedVectors::VIEWSTATE_CLASSIC + Bytes.new(32, 0x5a_u8))
+    mac_codes(page(signed) + page(b64(SerializedVectors::VIEWSTATE_CLASSIC))).should be_empty
+  end
+
   it "fires through Passive.analyze too" do
     with_store do |store|
       probe_codes_of(probe_analyze(store, resp_head: HTML_HEAD, body: page(b64(SerializedVectors::VIEWSTATE_CLASSIC))))
@@ -112,6 +117,26 @@ describe "Gori::Probe::Passive::SerializedObject (viewstate_mac_disabled)" do
     mac_codes(page(b64(wide))).should be_empty
   end
 
+  # Review R1: three copies of a 16 KiB state that back-references one long indexed string. Only
+  # the first is parsed, and that parse stops at its output budget.
+  it "reads a page of back-referencing ViewStates quickly" do
+    io = IO::Memory.new
+    io.write(Bytes[0xff, 0x01, 22] + e7(6001))
+    io.write(Bytes[30] + e7(4000) + Bytes.new(4000, 1_u8))
+    6000.times { io.write(Bytes[31, 0]) }
+    state = io.to_slice
+    b64(state).bytesize.should be <= Gori::Probe::Passive::SerializedObject::MAX_VIEWSTATE_B64
+    body = page(b64(state)) * 3
+    body.bytesize.should be < Gori::Probe::Passive::Context::BODY_CAP
+    with_store do |store|
+      detail = probe_capture_flow(store, HTML_HEAD, body: body)
+      rule = Gori::Probe::Passive::SerializedObject.new
+      probe_check(rule, detail)
+      elapsed = Time.measure { probe_check(rule, detail) }
+      elapsed.total_milliseconds.should be < 20.0
+    end
+  end
+
   it "reads a hostile ViewState at the size cap quickly" do
     # Deep nesting stops at MAX_DEPTH; a long run of nulls in an ArrayList charges MAX_ITEMS. Each
     # page fits the 64 KiB body prefix whole, so the value's closing quote is seen and it parses.
@@ -121,7 +146,14 @@ describe "Gori::Probe::Passive::SerializedObject (viewstate_mac_disabled)" do
     io.write(Bytes[0xff, 0x01, 22] + e7(1500))
     1500.times { io.write(Bytes[30, 8] + "abcdefgh".to_slice) }
     strings = io.to_slice
-    [deep, wide, strings].each do |state|
+    # One indexed string of 4000 control bytes (each a 6-byte JSON escape), then two-byte
+    # back-references to it up to the decoded cap: megabytes of rendering from 16 KiB.
+    refs = IO::Memory.new
+    refs.write(Bytes[0xff, 0x01, 22] + e7(6001))
+    refs.write(Bytes[30] + e7(4000) + Bytes.new(4000, 1_u8))
+    6000.times { refs.write(Bytes[31, 0]) }
+    b64(refs.to_slice).bytesize.should be <= Gori::Probe::Passive::SerializedObject::MAX_VIEWSTATE_B64
+    [deep, wide, strings, refs.to_slice].each do |state|
       body = page(b64(state))
       body.bytesize.should be < Gori::Probe::Passive::Context::BODY_CAP
       with_store do |store|

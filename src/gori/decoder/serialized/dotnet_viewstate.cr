@@ -119,9 +119,15 @@ module Gori::Decoder::Serialized
     # read off the reader's own state rather than its JSON. `trailer` records a run only after
     # a value tree that opened `FF 01` parsed without a stop, so `Absent` means the stream
     # parsed to its last byte with nothing after it.
+    #
+    # The rendering it walks is discarded, so its output is held to MAC_OUTPUT_PER_BYTE times the
+    # input (plus MAC_OUTPUT_FLOOR) rather than the 8 MiB a displayed document may take: a small
+    # state that back-references one long indexed string over and over renders megabytes. Past
+    # that the verdict is Undecidable.
     def mac(data : Bytes) : Mac
       reader = nil
-      Serialized.build(data) { |sink| reader = Reader.new(data, sink) }
+      limit = data.size.to_i64 * MAC_OUTPUT_PER_BYTE + MAC_OUTPUT_FLOOR
+      Serialized.build(data) { |sink| reader = Reader.new(data, sink, limit) }
       case n = reader.try(&.mac_bytes)
       when 0   then Mac::Absent
       when nil then Mac::Undecidable
@@ -129,12 +135,17 @@ module Gori::Decoder::Serialized
       end
     end
 
+    # A real state renders a few times its size (escapes, field names, structure); a 16 KiB one
+    # stays far inside this.
+    MAC_OUTPUT_PER_BYTE =   16
+    MAC_OUTPUT_FLOOR    = 4096
+
     class Reader < Serialized::Reader
       # The length of the trailing run `trailer` consumed: 0 for none, nil when it never ran.
       getter mac_bytes : Int32? = nil
 
-      def initialize(data : Bytes, sink : IO::Memory)
-        super
+      def initialize(data : Bytes, sink : IO::Memory, max_bytes : Int64 = MAX_JSON_BYTES.to_i64)
+        super(data, sink, max_bytes)
         # `Token_IndexedString` and `Token_TypeRef` are indexes into tables the stream builds
         # as it goes; both are back-references, and both are resolved rather than emitted raw
         # because the whole point of the indexed form is that the text appeared earlier.
