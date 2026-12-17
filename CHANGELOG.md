@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Probe flags an ASP.NET ViewState sent without a MAC, proved by parsing the whole state
+- Probe flags a JWT or Flask, Django or Rack session cookie signed with a well-known default secret, and an ASP.NET ViewState sent without a MAC, proved by parsing the whole state
 
 ## v0.11.0
 

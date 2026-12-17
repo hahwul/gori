@@ -75,6 +75,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `sql_in_param` | SQL statement in request parameter | `infoleak` | 클라이언트가 작성해 서버에 실행을 맡기는 완전한 SQL 문이 값으로 들어 있는 쿼리·폼·JSON 파라미터를 표시합니다. |
 | `ops_endpoint_exposed` | Operations endpoint exposed | `infoleak` | 클라이언트에 제공되는 운영·진단 출력을 그 기계 형식으로 탐지합니다(Prometheus 메트릭, Go pprof와 expvar, nginx stub_status, PHP-FPM 상태, Apache server-status, Spring Boot Actuator 인덱스, JVM 힙 덤프). |
 | `source_code_disclosed` | Server-side source code disclosed | `infoleak` | 실행되지 않고 그대로 제공된 PHP, JSP, ASP.NET 소스를 탐지합니다. 본문이 해당 언어의 여는 태그나 페이지 지시문으로 시작하거나, HTML 페이지에 PHP 태그가 그대로 남은 경우입니다. |
+| `weak_signing_secret` | Weak token signing secret | `headers` | HMAC으로 서명된 JWT와 Flask·Django·Rack 세션 쿠키를 잘 알려진 기본 시크릿 목록으로 검증합니다. |
 
 ## 액티브 룰 {#active}
 

@@ -75,6 +75,7 @@ Passive rules read traffic you have already captured (History flows and Repeater
 | `sql_in_param` | SQL statement in request parameter | `infoleak` | Flags a query, form or JSON parameter whose value is a complete SQL statement the client wrote for the server to run. |
 | `ops_endpoint_exposed` | Operations endpoint exposed | `infoleak` | Detects operations and diagnostics output served to clients by its machine format: Prometheus metrics, Go pprof and expvar, nginx stub_status, PHP-FPM status, Apache server-status, a Spring Boot Actuator index, and JVM heap dumps. |
 | `source_code_disclosed` | Server-side source code disclosed | `infoleak` | Detects PHP, JSP and ASP.NET source served instead of executed: a body that opens with the language's open tag or page directive, or a raw PHP tag in an HTML page. |
+| `weak_signing_secret` | Weak token signing secret | `headers` | Verifies HMAC-signed JWTs and Flask, Django and Rack session cookies against a short list of well-known default secrets. |
 
 ## Active rules {#active}
 

@@ -48,6 +48,7 @@ require "./passive/https_downgrade_redirect"
 require "./passive/sql_in_param"
 require "./passive/ops_endpoint"
 require "./passive/source_code_disclosed"
+require "./passive/weak_signing_secret"
 require "./custom_rule"
 
 module Gori
@@ -106,6 +107,7 @@ module Gori
         SqlInParam.new,
         OpsEndpoint.new,
         SourceCodeDisclosed.new,
+        WeakSigningSecret.new,
       ] of Rule
 
       # WS-only subset used when a flow was already fully analyzed and new WebSocket frames arrive.
