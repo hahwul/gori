@@ -177,8 +177,9 @@ module Gori
             next if eq.empty? || !Miner::Inject.valid_cookie_name?(name.strip)
             {name.strip, value.strip}
           end
+          counts = crumbs.tally_by(&.[0])
           crumbs.compact_map do |(name, value)|
-            next if crumbs.count { |(n, _)| n == name } > 1
+            next if counts[name] > 1
             InsertionPoints::Slot.new(Miner::Location::Cookies, -1, name, name, value, value)
           end
         end

@@ -234,6 +234,17 @@ describe J do
       end
     end
 
+    it "a GET whose Cookie header holds a full head of crumbs, in linear time" do
+      jar = (0...24_000).map { |i| "c#{i}=1" }.join("; ")
+      jar.bytesize.should be < Gori::Proxy::Codec::Http1::MAX_HEAD_BYTES
+      rule = J.new
+      with_store do |store|
+        detail = capture(store, target: "/app", req_headers: "Cookie: #{jar}\r\n")
+        elapsed = Time.measure { rule.dedup_key(detail, opts).should be_nil }
+        elapsed.total_milliseconds.should be < 100.0
+      end
+    end
+
     it "a provider whose token is not in the host, and a minted host no DNS name could be" do
       with_store do |store|
         plan_for(store, opts(HostMinter.new("https://webhook.example/abcd1234efgh", "abcd1234efgh")), target: "/a?s=#{B64}").should be_nil
