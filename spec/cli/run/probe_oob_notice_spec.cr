@@ -34,6 +34,7 @@ describe "gori run probe — out-of-band reachability notice" do
       note.should contain("xxe_oast")
       note.should contain("rfi_oast")
       note.should contain("log4shell_oast")
+      note.should contain("java_deserialization_oast")
       note.should contain("no OAST session")
       note.should contain("not evidence that no blind (out-of-band) vulnerability exists")
     end

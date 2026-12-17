@@ -12,6 +12,7 @@ require "./active/backslash_powered"
 require "./active/graphql_introspection"
 require "./active/graphql_batching"
 require "./active/nextjs_middleware_bypass"
+require "./active/java_deserialization_oast"
 require "./active/lfi_param_traversal"
 require "./active/open_redirect"
 require "./active/host_header_injection"
@@ -75,7 +76,7 @@ module Gori
                WebSocketOriginActive.new, VerboseError.new,
                OAuthRedirectUri.new, SourcemapActive.new,
                CmdInjection.new, CmdInjectionTimeBased.new, GraphqlBatching.new,
-               NextjsMiddlewareBypass.new] of Rule
+               NextjsMiddlewareBypass.new, JavaDeserializationOast.new] of Rule
 
       # The WHOLE probe request, marked as bytes the session-binding pass must copy through
       # untouched (`Fuzz::Backend#send`'s `verbatim`). Not a convenience — the provenance of
