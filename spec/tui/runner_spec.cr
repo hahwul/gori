@@ -63,6 +63,19 @@ private class RunnerSpecShell < Gori::Tui::Runner
     @toast
   end
 
+  def open_browser(found : Gori::Browser::Found) : Nil
+    launch_browser(found)
+  end
+
+  def browser_result : String?
+    deadline = Time.instant + 6.seconds
+    until drain_browser_launch
+      raise "browser launch timed out" if Time.instant > deadline
+      sleep 10.milliseconds
+    end
+    @toast
+  end
+
   def space_frame : MemoryBackend
     open_space_menu
     backend = MemoryBackend.new(100, 40)
@@ -159,6 +172,26 @@ private def runner_spec_capture(history : Gori::Tui::HistoryController, store : 
 end
 
 describe Gori::Tui::Runner do
+  it "keeps the keyboard free and reports a delayed browser failure or handoff" do
+    posix_only!("a #!/bin/sh stand-in browser")
+    TuiContract.with_session("browser-startup") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      path = File.join(File.dirname(session.project.db_path), "browser-stub")
+      found = Gori::Browser::Found.new("stub", "Test Browser", Gori::Browser::Kind::Chromium, path)
+      File.write(path, "#!/bin/sh\nsleep 0.7\necho 'startup refused' >&2\nexit 17\n")
+      File.chmod(path, 0o755)
+      runner.open_browser(found)
+      runner.toast.should eq("launching Test Browser…")
+      runner.open_browser(found)
+      runner.toast.should eq("browser launch already in progress")
+      runner.browser_result.to_s.should contain("startup refused (exit 17)")
+
+      File.write(path, "#!/bin/sh\nsleep 0.7\nexit 0\n")
+      runner.open_browser(found)
+      runner.browser_result.to_s.should contain("proxy unverified")
+    end
+  end
+
   around_each do |example|
     registry = Gori::Tui::TrafficEmptyState.registry
     suppressed = Gori::Tui::TrafficEmptyState.suppressed?

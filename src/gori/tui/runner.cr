@@ -900,6 +900,7 @@ module Gori::Tui
             dirty = true if target_controller.params.drain_build
             dirty = true if miner_controller.drain_seed_names
             dirty = true if drain_import_events
+            dirty = true if drain_browser_launch
             dirty = true if drain_android_events
             # Tick the top-bar clock: dirty only when the displayed minute changes, so the
             # idle loop wakes once a minute to repaint rather than every second.
@@ -988,6 +989,7 @@ module Gori::Tui
           Log.warn(exception: ex) { "tui: could not record the agent-reply watermark" }
         end
         @import_cancel = true
+        @browser_launch = nil
         history_controller.cancel_searches
         # Drop the per-tab window title back to a neutral "𝓰𝓸𝓻𝓲" on leave — the shared term
         # outlives this Runner (project picker + the next session reuse it), so a stale
@@ -7995,9 +7997,24 @@ module Gori::Tui
       endpoint.peer? ? "proxy stopped — start it in the other gori window" : "proxy stopped — start capture with c, then retry"
     end
 
+    # A listener can stop or move while Firefox is importing its CA. Compare
+    # the pin too, since another instance can replace the CA at the same path.
+    def self.check_browser_target(expected : Session::CaptureEndpoint, current : Session::CaptureEndpoint,
+                                  pin : String, own : Proxy::Tls::CertAuthority) : Nil
+      if problem = browser_proxy_problem(current)
+        raise Gori::Error.new(problem)
+      end
+      unless current == expected && ca_spki(current, own) == pin
+        raise Gori::Error.new("proxy or CA changed — open the browser again")
+      end
+    end
+
+    @browser_launch : Channel(Browser::Started)?
+
     # The other instance can stop or rebind while the picker is open.
     private def launch_browser(browser : Browser::Found?) : Nil
       return unless browser
+      return status("browser launch already in progress", :busy) if @browser_launch
       endpoint = @session.capture_endpoint(refresh: true)
       if problem = Runner.browser_proxy_problem(endpoint)
         return status(problem, :error)
@@ -8011,13 +8028,44 @@ module Gori::Tui
         ca_cert_path: endpoint.ca_cert_path,
         spki_sha256: Runner.ca_spki(endpoint, @session.ca),
         profile_root: Browser.default_profile_root)
-      started = Browser.start(browser, spec)
-      return status(started.status, :error) unless started.ok
-      # The new window takes focus. Keep warnings readable after the toast expires.
-      @notifications.push(:warn, started.status, source: "browser") if started.warning
-      status(started.status)
+      # Wait off the input path so slow launchers can report a refusal or
+      # handoff and the user can still stop capture during NSS setup.
+      result = Channel(Browser::Started).new(1)
+      @browser_launch = result
+      status("launching #{browser.name}…", :busy)
+      spawn(name: "gori-browser") do
+        check = -> do
+          raise Gori::Error.new("project closed") unless @browser_launch == result && @outcome == :running
+          Runner.check_browser_target(endpoint, @session.capture_endpoint(refresh: true), spec.spki_sha256, @session.ca)
+        end
+        started = Browser.start(browser, spec, grace: 2.seconds, before_spawn: check)
+        # Capture may also have stopped while the launcher was running. Don't
+        # replace the stop notice with a stale success or close the user's window.
+        check.call if started.ok
+        result.send(started)
+      rescue ex
+        result.send(Browser::Started.new("browser: #{ex.message}", ok: false))
+      end
     rescue ex
       status("browser launch failed: #{ex.message}", :error)
+    end
+
+    private def drain_browser_launch : Bool
+      return false unless result = @browser_launch
+      select
+      when started = result.receive
+        @browser_launch = nil
+        if started.ok
+          # Keep warnings readable after the toast expires.
+          @notifications.push(:warn, started.status, source: "browser") if started.warning
+          status(started.status)
+        else
+          status(started.status, :error)
+        end
+        true
+      else
+        false
+      end
     end
 
     # The pin for the CA the endpoint's proxy signs with. Another instance chose its own CA

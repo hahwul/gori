@@ -227,7 +227,7 @@ gori run shell --print --shell fish | source
 
 ### run browser {#run-browser}
 
-실행 중인 gori 프록시와 해당 CA를 설정한 브라우저를 엽니다. TUI의 **Open browser**와 `~/.gori/browser/` 아래의 프로필을 공유합니다. Firefox는 CA별로 프로필을 따로 사용합니다. 브라우저가 끝날 때까지 명령이 포그라운드에 머무르며, Ctrl-C를 누르면 브라우저를 닫습니다.
+실행 중인 gori 프록시와 해당 CA를 설정한 브라우저를 엽니다. 브라우저, 프록시 호스트와 포트, CA가 같으면 TUI의 **Open browser**와 `~/.gori/browser/` 아래의 프로필을 공유합니다. 브라우저가 끝날 때까지 명령이 포그라운드에 머무르며, Ctrl-C를 누르면 브라우저를 닫습니다.
 
 ```bash
 gori run browser                                   # 처음 감지된 브라우저

@@ -116,6 +116,29 @@ describe "Runner.capture_off_note" do
   end
 end
 
+describe "Runner.check_browser_target" do
+  it "rejects a stopped or moved peer and a replacement CA even at the same path" do
+    root = File.tempname("gori-browser-check")
+    begin
+      own = Gori::Proxy::Tls::CertAuthority.load_or_create(File.join(root, "own"))
+      other = Gori::Proxy::Tls::CertAuthority.load_or_create(File.join(root, "other"))
+      peer = Gori::Session::CaptureEndpoint.new("127.0.0.1", 8071, true, other.ca_cert_path, peer: true)
+      pin = other.spki_sha256_base64
+      Runner.check_browser_target(peer, peer, pin, own)
+      expect_raises(Gori::Error, /proxy stopped/) do
+        Runner.check_browser_target(peer, peer.copy_with(listening: false), pin, own)
+      end
+      [peer.copy_with(port: 8072), peer.copy_with(host: "::1"), peer.copy_with(peer: false)].each do |changed|
+        expect_raises(Gori::Error, /changed/) { Runner.check_browser_target(peer, changed, pin, own) }
+      end
+      File.copy(own.ca_cert_path, peer.ca_cert_path)
+      expect_raises(Gori::Error, /changed/) { Runner.check_browser_target(peer, peer, pin, own) }
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
+end
+
 describe "Runner.browser_proxy_problem" do
   it "only offers a local restart for a local listener and accepts either live proxy" do
     own = Gori::Session::CaptureEndpoint.new("127.0.0.1", 8070, false, "/ca/root.crt.pem", peer: false)

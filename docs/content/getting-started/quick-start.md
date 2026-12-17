@@ -51,7 +51,7 @@ Inside the TUI:
 
 gori routes HTTP and HTTPS through the running proxy. If the proxy is stopped, start capture in the window that holds the project and try again. Visit a site in the new browser window (try `https://example.com`, then a site you're testing).
 
-gori keeps cookies and logins in a separate profile under `~/.gori/browser/`. If you change the proxy address or CA, close all windows using that profile before reopening it. A running Chromium session can keep its previous settings. Firefox uses separate profiles for different CAs.
+gori keeps cookies and logins under `~/.gori/browser/`. **Open browser** and `gori run browser` reuse a profile when the browser, proxy host and port, and CA match. Changing any of them opens a separate profile. Older profiles stay on disk, so you may need to sign in again after upgrading.
 
 > **Firefox note.** Auto-trusting the CA needs `certutil` (NSS) on `PATH`. Without it, gori still sets the proxy but Firefox won't trust the CA, so HTTPS sites show a security warning. Either install it first (`brew install nss` on macOS, `apt install libnss3-tools` on Debian/Ubuntu, `dnf install nss-tools` on Fedora) and reopen the browser, or trust the CA by hand in that same window: open `about:preferences#privacy`, click **View Certificates**, go to **Authorities**, then **Import** the file `gori ca` prints.
 
