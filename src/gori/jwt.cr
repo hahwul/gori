@@ -147,14 +147,27 @@ module Gori
     # wrong join glues that word on. The signature's WIDTH can: the alg fixes it, so the join
     # is made only when it comes out exactly that wide. A token followed by text, an unsigned
     # one, a JWE and an alg gori does not sign under are left to the scan, as before.
+    #
+    # The join must use every line: lines that are a whole token before the last one mean text
+    # after it, and an RS signature has more than one width a longer text could reach. A token
+    # this long is not wrapped into more lines than `REJOIN_LINES`, which bounds the work.
     private def rejoined(s : String) : String?
       lines = s.split(/\s*\n\s*/)
-      return nil if lines.size < 2 || lines.any?(&.matches?(/\s/))
-      joined = lines.join
-      parts = joined.split('.')
-      return nil unless parts.size == 3 && jwt?(unpadded(joined))
-      sig = decode_sig(parts[2]) || return nil
-      full_signature?(token_alg(joined), sig.size) ? joined : nil
+      return nil if lines.size < 2 || lines.size > REJOIN_LINES || lines.any?(&.matches?(/\s/))
+      joined = ""
+      lines.each_with_index do |line, i|
+        joined += line
+        return (i == lines.size - 1 ? joined : nil) if full_jws?(joined)
+      end
+      nil
+    end
+
+    REJOIN_LINES = 256
+
+    private def full_jws?(token : String) : Bool
+      return false unless token.count('.') == 2 && jwt?(unpadded(token))
+      sig = decode_sig(token.rpartition('.')[2]) || return false
+      full_signature?(token_alg(token), sig.size)
     end
 
     # RS/PS signatures are as wide as the key's modulus: 1024 to 4096 bits.

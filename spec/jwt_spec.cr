@@ -1,4 +1,5 @@
 require "./spec_helper"
+require "./support/jose_keys"
 
 private TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.x"
 
@@ -38,6 +39,14 @@ describe "Gori::Jwt.locate" do
     %w[EOF foo Thanks 2 --].each do |word|
       Gori::Jwt.locate("#{signed[0, 50]}\n#{signed[50..]}\n#{word}").should_not contain(word)
     end
+    %w[= ===== EOF].each do |line|
+      Gori::Jwt.locate("#{signed}\n#{line}").should eq(signed)
+      Gori::Jwt.locate("#{signed[0, 50]}\n#{signed[50..]}\n#{line}").should_not end_with(line)
+    end
+    # 170 more characters reach the width of a 3072-bit RSA signature.
+    rs = Gori::Jwt.encode("{}", %({"sub":"1"}), "RS256", JoseKeys::RSA)
+    Gori::Jwt.locate("#{rs}\n#{"A" * 170}").should eq(rs)
+    Gori::Jwt.locate("#{rs[0, 200]}\n#{rs[200..]}").should eq(rs)
   end
 
   it "never glues the text after a whole token onto its signature" do
