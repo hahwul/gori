@@ -106,8 +106,14 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
     report.header_controls[M::Location::Query].should eq(Set{"x-count"})
     report.header_seen.should eq(Set(String).new)
 
-    findings = mine(HeaderBackend.new(origin, "secret", count_params: true), names + ["secret"])
-    findings.map(&.name).should eq(["secret"])
+    # …and through the run: the secret's bucket sends controls, each of which carries
+    # `X-Count`. Learning from them must not put this location's own header in the run-wide set.
+    engine = M::Engine.new(base, http2: false, names: names + ["secret"],
+      backend: HeaderBackend.new(origin, "secret", count_params: true), config: c)
+    found = [] of String
+    engine.run { |ev| found << ev.finding.name if ev.is_a?(M::FindingEvent) }
+    found.should eq(["secret"])
+    engine.@report.not_nil!.header_seen.not_nil!.includes?("x-count").should be_false
   end
 
   # After calibration every other response carries `X-Cache`: each probe has it and the control

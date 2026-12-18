@@ -429,7 +429,7 @@ module Gori::Miner
       raw = send_with_retries(bytes, spans)
       return failed_bucket(task, raw) if raw.error
 
-      return [] of Task unless decision = judge(raw, pairs, task.location, ref)
+      decision = judge(raw, pairs, task.location, ref)
 
       # Reflection is self-identifying — resolve those names with no bisection. `reflected`
       # maps canary → name, so the confirming canary is in hand without a name→canary lookup.
@@ -443,15 +443,21 @@ module Gori::Miner
         break if @stopped
         settle(name, task.location, Evidence::Reflection, canary)
       end
-      remaining = task.names - decision.reflected.values
+      resolve_rest(task.location, decision, task.names - decision.reflected.values)
+    end
 
+    # What is left of a bucket once its reflected names are settled: clean, one candidate to
+    # confirm, pieces to bisect — or, when the bucket could not be judged, untested.
+    private def resolve_rest(location : Location, decision : Decision, remaining : Array(String)) : Array(Task)
       children = [] of Task
-      if decision.kind.none? || remaining.empty?
+      if err = decision.unjudged
+        lost(remaining.size, err) unless remaining.empty? || uncounted?(err)
+      elsif decision.kind.none? || remaining.empty?
         mark_done(remaining.size) # no residual signal → these names are clean
       elsif remaining.size == 1
-        settle(remaining[0], task.location, evidence_of(decision.kind), nil)
+        settle(remaining[0], location, evidence_of(decision.kind), nil)
       else
-        split(remaining).each { |slice| children << Task.new(task.location, slice) }
+        split(remaining).each { |slice| children << Task.new(location, slice) }
       end
       children
     end
@@ -790,11 +796,11 @@ module Gori::Miner
       Confirmation.new(finding, answered, failed)
     end
 
-    # A bucket's verdict, or nil when it has none. A header-only one is checked against a fresh
+    # A bucket's verdict. A header-only one is checked against a fresh
     # control BEFORE the bucket bisects (`header_signal`): drift found only at the last name had already cost
     # the whole tree — measured, 355 requests for a 300-name list with nothing hidden.
     private def judge(raw : Repeater::Result, pairs : Array({String, String}),
-                      location : Location, ref : Baseline::Reference?) : Decision?
+                      location : Location, ref : Baseline::Reference?) : Decision
       probe = Fingerprint.probe(raw)
       decision = Miner.decide(report, probe, pairs, location, ref, byte_delta(pairs, ref, location))
       return decision unless decision.kind.headers?
@@ -802,9 +808,9 @@ module Gori::Miner
       in true  then decision
       in false then Decision.new(decision.reflected, DiffKind::None)
       in String
-        # The control could not be had, so the bucket has no verdict: untested, not clean.
-        lost(pairs.size, verdict) unless uncounted?(verdict)
-        nil
+        # The control could not be had, so the metric half has no verdict: untested, not
+        # clean. A reflection needs no control and is kept.
+        Decision.new(decision.reflected, DiffKind::None, verdict)
       end
     end
 

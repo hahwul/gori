@@ -20,7 +20,10 @@ module Gori::Miner
   # The result of comparing one response to the calibrated baseline.
   record Decision,
     reflected : Hash(String, String), # canary => name (echoed canaries)
-    kind : DiffKind                   # strongest metric diff, else None
+    kind : DiffKind,                  # strongest metric diff, else None
+    # Set when the metric half could NOT be judged (`Engine#judge`: a header-only difference
+    # whose control failed). The reflections above still stand; the rest has no verdict.
+    unjudged : String? = nil
 
   # Calibrates a stable baseline + two per-location controls — the false-positive killers.
   # Tolerance bands absorb timestamps / CSRF tokens. (1) A location that reacts metrically
