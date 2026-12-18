@@ -110,7 +110,7 @@ module Gori
 
     # `SCAN_RE` with each segment's `=` padding, for a pasted value only: the flow scanners
     # share `SCAN_RE` and stay on the conforming shape.
-    LOCATE_MISSES  = 64
+    LOCATE_MISSES  = 1024
     PADDED_SCAN_RE = /eyJ[A-Za-z0-9_-]+={0,2}(?:\.[A-Za-z0-9_-]*={0,2}){1,4}/
 
     # The JOSE token in a value pasted from a header (`Bearer <t>`, `session=<t>; Path=/`),
@@ -143,8 +143,9 @@ module Gori
     end
 
     # A bare token wrapped across lines, joined back; nil for anything else. A wrong join
-    # glues text onto a token, so it is made only when the first line cannot stand alone:
-    # one that is a token already is returned as it is, as before, whatever follows it.
+    # glues text onto a token, so it is made only when the first line cannot stand alone
+    # (one that is a token already is returned as it is, whatever follows it) and the result
+    # is a signed token whose claims read.
     # ponytail: so a wrap after the payload or inside the signature is left cut; tell it from
     # trailing text by the alg's signature width if that paste turns up.
     private def rejoined(s : String) : String?
@@ -152,7 +153,9 @@ module Gori
       return nil if lines.size < 2 || lines.any?(&.matches?(/\s/)) || whole?(lines[0])
       joined = lines.join
       parts = joined.split('.')
-      parts.size >= 3 && !parts.last.empty? && jose?(unpadded(joined)) ? joined : nil
+      return nil unless parts.size >= 3 && !parts.last.empty? && jose?(unpadded(joined))
+      # A JWS put back together reads as claims again; an unrelated line glued on does not.
+      parts.size == 3 && segment_json(parts[1]).empty? ? nil : joined
     end
 
     # A token on its own. `jwt?` reads only the header, so a two-part line cut inside its

@@ -42,6 +42,8 @@ describe "Gori::Jwt.locate" do
     Gori::Jwt.locate("#{unsigned}\nfoo").should eq(unsigned)
     none = Gori::Jwt.encode("{}", %({"sub":"1"}), "none", "")
     Gori::Jwt.locate("#{none}\nnext").should eq(none)
+    cut = signed[0, signed.index!('.') + 8]
+    Gori::Jwt.locate("#{cut}\nexample.com").should_not contain("example")
     stripped = "#{unsigned}."
     Gori::Jwt.locate("#{stripped}\nword").should eq(stripped)
     Gori::Jwt.locate("#{unsigned}\nexample.com").should eq(unsigned)
