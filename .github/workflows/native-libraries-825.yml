@@ -13,10 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: >-
-          ${{ fromJSON(contains(github.event.head_commit.message, '[macOS only]')
-          && '["macos-latest","macos-15-intel"]'
-          || '["macos-latest","macos-15-intel","windows-latest"]') }}
+        os: [macos-latest, macos-15-intel, windows-latest]
     defaults:
       run:
         shell: bash
@@ -255,9 +252,13 @@ jobs:
           curl_lib=libcurl.lib
           if [[ ! -f "$libdir/$curl_lib" ]]; then curl_lib=curl.lib; fi
           flags="$curl_lib ngtcp2_crypto_ossl.lib ngtcp2.lib nghttp3.lib libssl.lib libcrypto.lib"
-          for extra in sfparse zlib; do
-            if [[ -f "$libdir/$extra.lib" ]]; then flags="$flags $extra.lib"; fi
+          if [[ -f "$libdir/sfparse.lib" ]]; then flags="$flags sfparse.lib"; fi
+          # vcpkg's zlib 1.4 static archive is libzs.lib on MSVC.
+          zarchive=
+          for z in libzs.lib zlib.lib zlibstatic.lib; do
+            if [[ -f "$libdir/$z" ]]; then zarchive=$z; break; fi
           done
+          flags="$flags ${zarchive:?no static zlib archive}"
           flags="$flags crypt32.lib bcrypt.lib user32.lib gdi32.lib advapi32.lib ws2_32.lib normaliz.lib iphlpapi.lib secur32.lib wldap32.lib"
           crystal build smoke.cr --static --release --no-debug --verbose --link-flags="$flags" -o smoke.exe
           python fixture.py smoke.exe
