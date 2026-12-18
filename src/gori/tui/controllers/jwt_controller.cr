@@ -81,7 +81,7 @@ module Gori::Tui
     # The chip label's fallback: the token's alg (or "empty").
     private def session_summary(s : JwtSession) : String
       return "empty" if s.input.text.strip.empty?
-      (a = Jwt.token_alg(Jwt.locate(s.input.text))) ? "jwt #{a}" : "jwt"
+      (a = Jwt.token_alg(s.input.text)) ? "jwt #{a}" : "jwt"
     end
 
     private def duplicate_at(idx : Int32) : Nil

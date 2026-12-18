@@ -110,6 +110,7 @@ module Gori
 
     # `SCAN_RE` with each segment's `=` padding, for a pasted value only: the flow scanners
     # share `SCAN_RE` and stay on the conforming shape.
+    LOCATE_MISSES  = 64
     PADDED_SCAN_RE = /eyJ[A-Za-z0-9_-]+={0,2}(?:\.[A-Za-z0-9_-]*={0,2}){1,4}/
 
     # The JOSE token in a value pasted from a header (`Bearer <t>`, `session=<t>; Path=/`),
@@ -123,7 +124,14 @@ module Gori
       if joined = rejoined(s)
         return joined
       end
-      s.scan(PADDED_SCAN_RE) { |m| (tok = narrow(m[0])) && return tok }
+      # A pasted value holds one token. Each miss raises inside `jwt?`, so a megabyte of
+      # `eyJ` fragments is cut off here instead of stalling the pane that called.
+      misses = 0
+      s.scan(PADDED_SCAN_RE) do |m|
+        tok = narrow(m[0])
+        return tok if tok
+        return s if (misses += 1) >= LOCATE_MISSES
+      end
       s
     end
 
@@ -134,30 +142,25 @@ module Gori
       narrow(locate(raw)) if raw.matches?(/[\s;="]/)
     end
 
-    # A bare token wrapped across lines, joined back; nil for anything else. Only when the
-    # lines cannot be read another way, since a wrong join glues text onto the token: the
-    # first line must not be complete already, two tokens on two lines stay two, and the
-    # result must be a signed token.
-    # ponytail: a token wrapped inside its signature is therefore left cut; tell the two apart
-    # by the alg's signature width if that paste turns up.
+    # A bare token wrapped across lines, joined back; nil for anything else. A wrong join
+    # glues text onto a token, so it is made only when the first line cannot stand alone:
+    # one that is a token already is returned as it is, as before, whatever follows it.
+    # ponytail: so a wrap after the payload or inside the signature is left cut; tell it from
+    # trailing text by the alg's signature width if that paste turns up.
     private def rejoined(s : String) : String?
       lines = s.split(/\s*\n\s*/)
-      return nil if lines.size < 2 || lines.any?(&.matches?(/\s/))
-      first = lines[0]
-      return nil if signed?(first) || complete_unsigned?(first)
-      return nil if jose?(unpadded(first)) && lines.skip(1).any? { |l| jose?(unpadded(l)) }
+      return nil if lines.size < 2 || lines.any?(&.matches?(/\s/)) || whole?(lines[0])
       joined = lines.join
-      signed?(joined) ? joined : nil
+      parts = joined.split('.')
+      parts.size >= 3 && !parts.last.empty? && jose?(unpadded(joined)) ? joined : nil
     end
 
-    private def signed?(token : String) : Bool
-      parts = token.split('.')
-      parts.size >= 3 && !parts.last.empty? && jose?(unpadded(token))
-    end
-
-    # `header.payload.` under `alg: none`: the whole of an unsigned token, not a cut one.
-    private def complete_unsigned?(token : String) : Bool
-      token.ends_with?('.') && token.count('.') == 2 && token_alg(token).try(&.downcase) == "none"
+    # A token on its own. `jwt?` reads only the header, so a two-part line cut inside its
+    # payload passes it: that one is whole only when the payload reads as JSON too.
+    private def whole?(line : String) : Bool
+      return false unless jose?(unpadded(line))
+      parts = line.split('.')
+      parts.size >= 3 || !segment_json(parts[1]).empty?
     end
 
     # The `exp` claim of a JWS payload SEGMENT (the token's second part), or nil. Public for

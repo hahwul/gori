@@ -27,8 +27,9 @@ describe "Gori::Jwt.locate" do
 
   it "rejoins a bare token that was wrapped across lines" do
     Gori::Jwt.locate("#{TOKEN[0, 40]}\n#{TOKEN[40..]}").should eq(TOKEN)
-    Gori::Jwt.locate(TOKEN.sub(".x", ".\r\n  x")).should eq(TOKEN)
+    Gori::Jwt.locate("#{TOKEN[0, 40]}\r\n  #{TOKEN[40..]}").should eq(TOKEN)
     Gori::Jwt.locate(TOKEN.sub(".", ".\n")).should eq(TOKEN)
+    Gori::Jwt.locate("#{TOKEN[0, 10]}\n#{TOKEN[10..]}").should eq(TOKEN)
   end
 
   it "never glues the text after a whole token onto its signature" do
@@ -41,6 +42,9 @@ describe "Gori::Jwt.locate" do
     Gori::Jwt.locate("#{unsigned}\nfoo").should eq(unsigned)
     none = Gori::Jwt.encode("{}", %({"sub":"1"}), "none", "")
     Gori::Jwt.locate("#{none}\nnext").should eq(none)
+    stripped = "#{unsigned}."
+    Gori::Jwt.locate("#{stripped}\nword").should eq(stripped)
+    Gori::Jwt.locate("#{unsigned}\nexample.com").should eq(unsigned)
   end
 
   it "takes a padded token out of a header value whole" do
