@@ -149,25 +149,32 @@ module Gori
     # one, a JWE and an alg gori does not sign under are left to the scan, as before.
     #
     # The join must use every line: lines that are a whole token before the last one mean text
-    # after it, and an RS signature has more than one width a longer text could reach. A token
-    # this long is not wrapped into more lines than `REJOIN_LINES`, which bounds the work.
+    # after it, and an RS signature has more than one width a longer text could reach. The
+    # header is read once and each line end is judged by arithmetic, so a hostile paste of
+    # many lines costs one pass.
     private def rejoined(s : String) : String?
       lines = s.split(/\s*\n\s*/)
-      return nil if lines.size < 2 || lines.size > REJOIN_LINES || lines.any?(&.matches?(/\s/))
-      joined = ""
-      lines.each_with_index do |line, i|
-        joined += line
-        return (i == lines.size - 1 ? joined : nil) if full_jws?(joined)
+      return nil if lines.size < 2 || lines.any?(&.matches?(/\s/))
+      joined = lines.join
+      return nil unless joined.count('.') == 2 && jwt?(unpadded(joined))
+      alg = token_alg(joined)
+      sig_at = joined.rindex!('.') + 1
+      stop = 0
+      full_at = lines.each do |line|
+        stop += line.bytesize
+        break stop if stop >= sig_at && full_signature?(alg, decoded_size(joined, sig_at, stop))
       end
-      nil
+      full_at == joined.bytesize ? joined : nil
     end
 
-    REJOIN_LINES = 256
-
-    private def full_jws?(token : String) : Bool
-      return false unless token.count('.') == 2 && jwt?(unpadded(token))
-      sig = decode_sig(token.rpartition('.')[2]) || return false
-      full_signature?(token_alg(token), sig.size)
+    # How many bytes the base64url text in `token[from...to]` decodes to, less its `=`
+    # padding; -1 for a length base64 cannot have. `jwt?` has vouched for the alphabet.
+    private def decoded_size(token : String, from : Int32, to : Int32) : Int32
+      chars = to - from
+      while chars > 0 && token.byte_at(from + chars - 1) == '='.ord
+        chars -= 1
+      end
+      chars % 4 == 1 ? -1 : chars * 3 // 4
     end
 
     # RS/PS signatures are as wide as the key's modulus: 1024 to 4096 bits.
