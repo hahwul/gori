@@ -3,6 +3,8 @@
 ## Unreleased
 
 - The Compress project popup shows the current size and the estimated size after compression, updated as options change, including free pages and pruned old flows (#2218)
+- The project picker shows each project's size in its row, and under the list the flow count, issue count, creation date and tags of the project the cursor is on (#2220)
+- Listing projects (`gori run project list`, MCP `list_projects`) no longer marks an idle project as active just now when its database has no WAL file or another listing is reading it (#2220)
 - JWT attack payloads follow the token more closely: a padded signature still reports a found secret, the `/dev/null` kid keeps an HS384/HS512 alg, EdDSA tokens get algorithm confusion, and a token with extra segments or a row equal to the input yields no payload. The JWT tab also reads a pasted `Bearer` or cookie value, a padded or line-wrapped token is read whole, including a lowercase alg and text after the signature, the flow JWT pane finds tokens behind a non-Bearer scheme or inside a quoted cookie, and `--encode --key` now needs `--alg`.
 
 ## v0.11.1
