@@ -34,6 +34,12 @@ module Gori::Tui
     def fill_span(x : Int32, y : Int32, w : Int32, fg : Color, bg : Color) : Nil
       w.times { |i| put(x + i, y, ' ', fg, bg, Attribute::None) }
     end
+
+    # Captured and edited text opts out of classic-console ASCII substitution.
+    # Recording backends never substitute, so the default just yields.
+    def draw_verbatim(&)
+      yield
+    end
   end
 
   # The production backend for a real terminal. Rather than forwarding every `put`
@@ -85,6 +91,17 @@ module Gori::Tui
       @back = Array(GridCell).new(@w * @h) { GridCell.blank }
       @front = Array(GridCell).new(@w * @h) { GridCell.blank }
       @full = true # first flush forwards the whole frame
+      @verbatim = false
+    end
+
+    def draw_verbatim(&)
+      previous = @verbatim
+      @verbatim = true
+      begin
+        yield
+      ensure
+        @verbatim = previous
+      end
     end
 
     # The dims gori draws against. Returns the TRACKED size (updated only via `resize`,
@@ -125,6 +142,9 @@ module Gori::Tui
 
     private def display_grapheme(grapheme : Char | String) : String
       glyph = grapheme.is_a?(String) ? grapheme : grapheme.to_s
+      # `@verbatim` is captured or edited text. The map is chrome: borders,
+      # the wordmark, shortcut symbols. The same codepoint is both.
+      return glyph if @verbatim
       @ascii && glyph.bytesize > 1 ? ConsoleGlyphs::ASCII.fetch(glyph, glyph) : glyph
     end
 
@@ -270,7 +290,9 @@ module Gori::Tui
     end
 
     # Display width in terminal columns for `str`, using full Unicode East-Asian
-    # + emoji rules (Hangul syllables, CJK, etc. are 2 columns).
+    # + emoji rules (Hangul syllables, CJK, etc. are 2 columns). A classic Windows
+    # console already advances a syllable by 2; the blank half-cell is the Latin
+    # face, fixed by `ConsoleGlyphs.install_fullwidth_face`, not by a width of 1.
     def self.display_width(str : String) : Int32
       # Printable-ASCII fast path (the common case — labels, host/path, header lines):
       # every 0x20..0x7e byte is exactly one width-1 cell, so the column count IS the byte
@@ -548,6 +570,13 @@ module Gori::Tui
       end
       GLYPH_CELL_CACHE.clear if GLYPH_CELL_CACHE.size >= GLYPH_CELL_CAP
       GLYPH_CELL_CACHE[o] = ch.to_s
+    end
+
+    # Draw captured or edited text without classic-console ASCII substitution.
+    # Chrome (`hline`, borders, the wordmark) stays on the substituting path.
+    # Nesting restores the previous flag, so a verbatim body can call back in.
+    def verbatim(&)
+      @backend.draw_verbatim { yield }
     end
 
     # Draws `str` at (x, y), truncating with an ellipsis if its *display width*

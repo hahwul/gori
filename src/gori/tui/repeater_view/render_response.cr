@@ -320,18 +320,21 @@ class Gori::Tui::RepeaterView
     rows = active ? resp_rows(cw, body.h, lines.size, line_text) : resp_static_rows(cw, body.h, lines.size, line_text)
     xs = active ? resp_xscroll : 0
     searching = resp_searching?
-    rows.each_with_index do |vr, i|
-      text, color = lines[vr.li]
-      y = body.y + i
-      draw_resp_gutter(screen, body.x, y, gw, vr, lit)
-      shown = text[vr.a...vr.b]
-      shown = Highlight.slice_left_text(shown, xs) if xs > 0
-      screen.text(body.x + gw, y, shown, color, width: cw)
-      next unless active
-      paint_resp_line_chrome(screen, body.x + gw, y, vr.li, text, lit, sel_spans, vr.a, vr.b,
-        clip_x: body.x + gw, clip_w: cw)
-      next unless searching
-      Wrap.mark_search(screen, body.x + gw, y, text, vr.a, vr.b, @search_hl, body.x + gw + cw, xoff: xs, memo: @resp_search_memo)
+    # Unstyled response lines are the captured body, drawn with `screen.text`.
+    screen.verbatim do
+      rows.each_with_index do |vr, i|
+        text, color = lines[vr.li]
+        y = body.y + i
+        draw_resp_gutter(screen, body.x, y, gw, vr, lit)
+        shown = text[vr.a...vr.b]
+        shown = Highlight.slice_left_text(shown, xs) if xs > 0
+        screen.text(body.x + gw, y, shown, color, width: cw)
+        next unless active
+        paint_resp_line_chrome(screen, body.x + gw, y, vr.li, text, lit, sel_spans, vr.a, vr.b,
+          clip_x: body.x + gw, clip_w: cw)
+        next unless searching
+        Wrap.mark_search(screen, body.x + gw, y, text, vr.a, vr.b, @search_hl, body.x + gw + cw, xoff: xs, memo: @resp_search_memo)
+      end
     end
     Frame.scroll_gauge(screen, body, lines.size, @scroll, lit) { |pos| seek_response(pos.top) } if active
   end

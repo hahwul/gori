@@ -121,6 +121,32 @@ module Gori::Tui
       ConsoleGlyphs.ascii?("0").should be_false
     end
 
+    it "leaves captured symbols in place while classic console chrome stays ASCII" do
+      fake = FakeTerm.new(8, 3)
+      backend = TermisuBackend.new(fake, ascii: true)
+      screen = Screen.new(backend)
+      screen.text(0, 0, "→┌…▎⌁", Theme.text)
+      screen.verbatim { screen.text(0, 1, "→┌…▎⌁", Theme.text) }
+      screen.text(0, 2, "→", Theme.text)
+      backend.flush
+
+      %w[> + … | ~].each_with_index do |glyph, x|
+        fake.buffer.get_cell(x, 0).not_nil!.grapheme.should eq(glyph)
+      end
+      %w[→ ┌ … ▎ ⌁].each_with_index do |glyph, x|
+        fake.buffer.get_cell(x, 1).not_nil!.grapheme.should eq(glyph)
+      end
+      fake.buffer.get_cell(0, 2).not_nil!.grapheme.should eq(">")
+    end
+
+    it "switches only a known Latin console face" do
+      ConsoleGlyphs.narrow_console_face?("Consolas").should be_true
+      ConsoleGlyphs.narrow_console_face?("Cascadia Mono").should be_true
+      ConsoleGlyphs.narrow_console_face?("Malgun Gothic").should be_false
+      ConsoleGlyphs.narrow_console_face?("").should be_false
+      ConsoleGlyphs::FULLWIDTH_FACES.first.should eq("Malgun Gothic")
+    end
+
     it "leaves termisu's buffer identical to eager forwarding (ASCII + CJK + scroll)" do
       w, h = 40, 12
       fake = FakeTerm.new(w, h)
