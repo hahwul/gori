@@ -1,4 +1,4 @@
-name: Native library check 825
+name: Native HTTP/3 loopback 825
 on:
   push:
     branches: [hahwul/check-825-native-static]
@@ -21,30 +21,153 @@ jobs:
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: 1.22.0
-      - name: Prepare isolated Crystal test
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Prepare loopback-only HTTP/3 fixture
         run: |
           crystal --version
+          python -m pip install --only-binary=:all: aioquic==1.9.3
+          cat > fixture.py <<'PY'
+          import asyncio, datetime, ipaddress, sys
+          from pathlib import Path
+          from aioquic.asyncio import serve, QuicConnectionProtocol
+          from aioquic.h3.connection import H3Connection
+          from aioquic.h3.events import HeadersReceived
+          from aioquic.quic.events import ProtocolNegotiated
+          from aioquic.quic.configuration import QuicConfiguration
+          from cryptography import x509
+          from cryptography.hazmat.primitives import hashes, serialization
+          from cryptography.hazmat.primitives.asymmetric import ec
+          from cryptography.x509.oid import NameOID
+
+          def cert(name):
+              now = datetime.datetime.now(datetime.timezone.utc)
+              key = ec.generate_private_key(ec.SECP256R1())
+              dn = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+              signed = (x509.CertificateBuilder().subject_name(dn).issuer_name(dn)
+                        .not_valid_before(now - datetime.timedelta(minutes=5))
+                        .not_valid_after(now + datetime.timedelta(hours=1))
+                        .serial_number(x509.random_serial_number()).public_key(key.public_key())
+                        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+                        .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost"),
+                            x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
+                        .sign(key, hashes.SHA256()))
+              Path(name).write_bytes(signed.public_bytes(serialization.Encoding.PEM))
+              return key
+
+          pairs = []
+          class Local(QuicConnectionProtocol):
+              h3 = None
+              def quic_event_received(self, event):
+                  if isinstance(event, ProtocolNegotiated):
+                      assert event.alpn_protocol == 'h3'
+                      self.h3 = H3Connection(self._quic)
+                      self.paths = []
+                      pairs.append(self.paths)
+                  if self.h3:
+                      for e in self.h3.handle_event(event):
+                          if isinstance(e, HeadersReceived):
+                              headers = dict(e.headers)
+                              assert headers[b':method'] == b'GET'
+                              path = headers[b':path']
+                              body = {b'/': b'hello h3\n', b'/large': bytes(range(256))*4096}[path]
+                              self.paths.append((e.stream_id, path))
+                              self.h3.send_headers(e.stream_id, [(b':status', b'200'),
+                                  (b'content-length', str(len(body)).encode())])
+                              self.h3.send_data(e.stream_id, body, end_stream=True)
+
+          async def main():
+              cert('other.pem')
+              key = cert('cert.pem')
+              conf = QuicConfiguration(is_client=False, alpn_protocols=['h3'])
+              conf.certificate = x509.load_pem_x509_certificate(Path('cert.pem').read_bytes())
+              conf.private_key = key
+              server = await serve('127.0.0.1', 43453, configuration=conf, create_protocol=Local)
+              try:
+                  client = await asyncio.create_subprocess_exec(str(Path(sys.argv[1]).resolve()))
+                  assert await asyncio.wait_for(client.wait(), timeout=90) == 0
+                  print("Server ALPN h3, streams per connection", pairs)
+                  assert [p for p in pairs if p] == [[(0, b'/'), (4, b'/large')]] * 3
+                  print("PASS: 6 verified HTTP/3 transfers over 3 connections and a rejected certificate")
+              finally:
+                  server.close()
+          asyncio.run(main())
+          PY
           cat > smoke.cr <<'CR'
-          lib Packages
-            struct Info
-              age : LibC::Int
-              number : LibC::Int
-              label : UInt8*
+          lib LocalCurl
+            fun curl_version : UInt8*
+            fun curl_global_init(flags : LibC::Long) : Int32
+            fun curl_global_cleanup
+            fun curl_easy_init : Void*
+            fun curl_easy_cleanup(easy : Void*)
+            fun curl_easy_setopt(easy : Void*, option : Int32, ...) : Int32
+            fun curl_easy_getinfo(easy : Void*, info : Int32, ...) : Int32
+            fun curl_easy_perform(easy : Void*) : Int32
+            fun curl_easy_strerror(rc : Int32) : UInt8*
+          end
+
+          def check(rc : Int32)
+            raise String.new(LocalCurl.curl_easy_strerror(rc)) unless rc == 0
+          end
+
+          def info(h, key)
+            v = LibC::Long.new(0)
+            check LocalCurl.curl_easy_getinfo(h, 0x200000 + key, pointerof(v))
+            v
+          end
+
+          check LocalCurl.curl_global_init(LibC::Long.new(3))
+          version = String.new(LocalCurl.curl_version)
+          puts version
+          {"ngtcp2/", "nghttp3/", "OpenSSL/"}.each do |name|
+            abort "Backend missing: #{name}" unless version.includes?(name)
+          end
+          sink = ->(p : UInt8*, size : UInt64, n : UInt64, u : Void*) {
+            len = (size * n).to_i
+            buf = Box(IO::Memory).unbox(u)
+            if len + buf.size > 1048576
+              0_u64
+            else
+              buf.write(Slice.new(p, len))
+              len.to_u64
             end
-
-            fun ngtcp2_version(least : LibC::Int) : Info*
-            fun nghttp3_version(least : LibC::Int) : Info*
-            fun ngtcp2_crypto_ossl_init : LibC::Int
-            fun openssl_version = OpenSSL_version(kind : LibC::Int) : UInt8*
+          }
+          small = "hello h3\n".to_slice
+          large = Bytes.new(1048576) { |i| (i % 256).to_u8 }
+          4.times do |trial|
+            h = LocalCurl.curl_easy_init
+            raise "init" if h.null?
+            begin
+              check LocalCurl.curl_easy_setopt(h, 10004, "".to_unsafe)
+              check LocalCurl.curl_easy_setopt(h, 113, LibC::Long.new(1))
+              # CURL_HTTP_VERSION_3ONLY forbids fallback.
+              check LocalCurl.curl_easy_setopt(h, 84, LibC::Long.new(31))
+              check LocalCurl.curl_easy_setopt(h, 155, LibC::Long.new(10000))
+              check LocalCurl.curl_easy_setopt(h, 20011, sink.pointer)
+              check LocalCurl.curl_easy_setopt(h, 10065, (trial == 0 ? "other.pem" : "cert.pem").to_unsafe)
+              {"https://localhost:43453/", "https://localhost:43453/large"}.each_with_index do |url, idx|
+                received = IO::Memory.new
+                check LocalCurl.curl_easy_setopt(h, 10001, Box.box(received))
+                check LocalCurl.curl_easy_setopt(h, 10002, url.to_unsafe)
+                rc = LocalCurl.curl_easy_perform(h)
+                if trial == 0
+                  puts "wrong trust anchor rc=#{rc} bytes=#{received.size}"
+                  raise "negative case" unless rc == 60 && received.size == 0
+                  break
+                end
+                check rc
+                ver, code, verify, opens = info(h, 46), info(h, 2), info(h, 13), info(h, 26)
+                expected = idx == 0 ? small : large
+                raise "payload mismatch" unless received.to_slice == expected
+                raise "metadata" unless ver == 30 && code == 200 && verify == 0 && opens == 1 - idx
+                puts "#{trial}.#{idx} h3 #{code} verify_result=#{verify} new_connections=#{opens} matched=#{received.size}"
+              end
+            ensure
+              LocalCurl.curl_easy_cleanup(h)
+            end
           end
-
-          puts String.new(Packages.openssl_version(0))
-          {"ngtcp2" => Packages.ngtcp2_version(0), "nghttp3" => Packages.nghttp3_version(0)}.each do |name, info|
-            abort "Missing #{name} version" if info.null? || info.value.label.null? || info.value.number <= 0
-            puts "#{name} #{String.new(info.value.label)}"
-          end
-          abort "OpenSSL adapter failed" unless Packages.ngtcp2_crypto_ossl_init == 0
-          puts "Native library checks passed"
+          LocalCurl.curl_global_cleanup
           CR
       - name: Build and run with Apple Clang and Homebrew OpenSSL
         if: runner.os == 'macOS'
@@ -71,10 +194,23 @@ jobs:
               -DOPENSSL_ROOT_DIR="$ssl" -DOPENSSL_USE_STATIC_LIBS=TRUE
             cmake --build "$pkg/build" --parallel 3 --target install
           done
-          flags="$prefix/lib/libngtcp2_crypto_ossl.a $prefix/lib/libngtcp2.a $prefix/lib/libnghttp3.a"
-          flags="$flags $ssl/lib/libssl.a $ssl/lib/libcrypto.a -lz -framework Security -framework CoreFoundation"
+          curl -fsSL --retry 3 https://github.com/curl/curl/releases/download/curl-8_18_0/curl-8.18.0.tar.xz -o curl.tar.xz
+          echo "40df79166e74aa20149365e11ee4c798a46ad57c34e4f68fd13100e2c9a91946  curl.tar.xz" | shasum -a 256 -c -
+          tar xf curl.tar.xz
+          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:$ssl/lib/pkgconfig"
+          cmake -S curl-8.18.0 -B curl-build -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_CURL_EXE=OFF -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON \
+            -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF -DBUILD_LIBCURL_DOCS=OFF \
+            -DHTTP_ONLY=ON -DCURL_USE_OPENSSL=ON -DOPENSSL_ROOT_DIR="$ssl" \
+            -DOPENSSL_USE_STATIC_LIBS=TRUE -DCMAKE_PREFIX_PATH="$prefix;$ssl" \
+            -DUSE_NGTCP2=ON -DUSE_NGHTTP2=OFF -DCURL_USE_LIBPSL=OFF \
+            -DCURL_USE_LIBSSH2=OFF -DUSE_LIBIDN2=OFF -DCURL_BROTLI=OFF \
+            -DCURL_ZSTD=OFF -DCURL_ZLIB=OFF -DUSE_APPLE_SECTRUST=OFF
+          cmake --build curl-build --parallel 3 --target libcurl_static
+          flags="$PWD/curl-build/lib/libcurl.a $prefix/lib/libngtcp2_crypto_ossl.a $prefix/lib/libngtcp2.a $prefix/lib/libnghttp3.a"
+          flags="$flags $ssl/lib/libssl.a $ssl/lib/libcrypto.a -lz -framework Security -framework CoreFoundation -framework SystemConfiguration"
           crystal build smoke.cr --release --no-debug --link-flags="$flags" -o smoke
-          ./smoke
+          python fixture.py smoke
           file smoke
           otool -L smoke | tee imports.txt
           if grep -Eiq '(ngtcp2|nghttp3|libssl|libcrypto|libcurl).*dylib' imports.txt; then exit 1; fi
@@ -98,17 +234,19 @@ jobs:
           crystal --version | grep -i 'x86_64.*windows.*msvc'
           triplet=x64-windows-static
           vcpkg version
-          vcpkg install --triplet "$triplet" "ngtcp2[openssl]" nghttp3
+          vcpkg install --triplet "$triplet" "curl[core,http3,openssl]" "ngtcp2[openssl]" nghttp3
           vcpkg list
           libdir="/c/vcpkg/installed/$triplet/lib"
           export CRYSTAL_LIBRARY_PATH="$(crystal env CRYSTAL_LIBRARY_PATH);C:\\vcpkg\\installed\\$triplet\\lib"
           ls "$libdir"
-          flags="ngtcp2_crypto_ossl.lib ngtcp2.lib nghttp3.lib libssl.lib libcrypto.lib"
+          curl_lib=libcurl.lib
+          if [[ ! -f "$libdir/$curl_lib" ]]; then curl_lib=curl.lib; fi
+          flags="$curl_lib ngtcp2_crypto_ossl.lib ngtcp2.lib nghttp3.lib libssl.lib libcrypto.lib"
           for extra in sfparse zlib; do
             if [[ -f "$libdir/$extra.lib" ]]; then flags="$flags $extra.lib"; fi
           done
-          flags="$flags crypt32.lib bcrypt.lib user32.lib gdi32.lib advapi32.lib ws2_32.lib"
+          flags="$flags crypt32.lib bcrypt.lib user32.lib gdi32.lib advapi32.lib ws2_32.lib normaliz.lib iphlpapi.lib secur32.lib wldap32.lib"
           crystal build smoke.cr --static --release --no-debug --verbose --link-flags="$flags" -o smoke.exe
-          ./smoke.exe
+          python fixture.py smoke.exe
           MSYS2_ARG_CONV_EXCL='*' dumpbin.exe /dependents smoke.exe | tee imports.txt
-          if grep -Eiq '(ngtcp2|nghttp3|libssl|libcrypto|libcurl|sfparse|vcruntime|msvcp[0-9]|ucrtbase|api-ms-win-crt).*dll' imports.txt; then exit 1; fi
+          if grep -Eiq '(ngtcp2|nghttp3|libssl|libcrypto|curl|sfparse|vcruntime|msvcp[0-9]|ucrtbase|api-ms-win-crt).*dll' imports.txt; then exit 1; fi
