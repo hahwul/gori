@@ -312,4 +312,22 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
     notes.compact.join.should contain("keep changing by themselves at query")
     backend.sent.should be < 30
   end
+
+  # Two locations, each muted in turn. The surfaces keep only the latest baseline note, so the
+  # last one has to name both.
+  it "names every muted location in the latest note" do
+    backend = HeaderBackend.new(origin, unique_header: true)
+    c = M::Config.new
+    c.concurrency = 1
+    c.stability_rounds = 2
+    c.locations = [M::Location::Query, M::Location::Headers]
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    notes = [] of String?
+    M::Engine.new(base, http2: false, names: names, backend: backend, config: c).run do |ev|
+      notes << ev.note if ev.is_a?(M::BaselineEvent)
+    end
+    last = notes.compact.last
+    last.should contain("at query")
+    last.should contain("at headers")
+  end
 end

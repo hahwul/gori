@@ -885,13 +885,16 @@ module Gori::Miner
     # NAME per response never runs out, and every candidate there would "add a header".
     HEADER_CHURN_LIMIT = 4
     @header_churn = Hash(Location, Int32).new(0)
+    @mute_notes = [] of String
 
     # Stop reading header names at `location`, and say so: every surface shows the baseline's
     # note, and a signal that was switched off mid-run is not something to learn from a count.
     private def mute_headers(location : Location, why : String) : Nil
       r = report
       return unless r.header_muted.add?(location)
-      note = [r.note, "#{why} at #{location.label} — response-header findings disabled there"].compact.join("; ")
+      # Every mute so far, not just this one: the surfaces keep only the latest baseline note.
+      @mute_notes << "#{why} at #{location.label} — response-header findings disabled there"
+      note = ([r.note] + @mute_notes).compact.join("; ")
       @events.send(BaselineEvent.new(r.stable, r.warning, note))
     end
 
