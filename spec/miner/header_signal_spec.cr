@@ -13,12 +13,15 @@ private class HeaderBackend < F::Backend
                  @cache_at : Int32 = 0, @fail_at : Int32 = 0, @count_params : Bool = false,
                  @alternate_after : Int32 = Int32::MAX, @echo : Bool = false,
                  @mode_limit : Int32 = Int32::MAX, @bad_gateway_at : Int32 = 0,
-                 @server : Bool = false, @name_headers : Bool = false)
+                 @server : Bool = false, @name_headers : Bool = false,
+                 @unique_header : Bool = false)
     @sightings = 0
   end
 
   # Every query parameter but `q` comes back as a response header of the same NAME.
   private def name_headers(line : String) : String
+    return "X-Req-#{@sent}: 1\r\n" if @unique_header # a header NAME minted per response
+    return "" unless @name_headers
     target = line.split(' ')[1]? || ""
     query = target.partition('?')[2]
     query.split('&').reject(&.starts_with?("q=")).join { |pair| "#{pair.partition('=')[0]}: 1\r\n" }
@@ -38,7 +41,7 @@ private class HeaderBackend < F::Backend
     line = String.new(bytes).lines.first? || ""
     extra = @server ? "Server: t\r\n" : "" # a constant header, as every real origin has
     extra += secret_header(line)
-    extra += name_headers(line) if @name_headers
+    extra += name_headers(line)
     extra += "X-Warn: slow down\r\n" if @sent >= @warn_from
     extra += "X-Cache: HIT\r\n" if @sent == @cache_at
     extra += "X-Cache: HIT\r\n" if @sent > @alternate_after && @sent.even?
@@ -276,9 +279,37 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
     base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
     engine = M::Engine.new(base, http2: false, names: names, backend: backend, config: c)
     found = [] of String
-    engine.run { |ev| found << ev.finding.name if ev.is_a?(M::FindingEvent) }
+    notes = [] of String?
+    engine.run do |ev|
+      found << ev.finding.name if ev.is_a?(M::FindingEvent)
+      notes << ev.note if ev.is_a?(M::BaselineEvent)
+    end
     found.should be_empty
     engine.@report.not_nil!.header_muted.includes?(M::Location::Query).should be_true
     backend.sent.should eq(3 + 1) # calibration and the one bucket: no control, no bisection
+    # …and the operator is told the signal is off there.
+    notes.compact.join.should contain("response-header findings disabled")
+  end
+
+  # Every response carries a header whose NAME is new. No control can ever explain the probe,
+  # so after a few controls that each brought a name nobody had seen, the location's header
+  # names stop being read — and a second baseline event says so.
+  it "stops reading header names that change by themselves, and says so" do
+    backend = HeaderBackend.new(origin, unique_header: true)
+    c = M::Config.new
+    c.concurrency = 1
+    c.stability_rounds = 2
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    engine = M::Engine.new(base, http2: false, names: names, backend: backend, config: c)
+    found = [] of String
+    notes = [] of String?
+    engine.run do |ev|
+      found << ev.finding.name if ev.is_a?(M::FindingEvent)
+      notes << ev.note if ev.is_a?(M::BaselineEvent)
+    end
+    found.should be_empty
+    engine.@report.not_nil!.header_muted.includes?(M::Location::Query).should be_true
+    notes.compact.join.should contain("keep changing by themselves at query")
+    backend.sent.should be < 30
   end
 end

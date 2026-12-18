@@ -489,9 +489,9 @@ module Gori::Miner
         elsif (again = second_failure(task)).nil?
           answered << task.copy_with(requeued: true) # a blip: judged as an ordinary bucket
         elsif network_failure?(again)
-          found = @found
+          named = @isolation_named
           isolate_names(task.location, task.names, err, answered)
-          note_isolation(found)
+          note_isolation(named)
         else
           lost(task.names.size, again) unless uncounted?(again)
         end
@@ -504,14 +504,17 @@ module Gori::Miner
     # Isolations in a row that named nothing before the run stops trying.
     ISOLATION_MISSES = 3
     @isolation_misses = 0
+    # Findings isolations have produced. Its own counter, not `@found`: another worker's
+    # finding during the same window is not this isolation naming anything.
+    @isolation_named = 0
 
     # An isolation is worth its requests when it ends on a name. A target that fails EVERY wide
     # request (a WAF dropping anything over N parameters) answers the control, so it never
     # looks dead — and each bucket then walked its whole failure tree, about 175 requests where
     # the bucket used to cost 2. After `ISOLATION_MISSES` isolations in a row that found
     # nothing, the rest of the run writes a failed bucket off as untested again.
-    private def note_isolation(found_before : Int32) : Nil
-      @isolation_misses = @found > found_before ? 0 : @isolation_misses + 1
+    private def note_isolation(named_before : Int32) : Nil
+      @isolation_misses = @isolation_named > named_before ? 0 : @isolation_misses + 1
       @isolation_off = true if @isolation_misses >= ISOLATION_MISSES
     end
 
@@ -571,6 +574,7 @@ module Gori::Miner
     private def isolate_one(loc : Location, name : String, answered : Array(Task)) : Bool
       case outcome = confirm_error(name, loc)
       in Finding
+        @isolation_named += 1
         record_finding(outcome)
         mark_done(1)
         true
@@ -850,20 +854,45 @@ module Gori::Miner
       # Two controls, not one: a header on every other response is in the probe and absent
       # from the control sent right after it, and only the next one shows it. The second is
       # sent only while the first left the signal standing.
-      churned = 0
       2.times do
-        known = report.header_seen.try(&.size) || 0
         if err = learn_from_control(location)
           return err
         end
         return false unless Miner.headers_moved?(report, probe, location)
-        churned += 1 if (report.header_seen.try(&.size) || 0) > known
       end
-      # Both controls brought header names nobody had seen and the probe STILL differs: this
-      # origin mints header names per response, so a name-set difference means nothing here.
-      return true unless churned == 2
-      report.header_muted << location
-      false
+      true
+    end
+
+    # Widen the run's header expectations by what moved in a control at `location`: names it
+    # carries that nobody had seen join `header_seen`, constants it lacks leave `header_always`.
+    # Never by what this location's own control always provokes (the per-location scoping).
+    private def widen_headers(location : Location, control : Set(String)) : Nil
+      r = report
+      own = r.header_controls[location]?
+      if seen = r.header_seen
+        fresh = control.count { |n| !own.try(&.includes?(n)) && seen.add?(n) }
+        @header_churn[location] += 1 if fresh > 0
+        if @header_churn[location] >= HEADER_CHURN_LIMIT
+          mute_headers(location, "response header names keep changing by themselves")
+        end
+      end
+      r.header_always.select! { |n| control.includes?(n) || own.try(&.includes?(n)) == false }
+    end
+
+    # Controls at one location that each brought a header name nobody had seen, before the
+    # location's header names stop being read at all. A normal origin has a handful of headers
+    # that come and go (a cookie, a cache marker), each learned once; one that mints a header
+    # NAME per response never runs out, and every candidate there would "add a header".
+    HEADER_CHURN_LIMIT = 4
+    @header_churn = Hash(Location, Int32).new(0)
+
+    # Stop reading header names at `location`, and say so: every surface shows the baseline's
+    # note, and a signal that was switched off mid-run is not something to learn from a count.
+    private def mute_headers(location : Location, why : String) : Nil
+      r = report
+      return unless r.header_muted.add?(location)
+      note = [r.note, "#{why} at #{location.label} — response-header findings disabled there"].compact.join("; ")
+      @events.send(BaselineEvent.new(r.stable, r.warning, note))
     end
 
     # Send one bogus-name control and widen the header sets by what moved in it. The error
@@ -878,7 +907,9 @@ module Gori::Miner
       r = report
       answer = Fingerprint.probe(raw)
       # The control's own made-up name came back as a header NAME: every candidate would too.
-      r.header_muted << location if answer.headers.includes?(bogus[0].downcase)
+      if answer.headers.includes?(bogus[0].downcase)
+        mute_headers(location, "parameter names come back as response header names")
+      end
       # An error page is no control: learning from one would strike the baseline's constant
       # headers from `header_always` for the rest of the run.
       status = answer.metrics.status
@@ -887,12 +918,7 @@ module Gori::Miner
       unless status == expected || (status && r.statuses.includes?(status))
         return "the header control answered HTTP #{status}"
       end
-      control = answer.headers
-      own = r.header_controls[location]?
-      if seen = r.header_seen
-        control.each { |n| seen << n unless own.try(&.includes?(n)) }
-      end
-      r.header_always.select! { |n| control.includes?(n) || own.try(&.includes?(n)) == false }
+      widen_headers(location, answer.headers)
       nil
     end
 

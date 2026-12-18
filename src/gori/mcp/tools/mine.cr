@@ -210,7 +210,8 @@ module Gori
       # A run that ended `done` with names whose probes failed is not a clean done either: the
       # shared reasons cover the budget and a stop, this adds the one only a mine has.
       private def mine_incomplete_reason(mjob : MineJob) : String?
-        incomplete_reason(mjob.status) || (mjob.names_untested > 0 ? "probes_failed" : nil)
+        # Only of a FINISHED job, as its siblings' reasons are: mid-run the count is still moving.
+        incomplete_reason(mjob.status) || (mjob.status == :done && mjob.names_untested > 0 ? "probes_failed" : nil)
       end
 
       # `note` only on a run that finished every name, got answers, and found nothing — the one

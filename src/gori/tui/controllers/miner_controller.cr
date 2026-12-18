@@ -686,7 +686,7 @@ module Gori::Tui
 
     private def finish_level(n : Int32, progress : Miner::Progress) : Symbol
       return :success if n > 0
-      progress.names_untested > 0 ? :warning : :info
+      progress.names_untested > 0 ? :warn : :info
     end
 
     # A macro that FAILED is the reason some probes are errors rather than answers, and the

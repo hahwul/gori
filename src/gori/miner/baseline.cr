@@ -527,9 +527,16 @@ module Gori::Miner
 
     # The purely informational half: the comparison changed shape, nothing is downgraded.
     private def calibration_note(refs : Hash(Location, Reference)) : String?
-      return nil if refs.empty?
-      "unknown parameters change the response at #{refs.keys.map(&.label).join("/")} — " \
-      "mined against a same-width control"
+      notes = [] of String
+      unless refs.empty?
+        notes << "unknown parameters change the response at #{refs.keys.map(&.label).join("/")} — " \
+                 "mined against a same-width control"
+      end
+      unless @header_muted.empty?
+        notes << "parameter names come back as response header names at " \
+                 "#{@header_muted.map(&.label).join("/")} — response-header findings disabled there"
+      end
+      notes.empty? ? nil : notes.join("; ")
     end
 
     private def baseline_warning(stable : Bool, statuses : Array(Int32),
