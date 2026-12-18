@@ -462,46 +462,77 @@ module Gori::Miner
     # So bisect the FAILURE: a piece that answers goes back on the queue as an ordinary bucket,
     # and the search follows the one piece that still fails down to a single name.
     #
-    # Bounded against a dead target, where every piece fails: that is not a name, the names are
-    # counted untested, and no later bucket of the run is isolated (`@isolation_off`) — one
-    # split's worth of extra probes, once, is all an outage can cost.
+    # Bounded against a dead target: when every piece fails and a bogus name fails too, that is
+    # not a name — the names are counted untested and no later bucket of the run is isolated
+    # (`@isolation_off`). One split and one control, once, is all an outage can cost.
     private def isolate_error(task : Task, err : String) : Array(Task)
       answered = [] of Task
-      names = task.names
-      interval = pace_interval
-      while names.size > 1
-        failing = [] of Array(String)
-        split(names).each do |slice|
-          return answered unless pace(interval) # stopped: the bar is left short on purpose
-          e = probe_names(task.location, slice).error
-          # The cap or a stop: nothing more can be learned, and the bar is left short as it is
-          # for any budget-ended run.
-          return answered if e && uncounted?(e)
-          if e.nil?
-            answered << Task.new(task.location, slice)
-          elsif network_failure?(e)
-            failing << slice
-          else
-            # A rate limit or a refusal is about the run, not a name: stop isolating here.
-            lost(names.size - answered.sum(&.names.size), e)
-            return answered
-          end
-        end
-        return answered if failing.empty? # it answered this time: a blip, all of it is requeued
-        if failing.size > 1
-          @isolation_off = true if answered.empty?
-          lost(failing.sum(&.size), err)
-          return answered
-        end
-        names = failing[0]
+      isolate_names(task.location, task.names, err, answered)
+      answered
+    end
+
+    # One level of the search over `names`, all of which failed together. False once the
+    # isolation has to end: a stop, the cap, a refusal, or a target that no longer answers.
+    private def isolate_names(loc : Location, names : Array(String), err : String,
+                              answered : Array(Task)) : Bool
+      return isolate_one(loc, names[0], err) if names.size == 1
+      slices = split(names)
+      return false unless failing = failing_pieces(loc, slices, answered)
+      # Every piece fails. Two names that each do it, or a target that stopped answering: a
+      # bogus name tells them apart for one request.
+      if failing.size == slices.size && !answers?(loc)
+        @isolation_off = true
+        lost(names.size, err)
+        return false
       end
-      if finding = confirm_error(names[0], task.location)
+      failing.each_with_index do |piece, i|
+        next if isolate_names(loc, piece, err, answered)
+        rest = failing[(i + 1)..].sum(&.size)
+        lost(rest, err) if rest > 0 && !@stopped && !@backend.cap_reached?
+        return false
+      end
+      true
+    end
+
+    # Probe each piece: the ones that answer go to `answered`, the ones that fail come back.
+    # nil when the isolation has to end here.
+    private def failing_pieces(loc : Location, slices : Array(Array(String)),
+                               answered : Array(Task)) : Array(Array(String))?
+      failing = [] of Array(String)
+      interval = pace_interval
+      slices.each_with_index do |slice, i|
+        return nil unless pace(interval) # stopped: the bar is left short on purpose
+        e = probe_names(loc, slice).error
+        # The cap or a stop: nothing more can be learned, and the bar is left short as it is
+        # for any budget-ended run.
+        return nil if e && uncounted?(e)
+        if e.nil?
+          answered << Task.new(loc, slice)
+        elsif network_failure?(e)
+          failing << slice
+        else
+          # A rate limit or a refusal is about the run, not a name: stop isolating here.
+          lost(failing.sum(&.size) + slices[i..].sum(&.size), e)
+          return nil
+        end
+      end
+      failing
+    end
+
+    private def isolate_one(loc : Location, name : String, err : String) : Bool
+      if finding = confirm_error(name, loc)
         record_finding(finding)
         mark_done(1)
       else
         lost(1, err)
       end
-      answered
+      !@stopped
+    end
+
+    # Does the target answer a probe that carries only a name nobody has heard of?
+    private def answers?(loc : Location) : Bool
+      return false unless pace(pace_interval)
+      probe_names(loc, Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN)).error.nil?
     end
 
     @isolation_off = false
@@ -549,8 +580,7 @@ module Gori::Miner
         return nil unless pace(interval)
         e = probe_names(location, [name]).error
         return nil unless e && network_failure?(e)
-        return nil unless pace(interval)
-        return nil if probe_names(location, Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN)).error
+        return nil unless answers?(location)
       end
       confidence = report.stable ? Confidence::Confirmed : Confidence::Tentative
       Finding.new(name, location, Evidence::Error, confidence, nil, nil, 0_i64)

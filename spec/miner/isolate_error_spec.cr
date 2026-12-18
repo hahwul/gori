@@ -63,13 +63,15 @@ describe "Gori::Miner::Engine: a bucket whose probe gets no answer" do
     findings.should be_empty
     done.names_untested.should eq(300)
     # One bucket was split (its probe + 2 pieces at concurrency 2); the rest were not.
-    backend.sent.should be <= 3 + 3 + 2 + 2
+    backend.sent.should be <= 3 + 3 + 1 + 2 # + the control that found it dead
   end
 
-  it "does not report a name when two pieces fail" do
-    findings, done = mine(NoAnswerBackend.new(origin, ["p1", "p40"]), names)
-    findings.should be_empty
-    done.names_untested.should eq(40)
+  it "isolates each of several names that fail, in different pieces or the same one" do
+    findings, done = mine(NoAnswerBackend.new(origin, ["p1", "p2", "p40"]), names)
+    findings.map(&.name).sort!.should eq(["p1", "p2", "p40"])
+    findings.all?(&.evidence.error?).should be_true
+    done.names_done.should eq(40)
+    done.names_untested.should eq(0)
   end
 
   it "does not isolate under a request cap it would cross" do
