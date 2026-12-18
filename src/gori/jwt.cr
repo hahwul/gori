@@ -116,7 +116,9 @@ module Gori
     # The JOSE token in a value pasted from a header (`Bearer <t>`, `session=<t>; Path=/`),
     # found as a flow's body is scanned; the input itself when it already is one or holds none.
     # Only a value a token cannot be (a space, `;` or `=`) is scanned: in a malformed bare token
-    # the scan would find `payload.sig` and decode the claims as the header.
+    # the scan would find `payload.sig` and decode the claims as the header. A newline is not
+    # scanned either. Once `rejoined` declines, a scan of a later line reads that same
+    # `payload.sig`, because the header was on the line above, so the first line is judged alone.
     def locate(input : String) : String
       s = input.strip
       return s if jose?(s) || !s.matches?(/[\s;="]/)
@@ -124,6 +126,7 @@ module Gori
       if joined = rejoined(s)
         return joined
       end
+      return locate(s.split(/\s*\n\s*/, 2).first) if s.includes?('\n')
       # A pasted value holds one token. Each miss raises inside `jwt?`, so a megabyte of
       # `eyJ` fragments is cut off here instead of stalling the pane that called.
       misses = 0
@@ -142,25 +145,41 @@ module Gori
       narrow(locate(raw)) if raw.matches?(/[\s;="]/)
     end
 
-    # A bare JWS wrapped across lines, joined back; nil for anything else. What the lines hold
-    # cannot tell a folded signature's last line from a word that follows the token, and a
-    # wrong join glues that word on. The signature's WIDTH can: the alg fixes it, so the join
-    # is made only when it comes out exactly that wide. A token followed by text, an unsigned
-    # one, a JWE and an alg gori does not sign under are left to the scan, as before.
-    #
-    # The join must use every line: lines that are a whole token before the last one mean text
-    # after it, and an RS signature has more than one width a longer text could reach. The
-    # header is read once and each line end is judged by arithmetic, so a hostile paste of
-    # many lines costs one pass.
+    # A bare JWS wrapped across lines, or nil when the lines are not one. What follows a
+    # signature cannot be told from the signature's last line, and a wrong join glues it on.
+    # The alg fixes a single width for HMAC, ES and EdDSA, so the token ends at that width
+    # and later bytes are dropped. RS/PS has several legal widths: the paste is joined only
+    # when every line together is exactly one of them, because a later line could be the next
+    # modulus. The header's alg is read case-folded, as `attacks` and `crack` read it. One
+    # pass: a hostile paste of many lines stays linear.
     private def rejoined(s : String) : String?
       lines = s.split(/\s*\n\s*/)
       return nil if lines.size < 2 || lines.any?(&.matches?(/\s/))
       joined = lines.join
+      dot = joined.index('.')
+      return nil unless dot
+      sig_dot = joined.index('.', dot + 1)
+      return nil unless sig_dot
+      # `hs256` is not the wire spelling, but a wrapped paste of one still has an HS256 width.
+      alg = claim_s(joined[0, dot], "alg").try(&.upcase)
+      return nil unless alg && (HMAC_DIGEST.has_key?(alg) || Asym.alg?(alg))
+      sig_at = sig_dot + 1
+      if want = sig_width(alg)
+        fixed_rejoin(joined, lines, sig_at, want)
+      else
+        rsa_rejoin(joined, lines, sig_at, alg)
+      end
+    end
+
+    private def fixed_rejoin(joined : String, lines : Array(String), sig_at : Int32, bytes : Int32) : String?
+      tok = cut_at_width(joined, lines, sig_at, unpadded_chars(bytes))
+      tok if tok && jwt?(unpadded(tok))
+    end
+
+    # An earlier line ending on a smaller modulus is text after a finished token, or the
+    # next modulus reached by more text. Either way the whole paste is not the token.
+    private def rsa_rejoin(joined : String, lines : Array(String), sig_at : Int32, alg : String) : String?
       return nil unless joined.count('.') == 2 && jwt?(unpadded(joined))
-      alg = token_alg(joined)
-      sig_at = joined.rindex!('.') + 1
-      # Where the signature's text ends so far, less the `=` padding after it. Carried from
-      # line to line: looking back from each line end made a run of `=` lines quadratic.
       data_end = sig_at
       stop = 0
       full_at = lines.each do |line|
@@ -169,10 +188,56 @@ module Gori
         stop += line.bytesize
         next if stop < sig_at
         chars = data_end - sig_at
-        # `chars % 4 == 1` is a length base64 cannot have; `jwt?` vouched for the alphabet.
         break stop if chars % 4 != 1 && full_signature?(alg, chars * 3 // 4)
       end
       full_at == joined.bytesize ? joined : nil
+    end
+
+    # `joined` through the unpadded signature char `need`. A fixed width has one legal
+    # length, so bytes past it on the same line are not the signature. At most the base64
+    # padding that belongs on that length is kept, and only when it sits on the same line.
+    private def cut_at_width(joined : String, lines : Array(String), sig_at : Int32, need : Int32) : String?
+      chars = 0
+      pos = 0
+      pad = b64_pad(need)
+      lines.each do |line|
+        content_end = pos + line.rstrip('=').bytesize
+        from = pos > sig_at ? pos : sig_at
+        if content_end > from
+          before = chars
+          after = before + (content_end - from)
+          if before < need && need <= after
+            data_at = from + (need - before)
+            line_end = pos + line.bytesize
+            eq = 0
+            while eq < pad && data_at + eq < line_end && joined.byte_at(data_at + eq) == '='.ord
+              eq += 1
+            end
+            return joined.byte_slice(0, data_at + eq)
+          end
+          chars = after
+        end
+        pos += line.bytesize
+      end
+      nil
+    end
+
+    # Unpadded base64url length of a signature that decodes to `bytes`.
+    private def unpadded_chars(bytes : Int32) : Int32
+      whole = bytes // 3 * 4
+      case bytes % 3
+      when 0 then whole
+      when 1 then whole + 2
+      else        whole + 3
+      end
+    end
+
+    private def b64_pad(chars : Int32) : Int32
+      case chars % 4
+      when 2 then 2
+      when 3 then 1
+      else        0
+      end
     end
 
     # RS/PS signatures are as wide as the key's modulus: 1024 to 4096 bits.

@@ -37,12 +37,14 @@ describe "Gori::Jwt.locate" do
   it "never glues a word onto a wrapped token" do
     signed = Gori::Jwt.encode(%({"typ":"JWT"}), %({"sub":"1","role":"user"}), "HS256", "secret")
     %w[EOF foo Thanks 2 --].each do |word|
-      Gori::Jwt.locate("#{signed[0, 50]}\n#{signed[50..]}\n#{word}").should_not contain(word)
+      Gori::Jwt.locate("#{signed[0, 50]}\n#{signed[50..]}\n#{word}").should eq(signed)
     end
     %w[= ===== EOF].each do |line|
       Gori::Jwt.locate("#{signed}\n#{line}").should eq(signed)
-      Gori::Jwt.locate("#{signed[0, 50]}\n#{signed[50..]}\n#{line}").should_not end_with(line)
+      Gori::Jwt.locate("#{signed[0, 50]}\n#{signed[50..]}\n#{line}").should eq(signed)
     end
+    Gori::Jwt.locate("#{signed[0, 50]}\n#{signed[50..]}AAAA").should eq(signed)
+    Gori::Jwt.locate("#{signed[0, 10]}\n#{signed[10..]}\nEOF").should eq(signed)
     # A signature one character short stays short: padding lines are not its missing text.
     short = signed[0...-1]
     Gori::Jwt.locate("#{short}=\n=").should_not eq("#{short}==")
@@ -51,6 +53,12 @@ describe "Gori::Jwt.locate" do
     rs = Gori::Jwt.encode("{}", %({"sub":"1"}), "RS256", JoseKeys::RSA)
     Gori::Jwt.locate("#{rs}\n#{"A" * 170}").should eq(rs)
     Gori::Jwt.locate("#{rs[0, 200]}\n#{rs[200..]}").should eq(rs)
+  end
+
+  it "rejoins a wrapped token whose alg is not the canonical spelling" do
+    signed = Gori::Jwt.encode(%({"typ":"JWT"}), %({"sub":"1"}), "HS256", "secret")
+    low = "#{Gori::Jwt.b64url(%({"alg":"hs256","typ":"JWT"}))}#{signed[signed.index!('.')..]}"
+    Gori::Jwt.locate("#{low[0, 40]}\n#{low[40..]}").should eq(low)
   end
 
   it "never glues the text after a whole token onto its signature" do
