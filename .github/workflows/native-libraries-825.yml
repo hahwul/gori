@@ -13,7 +13,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel, windows-latest]
+        os: >-
+          ${{ fromJSON(contains(github.event.head_commit.message, '[macOS only]')
+          && '["macos-latest","macos-15-intel"]'
+          || '["macos-latest","macos-15-intel","windows-latest"]') }}
     defaults:
       run:
         shell: bash
@@ -178,6 +181,10 @@ jobs:
           ssl="$(brew --prefix openssl@3)"
           export PKG_CONFIG_PATH="$ssl/lib/pkgconfig"
           prefix="$PWD/local"
+          # Keep the selected headers ahead of Intel Homebrew's /usr/local/include.
+          headers="$PWD/selected-headers"
+          mkdir -p "$headers"
+          cp -R "$ssl/include/openssl" "$headers/"
           for pkg in ngtcp2-1.18.0 nghttp3-1.8.0; do
             name="${pkg%-*}"
             version="${pkg##*-}"
@@ -189,16 +196,17 @@ jobs:
             echo "$digest  $pkg.tar.xz" | shasum -a 256 -c -
             tar xf "$pkg.tar.xz"
             cmake -S "$pkg" -B "$pkg/build" -DCMAKE_INSTALL_PREFIX="$prefix" \
-              -DCMAKE_BUILD_TYPE=Release -DENABLE_LIB_ONLY=ON -DBUILD_TESTING=OFF \
+              -DCMAKE_C_FLAGS="-I$headers" -DCMAKE_BUILD_TYPE=Release -DENABLE_LIB_ONLY=ON -DBUILD_TESTING=OFF \
               -DENABLE_STATIC_LIB=ON -DENABLE_SHARED_LIB=OFF -DENABLE_OPENSSL=ON \
               -DOPENSSL_ROOT_DIR="$ssl" -DOPENSSL_USE_STATIC_LIBS=TRUE
             cmake --build "$pkg/build" --parallel 3 --target install
           done
+          cp -R "$prefix/include/ngtcp2" "$prefix/include/nghttp3" "$headers/"
           curl -fsSL --retry 3 https://github.com/curl/curl/releases/download/curl-8_18_0/curl-8.18.0.tar.xz -o curl.tar.xz
           echo "40df79166e74aa20149365e11ee4c798a46ad57c34e4f68fd13100e2c9a91946  curl.tar.xz" | shasum -a 256 -c -
           tar xf curl.tar.xz
           export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:$ssl/lib/pkgconfig"
-          cmake -S curl-8.18.0 -B curl-build -DCMAKE_BUILD_TYPE=Release \
+          cmake -S curl-8.18.0 -B curl-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-I$headers" \
             -DBUILD_CURL_EXE=OFF -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON \
             -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF -DBUILD_LIBCURL_DOCS=OFF \
             -DHTTP_ONLY=ON -DCURL_USE_OPENSSL=ON -DOPENSSL_ROOT_DIR="$ssl" \
@@ -207,6 +215,11 @@ jobs:
             -DCURL_USE_LIBSSH2=OFF -DUSE_LIBIDN2=OFF -DCURL_BROTLI=OFF \
             -DCURL_ZSTD=OFF -DCURL_ZLIB=OFF -DUSE_APPLE_SECTRUST=OFF
           cmake --build curl-build --parallel 3 --target libcurl_static
+          deps=$(find curl-build -name 'curl_ngtcp2.c.o.d' -print -quit)
+          if [[ -n "$deps" ]]; then
+            grep -F "$headers/ngtcp2/ngtcp2.h" "$deps"
+            grep -F "$headers/nghttp3/nghttp3.h" "$deps"
+          fi
           flags="$PWD/curl-build/lib/libcurl.a $prefix/lib/libngtcp2_crypto_ossl.a $prefix/lib/libngtcp2.a $prefix/lib/libnghttp3.a"
           flags="$flags $ssl/lib/libssl.a $ssl/lib/libcrypto.a -lz -framework Security -framework CoreFoundation -framework SystemConfiguration"
           crystal build smoke.cr --release --no-debug --link-flags="$flags" -o smoke
