@@ -21,6 +21,13 @@ dev: build
 build:
     shards build
 
+# Pack a Claude Desktop .mcpb around a release binary. macOS input is the
+# tarball from scripts/package-macos.sh (the binary plus lib/), not the raw
+# executable. Version comes from shard.yml.
+[group('build')]
+package-mcpb os arch input output:
+    crystal run scripts/package_mcpb.cr -- --os {{os}} --arch {{arch}} --input {{input}} --output {{output}}
+
 # Build through the flake — the exact path `nix profile install` takes.
 [group('build')]
 nix-build:

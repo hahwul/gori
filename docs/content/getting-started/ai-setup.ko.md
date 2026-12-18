@@ -8,11 +8,27 @@ gori에는 같은 프로젝트와 엔진을 쓰는 진입점이 세 가지 있�
 
 TUI 안에는 채팅 창이 없습니다. 모델과 클라이언트는 사용자가 준비하고, gori는 프로젝트를 도구로 노출합니다. 에이전트는 트래픽을 읽고 사용자가 쓰는 것과 같은 도구를 다룹니다. 전체 도구 목록과 더 깊은 주제(라이브 인터셉트, 설계 근거)는 [MCP 서버 가이드](/ko/guide/mcp/)를 참고하세요.
 
-> **시작하기 전에.** [gori를 설치](/ko/getting-started/installation/)하고 MCP를 지원하는 클라이언트(Claude Code, Claude Desktop, OpenAI Codex, Antigravity, Grok, Hermes 등)를 준비하세요.
+> **시작하기 전에.** [gori를 설치](/ko/getting-started/installation/)하고 MCP를 지원하는 클라이언트(Claude Code, Claude Desktop, OpenAI Codex, Antigravity, Grok, Hermes 등)를 준비하세요. Claude Desktop은 그 설치를 건너뛰고 아래 번들을 쓸 수 있습니다.
 
 ## 1. 클라이언트에 서버 설치하기 {#1-install-the-server-into-your-client}
 
-`gori mcp`는 stdio에서 JSON-RPC 2.0으로 통신합니다. AI 클라이언트가 이 프로세스를 띄워 STDIN으로 요청을 보내고 STDOUT으로 결과를 읽습니다. STDERR에는 로그가 나옵니다. 클라이언트별 설정은 gori가 작성해 줍니다.
+`gori mcp`는 stdio에서 JSON-RPC 2.0으로 통신합니다. AI 클라이언트가 이 프로세스를 띄워 STDIN으로 요청을 보내고 STDOUT으로 결과를 읽습니다. STDERR에는 로그가 나옵니다.
+
+### Claude Desktop, 번들로 {#claude-desktop-from-a-bundle}
+
+자기 머신에 맞는 `.mcpb`를 받아 열면 됩니다. Claude가 번들 안의 바이너리를 설치하므로 gori가 `PATH`에 없어도 됩니다.
+
+| 플랫폼 | 번들 |
+|--------|------|
+| macOS Apple Silicon | [`gori-osx-arm64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-osx-arm64.mcpb) |
+| macOS Intel | [`gori-osx-x86_64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-osx-x86_64.mcpb) |
+| Windows x86_64 | [`gori-windows-x86_64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-windows-x86_64.mcpb) |
+| Linux x86_64 | [`gori-linux-x86_64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-linux-x86_64.mcpb) |
+| Linux arm64 | [`gori-linux-arm64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-linux-arm64.mcpb) |
+
+파일을 더블클릭하거나, 설정 → Extensions → Advanced settings → Install Extension에서 골라도 됩니다. 서버는 `@recon` 프로필로 unbound 상태에서 시작합니다. 프로젝트를 나열하거나 만들라고 하면 됩니다. 번들은 TUI를 설치하지 않습니다. 이 설치와 `gori mcp --install-claude`를 같이 켜지 말아야 하는 이유를 포함해, 자세한 내용은 [Claude Desktop 확장](/ko/getting-started/installation/#claude-desktop-extension)에 있습니다.
+
+gori가 이미 설치되어 있으면 클라이언트별 설정을 gori가 작성해 줍니다.
 
 ```bash
 gori mcp --install-claude-code   # Claude Code
