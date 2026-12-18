@@ -408,6 +408,10 @@ module Gori::Tui
           end
           j.field "concurrency", @config.concurrency
           j.field "max_requests", @config.max_requests
+          # Absent when unpaced, so every older row serialises byte-for-byte as before.
+          if rps = @config.rps
+            j.field "rps", rps
+          end
           j.field "notify", @config.notify.token
           j.field "keep_alive", @config.keep_alive?
           j.field "cachebuster", @config.cachebuster?
@@ -447,6 +451,7 @@ module Gori::Tui
       Settings.int_field(any, "concurrency").try { |n| @config.concurrency = n }
       # Absent (an older row) reads as nil ⇒ uncapped, which is what those runs were.
       @config.max_requests = any["max_requests"]?.try(&.as_i64?)
+      @config.rps = any["rps"]?.try { |v| v.as_f? || v.as_i64?.try(&.to_f) }.try { |r| r if r > 0 && r.finite? }
       any["notify"]?.try(&.as_s?).try { |mode| Miner::NotifyMode.parse?(mode) }.try { |m| @config.notify = m }
       # `!= false`, not `|| false`: a session persisted before this key existed has no
       # `keep_alive` field at all, and reading a missing key as "off" would silently opt an
