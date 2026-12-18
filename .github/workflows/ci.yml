@@ -171,7 +171,7 @@ jobs:
         # `--production`: see the note on the same step in `build-crystal`.
         run: shards install --production
       - name: Type-check bench harnesses
-        # The same script `just benchmark-check` runs, so local and CI cannot drift apart
+        # The same script `just typecheck bench` runs, so local and CI cannot drift apart
         # (and this job needs no `just` on the runner).
         run: scripts/bench_check.sh
       - name: Type-check scripts/ and eval/
@@ -191,7 +191,7 @@ jobs:
     # so a whole-tree gate is either always red (a check nobody reads) or green by
     # excluding that category (worse: new offences of the same kind would pass). The
     # per-file comparison neither pays the backlog down nor hides it; it only stops a
-    # change from adding to it, and a new file starts from zero. `just lint-gate` runs
+    # change from adding to it, and a new file starts from zero. `just lint` runs
     # the same script locally.
     #
     # Pull requests only: the comparison needs a base, and on a push to main there is

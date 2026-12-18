@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Type-checks every harness in bench/ and reports the ones that no longer compile.
 #
-# Usage: scripts/bench_check.sh   (just benchmark-check, and the CI `benchmarks` job)
+# Usage: scripts/bench_check.sh   (just typecheck bench, and the CI `benchmarks` job)
 #        scripts/bench_check.sh WHAT UNIT FILE...   (how scripts/script_check.sh reuses it)
 #
 # ONE implementation with two callers on purpose. The justfile recipe is the local entry
