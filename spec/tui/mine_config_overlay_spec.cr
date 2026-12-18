@@ -112,6 +112,21 @@ describe Gori::Tui::MineConfigOverlay do
     ov.apply_to(c).rps.should eq(1.0)
   end
 
+  it "can turn off a session rate the cycler has no choice for" do
+    ov = MineConfigOverlay.new(seed([Gori::Miner::Location::Query], [Gori::Miner::Location::Query]))
+    c = Gori::Miner::Config.new
+    c.rps = 3.0
+    ov.prefill(c)
+    ov.set_selected(9)
+    # One step per choice, back to index 0. That choice is "off", not the session rate again.
+    Gori::Tui::MineConfigOverlay::RATE_CHOICES.size.times { ov.adjust(1) }
+    ov.apply_to(c).rps.should be_nil
+    backend = MemoryBackend.new(100, 40)
+    ov.render(Gori::Tui::Screen.new(backend), Gori::Tui::Rect.new(0, 0, 100, 40))
+    backend.contains?("off").should be_true
+    backend.contains?("3/s (session)").should be_false
+  end
+
   describe "request-time macro rows (#1350)" do
     q = [Gori::Miner::Location::Query]
     sessions = [{3_i64, "csrf-fetch"}, {7_i64, "GET /form"}] of {Int64, String}

@@ -790,9 +790,10 @@ module Gori::Miner
           next
         end
         raw, probe, decision = round
-        # Alone, and with the bands as they now stand, the name differs only in its headers:
-        # that evidence has its own, stricter confirmation, and it takes over from here.
-        return confirm_headers(name, location) if header_only?(decision, evidence)
+        # Alone, and with the bands as they now stand, the name differs only in its headers.
+        # That evidence has its own confirmation, but only while no metric round has hit:
+        # a later header-only round must not throw away a hit already in hand.
+        return confirm_headers(name, location) if header_takeover?(decision, evidence, hits)
         answered += 1
         if round_hit?(decision, evidence, name)
           hits += 1
@@ -1078,7 +1079,9 @@ module Gori::Miner
         return err
       end
       probe = Fingerprint.probe(raw)
-      kind = Miner.decide(r, probe, pair, location, ref, byte_delta(pair, ref, location)).kind
+      # The slack already learned this run. Without it a body inside that slack is still
+      # Length, and a header miss is reported as a different page.
+      kind = Miner.decide(r, probe, pair, location, ref, byte_delta(pair, ref, location), @jitter).kind
       # A different STATUS is a different page, and it is asked first: an error page lacks the
       # baseline's constant headers, so its headers always "moved" and it would otherwise pass
       # for a confirming round.
@@ -1136,8 +1139,8 @@ module Gori::Miner
       decision.unjudged || {raw, probe, decision}
     end
 
-    private def header_only?(decision : Decision, evidence : Evidence) : Bool
-      decision.kind.headers? && !evidence.reflection?
+    private def header_takeover?(decision : Decision, evidence : Evidence, hits : Int32) : Bool
+      hits == 0 && decision.kind.headers? && !evidence.reflection?
     end
 
     # Did this confirm round reproduce the nomination?

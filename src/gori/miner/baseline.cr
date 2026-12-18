@@ -305,7 +305,7 @@ module Gori::Miner
         baseline_warning(stable, statuses, reflects_all, reflection_only, refused),
         reachable: true, refs: refs, width: width, note: note, statuses: statuses,
         # `dup`: with one sample `reduce` hands back that probe's own Set, and the engine widens
-        # these in place (`Engine#headers_drifted?`).
+        # these in place (`Engine#widen_headers`).
         header_always: header_sets.reduce { |a, b| a & b }.dup, header_seen: header_sets.reduce { |a, b| a | b }.dup,
         header_controls: header_controls, header_muted: @header_muted)
     end

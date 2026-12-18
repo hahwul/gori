@@ -301,7 +301,12 @@ module Gori::Tui
       when keepalive_row                              then @keep_alive = !@keep_alive
       when cachebuster_row                            then @cachebuster = !@cachebuster
       when macro_row, macro_every_row, macro_fail_row then adjust_macro(d)
-      when rate_row                                   then @rate_idx = (@rate_idx + d) % RATE_CHOICES.size
+      when rate_row
+        # The row has moved, so a rate the cycler cannot show is no longer pinned to
+        # index 0. That index is "off", and coming back to it writes off.
+        @kept_rate = nil
+        @prefilled_rate = nil
+        @rate_idx = (@rate_idx + d) % RATE_CHOICES.size
       end
     end
 

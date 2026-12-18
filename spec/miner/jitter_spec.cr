@@ -13,16 +13,24 @@ private class WanderingBackend < F::Backend
 
   def initialize(@origin : F::Origin, @calm : Int32, @secret : String? = nil,
                  @header_secret : String? = nil, @fail : Set(Int32) = Set(Int32).new,
-                 @echo : String? = nil)
+                 @echo : String? = nil, @header_limit : Int32 = Int32::MAX,
+                 @wander : Int32? = nil)
+    @header_hits = 0
   end
 
   def send(bytes : Bytes) : Gori::Repeater::Result
     @sent += 1
     return Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "connection reset") if @fail.includes?(@sent)
     line = String.new(bytes).lines.first? || ""
-    extra = (h = @header_secret) && line.includes?("#{h}=") ? "X-Mode: on\r\n" : ""
+    extra = ""
+    if (h = @header_secret) && line.includes?("#{h}=")
+      @header_hits += 1
+      extra = "X-Mode: on\r\n" if @header_hits <= @header_limit
+    end
     body = "BASELINE BODY CONTENT"
-    body += "x" * ((@sent * 37) % 200) if @sent > @calm
+    if @sent > @calm
+      body += "x" * (@wander || ((@sent * 37) % 200))
+    end
     body += "y" * 2000 if (s = @secret) && line.includes?("#{s}=")
     if (e = @echo) && (at = line.index("#{e}="))
       body += " echoed #{line[(at + e.size + 1)..].split(/[& ]/).first} " + "z" * 500 # the canary, and bulk
@@ -120,5 +128,71 @@ describe "Gori::Miner::Engine: a page whose size wanders" do
     # 2 stability, 1 control, the bucket probe, its one jitter control, and two confirm rounds
     # with no control of their own.
     backend.sent.should eq(3 + 1 + 1 + 2)
+  end
+
+  # The header shows up once, enough to nominate the name, and never again. Every later body
+  # sits outside the calibration band and inside the slack a control just taught. That round
+  # is a miss, not an untested name.
+  it "treats a calm header miss as tested when the page's own size already widened the band" do
+    backend = WanderingBackend.new(origin, calm: 3, header_secret: "hdr", header_limit: 1, wander: 80)
+    c = M::Config.new
+    c.concurrency = 1
+    c.stability_rounds = 2
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    findings = [] of M::Finding
+    done = nil.as(M::Progress?)
+    M::Engine.new(base, http2: false, names: ["hdr"], backend: backend, config: c).run do |ev|
+      findings << ev.finding if ev.is_a?(M::FindingEvent)
+      done = ev.progress if ev.is_a?(M::DoneEvent)
+    end
+    findings.should be_empty
+    done.not_nil!.names_untested.should eq(0)
+    done.not_nil!.names_done.should eq(1)
+  end
+
+  # Round 1 reproduces the length. Round 2 is inside the band and carries a header the
+  # controls do not. That round is not a metric hit, and it must not discard the one already
+  # counted: one hit of two is a tentative length finding, not a clean miss.
+  it "keeps a metric hit when a later confirm round differs only in its headers" do
+    backend = LengthThenHeaderBackend.new(origin)
+    c = M::Config.new
+    c.concurrency = 1
+    c.stability_rounds = 2
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    findings = [] of M::Finding
+    done = nil.as(M::Progress?)
+    M::Engine.new(base, http2: false, names: ["secret"], backend: backend, config: c).run do |ev|
+      findings << ev.finding if ev.is_a?(M::FindingEvent)
+      done = ev.progress if ev.is_a?(M::DoneEvent)
+    end
+    findings.map { |f| {f.name, f.evidence, f.confidence} }
+      .should eq([{"secret", M::Evidence::Length, M::Confidence::Tentative}])
+    done.not_nil!.names_untested.should eq(0)
+  end
+end
+
+# `secret` lengthens the body on its first two sightings (the bucket and the first confirm
+# round) and, on the third, leaves the body alone and adds one response header.
+private class LengthThenHeaderBackend < F::Backend
+  getter origin : F::Origin
+
+  def initialize(@origin : F::Origin)
+    @secret_hits = 0
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    line = String.new(bytes).lines.first? || ""
+    body = "BASELINE BODY CONTENT"
+    extra = ""
+    if line.includes?("secret=")
+      @secret_hits += 1
+      if @secret_hits <= 2
+        body += "y" * 2000
+      elsif @secret_hits == 3
+        extra = "X-Once: 1\r\n"
+      end
+    end
+    head = "HTTP/1.1 200 OK\r\n#{extra}Content-Length: #{body.bytesize}\r\n\r\n".to_slice
+    Gori::Repeater::Result.new(head, body.to_slice, Gori::Proxy::Codec::Http1.parse_response_head(head), 1000_i64)
   end
 end
