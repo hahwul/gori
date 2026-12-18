@@ -1578,142 +1578,146 @@ module Gori::Tui
       (0...@scroll).each { |k| line_off += @lines[k].size + 1 } unless @bg_regions.empty? && @conceal_spans.empty? # +1 for '\n'
       cur_li = @scroll
       caret_cell = nil.as({Int32, Int32}?) # the drawn caret's screen cell — anchors the env-complete popup
-      rows.each_with_index do |vr, i|
-        li = vr.li
-        # Walk `line_off` up to this row's logical line. Rows arrive in document order, so
-        # the whole loop is still one pass over the visible lines (continuation rows of the
-        # same line don't advance it — they share their line's start offset).
-        while cur_li < li
-          line_off += @lines[cur_li].size + 1
-          cur_li += 1
-        end
-        # The line number rides the FIRST visual row of a logical line and nothing else
-        # (Burp style). A continuation row gets a blank of the same width rather than no
-        # write at all, so the text column stays put and no stale digits survive there.
-        if @gutter
-          if vr.sub == 0
-            Gutter.draw(screen, rect.x, rect.y + i, li, gw, current: li == @cy)
-          else
-            screen.text(rect.x, rect.y + i, " " * {gw - 1, 0}.max, Theme.muted, width: gw)
+      # Plain lines go through `screen.text` and never reach Highlight.draw.
+      # Keep those literal too, so the buffer being edited is not rewritten.
+      screen.verbatim do
+        rows.each_with_index do |vr, i|
+          li = vr.li
+          # Walk `line_off` up to this row's logical line. Rows arrive in document order, so
+          # the whole loop is still one pass over the visible lines (continuation rows of the
+          # same line don't advance it — they share their line's start offset).
+          while cur_li < li
+            line_off += @lines[cur_li].size + 1
+            cur_li += 1
           end
-        end
-        composing = li == @cy && !@preedit.empty?
-        # `drawn_line` folds the IME preedit into the caret line: under wrap the composing
-        # text is what shifts the break, so layout, draw, caret and click must all measure
-        # the SAME string or the row the caret sits on isn't the row it was laid out on.
-        line = drawn_line(li)
-        a, b = vr.a, vr.b
-        whole = a == 0 && b == line.size
-        seg = whole ? line : line[a...b]
-        # Concealed lines (a §…§ marker with a hidden ¦chain) go through a dedicated draw:
-        # delete the concealed chars from the styled line, then slice + draw. The
-        # IME-preedit caret line is left raw (its columns shift with the composing text).
-        cr = (@conceal_spans.empty? || composing) ? nil : line_conceal(line_off, line.size)
-        if cr && !cr.empty? && !@reveal
-          draw_concealed_line(screen, cx0, rect.y + i, li, line, styled, cr, cw, a, b)
-        elsif @xscroll > 0 # unwrapped editors only — `wrap=` pins @xscroll at 0
-          draw_scrolled(screen, cx0, rect.y + i, li, line, styled, cw)
-        elsif @reveal
-          shown = composing && !wrapping? ? "#{line[0, @cx]}#{@preedit}#{line[@cx..]}" : seg
-          Highlight.draw(screen, cx0, rect.y + i, Reveal.styled(shown, false, cw), width: cw)
-        elsif composing && wrapping?
-          # Buffer highlighting cannot describe composing text. Draw the preview itself,
-          # including in the unwrapped branch below.
-          Highlight.draw(screen, cx0, rect.y + i, preedit_spans(line, a, b), width: cw)
-        elsif !composing && styled && (sl = styled_line(styled, li))
-          Highlight.draw(screen, cx0, rect.y + i, Highlight.slice_chars(sl, a, b), width: cw)
-        else
-          if composing
-            prefix = line[0, @cx]
-            suffix = line[@cx..]
-            px = cx0
-            if !prefix.empty?
-              screen.text(px, rect.y + i, prefix, Theme.text, width: cw)
-              px += Screen.draw_width(prefix) # ≥1/cluster, matching the drawn cells + caret math
+          # The line number rides the FIRST visual row of a logical line and nothing else
+          # (Burp style). A continuation row gets a blank of the same width rather than no
+          # write at all, so the text column stays put and no stale digits survive there.
+          if @gutter
+            if vr.sub == 0
+              Gutter.draw(screen, rect.x, rect.y + i, li, gw, current: li == @cy)
+            else
+              screen.text(rect.x, rect.y + i, " " * {gw - 1, 0}.max, Theme.muted, width: gw)
             end
-            if !@preedit.empty?
-              screen.text(px, rect.y + i, @preedit, Theme.text, attr: Attribute::Underline, width: cw - (px - cx0))
-              # draw_width, not display_width (#289): `screen.text` just drew the preedit by
-              # CLUSTER with a ≥1 floor, so the advance has to be measured the same way or
-              # the suffix is laid down on top of the composing text. The two differ when a
-              # preedit carries a control or zero-width codepoint — see ensure_visible_x for
-              # what the IME actually sends.
-              px += Screen.draw_width(@preedit)
-            end
-            if !suffix.empty?
-              screen.text(px, rect.y + i, suffix, Theme.text, width: cw - (px - cx0))
-            end
-          else
-            screen.text(cx0, rect.y + i, seg, Theme.text, width: cw)
           end
-        end
-        # Marker tint UNDER search/cursor — skip the IME-preedit line (its columns are
-        # shifted by the composing text, which isn't in the buffer line). paint_bg_regions
-        # itself no-ops when there are no regions or in reveal mode.
-        paint_bg_regions(screen, cx0, rect.y + i, line_off, @lines[li], cw, cr, a, b) unless composing
-        unless @search_hl.empty?
-          # ONE scan for both modes: over the WHOLE logical line, each hit clipped to this
-          # row (so a match straddling a wrap break lights up on both rows instead of on
-          # neither) and shifted by @xscroll, which is 0 whenever the editor wraps.
-          #
-          # The h-scrolled branch this replaces marked the RAW line and ignored `cr`, while
-          # `draw_concealed_line` had DELETED the concealed ¦chain run from what it drew — so
-          # on a marker line every hit past a marker painted a second, highlighted copy of the
-          # query to the right of the real one. Unreachable while wrap was a per-editor
-          # constant (the two editors with conceal both wrapped); the Display preference can
-          # now send them down this path.
-          Wrap.mark_search(screen, cx0, rect.y + i, line, a, b, @search_hl, cx0 + cw, cr,
-            xoff: @xscroll, memo: @search_memo, reveal: @reveal)
-        end
-        # The INS selection tint, over the text and the search marks, under the caret —
-        # the same stacking (and the same `Theme.accent_bg`) the READ-mode over-painter
-        # uses, so the band does not change appearance when `i` is pressed. `cursor` is the
-        # gate: it is on only in INSERT, which is exactly when the owner's read-mode painter
-        # stands down, so the two selections can never be drawn at once.
-        paint_selection(screen, cx0, rect.y + i, li, line, cr, a, b, cw) if cursor
-        # The caret cell is captured for the caret line whether or not the block cursor
-        # is drawn (cursor=false in NORMAL) — the value peek anchors to it in read mode too.
-        # The block-cursor GLYPH itself still paints only when `cursor` (insert mode).
-        next unless li == @cy && vr.sub == caret_sub
-        ci = caret_index(li)
-        # draw_width (not display_width): a raw control char in the prefix occupies a cell
-        # and click-to-cursor counts it, so the caret must too — else it sits one column
-        # left of the real position and paints over a glyph. Per CLUSTER, matching the draw
-        # exactly: `@cx` rests only on cluster boundaries (snap_cx_to_cluster), so this is
-        # single-valued and Wrap.row_index inverts it. Measured from the ROW's first char,
-        # which is char 0 of the line whenever nothing wrapped.
-        prefix_w = Wrap.row_col(line, cr, a, ci, reveal: @reveal)
-        # Unwrapped editors draw the preedit AFTER the buffer text without it being part of
-        # `line`, so its width is added here; under wrap `drawn_line` already spliced it in.
-        preedit_w = wrapping? ? 0 : Screen.draw_width(@preedit)
-        cxs = cx0 + prefix_w + preedit_w - @xscroll
-        if cxs >= cx0 && cxs < cx0 + cw
-          caret_cell = {cxs, rect.y + i}
-          if cursor
-            screen.cursor(cxs, rect.y + i)
-            # Use the drawn caret index, past any composing text under wrap. On a concealed
-            # line skip hidden `¦chain` bytes to the glyph the user sees (the closing §).
-            r = ci
-            cr.each { |(ra, rb)| r = rb if r >= ra && r < rb } if cr && !cr.empty?
-            # The whole CLUSTER at `r`, not `line[r]`: parking on `é` (e + U+0301) or a ZWJ
-            # family has to invert the glyph the user sees, not its leading codepoint.
-            ch = Screen.caret_glyph(line, r)
-            # ONE write, never two. The accent still spans both columns of a width-2 glyph,
-            # though NOT because the continuation carries the lead's colors — it doesn't;
-            # Cell.continuation is a default-colored singleton. It works because termisu's
-            # render_row_batch SKIPS continuation cells without breaking the SGR batch and
-            # advances by the lead's width, so the lead's accent is still in effect across
-            # the pair (verified against the real backend for both CJK and a ZWJ family).
-            # The second write was not merely redundant but destructive: it landed ON the
-            # continuation, and a write there orphans the lead, which the backend blanks
-            # (mirroring termisu's clear_continuation_owner). The caret therefore ERASED
-            # the very glyph it was highlighting — the long-standing "caret blanks a
-            # Hangul/CJK glyph" bug. MemoryBackend models continuation cells now, so this
-            # is covered rather than invisible to every spec in the suite.
+          composing = li == @cy && !@preedit.empty?
+          # `drawn_line` folds the IME preedit into the caret line: under wrap the composing
+          # text is what shifts the break, so layout, draw, caret and click must all measure
+          # the SAME string or the row the caret sits on isn't the row it was laid out on.
+          line = drawn_line(li)
+          a, b = vr.a, vr.b
+          whole = a == 0 && b == line.size
+          seg = whole ? line : line[a...b]
+          # Concealed lines (a §…§ marker with a hidden ¦chain) go through a dedicated draw:
+          # delete the concealed chars from the styled line, then slice + draw. The
+          # IME-preedit caret line is left raw (its columns shift with the composing text).
+          cr = (@conceal_spans.empty? || composing) ? nil : line_conceal(line_off, line.size)
+          if cr && !cr.empty? && !@reveal
+            draw_concealed_line(screen, cx0, rect.y + i, li, line, styled, cr, cw, a, b)
+          elsif @xscroll > 0 # unwrapped editors only — `wrap=` pins @xscroll at 0
+            draw_scrolled(screen, cx0, rect.y + i, li, line, styled, cw)
+          elsif @reveal
+            shown = composing && !wrapping? ? "#{line[0, @cx]}#{@preedit}#{line[@cx..]}" : seg
+            Highlight.draw(screen, cx0, rect.y + i, Reveal.styled(shown, false, cw), width: cw)
+          elsif composing && wrapping?
+            # Buffer highlighting cannot describe composing text. Draw the preview itself,
+            # including in the unwrapped branch below.
+            Highlight.draw(screen, cx0, rect.y + i, preedit_spans(line, a, b), width: cw)
+          elsif !composing && styled && (sl = styled_line(styled, li))
+            Highlight.draw(screen, cx0, rect.y + i, Highlight.slice_chars(sl, a, b), width: cw)
+          else
+            if composing
+              prefix = line[0, @cx]
+              suffix = line[@cx..]
+              px = cx0
+              if !prefix.empty?
+                screen.text(px, rect.y + i, prefix, Theme.text, width: cw)
+                px += Screen.draw_width(prefix) # ≥1/cluster, matching the drawn cells + caret math
+              end
+              if !@preedit.empty?
+                screen.text(px, rect.y + i, @preedit, Theme.text, attr: Attribute::Underline, width: cw - (px - cx0))
+                # draw_width, not display_width (#289): `screen.text` just drew the preedit by
+                # CLUSTER with a ≥1 floor, so the advance has to be measured the same way or
+                # the suffix is laid down on top of the composing text. The two differ when a
+                # preedit carries a control or zero-width codepoint — see ensure_visible_x for
+                # what the IME actually sends.
+                px += Screen.draw_width(@preedit)
+              end
+              if !suffix.empty?
+                screen.text(px, rect.y + i, suffix, Theme.text, width: cw - (px - cx0))
+              end
+            else
+              screen.text(cx0, rect.y + i, seg, Theme.text, width: cw)
+            end
+          end
+          # Marker tint UNDER search/cursor — skip the IME-preedit line (its columns are
+          # shifted by the composing text, which isn't in the buffer line). paint_bg_regions
+          # itself no-ops when there are no regions or in reveal mode.
+          paint_bg_regions(screen, cx0, rect.y + i, line_off, @lines[li], cw, cr, a, b) unless composing
+          unless @search_hl.empty?
+            # ONE scan for both modes: over the WHOLE logical line, each hit clipped to this
+            # row (so a match straddling a wrap break lights up on both rows instead of on
+            # neither) and shifted by @xscroll, which is 0 whenever the editor wraps.
             #
-            # A wide glyph or visible badge can claim neighboring cells in a single write.
-            cch = cxs + Screen.grapheme_cols(ch.to_s) > cx0 + cw ? ' ' : ch
-            screen.cell(cxs, rect.y + i, cch, Theme.bg, Theme.accent)
+            # The h-scrolled branch this replaces marked the RAW line and ignored `cr`, while
+            # `draw_concealed_line` had DELETED the concealed ¦chain run from what it drew — so
+            # on a marker line every hit past a marker painted a second, highlighted copy of the
+            # query to the right of the real one. Unreachable while wrap was a per-editor
+            # constant (the two editors with conceal both wrapped); the Display preference can
+            # now send them down this path.
+            Wrap.mark_search(screen, cx0, rect.y + i, line, a, b, @search_hl, cx0 + cw, cr,
+              xoff: @xscroll, memo: @search_memo, reveal: @reveal)
+          end
+          # The INS selection tint, over the text and the search marks, under the caret —
+          # the same stacking (and the same `Theme.accent_bg`) the READ-mode over-painter
+          # uses, so the band does not change appearance when `i` is pressed. `cursor` is the
+          # gate: it is on only in INSERT, which is exactly when the owner's read-mode painter
+          # stands down, so the two selections can never be drawn at once.
+          paint_selection(screen, cx0, rect.y + i, li, line, cr, a, b, cw) if cursor
+          # The caret cell is captured for the caret line whether or not the block cursor
+          # is drawn (cursor=false in NORMAL) — the value peek anchors to it in read mode too.
+          # The block-cursor GLYPH itself still paints only when `cursor` (insert mode).
+          next unless li == @cy && vr.sub == caret_sub
+          ci = caret_index(li)
+          # draw_width (not display_width): a raw control char in the prefix occupies a cell
+          # and click-to-cursor counts it, so the caret must too — else it sits one column
+          # left of the real position and paints over a glyph. Per CLUSTER, matching the draw
+          # exactly: `@cx` rests only on cluster boundaries (snap_cx_to_cluster), so this is
+          # single-valued and Wrap.row_index inverts it. Measured from the ROW's first char,
+          # which is char 0 of the line whenever nothing wrapped.
+          prefix_w = Wrap.row_col(line, cr, a, ci, reveal: @reveal)
+          # Unwrapped editors draw the preedit AFTER the buffer text without it being part of
+          # `line`, so its width is added here; under wrap `drawn_line` already spliced it in.
+          preedit_w = wrapping? ? 0 : Screen.draw_width(@preedit)
+          cxs = cx0 + prefix_w + preedit_w - @xscroll
+          if cxs >= cx0 && cxs < cx0 + cw
+            caret_cell = {cxs, rect.y + i}
+            if cursor
+              screen.cursor(cxs, rect.y + i)
+              # Use the drawn caret index, past any composing text under wrap. On a concealed
+              # line skip hidden `¦chain` bytes to the glyph the user sees (the closing §).
+              r = ci
+              cr.each { |(ra, rb)| r = rb if r >= ra && r < rb } if cr && !cr.empty?
+              # The whole CLUSTER at `r`, not `line[r]`: parking on `é` (e + U+0301) or a ZWJ
+              # family has to invert the glyph the user sees, not its leading codepoint.
+              ch = Screen.caret_glyph(line, r)
+              # ONE write, never two. The accent still spans both columns of a width-2 glyph,
+              # though NOT because the continuation carries the lead's colors — it doesn't;
+              # Cell.continuation is a default-colored singleton. It works because termisu's
+              # render_row_batch SKIPS continuation cells without breaking the SGR batch and
+              # advances by the lead's width, so the lead's accent is still in effect across
+              # the pair (verified against the real backend for both CJK and a ZWJ family).
+              # The second write was not merely redundant but destructive: it landed ON the
+              # continuation, and a write there orphans the lead, which the backend blanks
+              # (mirroring termisu's clear_continuation_owner). The caret therefore ERASED
+              # the very glyph it was highlighting — the long-standing "caret blanks a
+              # Hangul/CJK glyph" bug. MemoryBackend models continuation cells now, so this
+              # is covered rather than invisible to every spec in the suite.
+              #
+              # A wide glyph or visible badge can claim neighboring cells in a single write.
+              cch = cxs + Screen.grapheme_cols(ch.to_s) > cx0 + cw ? ' ' : ch
+              screen.cell(cxs, rect.y + i, cch, Theme.bg, Theme.accent)
+            end
           end
         end
       end

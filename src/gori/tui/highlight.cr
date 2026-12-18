@@ -561,8 +561,16 @@ module Gori::Tui
     # slot shows the first glyph alone (an ellipsis there would hide all real
     # content — exactly Screen#fit's `w == 1` special case). Returns the x just
     # past the drawn text.
+    #
+    # Verbatim, so a classic console does not rewrite the payload. Styled text
+    # is captured or edited bytes; chrome stays on the substituting path.
     def self.draw(screen : Screen, x : Int32, y : Int32, line : Line,
                   bg : Color = Theme.bg, width : Int32? = nil) : Int32
+      screen.verbatim { draw_cells(screen, x, y, line, bg, width) }
+    end
+
+    private def self.draw_cells(screen : Screen, x : Int32, y : Int32, line : Line,
+                                bg : Color = Theme.bg, width : Int32? = nil) : Int32
       limit = width || (screen.width - x)
       return x if limit <= 0
 

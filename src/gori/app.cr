@@ -210,7 +210,7 @@ module Gori
         # operator's pane back with ECHO/ICANON/ISIG/OPOST off, the alternate screen up and
         # mouse reporting on; only `reset` recovered it. See SignalGuard for why this restores
         # and re-raises instead of nudging a shutdown channel the way run_capture does.
-        SignalGuard.new(-> { term.close; nil }).install
+        SignalGuard.new(-> { term.close; Tui::ConsoleGlyphs.restore_fullwidth_face; nil }).install
         # enable_* run INSIDE the begin so `ensure term.close` restores the tty if either
         # raises after open_terminal already switched it into raw mode (else the user's shell
         # is left in raw/no-echo).
@@ -274,6 +274,7 @@ module Gori
         end
       ensure
         term.close # restore the terminal even on error
+        Tui::ConsoleGlyphs.restore_fullwidth_face
         # Disarm AFTER the close, not before: until `term.close` has actually run, the guard is
         # still the only thing standing between a delivered signal and a wrecked tty. Ordered
         # the other way there'd be a window where a signal mid-teardown left the terminal half

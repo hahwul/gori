@@ -17,7 +17,16 @@ module Gori
     # lives at the one shared construction point.
     def self.open_terminal(hint : String) : Termisu
       bind_log_file
-      with_termisu_logging_silenced { Termisu.new }
+      # Before Termisu measures the window. A Latin classic-console face draws
+      # Hangul in half of its cell; the previous face comes back on the way out
+      # (next to `term.close` — a delivered signal never reaches `ensure`).
+      ConsoleGlyphs.install_fullwidth_face
+      begin
+        with_termisu_logging_silenced { Termisu.new }
+      rescue ex
+        ConsoleGlyphs.restore_fullwidth_face
+        raise ex
+      end
     rescue IO::Error
       abort "gori: requires an interactive terminal (no /dev/tty) — #{hint}"
     rescue ex : Termisu::Error

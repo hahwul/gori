@@ -466,11 +466,12 @@ module Gori
     # only with `reset`. App#run_tui has armed the same guard for the TUI all along — see
     # App::SignalGuard for why it restores and re-raises rather than nudging a channel.
     private def self.with_tui_terminal(term : Termisu, &)
-      App::SignalGuard.new(-> { term.close; nil }).install
+      App::SignalGuard.new(-> { term.close; Tui::ConsoleGlyphs.restore_fullwidth_face; nil }).install
       begin
         yield
       ensure
         term.close # restore the terminal even on error
+        Tui::ConsoleGlyphs.restore_fullwidth_face
         # Disarmed AFTER the close, in that order for the reason App#run_tui gives: until the
         # terminal is actually restored the guard is the only thing between a delivered
         # signal and a wrecked tty, and afterwards it would only re-close a closed Termisu.
