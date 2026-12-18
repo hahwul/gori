@@ -94,10 +94,11 @@ jobs:
               conf = QuicConfiguration(is_client=False, alpn_protocols=['h3'])
               conf.certificate = x509.load_pem_x509_certificate(Path('cert.pem').read_bytes())
               conf.private_key = key
-              server = await serve('127.0.0.1', 43453, configuration=conf, create_protocol=Local)
+              server = await serve('127.0.0.1', 0, configuration=conf, create_protocol=Local)
               try:
+                  port = server._transport.get_extra_info("sockname")[1]
                   exe = str(Path(sys.argv[1]).resolve())
-                  client = await asyncio.to_thread(subprocess.run, [exe, str(limit)],
+                  client = await asyncio.to_thread(subprocess.run, [exe, str(limit), str(port)],
                       timeout=75, capture_output=True, text=True)
                   print(client.stdout, client.stderr, flush=True)
                   assert client.returncode == 0
@@ -117,9 +118,20 @@ jobs:
                   server.close()
                   await asyncio.sleep(0.05)
 
-          cert('other.pem')
-          key = cert('cert.pem')
           windows = sys.platform == "win32"
+          if len(sys.argv) > 2:
+              loop_name, style = sys.argv[2:4]
+              limit, trial = map(int, sys.argv[4:6])
+              cert('other.pem')
+              key = cert('cert.pem')
+              if windows:
+                  policy = (asyncio.WindowsSelectorEventLoopPolicy if loop_name == "selector"
+                            else asyncio.WindowsProactorEventLoopPolicy)
+                  asyncio.set_event_loop_policy(policy())
+              row = asyncio.run(measure())
+              print("OBS825", json.dumps(row), flush=True)
+              sys.exit(0)
+
           modes = ["proactor", "selector"] if windows else ["default"]
           cases = list(itertools.product(modes, ["whole", "chunks", "paced"], [10, 30] if windows else [10]))
           results = []
@@ -127,16 +139,17 @@ jobs:
           for trial in range(1,4):
               rng.shuffle(cases)
               for loop_name, style, limit in cases:
-                  if windows:
-                      policy = (asyncio.WindowsSelectorEventLoopPolicy if loop_name == "selector"
-                                else asyncio.WindowsProactorEventLoopPolicy)
-                      asyncio.set_event_loop_policy(policy())
-                  pairs.clear()
                   print("CASE", loop_name, style, limit, trial, flush=True)
-                  row = asyncio.run(measure())
-                  results.append(row)
-                  print("OBS825", json.dumps(row), flush=True)
+                  proc = subprocess.run([sys.executable, __file__, sys.argv[1], loop_name, style,
+                                         str(limit), str(trial)], text=True, capture_output=True)
+                  print(proc.stdout, proc.stderr, flush=True)
+                  if proc.returncode:
+                      print("FAILED825", loop_name, style, limit, trial, proc.returncode, flush=True)
+                      continue
+                  line, = [line for line in proc.stdout.splitlines() if line.startswith("OBS825 ")]
+                  results.append(json.loads(line[7:]))
           print("FINISHED825", len(results), "timeouts", sum(r["rc"] == 28 for r in results))
+          assert len(results) == 3 * len(cases)
           assert any(r["rc"] == 0 and r["style"] == "paced" for r in results)
           PY
           cat > smoke.cr <<'CR'
@@ -180,6 +193,7 @@ jobs:
           }
           small = "hello h3\n".to_slice
           large = Bytes.new(1048576) { |i| (i % 256).to_u8 }
+          port = ARGV[1].to_u16
           limit_ms = ARGV.first == "10" ? 10000 : 30000
           ticks = [] of Time::Instant
           spawn do
@@ -202,7 +216,7 @@ jobs:
               check LocalCurl.curl_easy_setopt(h, 155, LibC::Long.new(limit_ms))
               check LocalCurl.curl_easy_setopt(h, 20011, sink.pointer)
               check LocalCurl.curl_easy_setopt(h, 10065, (trial == 0 ? "other.pem" : "cert.pem").to_unsafe)
-              {"https://localhost:43453/", "https://localhost:43453/large"}.each_with_index do |url, idx|
+              {"https://localhost:#{port}/", "https://localhost:#{port}/large"}.each_with_index do |url, idx|
                 received = IO::Memory.new
                 check LocalCurl.curl_easy_setopt(h, 10001, Box.box(received))
                 check LocalCurl.curl_easy_setopt(h, 10002, url.to_unsafe)
