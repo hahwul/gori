@@ -473,10 +473,18 @@ module Gori::Miner
         failing = [] of Array(String)
         split(names).each do |slice|
           return answered unless pace(interval) # stopped: the bar is left short on purpose
-          if probe_names(task.location, slice).error
+          e = probe_names(task.location, slice).error
+          # The cap or a stop: nothing more can be learned, and the bar is left short as it is
+          # for any budget-ended run.
+          return answered if e && uncounted?(e)
+          if e.nil?
+            answered << Task.new(task.location, slice)
+          elsif network_failure?(e)
             failing << slice
           else
-            answered << Task.new(task.location, slice)
+            # A rate limit or a refusal is about the run, not a name: stop isolating here.
+            lost(names.size - answered.sum(&.names.size), e)
+            return answered
           end
         end
         return answered if failing.empty? # it answered this time: a blip, all of it is requeued
@@ -511,6 +519,10 @@ module Gori::Miner
     # change (the cap, the scope, a hook), not a rate limit, not a stop.
     private def isolable?(err : String, task : Task) : Bool
       return false if @isolation_off || @stopped || task.names.size < 2
+      network_failure?(err)
+    end
+
+    private def network_failure?(err : String) : Bool
       !uncounted?(err) && !Miner.permanent_refusal?(err) && !err.starts_with?(LimitBackend::ERROR_PREFIX)
     end
 
@@ -527,17 +539,19 @@ module Gori::Miner
       send_with_retries(bytes, spans)
     end
 
-    # The name alone fails every round, and a bogus name sent the same way is answered — so it
-    # is the name, not the moment. nil when either half does not hold.
+    # Every round, the name alone gets no answer and a bogus name sent right after it does —
+    # interleaved, so a target that is merely flaking has to fail and recover in step with the
+    # name `rounds` times over. nil when either half ever does not hold.
     private def confirm_error(name : String, location : Location) : Finding?
       interval = pace_interval
       rounds = {@config.effective_confirm_rounds, 1}.max
       rounds.times do
         return nil unless pace(interval)
-        return nil unless probe_names(location, [name]).error
+        e = probe_names(location, [name]).error
+        return nil unless e && network_failure?(e)
+        return nil unless pace(interval)
+        return nil if probe_names(location, Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN)).error
       end
-      return nil unless pace(interval)
-      return nil if probe_names(location, Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN)).error
       confidence = report.stable ? Confidence::Confirmed : Confidence::Tentative
       Finding.new(name, location, Evidence::Error, confidence, nil, nil, 0_i64)
     end

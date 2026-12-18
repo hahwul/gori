@@ -71,4 +71,26 @@ describe "Gori::Miner::Engine: a bucket whose probe gets no answer" do
     findings.should be_empty
     done.names_untested.should eq(40)
   end
+
+  it "does not isolate under a request cap it would cross" do
+    # 3 calibration + the bucket's probe spend the cap; the pieces are refused, not failed.
+    backend = NoAnswerBackend.new(origin, ["boom"])
+    c = M::Config.new
+    c.concurrency = 2
+    c.stability_rounds = 2
+    c.retries = 0
+    c.max_requests = 4_i64
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    engine = M::Engine.new(base, http2: false, names: names + ["boom"], backend: backend, config: c)
+    findings = [] of M::Finding
+    done = nil.as(M::Progress?)
+    engine.run do |ev|
+      findings << ev.finding if ev.is_a?(M::FindingEvent)
+      done = ev.progress if ev.is_a?(M::DoneEvent)
+    end
+    findings.should be_empty
+    backend.sent.should eq(4)
+    done.not_nil!.names_done.should eq(0) # a budget-ended run leaves the bar short
+    done.not_nil!.errors.should eq(0)
+  end
 end
