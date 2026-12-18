@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The Compress project popup shows the current size and the estimated size after compression, updated as options change, including free pages and pruned old flows (#2218)
+- JWT attack payloads follow the token more closely: a padded signature still reports a found secret, the `/dev/null` kid keeps an HS384/HS512 alg, EdDSA tokens get algorithm confusion, and a token with extra segments or a row equal to the input yields no payload. The JWT tab also reads a pasted `Bearer` or cookie value, a padded or line-wrapped token is read whole, including a lowercase alg and text after the signature, the flow JWT pane finds tokens behind a non-Bearer scheme or inside a quoted cookie, and `--encode --key` now needs `--alg`.
 
 ## v0.11.1
 

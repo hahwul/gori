@@ -344,7 +344,7 @@ module Gori::Tui
     # Seed the ENCODE editors from the INPUT token's decoded claims + switch to ENCODE.
     def load_decoded : Nil
       s = cur
-      token = s.input.text.strip
+      token = Jwt.locate(s.input.text)
       if token.empty?
         @host.status("INPUT is empty — nothing to load")
         return
@@ -360,13 +360,14 @@ module Gori::Tui
       # Adopting the token's alg can cross the same boundary `cycle_alg` guards — and here the
       # operator did not even press a key for it, so a carried-over key would be reinterpreted
       # by a token they merely loaded.
+      @alg_cleared_key = false
       if (a = Jwt.token_alg(token)) && Jwt::ALGS.includes?(a)
         set_alg(s, a)
       end
       s.mode = :encode
       s.pane = :header
       recompute_output(s)
-      @host.status("loaded decoded claims into the editor")
+      @host.status("loaded decoded claims into the editor#{@alg_cleared_key ? " · key cleared" : ""}")
     end
 
     # Clearing drops the token, both ENCODE editors and the SECRET, and `TextArea#set_text`
@@ -469,8 +470,10 @@ module Gori::Tui
     end
 
     # --- recompute ---
+    # `Jwt.locate`, as `gori run jwt` and the MCP tools read theirs: a pasted
+    # `Authorization: Bearer …` or cookie value gives up its token.
     private def recompute_decode(s : JwtSession) : Nil
-      token = s.input.text.strip
+      token = Jwt.locate(s.input.text)
       s.decoded = decode_text(token)
       s.attacks = Jwt.attacks(token)
       s.input_jwe = Jwt::Jwe.jwe?(token)

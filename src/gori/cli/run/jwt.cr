@@ -40,7 +40,7 @@ module Gori
                             "RS/PS/ES with 256/384/512 | EdDSA | none") { |v| alg = v; alg_given = true }
           p.on("--secret=SECRET", "HMAC secret, for an HS algorithm") { |v| secret = v }
           p.on("--key=PEM", "PEM key for an RS/PS/ES/EdDSA algorithm — inline, or a path to a .pem file. " \
-                            "--encode wants the private key; --verify takes a public key, a certificate, or the private one; " \
+                            "--encode wants the private key and --alg; --verify takes a public key, a certificate, or the private one; " \
                             "--attacks takes the server's PUBLIC key and adds the algorithm-confusion payloads") { |v| key = v }
           p.on("--payload=JSON", "--encode: replace the claims (payload) wholesale before re-signing") { |v| payload_override = v }
           p.on("--set=CLAIM", "--encode: patch one claim before re-signing, as key=value (repeatable). value is JSON if it parses (true/3), else a string") { |v| sets << v }
@@ -52,7 +52,7 @@ module Gori
         if refusal = jwt_crack_refusal(action, secrets, wordlist, secret, key)
           abort "gori run jwt: #{refusal}"
         end
-        jwt_refuse_conflicts(action, payload_override, sets, secret, key)
+        jwt_refuse_conflicts(action, payload_override, sets, secret, key, alg_given)
         jwt_refuse_header_conflicts(action, header_override, header_sets)
         # `--verify` checks the token's OWN alg, so a pinned `--alg RS256` read as an
         # alg-confusion check while verifying HS256 regardless; decode and attacks sign nothing.
@@ -108,7 +108,8 @@ module Gori
 
       # The flag combinations that would otherwise resolve silently, and wrongly.
       private def self.jwt_refuse_conflicts(action : Symbol, payload_override : String?,
-                                            sets : Array(String), secret : String?, key : String) : Nil
+                                            sets : Array(String), secret : String?, key : String,
+                                            alg_given : Bool) : Nil
         # --payload and --set are two ways to write the same claims object; taking both would
         # make the result depend on apply order, so refuse it rather than pick one.
         abort "gori run jwt: --payload and --set are mutually exclusive" if payload_override && !sets.empty?
@@ -117,7 +118,7 @@ module Gori
         if action != :encode && (payload_override || !sets.empty?)
           abort "gori run jwt: --payload / --set apply to --encode only"
         end
-        if refusal = jwt_key_refusal(action, secret, key)
+        if refusal = jwt_key_refusal(action, secret, key, alg_given: alg_given)
           abort "gori run jwt: #{refusal}"
         end
       end
@@ -156,8 +157,16 @@ module Gori
       # `verified: no`, which reads exactly like a wrong key. The empty secret is still one
       # `--secret ''` away: it is a real weak secret (the first of `Jwt::WEAK_SECRETS`), so it
       # is refused only when unasked.
-      def self.jwt_key_refusal(action : Symbol, secret : String?, key : String) : String?
+      #
+      # `--encode --key` with no `--alg` signed under the HS256 default, an HMAC keyed with the
+      # PEM's own text and exit 0. That token is the algorithm-confusion one, so it is asked for.
+      def self.jwt_key_refusal(action : Symbol, secret : String?, key : String,
+                               alg_given : Bool = true) : String?
         return "--secret and --key are two names for the same key — pass one" if secret && !key.empty?
+        return "--attacks takes --key (the server's public key), not --secret" if action == :attacks && secret
+        if action == :encode && key.presence && !alg_given
+          return "--key needs --alg: RS/PS/ES/EdDSA to sign with it, or HS256 for algorithm confusion"
+        end
         return nil unless action == :verify && secret.nil? && key.presence.nil?
         "--verify needs --secret (HMAC) or --key (PEM) — pass --secret '' to check the empty secret"
       end
@@ -301,7 +310,7 @@ module Gori
           abort "gori run jwt: --key: #{ex.message}"
         end
         if attacks.empty?
-          abort "gori run jwt: not a decodable JWT — no payloads generated " \
+          abort "gori run jwt: not a 2- or 3-segment JWS — no payloads generated " \
                 "(an encrypted JWE has no claims to tamper with and no signature to strip)"
         end
         if format == :json
