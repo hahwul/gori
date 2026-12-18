@@ -119,6 +119,8 @@ describe "gori run jwt" do
     Gori::CLI::Run.jwt_key_refusal(:verify, "", "").should be_nil        # the empty secret, asked for
     Gori::CLI::Run.jwt_key_refusal(:verify, "s", "").should be_nil
     Gori::CLI::Run.jwt_key_refusal(:verify, nil, "./pub.pem").should be_nil
+    Gori::CLI::Run.jwt_key_refusal(:attacks, "s", "").not_nil!.should contain("--attacks takes --key")
+    Gori::CLI::Run.jwt_key_refusal(:attacks, nil, "./pub.pem").should be_nil
     # --encode has always signed with the empty secret when given none.
     Gori::CLI::Run.jwt_key_refusal(:encode, nil, "").should be_nil
   end

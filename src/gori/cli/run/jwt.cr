@@ -158,6 +158,7 @@ module Gori
       # is refused only when unasked.
       def self.jwt_key_refusal(action : Symbol, secret : String?, key : String) : String?
         return "--secret and --key are two names for the same key — pass one" if secret && !key.empty?
+        return "--attacks takes --key (the server's public key), not --secret" if action == :attacks && secret
         return nil unless action == :verify && secret.nil? && key.presence.nil?
         "--verify needs --secret (HMAC) or --key (PEM) — pass --secret '' to check the empty secret"
       end
