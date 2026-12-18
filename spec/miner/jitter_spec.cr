@@ -11,16 +11,19 @@ private class WanderingBackend < F::Backend
   getter origin : F::Origin
   getter sent : Int32 = 0
 
-  def initialize(@origin : F::Origin, @calm : Int32, @secret : String? = nil)
+  def initialize(@origin : F::Origin, @calm : Int32, @secret : String? = nil,
+                 @header_secret : String? = nil, @fail : Set(Int32) = Set(Int32).new)
   end
 
   def send(bytes : Bytes) : Gori::Repeater::Result
     @sent += 1
+    return Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "connection reset") if @fail.includes?(@sent)
     line = String.new(bytes).lines.first? || ""
+    extra = (h = @header_secret) && line.includes?("#{h}=") ? "X-Mode: on\r\n" : ""
     body = "BASELINE BODY CONTENT"
     body += "x" * ((@sent * 37) % 200) if @sent > @calm
     body += "y" * 2000 if (s = @secret) && line.includes?("#{s}=")
-    head = "HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\n\r\n".to_slice
+    head = "HTTP/1.1 200 OK\r\n#{extra}Content-Length: #{body.bytesize}\r\n\r\n".to_slice
     Gori::Repeater::Result.new(head, body.to_slice, Gori::Proxy::Codec::Http1.parse_response_head(head), 1000_i64)
   end
 end
@@ -43,7 +46,19 @@ describe "Gori::Miner::Engine: a page whose size wanders" do
 
   it "reports nothing when calibration underestimated the page's own jitter" do
     backend = WanderingBackend.new(origin, calm: 3)
-    mine(backend, names).should be_empty
+    c = M::Config.new
+    c.concurrency = 2
+    c.stability_rounds = 2
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    found = [] of String
+    notes = [] of String?
+    M::Engine.new(base, http2: false, names: names, backend: backend, config: c).run do |ev|
+      found << ev.finding.name if ev.is_a?(M::FindingEvent)
+      notes << ev.note if ev.is_a?(M::BaselineEvent)
+    end
+    found.should be_empty
+    # A wider band can hide a smaller effect, so the run says it widened.
+    notes.compact.join.should contain("varies by itself")
     # A control shows the page moving by itself and the bands grow; without it every bucket
     # bisects to its names (hundreds of requests) and many of them confirm.
     backend.sent.should be < 60
@@ -52,5 +67,34 @@ describe "Gori::Miner::Engine: a page whose size wanders" do
   it "still finds a parameter whose effect is larger than the jitter" do
     findings = mine(WanderingBackend.new(origin, calm: 3, secret: "secret"), names + ["secret"])
     findings.map(&.name).should eq(["secret"])
+  end
+
+  # The secret's only trace is a response header, on a page whose size wanders. Once the bands
+  # have grown the probe is calm in every metric and differs only in its headers — it must then
+  # be asked the header question, not written off because it is no longer a length signal.
+  it "still finds a header-only parameter while the bands are being widened" do
+    findings = mine(WanderingBackend.new(origin, calm: 3, header_secret: "hdr"), names + ["hdr"])
+    findings.map { |f| {f.name, f.evidence} }.should eq([{"hdr", M::Evidence::ResponseHeaders}])
+  end
+
+  # Sends 7 and 9 are the controls of the two confirm rounds (2 stability, 1 control, the
+  # bucket probe, its control, then probe/control twice). With no control there is no verdict:
+  # the candidate that showed signal is untested, not clean.
+  it "counts a candidate untested when its confirm controls fail" do
+    backend = WanderingBackend.new(origin, calm: 1000, secret: "secret", fail: Set{7, 9})
+    c = M::Config.new
+    c.concurrency = 1
+    c.stability_rounds = 2
+    c.retries = 0
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    findings = [] of M::Finding
+    done = nil.as(M::Progress?)
+    M::Engine.new(base, http2: false, names: ["secret"], backend: backend, config: c).run do |ev|
+      findings << ev.finding if ev.is_a?(M::FindingEvent)
+      done = ev.progress if ev.is_a?(M::DoneEvent)
+    end
+    findings.should be_empty
+    done.not_nil!.names_untested.should eq(1)
+    done.not_nil!.errors.should eq(2)
   end
 end

@@ -784,22 +784,16 @@ module Gori::Miner
         # `confirm_rounds` extra unpaced requests for every candidate that shows signal.
         break unless pace(interval)
         c = Canary.fresh
-        # Same span-protection as the main loop — the confirm re-send injects the same name.
-        bytes, spans = Inject.apply_with_spans(@base, location, pad_pairs([{name, c}], ref))
-        raw = send_with_retries(bytes, spans)
-        if err = raw.error
-          # A confirm round is a REQUEST like any other, and this was the one send path that
-          # swallowed its failure whole: a candidate whose confirmation never reached the origin
-          # was dropped with no finding, no error counted and no reason retained, so a target
-          # that died right after the bucket probes ended "0 found · 0 errors". Same cap
-          # exemption `process_bucket` makes — a budget refusal is not a network failure.
-          failed += count_confirm_error(err)
+        round = confirm_round(name, c, location, ref)
+        if round.is_a?(String)
+          failed += count_confirm_error(round)
           next
         end
+        raw, probe, decision = round
+        # Alone, and with the bands as they now stand, the name differs only in its headers:
+        # that evidence has its own, stricter confirmation, and it takes over from here.
+        return confirm_headers(name, location) if header_only?(decision, evidence)
         answered += 1
-        probe = Fingerprint.probe(raw)
-        # Judged as a bucket is: a metric difference has to survive its control here too.
-        decision = judge(raw, [{name, c}], location, ref)
         if round_hit?(decision, evidence, name)
           hits += 1
           # The isolated round is the better measurement of WHAT this parameter does: the
@@ -833,9 +827,16 @@ module Gori::Miner
                       location : Location, ref : Baseline::Reference?) : Decision
       probe = Fingerprint.probe(raw)
       decision = redecide(probe, pairs, location, ref)
-      return decision if decision.kind.none? || decision.kind.status?
-      verdict = decision.kind.headers? ? header_signal(location, probe) : metric_signal(probe, pairs, location, ref)
-      case verdict
+      if metric?(decision.kind)
+        # A control first: what it shows of the page's own movement is learned, and the probe
+        # is then judged AGAIN — it may be calm now, or differ only in its headers.
+        if err = learn_jitter(location, ref)
+          return Decision.new(decision.reflected, DiffKind::None, err)
+        end
+        decision = redecide(probe, pairs, location, ref)
+      end
+      return decision unless decision.kind.headers?
+      case verdict = header_signal(location, probe)
       in true  then decision
       in false then Decision.new(decision.reflected, DiffKind::None)
       in String
@@ -843,6 +844,10 @@ module Gori::Miner
         # clean. A reflection needs no control and is kept.
         Decision.new(decision.reflected, DiffKind::None, verdict)
       end
+    end
+
+    private def metric?(kind : DiffKind) : Bool
+      kind.length? || kind.words? || kind.lines?
     end
 
     private def redecide(probe : Probe, pairs : Array({String, String}),
@@ -854,15 +859,16 @@ module Gori::Miner
     # themselves. Run-wide: it is the page's own jitter, whatever was injected where.
     @jitter : {Int64, Int32, Int32} = {0_i64, 0, 0}
 
-    # Is `probe`'s length/words/lines difference the candidate's doing? The bands come from a
-    # handful of calibration samples, and on a page whose size wanders (an ad slot, a rotating
-    # block) four samples routinely land close together: the band is then far too tight, every
-    # bucket bisects and names confirm. Measured on a body that varies by up to 300 bytes: 5-7%
-    # of runs reported dozens of parameters that do not exist. One bogus-name control settles
-    # it: a control that leaves the band too is the page moving, the bands grow to hold it, and
-    # the probe is judged again. The control's error when there was none to ask.
-    private def metric_signal(probe : Probe, pairs : Array({String, String}),
-                              location : Location, ref : Baseline::Reference?) : Bool | String
+    # Learn the page's own movement from one bogus-name control, before a length/words/lines
+    # difference is believed. The bands come from a handful of calibration samples, and on a
+    # page whose size wanders (an ad slot, a rotating block) four samples routinely land close
+    # together: the band is then far too tight, every bucket bisects and names confirm.
+    # Measured on a body that varies by up to 300 bytes: 5-7% of runs reported dozens of
+    # parameters that do not exist. A control that leaves its band too is the page moving, and
+    # the bands grow by how far it left (`Miner.excess`: the excess, on the metrics that moved).
+    # A wider band can hide a smaller real effect, so the first time it happens the run says
+    # so, with the size. The control's error when there was none to learn from.
+    private def learn_jitter(location : Location, ref : Baseline::Reference?) : String?
       return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
       bogus = Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN).zip(Canary.fresh_batch(1))
       bytes, spans = Inject.apply_with_spans(@base, location, pad_pairs(bogus, ref))
@@ -873,11 +879,14 @@ module Gori::Miner
       control = Fingerprint.probe(raw)
       kind = redecide(control, bogus, location, ref).kind
       return "the control answered HTTP #{control.metrics.status}" if kind.status?
-      unless kind.none? || kind.headers?
-        moved = Miner.deviation(report, control, ref)
-        @jitter = { {@jitter[0], moved[0]}.max, {@jitter[1], moved[1]}.max, {@jitter[2], moved[2]}.max }
+      return nil unless metric?(kind)
+      more = Miner.excess(report, control, ref, @jitter)
+      if @jitter == {0_i64, 0, 0}
+        announce("the page's size varies by itself (a control moved #{more[0]} bytes past the band) — " \
+                 "length/words/lines bands widened, smaller effects may not show")
       end
-      redecide(probe, pairs, location, ref).kind.in?(DiffKind::Length, DiffKind::Words, DiffKind::Lines)
+      @jitter = {@jitter[0] + more[0], @jitter[1] + more[1], @jitter[2] + more[2]}
+      nil
     end
 
     # Is `probe`'s header-only difference the candidate's doing? It was judged against header
@@ -925,17 +934,22 @@ module Gori::Miner
     # NAME per response never runs out, and every candidate there would "add a header".
     HEADER_CHURN_LIMIT = 4
     @header_churn = Hash(Location, Int32).new(0)
-    @mute_notes = [] of String
+    @run_notes = [] of String
+
+    # Tell the surfaces something about how the run is being judged changed mid-run. Every note
+    # so far goes out each time, because they keep only the latest baseline note.
+    private def announce(sentence : String) : Nil
+      r = report
+      @run_notes << sentence
+      @events.send(BaselineEvent.new(r.stable, r.warning, ([r.note] + @run_notes).compact.join("; ")))
+    end
 
     # Stop reading header names at `location`, and say so: every surface shows the baseline's
     # note, and a signal that was switched off mid-run is not something to learn from a count.
     private def mute_headers(location : Location, why : String) : Nil
       r = report
       return unless r.header_muted.add?(location)
-      # Every mute so far, not just this one: the surfaces keep only the latest baseline note.
-      @mute_notes << "#{why} at #{location.label} — response-header findings disabled there"
-      note = ([r.note] + @mute_notes).compact.join("; ")
-      @events.send(BaselineEvent.new(r.stable, r.warning, note))
+      announce("#{why} at #{location.label} — response-header findings disabled there")
     end
 
     # Send one bogus-name control and widen the header sets by what moved in it. The error
@@ -1091,6 +1105,31 @@ module Gori::Miner
       return [] of String unless seen = report.header_seen
       own = report.header_controls[location]?
       probe.headers.reject { |n| seen.includes?(n) || own.try(&.includes?(n)) }
+    end
+
+    # One confirm round: the name alone with a fresh canary, judged as a bucket is — a metric
+    # difference has to survive its control here too. The error when the round has no verdict:
+    #
+    # A confirm round is a REQUEST like any other, and this was the one send path that swallowed
+    # its failure whole: a candidate whose confirmation never reached the origin was dropped
+    # with no finding, no error counted and no reason retained, so a target that died right
+    # after the bucket probes ended "0 found · 0 errors". A round whose CONTROL could not be had
+    # is the same: no verdict, never "clean".
+    private def confirm_round(name : String, canary : String, location : Location,
+                              ref : Baseline::Reference?) : {Repeater::Result, Probe, Decision} | String
+      pair = [{name, canary}]
+      # Same span-protection as the main loop — the confirm re-send injects the same name.
+      bytes, spans = Inject.apply_with_spans(@base, location, pad_pairs(pair, ref))
+      raw = send_with_retries(bytes, spans)
+      if err = raw.error
+        return err
+      end
+      decision = judge(raw, pair, location, ref)
+      decision.unjudged || {raw, Fingerprint.probe(raw), decision}
+    end
+
+    private def header_only?(decision : Decision, evidence : Evidence) : Bool
+      decision.kind.headers? && !evidence.reflection?
     end
 
     # Did this confirm round reproduce the nomination?

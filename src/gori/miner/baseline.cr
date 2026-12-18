@@ -612,14 +612,20 @@ module Gori::Miner
     Decision.new(reflected, kind)
   end
 
-  # How far `probe` sits from what `decide` measures it against, as {length, words, lines}.
   # What a control that moved by itself teaches the run about the page's jitter
-  # (`Engine#metric_signal`).
-  def self.deviation(report : Baseline::Report, probe : Probe,
-                     reference : Baseline::Reference?) : {Int64, Int32, Int32}
+  # (`Engine#learn_jitter`).
+  # How far PAST its bands (plus `slack`) `probe` sits, as {length, words, lines} — zero for a
+  # metric inside its band, so a control that moved on one metric widens only that one.
+  def self.excess(report : Baseline::Report, probe : Probe, reference : Baseline::Reference?,
+                  slack : {Int64, Int32, Int32}) : {Int64, Int32, Int32}
     anchor = anchor_for(reference.try(&.probe.metrics), report)
+    bands = bands_for(reference, report)
     m = probe.metrics
-    {(m.length - anchor[0]).abs, (m.words - anchor[1]).abs, (m.lines - anchor[2]).abs}
+    {
+      {(m.length - anchor[0]).abs - bands[0] - slack[0], 0_i64}.max,
+      {(m.words - anchor[1]).abs - bands[1] - slack[1], 0}.max,
+      {(m.lines - anchor[2]).abs - bands[2] - slack[2], 0}.max,
+    }
   end
 
   def self.headers_moved?(report : Baseline::Report, probe : Probe, location : Location) : Bool
