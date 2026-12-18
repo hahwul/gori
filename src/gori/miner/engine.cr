@@ -849,7 +849,9 @@ module Gori::Miner
       # An error page is no control: learning from one would strike the baseline's constant
       # headers from `header_always` for the rest of the run.
       status = answer.metrics.status
-      unless status == r.status || (status && r.statuses.includes?(status))
+      # Against the status `decide` expects here: the location's reference when it has one.
+      expected = r.reference_for(location).try(&.probe.metrics.status) || r.status
+      unless status == expected || (status && r.statuses.includes?(status))
         return "the header control answered HTTP #{status}"
       end
       control = answer.headers
