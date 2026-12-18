@@ -778,7 +778,9 @@ module Gori::Miner
 
     private def compute_carriable_names(loc : Location) : Array(String)
       case loc
-      when Location::Headers   then @names.select { |n| Inject.valid_header_name?(n) }
+      # Field names are case-insensitive: `Dir` and `dir` are ONE header, and sending both
+      # reported the same parameter once per spelling.
+      when Location::Headers   then @names.select { |n| Inject.valid_header_name?(n) }.uniq!(&.downcase)
       when Location::Cookies   then @names.select { |n| Inject.valid_cookie_name?(n) }
       when Location::Multipart then @names.select { |n| Inject.valid_multipart_name?(n) }
       else                          @names

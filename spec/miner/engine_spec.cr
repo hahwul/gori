@@ -616,6 +616,16 @@ describe Gori::Miner::Engine do
     backend.mixed_in_flight.should be_true
   end
 
+  it "tests a header name once, whatever its case" do
+    backend = MultiLocationBackend.new(F::Origin.new("http", "h", 80), "secret")
+    c = cfg
+    c.locations = [M::Location::Headers]
+    engine = M::Engine.new("GET /api HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, http2: false,
+      names: ["Secret", "alpha", "secret", "SECRET"], backend: backend, config: c)
+    engine.total_names.should eq(2)
+    engine.skipped_names.should eq([{M::Location::Headers, 2}])
+  end
+
   it "releases the send backend (the keep-alive pool's sockets) when the run ends" do
     backend = MultiLocationBackend.new(F::Origin.new("http", "h", 80), "secret")
     mine(backend, ["alpha", "secret"], cfg)
@@ -835,7 +845,8 @@ describe Gori::Miner::Engine do
       # headers: x-api-key (the request spells it X-Api-Key) · cookies: sid · query: q and Page
       # — but NOT `page`, whose spelling the query does not carry.
       engine.present_names.should eq([{M::Location::Headers, 1}, {M::Location::Cookies, 1}, {M::Location::Query, 2}])
-      engine.total_names.should eq((6 - 1) + (6 - 1) + (6 - 2))
+      # At headers `Page` and `page` are one name, so one of them is not tested there.
+      engine.total_names.should eq((6 - 1 - 1) + (6 - 1) + (6 - 2))
     end
   end
 

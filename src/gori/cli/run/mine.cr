@@ -268,7 +268,7 @@ module Gori
         engine.skipped_names.each do |(loc, n)|
           STDERR.puts "gori run mine: #{n} of #{engine.candidate_names} names are not valid at " \
                       "#{loc.label} and were skipped (a name there must be an RFC 7230 token, " \
-                      "and framing headers are never injected)"
+                      "framing headers are never injected, and header names that differ only by case are one)"
         end
         # The other half of the same count: a name the request ALREADY carries there is not a
         # hidden parameter, and injecting it would overwrite (json) or duplicate (query/cookie)
