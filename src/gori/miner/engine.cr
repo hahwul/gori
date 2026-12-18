@@ -970,19 +970,13 @@ module Gori::Miner
 
     # ── sending / pacing ────────────────────────────────────────────────────────────
 
-    # An errored probe ends the bucket. A stop that landed while it waited at the macro gate or
-    # for the project budget sent nothing, so the names stay untested and uncounted — the bar is
-    # left short on purpose. A cap refusal is not a network error. Anything else is counted,
-    # then marked done so the bar stays monotonic for an inconclusive bucket.
+    # An errored probe ends the bucket. One the cap refused, or a stop ended waiting for, sent
+    # nothing: the names stay untested and uncounted, and the bar is left short on purpose — a
+    # cap-refused bucket used to be marked done, so a budget-ended run under-reported what it
+    # never tested. Anything else is counted, and its names marked untested.
     private def bucket_untested?(raw : Repeater::Result, task : Task) : Bool
       return false unless err = raw.error
-      unless stopped_unsent?(err)
-        unless err == Fuzz::CappedBackend::CAP_ERROR
-          @errors += 1
-          @first_error ||= err
-        end
-        mark_untested(task.names.size)
-      end
+      lost(task.names.size, err) unless uncounted?(err)
       true
     end
 
