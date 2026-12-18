@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Param Miner: a rate-limited answer (429, or 503 with `Retry-After`) is waited out and re-sent instead of being reported as a parameter,, names whose probe failed are reported as not tested, calibration holds to `--rate`/`--throttle`, a header name is tested once whatever its case, and a status the baseline itself returns is not a finding. A name that makes the request time out or drop is isolated and reported with `error` evidence, and one that only adds or removes a response header with `response_headers` evidence. The TUI Miner popup has a rate limit row
+- Param Miner: a rate-limited answer (429, or 503 with `Retry-After`) is waited out and re-sent instead of being reported as a parameter,, names whose probe failed are reported as not tested, calibration holds to `--rate`/`--throttle`, a header name is tested once whatever its case, and a status the baseline itself returns is not a finding. A name that makes the request time out or drop is isolated and reported with `error` evidence, and one that only adds or removes a response header with `response_headers` evidence. The TUI Miner popup has a rate limit row. A page whose size varies by itself no longer yields false parameters
 
 ## v0.11.1
 

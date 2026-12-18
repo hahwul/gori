@@ -584,7 +584,8 @@ module Gori::Miner
   # (`Engine#byte_delta`), and it only matters for the length metric — see `strongest`.
   def self.decide(report : Baseline::Report, probe : Probe,
                   candidates : Array({String, String}), location : Location,
-                  reference : Baseline::Reference? = nil, byte_delta : Int32 = 0) : Decision
+                  reference : Baseline::Reference? = nil, byte_delta : Int32 = 0,
+                  slack : {Int64, Int32, Int32} = {0_i64, 0, 0}) : Decision
     reflected = Hash(String, String).new
     # Skip reflection detection on an echo endpoint (reflects ANY input): there every
     # candidate would "reflect", so it carries no discovery signal — only noise.
@@ -601,12 +602,24 @@ module Gori::Miner
       kind = if m.status != expected && !m.status.try { |s| report.statuses.includes?(s) }
                DiffKind::Status
              else
-               strongest(m, anchor_for(ref, report), bands_for(reference, report),
+               bands = bands_for(reference, report)
+               strongest(m, anchor_for(ref, report),
+                 {bands[0] + slack[0], bands[1] + slack[1], bands[2] + slack[2]},
                  reference.try(&.echo), byte_delta)
              end
       kind = DiffKind::Headers if kind.none? && headers_moved?(report, probe, location)
     end
     Decision.new(reflected, kind)
+  end
+
+  # How far `probe` sits from what `decide` measures it against, as {length, words, lines}.
+  # What a control that moved by itself teaches the run about the page's jitter
+  # (`Engine#metric_signal`).
+  def self.deviation(report : Baseline::Report, probe : Probe,
+                     reference : Baseline::Reference?) : {Int64, Int32, Int32}
+    anchor = anchor_for(reference.try(&.probe.metrics), report)
+    m = probe.metrics
+    {(m.length - anchor[0]).abs, (m.words - anchor[1]).abs, (m.lines - anchor[2]).abs}
   end
 
   def self.headers_moved?(report : Baseline::Report, probe : Probe, location : Location) : Bool

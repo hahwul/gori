@@ -798,8 +798,8 @@ module Gori::Miner
         end
         answered += 1
         probe = Fingerprint.probe(raw)
-        decision = Miner.decide(r, probe, [{name, c}], location, ref,
-          byte_delta([{name, c}], ref, location))
+        # Judged as a bucket is: a metric difference has to survive its control here too.
+        decision = judge(raw, [{name, c}], location, ref)
         if round_hit?(decision, evidence, name)
           hits += 1
           # The isolated round is the better measurement of WHAT this parameter does: the
@@ -832,9 +832,10 @@ module Gori::Miner
     private def judge(raw : Repeater::Result, pairs : Array({String, String}),
                       location : Location, ref : Baseline::Reference?) : Decision
       probe = Fingerprint.probe(raw)
-      decision = Miner.decide(report, probe, pairs, location, ref, byte_delta(pairs, ref, location))
-      return decision unless decision.kind.headers?
-      case verdict = header_signal(location, probe)
+      decision = redecide(probe, pairs, location, ref)
+      return decision if decision.kind.none? || decision.kind.status?
+      verdict = decision.kind.headers? ? header_signal(location, probe) : metric_signal(probe, pairs, location, ref)
+      case verdict
       in true  then decision
       in false then Decision.new(decision.reflected, DiffKind::None)
       in String
@@ -842,6 +843,41 @@ module Gori::Miner
         # clean. A reflection needs no control and is kept.
         Decision.new(decision.reflected, DiffKind::None, verdict)
       end
+    end
+
+    private def redecide(probe : Probe, pairs : Array({String, String}),
+                         location : Location, ref : Baseline::Reference?) : Decision
+      Miner.decide(report, probe, pairs, location, ref, byte_delta(pairs, ref, location), @jitter)
+    end
+
+    # Extra room on the {length, words, lines} bands, learned from controls that moved by
+    # themselves. Run-wide: it is the page's own jitter, whatever was injected where.
+    @jitter : {Int64, Int32, Int32} = {0_i64, 0, 0}
+
+    # Is `probe`'s length/words/lines difference the candidate's doing? The bands come from a
+    # handful of calibration samples, and on a page whose size wanders (an ad slot, a rotating
+    # block) four samples routinely land close together: the band is then far too tight, every
+    # bucket bisects and names confirm. Measured on a body that varies by up to 300 bytes: 5-7%
+    # of runs reported dozens of parameters that do not exist. One bogus-name control settles
+    # it: a control that leaves the band too is the page moving, the bands grow to hold it, and
+    # the probe is judged again. The control's error when there was none to ask.
+    private def metric_signal(probe : Probe, pairs : Array({String, String}),
+                              location : Location, ref : Baseline::Reference?) : Bool | String
+      return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
+      bogus = Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN).zip(Canary.fresh_batch(1))
+      bytes, spans = Inject.apply_with_spans(@base, location, pad_pairs(bogus, ref))
+      raw = send_with_retries(bytes, spans)
+      if err = raw.error
+        return err
+      end
+      control = Fingerprint.probe(raw)
+      kind = redecide(control, bogus, location, ref).kind
+      return "the control answered HTTP #{control.metrics.status}" if kind.status?
+      unless kind.none? || kind.headers?
+        moved = Miner.deviation(report, control, ref)
+        @jitter = { {@jitter[0], moved[0]}.max, {@jitter[1], moved[1]}.max, {@jitter[2], moved[2]}.max }
+      end
+      redecide(probe, pairs, location, ref).kind.in?(DiffKind::Length, DiffKind::Words, DiffKind::Lines)
     end
 
     # Is `probe`'s header-only difference the candidate's doing? It was judged against header
