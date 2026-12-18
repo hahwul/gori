@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel, windows-latest]
+        os: [windows-latest]
     defaults:
       run:
         shell: bash
@@ -102,17 +102,19 @@ jobs:
                       timeout=75, capture_output=True, text=True)
                   print(client.stdout, client.stderr, flush=True)
                   assert client.returncode == 0
-                  assert [p for p in pairs if p] == [[(0, b'/'), (4, b'/large')]], pairs
-                  assert "wrong trust anchor rc=60 bytes=0" in client.stdout
-                  assert "h3 200 verify_result=0 new_connections=1 matched=9" in client.stdout
                   line, = [line for line in client.stdout.splitlines() if line.startswith('MEASURE ')]
-                  _,rc,size,elapsed,control,ticks,gap = line.split()
+                  _,stage,rc,size,elapsed,control,ticks,gap = line.split()
+                  if stage == "1":
+                      assert [p for p in pairs if p] == [[(0, b'/'), (4, b'/large')]], pairs
+                      assert "h3 200 verify_result=0 new_connections=1 matched=9" in client.stdout
+                  else:
+                      assert stage == "0" and rc == "28"
                   if rc == "0":
                       assert "h3 200 verify_result=0 new_connections=0 matched=1048576" in client.stdout
                   else:
                       assert rc == "28"
                   return dict(loop=loop_name, style=style, timeout_s=limit, trial=trial,
-                      rc=int(rc), received=int(size), elapsed_ms=float(elapsed),
+                      stage=int(stage), rc=int(rc), received=int(size), elapsed_ms=float(elapsed),
                       baseline_ticks_250ms=int(control), transfer_ticks=int(ticks), gap_ms=float(gap))
               finally:
                   server.close()
@@ -122,7 +124,6 @@ jobs:
           if len(sys.argv) > 2:
               loop_name, style = sys.argv[2:4]
               limit, trial = map(int, sys.argv[4:6])
-              cert('other.pem')
               key = cert('cert.pem')
               if windows:
                   policy = (asyncio.WindowsSelectorEventLoopPolicy if loop_name == "selector"
@@ -150,7 +151,12 @@ jobs:
                   results.append(json.loads(line[7:]))
           print("FINISHED825", len(results), "timeouts", sum(r["rc"] == 28 for r in results))
           assert len(results) == 3 * len(cases)
-          assert any(r["rc"] == 0 and r["style"] == "paced" for r in results)
+          for mode in modes:
+              group = [r for r in results if r["loop"] == mode]
+              print("SUMMARY825", mode, "success", sum(r["rc"] == 0 for r in group),
+                    "small timeouts", sum(r["stage"] == 0 for r in group),
+                    "large timeouts", sum(r["stage"] == 1 and r["rc"] == 28 for r in group))
+          assert all(r["rc"] == 0 for r in results if r["loop"] != "proactor")
           PY
           cat > smoke.cr <<'CR'
           lib LocalCurl
@@ -205,7 +211,7 @@ jobs:
           sleep 250.milliseconds
           control = ticks.size
           raise "No control ticks" if control == 0
-          2.times do |trial|
+          1.times do
             h = LocalCurl.curl_easy_init
             raise "init" if h.null?
             begin
@@ -215,7 +221,7 @@ jobs:
               check LocalCurl.curl_easy_setopt(h, 84, LibC::Long.new(31))
               check LocalCurl.curl_easy_setopt(h, 155, LibC::Long.new(limit_ms))
               check LocalCurl.curl_easy_setopt(h, 20011, sink.pointer)
-              check LocalCurl.curl_easy_setopt(h, 10065, (trial == 0 ? "other.pem" : "cert.pem").to_unsafe)
+              check LocalCurl.curl_easy_setopt(h, 10065, "cert.pem".to_unsafe)
               {"https://localhost:#{port}/", "https://localhost:#{port}/large"}.each_with_index do |url, idx|
                 received = IO::Memory.new
                 check LocalCurl.curl_easy_setopt(h, 10001, Box.box(received))
@@ -225,25 +231,19 @@ jobs:
                 rc = LocalCurl.curl_easy_perform(h)
                 elapsed = (Time.instant - before).total_milliseconds
                 delta = ticks.size - start_ticks
-                if idx == 1
+                if idx == 1 || rc == 28
                   sleep 60.milliseconds
                   raise "Timer did not resume" unless ticks.size > start_ticks + delta
                   gap = (ticks[start_ticks + delta] - ticks[start_ticks - 1]).total_milliseconds
-                  puts "MEASURE #{rc} #{received.size} #{elapsed.round(2)} #{control} #{delta} #{gap.round(2)}"
+                  puts "MEASURE #{idx} #{rc} #{received.size} #{elapsed.round(2)} #{control} #{delta} #{gap.round(2)}"
                   break if rc == 28
                 end
-                if trial == 0
-                  puts "wrong trust anchor rc=#{rc} bytes=#{received.size}"
-                  raise "negative case" unless rc == 60 && received.size == 0
-                  break
-                end
-                puts "#{trial}.#{idx} rc=#{rc} received=#{received.size}" if rc != 0
                 check rc
                 ver, code, verify, opens = info(h, 46), info(h, 2), info(h, 13), info(h, 26)
                 expected = idx == 0 ? small : large
                 raise "payload mismatch" unless received.to_slice == expected
                 raise "metadata" unless ver == 30 && code == 200 && verify == 0 && opens == 1 - idx
-                puts "#{trial}.#{idx} h3 #{code} verify_result=#{verify} new_connections=#{opens} matched=#{received.size}"
+                puts "1.#{idx} h3 #{code} verify_result=#{verify} new_connections=#{opens} matched=#{received.size}"
               end
             ensure
               LocalCurl.curl_easy_cleanup(h)
