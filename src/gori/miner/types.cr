@@ -51,6 +51,8 @@ module Gori
       # The request gets NO answer while the name is in it (a timeout, a dropped connection)
       # and an answer as soon as it is not — see `Engine#isolate_error`.
       Error
+      # The response gains or loses a HEADER (by name) while its status and body stay put.
+      ResponseHeaders
 
       def label : String
         to_s.underscore

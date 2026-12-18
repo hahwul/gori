@@ -661,3 +661,24 @@ describe "Gori::Miner.decide on an unstable status" do
     Gori::Miner.decide(report, probe.call(500), [{"a", "gq00000000"}], loc).kind.status?.should be_true
   end
 end
+
+describe "Gori::Miner.decide on response headers" do
+  loc = Gori::Miner::Location::Query
+  report = Gori::Miner::Baseline::Report.new(200, 8_i64, 3, 2, 21_i64, 3, 1, true,
+    Hash(Gori::Miner::Location, Bool).new, Hash(Gori::Miner::Location, Bool).new, nil,
+    header_always: Set{"content-length"}, header_seen: Set{"content-length", "set-cookie"})
+  probe = ->(names : Set(String)) {
+    Gori::Miner::Probe.new(Gori::Fuzz::Metrics.new(200, 21_i64, 3, 1, 0_i64), Set(String).new, names)
+  }
+  kind = ->(names : Set(String)) { Gori::Miner.decide(report, probe.call(names), [{"a", "gq00000000"}], loc).kind }
+
+  it "reads a header calibration never saw, or a missing constant one, as a signal" do
+    kind.call(Set{"content-length", "x-debug"}).headers?.should be_true
+    kind.call(Set{"set-cookie"}).headers?.should be_true
+  end
+
+  it "does not read a header that comes and goes in calibration as one" do
+    kind.call(Set{"content-length"}).none?.should be_true
+    kind.call(Set{"content-length", "set-cookie"}).none?.should be_true
+  end
+end

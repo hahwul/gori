@@ -698,11 +698,12 @@ module Gori::Miner
 
     private def evidence_of(kind : DiffKind) : Evidence
       case kind
-      in DiffKind::Status then Evidence::Status
-      in DiffKind::Length then Evidence::Length
-      in DiffKind::Words  then Evidence::Words
-      in DiffKind::Lines  then Evidence::Lines
-      in DiffKind::None   then Evidence::Length
+      in DiffKind::Status  then Evidence::Status
+      in DiffKind::Length  then Evidence::Length
+      in DiffKind::Words   then Evidence::Words
+      in DiffKind::Lines   then Evidence::Lines
+      in DiffKind::Headers then Evidence::ResponseHeaders
+      in DiffKind::None    then Evidence::Length
       end
     end
 

@@ -13,6 +13,8 @@ module Gori::Miner
     Length
     Words
     Lines
+    # A response header appeared or went missing; status and body are within their bands.
+    Headers
   end
 
   # The result of comparing one response to the calibrated baseline.
@@ -142,7 +144,14 @@ module Gori::Miner
       # status by itself, so a probe answering with any of them is not a Status signal: on a
       # page alternating 200/503 every other bucket bisected, and 13 of 434 names came back as
       # tentative Status findings with nothing hidden.
-      statuses : Array(Int32) = [] of Int32 do
+      statuses : Array(Int32) = [] of Int32,
+      # The header names EVERY calibration response carried, and the ones ANY of them did
+      # (stability rounds and each location's accepted control). A probe that adds a name
+      # outside `header_seen` or drops one of `header_always` moved its headers — the only
+      # trace of a parameter that sets a cookie or a debug header and changes nothing else.
+      # Both empty for a report built by hand: the check is then off.
+      header_always : Set(String) = Set(String).new,
+      header_seen : Set(String) = Set(String).new do
       def reachable? : Bool
         reachable
       end
@@ -254,9 +263,13 @@ module Gori::Miner
         settled[j] = settle(locations[j], wide[j], controls[j], base, length_tol, words_tol, lines_tol)
       end
 
+      header_sets = probes.map(&.headers)
       refused = [] of Location
       locations.each_with_index do |loc, j|
         outcome = settled[j] || Settled.new(wide[j], controls[j], nil, false)
+        if (control = outcome.probe) && !outcome.refused
+          header_sets << control.headers
+        end
         width[loc] = outcome.width
         if reference = outcome.reference
           refs[loc] = reference
@@ -271,7 +284,8 @@ module Gori::Miner
         base.metrics.length, base.metrics.words, base.metrics.lines,
         stable, reflection_only, reflects_all,
         baseline_warning(stable, statuses, reflects_all, reflection_only, refused),
-        reachable: true, refs: refs, width: width, note: note, statuses: statuses)
+        reachable: true, refs: refs, width: width, note: note, statuses: statuses,
+        header_always: header_sets.reduce { |a, b| a & b }, header_seen: header_sets.reduce { |a, b| a | b })
     end
 
     # Settle one location: find a width the target accepts, then decide whether the page's
@@ -560,8 +574,15 @@ module Gori::Miner
                strongest(m, anchor_for(ref, report), bands_for(reference, report),
                  reference.try(&.echo), byte_delta)
              end
+      kind = DiffKind::Headers if kind.none? && headers_moved?(report, probe)
     end
     Decision.new(reflected, kind)
+  end
+
+  private def self.headers_moved?(report : Baseline::Report, probe : Probe) : Bool
+    return false if report.header_seen.empty? || probe.headers.empty?
+    probe.headers.any? { |n| !report.header_seen.includes?(n) } ||
+      report.header_always.any? { |n| !probe.headers.includes?(n) }
   end
 
   # The {length, words, lines} a probe is measured FROM: the location's control when there is
