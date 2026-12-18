@@ -44,6 +44,11 @@ describe "Jwt.attacks" do
     Gori::Jwt.attacks(token).find!(&.verified).token.should eq(token)
   end
 
+  it "spells the empty secret as a shell argument in the found-secret note" do
+    token = Gori::Jwt.encode("{}", %({"sub":"1"}), "HS256", "")
+    Gori::Jwt.attacks(token).find!(&.verified).note.should contain("--secret ''")
+  end
+
   describe "algorithm confusion" do
     it "never keys the HMAC with a private key's text" do
       rs = Gori::Jwt.encode("{}", %({"sub":"a"}), "RS256", JoseKeys::RSA)

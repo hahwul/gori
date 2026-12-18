@@ -142,7 +142,7 @@ module Gori
         note = if found
                  "SECRET FOUND — this token's own signature verifies with #{named}; " \
                  "forge any claims by re-signing with it (the JWT tab's ENCODE lens, `jwt_encode` " \
-                 "`secret`, or `gori run jwt --encode --secret #{shown}`)"
+                 "`secret`, or `gori run jwt --encode --secret #{secret.empty? ? "''" : secret}`)"
                else
                  "verifies if the server's HMAC key is #{named}"
                end
