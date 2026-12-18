@@ -379,7 +379,7 @@ module Gori
         # Name the CAP only when there is one: the same shortfall with no --max-requests set
         # means the run ended some other way (a dead target), and pointing at a flag the
         # operator never passed would send them after the wrong thing.
-        why = config.max_requests ? "budget exhausted — raise or drop --max-requests" : "incomplete"
+        why = config.max_requests && engine.budget_exhausted? ? "budget exhausted — raise or drop --max-requests" : "incomplete"
         STDERR.puts "#{why} · #{left} of #{p.names_total} names never tested"
       end
 

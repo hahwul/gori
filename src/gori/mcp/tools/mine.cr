@@ -143,7 +143,7 @@ module Gori
             j.field "baseline_note", Serialize.text(mjob.baseline_note)
             j.field "results_truncated", mjob.truncated?
             j.field "job_complete", mjob.status != :running
-            j.field "incomplete_reason", incomplete_reason(mjob.status)
+            j.field "incomplete_reason", mine_incomplete_reason(mjob)
             emit_nothing_found_note(j, mjob)
             j.field "error", mjob.error_msg
             emit_mine_skipped(j, mjob)
@@ -200,11 +200,17 @@ module Gori
             j.field "job_complete", mjob.status != :running
             j.field "page_complete", pg.offset + page.size >= mjob.results.size
             emit_more(j, pg.offset + page.size < mjob.results.size, pg.offset + page.size, live: mjob.status == :running)
-            j.field "incomplete_reason", incomplete_reason(mjob.status)
+            j.field "incomplete_reason", mine_incomplete_reason(mjob)
             emit_nothing_found_note(j, mjob)
             j.field "results_truncated", mjob.truncated?
           end
         end)
+      end
+
+      # A run that ended `done` with names whose probes failed is not a clean done either: the
+      # shared reasons cover the budget and a stop, this adds the one only a mine has.
+      private def mine_incomplete_reason(mjob : MineJob) : String?
+        incomplete_reason(mjob.status) || (mjob.names_untested > 0 ? "probes_failed" : nil)
       end
 
       # `note` only on a run that finished every name, got answers, and found nothing — the one

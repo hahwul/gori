@@ -11,7 +11,7 @@ private class NoAnswerBackend < F::Backend
 
   def initialize(@origin : F::Origin, @fatal : Array(String) = [] of String,
                  @dead_after : Int32 = Int32::MAX, @once_at : Int32 = 0,
-                 @every_other_after : Int32 = Int32::MAX)
+                 @every_other_after : Int32 = Int32::MAX, @max_params : Int32 = Int32::MAX)
   end
 
   def send(bytes : Bytes) : Gori::Repeater::Result
@@ -19,7 +19,7 @@ private class NoAnswerBackend < F::Backend
     raise "runaway: #{@sent} sends" if @sent > 500 # a loop fails the spec instead of hanging it
     Fiber.yield                                    # as a real send does, so two workers' failures overlap
     line = String.new(bytes).lines.first? || ""
-    if @sent == @once_at || @sent > @dead_after || (@sent > @every_other_after && @sent.even?) || @fatal.any? { |n| line.includes?("#{n}=") }
+    if line.count('=') - 1 > @max_params || @sent == @once_at || @sent > @dead_after || (@sent > @every_other_after && @sent.even?) || @fatal.any? { |n| line.includes?("#{n}=") }
       return Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "response head read timed out")
     end
     body = "BASELINE BODY CONTENT"
@@ -138,5 +138,26 @@ describe "Gori::Miner::Engine: a bucket whose probe gets no answer" do
     end
     backend.sent.should eq(3 + 1 + 1 + 1) # calibration, the probe, its repeat, the requeued probe
     done.not_nil!.names_untested.should eq(40)
+  end
+
+  # The target drops any request with more than two injected parameters. A bogus-name control
+  # is answered, so it never looks dead — and every bucket used to walk its whole failure
+  # tree. Three isolations in a row that name nothing end it for the run.
+  it "stops isolating after isolations that name nothing" do
+    backend = NoAnswerBackend.new(origin, max_params: 2)
+    c = M::Config.new
+    c.concurrency = 1
+    c.stability_rounds = 2
+    c.retries = 0
+    c.bucket_size[M::Location::Query] = 16
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    done = nil.as(M::Progress?)
+    M::Engine.new(base, http2: false, names: (1..160).map { |i| "p#{i}" }, backend: backend, config: c).run do |ev|
+      done = ev.progress if ev.is_a?(M::DoneEvent)
+    end
+    # Ten buckets. Without the limit each one is isolated in full (over 300 sends in all).
+    backend.sent.should be < 150
+    done.not_nil!.names_done.should eq(160)
+    done.not_nil!.names_untested.should be > 0
   end
 end

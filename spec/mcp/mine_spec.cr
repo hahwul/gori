@@ -104,6 +104,7 @@ describe "MCP mine_status" do
       st["status"].as_s.should eq("done")
       st["found"].as_i.should eq(0)
       st["names_untested"].as_i.should be > 0
+      st["incomplete_reason"].as_s.should eq("probes_failed")
       st["note"]?.should be_nil
     end
   end

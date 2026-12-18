@@ -125,6 +125,13 @@ module Gori::Miner
       @backend.blocked
     end
 
+    # Did the run end on its request budget (`max_requests`, or the project's)? What a surface
+    # asks before it says "budget exhausted": names left untested with a cap SET is not that —
+    # an unreachable baseline leaves every name untested with the cap barely touched.
+    def budget_exhausted? : Bool
+      @backend.cap_reached?
+    end
+
     # Mining sends that came back WITHOUT an error. `Progress#sent` counts attempts (and
     # includes Baseline's probes, whose failures never reach `@errors`), so `errors >= sent`
     # is not the same question as "did anything get through". Zero here with `first_error`
@@ -482,7 +489,9 @@ module Gori::Miner
         elsif (again = second_failure(task)).nil?
           answered << task.copy_with(requeued: true) # a blip: judged as an ordinary bucket
         elsif network_failure?(again)
+          found = @found
           isolate_names(task.location, task.names, err, answered)
+          note_isolation(found)
         else
           lost(task.names.size, again) unless uncounted?(again)
         end
@@ -491,6 +500,20 @@ module Gori::Miner
     end
 
     @isolation = Mutex.new
+
+    # Isolations in a row that named nothing before the run stops trying.
+    ISOLATION_MISSES = 3
+    @isolation_misses = 0
+
+    # An isolation is worth its requests when it ends on a name. A target that fails EVERY wide
+    # request (a WAF dropping anything over N parameters) answers the control, so it never
+    # looks dead — and each bucket then walked its whole failure tree, about 175 requests where
+    # the bucket used to cost 2. After `ISOLATION_MISSES` isolations in a row that found
+    # nothing, the rest of the run writes a failed bucket off as untested again.
+    private def note_isolation(found_before : Int32) : Nil
+      @isolation_misses = @found > found_before ? 0 : @isolation_misses + 1
+      @isolation_off = true if @isolation_misses >= ISOLATION_MISSES
+    end
 
     # One level of the search over `names`, all of which failed together. False once the
     # isolation has to end: a stop, the cap, a refusal, or a target that no longer answers.
@@ -827,25 +850,35 @@ module Gori::Miner
       # Two controls, not one: a header on every other response is in the probe and absent
       # from the control sent right after it, and only the next one shows it. The second is
       # sent only while the first left the signal standing.
+      churned = 0
       2.times do
+        known = report.header_seen.try(&.size) || 0
         if err = learn_from_control(location)
           return err
         end
         return false unless Miner.headers_moved?(report, probe, location)
+        churned += 1 if (report.header_seen.try(&.size) || 0) > known
       end
-      true
+      # Both controls brought header names nobody had seen and the probe STILL differs: this
+      # origin mints header names per response, so a name-set difference means nothing here.
+      return true unless churned == 2
+      report.header_muted << location
+      false
     end
 
     # Send one bogus-name control and widen the header sets by what moved in it. The error
     # when there was no control to learn from.
     private def learn_from_control(location : Location) : String?
       return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
-      raw = probe_names(location, Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN))
+      bogus = Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN)
+      raw = probe_names(location, bogus)
       if err = raw.error
         return err
       end
       r = report
       answer = Fingerprint.probe(raw)
+      # The control's own made-up name came back as a header NAME: every candidate would too.
+      r.header_muted << location if answer.headers.includes?(bogus[0].downcase)
       # An error page is no control: learning from one would strike the baseline's constant
       # headers from `header_always` for the rest of the run.
       status = answer.metrics.status

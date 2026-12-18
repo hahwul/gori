@@ -310,6 +310,9 @@ module Gori::Tui
     def budget_exhausted? : Bool
       return false if @running || @stopped
       return false unless @config.max_requests
+      # Asked of the engine when there is one: names left over with a cap SET is not a spent
+      # budget (an unreachable baseline leaves them all).
+      return false if @engine.try(&.budget_exhausted?) == false
       @progress.names_total > 0 && @progress.names_done < @progress.names_total
     end
 

@@ -161,7 +161,12 @@ module Gori::Miner
       # the same header appearing because of a query parameter.
       header_always : Set(String) = Set(String).new,
       header_seen : Set(String)? = nil,
-      header_controls : Hash(Location, Set(String)) = Hash(Location, Set(String)).new do
+      header_controls : Hash(Location, Set(String)) = Hash(Location, Set(String)).new,
+      # Locations where header NAMES are not a usable signal: the endpoint turns parameter
+      # names into response header names (an httpbin `/response-headers`), or mints a new
+      # header name on every response. There every candidate "adds a header", and each one
+      # confirmed. Filled at calibration and widened by the engine when it sees the same.
+      header_muted : Set(Location) = Set(Location).new do
       def reachable? : Bool
         reachable
       end
@@ -188,11 +193,14 @@ module Gori::Miner
     # Locations whose control VALUES came back in the response — an echo API, where reflection
     # carries no discovery signal. Written by `control` at whatever width it ran at.
     @echoed : Hash(Location, Bool)
+    # Locations whose control NAMES came back as response header names — see `Report#header_muted`.
+    @header_muted : Set(Location)
 
     def initialize(@backend : Fuzz::Backend, @base : Bytes, @config : Config,
                    @stopped : Proc(Bool) = -> { false },
                    @pace : Proc(Bool) = -> { true })
       @echoed = Hash(Location, Bool).new
+      @header_muted = Set(Location).new
     end
 
     # `widths` is the bucket width the run wants to use at each location — the width this
@@ -299,7 +307,7 @@ module Gori::Miner
         # `dup`: with one sample `reduce` hands back that probe's own Set, and the engine widens
         # these in place (`Engine#headers_drifted?`).
         header_always: header_sets.reduce { |a, b| a & b }.dup, header_seen: header_sets.reduce { |a, b| a | b }.dup,
-        header_controls: header_controls)
+        header_controls: header_controls, header_muted: @header_muted)
     end
 
     # Settle one location: find a width the target accepts, then decide whether the page's
@@ -409,6 +417,7 @@ module Gori::Miner
       # control lands (rather than re-deriving it from one of them) keeps the answer with the
       # bucket whose values it is actually about.
       @echoed[loc] = true if bogus.any? { |(_, value)| probe.reflects?(value) }
+      @header_muted << loc if bogus.any? { |(name, _)| probe.headers.includes?(name.downcase) }
       probe
     end
 
@@ -595,6 +604,7 @@ module Gori::Miner
 
   def self.headers_moved?(report : Baseline::Report, probe : Probe, location : Location) : Bool
     return false unless seen = report.header_seen
+    return false if report.header_muted.includes?(location)
     control = report.header_controls[location]?
     # New: in neither the baseline's responses nor this location's control. Missing: constant
     # in the baseline, kept by this location's control, gone from the probe.

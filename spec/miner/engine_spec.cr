@@ -695,6 +695,25 @@ describe Gori::Miner::Engine do
     findings.should be_empty
   end
 
+  it "says the budget ended the run only when it did" do
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    c = cfg
+    c.max_requests = 100_i64
+    # Every send refused: the baseline is unreachable, every name is untested — and the cap,
+    # though set, was not what ended it.
+    dead = M::Engine.new(base, http2: false, names: ["a", "b"],
+      backend: BlockedBackend.new(F::Origin.new("http", "h", 80), "connection refused"), config: c)
+    dead.run { }
+    dead.budget_exhausted?.should be_false
+
+    c2 = cfg
+    c2.max_requests = 2_i64
+    capped = M::Engine.new(base, http2: false, names: ["a", "b"],
+      backend: HiddenParamBackend.new(F::Origin.new("http", "h", 80)), config: c2)
+    capped.run { }
+    capped.budget_exhausted?.should be_true
+  end
+
   it "does not count a bucket the cap refused as tested" do
     # The refusal reaches a bucket only when the cap is spent between its dispatch and its send,
     # which is a race; this backend hands back the cap's own refusal instead, after the
