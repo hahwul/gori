@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Param Miner: a rate-limited answer (429, or 503 with `Retry-After`) is waited out and re-sent instead of being reported as a parameter
+
 ## v0.11.1
 
 - Probe adds checks for default signing secrets, unsigned ViewState, exposed source maps, GraphQL batching, Next.js middleware bypass, Java deserialization and injection (#2214)

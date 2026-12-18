@@ -3,6 +3,7 @@ require "./types"
 require "./inject"
 require "./fingerprint"
 require "./baseline"
+require "./limit_backend"
 require "../fuzz/engine"
 require "../fuzz/matcher"
 require "../request_macro/lane"
@@ -141,7 +142,9 @@ module Gori::Miner
                    @request_macro : Gori::RequestMacro::Lane? = nil)
       # Wrap the backend so max_requests is enforced at every real send (baseline,
       # bucket, and confirm), not just as a racy pre-dispatch check.
-      @backend = Fuzz::CappedBackend.new(backend, @config.max_requests)
+      # …and inside the cap, a rate-limited answer becomes a retried error (`LimitBackend`).
+      limiter = LimitBackend.new(backend, @config)
+      @backend = Fuzz::CappedBackend.new(limiter, @config.max_requests)
       @concurrency = @config.concurrency.clamp(1, MAX_CONCURRENCY)
       @events = Channel(Event).new(256)
       @report = nil
@@ -161,6 +164,7 @@ module Gori::Miner
       # The macro's steps are this run's traffic: charged to its budget (the same
       # `CappedBackend` every probe goes through), held to its rate, and stopped with it.
       @request_macro.try(&.attach(@backend, -> { pace(pace_interval) }, -> { @stopped }))
+      limiter.stopped = -> { @stopped }
     end
 
     # The worker count the engine actually runs at, after the deepest-point clamp — what a
@@ -871,10 +875,11 @@ module Gori::Miner
       true
     end
 
-    # The run's stop ended a wait — at the macro gate, or for the project budget — before the
-    # probe left gori.
+    # The run's stop ended a wait — at the macro gate, for the project budget, or for a rate
+    # limit's back-off — before the probe left gori.
     private def stopped_unsent?(err : String?) : Bool
-      Gori::RequestMacro.stopped_unsent?(err) || err == Gori::Outbound::BUDGET_STOPPED_ERROR
+      Gori::RequestMacro.stopped_unsent?(err) || err == Gori::Outbound::BUDGET_STOPPED_ERROR ||
+        err == LimitBackend::STOPPED_ERROR
     end
 
     # Not a network failure: the cap refused it, or a stop ended its wait before it was sent.
