@@ -137,7 +137,12 @@ module Gori::Miner
       # A location mined against a same-width control is a healthy mine — the surfaces render
       # `warning` with a ⚠ and the word "tentative", and saying that about a page whose only
       # sin is a "3 filters applied" counter would be false.
-      note : String? = nil do
+      note : String? = nil,
+      # Every status the stability rounds returned. More than one means the endpoint changes
+      # status by itself, so a probe answering with any of them is not a Status signal: on a
+      # page alternating 200/503 every other bucket bisected, and 13 of 434 names came back as
+      # tentative Status findings with nothing hidden.
+      statuses : Array(Int32) = [] of Int32 do
       def reachable? : Bool
         reachable
       end
@@ -266,7 +271,7 @@ module Gori::Miner
         base.metrics.length, base.metrics.words, base.metrics.lines,
         stable, reflection_only, reflects_all,
         baseline_warning(stable, statuses, reflects_all, reflection_only, refused),
-        reachable: true, refs: refs, width: width, note: note)
+        reachable: true, refs: refs, width: width, note: note, statuses: statuses)
     end
 
     # Settle one location: find a width the target accepts, then decide whether the page's
@@ -548,7 +553,8 @@ module Gori::Miner
     unless report.reflection_only[location]?
       m = probe.metrics
       ref = reference.try(&.probe.metrics)
-      kind = if m.status != (ref ? ref.status : report.status)
+      expected = ref ? ref.status : report.status
+      kind = if m.status != expected && !m.status.try { |s| report.statuses.includes?(s) }
                DiffKind::Status
              else
                strongest(m, anchor_for(ref, report), bands_for(reference, report),

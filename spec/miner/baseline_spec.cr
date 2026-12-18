@@ -645,3 +645,19 @@ describe "Gori::Miner::Canary.bogus_batch" do
     M::Canary.bogus_batch(-1, 8).should be_empty
   end
 end
+
+describe "Gori::Miner.decide on an unstable status" do
+  # The endpoint alternates 200/503 by itself. Either status is the baseline's own, so a probe
+  # answering 503 is not a Status signal — and a status calibration never saw still is.
+  it "does not read a status the baseline itself returned as a signal" do
+    report = Gori::Miner::Baseline::Report.new(200, 8_i64, 3, 2, 21_i64, 3, 1, false,
+      Hash(Gori::Miner::Location, Bool).new, Hash(Gori::Miner::Location, Bool).new, nil,
+      statuses: [200, 503])
+    probe = ->(code : Int32) {
+      Gori::Miner::Probe.new(Gori::Fuzz::Metrics.new(code, 21_i64, 3, 1, 0_i64), Set(String).new)
+    }
+    loc = Gori::Miner::Location::Query
+    Gori::Miner.decide(report, probe.call(503), [{"a", "gq00000000"}], loc).kind.none?.should be_true
+    Gori::Miner.decide(report, probe.call(500), [{"a", "gq00000000"}], loc).kind.status?.should be_true
+  end
+end
