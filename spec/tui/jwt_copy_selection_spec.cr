@@ -187,3 +187,16 @@ describe "Gori::Tui::JwtController · a token pasted with its header" do
     end
   end
 end
+
+describe "Gori::Tui::JwtController#load_decoded" do
+  it "says so when adopting the token's alg drops the typed secret" do
+    with_jwt_copy_controller do |ctl|
+      ctl.session_from_text("eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhIn0.sig")
+      s = ctl.@sessions[ctl.@idx]
+      s.secret = "mysecret"
+      ctl.load_decoded
+      s.secret.should eq("")
+      ctl.@host.as(FakeHost).statuses.last.should contain("key cleared")
+    end
+  end
+end

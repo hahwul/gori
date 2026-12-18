@@ -81,7 +81,7 @@ module Gori::Tui
     # The chip label's fallback: the token's alg (or "empty").
     private def session_summary(s : JwtSession) : String
       return "empty" if s.input.text.strip.empty?
-      (a = Jwt.token_alg(s.input.text)) ? "jwt #{a}" : "jwt"
+      (a = Jwt.token_alg(Jwt.locate(s.input.text))) ? "jwt #{a}" : "jwt"
     end
 
     private def duplicate_at(idx : Int32) : Nil
@@ -360,13 +360,14 @@ module Gori::Tui
       # Adopting the token's alg can cross the same boundary `cycle_alg` guards — and here the
       # operator did not even press a key for it, so a carried-over key would be reinterpreted
       # by a token they merely loaded.
+      @alg_cleared_key = false
       if (a = Jwt.token_alg(token)) && Jwt::ALGS.includes?(a)
         set_alg(s, a)
       end
       s.mode = :encode
       s.pane = :header
       recompute_output(s)
-      @host.status("loaded decoded claims into the editor")
+      @host.status("loaded decoded claims into the editor#{@alg_cleared_key ? " · key cleared" : ""}")
     end
 
     # Clearing drops the token, both ENCODE editors and the SECRET, and `TextArea#set_text`
