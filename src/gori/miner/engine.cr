@@ -682,7 +682,7 @@ module Gori::Miner
     # that showed signal and was never judged. That last one is NOT tested: counting it done
     # let the run print "nothing found" over the one candidate it had.
     private def settle(name : String, location : Location, evidence : Evidence, canary : String?) : Nil
-      outcome = confirm(name, location, evidence, canary)
+      outcome = evidence.response_headers? ? confirm_headers(name, location) : confirm(name, location, evidence, canary)
       if finding = outcome.finding
         record_finding(finding)
       end
@@ -764,7 +764,7 @@ module Gori::Miner
         probe = Fingerprint.probe(raw)
         decision = Miner.decide(r, probe, [{name, c}], location, ref,
           byte_delta([{name, c}], ref, location))
-        if round_hit?(decision, evidence, name, location, probe)
+        if round_hit?(decision, evidence, name)
           hits += 1
           # The isolated round is the better measurement of WHAT this parameter does: the
           # bucket's kind was decided with up to `bucket_size` other names in the request, and
@@ -817,6 +817,21 @@ module Gori::Miner
     # when it still differs, false when the drift explained it, and the control's error when
     # there was no control to ask — a signal nobody could check is not accepted.
     private def header_signal(location : Location, probe : Probe) : Bool | String
+      # Two controls, not one: a header on every other response is in the probe and absent
+      # from the control sent right after it, and only the next one shows it. The second is
+      # sent only while the first left the signal standing.
+      2.times do
+        if err = learn_from_control(location)
+          return err
+        end
+        return false unless Miner.headers_moved?(report, probe, location)
+      end
+      true
+    end
+
+    # Send one bogus-name control and widen the header sets by what moved in it. The error
+    # when there was no control to learn from.
+    private def learn_from_control(location : Location) : String?
       return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
       raw = probe_names(location, Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN))
       if err = raw.error
@@ -829,7 +844,7 @@ module Gori::Miner
         control.each { |n| seen << n unless own.try(&.includes?(n)) }
       end
       r.header_always.select! { |n| control.includes?(n) || own.try(&.includes?(n)) == false }
-      Miner.headers_moved?(r, probe, location)
+      nil
     end
 
     # 1 when a failed confirm round counts as an error, 0 for a cap refusal or a stop.
@@ -857,11 +872,67 @@ module Gori::Miner
     # four metrics carried it is a label, and `confirm` now relabels it from the isolated
     # round. False positives are still held off by the same two gates as before — the name
     # has to clear the calibrated band on a MAJORITY of rounds.
-    # Did this confirm round reproduce the nomination? A header-only round stands only once a
-    # fresh control agrees — see `header_signal`.
-    private def round_hit?(decision : Decision, evidence : Evidence, name : String,
-                           location : Location, probe : Probe) : Bool
-      return false if decision.kind.headers? && header_signal(location, probe) != true
+    # Fewest rounds a header-only finding has to reproduce in, all of them.
+    HEADER_CONFIRM_ROUNDS = 3
+
+    # Confirm a name nominated ONLY by its response headers. Stricter than `confirm`, because
+    # one sample cannot tell a header the name causes from one the origin attaches now and then
+    # (a cache hit marker, a tracing header on a sampled request): every round has to show the
+    # difference while its own control does not, at least `HEADER_CONFIRM_ROUNDS` times, and
+    # there is no Tentative. Measured against a header on 30% of responses, the majority rule
+    # reported one name per run or so.
+    #
+    # A name that does NOT hold up teaches the run something: the headers it was nominated on
+    # come and go by themselves, so they join `header_seen` and stop nominating buckets.
+    private def confirm_headers(name : String, location : Location) : Confirmation
+      r = report
+      ref = r.reference_for(location)
+      rounds = {@config.effective_confirm_rounds, HEADER_CONFIRM_ROUNDS}.max
+      novel = Set(String).new
+      answered = failed = hits = 0
+      status = nil.as(Int32?)
+      interval = pace_interval
+      rounds.times do |i|
+        # Every other round the control goes FIRST, so a header that simply alternates between
+        # requests cannot line up with the probe each time.
+        break if i.odd? && learn_from_control(location)
+        break unless pace(interval)
+        pair = [{name, Canary.fresh}]
+        bytes, spans = Inject.apply_with_spans(@base, location, pad_pairs(pair, ref))
+        raw = send_with_retries(bytes, spans)
+        if err = raw.error
+          failed += count_confirm_error(err)
+          break
+        end
+        answered += 1
+        probe = Fingerprint.probe(raw)
+        novel.concat(unexplained_headers(probe, location))
+        decision = Miner.decide(r, probe, pair, location, ref, byte_delta(pair, ref, location))
+        break unless decision.kind.headers? && header_signal(location, probe) == true
+        hits += 1
+        status = probe.metrics.status
+      end
+      if hits < rounds
+        r.header_seen.try(&.concat(novel)) if answered > 0
+        return Confirmation.new(nil, answered, failed)
+      end
+      Confirmation.new(Finding.new(name, location, Evidence::ResponseHeaders,
+        confidence_for(true, location), nil, status, 0_i64), answered, failed)
+    end
+
+    # The header names `probe` carries that neither the baseline nor this location's control did.
+    private def unexplained_headers(probe : Probe, location : Location) : Array(String)
+      return [] of String unless seen = report.header_seen
+      own = report.header_controls[location]?
+      probe.headers.reject { |n| seen.includes?(n) || own.try(&.includes?(n)) }
+    end
+
+    # Did this confirm round reproduce the nomination?
+    private def round_hit?(decision : Decision, evidence : Evidence, name : String) : Bool
+      # A round that differs ONLY in its headers is not a hit here: that evidence has a stricter
+      # confirmation of its own (`confirm_headers`), and one such round must not relabel a
+      # name nominated on something else.
+      return false if decision.kind.headers?
       matches_evidence?(decision, evidence, name)
     end
 

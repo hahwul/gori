@@ -10,7 +10,8 @@ private class HeaderBackend < F::Backend
   getter sent : Int32 = 0
 
   def initialize(@origin : F::Origin, @secret : String? = nil, @warn_from : Int32 = Int32::MAX,
-                 @cache_at : Int32 = 0, @fail_at : Int32 = 0, @count_params : Bool = false)
+                 @cache_at : Int32 = 0, @fail_at : Int32 = 0, @count_params : Bool = false,
+                 @alternate_after : Int32 = Int32::MAX)
   end
 
   def send(bytes : Bytes) : Gori::Repeater::Result
@@ -20,6 +21,7 @@ private class HeaderBackend < F::Backend
     extra += "X-Mode: on\r\n" if (s = @secret) && line.includes?("#{s}=")
     extra += "X-Warn: slow down\r\n" if @sent >= @warn_from
     extra += "X-Cache: HIT\r\n" if @sent == @cache_at
+    extra += "X-Cache: HIT\r\n" if @sent > @alternate_after && @sent.even?
     extra += "X-Count: many\r\n" if @count_params && line.count('=') > 1 # any injected parameter
     return Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "connection reset") if @sent == @fail_at
     body = "BASELINE BODY CONTENT"
@@ -95,5 +97,14 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
 
     findings = mine(HeaderBackend.new(origin, "secret", count_params: true), names + ["secret"])
     findings.map(&.name).should eq(["secret"])
+  end
+
+  # After calibration every other response carries `X-Cache`: each probe has it and the control
+  # sent right after does not, which is exactly what a real header-only parameter looks like in
+  # one sample. Nothing is hidden.
+  it "reports nothing for a header that alternates between requests" do
+    backend = HeaderBackend.new(origin, alternate_after: 3)
+    mine(backend, names).should be_empty
+    backend.sent.should be < 60
   end
 end
