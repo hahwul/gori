@@ -607,12 +607,14 @@ module Gori::Miner
       [] of Task
     end
 
-    # Worth isolating: a network failure of a multi-name bucket. Not a refusal no split can
+    # Worth isolating: a network failure of a bucket that has not been through here already. Not a refusal no split can
     # change (the cap, the scope, a hook), not a rate limit, not a stop.
     private def isolable?(err : String, task : Task) : Bool
       # Not a requeued piece: one that fails again after answering is a target failing in a
       # pattern (every other request, say), and isolating it again would never end.
-      return false if @isolation_off || @stopped || task.requeued || task.names.size < 2
+      # A one-name bucket too (the tail of a wordlist, or a location mined one name at a time):
+      # it goes straight to `isolate_one`, which is the only place this evidence is confirmed.
+      return false if @isolation_off || @stopped || task.requeued
       network_failure?(err)
     end
 
@@ -868,7 +870,9 @@ module Gori::Miner
     # Never by what this location's own control always provokes (the per-location scoping).
     private def widen_headers(location : Location, control : Set(String)) : Nil
       r = report
-      own = r.header_controls[location]?
+      # A location whose calibration control failed has no record of what its own control
+      # provokes; the first one that answers is that record, not news for the whole run.
+      own = r.header_controls[location]? || (r.header_controls[location] = control.dup)
       if seen = r.header_seen
         fresh = control.count { |n| !own.try(&.includes?(n)) && seen.add?(n) }
         @header_churn[location] += 1 if fresh > 0

@@ -160,4 +160,12 @@ describe "Gori::Miner::Engine: a bucket whose probe gets no answer" do
     done.not_nil!.names_done.should eq(160)
     done.not_nil!.names_untested.should be > 0
   end
+
+  # A bucket of ONE name (the tail of a wordlist, a location mined one name at a time) that
+  # gets no answer is confirmed like any isolated name, not written off.
+  it "confirms a one-name bucket that makes the request fail" do
+    findings, done = mine(NoAnswerBackend.new(origin, ["boom"]), ["boom"])
+    findings.map { |f| {f.name, f.evidence} }.should eq([{"boom", M::Evidence::Error}])
+    done.names_untested.should eq(0)
+  end
 end
