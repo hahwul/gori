@@ -641,6 +641,18 @@ describe Gori::Miner::Engine do
     paced.max_in_flight.should eq(1)
   end
 
+  it "holds calibration to the run's rate" do
+    # 2 stability rounds + 1 control, each after its own 30 ms slot. They used to leave in one
+    # burst, so `--rate` did not hold for the first requests the target saw.
+    c = cfg
+    c.throttle_ms = 30
+    backend = HiddenParamBackend.new(F::Origin.new("http", "h", 80))
+    started = Time.instant
+    mine(backend, ["alpha"], c)
+    backend.sent.should eq(4) # the wave, then alpha's one bucket
+    (Time.instant - started).should be >= 90.milliseconds
+  end
+
   it "enforces max_requests as a hard cap that counts baseline calibration too" do
     backend = HiddenParamBackend.new(F::Origin.new("http", "h", 80), reflect: ["secret"])
     c = cfg

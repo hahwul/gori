@@ -81,6 +81,9 @@ module Gori::Miner
     # the ceiling or it silently stops short of the floor.
     MIN_CONTROL_WIDTH = 1
 
+    # A stop ended the wait for a rate slot before the probe was sent.
+    STOPPED_ERROR = "stopped before the calibration probe was sent"
+
     # What `settle` learned about one location: the width to mine it at, the control probe it
     # ended on, the reference to diff against (nil = the plain baseline), and whether the
     # location must have its metric findings disabled — either because the target refuses every
@@ -163,7 +166,8 @@ module Gori::Miner
     @echoed : Hash(Location, Bool)
 
     def initialize(@backend : Fuzz::Backend, @base : Bytes, @config : Config,
-                   @stopped : Proc(Bool) = -> { false })
+                   @stopped : Proc(Bool) = -> { false },
+                   @pace : Proc(Bool) = -> { true })
       @echoed = Hash(Location, Bool).new
     end
 
@@ -420,6 +424,9 @@ module Gori::Miner
     private def send_with_retries(bytes : Bytes) : Repeater::Result
       attempts = 0
       loop do
+        # The engine's rate slot, false once a stop ended the wait. Calibration used to skip it:
+        # `--rate 2` opened with its whole wave inside one millisecond.
+        return Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, STOPPED_ERROR) unless @pace.call
         raw = @backend.send(bytes)
         return raw if raw.error.nil?
         return raw if attempts >= @config.retries || Miner.permanent_refusal?(raw.error) || @stopped.call
@@ -436,11 +443,8 @@ module Gori::Miner
     # Call the block for `0...count` through at most `concurrency` fibers, and return only
     # once every call has finished.
     #
-    # SEQUENTIAL when the run is paced (`--rate` / `--throttle`): calibration has never
-    # charged itself against the pacer, which was invisible while it also sent one request at
-    # a time. Firing `stability_rounds` at once would turn "1 request per second, please" into
-    # a burst on the very first thing the target sees from a mine — the opposite of what the
-    # operator asked for, and the calibration is a handful of requests either way.
+    # SEQUENTIAL when the run is paced (`--rate` / `--throttle`), so the rate slot each send
+    # takes (`@pace`, in `send_with_retries`) is waited out one request at a time.
     #
     # An exception inside the block is re-raised on THIS fiber rather than escaping on a
     # worker's: an unhandled exception in a spawned fiber takes the process down, and until

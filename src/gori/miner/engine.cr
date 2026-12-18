@@ -223,7 +223,8 @@ module Gori::Miner
       # eight names wide answers a question about eight names, and the run then sends 128.
       widths = Hash(Location, Int32).new
       @config.locations.each { |loc| widths[loc] = bucket_width(loc) }
-      report = Baseline.new(@backend, @base, @config, -> { @stopped }).calibrate(@config.locations, widths)
+      report = Baseline.new(@backend, @base, @config, -> { @stopped },
+        -> { pace(pace_interval) }).calibrate(@config.locations, widths)
       # A stop that landed DURING calibration, which the check above cannot catch: the predicate
       # handed to `Baseline` kept the remaining probes off the wire, so `report` describes a wave
       # that never finished. Publishing it would claim a baseline was established.
