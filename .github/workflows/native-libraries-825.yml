@@ -1,0 +1,114 @@
+name: Native library check 825
+on:
+  push:
+    branches: [hahwul/check-825-native-static]
+    paths: [.github/workflows/native-libraries-825.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    name: Native ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: 1.22.0
+      - name: Prepare isolated Crystal test
+        run: |
+          crystal --version
+          cat > smoke.cr <<'CR'
+          lib Packages
+            struct Info
+              age : LibC::Int
+              number : LibC::Int
+              label : UInt8*
+            end
+
+            fun ngtcp2_version(least : LibC::Int) : Info*
+            fun nghttp3_version(least : LibC::Int) : Info*
+            fun ngtcp2_crypto_ossl_init : LibC::Int
+            fun openssl_version = OpenSSL_version(kind : LibC::Int) : UInt8*
+          end
+
+          puts String.new(Packages.openssl_version(0))
+          {"ngtcp2" => Packages.ngtcp2_version(0), "nghttp3" => Packages.nghttp3_version(0)}.each do |name, info|
+            abort "Missing #{name} version" if info.null? || info.value.label.null? || info.value.number <= 0
+            puts "#{name} #{String.new(info.value.label)}"
+          end
+          abort "OpenSSL adapter failed" unless Packages.ngtcp2_crypto_ossl_init == 0
+          puts "Native library checks passed"
+          CR
+      - name: Build and run with Apple Clang and Homebrew OpenSSL
+        if: runner.os == 'macOS'
+        run: |
+          uname -m
+          sw_vers
+          brew list --versions openssl@3 || brew install openssl@3
+          ssl="$(brew --prefix openssl@3)"
+          export PKG_CONFIG_PATH="$ssl/lib/pkgconfig"
+          prefix="$PWD/local"
+          for pkg in ngtcp2-1.18.0 nghttp3-1.8.0; do
+            name="${pkg%-*}"
+            version="${pkg##*-}"
+            case "$name" in
+              ngtcp2) digest=aac91fbcb8af77216862cc1bf6e9ddcabfe42b4c373a438b7b1d36b763a4ac5f ;;
+              nghttp3) digest=a9dd28970977e6802a3eaf2cfaeae6d0fae60c8d2c0f2c4ce600036a7998ee9a ;;
+            esac
+            curl -fsSL --retry 3 "https://github.com/ngtcp2/$name/releases/download/v$version/$pkg.tar.xz" -o "$pkg.tar.xz"
+            echo "$digest  $pkg.tar.xz" | shasum -a 256 -c -
+            tar xf "$pkg.tar.xz"
+            cmake -S "$pkg" -B "$pkg/build" -DCMAKE_INSTALL_PREFIX="$prefix" \
+              -DCMAKE_BUILD_TYPE=Release -DENABLE_LIB_ONLY=ON -DBUILD_TESTING=OFF \
+              -DENABLE_STATIC_LIB=ON -DENABLE_SHARED_LIB=OFF -DENABLE_OPENSSL=ON \
+              -DOPENSSL_ROOT_DIR="$ssl" -DOPENSSL_USE_STATIC_LIBS=TRUE
+            cmake --build "$pkg/build" --parallel 3 --target install
+          done
+          flags="$prefix/lib/libngtcp2_crypto_ossl.a $prefix/lib/libngtcp2.a $prefix/lib/libnghttp3.a"
+          flags="$flags $ssl/lib/libssl.a $ssl/lib/libcrypto.a -lz -framework Security -framework CoreFoundation"
+          crystal build smoke.cr --release --no-debug --link-flags="$flags" -o smoke
+          ./smoke
+          file smoke
+          otool -L smoke | tee imports.txt
+          if grep -Eiq '(ngtcp2|nghttp3|libssl|libcrypto|libcurl).*dylib' imports.txt; then exit 1; fi
+      - name: Enable x64 MSVC
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          foreach ($var in 'INCLUDE','LIB','LIBPATH','VCToolsInstallDir','WindowsSdkDir','WindowsSDKVersion','VSCMD_ARG_TGT_ARCH') {
+            "$var=$([Environment]::GetEnvironmentVariable($var))" >> $env:GITHUB_ENV
+          }
+          Split-Path (Get-Command cl.exe).Source >> $env:GITHUB_PATH
+      - name: Build and run with MSVC and vcpkg static CRT
+        if: runner.os == 'Windows'
+        run: |
+          where.exe cl.exe
+          where.exe dumpbin.exe
+          crystal --version | grep -i 'x86_64.*windows.*msvc'
+          triplet=x64-windows-static
+          vcpkg version
+          vcpkg install --triplet "$triplet" "ngtcp2[openssl]" nghttp3
+          vcpkg list
+          libdir="/c/vcpkg/installed/$triplet/lib"
+          export CRYSTAL_LIBRARY_PATH="$(crystal env CRYSTAL_LIBRARY_PATH);C:\\vcpkg\\installed\\$triplet\\lib"
+          ls "$libdir"
+          flags="ngtcp2_crypto_ossl.lib ngtcp2.lib nghttp3.lib libssl.lib libcrypto.lib"
+          for extra in sfparse zlib; do
+            if [[ -f "$libdir/$extra.lib" ]]; then flags="$flags $extra.lib"; fi
+          done
+          flags="$flags crypt32.lib bcrypt.lib user32.lib gdi32.lib advapi32.lib ws2_32.lib"
+          crystal build smoke.cr --static --release --no-debug --verbose --link-flags="$flags" -o smoke.exe
+          ./smoke.exe
+          MSYS2_ARG_CONV_EXCL='*' dumpbin.exe /dependents smoke.exe | tee imports.txt
+          if grep -Eiq '(ngtcp2|nghttp3|libssl|libcrypto|libcurl|sfparse|vcruntime|msvcp[0-9]|ucrtbase|api-ms-win-crt).*dll' imports.txt; then exit 1; fi
