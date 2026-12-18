@@ -103,6 +103,10 @@ describe Gori::Tui::MineConfigOverlay do
     c.rps = 3.0 # not a cycler choice (a CLI/MCP-authored session)
     ov.prefill(c)
     ov.apply_to(c).rps.should eq(3.0)
+    # …and the row shows that rate, not the "off" the cycler rests on.
+    backend = MemoryBackend.new(100, 40)
+    ov.render(Gori::Tui::Screen.new(backend), Gori::Tui::Rect.new(0, 0, 100, 40))
+    backend.contains?("3/s (session)").should be_true
     ov.set_selected(9) # the rate row for a one-location seed
     ov.adjust(1)
     ov.apply_to(c).rps.should eq(1.0)

@@ -70,6 +70,7 @@ module Gori::Tui
     getter? reconfiguring = false
     @prefilled : {Int32, Int32, Int32, {Int32, Int32, Int32}}? = nil
     @prefilled_rate : Int32? = nil
+    @kept_rate : Float64? = nil
 
     # `macro_sessions` are the project's saved Repeater sessions, `{id, label}` — the choices of
     # the macro step cycler (#1350). The overlay has no text field, so a macro is picked FROM the
@@ -149,6 +150,9 @@ module Gori::Tui
       prefill_macro(c.request_macro)
       @rate_idx = RATE_CHOICES.index { |r| r.try(&.to_f) == c.rps } || @rate_idx
       @prefilled_rate = @rate_idx
+      # A rate the cycler has no choice for (a CLI/MCP-authored session): shown as it is until
+      # the row is moved, never as the "off" the cycler happens to rest on.
+      @kept_rate = RATE_CHOICES[@rate_idx].try(&.to_f) == c.rps ? nil : c.rps
       @prefilled = cycler_state
     end
 
@@ -500,11 +504,18 @@ module Gori::Tui
         elsif i == macro_fail_row
           {"macro on failure:", MACRO_FAIL_CHOICES.map(&.token), @macro_fail_idx}
         elsif i == rate_row
-          {"rate limit:", RATE_CHOICES.map { |r| r ? "#{r}/s" : "off" }, @rate_idx}
+          rate_cycler
         else
           {"notification:", NOTIFY_CHOICES.map(&.label), @notify_idx}
         end
       Frame.option_cycle(screen, x, py, right, bg, label, options, idx, sel)
+    end
+
+    private def rate_cycler : {String, Array(String), Int32}
+      if (kept = @kept_rate) && @prefilled_rate == @rate_idx
+        return {"rate limit:", ["#{kept == kept.to_i ? kept.to_i : kept}/s (session)"], 0}
+      end
+      {"rate limit:", RATE_CHOICES.map { |r| r ? "#{r}/s" : "off" }, @rate_idx}
     end
 
     private def list_capacity(box : Rect) : Int32
