@@ -30,7 +30,32 @@ describe "Gori::Jwt.locate" do
     Gori::Jwt.locate(TOKEN.sub(".x", ".\r\n  x")).should eq(TOKEN)
   end
 
+  it "never glues the text after a whole token onto its signature" do
+    signed = Gori::Jwt.encode("{}", %({"sub":"1"}), "HS256", "secret")
+    ["#{signed} admin", "#{signed}\n200 OK", "#{signed}\tuser1", "#{signed}\nexpires"].each do |pasted|
+      Gori::Jwt.locate(pasted).should eq(signed)
+    end
+    unsigned = signed.rpartition('.')[0]
+    Gori::Jwt.locate("#{unsigned}\n#{unsigned}").should eq(unsigned)
+  end
+
+  it "takes a padded token out of a header value whole" do
+    padded = "eyJhbGciOiJIUzI1NiIsImtpZCI6IjEifQ==.eyJzdWIiOiJhYiJ9.iTm7XUMtIaUbNDXTAWEAJzId80UV9rC28zL8nVLE7RE="
+    Gori::Jwt.locate("Bearer #{padded}").should eq(padded)
+    Gori::Jwt.locate("sid=#{padded}; Path=/").should eq(padded)
+  end
+
   it "leaves a malformed bare token whole, rather than decoding its claims as the header" do
     Gori::Jwt.locate("xyz.eyJzdWIiOiIxIn0.sig").should eq("xyz.eyJzdWIiOiIxIn0.sig")
+  end
+end
+
+describe "Gori::Jwt.from_flow" do
+  it "finds a token behind a non-Bearer scheme, in a quoted cookie and in an encoded query value" do
+    head = "GET / HTTP/1.1\r\nAuthorization: JWT #{TOKEN}\r\n\r\n".to_slice
+    Gori::Jwt.from_flow("/", head, nil, nil, nil).map(&.token).should eq([TOKEN])
+    head = %(GET / HTTP/1.1\r\nCookie: sid="#{TOKEN}"\r\n\r\n).to_slice
+    Gori::Jwt.from_flow("/", head, nil, nil, nil).map(&.token).should eq([TOKEN])
+    Gori::Jwt.from_flow("/cb?auth=Bearer%20#{TOKEN}", nil, nil, nil, nil).map(&.token).should eq([TOKEN])
   end
 end

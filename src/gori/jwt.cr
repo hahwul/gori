@@ -46,7 +46,7 @@ module Gori
       found = [] of Found
       seen = Set(String).new
       add = ->(loc : String, raw : String) do
-        if found.size < MAX_TOKENS && (tok = narrow(raw)) && !seen.includes?(tok)
+        if found.size < MAX_TOKENS && (tok = narrow(raw) || narrow(locate(raw))) && !seen.includes?(tok)
           seen << tok
           found << Found.new(loc, tok, brief(tok), decode(tok))
         end
@@ -90,16 +90,27 @@ module Gori
     # five segments so a JWE matches whole; that same greed can swallow the word after a
     # three-part token ("…a.b.c.Next" — no separator in between), so a match that is not
     # itself a token is retried at the JWS segment counts before it is dropped.
+    #
+    # Judged without each segment's `=` padding and returned with it: a padded token is signed
+    # over the padded text. A `SCAN_RE` match never carries any.
     def narrow(candidate : String) : String?
-      return candidate if jose?(candidate)
+      return candidate if jose?(unpadded(candidate))
       parts = candidate.split('.')
       {3, 2}.each do |n|
         next unless parts.size > n
         shorter = parts[0, n].join('.')
-        return shorter if jwt?(shorter)
+        return shorter if jwt?(unpadded(shorter))
       end
       nil
     end
+
+    private def unpadded(token : String) : String
+      token.split('.').join('.', &.rstrip('='))
+    end
+
+    # `SCAN_RE` with each segment's `=` padding, for a pasted value only: the flow scanners
+    # share `SCAN_RE` and stay on the conforming shape.
+    PADDED_SCAN_RE = /eyJ[A-Za-z0-9_-]+={0,2}(?:\.[A-Za-z0-9_-]*={0,2}){1,4}/
 
     # The JOSE token in a value pasted from a header (`Bearer <t>`, `session=<t>; Path=/`),
     # found as a flow's body is scanned; the input itself when it already is one or holds none.
@@ -107,13 +118,31 @@ module Gori
     # the scan would find `payload.sig` and decode the claims as the header.
     def locate(input : String) : String
       s = input.strip
-      return s if jose?(s) || !s.matches?(/[\s;=]/)
-      # A bare token trips that test too: one wrapped across lines, or one whose segments keep
-      # their `=` padding. Rejoined it is the token; the padding is the operator's and stays.
-      joined = s.gsub(/\s/, "")
-      return joined if jose?(joined.split('.').join('.', &.rstrip('=')))
-      s.scan(SCAN_RE) { |m| (tok = narrow(m[0])) && return tok }
+      return s if jose?(s) || !s.matches?(/[\s;="]/)
+      return s if jose?(unpadded(s))
+      if joined = rejoined(s)
+        return joined
+      end
+      s.scan(PADDED_SCAN_RE) { |m| (tok = narrow(m[0])) && return tok }
       s
+    end
+
+    # A bare token wrapped across lines, joined back; nil for anything else. Only when the
+    # lines cannot be read another way: a line that is already a signed token, or a later one
+    # that is a token, means text beside a token, and joining would glue it onto the signature.
+    # ponytail: a token wrapped inside its signature is therefore left cut; tell the two apart
+    # by the alg's signature width if that paste turns up.
+    private def rejoined(s : String) : String?
+      lines = s.split(/\s*\n\s*/)
+      return nil if lines.size < 2 || lines.any?(&.matches?(/\s/))
+      return nil if lines.any? { |l| signed?(l) } || lines.skip(1).any? { |l| jose?(unpadded(l)) }
+      joined = lines.join
+      jose?(unpadded(joined)) ? joined : nil
+    end
+
+    private def signed?(token : String) : Bool
+      parts = token.split('.')
+      parts.size >= 3 && !parts.last.empty? && jose?(unpadded(token))
     end
 
     # The `exp` claim of a JWS payload SEGMENT (the token's second part), or nil. Public for
