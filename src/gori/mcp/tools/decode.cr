@@ -218,6 +218,10 @@ module Gori
           unless pem.includes?("-----BEGIN")
             return Result.new("key: jwt_encode accepts inline PEM only; file paths are not allowed", is_error: true)
           end
+          # The HS256 default would HMAC with the PEM's own text.
+          unless str(h, "alg")
+            return Result.new("'key' needs 'alg': RS/PS/ES/EdDSA to sign with it, or HS256 for algorithm confusion", is_error: true)
+          end
           secret = pem
         end
         # `set` patches individual claims (`role=admin`), the same knob as `gori run jwt --set`.
@@ -358,7 +362,7 @@ module Gori
           s.field "set", strarrprop("claim patches \"key=value\" (value is JSON if it parses, else a string). Exclusive with 'payload'")
           s.field "alg", enumprop("signing algorithm (default HS256)", Gori::Jwt::ALGS)
           s.field "secret", strprop("HMAC secret for HS*")
-          s.field "key", strprop("inline PEM PRIVATE key for RS/PS/ES/EdDSA; file paths are refused. Exclusive with 'secret'")
+          s.field "key", strprop("inline PEM PRIVATE key for RS/PS/ES/EdDSA; file paths are refused. Needs 'alg'. Exclusive with 'secret'")
           s.requires_one_of "token", "header", "payload"
         end
 

@@ -121,6 +121,10 @@ describe "gori run jwt" do
     Gori::CLI::Run.jwt_key_refusal(:verify, nil, "./pub.pem").should be_nil
     Gori::CLI::Run.jwt_key_refusal(:attacks, "s", "").not_nil!.should contain("--attacks takes --key")
     Gori::CLI::Run.jwt_key_refusal(:attacks, nil, "./pub.pem").should be_nil
+    # Without --alg the default is HS256, which HMAC-signed with the PEM's own text.
+    Gori::CLI::Run.jwt_key_refusal(:encode, nil, "./key.pem", alg_given: false).not_nil!.should contain("--alg")
+    Gori::CLI::Run.jwt_key_refusal(:encode, nil, "./key.pem", alg_given: true).should be_nil
+    Gori::CLI::Run.jwt_key_refusal(:encode, "s", "", alg_given: false).should be_nil
     # --encode has always signed with the empty secret when given none.
     Gori::CLI::Run.jwt_key_refusal(:encode, nil, "").should be_nil
   end
