@@ -46,7 +46,7 @@ module Gori
       found = [] of Found
       seen = Set(String).new
       add = ->(loc : String, raw : String) do
-        if found.size < MAX_TOKENS && (tok = narrow(raw) || narrow(locate(raw))) && !seen.includes?(tok)
+        if found.size < MAX_TOKENS && (tok = narrow(raw) || held(raw)) && !seen.includes?(tok)
           seen << tok
           found << Found.new(loc, tok, brief(tok), decode(tok))
         end
@@ -127,22 +127,37 @@ module Gori
       s
     end
 
+    # The token inside a header or query VALUE that is not one itself (`JWT <t>`, `"<t>"`).
+    # Gated as `locate` is, so a body's `SCAN_RE` match, which holds none of these, costs
+    # nothing more when it is not a token.
+    private def held(raw : String) : String?
+      narrow(locate(raw)) if raw.matches?(/[\s;="]/)
+    end
+
     # A bare token wrapped across lines, joined back; nil for anything else. Only when the
-    # lines cannot be read another way: a line that is already a signed token, or a later one
-    # that is a token, means text beside a token, and joining would glue it onto the signature.
+    # lines cannot be read another way, since a wrong join glues text onto the token: the
+    # first line must not be complete already, two tokens on two lines stay two, and the
+    # result must be a signed token.
     # ponytail: a token wrapped inside its signature is therefore left cut; tell the two apart
     # by the alg's signature width if that paste turns up.
     private def rejoined(s : String) : String?
       lines = s.split(/\s*\n\s*/)
       return nil if lines.size < 2 || lines.any?(&.matches?(/\s/))
-      return nil if lines.any? { |l| signed?(l) } || lines.skip(1).any? { |l| jose?(unpadded(l)) }
+      first = lines[0]
+      return nil if signed?(first) || complete_unsigned?(first)
+      return nil if jose?(unpadded(first)) && lines.skip(1).any? { |l| jose?(unpadded(l)) }
       joined = lines.join
-      jose?(unpadded(joined)) ? joined : nil
+      signed?(joined) ? joined : nil
     end
 
     private def signed?(token : String) : Bool
       parts = token.split('.')
       parts.size >= 3 && !parts.last.empty? && jose?(unpadded(token))
+    end
+
+    # `header.payload.` under `alg: none`: the whole of an unsigned token, not a cut one.
+    private def complete_unsigned?(token : String) : Bool
+      token.ends_with?('.') && token.count('.') == 2 && token_alg(token).try(&.downcase) == "none"
     end
 
     # The `exp` claim of a JWS payload SEGMENT (the token's second part), or nil. Public for
