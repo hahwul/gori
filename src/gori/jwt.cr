@@ -159,22 +159,20 @@ module Gori
       return nil unless joined.count('.') == 2 && jwt?(unpadded(joined))
       alg = token_alg(joined)
       sig_at = joined.rindex!('.') + 1
+      # Where the signature's text ends so far, less the `=` padding after it. Carried from
+      # line to line: looking back from each line end made a run of `=` lines quadratic.
+      data_end = sig_at
       stop = 0
       full_at = lines.each do |line|
+        data = line.rstrip('=').bytesize
+        data_end = stop + data if data > 0 && stop + data > data_end
         stop += line.bytesize
-        break stop if stop >= sig_at && full_signature?(alg, decoded_size(joined, sig_at, stop))
+        next if stop < sig_at
+        chars = data_end - sig_at
+        # `chars % 4 == 1` is a length base64 cannot have; `jwt?` vouched for the alphabet.
+        break stop if chars % 4 != 1 && full_signature?(alg, chars * 3 // 4)
       end
       full_at == joined.bytesize ? joined : nil
-    end
-
-    # How many bytes the base64url text in `token[from...to]` decodes to, less its `=`
-    # padding; -1 for a length base64 cannot have. `jwt?` has vouched for the alphabet.
-    private def decoded_size(token : String, from : Int32, to : Int32) : Int32
-      chars = to - from
-      while chars > 0 && token.byte_at(from + chars - 1) == '='.ord
-        chars -= 1
-      end
-      chars % 4 == 1 ? -1 : chars * 3 // 4
     end
 
     # RS/PS signatures are as wide as the key's modulus: 1024 to 4096 bits.

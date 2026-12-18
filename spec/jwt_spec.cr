@@ -43,6 +43,10 @@ describe "Gori::Jwt.locate" do
       Gori::Jwt.locate("#{signed}\n#{line}").should eq(signed)
       Gori::Jwt.locate("#{signed[0, 50]}\n#{signed[50..]}\n#{line}").should_not end_with(line)
     end
+    # A signature one character short stays short: padding lines are not its missing text.
+    short = signed[0...-1]
+    Gori::Jwt.locate("#{short}=\n=").should_not eq("#{short}==")
+    Gori::Jwt.locate("#{short}\n=\n=\n=").should eq(short)
     # 170 more characters reach the width of a 3072-bit RSA signature.
     rs = Gori::Jwt.encode("{}", %({"sub":"1"}), "RS256", JoseKeys::RSA)
     Gori::Jwt.locate("#{rs}\n#{"A" * 170}").should eq(rs)
