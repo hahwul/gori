@@ -23,7 +23,8 @@
 
 **gori** (고리, Korean for *ring, link, loop*) sits in the loop between your client and its target.
 It captures every request and response as a *flow* you can replay, fuzz, and scan across HTTP/1.1,
-HTTP/2, WebSocket, gRPC, and SSE, and holds HTTP/1.1 and HTTP/2 traffic for editing in flight.
+HTTP/2, HTTP/3, WebSocket, gRPC, and SSE, and holds HTTP/1.1, HTTP/2 and HTTP/3 traffic for editing
+in flight.
 The TUI, `gori run`, and MCP share one engine and one project, so scripts and AI agents can drive
 the same engagement. The [capability matrix](https://gori.hahwul.com/reference/capabilities/)
 lists what each protocol and surface supports.
@@ -34,8 +35,8 @@ lists what each protocol and surface supports.
 <summary><strong>Features</strong></summary>
 
 ### Capture & Intercept
-- Capturing proxy for HTTP/1.1, HTTP/2, WebSocket, gRPC, and SSE
-- Intercept on HTTP/1.1 and HTTP/2, gRPC included: hold, edit, forward, or drop in flight. WebSocket messages too, with `proto:ws`
+- Capturing proxy for HTTP/1.1, HTTP/2, WebSocket, gRPC, and SSE, plus HTTP/3 on a transparent or reverse listener
+- Intercept on HTTP/1.1, HTTP/2 and HTTP/3, gRPC included: hold, edit, forward, or drop in flight. WebSocket messages too, with `proto:ws`
 - Searchable History with a query language
 - Scope rules, hostname overrides, and match & replace
 
@@ -103,7 +104,7 @@ nix profile install github:hahwul/gori   # install
 
 ### From source
 
-Requires [Crystal](https://crystal-lang.org/) `>= 1.21.0` and `pkg-config`.
+Requires [Crystal](https://crystal-lang.org/) `>= 1.21.0` and `pkg-config`, plus ngtcp2, nghttp3 and OpenSSL 3.5+ for HTTP/3 (or build with `-Dwithout_http3`).
 
 ```bash
 git clone https://github.com/hahwul/gori.git
@@ -111,7 +112,7 @@ cd gori
 shards build --release   # writes bin/gori
 ```
 
-> System libraries (Brotli / Zstd), offline builds, and other options are in the
+> System libraries (Brotli / Zstd, ngtcp2 / nghttp3), offline builds, and other options are in the
 > [Installation guide](https://gori.hahwul.com/getting-started/installation/).
 
 ## Usage
@@ -184,7 +185,7 @@ shards run gori       # run without installing
 If linking fails with undefined `BrotliDecoder*` symbols, `libbrotlidec` is missing or
 `pkg-config` cannot find it. The
 [Installation guide](https://gori.hahwul.com/getting-started/installation/) covers the system
-libraries and the `-Dwithout_native_codecs` offline build.
+libraries, the `-Dwithout_native_codecs` offline build and the `-Dwithout_http3` build.
 
 ## Contributors
 

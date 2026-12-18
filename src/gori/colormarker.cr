@@ -555,7 +555,9 @@ module Gori
     def self.row_answerable?(match_filter : String) : Bool
       QL.fields_used(match_filter).all? do |u|
         next false if u.regex || !ROW_FIELDS.includes?(u.name)
-        !(u.name == "proto" && !Proto.split_transport(u.value)[1].nil?)
+        # A version (`proto:h3`, #825) is the same case: the row projection carries no
+        # `http_version`, so only the store tier can answer it.
+        !(u.name == "proto" && (!Proto.split_transport(u.value)[1].nil? || Proto::Version.parse?(u.value)))
       end
     end
 

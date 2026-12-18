@@ -2343,10 +2343,18 @@ module Gori
         "CREATE INDEX IF NOT EXISTS idx_flow_clients_tag ON flow_clients (tag)",
       ]
 
+      # V56 — a saved session, and a finished fuzz run, that sends over HTTP/3 (#825). Beside
+      # `http2` rather than folded into it as a third value: a build that predates this column
+      # reads `http2 != 0`, so a `2` there would have had it send an HTTP/3 tab as HTTP/2 —
+      # a different transport, silently. With its own column that build sends the tab as the
+      # `http2` it was saved beside, which the HTTP/3 toggle always leaves at 0.
+      V56_TABLES = %w[repeaters fuzz_sessions miner_sessions sequencer_sessions fuzz_runs]
+      V56        = V56_TABLES.map { |table| "ALTER TABLE #{table} ADD COLUMN http3 INTEGER NOT NULL DEFAULT 0" }
+
       MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
                     V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33,
                     V34, V35, V36, V37, V38, V39, V40, V41, V42, V43, V44, V45, V46,
-                    V47, V48, V49, V50, V51, V52, V53, V54, V55]
+                    V47, V48, V49, V50, V51, V52, V53, V54, V55, V56]
 
       def self.migrate!(db : DB::Database, read_only : Bool = false) : Nil
         db.using_connection do |conn|
@@ -2431,6 +2439,9 @@ module Gori
         elsif statements.same?(V46)
           move_to_autoincrement(conn.as(SQLite3::Connection), V46_REBUILDS, 46)
           V46_AFTER
+        elsif statements.same?(V56)
+          # One ADD COLUMN per table, each replay-safe on its own (see ADDED_COLUMNS).
+          V56_TABLES.zip(V56).compact_map { |(table, sql)| sql unless column?(conn, table, "http3") }
         elsif ADDED_COLUMNS.any? { |(m, table, column)| statements.same?(m) && column?(conn, table, column) }
           # SQLite has no `ADD COLUMN IF NOT EXISTS`, and every migration since V36 is
           # replay-safe: a project whose `user_version` was wound back (the index specs rebuild

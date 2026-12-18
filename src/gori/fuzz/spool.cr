@@ -259,7 +259,7 @@ module Gori
 
       private def temporary_meta(meta : SavedRunMeta) : SavedRunMeta
         SavedRunMeta.new(nil, meta.target, meta.mode, meta.total,
-          created_at: meta.created_at, http2: meta.http2, sni: meta.sni,
+          created_at: meta.created_at, http2: meta.http2, http3: meta.http3, sni: meta.sni,
           tls_preset: meta.tls_preset, websocket: meta.websocket, surface: meta.surface,
           source_ref: meta.source_ref, keep: meta.keep, extractors: meta.extractors)
       end

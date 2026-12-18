@@ -118,7 +118,8 @@ module Gori
       incomplete : Bool,
       duration_us : Int64,
       sni : String? = nil,
-      http2 : Bool = false
+      http2 : Bool = false,
+      http3 : Bool = false
 
     # Live counters. `est_total` is a MOVING estimate that RISES as discovery proceeds
     # (a live crawl has no stable denominator), nil early — frontends render

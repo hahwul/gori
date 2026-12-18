@@ -131,7 +131,10 @@ module Gori::Tui
 
       # A broken listener's status is the reason, shown in the detail column, so the right-hand
       # column is left empty rather than saying "down" as well — one fact, one place.
-      tail = row.error ? "" : (row.listening ? "up" : "down")
+      # `+h3` when the listener's QUIC half is bound as well (#825): a transparent or reverse
+      # listener can be up on TCP alone, and which of the two it is decides whether a client's
+      # HTTP/3 lands in History or goes past.
+      tail = row.error ? "" : (row.listening ? (row.http3 ? "up +h3" : "up") : "down")
       tail_x = box.right - 1 - Screen.display_width(tail)
 
       mode_x = box.x + 3

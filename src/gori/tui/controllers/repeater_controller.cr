@@ -55,7 +55,8 @@ module Gori::Tui
         view.restore(r.target, request_text, r.http2?, r.auto_content_length?,
           r.response_head, r.response_body, r.response_error, r.response_duration_us,
           sni: r.sni || "", ws_messages: ws_msgs, ws_keep_key: r.ws_keep_key?,
-          ws_http_only: r.ws_http_only?, tls_preset: r.tls_preset, evidence: !r.flow_id.nil?)
+          ws_http_only: r.ws_http_only?, tls_preset: r.tls_preset, evidence: !r.flow_id.nil?,
+          http3: r.http3?)
         view.name = r.name                       # custom sub-tab label survives reopen
         view.tags = Repeater::Tags.parse(r.tags) # flat tags survive reopen (V31)
         seed_repeater_original(view, r.flow_id)
@@ -198,14 +199,21 @@ module Gori::Tui
 
     private def protocol_state(v : RepeaterView, verb_id : String) : String?
       case verb_id
-      when "repeater.toggle-http2"               then transport_state(v)
       when "repeater.toggle-sni"                 then SpaceMenu.on_off(!v.sni_override.nil?)
       when "repeater.toggle-auto-content-length" then SpaceMenu.on_off(v.auto_content_length?)
       when "repeater.toggle-ws-key"              then SpaceMenu.on_off(v.ws_keep_key?) if v.ws_mode?
       when "repeater.toggle-grpc-reframe"        then SpaceMenu.on_off(v.grpc_reframe?) if v.grpc_mode?
       when "repeater.toggle-grpc-fields"         then SpaceMenu.on_off(v.grpc_fields?) if v.grpc_mode?
       when "repeater.cycle-tls-preset"           then v.tls_preset || "default" # the chip's word: a cycle, not on/off
-      else                                            ws_live_protocol_state(v, verb_id)
+      else                                            transport_row_state(v, verb_id) || ws_live_protocol_state(v, verb_id)
+      end
+    end
+
+    # The two transport rows: `^V`'s (two- or three-state) and HTTP/3's own ●/○ (#825).
+    private def transport_row_state(v : RepeaterView, verb_id : String) : String?
+      case verb_id
+      when "repeater.toggle-http2" then transport_state(v)
+      when "repeater.toggle-http3" then SpaceMenu.on_off(v.http3?)
       end
     end
 
@@ -866,9 +874,45 @@ module Gori::Tui
         end
         @host.status(view.cycle_ws_transport)
       else
-        h2 = view.toggle_http2
-        @host.status(h2 ? "transport: HTTP/2 (h2)" : "transport: HTTP/1.1")
+        view.toggle_http2
+        @host.status(view.transport_status)
       end
+    end
+
+    # Why minimize cannot dial this tab's target, or nil. Minimize dials `Fuzz::Sender` itself,
+    # so the HTTP/3 refusal `Plan.build` gives a send is asked here too: a cleartext target, or a
+    # build without QUIC (#825).
+    private def minimize_target_refusal(view : RepeaterView, scheme : String, host : String) : String?
+      return "repeater: invalid target — use scheme://host[:port]/path" if host.empty?
+      return nil unless view.http3?
+      Repeater::H3Engine.plan_refusal(scheme).try { |why| "minimize: #{Fmt.h3_refusal(why)}" }
+    end
+
+    # Protocol… → HTTP/3 (#825): put the tab on HTTP/3 or back on HTTP/1.1, turning HTTP/2 off
+    # on the way in. No chord: `^V` keeps its h1 ⇄ h2 meaning. Refused where the transport is
+    # not the operator's to pick, and on a build without the QUIC stack, each with the reason.
+    def repeater_toggle_http3 : Nil
+      return unless view = current_view
+      if view.grpc_mode?
+        @host.status("transport is fixed for gRPC flows (h2 by specification)")
+      elsif view.ws_content?
+        @host.status("HTTP/3 is not available on a WebSocket tab — gori has no WebSocket-over-HTTP/3 client (RFC 9220)")
+      elsif !view.http3? && (why = Proxy::Quic.unavailable_reason)
+        @host.status(Fmt.h3_refusal(why))
+      else
+        view.toggle_http3
+        @host.status(view.transport_status + h3_target_note(view.http3?, view.parse_target[0]))
+      end
+    end
+
+    # Turning HTTP/3 on over an http:// target is allowed — the target may be edited next — but
+    # the status says what the send would refuse, so the operator meets it here and not there.
+    def self.h3_target_note(http3 : Bool, scheme : String) : String
+      http3 && scheme.downcase == "http" ? " — the target needs https" : ""
+    end
+
+    private def h3_target_note(http3 : Bool, scheme : String) : String
+      RepeaterController.h3_target_note(http3, scheme)
     end
 
     # Send the handshake's OWN `Sec-WebSocket-Key` rather than a fresh one.
@@ -1769,7 +1813,7 @@ module Gori::Tui
       # the stale row back over the operator's edit. Leave it dirty so a later save retries.
       unless @host.session.store.update_repeater(id, v.target, v.request_text.to_slice, v.http2?, v.auto_content_length?,
                v.sni_override, ws_keep_key: v.ws_keep_key?, ws_http_only: v.ws_http_only?,
-               tls_preset: v.tls_preset)
+               tls_preset: v.tls_preset, http3: v.http3?)
         @host.status("request NOT saved (project busy) — leaving the tab dirty so the next save retries")
         return
       end
@@ -1787,7 +1831,7 @@ module Gori::Tui
       head, body = resp
       rec = Store::RepeaterRecord.new(
         tab.db_id || 0_i64, view.target, view.request_text.to_slice, view.http2?, view.auto_content_length?,
-        tab.flow_id, 0, head, body, nil, 0_i64, view.name, view.sni_override)
+        tab.flow_id, 0, head, body, nil, 0_i64, view.name, view.sni_override, http3: view.http3?)
       Probe.detail_from_repeater(rec)
     rescue
       nil
@@ -1797,10 +1841,10 @@ module Gori::Tui
     private def probe_scan_repeater(repeater_id : Int64, head : Bytes, body : Bytes?,
                                     duration_us : Int64, flow_id : Int64?, view : RepeaterView) : Nil
       return if head.empty?
-      target, text, http2, auto_cl, sni = view.sent_request || sent_request_of(view)
+      target, text, http2, auto_cl, sni, http3 = view.sent_request || sent_request_of(view)
       rec = Store::RepeaterRecord.new(
         repeater_id, target, text.to_slice, http2, auto_cl,
-        flow_id, 0, head, body, nil, duration_us, view.name, sni)
+        flow_id, 0, head, body, nil, duration_us, view.name, sni, http3: http3)
       return unless detail = Probe.detail_from_repeater(rec)
       @host.session.probe.scan_detail(detail, repeater_id: repeater_id)
     rescue
@@ -1812,7 +1856,7 @@ module Gori::Tui
                                        flow_id : Int64?, view : RepeaterView) : Nil
       head = result.handshake_head
       return if head.empty?
-      target, req_text, _, _, sni = view.sent_request || sent_request_of(view)
+      target, req_text, _, _, sni, _ = view.sent_request || sent_request_of(view)
       rec = Store::RepeaterRecord.new(
         repeater_id, target, req_text.to_slice, false, false,
         flow_id, 0, head, Bytes.empty, nil, result.duration_us, view.name, sni)
@@ -1827,12 +1871,12 @@ module Gori::Tui
 
     # The request side a Probe scan files the answer under, read off the view when the send
     # goes out (`RepeaterView#sent_request`). A WebSocket send is filed under its upgrade.
-    private def sent_request_of(view : RepeaterView) : {String, String, Bool, Bool, String?}
+    private def sent_request_of(view : RepeaterView) : {String, String, Bool, Bool, String?, Bool}
       text = view.request_text
       if view.ws_mode? && !(upgrade = view.ws_upgrade_bytes).empty?
         text = String.new(upgrade).scrub
       end
-      {view.target, text, view.http2?, view.auto_content_length?, view.sni_override}
+      {view.target, text, view.http2?, view.auto_content_length?, view.sni_override, view.http3?}
     end
 
     # The persisted outbound frames a restored tab seeds, or nil when `text` is no replayable
@@ -1874,7 +1918,7 @@ module Gori::Tui
         # also bumps on capture/response writes, so most polls touch an identical row).
         next if v.request_side_matches?(row.target, row.request, row.http2?,
                   row.auto_content_length?, row.sni, row.ws_keep_key?, row.ws_http_only?,
-                  row.tls_preset)
+                  row.tls_preset, http3: row.http3?)
         # Soft sync: request/target/flags only. Full restore() would reset focus to
         # :target and clear @result (no response BLOBs on this path) — that is the
         # "send then response vanishes / focus jumps to Target" bug.
@@ -1882,7 +1926,8 @@ module Gori::Tui
         ws_msgs = persisted_ws_messages(row.id, row_request_text)
         v.apply_peer_request(row.target, row_request_text, row.http2?, row.auto_content_length?,
           sni: row.sni || "", ws_messages: ws_msgs, ws_keep_key: row.ws_keep_key?,
-          ws_http_only: row.ws_http_only?, tls_preset: row.tls_preset, evidence: !row.flow_id.nil?)
+          ws_http_only: row.ws_http_only?, tls_preset: row.tls_preset, evidence: !row.flow_id.nil?,
+          http3: row.http3?)
         seed_repeater_original(v, row.flow_id) # baseline may need re-seed if it was empty
       end
 
@@ -1894,7 +1939,8 @@ module Gori::Tui
         ws_msgs = persisted_ws_messages(row.id, row_request_text)
         view.restore(row.target, row_request_text, row.http2?, row.auto_content_length?,
           sni: row.sni || "", ws_messages: ws_msgs, ws_keep_key: row.ws_keep_key?,
-          ws_http_only: row.ws_http_only?, tls_preset: row.tls_preset, evidence: !row.flow_id.nil?)
+          ws_http_only: row.ws_http_only?, tls_preset: row.tls_preset, evidence: !row.flow_id.nil?,
+          http3: row.http3?)
         view.name = row.name
         view.tags = Repeater::Tags.parse(row.tags)
         seed_repeater_original(view, row.flow_id)
@@ -2021,9 +2067,9 @@ module Gori::Tui
     # No source flow_id — the request is the seed; same persistence path as ^N.
     # `name` is an optional sub-tab chip label (e.g. the Miner param that was injected).
     def repeater_from_request(target : String, request_text : String, http2 : Bool, sni : String?,
-                              name : String? = nil, tls_preset : String? = nil) : Nil
+                              name : String? = nil, tls_preset : String? = nil, http3 : Bool = false) : Nil
       view = new_view
-      view.restore(target, request_text, http2, true, sni: sni || "", tls_preset: tls_preset)
+      view.restore(target, request_text, http2, true, sni: sni || "", tls_preset: tls_preset, http3: http3)
       # restore leaves focus on :target (placeholder-friendly); a fully-built request
       # from Miner should land in the editor so the user can send immediately.
       view.focus_pane(:request)
@@ -2047,9 +2093,9 @@ module Gori::Tui
     # tab, because the one column a reopened row reads provenance from is `flow_id`, and a held
     # request has none yet.
     def repeater_held(target : String, request : String, held : String, http2 : Bool,
-                      auto_cl : Bool, held_id : Int64? = nil) : Nil
+                      auto_cl : Bool, held_id : Int64? = nil, http3 : Bool = false) : Nil
       view = new_view
-      view.load_held(target, request, held, http2, auto_cl, held_id)
+      view.load_held(target, request, held, http2, auto_cl, held_id, http3: http3)
       @repeaters << RepeaterTab.new(view, nil, nil)
       @current_repeater_idx = @repeaters.size - 1
       reveal_active_subtab
@@ -2161,7 +2207,7 @@ module Gori::Tui
         # meant the row said "no override" until some later save-on-leave committed: a peer
         # session reconciling the project, `repeater list` and MCP all read nil off the row
         # while the chip on screen read ` TLS chrome `, and a crash before that save lost it.
-        tls_preset: view.tls_preset)
+        tls_preset: view.tls_preset, http3: view.http3?)
       id == 0 ? nil : id
     end
 
@@ -2433,7 +2479,7 @@ module Gori::Tui
       # The event-stream sink (#1631): a bound with no axis, so the stream reads until it ends
       # or `repeater_stop`, and the pane follows it meanwhile (`RepeaterView#live_tick`).
       live = Repeater::LiveBody.new
-      return false unless plan = repeater_plan(view, [wire], http2: view.http2?, sse: Repeater::StreamBound.new(live: live),
+      return false unless plan = repeater_plan(view, [wire], http2: view.http2?, http3: view.http3?, sse: Repeater::StreamBound.new(live: live),
                             slot_overlay: slot_overlay)
       save_repeater_tab(tab) # persist the request we're about to send (before it goes inflight)
       # The request half of the pair the drain is about to complete, digested HERE because the
@@ -2551,10 +2597,10 @@ module Gori::Tui
             # because by the time the answer lands the editor may have been typed into. This
             # branch is already past `ws_mode?`, so a framed handshake (which
             # `WsEngine.build_handshake` re-terminates on every send) never reaches it and is never
-            # accused; `!plan.http2?` is the other half of the same rule, because an h2 send
-            # re-encodes this text as an HPACK field list that never carried the missing line.
+            # accused; `!plan.field_framed?` is the other half of the same rule, because an h2 or
+            # h3 send re-encodes this text as a field list that never carried the missing line.
             # See `CLI::Run.unterminated_head?`. #1075.
-            view.sent_head_unterminated = !plan.http2? && !Env.head_terminated?(sent_wire)
+            view.sent_head_unterminated = !plan.field_framed? && !Env.head_terminated?(sent_wire)
             plan.send_wire(sent_wire, cancel, admitted: true)
           end
         rescue ex
@@ -2631,8 +2677,8 @@ module Gori::Tui
         return
       end
       scheme, host, port = view.parse_target
-      if host.empty?
-        @host.status("repeater: invalid target — use scheme://host[:port]/path")
+      if why = minimize_target_refusal(view, scheme, host)
+        @host.status(why)
         return
       end
       save_current_repeater # persist the request we're about to minimize
@@ -2667,7 +2713,7 @@ module Gori::Tui
       # bisection is precisely the shape that pays for it. Closed in the fiber's ensure below.
       ob = outbound
       backend = Fuzz::CappedBackend.new(
-        Fuzz::Sender.new(Fuzz::Origin.new(scheme, host, port), ob, view.http2?,
+        Fuzz::Sender.new(Fuzz::Origin.new(scheme, host, port), ob, view.http2?, # never true beside http3
           !@host.session.config.insecure_upstream?,
           view.sni_override.try { |s| Env.expand(s).presence }, timeout: 10.seconds,
           overrides: @host.session.host_overrides, evidence: evidence,
@@ -2678,7 +2724,7 @@ module Gori::Tui
           # them uniformly, the bisection reads that as "every header is removable", and
           # `--apply` then rewrites the stored request from responses no real send produced.
           tls_preset: view.tls_preset,
-          keep_alive: true, idle_conns: 1),
+          keep_alive: true, idle_conns: 1, http3: view.http3?),
         Repeater::Minimize::SEND_CAP)
       job = @host.jobs.start(:minimize, view.summary, goto: Jobs::Goto.new(:repeater, tab.db_id))
       @minimize_job = {view, job, text} # `text` is the snapshot the run minimizes; see apply_minimize_report
@@ -3002,7 +3048,32 @@ module Gori::Tui
     # Pipeline every request in the editor (split on lone `%%%` lines) over ONE keep-alive
     # connection and show a transcript of each response — the active request-smuggling /
     # keep-alive-reuse loop. HTTP/1.1 + plain text only (send_pipeline is an h1 primitive);
-    # h2 / hex / gRPC / WS / decode keep their own send path.
+    # h2 / h3 / hex / gRPC / WS / decode keep their own send path.
+    #
+    # Why `view` cannot send a group: the field-framed transport it is on, named with the key
+    # that takes it off, or the mode that has no h1 text form.
+    private def group_refusal(view : RepeaterView) : String
+      if view.http3?
+        "send group is HTTP/1.1 only — #{keys("{space:repeater.toggle-http3}")} to switch off h3"
+      elsif view.http2?
+        "send group is HTTP/1.1 only — #{keys("{repeater.toggle-http2}")} to switch off h2"
+      else
+        "send group needs plain text mode (not hex/gRPC/WS/decode)"
+      end
+    end
+
+    # The race and timing transport as the confirm and status lines name it: one QUIC packet on
+    # h3, one TCP segment burst on h2, last-byte sync on h1.
+    def self.race_transport(plan : Repeater::Plan) : String
+      if plan.http3?
+        "single-packet h3"
+      elsif plan.http2?
+        "single-packet h2"
+      else
+        "last-byte-sync h1"
+      end
+    end
+
     def repeater_send_group : Nil
       return unless (tab = current_repeater_tab) && (view = tab.view).loaded?
       view.commit_chain_pane
@@ -3011,7 +3082,7 @@ module Gori::Tui
         return
       end
       unless view.group_sendable?
-        @host.status(view.http2? ? "send group is HTTP/1.1 only — #{keys("{repeater.toggle-http2}")} to switch off h2" : "send group needs plain text mode (not hex/gRPC/WS/decode)")
+        @host.status(group_refusal(view))
         return
       end
       if reason = view.group_marker_refusal
@@ -3105,7 +3176,7 @@ module Gori::Tui
       # ONE plan over all members, built from the anchor tab's send context (session
       # slot, TLS preset, SNI). Its Sender is origin-bound to the shared origin every member
       # resolved to.
-      return unless plan = repeater_plan(view, drafts, http2: view.http2?, literals: literals)
+      return unless plan = repeater_plan(view, drafts, http2: view.http2?, http3: view.http3?, literals: literals)
       save_current_repeater
       # One blocked member refuses the whole race — a race is one unit (like send-group).
       if reason = plan.refusal
@@ -3116,7 +3187,7 @@ module Gori::Tui
       end
 
       n = plan.requests.size
-      transport = view.http2? ? "single-packet h2" : "last-byte-sync h1"
+      transport = RepeaterController.race_transport(plan)
       @host.confirm("SEND RACE", "Race #{marked_subtab_phrase(n)} against #{plan.host}:#{plan.port}?\n" \
                                  "All #{n} fire together (#{transport}).",
         confirm_label: "race", danger: false) { launch_race_fiber(view, plan, labels) }
@@ -3142,7 +3213,7 @@ module Gori::Tui
       # instead of flattening it. Provenance too (P7): the plan has one `evidence:` flag, so a
       # captured member raced beside a draft would be `$BIND`-expanded (or a draft's tokens sent
       # literally).
-      sigs = [] of {String, String, Int32, Bool, String?, String?, Bool}
+      sigs = [] of {String, String, Int32, String?, String?, String?, Bool} # [3]: the HTTP version, nil = h1
       loaded = 0
       tabs.each do |t|
         tv = t.view
@@ -3161,10 +3232,10 @@ module Gori::Tui
           @host.status("repeater race: #{tv.label}: #{chain_refusal(ex)}")
           return nil
         end
-        return nil unless probe = repeater_plan(tv, [draft], http2: tv.http2?) # sets its own status on a PlanError
+        return nil unless probe = repeater_plan(tv, [draft], http2: tv.http2?, http3: tv.http3?) # sets its own status on a PlanError
         drafts << draft
         labels << race_member_label(tv, draft)
-        sigs << {probe.scheme, probe.host, probe.port, probe.http2?, tv.sni_override, tv.tls_preset, tv.evidence?}
+        sigs << {probe.scheme, probe.host, probe.port, probe.http_version, tv.sni_override, tv.tls_preset, tv.evidence?}
         literals.concat(tv.evidence_send_literals) if tv.evidence?
       end
       if loaded < 2
@@ -3187,7 +3258,7 @@ module Gori::Tui
       view.inflight = true
       results = @race_results
       n = plan.requests.size
-      transport = plan.http2? ? "single-packet h2" : "last-byte-sync h1"
+      transport = RepeaterController.race_transport(plan)
       @host.status("send race → #{plan.host}:#{plan.port} · #{n} requests together (#{transport})…#{unrecorded_note("send race")}", :busy)
       spawn(name: "gori-repeater-race") do
         started = Time.instant
@@ -3253,7 +3324,7 @@ module Gori::Tui
       end
       return nil unless collected = collect_race_members(tabs) # sets its own status on a refusal
       drafts, labels, literals = collected
-      return nil unless plan = repeater_plan(view, drafts, http2: view.http2?, literals: literals)
+      return nil unless plan = repeater_plan(view, drafts, http2: view.http2?, http3: view.http3?, literals: literals)
       # A blocked pair (Sandbox, an exclude) would run every iteration refused and end
       # "inconclusive" without the reason — refuse up front, as the race does.
       if reason = plan.refusal
@@ -3278,7 +3349,7 @@ module Gori::Tui
       done = @timing_done
       failed = @timing_failed
       mode = interleaved ? Repeater::Timing::Mode::Interleaved : Repeater::Timing::Mode::Auto
-      transport = interleaved ? "interleaved" : (plan.http2? ? "single-packet h2" : "last-byte-sync h1")
+      transport = interleaved ? "interleaved" : RepeaterController.race_transport(plan)
       subject = timing_subject(plan, labels, transport, mode)
       @host.status("timing → #{plan.host}:#{plan.port} · #{iterations} pairs (#{transport}) · #{TIMING_CANCEL_HINT}…#{unrecorded_note("timing")}", :busy)
       spawn(name: "gori-repeater-timing") do
@@ -3523,7 +3594,7 @@ module Gori::Tui
     # rather than expanding a second time.
     # `literals` overrides the view's own literal set for a multi-tab plan (`collect_race_members`).
     private def repeater_plan(view : RepeaterView, requests : Array(Bytes), *,
-                              http2 : Bool = false, literals : Set(String)? = nil,
+                              http2 : Bool = false, http3 : Bool = false, literals : Set(String)? = nil,
                               sse : Repeater::StreamBound? = nil,
                               slot_overlay : Bool = true) : Repeater::Plan?
       # `evidence:` is NOT the same knob as `expand_request: false`, which is why passing
@@ -3542,7 +3613,7 @@ module Gori::Tui
       Repeater::Plan.build(Repeater::PlanOptions.new(requests,
         expand_request: false, auto_content_length: false, evidence: view.evidence?,
         evidence_literals: view.evidence? ? (literals || view.evidence_send_literals) : nil,
-        target: view.target, http2: http2, sni: view.sni_override, ws_deflate: view.ws_deflate?,
+        target: view.target, http2: http2 && !http3, http3: http3, sni: view.sni_override, ws_deflate: view.ws_deflate?,
         # This tab's own TLS fingerprint (#844) — the thing that makes two tabs against one
         # host with different values dial two different SSL contexts.
         tls_preset: view.tls_preset,
@@ -3552,6 +3623,12 @@ module Gori::Tui
         # copy taken here would miss every edit made after the tab opened (#367).
         overrides: @host.session.host_overrides, sse: sse, slot_overlay: slot_overlay), outbound)
     rescue ex : Repeater::PlanError
+      # The HTTP/3 refusal reuses UnsupportedScheme, whose sentence below would say the
+      # opposite of the fix ("use http://"), so it is asked first.
+      if why = ex.http3_refusal
+        @host.status("repeater: #{Fmt.h3_refusal(why)}")
+        return nil
+      end
       @host.status(case ex.reason
       in Repeater::PlanError::Reason::NoRequest
         "nothing to send — the request is empty"
@@ -3609,7 +3686,7 @@ module Gori::Tui
         # tab clean lets reconcile repaint the stale row over the edit.
         unless @host.session.store.update_repeater(id, v.target, v.request_text.to_slice, v.http2?, v.auto_content_length?,
                  v.sni_override, ws_keep_key: v.ws_keep_key?, ws_http_only: v.ws_http_only?,
-                 tls_preset: v.tls_preset)
+                 tls_preset: v.tls_preset, http3: v.http3?)
           @host.status("request NOT saved (project busy) — leaving the tab dirty so the next save retries")
           return false
         end
@@ -3638,7 +3715,7 @@ module Gori::Tui
         # states: a discarded rollback marks the tab clean and reconcile repaints the old row.
         unless @host.session.store.update_repeater(id, v.target, v.request_text.to_slice, v.http2?, v.auto_content_length?,
                  v.sni_override, ws_keep_key: v.ws_keep_key?, ws_http_only: v.ws_http_only?,
-                 tls_preset: v.tls_preset)
+                 tls_preset: v.tls_preset, http3: v.http3?)
           @host.status("request NOT saved (project busy) — leaving the tab dirty so the next save retries")
           return false
         end

@@ -94,8 +94,9 @@ module Gori
       private def launch_fuzz(h, extractors : Array(Fuzz::Extractor)) : Result
         ob = outbound(bool_arg(h, "allow_unscoped", false))
         save_results = bool_arg(h, "save_results", false)
-        engine, origin, total, http2, marks_warn, ws_frames, ws_ignored, grpc, tls_preset, mode_label, effective_sni, effective_max_requests, sets_warn, payload_reports, request_target =
+        engine, origin, total, transport, marks_warn, ws_frames, ws_ignored, grpc, tls_preset, mode_label, effective_sni, effective_max_requests, sets_warn, payload_reports, request_target =
           build_fuzz_job(h, ob, save_results)
+        http2, http3 = transport
         # Scope gate before launching any real send, on the template's real request-target —
         # the check `sequence_start` and `gori run fuzz` make. Asking about a bare `/` refused
         # an in-scope run under a path-scoped include and let a path EXCLUDE through Layer 1.
@@ -115,7 +116,7 @@ module Gori
         audit = JobAudit.new("#{origin.scheme}://#{origin.host}:#{origin.port}",
           optional_float_arg(h, "rate"), clamp(optional_int_arg(h, "concurrency"), 20, FUZZ_MAX_CONCURRENCY),
           effective_max_requests, Time.utc.to_unix_ms)
-        fjob = FuzzJob.new(id, total, engine, fuzz_record_policy(h), origin, http2, audit, @db_path)
+        fjob = FuzzJob.new(id, total, engine, fuzz_record_policy(h), origin, http2, audit, @db_path, http3: http3)
         fjob.websocket = !ws_frames.nil?
         fjob.include_sensitive = bool_arg(h, "include_sensitive", false)
         # https only: a plaintext sweep sends no ClientHello, and naming a preset on one would
@@ -126,7 +127,7 @@ module Gori
         if save_results
           fjob.persistence = Fuzz::Persistence.new(store,
             Fuzz::SavedRunMeta.new(nil, audit.target, mode_label, total,
-              created_at: audit.started_at_ms * 1000_i64, http2: http2,
+              created_at: audit.started_at_ms * 1000_i64, http2: http2, http3: http3,
               sni: effective_sni, tls_preset: fjob.tls_preset, websocket: fjob.websocket?,
               surface: "mcp", source_ref: id, keep: fuzz_keep(h).label,
               extractors: Fuzz::Extractor.to_json(extractors)))
@@ -351,7 +352,7 @@ module Gori
         origin = fjob.origin
         pair = begin
           Fuzz::HistoryRecord.pair(r,
-            scheme: origin.scheme, host: origin.host, port: origin.port, http2: fjob.http2?,
+            scheme: origin.scheme, host: origin.host, port: origin.port, http2: fjob.http2?, http3: fjob.http3?,
             source: Gori::FlowSource::Kind::Fuzzer, surface: Gori::FlowSource::Surface::Mcp,
             source_ref: flow_ref, websocket: fjob.websocket?)
         rescue ex
@@ -752,21 +753,21 @@ module Gori
         stop_and_report(fjob)
       end
 
-      # Build a ready-to-run engine + its origin + total + effective http2 + what the `marks`
+      # Build a ready-to-run engine + its origin + total + effective {http2, http3} + what the `marks`
       # did (`fuzz_marks_warning`, reported by `fuzz_start`) from the tool args. Raises FuzzArgError (clean message) on any malformed
       # input.
-      private def build_fuzz_job(h, ob : Outbound, save_results : Bool = false) : {Fuzz::Engine, Fuzz::Origin, Int64?, Bool, String?, Int32?, Array(Symbol), Fuzz::GrpcFieldTemplate?, String?, String, String?, Int64?, String?, Array(PayloadFrom::Report), String}
+      private def build_fuzz_job(h, ob : Outbound, save_results : Bool = false) : {Fuzz::Engine, Fuzz::Origin, Int64?, {Bool, Bool}, String?, Int32?, Array(Symbol), Fuzz::GrpcFieldTemplate?, String?, String, String?, Int64?, String?, Array(PayloadFrom::Report), String}
         options = fuzz_plan_options(h, save_results)
         text = options.template
         config = options.config
-        use_h2 = options.http2?
+        transport = {options.http2?, options.http3?}
         mode = config.mode
         effective_sni = options.sni
         plan = Fuzz::Plan.build(options, ob)
         # `ws_frames` is nil for an HTTP sweep and the OUTBOUND frame count for a WebSocket one,
         # so `fuzz_start`'s echo can say which engine the job actually took. An agent that seeded
         # from a `repeater_id` cannot otherwise tell whether its frames were picked up.
-        {plan.engine, plan.origin, plan.total, use_h2, fuzz_marks_warning(plan),
+        {plan.engine, plan.origin, plan.total, transport, fuzz_marks_warning(plan),
          plan.ws_script.try(&.frames.size), plan.ws_ignored_knobs, plan.grpc_fields,
          plan.tls_preset,
          plan.engine.race_count.try { |n| "race ×#{n}" } || mode.label,
@@ -787,8 +788,8 @@ module Gori
       end
 
       private def fuzz_plan_options(h, save_results : Bool = false) : Fuzz::PlanOptions
-        text, default_target, src_h2, evidence, src_sni, src_tls_preset = fuzz_template_source(h)
-        use_h2 = bool_arg(h, "http2", false) || src_h2
+        text, default_target, src_transport, evidence, src_sni, src_tls_preset = fuzz_template_source(h)
+        use_h2, use_h3 = transport_arg(h, *src_transport)
         mode = fuzz_mode(h)
         # The WebSocket decision, by the SEED rather than by a flag — the same rule
         # `gori run fuzz` follows: a template either declares an `Upgrade: websocket` handshake
@@ -814,6 +815,11 @@ module Gori
                                    "no upgrade mechanism (RFC 9113 §8.1), so a WebSocket over h2 is opened " \
                                    "by an RFC 8441 extended CONNECT instead, which this template is not. " \
                                    "Pass ws_http_only:true to sweep the handshake as an h2 request")
+          end
+          if use_h3
+            raise FuzzArgError.new("http3 and a WebSocket sweep cannot combine — gori has no WebSocket " \
+                                   "over HTTP/3 (RFC 9220). Pass ws_http_only:true to sweep the handshake " \
+                                   "as an HTTP/3 request")
           end
           if fuzz_record_policy(h) != :none
             raise FuzzArgError.new("#{Fuzz::HistoryRecord::WS_UNSUPPORTED}. Pass ws_http_only:true to " \
@@ -864,7 +870,7 @@ module Gori
           default_target: default_target, target: str(h, "url"),
           auto_mark: bool_arg(h, "auto", false), marks: fuzz_marks(h), params: fuzz_params(h),
           # The schema-known gRPC fields to sweep, as the caller NAMED them.
-          grpc_fields: string_array_arg(h, "fields"), http2: use_h2,
+          grpc_fields: string_array_arg(h, "fields"), http2: use_h2, http3: use_h3,
           sources: fuzz_sources(h), processors: fuzz_processors(h),
           # A payload spliced into a query-string / form-body position is percent-encoded by
           # default (`Fuzz::AutoEncode`), on this surface for the same reason as on the other
@@ -1041,7 +1047,7 @@ module Gori
         spelled.to_s == "matched" ? :matched : (spelled.to_s == "all" ? :all : :none)
       end
 
-      # {template text, the seeding flow's target, http2, EVIDENCE?}. The last element is the
+      # {template text, the seeding flow's target, {http2, http3}, EVIDENCE?}. The last element is the
       # provenance bit `Fuzz::PlanOptions#evidence?` documents: a `flow_id` template is a
       # CAPTURE, a `template` string is a draft the caller typed. `gori run fuzz` has carried
       # it at its own `--flow` seed since #556; MCP did not, so an agent seeding a sweep from
@@ -1052,7 +1058,7 @@ module Gori
       # other source. Carried for the same reason `sni` (the one before it) is: a sweep seeded
       # from a tab has to dial the handshake that tab dials, or every result is about a
       # ClientHello the tab never sends. An explicit `tls_preset` argument still wins.
-      private def fuzz_template_source(h) : {String, String?, Bool, Bool, String?, String?}
+      private def fuzz_template_source(h) : {String, String?, {Bool, Bool}, Bool, String?, String?}
         # One seed only. This used to return on the FIRST of template → flow_id → repeater_id,
         # so `{flow_id: 10, repeater_id: 3}` swept flow 10 and never said the repeater seed was
         # dropped. The CLI refuses every such pair for exactly that reason; so does this.
@@ -1064,7 +1070,7 @@ module Gori
           raise FuzzArgError.new("pass ONE template source, got #{given.join(" + ")} — they describe different requests and only one can be swept")
         end
         if t = str(h, "template")
-          return {t, nil, false, false, nil, nil} unless t.strip.empty?
+          return {t, nil, {false, false}, false, nil, nil} unless t.strip.empty?
         end
         if id = optional_int_arg(h, "flow_id")
           detail = store.get_flow(id)
@@ -1078,7 +1084,7 @@ module Gori
           # capture that is legitimately not valid UTF-8 had every such byte rewritten to
           # U+FFFD, with Content-Length resynced to the corruption, before the sweep ran.
           # `render` puts the single `§` back, so the request still replays byte-exact.
-          return {String.new(Fuzz::Template.escape_literal_markers(built.bytes)), built.target, built.http2, true,
+          return {String.new(Fuzz::Template.escape_literal_markers(built.bytes)), built.target, {built.http2, built.http3}, true,
                   Repeater::FlowRequest.seed_sni(detail), nil}
         end
         if rid = optional_int_arg(h, "repeater_id")
@@ -1094,7 +1100,7 @@ module Gori
           # along for the same reason one layer down the stack: an origin that answers a bare
           # OpenSSL hello with a challenge is exactly why the tab carries a preset, and a sweep
           # that dropped it would measure the challenge rather than the endpoint.
-          return {String.new(Fuzz::Template.escape_literal_markers(rec.request)), rec.target, rec.http2?,
+          return {String.new(Fuzz::Template.escape_literal_markers(rec.request)), rec.target, {rec.http2?, rec.http3?},
                   Repeater::DraftMarkers.evidence?(store, rec), rec.sni, rec.tls_preset}
         end
         raise FuzzArgError.new("provide a 'template' (raw request with §…§), a 'flow_id', or a 'repeater_id'")
@@ -1815,6 +1821,7 @@ module Gori
         s.field "keep_alive", boolprop("reuse connections (default true). false dials per request (connection-scoped rate limits, LB pinning)")
         s.field "backoff", boolprop("wait out a 429 (or a 503 with Retry-After) and re-send it, up to twice (default true). false keeps the rate-limited answer as the row, for a run that tests the limiter")
         s.field "http2", boolprop("use real HTTP/2 (default false; a run seeded from an h2 flow selects it)")
+        s.field "http3", boolprop("use HTTP/3 (https only; an h3 seed selects it)")
         s.field "max_requests", intprop("caller cap on total requests")
         s.field "update_content_length", boolprop("recompute Content-Length after each splice, adding one if absent (default true). FALSE sends the template's framing verbatim (smuggling tests); a body with neither CL nor chunked then goes out UNFRAMED (read as empty)")
         s.field "reframe_grpc", boolprop("recompute the gRPC length prefix after each splice (default FALSE: a stale prefix is kept, counted as grpc_stale_prefix). TRUE for an ordinary unary sweep")

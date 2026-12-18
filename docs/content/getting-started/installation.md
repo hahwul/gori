@@ -101,6 +101,8 @@ sudo snap install gori
 
 Strict confinement keeps the snap out of hidden directories in your home, so its `GORI_HOME` (settings, root CA, project databases) is `~/snap/gori/common` rather than `~/.gori`. `gori update` recognises a snap install and prints `snap refresh gori` (`gori update --exec` runs it when a `snap` command is on `PATH`).
 
+The snap is built [without HTTP/3](#building-without-http-3), because its base ships OpenSSL 3.0. `--http3`, MCP `http3:true` and the `http3` listener flag say so there.
+
 ## Nix
 
 The repository is a [flake](https://wiki.nixos.org/wiki/Flakes), so you can run gori without installing it:
@@ -249,6 +251,12 @@ By default gori links against native decoders so it can display HTTP bodies sent
 | macOS (Homebrew) | `brew install brotli zstd` |
 | Debian / Ubuntu | `sudo apt install libbrotli-dev libzstd-dev` |
 
+#### HTTP/3 libraries (ngtcp2 / nghttp3) {#http3-libraries-ngtcp2-nghttp3}
+
+HTTP/3 links two more native libraries: **ngtcp2**, with its OpenSSL adapter `libngtcp2_crypto_ossl`, and **nghttp3**. They need **OpenSSL 3.5 or newer**.
+
+`scripts/build-quic-deps.sh [PREFIX]` builds the pinned versions (ngtcp2 1.26.0, nghttp3 1.19.0) as static libraries into `PREFIX` (default `.quic-deps` in the repository), against the OpenSSL `pkg-config` finds. It prints the `PKG_CONFIG_PATH` line to export before you build. On macOS with Homebrew, `brew install libngtcp2 libnghttp3` also works, as long as Crystal links the same OpenSSL those were built against.
+
 ### Build
 
 ```bash
@@ -272,6 +280,17 @@ shards build --release -Dwithout_native_codecs
 ```
 
 > If linking fails with undefined `BrotliDecoder*` symbols, `libbrotlidec` is missing or `pkg-config` cannot find it. Install `brotli` (see above) or use `-Dwithout_native_codecs`.
+
+### Building without HTTP/3 {#building-without-http-3}
+
+Without ngtcp2, nghttp3 or OpenSSL 3.5, build without both libraries:
+
+```bash
+shards build --release -Dwithout_http3
+# or: crystal build src/main.cr -Dwithout_http3
+```
+
+Every HTTP/3 entry point then says it is not built in (`--http3`, MCP `http3:true`, the `http3` listener flag), and everything else is unchanged.
 
 ### Building on Windows
 

@@ -28,6 +28,7 @@ require "../repeater/flow_request"
 require "../ql"
 require "../scope"
 require "../proxy/h2/frame"
+require "../proxy/h3/frame"
 require "../proxy/h2/grpc"
 require "../proxy/codec/body"
 require "../entity"
@@ -3111,7 +3112,7 @@ module Gori::Tui
     # transcript; frames only exist for an intercepted h2 connection).
     private def detail_pane_label(pane : Symbol) : String
       case pane
-      when :frames then "FRAMES (h2)"
+      when :frames then @detail.try(&.http_version) == "HTTP/3" ? "FRAMES (h3)" : "FRAMES (h2)"
       when :events then "EVENTS (sse)"
       when :jwt    then @detail_jwts.size > 1 ? "JWT (#{@detail_jwts.size})" : "JWT"
         # The panes whose chip is simply their name.
@@ -4907,7 +4908,8 @@ module Gori::Tui
       detail = @detail
       return DetailView.new(EMPTY_LINES, EMPTY_BODY, :text, EMPTY_LINES) unless detail
       if @detail_pane == :frames && (frames = @detail_frames)
-        head = log_head(frame_lines(frames, detail.h2_stream_id), @detail_frames_total, frames.size, "frames")
+        head = log_head(frame_lines(frames, detail.h2_stream_id, h3: detail.http_version == "HTTP/3"),
+          @detail_frames_total, frames.size, "frames")
         return DetailView.new(head, EMPTY_BODY, :text, EMPTY_LINES)
       end
       if @detail_pane == :messages && (msgs = @detail_ws)
@@ -4968,9 +4970,10 @@ module Gori::Tui
                    else
                      {detail.response_head, detail.response_body}
                    end
-      # Pretty also folds an h2 request's split `cookie` fields into one line (#1817).
+      # Pretty also folds an h2 request's split `cookie` fields into one line (#1817), and an h3
+      # one's: RFC 9114 §4.2.1 lets HTTP/3 split them the same way.
       cookies_folded = false
-      if @pretty && request && head && detail.http_version == "HTTP/2" && (folded = Pretty.fold_h2_cookies(head))
+      if @pretty && request && head && {"HTTP/2", "HTTP/3"}.includes?(detail.http_version) && (folded = Pretty.fold_h2_cookies(head))
         head = folded
         cookies_folded = true
       end
@@ -5249,13 +5252,21 @@ module Gori::Tui
 
     # Renders the connection's raw h2 frame log; `*` marks this flow's stream so
     # the surrounding multiplexed traffic stays visible (P7, desync insight).
-    private def frame_lines(frames : Array(Store::H2Frame), stream_id : Int64?) : Array(String)
+    # `h3` picks the vocabulary: the same type number is a different frame on each protocol
+    # (4 is SETTINGS on both, 3 is RST_STREAM on one and CANCEL_PUSH on the other), and an
+    # HTTP/3 frame has no flags to show (#825).
+    private def frame_lines(frames : Array(Store::H2Frame), stream_id : Int64?, h3 : Bool = false) : Array(String)
       return ["(no frames)"] if frames.empty?
       frames.map do |f|
         arrow = f.direction == "out" ? "→" : "←"
-        name = Proxy::H2::Frame::Type.from_value?(f.type).try(&.to_s) || "TYPE#{f.type}"
         mark = f.stream_id == stream_id ? "*" : " "
-        "#{arrow}#{mark}#{name.ljust(12)} stream=#{f.stream_id} flags=0x#{f.flags.to_s(16).rjust(2, '0')} #{f.length}b"
+        if h3
+          name = f.type < 0 ? "TYPE#{f.type}" : Proxy::H3::Frame.name(f.type.to_u64)
+          "#{arrow}#{mark}#{name.ljust(12)} stream=#{f.stream_id} #{f.length}b"
+        else
+          name = Proxy::H2::Frame::Type.from_value?(f.type).try(&.to_s) || "TYPE#{f.type}"
+          "#{arrow}#{mark}#{name.ljust(12)} stream=#{f.stream_id} flags=0x#{f.flags.to_s(16).rjust(2, '0')} #{f.length}b"
+        end
       end
     end
 

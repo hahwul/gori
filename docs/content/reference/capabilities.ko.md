@@ -25,7 +25,7 @@ gori에는 같은 프로젝트 데이터와 엔진 모듈을 쓰는 세 진입�
 | **HTTP/2 WebSocket (RFC 8441)** | 핸드셰이크, h2 프레임, 메시지 트랜스크립트 | 핸드셰이크만 가능. 메시지는 홀드·주입하지 않음 | 메시지 스크립트 지원(라이브 세션 없음). 캡처된 확장 `CONNECT`로 소켓을 다시 엽니다 | 핸드셰이크·메시지 위치 지원 |
 | **HTTP/2 gRPC** | 프레이밍된 메시지, 트레일러, protobuf 투영 | 단항/작고 길이가 선언된 본문은 편집 가능. 스트리밍 본문은 head만 홀드 | 지원. 단항 호출은 스키마 기반 편집 가능 | 스키마가 아는 단항 필드 또는 원시 요청 위치 지원 |
 | **Server-Sent Events** | 응답을 캡처하고 이벤트로 투영, 스트림이 열려 있는 동안에도 실시간으로 | 요청은 홀드할 수 있으나 스트리밍 응답은 불가 | HTTP 요청으로 지원 | HTTP 요청으로 지원 |
-| **HTTP/3** | 미지원 | 미지원 | 미지원 | 미지원 |
+| **HTTP/3** | `http3`를 켠 transparent·reverse 리스너에서 요청·응답 플로우와 프레임 로그. 포워드·SOCKS5 프록시로는 불가 | HTTP/2와 같이 요청과 응답. 홀드 한도를 넘는 본문은 head만 홀드 | QUIC으로 지원 | 지원 |
 
 버퍼링, WebSocket, gRPC, HTTP/3의 세부 동작은 [Proxy & History 가이드](/ko/guide/proxy/)를
 참고하세요. "전체" 캡처도 설정한 본문 저장 상한은 따릅니다. 상한 뒤의 트래픽은 바이트
@@ -69,8 +69,12 @@ gori에는 같은 프로젝트 데이터와 엔진 모듈을 쓰는 세 진입�
   클라이언트가 캐시한 사전이 있어야 풀리므로, gori는 그대로 두고 디코드 안내에 원인을 밝힙니다.
   [`network.strip_available_dictionary`](/ko/reference/config/#strip-available-dictionary)를 켜면
   프록시를 거치는 클라이언트가 그런 응답을 요청하지 않습니다.
-- **HTTP/3은 프록시 범위 밖입니다.** `network.strip_alt_svc`로 h3를 광고하는 응답 필드를
-  제거할 수는 있지만 QUIC이나 DNS로 알아낸 경로를 인터셉트할 수는 없습니다.
+- **HTTP/3은 프록시가 아니라 리스너에서 가로챕니다.** 포워드 프록시나 SOCKS5 연결은 TCP를
+  나르므로, QUIC은 [`http3`](/ko/reference/config/#http3-listener)를 켠 transparent·reverse
+  리스너에서만 캡처됩니다. `network.strip_alt_svc`로 프록시를 거치는 클라이언트에게 h3를
+  광고하는 응답 필드를 제거할 수는 있지만, DNS로 알아낸 경로까지는 막지 못합니다. Chromium
+  계열 브라우저는 사용자가 설치한 CA를 QUIC에서 받아들이지 않아 TCP로 되돌아갑니다. 서버
+  푸시, HTTP/3 위의 WebSocket, WebTransport, 0-RTT, Retry는 나르지 않습니다.
 - **upstream `https://` 표기는 레거시이며 프록시까지 TLS를 뜻하지 않습니다.** 현재
   `network.upstream_proxy`와 프로젝트 고정값에서 `host:port`, `http://…`, `https://…`는 모두
   평문 HTTP CONNECT 프록시를 뜻합니다(`HTTPS_PROXY` 같은 환경변수에서만 `https://`가 프록시까지

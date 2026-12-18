@@ -171,7 +171,7 @@ module Gori
 
       Comparisons (status port size reqsize respsize dur): status:>=500  port:8443  size:>10000  dur:<2s (ms default; ms|s)
       Status class: status:5xx  status:4xx
-      Protocol: proto:ws  proto:grpc  proto:sse  proto:http
+      Protocol: proto:ws  proto:grpc  proto:sse  proto:http   HTTP version: proto:h1  proto:h2  proto:h3
 
       Short-circuited: stub:true|false — responses gori fabricated from a Match&Replace short-circuit
       rule, NO origin involved. Use stub:false before treating History as evidence.
@@ -866,7 +866,7 @@ module Gori
       "url"         => "scheme://host + path — substring",
       "method"      => "exact — GET POST …; method~ for regex",
       "scheme"      => "exact — http or https; scheme~ for regex",
-      "proto"       => "ws grpc sse http (+s = over TLS)",
+      "proto"       => "ws grpc sse http (+s = over TLS) · h1 h2 h3",
       "status"      => "code; classes (5xx) and >= <= compare",
       "size"        => "request + response bytes — >10k <1M",
       "reqsize"     => "request bytes only",
@@ -916,7 +916,10 @@ module Gori
     # gate, where `grpc`/`sse` are decided from a captured response's Content-Type that does not
     # exist yet. This list is for the backends that answer over CAPTURED ROWS (History's bar and
     # the colour-rule overlay); see `InterceptFilter.suggest_values`, which picks between the two.
-    PROTO_VALUES = %w[ws wss grpc grpcs sse sses http https]
+    #
+    # `h1`/`h2`/`h3` name the HTTP version instead (`Proto::Version`), and come last so `h` + Tab
+    # still completes to `http` first.
+    PROTO_VALUES = %w[ws wss grpc grpcs sse sses http https h1 h2 h3]
 
     # The boolean fields' (`stub:`, `static:`) two canonical spellings. `flag_cond` also takes
     # yes/no/on/off/1/0, and a pool is deliberately not the place for every alias — it is the
@@ -1319,7 +1322,20 @@ module Gori
              "(status IS NOT NULL AND +status >= 200 AND +status < 300 AND " \
              "connect_protocol IS NOT NULL AND lower(connect_protocol) = 'websocket'))"
 
+    # `proto:h1|h2|h3` (#825): the version in the request's own head, which is what the
+    # `http_version` column keeps. gori writes that token for a flow it relayed over HTTP/2 or
+    # HTTP/3, so for captured traffic it is the transport; `h1` is everything else, because an
+    # HTTP/1 client's version token is its payload (`HTTP/1.0`, or anything it typed).
+    private VERSION_SQL = {
+      Proto::Version::H1 => "http_version NOT IN ('HTTP/2', 'HTTP/3')",
+      Proto::Version::H2 => "http_version = 'HTTP/2'",
+      Proto::Version::H3 => "http_version = 'HTTP/3'",
+    }
+
     private def self.proto_cond(value : String) : {String, Array(DB::Any)}?
+      if version = Proto::Version.parse?(value)
+        return {VERSION_SQL[version], [] of DB::Any}
+      end
       # The TLS spellings the History PROTO column prints (`WSS`/`GRPCS`/`SSES`/`HTTPS`) are
       # accepted and mean what the column means: the application protocol AND the transport.
       # Without the second half `proto:wss` would quietly return the cleartext rows too —

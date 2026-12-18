@@ -762,7 +762,8 @@ module Gori
           j.field "errors", run.errors
           j.field "status", text(run.status)
           j.field "stored_results", stored_results
-          j.field "http2", run.http2?
+          j.field "http2", run.http2? && !run.http3?
+          j.field "http3", run.http3?
           j.field "sni", text(run.sni)
           j.field "tls_preset", text(run.tls_preset)
           j.field "websocket", run.websocket?

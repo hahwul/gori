@@ -73,6 +73,9 @@ module Gori::Tui
     include SubtabRef # a sub-tab strip may hold a mark on this view (#683)
     getter? loaded : Bool
     getter? http2 : Bool
+    # HTTP/3 (#825). Never true beside `@http2`: each toggle turns the other off, and a WebSocket
+    # or gRPC tab never holds it (gori has no RFC 9220 client; gRPC rides h2).
+    getter? http3 : Bool
     getter focus : Symbol  # :request | :response | :target
     getter target : String # the raw target URL (persistence + cross-session sync)
     # unsaved local edits — gates persistence + protects the tab from sync clobber
@@ -88,10 +91,10 @@ module Gori::Tui
     end
 
     property name : String? # custom sub-tab chip label (nil = derive from the request); set beside restore() and on every reconcile
-    # The request side as it was SENT — {target, request text, http2, auto-CL, SNI} — for the
-    # passive Probe scan of the answer. Nothing locks the editor while a send is in flight, so
-    # the view's live fields can name another host by the time the result lands.
-    property sent_request : {String, String, Bool, Bool, String?}? = nil
+    # The request side as it was SENT — {target, request text, http2, auto-CL, SNI, http3} — for
+    # the passive Probe scan of the answer. Nothing locks the editor while a send is in flight,
+    # so the view's live fields can name another host by the time the result lands.
+    property sent_request : {String, String, Bool, Bool, String?, Bool}? = nil
     # How many FROZEN copies exist of this tab's exchange (#1038) — the RESPONSE border's
     # marker. It says a copy exists, never that the tab is locked: the request stays
     # editable and the next send still replaces the response, which is exactly why the
@@ -234,6 +237,7 @@ module Gori::Tui
       @resp_alt = {0, 0, 0, 0}
       @loaded = false
       @http2 = false
+      @http3 = false
       # WebSocket repeater CONTENT (a 101 flow): this tab holds a handshake plus an editable
       # outbound MESSAGES list. It says what the tab IS, not what `^R` does with it — read
       # `ws_mode?` for that, and see `@ws_http_only` for the difference.

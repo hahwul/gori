@@ -3,12 +3,20 @@ require "./proxy/codec/http1"
 module Gori
   # `Alt-Svc` (RFC 7838), and gori's one answer to the HTTP/3 advertisement inside it.
   #
-  # gori does not intercept HTTP/3. QUIC is UDP and every listener gori has is a TCP socket,
-  # so an origin answering `Alt-Svc: h3=":443"` is inviting the client onto a transport
-  # nothing here can read — and what the operator sees afterwards is a target that quietly
-  # stopped talking. "I found nothing" and "I could not see it" read identically in an empty
-  # History, which is why this header gets a switch (`Settings.strip_alt_svc?`) and not only
-  # the warning `Probe::Analyzer` already emits.
+  # QUIC does not travel through a proxy connection. `CONNECT` and SOCKS5 tunnel TCP, so an
+  # origin answering `Alt-Svc: h3=":443"` on one is inviting the client to leave it for UDP,
+  # which goes wherever the client's routing sends it — and what the operator sees afterwards
+  # is a target that quietly stopped talking. "I found nothing" and "I could not see it" read
+  # identically in an empty History, which is why this header gets a switch
+  # (`Settings.strip_alt_svc?`) and not only the warning `Probe::Analyzer` already emits.
+  #
+  # gori DOES intercept HTTP/3 (#825), but only where the datagrams reach it: a transparent
+  # or reverse listener with `http3` on (`Proxy::H3Server`). Whether a given client's QUIC
+  # lands on one is a fact about the operator's network that no TCP connection can know, so
+  # both sentences below say what is true of the connection they were written on and name
+  # the listener, instead of claiming the traffic is lost or that it is caught. The QUIC path
+  # itself never strips or annotates this header: a client already on HTTP/3 through gori has
+  # nothing to be warned about.
   #
   # ONE HOME for the parse. The probe rule REPORTS the advertisement and the proxy REMOVES
   # it; if those two ever disagreed about what "advertises h3" means, a flow would be flagged
@@ -102,9 +110,9 @@ module Gori
     # fact and two wordings would read as two different events.
     def self.removal_note(removed : Array(String)) : String
       "removed #{removed.size} Alt-Svc HTTP/3 advertisement#{removed.size == 1 ? "" : "s"} " \
-      "(#{quote_evidence(removed)}) from this response — gori does not intercept HTTP/3, so a " \
-      "client acting on it would have left the proxy for a transport gori cannot see " \
-      "(settings network.strip_alt_svc)."
+      "(#{quote_evidence(removed)}) from this response — QUIC does not travel through this " \
+      "proxy connection, so a client acting on it would have left for UDP, which gori sees " \
+      "only on an http3 listener (settings network.strip_alt_svc)."
     end
 
     # The MIRROR of `removal_note`, for the switch's other position: what was KEPT, quoted, and
@@ -129,9 +137,9 @@ module Gori
     # bearing: what was kept, the evidence, what a client will do about it, and the switch.
     def self.kept_note(kept : Array(String)) : String
       "kept #{kept.size} Alt-Svc HTTP/3 advertisement#{kept.size == 1 ? "" : "s"} " \
-      "(#{quote_evidence(kept)}) in this response — gori does not intercept HTTP/3, so a client " \
-      "acting on it leaves the proxy and what it does there is missing from History " \
-      "(settings network.strip_alt_svc is off)."
+      "(#{quote_evidence(kept)}) in this response — a client acting on it leaves this proxy " \
+      "connection for QUIC, and what it does there is missing from History unless an http3 " \
+      "listener catches it (settings network.strip_alt_svc is off)."
     end
 
     # The evidence list as one quoted clause, capped at `NOTE_MAX_QUOTED` with an exact count of

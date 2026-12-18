@@ -157,7 +157,7 @@ class Gori::Tui::RepeaterView
   # unexpanded, which is why it is not read back from the History flow) and what came back.
   # Session-only, oldest first; a restore-then-send appends, it never truncates.
   record SendEntry, target : String, request : String, http2 : Bool, auto_cl : Bool, sni : String?,
-    tls_preset : String?, result : Repeater::Result, at : Time, stopped : Bool = false
+    tls_preset : String?, result : Repeater::Result, at : Time, stopped : Bool = false, http3 : Bool = false
 
   SEND_HISTORY_CAP = 50
   getter send_history = [] of SendEntry
@@ -171,8 +171,9 @@ class Gori::Tui::RepeaterView
 
   private def remember_send(result : Repeater::Result) : Nil
     return unless send_history_kind? && (sent = @sent_request)
-    target, text, http2, auto_cl, sni = sent
-    @send_history << SendEntry.new(target, text, http2, auto_cl, sni, @tls_preset, result, Time.local, @result_stopped)
+    target, text, http2, auto_cl, sni, http3 = sent
+    @send_history << SendEntry.new(target, text, http2, auto_cl, sni, @tls_preset, result, Time.local, @result_stopped,
+      http3)
     @send_history.shift if @send_history.size > SEND_HISTORY_CAP
   end
 
@@ -196,6 +197,7 @@ class Gori::Tui::RepeaterView
     @scx = @sni.size
     @target_field = :url
     @http2 = entry.http2
+    @http3 = entry.http3
     @auto_content_length = entry.auto_cl
     @tls_preset = Settings.tls_preset_normalize(entry.tls_preset)
     @editor.replace_all(entry.request, 0)
@@ -203,7 +205,7 @@ class Gori::Tui::RepeaterView
     # and the records of the hops before it stay reachable for the undos after that one.
     record_retarget(before)
     @dirty = true
-    @sent_request = {entry.target, entry.request, entry.http2, entry.auto_cl, entry.sni}
+    @sent_request = {entry.target, entry.request, entry.http2, entry.auto_cl, entry.sni, entry.http3}
     @prev_result = @result
     @result = entry.result
     @result_stopped = entry.stopped
@@ -256,6 +258,7 @@ class Gori::Tui::RepeaterView
     @evidence = true          # a CAPTURED request — see `evidence?`
     @markers_declared = false # a fresh capture: any § in it is the origin's (see markers_live?)
     @http2 = detail.http_version == "HTTP/2"
+    @http3 = detail.http_version == "HTTP/3"
     seed_target(detail)
     @editor.set_text(origin_form_text(detail))
     seed_draft_baselines
@@ -284,7 +287,8 @@ class Gori::Tui::RepeaterView
               ws_keep_key : Bool = false,
               ws_http_only : Bool = false,
               tls_preset : String? = nil,
-              evidence : Bool = false) : Nil
+              evidence : Bool = false,
+              http3 : Bool = false) : Nil
     @flow = nil
     # `@flow` is deliberately cleared on a restore (the FlowDetail is not persisted), so
     # provenance has to arrive from the caller: the store row's `flow_id`, which is the
@@ -297,7 +301,7 @@ class Gori::Tui::RepeaterView
     # and the border chip saying so; ^T re-declares.)
     @markers_declared = false
     apply_request_fields(target, request, http2, auto_cl, sni, ws_messages, ws_keep_key, ws_http_only,
-      tls_preset)
+      tls_preset, http3)
 
     @original_lines = [] of String
     fresh_panes(:target, diffable: false)
@@ -319,8 +323,8 @@ class Gori::Tui::RepeaterView
   # across. There is no flow yet, so the caller keeps the tab session-only: a restored row
   # reads its provenance off `flow_id` and would reopen this as a draft.
   def load_held(target : String, request : String, held : String, http2 : Bool, auto_cl : Bool,
-                held_id : Int64? = nil) : Nil
-    restore(target, request, http2, auto_cl, evidence: true)
+                held_id : Int64? = nil, http3 : Bool = false) : Nil
+    restore(target, request, http2, auto_cl, evidence: true, http3: http3)
     @held_id = held_id
     seed_draft_baselines(held)
     # Measured again under the held baseline: `restore`'s pass ran with the edited text as the
@@ -340,12 +344,13 @@ class Gori::Tui::RepeaterView
                          ws_keep_key : Bool = false,
                          ws_http_only : Bool = false,
                          tls_preset : String? = nil,
-                         evidence : Bool = false) : Nil
+                         evidence : Bool = false,
+                         http3 : Bool = false) : Nil
     @evidence = evidence
     # A peer's row carries the same two facts a restore does, so the same answer: see restore.
     @markers_declared = false
     apply_request_fields(target, request, http2, auto_cl, sni, ws_messages, ws_keep_key, ws_http_only,
-      tls_preset)
+      tls_preset, http3)
     @req_hex_edit = nil
     # Leave @result / @prev_result / @focus / @scroll / @resp_mode / @original_lines alone.
     reflect_row_content_length(request)
@@ -380,8 +385,9 @@ class Gori::Tui::RepeaterView
   # `reflect_row_content_length`).
   def request_side_matches?(target : String, request : String, http2 : Bool, auto_cl : Bool,
                             sni : String?, ws_keep_key : Bool = false,
-                            ws_http_only : Bool = false, tls_preset : String? = nil) : Bool
-    request_fields_match?(target, http2, auto_cl, sni, ws_keep_key, ws_http_only, tls_preset) &&
+                            ws_http_only : Bool = false, tls_preset : String? = nil,
+                            http3 : Bool = false) : Bool
+    request_fields_match?(target, http2, auto_cl, sni, ws_keep_key, ws_http_only, tls_preset, http3) &&
       request_text_matches?(request)
   end
 
@@ -393,8 +399,9 @@ class Gori::Tui::RepeaterView
   # which moves it too.
   def request_side_matches?(target : String, request : Bytes, http2 : Bool, auto_cl : Bool,
                             sni : String?, ws_keep_key : Bool = false,
-                            ws_http_only : Bool = false, tls_preset : String? = nil) : Bool
-    return false unless request_fields_match?(target, http2, auto_cl, sni, ws_keep_key, ws_http_only, tls_preset)
+                            ws_http_only : Bool = false, tls_preset : String? = nil,
+                            http3 : Bool = false) : Bool
+    return false unless request_fields_match?(target, http2, auto_cl, sni, ws_keep_key, ws_http_only, tls_preset, http3)
     rev = @editor.edits
     if (m = @matched_row) && m[1] == rev && m[0] == request && hex_buffer_text.nil?
       return true
@@ -405,8 +412,10 @@ class Gori::Tui::RepeaterView
   end
 
   private def request_fields_match?(target : String, http2 : Bool, auto_cl : Bool, sni : String?,
-                                    ws_keep_key : Bool, ws_http_only : Bool, tls_preset : String?) : Bool
-    @target == target && @http2 == http2 && @auto_content_length == auto_cl &&
+                                    ws_keep_key : Bool, ws_http_only : Bool, tls_preset : String?,
+                                    http3 : Bool) : Bool
+    # `http2` folded as `apply_request_fields` folds it, or a row naming both would never match.
+    @target == target && @http2 == (http2 && !http3) && @http3 == http3 && @auto_content_length == auto_cl &&
       @ws_keep_key == ws_keep_key && @ws_http_only == ws_http_only &&
       @tls_preset == Settings.tls_preset_normalize(tls_preset) &&
       (sni_override || "") == (sni || "")
@@ -434,13 +443,15 @@ class Gori::Tui::RepeaterView
                                    ws_messages : Array(Store::WsOutMessage)?,
                                    ws_keep_key : Bool = false,
                                    ws_http_only : Bool = false,
-                                   tls_preset : String? = nil) : Nil
+                                   tls_preset : String? = nil,
+                                   http3 : Bool = false) : Nil
     @ws_keep_key = ws_keep_key
     # "" is nil here (a row written as empty means "no override"), and the name is folded to
     # the spelling the dial and the cache key see — so a hand-edited `"Chrome "` and a cycled
     # `"chrome"` are one policy rather than two SSL contexts.
     @tls_preset = Settings.tls_preset_normalize(tls_preset)
-    @http2 = http2
+    @http2 = http2 && !http3 # one transport: a row that names both is on HTTP/3, which wins
+    @http3 = http3
     @target = target
     # A request put in from elsewhere ends a followed chain's slot note. The retarget records
     # stay: when the text is unchanged the editor keeps its undo stack, and a record is only
@@ -506,6 +517,7 @@ class Gori::Tui::RepeaterView
     @evidence = false         # ^N: a draft the operator is about to type
     @markers_declared = false # moot on a draft (markers_live? is true either way) — kept in lockstep
     @http2 = false
+    @http3 = false
     @target = BLANK_TARGET
     @link_host_to_target = true # first target edit mirrors into the Host header (see the field)
     @tcx = @target.size
@@ -531,6 +543,7 @@ class Gori::Tui::RepeaterView
     # set, which a copy of the derived name set never gave it.
     adopt_evidence_env_seed(src.@evidence_env_seed)
     @http2 = src.@http2
+    @http3 = src.@http3
     @target = src.@target
     @tcx = @target.size
     @sni = src.@sni

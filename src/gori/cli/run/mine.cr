@@ -11,7 +11,7 @@ module Gori
         request_file : String? = nil
         target_override : String? = nil
         sni : String? = nil
-        force_h2 = false
+        protocol : Symbol? = nil # `--http2` / `--http3`
         insecure = false
         # nil = flag absent (auto-detect); a non-nil (possibly empty) value means --locations was
         # given. Distinguishing the two lets an explicit `--locations=` error instead of silently
@@ -44,7 +44,8 @@ module Gori
           p.on("--request=FILE", "Read a raw HTTP request to mine") { |v| request_file = v }
           project_options(p, proj, "read")
           p.on("--target=URL", "Origin (scheme://host[:port]); required for --request/stdin") { |v| target_override = v }
-          p.on("--http2", "Force HTTP/2") { force_h2 = true }
+          p.on("--http2", "Force HTTP/2") { protocol = agree(protocol, :h2, "--http2/--http3") }
+          p.on("--http3", "Force HTTP/3 (QUIC; https only)") { protocol = agree(protocol, :h3, "--http2/--http3") }
           p.on("--sni=HOST", "TLS SNI override") { |v| sni = v }
           p.on("-k", "--insecure-upstream", "Do not verify upstream TLS certificates") { insecure = true }
           p.on("--locations=LIST", "Where to mine: query,form,multipart,json,headers,cookies (default: auto-detect)") { |v| locations = parse_mine_locations(v) }
@@ -102,7 +103,7 @@ module Gori
         # Always, not only when `flow_id` is nil: `--request` + `--flow` used to skip
         # this and then skip `open_store`, so `--slot` lied about no project.
         hydrate_project_env(proj.name, proj.db) if project_named?(proj.name, proj.db)
-        text, default_target, src_h2, evidence, src_sni = mine_source(flow_id, request_file, proj.name, proj.db, format)
+        text, default_target, src_h2, evidence, src_sni, src_h3 = mine_source(flow_id, request_file, proj.name, proj.db, format)
         # A capture's SNI (when it is not just the host) is a default: an explicit --sni wins, and
         # it goes with the capture's origin, never onto a `--target` (as `run fuzz --flow` has it).
         sni ||= src_sni unless target_override
@@ -135,12 +136,13 @@ module Gori
         # …and the project a `--macro` reads its sessions from, on the same terms and released at
         # the same moment: the plan freezes the steps, so nothing reads it during the run.
         payload_store ||= open_request_macro_store("gori run mine", request_macro, named_project, proj.name, proj.db)
+        http2, http3 = transport(protocol, src_h2, src_h3)
         options = Miner::PlanOptions.new(text,
           # A `--flow` request is CAPTURED; --request/stdin is a draft the operator authored.
           # See `Miner::PlanOptions#evidence?`.
           evidence: evidence,
           default_target: default_target, target: target_override,
-          http2: force_h2 || src_h2, bucket: bucket,
+          http2: http2, http3: http3, bucket: bucket,
           # No --locations at all ⇒ nil, so the builder auto-detects what applies to this
           # request; an explicit but unusable list is an error above, never a silent default.
           locations: locations,
@@ -224,13 +226,13 @@ module Gori
       end
 
       # {raw request text (byte-exact, BEFORE Env expansion — Miner::Plan owns that),
-      # default target, http2, is-evidence} from the chosen source. The last element is
+      # default target, http2, is-evidence, sni, http3} from the chosen source. The last element is
       # PROVENANCE, not a knob: only the `--flow` branch hands back captured bytes, and only
       # that branch may therefore skip the draft-time passes (see `Miner::PlanOptions#evidence?`).
       private def self.mine_source(flow_id : Int64?, request_file : String?,
-                                   project_name : String?, db_path : String?, format : Symbol) : {String, String?, Bool, Bool, String?}
+                                   project_name : String?, db_path : String?, format : Symbol) : {String, String?, Bool, Bool, String?, Bool}
         if file = request_file
-          {read_input_file(file, "gori run mine"), nil, false, false, nil}
+          {read_input_file(file, "gori run mine"), nil, false, false, nil, false}
         elsif id = flow_id
           detail = with_store(resolve_read_project(project_name, db_path)) do |store|
             store.get_flow(id)
@@ -241,9 +243,9 @@ module Gori
           # `warn_request_line_rewrite`.
           warn_request_line_rewrite(built, "gori run mine",
             "replay it with `gori run repeater #{id} --keep-request-line` to keep it")
-          {String.new(built.bytes), built.target, built.http2, true, Repeater::FlowRequest.seed_sni(detail)}
+          {String.new(built.bytes), built.target, built.http2, true, Repeater::FlowRequest.seed_sni(detail), built.http3}
         elsif !STDIN.tty?
-          {read_stdin_fallback(STDIN, "gori run mine", "request"), nil, false, false, nil}
+          {read_stdin_fallback(STDIN, "gori run mine", "request"), nil, false, false, nil, false}
         else
           abort "gori run mine: no source — give a <flow-id>, --request FILE, or pipe a request on stdin"
         end

@@ -101,6 +101,8 @@ sudo snap install gori
 
 strict confinement에서는 홈의 숨김 디렉터리에 접근할 수 없으므로, 스냅의 `GORI_HOME`(설정, 루트 CA, 프로젝트 데이터베이스)은 `~/.gori`가 아니라 `~/snap/gori/common`입니다. `gori update`는 스냅 설치를 인식해 `snap refresh gori`를 출력합니다(`PATH`에 `snap` 명령이 있으면 `gori update --exec`가 바로 실행합니다).
 
+스냅은 베이스가 OpenSSL 3.0을 싣고 있어 [HTTP/3 없이](#building-without-http-3) 빌드됩니다. 그래서 스냅에서는 `--http3`, MCP `http3:true`, `http3` 리스너 플래그가 HTTP/3이 빌드에 들어 있지 않다고 알립니다.
+
 ## Nix {#nix}
 
 이 저장소는 [플레이크(flake)](https://wiki.nixos.org/wiki/Flakes)이므로, 설치하지 않고 바로 실행할 수 있습니다:
@@ -248,6 +250,12 @@ TUI는 Windows Terminal에서 실행하세요. `.exe`를 더블클릭하거나 `
 | macOS (Homebrew) | `brew install brotli zstd` |
 | Debian / Ubuntu | `sudo apt install libbrotli-dev libzstd-dev` |
 
+#### HTTP/3 라이브러리 (ngtcp2 / nghttp3) {#http3-libraries-ngtcp2-nghttp3}
+
+HTTP/3을 위해 네이티브 라이브러리 둘을 더 링크합니다. OpenSSL 어댑터 `libngtcp2_crypto_ossl`을 포함한 **ngtcp2**와 **nghttp3**입니다. 이 둘은 **OpenSSL 3.5 이상**이 필요합니다.
+
+`scripts/build-quic-deps.sh [PREFIX]`는 고정된 버전(ngtcp2 1.26.0, nghttp3 1.19.0)을 `pkg-config`가 찾는 OpenSSL에 맞춰 정적 라이브러리로 빌드해 `PREFIX`(기본값은 리포지터리 안의 `.quic-deps`)에 넣고, 빌드 전에 export할 `PKG_CONFIG_PATH` 줄을 출력합니다. Homebrew를 쓰는 macOS에서는 `brew install libngtcp2 libnghttp3`도 됩니다. 단, Crystal이 그 라이브러리를 빌드할 때 쓴 것과 같은 OpenSSL에 링크해야 합니다.
+
 ### 빌드 {#build}
 
 ```bash
@@ -271,6 +279,17 @@ shards build --release -Dwithout_native_codecs
 ```
 
 > 정의되지 않은 `BrotliDecoder*` 심볼 때문에 링크가 실패하면, `libbrotlidec`이 없거나 `pkg-config`가 찾지 못하는 것입니다. `brotli`를 설치하거나(위 참조) `-Dwithout_native_codecs`를 사용하세요.
+
+### HTTP/3 없이 빌드 {#building-without-http-3}
+
+ngtcp2, nghttp3, OpenSSL 3.5 중 하나라도 없다면 두 라이브러리를 빼고 빌드하세요:
+
+```bash
+shards build --release -Dwithout_http3
+# 또는: crystal build src/main.cr -Dwithout_http3
+```
+
+그러면 HTTP/3의 모든 진입점(`--http3`, MCP `http3:true`, `http3` 리스너 플래그)이 HTTP/3이 빌드에 들어 있지 않다고 알리고, 나머지는 그대로입니다.
 
 ### Windows에서 빌드 {#building-on-windows}
 

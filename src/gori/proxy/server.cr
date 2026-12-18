@@ -1,3 +1,4 @@
+require "./h3_server"
 require "socket"
 require "./sink"
 require "./tls/tunnel"
@@ -74,7 +75,8 @@ module Gori::Proxy
                    max_connections : Int32 = MAX_CONNECTIONS,
                    @transparent : Bool = false, @target_port : Int32 = 0,
                    @origin : {String, String, Int32}? = nil, @rewrite_host : Bool = false,
-                   @extractor : ResponseExtract? = nil, @socks5 : Bool = false)
+                   @extractor : ResponseExtract? = nil, @socks5 : Bool = false,
+                   @http3 : Bool = false)
       @listener = nil.as(Listener?)
       @slots = Channel(Nil).new(max_connections) # counting semaphore: send=acquire, receive=release
       # Per-LISTENER, not per-process: two transparent listeners on one host can legitimately get
@@ -143,8 +145,55 @@ module Gori::Proxy
       listener = Listener.new(server, Channel(Nil).new)
       @listener = listener
       Upstream.register_listener(server)
+      begin
+        start_quic
+      rescue ex
+        # A listener asked to answer HTTP/3 that cannot is a listener that failed: TCP alone
+        # would look like it worked while every QUIC client went straight past it.
+        @listener = nil
+        listener.close
+        raise Gori::Error.new("udp #{BindAddress.authority(@host, @port)} could not be bound for HTTP/3: #{ex.message}")
+      end
       spawn(name: "gori-proxy-accept") { accept_loop(listener) }
     end
+
+    # Whether this listener also answers HTTP/3 on the UDP port of the same number (#825).
+    getter? http3 : Bool
+
+    # The QUIC half, when `http3` is set: bound AFTER the TCP socket so an ephemeral port is
+    # already resolved, and to the same number, because that is the port an `Alt-Svc: h3=":N"`
+    # and a redirect rule both name.
+    private def start_quic : Nil
+      {% unless flag?(:without_http3) %}
+        tls = @tls
+        return unless @http3 && tls
+        quic = H3Server.new(@host, @port, @sink, tls, rewriter: @rewriter, interceptor: @interceptor,
+          host_overrides: @host_overrides, extractor: @extractor, target_port: @target_port,
+          origin: @origin)
+        quic.start
+        @quic = quic
+      {% end %}
+    end
+
+    private def stop_quic : Nil
+      {% unless flag?(:without_http3) %}
+        @quic.try(&.stop)
+        @quic = nil
+      {% end %}
+    end
+
+    # Whether the QUIC half is up, and how many connections it holds.
+    def http3_listening? : Bool
+      {% if flag?(:without_http3) %}
+        false
+      {% else %}
+        !!@quic.try(&.listening?)
+      {% end %}
+    end
+
+    {% unless flag?(:without_http3) %}
+      @quic : H3Server?
+    {% end %}
 
     private def bind_listener(fallback : Bool) : TCPServer
       return open_listener(@host, @port) unless fallback && @port > 0
@@ -207,6 +256,9 @@ module Gori::Proxy
       listener = @listener
       @listener = nil
       listener.try(&.close)
+      # QUIC connections always end with their listener, `drop_clients` or not: they all live
+      # on its one UDP socket, so there is no "stop accepting and let the accepted finish".
+      stop_quic
       return unless drop_clients
       @clients.each do |client|
         client.gori_proxy_stop_signal.close
@@ -229,6 +281,7 @@ module Gori::Proxy
       end
       new_server = open_listener(host, port) # raises before we touch the old listener
       listener.close
+      stop_quic
       @host = host
       start_listener(new_server)
     end

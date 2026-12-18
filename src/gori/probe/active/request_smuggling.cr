@@ -149,8 +149,10 @@ module Gori
         end
 
         # The flow's transport decides which variant set is even applicable.
+        # HTTP/3 counts with HTTP/2 here: the field-framed variants are the ones that apply
+        # to a front end that downgrades to HTTP/1.1, whichever of the two it spoke to us.
         private def http2?(detail : Store::FlowDetail) : Bool
-          detail.http_version.starts_with?("HTTP/2")
+          detail.http_version.starts_with?("HTTP/2") || detail.http_version.starts_with?("HTTP/3")
         end
 
         # The timing variants this flow is probed with — exactly one set, by transport.

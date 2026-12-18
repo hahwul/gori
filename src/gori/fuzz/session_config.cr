@@ -15,6 +15,7 @@ module Gori::Fuzz
     property config : Config
     property matcher : Matcher
     property? http2 : Bool
+    property? http3 : Bool = false
     property sni : String
     property sets : Array(SetSpec)
     property extractor_columns : Array(Store::DisplayColumn)
@@ -74,6 +75,8 @@ module Gori::Fuzz
           j.field "evidence", @evidence unless @evidence.nil?
           j.field "mode", stored("mode", @config.mode.to_s)
           j.field "http2", @http2
+          # Written only when set: a tab that never used HTTP/3 keeps the JSON it always had.
+          j.field "http3", true if @http3
           j.field "sni", @sni
           j.field "concurrency", @config.concurrency
           j.field "rps", @config.rps
@@ -138,6 +141,7 @@ module Gori::Fuzz
       @evidence = obj["evidence"]?.try(&.as_bool?)
       apply_mode_json(obj)
       @http2 = obj["http2"]?.try(&.as_bool?) || @http2
+      @http3 = obj["http3"]?.try(&.as_bool?) || @http3
       @sni = obj["sni"]?.try(&.as_s?) || @sni
       Settings.int_field(obj, "concurrency").try { |n| @config.concurrency = n }
       @config.rps = obj["rps"]?.try(&.as_f?)

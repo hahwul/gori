@@ -360,6 +360,36 @@ describe Gori::Import do
     end
   end
 
+  # Chrome writes `h3` for a response it fetched over QUIC. Folded to `HTTP/1.1` it replayed
+  # over TCP and lost the one fact the capture had about its transport.
+  it "imports an HTTP/3 entry as HTTP/3, whichever spelling the exporter used" do
+    %w[h3 http/3 HTTP/3.0 h3-29].each do |spelling|
+      har = File.tempname("gori", ".har")
+      begin
+        File.write(har, <<-JSON)
+          {"log": {"entries": [{
+            "startedDateTime": "2026-06-01T12:00:00.000Z", "time": 1,
+            "request": {"method": "GET", "url": "https://acme.test/x", "httpVersion": "#{spelling}",
+              "headers": [{"name": ":authority", "value": "acme.test"}, {"name": "accept", "value": "*/*"}]},
+            "response": {"status": 200, "httpVersion": "#{spelling}",
+              "headers": [{"name": "content-type", "value": "text/plain"}],
+              "content": {"mimeType": "text/plain", "text": "ok"}}
+          }]}}
+          JSON
+        with_store do |store|
+          Gori::Import.import_file(store, :har, har)
+          detail = store.get_flow(store.search(Gori::QL::EMPTY, 10).first.id).not_nil!
+          detail.http_version.should eq("HTTP/3")
+          String.new(detail.request_head).should start_with("GET /x HTTP/3\r\n")
+          String.new(detail.response_head.not_nil!).should start_with("HTTP/3 200\r\n")
+          Gori::Repeater::FlowRequest.build(detail).http3.should be_true
+        end
+      ensure
+        File.delete?(har)
+      end
+    end
+  end
+
   # The file readers skip a BOM; the text path (MCP `import_flows{text}`) sniffed JSON-vs-YAML
   # and tokenized curl before any reader saw it.
   it "skips a leading BOM on imported TEXT, for a curl paste and a JSON Insomnia export" do

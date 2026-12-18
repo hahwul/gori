@@ -2467,6 +2467,44 @@ describe Gori::Tui::HistoryView do
     end
   end
 
+  # #825: the same pane for an intercepted HTTP/3 flow. The type numbers are a different
+  # vocabulary there (3 is CANCEL_PUSH, not RST_STREAM) and a frame has no flags to print.
+  it "names the pane FRAMES (h3) and reads HTTP/3 frame types for an HTTP/3 flow" do
+    with_store do |store|
+      conn = store.insert_h2_connection("h.test", 443, "h3")
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "h.test", port: 443,
+        method: "GET", target: "/", http_version: "HTTP/3",
+        head: "GET / HTTP/3\r\n\r\n".to_slice, body: nil,
+        h2_conn_id: conn, h2_stream_id: 0_i64, source: Gori::FlowSource::Kind::Proxy))
+      store.update_response(Gori::Store::CapturedResponse.new(
+        flow_id: id, status: 200, head: "HTTP/3 200\r\n\r\n".to_slice))
+      store.insert_h3_frame(conn, "out", 0x4_u64, 2_i64, Bytes.new(3))      # SETTINGS, control stream
+      store.insert_h3_frame(conn, "out", 0x1_u64, 0_i64, "hdr".to_slice)    # HEADERS
+      store.insert_h3_frame(conn, "in", 0x3_u64, 3_i64, Bytes[0x00])        # CANCEL_PUSH
+      store.insert_h3_frame(conn, "in", 0x21_u64, 0_i64, "grease".to_slice) # a reserved type
+      store.flush
+
+      view = HistoryView.new
+      view.reload(store)
+      view.open_detail(store).should be_true
+      view.@detail_frames.not_nil!.map(&.length).should eq([3, 3, 1, 6])
+      view.toggle_pane
+      view.toggle_pane
+
+      backend = MemoryBackend.new(100, 12)
+      view.render_detail(Screen.new(backend), Rect.new(0, 0, 100, 12))
+      backend.contains?("FRAMES (h3)").should be_true
+      backend.contains?("FRAMES (h2)").should be_false
+      backend.contains?("SETTINGS").should be_true
+      backend.contains?("HEADERS").should be_true
+      backend.contains?("CANCEL_PUSH").should be_true
+      backend.contains?("GREASE(0x21)").should be_true
+      backend.contains?("stream=0").should be_true
+      backend.contains?("flags=").should be_false
+    end
+  end
+
   # The column is a bare INTEGER, so an imported or foreign database can hold a type outside
   # 0..255; the checked `to_u8` raised on render instead of naming it.
   it "names an out-of-range h2 frame type from a foreign database instead of raising" do

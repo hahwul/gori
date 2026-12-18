@@ -279,8 +279,8 @@ describe "Display… and Protocol… (#1274 WP9)" do
 
   it "holds the Repeater's and the Fuzzer's transport settings" do
     members_of(protocol).should eq(%w[
-      fuzz.toggle-http2 fuzz.toggle-sni repeater.cycle-tls-preset repeater.toggle-auto-content-length
-      repeater.toggle-grpc-fields repeater.toggle-grpc-reframe repeater.toggle-http2
+      fuzz.toggle-http2 fuzz.toggle-http3 fuzz.toggle-sni repeater.cycle-tls-preset repeater.toggle-auto-content-length
+      repeater.toggle-grpc-fields repeater.toggle-grpc-reframe repeater.toggle-http2 repeater.toggle-http3
       repeater.toggle-sni repeater.toggle-ws-deflate repeater.toggle-ws-heartbeat repeater.toggle-ws-key repeater.toggle-ws-session
     ])
     # Save results left `P` for the family; it is palette-only now (#1282), on its `⇧E` (#1295).
@@ -311,12 +311,18 @@ describe "Display… and Protocol… (#1274 WP9)" do
     row.should contain("x Hex dump Ctrl+X")
   end
 
-  it "reaches HTTP/2 and SNI with the same keys on the Repeater and the Fuzzer" do
+  it "reaches HTTP/2, HTTP/3 and SNI with the same keys on the Repeater and the Fuzzer" do
     {Gori::Verb::Scope::Repeater => {:repeater, :request, "repeater"},
      Gori::Verb::Scope::Fuzzer   => {:fuzzer, :template, "fuzz"}}.each do |scope, (tab, pane, prefix)|
       ctx = FakeExecContext.new
       ctx.current_tab = tab
-      family_card(scope, pane, ctx, protocol).entry_for('2').try(&.verb).try(&.id).should eq("#{prefix}.toggle-http2")
+      card = family_card(scope, pane, ctx, protocol)
+      card.entry_for('2').try(&.verb).try(&.id).should eq("#{prefix}.toggle-http2")
+      card.entry_for('3').try(&.verb).try(&.id).should eq("#{prefix}.toggle-http3")
+      # HTTP/3 sits right under HTTP/2 (#825), and owns no chord of its own: `^V` stays h1 ⇄ h2.
+      ids = card.entries.compact_map(&.verb.try(&.id))
+      ids.index("#{prefix}.toggle-http3").should eq(ids.index("#{prefix}.toggle-http2").try(&.+(1)))
+      Gori::Verbs.registry["#{prefix}.toggle-http3"].chords.should be_empty
       family_card(scope, :target, ctx, protocol).entry_for('s').try(&.verb).try(&.id).should eq("#{prefix}.toggle-sni")
     end
   end
@@ -329,14 +335,15 @@ describe "Display… and Protocol… (#1274 WP9)" do
     }
     ctx = FakeExecContext.new
     ctx.current_tab = :repeater
-    ids.call(ctx).should eq(%w[repeater.toggle-auto-content-length repeater.toggle-http2])
+    ids.call(ctx).should eq(%w[repeater.toggle-auto-content-length repeater.toggle-http2 repeater.toggle-http3])
     ctx.repeater_ws_tab = true
-    ids.call(ctx).should eq(%w[repeater.toggle-auto-content-length repeater.toggle-http2
+    # HTTP/3 stays listed on a WebSocket or gRPC tab, as HTTP/2 does: pressing it says why not.
+    ids.call(ctx).should eq(%w[repeater.toggle-auto-content-length repeater.toggle-http2 repeater.toggle-http3
       repeater.toggle-ws-deflate repeater.toggle-ws-heartbeat repeater.toggle-ws-key repeater.toggle-ws-session])
     ctx.repeater_ws_tab = false
     ctx.repeater_grpc_tab = true
     ids.call(ctx).should eq(%w[repeater.toggle-auto-content-length repeater.toggle-grpc-fields
-      repeater.toggle-grpc-reframe repeater.toggle-http2])
+      repeater.toggle-grpc-reframe repeater.toggle-http2 repeater.toggle-http3])
     # A socket still open after `^V` left WS mode keeps its disconnect row.
     ctx.repeater_grpc_tab = false
     ctx.repeater_ws_session_connected = true

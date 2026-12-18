@@ -144,7 +144,7 @@ module Gori::Tui
       req = parsed.requests.first
       notes = (parsed.notes + req.notes).size
       tail = notes > 0 ? " · #{Gori.plural(notes, "note")}" : ""
-      proto = req.http2? ? " (h2)" : ""
+      proto = req.http3? ? " (h3)" : (req.http2? ? " (h2)" : "")
       {"#{req.method} #{req.url}#{proto}#{tail}", true}
     rescue ex : Gori::Error
       {"✗ #{ex.message}", false}

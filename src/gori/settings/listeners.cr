@@ -75,13 +75,19 @@ module Gori::Settings
   # dialled on) and `listener_error` already refuses it in the wrong mode rather than
   # ignoring it. Reusing it would have meant one field with two meanings selected by `mode`,
   # which is the thing that precedent exists to prevent.
+  #
+  # `http3` also binds the UDP port of the same number and intercepts QUIC there (#825). It is
+  # REFUSED on a forward (`proxy`) or `socks5` listener, for the reason those two have no QUIC
+  # form: a CONNECT or SOCKS5 tunnel carries TCP, so no client would ever send a datagram to
+  # that socket and the entry would read as "HTTP/3 is covered" while covering nothing.
   record Listener,
     host : String,
     port : Int32,
     mode : String = "proxy",
     target_port : Int32 = 0,
     origin : String = "",
-    rewrite_host : Bool = false do
+    rewrite_host : Bool = false,
+    http3 : Bool = false do
     def transparent? : Bool
       mode == "transparent"
     end
@@ -181,7 +187,8 @@ module Gori::Settings
       target = 0 unless 0 <= target <= 65535
       origin = o["origin"]?.try(&.as_s?).try(&.strip) || ""
       rewrite_host = o["rewrite_host"]?.try(&.as_bool?) || false
-      out << Listener.new(host, port, mode, target, origin, rewrite_host)
+      http3 = o["http3"]?.try(&.as_bool?) || false
+      out << Listener.new(host, port, mode, target, origin, rewrite_host, http3)
     end
     out
   end
@@ -205,6 +212,7 @@ module Gori::Settings
             j.field "target_port", l.target_port if l.target_port > 0
             j.field "origin", l.origin unless l.origin.empty?
             j.field "rewrite_host", l.rewrite_host if l.rewrite_host
+            j.field "http3", l.http3 if l.http3
           end
         end
       end
@@ -236,7 +244,25 @@ module Gori::Settings
     if listener.target_port > 0 && !listener.transparent?
       return "settings: target_port only applies to a transparent listener"
     end
-    reverse_listener_error(listener, among)
+    http3_listener_error(listener) || reverse_listener_error(listener, among)
+  end
+
+  # `http3` in a mode, a build or against an origin where it could never carry a request.
+  # Refused rather than ignored, like `target_port` above: an entry that saves and then binds
+  # no UDP socket is a listener the operator believes is catching QUIC.
+  private def self.http3_listener_error(listener : Listener) : String?
+    return nil unless listener.http3
+    {% if flag?(:without_http3) %}
+      return "settings: http3 needs a gori built with HTTP/3 (this one was built with -Dwithout_http3)"
+    {% end %}
+    unless listener.transparent? || listener.reverse?
+      return "settings: http3 only applies to a transparent or reverse listener " \
+             "(a forward or SOCKS5 proxy tunnels TCP, and QUIC is UDP)"
+    end
+    if listener.reverse? && (target = listener.origin_target) && target[0] != "https"
+      return "settings: an http3 reverse listener needs an https origin (QUIC is always TLS)"
+    end
+    nil
   end
 
   # Same discipline as the target_port check above, for the reverse listener's two fields and

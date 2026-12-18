@@ -34,6 +34,7 @@ module Gori::Tui
       @target = ""
       @request = Bytes.empty
       @http2 = false
+      @http3 = false
       @sni = ""
       @evidence = false
       @config = Sequencer::Config.new
@@ -494,7 +495,7 @@ module Gori::Tui
       # variables the refusal named rewrote the request on the wire. `gori run sequence
       # --flow N` never did either.
       options = Sequencer::PlanOptions.new(@request, evidence: @evidence,
-        target: @target, http2: @http2,
+        target: @target, http2: @http2 && !@http3, http3: @http3,
         config: @config, verify: verify, sni: sni_override, overrides: overrides)
       {Sequencer::Plan.build(options, Gori::Outbound.interactive(scope)).engine, nil}
     rescue ex : Sequencer::PlanError
@@ -506,6 +507,11 @@ module Gori::Tui
     # The Sequencer tab's wording for a plan this view's state can't produce. The builder
     # reports the machine-readable `reason`; the hint (and the hotkeys it names) is ours.
     private def plan_error(ex : Sequencer::PlanError) : String
+      # The HTTP/3 refusal (#825) reuses BadTarget, whose sentence would send the operator to
+      # the URL syntax; it is asked first.
+      if why = ex.http3_refusal
+        return Fmt.h3_refusal(why)
+      end
       case ex.reason
       in Sequencer::PlanError::Reason::NoTokens
         "no tokens to analyze — paste some first"

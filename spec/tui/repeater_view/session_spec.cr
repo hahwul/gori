@@ -4,7 +4,7 @@ include Gori::Tui
 
 private def send(view : RepeaterView, request : String, status : Int32) : Nil
   view.replace_request(request)
-  view.sent_request = {view.target, view.request_text, false, true, nil}
+  view.sent_request = {view.target, view.request_text, false, true, nil, false}
   view.apply(Gori::Repeater::Result.new("HTTP/1.1 #{status} X\r\n\r\n".to_slice, "b#{status}".to_slice, nil, 1_i64))
 end
 
@@ -69,7 +69,7 @@ describe "Gori::Tui::RepeaterView send history" do
          "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
     view = RepeaterView.new
     view.restore("http://h.test/", ws, false, false, ws_messages: [Gori::Store::WsOutMessage.text("hi")], ws_http_only: true)
-    view.sent_request = {view.target, view.request_text, false, false, nil}
+    view.sent_request = {view.target, view.request_text, false, false, nil, false}
     view.apply(Gori::Repeater::Result.new("HTTP/1.1 200 X\r\n\r\n".to_slice, nil, nil, 1_i64))
     view.send_history.should be_empty
   end
@@ -78,7 +78,7 @@ describe "Gori::Tui::RepeaterView send history" do
     view = RepeaterView.new
     view.load_blank
     view.replace_request("GET /a HTTP/1.1\r\n\r\n")
-    view.sent_request = {view.target, view.request_text, false, true, nil}
+    view.sent_request = {view.target, view.request_text, false, true, nil, false}
     view.apply(Gori::Repeater::Result.new(Bytes.empty, nil, nil, 1_i64, "connection refused"))
     live = Gori::Repeater::LiveBody.new
     view.live_begin(live)

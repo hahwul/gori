@@ -235,7 +235,7 @@ module Gori
         raw_reason = resp["statusText"]?.try(&.as_s?)
         reason = if raw_reason
                    raw_reason
-                 elsif resp_version.starts_with?("HTTP/2")
+                 elsif resp_version.starts_with?("HTTP/2") || resp_version.starts_with?("HTTP/3")
                    ""
                  else
                    HTTP::Status.new(status).description.to_s
@@ -550,6 +550,7 @@ module Gori
       private def self.normalize_http_version(v : String) : String
         case v.downcase
         when "h2", "http/2", "http2" then "HTTP/2"
+        when "h3", "http/3", "http3" then "HTTP/3"
         when "", "http/1.1"          then "HTTP/1.1"
         when "http/1.0"              then "HTTP/1.0"
         else
@@ -559,6 +560,9 @@ module Gori
           # HTTP/1.1 while being scanned as h2. Any 2.x folds to the canonical spelling;
           # only an otherwise well-formed version is kept as it arrived.
           return "HTTP/2" if v =~ /\Ahttp\/2(\.\d+)?\z/i
+          # The same fold for HTTP/3, whose draft-era ALPN tokens (`h3-29`, `h3-Q050`) some
+          # exporters wrote verbatim: one spelling, or `== "HTTP/3"` and the prefix tests split.
+          return "HTTP/3" if v =~ /\A(?:http\/3(\.\d+)?|h3-\w+)\z/i
           v =~ /\Ahttp\/\d+\.\d+\z/i ? v.upcase : "HTTP/1.1"
         end
       end

@@ -2,6 +2,7 @@ require "../store"
 require "../env"
 require "../evidence"
 require "../proxy/h2/head_codec"
+require "../proxy/h3/head_codec"
 require "./flow_request"
 
 module Gori::Repeater
@@ -41,15 +42,22 @@ module Gori::Repeater
     #
     # The fallback authority is `FlowRequest.authority`: a bare `host:port` lost an IPv6
     # literal's brackets (`Host: ::1:8443`) and kept a default port, so the head did not re-parse.
+    #
+    # `http3:` picks the codec the projection is read on, so the stored request line says
+    # `HTTP/3` beside a tab or a row whose transport is HTTP/3 (#825). The fields are the same.
     def self.replayable_request(fields : Array({String, String})?, scheme : String, host : String,
-                                port : Int32, wire : Bytes) : Bytes
+                                port : Int32, wire : Bytes, *, http3 : Bool = false) : Bytes
       return wire unless fields
 
       authority = Proxy::H2::HeadCodec.pseudo(fields, ":authority") || FlowRequest.authority(scheme, host, port)
       # `authority_line` when the fields carry an `:authority`, as `H2Engine.encoded_request` files a
       # text send: beside a `host` field it was dropped, and a replay sent the host's value.
-      head = Proxy::H2::HeadCodec.synth_request(fields, authority,
-        authority_line: !Proxy::H2::HeadCodec.pseudo(fields, ":authority").nil?)
+      authority_line = !Proxy::H2::HeadCodec.pseudo(fields, ":authority").nil?
+      head = if http3
+               Proxy::H3::HeadCodec.synth_request(fields, authority, authority_line: authority_line)
+             else
+               Proxy::H2::HeadCodec.synth_request(fields, authority, authority_line: authority_line)
+             end
       boundary = Env.head_body_boundary(wire)
       body_size = wire.size - boundary
       return head if body_size <= 0
@@ -88,11 +96,12 @@ module Gori::Repeater
     def self.persist(store : Store, scheme : String, host : String, port : Int32,
                      request : Bytes, http2 : Bool, auto_cl : Bool, flow_id : Int64?,
                      response : Result, h2_fields : Array({String, String})? = nil,
-                     *, sni : String? = nil, tls_preset : String? = nil) : SendPersistenceResult
+                     *, sni : String? = nil, tls_preset : String? = nil,
+                     http3 : Bool = false) : SendPersistenceResult
       # `host` is the bare dial host (IPv6 unbracketed); `build_target` brackets it back so
       # the row re-parses on the next send.
       target = FlowRequest.build_target(scheme, host, port)
-      saved_request = replayable_request(h2_fields, scheme, host, port, request)
+      saved_request = replayable_request(h2_fields, scheme, host, port, request, http3: http3)
       # These are for probe scanning or safe presentation only. Never write them to the row.
       masked_target = Env.mask_secrets(target)
       masked_request = Env.mask_secrets(String.new(saved_request))
@@ -101,6 +110,7 @@ module Gori::Repeater
         target: target,
         request: saved_request,
         http2: http2,
+        http3: http3,
         auto_cl: auto_cl,
         flow_id: flow_id,
         position: store.next_repeater_position,

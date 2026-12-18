@@ -254,7 +254,20 @@ describe Gori::Import::Curl do
       req = one(%q(curl --http2 https://h/p))
       req.text.should start_with("GET /p HTTP/2\r\n")
       req.http2?.should be_true
-      one(%q(curl --http3 https://h/p)).notes.join.should contain("HTTP/3")
+      h3 = one(%q(curl --http3 https://h/p))
+      h3.text.should start_with("GET /p HTTP/3\r\n")
+      h3.http3?.should be_true
+      h3.http2?.should be_false
+      h3.notes.should be_empty
+      one(%q(curl --http3-only https://h/p)).http3?.should be_true
+    end
+
+    # HTTP/3 has no cleartext form: curl sends HTTP/1.1 for `--http3` over http://.
+    it "imports --http3 over http:// as HTTP/1.1 and says so" do
+      req = one(%q(curl --http3 http://h/p))
+      req.text.should start_with("GET /p HTTP/1.1\r\n")
+      req.http3?.should be_false
+      req.notes.join.should contain("no HTTP/3 form")
     end
 
     # Measured: over cleartext `--http2` is an HTTP/1.1 request offering an h2c Upgrade; only

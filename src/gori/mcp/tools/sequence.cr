@@ -213,7 +213,8 @@ module Gori
       # Normalize the tool args into `Sequencer::PlanOptions` and let the shared builder
       # assemble the run. Raises FuzzArgError (clean message) on any malformed input.
       private def build_sequence_plan(h, ob : Outbound) : Sequencer::Plan
-        bytes, default_target, src_h2, evidence, src_sni = sequence_request_source(h)
+        bytes, default_target, src_transport, evidence, src_sni = sequence_request_source(h)
+        use_h2, use_h3 = transport_arg(h, *src_transport)
         config = Sequencer::Config.new(mode: Sequencer::Mode::LiveReplay,
           token_loc: sequence_token_loc(h), goal: clamp(optional_int_arg(h, "count"), 500, SEQUENCE_MAX_GOAL),
           concurrency: clamp(optional_int_arg(h, "concurrency"), 1, SEQUENCE_MAX_CONCURRENCY))
@@ -238,7 +239,7 @@ module Gori
           # A `flow_id` request is CAPTURED evidence; a `template` string is the caller's
           # draft. See `Sequencer::PlanOptions#evidence?`.
           evidence: evidence,
-          target: str(h, "url"), http2: bool_arg(h, "http2", false) || src_h2, config: config,
+          target: str(h, "url"), http2: use_h2, http3: use_h3, config: config,
           verify: !bool_arg(h, "insecure", false) && @verify_upstream,
           # SNI independent of the Host header is the vhost-confusion / domain-fronting test,
           # and a token-randomness sweep against such a vhost had NO route through MCP at all
@@ -273,7 +274,7 @@ module Gori
         end
       end
 
-      # {raw request bytes, the seeding flow's target, http2} for a collection. Deliberately
+      # {raw request bytes, the seeding flow's target, {http2, http3}} for a collection. Deliberately
       # UNEXPANDED — `Sequencer::Plan.build` owns `Env.expand`, and expanding here as well
       # would resolve a var whose value itself contains a `$TOKEN` twice.
       # The 4th element is PROVENANCE (`Sequencer::PlanOptions#evidence?`): a `flow_id` request
@@ -285,7 +286,7 @@ module Gori
       # returning on the FIRST of template → flow_id swept the template and never said the flow
       # seed was dropped, where `gori run sequence` aborts on the same pair (#906).
       # The 5th is the capture's SNI when it is not just the host (`FlowRequest.seed_sni`).
-      private def sequence_request_source(h) : {Bytes, String?, Bool, Bool, String?}
+      private def sequence_request_source(h) : {Bytes, String?, {Bool, Bool}, Bool, String?}
         given = [] of String
         given << "template" if str(h, "template").try(&.presence)
         given << "flow_id" if optional_int_arg(h, "flow_id")
@@ -293,13 +294,13 @@ module Gori
           raise FuzzArgError.new("pass ONE template source, got #{given.join(" + ")} — they describe different requests and only one can be swept")
         end
         if t = str(h, "template")
-          return {t.to_slice, nil, false, false, nil} unless t.strip.empty?
+          return {t.to_slice, nil, {false, false}, false, nil} unless t.strip.empty?
         end
         if id = optional_int_arg(h, "flow_id")
           detail = store.get_flow(id)
           raise FuzzArgError.new("no flow with id #{id}") unless detail
           built = Repeater::FlowRequest.build(detail)
-          return {built.bytes, built.target, built.http2, true, Repeater::FlowRequest.seed_sni(detail)}
+          return {built.bytes, built.target, {built.http2, built.http3}, true, Repeater::FlowRequest.seed_sni(detail)}
         end
         raise FuzzArgError.new("provide a 'template' (raw request) or a 'flow_id'")
       end
@@ -361,6 +362,7 @@ module Gori
           s.field "timeout_ms", intprop("per-request connect + idle timeout (ms)")
           s.field "retries", intprop("retries per request on a network error")
           s.field "http2", boolprop("send over HTTP/2")
+          s.field "http3", boolprop("send over HTTP/3")
           s.field "keep_alive", boolprop("reuse ONE connection across the collection (default true); false re-takes the sample over fresh connections, for connection-bound token issuance")
           s.field "insecure", boolprop("skip upstream TLS verification")
           s.field "throttle_ms", intprop("fixed ms delay between requests (alternative to 'rate')")

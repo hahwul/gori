@@ -190,6 +190,7 @@ module Gori
         evidence: evidence,
         default_target: rec.target,
         http2: rec.http2?,
+        http3: rec.http3?,
         sni: rec.sni,
         timeout: timeout,
         auto_content_length: rec.auto_content_length?,

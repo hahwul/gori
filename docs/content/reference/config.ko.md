@@ -73,7 +73,7 @@ gori는 전역 환경설정을 `settings.json`에, 각 프로젝트를 자체 SQ
 | `io_timeout_secs` | integer | `30` | 업스트림 읽기 / 쓰기 유휴 타임아웃(초, 최소 `1`) |
 | `capture_max_mib` | integer | `2` | 메시지당 저장하는 본문의 최대 크기(MiB, 1-2047). 더 큰 본문도 바이트 그대로 전달되며, 잘리는 것은 저장본뿐이고 실제 전송 크기는 기록됩니다 |
 | `http2` | string | `"auto"` | `auto`는 원 서버의 ALPN을 반영하고, `off`는 모든 터널 연결을 HTTP/1.1로 강제합니다. 아래 [http2](#http2)를 참고하세요 |
-| `strip_alt_svc` | bool | `false` | HTTP/3을 광고하는 `Alt-Svc` 응답 필드를 클라이언트에 도달하기 전에 제거하므로, 브라우저가 gori가 나르지 않는 전송으로 넘어갈 수 없습니다. 아래 [strip_alt_svc](#strip-alt-svc)를 참고하세요 |
+| `strip_alt_svc` | bool | `false` | HTTP/3을 광고하는 `Alt-Svc` 응답 필드를 클라이언트에 도달하기 전에 제거하므로, 클라이언트가 프록시 연결을 떠나 QUIC으로 넘어갈 수 없습니다. 아래 [strip_alt_svc](#strip-alt-svc)를 참고하세요 |
 | `strip_extended_connect` | bool | `false` | 원 서버의 HTTP/2 `SETTINGS_ENABLE_CONNECT_PROTOCOL`을 클라이언트에 넘기지 않으므로, 브라우저가 메시지 단위 인터셉트와 Match & Replace가 동작하는 HTTP/1.1 `Upgrade`로 WebSocket을 엽니다. 아래 [strip_extended_connect](#strip-extended-connect)를 참고하세요 |
 | `strip_available_dictionary` | bool | `false` | 요청이 원 서버에 닿기 전에 `Available-Dictionary`와 `Dictionary-ID`를 제거하므로, 원 서버가 gori가 해독할 수 없는 `dcb`/`dcz` 본문으로 응답하지 못합니다. 아래 [strip_available_dictionary](#strip-available-dictionary)를 참고하세요 |
 | `tls_passthrough` | array | `[]` | 복호화하지 않고 중계할 호스트 목록. 아래 [tls_passthrough](#tls-passthrough)를 참고하세요 |
@@ -126,15 +126,17 @@ h1과 h2의 차이(요청 프레이밍, 헤더 이름 처리, 스머글링)를 �
 
 #### strip_alt_svc {#strip-alt-svc}
 
-QUIC은 UDP이고 gori의 리스너는 전부 TCP 소켓이므로 gori는 HTTP/3을 가로채지 않습니다. 원 서버가 `Alt-Svc: h3=":443"`으로 응답하면 클라이언트가 gori가 읽을 수 없는 전송으로 넘어갈 수 있고, 그때부터 History가 끊깁니다. 이 설정을 켜면 gori는 `h3`(또는 `h3-…` 드래프트)을 광고하는 `Alt-Svc` 필드를 *클라이언트가 받는* 응답에서 제거합니다. HTTP/1.1과 HTTP/2 양쪽에 적용됩니다.
+포워드 프록시나 SOCKS5 연결은 TCP를 나르고 QUIC은 UDP이므로, HTTP/3은 이런 연결을 지나지 않습니다. gori가 QUIC을 가로채는 곳은 [`http3`](#http3-listener)를 켠 transparent 또는 reverse 리스너뿐입니다. 원 서버가 `Alt-Svc: h3=":443"`으로 응답하면 프록시를 쓰는 클라이언트가 gori를 비켜 가는 전송으로 넘어갈 수 있고, 그때부터 History가 끊깁니다. 이 설정을 켜면 gori는 `h3`(또는 `h3-…` 드래프트)을 광고하는 `Alt-Svc` 필드를 *클라이언트가 받는* 응답에서 제거합니다. HTTP/1.1과 HTTP/2 양쪽에 적용됩니다.
 
 기본값은 꺼짐입니다. gori는 그대로 두면 캡처가 틀어지는 경우에만 사용자 지시 없이 응답을 편집합니다. `Sec-WebSocket-Extensions` 제거가 그 경우입니다. `permessage-deflate`가 협상되면 저장된 모든 프레임이 페이로드로 보이는 deflate 스트림이 됩니다. 그대로 둔 `Alt-Svc`는 gori가 기록하는 어떤 것도 망가뜨리지 않고 클라이언트가 떠나게 할 뿐이므로, 제거 여부는 시험에 따라 정하세요.
 
-**꺼 두면, 대신 그 사실을 알립니다.** h3를 광고하는 응답이 제거되지 않은 채 클라이언트에 도달하면 그 플로우에 증거와 설정을 함께 밝히는 안내가 남습니다: *"kept 1 Alt-Svc HTTP/3 advertisement (`h3=":443"`) in this response — gori does not intercept HTTP/3, so a client acting on it leaves the proxy and what it does there is missing from History (settings network.strip_alt_svc is off)."* HTTP/1.1과 HTTP/2 양쪽에서, 제거 안내가 뜨는 자리에 뜹니다. 와이어 위의 바이트는 바뀌지 않습니다. 원 서버의 헤드는 바이트 그대로 클라이언트에 도달합니다. 호스트당 한 번씩 `gori.log`에도 한 줄이 남고, 패시브 프로브의 `tech_http3` 핑거프린트도 호스트당 한 번 `Alt-Svc: <host> advertised HTTP/3` 이벤트를 올립니다(Probe 탭으로 바로 이동 가능). 이 안내는 플로우 단위 기록을 더합니다.
+**꺼 두면, 대신 그 사실을 알립니다.** h3를 광고하는 응답이 제거되지 않은 채 클라이언트에 도달하면 그 플로우에 증거와 설정을 함께 밝히는 안내가 남습니다: *"kept 1 Alt-Svc HTTP/3 advertisement (`h3=":443"`) in this response — a client acting on it leaves this proxy connection for QUIC, and what it does there is missing from History unless an http3 listener catches it (settings network.strip_alt_svc is off)."* HTTP/1.1과 HTTP/2 양쪽에서, 제거 안내가 뜨는 자리에 뜹니다. 와이어 위의 바이트는 바뀌지 않습니다. 원 서버의 헤드는 바이트 그대로 클라이언트에 도달합니다. 호스트당 한 번씩 `gori.log`에도 한 줄이 남고, 패시브 프로브의 `tech_http3` 핑거프린트도 TCP로 온 플로우에 대해 호스트당 한 번 `Alt-Svc: <host> advertised HTTP/3` 이벤트를 올립니다(Probe 탭으로 바로 이동 가능). 이 안내는 플로우 단위 기록을 더합니다.
 
 제거는 **필드 단위**이고, h3를 광고하는 필드에만 적용됩니다. `Alt-Svc: clear`는 제거하지 않습니다. RFC 7838 §3에서 이 값은 캐시된 대체 경로를 *잊으라는* 지시이기 때문입니다. 일반 `h2=":8443"` 대체 경로도 제거하지 않습니다. 다른 TCP 포트일 뿐이어서 계속 gori를 거쳐 터널링됩니다.
 
 제거는 Match & Replace보다 *먼저* 실행되므로, 헤더를 도로 넣는 응답 head 규칙이 우선합니다.
+
+gori가 가로챈 HTTP/3 연결에서는 `Alt-Svc`를 건드리지 않고 그대로 넘깁니다. 그 클라이언트는 이미 QUIC 위에 있고, gori가 그 연결을 읽고 있기 때문입니다.
 
 HTTP/2에서 필드를 하나 제거하면 gori는 그 응답의 헤더 블록을 다시 인코딩합니다. HPACK 상태는 연결 단위이므로 이 전환은 되돌릴 수 없습니다. 처음 제거한 시점부터 gori는 그 연결의 모든 응답 헤드를 다시 인코딩하며, 그 연결에서는 원 서버의 HPACK 압축을 포기합니다. 그 시점부터 해당 연결의 raw 프레임 로그에는 gori의 HPACK이 남고, 플로우의 안내가 그 사실을 밝힙니다. 트레일러 블록과 PUSH_PROMISE는 건드리지 않습니다. 둘 중 어디에 있는 `Alt-Svc`도 클라이언트가 따르지 않기 때문입니다.
 
@@ -196,8 +198,9 @@ HTTP/2에서 필드를 하나 제거하면 gori는 그 요청의 헤더 블록�
 | `target_port` | integer | `80` / `443` | transparent 전용. 클라이언트가 어느 포트로 접속했는지 커널이 알려주지 못할 때 쓸 업스트림 포트. 권고값입니다. [투명 모드](#transparent-mode) 참고 |
 | `origin` | string | — | reverse 전용, 필수. 전달할 절대 `http(s)` URL |
 | `rewrite_host` | boolean | `false` | reverse 전용. 전달되는 `Host`를 origin의 authority로 교체 |
+| `http3` | boolean | `false` | transparent·reverse 전용. 같은 호스트와 포트에 UDP도 바인드해 그곳의 QUIC(HTTP/3)을 가로챕니다. [HTTP/3](#http3-listener) 참고 |
 
-모드에 맞지 않는 필드는 무시하지 않고 거부합니다. transparent가 아닌 항목의 `target_port`, reverse가 아닌 항목의 `origin` 또는 `rewrite_host`가 여기에 해당합니다. 그래서 `socks5` 항목은 `host`, `port`, `mode`만 갖습니다.
+모드에 맞지 않는 필드는 무시하지 않고 거부합니다. transparent가 아닌 항목의 `target_port`, reverse가 아닌 항목의 `origin` 또는 `rewrite_host`, `proxy`나 `socks5` 리스너의 `http3`가 여기에 해당합니다. 그래서 `socks5` 항목은 `host`, `port`, `mode`만 갖습니다.
 
 기본 bind는 스칼라로 남습니다. 클라이언트에 설정하는 포워드 프록시 엔드포인트이고, 상태바, statusline JSON, capture-status 사이드카, 라이브 rebind가 보고하는 대상도 이것입니다. 추가 리스너는 인벤토리로 보여 줍니다. 하나라도 설정되어 있으면 listen 칩 옆에 `listeners:N` 칩이 나타나고, 모드 · 주소 · origin · 상태를 담은 읽기 전용 목록을 엽니다. 하나라도 떠 있지 않으면 칩이 `listeners:N/M`으로 바뀌며 빨갛게 표시됩니다.
 
@@ -235,7 +238,7 @@ iptables -t nat -A OUTPUT -p tcp --dport 443 -j REDIRECT --to-port 8443
 
 macOS는 `pf`의 `rdr` 규칙을 사용합니다.
 
-**이 규칙은 TCP만 잡고, HTTP/3은 UDP입니다.** HTTP/3을 쓰는 클라이언트는 UDP 443 포트로 QUIC을 보냅니다. 위 규칙은 QUIC을 리다이렉트하지 않고 gori 리스너도 읽지 못하므로, 그 요청은 원 서버에 그대로 도달하고 History에는 나타나지 않습니다. 같은 트래픽의 UDP 443을 거부하면 클라이언트가 TCP로 되돌아옵니다:
+**이 규칙은 TCP만 잡고, HTTP/3은 UDP입니다.** HTTP/3을 쓰는 클라이언트는 UDP 443 포트로 QUIC을 보내는데, 위 규칙은 이를 리다이렉트하지 않으므로 그 요청은 원 서버에 그대로 도달하고 History에는 나타나지 않습니다. 리스너에 [`http3`](#http3-listener)를 켜고 UDP 443도 같은 포트로 리다이렉트해 함께 잡거나, 같은 트래픽의 UDP 443을 거부해 클라이언트가 TCP로 되돌아오게 하세요:
 
 ```bash
 iptables -A OUTPUT -p udp --dport 443 -j REJECT
@@ -283,11 +286,33 @@ SOCKS5 리스너(RFC 1928)는 목적지를 핸드셰이크에서 클라이언트
 
 **NO-AUTH 전용.** gori가 지원하는 방식을 하나도 제시하지 않은 클라이언트에게는 RFC 1928의 `0xFF`로 알리고 연결을 닫습니다. 옆에 있는 포워드 프록시 리스너에도 인증이 없습니다.
 
-**CONNECT 전용.** `BIND`와 `UDP ASSOCIATE`는 그냥 끊지 않고 응답 코드 `0x07`로 거부하므로, 클라이언트가 실제 원인을 보고할 수 있습니다. BIND는 클라이언트를 대신해 소켓을 열어야 하고 UDP ASSOCIATE는 데이터그램 릴레이입니다. gori의 리스너는 전부 TCP 소켓입니다. [HTTP/3에 손이 닿지 않는](#strip-alt-svc) 것과 같은 이유입니다.
+**CONNECT 전용.** `BIND`와 `UDP ASSOCIATE`는 그냥 끊지 않고 응답 코드 `0x07`로 거부하므로, 클라이언트가 실제 원인을 보고할 수 있습니다. BIND는 클라이언트를 대신해 소켓을 열어야 하고 UDP ASSOCIATE는 데이터그램 릴레이인데, SOCKS5 리스너는 TCP만 중계합니다. SOCKS5 클라이언트의 HTTP/3이 [gori에 닿지 않는](#strip-alt-svc) 것도 같은 이유입니다.
 
 gori가 `succeeded`로 답하기 전에 두 가지를 검사하고, 각각 연결을 끊는 대신 응답 코드 `0x02`("not allowed by ruleset")로 거부합니다. gori가 서빙 중인 소켓을 가리키는 목적지(이 리스너든, 형제 리스너든, 기본 bind든 이 프록시가 자기 자신을 거쳐 dial 하게 됩니다)와 샌드박스가 배제하는 호스트입니다. 포워드 프록시의 `CONNECT` 경로에도 두 게이트가 있습니다. 거기서도 클라이언트가 목적지를 지목하기 때문입니다. 투명 리스너는 커널이 먼저 정하고, 그 답이 없을 때만 클라이언트가 말한 쪽을 씁니다.
 
 모든 거부는 이유를 담은 플로우로 프로젝트에 기록되므로, 잘못된 포트를 가리킨 클라이언트, UDP를 요청한 클라이언트, SOCKS가 아닌 것으로 연결을 연 클라이언트도 History에 나타납니다.
+
+#### HTTP/3 {#http3-listener}
+
+transparent나 reverse 리스너에 `http3: true`를 주면, gori는 그 리스너의 TCP 소켓 옆에 같은 호스트와 포트로 UDP 소켓을 바인드하고 그리로 들어오는 QUIC 연결을 가로챕니다.
+
+```json
+{ "host": "0.0.0.0", "port": 443, "mode": "transparent", "http3": true }
+```
+
+목적지는 TCP 쪽과 같은 방식으로 정합니다. transparent 리스너는 클라이언트가 보낸 TLS SNI를 이름으로, 리스너의 `target_port`를 포트로 쓰며, SNI가 없는 QUIC 연결은 거부합니다. reverse 리스너는 설정된 `origin`을 쓰고, 이 origin은 `https`여야 합니다. gori는 그 호스트용으로 자기 CA가 발급한 leaf(TCP 가로채기와 같은 CA)로 QUIC을 종단하고, 원 서버로는 자기 HTTP/3 연결을 클라이언트 연결 하나당 하나씩 엽니다. 원 서버 쪽 연결은 HTTP/3만 씁니다.
+
+gori는 UDP를 눈감고 중계하지 않습니다. QUIC 연결을 가로채지 않거나 가로챌 수 없으면 핸드셰이크를 거부하고, 클라이언트는 TCP로 다시 시도하며, 같은 리스너의 TCP 쪽이 전과 똑같이 처리합니다. [`tls_passthrough`](#tls-passthrough)에 등록된 호스트, 프로젝트의 bypass 호스트, 샌드박스가 막는 호스트, gori의 예약 호스트, HTTP/3에 답하지 않는 원 서버가 여기에 해당합니다. 마지막 경우는 `host:port` 단위로 60초 동안 기억하고 로그에 한 번 남깁니다.
+
+클라이언트의 UDP를 이 소켓까지 보내는 일은 TCP와 마찬가지로 직접 구성해야 합니다. UDP 443을 리스너로 리다이렉트하거나(`pf`, `iptables`, `nftables`의 REDIRECT, 또는 TPROXY 방식의 규칙), DNS나 hosts 파일로 호스트 이름을 gori로 향하게 하고 리스너를 443에 둡니다. reverse 리스너는 클라이언트가 직접 접속합니다.
+
+gori가 따를 수 없는 항목은 모드에 맞지 않는 필드처럼 설정을 읽을 때 거부합니다:
+
+- `settings: http3 only applies to a transparent or reverse listener (a forward or SOCKS5 proxy tunnels TCP, and QUIC is UDP)`
+- `settings: an http3 reverse listener needs an https origin (QUIC is always TLS)`
+- `settings: http3 needs a gori built with HTTP/3 (this one was built with -Dwithout_http3)`
+
+UDP 포트를 바인드하지 못하면 리스너 전체가 시작되지 않습니다. TCP만으로 뜨지는 않습니다. 리스너 목록은 QUIC 쪽까지 떠 있는 리스너를 `up +h3`로 표시합니다. 가로챈 HTTP/3 연결이 무엇을 나르고 무엇을 나르지 않는지는 [Proxy & History 가이드](/ko/guide/proxy/#http3)에 있습니다.
 
 ### upstream_rules {#upstream-rules}
 

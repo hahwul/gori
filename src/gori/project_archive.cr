@@ -1255,7 +1255,7 @@ module Gori
       "display_columns"    => %w[position pos_start pos_end width],
       "extract_rules"      => %w[enabled pos_start pos_end],
       "grpc_reflection"    => %w[services files],
-      "h2_frames"          => %w[type flags length],
+      "h2_frames"          => %w[flags length], # `type` is read as Int64 (an HTTP/3 varint, #825)
       "js_refs"            => %w[port],
       "probe_issues"       => %w[severity status],
       "flows"              => %w[port status state short_circuited],
@@ -1264,12 +1264,12 @@ module Gori
       "issue_evidence"     => %w[status],
       "match_rules"        => %w[enabled position],
       "oast_providers"     => %w[enabled position],
-      "fuzz_sessions"      => %w[http2 position],
-      "miner_sessions"     => %w[http2 position],
-      "sequencer_sessions" => %w[http2 position],
+      "fuzz_sessions"      => %w[http2 http3 position],
+      "miner_sessions"     => %w[http2 http3 position],
+      "sequencer_sessions" => %w[http2 http3 position],
       "probe_custom_rules" => %w[enabled],
       "probe_oast_probes"  => %w[severity],
-      "repeaters"          => %w[position http2 auto_content_length ws_keep_key ws_http_only],
+      "repeaters"          => %w[position http2 http3 auto_content_length ws_keep_key ws_http_only],
       "ws_messages"        => %w[opcode],
     }
 

@@ -1993,8 +1993,12 @@ module Gori
                      @response_head = nil, @response_body = nil, @response_error = nil,
                      @response_duration_us = nil, @name = nil, @sni = nil,
                      @tags = nil, @ws_keep_key = false, @ws_http_only = false,
-                     @tls_preset = nil, @response_request_sha256 = nil, @response_body_size = nil)
+                     @tls_preset = nil, @response_request_sha256 = nil, @response_body_size = nil,
+                     @http3 = false)
       end
+
+      # V56: sends over HTTP/3. Wins over `http2?`, which the toggle leaves false beside it.
+      getter? http3 : Bool
     end
 
     # A persisted Fuzzer/Intruder session: the marked template (with §…§ positions)
@@ -2011,8 +2015,11 @@ module Gori
       getter position : Int32
       getter name : String? # custom sub-tab label (nil = derive from the request line)
 
-      def initialize(@id, @target, @template, @http2, @sni, @config, @flow_id, @position, @name = nil)
+      def initialize(@id, @target, @template, @http2, @sni, @config, @flow_id, @position, @name = nil,
+                     @http3 = false)
       end
+
+      getter? http3 : Bool # V56
     end
 
     # One persisted Miner or Sequencer session (a sub-tab under that tab). Stores the
@@ -2031,8 +2038,11 @@ module Gori
       getter position : Int32
       getter name : String? # custom sub-tab label (nil = derive from the request line)
 
-      def initialize(@id, @target, @request, @http2, @sni, @config, @flow_id, @position, @name = nil)
+      def initialize(@id, @target, @request, @http2, @sni, @config, @flow_id, @position, @name = nil,
+                     @http3 = false)
       end
+
+      getter? http3 : Bool # V56
     end
 
     alias MinerSessionRecord = RequestSessionRecord
@@ -2156,8 +2166,10 @@ module Gori
                      @total, @sent, @matched, @errors, @status, @http2 = false,
                      @sni = nil, @tls_preset = nil, @websocket = false,
                      @surface = nil, @source_ref = nil, @snapshot_version = 0,
-                     @keep = "all", @stop_idx = nil, @extractors = nil)
+                     @keep = "all", @stop_idx = nil, @extractors = nil, @http3 = false)
       end
+
+      getter? http3 : Bool # V56
 
       # Was this run's archive filtered — i.e. not every row was kept? Read by the listings to
       # add a "N of M kept" note rather than let a filtered run read as a lost one.
@@ -2180,6 +2192,7 @@ module Gori
       def proto_label : String
         return "LEGACY" if legacy_snapshot?
         return "WS" if websocket?
+        return "H3" if http3?
         http2? ? "H2" : "H1"
       end
     end
@@ -2303,8 +2316,9 @@ module Gori
     # One raw HTTP/2 frame as it crossed the wire. `direction` is "out"
     # (client→server) or "in" (server→client); `payload` excludes the 9-octet
     # frame header (kept byte-exact).
+    # `type` is 64-bit because the log also holds HTTP/3 frames (#825), whose type is a varint.
     record H2Frame, id : Int64, conn_id : Int64, created_at : Int64, direction : String,
-      stream_id : Int64, type : Int32, flags : Int32, length : Int32, payload : Bytes
+      stream_id : Int64, type : Int64, flags : Int32, length : Int32, payload : Bytes
 
     # Best-effort notification that a flow row changed or an upgraded tunnel closed. Row
     # changes publish AFTER commit; tunnel completion is a non-blocking wakeup after transcript writes.

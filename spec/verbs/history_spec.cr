@@ -235,7 +235,7 @@ describe "Gori::Verbs.register_history" do
     it "gates every Repeater verb on the Repeater tab" do
       ctx = on(:history)
       %w[repeater.send repeater.new repeater.paste-curl repeater.minimize repeater.insert-marker
-        repeater.auto-mark repeater.toggle-hex repeater.toggle-http2
+        repeater.auto-mark repeater.toggle-hex repeater.toggle-http2 repeater.toggle-http3
         repeater.send-group repeater.toggle-diff].each do |id|
         r[id].available?(ctx).should be_false
         r[id].available?(on(:repeater)).should be_true
@@ -297,6 +297,7 @@ describe "Gori::Verbs.register_history" do
        "repeater.attach-chain"  => :repeater_attach_chain,
        "repeater.toggle-hex"    => :repeater_toggle_hex,
        "repeater.toggle-http2"  => :repeater_toggle_http2,
+       "repeater.toggle-http3"  => :repeater_toggle_http3,
       }.each do |id, intent|
         r[id].section.should eq(:request)
         verb_intents(r, id).should eq([intent])
@@ -373,6 +374,7 @@ describe "Gori::Verbs.register_history" do
        "fuzz.list-paste"      => :fuzz_list_paste,
        "fuzz.pretty-template" => :fuzz_pretty_template,
        "fuzz.toggle-http2"    => :fuzz_toggle_http2,
+       "fuzz.toggle-http3"    => :fuzz_toggle_http3,
        "fuzz.toggle-sni"      => :fuzz_toggle_sni,
        "fuzz.clear-marks"     => :fuzz_clear_marks,
       }.each do |id, intent|

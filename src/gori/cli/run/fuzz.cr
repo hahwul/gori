@@ -24,7 +24,9 @@ module Gori
         # The seeding SESSION's TLS fingerprint (#844), or nil. Carried for the same reason
         # `sni` is: a sweep seeded from a tab has to dial the handshake that tab dials, or
         # every result is about a ClientHello the tab never sends. `--tls-preset` overrides it.
-        tls_preset : String? = nil
+        tls_preset : String? = nil,
+        # The seed went out over HTTP/3 (a flow captured as `HTTP/3`, a session saved as h3).
+        http3 : Bool = false
 
       @[Subcommand("fuzz", help: [
         {"fuzz [<id>]", "Fuzz/intrude a request: mark §…§ positions, sweep payloads"},
@@ -52,7 +54,7 @@ module Gori
         target_override : String? = nil
         sni : String? = nil
         tls_preset : String? = nil
-        force_h2 = false
+        protocol : Symbol? = nil # `--http2` / `--http3`
         insecure = false
         auto = false
         marks = [] of String
@@ -110,7 +112,8 @@ module Gori
           p.on("--name=NAME", "Fuzzer sub-tab name") { |v| create_name = v } if prepare
           project_options(p, proj, "read")
           p.on("--target=URL", "Send to this origin (scheme://host[:port]); required for --request/stdin") { |v| target_override = v }
-          p.on("--http2", "Force HTTP/2") { force_h2 = true }
+          p.on("--http2", "Force HTTP/2") { protocol = agree(protocol, :h2, "--http2/--http3") }
+          p.on("--http3", "Force HTTP/3 (QUIC; https only)") { protocol = agree(protocol, :h3, "--http2/--http3") }
           p.on("--sni=HOST", "TLS SNI override") { |v| sni = v }
           # RUN-level, not per request: keep-alive parks a socket whose handshake is already
           # done, so a per-request fingerprint is a value the wire could not carry. The
@@ -308,7 +311,7 @@ module Gori
         # an explicit `--tls-preset ""` still means "no override for this run" and can take the
         # baseline half of an A/B against a tab that carries one.
         tls_preset = seed.tls_preset if tls_preset.nil?
-        http2 = force_h2 || seed.http2
+        http2, http3 = transport(protocol, seed.http2, seed.http3)
 
         # ── the WebSocket decision, taken once ────────────────────────────────────────────
         #
@@ -391,9 +394,10 @@ module Gori
           end
           # Only against an RFC 6455 UPGRADE handshake. An RFC 8441 extended CONNECT IS the h2
           # WebSocket, so `--http2` there is not a conflict — it is what the seed already says
-          # (`http2 = force_h2 || seed.http2`). `Fuzz::Plan.build_ws_script` is the backstop and
-          # draws the line in the same place.
-          if force_h2 && !Gori::Proxy::WS.extended_connect_request?(text)
+          # (`transport(protocol, seed.http2, seed.http3)`). `Fuzz::Plan.build_ws_script` is the
+          # backstop and draws the line in the same place, and refuses `--http3` with any
+          # WebSocket script (gori has no RFC 9220 client) in its own words.
+          if protocol == :h2 && !Gori::Proxy::WS.extended_connect_request?(text)
             abort "gori run fuzz: --http2 and an `Upgrade: websocket` sweep cannot combine — HTTP/2 has " \
                   "no upgrade mechanism (RFC 9113 §8.1), so a WebSocket over h2 is opened by an RFC 8441 " \
                   "extended CONNECT instead, which this template is not. Add --ws-http-only to sweep the " \
@@ -425,7 +429,7 @@ module Gori
           # authored. See `Fuzz::PlanOptions#evidence?`.
           evidence: evidence, verbatim: verbatim,
           default_target: default_target, target: target_override,
-          auto_mark: auto, marks: marks, params: params, grpc_fields: grpc_fields, http2: http2,
+          auto_mark: auto, marks: marks, params: params, grpc_fields: grpc_fields, http2: http2, http3: http3,
           sources: sources, processors: processors, auto_encode: auto_encode,
           config: Fuzz::Config.new(mode: mode, concurrency: concurrency, rps: rate, throttle_ms: throttle,
             retries: retries, timeout: timeout, sse: sse.bound(Repeater::StreamBound::SWEEP),
@@ -515,9 +519,9 @@ module Gori
         # Last-byte-sync needs ONE persistent socket per connection to hold back the final byte;
         # h2 frames its own connection per send, so `Backend#send_race` degrades to independent
         # sends and a configured --race-warmup cannot be honored. Say so rather than drop it
-        # silently (a true single-packet HTTP/2 race is a separate, larger change).
-        if http2 && race && race_warmup_file
-          STDERR.puts "gori run fuzz: note: --race-warmup is ignored under HTTP/2 " \
+        # silently (a true single-packet HTTP/2 race is a separate, larger change). HTTP/3 too.
+        if (http2 || http3) && race && race_warmup_file
+          STDERR.puts "gori run fuzz: note: --race-warmup is ignored under #{http3 ? "HTTP/3" : "HTTP/2"} " \
                       "(last-byte-sync degrades to independent per-connection sends)"
         end
         origin = plan.origin
@@ -561,7 +565,7 @@ module Gori
             saved_mode = fuzz_saved_mode(mode, race, plan.engine.race_count)
             saved = Fuzz::Persistence.new(s, Fuzz::SavedRunMeta.new(nil,
               "#{origin.scheme}://#{origin.host}:#{origin.port}", saved_mode, total,
-              http2: http2, sni: sni, tls_preset: plan.tls_preset,
+              http2: http2, http3: http3, sni: sni, tls_preset: plan.tls_preset,
               websocket: plan.websocket?, surface: "cli", keep: keep.label,
               extractors: Fuzz::Extractor.to_json(extractors),
               source_ref: flow_id.try { |id| "flow:#{id}" } ||
@@ -570,7 +574,7 @@ module Gori
           run_fuzz_stream(plan.engine, total, race, origin.scheme, origin.host, origin.port, format,
             fail_if_no_matches, plan.pool, max_requests, plan.config.reframe_grpc?,
             record_store: record_policy == :none ? nil : write_store,
-            record_policy: record_policy, http2: http2, websocket: plan.websocket?,
+            record_policy: record_policy, http2: http2, http3: http3, websocket: plan.websocket?,
             saved: saved)
         ensure
           outbound.close
@@ -859,7 +863,8 @@ module Gori
           # also true of a non-WebSocket 101 whose transcript holds only gori's own notice.
           hs = String.new(Fuzz::Template.escape_literal_markers(built.bytes))
           ws = Repeater::WsEngine.replayable?(hs) ? fuzz_ws_seed_flow(id, project_name, db_path) : nil
-          FuzzSeed.new(hs, built.target, built.http2, true, Repeater::FlowRequest.seed_sni(detail), ws)
+          FuzzSeed.new(hs, built.target, built.http2, true, Repeater::FlowRequest.seed_sni(detail), ws,
+            http3: built.http3)
         elsif !stdin_read && !STDIN.tty? # not once `-w -` drained it: that read as an empty template
           FuzzSeed.new(read_stdin_fallback(STDIN, "gori run fuzz", "request"), nil, false, false, nil)
         else
@@ -902,7 +907,7 @@ module Gori
         # that answers a bare OpenSSL hello with a challenge is exactly why the tab carries a
         # preset, and a sweep that drops it measures the challenge, not the endpoint.
         FuzzSeed.new(String.new(Fuzz::Template.escape_literal_markers(rec.request)),
-          rec.target, rec.http2?, evidence, rec.sni, ws, rec.tls_preset)
+          rec.target, rec.http2?, evidence, rec.sni, ws, rec.tls_preset, rec.http3?)
       end
 
       # A captured flow's outbound frames, as a fuzz seed. `evidence: true` throughout — every
@@ -984,7 +989,7 @@ module Gori
                                        max_requests : Int64? = nil,
                                        reframe_grpc : Bool = false,
                                        record_store : Store? = nil, record_policy : Symbol = :none,
-                                       http2 : Bool = false, websocket : Bool = false,
+                                       http2 : Bool = false, http3 : Bool = false, websocket : Bool = false,
                                        saved : Fuzz::Persistence? = nil) : Nil
         matched = 0
         errored = 0
@@ -1084,7 +1089,7 @@ module Gori
                 if recorded + batch.size >= Fuzz::HistoryRecord::MAX
                   record_truncated = true
                 else
-                  pair = record_pair(r, scheme, host, port, http2, websocket, batch)
+                  pair = record_pair(r, scheme, host, port, http2, http3, websocket, batch)
                 end
               end
               if pair && (batch = record_batch)
@@ -1382,11 +1387,11 @@ module Gori
       # The History pair for `r`, or nil when there is nothing to record. A projection that
       # raises is reported through the batch's error handler, as a failed write is.
       private def self.record_pair(r : Fuzz::Result, scheme : String, host : String, port : Int32,
-                                   http2 : Bool, websocket : Bool,
+                                   http2 : Bool, http3 : Bool, websocket : Bool,
                                    batch : Fuzz::HistoryRecord::Batch(Fuzz::Result)) : {Store::CapturedRequest, Store::CapturedResponse?}?
         Fuzz::HistoryRecord.pair(r, scheme: scheme, host: host, port: port, http2: http2,
           source: Gori::FlowSource::Kind::Fuzzer, surface: Gori::FlowSource::Surface::Cli,
-          websocket: websocket)
+          websocket: websocket, http3: http3)
       rescue ex
         batch.fail(ex)
         nil

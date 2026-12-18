@@ -616,7 +616,7 @@ describe "RepeaterController#restore_send (#1808)" do
       view = ctl.current_view.not_nil!
       {"/old", "/new"}.each_with_index do |path, i|
         view.replace_request("GET #{path} HTTP/1.1\r\nHost: h.test\r\n\r\n")
-        view.sent_request = {view.target, view.request_text, false, true, nil}
+        view.sent_request = {view.target, view.request_text, false, true, nil, false}
         view.apply(Gori::Repeater::Result.new("HTTP/1.1 #{200 + i} X\r\n\r\n".to_slice, nil, nil, 1_i64))
       end
       ctl.restore_send(view, view.send_history[0])

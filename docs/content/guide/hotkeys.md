@@ -448,7 +448,7 @@ and stays out of both cards.
 
 | Display… | | Protocol… | |
 |-----|---|-----|---|
-| `x` | Hex (History detail, both Repeater panes) | `2` | HTTP/2 |
+| `x` | Hex (History detail, both Repeater panes) | `2` · `3` | HTTP/2 · HTTP/3 |
 | `p` · `u` · `b` | Pretty · Unicode escapes · whitespace | `s` | SNI override |
 | `d` · `e` | Response diff · envelope/decoded | `c` | Auto Content-Length |
 | `s` · `f` · `c` | Static assets · follow · Columns… (the Fuzzer's Extractors…) | `w` | Reuse Sec-WebSocket-Key |
@@ -474,6 +474,7 @@ or the column editor, or when the row moved focus.
 - Direct keys are unchanged: `Ctrl-X` hex (in the Repeater, the pane that has focus: the
   request's hex edit or the response's hex dump, and both rows show it), `p` pretty, `u` Unicode, `b` whitespace, `⇧D` diff,
   `Ctrl-T` envelope, `a` show all, `Ctrl-V` HTTP/2, `Ctrl-S` SNI, `Ctrl-L` auto Content-Length.
+  HTTP/3 has no direct key: it is `P` `3`, and `Ctrl-V` on an HTTP/3 request goes back to HTTP/1.1.
 
 Hex used to be `e` in the History detail, `x` in the Repeater request pane and `h` in its
 response pane, and is now `Z` `x` in all three. Probe's **Show closed** and the Params tab's

@@ -12,7 +12,7 @@ module Gori
 
     private def request_sessions(kind : String) : Array(RequestSessionRecord)
       list = [] of RequestSessionRecord
-      @db.query("SELECT id, target, request, http2, sni, config, flow_id, position, name FROM #{kind}_sessions ORDER BY position, id") do |rs|
+      @db.query("SELECT id, target, request, http2, sni, config, flow_id, position, name, http3 FROM #{kind}_sessions ORDER BY position, id") do |rs|
         rs.each do
           list << read_request_session(rs)
         end
@@ -22,7 +22,7 @@ module Gori
 
     private def get_request_session(kind : String, id : Int64) : RequestSessionRecord?
       @db.query(
-        "SELECT id, target, request, http2, sni, config, flow_id, position, name FROM #{kind}_sessions WHERE id = ?",
+        "SELECT id, target, request, http2, sni, config, flow_id, position, name, http3 FROM #{kind}_sessions WHERE id = ?",
         id) do |rs|
         return read_request_session(rs) if rs.move_next
       end
@@ -32,11 +32,13 @@ module Gori
     private def read_request_session(rs : DB::ResultSet) : RequestSessionRecord
       RequestSessionRecord.new(
         rs.read(Int64), rs.read(String), rs.read(Bytes), rs.read(Int32) != 0,
-        rs.read(String?), rs.read(String), rs.read(Int64?), rs.read(Int32), rs.read(String?))
+        rs.read(String?), rs.read(String), rs.read(Int64?), rs.read(Int32), rs.read(String?),
+        rs.read(Int32) != 0)
     end
 
     private def insert_request_session(kind : String, target : String, request : Bytes, http2 : Bool, sni : String?,
-                                       config : String, flow_id : Int64?, position : Int32, name : String?) : Int64
+                                       config : String, flow_id : Int64?, position : Int32, name : String?,
+                                       http3 : Bool = false) : Int64
       ts = now_us
       exec_task ->(c : DB::Connection) {
         # `request` goes through `Store.blob_slot`: the column is `BLOB NOT NULL`, and an empty
@@ -44,9 +46,9 @@ module Gori
         # silently, since this returns 0 for "dropped" and the caller reads that as "no session".
         args = [ts, ts, target] of DB::Any
         slot = Store.blob_slot(args, request)
-        args << (http2 ? 1 : 0) << sni << config << flow_id << position << name
-        c.exec("INSERT INTO #{kind}_sessions (created_at, updated_at, target, request, http2, sni, config, flow_id, position, name) " \
-               "VALUES (?,?,?,#{slot},?,?,?,?,?,?)", args: args)
+        args << (http2 ? 1 : 0) << sni << config << flow_id << position << name << (http3 ? 1 : 0)
+        c.exec("INSERT INTO #{kind}_sessions (created_at, updated_at, target, request, http2, sni, config, flow_id, position, name, http3) " \
+               "VALUES (?,?,?,#{slot},?,?,?,?,?,?,?)", args: args)
         nil
       }
     end
@@ -55,12 +57,13 @@ module Gori
     # rolled-back batch is reverted to the stale row by its next reconcile, and one whose row a
     # peer deleted persisted nothing (`exec_task_row`).
     private def update_request_session(kind : String, id : Int64, target : String, request : Bytes, http2 : Bool,
-                                       sni : String?, config : String, name : String?) : Bool
+                                       sni : String?, config : String, name : String?,
+                                       http3 : Bool = false) : Bool
       exec_task_row ->(c : DB::Connection) {
         args = [target] of DB::Any
         slot = Store.blob_slot(args, request) # BLOB NOT NULL — see the insert above
-        args << (http2 ? 1 : 0) << sni << config << name << now_us << id
-        c.exec("UPDATE #{kind}_sessions SET target=?, request=#{slot}, http2=?, sni=?, config=?, name=?, updated_at=? WHERE id=?", args: args)
+        args << (http2 ? 1 : 0) << sni << config << name << (http3 ? 1 : 0) << now_us << id
+        c.exec("UPDATE #{kind}_sessions SET target=?, request=#{slot}, http2=?, sni=?, config=?, name=?, http3=?, updated_at=? WHERE id=?", args: args)
         nil
       }
     end
@@ -109,13 +112,15 @@ module Gori
     end
 
     def insert_miner_session(target : String, request : Bytes, http2 : Bool, sni : String?,
-                             config : String, flow_id : Int64?, position : Int32, name : String? = nil) : Int64
-      insert_request_session("miner", target, request, http2, sni, config, flow_id, position, name)
+                             config : String, flow_id : Int64?, position : Int32, name : String? = nil,
+                             http3 : Bool = false) : Int64
+      insert_request_session("miner", target, request, http2, sni, config, flow_id, position, name, http3)
     end
 
     def update_miner_session(id : Int64, target : String, request : Bytes, http2 : Bool,
-                             sni : String?, config : String, name : String? = nil) : Bool
-      update_request_session("miner", id, target, request, http2, sni, config, name)
+                             sni : String?, config : String, name : String? = nil,
+                             http3 : Bool = false) : Bool
+      update_request_session("miner", id, target, request, http2, sni, config, name, http3)
     end
 
     def set_miner_session_name(id : Int64, name : String?) : Bool
@@ -131,13 +136,15 @@ module Gori
     end
 
     def insert_sequencer_session(target : String, request : Bytes, http2 : Bool, sni : String?,
-                                 config : String, flow_id : Int64?, position : Int32, name : String? = nil) : Int64
-      insert_request_session("sequencer", target, request, http2, sni, config, flow_id, position, name)
+                                 config : String, flow_id : Int64?, position : Int32, name : String? = nil,
+                                 http3 : Bool = false) : Int64
+      insert_request_session("sequencer", target, request, http2, sni, config, flow_id, position, name, http3)
     end
 
     def update_sequencer_session(id : Int64, target : String, request : Bytes, http2 : Bool,
-                                 sni : String?, config : String, name : String? = nil) : Bool
-      update_request_session("sequencer", id, target, request, http2, sni, config, name)
+                                 sni : String?, config : String, name : String? = nil,
+                                 http3 : Bool = false) : Bool
+      update_request_session("sequencer", id, target, request, http2, sni, config, name, http3)
     end
 
     def set_sequencer_session_name(id : Int64, name : String?) : Bool

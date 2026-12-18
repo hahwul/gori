@@ -92,6 +92,8 @@ module Gori::Tui
     getter focus : Symbol # :target | :template | :config | :results | :detail
     getter target : String
     getter? http2 : Bool
+    # HTTP/3 (#825), never true beside `@http2`: each toggle turns the other off.
+    getter? http3 : Bool
     getter? loaded : Bool
     getter? dirty : Bool
     getter? running : Bool
@@ -163,6 +165,7 @@ module Gori::Tui
       @scx = 0             # caret in the SNI row (@tcx is the URL row's)
       @target_field = :url # which field the TARGET pane edits: :url | :sni
       @http2 = false
+      @http3 = false
       @session_options = nil.as(Fuzz::SessionOptions?)
       @session_options_error = nil.as(String?)
       @session_options_raw = nil.as(String?)
@@ -362,6 +365,7 @@ module Gori::Tui
       @run_status = ""
       @run_target = ""
       @run_http2 = false
+      @run_http3 = false
       @run_sni = nil.as(String?)
       @run_mode = ""
       @run_tls_preset = nil.as(String?)
@@ -453,6 +457,7 @@ module Gori::Tui
     def load(detail : Store::FlowDetail) : Nil
       built = Repeater::FlowRequest.build(detail)
       @http2 = built.http2
+      @http3 = built.http3
       @target = built.target
       @tcx = @target.size
       # The capture's SNI when it is not just the host (`FlowRequest.seed_sni`): a sweep of a
@@ -468,10 +473,12 @@ module Gori::Tui
       @dirty = false
     end
 
-    def load_request(target : String, request_text : String, http2 : Bool, sni : String) : Nil
+    def load_request(target : String, request_text : String, http2 : Bool, sni : String,
+                     http3 : Bool = false) : Nil
       @target = target
       @tcx = target.size
-      @http2 = http2
+      @http2 = http2 && !http3
+      @http3 = http3
       @sni = sni
       @scx = @sni.size
       @target_field = :url
@@ -517,7 +524,8 @@ module Gori::Tui
     def restore(rec : Store::FuzzSessionRecord) : Nil
       @target = rec.target
       @tcx = rec.target.size
-      @http2 = rec.http2?
+      @http2 = rec.http2? && !rec.http3?
+      @http3 = rec.http3?
       @sni = rec.sni || ""
       @scx = @sni.size
       @target_field = :url
@@ -542,7 +550,8 @@ module Gori::Tui
     def apply_peer_session(rec : Store::FuzzSessionRecord) : Nil
       @target = rec.target
       @tcx = @target.size
-      @http2 = rec.http2?
+      @http2 = rec.http2? && !rec.http3?
+      @http3 = rec.http3?
       @sni = rec.sni || ""
       @scx = @sni.size
       @target_field = :url
@@ -567,7 +576,7 @@ module Gori::Tui
     def session_side_matches?(rec : Store::FuzzSessionRecord) : Bool
       @target == rec.target &&
         template_text == rec.template &&
-        @http2 == rec.http2? &&
+        @http2 == (rec.http2? && !rec.http3?) && @http3 == rec.http3? &&
         (sni_override || "") == (rec.sni || "") &&
         (@name || "") == (rec.name || "") &&
         @last_synced_config == rec.config
@@ -576,7 +585,7 @@ module Gori::Tui
     # Content-only clone for sub-tab Duplicate: template + target + config/sets.
     # Does not copy run results, job state, or source flow linkage.
     def duplicate_from(src : FuzzerView) : Nil
-      load_request(src.target, src.template_text, src.http2?, src.sni_override || "")
+      load_request(src.target, src.template_text, src.http2?, src.sni_override || "", src.http3?)
       # `load_request` cleared it; a content clone carries the SAME bytes, so it carries
       # the same provenance. (The clone has no `flow_id` row of its own, so `restore`
       # will read it back as a draft after a restart — that is the store's linkage, not
@@ -902,15 +911,39 @@ module Gori::Tui
     # Sender dials and overriding the seed flow's protocol. Rewrites the request-line
     # version token to match (so a template seeded from an h2 flow doesn't ship a stray
     # "HTTP/2" once run over h1, and the `TEMPLATE (h2)` label agrees with the wire).
+    #
+    # Pressed on an HTTP/3 session it leaves HTTP/3 for HTTP/1.1, as the Repeater's does (#825).
     def toggle_http2 : Bool
-      @http2 = !@http2
-      if first = @editor.text.split('\n', 2).first?
-        if updated = Repeater::FlowRequest.retarget_version_line(first, @http2)
-          @editor.replace_line(0, updated)
-        end
+      if @http3
+        @http3 = false
+      else
+        @http2 = !@http2
       end
+      retarget_template_version
       @dirty = true
       @http2
+    end
+
+    # Put the run on HTTP/3 or back on HTTP/1.1 (Protocol… → HTTP/3, #825), turning HTTP/2 off
+    # on the way in, and rewrite the request line's version token as `^V` does.
+    def toggle_http3 : Bool
+      @http3 = !@http3
+      @http2 = false if @http3
+      retarget_template_version
+      @dirty = true
+      @http3
+    end
+
+    # Does the run send its template as a field list (HTTP/2 or HTTP/3) rather than h1 bytes?
+    def field_framed? : Bool
+      @http2 || @http3
+    end
+
+    private def retarget_template_version : Nil
+      return unless first = @editor.text.split('\n', 2).first?
+      if updated = Repeater::FlowRequest.retarget_version_line(first, @http2, @http3)
+        @editor.replace_line(0, updated)
+      end
     end
 
     # Reformat the template's BODY. Reads `wire_text` and splices the head back verbatim: a
@@ -1104,6 +1137,7 @@ module Gori::Tui
       @run_status = "running"
       @run_target = labels.target
       @run_http2 = labels.http2
+      @run_http3 = labels.http3
       @run_sni = labels.sni
       @run_mode = labels.mode
       @run_tls_preset = labels.tls_preset
@@ -1127,13 +1161,13 @@ module Gori::Tui
     # there could save a run as `cluster-bomb` while the engine swept the confirmed sniper.
     record RunLabels, mode : String, tls_preset : String?, max_requests : Int64?,
       keep : Fuzz::Keep, selective : Bool, extractors : Array(Fuzz::Extractor),
-      target : String, http2 : Bool, sni : String?
+      target : String, http2 : Bool, sni : String?, http3 : Bool
 
     private def run_labels(config : Fuzz::Config, matcher : Fuzz::Matcher) : RunLabels
       mode = config.race_count.try { |n| "race ×#{n.clamp(2, Fuzz::Engine::MAX_RACE_SIZE)}" } || config.mode.label
       RunLabels.new(mode, config.tls_preset, config.max_requests, config.keep,
         matcher.constrained? || matcher.auto_calibrate?, matcher.extractors,
-        target_origin, @http2, sni_override)
+        target_origin, @http2, sni_override, @http3)
     end
 
     # The fallback for a `begin_run` no build preceded (a focused spec). The form's matcher
@@ -1328,7 +1362,7 @@ module Gori::Tui
 
     def saved_run_meta(session_id : Int64?) : Fuzz::SavedRunMeta
       Fuzz::SavedRunMeta.new(session_id, @run_target, @run_mode, @run_total,
-        created_at: @run_started_at, http2: @run_http2, sni: @run_sni,
+        created_at: @run_started_at, http2: @run_http2, http3: @run_http3, sni: @run_sni,
         tls_preset: @run_tls_preset, websocket: @run_websocket, surface: "tui",
         source_ref: "tui:#{session_id}:#{@run_started_at}", keep: @run_keep.label,
         extractors: Fuzz::Extractor.to_json(@run_extractors))
@@ -1397,6 +1431,7 @@ module Gori::Tui
       @run_status = run.status
       @run_target = run.target
       @run_http2 = run.http2?
+      @run_http3 = run.http3?
       @run_sni = run.sni
       @run_mode = run.mode
       @run_tls_preset = run.tls_preset
@@ -1642,7 +1677,7 @@ module Gori::Tui
         key = "#{@editor.edits}|#{Env.highlight_rev}|#{options.object_id}"
         if key != @prepared_count_key
           @prepared_count_key = key
-          @prepared_count = options.position_count(@editor.wire_text, @evidence, @http2, operator_env_vars)
+          @prepared_count = options.position_count(@editor.wire_text, @evidence, field_framed?, operator_env_vars)
         end
         count = @prepared_count
       end
@@ -1929,7 +1964,7 @@ module Gori::Tui
       # LF that has none), so a wire-form template changes nothing downstream.
       @matcher.extractors = extractors
       options = Fuzz::PlanOptions.new(plan_template, evidence: @evidence,
-        target: @target, http2: @http2,
+        target: @target, http2: @http2, http3: @http3, # never both true: each toggle clears the other
         sources: @sets.map { |s| build_source(s) }, config: @config, matcher: @matcher,
         grpc_fields: grpc_field_specs,
         verify: verify, sni: sni_override, overrides: overrides, env_vars: operator_env_vars,
@@ -2108,6 +2143,11 @@ module Gori::Tui
     # The Fuzzer tab's wording for a plan this view's state can't produce. The builder
     # reports the machine-readable `reason`; the hint (and the hotkeys it names) is ours.
     private def fuzz_plan_error(ex : Fuzz::PlanError) : String
+      # The HTTP/3 refusal reuses BadTarget, whose sentence would send the operator to the URL
+      # syntax; it is asked first.
+      if why = ex.http3_refusal
+        return Fmt.h3_refusal(why)
+      end
       case ex.reason
       in Fuzz::PlanError::Reason::NoPositions
         if names = ex.missing_params
@@ -2227,6 +2267,10 @@ module Gori::Tui
 
     def result_http2? : Bool
       @run_http2
+    end
+
+    def result_http3? : Bool
+      @run_http3
     end
 
     def result_sni : String?
@@ -3084,6 +3128,7 @@ module Gori::Tui
       Fuzz::SessionConfig.new(@config, @matcher, @http2, @sni, @sets, @extractor_columns,
         @s_stop_on, @s_grpc_fields, @s_macro_steps, @s_macro_every, @s_macro_expect, @s_macro_on_failure).tap do |state|
         state.evidence = @evidence_override
+        state.http3 = @http3
         state.options = @session_options
         # Preserve malformed options so a save never turns an inert row into an armed default.
         state.apply_options_raw(@session_options_raw) if @session_options_error
@@ -3115,7 +3160,8 @@ module Gori::Tui
       @evidence_override = state.evidence
       @evidence = state.evidence == true unless state.evidence.nil?
       @editor.env_literal_source = @evidence ? @evidence_env_seed : nil
-      @http2 = state.http2?
+      @http2 = state.http2? && !state.http3?
+      @http3 = state.http3?
       @sni = state.sni
       @sets = state.sets
       @extractor_columns = state.extractor_columns
@@ -3233,11 +3279,17 @@ module Gori::Tui
       end
     end
 
+    # The TEMPLATE card's title, naming a field-framed transport. Drawn by `render_template` and
+    # measured by `template_chrome_hit`, which must agree on its width.
+    def template_label : String
+      @http3 ? "TEMPLATE (h3)" : (@http2 ? "TEMPLATE (h2)" : "TEMPLATE")
+    end
+
     private def render_template(screen : Screen, rect : Rect, focused : Bool) : Nil
       return if rect.w < 2 || rect.h < 2
       spans = marker_spans
       pc = spans.size
-      label = @http2 ? "TEMPLATE (h2)" : "TEMPLATE"
+      label = template_label
       ins = focused && (template_insert? || @chain_focused)
       Frame.card(screen, rect, label, bg: Theme.bg, border: Frame.pane_border(focused))
       badge = " §#{pc} "
@@ -4338,7 +4390,7 @@ module Gori::Tui
         if Fuzz::Plan.env_splice_refusal(text, expanded, ->(frag : String) { Env.expand(frag) })
           expanded = String.new(Env.normalize_wire(text))
         end
-        Fuzz::Template.parse(expanded, @http2)
+        Fuzz::Template.parse(expanded, field_framed?)
       end
     end
 
@@ -4570,7 +4622,7 @@ module Gori::Tui
     def template_chrome_hit(rect : Rect, mx : Int32, my : Int32) : Symbol?
       left = template_card_rect(rect) || return nil
       return nil if left.w < 2 || my != left.y
-      label = @http2 ? "TEMPLATE (h2)" : "TEMPLATE"
+      label = template_label
       min_x = left.x + label.size + 4
       right_edge = left.right - 1
       badges = [{:run, "RUN"}] of {Symbol, String}

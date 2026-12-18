@@ -3,11 +3,12 @@ require "../../spec_helper"
 # --- file-local harness (mirrors spec/probe_spec.cr's private with_store/capture_flow) ---
 
 private def capture_flow(store, *, status = 200, content_type : String? = "text/html",
-                         resp_headers = "", body : String = "OK") : Gori::Store::FlowDetail
-  head = "GET / HTTP/1.1\r\nHost: acme.test\r\n\r\n"
+                         resp_headers = "", body : String = "OK",
+                         version : String = "HTTP/1.1") : Gori::Store::FlowDetail
+  head = "GET / #{version}\r\nHost: acme.test\r\n\r\n"
   req = Gori::Store::CapturedRequest.new(
     created_at: 1_000_i64, scheme: "https", host: "acme.test", port: 443,
-    method: "GET", target: "/", http_version: "HTTP/1.1", head: head.to_slice, body: nil, source: Gori::FlowSource::Kind::Proxy)
+    method: "GET", target: "/", http_version: version, head: head.to_slice, body: nil, source: Gori::FlowSource::Kind::Proxy)
   id = store.insert_flow(req)
   rhead = String.build do |io|
     io << "HTTP/1.1 " << status << " OK\r\n"
@@ -89,6 +90,33 @@ describe Gori::Probe::Passive::Tech do
 
         flow2 = capture_flow(store, resp_headers: %(Alt-Svc: clear\r\n))
         Gori::Probe::Passive.analyze(flow2).map(&.code).should_not contain("tech_http3")
+      end
+    end
+
+    # #825: a flow gori itself carried over HTTP/3 is the same technology and a different
+    # fact. Its client did not leave the proxy, so nothing about it says "may bypass".
+    it "says HTTP/3, not an advertisement, for a flow that was HTTP/3 through gori" do
+      with_store do |store|
+        flow = capture_flow(store, version: "HTTP/3", resp_headers: %(alt-svc: h3=":443"; ma=86400\r\n))
+        dets = Gori::Probe::Passive.analyze(flow).select { |d| d.code == "tech_http3" }
+        dets.size.should eq(1)
+        dets.first.title.should eq("HTTP/3")
+        dets.first.evidence.should be_nil
+        Gori::Probe::Passive.analyze(flow).map(&.code).should_not contain("tech_http2")
+      end
+    end
+
+    it "does not announce a bypass for a host whose HTTP/3 gori carried" do
+      with_store do |store|
+        flow = capture_flow(store, version: "HTTP/3", resp_headers: %(alt-svc: h3=":443"\r\n))
+        scope = Gori::Scope.load(store)
+        feed = Channel(Gori::Store::FlowEvent).new(8)
+        analyzer = Gori::Probe::Analyzer.new(store, scope, feed, Gori::Probe::Mode::Passive, true)
+        analyzer.start
+        feed.send(Gori::Store::FlowEvent.new(flow.row.id, :updated))
+        sleep 150.milliseconds
+        store.events_after(0_i64, 50).map(&.kind).should_not contain("alt_svc_h3")
+        analyzer.stop
       end
     end
 

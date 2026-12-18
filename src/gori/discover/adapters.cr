@@ -157,7 +157,13 @@ module Gori::Discover
       # Over h2 the h1 text was only the encoder's input: file the fields that went out, on an
       # `HTTP/2` request line, as `Repeater::HistoryRecord` does — a flow filed as HTTP/1.1
       # re-sends over h1 (`FlowRequest.build` reads the protocol off `http_version`).
-      if ex.http2
+      if ex.http3
+        head = begin
+          Repeater::H3Engine.encoded_request(head, scheme: scheme, host: host, port: port)
+        rescue Gori::Error
+          head
+        end
+      elsif ex.http2
         head = begin
           Repeater::H2Engine.encoded_request(head, scheme: scheme, host: host, port: port)
         rescue Gori::Error

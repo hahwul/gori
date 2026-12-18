@@ -59,6 +59,15 @@ module Gori::Fuzz
                    @missing_params : Array(String)? = nil)
       super(message)
     end
+
+    # The sentence when `Plan.build` refused HTTP/3 for this target (#825), or nil: the
+    # scheme is cleartext, or this binary has no QUIC. Told apart by the message rather than
+    # a new `Reason` (every surface `case`s the enum exhaustively), as `mint_refusal` is. A
+    # surface that words `reason` itself asks this first: "invalid target" or "use http://
+    # or https://" would send the operator to fix a target that is not what is wrong.
+    def http3_refusal : String?
+      message if Repeater::H3Engine.plan_refusal?(message)
+    end
   end
 
   # A `§value¦chain§` marker names a converter this run cannot apply: an unknown token, or a
@@ -164,6 +173,8 @@ module Gori::Fuzz
     # The effective protocol: the caller has already folded "forced" and "the seeding flow
     # used h2" together, because only the surface knows about its own --http2 flag.
     property? http2 : Bool
+    # Send over HTTP/3. Wins over `http2?`; a surface refuses the pair.
+    property? http3 : Bool
     # Payload sources, in position order. `Plan.build` pairs each with `processors`.
     property sources : Array(PayloadSource)
     # The processing pipeline applied to EVERY set — one list, shared by every set rather than
@@ -253,6 +264,7 @@ module Gori::Fuzz
                    @marks : Array(String) = [] of String,
                    @params : Array(String) = [] of String,
                    @http2 : Bool = false,
+                   @http3 : Bool = false,
                    @sources : Array(PayloadSource) = [] of PayloadSource,
                    @processors : Array(Processor) = [] of Processor,
                    @auto_encode : Bool = true,
@@ -325,6 +337,7 @@ module Gori::Fuzz
     getter origin : Origin
     getter template : Template
     getter? http2 : Bool
+    getter? http3 : Bool
     # The run's keep-alive pool, or nil when it runs connection-per-send (`keep_alive` off,
     # or a WebSocket run). `Repeater::Pool` — `ConnPool` on HTTP/1.1, `H2Pool` on h2 — because
     # a surface reads only the counters, which mean the same on both. They report how many
@@ -464,7 +477,8 @@ module Gori::Fuzz
                    @grpc_fields : GrpcFieldTemplate? = nil,
                    @tls_preset : String? = nil,
                    @payload_reports : Array(PayloadFrom::Report) = [] of PayloadFrom::Report,
-                   @request_macro : RequestMacro::Lane? = nil)
+                   @request_macro : RequestMacro::Lane? = nil,
+                   @http3 : Bool = false)
     end
 
     # What the macro does to this run, said before it starts: the steps, the cadence, whether a
@@ -597,7 +611,7 @@ module Gori::Fuzz
       # A mark is shadowed only when no part (handshake or frame) added a position.
       shadowed_marks.uniq!
       shadowed_marks.reject! { |token| mark_matches.any? { |(name, count)| name == token && count > 0 } }
-      template = Template.parse(text, options.http2?)
+      template = Template.parse(text, options.http2? || options.http3?)
 
       # The template's BASELINE rendering — every position spliced with its own default — and
       # the byte span each default occupies in it. Rendered ONCE here because three things
@@ -618,7 +632,7 @@ module Gori::Fuzz
       # would otherwise be reported as "a gRPC field position and --race cannot combine" and the
       # operator would never learn that a race of 1 is refused on its own terms.
       race_count = validate_race_count(options.config.race_count)
-      validate_race_budget(race_count, options.config, options.http2?)
+      validate_race_budget(race_count, options.config, options.http2? || options.http3?)
       validate_stop_on(race_count, options.config, options.matcher)
       # Beside the race guard rather than at the `Sender` it feeds, so an unknown preset is
       # refused before the run reads a wordlist off disk or resolves a `.proto` — everything
@@ -670,6 +684,9 @@ module Gori::Fuzz
       end
 
       origin = resolve_origin(options)
+      if options.http3? && (why = Repeater::H3Engine.plan_refusal(origin.scheme))
+        raise PlanError.new(PlanError::Reason::BadTarget, why, origin.scheme)
+      end
 
       # The request-time macro (#1350), validated HERE for the reason every other refusal is:
       # before a wordlist is read or a socket is dialled. Its steps are the FIRST traffic the run
@@ -679,7 +696,7 @@ module Gori::Fuzz
       # The group's own size was judged above, before the macro existed. The steps run once
       # before the group and cannot be split off it, so they count toward the same cap.
       if request_macro
-        validate_race_budget(race_count, options.config, options.http2?,
+        validate_race_budget(race_count, options.config, options.http2? || options.http3?,
           request_macro.macro_requests(1_i64))
       end
 
@@ -744,7 +761,8 @@ module Gori::Fuzz
       # It reaches all three of the engine's send sites at once — the sweep, the redirect
       # hops, and `calibrate_baseline`, whose nonces are safe but whose CARRIER is this same
       # template rendered with them.
-      sender = Sender.new(origin, outbound, http2: options.http2?, verify: options.verify?,
+      sender = Sender.new(origin, outbound, http2: options.http2? && !options.http3?,
+        http3: options.http3?, verify: options.verify?,
         sni: resolve_sni(options.sni), timeout: config.timeout, overrides: options.overrides,
         # Forced OFF for a WebSocket run, silently. One variation is one session on its own
         # socket, which `WsEngine` closes in its own `ensure` — there is nothing for the pool
@@ -770,7 +788,8 @@ module Gori::Fuzz
       outbound.halt = ->engine.stopped?
       new(engine: engine, generator: generator,
         matcher: matcher, config: config, origin: origin, template: template,
-        http2: options.http2?, request_target: request_target, mark_matches: mark_matches,
+        http2: options.http2? && !options.http3?, http3: options.http3?,
+        request_target: request_target, mark_matches: mark_matches,
         pool: sender.pool,
         rewrites_content_length: config.update_content_length? &&
                                  ContentLength.sync(generator.baseline_raw, false) != generator.baseline_raw,
@@ -949,6 +968,12 @@ module Gori::Fuzz
       # transport that decides for an extended CONNECT, and `http2` is true there by
       # construction (`http2 = force_h2 || seed.http2`), which is why the test is on the
       # handshake shape and not on the flag alone.
+      if options.http3?
+        raise WsError.new("HTTP/3 (`http3`/`--http3`) and a WebSocket script cannot combine: a WebSocket " \
+                          "over HTTP/3 is an RFC 9220 extended CONNECT on a QUIC stream, which gori does " \
+                          "not speak. Sweep it over HTTP/1.1 or HTTP/2, or drop the frames to sweep the " \
+                          "handshake itself as an HTTP/3 request")
+      end
       if options.http2? && !extended
         raise WsError.new("HTTP/2 (`http2`/`--http2`) and an `Upgrade: websocket` script cannot combine: HTTP/2 has no " \
                           "upgrade mechanism (RFC 9113 §8.1), so a WebSocket over h2 is opened by an " \

@@ -208,7 +208,7 @@ describe "MCP tool annotations" do
     with_store do |store|
       listed = JSON.parse(JSON.build { |j| tools_for(store).list(j) }).as_a
       by_name = listed.to_h { |t| {t["name"].as_s, t} }
-      dial_args = %w[allow_unscoped insecure url tls_preset sni http2 timeout_ms send active server verify]
+      dial_args = %w[allow_unscoped insecure url tls_preset sni http2 http3 timeout_ms send active server verify]
       # `Tools#call_sends?`: a tool outside the `send` group whose one mode dials.
       sends_per_call = %w[probe_scan graphql_schema set_probe_mode]
       # Match&Replace `pipe` and probe `exec` rules run a host command once enabled.

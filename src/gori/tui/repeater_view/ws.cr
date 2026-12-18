@@ -47,8 +47,18 @@ class Gori::Tui::RepeaterView
   # pane, which is the defect the card title used to carry alone.
   def transport_label : String
     return "WS" if ws_mode?
-    http = @http2 ? "HTTP/2" : "HTTP/1.1"
+    http = http_label
     ws_http_only? ? "WS→#{http}" : http
+  end
+
+  # The HTTP version `^R` sends this tab's request as, as the chip and status name it.
+  def http_label : String
+    @http3 ? "HTTP/3" : (@http2 ? "HTTP/2" : "HTTP/1.1")
+  end
+
+  # The status line a transport flip leaves: `transport: HTTP/3 (h3)` and its siblings.
+  def transport_status : String
+    "transport: " + (@http3 ? "HTTP/3 (h3)" : (@http2 ? "HTTP/2 (h2)" : "HTTP/1.1"))
   end
 
   # Should the `^V` badge wear the loud dress? Only when the operator overrode auto-detection
@@ -75,8 +85,9 @@ class Gori::Tui::RepeaterView
   # draws — otherwise the request column came back on `:decoded` with no decoded card under
   # it, and the response cursor sat on a `:handshake` card the HTTP branch never renders.
   def cycle_ws_transport : String
-    return @http2 ? "transport: HTTP/2 (h2)" : "transport: HTTP/1.1" unless @ws_mode
+    return transport_status unless @ws_mode
     @dirty = true
+    @http3 = false # a handshake tab is never on HTTP/3 (no RFC 9220 client); a stray row flag ends here
     # The bytes in the editor, not the load-time verdict: the handshake is editable, and an
     # operator who rewrote it into the other shape has changed which stops this cycle has.
     h2_handshake = Proxy::WS.extended_connect_request?(@editor.wire_text)
@@ -122,6 +133,7 @@ class Gori::Tui::RepeaterView
     # stores; a captured `CONNECT … HTTP/2` sent as a plain h1 request is not the request the
     # capture holds.
     @http2 = Proxy::WS.extended_connect_request?(String.new(detail.request_head))
+    @http3 = false
     @ws_upgrade = detail.request_head
     @ws_result = nil
     @ws_lines_cache = nil
@@ -430,6 +442,7 @@ class Gori::Tui::RepeaterView
     j.field "target", @target
     j.field "summary", summary(80)
     j.field "http2", @http2
+    j.field "http3", @http3
     j.field "auto_content_length", @auto_content_length
     j.field "ws_keep_key", @ws_keep_key
     # Both halves of the WebSocket answer, because they are two different facts and an MCP

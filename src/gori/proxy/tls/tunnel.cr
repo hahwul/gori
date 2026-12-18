@@ -55,6 +55,10 @@ module Gori::Proxy::Tls
     # per-request in ClientConn, so the next request picks it up.
     property? serve_landing : Bool
 
+    # The authority this tunnel mints leaves from. The QUIC listener beside a TCP one
+    # (`Proxy::H3Server`) presents the same certificates.
+    getter ca : CertAuthority
+
     def initialize(@ca : CertAuthority, @verify_upstream : Bool = true,
                    @rewriter : Proxy::HeadRewriter? = nil,
                    @interceptor : Gori::Interceptor? = nil,

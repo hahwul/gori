@@ -80,6 +80,14 @@ module Gori::Proxy
     def on_h2_frame(conn_id : Int64, direction : String, type : UInt8, flags : UInt8,
                     stream_id : UInt32, payload : Bytes) : Nil
     end
+
+    # Record one HTTP/3 frame of an intercepted connection (#825), into the log `on_h2_open`
+    # opened with alpn `h3`. Its own method because the three things that differ from HTTP/2
+    # are in the signature: the type is a varint, the stream id is QUIC's, and there are no
+    # flags. Same rule: already forwarded, and it must not stall traffic.
+    def on_h3_frame(conn_id : Int64, direction : String, type : UInt64, stream_id : Int64,
+                    payload : Bytes) : Nil
+    end
   end
 
   # Default sink: writes straight through to the SQLite store.
@@ -151,6 +159,11 @@ module Gori::Proxy
     def on_h2_frame(conn_id : Int64, direction : String, type : UInt8, flags : UInt8,
                     stream_id : UInt32, payload : Bytes) : Nil
       @store.insert_h2_frame(conn_id, direction, type, flags, stream_id, payload)
+    end
+
+    def on_h3_frame(conn_id : Int64, direction : String, type : UInt64, stream_id : Int64,
+                    payload : Bytes) : Nil
+      @store.insert_h3_frame(conn_id, direction, type, stream_id, payload)
     end
   end
 end

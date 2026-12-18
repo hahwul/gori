@@ -52,7 +52,7 @@ History는 내린 결정을 기록합니다. 포워드하기 전에 **편집한*
 
 ### 무엇이 붙잡히는가 {#what-gets-held}
 
-요청은 HTTP/1.1과 HTTP/2에서 붙잡히며 gRPC도 포함됩니다. 응답도 마찬가지지만, 마지막 바이트를 기다릴 수 없는 응답은 예외입니다. WebSocket 업그레이드(`101`), Server-Sent Events 스트림, close로 구분되는 응답은 도착하는 대로 흘려보냅니다. HTTP/1.1에서 청크로 오는 메시지 스트림(NDJSON, Connect 스트리밍, gRPC-Web)은 5초 안에 끝나면 붙잡고, 그때까지 끝나지 않으면 붙잡지 않고 흘려보낸 뒤 알림을 남깁니다. WebSocket 메시지는 따로 지정했을 때만 붙잡힙니다. 아래 [WebSocket에서의 인터셉트](#intercept-websocket)를 보세요. 소켓을 연 요청은 다른 요청처럼 붙잡힙니다.
+요청은 HTTP/1.1, HTTP/2, [HTTP/3](#http3)에서 붙잡히며 gRPC도 포함됩니다. 응답도 마찬가지지만, 마지막 바이트를 기다릴 수 없는 응답은 예외입니다. WebSocket 업그레이드(`101`), Server-Sent Events 스트림, close로 구분되는 응답은 도착하는 대로 흘려보냅니다. HTTP/1.1에서 청크로 오는 메시지 스트림(NDJSON, Connect 스트리밍, gRPC-Web)은 5초 안에 끝나면 붙잡고, 그때까지 끝나지 않으면 붙잡지 않고 흘려보낸 뒤 알림을 남깁니다. WebSocket 메시지는 따로 지정했을 때만 붙잡힙니다. 아래 [WebSocket에서의 인터셉트](#intercept-websocket)를 보세요. 소켓을 연 요청은 다른 요청처럼 붙잡힙니다.
 
 ### WebSocket에서의 인터셉트 {#intercept-websocket}
 
@@ -100,7 +100,7 @@ Match & Replace는 홀드보다 **먼저** 돌기 때문에, 편집기에는 규
 
 ### 샌드박스 {#sandbox}
 
-**샌드박스**는 테스트가 허용된 범위를 벗어나지 못하게 막는 차단 게이트입니다. **Project** 탭의 **Project settings** 패널에서 토글하거나, 어느 탭에서든 커맨드 팔레트(`Ctrl-P` → **Toggle sandbox**)로 토글합니다(기본값: off). on인 동안 캡처 프록시는 스코프가 *허용*하는 요청만 전달하고, 나머지는 오리진에 닿기 전에 차단합니다. 차단된 시도도 aborted 플로우로 기록되어 History에서 확인할 수 있습니다. HTTP/1.1에서는 클라이언트가 `X-Gori-Sandbox: blocked` 헤더와, URL을 밝히고 프로젝트 스코프 밖이라고 말하는 한 줄짜리 본문이 붙은 `403`을 받으므로 본문을 읽는 스크립트나 에이전트는 재시도하지 않아도 된다는 것을 압니다. HTTP/2에서는 차단된 스트림만 취소되며(`RST_STREAM`, `CANCEL`) 같은 연결의 나머지 스트림은 그대로 동작합니다. 여기서 "허용"이란 스코프를 허용 목록(allowlist)으로 평가한 것으로, include 규칙이 하나 이상 매칭되고 exclude 규칙에는 매칭되지 않아야 합니다.
+**샌드박스**는 테스트가 허용된 범위를 벗어나지 못하게 막는 차단 게이트입니다. **Project** 탭의 **Project settings** 패널에서 토글하거나, 어느 탭에서든 커맨드 팔레트(`Ctrl-P` → **Toggle sandbox**)로 토글합니다(기본값: off). on인 동안 캡처 프록시는 스코프가 *허용*하는 요청만 전달하고, 나머지는 오리진에 닿기 전에 차단합니다. 차단된 시도도 aborted 플로우로 기록되어 History에서 확인할 수 있습니다. HTTP/1.1에서는 클라이언트가 `X-Gori-Sandbox: blocked` 헤더와, URL을 밝히고 프로젝트 스코프 밖이라고 말하는 한 줄짜리 본문이 붙은 `403`을 받으므로 본문을 읽는 스크립트나 에이전트는 재시도하지 않아도 된다는 것을 압니다. HTTP/2에서는 차단된 스트림만 취소되며(`RST_STREAM`, `CANCEL`) 같은 연결의 나머지 스트림은 그대로 동작합니다. 가로챈 HTTP/3 연결에서는 차단된 요청도 `403`을 받습니다. 여기서 "허용"이란 스코프를 허용 목록(allowlist)으로 평가한 것으로, include 규칙이 하나 이상 매칭되고 exclude 규칙에는 매칭되지 않아야 합니다.
 
 허용 목록이므로 include 규칙이 하나도 없으면 모든 트래픽이 차단됩니다. 먼저 대상의 include를 추가하세요. 스코프가 빈 상태에서 샌드박스를 켜면 이 점을 확인하도록 물어봅니다. 켜져 있는 동안에는 상단 바에 빨간 `sandbox` 칩이 계속 표시되고, Project settings 행의 토글 옆에 현재 효과가 나옵니다.
 
@@ -207,7 +207,7 @@ Sitemap 행에서 `⇧E`(또는 `Space` → `E`)를 누르면 OpenAPI 3.0.3 문�
 [기능 매트릭스](/ko/reference/capabilities/)에 있습니다. 아래 내용은 그 경계를 만든 프록시 쪽
 트레이드오프를 설명합니다.
 
-**gori는 HTTP/3을 가로채지 않습니다.** QUIC은 UDP이고 gori의 리스너는 전부 TCP 소켓이므로, `Alt-Svc: h3=":443"`으로 응답하는 원 서버는 클라이언트에게 프록시 밖으로 나가는 길을 제안하는 셈입니다. 기본값에서 gori는 그 제안을 남겨 두고, 무엇이 통과했는지 밝히는 안내를 플로우에 남깁니다. 클라이언트가 QUIC으로 넘어가면 그 사각지대가 안내로 드러납니다. [`network.strip_alt_svc`](/ko/reference/config/#strip-alt-svc)를 켜면 HTTP/1.1과 HTTP/2 모두에서 `h3`를 광고하는 `Alt-Svc` 필드를 클라이언트가 받는 응답에서 제거합니다. DNS `HTTPS` 레코드처럼 다른 경로로 h3를 알아내는 클라이언트는 응답 쪽 제거로 막을 수 없습니다. 제거 대상은 그 필드뿐입니다. `Alt-Svc: clear`는 이미 캐시한 대체 경로를 잊으라는 지시이므로 남겨 둡니다. `h2=":8443"`처럼 h3가 아닌 대체 경로만 담은 필드도 TCP 포트라서 여전히 gori를 지나가므로 남겨 둡니다. 제거는 **필드** 단위입니다. 둘을 한 필드에 함께 담은 경우(`Alt-Svc: h2=":443", h3=":443"`)는 값을 고쳐 쓰지 않고 필드 전체를 지웁니다.
+**프록시 연결은 HTTP/3을 나르지 않습니다.** QUIC은 UDP이고 포워드 프록시나 SOCKS5 연결은 TCP를 나르므로, gori를 프록시로 지정한 클라이언트는 그 프록시를 거쳐 HTTP/3을 쓰지 않습니다. 그래서 `Alt-Svc: h3=":443"`으로 응답하는 원 서버는 그 클라이언트에게 프록시 밖으로 나가는 길을 제안하는 셈입니다. gori가 QUIC을 가로채는 곳은 `http3`를 켠 transparent 또는 reverse 리스너뿐입니다([HTTP/3 (QUIC)](#http3) 참고). 프록시 경로의 기본값에서 gori는 그 제안을 남겨 두고, 무엇이 통과했는지 밝히는 안내를 플로우에 남깁니다. 클라이언트가 QUIC으로 넘어가면 그 사각지대가 안내로 드러납니다. [`network.strip_alt_svc`](/ko/reference/config/#strip-alt-svc)를 켜면 HTTP/1.1과 HTTP/2 모두에서 `h3`를 광고하는 `Alt-Svc` 필드를 클라이언트가 받는 응답에서 제거합니다. DNS `HTTPS` 레코드처럼 다른 경로로 h3를 알아내는 클라이언트는 응답 쪽 제거로 막을 수 없습니다. 제거 대상은 그 필드뿐입니다. `Alt-Svc: clear`는 이미 캐시한 대체 경로를 잊으라는 지시이므로 남겨 둡니다. `h2=":8443"`처럼 h3가 아닌 대체 경로만 담은 필드도 TCP 포트라서 여전히 gori를 지나가므로 남겨 둡니다. 제거는 **필드** 단위입니다. 둘을 한 필드에 함께 담은 경우(`Alt-Svc: h2=":443", h3=":443"`)는 값을 고쳐 쓰지 않고 필드 전체를 지웁니다.
 
 **사전으로 압축된 응답은 읽을 수 없습니다.** Compression Dictionary Transport(RFC 9842) 사전을 가진 브라우저는 `Content-Encoding: dcb`나 `dcz`로 응답받을 수 있는데, 이 본문은 그 사전으로만 풀립니다. gori는 바이트 그대로 캡처하고, 디코드 안내에 원인을 밝힙니다. [`network.strip_available_dictionary`](/ko/reference/config/#strip-available-dictionary)를 켜면 gori가 요청의 `Available-Dictionary`와 `Dictionary-ID`를 제거하므로, 원 서버는 gori가 해독하는 코딩으로 응답합니다.
 
@@ -215,9 +215,9 @@ Sitemap 행에서 `⇧E`(또는 `Space` → `E`)를 누르면 OpenAPI 3.0.3 문�
 
 **핸드셰이크와 트랜스크립트는 별개의 패널입니다.** 캡처된 소켓을 열면 상세 뷰의 `REQUEST`·`RESPONSE` 옆에 `MESSAGES` 칩이 붙습니다(플로우에 따라 다른 칩도 붙습니다. RFC 8441 소켓이면 `FRAMES (h2)`, 서브스크립션이면 `GRAPHQL`). `RESPONSE`는 서버가 답한 업그레이드입니다. `101`(또는 RFC 8441의 `200`), 서버가 고른 서브프로토콜, 수락한 확장, 그때 내려준 `Set-Cookie`가 들어 있습니다. `MESSAGES`는 프레임 로그입니다. 위 규칙으로 `Sec-WebSocket-Extensions`를 되돌려 놓았다면, 원 서버가 받아들였는지는 `RESPONSE`에서 확인합니다. `^X`(hex)와 `b`(공백 표시)는 캡처된 다른 헤드와 마찬가지로 `RESPONSE`에서 동작합니다. `MESSAGES`에서는 바이트가 `response_body`가 아니라 메시지 로그에 있으므로 꺼집니다.
 
-**중간 응답도 플로우와 함께 남습니다.** 원 서버는 실제 응답 앞에 `1xx` 헤드를 하나 이상 보낼 수 있습니다. `103 Early Hints`나, `Expect: 100-continue` 업로드에 답하는 `100 Continue`가 그렇습니다. gori는 각 헤드를 바꾸지 않고 클라이언트에 전달하고(읽을 수 없는 HTTP/1.0 클라이언트는 제외), HTTP/1.1과 HTTP/2 모두에서 플로우와 함께 기록합니다. 상세 뷰의 `RESPONSE` 옆에 `INTERIM` 칩이 붙고, `gori run show --format raw`는 클라이언트가 받은 것들을 최종 응답 앞에 와이어 순서대로 출력하며, `--format json`과 MCP `get_flow`는 모두를 `interim`(`{status, relayed, head}`)으로 나열합니다. 클라이언트가 받지 못한 헤드는 `relayed: false`로 표시되고, raw는 출력하지 않고 stderr에 알립니다. `RESPONSE`는 최종 응답만 담습니다. gori는 처음 16개(64 KiB 이내)를 남기고 기록하지 않은 나머지 개수를 알려 줍니다(`interim_omitted`).
+**중간 응답도 플로우와 함께 남습니다.** 원 서버는 실제 응답 앞에 `1xx` 헤드를 하나 이상 보낼 수 있습니다. `103 Early Hints`나, `Expect: 100-continue` 업로드에 답하는 `100 Continue`가 그렇습니다. gori는 각 헤드를 바꾸지 않고 클라이언트에 전달하고(읽을 수 없는 HTTP/1.0 클라이언트는 제외), HTTP/1.1, HTTP/2, HTTP/3 모두에서 플로우와 함께 기록합니다. 상세 뷰의 `RESPONSE` 옆에 `INTERIM` 칩이 붙고, `gori run show --format raw`는 클라이언트가 받은 것들을 최종 응답 앞에 와이어 순서대로 출력하며, `--format json`과 MCP `get_flow`는 모두를 `interim`(`{status, relayed, head}`)으로 나열합니다. 클라이언트가 받지 못한 헤드는 `relayed: false`로 표시되고, raw는 출력하지 않고 stderr에 알립니다. `RESPONSE`는 최종 응답만 담습니다. gori는 처음 16개(64 KiB 이내)를 남기고 기록하지 않은 나머지 개수를 알려 줍니다(`interim_omitted`).
 
-**이벤트 스트림은 열려 있는 동안에도 이벤트를 보여 줍니다.** `text/event-stream` 응답은 HTTP/1.1과 HTTP/2 모두에서 흘러가는 동안 기록됩니다. 헤드가 도착하면 플로우에 상태 코드와 콘텐츠 타입이 나타나고, 플로우가 아직 Pending인 동안에도 `EVENTS (sse)` 패널, `gori run show`, MCP `get_flow`가 지금까지 받은 이벤트를 읽습니다. gori는 이벤트를 모아서, 16 KiB가 쌓였을 때 또는 이벤트가 끝났을 때 초당 최대 네 번 씁니다. 본문은 여전히 캡처 상한을 넘지 않습니다. 직전 쓰기 직후에 도착하고 그 뒤로 조용한 이벤트는 스트림의 다음 바이트(보통 하트비트)와 함께 나타납니다. `body:` 필터와 검색은 스트림이 닫힌 뒤에야 본문을 봅니다. 스트림 도중 gori가 멈춰도 플로우에는 그때까지 전달한 이벤트가 남습니다. 스트림이 열려 있는 동안 History 행의 DUR 열에는 `●`과 지금까지 받은 이벤트 수가 나옵니다. `EVENTS (sse)`의 각 이벤트에는 첫 이벤트를 기준으로 한 도착 시각이 붙고(`▸ event #2  +0.412s`), `gori run show`와 MCP `get_flow`는 이를 `t_ms`로 알려 줍니다. 이 시각은 스트림이 닫힌 뒤에도 남습니다. 압축된 스트림과 gori가 시각을 기록하기 전에 캡처한 스트림에는 시각이 없습니다.
+**이벤트 스트림은 열려 있는 동안에도 이벤트를 보여 줍니다.** `text/event-stream` 응답은 HTTP/1.1, HTTP/2, HTTP/3 모두에서 흘러가는 동안 기록됩니다. 헤드가 도착하면 플로우에 상태 코드와 콘텐츠 타입이 나타나고, 플로우가 아직 Pending인 동안에도 `EVENTS (sse)` 패널, `gori run show`, MCP `get_flow`가 지금까지 받은 이벤트를 읽습니다. gori는 이벤트를 모아서, 16 KiB가 쌓였을 때 또는 이벤트가 끝났을 때 초당 최대 네 번 씁니다. 본문은 여전히 캡처 상한을 넘지 않습니다. 직전 쓰기 직후에 도착하고 그 뒤로 조용한 이벤트는 스트림의 다음 바이트(보통 하트비트)와 함께 나타납니다. `body:` 필터와 검색은 스트림이 닫힌 뒤에야 본문을 봅니다. 스트림 도중 gori가 멈춰도 플로우에는 그때까지 전달한 이벤트가 남습니다. 스트림이 열려 있는 동안 History 행의 DUR 열에는 `●`과 지금까지 받은 이벤트 수가 나옵니다. `EVENTS (sse)`의 각 이벤트에는 첫 이벤트를 기준으로 한 도착 시각이 붙고(`▸ event #2  +0.412s`), `gori run show`와 MCP `get_flow`는 이를 `t_ms`로 알려 줍니다. 이 시각은 스트림이 닫힌 뒤에도 남습니다. 압축된 스트림과 gori가 시각을 기록하기 전에 캡처한 스트림에는 시각이 없습니다.
 
 ### 열린 WebSocket에 프레임 주입하기 {#websocket-inject}
 
@@ -867,13 +867,40 @@ gori는 직접 접속하는 대신 다른 프록시를 거쳐 나갈 수 있습�
 
 gori는 가능한 곳에서는 커널에서 목적지를 복구합니다(Linux는 `SO_ORIGINAL_DST`, macOS는 root가 필요한 `pf` 조회). 연결할 머신은 이 값으로 정해집니다. 인증서에 쓰이고, 스코프가 매칭하고, History에 보이는 이름은 여전히 클라이언트의 `Host` 헤더나 TLS SNI에서 옵니다. 커널이 답하지 못하는 곳에서는 그 이름이 목적지 역할까지 합니다. 어느 출처가 정했는지는 로그에 남습니다.
 
-`settings.json`의 `listeners`에 추가하고 `iptables` / `pf`를 그쪽으로 향하게 하면 됩니다. 설정 키와 리다이렉트 규칙은 [`listeners` 레퍼런스](/ko/reference/config/#listeners)를 참고하세요. 리다이렉트는 TCP만 잡으므로 UDP 443도 함께 막아야 합니다. 그러지 않으면 HTTP/3 클라이언트가 gori를 비켜 갑니다. 캡처되는 플로우, 스코프, 샌드박스, passthrough 목록 모두 일반 프록시 경로와 같이 동작합니다.
+`settings.json`의 `listeners`에 추가하고 `iptables` / `pf`를 그쪽으로 향하게 하면 됩니다. 설정 키와 리다이렉트 규칙은 [`listeners` 레퍼런스](/ko/reference/config/#listeners)를 참고하세요. 리다이렉트는 TCP만 잡으므로, 리스너에 `http3`를 켜고 UDP 443도 그리로 리다이렉트하거나(아래 [HTTP/3 (QUIC)](#http3)), UDP 443을 막아 클라이언트가 TCP로 되돌아오게 해야 합니다. 그러지 않으면 HTTP/3 클라이언트가 gori를 비켜 갑니다. 캡처되는 플로우, 스코프, 샌드박스, passthrough 목록 모두 일반 프록시 경로와 같이 동작합니다.
 
 인증서는 여전히 클라이언트에서 신뢰해야 합니다. 투명 모드가 없애 주는 것은 프록시 *설정*이지 gori CA의 필요성이 아닙니다.
 
 대상에 **reverse 리스너**도 쓸 수 있다면 그쪽이 낫습니다. 목적지를 직접 선언하므로 방화벽 규칙이 필요 없고, 목적지의 어느 부분도 클라이언트가 보낸 것에서 가져오지 않습니다.
 
 프록시를 지정할 수는 있는데 HTTP 프록시는 지정할 수 없는 클라이언트라면(`ALL_PROXY=socks5://127.0.0.1:1080`, 프록시 설정이 SOCKS뿐인 런타임) **socks5 리스너**를 쓰세요. 클라이언트가 SOCKS 핸드셰이크에서 목적지를 알려 주므로 방화벽 규칙도, SNI나 `Host` 헤더에서 복구할 것도 없습니다. 핸드셰이크 이후는 투명 경로와 같이 가로챕니다. 인증 없이 `CONNECT`만 처리합니다. 거부(샌드박스가 배제한 목적지, `UDP ASSOCIATE`를 요청한 클라이언트)는 RFC 1928이 정한 응답 코드로 답하고 History에 플로우로 기록합니다. [SOCKS5 모드](/ko/reference/config/#socks5-mode)를 참고하세요.
+
+### HTTP/3 (QUIC) {#http3}
+
+transparent나 reverse 리스너는 HTTP/3도 가로챌 수 있습니다. 항목에 `"http3": true`를 더하면 gori가 TCP 소켓 옆에 같은 호스트와 포트로 UDP를 바인드합니다:
+
+```json
+{ "host": "0.0.0.0", "port": 443, "mode": "transparent", "http3": true }
+```
+
+`proxy`나 `socks5` 리스너는 둘 다 TCP를 터널링하므로 이 키를 거부합니다. 리스너 목록은 QUIC 쪽이 뜨면 `up +h3`로 표시하고, UDP 포트를 바인드하지 못하면 리스너 전체가 시작되지 않습니다.
+
+**UDP를 리스너까지 보내는 일은 직접 구성합니다.** TCP와 마찬가지입니다. `pf`, `iptables`, `nftables`로 UDP 443을 리스너로 리다이렉트하거나(REDIRECT, 또는 TPROXY 방식의 규칙), DNS나 hosts 파일로 호스트 이름을 gori로 향하게 하고 리스너를 443에 둡니다. reverse 리스너는 클라이언트가 직접 접속합니다. transparent 리스너는 클라이언트의 TLS SNI에서 목적지를 얻으므로 SNI가 없는 QUIC 연결은 거부합니다. reverse 리스너는 `origin`을 쓰고, 이 origin은 `https`여야 합니다.
+
+**폴백은 클라이언트가 스스로 합니다.** gori는 UDP를 눈감고 중계하지 않습니다. 가로채지 않거나 가로챌 수 없는 연결이면 QUIC 핸드셰이크를 거부하고, 클라이언트는 TCP로 다시 시도하며, 같은 리스너의 TCP 쪽이 전과 똑같이 처리합니다. [TLS passthrough](#when-a-pinned-app-is-in-the-way) 호스트, bypass 호스트, 샌드박스가 막는 호스트, gori의 예약 호스트, HTTP/3에 답하지 않는 원 서버가 여기에 해당합니다. 마지막 경우는 60초 동안 기억하고 로그에 한 번 남깁니다.
+
+**클라이언트가 gori의 CA를 신뢰해야 합니다.** TCP 위의 HTTPS와 같습니다. CA를 신뢰한 상태의 `curl --http3`은 동작합니다. Chrome을 비롯한 Chromium 계열 브라우저는 사용자가 설치한 CA를 QUIC에서 받아들이지 않으므로 스스로 TCP로 되돌아가고, 그 트래픽은 TCP 쪽이 그대로 캡처합니다.
+
+가로챈 HTTP/3 플로우는 다른 플로우와 똑같이 기록되고, 버전은 `HTTP/3`입니다([쿼리 언어](/ko/reference/query-language/)에서 `proto:h3`). gori는 자기 CA가 발급한 leaf로 QUIC을 종단하고, 원 서버로는 자기 HTTP/3 연결을 클라이언트 연결 하나당 하나씩 엽니다. 그 연결에서는 다음과 같습니다.
+
+- 본문, 트레일러, 중간 `1xx` 응답을 캡처하고, 이벤트 스트림은 흘러가는 동안 기록합니다.
+- 인터셉트가 요청과 응답을 붙잡으므로 편집, 포워드, 드롭할 수 있습니다. 붙잡기 한도를 넘는 본문은 [HTTP/2](#intercept-on-http-2)처럼 헤드만 붙잡습니다. 붙잡힌 요청은 클라이언트 연결이 닫히면 드롭됩니다.
+- Match & Replace의 head·body·short-circuit 규칙, Extract 규칙, 패시브 Probe가 모두 실행되며, Probe는 그 플로우에 `HTTP/3` 기술 태그를 붙입니다. 샌드박스 차단은 `x-gori-sandbox: blocked`가 붙은 실제 `403`입니다.
+- 어떤 규칙도 바꾸지 않은 헤더 블록은 바이트 그대로 지나가고, 알 수 없는 프레임 타입도 도착한 그대로 지나갑니다. gori가 파싱하지 못하는 헤드는 받은 그대로 전달하지만, 샌드박스가 켜져 있으면 gori가 판단할 수 없으므로 중단합니다.
+- 연결 마이그레이션과 NAT 리바인딩을 따라가고, 원 서버의 `GOAWAY`와 `STOP_SENDING`을 클라이언트에 전달합니다.
+- History 상세에는 그 연결의 프레임 로그를 담은 `FRAMES (h3)` 패널이 생깁니다. HEADERS, DATA, 알 수 없는 타입, 양쪽 피어의 SETTINGS·GOAWAY 같은 컨트롤 스트림 프레임이 나옵니다. HTTP/3 프레임에는 플래그가 없으므로 각 행은 타입, 스트림, 길이를 보여 줍니다.
+
+HTTP/3에서 나르지 않는 것: 서버 푸시, 확장 `CONNECT`(HTTP/3 위의 WebSocket, RFC 9220), QUIC 데이터그램과 WebTransport, 0-RTT(gori는 세션 티켓을 발급하지 않습니다), Retry. HTTP/3 위의 gRPC는 플로우로 캡처하지만, 거기서는 body 규칙이 gRPC 메시지를 다시 프레이밍하지 않습니다.
 
 ## 피닝된 앱이 방해할 때 {#when-a-pinned-app-is-in-the-way}
 

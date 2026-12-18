@@ -85,6 +85,27 @@ module Gori
       end
     end
 
+    # The HTTP VERSION a `proto:` value names (#825), or nil when it names an application
+    # protocol. `h3` is the one question the other values cannot answer: an HTTP/3 flow is
+    # `https` by scheme and `http`/`grpc`/`sse` by application protocol, exactly like an
+    # HTTP/2 one, so "what crossed QUIC?" had no spelling.
+    #
+    # A version is orthogonal to `Kind`, so it is NOT a member of it: a gRPC call over
+    # HTTP/3 is `proto:grpc` AND `proto:h3`, and both terms in one query say so.
+    enum Version
+      H1
+      H2
+      H3
+
+      def self.parse?(value : String) : Version?
+        case value.downcase
+        when "h1", "http1"           then H1
+        when "h2", "http2", "http/2" then H2
+        when "h3", "http3", "http/3" then H3
+        end
+      end
+    end
+
     # gRPC content types: application/grpc, application/grpc+proto, and the
     # browser-facing application/grpc-web[+proto] — all share the prefix. A Connect stream
     # (`application/connect+proto|json`, #1632) is the same family. A unary Connect call is

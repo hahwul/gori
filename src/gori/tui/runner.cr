@@ -5255,7 +5255,7 @@ module Gori::Tui
       if reqs.size > BATCH_SUBTAB_CAP
         return curl_paste_refused("#{reqs.size} requests is over the #{BATCH_SUBTAB_CAP}-tab cap — use Import: cURL to put them in History")
       end
-      reqs.each { |req| repeater_controller.repeater_from_request(req.origin, req.text, req.http2?, nil) }
+      reqs.each { |req| repeater_controller.repeater_from_request(req.origin, req.text, req.http2?, nil, http3: req.http3?) }
       notes = (parsed.notes + reqs.flat_map(&.notes)).uniq
       opened = reqs.size == 1 ? "#{reqs.first.method} #{reqs.first.url}" : "#{reqs.size} sub-tabs"
       status("repeater: opened #{opened} from curl#{Runner.curl_notes_tail(notes)} · #{shortcut_label("repeater.send")} send", :done)

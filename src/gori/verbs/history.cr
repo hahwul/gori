@@ -560,6 +560,13 @@ module Gori
         "repeater.toggle-http2", "Toggle HTTP/2 (h2)", "Send this request over HTTP/2 or HTTP/1.1, overriding the captured protocol",
         Verb::Scope::Repeater, [Verb::Chord.new("v", ctrl: true)],
         available: REPEATER_SESSION, intent: :http2, section: :request) { |ctx| ctx.repeater_toggle_http2; nil }
+      # HTTP/3 (#825): a Protocol… member with no chord. `^V` keeps its two-state h1 ⇄ h2 meaning
+      # (and its WebSocket cycle), and the TARGET band's transport chip names HTTP/3 when it is on.
+      r.register Verb::Definition.new(
+        "repeater.toggle-http3", "Toggle HTTP/3 (h3)",
+        "Send this request over HTTP/3 (QUIC) or back over HTTP/1.1, overriding the captured protocol. https targets only; turning it on turns HTTP/2 off",
+        Verb::Scope::Repeater,
+        available: REPEATER_SESSION, intent: :http3, section: :request) { |ctx| ctx.repeater_toggle_http3; nil }
       # WebSocket handshake only. No chord: `Sec-WebSocket-Key` regeneration is a per-session
       # decision an operator makes once and then forgets, not a key they reach for mid-edit,
       # and the ctrl- space in Repeater is already dense. The HANDSHAKE REQUEST pane carries a
@@ -1070,6 +1077,11 @@ module Gori
         "fuzz.toggle-http2", "Toggle HTTP/2 (h2)", "Run the fuzz over HTTP/2 or HTTP/1.1, overriding the seed flow's protocol",
         Verb::Scope::Fuzzer, [Verb::Chord.new("v", ctrl: true)],
         available: fuzz_session, intent: :http2, section: :template) { |ctx| ctx.fuzz_toggle_http2; nil }
+      r.register Verb::Definition.new(
+        "fuzz.toggle-http3", "Toggle HTTP/3 (h3)",
+        "Run the fuzz over HTTP/3 (QUIC) or back over HTTP/1.1, overriding the seed flow's protocol. https targets only; turning it on turns HTTP/2 off",
+        Verb::Scope::Fuzzer,
+        available: fuzz_session, intent: :http3, section: :template) { |ctx| ctx.fuzz_toggle_http3; nil }
       r.register Verb::Definition.new(
         "fuzz.clear-marks", "Clear markers", "Strip every §…§ marker (and its attached chain) from the template",
         Verb::Scope::Fuzzer, available: fuzz_session, intent: :clear_marks, section: :template) { |ctx| ctx.fuzz_clear_marks; nil }

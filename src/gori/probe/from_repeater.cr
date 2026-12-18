@@ -119,7 +119,7 @@ module Gori
 
       Store::FlowDetail.new(
         row,
-        record.http2? ? "HTTP/2" : "HTTP/1.1",
+        record.http3? ? "HTTP/3" : (record.http2? ? "HTTP/2" : "HTTP/1.1"),
         req_head_bytes,
         req_body,
         head,

@@ -159,6 +159,23 @@ module Gori::Proxy::Tls
       end
     end
 
+    # The leaf itself for `host` — certificate and key, not a context. QUIC puts them on one
+    # handshake (`Quic::Tls.install_leaf`): its SNI sits inside the encrypted Initial, so
+    # there is no per-host `SSL_CTX` to pick before the handshake starts. Shares the cache
+    # with `context_for` (the h2-advertising variant), so a host met on both transports is
+    # minted once and both present the same certificate.
+    def leaf_for(host : String) : {Cert, KeyPair}
+      @mutex.synchronize do
+        key = {host, true}
+        leaf = @cache.delete(key) || build_leaf(host, true)
+        @cache[key] = leaf
+        if @cache.size > MAX_LEAVES && (oldest = @cache.first_key?)
+          @cache.delete(oldest)
+        end
+        {leaf.cert, leaf.key}
+      end
+    end
+
     # PEM of the root certificate, for `gori ca --pem` and the self-serve CA download page.
     # Encoded from the live in-memory cert, like ca_cert_der, never re-read from disk: the
     # file can change under a running gori (`gori ca regenerate` in another shell, which

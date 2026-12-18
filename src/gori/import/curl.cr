@@ -70,6 +70,11 @@ module Gori
           @http_version == "HTTP/2"
         end
 
+        # `--http3` / `--http3-only`: send it over HTTP/3.
+        def http3? : Bool
+          @http_version == "HTTP/3"
+        end
+
         # The whole request, head then body — what a Repeater session stores.
         def bytes : Bytes
           b = @body
@@ -481,8 +486,8 @@ module Gori
             @version = "HTTP/2"
             @h2_prior = op.http2_prior?
           in Op::Http3
-            @version = "HTTP/1.1"
-            @notes << "#{flag}: gori does not send HTTP/3 — imported as HTTP/1.1"
+            @version = "HTTP/3"
+            @h2_prior = false
           in Op::RequestTarget then @request_target = v
           in Op::PathAsIs      then @path_as_is = !negated
           in Op::Globoff       then @globoff = !negated
@@ -646,6 +651,12 @@ module Gori
         # Upgrade headers are curl negotiating, like its User-Agent, so the request stays HTTP/1.1
         # and says so. `Export::Curl.version_flag` draws the same line on the way out.
         private def request_version(u : Curl::Url, notes : Array(String)) : String
+          # HTTP/3 has no cleartext form at all. curl refuses `--http3-only` over http:// and
+          # quietly sends HTTP/1.1 for `--http3`; the import says which request it kept.
+          if @version == "HTTP/3" && u.scheme == "http"
+            notes << "--http3 over http:// has no HTTP/3 form (QUIC is always TLS) — imported as HTTP/1.1"
+            return "HTTP/1.1"
+          end
           return @version unless @version == "HTTP/2" && !@h2_prior && u.scheme == "http"
           notes << "--http2 over http:// is an HTTP/1.1 request offering an h2c upgrade — imported as HTTP/1.1; " \
                    "use --http2-prior-knowledge for h2 without the upgrade"

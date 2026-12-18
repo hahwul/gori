@@ -1164,3 +1164,24 @@ describe "Gori::Interceptor::Item#http2?" do
     end
   end
 end
+
+# #825: the QUIC relay's holds say so the same way, and the two flags are one choice — a
+# hold is on at most one of them, and a response hold carries it as its request's does.
+describe "Gori::Interceptor::Item#http3?" do
+  it "is true only for a hold the HTTP/3 relay enqueued, on either side" do
+    with_store do |store|
+      ic = Gori::Interceptor.new(Gori::Scope.load(store))
+      ic.toggle
+      h2 = ic.enqueue_request("GET / HTTP/3\r\n\r\n".to_slice,
+        method: "GET", target: "/", host: "acme.test", port: 443, scheme: "https", http2: true).not_nil!
+      h3 = ic.enqueue_request("GET / HTTP/3\r\n\r\n".to_slice,
+        method: "GET", target: "/", host: "acme.test", port: 443, scheme: "https", http3: true).not_nil!
+      resp = ic.enqueue_response("HTTP/3 200\r\n\r\n".to_slice, flow_id: 7_i64,
+        method: "GET", target: "/", host: "acme.test", port: 443, scheme: "https", http3: true).not_nil!
+      h2.http3?.should be_false
+      h3.http3?.should be_true
+      h3.http2?.should be_false
+      resp.http3?.should be_true
+    end
+  end
+end

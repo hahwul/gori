@@ -39,6 +39,14 @@ describe "toggle-family row state (#1274 WP9)" do
       ctl.menu_state("repeater.toggle-http2").should eq("off")
       ctl.repeater_toggle_http2
       ctl.menu_state("repeater.toggle-http2").should eq("on")
+      # HTTP/3 (#825): its own ● row, and turning it on puts the HTTP/2 row's ● out.
+      ctl.menu_state("repeater.toggle-http3").should eq("off")
+      ctl.repeater_toggle_http3
+      ctl.menu_state("repeater.toggle-http3").should eq("on")
+      ctl.menu_state("repeater.toggle-http2").should eq("off")
+      ctl.repeater_toggle_http2 # ^V on an HTTP/3 tab leaves for HTTP/1.1
+      ctl.menu_state("repeater.toggle-http3").should eq("off")
+      ctl.menu_state("repeater.toggle-http2").should eq("off")
 
       cl = ctl.menu_state("repeater.toggle-auto-content-length")
       ctl.repeater_toggle_auto_content_length
@@ -99,6 +107,10 @@ describe "toggle-family row state (#1274 WP9)" do
       h2 = ctl.menu_state("fuzz.toggle-http2")
       ctl.fuzz_toggle_http2
       ctl.menu_state("fuzz.toggle-http2").should_not eq(h2)
+      ctl.menu_state("fuzz.toggle-http3").should eq("off")
+      ctl.fuzz_toggle_http3
+      ctl.menu_state("fuzz.toggle-http3").should eq("on")
+      ctl.menu_state("fuzz.toggle-http2").should eq("off")
       ctl.menu_state("fuzz.toggle-sni").should eq("off")
       ctl.menu_state("fuzz.sort").should be_nil # a direct row, not a member
     end

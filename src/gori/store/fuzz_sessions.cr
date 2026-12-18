@@ -20,7 +20,7 @@ module Gori
 
     def fuzz_sessions : Array(FuzzSessionRecord)
       list = [] of FuzzSessionRecord
-      @db.query("SELECT id, target, #{TEMPLATE_COL}, http2, sni, config, flow_id, position, name FROM fuzz_sessions ORDER BY position, id") do |rs|
+      @db.query("SELECT id, target, #{TEMPLATE_COL}, http2, sni, config, flow_id, position, name, http3 FROM fuzz_sessions ORDER BY position, id") do |rs|
         rs.each do
           list << read_fuzz_session(rs)
         end
@@ -30,7 +30,7 @@ module Gori
 
     def get_fuzz_session(id : Int64) : FuzzSessionRecord?
       @db.query(
-        "SELECT id, target, #{TEMPLATE_COL}, http2, sni, config, flow_id, position, name FROM fuzz_sessions WHERE id = ?",
+        "SELECT id, target, #{TEMPLATE_COL}, http2, sni, config, flow_id, position, name, http3 FROM fuzz_sessions WHERE id = ?",
         id) do |rs|
         return read_fuzz_session(rs) if rs.move_next
       end
@@ -40,25 +40,28 @@ module Gori
     private def read_fuzz_session(rs : DB::ResultSet) : FuzzSessionRecord
       FuzzSessionRecord.new(
         rs.read(Int64), rs.read(String), String.new(rs.read(Bytes)), rs.read(Int32) != 0,
-        rs.read(String?), rs.read(String), rs.read(Int64?), rs.read(Int32), rs.read(String?))
+        rs.read(String?), rs.read(String), rs.read(Int64?), rs.read(Int32), rs.read(String?),
+        rs.read(Int32) != 0)
     end
 
     def insert_fuzz_session(target : String, template : String, http2 : Bool, sni : String?,
-                            config : String, flow_id : Int64?, position : Int32, name : String? = nil) : Int64
+                            config : String, flow_id : Int64?, position : Int32, name : String? = nil,
+                            http3 : Bool = false) : Int64
       ts = now_us
       exec_task ->(c : DB::Connection) {
-        c.exec("INSERT INTO fuzz_sessions (created_at, updated_at, target, template, http2, sni, config, flow_id, position, name) VALUES (?,?,?,?,?,?,?,?,?,?)",
-          ts, ts, target, template, http2 ? 1 : 0, sni, config, flow_id, position, name)
+        c.exec("INSERT INTO fuzz_sessions (created_at, updated_at, target, template, http2, sni, config, flow_id, position, name, http3) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+          ts, ts, target, template, http2 ? 1 : 0, sni, config, flow_id, position, name, http3 ? 1 : 0)
         nil
       }
     end
 
     # Returns whether the write committed (see `update_request_session`).
     def update_fuzz_session(id : Int64, target : String, template : String, http2 : Bool,
-                            sni : String?, config : String, name : String? = nil) : Bool
+                            sni : String?, config : String, name : String? = nil,
+                            http3 : Bool = false) : Bool
       exec_task_row ->(c : DB::Connection) {
-        c.exec("UPDATE fuzz_sessions SET target=?, template=?, http2=?, sni=?, config=?, name=?, updated_at=? WHERE id=?",
-          target, template, http2 ? 1 : 0, sni, config, name, now_us, id)
+        c.exec("UPDATE fuzz_sessions SET target=?, template=?, http2=?, sni=?, config=?, name=?, http3=?, updated_at=? WHERE id=?",
+          target, template, http2 ? 1 : 0, sni, config, name, http3 ? 1 : 0, now_us, id)
         nil
       }
     end

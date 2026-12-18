@@ -123,7 +123,8 @@ module Gori
       getter conn_id : Int64
       getter created_at : Int64
       getter direction : String
-      getter type_octet : Int32
+      # An HTTP/2 type is one octet; an HTTP/3 type is a 62-bit varint (#825).
+      getter type_octet : Int64
       getter flags : Int32
       getter stream_id : Int64
       getter payload : Bytes

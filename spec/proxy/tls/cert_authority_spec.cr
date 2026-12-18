@@ -501,6 +501,36 @@ describe Gori::Proxy::Tls::CertAuthority do
     end
   end
 
+  # #825: QUIC installs the leaf on one handshake (`Quic::Tls.install_leaf`) instead of
+  # picking a per-host context, so it asks for the certificate and key themselves.
+  it "hands out the leaf itself, and it is the one the h2 context for that host presents" do
+    with_ca_dir do |dir|
+      ca = Gori::Proxy::Tls::CertAuthority.load_or_create(dir)
+      cert, key = ca.leaf_for("quic.test")
+      again, same_key = ca.leaf_for("quic.test")
+      again.should be(cert) # cached: minted once
+      same_key.should be(key)
+      other, _ = ca.leaf_for("other.test")
+      other.should_not be(cert)
+      # One entry per host across both transports: asking for the context does not mint a
+      # second certificate for a host the QUIC listener already answered for.
+      ca.context_for("quic.test")
+      ca.leaf_for("quic.test")[0].should be(cert)
+    end
+  end
+
+  it "counts a leaf asked for by QUIC as a use, so it is not the next one evicted" do
+    with_ca_dir do |dir|
+      ca = Gori::Proxy::Tls::CertAuthority.load_or_create(dir)
+      max = Gori::Proxy::Tls::CertAuthority::MAX_LEAVES
+      first, _ = ca.leaf_for("h0.test")
+      (1...max).each { |i| ca.leaf_for("h#{i}.test") }
+      ca.leaf_for("h0.test")[0].should be(first) # bumped
+      ca.leaf_for("h#{max}.test")                # evicts h1, the oldest now
+      ca.leaf_for("h0.test")[0].should be(first)
+    end
+  end
+
   it "holds MAX_LEAVES hosts and evicts the least recently used past that" do
     with_ca_dir do |dir|
       ca = Gori::Proxy::Tls::CertAuthority.load_or_create(dir)

@@ -62,7 +62,7 @@ module Gori
           port: plan.port,
           method: method,
           target: target,
-          http_version: plan.http2? ? "HTTP/2" : version,
+          http_version: plan.http_version || version,
           head: head,
           body: body,
           body_size: body.try(&.size.to_i64),
@@ -110,18 +110,22 @@ module Gori
                       FlowRequest.authority(plan.scheme, plan.host, plan.port)
           # `authority_line` when the fields carry an `:authority`, as `H2Engine.encoded_request` files a
           # text send: beside a `host` field it was dropped, and a replay sent the host's value.
-          head = Proxy::H2::HeadCodec.synth_request(fields, authority,
-            authority_line: !Proxy::H2::HeadCodec.pseudo(fields, ":authority").nil?)
+          authority_line = !Proxy::H2::HeadCodec.pseudo(fields, ":authority").nil?
+          head = if plan.http3?
+                   Proxy::H3::HeadCodec.synth_request(fields, authority, authority_line: authority_line)
+                 else
+                   Proxy::H2::HeadCodec.synth_request(fields, authority, authority_line: authority_line)
+                 end
           method = Proxy::H2::HeadCodec.pseudo(fields, ":method") || ""
           target = Proxy::H2::HeadCodec.pseudo(fields, ":path") || "/"
-          {head, plan.h2_body, method, target, "HTTP/2"}
+          {head, plan.h2_body, method, target, plan.http_version || "HTTP/2"}
         else
           # Over h2 the text is only the encoder's input; file the fields that went out.
           head, body = Env.split_head_body(plan.recorded_request(wire))
           # Not the strict parser: the bytes are the operator's and under `--verbatim` a bare-LF
           # terminator is the payload, and a line it cannot frame is filed the way the proxy
           # files it (#1423) — the same call MCP's recorder makes.
-          method, target, version = FlowMapper.authored_request(head, http2: plan.http2?)
+          method, target, version = FlowMapper.authored_request(head, http2: plan.field_framed?)
           {head, body, method, target, version}
         end
       end

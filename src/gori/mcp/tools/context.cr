@@ -426,6 +426,7 @@ module Gori
           # they can carry invalid UTF-8 into the JSON-RPC line (see Serialize.text).
           j.field "target", Serialize.text(r.target)
           j.field "http2", r.http2?
+          j.field "http3", r.http3?
           j.field "auto_content_length", r.auto_content_length?
           j.field "flow_id", r.flow_id if r.flow_id
           # Always present, "" when unnamed: the spelling create/update_repeater reply with.
@@ -445,7 +446,7 @@ module Gori
           # view gori has (#1075), so a listing is the only place an agent can find the odd
           # session out before it replays it and reads the origin's bare 400.
           emit_head_unterminated(j, CLI::Run.unterminated_head?(r.request,
-            ws_http_only: r.ws_http_only?, http2: r.http2?))
+            ws_http_only: r.ws_http_only?, http2: r.http2? || r.http3?))
           if include_content
             request = String.new(r.request)
             more = %(get_response_body_chunk(repeater_id: #{r.id}, part: "request", offset: …))

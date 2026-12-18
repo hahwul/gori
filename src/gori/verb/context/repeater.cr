@@ -32,6 +32,7 @@ abstract class Gori::Verb::ExecContext
   abstract def repeater_toggle_sni : Nil                 # toggle the SNI-override sub-field (target pane)
   abstract def repeater_toggle_auto_content_length : Nil # recompute Content-Length on send
   abstract def repeater_toggle_http2 : Nil               # flip the request transport h1↔h2 (override captured protocol)
+  abstract def repeater_toggle_http3 : Nil               # put the request on HTTP/3 or back to HTTP/1.1 (#825)
   abstract def repeater_toggle_ws_deflate : Nil
   abstract def repeater_toggle_ws_key : Nil          # WebSocket: send the typed Sec-WebSocket-Key instead of a fresh one
   abstract def repeater_cycle_tls_preset : Nil       # cycle this tab's per-send TLS fingerprint override (#844)

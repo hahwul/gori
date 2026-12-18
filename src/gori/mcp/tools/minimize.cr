@@ -98,7 +98,7 @@ module Gori
         # Keep-alive — see the CLI twin in `cli/run/repeater_minimize.cr`. The three minimize
         # surfaces build the same stack, so they get the same transport.
         backend = Fuzz::CappedBackend.new(
-          Fuzz::Sender.new(Fuzz::Origin.new(scheme, host, port), ob, rec.http2?,
+          Fuzz::Sender.new(Fuzz::Origin.new(scheme, host, port), ob, rec.http2? && !rec.http3?,
             @verify_upstream, rec.sni.try { |v| Env.expand(v) }, timeout: 10.seconds,
             overrides: HostOverrides.load(store), evidence: verbatim || evidence,
             # …and the tab's own TLS fingerprint (#844). A minimize is a SEND path — up to
@@ -108,7 +108,7 @@ module Gori
             # them uniformly, the bisection reads that as "every header is removable", and
             # `--apply` then rewrites the stored request from responses no real send produced.
             tls_preset: rec.tls_preset,
-            keep_alive: true, idle_conns: 1),
+            keep_alive: true, idle_conns: 1, http3: rec.http3?),
           Repeater::Minimize::SEND_CAP)
 
         run_or_background(h, "minimize_repeater", "#{scheme}://#{host}:#{port}") do |cancel|
@@ -160,7 +160,7 @@ module Gori
             # update_repeater's SQL sets every one of those columns unconditionally and its
             # signature defaults them, so omitting one CLEARS a session that carried it.
             applied = store.update_repeater(id: id, target: rec.target,
-              request: report.minimized_text.to_slice, http2: rec.http2?,
+              request: report.minimized_text.to_slice, http2: rec.http2?, http3: rec.http3?,
               auto_cl: rec.auto_content_length?, sni: rec.sni,
               ws_keep_key: rec.ws_keep_key?, ws_http_only: rec.ws_http_only?,
               tls_preset: rec.tls_preset)
@@ -203,6 +203,7 @@ module Gori
       private def repeater_unchanged?(rec : Store::RepeaterRecord, now : Store::RepeaterRecord?) : Bool
         return false unless now
         now.target == rec.target && now.request == rec.request && now.http2? == rec.http2? &&
+          now.http3? == rec.http3? &&
           now.auto_content_length? == rec.auto_content_length? && now.sni == rec.sni &&
           now.ws_keep_key? == rec.ws_keep_key? && now.ws_http_only? == rec.ws_http_only? &&
           now.tls_preset == rec.tls_preset
@@ -258,6 +259,11 @@ module Gori
         return err("could not determine a target host for repeater #{id}", "INVALID_ARGUMENT", field: "repeater_id") if host.empty?
         unless scheme.in?("http", "https")
           return err("unsupported target scheme '#{scheme}' (use http or https)", "INVALID_ARGUMENT", field: "repeater_id")
+        end
+        # A session saved as HTTP/3 is minimized over HTTP/3. `Fuzz::Sender` is dialled directly,
+        # so the `Plan.build` refusal never runs: asked here, in the engine's words.
+        if rec.http3? && (why = Repeater::H3Engine.plan_refusal(scheme))
+          return err("repeater #{id}: #{why}", "INVALID_ARGUMENT", field: "repeater_id")
         end
         if gate = scope_refusal(ob, scheme, host, port, text)
           return gate

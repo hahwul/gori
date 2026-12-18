@@ -78,11 +78,11 @@ module Gori
         {"repeater list", "List the saved repeater sessions in the workbench"},
         {"repeater show", "Print a saved session's request and its last stored response, without sending"},
         {"repeater create", "Create a repeater session (--flow / --request-file / --request-raw / --request-stdin / --curl)"},
-        {"repeater update", "Edit a saved session in place: target, request, name, tags, h1/h2, SNI, auto Content-Length"},
+        {"repeater update", "Edit a saved session in place: target, request, name, tags, h1/h2/h3, SNI, auto Content-Length"},
         {"repeater send", "Replay a saved repeater SESSION (not a flow id), HTTP or WebSocket"},
         {"repeater ws", "Open a persistent WebSocket session on a saved repeater; stream frames to/from stdin/stdout"},
         {"repeater h2", "Send a field-native HTTP/2 request from an ordered HPACK field list (--target URL --fields FILE)"},
-        {"repeater race", "Fire several saved sessions as one synchronized race (h1 last-byte, h2 single-packet)"},
+        {"repeater race", "Fire several saved sessions as one synchronized race (h1 last-byte, h2/h3 single-packet)"},
         {"repeater timing", "Differential timing analysis of two saved sessions (which is consistently slower, by response order and quartiles)"},
         {"repeater minimize", "Strip noise from a saved request, keeping the response the same"},
         {"repeater move", "Rearrange the sub-tab strip: move a session to a tab number (--to N) or one place (--up/--down)"},
@@ -275,7 +275,7 @@ module Gori
               width = repeaters.size.to_s.size
               repeaters.each_with_index do |r, i|
                 name = r.name || "Untitled"
-                h2 = r.http2? ? "H2" : "H1"
+                h2 = protocol_label(r.http2?, r.http3?)
                 # The fingerprint is APPENDED, and only when set, so a workbench with no
                 # overrides prints exactly the line it always did. It has to be here at all
                 # because `repeater create --tls-preset`'s refusal of an unknown name argues
@@ -286,7 +286,7 @@ module Gori
                 # appended last and only when it fires. `repeater send` prints the sentence;
                 # here there is room for the fact alone, which is all this listing has to do —
                 # say which tab is the odd one out. See `unterminated_head_note`.
-                bad_head = unterminated_head?(r.request, ws_http_only: r.ws_http_only?, http2: r.http2?)
+                bad_head = unterminated_head?(r.request, ws_http_only: r.ws_http_only?, http2: r.http2? || r.http3?)
                 head = bad_head ? "  !head-unterminated" : ""
                 # The last send's outcome (#1665): the TUI filter's `status:` token (a code,
                 # `error` or `unsent`) and the stored body's size, so a 401 reads apart from a 200
@@ -315,7 +315,9 @@ module Gori
         j.field "summary", Repeater::SubtabFilter::Subject.listing_summary(String.new(r.request))
         j.field "tags", r.tags
         j.field "target", r.target
-        j.field "http2", r.http2?
+        # `http2` keeps meaning HTTP/2 only; an HTTP/3 session says so in `http3`.
+        j.field "http2", r.http2? && !r.http3?
+        j.field "http3", r.http3?
         j.field "auto_content_length", r.auto_content_length?
         j.field "flow_id", r.flow_id
         j.field "sni", r.sni
@@ -326,7 +328,7 @@ module Gori
         # always did. It is here because the stored bytes of an unterminated request render
         # identically to a terminated one in every view gori has — the whole reason #1075 cost a
         # debugging session — and a listing is where an operator goes to find the odd tab out.
-        if unterminated_head?(r.request, ws_http_only: r.ws_http_only?, http2: r.http2?)
+        if unterminated_head?(r.request, ws_http_only: r.ws_http_only?, http2: r.http2? || r.http3?)
           j.field "head_unterminated", true
         end
         j.field "last_error", r.response_error
@@ -741,7 +743,7 @@ module Gori
         begin
           saved = Repeater::SendPersistence.persist(store, plan.scheme, plan.host, plan.port,
             request, plan.http2?, false, flow_id, result, plan.h2_fields,
-            sni: plan.sni, tls_preset: plan.tls_preset)
+            sni: plan.sni, tls_preset: plan.tls_preset, http3: plan.http3?)
           id = saved.id
           unless id
             message = project_write_failure("#{prefix}: Repeater session was NOT saved", project)
@@ -856,8 +858,11 @@ module Gori
         curl_path : String? = nil
         name : String? = nil
         tags : String? = nil
-        http2 = false
-        http2_given = false
+        # `--http1`/`--http2`/`--http3` (nil: none named), and the protocol the seed says —
+        # `--curl`'s flag or `--flow`'s capture — which a named one overrides.
+        protocol : Symbol? = nil
+        seed_http2 = false
+        seed_http3 = false
         auto_cl = true
         flow_id : Int64? = nil
         sni : String? = nil
@@ -878,15 +883,16 @@ module Gori
           p.on("-fFILE", "--request-file=FILE", "Read raw HTTP request from FILE") { |v| request_file = v }
           p.on("-rRAW", "--request-raw=RAW", "Verbatim raw HTTP request string") { |v| request_raw = v }
           p.on("--request-stdin", "Read the raw HTTP request from stdin, byte-for-byte, as --request-file reads a file (`generator | gori run repeater create --target … --request-stdin`). Keeps a large or binary-derived request out of the argument vector, so it is not in the process listing and cannot hit the command-line length limit. Needs a pipe or a redirect (`< req.http`): a terminal is refused, because it would echo the request back") { request_stdin = true }
-          p.on("--curl=PATH", "Build the request from the curl command in PATH (- reads stdin: `pbpaste | gori run repeater create --curl -`). It also supplies --target (the URL's origin) and --http2 (curl's --http2) unless those are given; curl's transport flags (-k, -x, -L…) are ignored and named") { |v| curl_path = v }
+          p.on("--curl=PATH", "Build the request from the curl command in PATH (- reads stdin: `pbpaste | gori run repeater create --curl -`). It also supplies --target (the URL's origin) and the protocol (curl's --http2/--http3) unless those are given; curl's transport flags (-k, -x, -L…) are ignored and named") { |v| curl_path = v }
           p.on("--name=NAME", "Custom repeater tab name") { |v| name = v }
           p.on("--tags=TAGS", "Free-text tags for grouping tabs (the TUI sub-tab label)") { |v| tags = v }
-          p.on("--http2", "Use HTTP/2 (default: false, how --flow was captured, or what --curl says)") { http2 = agree(http2_given ? http2 : nil, true, "--http1/--http2"); http2_given = true }
+          p.on("--http2", "Use HTTP/2 (default: HTTP/1.1, how --flow was captured, or what --curl says)") { protocol = agree(protocol, :h2, PROTOCOL_FLAGS) }
+          p.on("--http3", "Use HTTP/3 (QUIC; https only) — the default for an h3-captured --flow or curl's --http3") { protocol = agree(protocol, :h3, PROTOCOL_FLAGS) }
           # The other half of the toggle: without it a session cloned from an h2 flow
           # (`--flow=N`) inherited h2 and `repeater send` had no way to override it, so an
           # h2 capture could never be replayed as h1 from the CLI at all.
-          p.on("--http1", "Use HTTP/1.1 — overrides an h2-captured --flow (alias: --no-http2)") { http2 = agree(http2_given ? http2 : nil, false, "--http1/--http2"); http2_given = true }
-          p.on("--no-http2", "Alias for --http1") { http2 = agree(http2_given ? http2 : nil, false, "--http1/--http2"); http2_given = true }
+          p.on("--http1", "Use HTTP/1.1 — overrides an h2- or h3-captured --flow (alias: --no-http2)") { protocol = agree(protocol, :h1, PROTOCOL_FLAGS) }
+          p.on("--no-http2", "Alias for --http1") { protocol = agree(protocol, :h1, PROTOCOL_FLAGS) }
           p.on("--no-auto-cl", "Do not auto-calculate Content-Length header") { auto_cl = false }
           p.on("--flow=ID", "Optional original flow ID this repeater stems from") { |v| flow_id = parse_flow_id(v, "gori run repeater create") }
           p.on("--keep-request-line", "With --flow: store the flow's request line as-is — do not rewrite an absolute-form line (\"GET http://h/p\") to origin-form") { keep_request_line = true }
@@ -932,7 +938,7 @@ module Gori
           curl = curl_request(path, "gori run repeater create")
           req_content = curl.text
           target ||= curl.origin
-          http2 = curl.http2? unless http2_given
+          seed_http2, seed_http3 = curl.http2?, curl.http3?
         end
         if err = request_content_error(sources, req_content)
           abort err
@@ -975,10 +981,11 @@ module Gori
               sni ||= Repeater::FlowRequest.seed_sni(detail)
             end
 
-            # A `--curl` request already said which protocol it speaks (`--http2` or not), and with
-            # it `--flow` is provenance only — as MCP `create_repeater{curl, flow_id}` reads it.
-            unless http2_given || curl_path
-              http2 = built.http2
+            # A `--curl` request already said which protocol it speaks (`--http2`, `--http3` or
+            # neither), and with it `--flow` is provenance only — as MCP `create_repeater{curl,
+            # flow_id}` reads it. A named protocol overrides either seed (`transport`).
+            unless curl_path
+              seed_http2, seed_http3 = built.http2, built.http3
             end
 
             # `WsEngine.replayable?`, not `row.status == 101` (#742). What this session has to
@@ -1022,6 +1029,7 @@ module Gori
           # table there is no startup warning to catch it.
 
           pos = store.next_repeater_position
+          http2, http3 = transport(protocol, seed_http2, seed_http3)
 
           # The REQUEST, the TARGET and the SNI are all stored as authored. Same seam and same
           # reason as `MCP::Tools#create_repeater`: `mask_secrets` here rewrote an author's live
@@ -1041,6 +1049,7 @@ module Gori
             target: tgt_str,
             request: req_content.to_slice,
             http2: http2,
+            http3: http3,
             auto_cl: auto_cl,
             flow_id: flow_id,
             position: pos.to_i32,
@@ -1079,7 +1088,7 @@ module Gori
           # saying gori sends it "exactly as given" would be a false accusation. A row later
           # switched to HTTP (`^V`, `repeater send --http`) is caught by the send-time notice,
           # which asks the same question of the bytes actually going out.
-          if unterminated_head?(req_content.to_slice, ws_http_only: ws_http_only, http2: http2)
+          if unterminated_head?(req_content.to_slice, ws_http_only: ws_http_only, http2: http2 || http3)
             STDERR.puts "gori run repeater create: #{unterminated_head_note}"
           end
           if format == :json
@@ -1116,9 +1125,10 @@ module Gori
           p.on("--request-stdin", "Replace the stored request with stdin, byte-for-byte (a pipe or a redirect, as on `repeater create`)") { f.request_stdin = true }
           p.on("--name=NAME", "Tab name ('' resets it to Untitled)") { |v| f.name = v }
           p.on("--tags=TAGS", "Tags for grouping tabs, replacing the stored ones ('' clears them)") { |v| f.tags = v }
-          p.on("--http2", "Use HTTP/2") { f.http2 = agree(f.http2, true, "--http1/--http2") }
-          p.on("--http1", "Use HTTP/1.1 (alias: --no-http2)") { f.http2 = agree(f.http2, false, "--http1/--http2") }
-          p.on("--no-http2", "Alias for --http1") { f.http2 = agree(f.http2, false, "--http1/--http2") }
+          p.on("--http2", "Use HTTP/2") { f.protocol = agree(f.protocol, :h2, PROTOCOL_FLAGS) }
+          p.on("--http3", "Use HTTP/3 (QUIC; https only)") { f.protocol = agree(f.protocol, :h3, PROTOCOL_FLAGS) }
+          p.on("--http1", "Use HTTP/1.1 (alias: --no-http2)") { f.protocol = agree(f.protocol, :h1, PROTOCOL_FLAGS) }
+          p.on("--no-http2", "Alias for --http1") { f.protocol = agree(f.protocol, :h1, PROTOCOL_FLAGS) }
           p.on("--sni=HOST", "TLS SNI override ('' clears it)") { |v| f.sni = v }
           p.on("--no-auto-cl", "Do not auto-calculate the Content-Length header") { f.auto_cl = agree(f.auto_cl, false, "--auto-cl/--no-auto-cl") }
           p.on("--auto-cl", "Auto-calculate the Content-Length header (the default a session is created with)") { f.auto_cl = agree(f.auto_cl, true, "--auto-cl/--no-auto-cl") }
@@ -1153,7 +1163,8 @@ module Gori
         property? request_stdin = false
         property name : String? = nil
         property tags : String? = nil
-        property http2 : Bool? = nil
+        # `:h1`, `:h2` or `:h3` from `--http1`/`--http2`/`--http3`.
+        property protocol : Symbol? = nil
         property auto_cl : Bool? = nil
         property sni : String? = nil
 
@@ -1166,9 +1177,9 @@ module Gori
       # Public so a spec can pin it: the command ends in `abort`.
       def self.repeater_update_error(f : RepeaterUpdateFlags, sources : Array(String)) : String?
         return "#{sources.join(", ")} cannot be combined — pick one request source" if sources.size > 1
-        if sources.empty? && [f.target, f.name, f.tags, f.http2, f.auto_cl, f.sni].all?(Nil)
+        if sources.empty? && [f.target, f.name, f.tags, f.protocol, f.auto_cl, f.sni].all?(Nil)
           return "nothing to change — pass --target, a request source, --name, --tags, " \
-                 "--http1/--http2, --sni or --auto-cl/--no-auto-cl"
+                 "--http1/--http2/--http3, --sni or --auto-cl/--no-auto-cl"
         end
         return nil unless t = f.target
         return "--target must not be empty" if t.empty?
@@ -1180,17 +1191,17 @@ module Gori
       private def self.write_repeater_update(store : Store, project : Project, existing : Store::RepeaterRecord,
                                              f : RepeaterUpdateFlags, request : Bytes, format : Symbol, cmd : String) : Nil
         id = existing.id
-        http2 = f.http2.nil? ? existing.http2? : f.http2 == true
+        http2, http3 = transport(f.protocol, existing.http2?, existing.http3?)
         sni = (given = f.sni) ? given.presence : existing.sni
         written = store.update_repeater(id: id, target: f.target || existing.target, request: request,
           http2: http2, auto_cl: f.auto_cl.nil? ? existing.auto_content_length? : f.auto_cl == true,
           sni: sni, ws_keep_key: existing.ws_keep_key?,
-          ws_http_only: existing.ws_http_only?, tls_preset: existing.tls_preset)
+          ws_http_only: existing.ws_http_only?, tls_preset: existing.tls_preset, http3: http3)
         busy_abort(cmd, project_write_failure("session ##{id} was NOT updated (it is unchanged)", project)) unless written
         unless apply_repeater_metadata(store, id, f.name, f.tags)
           busy_abort(cmd, project_write_failure("session ##{id}'s request was updated, but its name/tag metadata was NOT fully saved", project))
         end
-        if unterminated_head?(request, ws_http_only: existing.ws_http_only?, http2: http2)
+        if unterminated_head?(request, ws_http_only: existing.ws_http_only?, http2: http2 || http3)
           STDERR.puts "#{cmd}: #{unterminated_head_note}"
         end
         unless format == :json
@@ -1335,7 +1346,7 @@ module Gori
           # `evidence_literals` narrows that to the capture's own names, for a send that adds its own.
           evidence: evidence, evidence_literals: evidence_literals,
           reframe_grpc: reframe_grpc, ws_deflate: ws_deflate,
-          default_target: rec.target, http2: rec.http2?, sni: rec.sni,
+          default_target: rec.target, http2: rec.http2? && !rec.http3?, http3: rec.http3?, sni: rec.sni,
           timeout: timeout, sse: sse,
           expand_request: !verbatim,
           # The SEND-seam half of the same flag. `expand_request` stops the BUILDER's project
@@ -1371,6 +1382,11 @@ module Gori
       private def self.repeater_plan_error(prefix : String, ex : Repeater::PlanError,
                                            context : String? = nil) : String
         where = context ? " for #{context}" : ""
+        # Before the `case`: an HTTP/3 refusal arrives as `UnsupportedScheme`, and "use http://
+        # or https://" is wrong advice to an operator whose `http://` target is fine for h1/h2.
+        if why = ex.http3_refusal
+          return "#{prefix}: #{why}#{where}"
+        end
         detail = ex.detail
         case ex.reason
         in Repeater::PlanError::Reason::NoRequest
@@ -1449,7 +1465,7 @@ module Gori
         slot : String? = nil
         reframe_grpc = false
         tls_preset : String? = nil
-        force_http2 : Bool? = nil
+        protocol : Symbol? = nil
         max_requests : Int32? = nil
         max_body : Int32? = nil
         format = :text
@@ -1463,8 +1479,9 @@ module Gori
           project_options(p, proj, "read")
           p.on("-k", "--insecure-upstream", "Do not verify the upstream TLS certificate") { insecure = true }
           p.on("--timeout=SEC", "Per-operation connect + idle timeout (seconds)") { |v| timeout = parse_count(v, "--timeout").seconds }
-          p.on("--http2", "Race over HTTP/2 (single-packet attack), overriding the sessions' stored setting") { force_http2 = agree(force_http2, true, "--http1/--http2") }
-          p.on("--http1", "Race over HTTP/1.1 (last-byte sync), overriding the sessions' stored setting") { force_http2 = agree(force_http2, false, "--http1/--http2") }
+          p.on("--http2", "Race over HTTP/2 (single-packet attack), overriding the sessions' stored setting") { protocol = agree(protocol, :h2, PROTOCOL_FLAGS) }
+          p.on("--http3", "Race over HTTP/3 (single-packet attack on one QUIC connection), overriding the sessions' stored setting") { protocol = agree(protocol, :h3, PROTOCOL_FLAGS) }
+          p.on("--http1", "Race over HTTP/1.1 (last-byte sync), overriding the sessions' stored setting") { protocol = agree(protocol, :h1, PROTOCOL_FLAGS) }
           p.on("--allow-unscoped", "Send even if the target is outside the project scope (the Sandbox still applies)") { allow_unscoped = true }
           p.on("--verbatim", "Send the stored bytes EXACTLY: no token expansion, no Content-Length resync (see `repeater send --verbatim`)") { verbatim = true }
           p.on("--slot=NAME", "Send as this SESSION SLOT — its header overlay and $BIND table for every member") { |v| slot = v.strip }
@@ -1485,7 +1502,7 @@ module Gori
         # (`DraftMarkers.live?` may read the seed flow), exactly as `repeater send` asks it — the
         # race renders no markers, so a live one would put the literal § bytes on the wire;
         # `--verbatim` waives it, matching `repeater send`.
-        loaded, host_overrides, mode, seeds = load_group_members(project, ids, verbatim, force_http2, "gori run repeater race")
+        loaded, host_overrides, mode, seeds = load_group_members(project, ids, verbatim, protocol, "gori run repeater race")
 
         activate_slot(slot, "gori run repeater race")
         outbound = project_outbound(project, allow_unscoped)
@@ -1514,7 +1531,7 @@ module Gori
         slot : String? = nil
         reframe_grpc = false
         tls_preset : String? = nil
-        force_http2 : Bool? = nil
+        protocol : Symbol? = nil
         count = Repeater::Timing::Stats::DEFAULT_ITERATIONS
         warmup = Repeater::Timing::Stats::DEFAULT_WARMUP
         interleaved = false
@@ -1526,7 +1543,7 @@ module Gori
                      "Differential TIMING analysis of exactly TWO saved repeater sessions (A vs B):\n" \
                      "send the pair many times and decide which is CONSISTENTLY slower by response\n" \
                      "ORDER and quartiles, not eyeballed latency. Both must share one origin and\n" \
-                     "transport. Each pair is released together (h2 single-packet / h1 last-byte-sync)\n" \
+                     "transport. Each pair is released together (h2/h3 single-packet / h1 last-byte-sync)\n" \
                      "unless --interleaved sends them sequentially."
           project_options(p, proj, "read")
           p.on("-k", "--insecure-upstream", "Do not verify the upstream TLS certificate") { insecure = true }
@@ -1534,8 +1551,9 @@ module Gori
           p.on("--count=N", "How many A/B pairs to send after warm-up (1-#{Repeater::Timing::Stats::MAX_ITERATIONS}; default #{Repeater::Timing::Stats::DEFAULT_ITERATIONS})") { |v| count = parse_count(v, "--count") }
           p.on("--warmup=N", "Initial pairs discarded before measuring (default #{Repeater::Timing::Stats::DEFAULT_WARMUP})") { |v| warmup = parse_nonneg(v, "--warmup") }
           p.on("--interleaved", "Send A then B sequentially (alternating order) instead of the synchronized race") { interleaved = true }
-          p.on("--http2", "Send over HTTP/2 (single-packet), overriding the sessions' stored setting") { force_http2 = agree(force_http2, true, "--http1/--http2") }
-          p.on("--http1", "Send over HTTP/1.1 (last-byte sync), overriding the sessions' stored setting") { force_http2 = agree(force_http2, false, "--http1/--http2") }
+          p.on("--http2", "Send over HTTP/2 (single-packet), overriding the sessions' stored setting") { protocol = agree(protocol, :h2, PROTOCOL_FLAGS) }
+          p.on("--http3", "Send over HTTP/3 (single-packet on one QUIC connection), overriding the sessions' stored setting") { protocol = agree(protocol, :h3, PROTOCOL_FLAGS) }
+          p.on("--http1", "Send over HTTP/1.1 (last-byte sync), overriding the sessions' stored setting") { protocol = agree(protocol, :h1, PROTOCOL_FLAGS) }
           p.on("--allow-unscoped", "Send even if the target is outside the project scope (the Sandbox still applies)") { allow_unscoped = true }
           p.on("--verbatim", "Send the stored bytes EXACTLY: no token expansion, no Content-Length resync") { verbatim = true }
           p.on("--slot=NAME", "Send as this SESSION SLOT — its header overlay and $BIND table for both variants") { |v| slot = v.strip }
@@ -1551,7 +1569,7 @@ module Gori
         warmup = warmup.clamp(0, count - 1)
 
         project = resolve_read_project(proj.name, proj.db)
-        loaded, host_overrides, mode, seeds = load_group_members(project, ids, verbatim, force_http2, "gori run repeater timing")
+        loaded, host_overrides, mode, seeds = load_group_members(project, ids, verbatim, protocol, "gori run repeater timing")
 
         activate_slot(slot, "gori run repeater timing")
         outbound = project_outbound(project, allow_unscoped)
@@ -1566,7 +1584,7 @@ module Gori
         run_mode = interleaved ? Repeater::Timing::Mode::Interleaved : Repeater::Timing::Mode::Auto
         rep = Repeater::Timing.run(plan, iterations: count, mode: run_mode, warmup: warmup)
         outbound.close
-        transport = interleaved ? "interleaved" : (plan.http2? ? "single-packet h2" : "last-byte-sync h1")
+        transport = interleaved ? "interleaved" : race_transport(plan)
         subject = Repeater::Timing::Present::Subject.new(
           a_label: labels[0]? || "A", b_label: labels[1]? || "B",
           origin: "#{plan.scheme}://#{plan.host}:#{plan.port}", transport: transport,
@@ -1590,11 +1608,12 @@ module Gori
       end
 
       # Load a race or timing group (read-only), refusing a live §…§ marker unless verbatim, and
-      # resolve the shared transport (forced by --http1/--http2, else the sessions' agreed setting).
+      # resolve the shared transport (forced by --http1/--http2/--http3, else the sessions' agreed
+      # setting) as `{http2, http3}`.
       # Aborts, closing the store, on a missing session or a mixed-transport group; `cmd` prefixes
       # every message. `seeds` is the members still holding their flow seed's bytes (#1670).
       private def self.load_group_members(project, ids : Array(Int64), verbatim : Bool,
-                                          force_http2 : Bool?, cmd : String) : {Array({Int64, Store::RepeaterRecord}), Gori::HostOverrides?, Bool, Set(Int64)}
+                                          protocol : Symbol?, cmd : String) : {Array({Int64, Store::RepeaterRecord}), Gori::HostOverrides?, {Bool, Bool}, Set(Int64)}
         store = open_store(project, read_only: true)
         seeds = Set(Int64).new
         # `abort` inside the block still runs the `ensure` (the store closes), and it narrows
@@ -1614,13 +1633,27 @@ module Gori
           store.close
         end
 
-        mode = force_http2
-        if mode.nil?
-          modes = loaded.map { |(_, rec)| rec.http2? }.uniq!
-          abort "#{cmd}: the sessions mix HTTP/1.1 and HTTP/2 — pass --http1 or --http2 to force one" if modes.size > 1
-          mode = modes.first
+        modes = loaded.map { |(_, rec)| transport(protocol, rec.http2?, rec.http3?) }.uniq!
+        abort "#{cmd}: #{group_protocol_mix(modes)}" if modes.size > 1
+        {loaded, host_overrides, modes.first, seeds}
+      end
+
+      # The refusal for a race or timing group whose sessions disagree about the protocol: the
+      # versions they mix, and the flags that force one.
+      def self.group_protocol_mix(modes : Array({Bool, Bool})) : String
+        names = modes.map { |(h2, h3)| h3 ? "HTTP/3" : (h2 ? "HTTP/2" : "HTTP/1.1") }.sort!
+        "the sessions mix #{names[0...-1].join(", ")} and #{names.last} — pass --http1, --http2 or --http3 to force one"
+      end
+
+      # How a race or timing pair goes out, as the transcript and its JSON name it.
+      def self.race_transport(plan : Repeater::Plan) : String
+        if plan.http3?
+          "single-packet h3"
+        elsif plan.http2?
+          "single-packet h2"
+        else
+          "last-byte-sync h1"
         end
-        {loaded, host_overrides, mode, seeds}
       end
 
       # The validated race member ids: at least two integers, within `--max-requests` and the
@@ -1654,7 +1687,7 @@ module Gori
         Repeater::DraftMarkers.mixed_group_refusal(captured, verbatim, what).try { |why| "#{cmd_label}: #{why}" }
       end
 
-      private def self.build_cli_race_plan(loaded : Array({Int64, Store::RepeaterRecord}), mode : Bool,
+      private def self.build_cli_race_plan(loaded : Array({Int64, Store::RepeaterRecord}), mode : {Bool, Bool},
                                            outbound : Gori::Outbound, insecure : Bool,
                                            host_overrides : Gori::HostOverrides?, verbatim : Bool,
                                            timeout : Time::Span?, reframe_grpc : Bool,
@@ -1695,7 +1728,7 @@ module Gori
         plan = begin
           Repeater::Plan.build(Repeater::PlanOptions.new(wires,
             evidence: loaded.all? { |(id, _)| seeds.includes?(id) },
-            reframe_grpc: reframe_grpc, default_target: anchor.target, http2: mode, sni: anchor.sni,
+            reframe_grpc: reframe_grpc, default_target: anchor.target, http2: mode[0], http3: mode[1], sni: anchor.sni,
             timeout: timeout, expand_request: !verbatim, expand_bindings: !verbatim,
             preserve_field_case: verbatim, auto_content_length: !verbatim && anchor.auto_content_length?,
             verify: !insecure, overrides: host_overrides, tls_preset: tls_preset || anchor.tls_preset), outbound)
@@ -1727,7 +1760,7 @@ module Gori
         JSON.build do |j|
           j.object do
             j.field "target", "#{plan.scheme}://#{plan.host}:#{plan.port}"
-            j.field "transport", plan.http2? ? "single-packet h2" : "last-byte-sync h1"
+            j.field "transport", race_transport(plan)
             j.field "responded", results.count(&.ok?)
             j.field "won_2xx", race_won_2xx(results)
             j.field "members" do
@@ -1768,7 +1801,7 @@ module Gori
 
       private def self.emit_race_text(labels : Array(String), results : Array(Repeater::Result),
                                       plan : Repeater::Plan) : Nil
-        transport = plan.http2? ? "single-packet h2" : "last-byte-sync h1"
+        transport = race_transport(plan)
         ok2xx = race_won_2xx(results)
         puts "race → #{plan.scheme}://#{plan.host}:#{plan.port} · #{results.size} requests together (#{transport})"
         labels.each_with_index { |label, i| puts race_member_line(label, results[i]?) }
@@ -2004,10 +2037,10 @@ module Gori
         # one stored terminated but truncated by an expansion is. BEFORE the send, so it is
         # on screen ahead of whatever the origin answers — the whole complaint in #1075 is
         # that an opaque `400` was the only thing that ever mentioned this.
-        # `!plan.http2?` for the reason `unterminated_head?` gives at length: an h2 send
-        # re-encodes this text as an HPACK field list and never puts a head terminator on the
+        # `!plan.field_framed?` for the reason `unterminated_head?` gives at length: an h2 or h3
+        # send re-encodes this text as a field list and never puts a head terminator on the
         # wire, so the note would describe bytes the socket does not see.
-        if !plan.http2? && !Env.head_terminated?(wire)
+        if !plan.field_framed? && !Env.head_terminated?(wire)
           STDERR.puts "gori run repeater send: #{unterminated_head_note}"
         end
         result = budget ? Repeater::Engine.error(budget, Time.instant) : plan.send_wire(wire, admitted: true)
@@ -2551,6 +2584,8 @@ module Gori
       #     fields from `…Accept: */*\r\n\r` are byte-identical to those from `…\r\n\r\n`.
       #     So every send from an h2 session is a well-formed request, and saying otherwise
       #     would put a permanent `!head-unterminated` on a tab that has nothing wrong with it.
+      #     HTTP/3 is the same (QPACK fields over `H2Engine.parse_request`'s rules), so a
+      #     caller passes `http2: http2 || http3` — the flag means "field-framed".
       #   * `WsEngine.build_handshake` re-emits the head line by line and writes its own
       #     `\r\n` terminator, so a framed handshake is framed whatever the row holds.
       #
@@ -3363,7 +3398,8 @@ module Gori
         # at a cleartext origin and reported "unexpected EOF mid-frame" rather than a missing
         # flag. MCP has done the downgrade since `http2:false` landed and the TUI has ^V;
         # this was the one surface that could not run the h1-vs-h2 back-end comparison.
-        http2_override : Bool? = nil
+        # `:h1`/`:h2`/`:h3`, and a named one overrides an HTTP/3 capture the same way.
+        protocol : Symbol? = nil
         insecure = false
         do_diff = false
         format = :text
@@ -3397,9 +3433,10 @@ module Gori
           project_options(p, proj, "read")
           p.on("--target=URL", "Send to this origin (scheme://host[:port]) instead of the captured one; path/query kept (see --path)") { |v| target_override = v }
           p.on("--path=TARGET", PATH_OVERRIDE_HELP) { |v| path_override = v }
-          p.on("--http2", "Force HTTP/2 (default follows how the flow was captured)") { http2_override = agree(http2_override, true, "--http1/--http2") }
-          p.on("--http1", "Force HTTP/1.1 — downgrades an h2-captured flow (default follows how the flow was captured)") { http2_override = agree(http2_override, false, "--http1/--http2") }
-          p.on("--no-http2", "Alias for --http1") { http2_override = agree(http2_override, false, "--http1/--http2") }
+          p.on("--http2", "Force HTTP/2 (default follows how the flow was captured)") { protocol = agree(protocol, :h2, PROTOCOL_FLAGS) }
+          p.on("--http3", "Force HTTP/3 (QUIC; https only; default follows how the flow was captured)") { protocol = agree(protocol, :h3, PROTOCOL_FLAGS) }
+          p.on("--http1", "Force HTTP/1.1 — downgrades an h2- or h3-captured flow (default follows how the flow was captured)") { protocol = agree(protocol, :h1, PROTOCOL_FLAGS) }
+          p.on("--no-http2", "Alias for --http1") { protocol = agree(protocol, :h1, PROTOCOL_FLAGS) }
           p.on("--sni=HOST", "TLS SNI override") { |v| sni_override = v }
           p.on("--tls-preset=NAME", TLS_PRESET_HELP) { |v| tls_preset = v }
           p.on("--timeout=SEC", "Per-operation connect + idle timeout (seconds)") { |v| timeout = parse_count(v, "--timeout").seconds }
@@ -3582,13 +3619,11 @@ module Gori
                        "(#{request_line_preview(wire)})")
         end
         outbound = project_outbound(project, allow_unscoped)
-        # Copied out of the closure-captured var first — Crystal keeps that one `Bool?`.
-        forced = http2_override
-        use_http2 = forced.nil? ? built.http2 : forced
+        use_http2, use_http3 = transport(protocol, built.http2, built.http3)
         plan = begin
           Repeater::Plan.build(Repeater::PlanOptions.new([wire],
             target: target_override, default_target: built.target,
-            http2: use_http2, sni: sni_override.presence || built.sni,
+            http2: use_http2, http3: use_http3, sni: sni_override.presence || built.sni,
             auto_content_length: false, resync_cl_after_expansion: !explicit_cl,
             # These bytes are stored EVIDENCE, not a draft — see `PlanOptions#evidence?`.
             # That now includes `$KEY` expansion: `build_single_flow_request` expanded the

@@ -235,7 +235,7 @@ module Gori
         out = [] of Detection
         row = detail.row
         origin = Fuzz::Origin.new(row.scheme, row.host, row.port)
-        http2 = detail.http_version.starts_with?("HTTP/2")
+        http2, http3 = Repeater::H3Engine.replay_transport(detail.http_version, row.scheme, row.host, row.port)
         # Fuzz::Sender gates itself, so it is never double-wrapped; only an injected
         # backend needs GatedBackend to reach the same decision.
         #
@@ -249,7 +249,7 @@ module Gori
                    Fuzz::GatedBackend.new(base, outbound).as(Fuzz::Backend)
                  else
                    Fuzz::Sender.new(origin, outbound, http2, verify_upstream, timeout: timeout,
-                     keep_alive: true, idle_conns: 1, overrides: overrides)
+                     keep_alive: true, idle_conns: 1, overrides: overrides, http3: http3)
                  end
 
         # Send-refusal reasons already reported for THIS flow (see the `result.ok?` branch).
