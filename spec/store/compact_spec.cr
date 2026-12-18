@@ -6,6 +6,10 @@ private def big_body(n : Int32) : Bytes
   Bytes.new(n) { |i| ((i % 26) + 65).to_u8 }
 end
 
+# The estimate ignores page overhead and the FTS index, so it may undershoot the saving
+# by at most db_bytes / this.
+private ESTIMATE_TOLERANCE = 20
+
 # Store.compact takes the per-project capture lock (`<dir>/.capture.lock`), so each
 # case needs its OWN dir — a bare tempfile would share one lock across the temp dir.
 private def with_project(&)
@@ -19,12 +23,12 @@ private def with_project(&)
   end
 end
 
-private def req_for(target : String) : Gori::Store::CapturedRequest
+private def req_for(target : String, body : Bytes = big_body(120_000)) : Gori::Store::CapturedRequest
   Gori::Store::CapturedRequest.new(
     created_at: 1_000_i64, scheme: "http", host: "acme.test", port: 80,
     method: "POST", target: target, http_version: "HTTP/1.1",
     head: "POST #{target} HTTP/1.1\r\nHost: acme.test\r\n\r\n".to_slice,
-    body: big_body(120_000), source: Gori::FlowSource::Kind::Proxy)
+    body: body, source: Gori::FlowSource::Kind::Proxy)
 end
 
 private def seed_flow_with_bodies(store : Gori::Store, target : String) : Int64
@@ -38,6 +42,133 @@ end
 
 private def blob_len(store : Gori::Store, col : String, id : Int64) : Int64
   store.@db.scalar("SELECT LENGTH(#{col}) FROM flows WHERE id = ?", id).as(Int64)
+end
+
+# One project holding every reclaimable shape, built once and copied per case: 1,030 flows
+# with ids 500..519 deleted (so `MAX(id) - keep` and the real survivor disagree), heavy
+# bodies on the 30 oldest only, captured ws frames on both sides of the 1,000 cutoff,
+# fuzz captures, an h2 log recent enough that a prune does not reap it, and ~2 MB of
+# freelist pages.
+private module EstimateFixture
+  @@path : String?
+
+  def self.copy_to(path : String) : Nil
+    @@path ||= build
+    File.copy(@@path.not_nil!, path)
+  end
+
+  private def self.build : String
+    dir = File.tempname("gori-compact-estimate")
+    Dir.mkdir_p(dir)
+    at_exit { FileUtils.rm_rf(dir) }
+    path = File.join(dir, "gori.db")
+    store = Gori::Store.open(path)
+    begin
+      ids = (0...1_030).map do |i|
+        i < 30 ? seed_flow_with_bodies(store, "/old/#{i}") : store.insert_flow(req_for("/new/#{i}", Bytes.empty))
+      end
+      store.insert_ws_message(ids[0], "out", 1, big_body(200_000))
+      store.insert_ws_message(ids[-1], "out", 1, big_body(200_000))
+      run = store.insert_fuzz_run(nil, "http://fuzz", "sniper", 1_i64, status: "saving")
+      store.insert_fuzz_results(run, [Gori::Store::FuzzResultWrite.new(
+        0_i64, %(["a"]), nil, 200, 1_i64, 1, 1, 1_i64, nil, false,
+        false, nil, big_body(100_000), big_body(100_000), big_body(100_000))]).should be_true
+      store.finish_fuzz_run(run, 1_i64, 0_i64, 0_i64, "done").should be_true
+      store.flush
+      db = store.@db
+      db.exec("INSERT INTO h2_connections (created_at, host, port, alpn) VALUES (1, 'acme.test', 443, 'h2')")
+      cid = db.scalar("SELECT last_insert_rowid()").as(Int64)
+      db.exec("INSERT INTO h2_frames (conn_id, created_at, direction, stream_id, type, flags, length, payload) " \
+              "VALUES (?, 9000000000, 'out', 1, 0, 0, 200000, ?)", cid, big_body(200_000))
+      db.exec("DELETE FROM flows WHERE id BETWEEN ? AND ?", ids[499], ids[518])
+      db.exec("CREATE TABLE junk (b BLOB)")
+      db.exec("INSERT INTO junk VALUES (?)", big_body(2_000_000))
+      db.exec("DROP TABLE junk")
+    ensure
+      store.close
+    end
+    path
+  end
+end
+
+# Real `Store.compact` result next to `measure`'s estimate for the same plan.
+private def estimate_vs_real(plan : Gori::Store::CompactPlan) : {Gori::Store::CompactStats, Int64, Int64}
+  with_project do |path|
+    EstimateFixture.copy_to(path)
+    stats = Gori::Store.measure(path)
+    result = Gori::Store.compact(path, plan).not_nil!
+    result.before_bytes.should eq(stats.db_bytes)
+    {stats, stats.after_bytes(plan), result.after_bytes}
+  end
+end
+
+describe "Gori::Store::CompactStats#after_bytes" do
+  {
+    "the popup's default plan"            => Gori::Store::CompactPlan.new(response_bodies: true, h2_frames: true),
+    "VACUUM only"                         => Gori::Store::CompactPlan.new,
+    "keep newest 1,000 across an id gap"  => Gori::Store::CompactPlan.new(keep_flows: 1_000),
+    "keep newest 1,000 + response bodies" => Gori::Store::CompactPlan.new(keep_flows: 1_000, response_bodies: true),
+    "every category"                      => Gori::Store::CompactPlan.new(true, true, true, true, true, 1_000),
+  }.each do |name, plan|
+    it "is a close upper bound on the real post-compact size: #{name}" do
+      stats, estimate, real = estimate_vs_real(plan)
+      real.should be <= estimate
+      (estimate - real).should be <= stats.db_bytes // ESTIMATE_TOLERANCE
+    end
+  end
+
+  it "counts free pages for a VACUUM-only plan" do
+    with_project do |path|
+      EstimateFixture.copy_to(path)
+      stats = Gori::Store.measure(path)
+      stats.free_bytes.should be >= 2_000_000
+      stats.reclaimable_bytes(Gori::Store::CompactPlan.new).should eq(stats.free_bytes)
+    end
+  end
+
+  it "sizes the prune from the oldest survivor, never MAX(id) - keep" do
+    with_project do |path|
+      EstimateFixture.copy_to(path)
+      cut = Gori::Store.measure(path).pruned[1_000]
+      # 1,010 rows survive the gap, so the prune takes the 10 oldest, not 30.
+      cut.response_body_bytes.should eq(10 * 300_000)
+      cut.request_body_bytes.should eq(10 * 120_000)
+      cut.ws_bytes.should eq(200_000)
+      cut.row_bytes.should be > 0
+    end
+  end
+
+  it "sizes a project whose writes are still in the WAL" do
+    with_project do |path|
+      store = Gori::Store.open(path)
+      begin
+        3.times { |i| seed_flow_with_bodies(store, "/wal/#{i}") }
+        store.flush
+        File.info(path).size.should be < 300_000
+        stats = Gori::Store.measure(path)
+        stats.db_bytes.should be > stats.response_body_bytes
+        stats.after_bytes(Gori::Store::CompactPlan.new(response_bodies: true)).should be > 0
+      ensure
+        store.close
+      end
+    end
+  end
+
+  it "does not count a pruned body twice when its category is also checked" do
+    with_project do |path|
+      EstimateFixture.copy_to(path)
+      stats = Gori::Store.measure(path)
+      cut = stats.pruned[1_000]
+      both = Gori::Store::CompactPlan.new(keep_flows: 1_000, response_bodies: true)
+      stats.reclaimable_bytes(both).should eq(
+        stats.free_bytes + stats.response_body_bytes + cut.row_bytes + cut.request_body_bytes + cut.ws_bytes)
+      # A keep value `measure` never sized is a lower bound, not a guess.
+      stats.reclaimable_bytes(Gori::Store::CompactPlan.new(keep_flows: 7)).should eq(stats.free_bytes)
+      every = Gori::Store::CompactPlan.new(true, true, true, true, true, 1_000)
+      stats.reclaimable_bytes(every).should eq(stats.free_bytes + stats.response_body_bytes +
+                                               stats.request_body_bytes + stats.ws_bytes + stats.h2_bytes + stats.fuzz_bytes + cut.row_bytes)
+    end
+  end
 end
 
 describe "Gori::Store.compact" do
@@ -271,6 +402,33 @@ describe "Gori::Store.compact" do
                 "VALUES (?, 0, '[]', X'0102', X'030405', X'06')", run)
       end
       Gori::Store.measure(path).fuzz_bytes.should eq(6_i64)
+    ensure
+      File.delete?(path)
+      File.delete?("#{path}-wal")
+      File.delete?("#{path}-shm")
+    end
+  end
+
+  it "measures the prune and free pages of a project with no ws_messages table" do
+    path = File.tempname("gori-compact-nows", ".db")
+    begin
+      DB.open("sqlite3:#{path}") do |db|
+        Gori::Store::Schema::MIGRATIONS[0...23].each do |statements|
+          statements.each { |sql| db.exec(sql) }
+        end
+        db.exec("PRAGMA user_version = 23")
+        db.exec("DROP TABLE ws_messages")
+        1_005.times do |i|
+          db.exec("INSERT INTO flows (created_at, scheme, host, port, method, target, http_version, " \
+                  "request_head, response_body, state) VALUES (1, 'http', 'h', 80, 'GET', '/', 'HTTP/1.1', X'00', ?, 2)",
+            i < 5 ? big_body(1_000) : Bytes.empty)
+        end
+      end
+      stats = Gori::Store.measure(path)
+      stats.flow_count.should eq(1_005)
+      stats.ws_bytes.should eq(0)
+      stats.pruned[1_000].response_body_bytes.should eq(5_000)
+      stats.pruned[1_000].row_bytes.should eq(5)
     ensure
       File.delete?(path)
       File.delete?("#{path}-wal")

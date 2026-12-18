@@ -6964,3 +6964,36 @@ and links and keep at most 12 text copies totalling 8 MiB in memory.
 
 The notification center reads a live jobs overview and a filtered alerts page.
 Opening a job detail never inserts a notification or changes the activity log.
+
+### 2026-12-18 — the project picker counts the cursor project
+
+The project picker shows the flow and issue counts of the project the cursor is on, in two
+centred lines under the card (counts and creation date, then tags). Each row gains the
+project's size. A wider card that put tags and counts in columns on every row was built and
+dropped: it needed a second layout from 82 columns, took Miss Ring's place beside the card,
+and let a long name or many tags crowd the row.
+
+So the picker now opens project databases. The 2026-08-27 entry's "the project picker never
+opens project databases (it stats files)" no longer holds. Its other two reasons against a
+heartbeat row still do.
+
+The count is `Store.project_census`: read-only, no migration, and mtimes put back. It runs
+after the frame is painted, never in `render`, and only for the cursor project, one database
+per loop pass. A count is taken again only once the project's `last_modified` has moved and
+`CENSUS_REFRESH` (2 s) has passed, which bounds the rate for a project a live session is
+writing. Size and idle time stay `stat`s on the existing 400 ms probe. Measured on a 1.3 GB,
+300k-flow database: 1 to 7 ms per count, because `COUNT(*)` walks an index.
+
+A project under the exclusive `OpenLock` (a compress, a delete) is not counted until the lock
+is released. A census reads an empty WAL as no write and no activity: it is what a reader's
+open leaves, and a picker that counts as soon as a time moves would otherwise take another
+listing's empty WAL for the project's own activity.
+
+The card is laid out with two rows under it for those lines, and the brand art needs two more
+rows of terminal (`ART_MIN_H`), so the list keeps at least four rows wherever the art shows.
+Miss Ring is dropped when her sprite would paint over those rows, as she is when she would
+paint over the card.
+
+The census puts the project directory's mtime back along with the database files. A project
+with no `.id` sidecar takes its creation time from that mtime, and creating or removing the
+WAL would otherwise move the date the picker shows.

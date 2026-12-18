@@ -50,7 +50,8 @@ module Gori
       # segment to tamper with and no signature to strip: refuse the whole generator.
       return list if Jwe.jwe?(t)
       parts = t.split('.')
-      return list unless parts.size >= 2
+      # Two or three: a fourth segment is not part of a JWS, and `verify` refuses that token.
+      return list unless parts.size.in?(2, 3)
       header_seg, payload_seg = parts[0], parts[1]
       header = decode_header(header_seg)
       return list unless header
@@ -59,6 +60,9 @@ module Gori
       weak_secret_family(list, header, payload_seg, signature_of(parts), header_seg)
       header_injection_family(list, header, payload_seg)
       alg_confusion_family(list, header, payload_seg, public_key) if public_key.presence
+      # A row equal to the input is no probe: the server accepting it says nothing. The
+      # verified weak-secret row is a finding, so it stays.
+      list.reject! { |a| a.token == t && !a.verified }
       list
     end
 
@@ -87,7 +91,8 @@ module Gori
       return false unless sig = signature
       declared = header["alg"]?.try(&.as_s?).try(&.upcase)
       return false unless declared && HMAC_DIGEST.has_key?(declared)
-      sign("#{header_seg}.#{payload_seg}", declared, secret) == sig
+      # Decoded bytes, as `verify` compares: a padded signature segment is the same signature.
+      OpenSSL::HMAC.digest(HMAC_DIGEST[declared], secret, "#{header_seg}.#{payload_seg}") == decode_sig(sig)
     rescue
       false
     end
@@ -137,7 +142,7 @@ module Gori
         note = if found
                  "SECRET FOUND — this token's own signature verifies with #{named}; " \
                  "forge any claims by re-signing with it (the JWT tab's ENCODE lens, `jwt_encode` " \
-                 "`secret`, or `gori run jwt --encode --secret #{shown}`)"
+                 "`secret`, or `gori run jwt --encode --secret #{secret.empty? ? "''" : secret}`)"
                else
                  "verifies if the server's HMAC key is #{named}"
                end
@@ -161,15 +166,17 @@ module Gori
     # kid/jku/x5u/jwk drive the server's KEY RESOLUTION. Most can't be locally signed
     # (the resolved key is attacker-hosted), so they carry an unsigned/none signature plus
     # a note on how to complete the attack. The /dev/null kid is the exception: it points
-    # the server at an empty file, so an HS256 sign with an EMPTY key actually verifies.
+    # the server at an empty file, so an HMAC sign with an EMPTY key actually verifies. It
+    # signs under `weak_secret_alg`, for the reason that family does.
     private def header_injection_family(list, header, payload_seg : String) : Nil
       # kid → /dev/null: empty key file → HMAC("") verifies.
+      dn_alg = weak_secret_alg(header)
       dn = header.dup
-      dn["alg"] = JSON::Any.new("HS256")
+      dn["alg"] = JSON::Any.new(dn_alg)
       dn["kid"] = JSON::Any.new("../../../../../../../../dev/null")
       dn_input = "#{b64url(dn.to_json)}.#{payload_seg}"
       list << Attack.new("kid=/dev/null", "header-inject",
-        "#{dn_input}.#{sign(dn_input, "HS256", "")}",
+        "#{dn_input}.#{sign(dn_input, dn_alg, "")}",
         "kid path-traversal to an empty file → HMAC with an empty key verifies")
 
       # kid SQL injection — probes a DB-backed key lookup.
@@ -202,7 +209,7 @@ module Gori
 
     # --- family 4: algorithm confusion (asymmetric verify → HMAC) ----------------
     # A server that reads `alg` off the token and dispatches on it will hand an HS256 token to
-    # its HMAC verifier with whatever key it holds for that issuer — and for an RS/PS/ES token
+    # its HMAC verifier with whatever key it holds for that issuer — and for an RS/PS/ES/EdDSA token
     # that key is the PUBLIC one, which the attacker also has. So: re-sign the claims HS256
     # using the public key's own bytes as the HMAC secret.
     #
@@ -225,7 +232,10 @@ module Gori
       canonical = Asym.public_spki_pem(spec)
       given = Asym.pem_for(spec)
       declared = header["alg"]?.try(&.as_s?).try(&.upcase)
-      return unless declared && {"RS", "PS", "ES"}.includes?(declared[0, 2])
+      return unless declared && {"RS", "PS", "ES", "ED"}.includes?(declared[0, 2])
+      # A private key was reduced to its public half above; its own text is no server's
+      # verification key, so only the canonical spellings are offered for it.
+      given = canonical if given.includes?("PRIVATE KEY-----")
       seen = Set(String).new
       {
         {"canonical SPKI PEM", canonical},
@@ -239,7 +249,7 @@ module Gori
         signing_input = "#{b64url(h.to_json)}.#{payload_seg}"
         list << Attack.new("HS256 = public key (#{label})", "alg-confusion",
           "#{signing_input}.#{sign(signing_input, "HS256", secret)}",
-          "#{declared} downgraded to HS256, HMAC-keyed with the public key itself; " \
+          "#{header["alg"]?.try(&.as_s?)} downgraded to HS256, HMAC-keyed with the public key itself; " \
           "accepted if the server dispatches on the token's alg and reuses its verification key")
       end
     end
