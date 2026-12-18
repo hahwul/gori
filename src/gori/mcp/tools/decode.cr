@@ -368,7 +368,7 @@ module Gori
           "`public_key` the algorithm-confusion family. Pure transform. Returns {items:[{name, " \
           "category, note, token, verified}]}. A JWE yields nothing." do |s|
           s.field "token", strprop("the JWT"), required: true
-          s.field "public_key", strprop("server's PUBLIC key (PEM key or certificate, inline or .pem path) for algorithm confusion; RS*/PS*/ES* tokens only")
+          s.field "public_key", strprop("server's PUBLIC key (PEM key or certificate, inline or .pem path) for algorithm confusion; RS*/PS*/ES*/EdDSA tokens only")
         end
       end
     end

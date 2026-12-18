@@ -9,7 +9,8 @@ module Gori::Jwt
     if refusal = shape_refusal(token, parts, alg)
       raise ForgeError.new(refusal.reason || "not a signed JWS")
     end
-    unless digest = HMAC_DIGEST[alg]?
+    # Case-folded, as `attacks` reads the alg: the secret behind an `hs256` token is as real.
+    unless digest = HMAC_DIGEST[alg.upcase]?
       raise ForgeError.new("cannot crack alg #{alg.inspect}: only HS256/HS384/HS512 use a shared HMAC secret")
     end
     signature = decode_sig(parts[2])
