@@ -10,14 +10,15 @@ private class NoAnswerBackend < F::Backend
   getter sent : Int32 = 0
 
   def initialize(@origin : F::Origin, @fatal : Array(String) = [] of String,
-                 @dead_after : Int32 = Int32::MAX, @once_at : Int32 = 0)
+                 @dead_after : Int32 = Int32::MAX, @once_at : Int32 = 0,
+                 @every_other_after : Int32 = Int32::MAX)
   end
 
   def send(bytes : Bytes) : Gori::Repeater::Result
     @sent += 1
     Fiber.yield # as a real send does, so two workers' failures overlap
     line = String.new(bytes).lines.first? || ""
-    if @sent == @once_at || @sent > @dead_after || @fatal.any? { |n| line.includes?("#{n}=") }
+    if @sent == @once_at || @sent > @dead_after || (@sent > @every_other_after && @sent.even?) || @fatal.any? { |n| line.includes?("#{n}=") }
       return Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "response head read timed out")
     end
     body = "BASELINE BODY CONTENT"
@@ -109,5 +110,15 @@ describe "Gori::Miner::Engine: a bucket whose probe gets no answer" do
     done.errors.should eq(0)
     # calibration, the failed probe, its repeat (answered), and the bucket judged once more.
     backend.sent.should eq(3 + 1 + 1 + 1)
+  end
+
+  it "ends against a target that fails every other request" do
+    # A failed bucket answers on its repeat and is requeued; it fails again on its next turn.
+    # Requeued once is the limit, or the run never ends.
+    backend = NoAnswerBackend.new(origin, every_other_after: 3)
+    findings, done = mine(backend, (1..300).map { |i| "p#{i}" })
+    findings.should be_empty
+    backend.sent.should be < 40
+    (done.names_done).should eq(300)
   end
 end

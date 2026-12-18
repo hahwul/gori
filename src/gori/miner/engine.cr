@@ -64,7 +64,12 @@ module Gori::Miner
     MAX_JSON_INJECT_BYTES = 128 * 1024
 
     # One unit of work: test these names at this location (a bucket, or a bisection half).
-    record Task, location : Location, names : Array(String)
+    # `requeued`: a piece that answered while a failed bucket was being isolated, back on the
+    # queue to be judged. It gets no second isolation — see `isolable?`.
+    record Task, location : Location, names : Array(String), requeued : Bool = false
+
+    # What `confirm` learned: the finding if there is one, and how its rounds went.
+    record Confirmation, finding : Finding?, answered : Int32, failed : Int32
 
     getter events : Channel(Event)
 
@@ -424,7 +429,7 @@ module Gori::Miner
       raw = send_with_retries(bytes, spans)
       return failed_bucket(task, raw) if raw.error
 
-      decision = judge(raw, pairs, task.location, ref)
+      return [] of Task unless decision = judge(raw, pairs, task.location, ref)
 
       # Reflection is self-identifying — resolve those names with no bisection. `reflected`
       # maps canary → name, so the confirming canary is in hand without a name→canary lookup.
@@ -468,7 +473,7 @@ module Gori::Miner
         if @isolation_off || @stopped
           lost(task.names.size, err) unless @stopped
         elsif (again = second_failure(task)).nil?
-          answered << task # it answered the second time: a blip, judged as an ordinary bucket
+          answered << task.copy_with(requeued: true) # a blip: judged as an ordinary bucket
         elsif network_failure?(again)
           isolate_names(task.location, task.names, err, answered)
         else
@@ -518,7 +523,7 @@ module Gori::Miner
         # for any budget-ended run.
         return nil if e && uncounted?(e)
         if e.nil?
-          answered << Task.new(loc, slice)
+          answered << Task.new(loc, slice, requeued: true)
         elsif network_failure?(e)
           failing << slice
         else
@@ -540,7 +545,7 @@ module Gori::Miner
         mark_done(1)
         true
       in Nil
-        answered << Task.new(loc, [name])
+        answered << Task.new(loc, [name], requeued: true)
         true
       in String
         # The cap or a stop leaves the bar short; anything else (the control failed too, a
@@ -571,7 +576,9 @@ module Gori::Miner
     # Worth isolating: a network failure of a multi-name bucket. Not a refusal no split can
     # change (the cap, the scope, a hook), not a rate limit, not a stop.
     private def isolable?(err : String, task : Task) : Bool
-      return false if @isolation_off || @stopped || task.names.size < 2
+      # Not a requeued piece: one that fails again after answering is a target failing in a
+      # pattern (every other request, say), and isolating it again would never end.
+      return false if @isolation_off || @stopped || task.requeued || task.names.size < 2
       network_failure?(err)
     end
 
@@ -675,25 +682,26 @@ module Gori::Miner
     # that showed signal and was never judged. That last one is NOT tested: counting it done
     # let the run print "nothing found" over the one candidate it had.
     private def settle(name : String, location : Location, evidence : Evidence, canary : String?) : Nil
-      @confirm_unanswered = false
-      finding = confirm(name, location, evidence, canary)
-      record_finding(finding) if finding
-      @confirm_unanswered ? mark_untested(1) : mark_done(1)
+      outcome = confirm(name, location, evidence, canary)
+      if finding = outcome.finding
+        record_finding(finding)
+      end
+      if outcome.answered > 0
+        mark_done(1)
+      elsif outcome.failed > 0
+        mark_untested(1)
+      end # else no round was sent (the cap, a stop): the bar is left short
     end
-
-    # Set by `confirm` when every round it sent came back as a counted error. Read by `settle`
-    # with no yield in between (single-threaded scheduler), so it cannot be another fiber's.
-    @confirm_unanswered = false
 
     # Re-test an isolated name alone with fresh canaries; Confirmed only if it
     # reproduces a majority of rounds AND the baseline is stable AND the location isn't
     # reflection-only. Drops a name that no longer reproduces (bucket-interaction FP).
     private def confirm(name : String, location : Location,
-                        evidence : Evidence, canary : String?) : Finding?
+                        evidence : Evidence, canary : String?) : Confirmation
       r = report
       rounds = @config.effective_confirm_rounds
       if rounds <= 0
-        return Finding.new(name, location, evidence, confidence_for(true, location), canary, nil, 0_i64)
+        return Confirmation.new(Finding.new(name, location, evidence, confidence_for(true, location), canary, nil, 0_i64), 1, 0)
       end
 
       # Once `majority` matching rounds land, `reproduced` is locked true and no further round
@@ -756,7 +764,7 @@ module Gori::Miner
         probe = Fingerprint.probe(raw)
         decision = Miner.decide(r, probe, [{name, c}], location, ref,
           byte_delta([{name, c}], ref, location))
-        if matches_evidence?(decision, evidence, name, location)
+        if round_hit?(decision, evidence, name, location, probe)
           hits += 1
           # The isolated round is the better measurement of WHAT this parameter does: the
           # bucket's kind was decided with up to `bucket_size` other names in the request, and
@@ -776,38 +784,52 @@ module Gori::Miner
           break if hits >= majority
         end
       end
-      @confirm_unanswered = failed > 0 && answered == 0
-      return nil if hits == 0
-      Finding.new(name, location, evidence, confidence_for(hits >= majority, location),
+      return Confirmation.new(nil, answered, failed) if hits == 0
+      finding = Finding.new(name, location, evidence, confidence_for(hits >= majority, location),
         last_canary, last_status, last_delta, last_grpc_status, last_grpc_message)
+      Confirmation.new(finding, answered, failed)
     end
 
-    # A bucket's verdict. A header-only one is checked against a fresh control BEFORE the
-    # bucket bisects (`headers_drifted?`): drift found only at the last name had already cost
+    # A bucket's verdict, or nil when it has none. A header-only one is checked against a fresh
+    # control BEFORE the bucket bisects (`header_signal`): drift found only at the last name had already cost
     # the whole tree — measured, 355 requests for a 300-name list with nothing hidden.
     private def judge(raw : Repeater::Result, pairs : Array({String, String}),
-                      location : Location, ref : Baseline::Reference?) : Decision
-      decision = Miner.decide(report, Fingerprint.probe(raw), pairs, location, ref,
-        byte_delta(pairs, ref, location))
-      return decision unless decision.kind.headers? && headers_drifted?(location)
-      Decision.new(decision.reflected, DiffKind::None)
+                      location : Location, ref : Baseline::Reference?) : Decision?
+      probe = Fingerprint.probe(raw)
+      decision = Miner.decide(report, probe, pairs, location, ref, byte_delta(pairs, ref, location))
+      return decision unless decision.kind.headers?
+      case verdict = header_signal(location, probe)
+      in true  then decision
+      in false then Decision.new(decision.reflected, DiffKind::None)
+      in String
+        # The control could not be had, so the bucket has no verdict: untested, not clean.
+        lost(pairs.size, verdict) unless uncounted?(verdict)
+        nil
+      end
     end
 
-    # A header-only signal is judged against header sets frozen at calibration, so a header the
-    # origin starts (or stops) sending mid-run — a rate-limit warning, a cookie it no longer
-    # sets — would nominate every later probe and confirm each one. One bogus-name control
-    # settles it: if that moved its headers too, it is the target, not the name. The sets are
-    # then widened in place, so the rest of the run stops nominating on it at all.
-    private def headers_drifted?(location : Location) : Bool
-      return false unless pace(pace_interval)
+    # Is `probe`'s header-only difference the candidate's doing? It was judged against header
+    # sets frozen at calibration, so a header the origin starts (or stops) sending mid-run — a
+    # rate-limit warning, a cookie it no longer sets — would nominate every later probe and
+    # confirm each one. One bogus-name control settles it: whatever moved in the CONTROL is the
+    # target's doing, and the sets are widened by exactly those names (never by the rest of the
+    # control, which would undo the per-location scoping). The probe is then judged again: true
+    # when it still differs, false when the drift explained it, and the control's error when
+    # there was no control to ask — a signal nobody could check is not accepted.
+    private def header_signal(location : Location, probe : Probe) : Bool | String
+      return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
       raw = probe_names(location, Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN))
-      return false if raw.error
+      if err = raw.error
+        return err
+      end
       r = report
-      control = Fingerprint.probe(raw)
-      return false unless Miner.headers_moved?(r, control, location)
-      r.header_seen.try(&.concat(control.headers))
-      r.header_always.select! { |n| control.headers.includes?(n) }
-      true
+      control = Fingerprint.probe(raw).headers
+      own = r.header_controls[location]?
+      if seen = r.header_seen
+        control.each { |n| seen << n unless own.try(&.includes?(n)) }
+      end
+      r.header_always.select! { |n| control.includes?(n) || own.try(&.includes?(n)) == false }
+      Miner.headers_moved?(r, probe, location)
     end
 
     # 1 when a failed confirm round counts as an error, 0 for a cap refusal or a stop.
@@ -835,10 +857,15 @@ module Gori::Miner
     # four metrics carried it is a label, and `confirm` now relabels it from the isolated
     # round. False positives are still held off by the same two gates as before — the name
     # has to clear the calibrated band on a MAJORITY of rounds.
-    private def matches_evidence?(decision : Decision, evidence : Evidence, name : String,
-                                  location : Location) : Bool
-      # A header-only round is checked against a fresh control first — see `headers_drifted?`.
-      return false if decision.kind.headers? && headers_drifted?(location)
+    # Did this confirm round reproduce the nomination? A header-only round stands only once a
+    # fresh control agrees — see `header_signal`.
+    private def round_hit?(decision : Decision, evidence : Evidence, name : String,
+                           location : Location, probe : Probe) : Bool
+      return false if decision.kind.headers? && header_signal(location, probe) != true
+      matches_evidence?(decision, evidence, name)
+    end
+
+    private def matches_evidence?(decision : Decision, evidence : Evidence, name : String) : Bool
       if evidence.reflection?
         decision.reflected.has_value?(name)
       else

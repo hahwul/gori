@@ -513,7 +513,7 @@ module Gori::Tui
 
     private def rate_cycler : {String, Array(String), Int32}
       if (kept = @kept_rate) && @prefilled_rate == @rate_idx
-        return {"rate limit:", ["#{kept == kept.to_i ? kept.to_i : kept}/s (session)"], 0}
+        return {"rate limit:", ["#{kept.to_s.rchop(".0")}/s (session)"], 0}
       end
       {"rate limit:", RATE_CHOICES.map { |r| r ? "#{r}/s" : "off" }, @rate_idx}
     end

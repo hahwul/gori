@@ -94,4 +94,25 @@ describe Gori::Miner::LimitBackend do
     done.not_nil!.names_done.should eq(1)
     done.not_nil!.names_untested.should eq(1)
   end
+
+  # The cap is spent by the bucket probe that nominated the name: no confirm round is sent, so
+  # the name is neither tested nor a failure — the bar is left short, as for any budget end.
+  it "leaves a candidate the cap kept from being confirmed unmarked" do
+    c = M::Config.new
+    c.concurrency = 2
+    c.stability_rounds = 2
+    c.max_requests = 4_i64
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    engine = M::Engine.new(base, http2: false, names: ["secret"],
+      backend: LimiterBackend.new(origin, 99..99, "secret"), config: c)
+    findings = [] of M::Finding
+    done = nil.as(M::Progress?)
+    engine.run do |ev|
+      findings << ev.finding if ev.is_a?(M::FindingEvent)
+      done = ev.progress if ev.is_a?(M::DoneEvent)
+    end
+    findings.should be_empty
+    done.not_nil!.names_done.should eq(0)
+    done.not_nil!.names_untested.should eq(0)
+  end
 end
