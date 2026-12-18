@@ -29,7 +29,7 @@ jobs:
           crystal --version
           python -m pip install --only-binary=:all: aioquic==1.9.3
           cat > fixture.py <<'PY'
-          import asyncio, datetime, ipaddress, sys
+          import asyncio, datetime, ipaddress, subprocess, sys
           from pathlib import Path
           from aioquic.asyncio import serve, QuicConnectionProtocol
           from aioquic.h3.connection import H3Connection
@@ -59,6 +59,14 @@ jobs:
           pairs = []
           class Local(QuicConnectionProtocol):
               h3 = None
+              async def send_large(self, stream, body):
+                  # Avoid bursting an entire MiB at the loopback UDP receive queue.
+                  for pos in range(0, len(body), 4096):
+                      self.h3.send_data(stream, body[pos:pos+4096], end_stream=pos+4096 == len(body))
+                      self.transmit()
+                      await asyncio.sleep(0.005)
+                  print("Server queued 1 MiB on stream", stream, flush=True)
+
               def quic_event_received(self, event):
                   if isinstance(event, ProtocolNegotiated):
                       assert event.alpn_protocol == 'h3'
@@ -75,6 +83,10 @@ jobs:
                               self.paths.append((e.stream_id, path))
                               self.h3.send_headers(e.stream_id, [(b':status', b'200'),
                                   (b'content-length', str(len(body)).encode())])
+                              print("Server received", path, "stream", e.stream_id, flush=True)
+                          if path == b'/large':
+                              asyncio.create_task(self.send_large(e.stream_id, body))
+                          else:
                               self.h3.send_data(e.stream_id, body, end_stream=True)
 
           async def main():
@@ -85,13 +97,15 @@ jobs:
               conf.private_key = key
               server = await serve('127.0.0.1', 43453, configuration=conf, create_protocol=Local)
               try:
-                  client = await asyncio.create_subprocess_exec(str(Path(sys.argv[1]).resolve()))
-                  assert await asyncio.wait_for(client.wait(), timeout=90) == 0
+                  client = await asyncio.to_thread(subprocess.run, [str(Path(sys.argv[1]).resolve())], timeout=210)
+                  assert client.returncode == 0
                   print("Server ALPN h3, streams per connection", pairs)
                   assert [p for p in pairs if p] == [[(0, b'/'), (4, b'/large')]] * 3
                   print("PASS: 6 verified HTTP/3 transfers over 3 connections and a rejected certificate")
               finally:
                   server.close()
+          if sys.platform == 'win32':
+              asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
           asyncio.run(main())
           PY
           cat > smoke.cr <<'CR'
@@ -143,7 +157,7 @@ jobs:
               check LocalCurl.curl_easy_setopt(h, 113, LibC::Long.new(1))
               # CURL_HTTP_VERSION_3ONLY forbids fallback.
               check LocalCurl.curl_easy_setopt(h, 84, LibC::Long.new(31))
-              check LocalCurl.curl_easy_setopt(h, 155, LibC::Long.new(10000))
+              check LocalCurl.curl_easy_setopt(h, 155, LibC::Long.new(30000))
               check LocalCurl.curl_easy_setopt(h, 20011, sink.pointer)
               check LocalCurl.curl_easy_setopt(h, 10065, (trial == 0 ? "other.pem" : "cert.pem").to_unsafe)
               {"https://localhost:43453/", "https://localhost:43453/large"}.each_with_index do |url, idx|
@@ -156,6 +170,7 @@ jobs:
                   raise "negative case" unless rc == 60 && received.size == 0
                   break
                 end
+                puts "#{trial}.#{idx} rc=#{rc} received=#{received.size}" if rc != 0
                 check rc
                 ver, code, verify, opens = info(h, 46), info(h, 2), info(h, 13), info(h, 26)
                 expected = idx == 0 ? small : large
