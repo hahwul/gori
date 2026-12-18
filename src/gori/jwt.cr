@@ -142,28 +142,27 @@ module Gori
       narrow(locate(raw)) if raw.matches?(/[\s;="]/)
     end
 
-    # A bare token wrapped across lines, joined back; nil for anything else. A wrong join
-    # glues text onto a token, so it is made only when the first line cannot stand alone
-    # (one that is a token already is returned as it is, whatever follows it) and the result
-    # is a signed token whose claims read.
-    # ponytail: so a wrap after the payload or inside the signature is left cut; tell it from
-    # trailing text by the alg's signature width if that paste turns up.
+    # A bare JWS wrapped across lines, joined back; nil for anything else. What the lines hold
+    # cannot tell a folded signature's last line from a word that follows the token, and a
+    # wrong join glues that word on. The signature's WIDTH can: the alg fixes it, so the join
+    # is made only when it comes out exactly that wide. A token followed by text, an unsigned
+    # one, a JWE and an alg gori does not sign under are left to the scan, as before.
     private def rejoined(s : String) : String?
       lines = s.split(/\s*\n\s*/)
-      return nil if lines.size < 2 || lines.any?(&.matches?(/\s/)) || whole?(lines[0])
+      return nil if lines.size < 2 || lines.any?(&.matches?(/\s/))
       joined = lines.join
       parts = joined.split('.')
-      return nil unless parts.size >= 3 && !parts.last.empty? && jose?(unpadded(joined))
-      # A JWS put back together reads as claims again; an unrelated line glued on does not.
-      parts.size == 3 && segment_json(parts[1]).empty? ? nil : joined
+      return nil unless parts.size == 3 && jwt?(unpadded(joined))
+      sig = decode_sig(parts[2]) || return nil
+      full_signature?(token_alg(joined), sig.size) ? joined : nil
     end
 
-    # A token on its own. `jwt?` reads only the header, so a two-part line cut inside its
-    # payload passes it: that one is whole only when the payload reads as JSON too.
-    private def whole?(line : String) : Bool
-      return false unless jose?(unpadded(line))
-      parts = line.split('.')
-      parts.size >= 3 || !segment_json(parts[1]).empty?
+    # RS/PS signatures are as wide as the key's modulus: 1024 to 4096 bits.
+    RSA_SIGNATURE_BYTES = {128, 256, 384, 512}
+
+    private def full_signature?(alg : String?, bytes : Int32) : Bool
+      return false unless alg && (HMAC_DIGEST.has_key?(alg) || Asym.alg?(alg))
+      (want = sig_width(alg)) ? bytes == want : RSA_SIGNATURE_BYTES.includes?(bytes)
     end
 
     # The `exp` claim of a JWS payload SEGMENT (the token's second part), or nil. Public for

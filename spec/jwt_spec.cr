@@ -25,11 +25,19 @@ describe "Gori::Jwt.locate" do
     Gori::Jwt.verify(Gori::Jwt.locate(padded), "secret").verified.should be_true
   end
 
-  it "rejoins a bare token that was wrapped across lines" do
-    Gori::Jwt.locate("#{TOKEN[0, 40]}\n#{TOKEN[40..]}").should eq(TOKEN)
-    Gori::Jwt.locate("#{TOKEN[0, 40]}\r\n  #{TOKEN[40..]}").should eq(TOKEN)
-    Gori::Jwt.locate(TOKEN.sub(".", ".\n")).should eq(TOKEN)
-    Gori::Jwt.locate("#{TOKEN[0, 10]}\n#{TOKEN[10..]}").should eq(TOKEN)
+  it "rejoins a bare token wrapped across lines, at any position" do
+    signed = Gori::Jwt.encode(%({"typ":"JWT"}), %({"sub":"1","role":"user"}), "HS256", "secret")
+    (1...signed.size).each do |at|
+      Gori::Jwt.locate("#{signed[0, at]}\n#{signed[at..]}").should eq(signed)
+    end
+    Gori::Jwt.locate("#{signed[0, 30]}\r\n  #{signed[30, 30]}\r\n  #{signed[60..]}").should eq(signed)
+  end
+
+  it "never glues a word onto a wrapped token" do
+    signed = Gori::Jwt.encode(%({"typ":"JWT"}), %({"sub":"1","role":"user"}), "HS256", "secret")
+    %w[EOF foo Thanks 2 --].each do |word|
+      Gori::Jwt.locate("#{signed[0, 50]}\n#{signed[50..]}\n#{word}").should_not contain(word)
+    end
   end
 
   it "never glues the text after a whole token onto its signature" do
