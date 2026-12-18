@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Compress project popup shows the current size and the estimated size after compression, updated as options change, including free pages and pruned old flows
+
 ## v0.11.1
 
 - Probe adds checks for default signing secrets, unsigned ViewState, exposed source maps, GraphQL batching, Next.js middleware bypass, Java deserialization and injection (#2214)

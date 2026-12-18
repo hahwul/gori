@@ -1730,12 +1730,13 @@ module Gori::Tui
     private def request_compress(ov : CompactOverlay) : Nil
       return unless @compact_project
       plan = ov.plan
-      est = ov.estimated_bytes
+      before = ov.stats.db_bytes
+      after = ov.stats.after_bytes(plan)
+      change = "#{Fmt.size(before)} → ~#{Fmt.size(after)} (−#{Fmt.size(before - after)})" if after < before
       detail = if plan.removes_data?
-                 amount = est > 0 ? "~#{Fmt.size(est)} of data" : "the selected data"
-                 "Remove #{amount} and reclaim disk?"
+                 change ? "Shrink #{change}?" : "Remove the selected data and reclaim disk?"
                else
-                 "Reclaim free space (VACUUM only)?"
+                 change ? "Reclaim free space (VACUUM only): #{change}?" : "Reclaim free space (VACUUM only)?"
                end
       @pending_compact = plan
       @confirm = ConfirmDialog.new("COMPRESS PROJECT",
