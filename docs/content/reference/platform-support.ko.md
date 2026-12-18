@@ -4,7 +4,7 @@ description = "gori가 지원하는 운영체제와 아키텍처, 지원 등급�
 weight = 7
 +++
 
-gori는 macOS, Linux, Windows용 단일 바이너리로 배포됩니다. 플랫폼은 보장 수준이 다른 두 등급(tier)으로 나뉩니다. 플랫폼 이름은 릴리스 자산 이름(`linux-arm64`, `osx-x86_64`)처럼 OS와 CPU 아키텍처로 부릅니다. gori는 Crystal로 빌드되므로 각 플랫폼은 컴파일러의 [플랫폼 지원](https://crystal-lang.org/reference/1.21/syntax_and_semantics/platform_support.html) 수준에도 영향을 받습니다.
+gori는 macOS, Linux, Windows용 단일 바이너리로 배포됩니다. 릴리스 대상마다 그 바이너리를 담은 Claude Desktop 번들(`.mcpb`)도 올라갑니다. [Claude Desktop 확장](/ko/getting-started/installation/#claude-desktop-extension)을 참고하세요. 플랫폼은 보장 수준이 다른 두 등급(tier)으로 나뉩니다. 플랫폼 이름은 릴리스 자산 이름(`linux-arm64`, `osx-x86_64`)처럼 OS와 CPU 아키텍처로 부릅니다. gori는 Crystal로 빌드되므로 각 플랫폼은 컴파일러의 [플랫폼 지원](https://crystal-lang.org/reference/1.21/syntax_and_semantics/platform_support.html) 수준에도 영향을 받습니다.
 
 ## Tier 1 {#tier-1}
 

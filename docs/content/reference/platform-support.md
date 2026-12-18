@@ -4,7 +4,7 @@ description = "Which operating systems and architectures gori supports, what eac
 weight = 7
 +++
 
-gori ships as one binary for macOS, Linux and Windows. Platforms are sorted into two tiers with different guarantees. A platform is named by its OS and CPU architecture, the way release assets are named (`linux-arm64`, `osx-x86_64`). gori is built with Crystal, so each platform also depends on the compiler's own [platform support](https://crystal-lang.org/reference/1.21/syntax_and_semantics/platform_support.html).
+gori ships as one binary for macOS, Linux and Windows. Each release target also ships a Claude Desktop bundle (`.mcpb`) containing that binary; see [Claude Desktop extension](/getting-started/installation/#claude-desktop-extension). Platforms are sorted into two tiers with different guarantees. A platform is named by its OS and CPU architecture, the way release assets are named (`linux-arm64`, `osx-x86_64`). gori is built with Crystal, so each platform also depends on the compiler's own [platform support](https://crystal-lang.org/reference/1.21/syntax_and_semantics/platform_support.html).
 
 ## Tier 1 {#tier-1}
 

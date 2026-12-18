@@ -162,6 +162,12 @@ While an MCP server is bound to a project, gori shows it. In the project picker 
 
 ## Installing Into an Agent
 
+### Claude Desktop extension
+
+Claude Desktop installs a `.mcpb` bundle in one step (double-click, drop it on the window, or Settings → Extensions → Advanced settings → Install Extension). Each release attaches one bundle per platform, and the bundle contains that platform's binary, so gori does not have to be installed first. The downloads are on the [installation page](/getting-started/installation/#claude-desktop-extension). Official Claude Desktop is macOS and Windows; Linux bundles are for unofficial builds of the app.
+
+The server inside the bundle runs `gori mcp --no-project --tools=@recon`. `--no-project` keeps Claude's working directory, which is not your engagement, from binding a Git checkout it happens to sit in. The agent lists or creates a project. `@recon` is the profile below. The bundle does not install the TUI, and it does not take the flags in the table: to pin a project, a database, or another tool profile, install gori and use `--install-claude`. A bundle and that config entry are two servers, so enable one of them.
+
 gori can write the MCP configuration for common clients for you:
 
 | Flag | Client | Config written |
