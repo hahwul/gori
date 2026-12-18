@@ -451,7 +451,8 @@ module Gori::Miner
     private def resolve_rest(location : Location, decision : Decision, remaining : Array(String)) : Array(Task)
       children = [] of Task
       if err = decision.unjudged
-        lost(remaining.size, err) unless remaining.empty? || uncounted?(err)
+        # Counted even when every name reflected: the failed control is still a failed send.
+        remaining.empty? ? count_confirm_error(err) : (lost(remaining.size, err) unless uncounted?(err))
       elsif decision.kind.none? || remaining.empty?
         mark_done(remaining.size) # no residual signal → these names are clean
       elsif remaining.size == 1
@@ -908,11 +909,12 @@ module Gori::Miner
         end
         case seen = header_round(name, location)
         in String then return unconfirmed(seen)
-        in Probe
-          # Answered, and not a header signal that stands. The headers earlier rounds were
-          # nominated on and this response does not carry came and went with the name in the
-          # request: noise, and learned as such. One it still carries is left alone.
-          r.header_seen.try(&.concat(nominated.reject { |n| seen.headers.includes?(n) }))
+        in HeaderMiss
+          # Answered, the same response as the baseline in every metric, and without a header
+          # difference that stands. The headers earlier rounds were nominated on and this
+          # response does not carry came and went with the name in the request: noise, and
+          # learned as such. One it still carries is left alone.
+          r.header_seen.try(&.concat(nominated.reject { |n| seen.probe.headers.includes?(n) }))
           return Confirmation.new(nil, 1, 0)
         in HeaderHit
           nominated.concat(unexplained_headers(seen.probe, location))
@@ -923,13 +925,21 @@ module Gori::Miner
         confidence_for(true, location), nil, status, 0_i64), 1, 0)
     end
 
-    # A confirm round whose header-only difference stood up to its controls.
+    # A confirm round whose header difference stood up to its controls.
     record HeaderHit, probe : Probe
+    # A confirm round that was answered like the baseline, with no header difference that stands.
+    record HeaderMiss, probe : Probe
 
-    # One header confirm round. The error when the probe or its control could not be had; the
-    # probe alone when it was answered but is not a standing header signal; a `HeaderHit` when
-    # it is one.
-    private def header_round(name : String, location : Location) : String | Probe | HeaderHit
+    # One header confirm round: the error when the probe or its control could not be had, a
+    # `HeaderHit` when its headers differ and the controls agree it is the name's doing, a
+    # `HeaderMiss` when they do not differ (or the controls explain it).
+    #
+    # The header question is asked of the HEADERS, not of `decide`'s kind, which is `Headers`
+    # only when every metric is calm: a round carrying the header plus a length blip is still a
+    # hit. And a round that answered with a different page altogether (a one-off 502) says
+    # nothing about the header either way — it is an error, never a miss, or one bad response
+    # would teach the whole run that a real parameter's header is noise.
+    private def header_round(name : String, location : Location) : String | HeaderMiss | HeaderHit
       return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
       r = report
       ref = r.reference_for(location)
@@ -940,12 +950,14 @@ module Gori::Miner
         return err
       end
       probe = Fingerprint.probe(raw)
-      decision = Miner.decide(r, probe, pair, location, ref, byte_delta(pair, ref, location))
-      return probe unless decision.kind.headers?
+      unless Miner.headers_moved?(r, probe, location)
+        calm = Miner.decide(r, probe, pair, location, ref, byte_delta(pair, ref, location)).kind.none?
+        return calm ? HeaderMiss.new(probe) : "the response changed during header confirmation (HTTP #{probe.metrics.status})"
+      end
       case verdict = header_signal(location, probe)
       in String then verdict
       in true   then HeaderHit.new(probe)
-      in false  then probe
+      in false  then HeaderMiss.new(probe)
       end
     end
 
