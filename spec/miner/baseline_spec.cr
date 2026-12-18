@@ -677,6 +677,17 @@ describe "Gori::Miner.decide on response headers" do
     kind.call(Set{"set-cookie"}).headers?.should be_true
   end
 
+  it "holds a header one location's control provokes against that location only" do
+    headers_loc = Gori::Miner::Location::Headers
+    scoped = Gori::Miner::Baseline::Report.new(200, 8_i64, 3, 2, 21_i64, 3, 1, true,
+      Hash(Gori::Miner::Location, Bool).new, Hash(Gori::Miner::Location, Bool).new, nil,
+      header_always: Set{"server"}, header_seen: Set{"server"},
+      header_controls: {headers_loc => Set{"server", "x-warn"}})
+    warn = probe.call(Set{"server", "x-warn"})
+    Gori::Miner.decide(scoped, warn, [{"a", "gq00000000"}], headers_loc).kind.none?.should be_true
+    Gori::Miner.decide(scoped, warn, [{"a", "gq00000000"}], loc).kind.headers?.should be_true
+  end
+
   it "does not read a header that comes and goes in calibration as one" do
     kind.call(Set{"content-length"}).none?.should be_true
     kind.call(Set{"content-length", "set-cookie"}).none?.should be_true

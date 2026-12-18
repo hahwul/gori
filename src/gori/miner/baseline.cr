@@ -152,8 +152,13 @@ module Gori::Miner
       # `header_seen` is nil for a report built by hand: the check is then off. An EMPTY set is
       # a measurement — the baseline carried no header worth watching — and a probe that grows
       # one is exactly the signal.
+      #
+      # `header_controls` holds what each location's own accepted control carried, and is read
+      # only for a probe AT that location: a header the Headers control provokes must not hide
+      # the same header appearing because of a query parameter.
       header_always : Set(String) = Set(String).new,
-      header_seen : Set(String)? = nil do
+      header_seen : Set(String)? = nil,
+      header_controls : Hash(Location, Set(String)) = Hash(Location, Set(String)).new do
       def reachable? : Bool
         reachable
       end
@@ -266,11 +271,12 @@ module Gori::Miner
       end
 
       header_sets = probes.map(&.headers)
+      header_controls = Hash(Location, Set(String)).new
       refused = [] of Location
       locations.each_with_index do |loc, j|
         outcome = settled[j] || Settled.new(wide[j], controls[j], nil, false)
         if (control = outcome.probe) && !outcome.refused
-          header_sets << control.headers
+          header_controls[loc] = control.headers
         end
         width[loc] = outcome.width
         if reference = outcome.reference
@@ -289,7 +295,8 @@ module Gori::Miner
         reachable: true, refs: refs, width: width, note: note, statuses: statuses,
         # `dup`: with one sample `reduce` hands back that probe's own Set, and the engine widens
         # these in place (`Engine#headers_drifted?`).
-        header_always: header_sets.reduce { |a, b| a & b }.dup, header_seen: header_sets.reduce { |a, b| a | b }.dup)
+        header_always: header_sets.reduce { |a, b| a & b }.dup, header_seen: header_sets.reduce { |a, b| a | b }.dup,
+        header_controls: header_controls)
     end
 
     # Settle one location: find a width the target accepts, then decide whether the page's
@@ -578,15 +585,18 @@ module Gori::Miner
                strongest(m, anchor_for(ref, report), bands_for(reference, report),
                  reference.try(&.echo), byte_delta)
              end
-      kind = DiffKind::Headers if kind.none? && headers_moved?(report, probe)
+      kind = DiffKind::Headers if kind.none? && headers_moved?(report, probe, location)
     end
     Decision.new(reflected, kind)
   end
 
-  def self.headers_moved?(report : Baseline::Report, probe : Probe) : Bool
+  def self.headers_moved?(report : Baseline::Report, probe : Probe, location : Location) : Bool
     return false unless seen = report.header_seen
-    probe.headers.any? { |n| !seen.includes?(n) } ||
-      report.header_always.any? { |n| !probe.headers.includes?(n) }
+    control = report.header_controls[location]?
+    # New: in neither the baseline's responses nor this location's control. Missing: constant
+    # in the baseline, kept by this location's control, gone from the probe.
+    probe.headers.any? { |n| !seen.includes?(n) && !control.try(&.includes?(n)) } ||
+      report.header_always.any? { |n| !probe.headers.includes?(n) && control.try(&.includes?(n)) != false }
   end
 
   # The {length, words, lines} a probe is measured FROM: the location's control when there is

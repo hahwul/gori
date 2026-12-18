@@ -781,7 +781,7 @@ module Gori::Miner
       return false if raw.error
       r = report
       control = Fingerprint.probe(raw)
-      return false unless Miner.headers_moved?(r, control)
+      return false unless Miner.headers_moved?(r, control, location)
       r.header_seen.try(&.concat(control.headers))
       r.header_always.select! { |n| control.headers.includes?(n) }
       true
