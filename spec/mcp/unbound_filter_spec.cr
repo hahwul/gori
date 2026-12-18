@@ -53,6 +53,8 @@ private def project_file_snapshot(root : String, files = {} of String => String)
     if File.directory?(path)
       project_file_snapshot(path, files)
     elsif File.file?(path)
+      # `-shm` is SQLite's WAL lock table, not project data: a reader rewrites it on open.
+      next if name.ends_with?("-shm")
       files[path] = Digest::SHA256.hexdigest(File.read(path))
     end
   end
