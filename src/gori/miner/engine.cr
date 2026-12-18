@@ -79,6 +79,7 @@ module Gori::Miner
     @found : Int32
     @errors : Int64
     @names_done : Int64
+    @names_untested = 0_i64
     @names_total : Int64
     @last_dispatch : Time::Instant
     # Buckets dispatched to a worker and not yet accounted for, and the 1-slot channel a
@@ -416,7 +417,7 @@ module Gori::Miner
           @errors += 1
           @first_error ||= "#{task.location.label}: nothing could be injected into this request"
         end
-        mark_done(task.names.size) # keep the bar monotonic; this bucket is inconclusive
+        mark_untested(task.names.size)
         return [] of Task
       end
       raw = send_with_retries(bytes, spans)
@@ -846,6 +847,12 @@ module Gori::Miner
       emit_progress
     end
 
+    # An inconclusive bucket: done for the bar (monotonic), and counted as not tested.
+    private def mark_untested(n : Int32) : Nil
+      @names_untested += n
+      mark_done(n)
+    end
+
     private def emit_progress : Nil
       offer(@events, ProgressEvent.new(snapshot))
     end
@@ -854,7 +861,7 @@ module Gori::Miner
       # `+ extra_requests`, as Fuzz and the Sequencer report it: a pool's stale re-send left the
       # machine inside one `sent` call (`Fuzz::Backend#extra_requests`).
       Progress.new(@names_total, @names_done, @backend.sent + @backend.extra_requests, @found, @errors,
-        @request_macro.try(&.tally))
+        @request_macro.try(&.tally), @names_untested)
     end
 
     # ── sending / pacing ────────────────────────────────────────────────────────────
@@ -870,7 +877,7 @@ module Gori::Miner
           @errors += 1
           @first_error ||= err
         end
-        mark_done(task.names.size)
+        mark_untested(task.names.size)
       end
       true
     end

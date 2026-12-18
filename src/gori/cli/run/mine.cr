@@ -362,10 +362,17 @@ module Gori
         # `--max-requests 4` over 434 names ended in "done · 0 found" and exit 0, which reads
         # as "there are no hidden parameters here". The \r meter that DID show them is
         # `STDERR.tty?`-gated, so in CI or a pipe there was no counter anywhere.
+        # A bucket whose probe failed carried names nobody tested: say so, and never under the
+        # "nothing found" note, which is about a run that looked.
+        if p.names_untested > 0
+          why = engine.first_error.try { |e| " — #{CLI::Output.term_line(e)}" }
+          STDERR.puts "incomplete · #{p.names_untested} of #{p.names_total} names were not tested: their probes failed#{why}"
+        end
         if ev.stopped || p.names_done >= p.names_total
           # A finished, answered run that found nothing — every format, since `--format json`
           # stdout is the bare findings array and the `done ·` line above is stderr too.
-          STDERR.puts "note: #{Miner::NOTHING_FOUND_NOTE}" if !ev.stopped && found.zero? && engine.successful_sends > 0
+          clean = !ev.stopped && found.zero? && p.names_untested.zero? && engine.successful_sends > 0
+          STDERR.puts "note: #{Miner::NOTHING_FOUND_NOTE}" if clean
           return
         end
         left = p.names_total - p.names_done

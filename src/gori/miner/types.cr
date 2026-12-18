@@ -124,7 +124,12 @@ module Gori
       # The run's request-time macro (#1350): how often its steps ran, how many failed, and how
       # many probes that cost. nil for a run with no macro. `sent` already includes the steps'
       # requests — they are charged to the same budget — so this is the breakdown, not an addend.
-      request_macro : Gori::RequestMacro::Tally? = nil
+      request_macro : Gori::RequestMacro::Tally? = nil,
+      # Names counted in `names_done` whose probe never produced a verdict: the bucket's send
+      # failed (a timeout, a rate limit that outlasted its retries) or nothing could be injected.
+      # `names_done` includes them so the bar stays monotonic; this is what keeps a run that
+      # lost a bucket from reading as one that tested every name.
+      names_untested : Int64 = 0_i64
 
     # Engine → consumer events. A union of records (matches Fuzz's pattern so a
     # Channel(Event) carries them without boxing). Progress is droppable (latest wins);

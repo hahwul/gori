@@ -94,6 +94,7 @@ module Gori
 
       private def apply_mine_progress(mjob : MineJob, p : Miner::Progress) : Nil
         mjob.names_done = p.names_done
+        mjob.names_untested = p.names_untested
         mjob.sent = p.sent
         mjob.found = p.found
         mjob.errors = p.errors
@@ -119,6 +120,8 @@ module Gori
             j.field "names_total", mjob.total
             j.field "names_done", mjob.names_done
             j.field "names_remaining", {0_i64, mjob.total - mjob.names_done}.max
+            # Counted in names_done, never tested: the bucket's probe failed (see `error`s).
+            j.field "names_untested", mjob.names_untested
             j.field "sent", mjob.sent
             j.field "found", mjob.found
             j.field "errors", mjob.errors
@@ -208,6 +211,7 @@ module Gori
       # reply an agent reads as "no hidden parameters" (see `Miner::NOTHING_FOUND_NOTE`).
       private def emit_nothing_found_note(j : JSON::Builder, mjob : MineJob) : Nil
         return unless mjob.status == :done && mjob.results.empty? && mjob.engine.successful_sends > 0
+        return if mjob.names_untested > 0
         j.field "note", Miner::NOTHING_FOUND_NOTE
       end
 
@@ -413,7 +417,8 @@ module Gori
         end
 
         tool j, "mine_status", "Counts + state of a mine job (running|done|budget_exhausted|stopped|error). " \
-                               "budget_exhausted: max_requests hit early (see incomplete_reason). `skipped` lists " \
+                               "budget_exhausted: max_requests hit early (see incomplete_reason). `names_untested` > 0: " \
+                               "that many names lost their probe (rate limit, timeout) and were NOT tested. `skipped` lists " \
                                "names NOT tested per location, with a reason; names_total omits them, so read `skipped` " \
                                "before calling a sweep clean. `baseline_warning` makes findings tentative: READ IT even " \
                                "when baseline_stable is true (null until the baseline was sampled)." do |s|

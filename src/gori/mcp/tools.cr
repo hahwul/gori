@@ -1365,6 +1365,7 @@ module Gori
         # `status`: :running | :done | :budget_exhausted | :stopped | :error (see FuzzJob).
 
         property names_done = 0_i64
+        property names_untested = 0_i64
         property sent = 0_i64
         property found = 0
         property errors = 0_i64

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Param Miner: a rate-limited answer (429, or 503 with `Retry-After`) is waited out and re-sent instead of being reported as a parameter
+- Param Miner: a rate-limited answer (429, or 503 with `Retry-After`) is waited out and re-sent instead of being reported as a parameter, and names whose probe failed are reported as not tested
 
 ## v0.11.1
 

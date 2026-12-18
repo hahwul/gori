@@ -526,7 +526,8 @@ module Gori::Tui
           # ` · stopped` standing, like the Fuzzer's RESULTS border: the ^X toast is gone by the
           # next keypress, and a partial bar beside its findings read as a mine still to finish.
           ending = stopped? ? " · stopped" : ""
-          line = "found #{@progress.found} · #{@progress.names_done}/#{@progress.names_total} names · #{@progress.sent} sent · #{@progress.errors} err#{ending}"
+          untested = @progress.names_untested > 0 ? " · #{@progress.names_untested} untested" : ""
+          line = "found #{@progress.found} · #{@progress.names_done}/#{@progress.names_total} names#{untested} · #{@progress.sent} sent · #{@progress.errors} err#{ending}"
           screen.text(x, y, line, Theme.muted, Theme.bg, width: rect.w - 4)
         end
       end
@@ -624,6 +625,7 @@ module Gori::Tui
       # The same gate `gori run mine` and MCP hold: a run cut short by an error (an unreachable
       # baseline ends with no name tested) did not look, so it has no absence to qualify.
       return if budget_exhausted? || stopped? || @progress.names_done < @progress.names_total
+      return if @progress.names_untested > 0
       note = NoteDetailOverlay.wrap_text("Note: #{Miner::NOTHING_FOUND_NOTE}.", {inner.w - 2, 1}.max)
       note.first({inner.h - 2, 0}.max).each_with_index do |row, i|
         screen.text(inner.x + 1, inner.y + 2 + i, row, Theme.muted, Theme.bg)

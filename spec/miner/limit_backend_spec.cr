@@ -71,6 +71,9 @@ describe Gori::Miner::LimitBackend do
     findings.should be_empty
     done.not_nil!.errors.should be > 0
     engine.first_error.should eq("rate limited (HTTP 429)")
+    # One 40-name bucket, limited through its retry: counted for the bar, and as not tested.
+    done.not_nil!.names_done.should eq(40)
+    done.not_nil!.names_untested.should eq(40)
   end
 
   # The limiter recovers: the limited probe is re-sent, so the hidden name is still found and
@@ -81,5 +84,6 @@ describe Gori::Miner::LimitBackend do
     findings.map(&.name).should eq(["secret"])
     findings.first.status.should eq(200)
     done.not_nil!.errors.should eq(0)
+    done.not_nil!.names_untested.should eq(0)
   end
 end
