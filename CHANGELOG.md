@@ -3,6 +3,8 @@
 ## Unreleased
 
 - The Compress project popup shows the current size and the estimated size after compression, updated as options change, including free pages and pruned old flows (#2218)
+- The project picker shows each project's size in its row, and under the list the flow count, issue count, creation date and tags of the project the cursor is on
+- Listing projects (`gori run project list`, MCP `list_projects`) no longer marks an idle project as active just now when its database has no WAL file or another listing is reading it
 
 ## v0.11.1
 

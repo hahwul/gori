@@ -587,20 +587,28 @@ module Gori
       # is a path that opens hundreds of files in one command.
       refuse_non_database(path)
       wal = "#{path}-wal"
+      dir = File.dirname(path)
       db_before, wal_before = mtime_of(path), mtime_of(wal)
-      activity = newer(db_before, wal_before)
+      # A project with no `.id` sidecar takes `Project#created` from this mtime, and
+      # creating or deleting the WAL is a directory entry change.
+      dir_before = mtime_of(dir)
+      wal_written = written_wal_time(wal)
+      activity = newer(db_before, wal_written)
       db = DB.open(sqlite_url(path, "busy_timeout=2000"))
       # Both stamps once this connection is open, and again before it closes. This read writes
       # neither file, so a change between the two is ANOTHER process writing the project right
       # now (a capturing TUI, a second `gori mcp`), and putting the old time back would set its
       # activity back past that write: the listing would reorder the registry it was asked to
-      # read. Taken after the open, because the open itself can touch the WAL (see below).
-      opened = {mtime_of(path), mtime_of(wal)}
+      # read. Taken after the open, because the open itself can touch the WAL (see below). An
+      # EMPTY WAL is no write and is read as none on both sides: it is what a reader leaves
+      # (this connection's first read creates a missing one, and so does another census for
+      # the milliseconds it runs), so its coming, going or time says nothing about the project.
+      opened = {mtime_of(path), written_wal_time(wal)}
       begin
         db.exec("PRAGMA query_only = ON")
         yield db
       ensure
-        peer_wrote = {mtime_of(path), mtime_of(wal)} != opened
+        peer_wrote = {mtime_of(path), written_wal_time(wal)} != opened
         db.close
         # Both files, each to what a reader must still get. The db file goes to the ACTIVITY
         # time, not its own old stamp, and it goes there whenever the WAL is GONE, moved or
@@ -613,7 +621,8 @@ module Gori
         # WAL is put back to what it had.
         unless peer_wrote
           put_back(path, db_before, activity, force: !wal_before.nil? && mtime_of(wal).nil?)
-          put_back(wal, wal_before, wal_before || activity)
+          put_back(wal, wal_before, wal_written || activity)
+          put_back(dir, dir_before, dir_before)
         end
       end
     rescue
@@ -622,6 +631,13 @@ module Gori
 
     private def self.mtime_of(file : String) : Time?
       File.info?(file).try(&.modification_time)
+    rescue File::Error
+      nil
+    end
+
+    # The time of a WAL that holds frames, nil for a missing or empty one (see `read_quietly`).
+    private def self.written_wal_time(wal : String) : Time?
+      File.info?(wal).try { |info| info.modification_time if info.size > 0 }
     rescue File::Error
       nil
     end

@@ -45,6 +45,9 @@ module Gori::Tui
   # from anywhere (avoids the previous always-on filter which felt inconvenient).
   # On a project row, Space opens a small action menu (open / rename / delete) —
   # same discovery surface as the in-session space menu, scoped to the picker.
+  # Each row shows the project's size and last activity. The two lines under the card belong
+  # to the project the cursor is on: its flow and issue counts and creation date (counted off
+  # the render path, see `tick_census`), then its tags.
   # Use arrows + ↵ , Space, ctrl-n/ctrl-t/ctrl-d etc. Returns chosen Project or nil
   # to quit. Monochrome, keyboard-first (Grok Build feel).
   #
@@ -71,7 +74,15 @@ module Gori::Tui
     REGISTRY_POLL = 1.second
 
     record RunningProbe, at : Time::Instant, held : Bool, status : CaptureStatus::Status?,
-      agents : Int32 = 0
+      agents : Int32 = 0, size : Int64 = 0_i64
+
+    # A project's flow and issue counts (`Store.project_census`; nil = could not tell) and the
+    # `last_modified` they were counted at.
+    record Census, measured_at : Time::Instant, seen : Time?, flows : Int64?, issues : Int64?
+
+    # Opening a database is not free, so a count is taken again only for a project written
+    # to since, and at most this often: a live session moves its WAL's mtime on every flow.
+    CENSUS_REFRESH = 2.seconds
 
     # One row in the project-list space menu (mnemonic key → action).
     record SpaceEntry, key : Char, label : String, action : Symbol
@@ -157,6 +168,7 @@ module Gori::Tui
       @discriminators = ProjectPicker.row_discriminators(@entries).as(Hash(String, String))
       # Shown only under the card for the project row the cursor is on — never on the rows.
       @tags_by_dir = ProjectPicker.tags_by_dir(@entries).as(Hash(String, Array(String)))
+      @census = {} of String => Census
       @project_query = TextField.new
       @selected = ProjectPicker.initial_selection(@projects.size)
       @results_scroll = 0
@@ -264,6 +276,8 @@ module Gori::Tui
         # Not while a refused paste is still arriving: nothing on screen changes until it
         # ends, and a frame per drained burst made a 220 KB refused paste take ~10 s.
         render unless @paste.refusing?
+        # After the paint, so a keypress's repaint never waits behind a database open.
+        tick_census
         # Drive the entrance animation off the idle poll cadence (~50 ms/frame):
         # the loop re-renders whenever poll_event times out, so bumping the clock
         # here plays the reveal once, then freezes at ART_ANIM_DONE (static after).
@@ -492,8 +506,13 @@ module Gori::Tui
     #
     # No dirty-tracking around the tick (unlike the Runner's): this loop already repaints
     # every poll, so her `changed` verdict has nothing here to gate.
+    #
+    # Not at all while she has no room: her first tick spends the once-per-launch hello, and
+    # one said where she is not drawn is one the session never gets to say.
     private def tick_companion : Nil
       return if @art_frame < ART_ANIM_DONE
+      w, h = @backend.size
+      return unless companion_rect(w, h)
       now = Time.instant
       @companion_started_at ||= now
       @companion.tick(now)
@@ -542,7 +561,9 @@ module Gori::Tui
       return nil unless rect = Companion.place(companion_stage(w, h))
       box, _ = card_metrics(w, h)
       # rect.x - 1: Companion.draw claims a column of plate either side of the sprite.
-      return nil if rect.x - 1 < box.right && rect.y < box.bottom
+      # The detail rows are painted before her and she is opaque, so a sprite that
+      # merely touches them covers the counts. Same rule as the card.
+      return nil if rect.x - 1 < box.right && rect.y < box.bottom + DETAIL_ROWS
       rect
     end
 
@@ -616,7 +637,7 @@ module Gori::Tui
       named.map { |(e, _)| e } + addressed
     end
 
-    # Each project's tags by directory, for the line under the card. Only tagged ones.
+    # Each project's tags by directory, for the lines under the card. Only tagged ones.
     def self.tags_by_dir(entries : Array(ProjectRegistry::Entry)) : Hash(String, Array(String))
       entries.reject(&.tags.empty?).to_h { |e| {e.project.dir, e.tags} }
     end
@@ -1058,7 +1079,7 @@ module Gori::Tui
       # the database open. `registry.delete` refuses both as the TOCTOU backstop.
       blocked = [] of Project
       deletable = targets.reject do |p|
-        in_use = probe_running(p)[0] || OpenLock.in_use?(p.db_path)
+        in_use = probe_running(p).held || OpenLock.in_use?(p.db_path)
         blocked << p if in_use
         in_use
       end
@@ -1297,12 +1318,44 @@ module Gori::Tui
       projects.map { |p| {p.dir, p.name} }.to_set
     end
 
+    # Counts the cursor project for the lines under the card: at most ONE database open per
+    # loop pass, and none while those lines have no room to be drawn.
+    private def tick_census : Nil
+      return unless @mode == :list && (proj = selected_project)
+      w, h = @backend.size
+      return unless fits?(w, h) && ProjectPicker.card_metrics(w, h)[0].bottom < h - 3
+      now = Time.instant
+      seen = proj.last_modified
+      return unless ProjectPicker.census_due?(@census[proj.dir]?, now, seen)
+      # A compress or a delete has it (and keeps moving its mtime): a reader inside the VACUUM
+      # blocks its checkpoint, then pays for that checkpoint here. Counted once it lets go.
+      return if OpenLock.guarded?(proj.db_path)
+      flows, issues = count(proj)
+      @census[proj.dir] = Census.new(now, seen, flows, issues)
+    end
+
+    # `project_census` rescues inside and answers nil (shown as `?`) for a file it cannot read.
+    private def count(proj : Project) : {Int64?, Int64?}
+      census = Store.project_census(proj.db_path)
+      {census.flows, census.issues}
+    end
+
+    # Whether a count is missing or stale (see CENSUS_REFRESH) for a project last written at
+    # `last_modified`.
+    def self.census_due?(census : Census?, now : Time::Instant, last_modified : Time?) : Bool
+      return true unless census
+      now - census.measured_at >= CENSUS_REFRESH && last_modified != census.seen
+    end
+
     private def reload_projects : Nil
       @entries = @registry.entries
       @projects = @entries.map(&.project)
       @discriminators = ProjectPicker.row_discriminators(@entries)
       @tags_by_dir = ProjectPicker.tags_by_dir(@entries)
-      @marks.retain(@projects.map(&.dir))
+      dirs = @projects.map(&.dir)
+      @marks.retain(dirs)
+      keep = dirs.to_set
+      @census.select! { |dir, _| keep.includes?(dir) }
       invalidate_running_cache
     end
 
@@ -1678,7 +1731,7 @@ module Gori::Tui
     # "● on" dot already flags it), flashing why. Measures reclaimable sizes up
     # front so each option shows roughly what it would free.
     private def start_compress(project : Project) : Nil
-      if probe_running(project)[0]
+      if probe_running(project).held
         set_flash(%(can't compress "#{project.name}" — it's open in another window), ok: false)
         return
       end
@@ -2225,11 +2278,11 @@ module Gori::Tui
     #
     # Both bounds derive from the figure, because it gets redrawn and a literal
     # stops matching it. Height: `card_metrics` spends `ART_H + 4` rows on the
-    # brand block and 10 more on the card's chrome and margins, so `ART_H + 18`
-    # is the shortest terminal that still leaves 4 project rows — go lower and the
-    # card slides under the hint row. Width: ART_MIN_W plus a little air, so the
-    # figure never sits flush against both edges.
-    ART_MIN_H = Brand::ART_H + 18
+    # brand block, 10 more on the card's chrome and margins and DETAIL_ROWS under it, so
+    # `ART_H + 18 + DETAIL_ROWS` is the shortest terminal that still leaves 4 project rows —
+    # go lower and the card slides under the hint row. Width: ART_MIN_W plus a little air,
+    # so the figure never sits flush against both edges.
+    ART_MIN_H = Brand::ART_H + 18 + DETAIL_ROWS
     ART_MIN_W = Brand::ART_MIN_W + 6
 
     def self.art_shown?(w : Int32, h : Int32) : Bool
@@ -2316,7 +2369,7 @@ module Gori::Tui
       when :archive_export_path, :archive_import_path, :archive_import_name
         render_archive_overlay(screen, w, h)
       else
-        render_list(screen, cx, cw, w, h)
+        render_list(screen, w, h)
         screen.scrollbars = bars
         render_confirmation(screen, Rect.new(0, 0, w, h)) if @mode == :confirm
         @preferences.render(screen, Rect.new(0, 0, w, h)) if @mode == :settings
@@ -2386,7 +2439,8 @@ module Gori::Tui
     #   project matches (or all when no query)
     # The picker card rect + the number of project rows it shows, for `w`×`h`. The
     # ONE source of this geometry — render_list and the mouse hit-test (entry_at)
-    # both call it so a click maps to exactly the row that was drawn.
+    # both call it so a click maps to exactly the row that was drawn. The card is laid out
+    # with DETAIL_ROWS under it for the cursor project's details.
     def self.card_metrics(w : Int32, h : Int32) : {Rect, Int32}
       cw = {w - 4, MENU_WIDTH}.min
       cx = {(w - cw) // 2, 0}.max
@@ -2396,19 +2450,19 @@ module Gori::Tui
       art = art_shown?(w, h)
       footer_rows = 3
       card_chrome = actions + 1 + 2 # divider and borders
-      max_rows = h - bh - footer_rows - card_chrome
+      max_rows = h - bh - footer_rows - card_chrome - DETAIL_ROWS
       res_rows = (max_rows - (art ? 1 : 0)).clamp(1, 8)
       card_h = card_chrome + res_rows
       # Bias the hero slightly above centre when the art shows, but keep at least
       # one blank row above it so it never slams flush against the top edge.
       lift = art ? ART_LIFT : 0
       floor = art ? 1 : 0
-      last_top = {h - bh - card_h - footer_rows, floor}.max
-      top = ((h - (bh + card_h)) // 2 - lift).clamp(floor, last_top)
+      last_top = {h - bh - card_h - DETAIL_ROWS - footer_rows, floor}.max
+      top = ((h - (bh + card_h + DETAIL_ROWS)) // 2 - lift).clamp(floor, last_top)
       {Rect.new(cx, top + bh, cw, card_h), res_rows}
     end
 
-    private def render_list(screen : Screen, cx : Int32, cw : Int32, w : Int32, h : Int32) : Nil
+    private def render_list(screen : Screen, w : Int32, h : Int32) : Nil
       fp = filtered_projects
 
       # One rounded card holds the actions (New / Temp / Search), a tee divider,
@@ -2445,7 +2499,7 @@ module Gori::Tui
       # built BEFORE the call, so an unmarked picker — the overwhelmingly common state —
       # would allocate a full dir array 20 times a second for a chip that renders as "".
       count += ProjectPicker.mark_chip(@marks.size, @marks.hidden_count(fp.map(&.dir))) unless @marks.empty?
-      screen.text(box.x + 2, div_y, " #{count} ", Theme.muted, Theme.panel, width: {cw - 4, 1}.max)
+      screen.text(box.x + 2, div_y, " #{count} ", Theme.muted, Theme.panel, width: {box.w - 4, 1}.max)
       list_top = div_y + 1
 
       ensure_results_visible(res_rows)
@@ -2456,10 +2510,9 @@ module Gori::Tui
         # "which project SAW this" — say where that search lives (#1229).
         if !query.empty? && res_rows > 1
           screen.text(box.x + 3, list_top + 1, Hotkeys.retag("^F searches every project's flows"),
-            Theme.muted, Theme.panel, width: {cw - 5, 1}.max)
+            Theme.muted, Theme.panel, width: {box.w - 5, 1}.max)
         end
       else
-        discriminators = @discriminators
         (0...res_rows).each do |vi|
           ri = @results_scroll + vi
           break if ri >= fp.size
@@ -2472,23 +2525,14 @@ module Gori::Tui
           # uses. Both are single-width, so the row never shifts.
           marked = @marks.marked?(proj.dir)
           bg = is_selected ? Theme.accent_bg : (marked ? Theme.selection_dim : Theme.panel)
-          screen.fill(Rect.new(box.x + 1, py, cw - 2, 1), bg) if is_selected || marked
+          screen.fill(Rect.new(box.x + 1, py, box.w - 2, 1), bg) if is_selected || marked
           screen.cell(box.x + 1, py, marked ? '▌' : (is_selected ? '▎' : ' '), Theme.accent, bg)
-          segments = project_meta(proj)
-          # Width of the whole meta cell: every segment plus a " · " separator between each.
-          mdw = segments.sum { |(text, _)| Screen.display_width(text) } + 3 * (segments.size - 1)
-          name_w = cw - 3 - (mdw + 2)
-          label = ProjectPicker.fit_label(proj.name, discriminators[proj.dir]?, [name_w, 1].max)
-          screen.text(box.x + 3, py, label, is_selected || marked ? Theme.text_bright : Theme.text, bg, width: [name_w, 1].max)
-          mx = box.right - mdw - 2
-          segments.each_with_index do |(text, fg), si|
-            mx = screen.text(mx, py, " · ", Theme.muted, bg) if si > 0
-            mx = screen.text(mx, py, text, fg, bg)
-          end
+          fg = is_selected || marked ? Theme.text_bright : Theme.text
+          draw_row(screen, box, py, proj, fg, bg)
         end
       end
 
-      render_selected_tags(screen, box, h)
+      render_details(screen, box, h)
       companion = draw_companion(screen, w, h)
       render_notice_row(screen, companion, w, h)
 
@@ -2527,15 +2571,48 @@ module Gori::Tui
       row
     end
 
-    # The cursor project's tags, on the row under the card: tags are found by search (`#tag`)
-    # and read here, never drawn on the rows themselves. Only where that row is clear of the
-    # notice row (h - 3) and the hint.
-    private def render_selected_tags(screen : Screen, box : Rect, h : Int32) : Nil
-      return unless (proj = selected_project) && (tags = @tags_by_dir[proj.dir]?)
-      y = box.bottom
-      return if y >= h - 3
-      screen.text(box.x + 3, y, tags.map { |t| "##{t}" }.join(' '), Theme.syn_header, Theme.bg,
-        width: {box.w - 5, 1}.max)
+    # The rows under the card that `card_metrics` leaves for the cursor project's details.
+    DETAIL_ROWS = 2
+
+    # The cursor project's details, centred under the card: its counts and creation date, then
+    # its tags. Tags are found by search (`#tag`) and read here, never drawn on the rows. Only
+    # on rows clear of the notice row (h - 3) and the hint.
+    private def render_details(screen : Screen, box : Rect, h : Int32) : Nil
+      return unless proj = selected_project
+      room = {box.w - 4, 1}.max
+      lines = [ProjectPicker.detail_facts(@census[proj.dir]?, proj.created, room)]
+      tags = @tags_by_dir[proj.dir]?
+      lines << ProjectPicker.fit_tags(tags, room) if tags
+      lines.reject(&.empty?).first(DETAIL_ROWS).each_with_index do |cells, i|
+        y = box.bottom + i
+        break if y >= h - 3
+        x = box.x + (box.w - cells.sum { |(text, _)| Screen.display_width(text) }) // 2
+        cells.each do |(text, color)|
+          screen.text(x, y, text, color, Theme.bg)
+          x += Screen.display_width(text)
+        end
+      end
+    end
+
+    # `360k flows · 12 issues · created 2026-09-14`: the counts read `…` until taken and `?`
+    # when the census could not tell. A part that does not fit `room` is left out, last first;
+    # issues and the date are also left out when the project has none to show.
+    def self.detail_facts(census : Census?, created : Time?, room : Int32) : Array({String, Color})
+      parts = [counted(census, census.try(&.flows), "flow")]
+      parts << counted(census, census.try(&.issues), "issue") unless census && census.issues.nil?
+      parts << [{"created #{created.to_local.to_s("%Y-%m-%d")}", Theme.muted}] if created
+      cells = [] of {String, Color}
+      parts.each_with_index do |part, i|
+        part = [{" · ", Theme.muted}] + part if i > 0
+        break if (cells + part).sum { |(text, _)| Screen.display_width(text) } > room
+        cells.concat(part)
+      end
+      cells
+    end
+
+    private def self.counted(census : Census?, n : Int64?, noun : String) : Array({String, Color})
+      number = census ? (n ? Fmt.count(n) : "?") : "…"
+      [{number, n ? Theme.text : Theme.muted}, {n == 1 ? " #{noun}" : " #{noun}s", Theme.muted}]
     end
 
     # Miss Ring stands in the bottom-right corner, over the starfield and beside the card
@@ -2988,18 +3065,97 @@ module Gori::Tui
       @running_cache.clear
     end
 
-    private def project_meta(proj : Project) : Array({String, Color})
-      held, status, agents = probe_running(proj)
-      idle = proj.last_modified.try { |t| Fmt.ago_phrase(Time.utc - t) } || "new"
-      ProjectPicker.meta_segments(held, status, agents, idle)
+    private def idle_phrase(proj : Project) : String
+      proj.last_modified.try { |t| Fmt.ago_phrase(Time.utc - t) } || "new"
+    end
+
+    # A project row: the label, then the meta cell flush right.
+    private def draw_row(screen : Screen, box : Rect, y : Int32, proj : Project, fg : Color, bg : Color) : Nil
+      probe = probe_running(proj)
+      segs = ProjectPicker.row_meta(probe.held, probe.status, probe.agents, idle_phrase(proj),
+        Fmt.size(probe.size), box.w)
+      mdw = ProjectPicker.cells_width(segs)
+      name_w = {ProjectPicker.row_name_w(box.w, segs), 1}.max
+      label = ProjectPicker.fit_label(proj.name, @discriminators[proj.dir]?, name_w)
+      screen.text(box.x + 3, y, label, fg, bg, width: name_w)
+      x = box.right - mdw - 2
+      segs.each do |(text, color)|
+        screen.text(x, y, text, color, bg)
+        x += Screen.display_width(text) + CELL_GAP
+      end
+    end
+
+    # Columns between a row's meta cells.
+    CELL_GAP = 2
+
+    # The total width of `cells` laid out CELL_GAP apart.
+    def self.cells_width(cells : Array({String, Color})) : Int32
+      return 0 if cells.empty?
+      cells.sum { |(text, _)| Screen.display_width(text) } + CELL_GAP * (cells.size - 1)
+    end
+
+    # The row's meta cell carries the size, right-aligned so it lines up down the list
+    # (the idle phrase is padded for the same reason; a capture chip is not, and its row's size
+    # sits where the chip puts it). The size is the first thing to go: below NAME_MIN columns
+    # of name the row would stop saying which project it is.
+    SIZE_W   =  6
+    IDLE_W   =  8
+    NAME_MIN = 12
+
+    def self.row_meta(held : Bool, status : CaptureStatus::Status?, agents : Int32, idle : String,
+                      size : String, card_w : Int32) : Array({String, Color})
+      cells = meta_segments(held, status, agents, idle.rjust(IDLE_W))
+      cells.insert(cells.size - 1, {size.rjust(SIZE_W), Theme.text})
+      return cells if row_name_w(card_w, cells) >= NAME_MIN
+      meta_segments(held, status, agents, idle)
+    end
+
+    # The name's columns beside `cells`: the card less its borders, gutter, right padding and
+    # a one-column gap, so an ellipsized name never runs into the meta cell.
+    def self.row_name_w(card_w : Int32, cells : Array({String, Color})) : Int32
+      card_w - 6 - cells_width(cells)
+    end
+
+    # A lone first tag is cut short (rather than shown as only `+N`) from this many columns.
+    TAG_CUT_MIN = 8
+
+    # As many WHOLE tags as fit in `room`, in stored order, then the rest as a muted `+N`.
+    # Never half a tag, but for one case: when not even the first fits and TAG_CUT_MIN
+    # columns are free, that one is ellipsized rather than leaving the row a bare count.
+    def self.fit_tags(tags : Array(String), room : Int32) : Array({String, Color})
+      kept = [] of {String, Color}
+      return kept if tags.empty? || room <= 0
+      shown, count = whole_tags(tags, room)
+      hidden = tags.size - count
+      if count == 0 && room >= TAG_CUT_MIN
+        more = hidden > 1 ? " +#{hidden - 1}" : ""
+        kept << {Screen.fit("##{tags[0]}", room - more.size), Theme.syn_header}
+        kept << {more, Theme.muted} unless more.empty?
+        return kept
+      end
+      kept << {shown, Theme.syn_header} if count > 0
+      more = count > 0 ? " +#{hidden}" : "+#{hidden}"
+      kept << {more, Theme.muted} if hidden > 0 && Screen.display_width(shown) + more.size <= room
+      kept
+    end
+
+    # The longest leading run of `#tag`s that fits in `room` with the `+N` for the rest.
+    private def self.whole_tags(tags : Array(String), room : Int32) : {String, Int32}
+      shown, count = "", 0
+      tags.each_with_index do |tag, i|
+        joined = i == 0 ? "##{tag}" : "#{shown} ##{tag}"
+        rest = tags.size - i - 1
+        break if Screen.display_width(joined) + (rest > 0 ? " +#{rest}".size : 0) > room
+        shown, count = joined, i + 1
+      end
+      {shown, count}
     end
 
     # The row's meta cell, as an ordered list of coloured segments (#815). Split from the probe
-    # so a spec pins the composition rule without a live filesystem. `agents == 0` yields the
-    # byte-identical SINGLE segment `project_meta` returned before this change, so a picker with
-    # no attached agents renders exactly as it always did. When agents are present, an accent
-    # `mcp`/`mcp×N` segment leads, and the capture chip (or idle time) keeps the right-edge
-    # anchor — so a row reads `mcp · ● 127.0.0.1:8070` or `mcp · 3m ago`.
+    # so a spec pins the composition rule without a live filesystem. `agents == 0` yields a
+    # SINGLE segment. When agents are present, an accent `mcp`/`mcp×N` segment leads, and the
+    # capture chip (or idle time) keeps the right-edge anchor — so a row reads
+    # `mcp  ● 127.0.0.1:8070` or `mcp  3m ago`. `row_meta` builds on it.
     def self.meta_segments(held : Bool, status : CaptureStatus::Status?, agents : Int32,
                            idle : String) : Array({String, Color})
       right = if held
@@ -3028,14 +3184,12 @@ module Gori::Tui
       end
     end
 
-    private def probe_running(proj : Project) : {Bool, CaptureStatus::Status?, Int32}
+    private def probe_running(proj : Project) : RunningProbe
       now = Time.instant
-      if cached = @running_cache[proj.dir]?
-        return {cached.held, cached.status, cached.agents} if now - cached.at < RUNNING_PROBE_TTL
-      end
+      cached = @running_cache[proj.dir]?
+      return cached if cached && now - cached.at < RUNNING_PROBE_TTL
       held, status, agents = fetch_running(proj)
-      @running_cache[proj.dir] = RunningProbe.new(at: now, held: held, status: status, agents: agents)
-      {held, status, agents}
+      @running_cache[proj.dir] = RunningProbe.new(now, held, status, agents, proj.db_size_with_wal)
     end
 
     private def fetch_running(proj : Project) : {Bool, CaptureStatus::Status?, Int32}

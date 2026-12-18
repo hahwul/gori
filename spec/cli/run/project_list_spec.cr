@@ -172,6 +172,59 @@ describe Gori::Store do
       end
     end
 
+    # A database with no WAL beside it (copied in, restored from an archive, or closed on a
+    # platform that deletes the file): the census's first read creates one, stamped now, and
+    # `last_modified` is the newer of the two files.
+    it "does not stamp a project active through the WAL its own read creates" do
+      with_project_root do |registry|
+        project = registry.create("spec proj")
+        with_project_store(project) { |store| seed_project_flow(store) }
+        File.delete?("#{project.db_path}-wal")
+        File.delete?("#{project.db_path}-shm")
+        old = Time.utc(2020, 1, 2, 3, 4, 5)
+        File.utime(old, old, project.db_path)
+        project.last_modified.try(&.to_unix).should eq(old.to_unix) # the premise
+
+        Gori::Store.project_census(project.db_path).flows.should eq(1)
+        project.last_modified.try(&.to_unix).should eq(old.to_unix)
+      end
+    end
+
+    # A legacy project has no `.id` sidecar, so `Project#created` is the directory mtime.
+    # The census creates the WAL (and a close may delete it); either one moves that mtime.
+    it "does not move a legacy project's creation time" do
+      with_project_root do |registry|
+        project = registry.create("spec proj")
+        with_project_store(project) { |store| seed_project_flow(store) }
+        File.delete?("#{project.db_path}-wal")
+        File.delete?("#{project.db_path}-shm")
+        File.delete?(File.join(project.dir, Gori::Project::CREATED_MARKER))
+        old = Time.utc(2020, 1, 2, 3, 4, 5)
+        File.utime(old, old, project.dir)
+        project.created.try(&.to_unix).should eq(old.to_unix) # the premise
+
+        Gori::Store.project_census(project.db_path).flows.should eq(1)
+        project.created.try(&.to_unix).should eq(old.to_unix)
+      end
+    end
+
+    # Another reader (a second census, a picker counting the same row) has the database open
+    # for a few milliseconds, and its empty WAL is stamped now. Where the last close deletes
+    # the WAL (Linux), taking that stamp for the project's activity wrote it onto the db file.
+    it "does not take another reader's empty WAL for the project's activity" do
+      with_project_root do |registry|
+        project = registry.create("spec proj")
+        with_project_store(project) { |store| seed_project_flow(store) }
+        File.delete?("#{project.db_path}-shm")
+        File.write("#{project.db_path}-wal", "")
+        old = Time.utc(2020, 1, 2, 3, 4, 5)
+        File.utime(old, old, project.db_path)
+
+        Gori::Store.project_census(project.db_path).flows.should eq(1)
+        File.info(project.db_path).modification_time.to_unix.should eq(old.to_unix)
+      end
+    end
+
     # `Project#last_modified` is the newer of the db file and its WAL, and a dirty WAL is
     # what a crashed or killed session leaves behind. The census's close checkpoints it — the
     # db file is rewritten and the WAL is gone — so putting the db file back to its OWN old
