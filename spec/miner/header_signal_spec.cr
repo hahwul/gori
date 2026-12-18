@@ -12,7 +12,8 @@ private class HeaderBackend < F::Backend
   def initialize(@origin : F::Origin, @secret : String? = nil, @warn_from : Int32 = Int32::MAX,
                  @cache_at : Int32 = 0, @fail_at : Int32 = 0, @count_params : Bool = false,
                  @alternate_after : Int32 = Int32::MAX, @echo : Bool = false,
-                 @mode_limit : Int32 = Int32::MAX, @bad_gateway_at : Int32 = 0)
+                 @mode_limit : Int32 = Int32::MAX, @bad_gateway_at : Int32 = 0,
+                 @server : Bool = false)
     @sightings = 0
   end
 
@@ -28,7 +29,7 @@ private class HeaderBackend < F::Backend
   def send(bytes : Bytes) : Gori::Repeater::Result
     @sent += 1
     line = String.new(bytes).lines.first? || ""
-    extra = ""
+    extra = @server ? "Server: t\r\n" : "" # a constant header, as every real origin has
     extra += secret_header(line)
     extra += "X-Warn: slow down\r\n" if @sent >= @warn_from
     extra += "X-Cache: HIT\r\n" if @sent == @cache_at
@@ -162,7 +163,7 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
   # odd round's control-first). It comes back a 502: a different page, which says nothing
   # about the header. Untested — and the real header is NOT learned as noise.
   it "does not learn a real header as noise from one unrelated error page" do
-    backend = HeaderBackend.new(origin, "secret", bad_gateway_at: 11)
+    backend = HeaderBackend.new(origin, "secret", bad_gateway_at: 11, server: true)
     c = M::Config.new
     c.concurrency = 1
     c.stability_rounds = 2
@@ -212,5 +213,47 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
     findings.should be_empty
     done.not_nil!.names_untested.should eq(1)
     done.not_nil!.errors.should eq(1)
+  end
+
+  # Send 8 is the first control of the first confirm round, and it comes back a 502. An error
+  # page is no control: the candidate is untested, and the baseline's constant header is not
+  # struck from the run's expectations.
+  it "does not learn from a control that answered with an error page" do
+    backend = HeaderBackend.new(origin, "secret", bad_gateway_at: 8, server: true)
+    c = M::Config.new
+    c.concurrency = 1
+    c.stability_rounds = 2
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    findings = [] of M::Finding
+    done = nil.as(M::Progress?)
+    engine = M::Engine.new(base, http2: false, names: ["secret"], backend: backend, config: c)
+    engine.run do |ev|
+      findings << ev.finding if ev.is_a?(M::FindingEvent)
+      done = ev.progress if ev.is_a?(M::DoneEvent)
+    end
+    findings.should be_empty
+    done.not_nil!.names_untested.should eq(1)
+    engine.@report.not_nil!.header_always.includes?("server").should be_true
+    engine.@report.not_nil!.header_seen.not_nil!.includes?("x-mode").should be_false
+  end
+
+  # Every name in the bucket reflected, so nothing is left to call untested — the control that
+  # failed (send 5) is still one failed send, and is counted.
+  it "counts the failed header control of a bucket whose every name reflected" do
+    backend = HeaderBackend.new(origin, "secret", echo: true, fail_at: 5)
+    c = M::Config.new
+    c.concurrency = 1
+    c.stability_rounds = 2
+    c.retries = 0
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    findings = [] of M::Finding
+    done = nil.as(M::Progress?)
+    M::Engine.new(base, http2: false, names: ["secret"], backend: backend, config: c).run do |ev|
+      findings << ev.finding if ev.is_a?(M::FindingEvent)
+      done = ev.progress if ev.is_a?(M::DoneEvent)
+    end
+    findings.map(&.name).should eq(["secret"])
+    done.not_nil!.errors.should eq(1)
+    done.not_nil!.names_untested.should eq(0)
   end
 end

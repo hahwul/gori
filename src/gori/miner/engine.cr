@@ -845,7 +845,14 @@ module Gori::Miner
         return err
       end
       r = report
-      control = Fingerprint.probe(raw).headers
+      answer = Fingerprint.probe(raw)
+      # An error page is no control: learning from one would strike the baseline's constant
+      # headers from `header_always` for the rest of the run.
+      status = answer.metrics.status
+      unless status == r.status || (status && r.statuses.includes?(status))
+        return "the header control answered HTTP #{status}"
+      end
+      control = answer.headers
       own = r.header_controls[location]?
       if seen = r.header_seen
         control.each { |n| seen << n unless own.try(&.includes?(n)) }
@@ -950,15 +957,23 @@ module Gori::Miner
         return err
       end
       probe = Fingerprint.probe(raw)
+      kind = Miner.decide(r, probe, pair, location, ref, byte_delta(pair, ref, location)).kind
+      # A different STATUS is a different page, and it is asked first: an error page lacks the
+      # baseline's constant headers, so its headers always "moved" and it would otherwise pass
+      # for a confirming round.
+      return other_page(probe) if kind.status?
       unless Miner.headers_moved?(r, probe, location)
-        calm = Miner.decide(r, probe, pair, location, ref, byte_delta(pair, ref, location)).kind.none?
-        return calm ? HeaderMiss.new(probe) : "the response changed during header confirmation (HTTP #{probe.metrics.status})"
+        return kind.none? ? HeaderMiss.new(probe) : other_page(probe)
       end
       case verdict = header_signal(location, probe)
       in String then verdict
       in true   then HeaderHit.new(probe)
       in false  then HeaderMiss.new(probe)
       end
+    end
+
+    private def other_page(probe : Probe) : String
+      "the response changed during header confirmation (HTTP #{probe.metrics.status})"
     end
 
     # A confirmation that could not be carried out: untested when the failure counts, unmarked
