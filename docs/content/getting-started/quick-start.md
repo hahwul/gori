@@ -51,7 +51,7 @@ Inside the TUI:
 
 gori routes HTTP and HTTPS through the running proxy. If the proxy is stopped, start capture in the window that holds the project and try again. Visit a site in the new browser window (try `https://example.com`, then a site you're testing).
 
-gori keeps cookies and logins in a separate profile under `~/.gori/browser/`. If you change the proxy address or CA, close all windows using that profile before reopening it. A running Chromium session can keep its previous settings. Firefox uses separate profiles for different CAs.
+gori keeps cookies and logins under `~/.gori/browser/`. **Open browser** and `gori run browser` reuse a profile when the browser, proxy host and port, and CA match. Changing any of them opens a separate profile. Older profiles stay on disk, so you may need to sign in again after upgrading.
 
 > **Firefox note.** Auto-trusting the CA needs `certutil` (NSS) on `PATH`. Without it, gori still sets the proxy but Firefox won't trust the CA, so HTTPS sites show a security warning. Either install it first (`brew install nss` on macOS, `apt install libnss3-tools` on Debian/Ubuntu, `dnf install nss-tools` on Fedora) and reopen the browser, or trust the CA by hand in that same window: open `about:preferences#privacy`, click **View Certificates**, go to **Authorities**, then **Import** the file `gori ca` prints.
 
@@ -117,11 +117,11 @@ You don't need to memorize tab-specific keys. Two keys reach every action:
 Both show each action's shortcut beside it, so opening them is also how you learn the keys. Try it now on the flow you just captured:
 
 1. In **History**, press `↓` to select your flow, then `Space`. The letter on the left of a row runs it. The key on the right (`^R` beside **Send to Repeater**) does the same without the menu. A row marked `›`, such as `>` **Send flow to…**, opens a second card, and `Esc` steps back. Press `Esc` until the menu closes.
-2. Press `Ctrl-P` and type `send`. The History actions come first under `THIS TAB`, each with the key or menu path that reaches it (`␣ > c` means `Space`, `>`, `c`). Press `Esc`.
+2. Press `Ctrl-P` and type `send`. The History actions come first under `THIS TAB`, each with the key or menu path that reaches it (`Space → > → c` means `Space`, `>`, `c`). Press `Esc`.
 
 <figure class="tui-shot">
-  <img src="/images/tui/command-palette.svg" alt="gori command palette over the History tab with the query send: THIS TAB lists the send actions with their keys or menu paths, then APP lists matching app commands" width="1206" height="520">
-  <figcaption>The command palette (<kbd>Ctrl-P</kbd>) with <code>send</code> typed on History: the tab's own actions first, each with the shorter route to it, then app-wide commands.</figcaption>
+  <img src="/images/tui/command-palette.svg" alt="History command palette showing five results for send under THIS TAB, with Ctrl+R for Repeater and Space → &gt; → c for Comparer" width="1206" height="520">
+  <figcaption>Press <kbd>Ctrl-P</kbd> in History and type <code>send</code>. The right column shows the shortcut or menu path for each action.</figcaption>
 </figure>
 
 [Space Menu & Palette](/guide/space-menu-and-palette/) covers both in depth, including the `Z` **Display…** and `P` **Protocol…** cards and the actions that only the palette lists.
@@ -201,8 +201,8 @@ Most of your time goes into this loop. Take a captured request, change something
 5. The response, its timing, and a diff against the previous reply appear on the right. `Tab` cycles target → request → response.
 
 <figure class="tui-shot">
-  <img src="/images/tui/repeater.svg" alt="gori Repeater tab showing an editable request pane beside the response pane, with a status line reading sent → 200 in 114ms" width="1206" height="520" loading="lazy" decoding="async">
-  <figcaption><strong>Repeater</strong> edits any part of a request and re-sends it. The response, timing, and a diff against the last reply sit side by side.</figcaption>
+  <img src="/images/tui/repeater.svg" alt="Repeater showing an HTTP/2 request to example.com with the X-Gori-Test header and a 200 response with HTML on the right" width="1206" height="520" loading="lazy" decoding="async">
+  <figcaption>Edit the request on the left in <strong>Repeater</strong>. Press <kbd>Ctrl-R</kbd> to send it and check the response and timing on the right.</figcaption>
 </figure>
 
 **Checkpoint.** The Repeater status line reads something like `sent → 200 in … ms`, and you can re-send with `Ctrl-R` as many times as you like.
@@ -259,7 +259,7 @@ gori tutorial
 ```
 
 <figure class="tui-shot">
-  <img src="/images/tui/tutorial.svg" alt="gori guided tour welcome card explaining the four core moves: tabs and panes, the action menu, the command palette, and edit mode" width="1206" height="538" loading="lazy" decoding="async">
+  <img src="/images/tui/tutorial.svg" alt="Guided tour welcome screen covering navigation, the space menu, the command palette, editing and traffic capture" width="1206" height="538" loading="lazy" decoding="async">
   <figcaption>The guided tour walks through tabs and panes, the space menu, the palette, and READ / INS edit mode. Try each key, then practice all four in a harmless sandbox.</figcaption>
 </figure>
 

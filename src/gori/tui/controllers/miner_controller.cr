@@ -659,21 +659,34 @@ module Gori::Tui
       n = v.found_count
       @host.jobs.finish(v.job_id, ev.stopped ? :stopped : :done, "#{n} found")
       tail = !ev.stopped && v.budget_exhausted? ? " — #{v.budget_note}" : ""
-      # A run halted by hand is not "done", and "nothing found" over the part of the wordlist
-      # it never reached is a claim it cannot make. It says how far it got instead.
-      found = if ev.stopped
-                "stopped after #{v.tested_note} — #{n > 0 ? "#{Gori.plural(n, "param")} found" : "nothing found so far"}"
-              else
-                n > 0 ? "#{Gori.plural(n, "param")} found" : "done — nothing found"
-              end
+      found = finish_verdict(v, ev, n)
       msg = "Miner: #{found} on #{v.summary}#{tail}#{macro_failure_note(ev.progress)}"
-      level = n > 0 ? :success : :info
+      level = finish_level(n, ev.progress)
       log_event(v, level, msg)
       push_mine_notification(v, level, msg, found: n)
       # The status line answers the start toast's "watch the bottom bar", so an empty run under
       # the default "when found" still ends with a line there (#1379). NotifyMode gates the
       # notification CENTER; only Off silences the bar too.
       @host.status(msg) unless v.config.notify.off?
+    end
+
+    # What the run found, in the words its ending allows.
+    private def finish_verdict(v : MinerView, ev : Miner::DoneEvent, n : Int32) : String
+      # A run halted by hand is not "done", and "nothing found" over the part of the wordlist
+      # it never reached is a claim it cannot make. It says how far it got instead.
+      if ev.stopped
+        "stopped after #{v.tested_note} — #{n > 0 ? "#{Gori.plural(n, "param")} found" : "nothing found so far"}"
+      elsif (lost = ev.progress.names_untested) > 0
+        # Their probes failed: neither "done" nor "nothing found" is true of them.
+        "#{n > 0 ? "#{Gori.plural(n, "param")} found" : "none found"} — #{lost} of #{ev.progress.names_total} names not tested (probes failed)"
+      else
+        n > 0 ? "#{Gori.plural(n, "param")} found" : "done — nothing found"
+      end
+    end
+
+    private def finish_level(n : Int32, progress : Miner::Progress) : Symbol
+      return :success if n > 0
+      progress.names_untested > 0 ? :warn : :info
     end
 
     # A macro that FAILED is the reason some probes are errors rather than answers, and the

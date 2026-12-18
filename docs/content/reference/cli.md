@@ -244,7 +244,7 @@ Not covered: Go programs built with a toolchain older than 1.27 on macOS verify 
 
 ### run browser
 
-Open a browser through a running gori proxy with its CA configured. This command shares profiles with the TUI's **Open browser** under `~/.gori/browser/`. Firefox keeps a separate profile for each CA. The command stays in the foreground until the browser exits, and Ctrl-C closes the browser.
+Open a browser through a running gori proxy with its CA configured. This command and the TUI's **Open browser** share a profile under `~/.gori/browser/` for the same browser, proxy host and port, and CA. The command stays in the foreground until the browser exits, and Ctrl-C closes the browser.
 
 ```bash
 gori run browser                                   # the first detected browser

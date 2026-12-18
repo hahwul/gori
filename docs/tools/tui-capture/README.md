@@ -6,6 +6,11 @@ self-contained SVG so they stay crisp at any size, weigh a few KB, and carry
 their own theme colours (they blend into the dark docs and read as a card on the
 light theme).
 
+The checked-in screenshots also use local examples from [the demo project](../../../scripts/seed_demo.cr).
+The README shows order A-1042, and the Fuzzer shows a saved run from that project.
+The script below uses live sample traffic, so the requests and results will differ.
+When refreshing a scene, check the English and Korean captions and alt text against the new frame.
+
 ## How it works
 
 1. `capture.sh` spins up a throwaway project under a temp `GORI_HOME`, seeds it

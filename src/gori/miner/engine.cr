@@ -3,6 +3,7 @@ require "./types"
 require "./inject"
 require "./fingerprint"
 require "./baseline"
+require "./limit_backend"
 require "../fuzz/engine"
 require "../fuzz/matcher"
 require "../request_macro/lane"
@@ -63,7 +64,12 @@ module Gori::Miner
     MAX_JSON_INJECT_BYTES = 128 * 1024
 
     # One unit of work: test these names at this location (a bucket, or a bisection half).
-    record Task, location : Location, names : Array(String)
+    # `requeued`: a piece that answered while a failed bucket was being isolated, back on the
+    # queue to be judged. It gets no second isolation — see `isolable?`.
+    record Task, location : Location, names : Array(String), requeued : Bool = false
+
+    # What `confirm` learned: the finding if there is one, and how its rounds went.
+    record Confirmation, finding : Finding?, answered : Int32, failed : Int32
 
     getter events : Channel(Event)
 
@@ -78,6 +84,7 @@ module Gori::Miner
     @found : Int32
     @errors : Int64
     @names_done : Int64
+    @names_untested = 0_i64
     @names_total : Int64
     @last_dispatch : Time::Instant
     # Buckets dispatched to a worker and not yet accounted for, and the 1-slot channel a
@@ -118,6 +125,13 @@ module Gori::Miner
       @backend.blocked
     end
 
+    # Did the run end on its request budget (`max_requests`, or the project's)? What a surface
+    # asks before it says "budget exhausted": names left untested with a cap SET is not that —
+    # an unreachable baseline leaves every name untested with the cap barely touched.
+    def budget_exhausted? : Bool
+      @backend.cap_reached?
+    end
+
     # Mining sends that came back WITHOUT an error. `Progress#sent` counts attempts (and
     # includes Baseline's probes, whose failures never reach `@errors`), so `errors >= sent`
     # is not the same question as "did anything get through". Zero here with `first_error`
@@ -141,7 +155,9 @@ module Gori::Miner
                    @request_macro : Gori::RequestMacro::Lane? = nil)
       # Wrap the backend so max_requests is enforced at every real send (baseline,
       # bucket, and confirm), not just as a racy pre-dispatch check.
-      @backend = Fuzz::CappedBackend.new(backend, @config.max_requests)
+      # …and inside the cap, a rate-limited answer becomes a retried error (`LimitBackend`).
+      limiter = LimitBackend.new(backend, @config)
+      @backend = Fuzz::CappedBackend.new(limiter, @config.max_requests)
       @concurrency = @config.concurrency.clamp(1, MAX_CONCURRENCY)
       @events = Channel(Event).new(256)
       @report = nil
@@ -161,6 +177,7 @@ module Gori::Miner
       # The macro's steps are this run's traffic: charged to its budget (the same
       # `CappedBackend` every probe goes through), held to its rate, and stopped with it.
       @request_macro.try(&.attach(@backend, -> { pace(pace_interval) }, -> { @stopped }))
+      limiter.stopped = -> { @stopped }
     end
 
     # The worker count the engine actually runs at, after the deepest-point clamp — what a
@@ -218,7 +235,8 @@ module Gori::Miner
       # eight names wide answers a question about eight names, and the run then sends 128.
       widths = Hash(Location, Int32).new
       @config.locations.each { |loc| widths[loc] = bucket_width(loc) }
-      report = Baseline.new(@backend, @base, @config, -> { @stopped }).calibrate(@config.locations, widths)
+      report = Baseline.new(@backend, @base, @config, -> { @stopped },
+        -> { pace(pace_interval) }).calibrate(@config.locations, widths)
       # A stop that landed DURING calibration, which the check above cannot catch: the predicate
       # handed to `Baseline` kept the remaining probes off the wire, so `report` describes a wave
       # that never finished. Publishing it would claim a baseline was established.
@@ -412,14 +430,13 @@ module Gori::Miner
           @errors += 1
           @first_error ||= "#{task.location.label}: nothing could be injected into this request"
         end
-        mark_done(task.names.size) # keep the bar monotonic; this bucket is inconclusive
+        mark_untested(task.names.size)
         return [] of Task
       end
       raw = send_with_retries(bytes, spans)
-      return [] of Task if bucket_untested?(raw, task)
+      return failed_bucket(task, raw) if raw.error
 
-      probe = Fingerprint.probe(raw)
-      decision = Miner.decide(report, probe, pairs, task.location, ref, byte_delta(pairs, ref, task.location))
+      decision = judge(raw, pairs, task.location, ref)
 
       # Reflection is self-identifying — resolve those names with no bisection. `reflected`
       # maps canary → name, so the confirming canary is in hand without a name→canary lookup.
@@ -431,23 +448,230 @@ module Gori::Miner
         # requests out per worker. The progress bar is left short on purpose — a stopped run
         # did not finish these names, and saying it did would be a lie.
         break if @stopped
-        confirmed = confirm(name, task.location, Evidence::Reflection, canary)
-        record_finding(confirmed) if confirmed
-        mark_done(1)
+        settle(name, task.location, Evidence::Reflection, canary)
       end
-      remaining = task.names - decision.reflected.values
+      resolve_rest(task.location, decision, task.names - decision.reflected.values)
+    end
 
+    # What is left of a bucket once its reflected names are settled: clean, one candidate to
+    # confirm, pieces to bisect — or, when the bucket could not be judged, untested.
+    private def resolve_rest(location : Location, decision : Decision, remaining : Array(String)) : Array(Task)
       children = [] of Task
-      if decision.kind.none? || remaining.empty?
+      if err = decision.unjudged
+        # Counted even when every name reflected: the failed control is still a failed send.
+        remaining.empty? ? count_confirm_error(err) : (lost(remaining.size, err) unless uncounted?(err))
+      elsif decision.kind.none? || remaining.empty?
         mark_done(remaining.size) # no residual signal → these names are clean
       elsif remaining.size == 1
-        confirmed = confirm(remaining[0], task.location, evidence_of(decision.kind), nil)
-        record_finding(confirmed) if confirmed
-        mark_done(1)
+        settle(remaining[0], location, evidence_of(decision.kind), nil)
       else
-        split(remaining).each { |slice| children << Task.new(task.location, slice) }
+        split(remaining).each { |slice| children << Task.new(location, slice) }
       end
       children
+    end
+
+    # A bucket's probe got no answer. Usually that is the target (down, slow) and the names are
+    # simply untested — but a parameter that hangs the handler or drops the connection fails
+    # exactly this way, and writing the bucket off lost the most interesting name in it.
+    # So bisect the FAILURE: a piece that answers goes back on the queue as an ordinary bucket,
+    # and the search follows the one piece that still fails down to a single name.
+    #
+    # Bounded against a dead target: when every piece fails and a bogus name fails too, that is
+    # not a name — the names are counted untested and no later bucket of the run is isolated
+    # (`@isolation_off`). ONE isolation runs at a time (`@isolation`), so a target that dies
+    # under N workers costs one split and one control, not N of them: the others wait, find the
+    # flag set, and write their bucket off.
+    private def isolate_error(task : Task, err : String) : Array(Task)
+      answered = [] of Task
+      @isolation.synchronize do
+        if @isolation_off || @stopped
+          lost(task.names.size, err) unless @stopped
+        elsif (again = second_failure(task)).nil?
+          answered << task.copy_with(requeued: true) # a blip: judged as an ordinary bucket
+        elsif network_failure?(again)
+          named = @isolation_named
+          isolate_names(task.location, task.names, err, answered)
+          note_isolation(named)
+        else
+          lost(task.names.size, again) unless uncounted?(again)
+        end
+      end
+      answered
+    end
+
+    @isolation = Mutex.new
+
+    # Isolations in a row that named nothing before the run stops trying.
+    ISOLATION_MISSES = 3
+    @isolation_misses = 0
+    # Findings isolations have produced. Its own counter, not `@found`: another worker's
+    # finding during the same window is not this isolation naming anything.
+    @isolation_named = 0
+
+    # An isolation is worth its requests when it ends on a name. A target that fails EVERY wide
+    # request (a WAF dropping anything over N parameters) answers the control, so it never
+    # looks dead — and each bucket then walked its whole failure tree, about 175 requests where
+    # the bucket used to cost 2. After `ISOLATION_MISSES` isolations in a row that found
+    # nothing, the rest of the run writes a failed bucket off as untested again.
+    private def note_isolation(named_before : Int32) : Nil
+      @isolation_misses = @isolation_named > named_before ? 0 : @isolation_misses + 1
+      @isolation_off = true if @isolation_misses >= ISOLATION_MISSES
+    end
+
+    # One level of the search over `names`, all of which failed together. False once the
+    # isolation has to end: a stop, the cap, a refusal, or a target that no longer answers.
+    private def isolate_names(loc : Location, names : Array(String), err : String,
+                              answered : Array(Task)) : Bool
+      return isolate_one(loc, names[0], answered) if names.size == 1
+      slices = split(names)
+      return false unless failing = failing_pieces(loc, slices, answered)
+      # Every piece fails. Two names that each do it, or a target that stopped answering: a
+      # bogus name tells them apart for one request.
+      if failing.size == slices.size && (e = control_error(loc))
+        return false if uncounted?(e) # the cap or a stop: the bar is left short
+        dead = network_failure?(e)
+        @isolation_off = true if dead
+        lost(names.size, dead ? err : e)
+        return false
+      end
+      failing.each_with_index do |piece, i|
+        next if isolate_names(loc, piece, err, answered)
+        rest = failing[(i + 1)..].sum(&.size)
+        lost(rest, err) if rest > 0 && !@stopped && !@backend.cap_reached?
+        return false
+      end
+      true
+    end
+
+    # Probe each piece: the ones that answer go to `answered`, the ones that fail come back.
+    # nil when the isolation has to end here.
+    private def failing_pieces(loc : Location, slices : Array(Array(String)),
+                               answered : Array(Task)) : Array(Array(String))?
+      failing = [] of Array(String)
+      interval = pace_interval
+      slices.each_with_index do |slice, i|
+        return nil unless pace(interval) # stopped: the bar is left short on purpose
+        e = failure_of(loc, slice)
+        # The cap or a stop: nothing more can be learned, and the bar is left short as it is
+        # for any budget-ended run.
+        return nil if e && uncounted?(e)
+        if e.nil?
+          answered << Task.new(loc, slice, requeued: true)
+        elsif network_failure?(e)
+          failing << slice
+        else
+          # A rate limit or a refusal is about the run, not a name: stop isolating here.
+          lost(failing.sum(&.size) + slices[i..].sum(&.size), e)
+          return nil
+        end
+      end
+      failing
+    end
+
+    # The last step: one name. A finding when it reproduces; back on the queue as an ordinary
+    # one-name bucket when the name alone is answered (it was a blip, and it still has to be
+    # judged); untested when the confirmation itself could not be carried out.
+    private def isolate_one(loc : Location, name : String, answered : Array(Task)) : Bool
+      case outcome = confirm_error(name, loc)
+      in Finding
+        @isolation_named += 1
+        record_finding(outcome)
+        mark_done(1)
+        true
+      in Nil
+        answered << Task.new(loc, [name], requeued: true)
+        true
+      in String
+        # The cap or a stop leaves the bar short; anything else (the control failed too, a
+        # rate limit) means this is no longer a moment to tell a name from the target.
+        lost(1, outcome) unless uncounted?(outcome)
+        false
+      end
+    end
+
+    # The error a probe carrying only a name nobody has heard of comes back with, or nil when
+    # the target answers it. A stop during the wait for its rate slot reads as a stop.
+    private def control_error(loc : Location) : String?
+      return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
+      probe_names(loc, Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN)).error
+    end
+
+    @isolation_off = false
+
+    # A bucket whose probe errored: isolate the failure when that can name a parameter, else
+    # account for the names as `bucket_untested?` does.
+    private def failed_bucket(task : Task, raw : Repeater::Result) : Array(Task)
+      err = raw.error
+      return isolate_error(task, err) if err && isolable?(err, task)
+      bucket_untested?(raw, task)
+      [] of Task
+    end
+
+    # Worth isolating: a network failure of a bucket that has not been through here already. Not a refusal no split can
+    # change (the cap, the scope, a hook), not a rate limit, not a stop.
+    private def isolable?(err : String, task : Task) : Bool
+      # Not a requeued piece: one that fails again after answering is a target failing in a
+      # pattern (every other request, say), and isolating it again would never end.
+      # A one-name bucket too (the tail of a wordlist, or a location mined one name at a time):
+      # it goes straight to `isolate_one`, which is the only place this evidence is confirmed.
+      return false if @isolation_off || @stopped || task.requeued
+      network_failure?(err)
+    end
+
+    private def network_failure?(err : String) : Bool
+      !uncounted?(err) && !Miner.permanent_refusal?(err) && !err.starts_with?(LimitBackend::ERROR_PREFIX)
+    end
+
+    private def lost(names : Int32, err : String) : Nil
+      @errors += 1
+      @first_error ||= err
+      mark_untested(names)
+    end
+
+    # The error a probe carrying `names` fails with, or nil when it is answered — and a
+    # network failure has to happen TWICE to count. A name that hangs the handler does it every
+    # time; a target that drops one connection in three does not, and chasing each drop down
+    # the tree cost up to 151 requests where 9 were needed (measured at `--retries 0`). With
+    # retries on, `send_with_retries` has already sent it twice.
+    private def failure_of(loc : Location, names : Array(String)) : String?
+      e = probe_names(loc, names).error
+      return e unless e && network_failure?(e) && @config.retries <= 0
+      return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
+      probe_names(loc, names).error
+    end
+
+    # The bucket has failed once already; with retries off, that is all it has done.
+    private def second_failure(task : Task) : String?
+      return "failed twice" if @config.retries > 0 # `send_with_retries` saw to it
+      return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
+      probe_names(task.location, task.names).error
+    end
+
+    # One padded probe carrying `names`, as `process_bucket` sends it.
+    private def probe_names(location : Location, names : Array(String)) : Repeater::Result
+      pairs = names.zip(Canary.fresh_batch(names.size))
+      bytes, spans = Inject.apply_with_spans(@base, location, pad_pairs(pairs, report.reference_for(location)))
+      send_with_retries(bytes, spans)
+    end
+
+    # Every round, the name alone gets no answer and a bogus name sent right after it does —
+    # interleaved, so a target that is merely flaking has to fail and recover in step with the
+    # name `rounds` times over. A Finding when that holds; nil when the name alone was
+    # answered; otherwise the error that ended the confirmation (a control that failed too, the
+    # cap, a stop, a rate limit).
+    private def confirm_error(name : String, location : Location) : Finding | String?
+      interval = pace_interval
+      rounds = {@config.effective_confirm_rounds, 1}.max
+      rounds.times do
+        return LimitBackend::STOPPED_ERROR unless pace(interval)
+        return nil unless e = probe_names(location, [name]).error
+        return e unless network_failure?(e)
+        if control = control_error(location)
+          return control
+        end
+      end
+      confidence = report.stable ? Confidence::Confirmed : Confidence::Tentative
+      Finding.new(name, location, Evidence::Error, confidence, nil, nil, 0_i64)
     end
 
     # Partition a positive bucket into `bisect_ways` roughly-equal contiguous sub-buckets to
@@ -489,15 +713,31 @@ module Gori::Miner
       slices
     end
 
+    # Confirm a nominated name and account for it: a finding, a clean name — or, when no
+    # confirm round was answered at all (the limiter tripped, the target went away), a name
+    # that showed signal and was never judged. That last one is NOT tested: counting it done
+    # let the run print "nothing found" over the one candidate it had.
+    private def settle(name : String, location : Location, evidence : Evidence, canary : String?) : Nil
+      outcome = evidence.response_headers? ? confirm_headers(name, location) : confirm(name, location, evidence, canary)
+      if finding = outcome.finding
+        record_finding(finding)
+      end
+      if outcome.answered > 0
+        mark_done(1)
+      elsif outcome.failed > 0
+        mark_untested(1)
+      end # else no round was sent (the cap, a stop): the bar is left short
+    end
+
     # Re-test an isolated name alone with fresh canaries; Confirmed only if it
     # reproduces a majority of rounds AND the baseline is stable AND the location isn't
     # reflection-only. Drops a name that no longer reproduces (bucket-interaction FP).
     private def confirm(name : String, location : Location,
-                        evidence : Evidence, canary : String?) : Finding?
+                        evidence : Evidence, canary : String?) : Confirmation
       r = report
       rounds = @config.effective_confirm_rounds
       if rounds <= 0
-        return Finding.new(name, location, evidence, confidence_for(true, location), canary, nil, 0_i64)
+        return Confirmation.new(Finding.new(name, location, evidence, confidence_for(true, location), canary, nil, 0_i64), 1, 0)
       end
 
       # Once `majority` matching rounds land, `reproduced` is locked true and no further round
@@ -520,6 +760,8 @@ module Gori::Miner
       last_grpc_status = nil.as(Int32?)
       last_grpc_message = nil.as(String?)
       interval = pace_interval
+      failed = 0
+      answered = 0
       ref = r.reference_for(location)
       # The delta a finding REPORTS is measured from whatever it was compared against. Off a
       # width-matched control that is the control's own length: the confirm round carried
@@ -542,25 +784,18 @@ module Gori::Miner
         # `confirm_rounds` extra unpaced requests for every candidate that shows signal.
         break unless pace(interval)
         c = Canary.fresh
-        # Same span-protection as the main loop — the confirm re-send injects the same name.
-        bytes, spans = Inject.apply_with_spans(@base, location, pad_pairs([{name, c}], ref))
-        raw = send_with_retries(bytes, spans)
-        if err = raw.error
-          # A confirm round is a REQUEST like any other, and this was the one send path that
-          # swallowed its failure whole: a candidate whose confirmation never reached the origin
-          # was dropped with no finding, no error counted and no reason retained, so a target
-          # that died right after the bucket probes ended "0 found · 0 errors". Same cap
-          # exemption `process_bucket` makes — a budget refusal is not a network failure.
-          unless uncounted?(err)
-            @errors += 1
-            @first_error ||= err
-          end
+        round = confirm_round(name, c, location, ref, evidence)
+        if round.is_a?(String)
+          failed += count_confirm_error(round)
           next
         end
-        probe = Fingerprint.probe(raw)
-        decision = Miner.decide(r, probe, [{name, c}], location, ref,
-          byte_delta([{name, c}], ref, location))
-        if matches_evidence?(decision, evidence, name)
+        raw, probe, decision = round
+        # Alone, and with the bands as they now stand, the name differs only in its headers.
+        # That evidence has its own confirmation, but only while no metric round has hit:
+        # a later header-only round must not throw away a hit already in hand.
+        return confirm_headers(name, location) if header_takeover?(decision, evidence, hits)
+        answered += 1
+        if round_hit?(decision, evidence, name)
           hits += 1
           # The isolated round is the better measurement of WHAT this parameter does: the
           # bucket's kind was decided with up to `bucket_size` other names in the request, and
@@ -580,9 +815,180 @@ module Gori::Miner
           break if hits >= majority
         end
       end
-      return nil if hits == 0
-      Finding.new(name, location, evidence, confidence_for(hits >= majority, location),
+      return Confirmation.new(nil, answered, failed) if hits == 0
+      finding = Finding.new(name, location, evidence, confidence_for(hits >= majority, location),
         last_canary, last_status, last_delta, last_grpc_status, last_grpc_message)
+      Confirmation.new(finding, answered, failed)
+    end
+
+    # A bucket's verdict. A header-only one is checked against a fresh
+    # control BEFORE the bucket bisects (`header_signal`): drift found only at the last name had already cost
+    # the whole tree — measured, 355 requests for a 300-name list with nothing hidden.
+    private def judge(raw : Repeater::Result, pairs : Array({String, String}),
+                      location : Location, ref : Baseline::Reference?) : Decision
+      probe = Fingerprint.probe(raw)
+      decision = redecide(probe, pairs, location, ref)
+      if metric?(decision.kind)
+        # A control first: what it shows of the page's own movement is learned, and the probe
+        # is then judged AGAIN — it may be calm now, or differ only in its headers.
+        if err = learn_jitter(location, ref)
+          return Decision.new(decision.reflected, DiffKind::None, err)
+        end
+        decision = redecide(probe, pairs, location, ref)
+      end
+      return decision unless decision.kind.headers?
+      case verdict = header_signal(location, probe)
+      in true  then decision
+      in false then Decision.new(decision.reflected, DiffKind::None)
+      in String
+        # The control could not be had, so the metric half has no verdict: untested, not
+        # clean. A reflection needs no control and is kept.
+        Decision.new(decision.reflected, DiffKind::None, verdict)
+      end
+    end
+
+    private def metric?(kind : DiffKind) : Bool
+      kind.length? || kind.words? || kind.lines?
+    end
+
+    private def redecide(probe : Probe, pairs : Array({String, String}),
+                         location : Location, ref : Baseline::Reference?) : Decision
+      Miner.decide(report, probe, pairs, location, ref, byte_delta(pairs, ref, location), @jitter)
+    end
+
+    # Extra room on the {length, words, lines} bands, learned from controls that moved by
+    # themselves. Run-wide: it is the page's own jitter, whatever was injected where.
+    @jitter : {Int64, Int32, Int32} = {0_i64, 0, 0}
+
+    # Learn the page's own movement from one bogus-name control, before a length/words/lines
+    # difference is believed. The bands come from a handful of calibration samples, and on a
+    # page whose size wanders (an ad slot, a rotating block) four samples routinely land close
+    # together: the band is then far too tight, every bucket bisects and names confirm.
+    # Measured on a body that varies by up to 300 bytes: 5-7% of runs reported dozens of
+    # parameters that do not exist. A control that leaves its band too is the page moving, and
+    # the bands grow by how far it left (`Miner.excess`: the excess, on the metrics that moved).
+    # A wider band can hide a smaller real effect, so the first time it happens the run says
+    # so, with the size. The control's error when there was none to learn from.
+    private def learn_jitter(location : Location, ref : Baseline::Reference?) : String?
+      return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
+      bogus = Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN).zip(Canary.fresh_batch(1))
+      bytes, spans = Inject.apply_with_spans(@base, location, pad_pairs(bogus, ref))
+      raw = send_with_retries(bytes, spans)
+      if err = raw.error
+        return err
+      end
+      control = Fingerprint.probe(raw)
+      kind = redecide(control, bogus, location, ref).kind
+      return "the control answered HTTP #{control.metrics.status}" if kind.status?
+      return nil unless metric?(kind)
+      more = Miner.excess(report, control, ref, @jitter)
+      first = @jitter == {0_i64, 0, 0}
+      # Assigned BEFORE the announcement, whose send can park: a second worker's control must
+      # be measured against this slack, not add its own on top of it.
+      @jitter = {@jitter[0] + more[0], @jitter[1] + more[1], @jitter[2] + more[2]}
+      if first
+        announce("the page's size varies by itself (a control left its band by #{more[0]} bytes, " \
+                 "#{more[1]} words, #{more[2]} lines) — bands widened, smaller effects may not show")
+      end
+      nil
+    end
+
+    # Is `probe`'s header-only difference the candidate's doing? It was judged against header
+    # sets frozen at calibration, so a header the origin starts (or stops) sending mid-run — a
+    # rate-limit warning, a cookie it no longer sets — would nominate every later probe and
+    # confirm each one. One bogus-name control settles it: whatever moved in the CONTROL is the
+    # target's doing, and the sets are widened by exactly those names (never by the rest of the
+    # control, which would undo the per-location scoping). The probe is then judged again: true
+    # when it still differs, false when the drift explained it, and the control's error when
+    # there was no control to ask — a signal nobody could check is not accepted.
+    private def header_signal(location : Location, probe : Probe) : Bool | String
+      # Two controls, not one: a header on every other response is in the probe and absent
+      # from the control sent right after it, and only the next one shows it. The second is
+      # sent only while the first left the signal standing.
+      2.times do
+        if err = learn_from_control(location)
+          return err
+        end
+        return false unless Miner.headers_moved?(report, probe, location)
+      end
+      true
+    end
+
+    # Widen the run's header expectations by what moved in a control at `location`: names it
+    # carries that nobody had seen join `header_seen`, constants it lacks leave `header_always`.
+    # Never by what this location's own control always provokes (the per-location scoping).
+    private def widen_headers(location : Location, control : Set(String)) : Nil
+      r = report
+      # A location whose calibration control failed has no record of what its own control
+      # provokes; the first one that answers is that record, not news for the whole run.
+      own = r.header_controls[location]? || (r.header_controls[location] = control.dup)
+      if seen = r.header_seen
+        fresh = control.count { |n| !own.try(&.includes?(n)) && seen.add?(n) }
+        @header_churn[location] += 1 if fresh > 0
+        if @header_churn[location] >= HEADER_CHURN_LIMIT
+          mute_headers(location, "response header names keep changing by themselves")
+        end
+      end
+      r.header_always.select! { |n| control.includes?(n) || own.try(&.includes?(n)) == false }
+    end
+
+    # Controls at one location that each brought a header name nobody had seen, before the
+    # location's header names stop being read at all. A normal origin has a handful of headers
+    # that come and go (a cookie, a cache marker), each learned once; one that mints a header
+    # NAME per response never runs out, and every candidate there would "add a header".
+    HEADER_CHURN_LIMIT = 4
+    @header_churn = Hash(Location, Int32).new(0)
+    @run_notes = [] of String
+
+    # Tell the surfaces something about how the run is being judged changed mid-run. Every note
+    # so far goes out each time, because they keep only the latest baseline note.
+    private def announce(sentence : String) : Nil
+      r = report
+      @run_notes << sentence
+      @events.send(BaselineEvent.new(r.stable, r.warning, ([r.note] + @run_notes).compact.join("; ")))
+    end
+
+    # Stop reading header names at `location`, and say so: every surface shows the baseline's
+    # note, and a signal that was switched off mid-run is not something to learn from a count.
+    private def mute_headers(location : Location, why : String) : Nil
+      r = report
+      return unless r.header_muted.add?(location)
+      announce("#{why} at #{location.label} — response-header findings disabled there")
+    end
+
+    # Send one bogus-name control and widen the header sets by what moved in it. The error
+    # when there was no control to learn from.
+    private def learn_from_control(location : Location) : String?
+      return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
+      bogus = Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN)
+      raw = probe_names(location, bogus)
+      if err = raw.error
+        return err
+      end
+      r = report
+      answer = Fingerprint.probe(raw)
+      # The control's own made-up name came back as a header NAME: every candidate would too.
+      if answer.headers.includes?(bogus[0].downcase)
+        mute_headers(location, "parameter names come back as response header names")
+      end
+      # An error page is no control: learning from one would strike the baseline's constant
+      # headers from `header_always` for the rest of the run.
+      status = answer.metrics.status
+      # Against the status `decide` expects here: the location's reference when it has one.
+      expected = r.reference_for(location).try(&.probe.metrics.status) || r.status
+      unless status == expected || (status && r.statuses.includes?(status))
+        return "the header control answered HTTP #{status}"
+      end
+      widen_headers(location, answer.headers)
+      nil
+    end
+
+    # 1 when a failed confirm round counts as an error, 0 for a cap refusal or a stop.
+    private def count_confirm_error(err : String) : Int32
+      return 0 if uncounted?(err)
+      @errors += 1
+      @first_error ||= err
+      1
     end
 
     private def confidence_for(reproduced : Bool, location : Location) : Confidence
@@ -602,6 +1008,151 @@ module Gori::Miner
     # four metrics carried it is a label, and `confirm` now relabels it from the isolated
     # round. False positives are still held off by the same two gates as before — the name
     # has to clear the calibrated band on a MAJORITY of rounds.
+    # Fewest rounds a header-only finding has to reproduce in, all of them.
+    HEADER_CONFIRM_ROUNDS = 3
+
+    # Confirm a name nominated ONLY by its response headers. Stricter than `confirm`, because
+    # one sample cannot tell a header the name causes from one the origin attaches now and then
+    # (a cache hit marker, a tracing header on a sampled request): every round has to show the
+    # difference while its own control does not, at least `HEADER_CONFIRM_ROUNDS` times, and
+    # there is no Tentative. Measured against a header on 30% of responses, the majority rule
+    # reported one name per run or so.
+    #
+    # A name that does NOT hold up teaches the run something: the headers it was nominated on
+    # come and go by themselves, so they join `header_seen` and stop nominating buckets.
+    private def confirm_headers(name : String, location : Location) : Confirmation
+      r = report
+      rounds = @config.effective_confirm_rounds
+      if rounds <= 0 # confirmation is switched off, as in `confirm`
+        return Confirmation.new(Finding.new(name, location, Evidence::ResponseHeaders,
+          confidence_for(true, location), nil, nil, 0_i64), 1, 0)
+      end
+      rounds = {rounds, HEADER_CONFIRM_ROUNDS}.max
+      nominated = Set(String).new
+      status = nil.as(Int32?)
+      rounds.times do |i|
+        # Every other round the control goes FIRST, so a header that simply alternates between
+        # requests cannot line up with the probe each time.
+        if i.odd? && (err = learn_from_control(location))
+          return unconfirmed(err)
+        end
+        case seen = header_round(name, location)
+        in String then return unconfirmed(seen)
+        in HeaderMiss
+          # Answered, the same response as the baseline in every metric, and without a header
+          # difference that stands. The headers earlier rounds were nominated on and this
+          # response does not carry came and went with the name in the request: noise, and
+          # learned as such. One it still carries is left alone.
+          r.header_seen.try(&.concat(nominated.reject { |n| seen.probe.headers.includes?(n) }))
+          return Confirmation.new(nil, 1, 0)
+        in HeaderHit
+          nominated.concat(unexplained_headers(seen.probe, location))
+          status = seen.probe.metrics.status
+        end
+      end
+      Confirmation.new(Finding.new(name, location, Evidence::ResponseHeaders,
+        confidence_for(true, location), nil, status, 0_i64), 1, 0)
+    end
+
+    # A confirm round whose header difference stood up to its controls.
+    record HeaderHit, probe : Probe
+    # A confirm round that was answered like the baseline, with no header difference that stands.
+    record HeaderMiss, probe : Probe
+
+    # One header confirm round: the error when the probe or its control could not be had, a
+    # `HeaderHit` when its headers differ and the controls agree it is the name's doing, a
+    # `HeaderMiss` when they do not differ (or the controls explain it).
+    #
+    # The header question is asked of the HEADERS, not of `decide`'s kind, which is `Headers`
+    # only when every metric is calm: a round carrying the header plus a length blip is still a
+    # hit. And a round that answered with a different page altogether (a one-off 502) says
+    # nothing about the header either way — it is an error, never a miss, or one bad response
+    # would teach the whole run that a real parameter's header is noise.
+    private def header_round(name : String, location : Location) : String | HeaderMiss | HeaderHit
+      return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
+      r = report
+      ref = r.reference_for(location)
+      pair = [{name, Canary.fresh}]
+      bytes, spans = Inject.apply_with_spans(@base, location, pad_pairs(pair, ref))
+      raw = send_with_retries(bytes, spans)
+      if err = raw.error
+        return err
+      end
+      probe = Fingerprint.probe(raw)
+      # The slack already learned this run. Without it a body inside that slack is still
+      # Length, and a header miss is reported as a different page.
+      kind = Miner.decide(r, probe, pair, location, ref, byte_delta(pair, ref, location), @jitter).kind
+      # A different STATUS is a different page, and it is asked first: an error page lacks the
+      # baseline's constant headers, so its headers always "moved" and it would otherwise pass
+      # for a confirming round.
+      return other_page(probe) if kind.status?
+      unless Miner.headers_moved?(r, probe, location)
+        return kind.none? ? HeaderMiss.new(probe) : other_page(probe)
+      end
+      case verdict = header_signal(location, probe)
+      in String then verdict
+      in true   then HeaderHit.new(probe)
+      in false  then HeaderMiss.new(probe)
+      end
+    end
+
+    private def other_page(probe : Probe) : String
+      "the response changed during header confirmation (HTTP #{probe.metrics.status})"
+    end
+
+    # A confirmation that could not be carried out: untested when the failure counts, unmarked
+    # when it was the cap or a stop. Never "tested and clean", and nothing is learned from it.
+    private def unconfirmed(err : String) : Confirmation
+      Confirmation.new(nil, 0, count_confirm_error(err))
+    end
+
+    # The header names `probe` carries that neither the baseline nor this location's control did.
+    private def unexplained_headers(probe : Probe, location : Location) : Array(String)
+      return [] of String unless seen = report.header_seen
+      own = report.header_controls[location]?
+      probe.headers.reject { |n| seen.includes?(n) || own.try(&.includes?(n)) }
+    end
+
+    # One confirm round: the name alone with a fresh canary, judged as a bucket is — a metric
+    # difference has to survive its control here too. The error when the round has no verdict:
+    #
+    # A confirm round is a REQUEST like any other, and this was the one send path that swallowed
+    # its failure whole: a candidate whose confirmation never reached the origin was dropped
+    # with no finding, no error counted and no reason retained, so a target that died right
+    # after the bucket probes ended "0 found · 0 errors". A round whose CONTROL could not be had
+    # is the same: no verdict, never "clean".
+    private def confirm_round(name : String, canary : String, location : Location,
+                              ref : Baseline::Reference?,
+                              evidence : Evidence) : {Repeater::Result, Probe, Decision} | String
+      pair = [{name, canary}]
+      # Same span-protection as the main loop — the confirm re-send injects the same name.
+      bytes, spans = Inject.apply_with_spans(@base, location, pad_pairs(pair, ref))
+      raw = send_with_retries(bytes, spans)
+      if err = raw.error
+        return err
+      end
+      probe = Fingerprint.probe(raw)
+      # A reflection is judged by its canary alone: no control is sent for it, so none can
+      # fail and take the round — and the canary that came back — with it.
+      return {raw, probe, redecide(probe, pair, location, ref)} if evidence.reflection?
+      decision = judge(raw, pair, location, ref)
+      decision.unjudged || {raw, probe, decision}
+    end
+
+    private def header_takeover?(decision : Decision, evidence : Evidence, hits : Int32) : Bool
+      hits == 0 && decision.kind.headers? && !evidence.reflection?
+    end
+
+    # Did this confirm round reproduce the nomination?
+    private def round_hit?(decision : Decision, evidence : Evidence, name : String) : Bool
+      # A round whose only METRIC difference is its headers is not a hit here: that evidence
+      # has a stricter confirmation of its own (`confirm_headers`), and one such round must not
+      # relabel a name nominated on something else. A reflection is judged by its canary, which
+      # a new header can perfectly well carry (`Set-Cookie: lang=<canary>`).
+      return false if decision.kind.headers? && !evidence.reflection?
+      matches_evidence?(decision, evidence, name)
+    end
+
     private def matches_evidence?(decision : Decision, evidence : Evidence, name : String) : Bool
       if evidence.reflection?
         decision.reflected.has_value?(name)
@@ -612,11 +1163,12 @@ module Gori::Miner
 
     private def evidence_of(kind : DiffKind) : Evidence
       case kind
-      in DiffKind::Status then Evidence::Status
-      in DiffKind::Length then Evidence::Length
-      in DiffKind::Words  then Evidence::Words
-      in DiffKind::Lines  then Evidence::Lines
-      in DiffKind::None   then Evidence::Length
+      in DiffKind::Status  then Evidence::Status
+      in DiffKind::Length  then Evidence::Length
+      in DiffKind::Words   then Evidence::Words
+      in DiffKind::Lines   then Evidence::Lines
+      in DiffKind::Headers then Evidence::ResponseHeaders
+      in DiffKind::None    then Evidence::Length
       end
     end
 
@@ -772,7 +1324,9 @@ module Gori::Miner
 
     private def compute_carriable_names(loc : Location) : Array(String)
       case loc
-      when Location::Headers   then @names.select { |n| Inject.valid_header_name?(n) }
+      # Field names are case-insensitive: `Dir` and `dir` are ONE header, and sending both
+      # reported the same parameter once per spelling.
+      when Location::Headers   then @names.select { |n| Inject.valid_header_name?(n) }.uniq!(&.downcase)
       when Location::Cookies   then @names.select { |n| Inject.valid_cookie_name?(n) }
       when Location::Multipart then @names.select { |n| Inject.valid_multipart_name?(n) }
       else                          @names
@@ -842,6 +1396,12 @@ module Gori::Miner
       emit_progress
     end
 
+    # An inconclusive bucket: done for the bar (monotonic), and counted as not tested.
+    private def mark_untested(n : Int32) : Nil
+      @names_untested += n
+      mark_done(n)
+    end
+
     private def emit_progress : Nil
       offer(@events, ProgressEvent.new(snapshot))
     end
@@ -850,31 +1410,26 @@ module Gori::Miner
       # `+ extra_requests`, as Fuzz and the Sequencer report it: a pool's stale re-send left the
       # machine inside one `sent` call (`Fuzz::Backend#extra_requests`).
       Progress.new(@names_total, @names_done, @backend.sent + @backend.extra_requests, @found, @errors,
-        @request_macro.try(&.tally))
+        @request_macro.try(&.tally), @names_untested)
     end
 
     # ── sending / pacing ────────────────────────────────────────────────────────────
 
-    # An errored probe ends the bucket. A stop that landed while it waited at the macro gate or
-    # for the project budget sent nothing, so the names stay untested and uncounted — the bar is
-    # left short on purpose. A cap refusal is not a network error. Anything else is counted,
-    # then marked done so the bar stays monotonic for an inconclusive bucket.
+    # An errored probe ends the bucket. One the cap refused, or a stop ended waiting for, sent
+    # nothing: the names stay untested and uncounted, and the bar is left short on purpose — a
+    # cap-refused bucket used to be marked done, so a budget-ended run under-reported what it
+    # never tested. Anything else is counted, and its names marked untested.
     private def bucket_untested?(raw : Repeater::Result, task : Task) : Bool
       return false unless err = raw.error
-      unless stopped_unsent?(err)
-        unless err == Fuzz::CappedBackend::CAP_ERROR
-          @errors += 1
-          @first_error ||= err
-        end
-        mark_done(task.names.size)
-      end
+      lost(task.names.size, err) unless uncounted?(err)
       true
     end
 
-    # The run's stop ended a wait — at the macro gate, or for the project budget — before the
-    # probe left gori.
+    # The run's stop ended a wait — at the macro gate, for the project budget, or for a rate
+    # limit's back-off — before the probe left gori.
     private def stopped_unsent?(err : String?) : Bool
-      Gori::RequestMacro.stopped_unsent?(err) || err == Gori::Outbound::BUDGET_STOPPED_ERROR
+      Gori::RequestMacro.stopped_unsent?(err) || err == Gori::Outbound::BUDGET_STOPPED_ERROR ||
+        err == LimitBackend::STOPPED_ERROR
     end
 
     # Not a network failure: the cap refused it, or a stop ended its wait before it was sent.

@@ -8,7 +8,9 @@
 <text x="603.0" y="22.0" text-anchor="middle" fill="#70706f" font-family="'Apple Symbols','Segoe UI Symbol','Cambria Math','STIX Two Math','Noto Sans Math','DejaVu Sans',ui-monospace,'SF Mono','JetBrains Mono',Menlo,Consolas,monospace" font-size="12.3px">gori · Go to tab…</text>
 <rect x="252.00" y="106.00" width="99.00" height="18.00" fill="#8a6a28"/>
 <rect x="351.00" y="142.00" width="522.00" height="18.00" fill="#f0efea"/>
-<rect x="351.00" y="160.00" width="522.00" height="18.00" fill="#f0efea"/>
+<rect x="351.00" y="160.00" width="99.00" height="18.00" fill="#f0efea"/>
+<rect x="450.00" y="160.00" width="9.00" height="18.00" fill="#1b1b1d"/>
+<rect x="459.00" y="160.00" width="414.00" height="18.00" fill="#f0efea"/>
 <rect x="351.00" y="178.00" width="522.00" height="18.00" fill="#f0efea"/>
 <rect x="45.00" y="196.00" width="306.00" height="18.00" fill="#eeece5"/>
 <rect x="351.00" y="196.00" width="522.00" height="18.00" fill="#f0efea"/>
@@ -33,19 +35,17 @@
 <rect x="135.00" y="484.00" width="1053.00" height="18.00" fill="#f0efea"/>
 <text x="45.00" y="83.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#8a6a28" font-weight="700" xml:space="preserve">𝓰𝓸𝓻𝓲</text>
 <text x="90.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
-<text x="108.00" y="83.68" textLength="63.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">default</text>
-<text x="657.00" y="83.68" textLength="81.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">scope:off</text>
-<text x="747.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
-<text x="765.00" y="83.68" textLength="117.00" lengthAdjust="spacingAndGlyphs" fill="#1b1b1d" xml:space="preserve">probe:passive</text>
-<text x="891.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
-<text x="909.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#8a5d0a" xml:space="preserve">●</text>
-<text x="927.00" y="83.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#8a5d0a" xml:space="preserve">OFF</text>
-<text x="963.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#8a5d0a" xml:space="preserve">·</text>
-<text x="981.00" y="83.68" textLength="126.00" lengthAdjust="spacingAndGlyphs" fill="#8a5d0a" xml:space="preserve">localhost:8070</text>
-<text x="1116.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
-<text x="1134.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">⌘</text>
-<text x="1152.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
-<text x="1170.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">⚙</text>
+<text x="108.00" y="83.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">demo</text>
+<text x="675.00" y="83.68" textLength="108.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">scope:off(7)</text>
+<text x="792.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
+<text x="810.00" y="83.68" textLength="117.00" lengthAdjust="spacingAndGlyphs" fill="#1b1b1d" xml:space="preserve">probe:passive</text>
+<text x="936.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
+<text x="954.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">●</text>
+<text x="972.00" y="83.68" textLength="126.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">localhost:8070</text>
+<text x="1107.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
+<text x="1125.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">⌘</text>
+<text x="1143.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
+<text x="1161.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">⚙</text>
 <text x="36.00" y="101.68" textLength="1152.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────</text>
 <text x="54.00" y="119.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#aba79d" xml:space="preserve">1:</text>
 <text x="72.00" y="119.68" textLength="63.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">Project</text>
@@ -79,7 +79,7 @@
 <text x="972.00" y="155.68" textLength="63.00" lengthAdjust="spacingAndGlyphs" fill="#1b1b1d" xml:space="preserve">⌁follow</text>
 <text x="1044.00" y="155.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">s</text>
 <text x="1062.00" y="155.68" textLength="81.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">scope:off</text>
-<text x="1152.00" y="155.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">11</text>
+<text x="1152.00" y="155.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">13</text>
 <text x="1179.00" y="155.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
 <text x="36.00" y="173.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
 <text x="54.00" y="173.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">TIME</text>
@@ -87,18 +87,8 @@
 <text x="270.00" y="173.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">PROTO</text>
 <text x="324.00" y="173.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">HOS</text>
 <text x="351.00" y="173.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
-<text x="369.00" y="173.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">type</text>
-<text x="414.00" y="173.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">to</text>
-<text x="441.00" y="173.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">filter</text>
-<text x="504.00" y="173.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
-<text x="522.00" y="173.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">↑/↓</text>
-<text x="558.00" y="173.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">select</text>
-<text x="621.00" y="173.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
-<text x="639.00" y="173.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">↵</text>
-<text x="657.00" y="173.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">open</text>
-<text x="702.00" y="173.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
-<text x="720.00" y="173.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">esc</text>
-<text x="756.00" y="173.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">cancel</text>
+<text x="369.00" y="173.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#1b1b1d" xml:space="preserve">filter</text>
+<text x="432.00" y="173.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#1b1b1d" xml:space="preserve">›</text>
 <text x="864.00" y="173.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="909.00" y="173.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">STA</text>
 <text x="945.00" y="173.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">SRC</text>
@@ -109,8 +99,8 @@
 <text x="36.00" y="191.68" textLength="1152.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">├──────────────────────────────────├────────────────────────────────────────────────────────┤──────────────────────────────────┤</text>
 <text x="36.00" y="209.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
 <text x="45.00" y="209.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#1b1b1d" xml:space="preserve">▎</text>
-<text x="54.00" y="209.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">11-11</text>
-<text x="108.00" y="209.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">23:43:03</text>
+<text x="54.00" y="209.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">12-17</text>
+<text x="108.00" y="209.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">19:10:21</text>
 <text x="189.00" y="209.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">GET</text>
 <text x="270.00" y="209.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">HTTPS</text>
 <text x="324.00" y="209.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#111110" xml:space="preserve">exa</text>
@@ -126,15 +116,15 @@
 <text x="909.00" y="209.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">200</text>
 <text x="945.00" y="209.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">PROXY</text>
 <text x="999.00" y="209.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">html</text>
-<text x="1062.00" y="209.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">867B</text>
-<text x="1125.00" y="209.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">22ms</text>
+<text x="1062.00" y="209.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">267B</text>
+<text x="1125.00" y="209.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">145ms</text>
 <text x="1179.00" y="209.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
 <text x="36.00" y="227.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
-<text x="54.00" y="227.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">11-11</text>
-<text x="108.00" y="227.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">23:43:03</text>
-<text x="189.00" y="227.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">GET</text>
+<text x="54.00" y="227.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">12-17</text>
+<text x="108.00" y="227.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">18:55:11</text>
+<text x="189.00" y="227.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#8a5d0a" xml:space="preserve">POST</text>
 <text x="270.00" y="227.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">HTTPS</text>
-<text x="324.00" y="227.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">htt</text>
+<text x="324.00" y="227.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">api</text>
 <text x="351.00" y="227.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="378.00" y="227.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#1b1b1d" xml:space="preserve">2:</text>
 <text x="405.00" y="227.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" font-weight="700" xml:space="preserve">Target</text>
@@ -149,15 +139,15 @@
 <text x="909.00" y="227.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">200</text>
 <text x="945.00" y="227.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">PROXY</text>
 <text x="999.00" y="227.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">json</text>
-<text x="1062.00" y="227.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">721B</text>
-<text x="1125.00" y="227.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">200ms</text>
+<text x="1062.00" y="227.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">767B</text>
+<text x="1125.00" y="227.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">39ms</text>
 <text x="1179.00" y="227.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
 <text x="36.00" y="245.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
-<text x="54.00" y="245.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">11-11</text>
-<text x="108.00" y="245.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">23:43:03</text>
-<text x="189.00" y="245.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">GET</text>
-<text x="270.00" y="245.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">HTTPS</text>
-<text x="324.00" y="245.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">htt</text>
+<text x="54.00" y="245.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">12-17</text>
+<text x="108.00" y="245.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">18:49:11</text>
+<text x="189.00" y="245.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#8a5d0a" xml:space="preserve">POST</text>
+<text x="270.00" y="245.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#1b1b1d" xml:space="preserve">GRPCS</text>
+<text x="324.00" y="245.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">api</text>
 <text x="351.00" y="245.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="360.00" y="245.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#1b1b1d" xml:space="preserve">▎</text>
 <text x="378.00" y="245.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#1b1b1d" xml:space="preserve">3:</text>
@@ -170,16 +160,16 @@
 <text x="864.00" y="245.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="909.00" y="245.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">200</text>
 <text x="945.00" y="245.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">PROXY</text>
-<text x="999.00" y="245.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">json</text>
-<text x="1062.00" y="245.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">758B</text>
-<text x="1125.00" y="245.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">172ms</text>
+<text x="999.00" y="245.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">grpc</text>
+<text x="1062.00" y="245.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">320B</text>
+<text x="1125.00" y="245.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">42ms</text>
 <text x="1179.00" y="245.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
 <text x="36.00" y="263.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
-<text x="54.00" y="263.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">11-11</text>
-<text x="108.00" y="263.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">23:43:02</text>
+<text x="54.00" y="263.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">12-17</text>
+<text x="108.00" y="263.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">18:47:11</text>
 <text x="189.00" y="263.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">GET</text>
-<text x="270.00" y="263.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">HTTPS</text>
-<text x="324.00" y="263.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">htt</text>
+<text x="270.00" y="263.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1b1b1d" xml:space="preserve">WSS</text>
+<text x="324.00" y="263.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">api</text>
 <text x="351.00" y="263.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="378.00" y="263.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#1b1b1d" xml:space="preserve">4:</text>
 <text x="405.00" y="263.68" textLength="81.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" font-weight="700" xml:space="preserve">Intercept</text>
@@ -191,18 +181,18 @@
 <text x="765.00" y="263.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">in</text>
 <text x="792.00" y="263.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">flight</text>
 <text x="864.00" y="263.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
-<text x="909.00" y="263.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">200</text>
+<text x="909.00" y="263.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1b1b1d" xml:space="preserve">101</text>
 <text x="945.00" y="263.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">PROXY</text>
-<text x="999.00" y="263.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">json</text>
-<text x="1062.00" y="263.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">332B</text>
-<text x="1125.00" y="263.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">166ms</text>
+<text x="999.00" y="263.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">—</text>
+<text x="1062.00" y="263.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">347B</text>
+<text x="1125.00" y="263.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">1.2s</text>
 <text x="1179.00" y="263.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
 <text x="36.00" y="281.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
-<text x="54.00" y="281.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">11-11</text>
-<text x="108.00" y="281.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">23:43:02</text>
-<text x="189.00" y="281.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#8a5d0a" xml:space="preserve">POST</text>
+<text x="54.00" y="281.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">12-17</text>
+<text x="108.00" y="281.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">18:46:11</text>
+<text x="189.00" y="281.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#8a5d0a" xml:space="preserve">PATCH</text>
 <text x="270.00" y="281.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">HTTPS</text>
-<text x="324.00" y="281.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">htt</text>
+<text x="324.00" y="281.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">api</text>
 <text x="351.00" y="281.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="378.00" y="281.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#1b1b1d" xml:space="preserve">5:</text>
 <text x="405.00" y="281.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" font-weight="700" xml:space="preserve">Repeater</text>
@@ -217,15 +207,15 @@
 <text x="909.00" y="281.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">200</text>
 <text x="945.00" y="281.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">PROXY</text>
 <text x="999.00" y="281.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">json</text>
-<text x="1062.00" y="281.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">1.1KB</text>
-<text x="1125.00" y="281.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">171ms</text>
+<text x="1062.00" y="281.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">568B</text>
+<text x="1125.00" y="281.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">23ms</text>
 <text x="1179.00" y="281.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
 <text x="36.00" y="299.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
-<text x="54.00" y="299.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">11-11</text>
-<text x="108.00" y="299.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">23:43:02</text>
+<text x="54.00" y="299.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">12-17</text>
+<text x="108.00" y="299.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">18:41:11</text>
 <text x="189.00" y="299.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">GET</text>
 <text x="270.00" y="299.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">HTTPS</text>
-<text x="324.00" y="299.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">htt</text>
+<text x="324.00" y="299.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">api</text>
 <text x="351.00" y="299.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="378.00" y="299.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#1b1b1d" xml:space="preserve">6:</text>
 <text x="405.00" y="299.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" font-weight="700" xml:space="preserve">Fuzzer</text>
@@ -238,16 +228,16 @@
 <text x="864.00" y="299.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="909.00" y="299.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#c23b32" xml:space="preserve">500</text>
 <text x="945.00" y="299.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">PROXY</text>
-<text x="999.00" y="299.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">text</text>
-<text x="1062.00" y="299.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">292B</text>
-<text x="1125.00" y="299.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">170ms</text>
+<text x="999.00" y="299.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">html</text>
+<text x="1062.00" y="299.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">435B</text>
+<text x="1125.00" y="299.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">86ms</text>
 <text x="1179.00" y="299.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
 <text x="36.00" y="317.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
-<text x="54.00" y="317.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">11-11</text>
-<text x="108.00" y="317.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">23:43:01</text>
-<text x="189.00" y="317.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">GET</text>
+<text x="54.00" y="317.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">12-17</text>
+<text x="108.00" y="317.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">18:37:11</text>
+<text x="189.00" y="317.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#8a5d0a" xml:space="preserve">DELETE</text>
 <text x="270.00" y="317.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">HTTPS</text>
-<text x="324.00" y="317.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">htt</text>
+<text x="324.00" y="317.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">api</text>
 <text x="351.00" y="317.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="378.00" y="317.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#1b1b1d" xml:space="preserve">7:</text>
 <text x="405.00" y="317.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" font-weight="700" xml:space="preserve">Probe</text>
@@ -258,18 +248,18 @@
 <text x="747.00" y="317.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">on</text>
 <text x="774.00" y="317.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">captures</text>
 <text x="864.00" y="317.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
-<text x="909.00" y="317.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1b1b1d" xml:space="preserve">302</text>
+<text x="909.00" y="317.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">204</text>
 <text x="945.00" y="317.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">PROXY</text>
 <text x="999.00" y="317.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">—</text>
-<text x="1062.00" y="317.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">325B</text>
-<text x="1125.00" y="317.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">202ms</text>
+<text x="1062.00" y="317.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">435B</text>
+<text x="1125.00" y="317.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">79ms</text>
 <text x="1179.00" y="317.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
 <text x="36.00" y="335.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
-<text x="54.00" y="335.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">11-11</text>
-<text x="108.00" y="335.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">23:43:01</text>
+<text x="54.00" y="335.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">12-17</text>
+<text x="108.00" y="335.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">18:22:11</text>
 <text x="189.00" y="335.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">GET</text>
 <text x="270.00" y="335.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">HTTPS</text>
-<text x="324.00" y="335.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">api</text>
+<text x="324.00" y="335.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">sho</text>
 <text x="351.00" y="335.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="378.00" y="335.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#1b1b1d" xml:space="preserve">8:</text>
 <text x="405.00" y="335.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" font-weight="700" xml:space="preserve">Issues</text>
@@ -283,13 +273,13 @@
 <text x="864.00" y="335.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="909.00" y="335.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">200</text>
 <text x="945.00" y="335.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">PROXY</text>
-<text x="999.00" y="335.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">text</text>
-<text x="1062.00" y="335.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">1.1KB</text>
-<text x="1125.00" y="335.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">277ms</text>
+<text x="999.00" y="335.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">html</text>
+<text x="1062.00" y="335.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">355B</text>
+<text x="1125.00" y="335.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">59ms</text>
 <text x="1179.00" y="335.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
 <text x="36.00" y="353.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
-<text x="54.00" y="353.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">11-11</text>
-<text x="108.00" y="353.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">23:43:01</text>
+<text x="54.00" y="353.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">12-17</text>
+<text x="108.00" y="353.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">18:16:11</text>
 <text x="189.00" y="353.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">GET</text>
 <text x="270.00" y="353.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">HTTPS</text>
 <text x="324.00" y="353.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">api</text>
@@ -303,18 +293,18 @@
 <text x="729.00" y="353.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">the</text>
 <text x="765.00" y="353.68" textLength="63.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">project</text>
 <text x="864.00" y="353.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
-<text x="909.00" y="353.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">200</text>
+<text x="909.00" y="353.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#8a5d0a" xml:space="preserve">401</text>
 <text x="945.00" y="353.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">PROXY</text>
 <text x="999.00" y="353.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">json</text>
-<text x="1062.00" y="353.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">2.6KB</text>
-<text x="1125.00" y="353.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">375ms</text>
+<text x="1062.00" y="353.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">264B</text>
+<text x="1125.00" y="353.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">51ms</text>
 <text x="1179.00" y="353.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
 <text x="36.00" y="371.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
-<text x="54.00" y="371.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">11-11</text>
-<text x="108.00" y="371.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">23:43:00</text>
+<text x="54.00" y="371.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">12-17</text>
+<text x="108.00" y="371.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">18:14:11</text>
 <text x="189.00" y="371.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">GET</text>
 <text x="270.00" y="371.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">HTTPS</text>
-<text x="324.00" y="371.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">htt</text>
+<text x="324.00" y="371.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">api</text>
 <text x="351.00" y="371.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="405.00" y="371.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" font-weight="700" xml:space="preserve">Miner</text>
 <text x="513.00" y="371.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">find</text>
@@ -324,19 +314,18 @@
 <text x="720.00" y="371.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">never</text>
 <text x="774.00" y="371.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">shows</text>
 <text x="864.00" y="371.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
-<text x="873.00" y="371.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">e</text>
 <text x="909.00" y="371.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">200</text>
 <text x="945.00" y="371.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">PROXY</text>
 <text x="999.00" y="371.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">json</text>
-<text x="1062.00" y="371.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">994B</text>
-<text x="1125.00" y="371.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">171ms</text>
+<text x="1062.00" y="371.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">278B</text>
+<text x="1125.00" y="371.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">47ms</text>
 <text x="1179.00" y="371.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
 <text x="36.00" y="389.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
-<text x="54.00" y="389.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">11-11</text>
-<text x="108.00" y="389.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">23:43:00</text>
-<text x="189.00" y="389.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">GET</text>
+<text x="54.00" y="389.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">12-17</text>
+<text x="108.00" y="389.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">18:12:11</text>
+<text x="189.00" y="389.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#8a5d0a" xml:space="preserve">POST</text>
 <text x="270.00" y="389.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">HTTPS</text>
-<text x="324.00" y="389.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">htt</text>
+<text x="324.00" y="389.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">api</text>
 <text x="351.00" y="389.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="405.00" y="389.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" font-weight="700" xml:space="preserve">OAST</text>
 <text x="513.00" y="389.68" textLength="99.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">out-of-band</text>
@@ -344,14 +333,18 @@
 <text x="720.00" y="389.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">caught</text>
 <text x="783.00" y="389.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">live</text>
 <text x="864.00" y="389.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
-<text x="873.00" y="389.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">42</text>
-<text x="909.00" y="389.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">200</text>
+<text x="909.00" y="389.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">201</text>
 <text x="945.00" y="389.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">PROXY</text>
 <text x="999.00" y="389.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">json</text>
-<text x="1062.00" y="389.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">1016B</text>
-<text x="1125.00" y="389.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">175ms</text>
+<text x="1062.00" y="389.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">600B</text>
+<text x="1125.00" y="389.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">43ms</text>
 <text x="1179.00" y="389.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
 <text x="36.00" y="407.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
+<text x="54.00" y="407.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">12-17</text>
+<text x="108.00" y="407.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">18:08:11</text>
+<text x="189.00" y="407.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">GET</text>
+<text x="270.00" y="407.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">HTTPS</text>
+<text x="324.00" y="407.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">api</text>
 <text x="351.00" y="407.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="405.00" y="407.68" textLength="81.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" font-weight="700" xml:space="preserve">Sequencer</text>
 <text x="513.00" y="407.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">token</text>
@@ -360,8 +353,18 @@
 <text x="747.00" y="407.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">and</text>
 <text x="783.00" y="407.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">analysed</text>
 <text x="864.00" y="407.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
+<text x="909.00" y="407.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">200</text>
+<text x="945.00" y="407.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">PROXY</text>
+<text x="999.00" y="407.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">json</text>
+<text x="1062.00" y="407.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">547B</text>
+<text x="1125.00" y="407.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">36ms</text>
 <text x="1179.00" y="407.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
 <text x="36.00" y="425.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
+<text x="54.00" y="425.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">12-17</text>
+<text x="108.00" y="425.68" textLength="72.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">18:05:11</text>
+<text x="189.00" y="425.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#8a5d0a" xml:space="preserve">POST</text>
+<text x="270.00" y="425.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">HTTPS</text>
+<text x="324.00" y="425.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">sho</text>
 <text x="351.00" y="425.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
 <text x="405.00" y="425.68" textLength="63.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" font-weight="700" xml:space="preserve">Decoder</text>
 <text x="513.00" y="425.68" textLength="63.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">encode,</text>
@@ -372,6 +375,11 @@
 <text x="765.00" y="425.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">a</text>
 <text x="783.00" y="425.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">chain</text>
 <text x="864.00" y="425.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
+<text x="909.00" y="425.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#1f7a40" xml:space="preserve">200</text>
+<text x="945.00" y="425.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">PROXY</text>
+<text x="999.00" y="425.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">json</text>
+<text x="1062.00" y="425.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">595B</text>
+<text x="1125.00" y="425.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">32ms</text>
 <text x="1179.00" y="425.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
 <text x="36.00" y="443.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#a89a86" xml:space="preserve">│</text>
 <text x="351.00" y="443.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#9c9180" xml:space="preserve">│</text>
@@ -392,23 +400,23 @@
 <text x="45.00" y="497.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#111110" font-weight="700" xml:space="preserve">GO</text>
 <text x="72.00" y="497.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#111110" font-weight="700" xml:space="preserve">TO</text>
 <text x="99.00" y="497.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#111110" font-weight="700" xml:space="preserve">TAB</text>
-<text x="144.00" y="497.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">type</text>
+<text x="144.00" y="497.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">Type</text>
 <text x="189.00" y="497.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">to</text>
 <text x="216.00" y="497.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">filter</text>
-<text x="279.00" y="497.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
-<text x="297.00" y="497.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">↑/↓</text>
-<text x="333.00" y="497.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">select</text>
-<text x="396.00" y="497.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
-<text x="414.00" y="497.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">↵</text>
-<text x="432.00" y="497.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">open</text>
-<text x="477.00" y="497.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
-<text x="495.00" y="497.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">esc</text>
-<text x="531.00" y="497.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">cancel</text>
+<text x="288.00" y="497.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#8a6a28" font-weight="700" xml:space="preserve">↑↓</text>
+<text x="306.00" y="497.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">:</text>
+<text x="315.00" y="497.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">Select</text>
+<text x="387.00" y="497.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#8a6a28" font-weight="700" xml:space="preserve">Enter</text>
+<text x="432.00" y="497.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">:</text>
+<text x="441.00" y="497.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">Open</text>
+<text x="495.00" y="497.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#8a6a28" font-weight="700" xml:space="preserve">Esc</text>
+<text x="522.00" y="497.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">:</text>
+<text x="531.00" y="497.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">Cancel</text>
 <text x="954.00" y="497.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">CPU</text>
-<text x="990.00" y="497.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">1%</text>
+<text x="990.00" y="497.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">8%</text>
 <text x="1017.00" y="497.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">MEM</text>
-<text x="1053.00" y="497.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">32M</text>
+<text x="1053.00" y="497.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">34M</text>
 <text x="1089.00" y="497.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">·</text>
-<text x="1107.00" y="497.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">11:47</text>
+<text x="1107.00" y="497.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">09:03</text>
 <text x="1161.00" y="497.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">PM</text>
 </svg>

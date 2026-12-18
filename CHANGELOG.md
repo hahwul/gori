@@ -2,8 +2,19 @@
 
 ## Unreleased
 
-- Open browser checks that capture is running and warns when an existing browser may keep its previous proxy. Firefox uses separate profiles for different CAs (#2215)
-- Probe flags a JWT or Flask, Django or Rack session cookie signed with a well-known default secret (not one the response is clearing) and an ASP.NET ViewState sent without a MAC. New active checks confirm a served source map even when an earlier script in that directory named an unusable map, GraphQL array batching, a Next.js middleware bypass (CVE-2025-29927), Java deserialization out of band, OS command injection by shell arithmetic (with a time-based variant that ships off) and XPath injection from the SQL error probe's own responses
+- On the classic Windows console, Hangul uses a fullwidth face for the session, captured text keeps its own symbols, and the selection bar and follow mark have ASCII fallbacks (#2222)
+- Param Miner waits out a rate-limited answer (429, or 503 with `Retry-After`) and sends it again, instead of reporting it as a parameter. A name whose probe failed is reported as not tested, calibration holds to `--rate`/`--throttle`, a header name is tested once whatever its case, and a status the baseline itself returns is not a finding.
+- Param Miner isolates a name that makes the request time out or drop and reports it with `error` evidence, and reports a name that only adds or removes a response header with `response_headers` evidence. The TUI popup has a rate limit row, and a page whose size varies by itself no longer yields a false parameter.
+- The Compress project popup shows the current size and the estimated size after compression, updated as options change, including free pages and pruned old flows (#2218)
+- The project picker shows each project's size in its row, and under the list the flow count, issue count, creation date and tags of the project the cursor is on (#2220)
+- Listing projects (`gori run project list`, MCP `list_projects`) no longer marks an idle project as active just now when its database has no WAL file or another listing is reading it (#2220)
+- JWT attack payloads follow the token more closely: a padded signature still reports a found secret, the `/dev/null` kid keeps an HS384/HS512 alg, EdDSA tokens get algorithm confusion, and a token with extra segments or a row equal to the input yields no payload. The JWT tab also reads a pasted `Bearer` or cookie value, a padded or line-wrapped token is read whole, including a lowercase alg and text after the signature, the flow JWT pane finds tokens behind a non-Bearer scheme or inside a quoted cookie, and `--encode --key` now needs `--alg`.
+
+## v0.11.1
+
+- Probe adds checks for default signing secrets, unsigned ViewState, exposed source maps, GraphQL batching, Next.js middleware bypass, Java deserialization and injection (#2214)
+- Open browser checks the live proxy before launch and isolates profiles by proxy and CA. You may need to sign in again (#2215, #2217)
+- The README and guides show updated TUI screenshots and shortcuts (#2216)
 
 ## v0.11.0
 

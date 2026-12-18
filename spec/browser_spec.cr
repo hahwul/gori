@@ -7,6 +7,18 @@ private SPEC_LAUNCH = Gori::Browser::LaunchSpec.new(
   profile_root: "/tmp/gori-browser")
 
 describe Gori::Browser do
+  describe "LaunchSpec#profile_path" do
+    it "shares a profile for the same dial address and pin, including automation" do
+      path = SPEC_LAUNCH.profile_path("chrome")
+      SPEC_LAUNCH.copy_with(proxy_host: "0.0.0.0", remote_debugging_port: 0).profile_path("chrome").should eq(path)
+      SPEC_LAUNCH.copy_with(ca_cert_path: "/other/root.pem").profile_path("chrome").should eq(path)
+      SPEC_LAUNCH.copy_with(proxy_host: "::1").profile_path("chrome").should_not eq(path)
+      SPEC_LAUNCH.copy_with(proxy_port: 8071).profile_path("chrome").should_not eq(path)
+      SPEC_LAUNCH.copy_with(spki_sha256: "other").profile_path("chrome").should_not eq(path)
+      SPEC_LAUNCH.profile_path("brave").should_not eq(path)
+    end
+  end
+
   describe ".chromium_args" do
     args = Gori::Browser.chromium_args("/tmp/prof", SPEC_LAUNCH)
 
@@ -318,15 +330,42 @@ describe Gori::Browser do
       Dir.glob(File.join(root, "invalid-*")).should be_empty
     end
 
-    it "keeps Firefox proxy prefs isolated by CA even without certutil and warns about HTTPS" do
+    it "passes distinct Chromium data directories for different proxy ports and pins" do
+      log = File.join(root, "profiles")
+      found = bin.call("profiles-probe", %q(printf '%s\n' "$1" >> ) + %("#{log}"))
+      [spec, spec.copy_with(proxy_port: 8071), spec.copy_with(spki_sha256: "new"), spec].each do |target|
+        Gori::Browser.start(found, target, grace: 10.seconds).ok.should be_true
+      end
+      paths = File.read_lines(log)
+      paths.size.should eq(4)
+      paths.uniq.size.should eq(3)
+      paths.first.should eq("--user-data-dir=#{spec.profile_path(found.id)}")
+      paths.last.should eq(paths.first)
+    end
+
+    it "can refuse a stale target after Firefox preparation, before starting the executable" do
+      marker = File.join(root, "spawned")
+      found = bin.call("ff-stop", %(echo started > "#{marker}")).copy_with(id: "firefox", kind: Gori::Browser::Kind::Firefox)
+      ca = Gori::Proxy::Tls::CertAuthority.load_or_create(File.join(root, "stop-ca"))
+      target = spec.copy_with(ca_cert_path: ca.ca_cert_path, spki_sha256: ca.spki_sha256_base64)
+      profile = target.profile_path(found.id, Digest::SHA256.hexdigest(ca.cert.to_der))
+      check = -> : Nil do
+        File.read(File.join(profile, "user.js")).should eq(Gori::Browser.firefox_user_js(target))
+        raise Gori::Error.new("proxy stopped")
+      end
+      expect_raises(Gori::Error, /proxy stopped/) { Gori::Browser.start(found, target, before_spawn: check) }
+      File.exists?(marker).should be_false
+    end
+
+    it "isolates Firefox prefs by proxy and CA even without certutil and warns about HTTPS" do
       found = bin.call("ff-no-nss", "exec /bin/sleep 30").copy_with(id: "firefox", name: "Firefox", kind: Gori::Browser::Kind::Firefox)
       base = File.join(root, "no-nss")
       saved = ENV["PATH"]?
       begin
         ENV["PATH"] = root
-        profiles = (1..2).map do |i|
+        profiles = [{1, 8071}, {1, 8072}, {2, 8072}].map do |i, port|
           ca = Gori::Proxy::Tls::CertAuthority.load_or_create(File.join(base, "ca-#{i}"))
-          launch = spec.copy_with(profile_root: base, ca_cert_path: ca.ca_cert_path, spki_sha256: ca.spki_sha256_base64, proxy_port: 8070 + i)
+          launch = spec.copy_with(profile_root: base, ca_cert_path: ca.ca_cert_path, spki_sha256: ca.spki_sha256_base64, proxy_port: port)
           started = Gori::Browser.start(found, launch, grace: 50.milliseconds)
           running = started.running.not_nil!
           running.process.terminate
@@ -334,17 +373,17 @@ describe Gori::Browser do
           started.warning.should be_true
           started.status.should contain("certutil missing")
           started.status.should contain("HTTPS")
-          File.join(base, "firefox-#{Digest::SHA256.hexdigest(ca.cert.to_der)}", "user.js")
+          File.join(launch.profile_path(found.id, Digest::SHA256.hexdigest(ca.cert.to_der)), "user.js")
         end
-        profiles.uniq.size.should eq(2)
+        profiles.uniq.size.should eq(3)
         File.read(profiles.first).should contain(%(user_pref("network.proxy.ssl_port", 8071);))
-        File.read(profiles.last).should contain(%(user_pref("network.proxy.ssl_port", 8072);))
+        profiles.skip(1).each { |path| File.read(path).should contain(%(user_pref("network.proxy.ssl_port", 8072);)) }
       ensure
         ENV["PATH"] = saved
       end
     end
 
-    it "reuses a matching legacy NSS profile but never adds a different trusted CA to it" do
+    it "leaves unbound legacy profiles alone and imports exactly one CA per Firefox profile" do
       found = bin.call("ff-nss", "exec /bin/sleep 30").copy_with(id: "firefox", name: "Firefox", kind: Gori::Browser::Kind::Firefox)
       certutil = Gori::Browser.nss_certutil || pending!("requires NSS certutil")
       base = File.join(root, "nss")
@@ -353,17 +392,19 @@ describe Gori::Browser do
       first = Gori::Proxy::Tls::CertAuthority.load_or_create(File.join(base, "ca1"))
       other = Gori::Proxy::Tls::CertAuthority.load_or_create(File.join(base, "ca2"))
       Process.run(certutil, ["-A", "-n", "gori Root CA", "-t", "C,,", "-i", first.ca_cert_path, "-d", "sql:#{legacy}"]).success?.should be_true
+      stores = {legacy => first}
       [first, other].each do |ca|
         launch = spec.copy_with(profile_root: base, ca_cert_path: ca.ca_cert_path, spki_sha256: ca.spki_sha256_base64)
+        stores[launch.profile_path(found.id, Digest::SHA256.hexdigest(ca.cert.to_der))] = ca
         started = Gori::Browser.start(found, launch, grace: 50.milliseconds)
         running = started.running.not_nil!
         running.process.terminate
         running.exited.receive?
         started.warning.should be_false
       end
-      File.file?(File.join(legacy, "user.js")).should be_true
-      isolated = File.join(base, "firefox-#{Digest::SHA256.hexdigest(other.cert.to_der)}")
-      {legacy => first, isolated => other}.each do |profile, ca|
+      File.file?(File.join(legacy, "user.js")).should be_false
+      stores.size.should eq(3)
+      stores.each do |profile, ca|
         output = IO::Memory.new
         Process.run(certutil, ["-L", "-r", "-n", "gori Root CA", "-d", "sql:#{profile}"], output: output).success?.should be_true
         output.to_slice.should eq(ca.cert.to_der)
@@ -413,8 +454,8 @@ describe Gori::Browser do
     end
 
     it "never reports a stale DevToolsActivePort, and closes a browser that writes none" do
-      Dir.mkdir_p(File.join(root, "silent"))
-      File.write(File.join(root, "silent", "DevToolsActivePort"), "1111\n/devtools/browser/old")
+      Dir.mkdir_p(cdp_spec.profile_path("silent"))
+      File.write(File.join(cdp_spec.profile_path("silent"), "DevToolsActivePort"), "1111\n/devtools/browser/old")
       silent = bin.call("silent", "sleep 30") # outside expect_raises: posix_only! pends by raising
       expect_raises(Gori::Error, /did not report a DevTools port/) do
         Gori::Browser.start(silent, cdp_spec, grace: 100.milliseconds, endpoint_wait: 300.milliseconds)
@@ -436,7 +477,7 @@ describe Gori::Browser do
 
     it "leaves the running instance's DevToolsActivePort in place, and takes a newer write over it" do
       handoff = bin.call("handoff", "exit 0") # outside expect_raises: posix_only! pends by raising
-      live = File.join(root, "handoff", "DevToolsActivePort")
+      live = File.join(cdp_spec.profile_path("handoff"), "DevToolsActivePort")
       Dir.mkdir_p(File.dirname(live))
       File.write(live, "1111\n/devtools/browser/live")
       expect_raises(Gori::Error, /already open/) do

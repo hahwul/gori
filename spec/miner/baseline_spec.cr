@@ -645,3 +645,51 @@ describe "Gori::Miner::Canary.bogus_batch" do
     M::Canary.bogus_batch(-1, 8).should be_empty
   end
 end
+
+describe "Gori::Miner.decide on an unstable status" do
+  # The endpoint alternates 200/503 by itself. Either status is the baseline's own, so a probe
+  # answering 503 is not a Status signal — and a status calibration never saw still is.
+  it "does not read a status the baseline itself returned as a signal" do
+    report = Gori::Miner::Baseline::Report.new(200, 8_i64, 3, 2, 21_i64, 3, 1, false,
+      Hash(Gori::Miner::Location, Bool).new, Hash(Gori::Miner::Location, Bool).new, nil,
+      statuses: [200, 503])
+    probe = ->(code : Int32) {
+      Gori::Miner::Probe.new(Gori::Fuzz::Metrics.new(code, 21_i64, 3, 1, 0_i64), Set(String).new)
+    }
+    loc = Gori::Miner::Location::Query
+    Gori::Miner.decide(report, probe.call(503), [{"a", "gq00000000"}], loc).kind.none?.should be_true
+    Gori::Miner.decide(report, probe.call(500), [{"a", "gq00000000"}], loc).kind.status?.should be_true
+  end
+end
+
+describe "Gori::Miner.decide on response headers" do
+  loc = Gori::Miner::Location::Query
+  report = Gori::Miner::Baseline::Report.new(200, 8_i64, 3, 2, 21_i64, 3, 1, true,
+    Hash(Gori::Miner::Location, Bool).new, Hash(Gori::Miner::Location, Bool).new, nil,
+    header_always: Set{"content-length"}, header_seen: Set{"content-length", "set-cookie"})
+  probe = ->(names : Set(String)) {
+    Gori::Miner::Probe.new(Gori::Fuzz::Metrics.new(200, 21_i64, 3, 1, 0_i64), Set(String).new, names)
+  }
+  kind = ->(names : Set(String)) { Gori::Miner.decide(report, probe.call(names), [{"a", "gq00000000"}], loc).kind }
+
+  it "reads a header calibration never saw, or a missing constant one, as a signal" do
+    kind.call(Set{"content-length", "x-debug"}).headers?.should be_true
+    kind.call(Set{"set-cookie"}).headers?.should be_true
+  end
+
+  it "holds a header one location's control provokes against that location only" do
+    headers_loc = Gori::Miner::Location::Headers
+    scoped = Gori::Miner::Baseline::Report.new(200, 8_i64, 3, 2, 21_i64, 3, 1, true,
+      Hash(Gori::Miner::Location, Bool).new, Hash(Gori::Miner::Location, Bool).new, nil,
+      header_always: Set{"server"}, header_seen: Set{"server"},
+      header_controls: {headers_loc => Set{"server", "x-warn"}})
+    warn = probe.call(Set{"server", "x-warn"})
+    Gori::Miner.decide(scoped, warn, [{"a", "gq00000000"}], headers_loc).kind.none?.should be_true
+    Gori::Miner.decide(scoped, warn, [{"a", "gq00000000"}], loc).kind.headers?.should be_true
+  end
+
+  it "does not read a header that comes and goes in calibration as one" do
+    kind.call(Set{"content-length"}).none?.should be_true
+    kind.call(Set{"content-length", "set-cookie"}).none?.should be_true
+  end
+end

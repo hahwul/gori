@@ -47,7 +47,11 @@ module Gori::Tui
     # ADVANCED card uses — this overlay has none — so it offers the numbers worth choosing; any
     # other, and multi-step macros, are `gori run mine --macro-every` / MCP `macro_every`.
     MACRO_EVERY_CHOICES = ["request", "2", "5", "10", "25"]
-    MACRO_FAIL_CHOICES  = Gori::RequestMacro::OnFailure.values
+
+    # Requests per second the run holds to (`Miner::Config#rps`, what `--rate` and MCP `rate`
+    # set). nil = unpaced. The primary surface had no way to slow a mine down at all.
+    RATE_CHOICES       = [nil, 1, 2, 5, 10, 20, 50] of Int32?
+    MACRO_FAIL_CHOICES = Gori::RequestMacro::OnFailure.values
 
     getter seed : MineSeed
     # Additional flows this one config starts a session for — History's multi-select (#442).
@@ -65,6 +69,8 @@ module Gori::Tui
     # rather than starts (the next ^R runs it).
     getter? reconfiguring = false
     @prefilled : {Int32, Int32, Int32, {Int32, Int32, Int32}}? = nil
+    @prefilled_rate : Int32? = nil
+    @kept_rate : Float64? = nil
 
     # `macro_sessions` are the project's saved Repeater sessions, `{id, label}` — the choices of
     # the macro step cycler (#1350). The overlay has no text field, so a macro is picked FROM the
@@ -80,6 +86,7 @@ module Gori::Tui
       @conc_idx = CONC_CHOICES.index(10) || 1
       @notify_idx = NOTIFY_CHOICES.index(Miner::NotifyMode::WhenFound) || 0
       @maxreq_idx = 0
+      @rate_idx = 0
       @keep_alive = true
       @cachebuster = true
       @selected = 0
@@ -141,6 +148,11 @@ module Gori::Tui
       @keep_alive = c.keep_alive?
       @cachebuster = c.cachebuster?
       prefill_macro(c.request_macro)
+      @rate_idx = RATE_CHOICES.index { |r| r.try(&.to_f) == c.rps } || @rate_idx
+      @prefilled_rate = @rate_idx
+      # A rate the cycler has no choice for (a CLI/MCP-authored session): shown as it is until
+      # the row is moved, never as the "off" the cycler happens to rest on.
+      @kept_rate = RATE_CHOICES[@rate_idx].try(&.to_f) == c.rps ? nil : c.rps
       @prefilled = cycler_state
     end
 
@@ -160,9 +172,9 @@ module Gori::Tui
 
     # Rows: one per applicable location, then max-requests + concurrency + notification
     # cyclers, then the keep-alive and cache-buster checkboxes, then the three macro cyclers
-    # (#1350), then Start.
+    # (#1350), then the rate cycler, then Start.
     private def row_count : Int32
-      @seed.applicable.size + 9
+      @seed.applicable.size + 10
     end
 
     private def maxreq_row : Int32
@@ -204,8 +216,12 @@ module Gori::Tui
       @seed.applicable.size + 7
     end
 
-    private def start_row : Int32
+    private def rate_row : Int32
       @seed.applicable.size + 8
+    end
+
+    private def start_row : Int32
+      @seed.applicable.size + 9
     end
 
     # Is a macro step picked? The other two macro rows mean nothing without one.
@@ -279,11 +295,23 @@ module Gori::Tui
 
     def adjust(d : Int32) : Nil
       case @selected
-      when maxreq_row      then @maxreq_idx = (@maxreq_idx + d) % MAX_REQ_CHOICES.size
-      when conc_row        then @conc_idx = (@conc_idx + d) % CONC_CHOICES.size
-      when notify_row      then @notify_idx = (@notify_idx + d) % NOTIFY_CHOICES.size
-      when keepalive_row   then @keep_alive = !@keep_alive
-      when cachebuster_row then @cachebuster = !@cachebuster
+      when maxreq_row                                 then @maxreq_idx = (@maxreq_idx + d) % MAX_REQ_CHOICES.size
+      when conc_row                                   then @conc_idx = (@conc_idx + d) % CONC_CHOICES.size
+      when notify_row                                 then @notify_idx = (@notify_idx + d) % NOTIFY_CHOICES.size
+      when keepalive_row                              then @keep_alive = !@keep_alive
+      when cachebuster_row                            then @cachebuster = !@cachebuster
+      when macro_row, macro_every_row, macro_fail_row then adjust_macro(d)
+      when rate_row
+        # The row has moved, so a rate the cycler cannot show is no longer pinned to
+        # index 0. That index is "off", and coming back to it writes off.
+        @kept_rate = nil
+        @prefilled_rate = nil
+        @rate_idx = (@rate_idx + d) % RATE_CHOICES.size
+      end
+    end
+
+    private def adjust_macro(d : Int32) : Nil
+      case @selected
       when macro_row
         @macro_idx = (@macro_idx + d) % (@macro_sessions.size + 1) unless @macro_sessions.empty?
       when macro_every_row then @macro_every_idx = (@macro_every_idx + d) % MACRO_EVERY_CHOICES.size if macro_on?
@@ -301,7 +329,8 @@ module Gori::Tui
       elsif @selected == cachebuster_row
         @cachebuster = !@cachebuster
       elsif @selected == maxreq_row || @selected == conc_row || @selected == notify_row ||
-            @selected == macro_row || @selected == macro_every_row || @selected == macro_fail_row
+            @selected == macro_row || @selected == macro_every_row || @selected == macro_fail_row ||
+            @selected == rate_row
         adjust(1)
       end
     end
@@ -324,6 +353,7 @@ module Gori::Tui
       c.cachebuster = @cachebuster
       c.seed_names = @seed.names
       c.request_macro = macro_spec unless was && was[3] == now[3]
+      c.rps = RATE_CHOICES[@rate_idx].try(&.to_f) unless @prefilled_rate == @rate_idx
       # `user_wordlist` and `hook` (#846) are NOT set here, on purpose and for the same reason:
       # both are free-text (a filesystem path, an argv command line), and this overlay is
       # deliberately field-free — cyclers and checkboxes only, no text input and no IME
@@ -478,10 +508,19 @@ module Gori::Tui
           {"macro cadence:", MACRO_EVERY_CHOICES, @macro_every_idx}
         elsif i == macro_fail_row
           {"macro on failure:", MACRO_FAIL_CHOICES.map(&.token), @macro_fail_idx}
+        elsif i == rate_row
+          rate_cycler
         else
           {"notification:", NOTIFY_CHOICES.map(&.label), @notify_idx}
         end
       Frame.option_cycle(screen, x, py, right, bg, label, options, idx, sel)
+    end
+
+    private def rate_cycler : {String, Array(String), Int32}
+      if (kept = @kept_rate) && @prefilled_rate == @rate_idx
+        return {"rate limit:", ["#{kept.to_s.rchop(".0")}/s (session)"], 0}
+      end
+      {"rate limit:", RATE_CHOICES.map { |r| r ? "#{r}/s" : "off" }, @rate_idx}
     end
 
     private def list_capacity(box : Rect) : Int32

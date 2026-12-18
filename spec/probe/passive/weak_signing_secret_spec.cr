@@ -397,7 +397,9 @@ describe Gori::Probe::Passive::WeakSigningSecret do
             detail = probe_capture_flow(store, head, req_headers: "Cookie: session=#{value}\r\n")
             probe_check(rule, detail)
             elapsed = Time.measure { probe_check(rule, detail).should be_empty }
-            elapsed.total_milliseconds.should be < 20.0
+            # 20ms failed at 21ms on a Windows runner. Parsing Expires on every
+            # line of a full head is far slower than this.
+            elapsed.total_milliseconds.should be < 50.0
           end
         end
       end

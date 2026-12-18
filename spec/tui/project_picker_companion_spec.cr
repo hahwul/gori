@@ -19,22 +19,31 @@ describe Gori::Tui::ProjectPicker do
     end
   end
 
-  # The SPRITE may not touch the card — she stands there for the whole screen, and the
-  # project list is what the operator is reading. (Her bubble is another matter: it floats
-  # over the card for the few seconds she is talking, exactly as it does over a tab body in
-  # the session. What it may not do is leave the terminal — see below.)
-  it "never overlaps the picker card" do
+  # The SPRITE may not touch the card or the two detail rows under it — she stands there
+  # for the whole screen, and she is painted after those lines. (Her bubble is another
+  # matter: it floats over the card for the few seconds she is talking, exactly as it does
+  # over a tab body in the session. What it may not do is leave the terminal — see below.)
+  it "never overlaps the picker card or the detail rows under it" do
     (20..60).each do |h|
-      (60..200).each do |w|
+      (40..200).each do |w|
         next unless rect = ProjectPicker.companion_place(w, h)
         box, _ = ProjectPicker.card_metrics(w, h)
         # Her plate claims a column either side of the sprite (Companion.draw), so the box that
         # actually gets painted is one wider on each side than `rect`.
         cols = (rect.x - 1) < box.right && (rect.right + 1) > box.x
-        rows = rect.y < box.bottom && rect.bottom > box.y
+        rows = rect.y < box.bottom + ProjectPicker::DETAIL_ROWS && rect.bottom > box.y
         (cols && rows).should be_false
       end
     end
+  end
+
+  # Sizes where reserving the detail rows used to lift the card just clear of her, so she
+  # was placed on the new lines. 80×24 still seats her: she stands beside the card there.
+  it "drops her when she would cover the detail rows" do
+    [{40, 26}, {60, 26}, {60, 27}, {68, 29}].each do |(w, h)|
+      ProjectPicker.companion_place(w, h).should be_nil
+    end
+    ProjectPicker.companion_place(80, 24).should_not be_nil
   end
 
   it "stays inside the terminal" do
