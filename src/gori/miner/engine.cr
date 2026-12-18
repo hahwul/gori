@@ -422,10 +422,7 @@ module Gori::Miner
         return [] of Task
       end
       raw = send_with_retries(bytes, spans)
-      if (err = raw.error) && isolable?(err, task)
-        return isolate_error(task, err)
-      end
-      return [] of Task if bucket_untested?(raw, task)
+      return failed_bucket(task, raw) if raw.error
 
       probe = Fingerprint.probe(raw)
       decision = Miner.decide(report, probe, pairs, task.location, ref, byte_delta(pairs, ref, task.location))
@@ -500,6 +497,15 @@ module Gori::Miner
     end
 
     @isolation_off = false
+
+    # A bucket whose probe errored: isolate the failure when that can name a parameter, else
+    # account for the names as `bucket_untested?` does.
+    private def failed_bucket(task : Task, raw : Repeater::Result) : Array(Task)
+      err = raw.error
+      return isolate_error(task, err) if err && isolable?(err, task)
+      bucket_untested?(raw, task)
+      [] of Task
+    end
 
     # Worth isolating: a network failure of a multi-name bucket. Not a refusal no split can
     # change (the cap, the scope, a hook), not a rate limit, not a stop.
