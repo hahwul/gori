@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The Compress project popup shows the current size and the estimated size after compression, updated as options change, including free pages and pruned old flows
+- The Compress project popup shows the current size and the estimated size after compression, updated as options change, including free pages and pruned old flows (#2218)
 
 ## v0.11.1
 
