@@ -57,6 +57,12 @@ describe "Jwt.attacks" do
       rows.each { |row| Gori::Jwt.verify(row.token, JoseKeys::RSA).verified.should be_false }
     end
 
+    it "reads a public key whose comment line mentions a private key" do
+      rs = Gori::Jwt.encode("{}", %({"sub":"a"}), "RS256", JoseKeys::RSA)
+      rows = confusion_rows(rs, "# not the PRIVATE KEY\n#{JoseKeys::RSA_PUB}")
+      rows.map(&.name).should contain("HS256 = public key (as supplied)")
+    end
+
     it "covers an EdDSA token" do
       ed = Gori::Jwt.encode("{}", %({"sub":"a"}), "EdDSA", JoseKeys::ED25519)
       row = confusion_rows(ed, JoseKeys::ED25519_PUB).first

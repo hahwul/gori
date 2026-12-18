@@ -235,7 +235,7 @@ module Gori
       return unless declared && {"RS", "PS", "ES", "ED"}.includes?(declared[0, 2])
       # A private key was reduced to its public half above; its own text is no server's
       # verification key, so only the canonical spellings are offered for it.
-      given = canonical if given.includes?("PRIVATE KEY")
+      given = canonical if given.includes?("PRIVATE KEY-----")
       seen = Set(String).new
       {
         {"canonical SPKI PEM", canonical},
