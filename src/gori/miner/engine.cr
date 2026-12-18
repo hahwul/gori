@@ -784,7 +784,7 @@ module Gori::Miner
         # `confirm_rounds` extra unpaced requests for every candidate that shows signal.
         break unless pace(interval)
         c = Canary.fresh
-        round = confirm_round(name, c, location, ref)
+        round = confirm_round(name, c, location, ref, evidence)
         if round.is_a?(String)
           failed += count_confirm_error(round)
           next
@@ -881,11 +881,14 @@ module Gori::Miner
       return "the control answered HTTP #{control.metrics.status}" if kind.status?
       return nil unless metric?(kind)
       more = Miner.excess(report, control, ref, @jitter)
-      if @jitter == {0_i64, 0, 0}
-        announce("the page's size varies by itself (a control moved #{more[0]} bytes past the band) — " \
-                 "length/words/lines bands widened, smaller effects may not show")
-      end
+      first = @jitter == {0_i64, 0, 0}
+      # Assigned BEFORE the announcement, whose send can park: a second worker's control must
+      # be measured against this slack, not add its own on top of it.
       @jitter = {@jitter[0] + more[0], @jitter[1] + more[1], @jitter[2] + more[2]}
+      if first
+        announce("the page's size varies by itself (a control left its band by #{more[0]} bytes, " \
+                 "#{more[1]} words, #{more[2]} lines) — bands widened, smaller effects may not show")
+      end
       nil
     end
 
@@ -1116,7 +1119,8 @@ module Gori::Miner
     # after the bucket probes ended "0 found · 0 errors". A round whose CONTROL could not be had
     # is the same: no verdict, never "clean".
     private def confirm_round(name : String, canary : String, location : Location,
-                              ref : Baseline::Reference?) : {Repeater::Result, Probe, Decision} | String
+                              ref : Baseline::Reference?,
+                              evidence : Evidence) : {Repeater::Result, Probe, Decision} | String
       pair = [{name, canary}]
       # Same span-protection as the main loop — the confirm re-send injects the same name.
       bytes, spans = Inject.apply_with_spans(@base, location, pad_pairs(pair, ref))
@@ -1124,8 +1128,12 @@ module Gori::Miner
       if err = raw.error
         return err
       end
+      probe = Fingerprint.probe(raw)
+      # A reflection is judged by its canary alone: no control is sent for it, so none can
+      # fail and take the round — and the canary that came back — with it.
+      return {raw, probe, redecide(probe, pair, location, ref)} if evidence.reflection?
       decision = judge(raw, pair, location, ref)
-      decision.unjudged || {raw, Fingerprint.probe(raw), decision}
+      decision.unjudged || {raw, probe, decision}
     end
 
     private def header_only?(decision : Decision, evidence : Evidence) : Bool

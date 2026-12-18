@@ -12,7 +12,8 @@ private class WanderingBackend < F::Backend
   getter sent : Int32 = 0
 
   def initialize(@origin : F::Origin, @calm : Int32, @secret : String? = nil,
-                 @header_secret : String? = nil, @fail : Set(Int32) = Set(Int32).new)
+                 @header_secret : String? = nil, @fail : Set(Int32) = Set(Int32).new,
+                 @echo : String? = nil)
   end
 
   def send(bytes : Bytes) : Gori::Repeater::Result
@@ -23,6 +24,9 @@ private class WanderingBackend < F::Backend
     body = "BASELINE BODY CONTENT"
     body += "x" * ((@sent * 37) % 200) if @sent > @calm
     body += "y" * 2000 if (s = @secret) && line.includes?("#{s}=")
+    if (e = @echo) && (at = line.index("#{e}="))
+      body += " echoed #{line[(at + e.size + 1)..].split(/[& ]/).first} " + "z" * 500 # the canary, and bulk
+    end
     head = "HTTP/1.1 200 OK\r\n#{extra}Content-Length: #{body.bytesize}\r\n\r\n".to_slice
     Gori::Repeater::Result.new(head, body.to_slice, Gori::Proxy::Codec::Http1.parse_response_head(head), 1000_i64)
   end
@@ -96,5 +100,25 @@ describe "Gori::Miner::Engine: a page whose size wanders" do
     findings.should be_empty
     done.not_nil!.names_untested.should eq(1)
     done.not_nil!.errors.should eq(2)
+  end
+
+  # The value is reflected, and the reflection also moves the page past its length band. A
+  # reflection is judged by its canary: no control is sent for it, so a target that fails
+  # every other request from here on (as a control would have been) cannot cost the finding.
+  it "confirms a reflection without a control" do
+    backend = WanderingBackend.new(origin, calm: 1000, echo: "cb")
+    c = M::Config.new
+    c.concurrency = 1
+    c.stability_rounds = 2
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    findings = [] of M::Finding
+    M::Engine.new(base, http2: false, names: ["cb"], backend: backend, config: c).run do |ev|
+      findings << ev.finding if ev.is_a?(M::FindingEvent)
+    end
+    findings.map { |f| {f.name, f.evidence, f.confidence} }
+      .should eq([{"cb", M::Evidence::Reflection, M::Confidence::Confirmed}])
+    # 2 stability, 1 control, the bucket probe, its one jitter control, and two confirm rounds
+    # with no control of their own.
+    backend.sent.should eq(3 + 1 + 1 + 2)
   end
 end
