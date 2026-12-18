@@ -10,14 +10,14 @@ private class NoAnswerBackend < F::Backend
   getter sent : Int32 = 0
 
   def initialize(@origin : F::Origin, @fatal : Array(String) = [] of String,
-                 @dead_after : Int32 = Int32::MAX)
+                 @dead_after : Int32 = Int32::MAX, @once_at : Int32 = 0)
   end
 
   def send(bytes : Bytes) : Gori::Repeater::Result
     @sent += 1
     Fiber.yield # as a real send does, so two workers' failures overlap
     line = String.new(bytes).lines.first? || ""
-    if @sent > @dead_after || @fatal.any? { |n| line.includes?("#{n}=") }
+    if @sent == @once_at || @sent > @dead_after || @fatal.any? { |n| line.includes?("#{n}=") }
       return Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "response head read timed out")
     end
     body = "BASELINE BODY CONTENT"
@@ -64,9 +64,10 @@ describe "Gori::Miner::Engine: a bucket whose probe gets no answer" do
     findings.should be_empty
     done.names_untested.should eq(300)
     # One bucket was split (its probe + 2 pieces at concurrency 2); the rest were not.
-    # 3 calibration, each bucket's own probe, and ONE isolation (2 pieces + its control): the
-    # second worker waits its turn and finds isolation switched off.
-    backend.sent.should eq(3 + 3 + 2 + 1)
+    # 3 calibration, each bucket's own probe, and ONE isolation — the bucket again, 2 pieces
+    # twice each (retries are off, so a failure has to repeat), and its control. The second
+    # worker waits its turn and finds isolation switched off.
+    backend.sent.should eq(3 + 3 + 1 + 4 + 1)
   end
 
   it "isolates each of several names that fail, in different pieces or the same one" do
@@ -97,5 +98,16 @@ describe "Gori::Miner::Engine: a bucket whose probe gets no answer" do
     backend.sent.should eq(4)
     done.not_nil!.names_done.should eq(0) # a budget-ended run leaves the bar short
     done.not_nil!.errors.should eq(0)
+  end
+
+  it "does not chase a failure that does not repeat" do
+    # One request in the whole run gets no answer: the first bucket probe.
+    backend = NoAnswerBackend.new(origin, once_at: 4)
+    findings, done = mine(backend, names)
+    findings.should be_empty
+    done.names_untested.should eq(0)
+    done.errors.should eq(0)
+    # calibration, the failed probe, its repeat (answered), and the bucket judged once more.
+    backend.sent.should eq(3 + 1 + 1 + 1)
   end
 end

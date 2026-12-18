@@ -467,8 +467,12 @@ module Gori::Miner
       @isolation.synchronize do
         if @isolation_off || @stopped
           lost(task.names.size, err) unless @stopped
-        else
+        elsif (again = second_failure(task)).nil?
+          answered << task # it answered the second time: a blip, judged as an ordinary bucket
+        elsif network_failure?(again)
           isolate_names(task.location, task.names, err, answered)
+        else
+          lost(task.names.size, again) unless uncounted?(again)
         end
       end
       answered
@@ -509,7 +513,7 @@ module Gori::Miner
       interval = pace_interval
       slices.each_with_index do |slice, i|
         return nil unless pace(interval) # stopped: the bar is left short on purpose
-        e = probe_names(loc, slice).error
+        e = failure_of(loc, slice)
         # The cap or a stop: nothing more can be learned, and the bar is left short as it is
         # for any budget-ended run.
         return nil if e && uncounted?(e)
@@ -579,6 +583,25 @@ module Gori::Miner
       @errors += 1
       @first_error ||= err
       mark_untested(names)
+    end
+
+    # The error a probe carrying `names` fails with, or nil when it is answered — and a
+    # network failure has to happen TWICE to count. A name that hangs the handler does it every
+    # time; a target that drops one connection in three does not, and chasing each drop down
+    # the tree cost up to 151 requests where 9 were needed (measured at `--retries 0`). With
+    # retries on, `send_with_retries` has already sent it twice.
+    private def failure_of(loc : Location, names : Array(String)) : String?
+      e = probe_names(loc, names).error
+      return e unless e && network_failure?(e) && @config.retries <= 0
+      return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
+      probe_names(loc, names).error
+    end
+
+    # The bucket has failed once already; with retries off, that is all it has done.
+    private def second_failure(task : Task) : String?
+      return "failed twice" if @config.retries > 0 # `send_with_retries` saw to it
+      return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
+      probe_names(task.location, task.names).error
     end
 
     # One padded probe carrying `names`, as `process_bucket` sends it.
