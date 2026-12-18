@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Type-checks every program in scripts/ and eval/ and reports the ones that no longer compile.
 #
-# Usage: scripts/script_check.sh   (just scripts-check, and the CI `benchmarks` job)
+# Usage: scripts/script_check.sh   (just typecheck scripts, and the CI `benchmarks` job)
 #
 # The sibling of `scripts/bench_check.sh` (and runs its loop), for the same reason and
 # against the same failure mode: nothing else in CI compiles these files, so one rots
