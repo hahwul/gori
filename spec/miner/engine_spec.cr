@@ -185,6 +185,25 @@ private class FixedBodyBackend < F::Backend
   end
 end
 
+# Answers its first `ok` sends, then hands back the request cap's own refusal for every one.
+private class CapAfterBackend < F::Backend
+  getter origin : F::Origin
+  getter sent : Int32 = 0
+
+  def initialize(@origin : F::Origin, @ok : Int32)
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    @sent += 1
+    if @sent > @ok
+      return Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, F::CappedBackend::CAP_ERROR)
+    end
+    body = "BASELINE BODY CONTENT"
+    head = "HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\n\r\n".to_slice
+    Gori::Repeater::Result.new(head, body.to_slice, Gori::Proxy::Codec::Http1.parse_response_head(head), 1000_i64)
+  end
+end
+
 private class BlockedBackend < F::Backend
   getter origin : F::Origin
   getter sent : Int32 = 0
@@ -616,6 +635,16 @@ describe Gori::Miner::Engine do
     backend.mixed_in_flight.should be_true
   end
 
+  it "tests a header name once, whatever its case" do
+    backend = MultiLocationBackend.new(F::Origin.new("http", "h", 80), "secret")
+    c = cfg
+    c.locations = [M::Location::Headers]
+    engine = M::Engine.new("GET /api HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, http2: false,
+      names: ["Secret", "alpha", "secret", "SECRET"], backend: backend, config: c)
+    engine.total_names.should eq(2)
+    engine.skipped_names.should eq([{M::Location::Headers, 2}])
+  end
+
   it "releases the send backend (the keep-alive pool's sockets) when the run ends" do
     backend = MultiLocationBackend.new(F::Origin.new("http", "h", 80), "secret")
     mine(backend, ["alpha", "secret"], cfg)
@@ -641,6 +670,18 @@ describe Gori::Miner::Engine do
     paced.max_in_flight.should eq(1)
   end
 
+  it "holds calibration to the run's rate" do
+    # 2 stability rounds + 1 control, each after its own 30 ms slot. They used to leave in one
+    # burst, so `--rate` did not hold for the first requests the target saw.
+    c = cfg
+    c.throttle_ms = 30
+    backend = HiddenParamBackend.new(F::Origin.new("http", "h", 80))
+    started = Time.instant
+    mine(backend, ["alpha"], c)
+    backend.sent.should eq(4) # the wave, then alpha's one bucket
+    (Time.instant - started).should be >= 90.milliseconds
+  end
+
   it "enforces max_requests as a hard cap that counts baseline calibration too" do
     backend = HiddenParamBackend.new(F::Origin.new("http", "h", 80), reflect: ["secret"])
     c = cfg
@@ -652,6 +693,43 @@ describe Gori::Miner::Engine do
     # entirely and mining overshot it by ~2x concurrency.
     backend.sent.should eq(2)
     findings.should be_empty
+  end
+
+  it "says the budget ended the run only when it did" do
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    c = cfg
+    c.max_requests = 100_i64
+    # Every send refused: the baseline is unreachable, every name is untested — and the cap,
+    # though set, was not what ended it.
+    dead = M::Engine.new(base, http2: false, names: ["a", "b"],
+      backend: BlockedBackend.new(F::Origin.new("http", "h", 80), "connection refused"), config: c)
+    dead.run { }
+    dead.budget_exhausted?.should be_false
+
+    c2 = cfg
+    c2.max_requests = 2_i64
+    capped = M::Engine.new(base, http2: false, names: ["a", "b"],
+      backend: HiddenParamBackend.new(F::Origin.new("http", "h", 80)), config: c2)
+    capped.run { }
+    capped.budget_exhausted?.should be_true
+  end
+
+  it "does not count a bucket the cap refused as tested" do
+    # The refusal reaches a bucket only when the cap is spent between its dispatch and its send,
+    # which is a race; this backend hands back the cap's own refusal instead, after the
+    # 2 stability rounds, the control and the first bucket have been answered.
+    names = (1..300).map { |i| "p#{i}" }
+    c = cfg
+    c.bucket_size[M::Location::Query] = 128
+    backend = CapAfterBackend.new(F::Origin.new("http", "h", 80), 4)
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    engine = M::Engine.new(base, http2: false, names: names, backend: backend, config: c)
+    done = nil.as(M::Progress?)
+    engine.run { |ev| done = ev.progress if ev.is_a?(M::DoneEvent) }
+    # One bucket answered (128 names); the two refused ones are neither done nor an error.
+    done.not_nil!.names_done.should eq(128)
+    done.not_nil!.names_untested.should eq(0)
+    done.not_nil!.errors.should eq(0)
   end
 
   it "floors word/line tolerance proportionally to page size (not a fixed 3/2)" do
@@ -823,7 +901,8 @@ describe Gori::Miner::Engine do
       # headers: x-api-key (the request spells it X-Api-Key) · cookies: sid · query: q and Page
       # — but NOT `page`, whose spelling the query does not carry.
       engine.present_names.should eq([{M::Location::Headers, 1}, {M::Location::Cookies, 1}, {M::Location::Query, 2}])
-      engine.total_names.should eq((6 - 1) + (6 - 1) + (6 - 2))
+      # At headers `Page` and `page` are one name, so one of them is not tested there.
+      engine.total_names.should eq((6 - 1 - 1) + (6 - 1) + (6 - 2))
     end
   end
 

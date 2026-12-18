@@ -73,7 +73,7 @@ describe Gori::Tui::MineConfigOverlay do
   it "cycles max-requests, concurrency and notification on their rows and reports the Start row" do
     ov = MineConfigOverlay.new(seed([Gori::Miner::Location::Query], [Gori::Miner::Location::Query]))
     # rows: [0]=query, [1]=max requests, [2]=concurrency, [3]=notification, [4]=keep-alive,
-    #       [5]=cache-buster, [6]=macro step, [7]=macro cadence, [8]=macro on failure, [9]=start
+    #       [5]=cache-buster, [6]=macro step, [7]=macro cadence, [8]=macro on failure, [9]=rate, [10]=start
     ov.build_config.max_requests.should be_nil # uncapped is the first choice, and the default
     ov.move(1)                                 # max requests row
     ov.adjust(1)
@@ -88,8 +88,43 @@ describe Gori::Tui::MineConfigOverlay do
     ov.on_start_row?.should be_false
     4.times { ov.move(1) } # the cache-buster and three macro rows (#1350)
     ov.on_start_row?.should be_false
+    ov.move(1)                        # rate row
+    ov.build_config.rps.should be_nil # off is the first choice, and the default
+    ov.adjust(1)
+    ov.build_config.rps.should eq(1.0)
+    ov.on_start_row?.should be_false
     ov.move(1) # start row
     ov.on_start_row?.should be_true
+  end
+
+  it "leaves a session's rate alone on reconfigure unless the row is moved" do
+    ov = MineConfigOverlay.new(seed([Gori::Miner::Location::Query], [Gori::Miner::Location::Query]))
+    c = Gori::Miner::Config.new
+    c.rps = 3.0 # not a cycler choice (a CLI/MCP-authored session)
+    ov.prefill(c)
+    ov.apply_to(c).rps.should eq(3.0)
+    # …and the row shows that rate, not the "off" the cycler rests on.
+    backend = MemoryBackend.new(100, 40)
+    ov.render(Gori::Tui::Screen.new(backend), Gori::Tui::Rect.new(0, 0, 100, 40))
+    backend.contains?("3/s (session)").should be_true
+    ov.set_selected(9) # the rate row for a one-location seed
+    ov.adjust(1)
+    ov.apply_to(c).rps.should eq(1.0)
+  end
+
+  it "can turn off a session rate the cycler has no choice for" do
+    ov = MineConfigOverlay.new(seed([Gori::Miner::Location::Query], [Gori::Miner::Location::Query]))
+    c = Gori::Miner::Config.new
+    c.rps = 3.0
+    ov.prefill(c)
+    ov.set_selected(9)
+    # One step per choice, back to index 0. That choice is "off", not the session rate again.
+    Gori::Tui::MineConfigOverlay::RATE_CHOICES.size.times { ov.adjust(1) }
+    ov.apply_to(c).rps.should be_nil
+    backend = MemoryBackend.new(100, 40)
+    ov.render(Gori::Tui::Screen.new(backend), Gori::Tui::Rect.new(0, 0, 100, 40))
+    backend.contains?("off").should be_true
+    backend.contains?("3/s (session)").should be_false
   end
 
   describe "request-time macro rows (#1350)" do

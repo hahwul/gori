@@ -310,6 +310,9 @@ module Gori::Tui
     def budget_exhausted? : Bool
       return false if @running || @stopped
       return false unless @config.max_requests
+      # Asked of the engine when there is one: names left over with a cap SET is not a spent
+      # budget (an unreachable baseline leaves them all).
+      return false if @engine.try(&.budget_exhausted?) == false
       @progress.names_total > 0 && @progress.names_done < @progress.names_total
     end
 
@@ -408,6 +411,10 @@ module Gori::Tui
           end
           j.field "concurrency", @config.concurrency
           j.field "max_requests", @config.max_requests
+          # Absent when unpaced, so every older row serialises byte-for-byte as before.
+          if rps = @config.rps
+            j.field "rps", rps
+          end
           j.field "notify", @config.notify.token
           j.field "keep_alive", @config.keep_alive?
           j.field "cachebuster", @config.cachebuster?
@@ -447,6 +454,7 @@ module Gori::Tui
       Settings.int_field(any, "concurrency").try { |n| @config.concurrency = n }
       # Absent (an older row) reads as nil ⇒ uncapped, which is what those runs were.
       @config.max_requests = any["max_requests"]?.try(&.as_i64?)
+      @config.rps = any["rps"]?.try { |v| v.as_f? || v.as_i64?.try(&.to_f) }.try { |r| r if r > 0 && r.finite? }
       any["notify"]?.try(&.as_s?).try { |mode| Miner::NotifyMode.parse?(mode) }.try { |m| @config.notify = m }
       # `!= false`, not `|| false`: a session persisted before this key existed has no
       # `keep_alive` field at all, and reading a missing key as "off" would silently opt an
@@ -526,7 +534,8 @@ module Gori::Tui
           # ` · stopped` standing, like the Fuzzer's RESULTS border: the ^X toast is gone by the
           # next keypress, and a partial bar beside its findings read as a mine still to finish.
           ending = stopped? ? " · stopped" : ""
-          line = "found #{@progress.found} · #{@progress.names_done}/#{@progress.names_total} names · #{@progress.sent} sent · #{@progress.errors} err#{ending}"
+          untested = @progress.names_untested > 0 ? " · #{@progress.names_untested} untested" : ""
+          line = "found #{@progress.found} · #{@progress.names_done}/#{@progress.names_total} names#{untested} · #{@progress.sent} sent · #{@progress.errors} err#{ending}"
           screen.text(x, y, line, Theme.muted, Theme.bg, width: rect.w - 4)
         end
       end
@@ -617,6 +626,9 @@ module Gori::Tui
               "none found in the #{tested_note} the budget allowed"
             elsif stopped?
               "stopped: none found in the #{tested_note} tried"
+            elsif @progress.names_untested > 0
+              # Their probes failed (a timeout, a rate limit): not looked at, so not absent.
+              "none found · #{@progress.names_untested} of #{@progress.names_total} names not tested (probes failed)"
             else
               "no hidden parameters found"
             end
@@ -624,6 +636,7 @@ module Gori::Tui
       # The same gate `gori run mine` and MCP hold: a run cut short by an error (an unreachable
       # baseline ends with no name tested) did not look, so it has no absence to qualify.
       return if budget_exhausted? || stopped? || @progress.names_done < @progress.names_total
+      return if @progress.names_untested > 0
       note = NoteDetailOverlay.wrap_text("Note: #{Miner::NOTHING_FOUND_NOTE}.", {inner.w - 2, 1}.max)
       note.first({inner.h - 2, 0}.max).each_with_index do |row, i|
         screen.text(inner.x + 1, inner.y + 2 + i, row, Theme.muted, Theme.bg)

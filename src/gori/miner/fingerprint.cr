@@ -10,7 +10,10 @@ module Gori::Miner
   # one decode, not two.
   record Probe,
     metrics : Fuzz::Metrics,
-    canaries : Set(String) do
+    canaries : Set(String),
+    # The response's header NAMES, down-cased. Names and not values: a value (Date, a session
+    # cookie, a request id) moves on every response, the set of names does not.
+    headers : Set(String) = Set(String).new do
     # Whether `needle` (a `gq`+8-hex canary) was reflected. The ONE place reflection
     # membership is decided — both decide() (candidate detection) and the Baseline echo-API
     # control call this, so the suppression control can't drift from the detection it gates.
@@ -22,6 +25,12 @@ module Gori::Miner
   end
 
   module Fingerprint
+    # Header names that come and go with the CONNECTION or the body's size, never with a
+    # parameter: an origin closing its 100th keep-alive response adds `Connection: close`, and a
+    # body crossing a buffer flips `Content-Length` for `Transfer-Encoding`.
+    VOLATILE_HEADERS = Set{"connection", "keep-alive", "transfer-encoding", "content-length",
+                           "trailer", "upgrade", "date", "age"}
+
     # Cap the INFLATE at the capture ceiling for the same reason `Fuzz::Matcher#decode`
     # does — this and that were the two decode sites in the active engines still taking
     # `ContentDecode`'s 32 MiB default, so a compressible response inflated ~4x past the
@@ -38,7 +47,9 @@ module Gori::Miner
       found = Set(String).new
       scan_canaries(body, found)
       scan_canaries(raw.head, found)
-      Probe.new(metrics, found)
+      names = Set(String).new
+      raw.response.try(&.headers.each { |h| names << h.name.downcase unless VOLATILE_HEADERS.includes?(h.name.downcase) })
+      Probe.new(metrics, found, names)
     end
 
     # Collect every canary token present in `bytes` into `into`. A verbatim canary occurrence

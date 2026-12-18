@@ -121,6 +121,17 @@ describe Gori::Tui::MinerView do
     view.render(Gori::Tui::Screen.new(backend), Gori::Tui::Rect.new(0, 0, 80, 30), true)
     backend.contains?("debug=1").should be_false
 
+    # A bucket that lost its probe left names untested: not absence, and it says how many.
+    view.begin_run
+    view.apply_progress(Gori::Miner::Progress.new(10_i64, 10_i64, 12_i64, 0, 1_i64, nil, 6_i64))
+    view.finish_run
+    backend = MemoryBackend.new(80, 30)
+    view.render(Gori::Tui::Screen.new(backend), Gori::Tui::Rect.new(0, 0, 80, 30), true)
+    backend.contains?("6 of 10 names not tested").should be_true
+    backend.contains?("6 untested").should be_true
+    backend.contains?("no hidden parameters found").should be_false
+    backend.contains?("debug=1").should be_false
+
     # An unreachable baseline ends un-stopped with no name tested: it did not look either.
     view.begin_run
     view.apply_progress(Gori::Miner::Progress.new(10_i64, 0_i64, 3_i64, 0, 3_i64))

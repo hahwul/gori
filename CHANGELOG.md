@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Param Miner waits out a rate-limited answer (429, or 503 with `Retry-After`) and sends it again, instead of reporting it as a parameter. A name whose probe failed is reported as not tested, calibration holds to `--rate`/`--throttle`, a header name is tested once whatever its case, and a status the baseline itself returns is not a finding.
+- Param Miner isolates a name that makes the request time out or drop and reports it with `error` evidence, and reports a name that only adds or removes a response header with `response_headers` evidence. The TUI popup has a rate limit row, and a page whose size varies by itself no longer yields a false parameter.
 - The Compress project popup shows the current size and the estimated size after compression, updated as options change, including free pages and pruned old flows (#2218)
 - The project picker shows each project's size in its row, and under the list the flow count, issue count, creation date and tags of the project the cursor is on (#2220)
 - Listing projects (`gori run project list`, MCP `list_projects`) no longer marks an idle project as active just now when its database has no WAL file or another listing is reading it (#2220)

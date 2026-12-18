@@ -210,4 +210,10 @@ describe Gori::Miner::Fingerprint do
       p.reflects?("gqfeedface").should be_true
     end
   end
+
+  it "collects the response's header names, minus the connection-level ones" do
+    head = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\nX-Debug: 1\r\nSet-Cookie: a=b\r\n\r\n".to_slice
+    raw = Gori::Repeater::Result.new(head, "ok".to_slice, Gori::Proxy::Codec::Http1.parse_response_head(head), 0_i64)
+    Gori::Miner::Fingerprint.probe(raw).headers.should eq(Set{"x-debug", "set-cookie"})
+  end
 end
