@@ -16,7 +16,8 @@ private class NoAnswerBackend < F::Backend
 
   def send(bytes : Bytes) : Gori::Repeater::Result
     @sent += 1
-    Fiber.yield # as a real send does, so two workers' failures overlap
+    raise "runaway: #{@sent} sends" if @sent > 500 # a loop fails the spec instead of hanging it
+    Fiber.yield                                    # as a real send does, so two workers' failures overlap
     line = String.new(bytes).lines.first? || ""
     if @sent == @once_at || @sent > @dead_after || (@sent > @every_other_after && @sent.even?) || @fatal.any? { |n| line.includes?("#{n}=") }
       return Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "response head read timed out")
@@ -120,5 +121,22 @@ describe "Gori::Miner::Engine: a bucket whose probe gets no answer" do
     findings.should be_empty
     backend.sent.should be < 40
     (done.names_done).should eq(300)
+  end
+
+  # ONE bucket, one worker: its probe lands on a failing send and its repeat on an answering
+  # one, every time. Requeued once and failing again, it is written off — not isolated again.
+  it "does not requeue the same bucket twice" do
+    backend = NoAnswerBackend.new(origin, every_other_after: 3)
+    c = M::Config.new
+    c.concurrency = 1
+    c.stability_rounds = 2
+    c.retries = 0
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    done = nil.as(M::Progress?)
+    M::Engine.new(base, http2: false, names: names, backend: backend, config: c).run do |ev|
+      done = ev.progress if ev.is_a?(M::DoneEvent)
+    end
+    backend.sent.should eq(3 + 1 + 1 + 1) # calibration, the probe, its repeat, the requeued probe
+    done.not_nil!.names_untested.should eq(40)
   end
 end

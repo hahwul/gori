@@ -11,14 +11,25 @@ private class HeaderBackend < F::Backend
 
   def initialize(@origin : F::Origin, @secret : String? = nil, @warn_from : Int32 = Int32::MAX,
                  @cache_at : Int32 = 0, @fail_at : Int32 = 0, @count_params : Bool = false,
-                 @alternate_after : Int32 = Int32::MAX)
+                 @alternate_after : Int32 = Int32::MAX, @echo : Bool = false,
+                 @mode_limit : Int32 = Int32::MAX)
+    @sightings = 0
+  end
+
+  # What the secret, when it is in the request line, adds to the response head.
+  private def secret_header(line : String) : String
+    return "" unless (s = @secret) && (at = line.index("#{s}="))
+    @sightings += 1
+    return "" if @sightings > @mode_limit
+    value = line[(at + s.size + 1)..].split(/[& ]/).first
+    @echo ? "X-Echo: #{value}\r\n" : "X-Mode: on\r\n"
   end
 
   def send(bytes : Bytes) : Gori::Repeater::Result
     @sent += 1
     line = String.new(bytes).lines.first? || ""
     extra = ""
-    extra += "X-Mode: on\r\n" if (s = @secret) && line.includes?("#{s}=")
+    extra += secret_header(line)
     extra += "X-Warn: slow down\r\n" if @sent >= @warn_from
     extra += "X-Cache: HIT\r\n" if @sent == @cache_at
     extra += "X-Cache: HIT\r\n" if @sent > @alternate_after && @sent.even?
@@ -106,5 +117,51 @@ describe "Gori::Miner::Engine: a response-header-only signal" do
     backend = HeaderBackend.new(origin, alternate_after: 3)
     mine(backend, names).should be_empty
     backend.sent.should be < 60
+  end
+
+  # The canary comes back in a header calibration never saw. That is a reflection, judged by
+  # its canary — the header-only rule must not swallow it.
+  it "reports a name whose value is reflected into a new response header" do
+    findings = mine(HeaderBackend.new(origin, "secret", echo: true), names + ["secret"])
+    findings.map { |f| {f.name, f.evidence} }.should eq([{"secret", M::Evidence::Reflection}])
+  end
+
+  # The header follows the name on its first three sightings (the bucket probe and two confirm
+  # rounds) and then stops. A majority would call that a finding; every round has to agree.
+  it "drops a header-only candidate that misses one confirm round" do
+    backend = HeaderBackend.new(origin, "secret", mode_limit: 3)
+    c = M::Config.new
+    c.concurrency = 1
+    c.stability_rounds = 2
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    findings = [] of M::Finding
+    done = nil.as(M::Progress?)
+    M::Engine.new(base, http2: false, names: ["secret"], backend: backend, config: c).run do |ev|
+      findings << ev.finding if ev.is_a?(M::FindingEvent)
+      done = ev.progress if ev.is_a?(M::DoneEvent)
+    end
+    findings.should be_empty
+    done.not_nil!.names_done.should eq(1)
+    done.not_nil!.names_untested.should eq(0)
+  end
+
+  # Send 8 is the first control of the first confirm round (2 stability, 1 control, the bucket
+  # probe, its 2 controls, the round's probe). No control, no verdict: untested, never clean.
+  it "counts a header candidate untested when a confirm round's control fails" do
+    backend = HeaderBackend.new(origin, "secret", fail_at: 8)
+    c = M::Config.new
+    c.concurrency = 1
+    c.stability_rounds = 2
+    c.retries = 0
+    base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+    findings = [] of M::Finding
+    done = nil.as(M::Progress?)
+    M::Engine.new(base, http2: false, names: ["secret"], backend: backend, config: c).run do |ev|
+      findings << ev.finding if ev.is_a?(M::FindingEvent)
+      done = ev.progress if ev.is_a?(M::DoneEvent)
+    end
+    findings.should be_empty
+    done.not_nil!.names_untested.should eq(1)
+    done.not_nil!.errors.should eq(1)
   end
 end

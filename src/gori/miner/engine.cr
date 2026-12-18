@@ -886,38 +886,67 @@ module Gori::Miner
     # come and go by themselves, so they join `header_seen` and stop nominating buckets.
     private def confirm_headers(name : String, location : Location) : Confirmation
       r = report
-      ref = r.reference_for(location)
-      rounds = {@config.effective_confirm_rounds, HEADER_CONFIRM_ROUNDS}.max
-      novel = Set(String).new
-      answered = failed = hits = 0
+      rounds = @config.effective_confirm_rounds
+      if rounds <= 0 # confirmation is switched off, as in `confirm`
+        return Confirmation.new(Finding.new(name, location, Evidence::ResponseHeaders,
+          confidence_for(true, location), nil, nil, 0_i64), 1, 0)
+      end
+      rounds = {rounds, HEADER_CONFIRM_ROUNDS}.max
+      nominated = Set(String).new
       status = nil.as(Int32?)
-      interval = pace_interval
       rounds.times do |i|
         # Every other round the control goes FIRST, so a header that simply alternates between
         # requests cannot line up with the probe each time.
-        break if i.odd? && learn_from_control(location)
-        break unless pace(interval)
-        pair = [{name, Canary.fresh}]
-        bytes, spans = Inject.apply_with_spans(@base, location, pad_pairs(pair, ref))
-        raw = send_with_retries(bytes, spans)
-        if err = raw.error
-          failed += count_confirm_error(err)
-          break
+        if i.odd? && (err = learn_from_control(location))
+          return unconfirmed(err)
         end
-        answered += 1
-        probe = Fingerprint.probe(raw)
-        novel.concat(unexplained_headers(probe, location))
-        decision = Miner.decide(r, probe, pair, location, ref, byte_delta(pair, ref, location))
-        break unless decision.kind.headers? && header_signal(location, probe) == true
-        hits += 1
-        status = probe.metrics.status
-      end
-      if hits < rounds
-        r.header_seen.try(&.concat(novel)) if answered > 0
-        return Confirmation.new(nil, answered, failed)
+        case seen = header_round(name, location)
+        in String then return unconfirmed(seen)
+        in Probe
+          # Answered, and not a header signal that stands. The headers earlier rounds were
+          # nominated on and this response does not carry came and went with the name in the
+          # request: noise, and learned as such. One it still carries is left alone.
+          r.header_seen.try(&.concat(nominated.reject { |n| seen.headers.includes?(n) }))
+          return Confirmation.new(nil, 1, 0)
+        in HeaderHit
+          nominated.concat(unexplained_headers(seen.probe, location))
+          status = seen.probe.metrics.status
+        end
       end
       Confirmation.new(Finding.new(name, location, Evidence::ResponseHeaders,
-        confidence_for(true, location), nil, status, 0_i64), answered, failed)
+        confidence_for(true, location), nil, status, 0_i64), 1, 0)
+    end
+
+    # A confirm round whose header-only difference stood up to its controls.
+    record HeaderHit, probe : Probe
+
+    # One header confirm round. The error when the probe or its control could not be had; the
+    # probe alone when it was answered but is not a standing header signal; a `HeaderHit` when
+    # it is one.
+    private def header_round(name : String, location : Location) : String | Probe | HeaderHit
+      return LimitBackend::STOPPED_ERROR unless pace(pace_interval)
+      r = report
+      ref = r.reference_for(location)
+      pair = [{name, Canary.fresh}]
+      bytes, spans = Inject.apply_with_spans(@base, location, pad_pairs(pair, ref))
+      raw = send_with_retries(bytes, spans)
+      if err = raw.error
+        return err
+      end
+      probe = Fingerprint.probe(raw)
+      decision = Miner.decide(r, probe, pair, location, ref, byte_delta(pair, ref, location))
+      return probe unless decision.kind.headers?
+      case verdict = header_signal(location, probe)
+      in String then verdict
+      in true   then HeaderHit.new(probe)
+      in false  then probe
+      end
+    end
+
+    # A confirmation that could not be carried out: untested when the failure counts, unmarked
+    # when it was the cap or a stop. Never "tested and clean", and nothing is learned from it.
+    private def unconfirmed(err : String) : Confirmation
+      Confirmation.new(nil, 0, count_confirm_error(err))
     end
 
     # The header names `probe` carries that neither the baseline nor this location's control did.
@@ -929,10 +958,11 @@ module Gori::Miner
 
     # Did this confirm round reproduce the nomination?
     private def round_hit?(decision : Decision, evidence : Evidence, name : String) : Bool
-      # A round that differs ONLY in its headers is not a hit here: that evidence has a stricter
-      # confirmation of its own (`confirm_headers`), and one such round must not relabel a
-      # name nominated on something else.
-      return false if decision.kind.headers?
+      # A round whose only METRIC difference is its headers is not a hit here: that evidence
+      # has a stricter confirmation of its own (`confirm_headers`), and one such round must not
+      # relabel a name nominated on something else. A reflection is judged by its canary, which
+      # a new header can perfectly well carry (`Set-Cookie: lang=<canary>`).
+      return false if decision.kind.headers? && !evidence.reflection?
       matches_evidence?(decision, evidence, name)
     end
 
