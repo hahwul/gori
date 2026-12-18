@@ -618,6 +618,9 @@ module Gori::Tui
               "none found in the #{tested_note} the budget allowed"
             elsif stopped?
               "stopped: none found in the #{tested_note} tried"
+            elsif @progress.names_untested > 0
+              # Their probes failed (a timeout, a rate limit): not looked at, so not absent.
+              "none found · #{@progress.names_untested} of #{@progress.names_total} names not tested (probes failed)"
             else
               "no hidden parameters found"
             end
