@@ -149,9 +149,11 @@ module Gori::Miner
       # (stability rounds and each location's accepted control). A probe that adds a name
       # outside `header_seen` or drops one of `header_always` moved its headers — the only
       # trace of a parameter that sets a cookie or a debug header and changes nothing else.
-      # Both empty for a report built by hand: the check is then off.
+      # `header_seen` is nil for a report built by hand: the check is then off. An EMPTY set is
+      # a measurement — the baseline carried no header worth watching — and a probe that grows
+      # one is exactly the signal.
       header_always : Set(String) = Set(String).new,
-      header_seen : Set(String) = Set(String).new do
+      header_seen : Set(String)? = nil do
       def reachable? : Bool
         reachable
       end
@@ -285,7 +287,9 @@ module Gori::Miner
         stable, reflection_only, reflects_all,
         baseline_warning(stable, statuses, reflects_all, reflection_only, refused),
         reachable: true, refs: refs, width: width, note: note, statuses: statuses,
-        header_always: header_sets.reduce { |a, b| a & b }, header_seen: header_sets.reduce { |a, b| a | b })
+        # `dup`: with one sample `reduce` hands back that probe's own Set, and the engine widens
+        # these in place (`Engine#headers_drifted?`).
+        header_always: header_sets.reduce { |a, b| a & b }.dup, header_seen: header_sets.reduce { |a, b| a | b }.dup)
     end
 
     # Settle one location: find a width the target accepts, then decide whether the page's
@@ -579,9 +583,9 @@ module Gori::Miner
     Decision.new(reflected, kind)
   end
 
-  private def self.headers_moved?(report : Baseline::Report, probe : Probe) : Bool
-    return false if report.header_seen.empty? || probe.headers.empty?
-    probe.headers.any? { |n| !report.header_seen.includes?(n) } ||
+  def self.headers_moved?(report : Baseline::Report, probe : Probe) : Bool
+    return false unless seen = report.header_seen
+    probe.headers.any? { |n| !seen.includes?(n) } ||
       report.header_always.any? { |n| !probe.headers.includes?(n) }
   end
 

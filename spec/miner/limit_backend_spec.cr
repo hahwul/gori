@@ -86,4 +86,12 @@ describe Gori::Miner::LimitBackend do
     done.not_nil!.errors.should eq(0)
     done.not_nil!.names_untested.should eq(0)
   end
+
+  # The one name showed signal in its bucket, then the limiter took every confirm round.
+  it "counts a candidate whose confirmation was never answered as untested" do
+    findings, done, _ = mine(LimiterBackend.new(origin, 5..Int32::MAX, "secret"), ["secret"])
+    findings.should be_empty
+    done.not_nil!.names_done.should eq(1)
+    done.not_nil!.names_untested.should eq(1)
+  end
 end

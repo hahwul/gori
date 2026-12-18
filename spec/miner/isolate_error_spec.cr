@@ -15,6 +15,7 @@ private class NoAnswerBackend < F::Backend
 
   def send(bytes : Bytes) : Gori::Repeater::Result
     @sent += 1
+    Fiber.yield # as a real send does, so two workers' failures overlap
     line = String.new(bytes).lines.first? || ""
     if @sent > @dead_after || @fatal.any? { |n| line.includes?("#{n}=") }
       return Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "response head read timed out")
@@ -63,7 +64,9 @@ describe "Gori::Miner::Engine: a bucket whose probe gets no answer" do
     findings.should be_empty
     done.names_untested.should eq(300)
     # One bucket was split (its probe + 2 pieces at concurrency 2); the rest were not.
-    backend.sent.should be <= 3 + 3 + 1 + 2 # + the control that found it dead
+    # 3 calibration, each bucket's own probe, and ONE isolation (2 pieces + its control): the
+    # second worker waits its turn and finds isolation switched off.
+    backend.sent.should eq(3 + 3 + 2 + 1)
   end
 
   it "isolates each of several names that fail, in different pieces or the same one" do
