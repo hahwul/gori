@@ -275,6 +275,13 @@ describe Gori::MCP::Server do
       end
     end
 
+    it "jwt_encode reads an empty token as no token" do
+      with_store do |store|
+        call = %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"jwt_encode","arguments":{"token":"","payload":"{}","secret":"k"}}})
+        mcp_tool_payload(mcp_drive(store, call)[0])["alg"].as_s.should eq("HS256")
+      end
+    end
+
     it "jwt_encode still rejects a call with no token, header, or payload" do
       with_store do |store|
         call = %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"jwt_encode","arguments":{"secret":"test"}}})

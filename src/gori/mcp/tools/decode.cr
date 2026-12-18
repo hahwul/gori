@@ -189,7 +189,7 @@ module Gori
 
       @[Tool("jwt_encode", unbound: true, feature: "jwt")]
       private def jwt_encode_tool(h) : Result
-        token = jwt_input(h)
+        token = jwt_input(h).try(&.presence)
         raw_header = str(h, "header").try(&.presence)
         raw_payload = str(h, "payload").try(&.presence)
         # Need something to build from: a token to derive header+payload, or an explicit
@@ -254,7 +254,7 @@ module Gori
           return Result.new("public_key: #{ex.message}", is_error: true)
         end
         if attacks.empty?
-          return Result.new("not a decodable JWT — no payloads generated (an encrypted JWE has no " \
+          return Result.new("not a 2- or 3-segment JWS — no payloads generated (an encrypted JWE has no " \
                             "claims to tamper with and no signature to strip)", is_error: true)
         end
         items_result(Jwt.attacks_json(attacks))

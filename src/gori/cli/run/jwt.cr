@@ -310,7 +310,7 @@ module Gori
           abort "gori run jwt: --key: #{ex.message}"
         end
         if attacks.empty?
-          abort "gori run jwt: not a decodable JWT — no payloads generated " \
+          abort "gori run jwt: not a 2- or 3-segment JWS — no payloads generated " \
                 "(an encrypted JWE has no claims to tamper with and no signature to strip)"
         end
         if format == :json
