@@ -108,6 +108,10 @@ module Gori
     def locate(input : String) : String
       s = input.strip
       return s if jose?(s) || !s.matches?(/[\s;=]/)
+      # A bare token trips that test too: one wrapped across lines, or one whose segments keep
+      # their `=` padding. Rejoined it is the token; the padding is the operator's and stays.
+      joined = s.gsub(/\s/, "")
+      return joined if jose?(joined.split('.').join('.', &.rstrip('=')))
       s.scan(SCAN_RE) { |m| (tok = narrow(m[0])) && return tok }
       s
     end
