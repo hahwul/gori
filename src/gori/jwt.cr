@@ -46,7 +46,7 @@ module Gori
       found = [] of Found
       seen = Set(String).new
       add = ->(loc : String, raw : String) do
-        if found.size < MAX_TOKENS && (tok = narrow(raw)) && !seen.includes?(tok)
+        if found.size < MAX_TOKENS && (tok = narrow(raw) || held(raw)) && !seen.includes?(tok)
           seen << tok
           found << Found.new(loc, tok, brief(tok), decode(tok))
         end
@@ -90,26 +90,162 @@ module Gori
     # five segments so a JWE matches whole; that same greed can swallow the word after a
     # three-part token ("…a.b.c.Next" — no separator in between), so a match that is not
     # itself a token is retried at the JWS segment counts before it is dropped.
+    #
+    # Judged without each segment's `=` padding and returned with it: a padded token is signed
+    # over the padded text. A `SCAN_RE` match never carries any.
     def narrow(candidate : String) : String?
-      return candidate if jose?(candidate)
+      return candidate if jose?(unpadded(candidate))
       parts = candidate.split('.')
       {3, 2}.each do |n|
         next unless parts.size > n
         shorter = parts[0, n].join('.')
-        return shorter if jwt?(shorter)
+        return shorter if jwt?(unpadded(shorter))
       end
       nil
     end
 
+    private def unpadded(token : String) : String
+      token.split('.').join('.', &.rstrip('='))
+    end
+
+    # `SCAN_RE` with each segment's `=` padding, for a pasted value only: the flow scanners
+    # share `SCAN_RE` and stay on the conforming shape.
+    LOCATE_MISSES  = 1024
+    PADDED_SCAN_RE = /eyJ[A-Za-z0-9_-]+={0,2}(?:\.[A-Za-z0-9_-]*={0,2}){1,4}/
+
     # The JOSE token in a value pasted from a header (`Bearer <t>`, `session=<t>; Path=/`),
     # found as a flow's body is scanned; the input itself when it already is one or holds none.
     # Only a value a token cannot be (a space, `;` or `=`) is scanned: in a malformed bare token
-    # the scan would find `payload.sig` and decode the claims as the header.
+    # the scan would find `payload.sig` and decode the claims as the header. A newline is not
+    # scanned either. Once `rejoined` declines, a scan of a later line reads that same
+    # `payload.sig`, because the header was on the line above, so the first line is judged alone.
     def locate(input : String) : String
       s = input.strip
-      return s if jose?(s) || !s.matches?(/[\s;=]/)
-      s.scan(SCAN_RE) { |m| (tok = narrow(m[0])) && return tok }
+      return s if jose?(s) || !s.matches?(/[\s;="]/)
+      return s if jose?(unpadded(s))
+      if joined = rejoined(s)
+        return joined
+      end
+      return locate(s.split(/\s*\n\s*/, 2).first) if s.includes?('\n')
+      # A pasted value holds one token. Each miss raises inside `jwt?`, so a megabyte of
+      # `eyJ` fragments is cut off here instead of stalling the pane that called.
+      misses = 0
+      s.scan(PADDED_SCAN_RE) do |m|
+        tok = narrow(m[0])
+        return tok if tok
+        return s if (misses += 1) >= LOCATE_MISSES
+      end
       s
+    end
+
+    # The token inside a header or query VALUE that is not one itself (`JWT <t>`, `"<t>"`).
+    # Gated as `locate` is, so a body's `SCAN_RE` match, which holds none of these, costs
+    # nothing more when it is not a token.
+    private def held(raw : String) : String?
+      narrow(locate(raw)) if raw.matches?(/[\s;="]/)
+    end
+
+    # A bare JWS wrapped across lines, or nil when the lines are not one. What follows a
+    # signature cannot be told from the signature's last line, and a wrong join glues it on.
+    # The alg fixes a single width for HMAC, ES and EdDSA, so the token ends at that width
+    # and later bytes are dropped. RS/PS has several legal widths: the paste is joined only
+    # when every line together is exactly one of them, because a later line could be the next
+    # modulus. The header's alg is read case-folded, as `attacks` and `crack` read it. One
+    # pass: a hostile paste of many lines stays linear.
+    private def rejoined(s : String) : String?
+      lines = s.split(/\s*\n\s*/)
+      return nil if lines.size < 2 || lines.any?(&.matches?(/\s/))
+      joined = lines.join
+      dot = joined.index('.')
+      return nil unless dot
+      sig_dot = joined.index('.', dot + 1)
+      return nil unless sig_dot
+      # `hs256` is not the wire spelling, but a wrapped paste of one still has an HS256 width.
+      alg = claim_s(joined[0, dot], "alg").try(&.upcase)
+      return nil unless alg && (HMAC_DIGEST.has_key?(alg) || Asym.alg?(alg))
+      sig_at = sig_dot + 1
+      if want = sig_width(alg)
+        fixed_rejoin(joined, lines, sig_at, want)
+      else
+        rsa_rejoin(joined, lines, sig_at, alg)
+      end
+    end
+
+    private def fixed_rejoin(joined : String, lines : Array(String), sig_at : Int32, bytes : Int32) : String?
+      tok = cut_at_width(joined, lines, sig_at, unpadded_chars(bytes))
+      tok if tok && jwt?(unpadded(tok))
+    end
+
+    # An earlier line ending on a smaller modulus is text after a finished token, or the
+    # next modulus reached by more text. Either way the whole paste is not the token.
+    private def rsa_rejoin(joined : String, lines : Array(String), sig_at : Int32, alg : String) : String?
+      return nil unless joined.count('.') == 2 && jwt?(unpadded(joined))
+      data_end = sig_at
+      stop = 0
+      full_at = lines.each do |line|
+        data = line.rstrip('=').bytesize
+        data_end = stop + data if data > 0 && stop + data > data_end
+        stop += line.bytesize
+        next if stop < sig_at
+        chars = data_end - sig_at
+        break stop if chars % 4 != 1 && full_signature?(alg, chars * 3 // 4)
+      end
+      full_at == joined.bytesize ? joined : nil
+    end
+
+    # `joined` through the unpadded signature char `need`. A fixed width has one legal
+    # length, so bytes past it on the same line are not the signature. At most the base64
+    # padding that belongs on that length is kept, and only when it sits on the same line.
+    private def cut_at_width(joined : String, lines : Array(String), sig_at : Int32, need : Int32) : String?
+      chars = 0
+      pos = 0
+      pad = b64_pad(need)
+      lines.each do |line|
+        content_end = pos + line.rstrip('=').bytesize
+        from = pos > sig_at ? pos : sig_at
+        if content_end > from
+          before = chars
+          after = before + (content_end - from)
+          if before < need && need <= after
+            data_at = from + (need - before)
+            line_end = pos + line.bytesize
+            eq = 0
+            while eq < pad && data_at + eq < line_end && joined.byte_at(data_at + eq) == '='.ord
+              eq += 1
+            end
+            return joined.byte_slice(0, data_at + eq)
+          end
+          chars = after
+        end
+        pos += line.bytesize
+      end
+      nil
+    end
+
+    # Unpadded base64url length of a signature that decodes to `bytes`.
+    private def unpadded_chars(bytes : Int32) : Int32
+      whole = bytes // 3 * 4
+      case bytes % 3
+      when 0 then whole
+      when 1 then whole + 2
+      else        whole + 3
+      end
+    end
+
+    private def b64_pad(chars : Int32) : Int32
+      case chars % 4
+      when 2 then 2
+      when 3 then 1
+      else        0
+      end
+    end
+
+    # RS/PS signatures are as wide as the key's modulus: 1024 to 4096 bits.
+    RSA_SIGNATURE_BYTES = {128, 256, 384, 512}
+
+    private def full_signature?(alg : String?, bytes : Int32) : Bool
+      return false unless alg && (HMAC_DIGEST.has_key?(alg) || Asym.alg?(alg))
+      (want = sig_width(alg)) ? bytes == want : RSA_SIGNATURE_BYTES.includes?(bytes)
     end
 
     # The `exp` claim of a JWS payload SEGMENT (the token's second part), or nil. Public for

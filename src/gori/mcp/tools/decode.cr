@@ -189,7 +189,7 @@ module Gori
 
       @[Tool("jwt_encode", unbound: true, feature: "jwt")]
       private def jwt_encode_tool(h) : Result
-        token = jwt_input(h)
+        token = jwt_input(h).try(&.presence)
         raw_header = str(h, "header").try(&.presence)
         raw_payload = str(h, "payload").try(&.presence)
         # Need something to build from: a token to derive header+payload, or an explicit
@@ -217,6 +217,10 @@ module Gori
           # Asym.pem_for's inline branch, so no spelling accepted here can reach File.read.
           unless pem.includes?("-----BEGIN")
             return Result.new("key: jwt_encode accepts inline PEM only; file paths are not allowed", is_error: true)
+          end
+          # The HS256 default would HMAC with the PEM's own text.
+          unless str(h, "alg")
+            return Result.new("'key' needs 'alg': RS/PS/ES/EdDSA to sign with it, or HS256 for algorithm confusion", is_error: true)
           end
           secret = pem
         end
@@ -250,7 +254,7 @@ module Gori
           return Result.new("public_key: #{ex.message}", is_error: true)
         end
         if attacks.empty?
-          return Result.new("not a decodable JWT — no payloads generated (an encrypted JWE has no " \
+          return Result.new("not a 2- or 3-segment JWS — no payloads generated (an encrypted JWE has no " \
                             "claims to tamper with and no signature to strip)", is_error: true)
         end
         items_result(Jwt.attacks_json(attacks))
@@ -358,7 +362,7 @@ module Gori
           s.field "set", strarrprop("claim patches \"key=value\" (value is JSON if it parses, else a string). Exclusive with 'payload'")
           s.field "alg", enumprop("signing algorithm (default HS256)", Gori::Jwt::ALGS)
           s.field "secret", strprop("HMAC secret for HS*")
-          s.field "key", strprop("inline PEM PRIVATE key for RS/PS/ES/EdDSA; file paths are refused. Exclusive with 'secret'")
+          s.field "key", strprop("inline PEM PRIVATE key for RS/PS/ES/EdDSA; file paths are refused. Needs 'alg'. Exclusive with 'secret'")
           s.requires_one_of "token", "header", "payload"
         end
 
@@ -368,7 +372,7 @@ module Gori
           "`public_key` the algorithm-confusion family. Pure transform. Returns {items:[{name, " \
           "category, note, token, verified}]}. A JWE yields nothing." do |s|
           s.field "token", strprop("the JWT"), required: true
-          s.field "public_key", strprop("server's PUBLIC key (PEM key or certificate, inline or .pem path) for algorithm confusion; RS*/PS*/ES* tokens only")
+          s.field "public_key", strprop("server's PUBLIC key (PEM key or certificate, inline or .pem path) for algorithm confusion; RS*/PS*/ES*/EdDSA tokens only")
         end
       end
     end
