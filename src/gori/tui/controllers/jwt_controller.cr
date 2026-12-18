@@ -344,7 +344,7 @@ module Gori::Tui
     # Seed the ENCODE editors from the INPUT token's decoded claims + switch to ENCODE.
     def load_decoded : Nil
       s = cur
-      token = s.input.text.strip
+      token = Jwt.locate(s.input.text)
       if token.empty?
         @host.status("INPUT is empty — nothing to load")
         return
@@ -469,8 +469,10 @@ module Gori::Tui
     end
 
     # --- recompute ---
+    # `Jwt.locate`, as `gori run jwt` and the MCP tools read theirs: a pasted
+    # `Authorization: Bearer …` or cookie value gives up its token.
     private def recompute_decode(s : JwtSession) : Nil
-      token = s.input.text.strip
+      token = Jwt.locate(s.input.text)
       s.decoded = decode_text(token)
       s.attacks = Jwt.attacks(token)
       s.input_jwe = Jwt::Jwe.jwe?(token)

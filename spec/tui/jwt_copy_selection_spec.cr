@@ -174,3 +174,16 @@ describe "Gori::Tui::JwtController#pane_copy_text" do
     end
   end
 end
+
+describe "Gori::Tui::JwtController · a token pasted with its header" do
+  it "decodes, attacks and loads the token inside an Authorization value" do
+    with_jwt_copy_controller do |ctl|
+      ctl.session_from_text("Authorization: Bearer #{TOKEN}")
+      s = ctl.@sessions[ctl.@idx]
+      s.decoded.should contain(%("alg": "HS256"))
+      s.attacks.should_not be_empty
+      ctl.load_decoded
+      s.header.text.should contain("HS256")
+    end
+  end
+end
