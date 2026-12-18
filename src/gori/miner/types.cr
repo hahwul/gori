@@ -48,6 +48,9 @@ module Gori
       Length
       Words
       Lines
+      # The request gets NO answer while the name is in it (a timeout, a dropped connection)
+      # and an answer as soon as it is not — see `Engine#isolate_error`.
+      Error
 
       def label : String
         to_s.underscore

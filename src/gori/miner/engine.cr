@@ -422,6 +422,9 @@ module Gori::Miner
         return [] of Task
       end
       raw = send_with_retries(bytes, spans)
+      if (err = raw.error) && isolable?(err, task)
+        return isolate_error(task, err)
+      end
       return [] of Task if bucket_untested?(raw, task)
 
       probe = Fingerprint.probe(raw)
@@ -454,6 +457,83 @@ module Gori::Miner
         split(remaining).each { |slice| children << Task.new(task.location, slice) }
       end
       children
+    end
+
+    # A bucket's probe got no answer. Usually that is the target (down, slow) and the names are
+    # simply untested — but a parameter that hangs the handler or drops the connection fails
+    # exactly this way, and writing the bucket off lost the most interesting name in it.
+    # So bisect the FAILURE: a piece that answers goes back on the queue as an ordinary bucket,
+    # and the search follows the one piece that still fails down to a single name.
+    #
+    # Bounded against a dead target, where every piece fails: that is not a name, the names are
+    # counted untested, and no later bucket of the run is isolated (`@isolation_off`) — one
+    # split's worth of extra probes, once, is all an outage can cost.
+    private def isolate_error(task : Task, err : String) : Array(Task)
+      answered = [] of Task
+      names = task.names
+      interval = pace_interval
+      while names.size > 1
+        failing = [] of Array(String)
+        split(names).each do |slice|
+          return answered unless pace(interval) # stopped: the bar is left short on purpose
+          if probe_names(task.location, slice).error
+            failing << slice
+          else
+            answered << Task.new(task.location, slice)
+          end
+        end
+        return answered if failing.empty? # it answered this time: a blip, all of it is requeued
+        if failing.size > 1
+          @isolation_off = true if answered.empty?
+          lost(failing.sum(&.size), err)
+          return answered
+        end
+        names = failing[0]
+      end
+      if finding = confirm_error(names[0], task.location)
+        record_finding(finding)
+        mark_done(1)
+      else
+        lost(1, err)
+      end
+      answered
+    end
+
+    @isolation_off = false
+
+    # Worth isolating: a network failure of a multi-name bucket. Not a refusal no split can
+    # change (the cap, the scope, a hook), not a rate limit, not a stop.
+    private def isolable?(err : String, task : Task) : Bool
+      return false if @isolation_off || @stopped || task.names.size < 2
+      !uncounted?(err) && !Miner.permanent_refusal?(err) && !err.starts_with?(LimitBackend::ERROR_PREFIX)
+    end
+
+    private def lost(names : Int32, err : String) : Nil
+      @errors += 1
+      @first_error ||= err
+      mark_untested(names)
+    end
+
+    # One padded probe carrying `names`, as `process_bucket` sends it.
+    private def probe_names(location : Location, names : Array(String)) : Repeater::Result
+      pairs = names.zip(Canary.fresh_batch(names.size))
+      bytes, spans = Inject.apply_with_spans(@base, location, pad_pairs(pairs, report.reference_for(location)))
+      send_with_retries(bytes, spans)
+    end
+
+    # The name alone fails every round, and a bogus name sent the same way is answered — so it
+    # is the name, not the moment. nil when either half does not hold.
+    private def confirm_error(name : String, location : Location) : Finding?
+      interval = pace_interval
+      rounds = {@config.effective_confirm_rounds, 1}.max
+      rounds.times do
+        return nil unless pace(interval)
+        return nil unless probe_names(location, [name]).error
+      end
+      return nil unless pace(interval)
+      return nil if probe_names(location, Canary.bogus_batch(1, Baseline::CONTROL_NAME_LEN)).error
+      confidence = report.stable ? Confidence::Confirmed : Confidence::Tentative
+      Finding.new(name, location, Evidence::Error, confidence, nil, nil, 0_i64)
     end
 
     # Partition a positive bucket into `bisect_ways` roughly-equal contiguous sub-buckets to

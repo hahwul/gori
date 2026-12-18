@@ -1,0 +1,74 @@
+require "../spec_helper"
+
+private alias M = Gori::Miner
+private alias F = Gori::Fuzz
+
+# Answers a stable page, except that a request carrying any `fatal` query name gets no answer
+# at all — and, once `dead_after` requests have been seen, neither does anything else.
+private class NoAnswerBackend < F::Backend
+  getter origin : F::Origin
+  getter sent : Int32 = 0
+
+  def initialize(@origin : F::Origin, @fatal : Array(String) = [] of String,
+                 @dead_after : Int32 = Int32::MAX)
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    @sent += 1
+    line = String.new(bytes).lines.first? || ""
+    if @sent > @dead_after || @fatal.any? { |n| line.includes?("#{n}=") }
+      return Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "response head read timed out")
+    end
+    body = "BASELINE BODY CONTENT"
+    head = "HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\n\r\n".to_slice
+    Gori::Repeater::Result.new(head, body.to_slice, Gori::Proxy::Codec::Http1.parse_response_head(head), 1000_i64)
+  end
+end
+
+private def mine(backend : F::Backend, names : Array(String)) : {Array(M::Finding), M::Progress}
+  c = M::Config.new
+  c.concurrency = 2
+  c.stability_rounds = 2
+  c.retries = 0
+  base = "GET /search?q=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+  engine = M::Engine.new(base, http2: false, names: names, backend: backend, config: c)
+  findings = [] of M::Finding
+  done = nil.as(M::Progress?)
+  engine.run do |ev|
+    findings << ev.finding if ev.is_a?(M::FindingEvent)
+    done = ev.progress if ev.is_a?(M::DoneEvent)
+  end
+  {findings, done.not_nil!}
+end
+
+describe "Gori::Miner::Engine: a bucket whose probe gets no answer" do
+  origin = F::Origin.new("http", "h", 80)
+  names = (1..40).map { |i| "p#{i}" }
+
+  it "isolates the one name that makes the request fail" do
+    findings, done = mine(NoAnswerBackend.new(origin, ["boom"]), names + ["boom"])
+    findings.map { |f| {f.name, f.evidence, f.confidence} }
+      .should eq([{"boom", M::Evidence::Error, M::Confidence::Confirmed}])
+    # Every other name was answered once its piece was re-sent without `boom`.
+    done.names_done.should eq(41)
+    done.names_untested.should eq(0)
+    done.errors.should eq(0)
+  end
+
+  it "calls the names untested when every piece fails, and stops isolating" do
+    # 2 stability rounds + 1 control answer, then the target is gone.
+    backend = NoAnswerBackend.new(origin, dead_after: 3)
+    c_names = (1..300).map { |i| "p#{i}" } # three buckets of 128/128/44
+    findings, done = mine(backend, c_names)
+    findings.should be_empty
+    done.names_untested.should eq(300)
+    # One bucket was split (its probe + 2 pieces at concurrency 2); the rest were not.
+    backend.sent.should be <= 3 + 3 + 2 + 2
+  end
+
+  it "does not report a name when two pieces fail" do
+    findings, done = mine(NoAnswerBackend.new(origin, ["p1", "p40"]), names)
+    findings.should be_empty
+    done.names_untested.should eq(40)
+  end
+end
