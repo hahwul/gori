@@ -194,10 +194,14 @@ end
 private class CompressProjectPicker < ProjectPicker
   getter mode : Symbol
 
-  def prepare : CompactOverlay
+  def prepare(stats = Gori::Store::CompactStats.new(0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64)) : CompactOverlay
     @mode = :compress
     @compact_project = Gori::Project.new("demo", "/demo/gori.db")
-    @compact = CompactOverlay.new("demo", Gori::Store::CompactStats.new(0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64))
+    @compact = CompactOverlay.new("demo", stats)
+  end
+
+  def confirm_message : String?
+    @confirm.try(&.message)
   end
 
   def resize(h : Int32) : Nil
@@ -247,6 +251,30 @@ describe "ProjectPicker compression after a resize" do
     picker.resize(24)
     picker.press(Termisu::Input::Key::Enter)
     picker.mode.should eq(:confirm)
+  end
+
+  it "states the estimated size change in the confirm" do
+    mb = 1_048_576_i64
+    {
+      {Gori::Store::CompactStats.new(mb * 1000, mb * 600, 0_i64, 0_i64, 0_i64, 0_i64, 1_i64), false,
+       "Shrink 1000MB → ~400MB (−600MB)?"},
+      {Gori::Store::CompactStats.new(mb * 1000, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 1_i64, free_bytes: mb * 100), true,
+       "Reclaim free space (VACUUM only): 1000MB → ~900MB (−100MB)?"},
+      {Gori::Store::CompactStats.new(mb * 1000, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 1_i64), true,
+       "Reclaim free space (VACUUM only)?"},
+    }.each do |stats, vacuum_only, first_line|
+      picker = CompressProjectPicker.allocate
+      overlay = picker.prepare(stats)
+      picker.resize(24)
+      if vacuum_only
+        overlay.toggle # response bodies off
+        overlay.set_selected(2)
+        overlay.toggle # h2 frame log off
+      end
+      overlay.set_selected(CompactOverlay::OPTIONS.size + 1)
+      picker.press(Termisu::Input::Key::Enter)
+      picker.confirm_message.should eq("#{first_line}\nThis permanently drops the selected data.")
+    end
   end
 
   it "still allows Escape while the card is hidden" do

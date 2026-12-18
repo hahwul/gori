@@ -29,6 +29,9 @@ class Gori::Store
     ws_messages : Bool = false,
     fuzz_bodies : Bool = false,
     keep_flows : Int32? = nil do
+    # The `keep_flows` values the picker offers; `measure` sizes exactly these prunes.
+    KEEP_CHOICES = [50_000, 10_000, 1_000]
+
     # VACUUM alone (no category selected) still reclaims already-freed pages, so a
     # plan is never a no-op; this just tells the UI whether any data is removed.
     def removes_data? : Bool
@@ -36,10 +39,21 @@ class Gori::Store
     end
   end
 
+  # What a keep-newest-N prune deletes, split by the categories a plan can also strip
+  # outright so the two compose without counting a body twice. `row_bytes` is the
+  # pruned rows' heads, which no checkbox removes.
+  record PrunedBytes,
+    response_body_bytes : Int64 = 0_i64,
+    request_body_bytes : Int64 = 0_i64,
+    ws_bytes : Int64 = 0_i64,
+    row_bytes : Int64 = 0_i64
+
   # Reclaimable byte estimates per category (summed blob lengths) plus the current
   # on-disk size and flow count — fed to the compress popup so each option shows
-  # roughly how much it would free. Estimates ignore per-row/page overhead, so the
-  # real post-VACUUM saving is usually a little larger.
+  # roughly how much it would free. Estimates ignore per-row/page overhead and the
+  # FTS index, so the real post-VACUUM saving is usually a little larger.
+  # `free_bytes` is the freelist VACUUM returns with nothing selected; `pruned` is
+  # keyed by the `CompactPlan::KEEP_CHOICES` value.
   record CompactStats,
     db_bytes : Int64,
     response_body_bytes : Int64,
@@ -47,7 +61,26 @@ class Gori::Store
     h2_bytes : Int64,
     ws_bytes : Int64,
     fuzz_bytes : Int64,
-    flow_count : Int64
+    flow_count : Int64,
+    free_bytes : Int64 = 0_i64,
+    pruned : Hash(Int32, PrunedBytes) = {} of Int32 => PrunedBytes do
+    # A body category the plan strips counts project-wide; otherwise only the share
+    # the prune deletes with its rows. An unmeasured `keep_flows` adds nothing.
+    def reclaimable_bytes(plan : CompactPlan) : Int64
+      cut = plan.keep_flows.try { |keep| pruned[keep]? } || PrunedBytes.new
+      total = free_bytes + cut.row_bytes
+      total += plan.response_bodies ? response_body_bytes : cut.response_body_bytes
+      total += plan.request_bodies ? request_body_bytes : cut.request_body_bytes
+      total += plan.ws_messages ? ws_bytes : cut.ws_bytes
+      total += h2_bytes if plan.h2_frames
+      total += fuzz_bytes if plan.fuzz_bodies
+      total
+    end
+
+    def after_bytes(plan : CompactPlan) : Int64
+      {db_bytes - reclaimable_bytes(plan), 0_i64}.max
+    end
+  end
 
   # On-disk size before and after a compaction, for the picker's result line. `vacuumed`
   # is false when the strip committed but VACUUM (which needs ~db-size scratch) failed — the
@@ -79,12 +112,23 @@ class Gori::Store
     db = DB.open(compact_url(path))
     begin
       db.exec("PRAGMA query_only = ON")
-      # One scan of the (large) flows table for both body sums + the count, instead of three.
-      resp, req, flows = begin
-        db.query_one("SELECT COALESCE(SUM(LENGTH(response_body)), 0), COALESCE(SUM(LENGTH(request_body)), 0), COUNT(*) FROM flows", as: {Int64, Int64, Int64})
-      rescue
-        {0_i64, 0_i64, 0_i64}
+      # The file alone misses whatever still sits in the WAL (a killed session, an MCP server
+      # holding the project open), and every sum below reads through it.
+      page_size = sum_len(db, "PRAGMA page_size")
+      db_bytes = {db_bytes, sum_len(db, "PRAGMA page_count") * page_size}.max
+      # Each keep choice's survivor is an indexed read off the PK. 0 (`id < 0`) prunes nothing.
+      survivors = CompactPlan::KEEP_CHOICES.map { |keep| (prune_survivor(db, keep) rescue nil) || 0_i64 }
+      # One scan of the (large) flows table for both body sums, the count AND every keep
+      # choice's pruned share, instead of a scan each.
+      cols = ["COALESCE(SUM(LENGTH(response_body)), 0)", "COALESCE(SUM(LENGTH(request_body)), 0)", "COUNT(*)"]
+      survivors.size.times do |i|
+        cut = "id < ?#{i + 1}"
+        cols << "COALESCE(SUM(CASE WHEN #{cut} THEN LENGTH(response_body) END), 0)"
+        cols << "COALESCE(SUM(CASE WHEN #{cut} THEN LENGTH(request_body) END), 0)"
+        cols << "COALESCE(SUM(CASE WHEN #{cut} THEN COALESCE(LENGTH(request_head), 0) + COALESCE(LENGTH(response_head), 0) END), 0)"
       end
+      scan = sums(db, "SELECT #{cols.join(", ")} FROM flows", survivors, cols.size)
+      resp, req, flows = scan[0], scan[1], scan[2]
       # A rewritten flow's pre-rule body (V49) goes with its side's bodies.
       resp += sum_len(db, "SELECT COALESCE(SUM(LENGTH(body)), 0) FROM rewrite_originals WHERE side = 'response'")
       req += sum_len(db, "SELECT COALESCE(SUM(LENGTH(body)), 0) FROM rewrite_originals WHERE side = 'request'")
@@ -96,7 +140,10 @@ class Gori::Store
         each_intercept_body(db, "intercept_response_originals", "response") { |_, _, size| resp += size }
       end
       h2 = sum_len(db, "SELECT COALESCE(SUM(LENGTH(payload)), 0) FROM h2_frames")
-      ws = sum_len(db, "SELECT COALESCE(SUM(LENGTH(payload)), 0) FROM ws_messages WHERE repeater_id IS NULL")
+      ws_cols = ["COALESCE(SUM(LENGTH(payload)), 0)"]
+      survivors.size.times { |i| ws_cols << "COALESCE(SUM(CASE WHEN flow_id < ?#{i + 1} THEN LENGTH(payload) END), 0)" }
+      ws_scan = sums(db, "SELECT #{ws_cols.join(", ")} FROM ws_messages WHERE repeater_id IS NULL", survivors, ws_cols.size)
+      ws = ws_scan[0]
       # Keep the V1 columns and V24's `wire` in separate guarded aggregates: measure opens
       # projects read-only without migrating them, so one missing V24 column must not zero the
       # reclaim estimate for the three older BLOBs that are present.
@@ -104,10 +151,22 @@ class Gori::Store
                          "COALESCE(LENGTH(response_head), 0) + " \
                          "COALESCE(LENGTH(response_body), 0)), 0) FROM fuzz_results") +
              sum_len(db, "SELECT COALESCE(SUM(LENGTH(wire)), 0) FROM fuzz_results")
-      CompactStats.new(db_bytes, resp, req, h2, ws, fuzz, flows)
+      free = sum_len(db, "PRAGMA freelist_count") * page_size
+      pruned = {} of Int32 => PrunedBytes
+      CompactPlan::KEEP_CHOICES.each_with_index do |keep, i|
+        pruned[keep] = PrunedBytes.new(scan[3 + 3*i], scan[4 + 3*i], ws_scan[1 + i], scan[5 + 3*i])
+      end
+      CompactStats.new(db_bytes, resp, req, h2, ws, fuzz, flows, free, pruned)
     ensure
       db.close
     end
+  end
+
+  # One row of Int64 aggregates, or `n` zeros when the table/column is absent.
+  private def self.sums(db : DB::Database, sql : String, args : Array(Int64), n : Int32) : Array(Int64)
+    db.query_one(sql, args: args) { |rs| Array.new(n) { rs.read(Int64) } }
+  rescue
+    Array.new(n, 0_i64)
   end
 
   # A single-scalar aggregate that returns 0 when the table/column is absent
@@ -313,20 +372,24 @@ class Gori::Store
     parts.join(" OR ")
   end
 
-  # The cutoff is the id of the OLDEST flow that survives, taken from the rows that actually
-  # exist rather than from `MAX(id) - keep`. That arithmetic is "keep the newest N" only on a
-  # gap-free id space, and gaps are ordinary: a `history delete`, an earlier compact, a
-  # sweep. With 10 flows of which the operator hand-deleted 6 mid-history ones (ids 1, 2, 9,
+  # The id of the OLDEST flow that survives keeping the newest `keep`, taken from the rows that
+  # actually exist rather than from `MAX(id) - keep`. That arithmetic is "keep the newest N"
+  # only on a gap-free id space, and gaps are ordinary: a `history delete`, an earlier compact,
+  # a sweep. With 10 flows of which the operator hand-deleted 6 mid-history ones (ids 1, 2, 9,
   # 10 survive), `keep: 4` gave `cutoff = 6` and destroyed flows 1 and 2 — kept TWO of the
   # four it was asked for, out of a database that held exactly four. Irreversible loss in the
-  # option whose whole promise is "keep only the newest `keep` flows".
+  # option whose whole promise is "keep only the newest `keep` flows". `measure` sizes the
+  # prune with this same answer.
+  private def self.prune_survivor(db : DB::Database | DB::Connection, keep : Int32) : Int64?
+    return nil if keep <= 0
+    db.query_one?("SELECT MIN(id) FROM (SELECT id FROM flows ORDER BY id DESC LIMIT ?)", keep, as: Int64?)
+  end
+
   private def self.prune_old_flows(conn : DB::Connection, keep : Int32) : Nil
-    return if keep <= 0
-    cutoff = conn.query_one?(
-      "SELECT MIN(id) FROM (SELECT id FROM flows ORDER BY id DESC LIMIT ?)", keep, as: Int64?)
-    return unless cutoff
-    # Everything strictly below the oldest survivor goes; `<=` below is against `cutoff - 1`.
-    cutoff -= 1
+    survivor = prune_survivor(conn, keep)
+    return unless survivor
+    # Everything strictly below the oldest survivor goes; `<=` below is against `cutoff`.
+    cutoff = survivor - 1
     return if cutoff <= 0
     delete_flows_through(conn, cutoff)
     # Connection-less frames, which neither statement above can select (they go through

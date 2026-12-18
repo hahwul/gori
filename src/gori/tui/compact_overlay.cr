@@ -26,9 +26,10 @@ module Gori::Tui
     ]
 
     # nil = keep every flow (no row deletion); the rest cap history to the newest N.
-    KEEP_CHOICES = [nil, 50_000, 10_000, 1_000]
+    KEEP_CHOICES = [nil] + Store::CompactPlan::KEEP_CHOICES
 
     getter project_name : String
+    getter stats : Store::CompactStats
 
     def initialize(@project_name : String, @stats : Store::CompactStats)
       @checked = {
@@ -105,17 +106,6 @@ module Gori::Tui
       )
     end
 
-    # Summed reclaimable bytes for the CHECKED blob categories — the estimate shown
-    # in the confirm prompt. Old-flow deletion (keep cycler) isn't summed here
-    # (its saving depends on per-row sizes); VACUUM reclaims it plus overhead.
-    def estimated_bytes : Int64
-      total = 0_i64
-      OPTIONS.each do |opt|
-        total += bytes_for(opt.key) if @checked[opt.key]
-      end
-      total
-    end
-
     private def bytes_for(key : Symbol) : Int64
       case key
       when :response_bodies then @stats.response_body_bytes
@@ -140,12 +130,31 @@ module Gori::Tui
         return
       end
       Frame.card(screen, box, "COMPRESS PROJECT", border: Theme.border_focus)
-      summary = "#{@project_name} · DB #{Fmt.size(@stats.db_bytes)}"
-      screen.text(box.x + 2, box.y + 1, summary, Theme.text_bright, Theme.panel, Attribute::Bold, width: box.w - 4)
+      screen.text(box.x + 2, box.y + 1, @project_name, Theme.text_bright, Theme.panel, Attribute::Bold, width: box.w - 4)
+      draw_size_change(screen, box, box.y + 2)
       first = box.y + 3
       row_count.times do |i|
         draw_row(screen, box, i, first + i)
       end
+    end
+
+    # `1.2GB → ~320MB` left, `−880MB (73%)` right, for the plan as it stands now. The right
+    # half is dropped, not drawn over the left, when the two do not fit.
+    private def draw_size_change(screen : Screen, box : Rect, py : Int32) : Nil
+      x = box.x + 2
+      before = @stats.db_bytes
+      after = @stats.after_bytes(plan)
+      saved = before - after
+      if saved <= 0
+        screen.text(x, py, "#{Fmt.size(before)} · nothing to reclaim", Theme.muted, Theme.panel, width: box.w - 4)
+        return
+      end
+      x = screen.text(x, py, "#{Fmt.size(before)} → ", Theme.text, Theme.panel)
+      x = screen.text(x, py, "~#{Fmt.size(after)}", Theme.green, Theme.panel, Attribute::Bold)
+      pct = saved * 100 // before
+      delta = "−#{Fmt.size(saved)} (#{pct > 0 ? "#{pct}%" : "<1%"})"
+      dx = box.right - 2 - Screen.draw_width(delta)
+      screen.text(dx, py, delta, Theme.muted, Theme.panel) if dx > x
     end
 
     private def draw_row(screen : Screen, box : Rect, i : Int32, py : Int32) : Nil
