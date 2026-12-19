@@ -172,6 +172,17 @@ describe Gori::Probe::Passive::CleartextCredentials do
     end
   end
 
+  it "does not treat commented-out password fields as rendered login forms" do
+    with_store do |store|
+      ["<!-- <input type=\"password\" name=\"pw\"> -->",
+       "<!-- <input type=\"password\" name=\"pw\">"].each do |body|
+        dets(store, method: "GET", req_content_type: nil, body: body).should be_empty
+      end
+      dets(store, method: "GET", req_content_type: nil,
+        body: "<!-- example --> <input type=\"password\" name=\"pw\">").should_not be_empty
+    end
+  end
+
   it "does not parse multipart bodies (an empty field is not a transmitted password)" do
     with_store do |store|
       body = "--x\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n\r\n--x--\r\n"
