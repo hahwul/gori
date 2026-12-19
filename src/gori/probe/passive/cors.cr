@@ -19,7 +19,11 @@ module Gori
           # non-exploitable false positive (a common proxy+app double-add misconfig).
           acao_all = resp.headers.get_all("Access-Control-Allow-Origin")
           return unless acao_all.size == 1
-          acao = acao_all.first.strip
+          check_acao(ctx, resp, acao_all.first.strip, acc)
+        end
+
+        private def check_acao(ctx : Context, resp : Proxy::Codec::RawResponse,
+                               acao : String, acc : Array(Detection)) : Nil
           creds = allows_credentials?(resp)
           if acao == "*"
             # `*` shares data only with requests that omit credentials; with credentials it is

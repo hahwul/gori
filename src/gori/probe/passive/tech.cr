@@ -214,7 +214,6 @@ module Gori
         # same drift this predicate's JSON branch was written to avoid. Byte prefilters first so
         # an ordinary form POST never reaches the parser.
         private def other_ct_graphql?(ct : String, body : Bytes) : Bool
-          ctb = ct.to_slice
           capped = body[0, {body.size, 256 * 1024}.min]
           return false unless Gori::MediaType.graphql_document?(ct) ||
                               (Gori::MediaType.essence(ct) == "application/x-www-form-urlencoded" &&
