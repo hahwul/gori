@@ -78,8 +78,7 @@ module Gori::Tui
     end
 
     # Case-insensitive substring over whatever the row shows; a blank query matches all.
-    def matches?(haystack : String) : Bool
-      q = query
+    def matches?(haystack : String, q : String = query) : Bool
       q.empty? || haystack.downcase.includes?(q)
     end
 

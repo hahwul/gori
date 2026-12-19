@@ -18,6 +18,10 @@ module Gori::Tui
     # Default sample so a new project can demo head/body/header rules without pasting.
     DEFAULT_SAMPLE = "GET /index.html HTTP/1.1\r\nHost: example.com\r\nUser-Agent: gori\r\nCookie: session=REPLACE_ME\r\n\r\nhello world\r\n"
 
+    # Extract rows have a single id. Binding rows also have a slot, which
+    # can be nil for the global table. Neither key retains the value.
+    private alias SubKey = Int64 | {Int64, String?}
+
     def initialize(host : Host)
       super(host)
       @view = RewriterView.new
@@ -32,8 +36,8 @@ module Gori::Tui
       # frame drew (for `on_enter`, after ticks this tab did not see) and what
       # `before_external_change` noted (for the tick itself).
       @drawn_rule = nil.as({Store::RuleScope, Int64}?)
-      @drawn_sub = nil.as(String?)
-      @tick_anchor = nil.as({ {Store::RuleScope, Int64}?, String? }?)
+      @drawn_sub = nil.as(SubKey?)
+      @tick_anchor = nil.as({ {Store::RuleScope, Int64}?, SubKey? }?)
       @focus = :list # :list | :preview_in | :preview_out
       # The sample is per PROJECT (the rules it previews already are): an operator pastes a
       # real captured request in here, so it must not follow them into the next project.
@@ -93,9 +97,10 @@ module Gori::Tui
     # stays the source of truth for everything that writes, and every mutation below acts on the
     # selected rule's ID, so a narrowing cannot send one to the wrong row. Reordering is the
     # exception and `rewriter_move` refuses it while a query is held.
-    private def rule_list : Array(Store::MatchRule)
-      return rules_engine.rules unless @filter.active?
-      rules_engine.rules.select { |r| @filter.matches?(rule_haystack(r)) }
+    private def rule_list(source : Array(Store::MatchRule) = rules_engine.rules) : Array(Store::MatchRule)
+      query = @filter.query
+      return source if query.empty?
+      source.select { |r| @filter.matches?(rule_haystack(r), query) }
     end
 
     # What a row shows: the name, both halves of the rewrite, where it applies and its scope.
@@ -109,16 +114,15 @@ module Gori::Tui
     end
 
     def handle_list_filter_key(ev : Termisu::Event::Key) : Bool
-      prev = rule_list[@sel]?.try(&.id)
+      source = rules_engine.rules
+      prev = rule_list(source)[@sel]?.try { |r| {r.scope, r.id} }
       @filter.handle_key(ev)
-      list = rule_list
-      @sel = (prev ? list.index { |r| r.id == prev } : nil) || @sel
-      @sel = @sel.clamp(0, {list.size - 1, 0}.max)
+      reanchor_rule(rule_list(source), prev)
       true
     end
 
     def rewriter_filter : Nil
-      return @host.status("no rules to filter — a adds one") if rules_engine.rules.empty?
+      return @host.status("no rules to filter — a adds one") if !@filter.active? && rules_engine.rules.empty?
       @sub = :rules
       @focus = :list
       @filter.start
@@ -191,35 +195,37 @@ module Gori::Tui
       rule_list[@sel]?.try { |r| {r.scope, r.id} }
     end
 
-    private def reanchor_selection(rule_key : {Store::RuleScope, Int64}?, sub_key : String?) : Nil
-      @sel = rule_key.try { |k| rule_list.index { |r| {r.scope, r.id} == k } } ||
-             @sel.clamp(0, {rule_list.size - 1, 0}.max)
-      @sub_sel = sub_key.try { |k| sub_index_of(k) } ||
-                 @sub_sel.clamp(0, {sub_count - 1, 0}.max)
+    private def reanchor_rule(list : Array(Store::MatchRule), key : {Store::RuleScope, Int64}?) : Nil
+      @sel = key.try { |k| list.index { |r| {r.scope, r.id} == k } } ||
+             @sel.clamp(0, {list.size - 1, 0}.max)
     end
 
-    # The identity of whatever `@sub_sel` currently points at, or nil when it points at nothing.
-    # An extract rule is its row id; a binding row is its `rule_id` PLUS the table it names.
-    #
-    # The rule id alone stopped identifying a row the moment `Bindings#rows` grew a per-slot
-    # dimension: a rule two session slots claim yields two rows with the SAME `rule_id`, so
-    # `index { … }` always answered the FIRST of them and the cursor jumped off the second one
-    # on every reload tick — which is every external change, i.e. constantly on a live proxy.
-    # A String key because the pair is what is unique; both halves come out of the same `Row`.
-    private def sub_selection_key : String?
-      if @sub == :extract
-        extract_list[@sub_sel]?.try { |r| "extract:#{r.id}" }
-      else
-        binding_rows[@sub_sel]?.try { |r| "binding:#{r.rule_id}@#{r.slot}" }
+    private def reanchor_selection(rule_key : {Store::RuleScope, Int64}?, sub_key : SubKey?) : Nil
+      reanchor_rule(rule_list, rule_key)
+      case @sub
+      when :extract  then reanchor_sub(extract_list, sub_key)
+      when :bindings then reanchor_sub(binding_rows, sub_key)
       end
     end
 
-    private def sub_index_of(key : String) : Int32?
-      if @sub == :extract
-        extract_list.index { |r| "extract:#{r.id}" == key }
-      else
-        binding_rows.index { |r| "binding:#{r.rule_id}@#{r.slot}" == key }
+    private def sub_key(row : Store::ExtractRule) : SubKey
+      row.id
+    end
+
+    private def sub_key(row : Bindings::Row) : SubKey
+      {row.rule_id, row.slot}
+    end
+
+    private def sub_selection_key : SubKey?
+      case @sub
+      when :extract  then extract_list[@sub_sel]?.try { |r| sub_key(r) }
+      when :bindings then binding_rows[@sub_sel]?.try { |r| sub_key(r) }
       end
+    end
+
+    private def reanchor_sub(rows, key : SubKey?) : Nil
+      @sub_sel = key.try { |k| rows.index { |r| sub_key(r) == k } } ||
+                 @sub_sel.clamp(0, {rows.size - 1, 0}.max)
     end
 
     # Flush an edited preview sample to the project store on leave/quit. Compared against the
@@ -277,7 +283,8 @@ module Gori::Tui
     private def render_rules(screen : Screen, inner : Rect, body_focused : Bool) : Nil
       @filter.render_bar(screen, Rect.new(inner.x + 1, inner.y, inner.w - 2, 1)) if filter_row?(inner)
       inner = rules_list_rect(inner)
-      list = rule_list
+      source = rules_engine.rules
+      list = rule_list(source)
       @sel = @sel.clamp(0, {list.size - 1, 0}.max)
       @drawn_rule = list[@sel]?.try { |r| {r.scope, r.id} }
       ensure_visible(inner, list.size)
@@ -286,25 +293,26 @@ module Gori::Tui
       # sample was being edited left every keystroke typing into a pane the operator could
       # not see — with the footer still describing it. `enter_preview_in` already refuses to
       # focus a pane that is not shown; this is the same gate for one that stops being shown.
-      @focus = :list if @focus != :list && !@view.preview_shown?(inner)
-      target = preview_target
-      sync_preview_out(target)
-      @view.render(screen, inner, list, @sel, @scroll, rules_engine.rules.size,
+      visible = @view.preview_shown?(inner)
+      @focus = :list unless visible
+      target = visible ? preview_target : Store::RuleTarget::Request
+      sync_preview_out(target) if visible
+      @view.render(screen, inner, list, @sel, @scroll, source.size,
         @focus, body_focused, @preview_input, @out, target, @preview_host,
-        empty_hint: keys(rules_empty_hint))
+        empty_hint: list.empty? ? keys(rules_empty_hint(source.size)) : "")
       # At rest the filter rides the rules card's border, after its title and short of its
       # count. No count means no card was drawn, and then there is no border to ride.
       @view.meta_x.try do |mx|
         card, _, _ = @view.layout(inner)
-        @filter.render_label(screen, Frame.after_title(card, RewriterView::RULES_TITLE), card.y, RowFilter.label_limit(card, mx), rules_engine.rules.size, key: {@host.session.registry, "rewriter.filter"})
+        @filter.render_label(screen, Frame.after_title(card, RewriterView::RULES_TITLE), card.y, RowFilter.label_limit(card, mx), source.size, key: {@host.session.registry, "rewriter.filter"})
       end
     end
 
     # The empty list's one line. Short, so a 40-column pane still shows the preset half; and
     # a filter that matches nothing is told apart from a project with no rules, where
     # "add one" would be the wrong advice.
-    private def rules_empty_hint : String
-      return "no rule matches — {rewriter.filter} edits the filter" if @filter.active? && !rules_engine.rules.empty?
+    private def rules_empty_hint(total : Int32) : String
+      return "no rule matches — {rewriter.filter} edits the filter" if total > 0
       "no rules — {rewriter.add} add · {rewriter.preset} preset"
     end
 
@@ -313,16 +321,16 @@ module Gori::Tui
       bound = Set(String).new
       binding_rows.each { |r| bound << r.name if r.bound? }
       @sub_sel = @sub_sel.clamp(0, {rules.size - 1, 0}.max)
-      @drawn_sub = sub_selection_key
+      @drawn_sub = rules[@sub_sel]?.try { |r| sub_key(r) }
       ensure_sub_visible(inner, rules.size)
       @view.render_extract(screen, inner, rules, bound, @sub_sel, @sub_scroll, body_focused,
-        empty_hint: keys("no extract rules — press {rewriter.add} to add one, then log in from a Repeater tab"))
+        empty_hint: rules.empty? ? keys("no extract rules — press {rewriter.add} to add one, then log in from a Repeater tab") : "")
     end
 
     private def render_bindings(screen : Screen, inner : Rect, body_focused : Bool) : Nil
       rows = binding_rows
       @sub_sel = @sub_sel.clamp(0, {rows.size - 1, 0}.max)
-      @drawn_sub = sub_selection_key
+      @drawn_sub = rows[@sub_sel]?.try { |r| sub_key(r) }
       ensure_sub_visible(inner, rows.size)
       @view.render_bindings(screen, inner, rows, @sub_sel, @sub_scroll, body_focused, Time.utc)
     end
@@ -570,7 +578,7 @@ module Gori::Tui
         if @sub != :rules
           @view.sub_row_capacity(@last_body)
         elsif @focus == :list
-          @view.list_row_capacity(@last_body)
+          @view.list_row_capacity(rules_list_rect(@last_body))
         else
           return nil
         end
@@ -685,7 +693,7 @@ module Gori::Tui
 
     private def preview_available? : Bool
       return false if @last_body.empty?
-      @view.preview_shown?(@last_body)
+      @view.preview_shown?(rules_list_rect(@last_body))
     end
 
     private def enter_preview_in : Nil
@@ -708,16 +716,18 @@ module Gori::Tui
         return true
       end
       unless @sub == :rules
-        if row = @view.gauge_row_at(inner, mx, my, sub_count)
+        count = sub_count
+        if row = @view.gauge_row_at(inner, mx, my, count)
           @sub_sel = row
-        elsif idx = @view.sub_row_at(inner, mx, my, @sub_scroll, sub_count)
+        elsif idx = @view.sub_row_at(inner, mx, my, @sub_scroll, count)
           @sub_sel = idx
         end
         return true
       end
       # The RULES list's scroll gauge rides the card's right hairline, which `row_at` excludes.
       inner = rules_list_rect(inner)
-      if row = @view.rules_gauge_row_at(inner, mx, my, rule_list.size)
+      count = rule_list.size
+      if row = @view.rules_gauge_row_at(inner, mx, my, count)
         @focus = :list
         @sel = row
         return true
@@ -725,7 +735,7 @@ module Gori::Tui
       case @view.pane_at(inner, mx, my)
       when :list
         @focus = :list
-        if idx = @view.row_at(inner, mx, my, @scroll, rule_list.size)
+        if idx = @view.row_at(inner, mx, my, @scroll, count)
           @sel = idx
         end
       when :preview_in
@@ -749,7 +759,7 @@ module Gori::Tui
     end
 
     def handle_drag(rect : Rect, mx : Int32, my : Int32) : Nil
-      inner = BodyChrome.frame_inner(rect, shell: body_shell?)
+      inner = rules_list_rect(BodyChrome.frame_inner(rect, shell: body_shell?))
       case @focus
       when :preview_in
         body = @view.preview_input_body(inner)
@@ -763,7 +773,7 @@ module Gori::Tui
     end
 
     def handle_double_click(rect : Rect, mx : Int32, my : Int32) : Bool
-      inner = BodyChrome.frame_inner(rect, shell: body_shell?)
+      inner = rules_list_rect(BodyChrome.frame_inner(rect, shell: body_shell?))
       case @focus
       when :preview_in
         body = @view.preview_input_body(inner)
@@ -787,7 +797,7 @@ module Gori::Tui
     private def double_click_row(inner : Rect, mx : Int32, my : Int32) : Bool
       case @sub
       when :rules
-        return false unless @view.row_at(rules_list_rect(inner), mx, my, @scroll, rule_list.size)
+        return false unless @view.row_at(inner, mx, my, @scroll, rule_list.size)
         rewriter_edit
       when :extract
         return false unless @view.sub_row_at(inner, mx, my, @sub_scroll, sub_count)
@@ -900,7 +910,7 @@ module Gori::Tui
     # wheel.
     def handle_wheel_at(step : Int32, mx : Int32, my : Int32, rect : Rect) : Bool
       return handle_wheel(step) unless @sub == :rules
-      inner = BodyChrome.frame_inner(rect, shell: body_shell?)
+      inner = rules_list_rect(BodyChrome.frame_inner(rect, shell: body_shell?))
       pin = @view.preview_input_body(inner)
       pout = @view.preview_output_body(inner)
       if !pin.empty? && pin.contains?(mx, my)

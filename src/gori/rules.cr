@@ -688,19 +688,26 @@ module Gori
 
     # What the rule does to the bytes, in the op's own shape.
     def self.describe(rule : Store::MatchRule) : String
+      describe(rule) { |field| field }
+    end
+
+    # Let a fixed-width display shorten fields before joining them. The full
+    # rule stays intact, including any input needed to compute a summary.
+    def self.describe(rule : Store::MatchRule, & : String -> String) : String
       return rule.inert_reason || "unknown rule" if rule.inert?
+      pattern = yield rule.pattern
       case rule.op
-      when .add_header?, .set_header?     then "#{rule.pattern}: #{rule.replacement}"
-      when .remove_header?, .json_remove? then rule.pattern
-      when .json_set?                     then "#{rule.pattern} = #{rule.replacement}"
+      when .add_header?, .set_header?     then "#{pattern}: #{yield rule.replacement}"
+      when .remove_header?, .json_remove? then pattern
+      when .json_set?                     then "#{pattern} = #{yield rule.replacement}"
         # `⇥` (not `→`) because a stub does not transform the request into the response — it
         # answers instead of forwarding, and the row should not read like the other four ops.
-      when .short_circuit? then "#{rule.pattern} ⇥ #{RuleStub.summary(rule)}"
+      when .short_circuit? then "#{pattern} ⇥ #{RuleStub.summary(rule)}"
         # `⇄` (not `→`) because the replacement is not the text on the right — it is whatever
         # that command WRITES. The row names the command so the operator can see, in the list,
         # that this rule executes something.
-      when .pipe? then "#{rule.pattern} ⇄ #{rule.replacement}"
-      else             "#{rule.pattern} → #{rule.replacement}"
+      when .pipe? then "#{pattern} ⇄ #{yield rule.replacement}"
+      else             "#{pattern} → #{yield rule.replacement}"
       end
     end
 
