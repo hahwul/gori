@@ -107,6 +107,10 @@ jobs:
         # script writes PKG_CONFIG_PATH, and LD_LIBRARY_PATH when that private
         # libssl is what the binary has to load.
         run: scripts/ci-http3-setup.sh
+      - name: Check QUIC library ABI
+        # The Crystal bindings pass C structs by pointer. A successful link alone
+        # cannot detect an offset change in the installed library headers.
+        run: scripts/quic_abi_check.sh
       - name: Install dependencies
         # `--production` (= `--frozen --without-development`) rather than a bare
         # install. Two reasons, one of each kind:
