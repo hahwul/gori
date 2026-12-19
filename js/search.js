@@ -1,0 +1,266 @@
+(function () {
+  var searchData = null;
+  var pending = false;
+  var activeIndex = -1;
+  var overlay = document.getElementById('searchOverlay');
+  var input = document.getElementById('searchInput');
+  var resultsEl = document.getElementById('searchResults');
+
+  if (!overlay) return;
+  var hint = overlay.querySelector('.search-hint');
+  var error = document.getElementById('searchError');
+
+  // One request covers all keystrokes while the index loads. A failed
+  // request stays retryable and must never look like an empty index.
+  async function loadSearchData() {
+    if (pending || searchData) return;
+    error.hidden = true;
+    pending = true;
+    try {
+      var response = await fetch(resultsEl.dataset.index);
+      if (!response.ok) throw new Error(response.status);
+      var data = await response.json();
+      if (!Array.isArray(data)) throw new Error('Invalid search index');
+      searchData = data.filter(function (item) {
+        return (!item.lang || item.lang === document.documentElement.lang) &&
+          typeof item.title === 'string' && typeof item.content === 'string' &&
+          typeof item.url === 'string' && item.url.startsWith('/') && !item.url.startsWith('//');
+      }).map(function (item) {
+        var section = resultsEl.getAttribute('data-' + item.section) || 'gori';
+        item.path = item.heading ? section + ' / ' + item.title : section;
+        item.label = item.heading || item.title;
+        item.name = item.label.toLowerCase();
+        item.parent = item.heading ? item.title.toLowerCase() : '';
+        item.text = item.content.toLowerCase();
+        return item;
+      });
+    } catch (err) {
+      error.hidden = false;
+    } finally {
+      pending = false;
+    }
+    if (overlay.open) search(input.value);
+  }
+
+  error.querySelector('button').addEventListener('click', function () {
+    input.focus();
+    loadSearchData();
+  });
+
+  window.openSearch = function () {
+    input.value = '';
+    search('');
+    overlay.showModal();
+    document.documentElement.classList.add('search-lock');
+    loadSearchData();
+  };
+
+  window.closeSearch = function () {
+    overlay.close();
+    document.documentElement.classList.remove('search-lock');
+  };
+
+  overlay.addEventListener('cancel', function (event) {
+    event.preventDefault();
+    closeSearch();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.isComposing || document.querySelector('.shot-viewer[open]')) return;
+    if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+      e.preventDefault();
+      if (overlay.open) closeSearch();
+      else openSearch();
+    } else if (overlay.open && e.key === 'Escape') {
+      e.preventDefault();
+      closeSearch();
+    } else if (overlay.open && e.key === 'Tab') {
+      // Keep Tab in the dialog even at the boundary with browser chrome.
+      var controls = overlay.querySelectorAll('input, button, a[href]');
+      var last = Array.from(controls).filter(function (el) { return el.offsetHeight; }).pop();
+      if ((e.shiftKey && e.target === input) || (!e.shiftKey && e.target === last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : input).focus();
+      }
+    }
+  });
+
+  function escapeHtml(s) {
+    var d = document.createElement('div');
+    d.textContent = s;
+    return d.innerHTML;
+  }
+
+  function escapeRegExp(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function terms(query) {
+    return query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  }
+
+  function highlightMatch(text, query) {
+    var ts = terms(query);
+    if (!ts.length) return escapeHtml(text);
+    var re = new RegExp('(' + ts.map(escapeRegExp).join('|') + ')', 'gi');
+    /* Split the raw text, not the escaped HTML, so a term like "amp" or "lt"
+       never lands inside an entity and breaks it. Odd parts are the matches. */
+    return text.split(re).map(function (part, i) {
+      return i % 2 ? '<mark>' + escapeHtml(part) + '</mark>' : escapeHtml(part);
+    }).join('');
+  }
+
+  // A page title alone must not fill the results with all its children.
+  // A heading or body can still match alongside words from the parent title.
+  function scoreItem(item, ts) {
+    var score = 0;
+    var localMatch = false;
+    for (var i = 0; i < ts.length; i++) {
+      var term = ts[i];
+      var ti = item.name.indexOf(term);
+      var ci = item.text.indexOf(term);
+      if (ti >= 0) {
+        score += (item.heading ? 1000 : 1100) - Math.min(ti, 100);
+        if (ti === 0 || /[^a-z0-9]/.test(item.name.charAt(ti - 1))) score += 200;
+        if (item.name === term) score += 400;
+        localMatch = true;
+      } else if (item.parent.includes(term)) {
+        score += 150;
+      } else if (ci >= 0) {
+        score += 100 - Math.min(90, Math.floor(ci / 24));
+        localMatch = true;
+      } else {
+        return -1;
+      }
+    }
+    return localMatch ? score : -1;
+  }
+
+  function getSnippet(content, ts) {
+    var lower = content.toLowerCase();
+    var idx = -1;
+    var qlen = 0;
+    for (var i = 0; i < ts.length; i++) {
+      var found = lower.indexOf(ts[i]);
+      if (found !== -1 && (idx === -1 || found < idx)) {
+        idx = found;
+        qlen = ts[i].length;
+      }
+    }
+    if (idx === -1) idx = 0;
+    var start = Math.max(0, idx - 60);
+    var end = Math.min(content.length, idx + qlen + 100);
+    var snippet = content.substring(start, end).replace(/\s+/g, ' ').trim();
+    if (start > 0) snippet = '...' + snippet;
+    if (end < content.length) snippet = snippet + '...';
+    return snippet;
+  }
+
+  function search(query) {
+    hint.hidden = true;
+    var ts = terms(query);
+    if (!searchData || !ts.length) {
+      resultsEl.innerHTML = '';
+      activeIndex = -1;
+      return;
+    }
+    var results = [];
+    for (var i = 0; i < searchData.length; i++) {
+      var item = searchData[i];
+      var score = scoreItem(item, ts);
+      if (score >= 0) results.push({ item: item, score: score });
+    }
+    // The full page contains the section text too. Prefer a direct link
+    // for a body hit, but retain matches on the page title itself.
+    var direct = new Set();
+    results.forEach(function (result) {
+      if (result.item.heading) direct.add(result.item.url.split('#')[0]);
+    });
+    results = results.filter(function (result) {
+      return !direct.has(result.item.url) || ts.some(function (term) { return result.item.name.includes(term); });
+    });
+    results.sort(function (a, b) { return b.score - a.score; });
+    results = results.slice(0, 10);
+
+    if (results.length === 0) {
+      var empty = document.createElement('div');
+      empty.className = 'search-no-results';
+      empty.setAttribute('role', 'status');
+      empty.textContent = resultsEl.dataset.empty.replace('{query}', function () { return query; });
+      resultsEl.replaceChildren(empty);
+      activeIndex = -1;
+      return;
+    }
+
+    var html = '';
+    for (var j = 0; j < results.length; j++) {
+      var r = results[j].item;
+      var snippet = getSnippet(r.content, ts);
+      html += '<a class="search-result-item" href="' + escapeHtml(encodeURI(r.url)) + '" data-index="' + j + '">'
+        + '<div class="search-path">' + escapeHtml(r.path) + '</div>'
+        + '<div class="search-result-title">' + highlightMatch(r.label, query) + '</div>'
+        + '<div class="search-result-snippet">' + highlightMatch(snippet, query) + '</div>'
+        + '</a>';
+    }
+    hint.hidden = false;
+    resultsEl.innerHTML = html;
+    resultsEl.scrollTop = 0;
+    activeIndex = 0;
+    updateActive();
+  }
+
+  resultsEl.addEventListener('focusin', function (event) {
+    if (!event.target.matches('.search-result-item')) return;
+    activeIndex = Number(event.target.dataset.index);
+    updateActive();
+  });
+
+  // A same-page fragment does not unload the page or dismiss the dialog.
+  resultsEl.addEventListener('click', function (event) {
+    if (event.target.closest('a') && !event.ctrlKey && !event.metaKey && !event.shiftKey) closeSearch();
+  });
+
+  function updateActive() {
+    var items = resultsEl.querySelectorAll('.search-result-item');
+    for (var i = 0; i < items.length; i++) {
+      items[i].classList.toggle('active', i === activeIndex);
+    }
+    if (activeIndex >= 0 && items[activeIndex]) {
+      items[activeIndex].scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  if (input) {
+    input.addEventListener('input', function () {
+      search(input.value);
+    });
+
+    input.addEventListener('keydown', function (e) {
+      if (e.isComposing) return;
+      var items = resultsEl.querySelectorAll('.search-result-item');
+      var count = items.length;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (!count) return;
+        activeIndex = (activeIndex + 1) % count;
+        updateActive();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!count) return;
+        activeIndex = activeIndex <= 0 ? count - 1 : activeIndex - 1;
+        updateActive();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (count) items[activeIndex].click();
+      }
+    });
+  }
+
+  /* The home page's WebSite SearchAction (JSON-LD) advertises /?q=…, so a
+     query in the URL opens the overlay already searching it. */
+  var q = new URLSearchParams(window.location.search).get('q');
+  if (q && overlay && input) {
+    openSearch();
+    input.value = q;
+    search(q);
+  }
+})();
