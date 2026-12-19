@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Comparer shows edits near the 1,500-line cutoff more accurately and returns to the same line after unfolding. Large comparisons and horizontal scrolling use less memory.
+- Comparer shows edits near the 1,500-line cutoff more accurately and returns to the same line after unfolding. Large comparisons and horizontal scrolling use less memory (#2242)
 - The README and docs feature Five Peaks in Gold, a wallpaper inspired by the Korean royal screen *Irworobongdo*. The Brand Kit offers versions with and without the gori logo (#2237)
 - gRPC responses keep their status and message across split HTTP/2 trailers and compressed gRPC-Web trailers. JSON messages display as JSON, including in gRPC-Web text responses.
 - The TUI clears stray characters after overlapping wide text and keeps controls and the cursor visible in narrow windows. Colour changes, search highlights and scrolling preserve combined characters (#2228, #2233)
