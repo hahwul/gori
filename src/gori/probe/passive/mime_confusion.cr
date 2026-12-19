@@ -1,5 +1,6 @@
 require "json"
 require "../../raw_json"
+require "../../media_type"
 require "./rule"
 require "./security_headers"
 
@@ -92,7 +93,7 @@ module Gori
           ct = ctx.ct_low
 
           # --- case 2: JSON body under text/html -------------------------------------------
-          if ct && ct.includes?("text/html") && json_body?(trimmed)
+          if Gori::MediaType.essence(ct) == "text/html" && json_body?(trimmed)
             acc << det(ctx, "mime_json_as_html", "JSON body served as text/html",
               Store::Severity::Low, "declared #{ct}")
           end

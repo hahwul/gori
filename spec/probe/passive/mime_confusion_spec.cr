@@ -115,6 +115,12 @@ describe Gori::Probe::Passive::MimeConfusion do
     end
   end
 
+  it "does not treat a text/html profile on JSON as a rendered HTML response" do
+    with_store do |store|
+      mime(store, content_type: "application/json; profile=text/html", body: %({"a":1})).should be_empty
+    end
+  end
+
   it "does not flag plain text with no markup" do
     with_store do |store|
       mime(store, content_type: "text/plain", body: "just some text, no markup").should be_empty
