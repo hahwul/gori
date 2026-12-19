@@ -84,13 +84,7 @@ require "./upstream_quic"
       def start : Nil
         return if @listener
         address = Socket::Addrinfo.udp(@host, @port).first.ip_address
-        socket = UDPSocket.new(address.family)
-        begin
-          socket.bind(address)
-        rescue ex
-          socket.close rescue nil
-          raise ex
-        end
+        socket = Upstream.bind_udp(address)
         @port = socket.local_address.port
         listener = Quic::Listener.new(socket, Quic::Tls.server_context, limits: @limits,
           select_certificate: ->select_certificate(String?, LibSSL::SSL)) { |quic| serve(quic) }

@@ -174,6 +174,11 @@ module Gori::Settings
     nil
   end
 
+  # A missing key, a non-bool, and `false` are all off. Only JSON `true` turns the flag on.
+  private def self.bool_field(o : Hash(String, JSON::Any), key : String) : Bool
+    o[key]?.try(&.as_bool?) || false
+  end
+
   private def self.listeners_from(arr : Array(JSON::Any)) : Array(Listener)
     out = [] of Listener
     arr.each do |e|
@@ -187,7 +192,7 @@ module Gori::Settings
       target = 0 unless 0 <= target <= 65535
       origin = o["origin"]?.try(&.as_s?).try(&.strip) || ""
       rewrite_host = o["rewrite_host"]?.try(&.as_bool?) || false
-      http3 = o["http3"]?.try(&.as_bool?) || false
+      http3 = bool_field(o, "http3")
       out << Listener.new(host, port, mode, target, origin, rewrite_host, http3)
     end
     out

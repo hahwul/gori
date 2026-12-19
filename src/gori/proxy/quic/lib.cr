@@ -11,7 +11,7 @@ require "../tls/ffi"
 #   enforces HTTP messaging on what it receives and has no switch for it. It drops a `host`
 #   field it dislikes without a trace (`NGHTTP3_ERR_REMOVE_HTTP_HEADER`) and resets a stream
 #   over a duplicate `content-length`, and those are exactly the messages an intercepting
-#   proxy exists to show (P7). See DESIGN.md §7, 2026-12-18.
+#   proxy exists to show (P7). See DESIGN.md §7, 2026-12-19.
 #
 # ## Struct versions are pinned to V1 on purpose
 #
@@ -48,7 +48,13 @@ end
   lib LibNgtcp2
     alias Int = LibC::Int
     alias SizeT = LibC::SizeT
-    alias SSizeT = LibC::SSizeT
+    # `ngtcp2_ssize` is `ptrdiff_t`. Crystal's Windows LibC has no `SSizeT`;
+    # `IntPtrT` is that width there. A `-Dwithout_http3` build never reaches this.
+    {% if flag?(:win32) %}
+      alias SSizeT = LibC::IntPtrT
+    {% else %}
+      alias SSizeT = LibC::SSizeT
+    {% end %}
     alias Tstamp = UInt64
     alias Duration = UInt64
     alias Conn = Void*
@@ -406,7 +412,11 @@ end
   lib LibNgtcp2Crypto
     alias Int = LibC::Int
     alias SizeT = LibC::SizeT
-    alias SSizeT = LibC::SSizeT
+    {% if flag?(:win32) %}
+      alias SSizeT = LibC::IntPtrT
+    {% else %}
+      alias SSizeT = LibC::SSizeT
+    {% end %}
 
     # `get_conn` is called by the adapter's TLS callbacks to find the connection an `SSL*`
     # belongs to; `SSL_set_app_data(ssl, conn_ref)` is how it is found.
@@ -450,7 +460,11 @@ end
   lib LibNghttp3
     alias Int = LibC::Int
     alias SizeT = LibC::SizeT
-    alias SSizeT = LibC::SSizeT
+    {% if flag?(:win32) %}
+      alias SSizeT = LibC::IntPtrT
+    {% else %}
+      alias SSizeT = LibC::SSizeT
+    {% end %}
     alias Encoder = Void*
     alias Decoder = Void*
     alias StreamContext = Void*

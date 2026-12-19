@@ -197,7 +197,7 @@ module Gori
       req_head = rec.request[0, boundary]
       body_size = rec.request.size - boundary
       req_body = body_size > 0 ? rec.request[boundary, body_size] : nil
-      method, target, version = FlowMapper.authored_request(req_head, http2: rec.http2? || rec.http3?)
+      method, target, version = FlowMapper.authored_request(req_head, http2: repeater_field_framed?(rec))
       # MCP's save-as-repeater path persists an errored send as an EMPTY head, and an empty
       # head is "no response", not a response of zero bytes.
       resp_head = nil if resp_head && resp_head.empty?
@@ -208,7 +208,7 @@ module Gori
         source_id: rec.id,
         method: method.empty? ? "?" : method,
         url: repeater_url(rec.target, target),
-        protocol: rec.http3? ? "HTTP/3" : (rec.http2? ? "HTTP/2" : (version.empty? ? nil : version)),
+        protocol: repeater_protocol(rec, version),
         status: status,
         duration_us: rec.response_duration_us,
         error: rec.response_error,
@@ -218,6 +218,17 @@ module Gori
         response_body: resp_head ? rec.response_body : nil,
         request_drifted: drifted?(rec),
       )
+    end
+
+    # HTTP/3 wins over HTTP/2. A stored version token is kept only when the row is neither.
+    private def self.repeater_protocol(rec : Store::RepeaterRecord, version : String) : String?
+      return "HTTP/3" if rec.http3?
+      return "HTTP/2" if rec.http2?
+      version.empty? ? nil : version
+    end
+
+    private def self.repeater_field_framed?(rec : Store::RepeaterRecord) : Bool
+      rec.http2? || rec.http3?
     end
 
     # Does the row's request still hash to the one that produced its stored outcome? Over

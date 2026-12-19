@@ -677,14 +677,14 @@ module Gori::Repeater
       # rewriting its version token would edit the capture's own request line on the way to a
       # send that never looks at it. A no-op for an RFC 6455 upgrade head either way (only the
       # h2/h3 spellings are touched), which is why the clause can be added without changing it.
-      wires = wires.map { |b| FlowRequest.downgrade_request_line(b) } if options.expand_request? && !options.http2? && !options.http3? && !websocket
+      wires = wires.map { |b| FlowRequest.downgrade_request_line(b) } if downgrade_h1_version?(options, websocket)
 
       unless scheme.in?("http", "https")
         raise PlanError.new(PlanError::Reason::UnsupportedScheme,
           "unsupported target scheme #{scheme.inspect}", scheme)
       end
 
-      refuse_http3(options, scheme) unless websocket
+      refuse_http3_on_wire(options, scheme, websocket)
 
       # A dial value cannot defer a binding — see `FlowRequest.refuse_unresolved_dial`.
       options.sni.try { |s| refuse_unresolved(s) }
@@ -703,7 +703,7 @@ module Gori::Repeater
       # headless surfaces disagreeing about exactly this flag once already.
       tls_preset = resolve_tls_preset(options)
       sender = Sender.new(outbound, scheme: scheme, host: host, port: port,
-        verify: options.verify?, http2: options.http2? && !options.http3?,
+        verify: options.verify?, http2: wire_http2?(options),
         http3: options.http3?, sni: sni,
         timeout: options.timeout, overrides: options.overrides,
         preserve_field_case: options.preserve_field_case?, evidence: options.evidence?,
@@ -719,7 +719,7 @@ module Gori::Repeater
         raise PlanError.new(PlanError::Reason::UnresolvedEnv, why, token)
       end
       new(sender: sender, requests: wires, scheme: scheme, host: host, port: port,
-        http2: options.http2? && !options.http3?, http3: options.http3?,
+        http2: wire_http2?(options), http3: options.http3?,
         websocket: websocket, sni: sni, ws_deflate: options.ws_deflate?,
         preserve_field_case: options.preserve_field_case?,
         reframe_grpc: options.reframe_grpc?, tls_preset: tls_preset, transformed: transformed)
@@ -870,6 +870,23 @@ module Gori::Repeater
         host: host, port: port, http2: !options.http3?, http3: options.http3?,
         websocket: false, sni: sni,
         h2_fields: fields, h2_body: options.h2_body, tls_preset: tls_preset)
+    end
+
+    # An expanded h1 send that is not a handshake. Verbatim, h2, h3, and a WebSocket keep
+    # the version token the operator (or the capture) wrote.
+    private def self.downgrade_h1_version?(options : PlanOptions, websocket : Bool) : Bool
+      options.expand_request? && !options.http2? && !options.http3? && !websocket
+    end
+
+    # HTTP/3 wins over HTTP/2 when a surface asked for both.
+    private def self.wire_http2?(options : PlanOptions) : Bool
+      options.http2? && !options.http3?
+    end
+
+    # A WebSocket handshake ignores `http3`: the engine picks the socket, and a cleartext
+    # HTTP/3 refusal must not fire on a handshake that never opens a QUIC connection.
+    private def self.refuse_http3_on_wire(options : PlanOptions, scheme : String, websocket : Bool) : Nil
+      refuse_http3(options, scheme) unless websocket
     end
 
     # HTTP/3 was asked for and this target cannot have it (`H3Engine.plan_refusal`). Refused

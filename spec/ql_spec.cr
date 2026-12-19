@@ -648,7 +648,7 @@ describe "Gori::Store#search (QL)" do
       h3 = flow.call("HTTP/3", "/three", "text/html")
       h3_grpc = flow.call("HTTP/3", "/rpc", "application/grpc")
 
-      ids = ->(q : String) { store.search(Gori::QL.parse(q), 50).map(&.id).sort }
+      ids = ->(q : String) { store.search(Gori::QL.parse(q), 50).map(&.id).sort! }
       ids.call("proto:h3").should eq([h3, h3_grpc])
       ids.call("proto:http3").should eq([h3, h3_grpc]) # alias
       ids.call("proto:H3").should eq([h3, h3_grpc])    # values fold case, as the others do

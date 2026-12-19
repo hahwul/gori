@@ -61,6 +61,11 @@ module Gori::Fuzz
       j.field "backoff", false unless @config.limit_backoff?
     end
 
+    # Written only when set: a tab that never used HTTP/3 keeps the JSON it always had.
+    private def write_http3(j : JSON::Builder) : Nil
+      j.field "http3", true if @http3
+    end
+
     def to_json : String
       JSON.build do |j|
         j.object do
@@ -75,8 +80,7 @@ module Gori::Fuzz
           j.field "evidence", @evidence unless @evidence.nil?
           j.field "mode", stored("mode", @config.mode.to_s)
           j.field "http2", @http2
-          # Written only when set: a tab that never used HTTP/3 keeps the JSON it always had.
-          j.field "http3", true if @http3
+          write_http3(j)
           j.field "sni", @sni
           j.field "concurrency", @config.concurrency
           j.field "rps", @config.rps

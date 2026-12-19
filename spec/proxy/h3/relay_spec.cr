@@ -140,7 +140,7 @@ describe Gori::Proxy::H3::Relay do
       # Each peer's control stream opens with SETTINGS; the client's is `out`, the origin's `in`.
       settings = rig.sink.frames.select { |f| f[:type] == H3::Frame::SETTINGS }
       settings.map { |f| f[:direction] }.sort!.should eq(["in", "out"])
-      settings.each { |f| f[:stream].should_not eq(0) }
+      settings.each(&.[:stream].should_not(eq(0)))
       conn.close
     end
   end

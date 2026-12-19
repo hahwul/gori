@@ -40,7 +40,7 @@ describe Gori::Proxy::H3::Qpack do
 
   it "carries the never-indexed bit across" do
     section, _ = Qpack::Encoder.new.encode(0_i64, [Field.new("authorization", "Bearer s3cret", true),
-                                                    Field.new("accept", "*/*")])
+                                                   Field.new("accept", "*/*")])
     decoded = decode(Qpack::Decoder.new, 0_i64, section).fields
     decoded.map(&.never_indexed?).should eq([true, false])
   end

@@ -510,6 +510,33 @@ module Gori::Proxy
       direct_dial_result(host, port, connect_timeout, io_timeout)[0]
     end
 
+    # The one UDP bind. `spec/egress_seam_spec.cr` keeps every `UDPSocket.new` in this file.
+    # A failed bind closes the socket before re-raising, so the caller never sees a leaked fd.
+    def self.bind_udp(address : ::Socket::IPAddress) : UDPSocket
+      socket = UDPSocket.new(address.family)
+      begin
+        socket.bind(address)
+      rescue ex
+        socket.close rescue nil
+        raise ex
+      end
+      socket
+    end
+
+    # The one connected UDP dial. `connect` is what turns an ICMP port-unreachable into
+    # ECONNREFUSED on the next send or receive; an unconnected socket would sit out the
+    # handshake timeout instead. A failed connect closes the socket before re-raising.
+    def self.connect_udp(remote : ::Socket::IPAddress) : UDPSocket
+      socket = UDPSocket.new(remote.family)
+      begin
+        socket.connect(remote)
+      rescue ex
+        socket.close rescue nil
+        raise ex
+      end
+      socket
+    end
+
     # Every accept socket a `Proxy::Server` in this process listens on, for `dialed_listener?`.
     # Closed ones are pruned on the next registration rather than unregistered by `stop`/`rebind`:
     # a closed server can never be the socket a later connect reached.

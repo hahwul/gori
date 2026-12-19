@@ -134,7 +134,7 @@ describe Gori::Repeater::H3Engine do
 
   it "names the error code of a stream the origin reset before answering" do
     H3Origin.open do |origin|
-      origin.raw { |stream| stream.abort(Code::INTERNAL_ERROR) }
+      origin.raw(&.abort(Code::INTERNAL_ERROR))
       result = h3_send(origin, "GET / HTTP/1.1\r\nHost: t.example\r\n\r\n")
       result.response.should be_nil
       result.error.not_nil!.should contain("no h3 response from 127.0.0.1:#{origin.port}")
@@ -145,7 +145,7 @@ describe Gori::Repeater::H3Engine do
 
   it "reads H3_REQUEST_REJECTED as a request the origin did not process" do
     H3Origin.open do |origin|
-      origin.raw { |stream| stream.abort(Code::REQUEST_REJECTED) }
+      origin.raw(&.abort(Code::REQUEST_REJECTED))
       result = h3_send(origin, "POST /pay HTTP/1.1\r\nHost: t.example\r\nContent-Length: 1\r\n\r\nx")
       result.response.should be_nil
       result.error.not_nil!.should contain("H3_REQUEST_REJECTED")

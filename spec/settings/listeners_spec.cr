@@ -402,10 +402,12 @@ describe Gori::Settings do
       path = File.join(dir, "settings.json")
       begin
         Gori::Settings.path_override = path
-        File.write(path, %({"listeners": [
-          {"host": "127.0.0.1", "port": 9443, "mode": "transparent", "http3": true},
-          {"host": "127.0.0.1", "port": 9444, "mode": "transparent", "http3": "yes"},
-          {"host": "127.0.0.1", "port": 9445, "mode": "transparent"}]}))
+        File.write(path, <<-JSON)
+          {"listeners": [
+            {"host": "127.0.0.1", "port": 9443, "mode": "transparent", "http3": true},
+            {"host": "127.0.0.1", "port": 9444, "mode": "transparent", "http3": "yes"},
+            {"host": "127.0.0.1", "port": 9445, "mode": "transparent"}]}
+          JSON
         Gori::Settings.disk_listeners?.not_nil!.map(&.http3).should eq([true, false, false])
       ensure
         Gori::Settings.path_override = nil

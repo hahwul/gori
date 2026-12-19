@@ -184,6 +184,11 @@ module Gori
         skips.count
       end
 
+      # HTTP/2 and HTTP/3 have no reason phrase. Inventing "OK" broke the export→import fixed point.
+      private def self.bare_reason?(version : String) : Bool
+        version.starts_with?("HTTP/2") || version.starts_with?("HTTP/3")
+      end
+
       private def self.entry_to_flow(entry : JSON::Any, prov : Provenance) : Builder::FlowPair
         req = entry["request"]? || raise Gori::Error.new("no request")
         url = http_url(req["url"]?.to_s)
@@ -235,7 +240,7 @@ module Gori
         raw_reason = resp["statusText"]?.try(&.as_s?)
         reason = if raw_reason
                    raw_reason
-                 elsif resp_version.starts_with?("HTTP/2") || resp_version.starts_with?("HTTP/3")
+                 elsif bare_reason?(resp_version)
                    ""
                  else
                    HTTP::Status.new(status).description.to_s

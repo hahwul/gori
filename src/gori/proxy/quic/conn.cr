@@ -551,7 +551,7 @@ require "./stream"
           flags = LibNgtcp2::WRITE_STREAM_FLAG_MORE
           flags |= LibNgtcp2::WRITE_STREAM_FLAG_FIN if fin
           LibNgtcp2.path_storage_zero(pointerof(ps))
-          accepted = LibC::SSizeT.new(-1)
+          accepted = LibNgtcp2::SSizeT.new(-1)
           n = LibNgtcp2.conn_writev_stream(@conn, pointerof(ps).as(LibNgtcp2::Path*), LibNgtcp2::PKT_INFO_V1,
             pointerof(pi), @tx, @tx.size, pointerof(accepted), flags, stream ? stream.id : -1_i64,
             vecs.to_unsafe, count, ts)

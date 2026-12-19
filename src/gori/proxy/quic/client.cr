@@ -4,10 +4,10 @@ require "./conn"
   module Gori::Proxy::Quic
     # The dialling side's `Wire`: one UDP socket for one connection.
     #
-    # The socket is `connect`ed, which is what makes a closed port fail fast: the kernel
-    # turns the ICMP port-unreachable into ECONNREFUSED on the next call, where an
-    # unconnected socket would hear nothing and sit out the whole handshake timeout. That
-    # distinction is most of what "this origin has no HTTP/3" looks like from here.
+    # The socket is connected (`Upstream.connect_udp`), which is what makes a closed port
+    # fail fast: the kernel turns the ICMP port-unreachable into ECONNREFUSED on the next
+    # call, where an unconnected socket would hear nothing and sit out the whole handshake
+    # timeout. That distinction is most of what "this origin has no HTTP/3" looks like from here.
     class Client
       include Wire
 
@@ -19,12 +19,13 @@ require "./conn"
       def self.connect(remote : ::Socket::IPAddress, context : OpenSSL::SSL::Context::Client, *,
                        sni : String?, verify_host : String?, timeout : Time::Span = 10.seconds,
                        alpn : String = "h3", limits : Limits = Limits.new) : Conn
-        socket = UDPSocket.new(remote.family)
+        socket = nil.as(UDPSocket?)
         begin
-          socket.connect(remote)
+          socket = Upstream.connect_udp(remote)
           wire = new(socket)
         rescue ex : IO::Error
-          socket.close
+          # `connect_udp` already closed a socket it failed to connect. Close only one it returned.
+          socket.try(&.close)
           raise Quic::Error.new(:connect, "could not open a UDP socket to #{remote}: #{ex.message}")
         end
         begin

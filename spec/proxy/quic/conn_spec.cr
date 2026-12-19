@@ -18,7 +18,7 @@ private class Loopback
   getter accepted = [] of Quic::Conn
   # The SNI each handshake named, in order.
   getter names = [] of String?
-  property refuse : Bool = false
+  property? refuse : Bool = false
 
   @listener : Quic::Listener
 
@@ -478,7 +478,7 @@ describe Gori::Proxy::Quic::Conn do
           conn.corked do
             # No yield in here: that, not the cork, is what keeps a peer's ACK from flushing
             # a half-queued burst (see `Conn#corked`).
-            streams.each { |stream| stream.write("go".to_slice) }
+            streams.each(&.write("go".to_slice))
             select
             when arrivals.receive
               fail "a corked write reached the peer before the block ended"

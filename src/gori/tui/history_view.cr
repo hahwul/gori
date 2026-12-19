@@ -3108,11 +3108,15 @@ module Gori::Tui
       panes
     end
 
+    private def frames_pane_label : String
+      @detail.try(&.http_version) == "HTTP/3" ? "FRAMES (h3)" : "FRAMES (h2)"
+    end
+
     # The chip label for a detail pane (MESSAGES only for a flow with a captured socket
     # transcript; frames only exist for an intercepted h2 connection).
     private def detail_pane_label(pane : Symbol) : String
       case pane
-      when :frames then @detail.try(&.http_version) == "HTTP/3" ? "FRAMES (h3)" : "FRAMES (h2)"
+      when :frames then frames_pane_label
       when :events then "EVENTS (sse)"
       when :jwt    then @detail_jwts.size > 1 ? "JWT (#{@detail_jwts.size})" : "JWT"
         # The panes whose chip is simply their name.

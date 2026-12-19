@@ -897,12 +897,12 @@ module Gori::Tui
     # Why a held message cannot become a Repeater tab, one sentence each. Short enough for the
     # 80-column status line (59 cells, `spec/tui/intercept_send_to_repeater_spec.cr`), so they
     # name no label: the queue row the operator is looking at is the label.
-    SEED_GONE      = "that message is no longer held"
-    SEED_WS        = "that is a WebSocket message, not a request"
-    SEED_NO_FLOW   = "its request is not recorded yet"
-    SEED_HEAD_ONLY = "body not held (h2) — forward it, then use History"
+    SEED_GONE         = "that message is no longer held"
+    SEED_WS           = "that is a WebSocket message, not a request"
+    SEED_NO_FLOW      = "its request is not recorded yet"
+    SEED_HEAD_ONLY    = "body not held (h2) — forward it, then use History"
     SEED_HEAD_ONLY_H3 = "body not held (h3) — forward it, then use History"
-    SEED_INEXACT   = "head has no exact text form — forward, then History"
+    SEED_INEXACT      = "head has no exact text form — forward, then History"
 
     # What Send flow to… → Repeater takes from the held message `id`, which nothing here decides:
     # a HeldSeed for a request; for a response, the id of the captured flow its request is
