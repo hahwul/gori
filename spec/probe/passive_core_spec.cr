@@ -32,6 +32,18 @@ describe Gori::Probe::Passive do
     end
   end
 
+  it "does not scan a PDF because its profile parameter mentions HTML" do
+    with_store do |store|
+      body = "-----BEGIN PRIVATE KEY-----\nMIIE...\n-----END PRIVATE KEY-----"
+      pdf = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n",
+        content_type: "application/pdf; profile=text/html", body: body)
+      probe_codes_of(pdf).should_not contain("secret_in_body")
+      html = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n",
+        content_type: "text/html", body: body)
+      probe_codes_of(html).should contain("secret_in_body")
+    end
+  end
+
   it "does not flag a Spring class name in prose, but does flag a real Spring frame" do
     with_store do |store|
       prose = "See the JavaDoc at org.springframework.boot.SpringApplication for details."
