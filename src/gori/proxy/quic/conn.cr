@@ -408,11 +408,15 @@ require "./stream"
       end
 
       # The reader took `n` bytes: give the peer that much window back (RFC 9000 §4.1).
+      #
+      # The update has to be written here. `poke` only wakes the timer to re-read expiry, and
+      # a peer blocked on this window sends nothing that would enter `feed` and flush, so the
+      # credit would sit until the idle timeout — long after the peer's own read has given up.
       protected def consumed(stream : Stream, n : Int) : Nil
         return if @dead || n <= 0
         LibNgtcp2.conn_extend_max_stream_offset(@conn, stream.id, n.to_u64) unless stream.finished?
         LibNgtcp2.conn_extend_max_offset(@conn, n.to_u64)
-        poke
+        flush
       end
 
       protected def reset_stream(stream : Stream, code : UInt64) : Nil
@@ -616,9 +620,25 @@ require "./stream"
         end
         @wire.send_datagram(packet, to)
       rescue ex : IO::Error | ::Socket::Error
-        # A datagram the kernel refused is a lost packet: QUIC's loss recovery resends it. Only
-        # a closed socket ends the connection.
-        fail(Quic::Error.new(:connect, "the UDP socket is gone: #{ex.message}"), notify_peer: false) if @wire.closed?
+        # EAGAIN is a full send buffer: the datagram never left, and loss recovery resends it.
+        # A closed socket, or ICMP port-unreachable on the connected fd, will not recover.
+        refused = udp_port_refused?(ex)
+        return unless @wire.closed? || refused
+        # `@remote` is the path the packet was sent on: the server updates it before the send.
+        # A local assigned in the begin is nilable here, because the rescue may run before it.
+        message = refused ? "UDP port #{@remote.port} refused the packet: nothing is listening for QUIC there" : "the UDP socket is gone: #{ex.message}"
+        fail(Quic::Error.new(:connect, message), notify_peer: false)
+      end
+
+      # Linux reports these on the next send once `IP_RECVERR` is set (`Upstream.connect_udp`);
+      # the BSDs report `ECONNREFUSED` on a connected UDP socket without that option.
+      private def udp_port_refused?(ex : IO::Error) : Bool
+        case ex.os_error
+        when Errno::ECONNREFUSED, Errno::EHOSTUNREACH, Errno::ENETUNREACH
+          true
+        else
+          false
+        end
       end
 
       # ---- timer --------------------------------------------------------------------------

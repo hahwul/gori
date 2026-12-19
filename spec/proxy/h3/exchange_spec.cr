@@ -509,12 +509,25 @@ describe Gori::Proxy::H3::Exchange do
         conn = rig.dial
         body = "b" * (H3::Exchange::MAX_HOLD_BODY + 4096)
         result = Channel(Answer).new(1)
-        spawn { result.send(H3ProxyRig.exchange(conn, H3ProxyRig.get("/big", method: "POST"), body)) }
+        failed = Channel(Exception).new(1)
+        # An exception in this fiber used to print and then leave `receive` blocked until the
+        # suite watchdog (300s). Surface it as the example's own failure.
+        spawn do
+          result.send(H3ProxyRig.exchange(conn, H3ProxyRig.get("/big", method: "POST"), body))
+        rescue ex
+          failed.send(ex)
+        end
         item = H3ProxyRig.await_held(ic)
         item.head_only?.should be_true
         String.new(item.raw).should end_with("\r\n\r\n")
         ic.forward(item.id, String.new(item.raw).sub("/big", "/big2").to_slice).should be_true
-        result.receive.body.should eq("/big2 #{body.bytesize}")
+        answer = select
+        when got = result.receive
+          got
+        when ex = failed.receive
+          raise ex
+        end
+        answer.body.should eq("/big2 #{body.bytesize}")
         rig.sink.await
         rig.sink.requests.first.body_size.should eq(body.bytesize)
         conn.close

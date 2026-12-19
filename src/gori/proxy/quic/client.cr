@@ -6,8 +6,9 @@ require "./conn"
     #
     # The socket is connected (`Upstream.connect_udp`), which is what makes a closed port
     # fail fast: the kernel turns the ICMP port-unreachable into ECONNREFUSED on the next
-    # call, where an unconnected socket would hear nothing and sit out the whole handshake
-    # timeout. That distinction is most of what "this origin has no HTTP/3" looks like from here.
+    # send or receive, where an unconnected socket would hear nothing and sit out the whole
+    # handshake timeout. Linux delivers that error only with `IP_RECVERR` set. That
+    # distinction is most of what "this origin has no HTTP/3" looks like from here.
     class Client
       include Wire
 
