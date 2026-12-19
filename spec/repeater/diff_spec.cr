@@ -274,3 +274,39 @@ describe Gori::Repeater::Diff do
     end
   end
 end
+
+describe "Diff middle" do
+  it "preserves long matches across a full window with different ends" do
+    a = Array.new(D::MAX_LINES, &.to_s)
+    b = a.rotate(1)
+    d = D.lines(a, b)
+    D.change_count(d).should eq(2)
+    rebuild_a(d).should eq(a)
+    rebuild_b(d).should eq(b)
+  end
+
+  it "keeps the deletion tie-break when the middle has no shared lines" do
+    kinds(D.lines(%w[a a c], %w[b b])).should eq([DK::Del, DK::Del, DK::Del, DK::Add, DK::Add])
+  end
+end
+
+describe "Diff.fold" do
+  it "merges overlapping windows and leaves singleton gaps readable" do
+    diff = Array.new(16) { |i| DLine.new({3, 5, 9, 12}.includes?(i) ? DK::Add : DK::Same, i.to_s) }
+    D.fold(diff, 1).map { |r| r.line.try(&.text) || "skip-#{r.hidden}" }.should eq(
+      %w[skip-2 2 3 4 5 6 7 8 9 10 11 12 13 skip-2])
+    D.fold(diff, Int64::MAX).map(&.line).should eq(diff)
+    D.fold(diff, -1).map(&.hidden).should eq([3, 0, 0, 0, 3, 0, 2, 0, 3])
+  end
+end
+
+describe "Diff sparse matches" do
+  it "preserves deletion-first ties across unmatched and repeated lines" do
+    a = %w[x x a b x x]
+    b = %w[y b a y]
+    diff = D.lines(a, b)
+    diff.select(&.kind.same?).map(&.text).should eq(["b"])
+    rebuild_a(diff).should eq(a)
+    rebuild_b(diff).should eq(b)
+  end
+end

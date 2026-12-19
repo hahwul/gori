@@ -984,3 +984,23 @@ describe "styled line cell boundaries" do
     tail.last.should eq(Highlight::Span.new("ok", Theme.red))
   end
 end
+
+describe "Highlight.draw with a column offset" do
+  it "matches drawing a sliced line, including style, padding and ellipsis" do
+    ["abcdef", "한👩🏽‍💻e\u0301🇰🇷\t한b", "abc\u0301b", "\u202Eabc", ""].each do |source|
+      split = source.chars.map_with_index { |ch, i| Highlight::Span.new(ch.to_s, i.even? ? Theme.green : Theme.red) }
+      {split, [Highlight::Span.new(source, Theme.text)]}.each do |line|
+        (0..Screen.draw_width(source) + 1).each do |col|
+          {1, 2, 4, 18}.each do |w|
+            want = MemoryBackend.new(20, 1)
+            got = MemoryBackend.new(20, 1)
+            finish = Highlight.draw(Screen.new(want), 1, 0, Highlight.slice_left(line, col), width: w)
+            Highlight.draw(Screen.new(got), 1, 0, line, width: w, start_col: col).should eq(finish)
+            got.cluster_grid.should eq(want.cluster_grid)
+            got.fg_grid.should eq(want.fg_grid)
+          end
+        end
+      end
+    end
+  end
+end
