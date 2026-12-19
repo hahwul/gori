@@ -19,7 +19,14 @@ out=${2:?usage: build-windows.sh SOURCE.cr OUT.exe [flags...]}
 shift 2
 
 triplet=x64-windows-static
-vcpkg install --triplet "$triplet" "sqlite3[fts5]" brotli zstd
+# Classic mode cannot pin a port (`sqlite3@3.53.4` is rejected: versioning is
+# manifest-only). A fresh install resolved sqlite 3.55.0, and the spec process
+# then exited during the exhausted-id archive example with no assertion. The
+# last green Windows run linked 3.53.4, which is what this manifest overrides to.
+# `--x-install-root` keeps the tree the workflow caches and Crystal links.
+vcpkg install --triplet "$triplet" \
+  --x-manifest-root="packaging/windows" \
+  --x-install-root="C:/vcpkg/installed"
 export CRYSTAL_LIBRARY_PATH="$(crystal env CRYSTAL_LIBRARY_PATH);C:\\vcpkg\\installed\\$triplet\\lib"
 shards install --production
 mkdir -p "$(dirname "$out")"

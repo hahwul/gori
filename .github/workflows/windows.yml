@@ -9,6 +9,7 @@ on:
       - .github/workflows/windows.yml
       - scripts/build-windows.sh
       - scripts/windows_specs.sh
+      - packaging/windows/vcpkg.json
       - shard.yml
       - shard.lock
       - "**/*.cr"
@@ -20,6 +21,7 @@ on:
       - .github/workflows/windows.yml
       - scripts/build-windows.sh
       - scripts/windows_specs.sh
+      - packaging/windows/vcpkg.json
       - shard.yml
       - shard.lock
       - "**/*.cr"
@@ -58,7 +60,7 @@ jobs:
             base="origin/$BASE_REF"
             mode=$(scripts/ci_test_scope.sh "$base")
             if git diff --name-only "$(git merge-base "$base" HEAD)" HEAD |
-              grep -qxE '\.github/workflows/windows\.yml|scripts/(build-windows|windows_specs)\.sh'; then
+              grep -qxE '\.github/workflows/windows\.yml|scripts/(build-windows|windows_specs)\.sh|packaging/windows/vcpkg\.json'; then
               mode=full
             fi
           fi
@@ -88,7 +90,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: C:/vcpkg/installed
-          key: vcpkg-${{ hashFiles('scripts/build-windows.sh') }}
+          key: vcpkg-${{ hashFiles('scripts/build-windows.sh', 'packaging/windows/vcpkg.json') }}
       - name: Build
         id: build
         # Static, as the released .exe is built (release-binary.yml calls the same script).
