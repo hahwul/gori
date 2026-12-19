@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Decoder opens large outputs faster with less memory. Its editor keeps selections across mode changes and moves or deletes combined characters as a unit.
+- Decoder opens large outputs faster with less memory. It keeps input selections when leaving insert mode and moves or deletes combined characters as a unit in the chain field (#2245)
 - The README and docs feature Five Peaks in Gold, a wallpaper inspired by the Korean royal screen *Irworobongdo*. The Brand Kit offers versions with and without the gori logo (#2237)
 - Sequencer clears finished run resources and hidden pane content, resets request counts and detail focus for a new run, and avoids rebuilding report rows twice per frame (#2238)
 - gRPC responses keep their status and message across split HTTP/2 trailers and compressed gRPC-Web trailers. JSON messages display as JSON, including in gRPC-Web text responses.
