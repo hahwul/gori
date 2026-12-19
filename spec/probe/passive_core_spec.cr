@@ -1219,6 +1219,19 @@ describe "Gori::Probe::Passive (insecure Basic auth)" do
       end
     end
   end
+
+  it "does not call loopback Basic auth a network cleartext leak" do
+    with_store do |store|
+      ["localhost", "api.localhost", "127.0.0.2", "::1"].each do |host|
+        dets = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", scheme: "http", host: host,
+          req_headers: "Authorization: Basic dXNlcjpwYXNz\r\n", content_type: nil)
+        probe_codes_of(dets).should_not contain("insecure_basic_auth")
+      end
+      public_host = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", scheme: "http",
+        host: "127.attacker.test", req_headers: "Authorization: Basic dXNlcjpwYXNz\r\n", content_type: nil)
+      probe_codes_of(public_host).should contain("insecure_basic_auth")
+    end
+  end
 end
 
 describe "Gori::Probe::Passive (Round-1 hardening)" do
