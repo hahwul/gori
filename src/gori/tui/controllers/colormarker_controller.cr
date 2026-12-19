@@ -26,7 +26,7 @@ module Gori::Tui
       @view = ColormarkerView.new
       @colors_view = CustomColorsView.new
       @sel = 0
-      # The rule under the cursor as `reload_keeping_selection` restores it: last drawn (for
+      # The rule under the cursor as `restore_selection` restores it: last drawn (for
       # `on_enter`) or noted by `before_external_change` (for the tick).
       @drawn_rule = nil.as({Store::RuleScope, Int64}?)
       @tick_anchor = nil.as({Store::RuleScope, Int64}?)
@@ -61,11 +61,9 @@ module Gori::Tui
     end
 
     def handle_list_filter_key(ev : Termisu::Event::Key) : Bool
-      prev = selected_rule.try(&.id)
+      prev = selected_rule_key
       @filter.handle_key(ev)
-      list = rule_list
-      @sel = (prev ? list.index { |r| r.id == prev } : nil) || @sel
-      @sel = @sel.clamp(0, {list.size - 1, 0}.max)
+      restore_selection(prev)
       true
     end
 
@@ -78,7 +76,7 @@ module Gori::Tui
     end
 
     def colormarker_filter : Nil
-      return @host.status("no colour rules to filter — a adds one") if engine.rules.empty?
+      return @host.status("no colour rules to filter — a adds one") if !@filter.active? && rule_list.empty?
       @focus = :rules
       @filter.start
     end
@@ -104,9 +102,25 @@ module Gori::Tui
 
     # The FILTERED list — what the pane shows and what `@sel` indexes. `engine.rules` stays the
     # source of truth for everything that writes.
+    # Render, hints and verb availability all consult this projection. Keep one
+    # snapshot, including the unfiltered count, until the engine or query changes.
+    @list_key : {Colormarker, UInt64, String}?
+    @visible_rules = [] of Store::ColorRule
+    @rule_count = 0
+
     private def rule_list : Array(Store::ColorRule)
-      return engine.rules unless @filter.active?
-      engine.rules.select { |r| @filter.matches?(rule_haystack(r)) }
+      cm = engine
+      key = {cm, cm.revision, @filter.text}
+      if key != @list_key
+        list = cm.rules
+        @rule_count = list.size
+        query = @filter.query
+        list.select! { |r| rule_haystack(r).downcase.includes?(query) } unless query.empty?
+        @visible_rules = list
+        @sel = @sel.clamp(0, {list.size - 1, 0}.max)
+        @list_key = key
+      end
+      @visible_rules
     end
 
     # Name, the match filter itself and the scope word — the three things a row shows.
@@ -156,20 +170,32 @@ module Gori::Tui
 
     # Pull external (MCP / CLI / other-instance) rule edits when the tab becomes active.
     def on_enter : Nil
-      reload_keeping_selection(@drawn_rule)
-      @color_sel = @color_sel.clamp(0, {custom_colors.size - 1, 0}.max)
+      engine.reload
+      restore_selection(@drawn_rule)
+      restore_color(@drawn_color)
     end
 
     # Noted BEFORE `Runner#apply_external_change` reloads the shared engine: by
     # `on_external_change` the list is already the peer's.
     def before_external_change : Nil
       @tick_anchor = selected_rule_key
+      @tick_color = selected_color.try(&.name)
     end
 
     def on_external_change : Nil
       prev = @tick_anchor || selected_rule_key
       @tick_anchor = nil
-      reload_keeping_selection(prev)
+      restore_selection(prev)
+      restore_color(@tick_color)
+      @tick_color = nil
+    end
+
+    @tick_color : String?
+    @drawn_color : String?
+
+    private def restore_color(name : String?) : Nil
+      colors = custom_colors
+      @color_sel = colors.index { |c| c.name == name } || @color_sel.clamp(0, {colors.size - 1, 0}.max)
     end
 
     private def selected_rule_key : {Store::RuleScope, Int64}?
@@ -179,8 +205,7 @@ module Gori::Tui
     # The highlight follows the RULE, not the index: after a peer's reorder or delete the next
     # ⇧J / d acted on whichever rule slid into the old slot. (Scope too — a global and a project
     # rule can share an id.)
-    private def reload_keeping_selection(prev : {Store::RuleScope, Int64}?) : Nil
-      engine.reload
+    private def restore_selection(prev : {Store::RuleScope, Int64}?) : Nil
       list = rule_list
       @sel = (prev ? list.index { |r| {r.scope, r.id} == prev } : nil) || @sel
       @sel = @sel.clamp(0, {list.size - 1, 0}.max)
@@ -207,17 +232,19 @@ module Gori::Tui
         @sel = @sel.clamp(0, {rlist.size - 1, 0}.max)
         @drawn_rule = rlist[@sel]?.try { |r| {r.scope, r.id} }
         ensure_visible(rules_r, rlist.size)
-        @view.render(screen, rules_r, rlist, @sel, @scroll, engine.rules.size,
-          body_focused && @focus == :rules)
+        empty = @filter.no_match_line("colour rules", "clear the filter") if rlist.empty? && @filter.active?
+        @view.render(screen, rules_r, rlist, @sel, @scroll, @rule_count,
+          body_focused && @focus == :rules, empty)
         # At rest the filter rides the rules card's (untitled) border, short of its tally. No
         # tally means no card was drawn, and then there is no border to ride.
         @view.meta_x.try do |mx|
-          @filter.render_label(screen, Frame.after_title(rules_r, nil), rules_r.y, RowFilter.label_limit(rules_r, mx), engine.rules.size, key: {@host.session.registry, "colormarker.filter"})
+          @filter.render_label(screen, Frame.after_title(rules_r, nil), rules_r.y, RowFilter.label_limit(rules_r, mx), @rule_count, key: {@host.session.registry, "colormarker.filter"})
         end
 
         if @colors_shown
           clist = custom_colors
           @color_sel = @color_sel.clamp(0, {clist.size - 1, 0}.max)
+          @drawn_color = clist[@color_sel]?.try(&.name)
           ensure_color_visible(colors_r, clist.size)
           @colors_view.render(screen, colors_r, clist, @color_sel, @color_scroll,
             body_focused && @focus == :colors)
@@ -444,12 +471,12 @@ module Gori::Tui
     def handle_double_click(rect : Rect, mx : Int32, my : Int32) : Bool
       rules_r, colors_r = @view.pane_rects(BodyChrome.frame_inner(rect, shell: body_shell?))
       if !colors_r.empty? && colors_r.contains?(mx, my)
-        n = custom_colors.size
-        return false if @colors_view.gauge_row_at(colors_r, mx, my, n) || !@colors_view.row_at(colors_r, my, @color_scroll, n)
+        return false unless colors_r.w >= 6 && colors_r.inset(1, 1).contains?(mx, my)
+        return false unless @colors_view.row_at(colors_r, my, @color_scroll, custom_colors.size)
       else
         rules_r = rules_list_rect(rules_r)
-        n = rule_list.size
-        return false if @view.gauge_row_at(rules_r, mx, my, n) || !@view.row_at(rules_r, my, @scroll, n)
+        return false unless rules_r.inset(1, 1).contains?(mx, my)
+        return false unless @view.row_at(rules_r, my, @scroll, rule_list.size)
       end
       handle_click(rect, mx, my)
       @focus == :colors ? customcolor_edit : colormarker_edit
@@ -600,7 +627,10 @@ module Gori::Tui
     end
 
     def colormarker_reload : Nil
-      engine.reload
+      before_external_change
+      Settings.reload_colormarker_from_disk
+      sync_custom_marks
+      on_external_change
       @host.status("colour rules reloaded")
     end
 

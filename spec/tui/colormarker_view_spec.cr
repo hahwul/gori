@@ -92,6 +92,22 @@ describe Gori::Tui::ColormarkerView do
   # `screen.text` returns (the x it reached, in columns), which is what the Sitemap's tag column
   # already does.
   describe "#render" do
+    it "keeps narrow cards inside their frame and rejects invisible rows" do
+      rule = Gori::Store::ColorRule.new(1_i64, true, "host:test", "red",
+        Gori::Store::MarkerStyle::Full, "name", scope: Gori::Store::RuleScope::Global, overridden: true)
+      (3..24).each do |width|
+        backend = MemoryBackend.new(30, 5)
+        rect = Rect.new(1, 0, width, 5)
+        view.render(Screen.new(backend), rect, [rule], 0, 0, 1, false)
+        if width < 6
+          view.row_at(rect, 1, 0, 1).should be_nil
+          view.row_capacity(rect, 1).should eq(0)
+        else
+          backend.row(1)[rect.right - 1..].strip.should eq("│")
+        end
+      end
+    end
+
     it "does not draw a rule's filter back over a name written in wide characters" do
       backend = MemoryBackend.new(90, 5)
       rule = Gori::Store::ColorRule.new(1_i64, true, "host:쇼핑몰.한국", "cyan",

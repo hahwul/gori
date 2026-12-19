@@ -15,6 +15,7 @@
 - Probe requires exact operations media types and a non-empty Prometheus version parameter.
 - The WebSocket view preserves backslashes in STOMP 1.0 headers and reads Action Cable JSON with surrounding whitespace. It reports truncation only for omitted records, without marking valid STOMP batches as unreadable or changing the primary protocol (#1009)
 - SSE views show the latest events beyond 100,000 and mark data cut at 8 MiB. CLI and MCP report the full event count, and CLI text preserves trailing empty data lines (#1631)
+- Colormarker keeps the selected rule and custom colour across filtering and reloads. History and rule previews skip work on rows already claimed by an earlier rule. (#2246)
 - gori intercepts HTTP/3 on transparent and reverse listeners with `http3` on, bounds frame buffering per stream, and supports HTTP/3 in Repeater, `gori run`, MCP and the `proto:h3` filter. Builds without OpenSSL 3.5, including the Windows and snap packages, leave HTTP/3 out and say so (#825, #2224)
 - Claude Desktop can install gori from a `.mcpb` bundle attached to each release. The bundle includes that platform's binary and starts the MCP server unbound, with the `@recon` tools (#2032)
 - On the classic Windows console, Hangul uses a fullwidth face for the session, captured text keeps its own symbols, and the selection bar and follow mark have ASCII fallbacks (#2222)

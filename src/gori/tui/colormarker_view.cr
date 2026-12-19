@@ -51,13 +51,14 @@ module Gori::Tui
 
     # Visible row count inside the list card, for scroll clamping.
     def row_capacity(rect : Rect, count : Int32) : Int32
+      return 0 if rect.w < 6
       list_h(rect.inset(1, 1), count)
     end
 
     # Which row index sits under `my`, or nil. Y-only, like every other list here.
     def row_at(rect : Rect, my : Int32, scroll : Int32, count : Int32) : Int32?
       inner = rect.inset(1, 1)
-      return nil if inner.empty?
+      return nil if rect.w < 6 || inner.empty?
       i = my - inner.y
       return nil if i < 0 || i >= list_h(inner, count)
       idx = scroll + i
@@ -69,7 +70,7 @@ module Gori::Tui
     # DERIVED from the selection, so the answer is a selection. See `Frame.scroll_gauge_row`.
     def gauge_row_at(rect : Rect, mx : Int32, my : Int32, count : Int32) : Int32?
       inner = rect.inset(1, 1)
-      return nil if inner.empty?
+      return nil if rect.w < 6 || inner.empty?
       Frame.scroll_gauge_row(Rect.new(inner.x, inner.y, inner.w, list_h(inner, count)),
         count, mx, my)
     end
@@ -80,7 +81,7 @@ module Gori::Tui
     getter meta_x : Int32? = nil
 
     def render(screen : Screen, rect : Rect, rules : Array(Store::ColorRule),
-               sel : Int32, scroll : Int32, total : Int32, focused : Bool) : Nil
+               sel : Int32, scroll : Int32, total : Int32, focused : Bool, empty_message : String? = nil) : Nil
       @meta_x = nil
       return if rect.w < 6 || rect.h < LIST_MIN_H
       # No border TITLE: this card IS the tab, and the tab bar two rows above already names it —
@@ -112,7 +113,7 @@ module Gori::Tui
       rows = list_h(inner, rules.size)
 
       if rules.empty?
-        screen.text(inner.x, list_top, "no colour rules — press a to add",
+        screen.text(inner.x, list_top, empty_message || "no colour rules — press a to add",
           Theme.muted, Theme.bg, width: inner.w)
         return
       end
@@ -137,7 +138,9 @@ module Gori::Tui
       x = rect.x + 2
       screen.cell(x, py, rule.enabled? ? '✓' : '·', rule.enabled? ? Theme.accent : Theme.muted, bg)
       x += 2
-      x = render_scope_badge(screen, rule, x, py, bg)
+      return if x >= rect.right
+      x = render_scope_badge(screen, rule, x, py, bg, rect.right - x)
+      return if x + 1 >= rect.right
 
       # The swatch, drawn at full saturation whether or not the rule is enabled — it says what
       # colour this rule IS, and dimming it would make a disabled red and a disabled orange
@@ -147,17 +150,23 @@ module Gori::Tui
       # A `full` rule shows a two-cell BAND, a `strip` rule the one-cell block it actually
       # paints — so the row previews its own effect rather than naming it twice.
       if rule.style.full?
-        screen.cell(x, py, ' ', hue, Theme.row_tint(hue, bg))
-        screen.cell(x + 1, py, ' ', hue, Theme.row_tint(hue, bg))
+        tint = Theme.row_tint(hue, bg)
+        screen.cell(x, py, ' ', hue, tint)
+        screen.cell(x + 1, py, ' ', hue, tint)
       else
         screen.cell(x, py, '█', hue, bg)
         screen.cell(x + 1, py, ' ', hue, bg)
       end
-      x += 3
+      render_label(screen, rect, rule, x + 3, py, selected, bg)
+    end
 
+    private def render_label(screen : Screen, rect : Rect, rule : Store::ColorRule,
+                             x : Int32, py : Int32, selected : Bool, bg : Color) : Nil
       fg = rule.enabled? ? (selected ? Theme.text_bright : Theme.text) : Theme.muted
-      style = rule.style.label.ljust(5)
-      x = screen.text(x, py, style, Theme.muted, bg) + 1
+      return if x >= rect.right
+      style = rule.style.full? ? "full " : "strip"
+      x = screen.text(x, py, style, Theme.muted, bg, width: rect.right - x) + 1
+      return if x >= rect.right
       unless rule.name.empty?
         # `screen.text` answers the x it actually reached, in COLUMNS. `x += nm.size` counted
         # CHARACTERS, so a rule named in Hangul (or with an emoji in it) advanced by half the
@@ -177,9 +186,9 @@ module Gori::Tui
     #
     # Always three columns wide, so every field right of it stays aligned down the list.
     private def render_scope_badge(screen : Screen, rule : Store::ColorRule, x : Int32,
-                                   py : Int32, bg : Color) : Int32
+                                   py : Int32, bg : Color, width : Int32) : Int32
       badge = rule.overridden? ? "#{rule.scope.badge}*" : rule.scope.badge
-      screen.text(x, py, badge, rule.global? ? Theme.env_known : Theme.muted, bg)
+      screen.text(x, py, badge, rule.global? ? Theme.env_known : Theme.muted, bg, width: width)
       x + 3
     end
   end

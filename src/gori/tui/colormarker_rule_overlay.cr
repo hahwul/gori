@@ -51,17 +51,25 @@ module Gori::Tui
     property on_preview : Proc(Store::ColorRule, String)?
     # Host candidates for `host:` completion, prefix-filtered by the caller. Injected for the
     # same reason: `Store#distinct_hosts` is a query.
-    property on_hosts : Proc(String, Array(String))?
+    getter on_hosts : Proc(String, Array(String))?
+
+    def on_hosts=(@on_hosts : Proc(String, Array(String))?) : Nil
+      @host_key = nil
+    end
 
     @scope_i : Int32
-    @color_i : Int32
-    # The colour the form was opened with, kept so `color_options` can still offer it after the
-    # registry stops doing so — see the note there.
+    # Registry entries can move while the editor is open. Persist the selected
+    # name, never the position it happened to occupy on the previous frame.
+    getter color : String
     @opened_color : String
+    @validated : String?
+    @refusal : String?
+    @host_key : {String, Int32}?
+    @hosts = [] of String
     @style_i : Int32
     @preview : String = ""
     # Last previewed field set; gates the rescan to real changes.
-    @preview_sig : String = ""
+    @preview_sig : {Store::RuleScope, String}?
     # `Colormarker.advise`'s non-fatal caveats about the condition — the CLI prints these on
     # STDERR after an `add` and MCP returns them in `notes`, and this form was the surface that
     # never showed them at all, though `advise`'s own contract says all three do. Cached with the
@@ -78,13 +86,13 @@ module Gori::Tui
       }
       @opened_color = color
       @scope_i = idx(SCOPES, scope)
-      @color_i = idx(color_options, color)
+      @color = color
       @style_i = idx(STYLES, style)
       @opened_state = form_state
     end
 
     private def form_state : String
-      "#{super}|#{@scope_i}|#{@color_i}|#{@style_i}"
+      "#{super}|#{@scope_i}|#{@color}|#{@style_i}"
     end
 
     # The picker's colour vocabulary: the six built-in words FIRST, then every user-defined
@@ -103,7 +111,9 @@ module Gori::Tui
     # says; the swatch beside it draws the fallback hue, which is what the row already paints.
     def color_options : Array(String)
       opts = COLORS + Settings.colormarker_colors.map(&.name)
-      opts.includes?(@opened_color) ? opts : opts + [@opened_color]
+      opts << @opened_color unless opts.includes?(@opened_color)
+      opts << @color unless opts.includes?(@color)
+      opts
     end
 
     def self.adding : ColormarkerRuleOverlay
@@ -132,13 +142,6 @@ module Gori::Tui
       @fields[:when].value
     end
 
-    # The selected colour LABEL — a built-in word or a custom colour's name. A rule stores this
-    # string verbatim; `Theme.mark_color` resolves it to a hue at render.
-    def color : String
-      opts = color_options
-      opts[@color_i]? || opts.first? || "yellow"
-    end
-
     def style : Store::MarkerStyle
       Store::MarkerStyle.from_label(STYLES[@style_i])
     end
@@ -151,11 +154,16 @@ module Gori::Tui
     # refusals live on the engine, where the CLI and MCP surfaces read the same answer — a form
     # with its own opinion is how the three surfaces end up disagreeing about what is legal.
     def valid? : Bool
-      Colormarker.unusable_reason(condition).nil?
+      invalid_reason.empty?
     end
 
     def invalid_reason : String
-      Colormarker.unusable_reason(condition) || ""
+      cond = condition
+      if @validated != cond
+        @refusal = Colormarker.unusable_reason(cond)
+        @validated = cond
+      end
+      @refusal || ""
     end
 
     private def blocking_row : Int32?
@@ -197,7 +205,9 @@ module Gori::Tui
     def adjust(d : Int32) : Nil
       case @sel
       when ROW_SCOPE then @scope_i = (@scope_i + d) % SCOPES.size
-      when ROW_COLOR then @color_i = (@color_i + d) % color_options.size
+      when ROW_COLOR
+        opts = color_options
+        @color = opts[(idx(opts, @color) + d) % opts.size]
       when ROW_STYLE then @style_i = (@style_i + d) % STYLES.size
       end
     end
@@ -263,6 +273,7 @@ module Gori::Tui
       return false if sugg.empty?
       cur = FilterAst.token_at(field.value, field.caret)
       first = sugg.first
+      return false if field.value[cur.start...cur.stop] == first
       field.set("#{field.value[0, cur.start]}#{first}#{field.value[cur.stop..]}",
         caret: cur.start + first.size)
       true
@@ -272,20 +283,29 @@ module Gori::Tui
     # the condition row has focus, so the completion is visible BEFORE it is used.
     def suggestions : Array(String)
       field = @fields[:when]
-      hosts = @on_hosts.try(&.call(host_prefix(field))) || [] of String
+      cur = FilterAst.token_at(field.value, field.caret)
+      hosts = completion_hosts(field, cur.core)
       # The wider pool: a colour rule accepts every History QL field, not just the ones a hold
       # gate can answer. Completing only the gate's list would have hidden `body:`/`size:` from
       # the one surface that had just learned to answer them.
       QuerySuggest.with_operators(
         InterceptFilter.suggestions(field.value, field.caret, hosts, Colormarker::USEFUL_FIELDS),
-        FilterAst.token_at(field.value, field.caret))
+        cur)
     end
 
-    private def host_prefix(field : TextField) : String
-      cur = FilterAst.token_at(field.value, field.caret)
-      core = cur.core
-      return "" unless (colon = core.index(':')) && core[0...colon].downcase == "host"
-      FilterAst.unquote_prefix(core[(colon + 1)..])
+    # A redraw or Tab must use the same candidates. Only a host value needs
+    # distinct_hosts, and moving the caret or editing the text refreshes it.
+    private def completion_hosts(field : TextField, core : String) : Array(String)
+      key = {field.value, field.caret}
+      if key != @host_key
+        @hosts = if (lookup = @on_hosts) && (colon = core.index(':')) && core[0...colon].downcase == "host"
+                   lookup.call(FilterAst.unquote_prefix(core[(colon + 1)..]))
+                 else
+                   [] of String
+                 end
+        @host_key = key
+      end
+      @hosts
     end
 
     # Rescan only when a MATCH-relevant field changed, so typing a name stays responsive. The
@@ -306,7 +326,7 @@ module Gori::Tui
       # condition again. That is the very stale answer `rules_ahead` exists to remove, arriving
       # by the back door. (An EDIT pins `@edit_scope`, so its cycler legitimately changes
       # nothing here: the rule is still where it was opened until the commit re-homes it.)
-      sig = "#{(@edit_scope || scope).label}\u0000#{cond}"
+      sig = {@edit_scope || scope, cond}
       return if sig == @preview_sig
       @preview_sig = sig
       ok = valid?
@@ -395,7 +415,7 @@ module Gori::Tui
       case i
       when ROW_NAME  then draw_field(screen, box, py, bg, fg, sel, "name:", @fields[:name])
       when ROW_SCOPE then Frame.option_cycle(screen, x, py, box.right - 2, bg, "scope:", SCOPE_LABELS, @scope_i, sel)
-      when ROW_COLOR then draw_color_cycle(screen, x, py, bg, sel)
+      when ROW_COLOR then draw_color_cycle(screen, box, x, py, bg, sel)
       when ROW_STYLE then draw_style_cycle(screen, box, x, py, bg, sel)
       when ROW_WHEN  then draw_field(screen, box, py, bg, fg, sel, "when:", @fields[:when])
       else
@@ -412,16 +432,16 @@ module Gori::Tui
     # selected swatch reads the same as the scope/style cyclers directly above and below it and
     # can never run past the box edge; the swatch keeps its true hue so the row still answers
     # "what colour is this".
-    private def draw_color_cycle(screen : Screen, x : Int32, py : Int32, bg : Color, row_sel : Bool) : Nil
+    private def draw_color_cycle(screen : Screen, box : Rect, x : Int32, py : Int32, bg : Color, focused : Bool) : Nil
       screen.text(x, py, "colour:", Theme.muted, bg)
       tx = x + 8
       name = color
       screen.cell(tx, py, '█', Theme.mark_color(name), bg)
-      col = row_sel ? Theme.text_bright : Theme.text
-      tx = screen.text(tx + 2, py, name, col, bg, row_sel ? Attribute::Bold : Attribute::None)
-      # ` ‹/›` with the leading space, matching `Frame.option_cycle` — this row keeps its own
-      # renderer because it carries a swatch, but it must not read differently from the cyclers
-      # directly above and below it.
+      col = focused ? Theme.text_bright : Theme.text
+      room = box.right - 2 - (tx + 2)
+      row_sel = focused && room >= 7
+      tx = screen.text(tx + 2, py, name, col, bg, focused ? Attribute::Bold : Attribute::None,
+        width: room - (row_sel ? 4 : 0))
       screen.text(tx, py, " ‹/›", Theme.muted, bg) if row_sel
     end
 
@@ -436,6 +456,7 @@ module Gori::Tui
       # time, which is three chances to disagree with the row above it.
       sx = Frame.option_cycle(screen, x, py, box.right - 2, bg,
         "style:", STYLE_LABELS, @style_i, row_sel) + 2
+      return if sx + 13 > box.right - 2
       hue = Theme.mark_color(color)
       if style.full?
         screen.text(sx, py, " sample row ", Theme.text_bright, Theme.row_tint(hue, Theme.bg))
