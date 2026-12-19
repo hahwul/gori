@@ -18,13 +18,35 @@ module Gori::Tui
   # request). Holds lines + a cursor; no modes — typing edits directly. Converts
   # back to bytes with CRLF line endings (HTTP wire form).
   class TextArea
-    # Snapshot for undo. Holds the LINE ARRAY (a shallow copy), not a joined-buffer String:
-    # line Strings are immutable and every edit REPLACES `@lines[i]` (never mutates in place),
-    # so unchanged lines are structurally shared across all 100 snapshots. This turns push_undo
-    # from a whole-buffer String copy per keystroke (and up to 100 full-buffer copies retained)
-    # into an Array-of-pointers copy that shares the line data. `eols` rides along for the same
-    # reason and at the same cost: an Array of pointers into a handful of shared literals.
-    record UndoState, lines : Array(String), eols : Array(String), cy : Int32, cx : Int32
+    # Each step edits one contiguous span. The prefix and suffix survive the
+    # edit, so their combined length tells us how many rows to replace on undo,
+    # even after a paste or join. Keep the old lines and terminators together.
+    private class UndoState
+      getter cy : Int32
+      getter cx : Int32
+      @folded : Hash(Int32, String)?
+
+      def initialize(@first : Int32, @untouched : Int32, @lines : Array(String),
+                     @eols : Array(String), @cy : Int32, @cx : Int32)
+      end
+
+      # A derived line can change outside the edited span without starting a
+      # step. Keep its first value in post-edit coordinates until we undo.
+      def fold(index : Int32, lines : Array(String)) : Nil
+        return if @first <= index < @first + (lines.size - @untouched)
+        folded = @folded ||= {} of Int32 => String
+        folded[index] ||= lines[index]
+      end
+
+      def restore(lines : Array(String), eols : Array(String)) : {Array(String), Array(String)}
+        return {@lines, @eols} if @untouched == 0
+        @folded.try &.each { |index, value| lines[index] = value }
+        count = lines.size - @untouched
+        lines[@first, count] = @lines
+        eols[@first, count] = @eols
+        {lines, eols}
+      end
+    end
 
     # The terminator a NEWLY typed line break gets (`insert_newline`). LF, not CRLF, because
     # the wire promotion of the HEAD is `Env.expand_wire`'s job and it is the only thing that
@@ -444,7 +466,7 @@ module Gori::Tui
     def insert(ch : Char) : Nil
       # The ONE call that may join the step before it — see `push_undo`. A selection makes
       # this a replace, which is a step of its own however it was typed.
-      push_undo(force: !@sel_anchor.nil?)
+      push_selection_undo(force: !@sel_anchor.nil?)
       note_replaced
       # Replace-on-type: a printable typed over a selection REPLACES it. The cut runs after
       # push_undo and before the splice, so the pair is ONE undo step — ⌃Z brings back both
@@ -494,27 +516,27 @@ module Gori::Tui
     # body byte stays exactly what it was — identical to typing the same paste in.)
     def insert_text(text : String) : Nil
       return if text.empty?
-      push_undo
+      push_selection_undo
       note_replaced
       cut_selection # replace-on-paste, one undo step — see `insert`
       line = @lines[@cy]
       cx = @cx.clamp(0, line.size)
       head = line[0, cx]
       tail = line[cx..]
-      tail_eol = eol_at(@cy)
-      parts = text.split('\n')
-      if parts.size == 1
-        @lines[@cy], @cx = splice(Utf8.join(head, parts[0]), tail)
-      else
-        @lines[@cy] = Utf8.join(head, parts[0])
-        @eols[@cy] = DEFAULT_EOL
+      if text.byte_index('\n')
+        parts = text.split('\n')
+        parts[0] = Utf8.join(head, parts[0])
         last = parts.size - 1
-        (1..last).each do |i|
-          @lines.insert(@cy + i, parts[i])
-          @eols.insert(@cy + i, i == last ? tail_eol : DEFAULT_EOL)
-        end
+        parts[last], @cx = splice(parts[last], tail)
+        # Move the suffix once. Array slice assignment copies the references,
+        # so the same scratch array can carry the new terminators.
+        @lines[@cy, 1] = parts
+        parts.fill(DEFAULT_EOL)
+        parts[last] = eol_at(@cy)
+        @eols[@cy, 1] = parts
         @cy += last
-        @lines[@cy], @cx = splice(parts[last], tail)
+      else
+        @lines[@cy], @cx = splice(Utf8.join(head, text), tail)
       end
       snap_cx_to_cluster(1) # the paste's last char can merge with the text it landed before
       content_changed
@@ -533,7 +555,7 @@ module Gori::Tui
     end
 
     def insert_pair(ch : Char) : Nil
-      push_undo
+      push_selection_undo
       note_replaced
       cut_selection # replace-on-type, one undo step — see `insert`
       line = @lines[@cy]
@@ -550,8 +572,7 @@ module Gori::Tui
     # made before it stay undoable. Places the caret at char offset `caret`; stale conceal
     # offsets are dropped (the owner re-feeds fresh ones next render).
     def replace_all(new_text : String, caret : Int32) : Nil
-      push_undo
-      @lines, @eols = split_wire(new_text)
+      swap_document(new_text)
       @conceal_spans = [] of {Int32, Int32} unless @conceal_spans.empty?
       content_changed
       place_at_offset(caret)
@@ -564,8 +585,7 @@ module Gori::Tui
     # popup, the typing run — is reset here too, since all of it indexed the old buffer.
     def replace_from_outside(text : String) : Nil
       at = cursor_offset
-      push_undo
-      @lines, @eols = split_wire(text)
+      swap_document(text)
       @preedit = ""
       content_changed
       @conceal_spans = [] of {Int32, Int32} unless @conceal_spans.empty?
@@ -686,7 +706,7 @@ module Gori::Tui
     end
 
     def insert_newline : Nil
-      push_undo
+      push_selection_undo
       cut_selection # ↵ over a selection replaces it with the break — see `insert`
       line = @lines[@cy]
       cx = @cx.clamp(0, line.size)
@@ -724,7 +744,7 @@ module Gori::Tui
         st = Screen.cluster_start(line, cx - 1)
         @lines[@cy], @cx = splice(line[0, st], line[cx..])
       elsif @cy > 0
-        push_undo
+        push_undo(@cy - 1, 2)
         prev = @lines[@cy - 1]
         @lines[@cy - 1], @cx = splice(prev, @lines[@cy])
         @lines.delete_at(@cy)
@@ -883,7 +903,7 @@ module Gori::Tui
         # Whole-cluster forward delete, mirroring backspace — see the note there.
         @lines[@cy], cx = splice(line[0, cx], line[Screen.cluster_end(line, cx + 1)..])
       elsif @cy < @lines.size - 1
-        push_undo
+        push_undo(@cy, 2)
         @lines[@cy], cx = splice(line, @lines[@cy + 1])
         @lines.delete_at(@cy + 1)
         @eols.delete_at(@cy) # the separator is what forward-delete removed (mirrors backspace)
@@ -1000,7 +1020,7 @@ module Gori::Tui
     # caller can use it as the first line of ⌫/Del without a second predicate call.
     def delete_selection : Bool
       return false unless selection_range
-      push_undo
+      push_selection_undo
       cut_selection
       refresh_env_complete
       true
@@ -1042,11 +1062,12 @@ module Gori::Tui
       @sel_anchor = nil
       return false unless r
       y0, x0, y1, x1 = r
-      @lines[y0], @cx = splice(@lines[y0][0, x0], @lines[y1][x1..])
-      (y1 - y0).times do
-        @lines.delete_at(y0 + 1)
-        @eols.delete_at(y0)
-      end
+      joined, @cx = splice(@lines[y0][0, x0], @lines[y1][x1..])
+      count = y1 - y0 + 1
+      old_size = @lines.size
+      @lines[y0, count] = joined
+      @eols[y0, count] = eol_at(y1)
+      trim_line_storage(old_size)
       @cy = y0
       # The splice re-clusters across the seam the same way a backspace-join does: if the
       # kept tail opens with a combining mark it has just fused onto the head's last glyph,
@@ -1415,7 +1436,11 @@ module Gori::Tui
     def replace_line(idx : Int32, content : String, fold : Bool = false) : Nil
       return if idx < 0 || idx >= @lines.size
       return if @lines[idx] == content
-      push_undo unless fold
+      if fold
+        @undo_stack.last?.try &.fold(idx, @lines)
+      else
+        push_undo(idx)
+      end
       @lines[idx] = content
       if @cy == idx
         @cx = @cx.clamp(0, content.size)
@@ -2424,6 +2449,31 @@ module Gori::Tui
       end
     end
 
+    # A range assignment releases removed strings but keeps the array buffers.
+    # After a large cut or an undone paste, copy only if more rows disappeared
+    # than remain. This keeps the cost proportional to the removed span.
+    private def trim_line_storage(old_size : Int32) : Nil
+      return unless old_size - @lines.size > @lines.size
+      @lines = @lines.dup
+      @eols = @eols.dup
+    end
+
+    # Replacing the entire document transfers ownership of the old arrays to
+    # the undo step. No edit can mutate them again until the step is popped.
+    private def swap_document(text : String) : Nil
+      lines, eols = split_wire(text)
+      remember_undo(UndoState.new(0, 0, @lines, @eols, @cy, @cx), true)
+      @lines, @eols = lines, eols
+    end
+
+    private def push_selection_undo(*, force : Bool = true) : Nil
+      if span = selection_range
+        push_undo(span[0], span[2] - span[0] + 1)
+      else
+        push_undo(force: force)
+      end
+    end
+
     # Snapshot for undo, COALESCING a run of typing into one step.
     #
     # One snapshot per keystroke made ⌃Z a per-character rewind — five presses to take back
@@ -2441,12 +2491,17 @@ module Gori::Tui
     #
     # `force` is the caller's way of saying "this is a step of its own whatever came before"
     # — every edit path except `insert` passes it, since only typing coalesces.
-    private def push_undo(force : Bool = true) : Nil
+    private def push_undo(first : Int32 = @cy, count : Int32 = 1, *, force : Bool = true) : Nil
       if !force && (co = @coalesce) && co == {@cy, @cx} && @coalesce_len < WORD_RUN
         @coalesce_len += 1
         return # inside the current run — the step already on the stack covers it
       end
-      @undo_stack << UndoState.new(@lines.dup, @eols.dup, @cy, @cx) # shallow: shares the immutable Strings
+      remember_undo(UndoState.new(first, @lines.size - count,
+        @lines[first, count], @eols[first, count], @cy, @cx), force)
+    end
+
+    private def remember_undo(state : UndoState, force : Bool) : Nil
+      @undo_stack << state
       @undo_stack.shift if @undo_stack.size > 100
       @coalesce_len = force ? 0 : 1
       @coalesce = nil
@@ -2492,12 +2547,10 @@ module Gori::Tui
     def undo : Nil
       return if @undo_stack.empty?
       state = @undo_stack.pop
-      @lines = state.lines # the snapshot is popped/unreferenced, so no defensive dup
-      @eols = state.eols   # restored in lockstep — a desync would send a line's neighbour's ending
-      if @lines.empty?
-        @lines = [""]
-        @eols = [""]
-      end
+      old_lines = @lines
+      old_size = old_lines.size
+      @lines, @eols = state.restore(@lines, @eols)
+      trim_line_storage(old_size) if @lines.same?(old_lines)
       @cy = state.cy.clamp(0, @lines.size - 1)
       @cx = state.cx.clamp(0, @lines[@cy].size)
       snap_cx_to_cluster(0) # the snapshot's line may differ from the one we clamp against
