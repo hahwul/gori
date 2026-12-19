@@ -1,6 +1,7 @@
 require "uri"
 require "./rule"
 require "./secrets"
+require "../../media_type"
 require "../../saml"
 
 module Gori
@@ -81,9 +82,9 @@ module Gori
           # multipart/form-data is deliberately not parsed: locating a part's VALUE means walking
           # the boundary structure, and a name-only match would report an empty login form as a
           # transmitted password. A multipart login page is still caught by the response side.
-          return if ct.includes?("multipart/")
+          return if Gori::MediaType.multipart?(ct)
           check_saml(ctx, body, acc) if ctx.req.method == "POST" && MediaType.essence(ct) == "application/x-www-form-urlencoded"
-          name = ct.includes?("json") ? json_password(body) : form_password(body)
+          name = Gori::MediaType.json_document?(ct) ? json_password(body) : form_password(body)
           return if name.nil?
           acc << det(ctx, "cleartext_credentials",
             "Password submitted in a request body over cleartext HTTP",

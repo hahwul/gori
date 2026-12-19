@@ -89,6 +89,17 @@ describe Gori::Probe::Passive::CleartextCredentials do
     end
   end
 
+  it "chooses the password parser from the media type, not its parameters" do
+    with_store do |store|
+      form = dets(store, req_content_type: "application/x-www-form-urlencoded; profile=application/json",
+        req_body: "user=alice&password=hunter2")
+      form.count(&.code.== "cleartext_credentials").should eq(1)
+      json = dets(store, req_content_type: "application/json; profile=multipart/form-data",
+        req_body: %({"password":"hunter2"}))
+      json.count(&.code.== "cleartext_credentials").should eq(1)
+    end
+  end
+
   it "continues past JSON UI state and covers exact client-secret names" do
     with_store do |store|
       dets(store, req_content_type: "application/json",

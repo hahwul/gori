@@ -7,6 +7,7 @@
 - Probe only reports password hashes from JSON response media types.
 - Probe uses JSON or GraphQL response types for GraphQL findings and accepts missing types when the suggestion body proves the format.
 - Probe recognizes vendor JSON media types for API specifications and ignores non-JSON profiles.
+- Probe reads cleartext password bodies according to their parsed request media type.
 - gori intercepts HTTP/3 on transparent and reverse listeners with `http3` on, bounds frame buffering per stream, and supports HTTP/3 in Repeater, `gori run`, MCP and the `proto:h3` filter. Builds without OpenSSL 3.5, including the Windows and snap packages, leave HTTP/3 out and say so (#825, #2224)
 - Claude Desktop can install gori from a `.mcpb` bundle attached to each release. The bundle includes that platform's binary and starts the MCP server unbound, with the `@recon` tools (#2032)
 - On the classic Windows console, Hangul uses a fullwidth face for the session, captured text keeps its own symbols, and the selection bar and follow mark have ASCII fallbacks (#2222)
