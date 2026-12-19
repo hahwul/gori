@@ -49,7 +49,7 @@ private class FlakyCorsBackend < Gori::Fuzz::Backend
     head = "HTTP/1.1 200 OK\r\n" \
            "Access-Control-Allow-Origin: #{Gori::Probe::Active::CorsReflection::PROBE_ORIGIN}\r\n" \
            "Access-Control-Allow-Credentials: true\r\n\r\n"
-    Gori::Repeater::Result.new(head.to_slice, Bytes.empty, nil, 1_i64)
+    Gori::Repeater::Result.new(head.to_slice, "{}".to_slice, nil, 1_i64)
   end
 end
 

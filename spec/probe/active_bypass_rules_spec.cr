@@ -54,7 +54,7 @@ describe "Gori::Probe::Active::CorsReflection" do
 
       reflected = Gori::Repeater::Result.new(
         "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: #{origin}\r\n" \
-        "Access-Control-Allow-Credentials: true\r\n\r\n".to_slice, Bytes.empty, nil, 1_i64)
+        "Access-Control-Allow-Credentials: true\r\n\r\n".to_slice, "{}".to_slice, nil, 1_i64)
       dets = probe.detections(plan, reflected, cors)
       dets.size.should eq(1)
       dets.first.code.should eq("cors_arbitrary_origin")
