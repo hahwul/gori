@@ -23,7 +23,9 @@ module Gori::Tui
     # Names tested FIRST (`Miner::Config#seed_names`) — the parameter inventory's neighbour
     # names (#1231), from one inventory read run for the popup (`land_seed_names`). Not free
     # text, so the no-text-field rule below still holds.
-    names : Array(String) = [] of String
+    names : Array(String) = [] of String,
+    # HTTP/3 (#825), the seed's protocol as `http2` is; never true beside it.
+    http3 : Bool = false
 
   # The small config popup shown before a mine starts: adaptive location checkboxes,
   # concurrency + notification cyclers, and a Start row. No text field (so no IME

@@ -64,7 +64,7 @@ gori run <subcommand> [verb] [options]
 | `send [URL]` | Repeater 세션을 만들지 않고, URL(curl 형태) 또는 원시 요청으로 조립한 요청 하나를 전송 |
 | `repeater <flow-id>` · `list` · `show` · `create` · `update` · `send` | 캡처한 플로우 재전송, 또는 Repeater 세션 목록 / 출력 / 생성 / 수정 / 실행 (WebSocket 포함) |
 | `repeater ws <id>` | 저장된 repeater로 지속 WebSocket 세션을 열고 stdin/stdout으로 프레임 스트리밍 |
-| `repeater race <id> <id>…` | 저장된 세션 여러 개를 하나의 동기화된 레이스로 발사(HTTP/1.1 last-byte sync, HTTP/2 single-packet) |
+| `repeater race <id> <id>…` | 저장된 세션 여러 개를 하나의 동기화된 레이스로 발사(HTTP/1.1 last-byte sync, HTTP/2 또는 HTTP/3 single-packet) |
 | `repeater timing <id> <id>` | 저장된 세션 두 개의 차등 타이밍 분석: 응답 순서와 사분위수로 어느 쪽이 일관되게 느린지 판정 |
 | `repeater minimize <id>` | 저장된 요청을 응답이 유지되는 최소 형태로 축약 |
 | `repeater h2` | 순서가 있는 HPACK 필드 목록으로 필드 단위 HTTP/2 요청 전송 |
@@ -477,7 +477,7 @@ gori run repeater <flow-id> --target https://staging.example.com --http2 --diff
 |--------|-------------|
 | `--target=URL` | 다른 오리진으로 전송. 경로와 쿼리는 유지 |
 | `--path=TARGET` | 같은 오리진에서 다른 request-target(경로와 쿼리, 예: `/api/v1/items/42?lang=en`)으로 전송. 요청 라인의 나머지 전부, 모든 헤더와 본문은 바이트 그대로 유지되며, 값은 쓴 그대로 라인에 실립니다 |
-| `--http2` / `--http1` (`--no-http2`) | 프로토콜 강제. 기본값은 플로우가 캡처된 방식을 따름 |
+| `--http2` / `--http3` / `--http1` (`--no-http2`) | 프로토콜 강제. 기본값은 HTTP/3를 포함해 플로우가 캡처된 방식을 따름. 둘을 함께 주면 거부합니다. `--http3`는 `https://` 대상에만 쓸 수 있음 |
 | `--sni=HOST` | TLS SNI 오버라이드 |
 | `--tls-preset=NAME` | 이번 전송의 ClientHello를 `chrome`, `firefox`, `safari`, `curl`처럼 구성 |
 | `--slot=NAME` | 이 [세션 슬롯](#run-session)으로 전송: 그 헤더 오버레이와 `$BIND` 테이블 |
@@ -489,7 +489,7 @@ gori run repeater <flow-id> --target https://staging.example.com --http2 --diff
 | `-X`, `--method=METHOD` | 캡처된 메서드를 교체. 요청 라인의 나머지는 바이트 그대로 유지됩니다 |
 | `-d`, `--data=DATA` (`--body`) | 요청 본문 오버라이드. `Content-Length`는 새 본문에 맞춰 다시 프레이밍됩니다. 반복하면 `&`로 이어 붙입니다 |
 | `-b`, `--cookie=NAME=VALUE` | curl의 `-b`처럼 캡처된 `Cookie` 헤더를 교체. 반복하면 하나로 합칩니다. `=`가 없는 값(curl에서는 쿠키 jar 파일)은 거부되며, `-H 'Cookie: …'`와 함께 쓴 `-b`도 거부됩니다 |
-| `--verbatim` | 오버라이드를 입력한 대로 전송: `-H`/`-d`/`-b`/`--path`/`-X`에서 토큰을 확장하지 않고, HTTP/2에서 필드 이름을 소문자화하지 않습니다. 캡처된 바이트는 어느 쪽이든 확장되지 않습니다 |
+| `--verbatim` | 오버라이드를 입력한 대로 전송: `-H`/`-d`/`-b`/`--path`/`-X`에서 토큰을 확장하지 않고, HTTP/2나 HTTP/3에서 필드 이름을 소문자화하지 않습니다. 캡처된 바이트는 어느 쪽이든 확장되지 않습니다 |
 | `--record-history` | 재전송을 History에 새 플로우로도 기록하고 그 id를 출력 |
 | `--save-as-repeater` | 요청과 응답을 새 Repeater 세션으로 저장하고 id를 출력 (`--format json`에서는 `saved_repeater_id`) |
 | `--apply-rules` | 라이브 프록시처럼 프로젝트의 활성 Match & Replace 규칙(요청 쪽)을 먼저 요청에 적용. 기본값은 꺼짐: 직접 전송은 바이트 그대로입니다 |
@@ -521,7 +521,7 @@ pbpaste | gori run repeater create --curl - --name "from devtools"
 거부됩니다. `--flow`는 이 넷에 속하지 않습니다. 출처 역할도 하므로
 넷 중 어느 하나와도 함께 쓸 수 있습니다. `--curl`은 curl 명령 하나를 읽고
 ([Repeater → Paste cURL](/ko/guide/repeater-and-fuzzer/#repeater) 참고), 따로 주지 않으면
-`--target`과 `--http2`도 그 명령에서 가져옵니다.
+`--target`과 프로토콜(curl의 `--http2`나 `--http3`)도 그 명령에서 가져옵니다.
 어떤 전송도 닿을 수 없는 대상(http/https/ws/wss가 아닌 스킴, 65535를 넘는 포트, 공백이 든 호스트)은
 MCP `create_repeater`처럼 생성 시점에 거부합니다. `--tags`는 MCP와 같은 방식으로 저장되고
 (`#idor, x,,#IDOR`는 `idor x`가 되며 `#`는 아무것도 저장하지 않음), 빈 `--name`은 탭을 `Untitled`로 둡니다.
@@ -550,22 +550,22 @@ stdin을 `-`로 쓰는 네 가지(`sequence --tokens -`, `authorize --identities
 | `-f`, `--request-file=FILE` | FILE에서 원시 HTTP 요청을 읽음 (`--request-raw` / `--request-stdin`과 함께 쓸 수 없음) |
 | `-r`, `--request-raw=RAW` | 원시 HTTP 요청 문자열 그대로 (`--request-file` / `--request-stdin`과 함께 쓸 수 없음) |
 | `--request-stdin` | 원시 HTTP 요청을 stdin에서 바이트 그대로 읽음 (`--request-file`이 파일을 읽는 방식과 동일). 요청을 인자 벡터 밖에 둡니다. 파이프나 리다이렉트가 필요하며 터미널은 거부됩니다 (`--request-file` / `--request-raw`과 함께 쓸 수 없음) |
-| `--curl=PATH` | PATH의 curl 명령으로 요청을 만듦(`-`는 stdin). 따로 주지 않으면 대상과 HTTP/2도 가져오며, 무시한 전송 플래그는 stderr에 밝힘 |
-| `--flow=ID` | 캡처한 플로우에서 요청 / 대상 / HTTP/2 복제 |
+| `--curl=PATH` | PATH의 curl 명령으로 요청을 만듦(`-`는 stdin). 따로 주지 않으면 대상과 프로토콜(HTTP/2나 HTTP/3)도 가져오며, 무시한 전송 플래그는 stderr에 밝힘 |
+| `--flow=ID` | 캡처한 플로우에서 요청 / 대상 / 프로토콜(HTTP/2나 HTTP/3) 복제 |
 | `--name=NAME`, `--tags=TAGS` | 사용자 지정 탭 이름, TUI 하위 탭 라벨이 되는 자유 텍스트 태그 |
-| `--http2` / `--http1` (`--no-http2`) | 프로토콜 선택. `--http1`은 h2로 캡처된 `--flow`를 덮어씁니다 |
+| `--http2` / `--http3` / `--http1` (`--no-http2`) | 프로토콜 하나를 선택. 어느 것이든 `--flow`나 `--curl`이 말하는 프로토콜을 덮어씁니다(`--http1`은 h2나 h3로 캡처된 플로우를 낮춤). `--http3`는 `https://` 대상에만 쓸 수 있음 |
 | `--no-auto-cl`, `--sni=HOST` | 자동 `Content-Length` 생략, SNI 오버라이드 |
 | `--keep-request-line` | `--flow`와 함께: 요청 라인을 캡처된 그대로(절대 형식 포함) 저장 |
 | `--ws-keep-key` | WebSocket: 요청 자신의 `Sec-WebSocket-Key`를 전송. 키가 없거나 짧거나 중복이거나 base64가 아닌 경우를 테스트할 수 있습니다 |
 | `--ws-http-only` | WebSocket: 이 세션을 평범한 HTTP로 저장. 업그레이드를 일반 요청으로 보내고 `101`을 응답으로 읽습니다 |
-| `--format=FMT` | `text`(기본값: `Repeater session #7 created successfully.`) 또는 `json`: `repeater list --format json`이 찍는 것과 같은 새 세션(`id`, `tui_index`, `position`, `name`, `target`, `http2`, …)에 `websocket`, 저장된 `ws_messages` 개수, `--flow` 시드의 라인이 다시 쓰였을 때의 `request_line_rewritten`을 더한 형태 |
+| `--format=FMT` | `text`(기본값: `Repeater session #7 created successfully.`) 또는 `json`: `repeater list --format json`이 찍는 것과 같은 새 세션(`id`, `tui_index`, `position`, `name`, `target`, `http2`, `http3`, …)에 `websocket`, 저장된 `ws_messages` 개수, `--flow` 시드의 라인이 다시 쓰였을 때의 `request_line_rewritten`을 더한 형태 |
 
 ```bash
 id=$(gori run repeater create -t https://api.example.com -f req.http --format json | jq .id)
 gori run repeater send "$id"
 ```
 
-**`repeater update <repeater-id>`**: 저장된 세션을 그 자리에서 수정합니다. MCP `update_repeater`의 헤드리스 형태입니다. id가 그대로이므로 이 세션을 가리키는 리테스트 단계와 링크도 계속 동작합니다. 주지 않은 플래그는 저장된 값을 유지합니다. 받는 플래그는 `--target`(`create`처럼 검사), `-f`/`--request-file`, `-r`/`--request-raw`, `--request-stdin`(`create`처럼 하나만), `--name`과 `--tags`(`''`는 비움), `--http2` / `--http1`, `--sni`(`''`는 비움), `--no-auto-cl` / `--auto-cl`입니다. `--format json`은 `repeater list --format json`과 같은 모양으로 세션을 찍습니다.
+**`repeater update <repeater-id>`**: 저장된 세션을 그 자리에서 수정합니다. MCP `update_repeater`의 헤드리스 형태입니다. id가 그대로이므로 이 세션을 가리키는 리테스트 단계와 링크도 계속 동작합니다. 주지 않은 플래그는 저장된 값을 유지합니다. 받는 플래그는 `--target`(`create`처럼 검사), `-f`/`--request-file`, `-r`/`--request-raw`, `--request-stdin`(`create`처럼 하나만), `--name`과 `--tags`(`''`는 비움), `--http2` / `--http3` / `--http1`, `--sni`(`''`는 비움), `--no-auto-cl` / `--auto-cl`입니다. `--format json`은 `repeater list --format json`과 같은 모양으로 세션을 찍습니다.
 
 ```bash
 gori run repeater update 7 --target https://staging.example.com --tags "idor auth"
@@ -633,13 +633,13 @@ gori run repeater move 5 --down
 
 **`repeater delete <repeater-id> [<repeater-id>…] --yes`**: 저장된 세션 하나 이상을 닫고 스트립의 번호를 다시 매깁니다. `--yes`는 필수이며, 첫 삭제 전에 모든 id를 검사합니다. 하나라도 모르는 id가 있으면 호출 전체를 거절합니다. 각 줄에는 그 세션이 *원래 있던* 탭 번호가 나옵니다(번호가 밀리기 전에 한 번만 읽습니다). `--format json`은 `deleted`(`was_tui_index` 포함), `failed`, `remaining`을 반환합니다. 지우지 못한 세션이 있으면 종료 코드가 0이 아닙니다.
 
-**`repeater race <repeater-id> <repeater-id> [<repeater-id>…]`**: 저장된 세션 여러 개를 하나의 동기화된 레이스로 발사해, 서로 다른 N개의 요청이 좁은 한 순간에 서버에 닿게 합니다(서로 다른 엔드포인트에 걸친 TOCTOU). HTTP/1.1에서는 요청마다 연결을 따로 열고 모든 요청의 마지막 바이트를 함께 풀어 줍니다. HTTP/2에서는 한 연결을 공유하는 single-packet 공격으로 보냅니다. 모든 세션은 하나의 오리진으로 해소되고 같은 전송을 써야 하며, 아니면 레이스를 거부합니다. `--http2` / `--http1`은 세션에 저장된 설정을 덮어씁니다. `--max-requests=N`은 N보다 큰 묶음을 나누지 않고 거부합니다. `--verbatim`, `--slot=NAME`, `--reframe-grpc`, `--tls-preset=NAME`, `-k`, `--timeout`, `--allow-unscoped`, `--format text|json`은 `repeater send`와 같습니다. `--format json`은 MCP `race_requests`가 돌려주는 객체입니다. `responded`와 `won_2xx` 개수, 멤버마다 세션 `id`, 상태, 크기, 타이밍, 응답 `head`와 `body`(`repeater send`와 같은 모양)가 담깁니다. 레이스는 저장되지 않으므로 본문은 여기에만 남습니다. `--max-body=BYTES`로 각각을 자를 수 있습니다. 요청 *하나*의 복사본 여러 개로 레이스하려면 `fuzz --race=N`을 쓰세요.
+**`repeater race <repeater-id> <repeater-id> [<repeater-id>…]`**: 저장된 세션 여러 개를 하나의 동기화된 레이스로 발사해, 서로 다른 N개의 요청이 좁은 한 순간에 서버에 닿게 합니다(서로 다른 엔드포인트에 걸친 TOCTOU). HTTP/1.1에서는 요청마다 연결을 따로 열고 모든 요청의 마지막 바이트를 함께 풀어 줍니다. HTTP/2에서는 한 연결을 공유하는 single-packet 공격으로, HTTP/3에서는 QUIC 연결 하나로(`single-packet h3`) 보냅니다. 모든 세션은 하나의 오리진으로 해소되고 같은 전송을 써야 하며, 아니면 레이스를 거부합니다. `--http2` / `--http3` / `--http1`은 세션에 저장된 설정을 덮어씁니다. `--max-requests=N`은 N보다 큰 묶음을 나누지 않고 거부합니다. `--verbatim`, `--slot=NAME`, `--reframe-grpc`, `--tls-preset=NAME`, `-k`, `--timeout`, `--allow-unscoped`, `--format text|json`은 `repeater send`와 같습니다. `--format json`은 MCP `race_requests`가 돌려주는 객체입니다. `responded`와 `won_2xx` 개수, 멤버마다 세션 `id`, 상태, 크기, 타이밍, 응답 `head`와 `body`(`repeater send`와 같은 모양)가 담깁니다. 레이스는 저장되지 않으므로 본문은 여기에만 남습니다. `--max-body=BYTES`로 각각을 자를 수 있습니다. 요청 *하나*의 복사본 여러 개로 레이스하려면 `fuzz --race=N`을 쓰세요.
 
 ```bash
 gori run repeater race 3 4 --http2
 ```
 
-**`repeater timing <idA> <idB>`**: 정확히 두 개의 저장된 세션을 차등 타이밍으로 분석합니다. 한 번 보내서는 보이지 않을 만큼 작은 차이를 볼 때 씁니다. 버리는 `--warmup=N`쌍(기본 3, `0`이면 첫 쌍부터 측정)을 보낸 뒤 이 쌍을 `--count=N`번(1-500, 기본 30) 보냅니다. 각 쌍은 `repeater race`처럼 함께 풀어 주거나(HTTP/2 single-packet, HTTP/1.1 last-byte sync), `--interleaved`를 주면 순서를 번갈아 가며 하나씩 차례로 보냅니다. 판정은 지연 시간 한 번이 아니라 응답 순서에서 나옵니다. A가 B보다 늦게 도착한 쌍이 몇 개인지를 양측 부호 검정으로 봅니다. p < 0.01일 때만 `a_slower`나 `b_slower`이고, 그렇지 않으면 `no_difference`, 쓸 수 있는 쌍이 20개 미만이면 `inconclusive`입니다(어느 한쪽이라도 실패한 쌍은 버립니다). 변형마다 최솟값, 사분위수, 최댓값이 함께 찍힙니다. 두 세션은 하나의 오리진과 연결 모양을 공유해야 하며, HTTP/1.1과 HTTP/2가 섞인 쌍에는 `--http1`이나 `--http2`가 필요합니다. `--verbatim`, `--slot=NAME`, `--reframe-grpc`, `--tls-preset=NAME`, `-k`, `--timeout`, `--allow-unscoped`, `--format text|json`은 `repeater send`와 같고, JSON은 MCP `timing_requests`가 돌려주는 객체와 같으며, 실패한 전송이 무엇으로 실패했는지 `error`가 알려 줍니다. 쓸 수 있는 쌍이 하나도 없으면 `1`로 끝납니다.
+**`repeater timing <idA> <idB>`**: 정확히 두 개의 저장된 세션을 차등 타이밍으로 분석합니다. 한 번 보내서는 보이지 않을 만큼 작은 차이를 볼 때 씁니다. 버리는 `--warmup=N`쌍(기본 3, `0`이면 첫 쌍부터 측정)을 보낸 뒤 이 쌍을 `--count=N`번(1-500, 기본 30) 보냅니다. 각 쌍은 `repeater race`처럼 함께 풀어 주거나(HTTP/2나 HTTP/3 single-packet, HTTP/1.1 last-byte sync), `--interleaved`를 주면 순서를 번갈아 가며 하나씩 차례로 보냅니다. 판정은 지연 시간 한 번이 아니라 응답 순서에서 나옵니다. A가 B보다 늦게 도착한 쌍이 몇 개인지를 양측 부호 검정으로 봅니다. p < 0.01일 때만 `a_slower`나 `b_slower`이고, 그렇지 않으면 `no_difference`, 쓸 수 있는 쌍이 20개 미만이면 `inconclusive`입니다(어느 한쪽이라도 실패한 쌍은 버립니다). 변형마다 최솟값, 사분위수, 최댓값이 함께 찍힙니다. 두 세션은 하나의 오리진과 연결 모양을 공유해야 하며, 프로토콜이 섞인 쌍에는 `--http1`, `--http2`, `--http3` 중 하나가 필요합니다. `--verbatim`, `--slot=NAME`, `--reframe-grpc`, `--tls-preset=NAME`, `-k`, `--timeout`, `--allow-unscoped`, `--format text|json`은 `repeater send`와 같고, JSON은 MCP `timing_requests`가 돌려주는 객체와 같으며, 실패한 전송이 무엇으로 실패했는지 `error`가 알려 줍니다. 쓸 수 있는 쌍이 하나도 없으면 `1`로 끝납니다.
 
 ```bash
 gori run repeater timing 3 4 --count 100
@@ -676,11 +676,12 @@ gori run send --url https://api.example.com --request-file req.http --headers-on
 | `--body-file=FILE` | 요청 본문을 바이트 그대로 읽음, 확장하지 않음(curl의 `--data-binary @FILE`: 메서드와 `Content-Type` 기본값은 `-d`와 같음) |
 | `-b`, `--cookie=NAME=VALUE` | curl의 `-b`처럼 쿠키 하나: 반복하면 하나의 `Cookie` 헤더로 합칩니다(`a=1;b=2`, curl의 결합 방식). `=`가 없는 값은 거부되며, `-H 'Cookie: …'`와 함께 쓴 `-b`도 거부됩니다 |
 | `-f`, `--request-file=FILE` · `-r`, `--request-raw=RAW` · `--request-stdin` | 요청을 조립하는 대신 이 원시 HTTP 요청을 전송. `-X`/`-H`/`-d`/`-b`/`--body-file`과 함께 쓰면 거부됩니다. 헤드의 단독 LF는 `--verbatim`이 아닌 한 CRLF로 승격됩니다 |
-| `--verbatim` | `-H`, `-d`, `-b` 또는 원시 요청에서 토큰을 확장하지 않고, 단독 LF도 승격하지 않으며, `-X`를 대문자로 바꾸지 않고, HTTP/2에서 필드 이름을 소문자화하지 않습니다. URL은 접속할 곳을 정하는 값이므로 여전히 확장됩니다 |
+| `--verbatim` | `-H`, `-d`, `-b` 또는 원시 요청에서 토큰을 확장하지 않고, 단독 LF도 승격하지 않으며, `-X`를 대문자로 바꾸지 않고, HTTP/2나 HTTP/3에서 필드 이름을 소문자화하지 않습니다. URL은 접속할 곳을 정하는 값이므로 여전히 확장됩니다 |
 | `--apply-rules` | MCP `send_request{apply_rules}`처럼 전송 전에 프로젝트의 활성 Match & Replace 규칙(요청 쪽)을 요청에 적용 |
 | `--change-method` | 전송 전에 요청을 다시 씀: `GET`/`HEAD`는 쿼리를 폼 본문으로 옮긴 `POST`가, 그 밖의 메서드는 폼 본문을 쿼리로 옮긴 `GET`이 됩니다. [메서드·본문 바꾸기](#run-send-transform) 참고 |
 | `--body-as=ENC` | 전송 전에 본문을 `form`, `json`, `multipart`, `xml` 중 하나로 다시 인코딩. 본문이 있으면 `--change-method`보다 먼저 변환하고, 본문이 없으면 메서드를 먼저 바꾸므로 `GET`을 JSON `POST`로 만들 수 있음 |
-| `--http2`, `--sni=HOST`, `--tls-preset=NAME`, `-k`, `--timeout=SEC`, `--sse-events`, `--sse-time`, `--slot=NAME`, `--allow-unscoped` | `repeater send`와 같음 |
+| `--http2` 또는 `--http3` | HTTP/2로, 또는 HTTP/3(QUIC, `https://`만)로 전송. 둘을 함께 주면 거부합니다 |
+| `--sni=HOST`, `--tls-preset=NAME`, `-k`, `--timeout=SEC`, `--sse-events`, `--sse-time`, `--slot=NAME`, `--allow-unscoped` | `repeater send`와 같음 |
 | `--record-history` | 요청과 응답을 History에 플로우로도 기록(`source: repeater`, `source_surface: cli`)하고 id를 출력. `repeater send`와 마찬가지로 기본값은 꺼짐 |
 | `--save-as-repeater` | 요청과 응답을 새 Repeater 세션으로 저장하고 id 출력 (`--format json`에서는 `saved_repeater_id`) |
 | `--headers-only`, `--max-body=BYTES`, `--format=FMT`, `--grpc-field=PATH=VALUE` | `repeater send`와 같음 |
@@ -689,7 +690,7 @@ gori run send --url https://api.example.com --request-file req.http --headers-on
 
 #### 리다이렉트 따라가기 {#run-send-redirects}
 
-`-L`을 주면 각 홉은 `Location`을 대상으로 삼은 내 요청입니다. 헤더는 모두 쓴 그대로 남고 `Host`는 authority가 바뀔 때만 바뀝니다. `303`, 그리고 `301`/`302`의 `POST`는 본문과 `Content-Length`/`Content-Type`/`Transfer-Encoding`/`Content-Encoding` 없이 `GET`이 되며, `307`/`308`은 메서드와 본문을 유지합니다. 다른 오리진으로 가는 홉에는 `Cookie`, `Authorization`, `Proxy-Authorization`, 호스트가 바뀔 때의 SNI 재정의, `--slot` 오버레이가 실리지 않습니다. `http` → `https` 업그레이드는 `Location`이 `Host` 헤더의 이름이 아니라 gori가 실제로 접속하는 호스트를 가리킬 때만 이를 유지합니다. 그런 홉은 프로젝트 스코프를 스스로 통과해야 합니다. `--allow-unscoped`는 내가 준 URL에만 적용됩니다. 대상을 고른 것이 내가 아니라 응답이므로, 모든 홉은 내 오리진 안에서도 제외 규칙을 따릅니다. 스코프, 제외 규칙, Sandbox, 요청 예산이 거부한 홉에서 체인이 끝나고, 마지막 실제 응답이 결과가 됩니다. 공백이나 제어 바이트가 있는 `Location`, `http`/`https`가 아닌 `Location`, gori가 토큰으로 펼칠 텍스트(`$ENV.X`, `$BIND.X`, `§`)를 담은 `Location`, 실제로 나간 경로를 따라 풀었을 때 그런 텍스트가 되는 상대 `Location`도 마찬가지입니다. 종료 코드는 여전히 내 요청을 기준으로 합니다. 각 홉은 `--http2`, `--tls-preset`, `--timeout`, 호스트 재정의를 그대로 따르고, `--record-history`는 홉마다 기록합니다. STDERR에는 홉마다 한 줄(`302 → https://example.com/next`와 실리지 않은 것)과, 체인이 일찍 끝났다면 그 이유가 찍힙니다. `--format json`에서 응답 필드는 마지막 응답의 것이고, `redirects`는 홉마다 `status`, `location`, `url`(홉이 요청한 URL), `cross_origin`, `dropped_headers`, 해당할 때 `flow_id`, `withheld_slot`, `response_status`, `error`를 담습니다. `redirects_stopped`는 체인이 일찍 끝난 이유입니다. `-L`은 `--grpc-field`, `--sse-events`/`--sse-time`, WebSocket 핸드셰이크와 함께 쓰면 거부됩니다. `--save-as-repeater`는 마지막 홉이 아니라 내 요청과 그 응답을 저장합니다.
+`-L`을 주면 각 홉은 `Location`을 대상으로 삼은 내 요청입니다. 헤더는 모두 쓴 그대로 남고 `Host`는 authority가 바뀔 때만 바뀝니다. `303`, 그리고 `301`/`302`의 `POST`는 본문과 `Content-Length`/`Content-Type`/`Transfer-Encoding`/`Content-Encoding` 없이 `GET`이 되며, `307`/`308`은 메서드와 본문을 유지합니다. 다른 오리진으로 가는 홉에는 `Cookie`, `Authorization`, `Proxy-Authorization`, 호스트가 바뀔 때의 SNI 재정의, `--slot` 오버레이가 실리지 않습니다. `http` → `https` 업그레이드는 `Location`이 `Host` 헤더의 이름이 아니라 gori가 실제로 접속하는 호스트를 가리킬 때만 이를 유지합니다. 그런 홉은 프로젝트 스코프를 스스로 통과해야 합니다. `--allow-unscoped`는 내가 준 URL에만 적용됩니다. 대상을 고른 것이 내가 아니라 응답이므로, 모든 홉은 내 오리진 안에서도 제외 규칙을 따릅니다. 스코프, 제외 규칙, Sandbox, 요청 예산이 거부한 홉에서 체인이 끝나고, 마지막 실제 응답이 결과가 됩니다. 공백이나 제어 바이트가 있는 `Location`, `http`/`https`가 아닌 `Location`, gori가 토큰으로 펼칠 텍스트(`$ENV.X`, `$BIND.X`, `§`)를 담은 `Location`, 실제로 나간 경로를 따라 풀었을 때 그런 텍스트가 되는 상대 `Location`도 마찬가지입니다. 종료 코드는 여전히 내 요청을 기준으로 합니다. 각 홉은 `--http2`나 `--http3`, `--tls-preset`, `--timeout`, 호스트 재정의를 그대로 따르고, `--record-history`는 홉마다 기록합니다. STDERR에는 홉마다 한 줄(`302 → https://example.com/next`와 실리지 않은 것)과, 체인이 일찍 끝났다면 그 이유가 찍힙니다. `--format json`에서 응답 필드는 마지막 응답의 것이고, `redirects`는 홉마다 `status`, `location`, `url`(홉이 요청한 URL), `cross_origin`, `dropped_headers`, 해당할 때 `flow_id`, `withheld_slot`, `response_status`, `error`를 담습니다. `redirects_stopped`는 체인이 일찍 끝난 이유입니다. `-L`은 `--grpc-field`, `--sse-events`/`--sse-time`, WebSocket 핸드셰이크와 함께 쓰면 거부됩니다. `--save-as-repeater`는 마지막 홉이 아니라 내 요청과 그 응답을 저장합니다.
 
 종료 코드는 교환 성공 여부를 알립니다. `404`나 `500`도 `0`으로 끝나므로(JSON에서는 `ok: true`) `status`를 확인하세요. `1`(`ok: false`)은 응답이 없었거나 gori가 응답을 프레이밍하거나 끝까지 읽지 못했다는 뜻입니다.
 
@@ -708,7 +709,7 @@ WebSocket 핸드셰이크인 요청은 일반 요청으로 나가고 그 `101`�
 | Group | Options |
 |-------|---------|
 | Source | `--flow=ID`(캡처 플로우), `--repeater=ID`(저장된 리피터 세션. WebSocket 세션이면 핸드셰이크와 저장된 프레임을 함께 시드), `--request=FILE`, 또는 bare `<flow-id>` / stdin |
-| Transport | `--target=URL` (`--request`/stdin에 필수), `--http2`, `--sni=HOST`, `--tls-preset=NAME`(실행 전체에 쓰는 [TLS 지문](#per-send-tls-fingerprints) 하나), `-k`/`--insecure-upstream` |
+| Transport | `--target=URL` (`--request`/stdin에 필수), `--http2`나 `--http3`(기본값: `--flow`/`--repeater` 시드가 보내진 방식), `--sni=HOST`, `--tls-preset=NAME`(실행 전체에 쓰는 [TLS 지문](#per-send-tls-fingerprints) 하나), `-k`/`--insecure-upstream` |
 | Mode | `--mode=` `sniper` (기본값), `batteringram`, `pitchfork`, `clusterbomb`. 앞의 둘은 페이로드 세트를 하나만, 뒤의 둘은 표시된 위치마다 하나씩 사용하며, 세트보다 많은 위치는 세트 1을 다시 씁니다. 모드가 쓰지 않을 세트와 세트 1을 다시 쓰는 위치는 실행 전에 알려 줍니다 |
 | gRPC fields | `--field=SPEC`(반복 가능)는 단항 gRPC 요청의 옥텟 대신 스키마가 아는 필드를 스윕합니다. `SPEC`은 필드 이름, 중첩 메시지 경로(`profile.age`), 필드 번호, 반복 필드의 특정 occurrence(`name[i]`)이며, `name¦chain`은 선언된 타입이 바이트로 인코딩하기 전에 Decoder 체인을 돌립니다. 필드는 캡처된 메시지에 이미 있어야 하며(gori는 기존 occurrence를 바꿀 뿐 새로 추가하지 않습니다), `bytes` 필드의 페이로드는 **hex**(`de ad be ef`)로 읽습니다. 페이로드는 필드 선언을 거쳐 바이트가 되고(`-3`은 `int32`·`sint32`·`bool`·enum마다 다른 옥텟입니다), 메시지의 나머지 바이트는 캡처에서 그대로 복사되며, 5바이트 길이 접두사는 다시 계산됩니다. 해당 rpc를 해석할 descriptor set이 필요합니다(`gori run grpc schema`). 필드 위치는 템플릿 자신의 `§…§` 위치 뒤에 붙으므로 `--mode`와 페이로드 세트의 의미는 그대로입니다. 스키마가 선언하지 않은 필드, 선언과 와이어 타입이 충돌하는 필드, 선언된 타입이 담을 수 없는 페이로드는 모두 첫 요청 전에 거부됩니다 |
 | Payloads | `-w`/`--wordlist`(파일, 또는 저장한 목록의 이름), `--preset=NAME[:FILE]` (내장: `sqli`, `xss`, `traversal`, `format-string`, `bad-strings`, `command-injection`, `cache-delimiters`), `--payloads=LIST`, `--numbers=FROM-TO[:STEP]`, `--null=N`(단독이면 위치 없이 요청을 그대로 N번 전송), `--brute=CHARSET:MIN-MAX` |
@@ -719,7 +720,7 @@ WebSocket 핸드셰이크인 요청은 일반 요청으로 나가고 그 `101`�
 | Macro | `--macro=STEPS`는 후보 **앞에서** 저장된 Repeater 세션(`repeater list`의 id 또는 탭 이름, 쉼표 구분, 반복 가능)을 다시 실행해서, 회전하는 CSRF 토큰이나 nonce가 후보가 `$BIND.NAME`을 풀 때 항상 새 값이 되게 합니다. `--macro-every=request\|N\|off`(기본 `request`: 후보마다 새 값을 받고 그래서 스윕은 후보를 한 번에 하나씩 보냅니다. `N`은 값 하나를 N개의 후보가 공유하며 최대 N개까지 동시에 나갑니다). `--macro-expect=NAME`(반복 가능)은 그 바인딩을 다시 바인딩하지 못하면 매크로를 실패로 처리합니다. `--macro-on-failure=skip\|stop`(기본 `skip`: 후보를 보내지 않고, 연속 세 번 실패하면 실행을 끝냅니다). 단계는 활성 `--slot`으로 실행되고 History에 `src:macro`로 기록되며 `--max-requests`에 합산되고 `--rate`에 묶입니다. 이름을 지정한 프로젝트가 필요합니다. `--race=N`과 함께 쓰면 `--macro-every`는 N 이상이어야 합니다. [매크로로 회전하는 토큰 다루기](/ko/guide/repeater-and-fuzzer/#rotating-tokens-with-a-macro) 참고 |
 | Race | `--race=N`은 연결 N개를 열어 각 요청을 마지막 1바이트 직전까지 보낸 뒤 동시에 풀어 놓습니다(last-byte sync). 레이스 그룹은 요청 하나의 복사본 N개이므로 `--mode`와 모든 페이로드/위치 플래그는 무시됩니다. `--race-warmup=FILE`은 레이스 요청을 붙잡기 전에 각 연결에서 이 원시 요청을 먼저 보내고 읽습니다 |
 | Framing | `--verbatim`은 템플릿을 쓰인 그대로 전송합니다. 토큰(`$ENV.KEY`, `$BIND.NAME`, `$GEN.*`)을 확장하지 않고, 단독 LF를 승격하지 않으며, 클라이언트 힌트를 붙이지 않고, `Content-Length`도 그대로 둡니다. 페이로드 치환 후에도 재계산하지 않고, 길이 선언이 없는 본문에 추가하지도 않습니다 (CL / CL-TE 디싱크 페이로드용. `Content-Length`도 청크 `Transfer-Encoding`도 없는 본문은 오리진이 길이 0으로 읽으므로 경고합니다). `--no-update-content-length`는 이 중 `Content-Length` 부분만 끄며 토큰은 그대로 확장합니다. `--reframe-grpc`는 페이로드가 단항 gRPC 메시지에 삽입된 뒤 5바이트 길이 접두사를 다시 계산합니다(기본값은 꺼짐: 오래된 접두사는 고치지 않고 보고만 합니다) |
-| WebSocket | `Upgrade: websocket` 핸드셰이크를 선언한 템플릿은 프레임 교환으로 스윕합니다. 페이로드 하나가 완전한 RFC 6455 세션 하나입니다. `--message=TEXT` / `--message-frame=SPEC`로 송신 프레임을 작성하며(반복 가능, 지정한 순서대로; `SPEC`은 `gori run repeater send`와 같은 문법: `opcode=`, `fin=`, `rsv=`, `mask=`, `mask_key=`, `len=`, 그리고 `hex=`\|`b64=`\|`text=` 중 하나), `--flow`/`--repeater` 시드가 가져온 프레임을 대체합니다. `§…§` 위치는 프레임 안에 표시합니다. 핸드셰이크도 위치 공간이며 둘은 한 번의 실행에서 함께 스윕됩니다. `--idle-ms=N`은 세션별 침묵 대기(100-60000, 기본 3000), `--ws-keep-key`는 템플릿 자체의 `Sec-WebSocket-Key`를 보냅니다. `--ws-http-only`는 핸드셰이크를 평범한 요청으로 스윕합니다. 업그레이드가 성공하면 모든 행이 `101`이므로 행마다 `ws_close_code`와 `ws_frames_in`이 붙습니다. 프레임 경로에서 `--race`, `--http2`, `--record-history`는 거부됩니다(셋 다 `--ws-http-only` 아래에서는 동작하며, 그쪽은 평범한 HTTP 스윕이라 History에도 기록됩니다). `--follow-redirects` / `--timeout` / `--ac`는 무의미하여 한 번 알려 줍니다. 송신 프레임이 없는 WebSocket 시드는 평범한 HTTP로 스윕합니다. `--ws-deflate`는 메시지별 독립 압축을 제안하고 압축 해제한 응답을 매칭하며, 직접 지정한 프레임 모양은 그대로 보냅니다.  |
+| WebSocket | `Upgrade: websocket` 핸드셰이크를 선언한 템플릿은 프레임 교환으로 스윕합니다. 페이로드 하나가 완전한 RFC 6455 세션 하나입니다. `--message=TEXT` / `--message-frame=SPEC`로 송신 프레임을 작성하며(반복 가능, 지정한 순서대로; `SPEC`은 `gori run repeater send`와 같은 문법: `opcode=`, `fin=`, `rsv=`, `mask=`, `mask_key=`, `len=`, 그리고 `hex=`\|`b64=`\|`text=` 중 하나), `--flow`/`--repeater` 시드가 가져온 프레임을 대체합니다. `§…§` 위치는 프레임 안에 표시합니다. 핸드셰이크도 위치 공간이며 둘은 한 번의 실행에서 함께 스윕됩니다. `--idle-ms=N`은 세션별 침묵 대기(100-60000, 기본 3000), `--ws-keep-key`는 템플릿 자체의 `Sec-WebSocket-Key`를 보냅니다. `--ws-http-only`는 핸드셰이크를 평범한 요청으로 스윕합니다. 업그레이드가 성공하면 모든 행이 `101`이므로 행마다 `ws_close_code`와 `ws_frames_in`이 붙습니다. 프레임 경로에서 `--race`, `--http2`, `--record-history`는 거부됩니다(셋 다 `--ws-http-only` 아래에서는 동작하며, 그쪽은 평범한 HTTP 스윕이라 History에도 기록됩니다). `--http3`도 프레임 경로에서는 거부됩니다. gori에는 HTTP/3 위 WebSocket 클라이언트가 없습니다. `--follow-redirects` / `--timeout` / `--ac`는 무의미하여 한 번 알려 줍니다. 송신 프레임이 없는 WebSocket 시드는 평범한 HTTP로 스윕합니다. `--ws-deflate`는 메시지별 독립 압축을 제안하고 압축 해제한 응답을 매칭하며, 직접 지정한 프레임 모양은 그대로 보냅니다.  |
 | Matchers | `--mc`/`--fc` status, `--mg`/`--fg` `grpc-status` 트레일러(HTTP/2 트레일러, grpc-web은 본문 안의 트레일러 프레임)의 gRPC 상태 (`7`, `>0`, `1-16`), `--ms`/`--fs` size, `--mw`/`--fw` words, `--ml`/`--fl` lines, `--mt`/`--ft` 왕복 시간(**ms**, `--mt '>=5000'`. 시간 기반 블라인드 페이로드가 움직이는 차원입니다. 타임아웃된 전송도 여기서는 매치로 셉니다), `--mr`/`--fr` body regex, `--mh`/`--fh` 응답 HEAD의 대소문자 무시 부분 문자열 (`--mh 'x-powered-by: php'`. body regex는 헤더를 보지 않습니다), `--extract=REGEX`, `--extractor=SPEC` 행마다 이름 붙은 값(반복 가능, 최대 8개. `history --column`과 같은 `[LABEL=]kind:selector`, 응답 쪽만. 텍스트는 `LABEL=⟦값⟧`, JSON은 `extracts`), `--ac` auto-calibrate |
 | Stop | `--stop-after-matches=N`은 매처가 N번 맞으면 실행을 끝냅니다(`1` = 첫 히트). `--stop-on=DIM:SPEC`(반복 가능)은 별도 조건이 성립하면 끝냅니다. `DIM`은 `status`\|`grpc`\|`size`\|`words`\|`lines`\|`time`\|`header`\|`regex`, `!DIM`은 부정입니다(`--stop-on '!regex:Invalid password'`는 본문에 그 문자열이 더 이상 없을 때 멈춤). 어느 쪽이든 실행은 `stopped`가 아니라 `condition_met` 상태로 끝나고, CLI는 `0`으로 종료합니다. 진행 중이던 요청은 `^C`처럼 마무리됩니다. 완료 줄은 정지를 일으킨 결과를 밝히고, `fuzz save`는 그것을 기록합니다: `fuzz list`는 `stop:#N`, `fuzz show`는 `stopped on result N`을 보여 주며, 두 명령의 JSON에는 `stop_index`가 담깁니다(기록되지 않았으면 null). `--race`와는 함께 쓸 수 없습니다 |
 | Keep | `--keep=all`(기본) \| `interesting`: `fuzz save`가 어떤 결과 행을 저장할지 정합니다. `interesting`은 매치된 행과 관측된 사실을 담은 행(오류, 재전송, 잘린 캡처, 정지 행)만 남깁니다. 실행의 `sent`/`matched`/`errors` 카운트는 전체 기준으로 유지되고 각 행은 실제 페이로드 인덱스를 지킵니다. `fuzz list`/`show`가 `keep:interesting`과 몇 개 중 몇 개를 남겼는지 표시합니다 |
@@ -759,7 +760,7 @@ gori run mine <flow-id> --locations query,headers --wordlist params.txt
 
 | Option | Description |
 |--------|-------------|
-| `--flow`, `--request`, `--target`, `--sni`, `--http2`, `-k` | 요청 소스와 트랜스포트 |
+| `--flow`, `--request`, `--target`, `--sni`, `--http2`나 `--http3`, `-k` | 요청 소스와 트랜스포트 |
 | `--allow-unscoped` | 대상이 프로젝트 스코프 밖이어도 전송(샌드박스와 명시적 제외 규칙은 그대로 적용) |
 | `--locations=LIST` | `query`, `form`, `multipart`, `json`, `headers`, `cookies`. 기본값은 `query`이고, 요청 본문이 폼이나 JSON이면 `form`이나 `json`이 더해집니다. `multipart`, `headers`, `cookies`는 명시해야만 실행됩니다 |
 | `--wordlist`, `--bucket=N` | 후보 이름(파일, 또는 저장한 [wordlist](#run-wordlist)의 이름)과 버킷 크기 |
@@ -791,7 +792,7 @@ gori run sequence --tokens tokens.txt          # '-'는 stdin을 읽음
 | `--tokens=FILE` | 붙여넣은 토큰 목록 분석(한 줄에 하나, `-`=stdin은 파이프나 리다이렉트만 받고 터미널은 거부), 네트워크 없음 |
 | 토큰 위치(하나만 선택) | `--token-cookie=NAME` (`--cookie`), `--token-header=NAME` (`--header`), `--regex=RE`, `--position=A:B`, `--jsonpath=EXPR` |
 | `--count=N` | 목표 토큰 개수(기본값 500) |
-| `--target`, `--http2`, `--sni`, `-k` | 트랜스포트(`--request`/stdin에는 target 필요) |
+| `--target`, `--http2`나 `--http3`, `--sni`, `-k` | 트랜스포트(`--request`/stdin에는 target 필요) |
 | `--allow-unscoped` | 대상이 프로젝트 스코프 밖이어도 전송(샌드박스와 명시적 제외 규칙은 그대로 적용) |
 | `--concurrency` (1), `--rate`, `--throttle`, `--timeout`, `--retries`, `--max-requests=N` | 속도 제어(상태 기반 토큰을 위해 concurrency는 1 유지) |
 | `--no-keep-alive` | 연결 재사용 대신 샘플마다 새로 연결 |
@@ -974,7 +975,7 @@ gori run discover --target https://target.example --max-depth 3 --extensions php
 | `--no-keep-alive` | origin별 연결 재사용 대신 프로브마다 새로 연결 |
 | `--assets` | 링크된 이미지·폰트·미디어·아카이브도 내려받기(기본은 디렉터리만 기록하고 다운로드는 생략) |
 | `-k`, `--insecure-upstream` | 업스트림 TLS 검증 생략 |
-| `--http2`, `--sni=HOST` | HTTP/2 강제, TLS SNI 오버라이드 |
+| `--http2`나 `--http3`, `--sni=HOST` | HTTP/2나 HTTP/3 강제(크롤 중 만난 `http://` URL은 HTTP/1.1로 가져옴), TLS SNI 오버라이드 |
 | `--bind-from=FLOW-ID` | 캡처된 그 플로우를 먼저 재생해, 응답이 남은 실행 동안 쓸 `$BIND.NAME` 세션 바인딩을 채우게 합니다 |
 | `--slot=NAME` | 이 [세션 슬롯](#run-session)으로 전송합니다: 그 슬롯의 헤더 오버레이, 그리고 `$BIND.NAME`을 위한 그 슬롯의 바인딩 테이블. `--bind-from`보다 먼저 적용되므로 시드가 채우는 슬롯이 곧 실행이 나가는 슬롯입니다 |
 | `--allow-unscoped` | 대상이 프로젝트 스코프 밖이어도 실행. 사전(Layer 1) 검사만 면제되며 Sandbox 모드와 명시적 exclude 룰은 매 전송마다 그대로 거부합니다. 거부 메시지는 둘 중 어느 쪽이 막았는지 밝힙니다 |

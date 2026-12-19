@@ -10,6 +10,7 @@ require "../scope"
 require "../repeater/conn_pool"
 require "../repeater/redirect"
 require "../repeater/h2_pool"
+require "../repeater/h3_pool"
 require "../pacing"
 require "wait_group"
 
@@ -113,6 +114,17 @@ module Gori::Fuzz
     # the wrapper is what the engine holds.
     def http2? : Bool
       false
+    end
+
+    # The backend sends over HTTP/3. Everything `http2?` is asked for above holds here too —
+    # RFC 9114 §4.2 forbids the same connection-specific fields — so a reader that means "not
+    # HTTP/1.1" asks `field_framed?`.
+    def http3? : Bool
+      false
+    end
+
+    def field_framed? : Bool
+      http2? || http3?
     end
 
     # Whether this backend parks connections for reuse (a keep-alive `Repeater::Pool`). Read by
@@ -411,7 +423,8 @@ module Gori::Fuzz
                    @ws_idle : Time::Span = Repeater::WsEngine::DEFAULT_IDLE,
                    @ws_keep_key : Bool = false, tls_preset : String? = nil,
                    @ws_deflate : Bool = false,
-                   @sse : Repeater::StreamBound? = Repeater::StreamBound::SWEEP)
+                   @sse : Repeater::StreamBound? = Repeater::StreamBound::SWEEP,
+                   @http3 : Bool = false)
       @sni = sni.presence
       @tls_preset = Settings.tls_preset_normalize(tls_preset)
       # h2 used to be excluded here, on the ground that "H2Engine frames its own connection
@@ -425,6 +438,11 @@ module Gori::Fuzz
       @pool =
         if !keep_alive
           nil
+        elsif @http3
+          # Dialled per origin like the others; an http:// origin gets the engine's refusal on
+          # its first send rather than a pool that could never connect.
+          Repeater::H3Pool.new(@origin.host, @origin.port, @verify, @sni, @timeout,
+            @overrides, idle, @tls_preset, @sse) if @origin.scheme == "https"
         elsif @http2
           H2Pool.new(@origin.scheme, @origin.host, @origin.port, @verify, @sni, @timeout,
             @overrides, idle, @tls_preset, @sse)
@@ -544,6 +562,10 @@ module Gori::Fuzz
       result =
         if p = @pool
           p.send(bytes)
+        elsif @http3
+          Repeater::H3Engine.send(bytes, scheme: @origin.scheme, host: @origin.host,
+            port: @origin.port, verify_upstream: @verify, sni: @sni, timeout: @timeout,
+            overrides: @overrides, tls_preset: @tls_preset, sse: @sse)
         elsif @http2
           Repeater::H2Engine.send(bytes, scheme: @origin.scheme, host: @origin.host,
             port: @origin.port, verify_upstream: @verify, sni: @sni, timeout: @timeout,
@@ -685,6 +707,10 @@ module Gori::Fuzz
       @http2
     end
 
+    def http3? : Bool
+      @http3
+    end
+
     def pooled? : Bool
       !@pool.nil?
     end
@@ -707,7 +733,7 @@ module Gori::Fuzz
       # meaningless there — DEGRADE to the per-member default (each on its own h2 connection via
       # `send`, still gated, still one Result per request in order). The rule pre-filters to
       # HTTP/1.1 anyway, so this is a belt-and-braces guard, not a hot path.
-      return super if @http2
+      return super if @http2 || @http3
       # The budget's slots before the refresh and the mint, as in `send`.
       if err = @outbound.admit(requests.size)
         @blocked += requests.size
@@ -754,8 +780,9 @@ module Gori::Fuzz
       # h2 multiplexes its own connection per send with independent stream-state — "hold back
       # the final TCP byte" has no meaning there. DEGRADE to the per-member default, exactly
       # the shape `send_pipeline`'s own h2 guard uses. A true HTTP/2 single-packet race needs
-      # real stream multiplexing in H2Engine, a separate, larger change.
-      return super if @http2
+      # real stream multiplexing in H2Engine, a separate, larger change. HTTP/3 degrades the same
+      # way here; the Repeater's race is where its single-packet form lives (`H3Engine`).
+      return super if @http2 || @http3
 
       # Every member and every warm-up is a request against the project budget, admitted before
       # the group is dialled so the race window itself never waits — and before the refresh and
@@ -850,7 +877,7 @@ module Gori::Fuzz
       @inner.origin
     end
 
-    delegate blocked, blocked_reason, extra_requests, evidence?, http2?, pooled?,
+    delegate blocked, blocked_reason, extra_requests, evidence?, http2?, http3?, pooled?,
       ws_notes, ws_note_reason, close, to: @inner
 
     def resend_veto=(veto : Proc(String?, String?)) : Nil
@@ -967,7 +994,7 @@ module Gori::Fuzz
     def send_race(jobs : Array(Job), warmup : Bytes? = nil, timeout : Time::Span? = nil) : Array(Repeater::Result)
       return [] of Repeater::Result if jobs.empty?
       # No warm-up goes out under h2 — `Sender#send_race` degrades to independent sends there.
-      wire = jobs.size.to_i64 * (warmup && !http2? ? 2 : 1)
+      wire = jobs.size.to_i64 * (warmup && !field_framed? ? 2 : 1)
       if (c = @cap) && c > 0 && @sent + @resent + wire > c
         return jobs.map { Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, CAP_ERROR) }
       end
@@ -2017,7 +2044,7 @@ module Gori::Fuzz
       # On h2 it is a connection-specific field a conforming server MUST reject (RFC 9113
       # §8.2.2), and it went out on every hop of an h2 sweep. Either way the hop now rides the
       # run's pool like any other request. See `Backend#http2?` / `Backend#pooled?`.
-      conn = @backend.http2? || @backend.pooled? ? "" : "Connection: close\r\n"
+      conn = @backend.field_framed? || @backend.pooled? ? "" : "Connection: close\r\n"
       {"GET #{path} HTTP/1.1\r\nHost: #{host}\r\n#{conn}\r\n".to_slice, path}
     end
 

@@ -699,6 +699,7 @@ module Gori
           evidence: Repeater::DraftMarkers.evidence?(@store, rec),
           default_target: rec.target,
           http2: rec.http2?,
+          http3: rec.http3?,
           sni: rec.sni,
           timeout: STEP_TIMEOUT,
           auto_content_length: rec.auto_content_length?,

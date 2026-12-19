@@ -20,6 +20,18 @@ for HTTP body decode:
 - Debian/Ubuntu: `apt install crystal pkg-config libbrotli-dev libzstd-dev libsqlite3-dev`
 - Nix: `nix develop` sets all of it up, pinned to the compiler CI builds with
 
+HTTP/3 also links **ngtcp2** (with its OpenSSL adapter `libngtcp2_crypto_ossl`) and
+**nghttp3**, which need **OpenSSL 3.5 or newer**. `just quic-deps` (or
+`scripts/build-quic-deps.sh [PREFIX]`) builds the pinned versions (ngtcp2 1.26.0,
+nghttp3 1.19.0) as static libraries into `.quic-deps` against the OpenSSL pkg-config
+finds. A later `just build` or `just test` picks that directory up. `just quic-deps build`
+as one invocation does not: just reads `PKG_CONFIG_PATH` when it starts. A raw
+`crystal build` still needs the `PKG_CONFIG_PATH` line the script prints. On macOS,
+`brew install libngtcp2 libnghttp3` also works when Crystal links the same OpenSSL
+those were built against. The Windows build and the snap leave HTTP/3 out
+(`-Dwithout_http3`): Crystal's Windows OpenSSL is not the one a second ngtcp2
+would link, and the snap base ships OpenSSL 3.0.
+
 Use [just](https://just.systems/) 1.45 or newer for task argument validation.
 
 ```sh
@@ -29,7 +41,9 @@ just test        # run the spec suite
 ```
 
 `just --list` shows every task. Build without the native codecs (gzip/deflate still
-work via stdlib) with `crystal build -Dwithout_native_codecs`.
+work via stdlib) with `crystal build -Dwithout_native_codecs`, and without HTTP/3 (neither
+QUIC library linked; every HTTP/3 entry point says it is not built in) with
+`-Dwithout_http3`.
 
 ## Choosing a task
 

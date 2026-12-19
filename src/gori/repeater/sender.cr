@@ -35,6 +35,9 @@ module Gori
       getter host : String
       getter port : Int32
       getter? http2 : Bool
+      # Dial over HTTP/3 (QUIC). Wins over `http2?` when both are set: the surfaces refuse the
+      # pair, and a stored row that somehow carries both must not send as something else.
+      getter? http3 : Bool
 
       # PROVENANCE, carried from `PlanOptions#evidence?`. `Plan` stopped expanding `$KEY`
       # into captured bytes, and `plan.cr` names the one exception it deliberately left
@@ -144,7 +147,8 @@ module Gori
       getter? slot_overlay : Bool
 
       def initialize(@outbound : Gori::Outbound, *, @scheme : String, @host : String, @port : Int32,
-                     @verify : Bool, @http2 : Bool = false, @sni : String? = nil,
+                     @verify : Bool, @http2 : Bool = false, @http3 : Bool = false,
+                     @sni : String? = nil,
                      @timeout : Time::Span? = nil, @overrides : Gori::HostOverrides? = nil,
                      @preserve_field_case : Bool = false, @evidence : Bool = false,
                      @expand_bindings : Bool = true, @evidence_literals : Set(String)? = nil,
@@ -162,7 +166,7 @@ module Gori
       def retarget(outbound : Gori::Outbound, *, scheme : String, host : String, port : Int32,
                    sni : String?, slot_overlay : Bool) : Sender
         Sender.new(outbound, scheme: scheme, host: host, port: port, verify: @verify, http2: @http2,
-          sni: sni, timeout: @timeout, overrides: @overrides, preserve_field_case: @preserve_field_case,
+          http3: @http3, sni: sni, timeout: @timeout, overrides: @overrides, preserve_field_case: @preserve_field_case,
           evidence: @evidence, expand_bindings: @expand_bindings, evidence_literals: @evidence_literals,
           reframe_grpc: @reframe_grpc, tls_preset: @tls_preset, refresh_slot: @refresh_slot,
           refresh_layer: @refresh_layer, sse: @sse, slot_overlay: @slot_overlay && slot_overlay)
@@ -412,7 +416,12 @@ module Gori
           return Result.new(Bytes.new(0), nil, nil, 0_i64, reason)
         end
         result =
-          if @http2
+          if @http3
+            H3Engine.send(wire, scheme: @scheme, host: @host, port: @port,
+              verify_upstream: @verify, sni: @sni, timeout: @timeout, overrides: @overrides,
+              preserve_field_case: @preserve_field_case, reframe_grpc: @reframe_grpc,
+              tls_preset: @tls_preset, cancel: cancel, sse: @sse)
+          elsif @http2
             H2Engine.send(wire, scheme: @scheme, host: @host, port: @port,
               verify_upstream: @verify, sni: @sni, timeout: @timeout, overrides: @overrides,
               preserve_field_case: @preserve_field_case, reframe_grpc: @reframe_grpc,
@@ -438,7 +447,7 @@ module Gori
       # `/api?SECRETTOKEN123=1` while `/api?$TOKEN=1` went on the wire.
       def send_fields(fields : Array({String, String}), body : Bytes?,
                       cancel : Proc(Bool)? = nil, admitted : Bool = false) : Result
-        scope = H2Engine.field_scope_line(fields)
+        scope = @http3 ? H3Engine.field_scope_line(fields) : H2Engine.field_scope_line(fields)
         if reason = wire_refusal(scope, cancel, admitted)
           return Result.new(Bytes.new(0), nil, nil, 0_i64, reason)
         end
@@ -448,9 +457,17 @@ module Gori
         # Applying it would mean a second implementation of the upsert/strip semantics over an
         # HPACK field list, which is the "two copies of one rule" this file's own history warns
         # about. An operator who wants an identity on these bytes writes the field.
-        result = H2Engine.send_fields(fields, body, scheme: @scheme, host: @host, port: @port,
-          verify_upstream: @verify, sni: @sni, timeout: @timeout, overrides: @overrides,
-          tls_preset: @tls_preset, cancel: cancel, sse: @sse)
+        # The same field list over either binary transport: QPACK and HPACK compress one model.
+        result =
+          if @http3
+            H3Engine.send_fields(fields, body, scheme: @scheme, host: @host, port: @port,
+              verify_upstream: @verify, sni: @sni, timeout: @timeout, overrides: @overrides,
+              tls_preset: @tls_preset, cancel: cancel, sse: @sse)
+          else
+            H2Engine.send_fields(fields, body, scheme: @scheme, host: @host, port: @port,
+              verify_upstream: @verify, sni: @sni, timeout: @timeout, overrides: @overrides,
+              tls_preset: @tls_preset, cancel: cancel, sse: @sse)
+          end
         extract(scope, result)
         result
       end
@@ -504,7 +521,12 @@ module Gori
           return requests.map { Result.new(Bytes.new(0), nil, nil, 0_i64, reason) }
         end
         results =
-          if @http2
+          if @http3
+            H3Engine.single_packet(requests, scheme: @scheme, host: @host, port: @port,
+              verify_upstream: @verify, sni: @sni, timeout: @timeout, overrides: @overrides,
+              preserve_field_case: @preserve_field_case, reframe_grpc: @reframe_grpc,
+              tls_preset: @tls_preset)
+          elsif @http2
             H2Engine.single_packet(requests, scheme: @scheme, host: @host, port: @port,
               verify_upstream: @verify, sni: @sni, timeout: @timeout, overrides: @overrides,
               preserve_field_case: @preserve_field_case, reframe_grpc: @reframe_grpc,

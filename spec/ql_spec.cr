@@ -628,6 +628,48 @@ describe "Gori::Store#search (QL)" do
     end
   end
 
+  # #825: the HTTP version is orthogonal to the application protocol, so it is a second
+  # vocabulary on the same field and the two compose.
+  it "filters by HTTP version on proto:, alone and beside an application protocol" do
+    with_store do |store|
+      flow = ->(version : String, target : String, type : String?) do
+        id = store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_i64, scheme: "https", host: "acme.test", port: 443,
+          method: "GET", target: target, http_version: version,
+          head: "GET #{target} #{version}\r\nhost: acme.test\r\n\r\n".to_slice,
+          source: Gori::FlowSource::Kind::Proxy))
+        store.update_response(Gori::Store::CapturedResponse.new(flow_id: id, status: 200,
+          content_type: type, head: "#{version} 200\r\n\r\n".to_slice))
+        id
+      end
+      h1 = flow.call("HTTP/1.1", "/one", "text/html")
+      odd = flow.call("HTTP/1.0", "/old", "text/html")
+      h2 = flow.call("HTTP/2", "/two", "text/html")
+      h3 = flow.call("HTTP/3", "/three", "text/html")
+      h3_grpc = flow.call("HTTP/3", "/rpc", "application/grpc")
+
+      ids = ->(q : String) { store.search(Gori::QL.parse(q), 50).map(&.id).sort! }
+      ids.call("proto:h3").should eq([h3, h3_grpc])
+      ids.call("proto:http3").should eq([h3, h3_grpc]) # alias
+      ids.call("proto:H3").should eq([h3, h3_grpc])    # values fold case, as the others do
+      ids.call("proto:h2").should eq([h2])
+      ids.call("proto:h1").should eq([h1, odd]) # everything that is neither
+      ids.call("proto:h3 proto:grpc").should eq([h3_grpc])
+      ids.call("-proto:h3").should eq([h1, odd, h2])
+      ids.call("proto:h2 OR proto:h3").should eq([h2, h3, h3_grpc])
+    end
+  end
+
+  it "compiles a version term with no arguments and offers it in the value pool" do
+    Gori::QL.parse("proto:h3").sql.should eq("(http_version = 'HTTP/3')")
+    Gori::QL.parse("proto:h3").args.should be_empty
+    Gori::QL.parse("proto:h1").sql.should eq("(http_version NOT IN ('HTTP/2', 'HTTP/3'))")
+    Gori::QL::PROTO_VALUES.last(3).should eq(%w[h1 h2 h3])
+    # `h` + Tab still lands on `http`, the value typed far more often.
+    Gori::QL::PROTO_VALUES.find(&.starts_with?("h")).should eq("http")
+    Gori::QL.reject_empty_reason("proto:h4").not_nil!.should contain("h1, h2, h3")
+  end
+
   # H3-F3's other half, over real rows: the same protocol on the two transports, listed
   # together the way an operator triages them. `proto:ws` still means "a WebSocket"; the
   # spelling the PROTO column shows for each row selects that row and only that row.

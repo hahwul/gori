@@ -888,17 +888,21 @@ module Gori::Tui
     # now (`InterceptView#current_text`), beside the held bytes that are the tab's literal
     # baseline. Built at the gesture, so a batch confirm opens what was on screen when it was
     # asked, not whatever an agent left in the queue by the time it was answered.
+    #
+    # `http3` is the transport the request was held on (#825): the tab then sends over HTTP/3,
+    # which is the request the client made. `http2` is false for it, the two being one choice.
     record HeldSeed, id : Int64, label : String, target : String, text : String, held : String,
-      http2 : Bool, auto_cl : Bool
+      http2 : Bool, auto_cl : Bool, http3 : Bool = false
 
     # Why a held message cannot become a Repeater tab, one sentence each. Short enough for the
     # 80-column status line (59 cells, `spec/tui/intercept_send_to_repeater_spec.cr`), so they
     # name no label: the queue row the operator is looking at is the label.
-    SEED_GONE      = "that message is no longer held"
-    SEED_WS        = "that is a WebSocket message, not a request"
-    SEED_NO_FLOW   = "its request is not recorded yet"
-    SEED_HEAD_ONLY = "body not held (h2) — forward it, then use History"
-    SEED_INEXACT   = "head has no exact text form — forward, then History"
+    SEED_GONE         = "that message is no longer held"
+    SEED_WS           = "that is a WebSocket message, not a request"
+    SEED_NO_FLOW      = "its request is not recorded yet"
+    SEED_HEAD_ONLY    = "body not held (h2) — forward it, then use History"
+    SEED_HEAD_ONLY_H3 = "body not held (h3) — forward it, then use History"
+    SEED_INEXACT      = "head has no exact text form — forward, then History"
 
     # What Send flow to… → Repeater takes from the held message `id`, which nothing here decides:
     # a HeldSeed for a request; for a response, the id of the captured flow its request is
@@ -914,12 +918,13 @@ module Gori::Tui
       it = @intercept.item_by_id(id) || return SEED_GONE
       case it.kind
       in .request?
-        return SEED_HEAD_ONLY if it.head_only?
+        return (it.http3? ? SEED_HEAD_ONLY_H3 : SEED_HEAD_ONLY) if it.head_only?
         return SEED_INEXACT if it.edit_refusal
         # The Intercept editor's ^L carries over as the tab's auto Content-Length, so a held
         # request whose CL the operator is deliberately keeping wrong is not resynced there.
         HeldSeed.new(it.id, intercept_label(it), Repeater::FlowRequest.build_target(it.scheme, it.host, it.port),
-          @intercept.current_text(it), String.new(it.raw), it.http2?, @intercept.sync_content_length?)
+          @intercept.current_text(it), String.new(it.raw), it.http2?, @intercept.sync_content_length?,
+          it.http3?)
       in .response?
         it.flow_id || SEED_NO_FLOW
       in .ws_out?, .ws_in?

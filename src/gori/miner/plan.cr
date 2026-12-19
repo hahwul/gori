@@ -57,6 +57,15 @@ module Gori::Miner
     def initialize(@reason : Reason, message : String, @detail : String? = nil)
       super(message)
     end
+
+    # The sentence when `Plan.build` refused HTTP/3 for this target (#825), or nil: the
+    # scheme is cleartext, or this binary has no QUIC. Told apart by the message rather than
+    # a new `Reason` (every surface `case`s the enum exhaustively), as `mint_refusal` is. A
+    # surface that words `reason` itself asks this first: "invalid target" or "use http://
+    # or https://" would send the operator to fix a target that is not what is wrong.
+    def http3_refusal : String?
+      message if Repeater::H3Engine.plan_refusal?(message)
+    end
   end
 
   # A normalized, surface-independent description of ONE mining run.
@@ -88,6 +97,8 @@ module Gori::Miner
     # The effective protocol: the caller has already folded "forced" and "the seeding flow
     # used h2" together, because only the surface knows about its own --http2 flag.
     property? http2 : Bool
+    # Send over HTTP/3. Wins over `http2?`; a surface refuses the pair.
+    property? http3 : Bool
     # Where to mine. `nil` means "the surface named none, pick the applicable defaults for
     # this request"; an EMPTY array means "the surface named none on purpose" and is an
     # error — the TUI's config overlay can leave every location unchecked, and silently
@@ -125,6 +136,7 @@ module Gori::Miner
                    @default_target : String? = nil,
                    @target : String? = nil,
                    @http2 : Bool = false,
+                   @http3 : Bool = false,
                    @locations : Array(Location)? = nil,
                    @bucket : Int32? = nil,
                    @config : Config = Config.new,
@@ -170,6 +182,7 @@ module Gori::Miner
     getter config : Config
     getter origin : Fuzz::Origin
     getter? http2 : Bool
+    getter? http3 : Bool
     # The Env-expanded wire bytes the run mines, exactly as the engine sees them.
     getter request : Bytes
     # The request-target of the request's first line, for the Layer-1 scope check.
@@ -198,6 +211,7 @@ module Gori::Miner
                    @request_target : String, @names : Array(String),
                    @inapplicable : Array(Location),
                    @project_reports : Array(PayloadFrom::Report) = [] of PayloadFrom::Report,
+                   @http3 : Bool = false,
                    @request_macro : RequestMacro::Lane? = nil)
     end
 
@@ -232,6 +246,22 @@ module Gori::Miner
       Detect.detect(Env.expand_wire(String.new(request)))
     end
 
+    # HTTP/3 was asked for and this target cannot have it. Refused before a probe is sent.
+    private def self.refuse_http3(options : PlanOptions, scheme : String) : Nil
+      return unless options.http3?
+      return unless why = Repeater::H3Engine.plan_refusal(scheme)
+      raise PlanError.new(PlanError::Reason::BadTarget, why, scheme)
+    end
+
+    # HTTP/3 wins: a run that asked for both speaks HTTP/3, and the h2 flag stays off.
+    private def self.wire_http2?(options : PlanOptions) : Bool
+      options.http2? && !options.http3?
+    end
+
+    private def self.field_framed?(options : PlanOptions) : Bool
+      options.http2? || options.http3?
+    end
+
     def self.build(options : PlanOptions, outbound : Gori::Outbound) : Plan
       # ONE `Env.expand_wire` over the request, before anything reads it. A DRAFT-time pass,
       # skipped for EVIDENCE — see `PlanOptions#evidence?`.
@@ -256,6 +286,7 @@ module Gori::Miner
       request = frame_unframed_body(request)
       request_target = Gori::Outbound.request_target(request)
       origin = resolve_origin(options)
+      refuse_http3(options, origin.scheme)
 
       config = options.config
       detected = Detect.detect(request)
@@ -307,7 +338,8 @@ module Gori::Miner
       # cover and the target would reject every probe. So when a hook is present the sender leaves
       # the overlay alone and `HookBackend` applies it BEFORE the hook — the hook signs the slot's
       # identity headers along with everything else.
-      sender = Fuzz::Sender.new(origin, outbound, http2: options.http2?, verify: options.verify?,
+      sender = Fuzz::Sender.new(origin, outbound, http2: wire_http2?(options),
+        http3: options.http3?, verify: options.verify?,
         sni: resolve_sni(options.sni), timeout: config.timeout, overrides: options.overrides,
         keep_alive: config.keep_alive?, idle_conns: config.concurrency,
         evidence: options.evidence?, slot_overlay: hook_argv.nil?, sse: config.sse)
@@ -324,11 +356,12 @@ module Gori::Miner
       # and a macro-bound request carries it) and INSIDE the engine's cap (so a buster send counts
       # against `--max-requests`). Default ON; the per-surface opt-out writes `config.cachebuster`.
       backend = CachebusterBackend.new(backend) if config.cachebuster?
-      engine = Engine.new(request, options.http2?, names, backend, config, inapplicable, request_macro)
+      engine = Engine.new(request, field_framed?(options), names, backend, config, inapplicable, request_macro)
       outbound.halt = ->engine.stopped?
       new(engine: engine,
         sender: sender,
-        config: config, origin: origin, http2: options.http2?, request: request,
+        config: config, origin: origin, http2: wire_http2?(options),
+        http3: options.http3?, request: request,
         request_target: request_target, names: names, inapplicable: inapplicable,
         project_reports: project_reports, request_macro: request_macro)
     end

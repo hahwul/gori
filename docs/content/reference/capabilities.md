@@ -25,7 +25,7 @@ once the project has a scope, and the TUI does not ask.
 | **WebSocket over HTTP/2 (RFC 8441)** | Handshake, h2 frames, and message transcript | Handshake only; messages are not held or injected | Yes, message scripts (no live session); the socket is reopened with the capture's own extended `CONNECT` | Yes, handshake and message positions |
 | **gRPC over HTTP/2** | Framed messages, trailers, and protobuf projections | Unary/small declared bodies can be edited; streaming bodies are head-only | Yes; unary calls can be schema-aware | Yes; schema-known unary fields or raw request positions |
 | **Server-Sent Events** | The response is captured and projected as events, live while the stream is open | The request can be held; the streaming response cannot | As an HTTP request | As an HTTP request |
-| **HTTP/3** | No | No | No | No |
+| **HTTP/3** | On a transparent or reverse listener with `http3` on: request and response flows plus a frame log. Not through a forward or SOCKS5 proxy | Requests and responses, as on HTTP/2; a body over the hold limit is held head-only | Yes, over QUIC | Yes |
 
 The [Proxy & History guide](/guide/proxy/) explains the buffering, WebSocket, gRPC, and HTTP/3
 details. "Full" capture is still subject to the configured body-storage cap. Traffic continues
@@ -69,8 +69,12 @@ project. `--read-only` removes mutation and live-request tools.
   `dcz` (RFC 9842) needs a dictionary the client cached, so gori keeps it raw and its decode note
   names the cause. [`network.strip_available_dictionary`](/reference/config/#strip-available-dictionary)
   stops proxied clients asking for one.
-- **HTTP/3 is outside the proxy.** `network.strip_alt_svc` can remove response fields advertising
-  h3, but cannot intercept QUIC or a route learned from DNS.
+- **HTTP/3 is intercepted on a listener, not through the proxy.** A forward-proxy or SOCKS5
+  connection carries TCP, so QUIC is captured only on a transparent or reverse listener with
+  [`http3`](/reference/config/#http3-listener) on. `network.strip_alt_svc` can remove response
+  fields advertising h3 to a proxied client, but cannot reach a route learned from DNS. Chromium
+  browsers do not accept a user-installed CA for QUIC and fall back to TCP. Server push,
+  WebSocket over HTTP/3, WebTransport, 0-RTT and Retry are not carried.
 - **An upstream `https://` spelling is legacy, not TLS to the proxy.** Bare `host:port`,
   `http://…`, and `https://…` currently all mean a plaintext HTTP CONNECT proxy in
   `network.upstream_proxy` and a project pin (only in `HTTPS_PROXY` and its siblings does

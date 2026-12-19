@@ -15,6 +15,7 @@ module Gori
       total : Int64?,
       created_at : Int64 = Time.utc.to_unix_ms * 1000_i64,
       http2 : Bool = false,
+      http3 : Bool = false,
       sni : String? = nil,
       tls_preset : String? = nil,
       websocket : Bool = false,
@@ -89,6 +90,7 @@ module Gori
         begin
           @run_id = @store.insert_fuzz_run(meta.session_id, meta.target, meta.mode, meta.total,
             created_at: meta.created_at, status: initial_status, http2: meta.http2,
+            http3: meta.http3,
             sni: meta.sni, tls_preset: meta.tls_preset, websocket: meta.websocket,
             surface: meta.surface, source_ref: meta.source_ref, keep: meta.keep,
             extractors: meta.extractors)

@@ -58,12 +58,13 @@ module Gori
           raise FuzzArgError.new("header #{unsafe.first.inspect} rejected — its value contains CR or LF " \
                                  "after env expansion, which would splice extra headers into every probe")
         end
+        discover_h2, discover_h3 = transport_arg(h)
         options = Discover::PlanOptions.new(str(h, "url") || "", config: config,
           verify: !bool_arg(h, "insecure", false) && @verify_upstream,
           # Parity with fuzz_start / mine_start / sequence_start, which have all carried these
           # two. Without `sni` an IP-direct sweep of a name-based vhost was inexpressible from
           # this tool (the crawler owns its own `Host:` header, so there was no second way in).
-          sni: str(h, "sni").presence, http2: bool_arg(h, "http2", false),
+          sni: str(h, "sni").presence, http2: discover_h2, http3: discover_h3,
           overrides: HostOverrides.load(store))
         Discover::Plan.build(options, ob)
       rescue ex : Discover::PlanError
@@ -459,6 +460,7 @@ module Gori
           s.field "insecure", boolprop("skip upstream TLS verification")
           s.field "sni", strprop("TLS SNI override, independent of Host (vhost confusion)")
           s.field "http2", boolprop("send over HTTP/2 (TLS+ALPN h2, or h2c prior-knowledge on http://)")
+          s.field "http3", boolprop("send over HTTP/3 (https URLs only; http:// links use HTTP/1.1)")
           s.field "throttle_ms", intprop("fixed ms delay between requests (alternative to 'rate')")
           s.field "max_requests", intprop("caller cap on total requests")
           s.field "keep_alive", boolprop("reuse one connection per origin (default true); false dials fresh per probe")

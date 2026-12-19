@@ -115,6 +115,14 @@ class FakeExecContext < Gori::Verb::ExecContext
     rec(:fuzz_toggle_http2)
   end
 
+  def repeater_toggle_http3 : Nil
+    rec(:repeater_toggle_http3)
+  end
+
+  def fuzz_toggle_http3 : Nil
+    rec(:fuzz_toggle_http3)
+  end
+
   property repeater_read_mode : Bool = false # settable so grouped-menu specs can exercise the read-mode verbs
 
   def repeater_read_mode? : Bool

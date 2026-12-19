@@ -37,13 +37,16 @@ justfile
 flake.nix
 flake.lock
 
-# Packaging (packaging/docker/ holds this file too). `scripts/` wholesale: nothing
-# under it runs during the image build (the build is `shards install` plus one
-# `crystal build`), and the spec/release helpers in there change often enough to
-# matter for the cache.
+# Packaging (packaging/docker/ holds this file too). `scripts/` stays out except
+# the two HTTP/3 build scripts the Dockerfile runs: a parent directory exclude
+# cannot be undone for one file inside it, so the exclude is `scripts/*`.
 packaging/
 snap/
-scripts/
+scripts/*
+!scripts/build-quic-deps.sh
+!scripts/ci-http3-setup.sh
+# A host .quic-deps is the wrong OS for this image. The Dockerfile builds its own.
+.quic-deps/
 
 # Local state written by gori itself (see .gitignore)
 ca2/

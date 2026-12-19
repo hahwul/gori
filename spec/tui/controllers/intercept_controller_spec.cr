@@ -392,6 +392,26 @@ describe "InterceptController Send flow to… → Repeater seed" do
     end
   end
 
+  # #825: a request held on a QUIC listener is sent again over HTTP/3, the request its client
+  # made. The two flags are one choice, so `http2` is false for it.
+  it "seeds an HTTP/3 tab from a request held on the QUIC listener" do
+    TuiContract.with_session("intercept-seed-h3") do |session|
+      ic = session.interceptor
+      ic.toggle
+      h3 = ic.enqueue_request("GET /a HTTP/3\r\nhost: acme.test\r\n\r\n".to_slice, method: "GET",
+        target: "/a", host: "acme.test", port: 443, scheme: "https", http3: true).not_nil!
+      big = ic.enqueue_request("POST /b HTTP/3\r\nhost: acme.test\r\n\r\n".to_slice, method: "POST",
+        target: "/b", host: "acme.test", port: 443, scheme: "https", http3: true, head_only: true).not_nil!
+      host = TuiContract::Host.new(session)
+      ctl = InterceptController.new(host)
+      ctl.on_enter
+      seed = ctl.repeater_seed(h3.id).as(InterceptController::HeldSeed)
+      seed.http3.should be_true
+      seed.http2.should be_false
+      ctl.repeater_seed(big.id).should eq(InterceptController::SEED_HEAD_ONLY_H3)
+    end
+  end
+
   it "sends a held response's recorded request, and refuses what a Repeater tab cannot hold" do
     TuiContract.with_session("intercept-seed-kinds") do |session|
       ic = session.interceptor

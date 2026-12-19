@@ -64,5 +64,10 @@ module Gori::Proxy
                     stream_id : UInt32, payload : Bytes) : Nil
       @inner.on_h2_frame(conn_id, direction, type, flags, stream_id, payload)
     end
+
+    def on_h3_frame(conn_id : Int64, direction : String, type : UInt64, stream_id : Int64,
+                    payload : Bytes) : Nil
+      @inner.on_h3_frame(conn_id, direction, type, stream_id, payload)
+    end
   end
 end

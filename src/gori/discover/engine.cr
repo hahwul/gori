@@ -8,6 +8,7 @@ require "../repeater/engine"
 require "../repeater/h2_engine"
 require "../repeater/conn_pool"
 require "../repeater/h2_pool"
+require "../repeater/h3_pool"
 require "../env"
 require "../session_refresh/hook"
 require "../proxy/codec/content_decode"
@@ -94,6 +95,12 @@ module Gori::Discover
       false
     end
 
+    # Whether `fetch` sends `scheme` URLs over HTTP/3, stored on the finding's flow as `http2?`
+    # is. Per scheme: an http:// URL has no HTTP/3 form and goes out over HTTP/1.1.
+    def http3?(scheme : String = "https") : Bool
+      false
+    end
+
     # Release any transport the backend is holding open (the keep-alive pools' parked
     # sockets). Called once when a run ends — including a stopped or failed one, or the
     # sockets sit open until GC. A no-op by default so the spec doubles stay three-line
@@ -172,7 +179,7 @@ module Gori::Discover
                    headers : Array({String, String}) = [] of {String, String},
                    @overrides : Gori::HostOverrides? = nil,
                    keep_alive : Bool = false, idle_conns : Int32 = 0,
-                   @sni : String? = nil)
+                   @sni : String? = nil, @http3 : Bool = false)
       # Merge the user headers over the defaults once — the block is identical for
       # every send (only Host varies, per target). Host + Connection are emitted
       # separately in build_get and never come from user input.
@@ -197,6 +204,10 @@ module Gori::Discover
     # of the wire decision nothing else on the plan can show.
     getter sni : String?
     getter? http2 : Bool
+
+    def http3?(scheme : String = "https") : Bool
+      @http3 && scheme == "https"
+    end
 
     # Handshake accounting summed over every origin's pool, h1 and h2 alike (the counters mean
     # the same on both — see `Repeater::Pool`). Nil when keep-alive is off — the question "how
@@ -232,6 +243,9 @@ module Gori::Discover
       req = request_head(scheme, host, port, target)
       result = if pool = pool_for(scheme, host, port)
                  pool.send(req)
+               elsif http3?(scheme)
+                 Repeater::H3Engine.send(req, scheme: scheme, host: host, port: port,
+                   verify_upstream: @verify, sni: @sni, timeout: @timeout, overrides: @overrides, sse: SSE)
                elsif @http2
                  Repeater::H2Engine.send(req, scheme: scheme, host: host, port: port,
                    verify_upstream: @verify, sni: @sni, timeout: @timeout, overrides: @overrides, sse: SSE)
@@ -300,7 +314,10 @@ module Gori::Discover
       # boundary loses pooling for the origins past the fourth) and is the price of the fd
       # bound MAX_POOLS exists to hold.
       return nil if pools.size >= MAX_POOLS
-      pool = if @http2
+      pool = if http3?(scheme)
+               Repeater::H3Pool.new(host, port, @verify, @sni, @timeout,
+                 @overrides, @idle_conns, sse: SSE).as(Repeater::Pool)
+             elsif @http2
                Repeater::H2Pool.new(scheme, host, port, @verify, @sni, @timeout,
                  @overrides, @idle_conns, sse: SSE).as(Repeater::Pool)
              else
@@ -371,7 +388,7 @@ module Gori::Discover
       # it to the wire as-is, because that is right for an operator's own bytes. These are
       # gori's, so the h1 instruction is simply not written — as `Fuzz::Engine` does for its
       # redirect hops.
-      conn = @keep_alive || @http2 ? "" : "Connection: close\r\n"
+      conn = @keep_alive || @http2 || http3?(scheme) ? "" : "Connection: close\r\n"
       "GET #{target} HTTP/1.1\r\nHost: #{hostline}\r\n#{header_block}#{conn}\r\n".to_slice
     end
   end
@@ -405,6 +422,10 @@ module Gori::Discover
     end
 
     delegate request_head, sni, http2?, close, to: @inner
+
+    def http3?(scheme : String = "https") : Bool
+      @inner.http3?(scheme)
+    end
 
     def resend_gate=(gate : Proc(String?)) : Nil
       @inner.resend_gate = gate
@@ -2512,7 +2533,8 @@ module Gori::Discover
       # exact wire on the Result; spec/custom backends keep the old pure reconstruction fallback.
       request = raw.wire || @capped.request_head(p.scheme, p.host, p.port, target)
       Exchange.new(request,
-        resp, body, size, raw.incomplete?, raw.duration_us, @capped.sni, @capped.http2?)
+        resp, body, size, raw.incomplete?, raw.duration_us, @capped.sni,
+        @capped.http2? && !@capped.http3?(p.scheme), @capped.http3?(p.scheme))
     end
 
     private def send_with_retries(url : String) : Repeater::Result

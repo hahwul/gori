@@ -22,8 +22,8 @@ end
 
 private def listener(host : String, port : Int32, mode : String = "proxy",
                      target_port : Int32 = 0, origin : String = "",
-                     rewrite_host : Bool = false) : Gori::Settings::Listener
-  Gori::Settings::Listener.new(host, port, mode, target_port, origin, rewrite_host)
+                     rewrite_host : Bool = false, http3 : Bool = false) : Gori::Settings::Listener
+  Gori::Settings::Listener.new(host, port, mode, target_port, origin, rewrite_host, http3)
 end
 
 describe Gori::Settings do
@@ -333,6 +333,82 @@ describe Gori::Settings do
         with_listeners("127.0.0.1", 8070, [listener("127.0.0.1", 9000)]) do
           Gori::Settings.disk_listeners.map(&.port).should eq([9000])
         end
+      ensure
+        Gori::Settings.path_override = nil
+        FileUtils.rm_rf(dir)
+      end
+    end
+  end
+
+  # #825: `http3` binds the UDP port of the same number and intercepts QUIC there.
+  describe "http3 listeners" do
+    {% if flag?(:without_http3) %}
+      it "is refused by a build without HTTP/3, in words" do
+        with_listeners("127.0.0.1", 8070, [] of Gori::Settings::Listener) do
+          Gori::Settings.listener_error(listener("127.0.0.1", 9443, "transparent", 443, http3: true)).to_s
+            .should contain("built with -Dwithout_http3")
+        end
+      end
+    {% else %}
+      it "is accepted on a transparent listener and on a reverse listener with an https origin" do
+        with_listeners("127.0.0.1", 8070, [] of Gori::Settings::Listener) do
+          Gori::Settings.listener_error(listener("127.0.0.1", 9443, "transparent", 443, http3: true)).should be_nil
+          Gori::Settings.listener_error(listener("127.0.0.1", 9443, "reverse", origin: "https://api.acme.test",
+            http3: true)).should be_nil
+        end
+      end
+
+      # A CONNECT or SOCKS5 tunnel carries TCP: no client would ever send that socket a datagram,
+      # so the entry would read as "HTTP/3 is covered" while covering nothing.
+      it "is refused, not ignored, on a forward or SOCKS5 listener" do
+        with_listeners("127.0.0.1", 8070, [] of Gori::Settings::Listener) do
+          Gori::Settings.listener_error(listener("127.0.0.1", 9090, http3: true)).to_s
+            .should contain("http3 only applies to a transparent or reverse listener")
+          Gori::Settings.listener_error(listener("127.0.0.1", 1080, "socks5", http3: true)).to_s
+            .should contain("http3 only applies to a transparent or reverse listener")
+        end
+      end
+
+      it "is refused on a reverse listener whose origin is cleartext" do
+        with_listeners("127.0.0.1", 8070, [] of Gori::Settings::Listener) do
+          Gori::Settings.listener_error(listener("127.0.0.1", 9443, "reverse", origin: "http://127.0.0.1:3000",
+            http3: true)).to_s.should contain("needs an https origin")
+        end
+      end
+
+      it "drops a refused entry from the running set and reports why" do
+        with_listeners("127.0.0.1", 8070, [listener("127.0.0.1", 9090, http3: true),
+                                           listener("127.0.0.1", 9443, "transparent", 443, http3: true)]) do
+          Gori::Settings.valid_listeners.map(&.port).should eq([9443])
+          Gori::Settings.listener_config_errors.join("\n").should contain("http3 only applies")
+        end
+      end
+    {% end %}
+
+    it "round-trips through serialization and is omitted when unset" do
+      with_listeners("127.0.0.1", 8070, [
+        listener("127.0.0.1", 9443, "transparent", 443, http3: true),
+        listener("127.0.0.1", 9444, "transparent", 443),
+      ]) do
+        json = JSON.parse(Gori::Settings.export_document(["listeners"]))["listeners"]
+        json[0]["http3"].as_bool.should be_true
+        json[1]["http3"]?.should be_nil
+      end
+    end
+
+    it "reads the flag from disk, and anything that is not `true` as off" do
+      dir = File.tempname("gori-listeners-h3")
+      Dir.mkdir_p(dir)
+      path = File.join(dir, "settings.json")
+      begin
+        Gori::Settings.path_override = path
+        File.write(path, <<-JSON)
+          {"listeners": [
+            {"host": "127.0.0.1", "port": 9443, "mode": "transparent", "http3": true},
+            {"host": "127.0.0.1", "port": 9444, "mode": "transparent", "http3": "yes"},
+            {"host": "127.0.0.1", "port": 9445, "mode": "transparent"}]}
+          JSON
+        Gori::Settings.disk_listeners?.not_nil!.map(&.http3).should eq([true, false, false])
       ensure
         Gori::Settings.path_override = nil
         FileUtils.rm_rf(dir)

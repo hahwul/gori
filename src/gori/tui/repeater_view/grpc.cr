@@ -49,6 +49,7 @@ class Gori::Tui::RepeaterView
     # while the tab was only reachable for h2 flows, `true` was merely redundant; now that
     # grpc-web opens too, it would be a lie about the request.
     @http2 = detail.http_version == "HTTP/2"
+    @http3 = false # the toggle refuses a gRPC tab (h2 by specification), so a seed never sets it
     @grpc_body = detail.request_body || Bytes.empty
     @grpc_web_text = Proxy::H2::Grpc.web_text?(Gori::MediaType.of(detail.request_head))
     # `scan`, not `messages`: the residual is the REQUEST side of the same report. A capture
@@ -114,7 +115,7 @@ class Gori::Tui::RepeaterView
     # will read as the message boundary, and the call hangs or is cut. h2 keeps the header
     # untouched, exactly as before. Honours the Auto-Content-Length toggle: a deliberate
     # desync is a test, and turning the toggle off is how the operator asks for one.
-    head = sync_cl_head(head, body.size) if !@http2 && @auto_content_length
+    head = sync_cl_head(head, body.size) if !field_framed? && @auto_content_length
     io = IO::Memory.new(head.bytesize + body.size + 4)
     io << head << "\r\n\r\n"
     io.write(body)

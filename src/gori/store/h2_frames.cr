@@ -30,9 +30,22 @@ module Gori
       #
       # NOT counted in `h2_frames_dropped`: that number is labelled "the writer was saturated"
       # where the TUI shows it, and this is not that.
+      enqueue_frame(conn_id, direction, type.to_i64, flags.to_i32, stream_id.to_i64, payload)
+    end
+
+    # One HTTP/3 frame of an intercepted connection (#825), into the SAME log: the connection
+    # row says `alpn = h3` and the pane reads the type by that. Fire-and-forget like its
+    # twin. A separate entry because the type is a varint (a reserved "grease" type is far
+    # past one octet), a QUIC stream id is 62 bits, and an HTTP/3 frame has no flags.
+    def insert_h3_frame(conn_id : Int64, direction : String, type : UInt64, stream_id : Int64,
+                        payload : Bytes) : Nil
+      enqueue_frame(conn_id, direction, type.to_i64, 0, stream_id, payload)
+    end
+
+    private def enqueue_frame(conn_id : Int64, direction : String, type : Int64, flags : Int32,
+                              stream_id : Int64, payload : Bytes) : Nil
       return if conn_id <= 0
-      op = InsertH2Frame.new(conn_id, now_us, direction, type.to_i32, flags.to_i32,
-        stream_id.to_i64, payload)
+      op = InsertH2Frame.new(conn_id, now_us, direction, type, flags, stream_id, payload)
       select
       when @writes.send(op)
         # queued
@@ -61,7 +74,7 @@ module Gori
         rs.each do
           list << H2Frame.new(
             rs.read(Int64), rs.read(Int64), rs.read(Int64), rs.read(String),
-            rs.read(Int64), rs.read(Int32), rs.read(Int32), rs.read(Int32), rs.read(Bytes))
+            rs.read(Int64), rs.read(Int64), rs.read(Int32), rs.read(Int32), rs.read(Bytes))
         end
       end
       # The index supplies the newest rows directly. Reverse them without a SQLite sort.

@@ -18,7 +18,7 @@ gori에는 플로우를 걸러내는 작은 쿼리 언어(QL)가 있습니다. �
 | `url` | 전체 URL |
 | `method` | HTTP 메서드 |
 | `scheme` | `http` / `https` |
-| `proto` | 프로토콜: `http`, `ws`, `grpc`, `sse`. TLS 쪽은 `s`를 붙입니다(`https`, `wss`, `grpcs`, `sses`). `websocket`은 `ws`의 별칭입니다 |
+| `proto` | 프로토콜: `http`, `ws`, `grpc`, `sse`. TLS 쪽은 `s`를 붙입니다(`https`, `wss`, `grpcs`, `sses`). `websocket`은 `ws`의 별칭입니다. HTTP 버전은 `h1`, `h2`, `h3`(별칭 `http1`, `http2`, `http3`, `http/2`, `http/3`)이며 플로우의 요청 줄에서 읽습니다. `h1`은 HTTP/2도 HTTP/3도 아닌 전부입니다. 두 종류를 함께 쓸 수 있습니다(`proto:h3 proto:grpc`) |
 | `src` | 이 플로우가 어디서 왔는지([아래](#src-provenance)) |
 | `via` | `tui` / `cli` / `mcp`. 어느 gori 진입점이 보냈는지([아래](#via-surface)) |
 | `client` | 캡처된 플로의 프록시 로그인이 밝힌 클라이언트 태그. 정확히 일치([아래](#client-tag)) |
@@ -309,7 +309,7 @@ host:"my host"                        공백까지 포함한 하나의 host 값
 | History, `gori run history`, MCP | 위 표 전체 |
 | Sitemap, `gori run sitemap`, MCP `list_sitemap` | 위와 동일, 여기에 노드별 경로 메모용 `tag:` 추가: 대소문자 구분 없이 메모의 일부와 비교하고, 태그가 붙은 경로, 그 아래 전부, 거기로 이어지는 경로가 매칭됩니다. `-tag:`는 그 하위 트리를 빼고, 모든 `tag:` 항목은 쿼리의 나머지와 AND로 묶입니다 |
 | 컬러 규칙(Colormarker) | 위와 동일. History 필터 바와 같은 쿼리를 받습니다 |
-| Intercept 캐치 조건, Extract 규칙 조건 | `host`, `port`, `path`, `url`, `method`, `scheme`, `status`, `proto`, `header`, `body`. **나머지 필드는 모두 거부**(아래 참고). 여기서 `proto`는 `ws`나 `http`만 답합니다. gRPC와 SSE는 캡처된 응답의 Content-Type으로 판단하므로 `proto:grpc`, `proto:sse`와 TLS 표기는 매칭되지 않습니다 |
+| Intercept 캐치 조건, Extract 규칙 조건 | `host`, `port`, `path`, `url`, `method`, `scheme`, `status`, `proto`, `header`, `body`. **나머지 필드는 모두 거부**(아래 참고). 여기서 `proto`는 `ws`나 `http`만 답합니다. gRPC와 SSE는 캡처된 응답의 Content-Type으로 판단하므로 `proto:grpc`, `proto:sse`와 TLS 표기는 매칭되지 않습니다. HTTP 버전(`proto:h1`, `proto:h2`, `proto:h3`)도 매칭되지 않습니다 |
 | Probe | `severity`(`sev`), `status`(`st`), `category`(`cat`), `host`, `code` |
 | Issues | `severity`(`sev`), `status`(`st`), `host`, `title`, `cvss` |
 | 하위 탭 스트립 `/` 필터(Repeater와 다른 도구 탭), MCP `get_repeater_context` `filter` | `tag`, `name`, `host`(`target`), `method`(`verb`), `status`: 마지막 전송 결과로, 앞부분 일치로 비교하는 코드(`status:4`는 모든 4xx), `error`, `unsent` 중 하나 |

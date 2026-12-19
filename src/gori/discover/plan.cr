@@ -38,6 +38,15 @@ module Gori::Discover
     def initialize(@reason : Reason, message : String, @detail : String? = nil)
       super(message)
     end
+
+    # The sentence when `Plan.build` refused HTTP/3 for this target (#825), or nil: the
+    # scheme is cleartext, or this binary has no QUIC. Told apart by the message rather than
+    # a new `Reason` (every surface `case`s the enum exhaustively), as `mint_refusal` is. A
+    # surface that words `reason` itself asks this first: "invalid target" or "use http://
+    # or https://" would send the operator to fix a target that is not what is wrong.
+    def http3_refusal : String?
+      message if Repeater::H3Engine.plan_refusal?(message)
+    end
   end
 
   # A normalized, surface-independent description of ONE discover run.
@@ -80,6 +89,9 @@ module Gori::Discover
     # has always had the field; nothing could set it, so an h2-only origin was unreachable
     # from this engine while the other three took `--http2`.
     property? http2 : Bool
+    # Crawl over HTTP/3. Wins over `http2?`. Applies to https:// URLs only — HTTP/3 has no
+    # cleartext form, so an http:// URL met on the way is fetched over HTTP/1.1.
+    property? http3 : Bool
     # The project's hostname overrides, or nil when the surface has no project to load them
     # from. Only a surface can reach a Store, so this is passed in rather than loaded — and
     # the TUI passes its LIVE `Session#host_overrides` so a mid-session edit is honoured
@@ -92,6 +104,7 @@ module Gori::Discover
                    @verify : Bool = true,
                    @sni : String? = nil,
                    @http2 : Bool = false,
+                   @http3 : Bool = false,
                    @overrides : Gori::HostOverrides? = nil)
     end
   end
@@ -166,6 +179,11 @@ module Gori::Discover
       # `^https://acme\.test/` missed a seed given as bare `acme.test` (no trailing slash).
       # Both directions were live at HEAD; gating on the normalized string closes them.
       seed = Url.normalize(parts)
+      # A seed HTTP/3 cannot fetch is refused; an http:// link met later in the crawl is not
+      # (`Sender#http3?`), because the seed is the operator's choice and a link is the page's.
+      if options.http3? && (why = Repeater::H3Engine.plan_refusal(parts.scheme))
+        raise PlanError.new(PlanError::Reason::BadTarget, why, raw)
+      end
       # The seed is spliced straight into a request line (`Sender#build_get`), and `URI.parse`
       # keeps a raw CR/LF in the path — so an env var whose VALUE carries one would inject a
       # second request. Same single rule the header values go through.
@@ -181,7 +199,8 @@ module Gori::Discover
       # `idle_conns` is the run's concurrency for the reason Fuzz uses it: one worker fiber
       # can hold at most one socket per origin, so a larger pool would only keep dead ones open.
       sender = Sender.new(verify: options.verify?, timeout: config.timeout,
-        http2: options.http2?, sni: resolve_sni(options.sni),
+        http2: options.http2? && !options.http3?, http3: options.http3?,
+        sni: resolve_sni(options.sni),
         headers: Headers.expand(config.headers), overrides: options.overrides,
         keep_alive: config.keep_alive?, idle_conns: config.concurrency)
       engine = Engine.new(seed, words, sender, config, policy)

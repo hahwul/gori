@@ -188,6 +188,7 @@ module Gori::Tui
         Item.new("{space:repeater.grpc-json-edit}", "Edit the request as proto3 JSON in $EDITOR. A new key adds a field.", "repeater.grpc-json-edit"),
         Item.new("{space:repeater.grpc-add-field}", "gRPC: set or add one field from path=value, or remove one with -path (by number without a .proto)", "repeater.grpc-add-field"),
         Item.new("^V", "transport HTTP/1.1 ↔ HTTP/2 · WebSocket tab: WS → HTTP/1.1 → HTTP/2 (handshake as plain HTTP)", "repeater.toggle-http2"),
+        Item.new("{space:repeater.toggle-http3}", "transport HTTP/3 (QUIC, https only) ↔ HTTP/1.1 · turns HTTP/2 off", "repeater.toggle-http3"),
         Item.new("{space:repeater.cycle-tls-preset}", "TLS: cycle the handshake fingerprint (default → chrome / firefox / safari / curl)", "repeater.cycle-tls-preset"),
         Item.new("{space:repeater.send-group}", "send group: %%%-split requests on one connection", "repeater.send-group"),
         Item.new("↹", "cycle target → request → response"),
@@ -217,6 +218,7 @@ module Gori::Tui
         # key silently reflowed the template you had just finished marking by hand.
         Item.new("^U", "pretty-print the template body ({space:fuzz.clear-marks} clears §)", "fuzz.pretty-template"),
         Item.new("^V", "toggle transport HTTP/1.1 ↔ HTTP/2", "fuzz.toggle-http2"),
+        Item.new("{space:fuzz.toggle-http3}", "transport HTTP/3 (QUIC, https only) ↔ HTTP/1.1 · turns HTTP/2 off", "fuzz.toggle-http3"),
         Item.new("^S", "SNI override (on the target)", "fuzz.toggle-sni"),
         Item.new("^O", "focus the config pane (payload sets · Mode · Advanced · Run)"),
         Item.new("config", "↑/↓ rows · ↵ edit a set / Add / Advanced / Run · ←/→ Mode · Del remove a set"),

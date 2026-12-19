@@ -1,9 +1,9 @@
 require "../spec_helper"
 require "socket"
 
-# The h3 `Alt-Svc` strip on the HTTP/1.1 path (settings `network.strip_alt_svc`). gori does not
-# intercept HTTP/3, so an advertisement the client acts on takes it onto a transport gori has no
-# listener for — and History simply stops. What is pinned here is the whole contract: what the
+# The h3 `Alt-Svc` strip on the HTTP/1.1 path (settings `network.strip_alt_svc`). QUIC does not
+# travel through a proxy connection, so an advertisement the client acts on takes it off this
+# path — and, unless an `http3` listener catches it (#825), History simply stops. What is pinned here is the whole contract: what the
 # CLIENT receives, what the STORE keeps, what the flow says about it, and who wins when an
 # operator's own rule disagrees.
 

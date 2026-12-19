@@ -45,6 +45,15 @@ module Gori::Sequencer
     def initialize(@reason : Reason, message : String, @detail : String? = nil)
       super(message)
     end
+
+    # The sentence when `Plan.build` refused HTTP/3 for this target (#825), or nil: the
+    # scheme is cleartext, or this binary has no QUIC. Told apart by the message rather than
+    # a new `Reason` (every surface `case`s the enum exhaustively), as `mint_refusal` is. A
+    # surface that words `reason` itself asks this first: "invalid target" or "use http://
+    # or https://" would send the operator to fix a target that is not what is wrong.
+    def http3_refusal : String?
+      message if Repeater::H3Engine.plan_refusal?(message)
+    end
   end
 
   # A normalized, surface-independent description of ONE sequencer run.
@@ -76,6 +85,8 @@ module Gori::Sequencer
     # The effective protocol: the caller has already folded "forced" and "the seeding flow
     # used h2" together, because only the surface knows about its own --http2 flag.
     property? http2 : Bool
+    # Send over HTTP/3. Wins over `http2?`; a surface refuses the pair.
+    property? http3 : Bool
     # Mode, token descriptor, goal, pacing, caps — the live instance the caller owns.
     property config : Config
     # Verify upstream TLS certificates.
@@ -93,6 +104,7 @@ module Gori::Sequencer
                    @default_target : String? = nil,
                    @target : String? = nil,
                    @http2 : Bool = false,
+                   @http3 : Bool = false,
                    @config : Config = Config.new,
                    @verify : Bool = true,
                    @sni : String? = nil,
@@ -126,9 +138,11 @@ module Gori::Sequencer
     # (`Outbound#check_request`). Empty on an analyse-only plan — there is no request.
     getter request_target : String
     getter? http2 : Bool
+    getter? http3 : Bool
 
     def initialize(@engine : Engine, @config : Config, @origin : Fuzz::Origin?,
-                   @request : Bytes, @request_target : String, @http2 : Bool)
+                   @request : Bytes, @request_target : String, @http2 : Bool,
+                   @http3 : Bool = false)
     end
 
     # The progress denominator every surface reports against: the goal in live replay, the
@@ -154,6 +168,9 @@ module Gori::Sequencer
       # position|jsonpath" rule while parsing the args hash, so a blank descriptor cannot
       # reach the check below from there and its precedence is decided before this point.)
       origin = resolve_origin(options)
+      if options.http3? && (why = Repeater::H3Engine.plan_refusal(origin.scheme))
+        raise PlanError.new(PlanError::Reason::BadTarget, why, origin.scheme)
+      end
       check_token_loc(config.token_loc)
 
       # ONE `Env.expand_wire` over the request, before anything reads it. The TUI never ran
@@ -208,14 +225,16 @@ module Gori::Sequencer
       # entropy verdict shaped by socket reuse, so `--no-keep-alive` is there to re-take the
       # sample over fresh connections and compare. Worth knowing on h2 specifically, because
       # a sequence seeded from a captured h2 flow selects h2 without being asked.
-      sender = Fuzz::Sender.new(origin, outbound, http2: options.http2?, verify: options.verify?,
+      sender = Fuzz::Sender.new(origin, outbound, http2: options.http2? && !options.http3?,
+        http3: options.http3?, verify: options.verify?,
         sni: resolve_sni(options.sni), timeout: config.timeout, overrides: options.overrides,
         evidence: options.evidence?, keep_alive: config.keep_alive?, idle_conns: config.concurrency)
-      engine = Engine.new(request, options.http2?, sender, config)
+      engine = Engine.new(request, options.http2? || options.http3?, sender, config)
       outbound.halt = ->engine.stopped?
       new(engine: engine, config: config,
         origin: origin, request: request,
-        request_target: Gori::Outbound.request_target(request), http2: options.http2?)
+        request_target: Gori::Outbound.request_target(request),
+        http2: options.http2? && !options.http3?, http3: options.http3?)
     end
 
     # Refuse a descriptor that cannot match a response, before a single request is sent.

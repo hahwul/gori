@@ -176,9 +176,14 @@ module Gori
     # spec passes a factory returning a fake `Fuzz::Backend`.
     class Engine
       alias BackendFactory = Proc(Fuzz::Origin, Bool, String?, Fuzz::Backend)
+      # The backend for a flow captured over HTTP/3, when the engine has one. Separate from
+      # `BackendFactory` so that a spec's three-argument factory stays the whole contract for
+      # everything else: without it such a flow is replayed through `BackendFactory` as HTTP/2.
+      alias H3BackendFactory = Proc(Fuzz::Origin, String?, Fuzz::Backend)
 
       # The live engine's Outbound, so a run's `stop` also ends a wait for the project budget.
-      def initialize(@backend_factory : BackendFactory, @outbound : Gori::Outbound? = nil)
+      def initialize(@backend_factory : BackendFactory, @outbound : Gori::Outbound? = nil,
+                     @h3_backend_factory : H3BackendFactory? = nil)
       end
 
       # The live engine: sends through `Fuzz::Sender`, scope-gated by `outbound`.
@@ -218,7 +223,10 @@ module Gori
         new(->(origin : Fuzz::Origin, http2 : Bool, sni : String?) {
           Fuzz::Sender.new(origin, outbound, http2, verify_upstream, sni, timeout: timeout,
             slot_overlay: false, overrides: overrides).as(Fuzz::Backend)
-        }, outbound)
+        }, outbound, ->(origin : Fuzz::Origin, sni : String?) {
+          Fuzz::Sender.new(origin, outbound, false, verify_upstream, sni, timeout: timeout,
+            slot_overlay: false, overrides: overrides, http3: true).as(Fuzz::Backend)
+        })
       end
 
       # Replay `detail` under every identity — baseline first, so the others can be judged
@@ -242,7 +250,7 @@ module Gori
         row = detail.row
         ordered = order_baseline_first(identities)
         origin = Fuzz::Origin.new(row.scheme, row.host, row.port)
-        http2 = detail.http_version.starts_with?("HTTP/2")
+        http2, http3 = Repeater::H3Engine.replay_transport(detail.http_version, row.scheme, row.host, row.port)
         # The REPLAYABLE bytes, not `request_head` + `request_body` glued together: a flow
         # captured through the proxy carries an ABSOLUTE-FORM request line
         # ("GET http://h/p HTTP/1.1"), which an origin dialed directly reads as a path of its
@@ -260,7 +268,9 @@ module Gori
         head_request = row.method.upcase == "HEAD"
         # The captured SNI when it is not just the host (vhost routing, fronting): a replay without
         # it reaches a different virtual host and judges a request the capture never made.
-        backend = @backend_factory.call(origin, http2, Repeater::FlowRequest.seed_sni(detail))
+        sni = Repeater::FlowRequest.seed_sni(detail)
+        backend = (http3 ? @h3_backend_factory : nil).try(&.call(origin, sni)) ||
+                  @backend_factory.call(origin, http2 || http3, sni)
         baseline_trial = nil.as(Trial?)
         trials = [] of Trial
         begin

@@ -47,16 +47,25 @@ module Gori
         # reports (settings `network.strip_alt_svc`). Two spellings of "advertises h3" would
         # mean a flow flagged for a header gori had already removed, or a header removed with
         # nothing saying so.
+        #
+        # Not on a flow that is itself HTTP/3 (#825): its client is already on QUIC and gori
+        # is reading it, so "may bypass the proxy" would be said of the one exchange that
+        # did not. That flow says `HTTP/3` instead (`check_protocols`).
         private def check_alt_svc(ctx : Context, acc : Array(Detection)) : Nil
+          return if ctx.detail.http_version.starts_with?("HTTP/3")
           return unless resp = ctx.raw_response
           return unless resp.headers.has?("Alt-Svc")
           resp.headers.get_all("Alt-Svc").each do |alt_svc|
             if ev = Gori::AltSvc.h3_evidence(alt_svc)
-              acc << tech(ctx, "tech_http3", "HTTP/3 advertised via Alt-Svc", ev)
+              acc << tech(ctx, "tech_http3", H3_ADVERTISED, ev)
               break
             end
           end
         end
+
+        # The title of the ADVERTISEMENT finding. `Analyzer#persist` announces a host by it,
+        # and must not announce one whose HTTP/3 gori carried.
+        H3_ADVERTISED = "HTTP/3 advertised via Alt-Svc"
 
         private def check_protocols(ctx : Context, acc : Array(Detection)) : Nil
           detail = ctx.detail
@@ -86,7 +95,10 @@ module Gori
           # raw head bytes: event_stream? would copy the whole head to a String and split it into
           # per-header Strings on EVERY flow just to read a header we are already holding.
           acc << tech(ctx, "tech_sse", "Server-Sent Events stream") if Sse.sse?(resp_ct)
-          if detail.http_version.starts_with?("HTTP/2") || !detail.h2_conn_id.nil?
+          # `h2_conn_id` links a flow to its frame log, which HTTP/3 flows have as well (#825).
+          if detail.http_version.starts_with?("HTTP/3")
+            acc << tech(ctx, "tech_http3", "HTTP/3")
+          elsif detail.http_version.starts_with?("HTTP/2") || !detail.h2_conn_id.nil?
             acc << tech(ctx, "tech_http2", "HTTP/2")
           end
         end

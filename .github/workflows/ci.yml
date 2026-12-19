@@ -17,6 +17,10 @@ on:
       - scripts/bench_check.sh
       - scripts/script_check.sh
       - scripts/ameba_gate.sh
+      # HTTP/3's pinned libraries. A change here is what the link jobs run.
+      - scripts/build-quic-deps.sh
+      - scripts/ci-http3-setup.sh
+      - scripts/quic_abi_check.sh
       # …and the lint gate's config: a relaxed or added rule must wake `lint-gate`.
       - .ameba.yml
       # Generated from shard.lock, and checked against it by `build-crystal`. The
@@ -91,7 +95,22 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libbrotli-dev libzstd-dev libsqlite3-dev
+            pkg-config cmake xz-utils libbrotli-dev libzstd-dev libsqlite3-dev
+      - name: Cache QUIC libraries
+        uses: actions/cache@v4
+        with:
+          path: .quic-deps
+          key: quic-deps-${{ runner.os }}-${{ hashFiles('scripts/build-quic-deps.sh', 'scripts/ci-http3-setup.sh') }}
+      - name: Set up HTTP/3 libraries
+        # Pinned ngtcp2 and nghttp3, against this runner's OpenSSL when it is
+        # 3.5 or newer and against a private OpenSSL 3.5.4 otherwise. The
+        # script writes PKG_CONFIG_PATH, and LD_LIBRARY_PATH when that private
+        # libssl is what the binary has to load.
+        run: scripts/ci-http3-setup.sh
+      - name: Check QUIC library ABI
+        # The Crystal bindings pass C structs by pointer. A successful link alone
+        # cannot detect an offset change in the installed library headers.
+        run: scripts/quic_abi_check.sh
       - name: Install dependencies
         # `--production` (= `--frozen --without-development`) rather than a bare
         # install. Two reasons, one of each kind:
@@ -166,7 +185,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libbrotli-dev libzstd-dev libsqlite3-dev
+            pkg-config cmake xz-utils libbrotli-dev libzstd-dev libsqlite3-dev
       - name: Install dependencies
         # `--production`: see the note on the same step in `build-crystal`.
         run: shards install --production
@@ -268,7 +287,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libbrotli-dev libzstd-dev libsqlite3-dev
+            pkg-config cmake xz-utils libbrotli-dev libzstd-dev libsqlite3-dev
+      - name: Cache QUIC libraries
+        uses: actions/cache@v4
+        with:
+          path: .quic-deps
+          key: quic-deps-${{ runner.os }}-${{ hashFiles('scripts/build-quic-deps.sh', 'scripts/ci-http3-setup.sh') }}
+      - name: Set up HTTP/3 libraries
+        run: scripts/ci-http3-setup.sh
       - name: Install dependencies
         # `--production`: see the note on the same step in `build-crystal`.
         run: shards install --production
@@ -321,7 +347,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libbrotli-dev libzstd-dev libsqlite3-dev
+            pkg-config cmake xz-utils libbrotli-dev libzstd-dev libsqlite3-dev
+      - name: Cache QUIC libraries
+        uses: actions/cache@v4
+        with:
+          path: .quic-deps
+          key: quic-deps-${{ runner.os }}-${{ hashFiles('scripts/build-quic-deps.sh', 'scripts/ci-http3-setup.sh') }}
+      - name: Set up HTTP/3 libraries
+        run: scripts/ci-http3-setup.sh
       - name: Install dependencies
         # `--production`: see the note on the same step in `build-crystal`.
         run: shards install --production

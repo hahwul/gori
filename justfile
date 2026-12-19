@@ -6,6 +6,17 @@ alias vu := version-update
 alias bm := benchmark
 alias ds := docs-serve
 
+# When .quic-deps exists, recipes link the pinned ngtcp2 and nghttp3 there (#825).
+# just evaluates this once, as it loads, so `just quic-deps build` still sees the
+# path from before quic-deps ran. Run `just quic-deps`, then `just build`.
+export PKG_CONFIG_PATH := ```
+    if [ -d .quic-deps/lib/pkgconfig ]; then
+      printf '%s' "$PWD/.quic-deps/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+    else
+      printf '%s' "${PKG_CONFIG_PATH-}"
+    fi
+```
+
 [private]
 default:
     @just --list
@@ -19,6 +30,12 @@ dev: build
 [group('build')]
 build:
     shards build
+
+# Build pinned ngtcp2 1.26.0 and nghttp3 1.19.0 into .quic-deps (#825). Then `just build`.
+[doc('Build pinned ngtcp2 and nghttp3 for HTTP/3.')]
+[group('build')]
+quic-deps:
+    scripts/build-quic-deps.sh
 
 # Pack a Claude Desktop .mcpb around a release binary. macOS input is the
 # tarball from scripts/package-macos.sh (the binary plus lib/), not the raw

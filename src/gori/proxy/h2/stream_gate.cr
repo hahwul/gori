@@ -6,6 +6,7 @@ require "./extract"
 require "./grpc"
 require "../sink"
 require "../upstream"
+require "../field_sandbox"
 require "../../interceptor"
 require "../../outbound"
 # The class body continues in `stream_gate/` — one class-reopen file per slice, the same shape

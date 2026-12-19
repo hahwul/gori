@@ -18,7 +18,7 @@ Match a field with `field:value` (substring or exact, depending on the field):
 | `url` | Full URL |
 | `method` | HTTP method |
 | `scheme` | `http` / `https` |
-| `proto` | Protocol: `http`, `ws`, `grpc`, `sse`. Suffix `s` for the TLS one (`https`, `wss`, `grpcs`, `sses`), and `websocket` is an alias of `ws` |
+| `proto` | Protocol: `http`, `ws`, `grpc`, `sse`. Suffix `s` for the TLS one (`https`, `wss`, `grpcs`, `sses`), and `websocket` is an alias of `ws`. The HTTP version is `h1`, `h2` or `h3` (also `http1`, `http2`, `http3`, `http/2`, `http/3`), read from the flow's request line: `h1` is everything that is neither HTTP/2 nor HTTP/3. The two kinds combine, as in `proto:h3 proto:grpc` |
 | `src` | Where the flow came from ([below](#src-provenance)) |
 | `via` | `tui` / `cli` / `mcp`. Which gori surface sent it ([below](#via-surface)) |
 | `client` | The client tag a captured flow's proxy login named, matched exactly ([below](#client-tag)) |
@@ -308,7 +308,7 @@ Every filter bar shares the boolean grammar above (`AND`/`OR`/`NOT`, `-`, parent
 | History, `gori run history`, MCP | The full table above |
 | Sitemap, `gori run sitemap`, MCP `list_sitemap` | The same, plus `tag:` for per-node path memos: a case-insensitive substring of the memo, matching the tagged path, everything under it and the paths leading to it. `-tag:` drops that subtree, and every `tag:` term is ANDed with the rest of the query |
 | Colour rules (Colormarker) | The same. A colour rule takes the query the History bar takes |
-| Intercept catch condition, extract-rule condition | `host`, `port`, `path`, `url`, `method`, `scheme`, `status`, `proto`, `header`, `body`. **Every other field is refused** (see below). `proto` answers only `ws` or `http` here: gRPC and SSE are read off a captured response's Content-Type, so `proto:grpc`, `proto:sse` and the TLS spellings never match |
+| Intercept catch condition, extract-rule condition | `host`, `port`, `path`, `url`, `method`, `scheme`, `status`, `proto`, `header`, `body`. **Every other field is refused** (see below). `proto` answers only `ws` or `http` here: gRPC and SSE are read off a captured response's Content-Type, so `proto:grpc`, `proto:sse` and the TLS spellings never match. Neither do the HTTP versions (`proto:h1`, `proto:h2`, `proto:h3`) |
 | Probe | `severity` (`sev`), `status` (`st`), `category` (`cat`), `host`, `code` |
 | Issues | `severity` (`sev`), `status` (`st`), `host`, `title`, `cvss` |
 | Sub-tab strip `/` filter (Repeater and the other tool tabs), MCP `get_repeater_context` `filter` | `tag`, `name`, `host` (`target`), `method` (`verb`), `status`: the last send's outcome as a code matched by prefix (`status:4` is every 4xx), `error` or `unsent` |

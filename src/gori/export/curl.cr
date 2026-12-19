@@ -154,8 +154,8 @@ module Gori
         parts << flag if flag
         # curl writes the version token itself, and only the ones it speaks, so `HTTP/1.2`,
         # `HTTP/0.9` or a lowercase `http/1.1` went out in curl's own spelling without a word.
-        unless version.empty? || version.in?("HTTP/1.1", "HTTP/1.0", "HTTP/2")
-          sent = flag ? (flag == "--http1.0" ? "HTTP/1.0" : "HTTP/2") : "HTTP/1.1"
+        unless version.empty? || version.in?("HTTP/1.1", "HTTP/1.0", "HTTP/2") || (version == "HTTP/3" && flag)
+          sent = flag ? SENT_AS[flag]? || "HTTP/2" : "HTTP/1.1"
           notes << "# version #{Escape.comment(version)} sent as #{sent}: curl writes the request " \
                    "line's version itself. --format raw has the captured line"
         end
@@ -482,11 +482,19 @@ module Gori
       # negotiation to do — it must be asserted up front, and `--http2` alone would send an h1
       # request to a server that only speaks h2c. HTTP/1.1 needs nothing: it is curl's
       # default, and 1.0 is not, so a 1.0 capture replayed as 1.1 without `--http1.0`.
+      #
+      # HTTP/3 is `--http3`, which lets curl fall back to an older version when QUIC does not
+      # connect — the same "try it, then settle" a browser does. Over http:// there is no
+      # HTTP/3 to ask for, so the capture's version is reported as unsendable instead.
       private def self.version_flag(version : String, url : String) : String?
         return "--http1.0" if version.upcase == "HTTP/1.0"
+        return (url.starts_with?("https://") ? "--http3" : nil) if version.upcase == "HTTP/3"
         return nil unless version.upcase == "HTTP/2"
         url.starts_with?("https://") ? "--http2" : "--http2-prior-knowledge"
       end
+
+      # The version each protocol flag makes curl write, for the "sent as" note.
+      private SENT_AS = {"--http1.0" => "HTTP/1.0", "--http3" => "HTTP/3"}
 
       # The body as a curl argument, or a named refusal. `shell_quote` carries ANY byte verbatim
       # inside '…' except one: 0x00. A shell command line is a NUL-terminated argv, so no quoting

@@ -19,6 +19,7 @@ module Gori::Fuzz
       # (`--verbatim` turns auto Content-Length off on the copy), so the stored tab says that.
       state = SessionConfig.new(plan.config, plan.matcher, options.http2?, options.sni || "",
         options.sources.map { |source| SetSpec.from_source(source) })
+      state.http3 = options.http3?
       state.options = SessionOptions.capture(options)
       state.evidence = options.evidence?
       state.grpc_fields = options.grpc_fields.empty? ? "" : options.grpc_fields.to_json
@@ -46,7 +47,7 @@ module Gori::Fuzz
     def insert(store : Store, name : String?, flow_id : Int64?) : Int64
       position = (store.fuzz_sessions.max_of?(&.position) || -1) + 1
       store.insert_fuzz_session(@target, @template, @state.http2?, @state.sni.presence,
-        @state.to_json, flow_id, position, name)
+        @state.to_json, flow_id, position, name, http3: @state.http3?)
     end
   end
 end

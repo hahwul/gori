@@ -25,7 +25,7 @@ module Gori
         request_file : String? = nil
         request_raw : String? = nil
         request_stdin = false
-        http2 = false
+        protocol : Symbol? = nil
         sni : String? = nil
         tls_preset : String? = nil
         insecure = false
@@ -72,14 +72,15 @@ module Gori
           p.on("-fFILE", "--request-file=FILE", "Send the raw HTTP request in FILE instead of building one (the URL names only where to dial)") { |v| request_file = v }
           p.on("-rRAW", "--request-raw=RAW", "Send this raw HTTP request string instead of building one") { |v| request_raw = v }
           p.on("--request-stdin", "Read the raw HTTP request from stdin (a pipe or a redirect, never a terminal)") { request_stdin = true }
-          p.on("--http2", "Send over HTTP/2") { http2 = true }
+          p.on("--http2", "Send over HTTP/2") { protocol = agree(protocol, :h2, "--http2/--http3") }
+          p.on("--http3", "Send over HTTP/3 (QUIC; https only)") { protocol = agree(protocol, :h3, "--http2/--http3") }
           p.on("--sni=HOST", "TLS SNI override") { |v| sni = v }
           p.on("--tls-preset=NAME", TLS_PRESET_HELP) { |v| tls_preset = v }
           p.on("-k", "--insecure-upstream", "Do not verify the upstream TLS certificate") { insecure = true }
           p.on("--timeout=SEC", "Per-operation connect + idle timeout (seconds)") { |v| timeout = parse_count(v, "--timeout").seconds }
           sse_options(p, sse, Repeater::StreamBound::SEND)
           p.on("--allow-unscoped", "Send even if the target is outside the project scope (the Sandbox still applies)") { allow_unscoped = true }
-          p.on("--verbatim", "Send what you typed EXACTLY: no token expansion ($ENV.KEY, $BIND.NAME, $GEN.*) in -H/-d/-b or a raw request, no bare-LF→CRLF promotion of a raw request's head, no -X upper-casing, and on HTTP/2 no field-name lowercasing. The URL is still expanded: it names where to dial") { verbatim = true }
+          p.on("--verbatim", "Send what you typed EXACTLY: no token expansion ($ENV.KEY, $BIND.NAME, $GEN.*) in -H/-d/-b or a raw request, no bare-LF→CRLF promotion of a raw request's head, no -X upper-casing, and on HTTP/2 or HTTP/3 no field-name lowercasing. The URL is still expanded: it names where to dial") { verbatim = true }
           p.on("--slot=NAME", "Send as this SESSION SLOT — its header overlay, and its binding table for $BIND.NAME tokens") { |v| slot = v.strip }
           p.on("--record-history", "Also write the request + response to History as a flow, and print its id (default: off)") { record_history = true }
           p.on("--save-as-repeater", "Also save this request + response as a Repeater session, and print its id") { save_as_repeater = true }
@@ -130,6 +131,7 @@ module Gori
         built = send_built(dial_url, raw_content, method, header_pairs, body_file_bytes, body, verbatim)
         request = grpc_fields_or_abort(built.bytes, grpc_fields, "gori run send")
         outbound = project_outbound(project, allow_unscoped)
+        http2, http3 = transport(protocol, false, false)
         plan = begin
           # The shape MCP's `send_request{url}` hands the builder, for the reason it gives: the
           # request was expanded and framed above, so a second expansion pass would expand a
@@ -140,7 +142,7 @@ module Gori
             expand_request: false, expand_bindings: !verbatim, auto_content_length: false,
             preserve_field_case: verbatim,
             origin: Repeater::Origin.new(built.scheme, built.host, built.port),
-            sni: sni, tls_preset: tls_preset, http2: http2, verify: !insecure,
+            sni: sni, tls_preset: tls_preset, http2: http2, http3: http3, verify: !insecure,
             timeout: timeout, overrides: host_overrides, sse: sse.bound(Repeater::StreamBound::SEND),
             transform: transform), outbound)
         rescue ex : Repeater::PlanError
@@ -360,7 +362,7 @@ module Gori
         wire = budget_wire(plan, budget)
         # A raw request's head the operator did not terminate — said before the origin answers,
         # like `repeater send`. A built one is always terminated.
-        STDERR.puts "gori run send: #{unterminated_head_note}" if raw && !plan.http2? && !Env.head_terminated?(wire)
+        STDERR.puts "gori run send: #{unterminated_head_note}" if raw && !plan.field_framed? && !Env.head_terminated?(wire)
         via = announce_send_via(plan, refused: !budget.nil?, format: format)
         result = budget ? Repeater::Engine.error(budget, Time.instant) : plan.send_wire(wire, admitted: true)
         # Nor does it get a History flow, as on the TUI and MCP: the budget refused it before the socket.

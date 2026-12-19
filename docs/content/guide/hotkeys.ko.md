@@ -437,7 +437,7 @@ History에서 이 동작들은 예전에 `c` `z` `m` `q` `u` `d` `⇧B`였습니
 
 | Display… | | Protocol… | |
 |-----|---|-----|---|
-| `x` | 헥스 (History 상세, Repeater 두 패널) | `2` | HTTP/2 |
+| `x` | 헥스 (History 상세, Repeater 두 패널) | `2` · `3` | HTTP/2 · HTTP/3 |
 | `p` · `u` · `b` | Pretty · Unicode 이스케이프 · 공백 | `s` | SNI 재정의 |
 | `d` · `e` | 응답 diff · envelope/decoded | `c` | Content-Length 자동 계산 |
 | `s` · `f` · `c` | 정적 자산 · follow · Columns… (Fuzzer는 Extractors…) | `w` | Sec-WebSocket-Key 재사용 |
@@ -462,6 +462,7 @@ History에서 이 동작들은 예전에 `c` `z` `m` `q` `u` `d` `⇧B`였습니
 - 직접 키는 그대로입니다. `Ctrl-X` 헥스(Repeater에서는 포커스가 있는 패널의 것: 요청의 헥스 편집이나
   응답의 헥스 덤프이며, 두 행 모두 이 키를 보여줍니다), `p` pretty, `u` Unicode, `b` 공백, `⇧D` diff,
   `Ctrl-T` envelope, `a` 모두 보기, `Ctrl-V` HTTP/2, `Ctrl-S` SNI, `Ctrl-L` Content-Length 자동 계산.
+  HTTP/3에는 직접 키가 없습니다. `P` `3`으로 바꾸며, HTTP/3 요청에서 `Ctrl-V`를 누르면 HTTP/1.1로 돌아갑니다.
 
 헥스는 예전에 History 상세에서 `e`, Repeater 요청 패널에서 `x`, 응답 패널에서 `h`였고 이제
 셋 모두 `Z` `x`입니다. Probe의 **Show closed**와 Params 탭의 **All headers**는 `Space` `a`였고

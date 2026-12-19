@@ -101,6 +101,7 @@ module Gori
             RequestBuilder::Built.new(plan.bytes, plan.scheme, plan.host, plan.port)
           end
         http2 = plan.http2?
+        http3 = plan.http3?
         # The SEND SEAM's output, taken once: `plan.bytes` is the assembled draft, and the two
         # passes that turn it into the message (the `$NAME` binding pass and the active session
         # slot's header overlay) used to run out of sight inside `plan.send`. So the recorded
@@ -119,7 +120,7 @@ module Gori
         wire = wire_request(plan, built, h1_wire)
         recorded_flow_id = nil.as(Int64?)
         if record_history
-          id = record_outbound_request(built, wire, http2, plan.h2_fields,
+          id = record_outbound_request(built, wire, plan.http_version, plan.h2_fields,
             source_ref: send_seed_ref(h), rewrite: plan.rewrite)
           # BEFORE the send, and it stays that way: `record_history` defaults to true and is an
           # audit promise, so a row that cannot be written means this request must not go out
@@ -171,11 +172,11 @@ module Gori
         per_send_edit = per_send_edit(h, applied_rules)
         write_back_repeater_response(h, result, per_send_edit, sent_row_digest)
         # Audit trail on STDERR — never STDOUT (reserved for JSON-RPC).
-        Log.info { "send_request #{built.scheme}://#{built.host}:#{built.port} http2=#{http2} scope=#{sc.decision} flow_id=#{recorded_flow_id || "none"} -> #{result.ok? ? "ok" : result.error}" }
+        Log.info { "send_request #{built.scheme}://#{built.host}:#{built.port} http2=#{http2} http3=#{http3} scope=#{sc.decision} flow_id=#{recorded_flow_id || "none"} -> #{result.ok? ? "ok" : result.error}" }
 
         repeater_id, repeater_response_saved = persist_send_repeater(h, save, built, http2, result,
           issue_id, recorded_flow_id, plan.h2_fields,
-          sni: plan.sni, auto_cl: send_persist_auto_cl(h), tls_preset: plan.tls_preset)
+          sni: plan.sni, auto_cl: send_persist_auto_cl(h), tls_preset: plan.tls_preset, http3: http3)
         # Issue links come from MCP-only arguments, so that relation stays in this adapter; the
         # shared seam persists the Repeater row and its response evidence. The request already
         # went out, so the refusal names where its response is.
@@ -193,7 +194,7 @@ module Gori
           repeater_response_saved && !chain.try(&.steps.any?(&.error.nil?)) ? repeater_id : nil) : nil
         body_cap = Serialize::MAX_TEXT if body_auto && body_more.nil?
         Result.new(send_result_json(final, recorded_flow_id, repeater_id,
-          include_sensitive_headers, sc, built, wire, http2, body_cap, body_omit, applied_rules, plan.h2_fields,
+          include_sensitive_headers, sc, built, wire, plan.http_version, body_cap, body_omit, applied_rules, plan.h2_fields,
           request_line_rewritten, plan.websocket?, unbound_overlay,
           # h1 ONLY, and asked of `h1_wire` rather than of `wire`. A blank-line head
           # terminator is an HTTP/1.1 wire fact: `wire` on h2 is the HPACK dump, which has no
@@ -202,7 +203,7 @@ module Gori
           # field list in which the missing line was never represented, so the request that
           # reaches the socket is well-formed and the note would describe bytes nothing sent.
           # See `CLI::Run.unterminated_head?`, which argues it at length.
-          head_unterminated: plan.h2_fields.nil? && !plan.http2? && !Env.head_terminated?(h1_wire),
+          head_unterminated: plan.h2_fields.nil? && !plan.field_framed? && !Env.head_terminated?(h1_wire),
           # https only: a plaintext leg sends no ClientHello, so naming a preset there would
           # report a handshake that did not happen.
           tls_preset: plan.scheme == "https" ? plan.tls_preset : nil,
@@ -232,14 +233,14 @@ module Gori
       private def race_requests(h) : Result
         members = race_member_ids(h)
         return members if members.is_a?(Result)
-        force_http2 = present?(h, "http2") ? bool_arg(h, "http2", false) : nil
+        forced = race_transport_arg(h)
         verbatim = bool_arg(h, "verbatim", false)
         insecure = bool_arg(h, "insecure", false)
         timeout = fuzz_timeout(h)
         ob = outbound(bool_arg(h, "allow_unscoped", false))
         ob.halt = cancel_signal # a cancel also ends a wait for the project budget
 
-        built = build_race_plan(members, force_http2, insecure, verbatim, timeout, store, ob)
+        built = build_race_plan(members, forced, insecure, verbatim, timeout, store, ob)
         return built if built.is_a?(Result)
         plan, labels = built
 
@@ -257,7 +258,7 @@ module Gori
                            cancel : Proc(Bool)?) : Result
         ob.halt = cancel
         results = plan.send_race
-        Log.info { "race_requests #{plan.scheme}://#{plan.host}:#{plan.port} x#{results.size} (#{plan.http2? ? "h2" : "h1"}) -> #{results.count(&.ok?)} ok" }
+        Log.info { "race_requests #{plan.scheme}://#{plan.host}:#{plan.port} x#{results.size} (#{plan.http3? ? "h3" : (plan.http2? ? "h2" : "h1")}) -> #{results.count(&.ok?)} ok" }
         Result.new(race_result_json(members, labels, results, plan))
       end
 
@@ -285,7 +286,7 @@ module Gori
       # The ready-to-send race plan and its per-member labels, or the error Result to return:
       # loads every session, resolves the transport (forced, or the sessions' shared one),
       # asserts one origin across the group, and builds ONE plan over every member's request.
-      private def build_race_plan(members : Array(Int64), force_http2 : Bool?, insecure : Bool,
+      private def build_race_plan(members : Array(Int64), forced : {Bool, Bool}?, insecure : Bool,
                                   verbatim : Bool, timeout : Time::Span?, st : Store,
                                   ob : Outbound, what : String = "a race") : {Repeater::Plan, Array(String)} | Result
         loaded = [] of {Int64, Store::RepeaterRecord}
@@ -305,15 +306,8 @@ module Gori
         end
         overrides = Gori::HostOverrides.load(st)
 
-        mode = force_http2
-        if mode.nil?
-          modes = loaded.map { |(_, rec)| rec.http2? }.uniq!
-          if modes.size > 1
-            return err("the sessions mix HTTP/1.1 and HTTP/2 — pass http2:true or http2:false to force one",
-              "INVALID_ARGUMENT", field: "http2")
-          end
-          mode = modes.first
-        end
+        mode = forced || race_shared_transport(loaded)
+        return mode if mode.is_a?(Result)
 
         # The dial SIGNATURE every member must share (this also validates each target / env): the
         # group rides ONE Sender built from the anchor, so a member whose origin, Content-Length
@@ -325,7 +319,7 @@ module Gori
         labels = [] of String
         loaded.each do |(id, rec)|
           probe = race_member_probe(id, rec, race_member_options([rec.request], rec, insecure, overrides,
-            verbatim, timeout, rec.http2?, seeds.includes?(id)), ob)
+            verbatim, timeout, session_transport(rec), seeds.includes?(id)), ob)
           return probe if probe.is_a?(Result)
           sigs << Repeater.race_signature(probe.scheme, probe.host, probe.port,
             !verbatim && rec.auto_content_length?, rec.sni, rec.tls_preset)
@@ -371,13 +365,42 @@ module Gori
       # member's bytes and `rec` is the anchor). Mirrors the CLI's `session_plan_options`.
       private def race_member_options(requests : Array(Bytes), rec : Store::RepeaterRecord,
                                       insecure : Bool, overrides : Gori::HostOverrides?,
-                                      verbatim : Bool, timeout : Time::Span?, http2 : Bool,
+                                      verbatim : Bool, timeout : Time::Span?, transport : {Bool, Bool},
                                       evidence : Bool) : Repeater::PlanOptions
         Repeater::PlanOptions.new(requests, evidence: evidence,
-          default_target: rec.target, http2: http2, sni: rec.sni, timeout: timeout,
+          default_target: rec.target, http2: transport[0], http3: transport[1], sni: rec.sni, timeout: timeout,
           expand_request: !verbatim, expand_bindings: !verbatim, preserve_field_case: verbatim,
           auto_content_length: !verbatim && rec.auto_content_length?, verify: !insecure && @verify_upstream,
           overrides: overrides, tls_preset: rec.tls_preset)
+      end
+
+      # The transport every loaded session shares, or the refusal when they mix (a session's
+      # transport is one of three: `http3?` wins over `http2?`, as on a send).
+      private def race_shared_transport(loaded : Array({Int64, Store::RepeaterRecord})) : {Bool, Bool} | Result
+        modes = loaded.map { |(_, rec)| session_transport(rec) }.uniq!
+        return modes.first if modes.size == 1
+        names = modes.map { |(h2, h3)| h3 ? "HTTP/3" : (h2 ? "HTTP/2" : "HTTP/1.1") }.sort!
+        err("the sessions mix #{names.join(" and ")} — pass http2:true, http3:true, or both false to force one",
+          "INVALID_ARGUMENT", field: modes.any?(&.[1]) ? "http3" : "http2")
+      end
+
+      # A saved session's transport as `{http2, http3}`: `http3?` wins, as it does on a send.
+      private def session_transport(rec : Store::RepeaterRecord) : {Bool, Bool}
+        rec.http3? ? {false, true} : {rec.http2?, false}
+      end
+
+      # The transport a race/timing call FORCES, or nil to take the sessions' shared one. Either
+      # flag forces: `http3:true`, `http2:true`, and an explicit false on either (the other one
+      # absent) all name the protocol every member rides.
+      private def race_transport_arg(h) : {Bool, Bool}?
+        return nil unless present?(h, "http2") || present?(h, "http3")
+        transport_arg(h)
+      end
+
+      # The `transport` a race or timing reply reports.
+      private def race_transport_label(plan : Repeater::Plan) : String
+        return "single-packet h3" if plan.http3?
+        plan.http2? ? "single-packet h2" : "last-byte-sync h1"
       end
 
       private def race_member_request_line(request : Bytes) : String
@@ -415,7 +438,7 @@ module Gori
         JSON.build do |j|
           j.object do
             j.field "target", "#{plan.scheme}://#{plan.host}:#{plan.port}"
-            j.field "transport", plan.http2? ? "single-packet h2" : "last-byte-sync h1"
+            j.field "transport", race_transport_label(plan)
             j.field "responded", results.count(&.ok?)
             j.field "won_2xx", won
             j.field "members" do
@@ -459,7 +482,7 @@ module Gori
       private def timing_requests(h) : Result
         members = timing_member_ids(h)
         return members if members.is_a?(Result)
-        force_http2 = present?(h, "http2") ? bool_arg(h, "http2", false) : nil
+        forced = race_transport_arg(h)
         verbatim = bool_arg(h, "verbatim", false)
         insecure = bool_arg(h, "insecure", false)
         timeout = fuzz_timeout(h)
@@ -474,7 +497,7 @@ module Gori
 
         # The same origin/transport unification the race uses — a differential pair rides one
         # connection shape too, so a mismatch is refused rather than flattened.
-        built = build_race_plan(members, force_http2, insecure, verbatim, timeout, store, ob, "a timing run")
+        built = build_race_plan(members, forced, insecure, verbatim, timeout, store, ob, "a timing run")
         return built if built.is_a?(Result)
         plan, labels = built
 
@@ -492,7 +515,7 @@ module Gori
         mode = interleaved ? Repeater::Timing::Mode::Interleaved : Repeater::Timing::Mode::Auto
         rep = Repeater::Timing.run(plan, iterations: iterations, mode: mode, warmup: warmup,
           cancel: -> { !!cancel.try(&.call) })
-        transport = interleaved ? "interleaved" : (plan.http2? ? "single-packet h2" : "last-byte-sync h1")
+        transport = interleaved ? "interleaved" : race_transport_label(plan)
         Log.info { "timing_requests #{plan.scheme}://#{plan.host}:#{plan.port} x#{rep.iterations} (#{transport}) -> #{rep.verdict}" }
         subject = Repeater::Timing::Present::Subject.new(
           a_label: labels[0]? || "A", b_label: labels[1]? || "B",
@@ -522,7 +545,7 @@ module Gori
 
       # The arguments that DEFINE the request bytes. A stored source carries every one of them
       # already, so naming one beside a source describes a second, different request.
-      # `verbatim`, `http2`, `sni`, `tls_preset`, `reframe_grpc`, `grpc_fields`, `change_method`, `body_as`,
+      # `verbatim`, `http2`, `http3`, `sni`, `tls_preset`, `reframe_grpc`, `grpc_fields`, `change_method`, `body_as`,
       # `timeout_ms`, `insecure` and `keep_request_line` are deliberately NOT here: each one modifies how the stored request
       # is sent, which is exactly what a per-send override is for. (`keep_request_line` is read
       # only by the `flow_id` branch, as its own schema text says — it combines with a source
@@ -669,7 +692,7 @@ module Gori
       # a caller can confirm scheme/host/port/method/target/version independently
       # of which inputs it supplied (flow_id vs url/raw).
       private def emit_effective_request(j : JSON::Builder, built : RequestBuilder::Built,
-                                         wire : Bytes, http2 : Bool,
+                                         wire : Bytes, http_version : String?,
                                          h2_fields : Array({String, String})? = nil) : Nil
         # Field-native: the wire is a pseudo-explicit dump whose first line is `:method: …`,
         # not a request line — derive method/target from the FIELDS a receiver routes on (the
@@ -698,7 +721,7 @@ module Gori
             # This field's contract is "what actually went out": a `verbatim` send of
             # `GET /old09\r\n\r\n` is the HTTP/0.9 handling probe, and answering it with a
             # version that was never on the wire tells the agent its own test did not happen.
-            j.field "http_version", http2 ? "HTTP/2" : parts[2]?.try { |v| Serialize.text(v) }
+            j.field "http_version", http_version || parts[2]?.try { |v| Serialize.text(v) }
           end
         end
       end
@@ -754,7 +777,7 @@ module Gori
         strict = -> { outbound(false).tap(&.waiver=(nil)) }
         before = record_history ? ->(hop_plan : Repeater::Plan, hop_wire : Bytes) do
           built = RequestBuilder::Built.new(hop_plan.bytes, hop_plan.scheme, hop_plan.host, hop_plan.port)
-          id = record_outbound_request(built, wire_request(hop_plan, built, hop_wire), hop_plan.http2?)
+          id = record_outbound_request(built, wire_request(hop_plan, built, hop_wire), hop_plan.http_version)
           id > 0 ? id : "could not record the hop in History (the project's writer is busy), so it was not sent"
         end : nil
         # `record_outbound_response`, not the bare write: it reads the row back (so `more` is never
@@ -968,7 +991,7 @@ module Gori
                                         issue_id : Int64?, recorded_flow_id : Int64?,
                                         h2_fields : Array({String, String})? = nil,
                                         *, sni : String? = nil, auto_cl : Bool = false,
-                                        tls_preset : String? = nil) : {Int64?, Bool}
+                                        tls_preset : String? = nil, http3 : Bool = false) : {Int64?, Bool}
         return {nil, false} unless save
         # Preserve the original source flow for a flow repeater; otherwise link
         # the Repeater tab to the newly recorded History evidence.
@@ -980,7 +1003,7 @@ module Gori
         # stored SNI because it passed no stored value.
         persisted = Repeater::SendPersistence.persist(store, built.scheme, built.host, built.port,
           built.bytes, http2, auto_cl, flow_id, result, h2_fields,
-          sni: sni.presence || send_sni(h), tls_preset: tls_preset)
+          sni: sni.presence || send_sni(h), tls_preset: tls_preset, http3: http3)
         repeater_id = persisted.id
         return {nil, false} unless repeater_id
 
@@ -994,7 +1017,7 @@ module Gori
 
         if result.response
           probe_scan_saved_repeater(repeater_id, persisted.masked_target, persisted.masked_request, http2, flow_id,
-            result.head, result.body, result.duration_us)
+            result.head, result.body, result.duration_us, http3)
         end
         {repeater_id, persisted.response_saved?}
       end
@@ -1013,12 +1036,16 @@ module Gori
         int(h, "repeater_id").try(&.to_s)
       end
 
-      private def record_outbound_request(built : RequestBuilder::Built, wire : Bytes, http2 : Bool,
+      # `http_version` is the plan's (`Plan#http_version`): "HTTP/3" / "HTTP/2" for a
+      # field-framed send, nil for HTTP/1.x, whose row takes the version off its request line.
+      private def record_outbound_request(built : RequestBuilder::Built, wire : Bytes, http_version : String?,
                                           h2_fields : Array({String, String})? = nil,
                                           source_ref : String? = nil,
                                           rewrite : Store::Rewrite? = nil) : Int64
+        # `http3:` so the row's head line says `HTTP/3` like its version column
+        # (`Repeater::HistoryRecord` files a field-native h3 send the same way).
         head, body = Env.split_head_body(Repeater::SendPersistence.replayable_request(
-          h2_fields, built.scheme, built.host, built.port, wire))
+          h2_fields, built.scheme, built.host, built.port, wire, http3: http_version == "HTTP/3"))
         # Field-native: `head` is the h1 PROJECTION, not the pseudo-explicit dump, so the
         # method/target COLUMNS (list_history / QL / sitemap read them) come off the FIELDS a
         # receiver routes on and agree with the head text. See
@@ -1026,12 +1053,12 @@ module Gori
         if fields = h2_fields
           method = Proxy::H2::HeadCodec.pseudo(fields, ":method") || ""
           target = Proxy::H2::HeadCodec.pseudo(fields, ":path") || "/"
-          version = "HTTP/2"
+          version = http_version || "HTTP/2"
         else
           # Not `parse_request_head`: these bytes are the caller's, and under `verbatim` a bare-LF
           # terminator is the payload. See `Http1.authored_start_line` for why the shared parser
           # must stay strict, and `FlowMapper.authored_request` for an unframable line (#1423).
-          method, target, version = FlowMapper.authored_request(head, http2: http2)
+          method, target, version = FlowMapper.authored_request(head, http2: !http_version.nil?)
         end
         captured = Store::CapturedRequest.new(
           created_at: Time.utc.to_unix_ms * 1000_i64,
@@ -1040,7 +1067,7 @@ module Gori
           port: built.port,
           method: method,
           target: target,
-          http_version: http2 ? "HTTP/2" : version,
+          http_version: http_version || version,
           head: head,
           body: body,
           body_size: body.try(&.size.to_i64),
@@ -1139,7 +1166,7 @@ module Gori
       private def send_result_json(result : Repeater::Result, recorded_flow_id : Int64?,
                                    repeater_id : Int64?, include_sensitive_headers : Bool,
                                    sc : ScopeCheck, built : RequestBuilder::Built, wire : Bytes,
-                                   http2 : Bool, body_cap : Int32, body_omit : Bool,
+                                   http_version : String?, body_cap : Int32, body_omit : Bool,
                                    applied_rules : Bool = false,
                                    h2_fields : Array({String, String})? = nil,
                                    request_line_rewritten : Bool = false,
@@ -1164,7 +1191,7 @@ module Gori
             # The egress this send took — upstream proxy, environment proxy or direct, and the
             # setting that chose it (`Proxy::Upstream.via`, `gori run send`'s `via:`, #1625).
             j.field "via", via if via
-            emit_effective_request(j, built, wire, http2, h2_fields)
+            emit_effective_request(j, built, wire, http_version, h2_fields)
             emit_sent_h2_fields(j, h2_fields)
             # Only when it FIRED: gori changed the operator's stored bytes, so the surface
             # that reports the send has to say so (`effective_request.target` then shows the
@@ -1617,10 +1644,13 @@ module Gori
       private def send_plan_message(ex : Repeater::PlanError) : String
         detail = ex.detail
         case ex.reason
-        in Repeater::PlanError::Reason::NoRequest         then "the request is empty"
-        in Repeater::PlanError::Reason::NoTarget          then "'url' is required"
-        in Repeater::PlanError::Reason::BadTarget         then ex.message || "could not parse a target host from #{detail.inspect}"
-        in Repeater::PlanError::Reason::UnsupportedScheme then "unsupported scheme: #{detail} (only http/https)"
+        in Repeater::PlanError::Reason::NoRequest then "the request is empty"
+        in Repeater::PlanError::Reason::NoTarget  then "'url' is required"
+        in Repeater::PlanError::Reason::BadTarget then ex.message || "could not parse a target host from #{detail.inspect}"
+        in Repeater::PlanError::Reason::UnsupportedScheme
+          # `http3` on an http:// target (or a build without QUIC) is refused under this reason
+          # too; "only http/https" would tell the agent its scheme was the mistake.
+          ex.http3_refusal || "unsupported scheme: #{detail} (only http/https)"
         in Repeater::PlanError::Reason::UnresolvedEnv
           # The operator is named first: a second-factor secret is better set in gori than
           # handed to an agent, and a global env var stays out of project exports.
@@ -1702,7 +1732,8 @@ module Gori
         Repeater::PlanOptions.new(
           h2_fields: fields, h2_body: h2_body_arg(h),
           origin: Repeater::Origin.new(scheme, host, port),
-          http2: true, verify: !bool_arg(h, "insecure", false) && @verify_upstream,
+          http2: true, http3: bool_arg(h, "http3", false),
+          verify: !bool_arg(h, "insecure", false) && @verify_upstream,
           timeout: fuzz_timeout(h), overrides: HostOverrides.load(store),
           tls_preset: send_tls_preset(h), sse: sse_bound(h, Repeater::StreamBound::SEND))
       end
@@ -1762,8 +1793,9 @@ module Gori
           # `{"$where":"1==1"}` was sent with the value of a project env var substituted into
           # it — reported as a clean send of bytes the operator never wrote — or refused
           # outright, naming a variable nobody had typed.
+          h2, h3 = transport_arg(h, rec.http2?, rec.http3?)
           return {Repeater::PlanOptions.new([rec.request], default_target: rec.target,
-            http2: bool_arg(h, "http2", rec.http2?), sni: send_sni(h, rec.sni),
+            http2: h2, http3: h3, sni: send_sni(h, rec.sni),
             # An unedited flow seed is a capture, not a draft: its `$ENV`/`$GEN` tokens go out
             # literally, as in the Repeater tab and `gori run repeater send` (#1670).
             evidence: Repeater::DraftMarkers.evidence?(store, rec),
@@ -1796,10 +1828,11 @@ module Gori
           # it an agent had no route to the probe at all: the rewrite was silent and there was
           # no argument to prevent it.
           flow = Repeater::FlowRequest.build(detail, rewrite_absolute_form: !keep_request_line)
-          # Default to how the flow was captured, but honor an EXPLICIT http2 either way —
-          # `bool_arg` returns `flow.http2` only when the arg is absent, so `http2:false`
-          # can now downgrade an h2 capture to h1 (it used to be silently ignored because
-          # `false || flow.http2` kept h2). Carry the captured SNI so an origin where
+          flow_h2, flow_h3 = transport_arg(h, flow.http2, flow.http3)
+          # Default to how the flow was captured, but honor an EXPLICIT http2/http3 either way —
+          # `transport_arg` returns the flow's version only when the args are absent, so
+          # `http2:false` can now downgrade an h2 capture to h1 (it used to be silently ignored
+          # because `false || flow.http2` kept h2), and `http3:false` an h3 one. Carry the captured SNI so an origin where
           # SNI ≠ Host (domain fronting / multi-cert vhost) presents the right certificate,
           # matching `gori run repeater`.
           # `auto_content_length` is deliberately OFF here (it used to default ON, silently):
@@ -1847,7 +1880,7 @@ module Gori
             expand_request: false, evidence: true, expand_bindings: !verbatim,
             preserve_field_case: verbatim,
             auto_content_length: false, reframe_grpc: reframe_grpc,
-            http2: bool_arg(h, "http2", flow.http2), sni: send_sni(h, flow.sni), verify: verify,
+            http2: flow_h2, http3: flow_h3, sni: send_sni(h, flow.sni), verify: verify,
             tls_preset: send_tls_preset(h),
             timeout: timeout, overrides: overrides, sse: sse), flow.rewrote_request_line}
         else
@@ -1856,6 +1889,7 @@ module Gori
           # pre-resolved and the bytes are taken verbatim (a second `Env.expand_wire` would
           # double-expand a `$KEY` whose value itself looks like a token).
           built = RequestBuilder.build(h)
+          url_h2, url_h3 = transport_arg(h)
           {Repeater::PlanOptions.new([built.bytes], expand_request: false,
             # `expand_request` is off here whether or not the call is verbatim (the builder
             # already expanded), so this is the ONLY field on this branch that carries the
@@ -1876,7 +1910,7 @@ module Gori
             # owns the `Env.expand` over it (`PlanOptions#sni`), so it goes in raw.
             sni: send_sni(h),
             tls_preset: send_tls_preset(h),
-            http2: bool_arg(h, "http2", false), verify: verify,
+            http2: url_h2, http3: url_h3, verify: verify,
             timeout: timeout, overrides: overrides, sse: sse), false}
         end
       end
@@ -1960,12 +1994,12 @@ module Gori
       # Passive-scan a just-saved Repeater send into probe_issues when mode is Passive/Active.
       private def probe_scan_saved_repeater(repeater_id : Int64, target : String, request : String,
                                             http2 : Bool, flow_id : Int64?, head : Bytes, body : Bytes?,
-                                            duration_us : Int64) : Nil
+                                            duration_us : Int64, http3 : Bool = false) : Nil
         return unless store.probe_mode.scanning?
         return if head.empty?
         rec = Store::RepeaterRecord.new(
           repeater_id, target, request.to_slice, http2, true, flow_id, 0,
-          head, body, nil, duration_us, nil, nil)
+          head, body, nil, duration_us, nil, nil, http3: http3)
         return unless detail = Probe.detail_from_repeater(rec)
         store.upsert_probe_issues(
           Probe::Passive.analyze(detail).map { |d| Probe.with_source(d, flow_id: flow_id, repeater_id: repeater_id) })
@@ -1993,19 +2027,20 @@ module Gori
           s.field "flow_id", intprop("captured flow ID")
           s.field "keep_request_line", boolprop("flow_id only (default false). Keep absolute form. Otherwise report `request_line_rewritten:true` on conversion to origin form")
           s.field "repeater_id", intprop("saved HTTP repeater ID. Non-flow sessions with §…§ markers require verbatim:true")
-          s.field "url", strprop("absolute URL required without flow_id or repeater_id")
+          s.field "url", strprop("absolute URL; required without flow_id/repeater_id")
           s.field "method", strprop("HTTP method (default GET)")
           s.field "headers", header_map_prop("name-value map or [{\"name\":\"Cookie\",\"value\":\"a=1\"}]")
           s.field "body", strprop("request body as-is")
-          s.field "body_base64", strprop("binary body in base64. Overrides body. No $ENV expansion. $BIND/$GEN resolve unless verbatim:true")
+          s.field "body_base64", strprop("binary body, base64; overrides body. No $ENV expansion; $BIND/$GEN resolve unless verbatim:true")
           s.field "raw", strprop("HTTP/1.1 bytes override method/headers/body. URL supplies scheme, host and port")
           s.field "raw_base64", strprop("base64 raw request for binary headers or body. Implies verbatim")
           s.field "verbatim", boolprop("default false. Keep $ENV/$BIND/$GEN and $$ literal, preserve newlines, Content-Length and case. Session headers and URL expansion still apply")
-          s.field "reframe_grpc", boolprop("recompute unary gRPC length prefix on HTTP/2 (default false)")
-          s.field "grpc_fields", strarrprop("gRPC: set or add fields on the unary message, each \"path=value\": a declared name with a .proto (role=ROLE_ADMIN) or number:type (7:varint=1); \"-path\" removes one. Reframed")
+          s.field "reframe_grpc", boolprop("recompute unary gRPC length prefix (default false)")
+          s.field "grpc_fields", strarrprop("gRPC: set/add unary message fields, each \"path=value\": a declared name with a .proto (role=ROLE_ADMIN) or number:type (7:varint=1); \"-path\" removes one. Reframed")
           s.field "h2_fields", h2fieldsprop
-          s.field "http2", boolprop("HTTP/2 (defaults to captured version with flow_id)")
-          s.field "timeout_ms", intprop("connect + idle timeout (1-600000 ms). Returns a network error with error_kind")
+          s.field "http2", boolprop("HTTP/2 (absent: the flow's/session's version)")
+          s.field "http3", boolprop("HTTP/3, https only")
+          s.field "timeout_ms", intprop("connect + idle timeout (1-600000 ms); a network error carries error_kind")
           sse_props(s, Repeater::StreamBound::SEND)
           s.field "sni", strprop("TLS SNI, independent of Host. Overrides saved SNI")
           s.field "tls_preset", strprop("ClientHello fingerprint for this send: #{Settings::TLS_PRESET_NAMES.join(" | ")}; overrides a repeater's (\"\" drops it). Approximate, NOT byte-exact JA3; https only")
@@ -2016,9 +2051,9 @@ module Gori
           s.field "include_sensitive_headers", boolprop("unredact credential response headers (default false)")
           s.field "include_sensitive", boolprop("alias for include_sensitive_headers")
           s.field "body_mode", enumprop("inline response bytes. Default #{AUTO_BODY_BYTES} if recorded or saved, else #{Serialize::MAX_TEXT}. Follow `more` for get_response_body_chunk", BODY_MODES)
-          s.field "max_body_bytes", intprop("inline byte cap, clamped to #{Serialize::MAX_TEXT}. Nonpositive uses the default")
-          s.field "allow_unscoped", boolprop("REQUIRED to send to a target outside the project's scope, or when no scope is configured (refused by default)")
-          s.field "change_method", boolprop("GET/HEAD to POST with query as form body, otherwise GET with form body as query. See `transformed`")
+          s.field "max_body_bytes", intprop("inline byte cap, clamped to #{Serialize::MAX_TEXT}. Nonpositive = default")
+          s.field "allow_unscoped", boolprop("REQUIRED to send outside the project's scope or when none is configured (refused by default)")
+          s.field "change_method", boolprop("GET/HEAD to POST with query as form body, else GET with form body as query. See `transformed`")
           s.field "body_as", enumprop("convert body and update Content-Type/Length before change_method (after if bodyless). Reject lossy conversions", Repeater::Transform::ENCODING_NAMES.keys)
           s.field "follow_redirects", intprop("3xx hops (default 0, max #{Repeater::Redirect::MAX_LIMIT}). Returns last response and `redirects`. Cross-origin drops Cookie/Authorization and requires scope even with allow_unscoped")
           s.field "name", strprop("saved name (save_as_repeater only)")
@@ -2033,6 +2068,7 @@ module Gori
           "count; whether it is a finding depends on the endpoints." do |s|
           s.field "repeater_ids", JSON.parse(%({"type":"array","description":"saved HTTP repeater ids to race together","items":{"type":"integer"},"minItems":2})), required: true
           s.field "http2", boolprop("race over HTTP/2 (single-packet); default: the sessions' shared stored setting (refused if they disagree)")
+          s.field "http3", boolprop("race over HTTP/3 (single-packet), like http2")
           s.field "verbatim", boolprop("send each member's bytes EXACTLY: no token expansion, no Content-Length resync (default false)")
           s.field "timeout_ms", intprop("per-operation connect + idle timeout, ms (1-600000)")
           s.field "insecure", boolprop("skip upstream TLS verification (default false)")
@@ -2050,6 +2086,7 @@ module Gori
           s.field "warmup", intprop("initial pairs discarded before measuring (default #{Repeater::Timing::Stats::DEFAULT_WARMUP})")
           s.field "interleaved", boolprop("send A and B sequentially instead of together: noisier fallback (default false)")
           s.field "http2", boolprop("send over HTTP/2 (single-packet); default: the sessions' shared stored setting (refused if they disagree)")
+          s.field "http3", boolprop("send over HTTP/3 (single-packet), like http2")
           s.field "verbatim", boolprop("send each member's bytes EXACTLY: no token expansion, no Content-Length resync (default false)")
           s.field "timeout_ms", intprop("per-operation connect + idle timeout, ms (1-600000)")
           s.field "insecure", boolprop("skip upstream TLS verification (default false)")

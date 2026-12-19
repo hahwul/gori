@@ -501,6 +501,11 @@ module Gori::Tui
     # The Discover tab's wording for a plan the run can't produce. The builder reports the
     # machine-readable `reason`; naming the tab's own hotkeys and panes is ours.
     private def discover_plan_error(ex : Discover::PlanError) : String
+      # The HTTP/3 refusal (#825) reuses BadTarget, whose sentence would send the operator to
+      # the URL syntax; it is asked first.
+      if why = ex.http3_refusal
+        return Fmt.h3_refusal(why)
+      end
       case ex.reason
       in Discover::PlanError::Reason::NoTarget
         "no target — #{@view.start_hint}"

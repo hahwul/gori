@@ -416,7 +416,8 @@ module Gori::Tui
         headers = Sequencer::Extract.candidate_headers(raw)
       end
       SequenceSeed.new(built.target, built.bytes, built.http2, detail.sni, id,
-        SeededSession.request_summary(built.bytes), Sequencer::Mode::LiveReplay, loc, cookies, headers)
+        SeededSession.request_summary(built.bytes), Sequencer::Mode::LiveReplay, loc, cookies, headers,
+        http3: built.http3)
     end
 
     # NO `Env.expand` here: `Sequencer::Plan.build` expands the request once, at run time.
@@ -424,10 +425,11 @@ module Gori::Tui
     # `$TOKEN` twice, and would freeze the resolved value into the persisted session — a
     # sequenced request keeps its `$TOKEN`s like the Repeater editor does. CRLF promotion is
     # byte-wise for the reason given over `MinerController#build_seed_from_request`.
-    def build_seed_from_request(target : String, request_text : String, http2 : Bool, sni : String?) : SequenceSeed
+    def build_seed_from_request(target : String, request_text : String, http2 : Bool, sni : String?,
+                                http3 : Bool = false) : SequenceSeed
       bytes = Env.normalize_crlf(request_text.to_slice)
       SequenceSeed.new(target, bytes, http2, sni, nil, SeededSession.request_summary(bytes),
-        Sequencer::Mode::LiveReplay, nil, [] of String, [] of String)
+        Sequencer::Mode::LiveReplay, nil, [] of String, [] of String, http3: http3)
     end
 
     # A seed describing the CURRENT session, for reconfiguring its descriptor in place.
@@ -441,7 +443,7 @@ module Gori::Tui
       return nil if v.config.mode.manual? # manual sessions have no descriptor to configure
       SequenceSeed.new(v.target, v.request_bytes, v.http2?, v.sni_override, nil,
         v.summary, v.config.mode, v.config.token_loc, [] of String, [] of String,
-        config: v.config)
+        config: v.config, http3: v.http3?)
     end
 
     private def flow_response(detail : Store::FlowDetail) : Repeater::Result?
@@ -485,7 +487,7 @@ module Gori::Tui
       # constructor that sets it, and its bytes come straight from `FlowRequest.build`.
       # Same one-line test `gori run sequence` makes on `--flow`.
       view.load(seed.target, seed.request, seed.http2, seed.sni, config,
-        evidence: !seed.flow_id.nil?)
+        evidence: !seed.flow_id.nil?, http3: seed.http3)
       open_session(view, seed.flow_id) # NB: NO goto_tab — the collection runs in the background
       start_run(view)
     end
@@ -530,7 +532,7 @@ module Gori::Tui
       # NOT NULL constraint on the empty `request` blob, and honours "tokens never persist".
       return nil if view.config.mode.manual?
       id = @host.session.store.insert_sequencer_session(view.target_origin, view.request_bytes, view.http2?,
-        view.sni_override, view.config_json, flow_id, @sessions.size, view.name)
+        view.sni_override, view.config_json, flow_id, @sessions.size, view.name, http3: view.http3?)
       id == 0 ? nil : id
     end
 
@@ -722,7 +724,8 @@ module Gori::Tui
     end
 
     private def update_session_row(id : Int64, v : SequencerView, cfg : String) : Bool
-      @host.session.store.update_sequencer_session(id, v.target_origin, v.request_bytes, v.http2?, v.sni_override, cfg, v.name)
+      @host.session.store.update_sequencer_session(id, v.target_origin, v.request_bytes, v.http2?, v.sni_override, cfg, v.name,
+        http3: v.http3?)
     end
   end
 end

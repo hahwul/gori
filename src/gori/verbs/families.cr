@@ -67,6 +67,7 @@ module Gori
     # previous-item in the detail views and the Comparer, none of which has a member.
     PROTOCOL = Verb::Family.new(:protocol, "Protocol…", 'P', :none, chord: Verb::Chord.new("p", shift: true), letters: [
       {:http2, '2'},
+      {:http3, '3'}, # HTTP/3 over QUIC (#825); no chord of its own, ^V stays h1 ⇄ h2
       {:sni, 's'},
       {:auto_content_length, 'c'},
       {:ws_key, 'w'},

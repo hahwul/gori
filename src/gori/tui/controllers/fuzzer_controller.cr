@@ -115,6 +115,7 @@ module Gori::Tui
       when "fuzz.dist"         then SpaceMenu.on_off(v.dist_shown?)
       when "fuzz.group"        then SpaceMenu.on_off(v.grouped?)
       when "fuzz.toggle-http2" then SpaceMenu.on_off(v.http2?)
+      when "fuzz.toggle-http3" then SpaceMenu.on_off(v.http3?)
       when "fuzz.toggle-sni"   then SpaceMenu.on_off(!v.sni_override.nil?)
       end
     end
@@ -425,8 +426,28 @@ module Gori::Tui
     # next run dials the other engine (Engine vs H2Engine).
     def fuzz_toggle_http2 : Nil
       return unless view = current_view
-      h2 = view.toggle_http2
-      @host.status(h2 ? "transport: HTTP/2 (h2)" : "transport: HTTP/1.1")
+      view.toggle_http2
+      @host.status(transport_status(view))
+    end
+
+    # Protocol… → HTTP/3 (#825): the run goes out over HTTP/3, or back over HTTP/1.1; HTTP/2 is
+    # turned off on the way in. No chord, as on the Repeater. A build without QUIC refuses with
+    # the reason; an http:// target is allowed (it may be edited next) and the status says so.
+    # A WebSocket frame script is refused by the run itself (`Fuzz::WsError`), whose sentence
+    # names RFC 9220, because the frames live in the run's sources, not in this view.
+    def fuzz_toggle_http3 : Nil
+      return unless view = current_view
+      if !view.http3? && (why = Proxy::Quic.unavailable_reason)
+        @host.status(Fmt.h3_refusal(why))
+        return
+      end
+      view.toggle_http3
+      scheme = Repeater::FlowRequest.parse_target(Env.expand(view.target))[0]
+      @host.status(transport_status(view) + RepeaterController.h3_target_note(view.http3?, scheme))
+    end
+
+    private def transport_status(view : FuzzerView) : String
+      "transport: " + (view.http3? ? "HTTP/3 (h3)" : (view.http2? ? "HTTP/2 (h2)" : "HTTP/1.1"))
     end
 
     # The Runner calls these when an overlay applies (esc / ↵-on-last-field), with the view the
@@ -1123,7 +1144,7 @@ module Gori::Tui
       return if head.empty?
       rec = Store::RepeaterRecord.new(
         0_i64, v.result_target_origin, result.request || Bytes.empty, v.result_http2?, false,
-        nil, 0, head, result.body, nil, result.duration_us, nil, nil)
+        nil, 0, head, result.body, nil, result.duration_us, nil, nil, http3: v.result_http3?)
       return unless detail = Probe.detail_from_repeater(rec)
       @host.session.probe.scan_detail(detail)
     rescue
@@ -1820,8 +1841,9 @@ module Gori::Tui
       http2 : Bool,
       sni : String?,
       tls_preset : String?,
-      label : String,      # sub-tab chip + toast ("#index payload")
-      note : String? = nil # provenance when request_text is NOT the retained wire bytes
+      label : String,       # sub-tab chip + toast ("#index payload")
+      note : String? = nil, # provenance when request_text is NOT the retained wire bytes
+      http3 : Bool = false
 
     # True when the focused session has a result row under the cursor (gates space →
     # Send to Repeater): no run yet, or a filter that hides every row, means no request
@@ -1898,7 +1920,7 @@ module Gori::Tui
       # a reconstruction should keep saying so after the toast has gone.
       label = "#{label} · reconstructed" if note
       RepeaterSeed.new(v.result_target_origin, text, v.result_http2?, v.result_sni,
-        v.result_tls_preset, label, note)
+        v.result_tls_preset, label, note, v.result_http3?)
     end
 
     # ⇧I from History (or Issues evidence): open a captured flow as a fuzz session.
@@ -1914,9 +1936,10 @@ module Gori::Tui
     end
 
     # Turn a Repeater request (or any reconstructed request) into a fuzz session.
-    def fuzz_from_request(target : String, request_text : String, http2 : Bool, sni : String?) : Nil
+    def fuzz_from_request(target : String, request_text : String, http2 : Bool, sni : String?,
+                          http3 : Bool = false) : Nil
       view = new_fuzzer_view
-      view.load_request(target, request_text, http2, sni || "")
+      view.load_request(target, request_text, http2, sni || "", http3)
       open_session(view, nil)
       @host.status("fuzzer ← request — #{setup_hint}")
     end
@@ -1945,7 +1968,7 @@ module Gori::Tui
 
     private def persist_new(view : FuzzerView, flow_id : Int64?) : Int64?
       id = @host.session.store.insert_fuzz_session(view.target, view.template_text, view.http2?,
-        view.sni_override, view.config_json, flow_id, @sessions.size, view.name)
+        view.sni_override, view.config_json, flow_id, @sessions.size, view.name, http3: view.http3?)
       id == 0 ? nil : id
     end
 
@@ -2079,7 +2102,8 @@ module Gori::Tui
       return true unless (id = tab.db_id) && tab.view.dirty?
       v = tab.view
       cfg = v.config_json
-      unless @host.session.store.update_fuzz_session(id, v.target, v.template_text, v.http2?, v.sni_override, cfg, v.name)
+      unless @host.session.store.update_fuzz_session(id, v.target, v.template_text, v.http2?, v.sni_override, cfg, v.name,
+               http3: v.http3?)
         @host.status("session NOT saved (project busy, or closed in another gori) — the tab stays dirty")
         return false
       end

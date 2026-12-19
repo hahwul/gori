@@ -1330,6 +1330,7 @@ module Gori
         getter record_history : Symbol
         getter origin : Fuzz::Origin
         getter? http2 : Bool
+        getter? http3 : Bool
 
         # The run's engine, for the queries that are safe to ask while it is live (the macro's
         # tally, `fuzz_status`).
@@ -1337,7 +1338,7 @@ module Gori
 
         def initialize(id : String, @total : Int64?, @engine : Fuzz::Engine,
                        @record_history : Symbol, @origin : Fuzz::Origin, @http2 : Bool,
-                       audit : JobAudit, db_path : String? = nil)
+                       audit : JobAudit, db_path : String? = nil, @http3 : Bool = false)
           super(id, audit, db_path)
         end
 
@@ -1931,6 +1932,9 @@ module Gori
         end
         if unchanged = nothing_to_change(name, h)
           return unchanged
+        end
+        if conflict = protocol_conflict(h)
+          return conflict
         end
         # After every argument check, so a call that could never run puts no card in front of
         # the operator, and on the arguments as they will run.
@@ -3266,6 +3270,29 @@ module Gori
         value
       end
 
+      # The transport a call asks for, as `{http2, http3}` — never both true (#825). `http2` and
+      # `http3` are one protocol choice spelled as two flags: an absent flag follows the seed
+      # (`seed_h2` / `seed_h3`: a saved session's columns, a captured flow's version), and an
+      # explicit one overrides it in every direction. `http3:false` on an HTTP/3 seed therefore
+      # falls back to `http2` (the argument, else the seed's), never to HTTP/3; `http2:false`
+      # alone says nothing about HTTP/3. Asking for both is refused up front in `call`
+      # (`protocol_conflict`), before any tool reads either.
+      private def transport_arg(h, seed_h2 : Bool = false, seed_h3 : Bool = false) : {Bool, Bool}
+        h2 = optional_bool_arg(h, "http2")
+        h3 = optional_bool_arg(h, "http3")
+        h3 = seed_h3 && h2 != true if h3.nil?
+        return {false, true} if h3
+        {h2.nil? ? seed_h2 : h2, false}
+      end
+
+      # `http2:true` beside `http3:true` names two protocols for one send. Refused before
+      # dispatch, as every other contradictory pair is, so no tool has to re-derive it.
+      private def protocol_conflict(h) : Result?
+        return nil unless bool_value(h["http2"]?) == true && bool_value(h["http3"]?) == true
+        err("'http2' and 'http3' are one protocol choice — pass at most one of them as true",
+          "INVALID_ARGUMENT", field: "http3")
+      end
+
       # An enum argument named by its `label`: `dft` when absent or blank, else the member, else
       # the INVALID_ARGUMENT refusal — never a clamp, since clamping "globl" to project would
       # report success for an edit the caller meant to make everywhere. Matched on `label`
@@ -3634,7 +3661,7 @@ module Gori
         desc = "field-native HTTP/2: the exact ordered HPACK field list as [name, value] " \
                "pairs, e.g. [[\":method\",\"GET\"],[\":path\",\"/\"],[\":scheme\",\"https\"]," \
                "[\":authority\",\"host\"]]. Sent verbatim — pseudo-headers, duplicates, order, " \
-               "case and leading spaces are all preserved. Forces http2; url still sets the " \
+               "case and leading spaces are all preserved. Forces http2 (or http3); url still sets the " \
                "dial origin. Body via `body` (UTF-8) or `body_base64`."
         JSON.parse(%({"type":"array","description":#{desc.to_json},) +
                    %("items":{"type":"array","items":{"type":"string"},"minItems":2,"maxItems":2}}))

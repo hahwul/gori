@@ -294,7 +294,7 @@ module Gori
         rewriter: rules, interceptor: interceptor, host_overrides: host_overrides,
         transparent: l.transparent?, target_port: l.target_port,
         origin: l.origin_target, rewrite_host: l.rewrite_host, extractor: bindings,
-        socks5: l.socks5?))
+        socks5: l.socks5?, http3: l.http3))
     end
 
     # The one spelling of a bind failure. `listener_rows` matches a failure back to its server by
@@ -486,8 +486,11 @@ module Gori
     #
     # Deliberately a snapshot of plain values, not the `Proxy::Server` objects: the TUI must not
     # be able to reach a live listener's socket through a readout.
+    #
+    # `http3` is whether the QUIC half is UP (its UDP socket bound), not whether it was asked
+    # for: a listener that asked and could not bind it has failed as a whole and carries `error`.
     record ListenerRow, host : String, port : Int32, mode : String,
-      origin : String, listening : Bool, error : String?
+      origin : String, listening : Bool, error : String?, http3 : Bool = false
 
     def listener_rows : Array(ListenerRow)
       rows = @extra_listeners.map do |e|
@@ -500,7 +503,8 @@ module Gori
         ListenerRow.new(s.host, s.port, e.spec.mode,
           org ? "#{org[0]}://#{Gori::BindAddress.authority(org[1], org[2])}" : "",
           s.listening?,
-          @listener_errors.find(&.starts_with?("#{addr} —")))
+          @listener_errors.find(&.starts_with?("#{addr} —")),
+          s.http3_listening?)
       end
       # Config-time rejections have no server object, so they would otherwise be counted by the
       # chip and then missing from the list it opens.

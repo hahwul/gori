@@ -97,7 +97,10 @@ end
 # BLOB compares byte for byte), the column declarations, and each index with its definition.
 # Columns a LATER migration adds to one of these tables, which the post-upgrade snapshot leaves
 # out: what V40 must keep is the table it was handed.
-private ADDED_AFTER_V40 = {"fuzz_runs" => {"extractors"}} # V48 (#1592)
+private ADDED_AFTER_V40 = {
+  "fuzz_runs" => ["extractors", "http3"], # V48 (#1592), V56 (#825)
+  "repeaters" => ["http3"],               # V56 (#825)
+}
 
 private def snapshot(c : DB::Connection, table : String) : {Array(String), Array(String), Array(String)}
   later = ADDED_AFTER_V40[table]?.try(&.to_a) || [] of String

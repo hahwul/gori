@@ -232,7 +232,8 @@ module Gori
       # Build a ready-to-run mining engine + its origin + name count. Raises FuzzArgError
       # (clean message) on malformed input. Reuses the fuzz timeout helper.
       private def build_mine_job(h, ob : Outbound) : Miner::Plan
-        text, default_target, src_h2, evidence, src_sni = mine_template_source(h)
+        text, default_target, src_transport, evidence, src_sni = mine_template_source(h)
+        use_h2, use_h3 = transport_arg(h, *src_transport)
         config = Miner::Config.new
         config.concurrency = clamp(optional_int_arg(h, "concurrency"), 10, MINE_MAX_CONCURRENCY)
         config.rps = optional_float_arg(h, "rate")
@@ -261,7 +262,7 @@ module Gori
           # draft. See `Miner::PlanOptions#evidence?`.
           evidence: evidence,
           default_target: default_target, target: str(h, "url"),
-          http2: bool_arg(h, "http2", false) || src_h2,
+          http2: use_h2, http3: use_h3,
           locations: mine_locations(h), bucket: mine_bucket(h), config: config,
           # Defense-in-depth alongside the job-start Layer-1 check: that check only covers the
           # origin once, not a path mining mutates per-request. The Outbound re-reads the scope
@@ -333,7 +334,7 @@ module Gori
       end
 
       # {raw request text (BEFORE Env expansion — Miner::Plan owns that), default target,
-      # http2}. The target is handed over raw too: expanding it here as well as in the plan
+      # {http2, http3}}. The target is handed over raw too: expanding it here as well as in the plan
       # builder was a double pass, so a var whose value contained a token resolved one level
       # deeper on MCP than on the CLI.
       # The 4th element is PROVENANCE (`Miner::PlanOptions#evidence?`): a `flow_id` template is
@@ -346,7 +347,7 @@ module Gori
       # said the flow seed was dropped — on a tool that makes real outbound requests, and
       # against a CLI sibling that refuses the identical pair (#906).
       # The 5th is the capture's SNI when it is not just the host (`FlowRequest.seed_sni`).
-      private def mine_template_source(h) : {String, String?, Bool, Bool, String?}
+      private def mine_template_source(h) : {String, String?, {Bool, Bool}, Bool, String?}
         given = [] of String
         given << "template" if str(h, "template").try(&.presence)
         given << "flow_id" if optional_int_arg(h, "flow_id")
@@ -354,13 +355,13 @@ module Gori
           raise FuzzArgError.new("pass ONE template source, got #{given.join(" + ")} — they describe different requests and only one can be mined")
         end
         if t = str(h, "template")
-          return {t, nil, false, false, nil} unless t.strip.empty?
+          return {t, nil, {false, false}, false, nil} unless t.strip.empty?
         end
         if id = optional_int_arg(h, "flow_id")
           detail = store.get_flow(id)
           raise FuzzArgError.new("no flow with id #{id}") unless detail
           built = Repeater::FlowRequest.build(detail)
-          return {String.new(built.bytes), built.target, built.http2, true, Repeater::FlowRequest.seed_sni(detail)}
+          return {String.new(built.bytes), built.target, {built.http2, built.http3}, true, Repeater::FlowRequest.seed_sni(detail)}
         end
         raise FuzzArgError.new("provide a 'template' (raw request) or a 'flow_id'")
       end
@@ -412,6 +413,7 @@ module Gori
           sse_props(s, Repeater::StreamBound::SWEEP)
           s.field "retries", intprop("retries per request on a network error")
           s.field "http2", boolprop("use real HTTP/2 (default false)")
+          s.field "http3", boolprop("use HTTP/3 (default false)")
           s.field "insecure", boolprop("skip upstream TLS verification (default false)")
           s.field "throttle_ms", intprop("fixed delay between requests, ms (for gap-based rate limits)")
           s.field "sni", strprop("TLS SNI override, independent of Host (vhost confusion / domain fronting)")

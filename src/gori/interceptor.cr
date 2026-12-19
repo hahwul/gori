@@ -143,10 +143,13 @@ module Gori
       # tool the hold is sent to (Send flow to… → Repeater) must pick the transport the message
       # arrived on, not the one a byte claims.
       getter? http2 : Bool
+      # Held by the HTTP/3 relay: the same h1 text form of a field section, off a QUIC
+      # connection. Never set together with `http2`.
+      getter? http3 : Bool
 
       def initialize(@id, @kind, @method, @host, @target, @port, @scheme, @raw, @held_at,
                      @flow_id = nil, @binary = false, @edit_refusal = nil, @head_only = false,
-                     @request_target = nil, @http2 = false)
+                     @request_target = nil, @http2 = false, @http3 = false)
         @reply = Channel(Decision).new(1)
         @held_at_ms = Time.utc.to_unix_ms
       end
@@ -776,18 +779,19 @@ module Gori
     def enqueue_request(raw : Bytes, *, method : String, target : String,
                         host : String, port : Int32, scheme : String,
                         edit_refusal : String? = nil, head_only : Bool = false,
-                        http2 : Bool = false) : Item?
+                        http2 : Bool = false, http3 : Bool = false) : Item?
       enqueue(Kind::Request, raw, method, target, host, port, scheme, nil,
-        edit_refusal: edit_refusal, head_only: head_only, http2: http2)
+        edit_refusal: edit_refusal, head_only: head_only, http2: http2, http3: http3)
     end
 
     def enqueue_response(raw : Bytes, *, flow_id : Int64?, method : String, target : String,
                          host : String, port : Int32, scheme : String,
                          edit_refusal : String? = nil, head_only : Bool = false,
-                         request_target : String? = nil, http2 : Bool = false) : Item?
+                         request_target : String? = nil, http2 : Bool = false,
+                         http3 : Bool = false) : Item?
       enqueue(Kind::Response, raw, method, target, host, port, scheme, flow_id,
         edit_refusal: edit_refusal, head_only: head_only, request_target: request_target,
-        http2: http2)
+        http2: http2, http3: http3)
     end
 
     # Queue one reassembled WebSocket message (#500 step 2). `raw` is the payload as it would
@@ -808,13 +812,13 @@ module Gori
     private def enqueue(kind, raw, method, target, host, port, scheme, flow_id,
                         binary = false, edit_refusal : String? = nil,
                         head_only : Bool = false, request_target : String? = nil,
-                        http2 : Bool = false) : Item?
+                        http2 : Bool = false, http3 : Bool = false) : Item?
       return nil unless intercepts_host?(host)
       item = @mutex.synchronize do
         return nil if @shutting_down || !@enabled
         id = (@next_id += 1)
         it = Item.new(id, kind, method, host, target, port, scheme, raw, Time.instant, flow_id,
-          binary, edit_refusal, head_only, request_target, http2)
+          binary, edit_refusal, head_only, request_target, http2, http3)
         @items[id] = it
         it
       end

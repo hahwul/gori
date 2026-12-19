@@ -4,6 +4,17 @@ module Gori::Tui
   # Screen/Theme) so any view can reuse them — kept here so there is ONE rounding
   # convention (e.g. 1023.6 KB rolls up to "1.0MB", not the misleading "1024KB").
   module Fmt
+    # The status-line form of a refused HTTP/3 plan (`PlanError#http3_refusal`, #825). The
+    # builder's sentence is written for a CLI line and runs past a status row, where it would be
+    # cut mid-word; each refusal has a short form that still says what to change.
+    def self.h3_refusal(why : String) : String
+      if why == Proxy::Quic.unavailable_reason
+        "HTTP/3 is not built into this gori (-Dwithout_http3)"
+      else
+        "HTTP/3 needs https — switch the transport or the target"
+      end
+    end
+
     # A JWT can be hundreds of chars; a head…tail preview keeps the raw token available (to
     # read/copy) without dominating a decode pane. History's and the Fuzzer's.
     def self.token_preview(tok : String) : String

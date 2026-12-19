@@ -13,7 +13,7 @@ module Gori::CLI::Run
   def self.spec_tokens_live_conflicts(positional : Array(String) = [] of String,
                                       flow_id : Int64? = nil, request_file : String? = nil,
                                       target : String? = nil, sni : String? = nil,
-                                      http2 : Bool = false, insecure : Bool = false,
+                                      protocol : Symbol? = nil, insecure : Bool = false,
                                       bind_from : Int64? = nil, slot : String? = nil,
                                       allow_unscoped : Bool = false,
                                       max_requests : Int64? = nil, rate : Float64? = nil,
@@ -21,7 +21,7 @@ module Gori::CLI::Run
                                       keep_alive : Bool = true,
                                       kind : Gori::Sequencer::ExtractKind? = nil) : Array(String)
     tokens_live_conflicts(positional: positional, flow_id: flow_id, request_file: request_file,
-      target: target, sni: sni, http2: http2, insecure: insecure, bind_from: bind_from,
+      target: target, sni: sni, protocol: protocol, insecure: insecure, bind_from: bind_from,
       slot: slot, allow_unscoped: allow_unscoped, max_requests: max_requests, rate: rate,
       throttle: throttle, timeout: timeout, keep_alive: keep_alive, kind: kind)
   end
@@ -53,7 +53,7 @@ describe "gori run sequence --tokens — the live-only flags it refuses" do
 
   it "names every flag once, in the parser's order" do
     all = Gori::CLI::Run.spec_tokens_live_conflicts(positional: ["5"], flow_id: 7_i64,
-      request_file: "r.txt", target: "http://acme.test", sni: "acme.test", http2: true,
+      request_file: "r.txt", target: "http://acme.test", sni: "acme.test", protocol: :h2,
       insecure: true, bind_from: 3_i64, slot: "admin", allow_unscoped: true,
       max_requests: 10_i64, rate: 5.0, throttle: 250, timeout: 3.seconds, keep_alive: false,
       kind: Gori::Sequencer::ExtractKind::Cookie)
@@ -64,6 +64,12 @@ describe "gori run sequence --tokens — the live-only flags it refuses" do
                    "--max-requests", "--rate", "--throttle", "--timeout", "--no-keep-alive",
                    "a token location (--cookie/--header/--regex/--position/--jsonpath)"])
     all.size.should eq(all.uniq.size)
+  end
+
+  # `--http3` (#825) shapes a live collection exactly as `--http2` does.
+  it "names --http3 as it names --http2" do
+    Gori::CLI::Run.spec_tokens_live_conflicts(protocol: :h3).should eq(["--http3"])
+    Gori::CLI::Run.spec_tokens_live_conflicts(protocol: :h2).should eq(["--http2"])
   end
 end
 

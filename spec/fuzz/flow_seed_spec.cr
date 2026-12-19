@@ -279,11 +279,11 @@ describe "a captured fuzz seed is evidence, not a template the site wrote" do
         store = Gori::Store.open(path)
         begin
           tools = tools_for(store)
-          text, target, http2, evidence = tools.fuzz_template_source_for_spec(%({"flow_id":#{id}}))
+          text, target, transport, evidence = tools.fuzz_template_source_for_spec(%({"flow_id":#{id}}))
           seed_assertions.call(text, wire)
           evidence.should be_true
           target.should eq("http://h.test")
-          http2.should be_false
+          transport.should eq({false, false}) # {http2, http3}: an HTTP/1 capture is neither
         ensure
           store.close
         end
@@ -327,12 +327,12 @@ describe "a captured fuzz seed is evidence, not a template the site wrote" do
         store = Gori::Store.open(path)
         begin
           tools = tools_for(store)
-          text, target, http2, evidence = tools.fuzz_template_source_for_spec(%({"repeater_id":#{id}}))
+          text, target, transport, evidence = tools.fuzz_template_source_for_spec(%({"repeater_id":#{id}}))
           Gori::Fuzz::Template.parse(text).position_count.should eq(0)
           text.should contain("§§SEED§§")
           evidence.should be_false
           target.should eq("http://r.test")
-          http2.should be_false
+          transport.should eq({false, false}) # {http2, http3}: an HTTP/1 session is neither
         ensure
           store.close
         end

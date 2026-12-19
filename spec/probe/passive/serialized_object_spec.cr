@@ -133,7 +133,9 @@ describe "Gori::Probe::Passive::SerializedObject (viewstate_mac_disabled)" do
       rule = Gori::Probe::Passive::SerializedObject.new
       probe_check(rule, detail)
       elapsed = Time.measure { probe_check(rule, detail) }
-      elapsed.total_milliseconds.should be < 20.0
+      # A quiet machine is well under 20ms. A Windows runner measured ~40ms, and the
+      # quadratic case this guards is seconds.
+      elapsed.total_milliseconds.should be < 100.0
     end
   end
 
@@ -161,7 +163,8 @@ describe "Gori::Probe::Passive::SerializedObject (viewstate_mac_disabled)" do
         rule = Gori::Probe::Passive::SerializedObject.new
         probe_check(rule, detail)
         elapsed = Time.measure { probe_check(rule, detail) }
-        elapsed.total_milliseconds.should be < 20.0
+        # Same bound as the page above: the Windows runner measured one of these at 37ms.
+        elapsed.total_milliseconds.should be < 100.0
       end
     end
   end

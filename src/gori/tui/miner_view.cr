@@ -33,6 +33,7 @@ module Gori::Tui
       @target = ""
       @request = Bytes.empty
       @http2 = false
+      @http3 = false
       @sni = ""
       @evidence = false
       @config = Miner::Config.new
@@ -76,6 +77,7 @@ module Gori::Tui
       @target = src.@target
       @request = src.@request.dup
       @http2 = src.@http2
+      @http3 = src.@http3
       @sni = src.@sni
       @evidence = src.evidence? # the same bytes carry the same provenance
       apply_config_json(src.config_json)
@@ -366,7 +368,7 @@ module Gori::Tui
       # $filter, $top"), and once the operator followed that advice every probe went out
       # with the PARAMETER NAMES rewritten. `gori run mine --flow N` never did either.
       options = Miner::PlanOptions.new(String.new(@request), evidence: @evidence,
-        target: @target, http2: @http2,
+        target: @target, http2: @http2 && !@http3, http3: @http3,
         locations: @config.locations, config: @config, verify: verify, sni: sni_override,
         overrides: overrides, project: project)
       @macro_info = nil # a failed build must not leave the last run's macro
@@ -386,6 +388,11 @@ module Gori::Tui
     # The Miner tab's wording for a plan this view's state can't produce. The builder
     # reports the machine-readable `reason`; the sentence (and the pane it points at) is ours.
     private def mine_plan_error(ex : Miner::PlanError) : String
+      # The HTTP/3 refusal (#825) reuses BadTarget, whose sentence would send the operator to
+      # the URL syntax; it is asked first.
+      if why = ex.http3_refusal
+        return Fmt.h3_refusal(why)
+      end
       case ex.reason
       in Miner::PlanError::Reason::NoTarget, Miner::PlanError::Reason::BadTarget
         "invalid target — use scheme://host[:port]/path"

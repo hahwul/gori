@@ -83,7 +83,7 @@ describe "gori run repeater update — argv" do
     f.target = ""
     Gori::CLI::Run.repeater_update_error(f, f.sources).should eq("--target must not be empty")
     f.target = nil
-    f.http2 = false
+    f.protocol = :h1
     Gori::CLI::Run.repeater_update_error(f, f.sources).should be_nil
   end
 

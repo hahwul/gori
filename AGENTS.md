@@ -211,6 +211,7 @@ Use `just` 1.45 or newer for argument validation. Run `just` or `just --list` to
 | Task | Command |
 | --- | --- |
 | Build (debug, → `bin/gori`) | `just build` (`shards build`) |
+| QUIC libraries for HTTP/3 | `just quic-deps` (`scripts/build-quic-deps.sh` into `.quic-deps`; a later `just build` or `just test` sees it) |
 | Full suite | `just test` (`crystal spec --no-debug`; a crashing example's backtrace then lacks file:line — rerun that file with `just test-file`) |
 | Specs mirroring your change | `just test-changed` (`scripts/spec_for_changes.sh`, against `origin/main`; `just test-changed HEAD` for uncommitted edits only) — the 3–9 s pre-flight before the ~35 s suite compile |
 | One file or dir with debug info | `just test-file spec/gori_spec.cr` |
@@ -270,7 +271,7 @@ subsystems at once and so mirrors no single file (`layering_spec.cr`, `send_seam
 
 | Path | What |
 | --- | --- |
-| `proxy/` | the MITM proxy: codec, conn, h2, tls, ws (directory-only, there is no `proxy.cr`); `h2/stream_gate/` is a class-reopen slice pair |
+| `proxy/` | the MITM proxy: codec, conn, h2, h3, quic, tls, ws (directory-only, there is no `proxy.cr`); `h2/stream_gate/` is a class-reopen slice pair |
 | `store.cr` + `store/` | SQLite persistence, migrations, reads |
 | `tui/` | terminal UI: views, `controllers/`, and the class-reopen slices in `runner/`, `repeater_view/` + `intercept_view/` |
 | `verb.cr` + `verb/` + `verbs/` | the TUI command system (definitions, keymap, `ExecContext`) |

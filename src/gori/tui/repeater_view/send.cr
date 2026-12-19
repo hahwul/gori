@@ -352,20 +352,46 @@ class Gori::Tui::RepeaterView
   # HTTP/1.1 by definition and gRPC rides h2, so their flag is fixed. Rewrites the
   # request-line version token to match so the editor display agrees with the wire (and
   # the verbatim h1 send doesn't ship a stray "HTTP/2"). Dirties so the choice persists.
+  #
+  # It stays two-state when the tab is on HTTP/3 (#825): pressed there it leaves HTTP/3 for
+  # HTTP/1.1, the state the key's own ○ names, rather than jumping to HTTP/2.
   def toggle_http2 : Bool
     return @http2 if ws_mode? || @grpc_mode
-    @http2 = !@http2
+    if @http3
+      @http3 = false
+    else
+      @http2 = !@http2
+    end
     retarget_request_version unless @req_hex_edit # hex is byte-exact — leave its bytes alone
     @dirty = true
     @http2
   end
 
-  # Rewrite the request line's HTTP-version token to match @http2 (see FlowRequest.
+  # Put the tab on HTTP/3 or take it back to HTTP/1.1 (Protocol… → HTTP/3, #825). Turning it on
+  # turns HTTP/2 off: the engines take one transport, and `^V` and this row show ●/○ apart.
+  # Refused on a tab whose transport is not the operator's to pick — a WebSocket tab (gori has
+  # no RFC 9220 client) and a gRPC one (h2 by specification); the controller says why.
+  def toggle_http3 : Bool
+    return @http3 if ws_content? || @grpc_mode
+    @http3 = !@http3
+    @http2 = false if @http3
+    retarget_request_version unless @req_hex_edit # hex is byte-exact — leave its bytes alone
+    @dirty = true
+    @http3
+  end
+
+  # Does `^R` send this request as a field list (HTTP/2 or HTTP/3) rather than h1 bytes? The
+  # h1-only machinery — the send group, the version-line downgrade, `sync_cl_head` — asks this.
+  def field_framed? : Bool
+    @http2 || @http3
+  end
+
+  # Rewrite the request line's HTTP-version token to match the transport (see FlowRequest.
   # retarget_version_line). A no-op when the first line isn't a recognizable request line
   # or is already correct. replace_line keeps the cursor/undo intact (vs set_text).
   private def retarget_request_version : Nil
     first = @editor.text.split('\n', 2).first? || return
-    updated = Repeater::FlowRequest.retarget_version_line(first, @http2) || return
+    updated = Repeater::FlowRequest.retarget_version_line(first, @http2, @http3) || return
     @editor.replace_line(0, updated)
     reflect_content_length_in_editor if @auto_content_length
   end
@@ -386,7 +412,7 @@ class Gori::Tui::RepeaterView
   # connection); for a single ^R the whole buffer is ONE request, so a `%%%` there is body
   # text and the lines under it must not be touched.
   def downgrade_h2_request_lines(*, group : Bool) : Bool
-    return false if @http2 || @req_hex_edit || @grpc_mode || ws_mode?
+    return false if field_framed? || @req_hex_edit || @grpc_mode || ws_mode?
     changed = false
     at_request_line = true # line 0 starts a request; with `group`, so does the line after a `%%%`
     @editor.lines_snapshot.each_with_index do |line, i|

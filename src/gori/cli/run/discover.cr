@@ -28,7 +28,7 @@ module Gori
         crawl_assets = false
         insecure = false
         sni : String? = nil
-        http2 = false
+        protocol : Symbol? = nil # `--http2` / `--http3`
         allow_unscoped = false
         bind_from : Int64? = nil
         slot : String? = nil
@@ -58,7 +58,8 @@ module Gori
           p.on("--no-keep-alive", "Dial a fresh connection for every probe (default: reuse)") { keep_alive = false }
           p.on("--assets", "Also fetch linked images/fonts/media/archives (default: record their directories, skip the download)") { crawl_assets = true }
           p.on("-k", "--insecure-upstream", "Do not verify upstream TLS certificates") { insecure = true }
-          p.on("--http2", "Force HTTP/2") { http2 = true }
+          p.on("--http2", "Force HTTP/2") { protocol = agree(protocol, :h2, "--http2/--http3") }
+          p.on("--http3", "Force HTTP/3 (QUIC; https only — an http:// URL met while crawling is fetched over HTTP/1.1)") { protocol = agree(protocol, :h3, "--http2/--http3") }
           p.on("--sni=HOST", "TLS SNI override") { |v| sni = v }
           p.on("--bind-from=FLOW-ID", "Replay this captured flow FIRST so its response fills session bindings ($BIND.NAME; bare syntax: $NAME)") { |v| bind_from = parse_flow_id(v, "gori run discover") }
           p.on("--slot=NAME", "Send as this SESSION SLOT — its header overlay, and its binding table for $BIND.NAME tokens (bare syntax: $NAME)") { |v| slot = v.strip }
@@ -122,7 +123,7 @@ module Gori
           end
           # `.to_s` rather than `|| ""`: an OptionParser-closured var never narrows out of String?.
           options = Discover::PlanOptions.new(target_override.to_s, config: config,
-            verify: !insecure, sni: sni, http2: http2,
+            verify: !insecure, sni: sni, http2: protocol == :h2, http3: protocol == :h3,
             overrides: store.try { |s| Gori::HostOverrides.load(s) })
           # Ahead of Plan.build — see CLI::Run.preflight_bind_from (the builder's unresolved-env
           # refusal otherwise discards this flag without a word). `open_store` above has already
@@ -176,6 +177,11 @@ module Gori
       # `gori run discover`'s wording for a plan the options can't produce. The builder
       # reports the machine-readable `reason`; the sentence (and the flags it names) is ours.
       private def self.discover_plan_error(ex : Discover::PlanError) : String
+        # `--http3` against an `http://` target (or a build without QUIC) is `BadTarget` too,
+        # but the target is not invalid: the sentence names what to change.
+        if why = ex.http3_refusal
+          return why
+        end
         case ex.reason
         in Discover::PlanError::Reason::BadTarget
           # The builder's sentence says WHICH: no host, a refused scheme, or a control byte.

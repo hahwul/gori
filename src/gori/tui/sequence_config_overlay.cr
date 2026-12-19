@@ -23,7 +23,9 @@ module Gori::Tui
     candidate_headers : Array(String),
     # The session's CURRENT knobs, when this seed reconfigures an open session rather than
     # opening a new one. nil for a new session, which starts from the defaults below.
-    config : Sequencer::Config? = nil
+    config : Sequencer::Config? = nil,
+    # HTTP/3 (#825), the seed's protocol as `http2` is; never true beside it.
+    http3 : Bool = false
 
   # The config popup shown before a live collection: a token-descriptor kind cycler + an
   # editable selector field, then goal / concurrency / notification cyclers and a Start

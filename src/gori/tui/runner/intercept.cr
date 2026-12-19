@@ -86,7 +86,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       @toast = HELD_RESPONSE unless quiet # one segment: fits 80
       true
     in InterceptController::HeldSeed
-      repeater_controller.repeater_held(seed.target, seed.text, seed.held, seed.http2, seed.auto_cl, seed.id)
+      repeater_controller.repeater_held(seed.target, seed.text, seed.held, seed.http2, seed.auto_cl, seed.id,
+        http3: seed.http3)
       # No label: the tab in front shows the request, and at 80 columns a URL pushed the one
       # sentence that matters off the line. "still held" leads because the line is cut from the
       # right.

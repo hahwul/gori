@@ -65,6 +65,12 @@ module Gori
 
         text = String.new(rec.request)
         scheme, host, port = minimize_target_or_abort(id, rec, text, outbound)
+        # Refused once, before the first candidate, as `Plan.build` refuses a send: an HTTP/3
+        # session this binary or this target cannot run would otherwise fail every probe alike.
+        if rec.http3? && (why = Repeater::H3Engine.plan_refusal(scheme))
+          outbound.close
+          abort "gori run repeater minimize: session ##{id}: #{why}"
+        end
         # `--verbatim` means exactly what it means on `repeater send`: the stored bytes ARE
         # the message. So the resolver stops expanding AND stops re-framing, and `auto_cl`
         # goes off with it — which also takes body params out of the candidate set, because
@@ -84,7 +90,7 @@ module Gori
         # `idle_conns: 1` is the whole need — but sequential is exactly why the handshakes
         # dominated: nothing else was in flight to hide them behind.
         backend = Fuzz::CappedBackend.new(
-          Fuzz::Sender.new(Fuzz::Origin.new(scheme, host, port), outbound, rec.http2?,
+          Fuzz::Sender.new(Fuzz::Origin.new(scheme, host, port), outbound, rec.http2? && !rec.http3?,
             !insecure, rec.sni.try { |v| Env.expand(v) }, timeout: 10.seconds,
             overrides: host_overrides, evidence: verbatim || evidence,
             # …and the tab's own TLS fingerprint (#844). A minimize is a SEND path — up to
@@ -94,7 +100,7 @@ module Gori
             # them uniformly, the bisection reads that as "every header is removable", and
             # `--apply` then rewrites the stored request from responses no real send produced.
             tls_preset: rec.tls_preset,
-            keep_alive: true, idle_conns: 1),
+            keep_alive: true, idle_conns: 1, http3: rec.http3?),
           Repeater::Minimize::SEND_CAP)
 
         # Ctrl-C, the same way `fuzz`/`mine`/`sequence`/`discover` take it (Run.install_interrupt_trap).
@@ -165,11 +171,12 @@ module Gori
             # flag with a request that is not a WebSocket upgrade (`repeater create
             # --ws-http-only -f plain.txt`), which is exactly the shape
             # `minimize_target_or_abort` lets through. `tls_preset` joined the list in #844
-            # and would otherwise make `--apply` silently drop the tab's fingerprint.
+            # and would otherwise make `--apply` silently drop the tab's fingerprint; `http3`
+            # (#825) would turn an HTTP/3 session into an HTTP/1.1 one.
             applied = w.update_repeater(id: id, target: rec.target, request: report.minimized_text.to_slice,
               http2: rec.http2?, auto_cl: rec.auto_content_length?, sni: rec.sni,
               ws_keep_key: rec.ws_keep_key?, ws_http_only: rec.ws_http_only?,
-              tls_preset: rec.tls_preset)
+              tls_preset: rec.tls_preset, http3: rec.http3?)
           ensure
             w.close
           end

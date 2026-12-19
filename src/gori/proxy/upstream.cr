@@ -510,6 +510,64 @@ module Gori::Proxy
       direct_dial_result(host, port, connect_timeout, io_timeout)[0]
     end
 
+    # One QUIC stream window. A burst the peer is allowed to have in flight should fit the
+    # socket; the kernel silently caps this at its own maximum, so a host that refuses a
+    # raise keeps the default and loss recovery still applies.
+    UDP_SOCKET_BUFFER = 1 << 20
+
+    # The one UDP bind. `spec/egress_seam_spec.cr` keeps every `UDPSocket.new` in this file.
+    # A failed bind closes the socket before re-raising, so the caller never sees a leaked fd.
+    def self.bind_udp(address : ::Socket::IPAddress) : UDPSocket
+      socket = UDPSocket.new(address.family)
+      begin
+        tune_udp(socket)
+        socket.bind(address)
+      rescue ex
+        socket.close rescue nil
+        raise ex
+      end
+      socket
+    end
+
+    # The one connected UDP dial. `connect` is what turns an ICMP port-unreachable into
+    # ECONNREFUSED on the next send or receive; an unconnected socket would sit out the
+    # handshake timeout instead. On Linux that error is delivered only when `IP_RECVERR` /
+    # `IPV6_RECVERR` is set — without it a closed port is silence until the handshake timer.
+    # A failed connect closes the socket before re-raising.
+    def self.connect_udp(remote : ::Socket::IPAddress) : UDPSocket
+      socket = UDPSocket.new(remote.family)
+      begin
+        tune_udp(socket)
+        arm_udp_recv_err(socket)
+        socket.connect(remote)
+      rescue ex
+        socket.close rescue nil
+        raise ex
+      end
+      socket
+    end
+
+    # Best-effort: a platform that rejects the size keeps its default rather than failing the dial.
+    private def self.tune_udp(socket : UDPSocket) : Nil
+      socket.recv_buffer_size = UDP_SOCKET_BUFFER
+      socket.send_buffer_size = UDP_SOCKET_BUFFER
+    rescue Socket::Error
+    end
+
+    # linux/in.h values, absent from Crystal's LibC. A listening socket must NOT set these:
+    # one unreachable client would surface as an error on the shared fd and stop the listener.
+    private def self.arm_udp_recv_err(socket : UDPSocket) : Nil
+      {% if flag?(:linux) %}
+        on = 1
+        level, opt = socket.family.inet6? ? {LibC::IPPROTO_IPV6, 25} : {LibC::IPPROTO_IP, 11}
+        LibC.setsockopt(socket.fd, level, opt, pointerof(on), LibC::SocklenT.new(sizeof(Int32)))
+      {% else %}
+        # BSD already delivers the ICMP error on a connected UDP socket. Touch the
+        # argument so the parameter is live on every target the method compiles for.
+        socket.fd
+      {% end %}
+    end
+
     # Every accept socket a `Proxy::Server` in this process listens on, for `dialed_listener?`.
     # Closed ones are pruned on the next registration rather than unregistered by `stop`/`rebind`:
     # a closed server can never be the socket a later connect reached.

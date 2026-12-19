@@ -319,7 +319,7 @@ module Gori::Tui
       summary = SeededSession.request_summary(built.bytes)
       # The capture's SNI when it is not just the host (`FlowRequest.seed_sni`), as the Fuzzer seeds it.
       MineSeed.new(built.target, built.bytes, built.http2, Repeater::FlowRequest.seed_sni(detail), id, summary,
-        appl.applicable, appl.default)
+        appl.applicable, appl.default, http3: built.http3)
     end
 
     # Bumped by every `scan_seed_names` and by `cancel_seed_scan`: a scan whose generation
@@ -385,10 +385,12 @@ module Gori::Tui
     # the request at build time. In BYTE space, never `gsub(/\r?\n/, "\r\n")`: the Repeater
     # buffer is routinely raw captured bytes, PCRE2 raises on a non-UTF-8 subject, and these
     # bytes go on the wire as they are (P7).
-    def build_seed_from_request(target : String, request_text : String, http2 : Bool, sni : String?) : MineSeed
+    def build_seed_from_request(target : String, request_text : String, http2 : Bool, sni : String?,
+                                http3 : Bool = false) : MineSeed
       bytes = Env.normalize_crlf(request_text.to_slice)
       appl = Miner::Plan.applicable_locations(bytes)
-      MineSeed.new(target, bytes, http2, sni, nil, SeededSession.request_summary(bytes), appl.applicable, appl.default)
+      MineSeed.new(target, bytes, http2, sni, nil, SeededSession.request_summary(bytes), appl.applicable, appl.default,
+        http3: http3)
     end
 
     # Reconfigure's seed: session `v`'s own request, with its locations re-detected so the
@@ -398,7 +400,7 @@ module Gori::Tui
       appl = Miner::Plan.applicable_locations(bytes)
       flow_id = @sessions.find(&.view.same?(v)).try(&.flow_id)
       MineSeed.new(v.target, bytes, v.http2?, v.sni_override, flow_id, SeededSession.request_summary(bytes),
-        appl.applicable, appl.default, v.config.seed_names)
+        appl.applicable, appl.default, v.config.seed_names, v.http3?)
     end
 
     # Why session `v` cannot be reconfigured, or nil. Asked when the popup opens and again at
@@ -432,7 +434,7 @@ module Gori::Tui
       # `build_seed_from_request` (the Repeater path) leaves it nil and its bytes are
       # editor text. Same one-line test `gori run mine` makes on `--flow`.
       view.load(seed.target, seed.request, seed.http2, seed.sni, config,
-        evidence: !seed.flow_id.nil?)
+        evidence: !seed.flow_id.nil?, http3: seed.http3)
       open_session(view, seed.flow_id) # NB: NO goto_tab — the job runs in the background
       start_run(view)
     end
@@ -478,7 +480,8 @@ module Gori::Tui
       request_text : String,
       http2 : Bool,
       sni : String?,
-      label : String # sub-tab chip + toast ("name (location)")
+      label : String, # sub-tab chip + toast ("name (location)")
+      http3 : Bool = false
 
     # True when the focused session has a selected finding (gates space → Send to Repeater).
     def finding_selected? : Bool
@@ -519,12 +522,12 @@ module Gori::Tui
       # CRLFs to bare LFs on the way in — exactly the loss the Fuzzer's seed stopped taking.
       text = String.new(view.request_with_finding(f))
       RepeaterSeed.new(view.target, text, view.http2?, view.sni_override,
-        "#{f.name} (#{f.location.label})")
+        "#{f.name} (#{f.location.label})", view.http3?)
     end
 
     private def persist_new(view : MinerView, flow_id : Int64?) : Int64?
       id = @host.session.store.insert_miner_session(view.target_origin, view.request_bytes, view.http2?,
-        view.sni_override, view.config_json, flow_id, @sessions.size, view.name)
+        view.sni_override, view.config_json, flow_id, @sessions.size, view.name, http3: view.http3?)
       id == 0 ? nil : id
     end
 
@@ -741,7 +744,8 @@ module Gori::Tui
     end
 
     private def update_session_row(id : Int64, v : MinerView, cfg : String) : Bool
-      @host.session.store.update_miner_session(id, v.target_origin, v.request_bytes, v.http2?, v.sni_override, cfg, v.name)
+      @host.session.store.update_miner_session(id, v.target_origin, v.request_bytes, v.http2?, v.sni_override, cfg, v.name,
+        http3: v.http3?)
     end
   end
 end

@@ -782,9 +782,11 @@ module Gori
           stamped = Probe.with_source(d, flow_id: (flow_id > 0 ? flow_id : nil), repeater_id: repeater_id)
           batch << stamped
           host ||= stamped.host
-          if d.code == "tech_http3" && @h3_announced_hosts.add?(d.host)
+          # The advertisement only: a flow gori itself carried over HTTP/3 has the same code
+          # (it is the same technology) and nothing to warn about (#825).
+          if d.code == "tech_http3" && d.title == Passive::Tech::H3_ADVERTISED && @h3_announced_hosts.add?(d.host)
             trim(@h3_announced_hosts, ANALYZED_CAP)
-            @store.insert_event("probe", "alt_svc_h3", "info", "Alt-Svc: #{d.host} advertised HTTP/3 (QUIC may bypass the proxy — settings network.strip_alt_svc removes the advertisement)",
+            @store.insert_event("probe", "alt_svc_h3", "info", "Alt-Svc: #{d.host} advertised HTTP/3 (QUIC leaves a proxy connection; an http3 listener catches it, or settings network.strip_alt_svc removes the advertisement)",
               flow_id: stamped.flow_id, goto_tab: "probe")
           end
         end

@@ -39,7 +39,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   def mine_from_repeater : Nil
     return unless v = repeater_controller.current_view
     v.flush_decoded_edits # fold a pending split-decode payload edit into the envelope first
-    open_mine_config(miner_controller.build_seed_from_request(v.target, v.request_text, v.http2?, v.sni_override))
+    open_mine_config(miner_controller.build_seed_from_request(v.target, v.request_text, v.http2?, v.sni_override, v.http3?))
   end
 
   forward mine_run : Nil,
@@ -99,7 +99,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     seed = miner_controller.selected_repeater_seed
     return (@toast = "select a finding first") unless seed
     repeater_controller.repeater_from_request(seed.target, seed.request_text, seed.http2, seed.sni,
-      name: seed.label)
+      name: seed.label, http3: seed.http3)
     @toast = "repeater ← miner: #{seed.label}"
   end
 

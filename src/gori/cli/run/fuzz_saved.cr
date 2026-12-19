@@ -330,7 +330,8 @@ module Gori
           j.field "matched", run.matched
           j.field "errors", run.errors
           j.field "status", run.status.scrub
-          j.field "http2", run.http2?
+          j.field "http2", run.http2? && !run.http3?
+          j.field "http3", run.http3?
           j.field "sni", run.sni.try(&.scrub)
           j.field "tls_preset", run.tls_preset.try(&.scrub)
           j.field "websocket", run.websocket?

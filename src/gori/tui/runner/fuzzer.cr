@@ -42,7 +42,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   def fuzz_from_repeater : Nil
     return unless v = repeater_controller.current_view
     v.flush_decoded_edits # a split-decode tab: fold a pending payload edit into the envelope first
-    fuzzer_controller.fuzz_from_request(v.target, v.fuzz_seed_text, v.http2?, v.sni_override)
+    fuzzer_controller.fuzz_from_request(v.target, v.fuzz_seed_text, v.http2?, v.sni_override, v.http3?)
   end
 
   forward fuzz_run : Nil,
@@ -107,6 +107,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
 
   forward fuzz_pretty_template : Nil,
     fuzz_toggle_http2 : Nil,
+    fuzz_toggle_http3 : Nil,
     to: fuzzer_controller
 
   def fuzz_toggle_sni : Nil
@@ -143,7 +144,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     seed = fuzzer_controller.selected_repeater_seed
     return (@toast = "select a result first") unless seed
     repeater_controller.repeater_from_request(seed.target, seed.request_text, seed.http2, seed.sni,
-      name: seed.label, tls_preset: seed.tls_preset)
+      name: seed.label, tls_preset: seed.tls_preset, http3: seed.http3)
     @toast = "repeater ← fuzz: #{seed.label}"
   end
 end

@@ -1,6 +1,6 @@
 module Gori::Tui
   # The request-side accessors of a seeded tool session: MinerView and SequencerView each hold
-  # one seed request (`@target`, `@request`, `@http2`, `@sni`) behind no editor, and read it
+  # one seed request (`@target`, `@request`, `@http2`, `@http3`, `@sni`) behind no editor, and read it
   # back the same way, and seeds, restores and peer-syncs it the same way. Each view keeps its
   # own `summary` and `target_origin`, because the Sequencer's manual paste answers both
   # without a request, and its own `apply_config_json` for its own config type.
@@ -35,10 +35,11 @@ module Gori::Tui
     # a Repeater-sourced or current-session seed is editor text the operator authored and
     # stays a draft.
     def load(target : String, request : Bytes, http2 : Bool, sni : String?,
-             config, evidence : Bool = false) : Nil
+             config, evidence : Bool = false, http3 : Bool = false) : Nil
       @target = target
       @request = request
-      @http2 = http2
+      @http2 = http2 && !http3
+      @http3 = http3
       @sni = sni || ""
       @config = config
       @evidence = evidence
@@ -49,7 +50,8 @@ module Gori::Tui
     def restore(rec) : Nil
       @target = rec.target
       @request = rec.request
-      @http2 = rec.http2?
+      @http2 = rec.http2? && !rec.http3?
+      @http3 = rec.http3?
       @sni = rec.sni || ""
       # Provenance survives a restart: `flow_id` is what `insert_*_session` already stored
       # for a flow-seeded session and nothing else sets it.
@@ -69,7 +71,7 @@ module Gori::Tui
     def session_side_matches?(rec) : Bool
       @target == rec.target &&
         @request == rec.request &&
-        @http2 == rec.http2? &&
+        @http2 == (rec.http2? && !rec.http3?) && @http3 == rec.http3? &&
         (sni_override || "") == (rec.sni || "") &&
         (@name || "") == (rec.name || "") &&
         @last_synced_config == rec.config
@@ -82,6 +84,10 @@ module Gori::Tui
 
     def http2? : Bool
       @http2
+    end
+
+    def http3? : Bool
+      @http3
     end
 
     def sni_override : String?

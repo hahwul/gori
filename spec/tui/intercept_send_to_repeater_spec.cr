@@ -76,7 +76,7 @@ describe "Send flow to… → Repeater from Intercept" do
   it "says every outcome inside the 80-column toast budget" do
     sentences = [
       InterceptController::SEED_GONE, InterceptController::SEED_WS, InterceptController::SEED_NO_FLOW,
-      InterceptController::SEED_HEAD_ONLY, InterceptController::SEED_INEXACT,
+      InterceptController::SEED_HEAD_ONLY, InterceptController::SEED_HEAD_ONLY_H3, InterceptController::SEED_INEXACT,
       Runner::HELD_OPENED, Runner::HELD_RESPONSE,
       Runner.held_batch_toast(Runner::BATCH_SUBTAB_CAP, 0),
       Runner.held_batch_toast(10, 10),

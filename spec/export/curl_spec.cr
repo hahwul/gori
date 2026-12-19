@@ -135,6 +135,19 @@ describe Gori::Export::Curl do
         .should contain("--http2-prior-knowledge")
     end
 
+    it "asks for HTTP/3 with --http3 over TLS" do
+      cmd = curl_of("GET /a HTTP/3\r\nHost: h3.test\r\naccept: */*\r\n\r\n", "https://h3.test")
+      cmd.should contain("--http3")
+      cmd.should_not contain("--http2")
+      cmd.should_not contain("# version")
+    end
+
+    it "says an HTTP/3 capture of an http:// URL goes out as HTTP/1.1" do
+      cmd = curl_of("GET /a HTTP/3\r\nHost: h3.test\r\n\r\n", "http://h3.test")
+      cmd.should_not contain("--http3")
+      cmd.should contain("# version HTTP/3 sent as HTTP/1.1")
+    end
+
     it "leaves HTTP/1.1 alone — it is curl's default" do
       curl_of("GET /a HTTP/1.1\r\nHost: h\r\n\r\n", "http://h").should_not contain("--http")
     end

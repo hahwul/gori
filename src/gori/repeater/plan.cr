@@ -79,6 +79,15 @@ module Gori::Repeater
       super(message)
     end
 
+    # The sentence when `Plan.build` refused HTTP/3 for this target (#825), or nil: the
+    # scheme is cleartext, or this binary has no QUIC. Told apart by the message rather than
+    # a new `Reason` (every surface `case`s the enum exhaustively), as `mint_refusal` is. A
+    # surface that words `reason` itself asks this first: "invalid target" or "use http://
+    # or https://" would send the operator to fix a target that is not what is wrong.
+    def http3_refusal : String?
+      message if Repeater::H3Engine.plan_refusal?(message)
+    end
+
     # The sentence when `Plan.build` refused a `$GEN` token that cannot mint (#1591), or nil.
     # Told apart from a dial value's unresolved `$GEN` by the message rather than a new
     # `Reason`, which every surface `case`s exhaustively: a token in a target or SNI is refused
@@ -161,6 +170,10 @@ module Gori::Repeater
     # handshake bytes themselves (an `Upgrade:` head is h1, an extended CONNECT is h2), because
     # a flag beside the bytes could disagree with them.
     property? http2 : Bool
+    # Dial over HTTP/3 (QUIC). Wins over `http2?`; a surface refuses the pair before it gets
+    # here. Ignored on the WebSocket path for `http2?`'s reason, and because gori has no
+    # RFC 9220 (WebSocket over HTTP/3) client: a handshake always rides TCP.
+    property? http3 : Bool
     # TLS SNI override, BEFORE `Env.expand` — the builder owns the expansion so it happens
     # on every surface (MCP's flow path and the TUI both used to skip it).
     property sni : String?
@@ -312,6 +325,7 @@ module Gori::Repeater
                    @target : String? = nil,
                    @default_target : String? = nil,
                    @http2 : Bool = false,
+                   @http3 : Bool = false,
                    @sni : String? = nil,
                    @verify : Bool = true,
                    @timeout : Time::Span? = nil,
@@ -353,6 +367,7 @@ module Gori::Repeater
     getter port : Int32
     getter? ws_deflate : Bool
     getter? http2 : Bool
+    getter? http3 : Bool
     # The request is a WebSocket handshake — an RFC 6455 upgrade or an RFC 8441 extended
     # CONNECT — so it must go out through `send_ws` (a plain one-shot would re-issue the
     # handshake and report its 101/2xx having exchanged no frames).
@@ -402,7 +417,21 @@ module Gori::Repeater
                    @websocket : Bool, @sni : String?, @preserve_field_case : Bool = false,
                    @h2_fields : Array({String, String})? = nil, @h2_body : Bytes? = nil,
                    @reframe_grpc : Bool = false, @tls_preset : String? = nil,
-                   @ws_deflate : Bool = false, @transformed : Array(String)? = nil)
+                   @ws_deflate : Bool = false, @transformed : Array(String)? = nil,
+                   @http3 : Bool = false)
+    end
+
+    # The message goes out as a FIELD LIST — HTTP/2 or HTTP/3 — and not as the request text.
+    # Everything that depends on the message model rather than on the transport asks this:
+    # what a recorder files, whether the version line is corrected for an h1 socket.
+    def field_framed? : Bool
+      @http2 || @http3
+    end
+
+    # The version token this plan's request is recorded under, or nil for "whatever the
+    # request line says" (an HTTP/1.x send records its own line).
+    def http_version : String?
+      @http3 ? "HTTP/3" : (@http2 ? "HTTP/2" : nil)
     end
 
     # The single request's wire bytes (the first, for a group).
@@ -448,9 +477,14 @@ module Gori::Repeater
     # the fields that go out. Falls back to `wire` when the encoding raises: the send hits the
     # same refusal and reports it. Field-native has no text here at all (see `wire_bytes`).
     def recorded_request(wire : Bytes) : Bytes
-      return wire unless @http2 && @h2_fields.nil?
-      H2Engine.encoded_request(wire, scheme: @scheme, host: @host, port: @port,
-        preserve_field_case: @preserve_field_case, reframe_grpc: @reframe_grpc)
+      return wire unless field_framed? && @h2_fields.nil?
+      if @http3
+        H3Engine.encoded_request(wire, scheme: @scheme, host: @host, port: @port,
+          preserve_field_case: @preserve_field_case, reframe_grpc: @reframe_grpc)
+      else
+        H2Engine.encoded_request(wire, scheme: @scheme, host: @host, port: @port,
+          preserve_field_case: @preserve_field_case, reframe_grpc: @reframe_grpc)
+      end
     rescue Gori::Error
       wire
     end
@@ -541,7 +575,7 @@ module Gori::Repeater
     def with_requests(requests : Array(Bytes)) : Plan
       raise PlanError.new(PlanError::Reason::NoRequest, "no request to send") if requests.empty?
       Plan.new(sender: @sender, requests: requests, scheme: @scheme, host: @host,
-        port: @port, http2: @http2,
+        port: @port, http2: @http2, http3: @http3,
         websocket: WsEngine.replayable?(String.new(requests.first)), sni: @sni,
         preserve_field_case: @preserve_field_case, h2_fields: @h2_fields, h2_body: @h2_body,
         reframe_grpc: @reframe_grpc, tls_preset: @tls_preset, ws_deflate: @ws_deflate,
@@ -563,7 +597,7 @@ module Gori::Repeater
       sender = @sender.retarget(outbound, scheme: hop.scheme, host: hop.host, port: hop.port,
         sni: sni, slot_overlay: hop.credentials_kept)
       Plan.new(sender: sender, requests: [hop.request], scheme: hop.scheme, host: hop.host,
-        port: hop.port, http2: @http2, websocket: false, sni: sni,
+        port: hop.port, http2: @http2, http3: @http3, websocket: false, sni: sni,
         preserve_field_case: @preserve_field_case, reframe_grpc: @reframe_grpc,
         tls_preset: @tls_preset)
     end
@@ -643,12 +677,14 @@ module Gori::Repeater
       # rewriting its version token would edit the capture's own request line on the way to a
       # send that never looks at it. A no-op for an RFC 6455 upgrade head either way (only the
       # h2/h3 spellings are touched), which is why the clause can be added without changing it.
-      wires = wires.map { |b| FlowRequest.downgrade_request_line(b) } if options.expand_request? && !options.http2? && !websocket
+      wires = wires.map { |b| FlowRequest.downgrade_request_line(b) } if downgrade_h1_version?(options, websocket)
 
       unless scheme.in?("http", "https")
         raise PlanError.new(PlanError::Reason::UnsupportedScheme,
           "unsupported target scheme #{scheme.inspect}", scheme)
       end
+
+      refuse_http3_on_wire(options, scheme, websocket)
 
       # A dial value cannot defer a binding — see `FlowRequest.refuse_unresolved_dial`.
       options.sni.try { |s| refuse_unresolved(s) }
@@ -667,7 +703,8 @@ module Gori::Repeater
       # headless surfaces disagreeing about exactly this flag once already.
       tls_preset = resolve_tls_preset(options)
       sender = Sender.new(outbound, scheme: scheme, host: host, port: port,
-        verify: options.verify?, http2: options.http2?, sni: sni,
+        verify: options.verify?, http2: wire_http2?(options),
+        http3: options.http3?, sni: sni,
         timeout: options.timeout, overrides: options.overrides,
         preserve_field_case: options.preserve_field_case?, evidence: options.evidence?,
         expand_bindings: options.expand_bindings?,
@@ -682,7 +719,8 @@ module Gori::Repeater
         raise PlanError.new(PlanError::Reason::UnresolvedEnv, why, token)
       end
       new(sender: sender, requests: wires, scheme: scheme, host: host, port: port,
-        http2: options.http2?, websocket: websocket, sni: sni, ws_deflate: options.ws_deflate?,
+        http2: wire_http2?(options), http3: options.http3?,
+        websocket: websocket, sni: sni, ws_deflate: options.ws_deflate?,
         preserve_field_case: options.preserve_field_case?,
         reframe_grpc: options.reframe_grpc?, tls_preset: tls_preset, transformed: transformed)
     end
@@ -814,6 +852,7 @@ module Gori::Repeater
         raise PlanError.new(PlanError::Reason::UnsupportedScheme,
           "unsupported target scheme #{scheme.inspect}", scheme)
       end
+      refuse_http3(options, scheme)
       options.sni.try { |s| refuse_unresolved(s) }
       sni = options.sni.try { |s| Env.expand(s).presence }
       tls_preset = resolve_tls_preset(options)
@@ -823,12 +862,44 @@ module Gori::Repeater
       # and can hold a `$NAME` like any other. Expanding there would take the verdict against a
       # URL this send cannot produce. See `Sender#send_fields`.
       sender = Sender.new(outbound, scheme: scheme, host: host, port: port,
-        verify: options.verify?, http2: true, sni: sni, expand_bindings: false,
+        verify: options.verify?, http2: !options.http3?, http3: options.http3?, sni: sni,
+        expand_bindings: false,
         timeout: options.timeout, overrides: options.overrides, tls_preset: tls_preset,
         sse: options.sse)
-      new(sender: sender, requests: [H2Engine.field_scope_line(fields)], scheme: scheme,
-        host: host, port: port, http2: true, websocket: false, sni: sni,
+      new(sender: sender, requests: [field_scope_line(options, fields)], scheme: scheme,
+        host: host, port: port, http2: !options.http3?, http3: options.http3?,
+        websocket: false, sni: sni,
         h2_fields: fields, h2_body: options.h2_body, tls_preset: tls_preset)
+    end
+
+    # An expanded h1 send that is not a handshake. Verbatim, h2, h3, and a WebSocket keep
+    # the version token the operator (or the capture) wrote.
+    private def self.downgrade_h1_version?(options : PlanOptions, websocket : Bool) : Bool
+      options.expand_request? && !options.http2? && !options.http3? && !websocket
+    end
+
+    # HTTP/3 wins over HTTP/2 when a surface asked for both.
+    private def self.wire_http2?(options : PlanOptions) : Bool
+      options.http2? && !options.http3?
+    end
+
+    # A WebSocket handshake ignores `http3`: the engine picks the socket, and a cleartext
+    # HTTP/3 refusal must not fire on a handshake that never opens a QUIC connection.
+    private def self.refuse_http3_on_wire(options : PlanOptions, scheme : String, websocket : Bool) : Nil
+      refuse_http3(options, scheme) unless websocket
+    end
+
+    # HTTP/3 was asked for and this target cannot have it (`H3Engine.plan_refusal`). Refused
+    # here so every surface reports it before a send, in the words the engine would use.
+    private def self.refuse_http3(options : PlanOptions, scheme : String) : Nil
+      return unless options.http3?
+      if why = H3Engine.plan_refusal(scheme)
+        raise PlanError.new(PlanError::Reason::UnsupportedScheme, why, scheme)
+      end
+    end
+
+    private def self.field_scope_line(options : PlanOptions, fields : Array({String, String})) : Bytes
+      options.http3? ? H3Engine.field_scope_line(fields) : H2Engine.field_scope_line(fields)
     end
 
     # The pre-resolved origin when the surface has one, else the explicit target, else the

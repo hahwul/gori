@@ -42,7 +42,7 @@ class Gori::Tui::RepeaterView
   # refused a whole-buffer send. Folding hex into this predicate is what let the sharpest
   # face of the defect through on the first attempt at the fix.
   private def group_framing_applies? : Bool
-    !(@grpc_mode || ws_mode? || @decode_kind || @http2)
+    !(@grpc_mode || ws_mode? || @decode_kind || field_framed?)
   end
 
   # "Minimize request" removes header/cookie/param lines from the plain-text request and

@@ -1771,8 +1771,12 @@ module Gori
         # filled — and `--bind-from` is the one command whose contract is "these are somebody
         # else's bytes, sent to mint a token". A seed that spliced an already-held token into
         # the capture would corrupt the very response the run's bindings are read from.
+        #
+        # The capture's transport, as an automated seed replay takes it (`H3Engine.replay_transport`):
+        # an HTTP/3 flow rides HTTP/3 where this build and the route can carry it, HTTP/2 where not.
+        seed_http2, seed_http3 = built.http3 ? Repeater::H3Engine.replay_transport("HTTP/3", scheme, host, port) : {built.http2, false}
         sender = Repeater::Sender.new(outbound, scheme: scheme, host: host, port: port,
-          verify: !insecure, http2: built.http2, sni: built.sni, overrides: overrides,
+          verify: !insecure, http2: seed_http2, http3: seed_http3, sni: built.sni, overrides: overrides,
           evidence: true)
         result = sender.send(built.bytes)
         if err = result.error
@@ -2373,6 +2377,34 @@ module Gori
       private def self.agree(prev : Bool?, v : Bool, flags : String) : Bool
         usage_abort "gori run: #{flags} disagree — pass one" if !prev.nil? && prev != v
         v
+      end
+
+      # …and for a choice of more than two (`:h1`/`:h2`/`:h3`): the same rule.
+      private def self.agree(prev : Symbol?, v : Symbol, flags : String) : Symbol
+        usage_abort "gori run: #{flags} disagree — pass one" if !prev.nil? && prev != v
+        v
+      end
+
+      # The one protocol choice a send names: `--http1`, `--http2` or `--http3`, as `:h1`,
+      # `:h2` or `:h3` (nil when none was named). Two different ones are refused by `agree`.
+      PROTOCOL_FLAGS = "--http1/--http2/--http3"
+
+      # The transport `{http2, http3}` a send uses: the protocol the operator named, else its
+      # seed's (a saved session's columns, a captured flow's version, a curl command's flag).
+      # A named protocol overrides the seed in every direction. Never both true: HTTP/3 wins
+      # a seed that somehow holds both.
+      def self.transport(forced : Symbol?, seed_http2 : Bool, seed_http3 : Bool) : {Bool, Bool}
+        case forced
+        when :h1 then {false, false}
+        when :h2 then {true, false}
+        when :h3 then {false, true}
+        else          {seed_http2 && !seed_http3, seed_http3}
+        end
+      end
+
+      # The `[H1]` / `[H2]` / `[H3]` label of a saved session or run.
+      def self.protocol_label(http2 : Bool, http3 : Bool) : String
+        http3 ? "H3" : (http2 ? "H2" : "H1")
       end
 
       # "30s" / "5m" / "1h" / bare seconds → a Time::Span.

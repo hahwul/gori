@@ -96,16 +96,17 @@ module Gori
       # (below), and `Repeater::Plan#with_requests` once dropped `tls_preset` on a copy — a
       # forgotten field in a copy-constructor reports one thing and sends another.
       #
-      # `nil` fields mean "the flow contributed nothing here", never "false": `http2` is a real
-      # three-state at the call site (absent = inherit from the seed), and folding it in here
-      # would flatten that.
+      # `nil` fields mean "the flow contributed nothing here", never "false": `http2`/`http3` are
+      # a real three-state at the call site (absent = inherit from the seed), and folding it in
+      # here would flatten that.
       private record FlowSeed,
         target : String,
         request : String,
         http2 : Bool,
         rewrote_request_line : Bool = false,
         ws_messages : Array(Store::WsOutMessage)? = nil,
-        notice_rows_dropped : Int32 = 0
+        notice_rows_dropped : Int32 = 0,
+        http3 : Bool = false
 
       # Seed through `FlowRequest.build`, exactly as `gori run repeater create --flow` and
       # `send_request{flow_id}` do. Hand-assembling head+body here skipped all three things
@@ -153,10 +154,10 @@ module Gori
           rows, dropped = CLI::Run.ws_seed_rows(store.ws_messages(flow_id))
           msgs = rows.map { |m| Store::WsOutMessage.new(m.opcode, m.payload, CLI::Run.seed_shape(m.shape)) }
           return FlowSeed.new(target, request, built.http2, built.rewrote_request_line,
-            ws_messages: msgs, notice_rows_dropped: dropped)
+            ws_messages: msgs, notice_rows_dropped: dropped, http3: built.http3)
         end
 
-        FlowSeed.new(target, request, built.http2, built.rewrote_request_line)
+        FlowSeed.new(target, request, built.http2, built.rewrote_request_line, http3: built.http3)
       end
 
       # The unterminated-head marker (#1075), on every MCP payload that reports a repeater
@@ -197,7 +198,7 @@ module Gori
         request = base64_str(h, "request_base64") || str(h, "request")
         # `curl` is the third way to hand a request in (#1244): a copied curl command, parsed by
         # the importer every surface shares, which also answers `target` (the URL's origin) and
-        # `http2` (curl's --http2) unless those are given. A second request source beside it
+        # `http2`/`http3` (curl's --http2/--http3) unless those are given. A second request source beside it
         # would have to lose silently, so it is refused like the CLI's pair of sources is.
         curl_req = nil.as(Import::Curl::Request?)
         if curl_text = str(h, "curl")
@@ -227,11 +228,11 @@ module Gori
           end
         end
 
-        # Three-state on purpose: `http2` absent means "inherit from the seed flow" (below),
-        # which is not the same as `http2:false`. `auto_content_length` has no seed to inherit
-        # from, so it is a plain default-on flag.
-        http2_val = optional_bool_arg(h, "http2")
-        http2 = http2_val || false
+        # Three-state on purpose: `http2`/`http3` absent means "inherit from the seed" (below),
+        # which is not the same as `http2:false`. `transport_arg` resolves the pair against
+        # whichever seed answered. `auto_content_length` has no seed to inherit from, so it is a
+        # plain default-on flag.
+        seed_h2, seed_h3 = false, false
         auto_cl = bool_arg(h, "auto_content_length", true)
         # Read here rather than at its one use below, so an unintelligible value is refused on
         # EVERY call and not only on the flow-seeded ones — an argument that is validated in
@@ -260,11 +261,14 @@ module Gori
             # argument was never rewritten.
             rewrote_request_line = seed.rewrote_request_line
           end
-          http2 = seed.http2 if http2_val.nil?
+          seed_h2, seed_h3 = seed.http2, seed.http3
           ws_messages_override = seed.ws_messages
           notice_rows_dropped = seed.notice_rows_dropped
         end
-        http2 = curl_req.http2? if curl_req && http2_val.nil?
+        if c = curl_req
+          seed_h2, seed_h3 = c.http2?, c.http3?
+        end
+        http2, http3 = transport_arg(h, seed_h2, seed_h3)
         # Neither is required ON ITS OWN — four sources answer them (a flow, an issue's flow, a
         # curl command, or the pair spelled out) — so the refusal names all four rather than
         # sending an agent that called with nothing to add a `target` and fail on `request`.
@@ -339,6 +343,7 @@ module Gori
           target: target,
           request: request.to_slice,
           http2: http2,
+          http3: http3,
           auto_cl: auto_cl,
           flow_id: flow_id,
           position: position.to_i32,
@@ -422,7 +427,7 @@ module Gori
             # report describes this write. `ws_http_only` is read off the same argument the
             # insert above used, so the exemption and the row agree.
             emit_head_unterminated(j, CLI::Run.unterminated_head?(request.to_slice,
-              ws_http_only: bool_arg(h, "ws_http_only", false), http2: http2))
+              ws_http_only: bool_arg(h, "ws_http_only", false), http2: http2 || http3))
             emit_secrets_masked(j, request, masked_request, target, masked_target)
             # How many frames were actually stored, so an agent authoring a multi-frame
             # sequence can assert on it rather than take the count on trust.
@@ -633,7 +638,7 @@ module Gori
           return with_event(denied, repeater_feed(id, target))
         end
 
-        http2 = bool_arg(h, "http2", existing.http2?)
+        http2, http3 = transport_arg(h, existing.http2?, existing.http3?)
         auto_cl = bool_arg(h, "auto_content_length", existing.auto_content_length?)
 
         sni = present?(h, "sni") ? str(h, "sni") : existing.sni
@@ -667,6 +672,7 @@ module Gori
                  target: target,
                  request: request.to_slice,
                  http2: http2,
+                 http3: http3,
                  auto_cl: auto_cl,
                  sni: sni,
                  ws_keep_key: ws_keep_key,
@@ -726,7 +732,7 @@ module Gori
             # replaces the stored request wholesale, so a session created well-formed can
             # become unterminated here and nothing else on this reply would say so.
             emit_head_unterminated(j, CLI::Run.unterminated_head?(request.to_slice,
-              ws_http_only: ws_http_only, http2: http2))
+              ws_http_only: ws_http_only, http2: http2 || http3))
             emit_secrets_masked(j, request, masked_request, target, masked_target)
             # `flow_id` is unchanged by this write, and it is not a label: the TUI turns it
             # into `RepeaterView#evidence?`, which suppresses `$NAME` expansion because a
@@ -1027,7 +1033,8 @@ module Gori
           id = store.insert_repeater(
             target: seed.target,
             request: seed.request.to_slice,
-            http2: seed.http2,
+            http2: seed.http2 && !seed.http3,
+            http3: seed.http3,
             auto_cl: true,
             flow_id: fid,
             position: pos
@@ -1287,10 +1294,11 @@ module Gori
           "Reply: 'id' (the database id every tool takes) and 'tui_index' (the TUI chip number " \
           "the operator says). For many flows use create_repeaters." do |s|
           s.field "target", strprop("absolute target URL (scheme+host+optional port); $ENV tokens resolve on each send")
-          s.field "curl", strprop("a curl command to build the request (and target/http2) from; ignored transport flags are listed in curl_notes. Exclusive with request/request_base64")
+          s.field "curl", strprop("a curl command to build the request (and target/http2/http3) from; ignored transport flags are listed in curl_notes. Exclusive with request/request_base64")
           s.field "request", strprop("raw HTTP request, stored byte-for-byte, never repaired or refused. A head missing its blank-line terminator is kept and flagged head_unterminated:true")
           s.field "request_base64", strprop("the raw request as base64, byte-exact (binary, non-UTF-8). Overrides 'request'")
           s.field "http2", boolprop("use HTTP/2 (default false)")
+          s.field "http3", boolprop("use HTTP/3 (default false)")
           s.field "auto_content_length", boolprop("auto-calculate Content-Length header (default true)")
           s.field "flow_id", intprop("original flow id this repeater stems from")
           s.field "keep_request_line", boolprop("flow_id/issue_id: keep an absolute-form request line (GET http://h/p) instead of rewriting it to origin-form (default false). The rewrite is PERMANENT; `request_line_rewritten:true` reports it")
@@ -1313,6 +1321,7 @@ module Gori
           s.field "request", strprop("raw HTTP request, stored byte-for-byte, never repaired or refused (see create_repeater)")
           s.field "request_base64", strprop("the raw request as base64, byte-exact. Overrides 'request'")
           s.field "http2", boolprop("use HTTP/2")
+          s.field "http3", boolprop("use HTTP/3")
           s.field "auto_content_length", boolprop("auto-calculate Content-Length")
           s.field "sni", strprop("TLS SNI override")
           s.field "name", strprop("custom tab name")

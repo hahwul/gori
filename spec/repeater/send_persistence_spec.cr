@@ -17,6 +17,16 @@ describe Gori::Repeater::SendPersistence do
       "POST /h2 HTTP/2\r\nHost: api.example.test\r\ncontent-type: text/plain\r\n\r\nbody")
   end
 
+  # #825: the same fields, saved beside an HTTP/3 tab. A request line reading `HTTP/2` on a
+  # tab whose transport is HTTP/3 made the stored request disagree with its own flag.
+  it "writes the request line as HTTP/3 for a field-native HTTP/3 send" do
+    fields = [{":method", "POST"}, {":path", "/h3"}, {":scheme", "https"}, {":authority", "api.example.test"}]
+    dump = Gori::Repeater::H2Engine.field_dump(fields, "body".to_slice)
+    saved = Gori::Repeater::SendPersistence.replayable_request(fields, "https", "api.example.test", 443, dump,
+      http3: true)
+    String.new(saved).should eq("POST /h3 HTTP/3\r\nHost: api.example.test\r\n\r\nbody")
+  end
+
   it "falls back to a bracketed, default-port-free authority when the fields carry none" do
     fields = [{":method", "GET"}, {":path", "/x"}]
     dump = Gori::Repeater::H2Engine.field_dump(fields, nil)

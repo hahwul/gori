@@ -44,6 +44,7 @@ class Gori::Tui::RepeaterView
     @ws_http_only = false # in lockstep with @ws_mode — a decode tab holds no handshake
     @grpc_mode = false
     @http2 = detail.http_version == "HTTP/2"
+    @http3 = detail.http_version == "HTTP/3"
     seed_target(detail)
     @editor.set_text(origin_form_text(detail))
     seed_draft_baselines

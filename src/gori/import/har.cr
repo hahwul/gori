@@ -184,6 +184,11 @@ module Gori
         skips.count
       end
 
+      # HTTP/2 and HTTP/3 have no reason phrase. Inventing "OK" broke the export→import fixed point.
+      private def self.bare_reason?(version : String) : Bool
+        version.starts_with?("HTTP/2") || version.starts_with?("HTTP/3")
+      end
+
       private def self.entry_to_flow(entry : JSON::Any, prov : Provenance) : Builder::FlowPair
         req = entry["request"]? || raise Gori::Error.new("no request")
         url = http_url(req["url"]?.to_s)
@@ -235,7 +240,7 @@ module Gori
         raw_reason = resp["statusText"]?.try(&.as_s?)
         reason = if raw_reason
                    raw_reason
-                 elsif resp_version.starts_with?("HTTP/2")
+                 elsif bare_reason?(resp_version)
                    ""
                  else
                    HTTP::Status.new(status).description.to_s
@@ -550,6 +555,7 @@ module Gori
       private def self.normalize_http_version(v : String) : String
         case v.downcase
         when "h2", "http/2", "http2" then "HTTP/2"
+        when "h3", "http/3", "http3" then "HTTP/3"
         when "", "http/1.1"          then "HTTP/1.1"
         when "http/1.0"              then "HTTP/1.0"
         else
@@ -559,6 +565,9 @@ module Gori
           # HTTP/1.1 while being scanned as h2. Any 2.x folds to the canonical spelling;
           # only an otherwise well-formed version is kept as it arrived.
           return "HTTP/2" if v =~ /\Ahttp\/2(\.\d+)?\z/i
+          # The same fold for HTTP/3, whose draft-era ALPN tokens (`h3-29`, `h3-Q050`) some
+          # exporters wrote verbatim: one spelling, or `== "HTTP/3"` and the prefix tests split.
+          return "HTTP/3" if v =~ /\A(?:http\/3(\.\d+)?|h3-\w+)\z/i
           v =~ /\Ahttp\/\d+\.\d+\z/i ? v.upcase : "HTTP/1.1"
         end
       end

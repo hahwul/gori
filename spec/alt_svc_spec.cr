@@ -96,8 +96,17 @@ describe Gori::AltSvc do
       # has to be able to tell "gori took this off the wire" from "gori let this through".
       kept = Gori::AltSvc.kept_note([%(h3=":443")])
       kept.should_not eq(Gori::AltSvc.removal_note([%(h3=":443")]))
-      kept.should contain("leaves the proxy")
-      Gori::AltSvc.removal_note([%(h3=":443")]).should contain("would have left the proxy")
+      kept.should contain("leaves this proxy connection")
+      Gori::AltSvc.removal_note([%(h3=":443")]).should contain("would have left for UDP")
+    end
+
+    # #825: gori intercepts HTTP/3 on a listener with `http3` on, so neither sentence may
+    # say the traffic is beyond it — nor that it is caught, which a TCP connection cannot know.
+    it "names the http3 listener instead of claiming HTTP/3 is out of reach" do
+      [Gori::AltSvc.kept_note([%(h3=":443")]), Gori::AltSvc.removal_note([%(h3=":443")])].each do |note|
+        note.should contain("http3 listener")
+        note.should_not contain("does not intercept HTTP/3")
+      end
     end
   end
 

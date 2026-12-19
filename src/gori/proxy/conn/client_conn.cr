@@ -2602,11 +2602,12 @@ module Gori::Proxy
     # say so (#835) — is `note_alt_svc_kept`, and it deliberately runs LATER, after the rules.
     # See the comment there for why the two halves sit at different points.
     #
-    # gori does not intercept HTTP/3: QUIC is UDP and every listener here is a TCP socket. A
-    # client that acts on `Alt-Svc: h3=":443"` therefore leaves for a transport gori has no
-    # way to read, and what the operator is left holding is a History that simply stops — the
-    # one failure mode where "I found nothing" and "I could not see it" look identical. The
-    # switch removes the invitation; this is where.
+    # QUIC does not travel through this connection: it is TCP, and gori's HTTP/3 interception
+    # (#825) lives on a UDP listener the client's datagrams may or may not be routed to. A
+    # client that acts on `Alt-Svc: h3=":443"` therefore leaves THIS path, and unless an
+    # `http3` listener catches it the operator is left holding a History that simply stops —
+    # the one failure mode where "I found nothing" and "I could not see it" look identical.
+    # The switch removes the invitation; this is where.
     #
     # Runs BEFORE Match&Replace, which is the OPPOSITE of where the 101's
     # `Sec-WebSocket-Extensions` strip below sits, and the two are not in disagreement. That

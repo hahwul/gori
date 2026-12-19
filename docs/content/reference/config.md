@@ -73,7 +73,7 @@ Its location resolves as `--config PATH` → `$GORI_CONFIG` → `$GORI_HOME/sett
 | `io_timeout_secs` | integer | `30` | Upstream read / write idle timeout in seconds (minimum `1`) |
 | `capture_max_mib` | integer | `2` | Largest body stored per message, in MiB (1-2047). Larger bodies still forward byte-exact; only the stored copy is truncated, and the true wire size is recorded |
 | `http2` | string | `"auto"` | `auto` reflects the origin's ALPN; `off` forces HTTP/1.1 on every tunnelled connection. See [http2](#http2) below |
-| `strip_alt_svc` | bool | `false` | Remove the `Alt-Svc` response fields advertising HTTP/3 before the client sees them, so a browser cannot switch to a transport gori does not carry. See [strip_alt_svc](#strip-alt-svc) below |
+| `strip_alt_svc` | bool | `false` | Remove the `Alt-Svc` response fields advertising HTTP/3 before the client sees them, so a client cannot leave a proxy connection for QUIC. See [strip_alt_svc](#strip-alt-svc) below |
 | `strip_extended_connect` | bool | `false` | Withhold the origin's HTTP/2 `SETTINGS_ENABLE_CONNECT_PROTOCOL` from the client, so a browser opens its WebSockets with an HTTP/1.1 `Upgrade`, where per-message intercept and Match & Replace run. See [strip_extended_connect](#strip-extended-connect) below |
 | `strip_available_dictionary` | bool | `false` | Remove `Available-Dictionary` and `Dictionary-ID` from requests before the origin sees them, so it cannot answer with a `dcb`/`dcz` body gori cannot decode. See [strip_available_dictionary](#strip-available-dictionary) below |
 | `tls_passthrough` | array | `[]` | Hosts to relay without decrypting. See [tls_passthrough](#tls-passthrough) below |
@@ -126,15 +126,17 @@ A bypassed host produces no flow, so gori writes one line to its log the first t
 
 #### strip_alt_svc {#strip-alt-svc}
 
-gori does not intercept HTTP/3, because QUIC is UDP and every gori listener is a TCP socket. An origin answering `Alt-Svc: h3=":443"` invites the client onto a transport gori cannot read, and History stops. Turn this on and gori removes the `Alt-Svc` fields advertising `h3` (or an `h3-…` draft) from the response the *client* receives, on both HTTP/1.1 and HTTP/2.
+A forward-proxy or SOCKS5 connection carries TCP, and QUIC is UDP, so HTTP/3 never travels through one. gori intercepts QUIC only on a transparent or reverse listener with [`http3`](#http3-listener) on. An origin answering `Alt-Svc: h3=":443"` invites a proxied client onto a transport that goes around gori, and History stops. Turn this on and gori removes the `Alt-Svc` fields advertising `h3` (or an `h3-…` draft) from the response the *client* receives, on both HTTP/1.1 and HTTP/2.
 
 It is off by default. gori edits a response unasked only where leaving it would make the capture wrong. The `Sec-WebSocket-Extensions` strip is that case, because a negotiated `permessage-deflate` leaves every stored frame a deflate stream presented as the payload. An `Alt-Svc` left in place corrupts nothing gori records. It only lets the client leave, so whether to strip it depends on your test.
 
-**With it off, gori says so instead.** A response that advertises h3 and reaches the client un-stripped carries an advisory naming the evidence and the setting: *"kept 1 Alt-Svc HTTP/3 advertisement (`h3=":443"`) in this response — gori does not intercept HTTP/3, so a client acting on it leaves the proxy and what it does there is missing from History (settings network.strip_alt_svc is off)."* It appears on both HTTP/1.1 and HTTP/2, in the same places the removal advisory appears. Nothing on the wire changes. The origin's head reaches the client byte for byte. Each host is also named once in `gori.log`, and the passive probe's `tech_http3` fingerprint still raises its own once-per-host `Alt-Svc: <host> advertised HTTP/3` event, clickable through to the Probe tab. The advisory adds the per-flow record.
+**With it off, gori says so instead.** A response that advertises h3 and reaches the client un-stripped carries an advisory naming the evidence and the setting: *"kept 1 Alt-Svc HTTP/3 advertisement (`h3=":443"`) in this response — a client acting on it leaves this proxy connection for QUIC, and what it does there is missing from History unless an http3 listener catches it (settings network.strip_alt_svc is off)."* It appears on both HTTP/1.1 and HTTP/2, in the same places the removal advisory appears. Nothing on the wire changes. The origin's head reaches the client byte for byte. Each host is also named once in `gori.log`, and the passive probe's `tech_http3` fingerprint still raises its own once-per-host `Alt-Svc: <host> advertised HTTP/3` event for a flow that came over TCP, clickable through to the Probe tab. The advisory adds the per-flow record.
 
 Removal is per **field**, and only for fields that advertise h3. `Alt-Svc: clear` is never removed, since RFC 7838 §3 makes it the instruction to *forget* cached alternatives. A plain `h2=":8443"` alternative is never removed either. It is another TCP port, still tunnelled through gori.
 
 The strip runs *before* Match & Replace, so a response head rule that puts the header back wins.
+
+On an HTTP/3 connection gori intercepts, `Alt-Svc` is passed through untouched: the client is already on QUIC, and gori is reading it.
 
 On HTTP/2, removing a field means gori re-encodes that response's header block. HPACK's per-connection state makes that one-way: from the first strip onward gori re-encodes every response head on that connection and gives up the origin's HPACK compression for it. The raw frame log for that connection then holds gori's HPACK, and the advisory on the flow says so. A trailer block and a PUSH_PROMISE are left alone, since no client acts on an `Alt-Svc` in either.
 
@@ -196,8 +198,9 @@ Additional sockets the proxy accepts on, alongside the primary `network.bind_hos
 | `target_port` | integer | `80` / `443` | Transparent only: the upstream port to use when the kernel cannot say which one the client dialled. Advisory; see [Transparent mode](#transparent-mode) |
 | `origin` | string | — | Reverse only, required: the absolute `http(s)` URL to forward to |
 | `rewrite_host` | boolean | `false` | Reverse only: replace the forwarded `Host` with the origin's authority |
+| `http3` | boolean | `false` | Transparent or reverse only: also bind UDP on the same host and port and intercept QUIC (HTTP/3) there. See [HTTP/3](#http3-listener) |
 
-A field used in the wrong mode is rejected, not ignored: `target_port` outside transparent, `origin` or `rewrite_host` outside reverse. A `socks5` entry therefore carries only `host`, `port` and `mode`.
+A field used in the wrong mode is rejected, not ignored: `target_port` outside transparent, `origin` or `rewrite_host` outside reverse, `http3` on a `proxy` or `socks5` listener. A `socks5` entry therefore carries only `host`, `port` and `mode`.
 
 The primary bind stays a scalar. It is the forward-proxy endpoint you configure a client against, and it is what the status bar, the statusline JSON, the capture-status sidecar and the live rebind report. Additional listeners show as an inventory. A `listeners:N` chip appears beside the listen chip whenever any are configured, and opens a read-only list of every one with its mode, address, origin and status. The chip turns red as `listeners:N/M` when one of them is not up.
 
@@ -235,7 +238,7 @@ iptables -t nat -A OUTPUT -p tcp --dport 443 -j REDIRECT --to-port 8443
 
 On macOS, use an equivalent `pf` `rdr` rule.
 
-**These rules catch TCP only, and HTTP/3 is UDP.** A client that speaks HTTP/3 sends QUIC to UDP port 443. No rule above redirects it and no gori listener reads it, so those requests reach the origin and never appear in History. Reject UDP 443 for the same traffic and the client falls back to TCP:
+**These rules catch TCP only, and HTTP/3 is UDP.** A client that speaks HTTP/3 sends QUIC to UDP port 443, which no rule above redirects, so those requests reach the origin and never appear in History. Either catch it too, by turning on [`http3`](#http3-listener) for the listener and redirecting UDP 443 to the same port, or reject UDP 443 for the same traffic so the client falls back to TCP:
 
 ```bash
 iptables -A OUTPUT -p udp --dport 443 -j REJECT
@@ -283,11 +286,33 @@ The destination arrives declared in the handshake, so no kernel redirect rule is
 
 **NO-AUTH only.** A client that offers no method gori serves is told so with RFC 1928's `0xFF` and closed. The forward-proxy listener beside it has no authentication either.
 
-**CONNECT only.** `BIND` and `UDP ASSOCIATE` are refused with reply code `0x07` rather than by hanging up, so the client reports the real cause. BIND needs a socket opened on the client's behalf and UDP ASSOCIATE is a datagram relay. Every gori listener is a TCP socket, the same reason [HTTP/3 is out of reach](#strip-alt-svc).
+**CONNECT only.** `BIND` and `UDP ASSOCIATE` are refused with reply code `0x07` rather than by hanging up, so the client reports the real cause. BIND needs a socket opened on the client's behalf and UDP ASSOCIATE is a datagram relay, and a SOCKS5 listener relays TCP only. That is also why a SOCKS5 client's HTTP/3 [never reaches gori](#strip-alt-svc).
 
 Two things are checked before gori answers `succeeded`, and each is refused with reply code `0x02` ("not allowed by ruleset") rather than a dropped connection: a destination naming any socket gori is serving (this listener, a sibling, or the primary bind), which would dial this proxy through itself, and a host the Sandbox excludes. The forward proxy's `CONNECT` path has both gates too, since there the client also names the destination. A transparent listener is steered by the kernel first and only falls back to what the client said.
 
 Every refusal is recorded in the project as a flow carrying its reason, so a client pointed at the wrong port, asking for UDP, or opening with something that is not SOCKS shows up in History.
+
+#### HTTP/3 {#http3-listener}
+
+`http3: true` on a transparent or reverse listener binds a UDP socket on the same host and port beside its TCP one, and gori intercepts the QUIC connections that arrive there.
+
+```json
+{ "host": "0.0.0.0", "port": 443, "mode": "transparent", "http3": true }
+```
+
+The destination is decided as on the TCP side. A transparent listener takes the name from the TLS SNI the client sent, with the listener's `target_port` as the port, and refuses a QUIC connection that carries no SNI. A reverse listener uses its `origin`, which must be `https`. gori terminates QUIC with a leaf its CA mints for that host, the same CA as for TCP, and opens its own HTTP/3 connection to the origin, one per client connection. The origin leg is HTTP/3 only.
+
+gori never relays UDP blindly. When it will not or cannot intercept a QUIC connection, it refuses the handshake, and the client retries over TCP, where the same listener's TCP side handles it as before. That happens for a host on [`tls_passthrough`](#tls-passthrough), a project bypass host, a host the Sandbox blocks, gori's own reserved host, and an origin that does not answer HTTP/3. gori remembers that last case per `host:port` for 60 seconds and logs it once.
+
+Getting the client's UDP to the socket is your setup, as it is for TCP. Redirect UDP 443 to the listener (a `pf`, `iptables` or `nftables` REDIRECT, or a TPROXY-style rule), or point the hostname at gori with DNS or a hosts file and put the listener on 443. A reverse listener is addressed directly.
+
+An entry gori cannot honour is refused when settings load, like a field in the wrong mode:
+
+- `settings: http3 only applies to a transparent or reverse listener (a forward or SOCKS5 proxy tunnels TCP, and QUIC is UDP)`
+- `settings: an http3 reverse listener needs an https origin (QUIC is always TLS)`
+- `settings: http3 needs a gori built with HTTP/3 (this one was built with -Dwithout_http3)`
+
+If the UDP port cannot be bound, the whole listener fails to start. It does not come up on TCP alone. The listeners list shows `up +h3` for a listener whose QUIC half is up. What an intercepted HTTP/3 connection carries, and what it does not, is in the [Proxy & History guide](/guide/proxy/#http3).
 
 ### upstream_rules
 

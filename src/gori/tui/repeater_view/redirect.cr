@@ -79,8 +79,8 @@ class Gori::Tui::RepeaterView
   private def redirect_drift : String?
     return nil unless sent = @sent_request
     return "the target changed since this response — send again first" unless sent[0] == @target
-    unless sent[2] == @http2 && sent[4] == sni_override
-      return "the transport (HTTP/2 or SNI) changed since this response — send again first"
+    unless sent[2] == @http2 && sent[5] == @http3 && sent[4] == sni_override
+      return "the transport (HTTP version or SNI) changed since this response — send again first"
     end
     nil
   end

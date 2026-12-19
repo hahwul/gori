@@ -3,6 +3,7 @@
 abstract class Gori::Verb::ExecContext
   abstract def fuzz_pretty_template : Nil
   abstract def fuzz_toggle_http2 : Nil # flip the fuzz transport h1↔h2 (override seed protocol)
+  abstract def fuzz_toggle_http3 : Nil # put the fuzz on HTTP/3 or back to HTTP/1.1 (#825)
   abstract def fuzz_toggle_sni : Nil   # edit the TLS SNI the sweep presents (TARGET pane; dialed host unchanged)
 
   # fuzzer workbench (run/stop handled inline; these power the palette + cross-tab).

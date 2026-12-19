@@ -23,7 +23,7 @@ module Gori
       # (routing / cache-poisoning / SSRF probes are written that way), and a replay that
       # advertises itself as byte-exact must not change the line and stay quiet about it.
       record Built, target : String, bytes : Bytes, http2 : Bool, sni : String?,
-        rewrote_request_line : Bool = false
+        rewrote_request_line : Bool = false, http3 : Bool = false
 
       # A stored head that opens with an HTTP/2 PSEUDO-HEADER cannot be replayed over h1: the
       # h1 `Engine` puts the head on the wire verbatim, so `:method: POST` becomes the start
@@ -39,7 +39,7 @@ module Gori
         head = detail.request_head
         body = detail.request_body
         refuse_pseudo_header_head(head)
-        head = drop_capture_markers(head) if detail.http_version == "HTTP/2"
+        head = drop_capture_markers(head) if detail.http_version.in?("HTTP/2", "HTTP/3")
         # The captured body is capped at CAPTURE_MAX. If it was truncated, a faithful
         # h1 repeater would BLOCK the origin waiting for bytes that no longer exist (a
         # Content-Length over-promising, or a chunked stream cut before its 0-chunk). Byte-
@@ -53,6 +53,9 @@ module Gori
           http2: detail.http_version == "HTTP/2",
           sni: detail.sni,
           rewrote_request_line: rewrote,
+          # A flow captured over HTTP/3 replays over HTTP/3: the transport is part of what
+          # was observed, and an origin may answer h2 and h3 differently.
+          http3: detail.http_version == "HTTP/3",
         )
       end
 
@@ -555,12 +558,12 @@ module Gori
       # The version is the LAST space-delimited token (a raw space inside the target is
       # tolerated, as elsewhere). Returns the rewritten line, or nil when nothing needs to
       # change (already correct, or not a recognizable "… HTTP/x" request line).
-      def self.retarget_version_line(line : String, http2 : Bool) : String?
+      def self.retarget_version_line(line : String, http2 : Bool, http3 : Bool = false) : String?
         sp = line.rindex(' ')
         return nil unless sp
         version = line[(sp + 1)..]
         return nil unless version.starts_with?("HTTP/")
-        want = http2 ? "HTTP/2" : "HTTP/1.1"
+        want = http3 ? "HTTP/3" : (http2 ? "HTTP/2" : "HTTP/1.1")
         return nil if version == want
         "#{line[0, sp]} #{want}"
       end

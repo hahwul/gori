@@ -777,12 +777,14 @@ module Gori
                                   "(this build understands up to v#{Store::Schema::VERSION}) — upgrade gori")
           end
           validate_core_schema!(conn, version, tables)
+          # An id counter already at the top of int64 is refused either way. Say that
+          # before `PRAGMA quick_check`, which walks every page, including the contentless
+          # FTS index. A counter this build will not open does not need that walk, and the
+          # refusal the operator sees stays the one about the counter.
+          refuse_exhausted_ids!(conn, tables, version) if importing
           quick_check = conn.scalar("PRAGMA quick_check").as(String)
           raise Gori::Error.new("project database integrity check failed: #{quick_check}") unless quick_check == "ok"
-          if importing
-            refuse_exhausted_ids!(conn, tables, version)
-            refuse_mistyped_cells!(conn, tables)
-          end
+          refuse_mistyped_cells!(conn, tables) if importing
           flows = conn.scalar("SELECT COUNT(*) FROM flows").as(Int64)
           {version, build_inventory(conn, tables, flows)}
         end
@@ -1255,7 +1257,7 @@ module Gori
       "display_columns"    => %w[position pos_start pos_end width],
       "extract_rules"      => %w[enabled pos_start pos_end],
       "grpc_reflection"    => %w[services files],
-      "h2_frames"          => %w[type flags length],
+      "h2_frames"          => %w[flags length], # `type` is read as Int64 (an HTTP/3 varint, #825)
       "js_refs"            => %w[port],
       "probe_issues"       => %w[severity status],
       "flows"              => %w[port status state short_circuited],
@@ -1264,12 +1266,12 @@ module Gori
       "issue_evidence"     => %w[status],
       "match_rules"        => %w[enabled position],
       "oast_providers"     => %w[enabled position],
-      "fuzz_sessions"      => %w[http2 position],
-      "miner_sessions"     => %w[http2 position],
-      "sequencer_sessions" => %w[http2 position],
+      "fuzz_sessions"      => %w[http2 http3 position],
+      "miner_sessions"     => %w[http2 http3 position],
+      "sequencer_sessions" => %w[http2 http3 position],
       "probe_custom_rules" => %w[enabled],
       "probe_oast_probes"  => %w[severity],
-      "repeaters"          => %w[position http2 auto_content_length ws_keep_key ws_http_only],
+      "repeaters"          => %w[position http2 http3 auto_content_length ws_keep_key ws_http_only],
       "ws_messages"        => %w[opcode],
     }
 
