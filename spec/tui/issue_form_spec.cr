@@ -502,3 +502,58 @@ describe Gori::Tui::IssueForm do
     end
   end
 end
+
+describe Gori::Tui::IssueForm do
+  it "keeps a newly derived severity in the edit when a step hits the limit" do
+    form = IssueForm.new("title", severity: Gori::Store::Severity::Critical, edit_id: 1_i64)
+    form.set_cvss_value("9.8")
+    form.severity_cycle(1)
+    form.edit_fields("title")[:severity].should eq(Gori::Store::Severity::Critical)
+  end
+
+  it "drops the title composition when the pointer changes rows" do
+    form = IssueForm.new
+    h = OverlayHarness.new(form)
+    form.set_preedit("한")
+    h.click_in_box(5, IssueForm::CVSS_ROW)
+    form.preedit.should be_empty
+    form.focus_title
+    form.set_preedit("한")
+    h.click_in_box(2 + IssueForm::SEV_PREFIX.size, IssueForm::SEV_ROW)
+    form.preedit.should be_empty
+  end
+
+  it "keeps the title and score readable on the smallest card" do
+    h = OverlayHarness.new(IssueForm.new("abc", cvss: "10.0"), area: Rect.new(0, 0, 16, 10))
+    b = h.render
+    b.contains?("abc").should be_true
+    b.contains?("cvss 10.0").should be_true
+  end
+
+  it "keeps both severity buttons visible and clickable as the card shrinks" do
+    (16..34).each do |width|
+      form = IssueForm.new(severity: Gori::Store::Severity::Critical)
+      h = OverlayHarness.new(form, area: Rect.new(0, 0, width, 10))
+      box = h.box.not_nil!
+      y = box.y + IssueForm::SEV_ROW
+      row = h.render.row(y)
+      row[box.right..].blank?.should be_true
+      h.click(row.index!('‹'), y)
+      form.severity.should eq(Gori::Store::Severity::High)
+      h.click(h.render.row(y).index!('›'), y)
+      form.severity.should eq(Gori::Store::Severity::Critical)
+    end
+  end
+
+  it "ignores clicks on the card border" do
+    form = IssueForm.new
+    opened = false
+    form.on_open_calc = -> { opened = true; nil }
+    h = OverlayHarness.new(form, area: Rect.new(0, 0, 20, 10))
+    box = h.box.not_nil!
+    h.click(box.right - 1, box.y + IssueForm::SEV_ROW)
+    h.click(box.x, box.y + IssueForm::CVSS_ROW)
+    form.severity.should eq(Gori::Store::Severity::Medium)
+    opened.should be_false
+  end
+end

@@ -239,6 +239,7 @@ module Gori::Tui
       box = overlay_box(area)
       return discard_or_ask if box.nil? || !box.contains?(mx, my) # over edits, asks as esc does
       @discard_armed = false
+      return :stay if mx == box.x || mx == box.right - 1
       if my == box.y + TITLE_ROW
         focus_title
         # Rebased by the window the last frame drew (0 when the row was not focused).
@@ -251,6 +252,7 @@ module Gori::Tui
         focus_cvss
         @on_open_calc.try(&.call)
       elsif my == box.y + SEV_ROW && (lo = sev_back_x(box)) && mx >= lo && mx <= sev_forward_end(box)
+        @preedit = ""
         @sel = ROW_SEV
         severity_cycle(mx == lo ? -1 : 1)
       end
@@ -274,7 +276,9 @@ module Gori::Tui
     end
 
     def severity_cycle(delta : Int32) : Nil
-      @severity = Store::Severity.new((@severity.value + delta).clamp(0, 4))
+      value = (@severity.value + delta).clamp(0, 4)
+      return if value == @severity.value
+      @severity = Store::Severity.new(value)
       @severity_from_cvss = false
     end
 
@@ -308,6 +312,7 @@ module Gori::Tui
     end
 
     def focus_cvss : Nil
+      @preedit = ""
       @sel = ROW_CVSS
     end
 
@@ -320,7 +325,6 @@ module Gori::Tui
     def render(screen : Screen, area : Rect) : Nil
       box = overlay_box(area)
       return render_too_small(screen, area, "the issue form needs a larger window") unless box
-      w = box.w
       on_title = @sel == ROW_TITLE
       on_cvss = @sel == ROW_CVSS
       on_sev = @sel == ROW_SEV
@@ -334,8 +338,8 @@ module Gori::Tui
       screen.cell(box.x + 1, box.y + indicator_y, '▎', Theme.accent, Theme.panel)
 
       # Title row
-      screen.text(box.x + 2, box.y + TITLE_ROW, TITLE_PREFIX, on_title ? Theme.accent : Theme.muted, Theme.panel)
-      tw = w - TITLE_PREFIX.size - 4
+      screen.text(box.x + 2, box.y + TITLE_ROW, title_prefix(box), on_title ? Theme.accent : Theme.muted, Theme.panel)
+      tw = box.right - 2 - title_base(box)
       if on_title
         @title_start = screen.input_line(title_base(box), box.y + TITLE_ROW, @issue_title, @cx, @preedit,
           Theme.text_bright, Theme.panel, width: tw)
@@ -344,33 +348,30 @@ module Gori::Tui
         screen.text(title_base(box), box.y + TITLE_ROW, @issue_title, Theme.text, Theme.panel, width: {tw, 0}.max)
       end
 
-      # CVSS row. Right-anchored key affordance first, so what is left of it is the width
-      # the value may use — every `text` here is width-clipped to that, because Screen#text
-      # clips to the SCREEN and an unbounded draw would land on the card's own border.
+      render_cvss(screen, box, on_cvss)
+      render_severity(screen, box, on_sev)
+    end
+
+    private def render_cvss(screen : Screen, box : Rect, focused : Bool) : Nil
       cy = box.y + CVSS_ROW
-      # EVERY draw on this row is width-clipped, the label and the affordance included. The
-      # card is admitted down to w = 12 while `CVSS_PREFIX` alone is 13 columns, so an
-      # unbounded label runs through the right border — and `Screen#text` clips to the SCREEN,
-      # so it lands outside the card entirely rather than being cut at it.
-      screen.text(box.x + 2, cy, CVSS_PREFIX, on_cvss ? Theme.accent : Theme.muted, Theme.panel,
-        width: {box.right - 1 - (box.x + 2), 0}.max)
-      aff_x = box.right - Screen.draw_width(CVSS_HINT) - 2
-      if aff_x > box.x + 2
-        screen.text(aff_x, cy, CVSS_HINT, on_cvss ? Theme.accent : Theme.muted, Theme.panel,
-          width: {box.right - 1 - aff_x, 0}.max)
+      right = box.right - 1
+      color = focused ? Theme.accent : Theme.muted
+      prefix = box.w >= 20 ? CVSS_PREFIX : "cvss "
+      vx = screen.text(box.x + 2, cy, prefix, color, Theme.panel)
+      # Reserve four cells for a score or "none" before offering the hint.
+      hint_x = right - Screen.draw_width(CVSS_HINT) - 1
+      if hint_x >= vx + 5
+        screen.text(hint_x, cy, CVSS_HINT, color, Theme.panel)
+        right = hint_x - 1
       end
+      value = @cvss.empty? ? CVSS_EMPTY : @cvss
+      screen.text(vx, cy, value, @cvss.empty? ? Theme.muted : severity_color(@severity), Theme.panel, width: right - vx)
+    end
 
-      vx = cvss_base(box)
-      vw = {aff_x - vx - 1, 0}.max
-      if @cvss.empty?
-        screen.text(vx, cy, CVSS_EMPTY, Theme.muted, Theme.panel, width: vw)
-      else
-        screen.text(vx, cy, @cvss, severity_color(@severity), Theme.panel, width: vw)
-      end
-
-      # Severity row
-      sx = screen.text(box.x + 2, box.y + SEV_ROW, SEV_PREFIX, on_sev ? Theme.accent : Theme.muted, Theme.panel)
-      sx = screen.text(sx, box.y + SEV_ROW, @severity.label.upcase, severity_color(@severity), Theme.panel, Attribute::Bold)
+    private def render_severity(screen : Screen, box : Rect, on_sev : Bool) : Nil
+      prefix, label = severity_parts(box)
+      sx = screen.text(box.x + 2, box.y + SEV_ROW, prefix, on_sev ? Theme.accent : Theme.muted, Theme.panel)
+      sx = screen.text(sx, box.y + SEV_ROW, label, severity_color(@severity), Theme.panel, Attribute::Bold)
       # The severity row is where the qualitative reading lives, so the SCORE that produced it
       # is named here rather than crowding the vector off its own row one line up.
       suffix = if on_sev
@@ -380,25 +381,33 @@ module Gori::Tui
                else
                  SEV_SUFFIX_BLUR
                end
-      screen.text(sx, box.y + SEV_ROW, suffix, Theme.muted, Theme.panel,
-        width: {box.right - 1 - sx, 0}.max)
+      # Never let a clipped hint turn the forward button into an ellipsis.
+      room = box.right - 1 - sx
+      screen.text(sx, box.y + SEV_ROW, room < 3 ? " ›" : suffix, Theme.muted, Theme.panel, width: room)
+    end
+
+    private def title_prefix(box : Rect) : String
+      box.w < 16 ? "› " : TITLE_PREFIX
     end
 
     private def title_base(box : Rect) : Int32
-      box.x + 2 + Screen.draw_width(TITLE_PREFIX)
+      box.x + 2 + Screen.draw_width(title_prefix(box))
     end
 
-    private def cvss_base(box : Rect) : Int32
-      box.x + 2 + Screen.draw_width(CVSS_PREFIX)
+    # Reserve both arrows even on the smallest card. Use a stable breakpoint
+    # so changing severity never moves the back button under the pointer.
+    private def severity_parts(box : Rect) : {String, String}
+      box.w < 24 ? {"‹ ", severity_badge(@severity)} : {SEV_PREFIX, @severity.label.upcase}
     end
 
     private def sev_back_x(box : Rect) : Int32
-      i = SEV_PREFIX.index('‹') || 0
-      box.x + 2 + Screen.draw_width(SEV_PREFIX[0, i])
+      prefix, _ = severity_parts(box)
+      box.x + Screen.draw_width(prefix) # prefix always ends in "‹ "
     end
 
     private def sev_forward_end(box : Rect) : Int32
-      box.x + 2 + Screen.draw_width(SEV_PREFIX) + Screen.draw_width(@severity.label.upcase) + 1
+      prefix, label = severity_parts(box)
+      box.x + 2 + Screen.draw_width(prefix) + Screen.draw_width(label) + 1
     end
   end
 end
