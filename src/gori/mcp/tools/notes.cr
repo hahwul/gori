@@ -107,7 +107,8 @@ module Gori
         return notes unless query
         notes.select do |entry|
           text = entry.text.scrub
-          (body_only ? Notes.body(text) : text).includes?(query)
+          offset = body_only ? Notes.body_offset(text) : 0
+          !text.byte_index(query, offset).nil?
         end
       end
 

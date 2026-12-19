@@ -1040,7 +1040,9 @@ module Gori
       # Markdown heading marker dropped), or a positional
       # fallback for a blank note (mirrors the TUI sub-tab's "note N").
       def self.note_label(idx : Int32, text : String) : String
-        Notes.title(text) || "note #{idx + 1}"
+        # Derive the title before terminal scrubbing removes lone CR boundaries.
+        title = Notes.title(text).try { |line| Issues::Export.scrub_controls(line) }
+        title && !title.blank? ? title : "note #{idx + 1}"
       end
 
       # Bound each summary even when the whole document is one long line.
@@ -1078,7 +1080,7 @@ module Gori
         JSON.build { |j| note_object_fields(j, idx, entry, current: current, with_text: with_text, project_id: project_id) }
       end
 
-      # The TEXT listing above reads `doc.texts`, which is already terminal-scrubbed. JSON is
+      # Text labels are terminal-scrubbed. JSON is
       # not a terminal, so ESC/CR stay (JSON escapes them and a note is multi-line BY DESIGN) —
       # but the UTF-8 half of that guarantee still applies here, and this path had neither.
       # A note body does not always originate inside gori: `gori run notes create` takes it from

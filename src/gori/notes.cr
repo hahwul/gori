@@ -123,7 +123,8 @@ module Gori
     # A revision covers the whole note set, including the selection and next ID.
     # Keep the CLI wire format so a reader on either surface can guard a write.
     def self.revision(doc : Doc, project_id : String) : String
-      Digest::SHA256.hexdigest(project_id + ":" + serialize(doc.cur, doc.notes, doc.next_id))
+      Digest::SHA256.new.update(project_id).update(":")
+        .update(serialize(doc.cur, doc.notes, doc.next_id)).hexfinal
     end
 
     def self.expected(doc : Doc, project_id : String, revision : String?) : Doc?
@@ -134,6 +135,8 @@ module Gori
 
     # Compare the caller's snapshot under the same write lock as the edit. A
     # conflict returns nil to the writer and is raised on the caller's fiber.
+    # doc_from parses a private array on each invocation. The edit can change
+    # it in place without mutating the caller's snapshot or copying all rows.
     private def self.mutate_docs(store : Store, expected : Doc?, &edit : Doc -> String?) : Bool
       legacy = store.setting(LEGACY_KEY)
       stale = false
@@ -157,7 +160,7 @@ module Gori
       created = nil.as(Int64?)
       committed = mutate_docs(store, expected) do |doc|
         id = doc.next_id
-        notes = doc.notes + [NoteEntry.new(id, text)]
+        notes = doc.notes << NoteEntry.new(id, text)
         created = id
         # `&+`, here and at every id step: a stored id at Int64::MAX (a foreign or hand-edited
         # row) made each of them raise, so the notes could be neither read nor saved.
@@ -179,7 +182,7 @@ module Gori
         idx = doc.notes.index { |n| n.id == id }
         if idx
           found = true
-          notes = doc.notes.dup
+          notes = doc.notes
           notes[idx] = NoteEntry.new(id, append ? appended(notes[idx].text, text) : text)
           serialize(doc.cur, notes, doc.next_id)
         end
@@ -201,7 +204,7 @@ module Gori
         idx = doc.notes.index { |n| n.id == id }
         if idx
           found = true
-          notes = doc.notes.dup
+          notes = doc.notes
           notes.delete_at(idx)
           cur = doc.cur
           cur -= 1 if idx < cur
@@ -237,7 +240,7 @@ module Gori
       save_edits(store, mine, deleted, cur_id, next_id).try(&.doc)
     end
 
-    record SaveResult, doc : Doc, copies : Hash(Int64, Int64)
+    record SaveResult, doc : Doc, copies : Hash(Int64, Int64), kept : Int32
 
     # A session supplies the persisted text it edited. Compare it inside the same
     # transaction that writes the document, and keep both versions when it changed.
@@ -245,19 +248,15 @@ module Gori
                         cur_id : Int64?, next_id : Int64, *, baseline : Hash(Int64, String)? = nil) : SaveResult?
       legacy = store.setting(LEGACY_KEY)
       result = nil.as(SaveResult?)
-      # Which notes this save actually REMOVED from the persisted set — computed against the
-      # document the transaction read, not against `deleted`, which also names ids a peer had
-      # already dropped. See `drop_links`.
-      removed = [] of Int64
+      removed = Set(Int64).new
       committed = store.mutate_setting(DOCS_KEY) do |raw|
         before = doc_from(raw, legacy)
         copies = {} of Int64 => Int64
-        edits = baseline ? preserve_conflicts(before, mine, baseline, next_id, copies) : mine
+        edits = baseline && !mine.empty? ? preserve_conflicts(before, mine, baseline, next_id, copies) : mine
         current = cur_id.try { |id| copies[id]? || id }
-        doc = merge(before, edits, deleted, current, next_id)
-        live = doc.notes.map(&.id).to_set
-        removed = before.notes.map(&.id).reject { |id| live.includes?(id) }
-        result = SaveResult.new(doc, copies)
+        kept = pending_deletes(before, deleted, baseline, removed)
+        doc = merge(before, edits, removed, current, next_id)
+        result = SaveResult.new(doc, copies, kept)
         serialize(doc.cur, doc.notes, doc.next_id)
       end
       return nil unless committed
@@ -265,18 +264,35 @@ module Gori
       result
     end
 
+    # Check closes under the same lock as edits. A stale tab cannot consent
+    # to deleting text it never showed. Only committed removals lose links.
+    private def self.pending_deletes(before : Doc, deleted : Set(Int64), baseline : Hash(Int64, String)?,
+                                     removed : Set(Int64)) : Int32
+      return 0 if deleted.empty?
+      kept = 0
+      before.notes.each do |note|
+        next unless deleted.includes?(note.id)
+        if baseline && baseline[note.id]? != note.text
+          kept += 1
+        else
+          removed << note.id
+        end
+      end
+      kept
+    end
+
     private def self.preserve_conflicts(before : Doc, mine : Array(NoteEntry),
                                         baseline : Hash(Int64, String), next_id : Int64,
                                         copies : Hash(Int64, Int64)) : Array(NoteEntry)
       latest = before.notes.to_h { |note| {note.id, note.text} }
-      used = latest.keys.to_set
-      mine.each { |note| used << note.id }
+      used = nil.as(Set(Int64)?)
       candidate = {before.next_id, next_id, 1_i64}.max
       mine.map do |note|
         disk = latest[note.id]?
         next note if disk == baseline[note.id]? || disk == note.text
-        candidate = available_id(candidate, used)
-        used << candidate
+        occupied = used ||= latest.keys.to_set.tap { |ids| mine.each { |n| ids << n.id } }
+        candidate = available_id(candidate, occupied)
+        occupied << candidate
         copies[note.id] = candidate
         NoteEntry.new(candidate, note.text)
       end
@@ -389,7 +405,7 @@ module Gori
         seen << p.id
       end
       mine.each do |n|
-        next if seen.includes?(n.id)
+        next if deleted.includes?(n.id) || seen.includes?(n.id)
         result << n
         seen << n.id
       end
@@ -404,7 +420,7 @@ module Gori
       # cross-session-unique ids: the two notes fold into one and the later text wins. It also
       # adopts the deleted note's `entity_links`, since those are keyed by (Note, id).
       Doc.new(cur.clamp(0, {result.size - 1, 0}.max), result,
-        {next_id, persisted.next_id, max_id &+ 1}.max)
+        available_id({next_id, persisted.next_id, max_id &+ 1}.max, seen))
     end
 
     # The note's title: its first non-blank line, trimmed, with a Markdown ATX heading marker
@@ -425,8 +441,18 @@ module Gori
     # after the marker falls through to the next non-blank line rather than titling the note
     # with "".
     # `[#]` and not a bare `#`: in a Crystal regex literal `#{` opens an interpolation.
-    ATX_OPEN  = /\A[ ]{0,3}[#]{1,6}(?:[ \t]+|\z)/
-    ATX_CLOSE = /[ \t]+[#]+\z/
+    ATX_OPEN = /\A[ ]{0,3}[#]{1,6}(?:[ \t]+|\z)/
+
+    # Walk back from the end once. The closing run can be followed by spaces
+    # or tabs, and can consume the entire heading ("# ###").
+    private def self.heading_text(line : String, start : Int32) : String
+      head = line.byte_slice(start).rstrip(" \t")
+      prefix = head.rstrip('#')
+      if prefix.empty? || prefix.ends_with?(' ') || prefix.ends_with?('\t')
+        head = prefix
+      end
+      head.strip
+    end
 
     # Markdown also accepts lone CR. Keep the original byte offsets when the
     # caller supplies line endings, so skipping a heading never rewrites the body.
@@ -448,22 +474,29 @@ module Gori
 
     # Only a leading ATX heading is metadata. Plain first lines are searchable.
     def self.body(text : String) : String
+      offset = body_offset(text)
+      offset.zero? ? text : text.byte_slice(offset)
+    end
+
+    # Search from a byte offset so a short heading does not force a copy
+    # of the whole remaining document for every query.
+    def self.body_offset(text : String) : Int32
       each_markdown_line(text.each_line(chomp: false)) do |line, offset|
         next if line.blank?
-        return text.byte_slice(offset) if line.valid_encoding? && ATX_OPEN.matches?(line)
+        return offset if line.valid_encoding? && ATX_OPEN.matches?(line)
         break
       end
-      text
+      0
     end
 
     def self.title(text : String) : String?
-      title_and_detail(text)[0]
+      title(text.each_line)
     end
 
     # The same title, from a buffer already split into lines — the TUI editor's own shape
     # (`TextArea#each_line`). See the Iterator overload of `title_and_detail`.
     def self.title(lines : Iterator(String)) : String?
-      title_and_detail(lines)[0]
+      scan_title(lines, detail: false)[0]
     end
 
     # `title`, plus the first non-blank line AFTER the one the title came from — the second
@@ -494,28 +527,39 @@ module Gori
     # one line of each. The two sources yield the same lines (a TextArea line never holds a
     # `\n`; a `\r` before one is stripped below either way), so the answer is the same.
     def self.title_and_detail(lines : Iterator(String)) : {String?, String}
+      scan_title(lines, detail: true)
+    end
+
+    private def self.scan_title(lines : Iterator(String), *, detail : Bool) : {String?, String}
       title = nil.as(String?)
       each_markdown_line(lines) do |line, _|
         next if line.blank?
         if found = title
           return {found, line.strip}
         end
-        # One `match`, reused for the slice: `matches?` + `sub` walks the line twice.
-        unless line.valid_encoding? && (m = ATX_OPEN.match(line))
-          title = line.strip
-          next
-        end
-        head = line[m.end(0)..].sub(ATX_CLOSE, "").strip
-        # A bare marker ("#", "##   ") heads nothing — fall through to the next line with
-        # text rather than titling the note "".
-        title = head unless head.empty?
+        head = if line.valid_encoding? && (m = ATX_OPEN.match(line))
+                 heading_text(line, m.byte_end(0))
+               else
+                 line.strip
+               end
+        next if head.empty?
+        return {head, ""} unless detail
+        title = head
       end
       {title, ""}
     end
 
     # Number of editor lines in a note (split on '\n'); an empty note is one line.
     def self.line_count(text : String) : Int32
-      text.split('\n').size
+      # LF is a single byte in every encoding the editor accepts. Keep
+      # the empty final line without allocating one String per row.
+      lines = 1
+      offset = 0
+      while lf = text.byte_index('\n', offset)
+        lines += 1
+        offset = lf + 1
+      end
+      lines
     end
 
     FILENAME_MAX_CHARS = 48

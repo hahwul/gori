@@ -22,6 +22,15 @@ describe "gori run notes — listing rows" do
     Gori::CLI::Output.note_label(0, "Title\nbody").should eq("Title")
   end
 
+  it "uses the original line breaks and byte count while scrubbing only the displayed title" do
+    text = "# Hi\e\a\rsecond"
+    row = Gori::CLI::Output.note_row_text(0, 7_i64, text, current: true)
+    row.should contain("Hi  (id 7, 1 line, #{text.bytesize}B)")
+    row.should_not contain('\e')
+    row.should_not contain("second")
+    Gori::CLI::Output.note_label(1, "\a\e").should eq("note 2")
+  end
+
   it "counts BYTES, not characters, in the row size" do
     # The size is a storage figure; a multi-byte note reported in characters would
     # under-report by 2-3× on any non-ASCII corpus.
@@ -329,6 +338,19 @@ describe "gori run notes — a bare <n> that is also another note's id" do
       note_texts(db).should eq(%w[b D])
     ensure
       delete_db_files(db)
+    end
+  end
+
+  it "scrubs each body and title on --all without changing the stored text" do
+    with_shifted_notes do |db|
+      text = "# Title\e\a\rnext\nline"
+      stdout_captured { Gori::CLI::Run.dispatch(["notes", "update", "--id", "2", "--text", text, "--db", db]) }
+      output = stdout_captured { Gori::CLI::Run.dispatch(%w[notes --all --db] << db) }
+      output.should contain("=== note 1: Title ===")
+      output.should contain("# Titlenext\nline")
+      output.should_not contain('\e')
+      output.should_not contain('\a')
+      note_texts(db).first.should eq(text)
     end
   end
 

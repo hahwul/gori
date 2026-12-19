@@ -35,6 +35,11 @@ module Gori::Tui
 
       property id : Int64
       getter area : TextArea
+      property saved_edits : Int32?
+      @label_edits = -1
+      @label : String?
+      @blank_edits = -1
+      @blank = true
 
       def initialize(@id : Int64, text : String = "")
         @area = TextArea.new(text)
@@ -55,12 +60,35 @@ module Gori::Tui
       # Read off the editor's lines, not `@area.text`: the strip calls this for every chip
       # several times a frame, and `text` joins the whole note to read its first line.
       def label(idx : Int32) : String
-        if t = Notes.title(@area.each_line)
-          max = Chrome::SUBTAB_LABEL_MAX
-          t.size > max ? "#{t[0, max - 1]}…" : t
-        else
-          "note #{idx + 1}"
+        # Cache only the clipped title. The fallback index can change on
+        # a peer reload without a corresponding editor change.
+        if @label_edits != @area.edits
+          @label = Notes.title(@area.each_line).try do |t|
+            max = Chrome::SUBTAB_LABEL_MAX
+            t.size > max ? "#{t[0, max - 1]}…" : t
+          end
+          @label_edits = @area.edits
         end
+        @label || "note #{idx + 1}"
+      end
+
+      # Count the LF separators too, without joining an oversized editor
+      # just to rule it out of the closed-note history.
+      def fits?(limit : Int32) : Bool
+        remaining = limit - (@area.line_count - 1)
+        @area.each_line.each do |line|
+          return false if line.bytesize > remaining
+          remaining -= line.bytesize
+        end
+        true
+      end
+
+      def blank? : Bool
+        if @blank_edits != @area.edits
+          @blank = @area.first_nonblank_line.nil?
+          @blank_edits = @area.edits
+        end
+        @blank
       end
     end
 
@@ -69,6 +97,7 @@ module Gori::Tui
     # sub-tab-switch leave the buffer dirty without saving).
     getter? dirty : Bool
     getter saved_copy_count : Int32 = 0
+    getter kept_count : Int32 = 0
 
     def initialize
       @notes = [Note.new(1_i64)] of Note # never empty — always at least one note to type into
@@ -100,10 +129,10 @@ module Gori::Tui
       @saved_texts = {} of Int64 => String
       @mode = InputMode::Read
       @read = TextReadState.new
-      # The two stored rows (DOCS_KEY, LEGACY_KEY) the note list was last merged FROM — see
+      # The document row and, only on fallback, the legacy row last merged — see
       # `reload`. nil until the first merge, and dropped by every save: after one the list is
       # this session's own edits, not a merge of any row, so the next reload has to merge.
-      @merged_raw = nil.as({String?, String?}?)
+      @merged_raw = nil.as(MergedRows?)
     end
 
     # Allocate a cross-session-unique note id. A random 63-bit id (not a shared
@@ -151,6 +180,13 @@ module Gori::Tui
       current.id
     end
 
+    private record MergedRows, raw : String?, legacy : String?, fallback : Bool do
+      def unchanged?(store : Store) : Bool
+        store.setting_is?(Notes::DOCS_KEY, raw) &&
+          (!fallback || store.setting_is?(Notes::LEGACY_KEY, legacy))
+      end
+    end
+
     # Load / soft-merge from the store. Re-entering the tab and data_version polls
     # refresh peer changes WITHOUT rebuilding every TextArea when a note's text is
     # unchanged — that preserves caret, scroll, and read-mode selection across
@@ -160,9 +196,8 @@ module Gori::Tui
     # Returns early when the stored rows are byte-for-byte the ones the list was last merged
     # from: re-merging them would change nothing — `soft_merge_from` keeps every unchanged note
     # as it is — and it is not cheap. This runs on every data_version tick while the tab is up
-    # (~1.3x a second during capture, every ~3 s idle), and the merge JSON-parses the whole set
-    # and re-joins each editor buffer to compare it; 4 notes of 750 KB was ~20 ms and 11 MB of
-    # garbage per tick for a set nobody had touched. The shortcut holds because the list only
+    # (~1.3x a second during capture, every ~3 s idle), and the merge JSON-parses the whole set.
+    # The shortcut holds because the list only
     # leaves "merged from `@merged_raw`" through a local change, which sets `@dirty` (and so
     # returns above) until a save — and a save drops `@merged_raw`.
     #
@@ -170,16 +205,15 @@ module Gori::Tui
     # out of the store.
     def reload(store : Store) : Nil
       return if @dirty
-      if (m = @merged_raw) && store.setting_is?(Notes::DOCS_KEY, m[0]) &&
-         store.setting_is?(Notes::LEGACY_KEY, m[1])
-        return
-      end
-      raw = {store.setting(Notes::DOCS_KEY), store.setting(Notes::LEGACY_KEY)}
+      return if @merged_raw.try(&.unchanged?(store))
+      raw = store.setting(Notes::DOCS_KEY)
+      doc = raw.try { |value| Notes.parse(value) }
+      legacy = store.setting(Notes::LEGACY_KEY) unless doc
       # The startup placeholder can share id 1 with a stored note. Preserve our selection
       # only once this view has loaded or saved that note.
       id = @notes[@current].id
-      soft_merge_from(Notes.doc_from(raw[0], raw[1]), @saved_texts.has_key?(id) ? id : nil)
-      @merged_raw = raw
+      soft_merge_from(doc || Notes.doc_from(nil, legacy), @saved_texts.has_key?(id) ? id : nil)
+      @merged_raw = MergedRows.new(raw, legacy, doc.nil?)
     end
 
     # Apply a loaded Doc onto the live note list by stable note id.
@@ -188,35 +222,24 @@ module Gori::Tui
       @notes.each { |n| by_id[n.id] = n }
 
       merged = [] of Note
-      # A merge only runs on a clean list, so every buffer the document carried ends up holding
-      # its persisted text: that text is each note's new baseline. It is read off the buffer,
-      # not normalized from `e.text`, so it equals what `save` will compare it with.
+      # Reuse the stored String when it is already LF. Normalizing once
+      # also lets a CRLF-only change keep the editor, its caret and undo.
       baseline = {} of Int64 => String
       doc.notes.each do |e|
+        text = TextArea.normalize_lf(e.text)
         if existing = by_id[e.id]?
-          # Compare on a CRLF-normalized basis: the TextArea buffer is ALWAYS LF (set_text
-          # strips \r) while NoteEntry#text is whatever was written into the JSON KV verbatim,
-          # and several writers store wire CRLF — MCP create_note/update_note pass the caller's
-          # string straight through, and `gori run notes create` takes its body from --text /
-          # positional args / STDIN (piping a CRLF file, or `gori run flow N --raw`, stores
-          # CRLF). Without normalizing, a CRLF note compares unequal on EVERY poll, so set_text
-          # re-ran ~1.3×/s during capture and zeroed the caret + scroll and cleared undo.
-          text = existing.area.text
-          if text != TextArea.normalize_lf(e.text)
-            # Peer (or our own saved) content genuinely changed — replace body; caret resets
-            # with set_text, which is correct here: the text under it is no longer the same.
-            existing.area.set_text(e.text)
-            text = existing.area.text
-          end
-          # Same text → keep the TextArea object (caret/scroll/undo stack intact).
-          merged << existing
-          baseline[e.id] = text
+          existing.area.set_text(e.text) unless note_text(existing) == text
+          note = existing
         else
           note = Note.new(e.id, e.text)
-          merged << note
-          baseline[e.id] = note.area.text
         end
+        note.saved_edits = note.area.edits
+        merged << note
+        baseline[e.id] = text
       end
+      # A clean reload replaces all local placeholders. Never retain their
+      # random IDs across a sequence of empty project snapshots.
+      @unpersisted.clear
       if merged.empty?
         merged << Note.new(alloc_note_id)
       end
@@ -230,7 +253,6 @@ module Gori::Tui
           doc.cur.clamp(0, @notes.size - 1)
         end
       @next_id = {@next_id, doc.next_id}.max
-      doc.notes.each { |e| @unpersisted.delete(e.id) }
       @baseline = baseline
       @saved_texts = doc.notes.to_h { |entry| {entry.id, entry.text} }
       @dirty = false
@@ -267,26 +289,42 @@ module Gori::Tui
     # True when the current note has no content worth confirming the loss of (so
     # closing it can skip the confirmation modal).
     def current_blank? : Bool
-      current.area.first_nonblank_line.nil?
+      current.blank?
     end
 
     def set_preedit(text : String) : Nil
       current.area.set_preedit(text)
     end
 
+    # A clean multi-line editor already has its joined LF text in the
+    # baseline. Check the edit counter even when the view is dirty, since
+    # only one of many notes may actually have changed.
+    private def note_text(note : Note) : String
+      if note.saved_edits == note.area.edits && (text = @baseline[note.id]?)
+        return text
+      end
+      note.area.text
+    end
+
+    def recovery_text(note : Note, limit : Int32) : String?
+      note_text(note) if note.fits?(limit) && !note.blank?
+    end
+
     def current_text : String
-      current.area.text
+      note_text(current)
     end
 
     # Replace the current note's text (e.g. from the external editor); marks dirty
     # so it persists + the cross-session reconcile won't clobber it.
     def replace_current(text : String) : Nil
+      return if current_text == TextArea.normalize_lf(text)
       current.area.replace_from_outside(text)
       @dirty = true
     end
 
     # Clear a note's text — the current one by default (the sub-tab stays open).
     def clear_current(note : Note = current) : Nil
+      return if note_text(note).empty?
       note.area.set_text("")
       @dirty = true
     end
@@ -342,6 +380,7 @@ module Gori::Tui
     end
 
     def clear_selection : Nil
+      current.area.clear_selection if insert_mode?
       @read.clear_selection
     end
 
@@ -436,8 +475,7 @@ module Gori::Tui
     # commands. Returns false when refused, so the Runner replays it keystroke by keystroke.
     def paste(text : String) : Bool
       return false unless insert_mode?
-      current.area.insert_text(text)
-      @dirty = true
+      edit_if_changed(&.insert_text(text))
       true
     end
 
@@ -533,6 +571,7 @@ module Gori::Tui
     # its evidence link, so the body cannot claim a link the store refused. Marks dirty, so
     # the caller's `save` is what persists it.
     def set_current_text(text : String) : Nil
+      return if current_text == TextArea.normalize_lf(text)
       current.area.set_text(text)
       @dirty = true
     end
@@ -545,8 +584,8 @@ module Gori::Tui
     # Clone note `idx` onto the end of the strip — the index-taking form a batch duplicate
     # (#683) walks. The clone lands last and becomes current, as the single form always has.
     def duplicate_at(idx : Int32) : Nil
-      return unless src = @notes[idx]?
-      @notes << Note.new(alloc_note_id, src.area.text)
+      return unless src = note_at(idx)
+      @notes << Note.new(alloc_note_id, note_text(src))
       @current = @notes.size - 1
       @dirty = true
     end
@@ -558,7 +597,10 @@ module Gori::Tui
       return nil unless 0 <= idx < @notes.size
       closed_id = @notes[idx].id
       @notes.delete_at(idx)
-      @deleted_ids << closed_id if closed_id # so merge-on-save doesn't resurrect it from a peer's copy
+      # A placeholder (especially the startup id 1) never authorizes a
+      # deletion on disk. Only queue IDs actually loaded or committed.
+      @deleted_ids << closed_id if @saved_texts.has_key?(closed_id)
+      @unpersisted.delete(closed_id)
       if @notes.empty?
         @notes << Note.new(alloc_note_id)
       end
@@ -601,10 +643,11 @@ module Gori::Tui
     # edit, or a peer's delete) stands.
     def save(store : Store) : Bool
       @saved_copy_count = 0
+      @kept_count = 0
       return true unless @dirty || @cur_moved
       mine = [] of Notes::NoteEntry
       @notes.each do |n|
-        text = n.area.text
+        text = note_text(n)
         mine << Notes::NoteEntry.new(n.id, text) unless @baseline[n.id]? == text
       end
       # `Notes.save` runs that merge INSIDE the write transaction. Merging against a set read
@@ -615,46 +658,47 @@ module Gori::Tui
       # our appends. See Notes.merge.
       result = Notes.save_edits(store, mine, @deleted_ids, @notes[@current]?.try(&.id), @next_id, baseline: @saved_texts)
       return false unless result
+      apply_save(result, mine)
+      true
+    end
+
+    private def apply_save(result : Notes::SaveResult, mine : Array(Notes::NoteEntry)) : Nil
       merged = result.doc
       @saved_copy_count = result.copies.size
-      if @saved_copy_count > 0
+      @kept_count = result.kept
+      @next_id = merged.next_id
+      @unpersisted.clear
+      if @saved_copy_count > 0 || @kept_count > 0
         @notes.each do |note|
           if id = result.copies[note.id]?
             note.id = id
           end
         end
-        # Keep our live TextArea on the new id and load the peer's version separately.
-        soft_merge_from(merged, @notes[@current].id)
-      end
-      # `next_id` advances on a COMMIT only: the ids the merge handed out are the ones now on
-      # disk, and a rolled-back transaction handed out none. That same commit is what makes a
-      # newly-minted note persisted, so its id leaves `@unpersisted` here and nowhere else.
-      @next_id = merged.next_id
-      merged.notes.each { |n| @unpersisted.delete(n.id) }
-      # What we sent is what is on disk now. An unsent note keeps its old baseline even when
-      # the merged document carries a peer's newer text for it: the buffer still holds the old
-      # one until the next `reload`, and the two must agree or a later save would send it.
-      if result.copies.empty?
+        # Restore peer versions without replacing the live editor of a copy.
+        soft_merge_from(merged, current.id)
+      else
+        # Unsent editors keep their old baseline until the next reload.
         mine.each do |n|
           @baseline[n.id] = n.text
           @saved_texts[n.id] = n.text
         end
+        @deleted_ids.each do |id|
+          @saved_texts.delete(id)
+          @baseline.delete(id)
+        end
       end
-      # Keep deletion ids for the merge, but release both copies of the
-      # committed text. Only the controller's bounded undo list needs it.
-      @deleted_ids.each do |id|
-        @saved_texts.delete(id)
-        @baseline.delete(id)
-      end
+      # These closes have been resolved. Retrying them after a later reload
+      # could delete a restored note with the same ID.
+      @deleted_ids.clear
       # The list is our edits now, not a merge of any stored row — see `reload`.
       @merged_raw = nil
       # …and `@dirty` only comes down on a write that COMMITTED. Clearing it regardless meant
       # a rolled-back write (project busy) silently dropped the operator's notes: the flag was
       # the only thing that would have made a later exit path try again. Same correction as
       # `ProjectView#save`.
+      @notes.each { |note| note.saved_edits = note.area.edits }
       @dirty = false
       @cur_moved = false
-      true
     end
 
     # `focused` = the editor has focus (cursor + bright). The sub-tab strip is now
@@ -669,7 +713,7 @@ module Gori::Tui
       ins = focused && insert_mode?
       # Not while typing: the card's first row is how to START, and in INS that has happened
       # (the Project description card steps aside the same way).
-      TrafficEmptyState.render(screen, area, variant: :notes, body_focused: focused) if current_blank? && !ins
+      TrafficEmptyState.render(screen, area, variant: :notes, body_focused: focused) if !ins && current_blank?
       # The REAL mode, and drawn unconditionally — `Frame.mode_badge`'s own contract, which
       # this call broke twice over. `notes_controller` hit-tests the bare `insert_mode?` in
       # both its click and double-click paths, so gating the DRAW on focus left a live 5-cell
@@ -704,7 +748,10 @@ module Gori::Tui
     # title (nil when blank) + its full body text, so a note is findable by title or by
     # any content it holds. See NotesController#filter_subjects.
     def filter_rows : Array({String?, String})
-      @notes.map { |note| {Notes.title(note.area.text), note.area.text} }
+      @notes.map do |note|
+        text = note_text(note)
+        {Notes.title(text), text}
+      end
     end
 
     # The note currently being edited; @current is kept in range by every mutator.
