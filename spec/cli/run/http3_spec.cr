@@ -30,6 +30,14 @@ end
 private H3_REFUSAL = "HTTP/3 needs https: QUIC is always encrypted, so http:// has no HTTP/3 form " \
                      "(send this request as HTTP/1.1 or HTTP/2)"
 
+# Plan validation asks the build first (`H3Engine.plan_refusal`). A `-Dwithout_http3` binary
+# never reaches the https sentence: the libraries are not linked, and that is what it says.
+private H3_PLAN_REFUSAL = {% if flag?(:without_http3) %}
+                            Gori::Proxy::Quic.unavailable_reason
+                          {% else %}
+                            H3_REFUSAL
+                          {% end %}
+
 # A throwaway project database, and `gori run <args> --db PATH` against it with STDOUT read back.
 private def with_h3_db(&)
   path = File.tempname("gori-h3", ".db")
@@ -202,17 +210,24 @@ end
 
 describe "gori run repeater race/timing transport label" do
   it "names an HTTP/3 race single-packet h3" do
-    h3 = Gori::Repeater::Plan.build(Gori::Repeater::PlanOptions.new(["GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_slice],
-      default_target: "https://127.0.0.1:1", http3: true), ungated_outbound)
+    {% if flag?(:without_http3) %}
+      expect_raises(Gori::Repeater::PlanError, Gori::Proxy::Quic.unavailable_reason) do
+        Gori::Repeater::Plan.build(Gori::Repeater::PlanOptions.new(["GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_slice],
+          default_target: "https://127.0.0.1:1", http3: true), ungated_outbound)
+      end
+    {% else %}
+      h3 = Gori::Repeater::Plan.build(Gori::Repeater::PlanOptions.new(["GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_slice],
+        default_target: "https://127.0.0.1:1", http3: true), ungated_outbound)
+      Gori::CLI::Run.race_transport(h3).should eq("single-packet h3")
+      JSON.parse(Gori::CLI::Run.race_json([1_i64], ["#1"], [] of Gori::Repeater::Result, h3))["transport"]
+        .as_s.should eq("single-packet h3")
+    {% end %}
     h2 = Gori::Repeater::Plan.build(Gori::Repeater::PlanOptions.new(["GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_slice],
       default_target: "https://127.0.0.1:1", http2: true), ungated_outbound)
     h1 = Gori::Repeater::Plan.build(Gori::Repeater::PlanOptions.new(["GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_slice],
       default_target: "https://127.0.0.1:1"), ungated_outbound)
-    Gori::CLI::Run.race_transport(h3).should eq("single-packet h3")
     Gori::CLI::Run.race_transport(h2).should eq("single-packet h2")
     Gori::CLI::Run.race_transport(h1).should eq("last-byte-sync h1")
-    JSON.parse(Gori::CLI::Run.race_json([1_i64], ["#1"], [] of Gori::Repeater::Result, h3))["transport"]
-      .as_s.should eq("single-packet h3")
   end
 end
 
@@ -225,8 +240,8 @@ describe "gori run --http3 against an http:// target" do
         Gori::Repeater::Plan.build(Gori::Repeater::PlanOptions.new([H3_REQUEST.to_slice],
           default_target: "http://127.0.0.1:#{port}", http3: true), ungated_outbound)
       end
-      ex.http3_refusal.should eq(H3_REFUSAL)
-      Gori::CLI::Run.http3_spec_repeater_plan_error(ex).should eq("gori run repeater: #{H3_REFUSAL}")
+      ex.http3_refusal.should eq(H3_PLAN_REFUSAL)
+      Gori::CLI::Run.http3_spec_repeater_plan_error(ex).should eq("gori run repeater: #{H3_PLAN_REFUSAL}")
     end
   end
 
@@ -236,7 +251,7 @@ describe "gori run --http3 against an http:// target" do
         Gori::Fuzz::Plan.build(Gori::Fuzz::PlanOptions.new("GET /?q=§x§ HTTP/1.1\r\nHost: h\r\n\r\n",
           default_target: "http://127.0.0.1:#{port}", http3: true), ungated_outbound)
       end
-      Gori::CLI::Run.http3_spec_fuzz_plan_error(ex).should eq(H3_REFUSAL)
+      Gori::CLI::Run.http3_spec_fuzz_plan_error(ex).should eq(H3_PLAN_REFUSAL)
     end
   end
 
@@ -246,7 +261,7 @@ describe "gori run --http3 against an http:// target" do
         Gori::Miner::Plan.build(Gori::Miner::PlanOptions.new("GET /?a=1 HTTP/1.1\r\nHost: h\r\n\r\n",
           default_target: "http://127.0.0.1:#{port}", http3: true), ungated_outbound)
       end
-      Gori::CLI::Run.http3_spec_mine_plan_error(ex).should eq(H3_REFUSAL)
+      Gori::CLI::Run.http3_spec_mine_plan_error(ex).should eq(H3_PLAN_REFUSAL)
     end
   end
 
@@ -256,7 +271,7 @@ describe "gori run --http3 against an http:// target" do
         Gori::Sequencer::Plan.build(Gori::Sequencer::PlanOptions.new("GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_slice,
           default_target: "http://127.0.0.1:#{port}", http3: true), ungated_outbound)
       end
-      Gori::CLI::Run.http3_spec_sequence_plan_error(ex).should eq(H3_REFUSAL)
+      Gori::CLI::Run.http3_spec_sequence_plan_error(ex).should eq(H3_PLAN_REFUSAL)
     end
   end
 
@@ -266,7 +281,7 @@ describe "gori run --http3 against an http:// target" do
         Gori::Discover::Plan.build(Gori::Discover::PlanOptions.new("http://127.0.0.1:#{port}/", http3: true),
           ungated_outbound)
       end
-      Gori::CLI::Run.http3_spec_discover_plan_error(ex).should eq(H3_REFUSAL)
+      Gori::CLI::Run.http3_spec_discover_plan_error(ex).should eq(H3_PLAN_REFUSAL)
     end
   end
 end

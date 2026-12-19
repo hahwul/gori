@@ -133,14 +133,23 @@ describe "HTTP/3 in the Repeater view" do
   end
 end
 
+# The status row cannot fit the CLI sentence. A build without the libraries says so and
+# does not flip the tab; a linked build names the transport it just selected.
+private H3_UNBUILT_STATUS = "HTTP/3 is not built into this gori (-Dwithout_http3)"
+
 describe "HTTP/3 in the Repeater controller" do
   it "turns HTTP/3 on from the Protocol… row and says so" do
     with_h3_session do |session, host|
       session.store.insert_repeater("https://h3.test", H3_REQUEST.to_slice, false, true, nil, 0)
       ctl = RepeaterController.new(host)
       ctl.repeater_toggle_http3
-      ctl.current_view.not_nil!.http3?.should be_true
-      host.statuses.last.should eq("transport: HTTP/3 (h3)")
+      {% if flag?(:without_http3) %}
+        ctl.current_view.not_nil!.http3?.should be_false
+        host.statuses.last.should eq(H3_UNBUILT_STATUS)
+      {% else %}
+        ctl.current_view.not_nil!.http3?.should be_true
+        host.statuses.last.should eq("transport: HTTP/3 (h3)")
+      {% end %}
     end
   end
 
@@ -149,8 +158,13 @@ describe "HTTP/3 in the Repeater controller" do
       session.store.insert_repeater("http://h3.test", H3_REQUEST.to_slice, false, true, nil, 0)
       ctl = RepeaterController.new(host)
       ctl.repeater_toggle_http3
-      ctl.current_view.not_nil!.http3?.should be_true
-      host.statuses.last.should eq("transport: HTTP/3 (h3) — the target needs https")
+      {% if flag?(:without_http3) %}
+        ctl.current_view.not_nil!.http3?.should be_false
+        host.statuses.last.should eq(H3_UNBUILT_STATUS)
+      {% else %}
+        ctl.current_view.not_nil!.http3?.should be_true
+        host.statuses.last.should eq("transport: HTTP/3 (h3) — the target needs https")
+      {% end %}
     end
   end
 
@@ -182,23 +196,27 @@ describe "HTTP/3 in the Repeater controller" do
   end
 
   it "saves the choice and restores it on the next open" do
-    with_h3_session do |session, host|
-      session.store.insert_repeater("https://h3.test", H3_REQUEST.to_slice, false, true, nil, 0)
-      ctl = RepeaterController.new(host)
-      ctl.repeater_toggle_http3
-      ctl.save_current_repeater.should be_true
-      row = session.store.repeaters.first
-      row.http3?.should be_true
-      row.http2?.should be_false
-      String.new(row.request).should start_with("GET /h3 HTTP/3")
+    {% if flag?(:without_http3) %}
+      pending!("HTTP/3 is not built in, so the Protocol row cannot select it")
+    {% else %}
+      with_h3_session do |session, host|
+        session.store.insert_repeater("https://h3.test", H3_REQUEST.to_slice, false, true, nil, 0)
+        ctl = RepeaterController.new(host)
+        ctl.repeater_toggle_http3
+        ctl.save_current_repeater.should be_true
+        row = session.store.repeaters.first
+        row.http3?.should be_true
+        row.http2?.should be_false
+        String.new(row.request).should start_with("GET /h3 HTTP/3")
 
-      reopened = RepeaterController.new(host).current_view.not_nil!
-      reopened.http3?.should be_true
-      reopened.transport_label.should eq("HTTP/3")
-      reopened.dirty?.should be_false # a restored row is not re-saved: it matches itself
-      reopened.request_side_matches?(row.target, row.request, row.http2?, row.auto_content_length?,
-        row.sni, http3: row.http3?).should be_true
-    end
+        reopened = RepeaterController.new(host).current_view.not_nil!
+        reopened.http3?.should be_true
+        reopened.transport_label.should eq("HTTP/3")
+        reopened.dirty?.should be_false # a restored row is not re-saved: it matches itself
+        reopened.request_side_matches?(row.target, row.request, row.http2?, row.auto_content_length?,
+          row.sni, http3: row.http3?).should be_true
+      end
+    {% end %}
   end
 
   it "seeds a tab from an HTTP/3 capture onto HTTP/3 and stores it that way" do
@@ -218,7 +236,11 @@ describe "HTTP/3 in the Repeater controller" do
       view = ctl.current_view.not_nil!
       view.http3?.should be_true
       ctl.repeater_send
-      host.statuses.last.should eq("repeater: HTTP/3 needs https — switch the transport or the target")
+      {% if flag?(:without_http3) %}
+        host.statuses.last.should eq("repeater: #{H3_UNBUILT_STATUS}")
+      {% else %}
+        host.statuses.last.should eq("repeater: HTTP/3 needs https — switch the transport or the target")
+      {% end %}
       view.inflight?.should be_false
       view.last_http_response.should be_nil
       session.store.repeaters.first.response_head.should be_nil
@@ -226,9 +248,16 @@ describe "HTTP/3 in the Repeater controller" do
   end
 
   it "names the race transport single-packet h3" do
-    plan = Gori::Repeater::Plan.build(Gori::Repeater::PlanOptions.new([H3_REQUEST.to_slice, H3_REQUEST.to_slice],
-      target: "https://h3.test", http3: true), ungated_outbound)
-    RepeaterController.race_transport(plan).should eq("single-packet h3")
+    {% if flag?(:without_http3) %}
+      expect_raises(Gori::Repeater::PlanError, Gori::Proxy::Quic.unavailable_reason) do
+        Gori::Repeater::Plan.build(Gori::Repeater::PlanOptions.new([H3_REQUEST.to_slice, H3_REQUEST.to_slice],
+          target: "https://h3.test", http3: true), ungated_outbound)
+      end
+    {% else %}
+      plan = Gori::Repeater::Plan.build(Gori::Repeater::PlanOptions.new([H3_REQUEST.to_slice, H3_REQUEST.to_slice],
+        target: "https://h3.test", http3: true), ungated_outbound)
+      RepeaterController.race_transport(plan).should eq("single-packet h3")
+    {% end %}
     plan2 = Gori::Repeater::Plan.build(Gori::Repeater::PlanOptions.new([H3_REQUEST.to_slice, H3_REQUEST.to_slice],
       target: "https://h3.test", http2: true), ungated_outbound)
     RepeaterController.race_transport(plan2).should eq("single-packet h2")
@@ -275,16 +304,21 @@ describe "HTTP/3 in the Fuzzer" do
       ctl = FuzzerController.new(host)
       ctl.fuzz_from_request("https://h3.test", "GET /?x=1 HTTP/1.1\r\nHost: h3.test\r\n\r\n", false, nil)
       ctl.fuzz_toggle_http3
-      host.statuses.last.should eq("transport: HTTP/3 (h3)")
-      ctl.save_current.should be_true
-      rec = session.store.fuzz_sessions.first
-      rec.http3?.should be_true
-      JSON.parse(rec.config)["http3"]?.try(&.as_bool).should be_true
+      {% if flag?(:without_http3) %}
+        host.statuses.last.should eq(H3_UNBUILT_STATUS)
+        ctl.current_view.not_nil!.http3?.should be_false
+      {% else %}
+        host.statuses.last.should eq("transport: HTTP/3 (h3)")
+        ctl.save_current.should be_true
+        rec = session.store.fuzz_sessions.first
+        rec.http3?.should be_true
+        JSON.parse(rec.config)["http3"]?.try(&.as_bool).should be_true
 
-      reopened = FuzzerController.new(host).current_view.not_nil!
-      reopened.http3?.should be_true
-      reopened.http2?.should be_false
-      reopened.session_side_matches?(session.store.fuzz_sessions.first).should be_true
+        reopened = FuzzerController.new(host).current_view.not_nil!
+        reopened.http3?.should be_true
+        reopened.http2?.should be_false
+        reopened.session_side_matches?(session.store.fuzz_sessions.first).should be_true
+      {% end %}
     end
   end
 
@@ -293,7 +327,11 @@ describe "HTTP/3 in the Fuzzer" do
       ctl = FuzzerController.new(host)
       ctl.fuzz_from_request("http://h3.test", "GET /?x=1 HTTP/1.1\r\nHost: h3.test\r\n\r\n", false, nil)
       ctl.fuzz_toggle_http3
-      host.statuses.last.should eq("transport: HTTP/3 (h3) — the target needs https")
+      {% if flag?(:without_http3) %}
+        host.statuses.last.should eq(H3_UNBUILT_STATUS)
+      {% else %}
+        host.statuses.last.should eq("transport: HTTP/3 (h3) — the target needs https")
+      {% end %}
     end
   end
 
@@ -305,7 +343,11 @@ describe "HTTP/3 in the Fuzzer" do
       view = ctl.current_view.not_nil!
       view.apply_set(nil, SetSpec.new(:list, "aa"))
       ctl.fuzz_run
-      host.statuses.last.should eq("HTTP/3 needs https — switch the transport or the target")
+      {% if flag?(:without_http3) %}
+        host.statuses.last.should eq(H3_UNBUILT_STATUS)
+      {% else %}
+        host.statuses.last.should eq("HTTP/3 needs https — switch the transport or the target")
+      {% end %}
       view.running?.should be_false
       view.result_count.should eq(0)
     end

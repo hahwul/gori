@@ -42,8 +42,14 @@ describe "toggle-family row state (#1274 WP9)" do
       # HTTP/3 (#825): its own ● row, and turning it on puts the HTTP/2 row's ● out.
       ctl.menu_state("repeater.toggle-http3").should eq("off")
       ctl.repeater_toggle_http3
-      ctl.menu_state("repeater.toggle-http3").should eq("on")
-      ctl.menu_state("repeater.toggle-http2").should eq("off")
+      # A build without the QUIC libraries refuses the flip, so HTTP/2 stays on.
+      {% if flag?(:without_http3) %}
+        ctl.menu_state("repeater.toggle-http3").should eq("off")
+        ctl.menu_state("repeater.toggle-http2").should eq("on")
+      {% else %}
+        ctl.menu_state("repeater.toggle-http3").should eq("on")
+        ctl.menu_state("repeater.toggle-http2").should eq("off")
+      {% end %}
       ctl.repeater_toggle_http2 # ^V on an HTTP/3 tab leaves for HTTP/1.1
       ctl.menu_state("repeater.toggle-http3").should eq("off")
       ctl.menu_state("repeater.toggle-http2").should eq("off")
@@ -106,11 +112,18 @@ describe "toggle-family row state (#1274 WP9)" do
       ctl.menu_state("fuzz.group").should eq("on")
       h2 = ctl.menu_state("fuzz.toggle-http2")
       ctl.fuzz_toggle_http2
-      ctl.menu_state("fuzz.toggle-http2").should_not eq(h2)
+      after_h2 = ctl.menu_state("fuzz.toggle-http2")
+      after_h2.should_not eq(h2)
       ctl.menu_state("fuzz.toggle-http3").should eq("off")
       ctl.fuzz_toggle_http3
-      ctl.menu_state("fuzz.toggle-http3").should eq("on")
-      ctl.menu_state("fuzz.toggle-http2").should eq("off")
+      # A build without the QUIC libraries refuses the flip and leaves HTTP/2 where it was.
+      {% if flag?(:without_http3) %}
+        ctl.menu_state("fuzz.toggle-http3").should eq("off")
+        ctl.menu_state("fuzz.toggle-http2").should eq(after_h2)
+      {% else %}
+        ctl.menu_state("fuzz.toggle-http3").should eq("on")
+        ctl.menu_state("fuzz.toggle-http2").should eq("off")
+      {% end %}
       ctl.menu_state("fuzz.toggle-sni").should eq("off")
       ctl.menu_state("fuzz.sort").should be_nil # a direct row, not a member
     end
