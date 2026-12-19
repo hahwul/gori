@@ -1328,15 +1328,15 @@ module Gori
       # When the response is a text/event-stream, emit a parsed `sse_events` array
       # (a derived view over the decoded body — no table). Bounded for LLM use.
       def self.emit_sse_events(j : JSON::Builder, detail : Store::FlowDetail) : Nil
-        events = Sse.from_response(detail.response_head, detail.response_body)
-        return if events.empty?
+        window = Sse.response_window(detail.response_head, detail.response_body, limit: SSE_EVENTS_MAX)
+        return if window.total == 0
         j.field "sse_events" do
           j.object do
-            j.field "count", events.size
-            j.field "truncated", events.size > SSE_EVENTS_MAX
+            j.field "count", window.total
+            j.field "truncated", window.total > window.events.size
             j.field "events" do
               j.array do
-                events.first(SSE_EVENTS_MAX).each_with_index do |e, i|
+                window.events.each_with_index do |e, i|
                   j.object do
                     j.field "type", text(e.type)
                     j.field "id", text(e.id)
@@ -1347,7 +1347,7 @@ module Gori
                     data = e.data.scrub
                     cut = data.size > SSE_DATA_MAX
                     j.field "data", cut ? data[0, SSE_DATA_MAX] : data
-                    j.field "data_truncated", true if cut # signal the clip so the value isn't read as whole
+                    j.field "data_truncated", true if cut || e.data_truncated
                   end
                 end
               end

@@ -92,6 +92,16 @@ describe "Gori::Tui::RepeaterView — an event stream while it is open" do
     event_rows(view).first.should eq("▸ event #6")
   end
 
+  it "shows the newest event even after the parser's prefix limit" do
+    view, live = live_view
+    live.open(SSE_HEAD)
+    n = Gori::Sse::MAX_EVENTS
+    live.append(("data\n\n" * n + "data: final\n\n").to_slice)
+    view.live_tick.should be_true
+    event_rows(view).last.should eq("▸ event ##{n + 1}")
+    resp_lines(view).should contain("    final")
+  end
+
   it "waits longer between renders as the stream grows" do
     view, live = live_view
     live.open(SSE_HEAD)

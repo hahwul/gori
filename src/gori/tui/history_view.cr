@@ -4929,9 +4929,8 @@ module Gori::Tui
       if @detail_pane == :events
         # Derived view: content-decode + split into SSE events at render time — no
         # table, like the gRPC framing pane (shared with `gori run show` / MCP).
-        events = Sse.from_response(detail.response_head, detail.response_body)
-        lines, shown = Sse.latest_lines(events, DETAIL_LOG_CAP, detail.event_times) # older events not shown (windowed)
-        head = log_head(lines, events.size, shown, "events")
+        window = Sse.response_window(detail.response_head, detail.response_body, limit: DETAIL_LOG_CAP, latest: true)
+        head = log_head(window.lines(detail.event_times), window.total, window.events.size, "events")
         return DetailView.new(head, EMPTY_BODY, :text, EMPTY_LINES)
       end
       # Decoded-protocol panes (SAML/JWT/GRAPHQL/PARAMS) — derived projections styled

@@ -15,25 +15,29 @@ module Gori
   # after the colon is stripped; lines starting with `:` are comments. An event is
   # dispatched at each blank line; a block with no `data` field is not emitted.
   module Sse
-    # Safety ceiling on events parsed from one body, so a pathological stream of
-    # millions of tiny events can't blow up memory (the detail view caps display
-    # separately). Far above any realistic captured stream.
+    # Bound the number of events kept from one body. Display windows still
+    # count the entire decoded stream and may start past this limit.
     MAX_EVENTS = 100_000
 
-    # Ceiling on one event's `data`, the ceiling every body projection already shares
-    # (`Pretty::MAX_OUT_PRETTY`). Data lines past it are dropped; the rest of the stream
-    # still parses.
+    # Keep a marked UTF-8 prefix of an oversized event and continue with the next one.
     MAX_EVENT_DATA = 8 * 1024 * 1024
 
-    # One dispatched SSE event. `type` is the `event:` field (nil = the default
-    # "message"); `data` is the joined data lines with no trailing newline; `id`
-    # is the last-event-id in effect at dispatch; `retry` is the `retry:`
-    # reconnection time (ms) if the block carried one.
+    # A missing type means "message". Join data fields with LF, preserving a
+    # final empty field. The id persists across blocks. Retry is local to this
+    # block and data_truncated marks a prefix kept at the byte limit.
     record Event,
       type : String?,
       data : String,
       id : String?,
-      retry : Int32?
+      retry : Int32?,
+      data_truncated : Bool = false
+
+    # The count is for the entire decoded body. Only the requested range is materialised.
+    record Window, events : Array(Event), total : Int32, offset : Int32 do
+      def lines(times : Array(Int64)? = nil) : Array(String)
+        Sse.display_lines(events, offset, times)
+      end
+    end
 
     def self.sse?(content_type : String?) : Bool
       return false unless content_type && names_event_stream?(content_type)
@@ -63,14 +67,33 @@ module Gori
       sse?(MediaType.of(head))
     end
 
-    # The events of an event-stream RESPONSE: content-decode (de-chunk/inflate) the
-    # body, then parse. The single helper all three surfaces (History, `gori run
-    # show`, MCP) call so the decode→parse incantation isn't triplicated. Returns
-    # [] when the response isn't a text/event-stream.
+    # Callers needing only the bounded prefix can keep the array interface.
     def self.from_response(head : Bytes?, body : Bytes?) : Array(Event)
-      return [] of Event unless event_stream?(head)
+      response_window(head, body).events
+    end
+
+    def self.response_window(head : Bytes?, body : Bytes?, *, limit : Int32 = MAX_EVENTS,
+                             latest : Bool = false) : Window
+      return Window.new([] of Event, 0, 0) unless event_stream?(head)
       decoded, _ = Proxy::Codec::ContentDecode.decode(head, body)
-      events(decoded || body || Bytes.empty)
+      window(decoded || body || Bytes.empty, limit: limit, latest: latest)
+    end
+
+    # A complete empty event needs at least six bytes ("data\n\n"). For bodies
+    # that might overflow the window, count first without allocating event strings.
+    # Complete the last block for this view only, matching the tolerant EOF flush.
+    def self.window(body : Bytes, *, limit : Int32 = MAX_EVENTS, latest : Bool = false) : Window
+      limit = limit.clamp(0, MAX_EVENTS)
+      if body.size > limit * 6
+        counter = Counter.new
+        counter.feed(body, Int32::MAX)
+        counter.feed("\n\n".to_slice, Int32::MAX)
+        total = counter.count
+        offset = latest ? {total - limit, 0}.max : 0
+        return Window.new(parse(body, limit, offset), total, offset)
+      end
+      rows = parse(body, limit, 0)
+      Window.new(rows, rows.size, 0)
     end
 
     # Splits an event-stream body into events. Tolerant: a trailing block without
@@ -83,15 +106,19 @@ module Gori
     # gzip) cost ~760 MiB per History view, MCP `get_flow` or `gori run show`. Now only the
     # values gori keeps become Strings, and a block's data accumulates in one buffer.
     def self.events(body : Bytes) : Array(Event)
+      parse(body, MAX_EVENTS, 0)
+    end
+
+    private def self.parse(body : Bytes, limit : Int32, skip : Int32) : Array(Event)
       events = [] of Event
-      return events if body.empty?
-      state = Block.new
+      return events if body.empty? || limit == 0
+      state = Block.new(skip)
       pos = 0
       # Drop one leading BOM (U+FEFF) — WHATWG preprocessing — so the first field name isn't
       # mangled (a BOM-prefixed stream would otherwise lose its first event).
       pos = 3 if body.size >= 3 && body[0] == 0xEF && body[1] == 0xBB && body[2] == 0xBF
       while pos < body.size
-        break if events.size >= MAX_EVENTS
+        break if events.size >= limit
         line, pos = next_line(body, pos)
         if line.empty?
           state.flush(events)
@@ -99,7 +126,7 @@ module Gori
           state.field(line)
         end
       end
-      state.flush(events) if events.size < MAX_EVENTS # trailing block (no terminating blank line)
+      state.flush(events) if events.size < limit # trailing block (no terminating blank line)
       events
     end
 
@@ -118,33 +145,48 @@ module Gori
     # One block's fields as they arrive, plus the stream-level last event id.
     private class Block
       @last_id = nil.as(String?) # stream-level: persists across blocks (per spec)
-      @data = IO::Memory.new     # the block's data lines, LF-joined, as raw bytes
+      @pending_id = nil.as(Bytes?)
+      @data = IO::Memory.new # the block's data lines, LF-joined, as raw bytes
       @data_lines = 0
       @truncated = false
       @type = nil.as(String?)
       @retry = nil.as(Int32?)
 
+      def initialize(@skip : Int32)
+      end
+
       def field(line : Bytes) : Nil
         return if line[0] == ':'.ord # a comment
         # SSE is UTF-8; invalid bytes become U+FFFD (display-only, never re-sent).
         name, value = Sse.split(line)
+        # Only the id carries across a window boundary. A data-less block
+        # still updates it, but consumes no position in the event list.
+        if @skip > 0
+          @data_lines = 1 if name == "data".to_slice
+          return unless name == "id".to_slice
+        end
         case name
         when "event".to_slice
           @type = value.empty? ? nil : Utf8.text(value) # empty ⇒ default (nil)
         when "data".to_slice
           data(value)
         when "id".to_slice
-          @last_id = Utf8.text(value) unless value.includes?(0_u8) # a NUL ⇒ ignore the id
+          # Delay copying until a displayed event needs this id. The preceding
+          # window can contain many ids that are replaced before then.
+          @pending_id = value unless value.includes?(0_u8)
         when "retry".to_slice
           @retry = Sse.retry_ms(value) || @retry # invalid keeps the prior
         end
       end
 
       private def data(value : Bytes) : Nil
+        return if @truncated
         sep = @data_lines > 0 ? 1 : 0
-        if @truncated || @data.bytesize + sep + value.size > MAX_EVENT_DATA
+        room = MAX_EVENT_DATA - @data.bytesize - sep
+        if value.size > room
           @truncated = true
-          return
+          return if room < 0
+          value = Utf8.trim_incomplete_end(value[0, room])
         end
         @data.write_byte('\n'.ord.to_u8) if sep == 1
         @data.write(value)
@@ -153,8 +195,14 @@ module Gori
 
       # A block emits an event only if it carried at least one `data` field.
       def flush(events : Array(Event)) : Nil
-        if @data_lines > 0 || @truncated
-          events << Event.new(@type, Utf8.text(@data.to_slice), @last_id, @retry)
+        if @skip > 0
+          @skip -= 1 if @data_lines > 0
+        elsif @data_lines > 0
+          if id = @pending_id
+            @last_id = Utf8.text(id)
+            @pending_id = nil
+          end
+          events << Event.new(@type, Utf8.text(@data.to_slice), @last_id, @retry, @truncated)
         end
         @data.clear
         @data_lines = 0
@@ -343,25 +391,26 @@ module Gori
           io << "  type=" << e.type if e.type
           io << "  id=" << e.id if e.id
           io << "  retry=" << e.retry if e.retry
+          io << "  [data truncated]" if e.data_truncated
         end
         lines << meta
         # Cap a single event's data lines so one pathological multi-MB event can't
         # materialise a giant row array (the event COUNT is windowed separately).
-        dls = e.data.split('\n')
-        dls.first(EVENT_DATA_LINE_CAP).each { |dl| lines << "    #{dl}" }
-        lines << "    … (#{dls.size - EVENT_DATA_LINE_CAP} more lines)" if dls.size > EVENT_DATA_LINE_CAP
+        shown = 0
+        e.data.split('\n') do |line|
+          lines << "    #{line}"
+          shown += 1
+          break if shown == EVENT_DATA_LINE_CAP
+        end
+        if shown == EVENT_DATA_LINE_CAP
+          omitted = e.data.count('\n') + 1 - shown
+          lines << "    … (#{omitted} more lines)" if omitted > 0
+        end
       end
       lines
     end
 
     EVENT_DATA_LINE_CAP = 1000 # max rendered data lines per event
-
-    # `display_lines` over the latest `cap` events, numbered past the older ones it leaves
-    # out, and how many it showed. The window History's EVENTS pane and the Repeater share.
-    def self.latest_lines(events : Array(Event), cap : Int32, times : Array(Int64)? = nil) : {Array(String), Int32}
-      dropped = {events.size - cap, 0}.max
-      {display_lines(dropped > 0 ? events[dropped..] : events, dropped, times), events.size - dropped}
-    end
 
     # Event `i`'s arrival in milliseconds after the first event's, or nil when it has no time.
     # MCP and `gori run` report this as `t_ms`.

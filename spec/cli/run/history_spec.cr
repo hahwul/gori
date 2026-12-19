@@ -584,6 +584,28 @@ describe "gori run show --format json" do
     txt.should contain("⟨ESC⟩")
   end
 
+  it "prints every SSE data line, including an empty event and terminal empty lines" do
+    rows = Gori::Sse.events("data:\n\ndata: a\ndata:\ndata:\n\n".to_slice)
+    Gori::CLI::Run.sse_event_text_for_spec(rows.first).should eq("#1\n  ")
+    Gori::CLI::Run.sse_event_text_for_spec(rows.last, 1).should eq("#2\n  a\n  \n  ")
+  end
+
+  it "marks a clipped event in text and JSON without marking its neighbour" do
+    body = "data: " + "a" * (Gori::Sse::MAX_EVENT_DATA + 1) + "\n\ndata: done\n\n"
+    head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+    detail = flow_detail("http", "x", 80, "GET / HTTP/1.1\r\nHost: x\r\n\r\n",
+      response_head: head, response_body: body)
+    event = Gori::Sse.events(body.to_slice).first
+    Gori::CLI::Run.sse_event_text_for_spec(event).should start_with("#1 [data truncated]\n  a")
+    sse = JSON.parse(Gori::CLI::Run.show_json_for_spec(detail, false, true))["sse_events"]
+    sse["count"].as_i.should eq(2)
+    sse["truncated"].as_bool.should be_false
+    sse["events"][0]["data_truncated"].as_bool.should be_true
+    sse["events"][0]["data"].as_s.bytesize.should eq(Gori::Sse::MAX_EVENT_DATA)
+    sse["events"][1]["data_truncated"]?.should be_nil
+    sse["events"][1]["data"].as_s.should eq("done")
+  end
+
   it "prints an SSE event's arrival after the first one when the capture timed it (#1631)" do
     e = Gori::Sse.events("event: message\ndata: x\n\n".to_slice).first
     Gori::CLI::Run.sse_event_text_for_spec(e, 1, [5_000_i64, 417_900_i64]).lines.first.should eq("#2 +0.412s type=message")

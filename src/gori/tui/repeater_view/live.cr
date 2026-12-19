@@ -73,12 +73,12 @@ class Gori::Tui::RepeaterView
   # `HistoryView::DETAIL_LOG_CAP`, the rendering and the window History's EVENTS pane uses.
   private def sse_pretty(head : Bytes, src : Bytes?) : Pretty::Result?
     return nil unless Sse.event_stream?(head)
-    events = Sse.events(src || Bytes.empty)
+    window = Sse.window(src || Bytes.empty, limit: HistoryView::DETAIL_LOG_CAP, latest: true)
     times = @live_result ? @live.try(&.times) : @result_times
-    lines, shown = Sse.latest_lines(events, HistoryView::DETAIL_LOG_CAP, times)
-    if shown < events.size
+    lines = window.lines(times)
+    if window.offset > 0
       lines.unshift("")
-      lines.unshift("— showing the latest #{shown} of #{events.size} events; #{events.size - shown} older not shown —")
+      lines.unshift("— showing the latest #{window.events.size} of #{window.total} events; #{window.offset} older not shown —")
     end
     Pretty::Result.new(lines.join('\n').to_slice, "events", :text)
   end

@@ -2,6 +2,23 @@ require "../spec_helper"
 require "../support/mcp_harness"
 
 describe Gori::MCP::Serialize do
+  it "counts the whole SSE body while returning only a bounded prefix" do
+    count = Gori::Sse::MAX_EVENTS + 1
+    row = Gori::Store::FlowRow.new(id: 1_i64, created_at: 0_i64, scheme: "https", method: "GET",
+      host: "x.test", port: 443, target: "/", status: 200, size: 0_i64, state: Gori::Store::FlowState::Complete)
+    head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+    body = "data: " + "한" * (Gori::MCP::Serialize::SSE_DATA_MAX + 1) + "\n\n" + "data\n\n" * (count - 1)
+    detail = Gori::Store::FlowDetail.new(row, "HTTP/1.1", "GET / HTTP/1.1\r\n\r\n".to_slice, nil,
+      head.to_slice, body.to_slice)
+    sse = JSON.parse(JSON.build { |j| j.object { Gori::MCP::Serialize.emit_sse_events(j, detail) } })["sse_events"]
+    sse["count"].as_i.should eq(count)
+    sse["truncated"].as_bool.should be_true
+    sse["events"].as_a.size.should eq(Gori::MCP::Serialize::SSE_EVENTS_MAX)
+    sse["events"][0]["data"].as_s.size.should eq(Gori::MCP::Serialize::SSE_DATA_MAX)
+    sse["events"][0]["data_truncated"].as_bool.should be_true
+    sse["events"][1]["data_truncated"]?.should be_nil
+  end
+
   it "inlines short UTF-8 as text" do
     out = JSON.parse(JSON.build { |j| j.object { Gori::MCP::Serialize.emit_body(j, "body", "target", nil, "hi".to_slice, false) } })
     out["body"]["encoding"].as_s.should eq("text")

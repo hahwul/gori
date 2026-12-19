@@ -1637,13 +1637,15 @@ module Gori
               puts "=== WEBSOCKET MESSAGES (#{ws_msgs.size}) — not printed under #{cap.flag} ==="
             end
           end
-          if (events = sse_events_of(detail)) && !events.empty?
+          window = sse_events_of(detail, cap)
+          if window.total > 0
             puts ""
             if cap.whole?
-              puts "=== SSE EVENTS (#{events.size}) ==="
-              events.each_with_index { |e, i| puts sse_event_text(e, i, detail.event_times) }
+              puts "=== SSE EVENTS (#{window.total}) ==="
+              window.events.each_with_index { |e, i| puts sse_event_text(e, i, detail.event_times) }
+              puts "[showing first #{window.events.size} of #{window.total} events]" if window.total > window.events.size
             else
-              puts "=== SSE EVENTS (#{events.size}) — not printed under #{cap.flag} ==="
+              puts "=== SSE EVENTS (#{window.total}) — not printed under #{cap.flag} ==="
             end
           end
         end
@@ -1663,10 +1665,9 @@ module Gori
         end
       end
 
-      # Parsed SSE events when the response is a text/event-stream, else nil. Like
-      # the TUI EVENTS pane, this is a derived view over the decoded response body.
-      private def self.sse_events_of(detail : Store::FlowDetail) : Array(Sse::Event)
-        Sse.from_response(detail.response_head, detail.response_body)
+      # A compact view only needs the count.
+      private def self.sse_events_of(detail : Store::FlowDetail, cap : BodyCap) : Sse::Window
+        Sse.response_window(detail.response_head, detail.response_body, limit: cap.whole? ? Sse::MAX_EVENTS : 0)
       end
 
       private def self.sse_event_text(e : Sse::Event, idx : Int32, times : Array(Int64)? = nil) : String
@@ -1681,7 +1682,8 @@ module Gori
           e.type.try { |t| io << " type=" << CLI::Output.term_safe(t) }
           e.id.try { |i| io << " id=" << CLI::Output.term_safe(i) }
           io << " retry=" << e.retry if e.retry
-          e.data.each_line { |l| io << "\n  " << CLI::Output.term_safe_multiline(l.scrub) }
+          io << " [data truncated]" if e.data_truncated
+          e.data.split('\n') { |line| io << "\n  " << CLI::Output.term_safe_multiline(line.scrub) }
         end
       end
 
@@ -1936,23 +1938,21 @@ module Gori
       # An event-stream response's parsed events for `show --format json`; count-only under a
       # cap, like the WebSocket transcript above.
       private def self.emit_show_sse_json(j : JSON::Builder, detail : Store::FlowDetail, cap : BodyCap) : Nil
-        events = sse_events_of(detail)
-        return if events.empty?
+        window = sse_events_of(detail, cap)
+        return if window.total == 0
         unless cap.whole?
-          j.field("sse_events") { j.object { j.field "count", events.size; j.field "omitted", true } }
+          j.field("sse_events") { j.object { j.field "count", window.total; j.field "omitted", true } }
           return
         end
         j.field "sse_events" do
           j.object do
-            j.field "count", events.size
-            # Same cap/expression as the MCP serializer (mcp/serialize.cr
-            # `emit_sse_events`) — was hardcoded `false` here, so a caller
-            # reading only `sse_events` (the point of --format json) had no
-            # signal the array was clipped.
-            j.field "truncated", events.size > MCP::Serialize::SSE_EVENTS_MAX
+            j.field "count", window.total
+            # Keep the shared MCP threshold for compatibility. The CLI returns
+            # up to MAX_EVENTS, so compare count with the array for actual omissions.
+            j.field "truncated", window.total > MCP::Serialize::SSE_EVENTS_MAX
             j.field "events" do
               j.array do
-                events.each_with_index do |e, i|
+                window.events.each_with_index do |e, i|
                   j.object do
                     j.field "type", e.type
                     j.field "id", e.id
@@ -1960,6 +1960,7 @@ module Gori
                     # As MCP `get_flow` reports it (mcp/serialize.cr `emit_sse_events`).
                     Sse.offset_ms(detail.event_times, i).try { |ms| j.field "t_ms", ms }
                     j.field "data", e.data.scrub
+                    j.field "data_truncated", true if e.data_truncated
                   end
                 end
               end
