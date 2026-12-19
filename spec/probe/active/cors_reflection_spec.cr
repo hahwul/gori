@@ -70,7 +70,10 @@ private ROWS = [
   {"a prefix allowlist", allowlist(&.starts_with?("https://api.acme.com")), "cors_lookalike_origin", HIGH, 2},
   {"a substring allowlist", allowlist(&.includes?("acme.com")), "cors_lookalike_origin", HIGH, 2},
   {"an undotted suffix allowlist", allowlist(&.ends_with?("acme.com")), "cors_lookalike_origin", HIGH, 2},
-  {"a 2xx other than 200", ->(req : String) { {"204 No Content", "Access-Control-Allow-Origin: #{origin_of(req)}\r\n#{CREDS}", ""} }, "cors_arbitrary_origin", HIGH, 1},
+  {"an empty 204 without exposed headers", ->(req : String) { {"204 No Content", "Access-Control-Allow-Origin: #{origin_of(req)}\r\n#{CREDS}", ""} }, nil, nil, 1},
+  {"an empty 204 exposing a sensitive header", ->(req : String) {
+    {"204 No Content", "Access-Control-Allow-Origin: #{origin_of(req)}\r\n#{CREDS}Access-Control-Expose-Headers: X-Account\r\n", ""}
+  }, "cors_arbitrary_origin", HIGH, 1},
   {"a 401 that echoes with credentials (policy shown, read not observed)", echo("401 Unauthorized", CREDS), "cors_arbitrary_origin", MEDIUM, 1},
   {"a 500 that echoes with credentials", echo("500 Internal Server Error", CREDS), "cors_arbitrary_origin", MEDIUM, 1},
   {"a 403 echo of the look-alike only", ->(req : String) {
