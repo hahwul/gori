@@ -24,7 +24,8 @@ module Gori
       # Each answer is judged the way a browser's CORS check reads it, as the passive `Cors` rule
       # does: exactly one Access-Control-Allow-Origin equal to the origin THIS leg sent, and
       # exactly one Access-Control-Allow-Credentials whose value is the case-sensitive `true`.
-      #   * on a 2xx: High, a credentialed read by another site;
+      #   * on a 2xx with a response body or an exposed non-safelisted header: High, a
+      #     credentialed read by another site;
       #   * on a 4xx or 5xx (a CORS layer that answers before an expired session is checked):
       #     Medium, with evidence that the authenticated response was not observed;
       #   * an echo without credentials, `*`, or a failed send: no finding, and no further leg,
@@ -190,6 +191,7 @@ module Gori
             leg = table.find(&.origin.==(sent)) || break
             row = detail.row
             if answer.credentialed?
+              break unless readable_data?(result)
               return [Detection.new(leg.code, Category::CORS, row.host, row.url, leg.title, Store::Severity::High,
                 leg.evidence, row.id)]
             elsif answer.error_echo?
@@ -220,6 +222,21 @@ module Gori
           (200..299).includes?(resp.status) ? Answer::Credentialed : Answer::ErrorEcho
         rescue
           Answer::Failed
+        end
+
+        # An empty 2xx with no CORS-exposed custom headers carries no user data to steal. The
+        # safelisted response headers are readable without this policy and Set-Cookie is never
+        # readable to script, even when named in Access-Control-Expose-Headers.
+        private def readable_data?(result : Repeater::Result) : Bool
+          return true if result.body.try { |body| !body.empty? }
+          resp = Proxy::Codec::Http1.parse_response_head(result.head)
+          safe = Set{"cache-control", "content-language", "content-length", "content-type",
+                     "expires", "last-modified", "pragma", "set-cookie", "set-cookie2"}
+          resp.headers.get_all("Access-Control-Expose-Headers").any? do |value|
+            value.split(',').any? { |name| n = name.strip.downcase; !n.empty? && n != "*" && !safe.includes?(n) }
+          end
+        rescue
+          true
         end
 
         private def single(resp : Proxy::Codec::RawResponse, name : String) : String?

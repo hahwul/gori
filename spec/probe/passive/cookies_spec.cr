@@ -65,4 +65,15 @@ describe Gori::Probe::Passive::Cookies do
       end
     end
   end
+
+  it "does not report a Domain scope that browsers reject as a single-label suffix" do
+    with_store do |store|
+      root = probe_analyze(store, host: "shop.example.com",
+        resp_head: "HTTP/1.1 200 OK\r\nSet-Cookie: sid=x; Domain=com\r\n\r\n")
+      probe_codes_of(root).should_not contain("cookie_broad_domain")
+      parent = probe_analyze(store, host: "shop.example.com",
+        resp_head: "HTTP/1.1 200 OK\r\nSet-Cookie: sid=x; Domain=example.com\r\n\r\n")
+      probe_codes_of(parent).should contain("cookie_broad_domain")
+    end
+  end
 end

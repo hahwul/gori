@@ -167,22 +167,7 @@ module Gori
         def html? : Bool
           h = @html
           return h unless h.nil?
-          low = ct_low
-          @html = if low
-                    media_type?(low, "text/html") || media_type?(low, "application/xhtml+xml")
-                  else
-                    false
-                  end
-        end
-
-        private def media_type?(low : String, expected : String) : Bool
-          return false unless low.starts_with?(expected)
-          bytes = low.to_slice
-          i = expected.bytesize
-          while i < bytes.size && bytes[i].unsafe_chr.ascii_whitespace?
-            i += 1
-          end
-          i == bytes.size || bytes[i] == ';'.ord
+          @html = MediaType.html_document?(content_type)
         end
 
         # Media types whose body is binary by design: raster images, audio, video, fonts, wasm,
@@ -217,8 +202,7 @@ module Gori
         def js? : Bool
           j = @js
           return j unless j.nil?
-          low = ct_low
-          @js = low.nil? ? false : (low.includes?("javascript") || low.includes?("ecmascript"))
+          @js = MediaType.javascript?(content_type)
         end
 
         def request_origin : String?
@@ -378,7 +362,7 @@ module Gori
         def structured_body_text : String?
           return @structured_body_text if @structured_body_text_done
           @structured_body_text_done = true
-          return @structured_body_text = nil unless ct_low.try(&.includes?("json"))
+          return @structured_body_text = nil unless MediaType.json_document?(content_type)
           decoded, _ = Proxy::Codec::ContentDecode.decode(
             @detail.response_head, @detail.response_body, STRUCTURED_BODY_CAP)
           bytes = decoded || @detail.response_body

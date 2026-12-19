@@ -1,6 +1,7 @@
 require "./rule"
 require "../../ascii_bytes"
 require "./cache_control"
+require "../../media_type"
 
 module Gori
   module Probe
@@ -32,7 +33,7 @@ module Gori
           return if body_empty?(ctx)
           if ctx.oauth_token_grant
             # A public OAuth client can receive credentials without sending a Cookie or Authorization.
-            unless ctx.cache_control.includes?("no-store")
+            unless CacheControl.directive?(ctx.cache_control, "no-store")
               emit(ctx, acc, "oauth_token_no_store", "OAuth token response lacks no-store",
                 "OAuth token response lacks Cache-Control: no-store")
             end
@@ -55,11 +56,7 @@ module Gori
 
         # application/json, application/*+json (problem+json, ld+json, …), text/json.
         private def json_api?(ctx : Context) : Bool
-          ct = ctx.ct_low || return false
-          semi = ct.index(';')
-          media = (semi ? ct[0...semi] : ct).strip
-          media == "application/json" || media == "text/json" ||
-            media.starts_with?("application/") && media.ends_with?("+json")
+          Gori::MediaType.json_document?(ctx.content_type)
         end
 
         # The response is tied to a particular caller: the request authenticated with a Cookie or
@@ -145,7 +142,7 @@ module Gori
         end
 
         private def pragma_no_cache?(pragma : String?) : Bool
-          !!pragma.try(&.downcase.includes?("no-cache"))
+          CacheControl.directive?(CacheControl.parse(pragma), "no-cache")
         end
 
         # Expires values that mean "already stale" / do not cache.

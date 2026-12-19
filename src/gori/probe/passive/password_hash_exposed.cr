@@ -1,5 +1,6 @@
 require "uri"
 require "./rule"
+require "../../media_type"
 
 module Gori
   module Probe
@@ -57,7 +58,7 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (resp = ctx.response) && (200..299).includes?(resp.status)
-          return unless ctx.ct_low.try(&.includes?("json"))
+          return unless Gori::MediaType.json_document?(ctx.content_type)
           return unless text = ctx.body_text
           PasswordHashExposed.candidates.each do |candidate|
             text.scan(candidate) do |m|

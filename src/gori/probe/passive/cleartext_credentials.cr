@@ -1,6 +1,8 @@
 require "uri"
+require "socket"
 require "./rule"
 require "./secrets"
+require "../../media_type"
 require "../../saml"
 
 module Gori
@@ -56,6 +58,8 @@ module Gori
         # scans use: without it a `data-type="password"` attribute matches, because `\b` treats the
         # hyphen as a boundary.
         class_getter password_input : Regex { Utf8.tolerant(/<input\b[^>]*(?<![-\w])type\s*=\s*["']?password\b/i) }
+        # HTML comments are not rendered; a documentation example must not look like a login form.
+        class_getter html_comment : Regex { Utf8.tolerant(/<!--[\s\S]*?(?:-->|\z)/) }
         # Cheap necessary-condition gate for it, a REGEX for the reason `body_leaks` documents at
         # length: PCRE2 memchr-skips a literal where `String#includes?` walks every offset, and
         # PASSWORD_INPUT itself opens on `<input`, which a form-heavy page carries everywhere.
@@ -81,9 +85,9 @@ module Gori
           # multipart/form-data is deliberately not parsed: locating a part's VALUE means walking
           # the boundary structure, and a name-only match would report an empty login form as a
           # transmitted password. A multipart login page is still caught by the response side.
-          return if ct.includes?("multipart/")
+          return if Gori::MediaType.multipart?(ct)
           check_saml(ctx, body, acc) if ctx.req.method == "POST" && MediaType.essence(ct) == "application/x-www-form-urlencoded"
-          name = ct.includes?("json") ? json_password(body) : form_password(body)
+          name = Gori::MediaType.json_document?(ct) ? json_password(body) : form_password(body)
           return if name.nil?
           acc << det(ctx, "cleartext_credentials",
             "Password submitted in a request body over cleartext HTTP",
@@ -109,7 +113,8 @@ module Gori
           return unless ctx.html?
           text = ctx.client_body_text
           return if text.nil? || !CleartextCredentials.password_gate.matches?(text)
-          return unless CleartextCredentials.password_input.matches?(text)
+          visible = text.gsub(CleartextCredentials.html_comment, "")
+          return unless CleartextCredentials.password_input.matches?(visible)
           acc << det(ctx, "cleartext_password_form",
             "Password field served over cleartext HTTP", Store::Severity::Medium,
             "<input type=password>")
@@ -173,7 +178,7 @@ module Gori
         private def loopback?(host : String) : Bool
           h = host.downcase
           h == "localhost" || h == "::1" || h == "[::1]" ||
-            h.ends_with?(".localhost") || h.starts_with?("127.")
+            h.ends_with?(".localhost") || Socket::IPAddress.valid_v4?(h) && h.starts_with?("127.")
         end
 
         private def det(ctx : Context, code : String, title : String,

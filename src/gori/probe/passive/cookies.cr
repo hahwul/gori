@@ -184,6 +184,9 @@ module Gori
           # not a different domain — normalise it away so the evidence reads consistently.
           domain = domain.lchop('.')
           return nil if domain.empty?
+          # Browsers reject a cookie scoped to a single-label public suffix such as `com` or
+          # `localhost`; it cannot reach sibling hosts, so there is no widened audience.
+          return nil unless domain.includes?('.')
           host = ctx.host.downcase
           (host != domain && host.ends_with?(".#{domain}")) ? domain : nil
         end

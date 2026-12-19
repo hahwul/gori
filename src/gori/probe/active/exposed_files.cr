@@ -2,6 +2,7 @@ require "./types"
 require "./evidence"
 require "../passive/exposed_config"
 require "../passive/ops_endpoint"
+require "../../media_type"
 require "../../proxy/codec/http1"
 
 module Gori
@@ -118,7 +119,8 @@ module Gori
             body.size >= DS_STORE_MAGIC.size && body[0, DS_STORE_MAGIC.size] == DS_STORE_MAGIC
           when ".env file"
             ct = response_content_type(result)
-            !ct.includes?("html") && !ct.includes?("javascript") && Passive::ExposedConfig.dotenv.matches?(text(body))
+            !Gori::MediaType.html_document?(ct) && !Gori::MediaType.javascript?(ct) &&
+              Passive::ExposedConfig.dotenv.matches?(text(body))
           else
             sig = Passive::ExposedConfig.signatures.find { |s| s[1] == t.label }
             !sig.nil? && sig[0].matches?(text(body))

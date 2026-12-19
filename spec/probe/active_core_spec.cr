@@ -49,7 +49,7 @@ private class FlakyCorsBackend < Gori::Fuzz::Backend
     head = "HTTP/1.1 200 OK\r\n" \
            "Access-Control-Allow-Origin: #{Gori::Probe::Active::CorsReflection::PROBE_ORIGIN}\r\n" \
            "Access-Control-Allow-Credentials: true\r\n\r\n"
-    Gori::Repeater::Result.new(head.to_slice, Bytes.empty, nil, 1_i64)
+    Gori::Repeater::Result.new(head.to_slice, "{}".to_slice, nil, 1_i64)
   end
 end
 
@@ -506,6 +506,11 @@ describe "Gori::Probe::Active (safety + coverage)" do
       # Same raw echo in a JSON body: not an HTML sink → Low.
       json_head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
       Gori::Probe::Active::PRIMARY.detections(plan, res.call(json_head, %({"q":"#{raw}"})), detail)
+        .first.severity.should eq(Gori::Store::Severity::Low)
+
+      # A JSON profile mentioning HTML is still JSON, so raw markup does not receive HTML severity.
+      profiled_json = "HTTP/1.1 200 OK\r\nContent-Type: application/json; profile=text/html\r\n\r\n"
+      Gori::Probe::Active::PRIMARY.detections(plan, res.call(profiled_json, %({"q":"#{raw}"})), detail)
         .first.severity.should eq(Gori::Store::Severity::Low)
 
       # Quotes survived but `<` was escaped → attribute context only → Low.

@@ -5,6 +5,7 @@ require "../../ascii_bytes"
 require "./insertion_points"
 require "../../miner/types"
 require "../../fuzz/engine"
+require "../../media_type"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/content_decode"
 
@@ -88,7 +89,7 @@ module Gori
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           hits = reflections(result, plan.params)
           return [] of Detection if hits.empty?
-          html = response_content_type(result).includes?("html")
+          html = Gori::MediaType.html_document?(response_content_type(result))
           # Grade on the strongest echo: a raw `<` anywhere outranks a bare quote, which outranks
           # an escaped echo. Only the params at that tier are named, so the evidence describes the
           # finding rather than mixing an injection point in with correctly-escaped output.

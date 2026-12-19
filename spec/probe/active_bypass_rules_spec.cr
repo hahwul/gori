@@ -54,7 +54,7 @@ describe "Gori::Probe::Active::CorsReflection" do
 
       reflected = Gori::Repeater::Result.new(
         "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: #{origin}\r\n" \
-        "Access-Control-Allow-Credentials: true\r\n\r\n".to_slice, Bytes.empty, nil, 1_i64)
+        "Access-Control-Allow-Credentials: true\r\n\r\n".to_slice, "{}".to_slice, nil, 1_i64)
       dets = probe.detections(plan, reflected, cors)
       dets.size.should eq(1)
       dets.first.code.should eq("cors_arbitrary_origin")
@@ -469,6 +469,10 @@ describe "Gori::Probe::Active::NginxAliasTraversal" do
       html = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/app/index",
         status: 200, content_type: "text/html")
       probe.plan(html).should be_nil
+      # A media-type parameter mentioning HTML does not turn a JSON resource into an HTML fallback.
+      profiled_json = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/api/items",
+        status: 200, content_type: "application/json; profile=text/html")
+      probe.plan(profiled_json).should_not be_nil
       # A non-2xx resource has nothing to re-fetch.
       missing = probe_capture_flow(store, "HTTP/1.1 404 Not Found\r\n\r\n", target: "/static/x.js",
         status: 404, content_type: "application/javascript")

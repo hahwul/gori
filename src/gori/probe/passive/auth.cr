@@ -1,3 +1,4 @@
+require "socket"
 require "./rule"
 
 module Gori
@@ -22,6 +23,9 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.scheme == "http" # over TLS the credentials are transport-protected
+          # Loopback HTTP is potentially trustworthy to browsers and has no network observer;
+          # report only credentials that cross a non-local cleartext link.
+          return if loopback?(ctx.host)
 
           if ctx.req.headers.get_all("Authorization").any? { |v| bearer?(v) }
             acc << Detection.new("insecure_bearer_auth", Category::HEADERS, ctx.host, ctx.url,
@@ -29,7 +33,7 @@ module Gori
               "request Authorization: Bearer (token redacted)", ctx.fid)
           end
 
-          if ctx.req.headers.get_all("Authorization").any? { |v| basic?(v) }
+          if ctx.req.headers.get_all("Authorization").any? { |v| basic_credentials?(v) }
             # get_all, not get? (last-only): a duplicated Authorization header could hide the
             # real Basic credential behind a later Bearer, mirroring the response-side WWW-Auth check.
             acc << det(ctx, "HTTP Basic credentials sent over cleartext HTTP",
@@ -83,6 +87,17 @@ module Gori
         private def basic?(value : String) : Bool
           v = value.lstrip.downcase
           v == "basic" || v.starts_with?("basic ")
+        end
+
+        private def basic_credentials?(value : String) : Bool
+          scheme, separator, credentials = value.strip.partition(' ')
+          scheme.compare("Basic", case_insensitive: true) == 0 && !separator.empty? && !credentials.strip.empty?
+        end
+
+        private def loopback?(host : String) : Bool
+          h = host.downcase
+          h == "localhost" || h.ends_with?(".localhost") || h == "::1" || h == "[::1]" ||
+            Socket::IPAddress.valid_v4?(h) && h.starts_with?("127.")
         end
 
         private def det(ctx : Context, title : String, sev : Store::Severity, evidence : String) : Detection

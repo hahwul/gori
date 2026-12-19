@@ -1,5 +1,6 @@
 require "./rule"
 require "./secrets"
+require "../../media_type"
 
 module Gori
   module Probe
@@ -302,13 +303,18 @@ module Gori
 
         private def texty?(low : String?) : Bool
           return true if low.nil? # unknown — be permissive (the scan is cheap)
-          low.includes?("text/") || low.includes?("json") || low.includes?("xml") ||
-            low.includes?("javascript") || low.includes?("html") || low.includes?("urlencoded")
+          type = Gori::MediaType.essence(low) || return false
+          return true if type.starts_with?("text/")
+          return true if Gori::MediaType.json?(type) || Gori::MediaType.javascript?(type)
+          return true if type == "application/xml" || type.ends_with?("+xml")
+          type == "application/graphql" || type.ends_with?("+graphql") ||
+            type == "application/x-www-form-urlencoded"
         end
 
         private def scripty?(low : String?) : Bool
           return false if low.nil?
-          low.includes?("javascript") || low.includes?("ecmascript") || low.includes?("css")
+          type = Gori::MediaType.essence(low) || return false
+          Gori::MediaType.javascript?(type) || type == "text/css" || type == "application/css"
         end
 
         # True when a private-IP candidate is really a software/assembly VERSION: a version word

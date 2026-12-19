@@ -89,6 +89,17 @@ describe Gori::Probe::Passive::CleartextCredentials do
     end
   end
 
+  it "chooses the password parser from the media type, not its parameters" do
+    with_store do |store|
+      form = dets(store, req_content_type: "application/x-www-form-urlencoded; profile=application/json",
+        req_body: "user=alice&password=hunter2")
+      form.count(&.code.== "cleartext_credentials").should eq(1)
+      json = dets(store, req_content_type: "application/json; profile=multipart/form-data",
+        req_body: %({"password":"hunter2"}))
+      json.count(&.code.== "cleartext_credentials").should eq(1)
+    end
+  end
+
   it "continues past JSON UI state and covers exact client-secret names" do
     with_store do |store|
       dets(store, req_content_type: "application/json",
@@ -138,6 +149,9 @@ describe Gori::Probe::Passive::CleartextCredentials do
     with_store do |store|
       dets(store, host: "localhost", req_body: "password=hunter2").should be_empty
       dets(store, host: "127.0.0.1", req_body: "password=hunter2").should be_empty
+      dets(store, host: "127.0.0.2", req_body: "password=hunter2").should be_empty
+      dets(store, host: "127.attacker.test", req_body: "password=hunter2")
+        .any?(&.code.==("cleartext_credentials")).should be_true
     end
   end
 
@@ -155,6 +169,17 @@ describe Gori::Probe::Passive::CleartextCredentials do
     with_store do |store|
       dets(store, method: "GET", req_content_type: nil,
         body: %(<div data-type="password">enter your password</div>)).should be_empty
+    end
+  end
+
+  it "does not treat commented-out password fields as rendered login forms" do
+    with_store do |store|
+      ["<!-- <input type=\"password\" name=\"pw\"> -->",
+       "<!-- <input type=\"password\" name=\"pw\">"].each do |body|
+        dets(store, method: "GET", req_content_type: nil, body: body).should be_empty
+      end
+      dets(store, method: "GET", req_content_type: nil,
+        body: "<!-- example --> <input type=\"password\" name=\"pw\">").should_not be_empty
     end
   end
 

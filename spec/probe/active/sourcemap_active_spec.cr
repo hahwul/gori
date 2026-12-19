@@ -168,6 +168,7 @@ describe A::SourcemapActive do
       run(bundle("app.js.map"), origin, method: "POST").should be_empty
       run(bundle("app.js.map"), origin, status: 404).should be_empty
       run(bundle("app.js.map"), origin, ct: "text/html").should be_empty
+      run(bundle("app.js.map"), origin, ct: "application/json; profile=application/javascript").should be_empty
       run(bundle(nil), origin, target: "/static/js/").should be_empty
       origin.wire.should be_empty
     end

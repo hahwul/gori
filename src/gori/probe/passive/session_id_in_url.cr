@@ -1,5 +1,6 @@
 require "uri"
 require "./rule"
+require "./secrets"
 
 module Gori
   module Probe
@@ -46,6 +47,8 @@ module Gori
             eq = pair.index('=')
             raw = eq ? pair[0...eq] : pair
             next if raw.empty?
+            value = eq ? decode(pair[(eq + 1)..]).strip.downcase : ""
+            next if value.empty? || Secrets::PLACEHOLDER_VALUES.includes?(value)
             name = decode(raw).downcase
             next unless session_name?(name)
             acc << Detection.new("session_id_in_url", Category::INFOLEAK, ctx.host, ctx.url,

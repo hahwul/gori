@@ -86,6 +86,19 @@ describe A::ExposedFiles do
     end
   end
 
+  it "still detects a raw dotenv file whose media type parameter mentions JavaScript" do
+    with_store do |store|
+      origin = ProbeSimOrigin.new(->(req : String) {
+        if path_of(req) == "/.env"
+          {"200 OK", "Content-Type: text/plain; profile=application/javascript\r\n", DOTENV}
+        else
+          {"404 Not Found", "Content-Type: text/plain\r\n", "not found"}
+        end
+      })
+      probe_run_only(ID, page_flow(store), origin).map(&.evidence).should eq([".env file"])
+    end
+  end
+
   it "is seeded by any well-formed capture, and always sends a bodiless anonymous GET" do
     with_store do |store|
       post = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: "POST", target: "/graphql",

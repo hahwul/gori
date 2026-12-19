@@ -103,6 +103,9 @@ end
 # {row, Content-Type, body, status, extra response header lines, expected evidence or nil}
 private ROWS = [
   {"Prometheus from a Go client", PROM_CT, PROM, 200, "", "Prometheus metrics"},
+  {"Prometheus with a similarly named version parameter", "text/plain; x-version=0.0.4", PROM, 200, "", nil},
+  {"Prometheus with an empty version parameter", "text/plain; version=", PROM, 200, "", nil},
+  {"OpenMetrics under a non-OpenMetrics subtype prefix", "application/openmetrics-textual", OPENMETRICS, 200, "", nil},
   {"Prometheus with the escaping parameter", "text/plain; version=0.0.4; charset=utf-8; escaping=underscores", PROM, 200, "", "Prometheus metrics"},
   {"OpenMetrics with a `}` and escaped quotes inside a label", "application/openmetrics-text; version=1.0.0; charset=utf-8", OPENMETRICS, 200, "", "Prometheus metrics"},
   {"a histogram whose first sample is a _bucket", PROM_CT, HISTOGRAM, 200, "", "Prometheus metrics"},
@@ -110,9 +113,12 @@ private ROWS = [
   {"Prometheus with CRLF lines", PROM_CT, PROM.gsub("\n", "\r\n"), 200, "", "Prometheus metrics"},
   {"Prometheus carrying a non-UTF-8 label byte", PROM_CT, String.new(PROM.to_slice + "go_info{v=\"\xff\"} 1\n".to_slice), 200, "", "Prometheus metrics"},
   {"Go pprof index", "text/html; charset=utf-8", PPROF, 200, "", "Go pprof index"},
+  {"Go pprof index under a text/html prefix", "text/htmlish", PPROF, 200, "", nil},
   {"Go expvar", "application/json; charset=utf-8", EXPVAR, 200, "", "Go expvar"},
+  {"Go expvar under a JSON profile on a PDF", "application/pdf; profile=application/json", EXPVAR, 200, "", nil},
   {"Go expvar with an app var sorted before cmdline", "application/json; charset=utf-8", EXPVAR_USER, 200, "", "Go expvar"},
   {"nginx stub_status", "text/plain", NGINX, 200, "", "nginx stub_status"},
+  {"nginx stub_status under a text/plain prefix", "text/plainish", NGINX, 200, "", nil},
   {"PHP-FPM status", "text/plain;charset=UTF-8", FPM, 200, "", "PHP-FPM status"},
   {"PHP-FPM status, json form", "application/json", FPM_JSON, 200, "", "PHP-FPM status"},
   {"Apache server-status", "text/html; charset=ISO-8859-1", APACHE, 200, "", "Apache server-status"},

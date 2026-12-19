@@ -1,4 +1,5 @@
 require "./rule"
+require "../../media_type"
 
 module Gori
   module Probe
@@ -48,7 +49,7 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.response
-          json = ctx.ct_low.try(&.includes?("json")) || false
+          json = Gori::MediaType.json_document?(ctx.content_type)
           # Only an HTML document (a UI page) or a JSON body (a spec) can carry these markers.
           # Gating here keeps body_text off images/binaries and keeps the spec regex off every
           # HTML page and JS bundle (where an embedded example spec would otherwise false-fire).

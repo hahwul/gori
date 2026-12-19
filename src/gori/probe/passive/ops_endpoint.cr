@@ -127,13 +127,13 @@ module Gori
 
         # The Content-Type that endpoint's software sends.
         private def self.sent_as?(kind : Kind, ct_low : String?) : Bool
-          json = ct_low.try(&.includes?("json")) || false
+          json = Gori::MediaType.json_document?(ct_low)
           case kind
           when PROMETHEUS                         then prometheus_type?(ct_low)
           when EXPVAR, ACTUATOR, ACTUATOR_METRICS then json
           when PHP_FPM                            then json || plain?(ct_low)
           when NGINX                              then plain?(ct_low)
-          when PPROF, APACHE                      then ct_low.try(&.starts_with?("text/html")) || false
+          when PPROF, APACHE                      then Gori::MediaType.html_document?(ct_low)
           else                                         true
           end
         end
@@ -192,14 +192,19 @@ module Gori
         end
 
         private def self.plain?(ct_low : String?) : Bool
-          ct_low.nil? || ct_low.starts_with?("text/plain")
+          ct_low.nil? || Gori::MediaType.essence(ct_low) == "text/plain"
         end
 
         # A Prometheus client names its format version in the type; a raw `.txt` does not.
         private def self.prometheus_type?(ct_low : String?) : Bool
           return false unless ct_low
-          ct_low.starts_with?("application/openmetrics-text") ||
-            (ct_low.starts_with?("text/plain") && ct_low.includes?("version="))
+          type = Gori::MediaType.essence(ct_low)
+          return true if type == "application/openmetrics-text"
+          return false unless type == "text/plain"
+          ct_low.split(';').skip(1).any? do |parameter|
+            name, eq, value = parameter.partition('=')
+            !eq.empty? && name.strip == "version" && !value.strip.empty?
+          end
         end
 
         # The first line is `# HELP` or `# TYPE`, every other line is a comment or a sample, and

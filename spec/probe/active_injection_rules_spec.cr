@@ -288,6 +288,15 @@ describe "Gori::Probe::Active::GraphqlIntrospection" do
     end
   end
 
+  it "ignores a JSON-shaped introspection result mislabeled as a PDF profile" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/graphql", method: "GET")
+      plan = probe.plan(detail).not_nil!
+      body = %({"data":{"__schema":{"queryType":{"name":"Query"}}}})
+      probe.detections(plan, resp.call(200, "application/pdf; profile=application/json", body), detail).should be_empty
+    end
+  end
+
   it "recognizes a GraphQL JSON body whose variables carry a number past Int64 (#1200)" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/api/gw", method: "POST",
@@ -973,6 +982,9 @@ describe "Gori::Probe::Active::HostHeaderInjection" do
       probe.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\n\r\n", target: "/p", body: "no urls")).should be_nil
       # A cacheable NON-HTML asset (JS/CSS/image) is not a host-reflection surface → not probed.
       probe.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\nCache-Control: public, max-age=600\r\n\r\n", target: "/app.js", content_type: "application/javascript")).should be_nil
+      # A parameter mentioning HTML does not make a JSON response an HTML host-reflection surface.
+      probe.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\nCache-Control: public, max-age=600\r\n\r\n",
+        target: "/api", content_type: "application/json; profile=text/html")).should be_nil
       # A redirect that reflects its own Host is prone regardless of content type.
       probe.plan(probe_capture_flow(store, "HTTP/1.1 302 F\r\nLocation: https://acme.test/next\r\n\r\n", target: "/r", status: 302, content_type: nil)).should_not be_nil
       # Unsafe method not probed by default.

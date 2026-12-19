@@ -32,6 +32,18 @@ describe Gori::Probe::Passive do
     end
   end
 
+  it "does not scan a PDF because its profile parameter mentions HTML" do
+    with_store do |store|
+      body = "-----BEGIN PRIVATE KEY-----\nMIIE...\n-----END PRIVATE KEY-----"
+      pdf = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n",
+        content_type: "application/pdf; profile=text/html", body: body)
+      probe_codes_of(pdf).should_not contain("secret_in_body")
+      html = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n",
+        content_type: "text/html", body: body)
+      probe_codes_of(html).should contain("secret_in_body")
+    end
+  end
+
   it "does not flag a Spring class name in prose, but does flag a real Spring frame" do
     with_store do |store|
       prose = "See the JavaDoc at org.springframework.boot.SpringApplication for details."
@@ -581,6 +593,10 @@ describe "Gori::Probe::Passive (FP reduction)" do
         method: "POST", req_headers: "Content-Type: application/json\r\n",
         req_body: %({"items":[{"id":1,"qty":2}],"note":"ship fast"}), content_type: nil)
       probe_codes_of(plain).should_not contain("tech_graphql")
+      profiled = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: "/api/gw",
+        method: "POST", req_headers: "Content-Type: application/pdf; profile=application/json\r\n",
+        req_body: %({"query":"{ me { id } }"}), content_type: nil)
+      probe_codes_of(profiled).should_not contain("tech_graphql")
     end
   end
 end
@@ -633,7 +649,7 @@ describe "Gori::Probe::Passive (new patterns)" do
       reflected = probe_analyze(store,
         resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: https://evil.example\r\n" \
                    "Access-Control-Allow-Credentials: true\r\n\r\n",
-        req_headers: "Origin: https://evil.example\r\n", content_type: nil)
+        req_headers: "Origin: https://evil.example\r\n", content_type: nil, body: "{}")
       hit = reflected.find(&.code.==("cors_reflected_origin")).not_nil!
       hit.severity.should eq(Gori::Store::Severity::High)
 
@@ -658,12 +674,12 @@ describe "Gori::Probe::Passive (new patterns)" do
       cross_scheme = probe_analyze(store, scheme: "https", host: "acme.test",
         resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: http://acme.test\r\n" \
                    "Access-Control-Allow-Credentials: true\r\n\r\n",
-        req_headers: "Origin: http://acme.test\r\n", content_type: nil)
+        req_headers: "Origin: http://acme.test\r\n", content_type: nil, body: "{}")
       probe_codes_of(cross_scheme).should contain("cors_reflected_origin")
       cross_port = probe_analyze(store, scheme: "https", host: "acme.test",
         resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: https://acme.test:8443\r\n" \
                    "Access-Control-Allow-Credentials: true\r\n\r\n",
-        req_headers: "Origin: https://acme.test:8443\r\n", content_type: nil)
+        req_headers: "Origin: https://acme.test:8443\r\n", content_type: nil, body: "{}")
       probe_codes_of(cross_port).should contain("cors_reflected_origin")
       # A bracketed IPv6 literal echoing its OWN origin is same-origin — not a false positive.
       ipv6_same = probe_analyze(store, scheme: "https", host: "::1",
@@ -729,8 +745,17 @@ describe "Gori::Probe::Passive (new patterns)" do
   it "flags the null CORS origin" do
     with_store do |store|
       dets = probe_analyze(store,
-        resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: null\r\n\r\n", content_type: nil)
+        resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: null\r\n\r\n", content_type: nil,
+        body: "{}")
       probe_codes_of(dets).should contain("cors_null_origin")
+      empty = probe_analyze(store,
+        resp_head: "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: null\r\n\r\n", status: 204,
+        content_type: nil)
+      probe_codes_of(empty).should_not contain("cors_null_origin")
+      exposed = probe_analyze(store,
+        resp_head: "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: null\r\n" \
+                   "Access-Control-Expose-Headers: X-Account\r\n\r\n", status: 204, content_type: nil)
+      probe_codes_of(exposed).should contain("cors_null_origin")
     end
   end
 
@@ -844,6 +869,15 @@ describe "Gori::Probe::Passive (new patterns)" do
       end
     end
 
+    it "does not treat a Pragma extension name as the no-cache directive" do
+      with_store do |store|
+        head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nExpires: 0\r\n" \
+               "Pragma: x-no-cache\r\n\r\n"
+        probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/json",
+          body: %({"me":1}), req_headers: authed)).should contain("cacheable_json")
+      end
+    end
+
     it "combines repeated Cache-Control fields instead of trusting the last one" do
       with_store do |store|
         vetoed = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" \
@@ -883,6 +917,16 @@ describe "Gori::Probe::Passive (new patterns)" do
         head = "HTTP/1.1 200 OK\r\nContent-Type: application/problem+json\r\n\r\n"
         probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/problem+json",
           body: %({"title":"err"}), req_headers: authed)).should contain("cacheable_json")
+      end
+    end
+
+    it "covers vendor JSON and JSON sequence media types" do
+      with_store do |store|
+        ["application/x-amz-json-1.1", "application/json-seq"].each do |type|
+          head = "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\nCache-Control: max-age=60\r\n\r\n"
+          probe_codes_of(probe_analyze(store, resp_head: head, content_type: type, body: %({"me":1}),
+            req_headers: authed)).should contain("cacheable_json")
+        end
       end
     end
 
@@ -987,6 +1031,11 @@ describe "Gori::Probe::Passive (GraphQL introspection)" do
       partial = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
         content_type: "application/json", body: %({"note":"see the __schema field docs"}))
       probe_codes_of(partial).should_not contain("graphql_introspection")
+      # A JSON-like body in a non-JSON media type remains out, even when a parameter says JSON.
+      mislabeled = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+        content_type: "application/pdf; profile=application/json",
+        body: %({"data":{"__schema":{"types":[{"name":"User"}]}}}))
+      probe_codes_of(mislabeled).should_not contain("graphql_introspection")
     end
   end
 end
@@ -1163,6 +1212,24 @@ describe "Gori::Probe::Passive (insecure Basic auth)" do
       bearer = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", scheme: "http",
         req_headers: "Authorization: Bearer token123\r\n", content_type: nil)
       probe_codes_of(bearer).should_not contain("insecure_basic_auth")
+      ["Authorization: Basic\r\n", "Authorization: Basic \r\n"].each do |header|
+        empty = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", scheme: "http",
+          req_headers: header, content_type: nil)
+        probe_codes_of(empty).should_not contain("insecure_basic_auth")
+      end
+    end
+  end
+
+  it "does not call loopback Basic auth a network cleartext leak" do
+    with_store do |store|
+      ["localhost", "api.localhost", "127.0.0.2", "::1"].each do |host|
+        dets = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", scheme: "http", host: host,
+          req_headers: "Authorization: Basic dXNlcjpwYXNz\r\n", content_type: nil)
+        probe_codes_of(dets).should_not contain("insecure_basic_auth")
+      end
+      public_host = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", scheme: "http",
+        host: "127.attacker.test", req_headers: "Authorization: Basic dXNlcjpwYXNz\r\n", content_type: nil)
+      probe_codes_of(public_host).should contain("insecure_basic_auth")
     end
   end
 end

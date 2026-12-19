@@ -67,6 +67,39 @@ module Gori
       t.empty? ? nil : t
     end
 
+    private JAVASCRIPT_TYPES = %w[
+      application/javascript application/ecmascript application/x-javascript application/x-ecmascript
+      text/javascript text/ecmascript text/x-javascript text/x-ecmascript
+    ]
+
+    # A declared HTML document, not an arbitrary Content-Type parameter that happens to contain
+    # the word "html".
+    def html_document?(value : String?) : Bool
+      type = essence(value) || return false
+      type == "text/html" || type == "application/xhtml+xml"
+    end
+
+    # JavaScript media types accepted by browsers, compared as the parsed media type so profile
+    # parameters on JSON or other documents cannot activate client-side JavaScript rules.
+    def javascript?(value : String?) : Bool
+      type = essence(value) || return false
+      JAVASCRIPT_TYPES.includes?(type)
+    end
+
+    # A response format that carries JSON documents or JSON records. This is narrower than
+    # `json?`, which is intentionally a permissive "worth trying to parse" check for readers.
+    def json_document?(value : String?) : Bool
+      type = essence(value) || return false
+      return true if type == "application/json" || type == "text/json" || type == "application/json-seq"
+      return true if type.ends_with?("+json")
+      (type.starts_with?("application/x-") || type.starts_with?("text/x-")) && type.includes?("json")
+    end
+
+    def graphql_document?(value : String?) : Bool
+      type = essence(value) || return false
+      type == "application/graphql" || type.ends_with?("+graphql")
+    end
+
     # `essence(of(head))` — the common pairing.
     def essence_of(head : Bytes?) : String?
       essence(of(head))

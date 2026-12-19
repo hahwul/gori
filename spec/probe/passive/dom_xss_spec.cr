@@ -76,6 +76,13 @@ describe Gori::Probe::Passive::DomXss do
       end
     end
 
+    it "does not treat a JSON profile parameter as a JavaScript media type" do
+      with_store do |store|
+        dom(store, content_type: "application/json; profile=application/javascript",
+          body: "eval(location.hash)").should be_empty
+      end
+    end
+
     it "correlates a source that appears BEFORE the sink in the same statement" do
       with_store do |store|
         dets = dom(store, body: html_script("document.getElementById(location.hash).innerHTML = out"))
