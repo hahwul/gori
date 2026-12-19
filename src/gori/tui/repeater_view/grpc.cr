@@ -244,7 +244,12 @@ class Gori::Tui::RepeaterView
       msgs.each_with_index do |m, i|
         if m.trailer
           rows << {"← trailer  #{m.data.size}b", Theme.green}
-          Proxy::H2::Grpc.trailer_headers(m.data).each do |k, v|
+          plain = plains[i]
+          if plain.is_a?(String)
+            rows << {"    ⚠ #{plain}", Theme.yellow}
+            next
+          end
+          Proxy::H2::Grpc.trailer_headers(plain).each do |k, v|
             if k == "grpc-status"
               ok = Proxy::H2::Grpc.parse_status(v) == 0
               rows << {"    #{k}: #{Proxy::H2::Grpc.status_label(v)}", ok ? Theme.green : Theme.red}
@@ -300,6 +305,9 @@ class Gori::Tui::RepeaterView
   # this pane and the History framing pane cannot disagree about which payloads are protobuf.
   private def grpc_payload_rows(m : Proxy::H2::Grpc::Message, plain : Bytes | String,
                                 binding : Protobuf::Schemas::Binding? = nil) : Array({String, Color})
+    if m.json && plain.is_a?(Bytes) && @pretty
+      return ProtobufTree.json_lines(plain, "    ").map { |line| {line, Theme.text} }
+    end
     unless plain.is_a?(Bytes) && ProtobufTree.decode?(m, plain, @pretty)
       hex = grpc_hex_preview(m.data).map { |h| {h, Theme.muted} }
       return plain.is_a?(String) && @pretty ? [{"    ⚠ #{plain}", Theme.yellow}] + hex : hex

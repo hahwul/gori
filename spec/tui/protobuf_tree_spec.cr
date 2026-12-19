@@ -117,6 +117,31 @@ end
 private GRPC_HEAD = "POST /svc/M HTTP/2\r\nHost: api.test\r\ncontent-type: application/grpc\r\n\r\n"
 
 describe "HistoryView gRPC detail" do
+  it "keeps the JSON label and shows the status in a compressed web trailer" do
+    pb_tmp_store do |store|
+      id = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "api.test", port: 443,
+        method: "POST", target: "/svc/M", http_version: "HTTP/2",
+        head: GRPC_HEAD.to_slice, body: nil, source: Gori::FlowSource::Kind::Proxy))
+      grpc = Gori::Proxy::H2::Grpc
+      trailer = grpc.compress("gzip", "grpc-status: 5".to_slice).not_nil!
+      body = grpc_frame(%({"id":7}).to_slice) + grpc.frame(true, trailer, trailer: true)
+      store.update_response(Gori::Store::CapturedResponse.new(
+        flow_id: id, status: 200, body: body,
+        head: "HTTP/2 200\r\ncontent-type: application/grpc-web+json\r\ngrpc-encoding: gzip\r\n\r\n".to_slice))
+      view = HistoryView.new
+      view.reload(store)
+      view.open_detail(store).should be_true
+      view.toggle_pane
+      view.pretty = true
+      backend = MemoryBackend.new(160, 24)
+      view.render_detail(Screen.new(backend), Rect.new(0, 0, 160, 24))
+      backend.row(0).should contain("JSON")
+      backend.contains?(%({"id":7})).should be_true
+      backend.contains?("grpc-status: 5 NOT_FOUND").should be_true
+    end
+  end
+
   seed = ->(store : Gori::Store, body : Bytes) do
     store.insert_flow(Gori::Store::CapturedRequest.new(
       created_at: 1_i64, scheme: "https", host: "api.test", port: 443,
@@ -293,7 +318,7 @@ describe "HistoryView Connect detail" do
 
   it "cuts a compact one-line JSON payload by bytes" do
     pb_tmp_store do |store|
-      max = Gori::Tui::HistoryView::JSON_RENDER_BYTES
+      max = Gori::Tui::ProtobufTree::JSON_RENDER_BYTES
       body = %({"blob":"#{"a" * (max * 4)}","tail":"zz"})
       store.insert_flow(Gori::Store::CapturedRequest.new(
         created_at: 1_i64, scheme: "https", host: "api.test", port: 443,

@@ -1856,6 +1856,22 @@ describe Gori::Tui::HistoryView do
     end
   end
 
+  it "shows a single cap notice for a valid STOMP batch and counts only the displayed records" do
+    with_store do |store|
+      id = add_flow(store, "GET", "/ws", 101)
+      n = Gori::WsProto::MAX_RECORDS
+      store.insert_ws_message(id, "in", 1, ("RECEIPT\nreceipt-id:1\n\n\0" * (n + 1)).to_slice)
+      view = HistoryView.new
+      view.reload(store)
+      view.open_detail(store).should be_true
+      3.times { view.toggle_pane }
+      backend = MemoryBackend.new(100, 16)
+      view.render_detail(Screen.new(backend), Rect.new(0, 0, 100, 16))
+      backend.contains?("#{n} frames (cap reached) · STOMP").should be_true
+      backend.contains?("frame #1 stomp RECEIPT").should be_true
+    end
+  end
+
   # `WsProto.primary` MOVES as a socket talks — a SockJS session whose first strong frame is
   # the wrapper reads SOCKJS until a carried frame arrives. The chip label places every chip to
   # its right, so one that changes width mid-session walks the mode chips out from under a

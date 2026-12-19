@@ -474,6 +474,16 @@ module Gori::Tui
       {curx - cw // 2, 0}.max
     end
 
+    # A line list needs just the first match on each line. Building every
+    # {line, column} pair first can cost millions of entries for one result.
+    def self.search_lines(size : Int32, query : String, & : Int32 -> SearchLine) : Array(Int32)
+      lines = [] of Int32
+      return lines if query.empty?
+      needle = query.downcase
+      size.times { |i| lines << i if (yield i).includes?(needle) }
+      lines
+    end
+
     # One occurrence per stop, with columns in the original line as expected by goto_line.
     # Editors cache their search lines across keystrokes.
     def self.search_hits(size : Int32, query : String, & : Int32 -> SearchLine) : Array({Int32, Int32})
@@ -508,6 +518,10 @@ module Gori::Tui
           end
           @extra = extras
         end
+      end
+
+      def includes?(needle : String) : Bool
+        !@lower.byte_index(needle).nil?
       end
 
       def each_match(needle : String, length : Int32, &) : Nil

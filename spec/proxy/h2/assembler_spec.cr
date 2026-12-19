@@ -109,6 +109,43 @@ private class RecSink < Gori::Proxy::FlowSink
 end
 
 describe Gori::Proxy::H2::Assembler do
+  it "waits for a split gRPC trailer block before recording the response status" do
+    sink = RecSink.new
+    assembler = Gori::Proxy::H2::Assembler.new(sink, "grpc.test", 443)
+    request = Gori::Proxy::H2::HPACK::Encoder.new.encode([
+      {":method", "POST"}, {":scheme", "https"}, {":path", "/svc/Call"},
+      {":authority", "grpc.test"}, {"content-type", "application/grpc"},
+    ])
+    encoder = Gori::Proxy::H2::HPACK::Encoder.new
+    response = encoder.encode([{":status", "200"}, {"content-type", "application/grpc"}])
+    trailers = encoder.encode([{"grpc-status", "5"}, {"grpc-message", "missing"}])
+
+    assembler.feed("out", headers_frame(1_u32, Frame::END_HEADERS | Frame::END_STREAM, request))
+    assembler.feed("in", headers_frame(1_u32, Frame::END_HEADERS, response))
+    assembler.feed("in", headers_frame(1_u32, Frame::END_STREAM, trailers[0, 5]))
+    sink.responses.should be_empty
+    assembler.feed("in", Frame::Header.new(Frame::Type::Continuation.value,
+      Frame::END_HEADERS, 1_u32, trailers[5..]))
+
+    sink.responses.size.should eq(1)
+    head = String.new(sink.responses.first.head)
+    head.should contain("grpc-status: 5")
+    head.should contain("grpc-message: missing")
+    head.should contain("X-Gori-Trailers: grpc-status, grpc-message")
+  end
+
+  it "records an interrupted trailer block as an aborted response" do
+    sink = RecSink.new
+    assembler = Gori::Proxy::H2::Assembler.new(sink, "grpc.test", 443)
+    assembler.feed("out", headers_frame(1_u32, Frame::END_HEADERS | Frame::END_STREAM, STATIC_GET))
+    assembler.feed("in", headers_frame(1_u32, Frame::END_HEADERS, Bytes[0x88]))
+    trailer = Gori::Proxy::H2::HPACK::Encoder.new.encode([{"grpc-status", "0"}])
+    assembler.feed("in", headers_frame(1_u32, Frame::END_STREAM, trailer[0, 5]))
+    assembler.finalize_all("h2 connection closed")
+    sink.responses.size.should eq(1)
+    sink.responses.first.state.should eq(Gori::Store::FlowState::Aborted)
+  end
+
   it "assembles a request stream into a flow (HPACK-decoded)" do
     sink = RecSink.new
     assembler = Gori::Proxy::H2::Assembler.new(sink, "fallback.host", 443)

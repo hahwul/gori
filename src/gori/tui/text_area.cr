@@ -67,10 +67,8 @@ module Gori::Tui
       # keeps its old meaning for the seven owners that read it.
       @scroll_sub = 0
       @wrap_cache = {} of Int32 => Wrap::Layout
-      @wrap_rev = -1 # @edits the memo was built for
-      @wrap_w = -1   # content width the memo was built for
-      @line_offs = [] of Int32
-      @line_off_rev = -1
+      @wrap_w = -1 # content width the memo was built for
+      @line_offs = nil.as(Array(Int32)?)
       @last_rows = [] of VRow
       @preedit = ""
       # Cached syntax-highlight overlay (1:1 with @lines), rebuilt only when the
@@ -93,8 +91,7 @@ module Gori::Tui
       @search_memo = Wrap::SearchMemo.new # that query's whole-line scans, kept across frames
       @reveal = false                     # show whitespace (space ·, tab →) instead of syntax colours
       @edits = 0                          # monotonic content-change counter — cheap cache key for owners
-      @lc_lines = [] of Wrap::SearchLine  # downcased lines for ^F search, memoized on @edits
-      @lc_lines_rev = -1
+      @lc_lines = nil.as(Array(Wrap::SearchLine)?)
       # Opt-in background tints: [start, end) FULL-buffer char offsets + colour, painted
       # UNDER the text (over syntax/plain, beneath search + cursor). Empty for every editor
       # except the Fuzzer template — Repeater/Notes never set it, so they're unaffected. The
@@ -167,7 +164,28 @@ module Gori::Tui
     # pane that is not drawn again (the Repeater's hidden decoded/editor twin) would keep them.
     def search_hl=(q : String) : Nil
       @search_hl = q
-      @search_memo.clear if q.empty?
+      clear_search_cache if q.empty?
+    end
+
+    # A hidden editor may never render or search again. Release the previous
+    # document's derived data at the edit, while keeping the active query.
+    private def content_changed : Nil
+      @edits += 1
+      clear_highlight
+      clear_search_cache
+      @line_offs = nil
+      @wrap_cache.clear unless @wrap_cache.empty?
+    end
+
+    private def clear_highlight : Nil
+      @styled = nil
+      @styled_line = nil
+      @styled_line_li = -1
+    end
+
+    private def clear_search_cache : Nil
+      @lc_lines = nil
+      @search_memo.clear
     end
 
     setter bg_regions : Array({Int32, Int32, Color})
@@ -180,7 +198,6 @@ module Gori::Tui
       return if @reveal == on
       @reveal = on
       @wrap_cache.clear
-      @wrap_rev = -1
       @xscroll = 0
     end
 
@@ -241,11 +258,12 @@ module Gori::Tui
 
     # Conceal ranges arrive fresh from the owner every frame and are derived from the
     # buffer, but NOT always via an edit: toggling ^K (markers live ⇄ inert) swaps them
-    # wholesale without touching @edits. The wrap memo is keyed on @edits, so it has to be
+    # wholesale without touching @edits. The wrap memo normally clears on edit, so it has to be
     # dropped here too — a stale layout would keep reserving cells for a chain that is no
     # longer hidden (or hiding one that is).
     def conceal_spans=(spans : Array({Int32, Int32})) : Nil
       @wrap_cache.clear if @wrap && spans != @conceal_spans
+      @line_offs = nil if spans.empty?
       @conceal_spans = spans
     end
 
@@ -266,19 +284,35 @@ module Gori::Tui
     # tick (~1.3×/s while capturing). Lives here, next to set_text, because set_text is what
     # defines the answer: the two cannot drift.
     #
-    # Mirrors set_text's split/rstrip rather than a blanket \r→\n gsub deliberately: a LONE \r
-    # mid-line is data set_text KEEPS on the line, whereas a gsub would split it into a second
-    # line and report a spurious mismatch — the very false-negative this exists to kill. The
-    # LAST segment is left alone for the same reason: nothing follows it, so a trailing `\r`
-    # there terminates no line — it is a byte, and set_text stores it as one.
+    # Only a run of CRs directly before LF is part of a terminator.
     def self.normalize_lf(text : String) : String
-      return text unless text.includes?('\r') # the overwhelmingly common case — no allocation
-      parts = text.split('\n')
-      last = parts.size - 1
-      parts.map_with_index { |p, i| i == last ? p : p.rstrip('\r') }.join('\n')
+      return text unless text.byte_index("\r\n")
+      String.build do |io|
+        start = 0
+        each_break(text) do |stop, lf|
+          io.write(text.to_slice[start, stop - start])
+          io << '\n'
+          start = lf + 1
+        end
+        io.write(text.to_slice[start..])
+      end
     end
 
-    # NOTE: `self.normalize_lf` above mirrors this split — keep them in step.
+    # Share the byte boundaries with split_wire. CR and LF cannot be UTF-8
+    # continuation bytes, and slicing here keeps even invalid text intact.
+    protected def self.each_break(text : String, &) : Nil
+      start = 0
+      while lf = text.byte_index('\n', start)
+        stop = lf
+        while stop > start && text.byte_at(stop - 1) == 13
+          stop -= 1
+        end
+        yield stop, lf
+        start = lf + 1
+      end
+    end
+
+    # set_text and normalize_lf use the same line boundaries.
     #
     # The `\r` stripped off each line is NOT discarded: it is moved into `@eols[i]`, the exact
     # terminator that followed line i in `text`. `@lines` stays the CR-FREE projection every
@@ -301,8 +335,7 @@ module Gori::Tui
       @scroll_sub = 0
       @xscroll = 0
       @preedit = ""
-      @styled = nil
-      @edits += 1
+      content_changed
       @sel_anchor = nil # the anchor indexes the OLD buffer — it names nothing in this one
       @undo_stack.clear
       # Drop stale conceal offsets — they index the OLD buffer; the owner re-feeds fresh
@@ -324,26 +357,22 @@ module Gori::Tui
     # pathological `"a\r\r\n"` (line `"a"`, eol `"\r\r\n"`), which the old rstrip silently
     # collapsed to one CR.
     private def split_wire(text : String) : {Array(String), Array(String)}
-      parts = text.split('\n')
-      lines = Array(String).new(parts.size)
-      eols = Array(String).new(parts.size)
-      last = parts.size - 1
-      parts.each_with_index do |p, i|
-        if i == last
-          lines << p # nothing followed it — no terminator
-          eols << ""
-        elsif p.ends_with?('\r')
-          stripped = p.rstrip('\r')
-          n = p.bytesize - stripped.bytesize
-          lines << stripped
-          eols << (n == 1 ? "\r\n" : "#{"\r" * n}\n")
-        else
-          lines << p
-          eols << "\n"
+      return {[text], [""]} unless text.byte_index('\n')
+      size = text.count('\n') + 1
+      lines = Array(String).new(size)
+      eols = Array(String).new(size)
+      start = 0
+      TextArea.each_break(text) do |stop, lf|
+        lines << text.byte_slice(start, stop - start)
+        eols << case lf - stop
+        when 0 then "\n"
+        when 1 then "\r\n"
+        else        text.byte_slice(stop, lf - stop + 1)
         end
+        start = lf + 1
       end
-      lines << "" if lines.empty? # String#split never yields this, but the invariant is load-bearing
-      eols << "" if eols.empty?
+      lines << text.byte_slice(start)
+      eols << ""
       {lines, eols}
     end
 
@@ -391,6 +420,7 @@ module Gori::Tui
 
     # Plain text (LF-joined) for non-wire uses (e.g. the Notes document).
     def text : String
+      return @lines[0] if @lines.size == 1
       @lines.join("\n")
     end
 
@@ -435,8 +465,7 @@ module Gori::Tui
       @cx = cx + 1
       snap_cx_to_cluster(1)
       continue_run(ch) # the next character may join this step — see push_undo
-      @styled = nil
-      @edits += 1
+      content_changed
       refresh_env_complete
     end
 
@@ -488,8 +517,7 @@ module Gori::Tui
         @lines[@cy], @cx = splice(parts[last], tail)
       end
       snap_cx_to_cluster(1) # the paste's last char can merge with the text it landed before
-      @styled = nil
-      @edits += 1
+      content_changed
       refresh_env_complete
     end
 
@@ -513,8 +541,7 @@ module Gori::Tui
       @lines[@cy] = "#{line[0, cx]}#{ch}#{ch}#{line[cx..]}"
       @cx = cx + 2
       snap_cx_to_cluster(1) # `§`/`¦` are their own clusters, but the char after may combine
-      @styled = nil
-      @edits += 1
+      content_changed
       refresh_env_complete
     end
 
@@ -526,8 +553,7 @@ module Gori::Tui
       push_undo
       @lines, @eols = split_wire(new_text)
       @conceal_spans = [] of {Int32, Int32} unless @conceal_spans.empty?
-      @styled = nil
-      @edits += 1
+      content_changed
       place_at_offset(caret)
     end
 
@@ -541,8 +567,7 @@ module Gori::Tui
       push_undo
       @lines, @eols = split_wire(text)
       @preedit = ""
-      @styled = nil
-      @edits += 1
+      content_changed
       @conceal_spans = [] of {Int32, Int32} unless @conceal_spans.empty?
       place_at_offset(at) # clamps, clears the anchor, breaks the run, closes the popup
     end
@@ -675,8 +700,7 @@ module Gori::Tui
       @eols[@cy] = DEFAULT_EOL
       @cy += 1
       @cx = 0
-      @styled = nil
-      @edits += 1
+      content_changed
       refresh_env_complete
     end
 
@@ -717,8 +741,7 @@ module Gori::Tui
         # base ("caf́x") — the exact outcome the whole-cluster delete above exists to avoid.
         snap_cx_to_cluster(1)
       end
-      @styled = nil
-      @edits += 1
+      content_changed
       refresh_env_complete
     end
 
@@ -844,8 +867,7 @@ module Gori::Tui
       word_left
       line = @lines[@cy]
       @lines[@cy], @cx = splice(line[0, @cx], line[from.clamp(0, line.size)..])
-      @styled = nil
-      @edits += 1
+      content_changed
       refresh_env_complete
       true
     end
@@ -875,8 +897,7 @@ module Gori::Tui
       # Delete would take the pre-existing base char with it ("cafe" → "cafx"). A no-op on
       # the common in-line branch, where `cx` was already a boundary.
       snap_cx_to_cluster(1)
-      @styled = nil
-      @edits += 1
+      content_changed
       refresh_env_complete
     end
 
@@ -1032,8 +1053,7 @@ module Gori::Tui
       # so the seam is now cluster interior. Snap forward, past the fused glyph — see the
       # long note in `backspace`.
       snap_cx_to_cluster(1)
-      @styled = nil
-      @edits += 1
+      content_changed
       true
     end
 
@@ -1402,8 +1422,7 @@ module Gori::Tui
         snap_cx_to_cluster(0) # the replacement line re-clusters under the old index
         break_run             # the run's {cy, cx} named a line that is now different
       end
-      @styled = nil
-      @edits += 1
+      content_changed
     end
 
     # Flat char offset of the cursor into `text` (LF-joined) — for marking helpers
@@ -1433,25 +1452,20 @@ module Gori::Tui
     end
 
     # ^F search: 0-based indices of lines containing `query` (case-insensitive). The
-    # downcased lines are cached on @edits, so each keystroke of an incremental search (and
+    # downcased lines are cached until an edit or search close, so each keystroke (and
     # the re-scans on drain/poll while the prompt is open) reuses them instead of allocating a
     # fresh `.downcase` per line every time — the buffer doesn't change while you type a query.
     def search_lines(query : String) : Array(Int32)
-      search_hits(query).map(&.[0]).uniq!
+      Wrap.search_lines(@lines.size, query) { |i| lowercased_lines[i] }
     end
 
     # ^F hits per occurrence as `{line, char index}` (see `Wrap.search_hits`).
     def search_hits(query : String) : Array({Int32, Int32})
-      lc = lowercased_lines
-      Wrap.search_hits(lc.size, query) { |i| lc[i] }
+      Wrap.search_hits(@lines.size, query) { |i| lowercased_lines[i] }
     end
 
     private def lowercased_lines : Array(Wrap::SearchLine)
-      if @edits != @lc_lines_rev
-        @lc_lines_rev = @edits
-        @lc_lines = @lines.map { |line| Wrap::SearchLine.new(line) }
-      end
-      @lc_lines
+      @lc_lines ||= @lines.map { |line| Wrap::SearchLine.new(line) }
     end
 
     # ^F find&replace: how many times `query` occurs — same matching as search_lines
@@ -1467,7 +1481,10 @@ module Gori::Tui
       return 0 if query.empty?
       return -1 unless searchable?
       rx = search_regex(query) || return QUERY_TOO_LONG
-      text.scan(rx).size
+      # A dense match can otherwise keep one MatchData per character alive.
+      count = 0
+      text.scan(rx) { count += 1 }
+      count
     end
 
     QUERY_TOO_LONG = -2
@@ -1488,7 +1505,8 @@ module Gori::Tui
     # the TUI auto-mark", and `fuzz/matcher.cr` scrubs before its regexes because there the
     # result is only read.
     def searchable? : Bool
-      text.valid_encoding?
+      # The LF between lines cannot complete a split UTF-8 character.
+      @lines.all?(&.valid_encoding?)
     end
 
     # Swap every occurrence of `query` for `replacement` as ONE undoable edit (so a
@@ -1768,7 +1786,7 @@ module Gori::Tui
       @cx.clamp(0, @lines[li].size) + @preedit.size
     end
 
-    # The wrap of line `li` at content width `cw`, memoized on (@edits, cw).
+    # The wrap of line `li` at content width `cw`, memoized until the width or content changes.
     #
     # The memo is what keeps a keystroke cheap: without it every frame re-wraps every
     # visible line, and with a multi-MB minified body that is a grapheme walk over
@@ -1781,9 +1799,8 @@ module Gori::Tui
       # @edits, so it must never enter the memo — a stale layout there desyncs the caret
       # from the row it is drawn on.
       return Wrap.layout(drawn_line(li), cw, cr, reveal: @reveal, words: @word_wrap) if li == @cy && !@preedit.empty?
-      if @wrap_rev != @edits || @wrap_w != cw
+      if @wrap_w != cw
         @wrap_cache.clear
-        @wrap_rev = @edits
         @wrap_w = cw
       end
       if hit = @wrap_cache[li]?
@@ -2155,15 +2172,14 @@ module Gori::Tui
     end
 
     # Full-buffer char offset of line `cy`'s first char (only reached when concealing),
-    # memoized on @edits.
+    # memoized until the next edit.
     #
     # It used to walk the buffer per call, which was tolerable when `snap_cx_out_of_conceal`
     # was the only caller — once per caret move. Soft wrap needs the conceal ranges of every
     # VISIBLE line to lay it out, so a linear walk per line turns one frame into
     # O(lines × rows). The table is built once per edit and read h times instead.
     private def line_start_offset(cy : Int32) : Int32
-      if @line_off_rev != @edits
-        @line_off_rev = @edits
+      offsets = @line_offs ||= begin
         offs = Array(Int32).new(@lines.size + 1)
         acc = 0
         @lines.each do |l|
@@ -2171,9 +2187,8 @@ module Gori::Tui
           acc += l.size + 1 # +1 for the joining '\n'
         end
         offs << acc
-        @line_offs = offs
       end
-      @line_offs[cy.clamp(0, @lines.size)]
+      offsets[cy.clamp(0, @lines.size)]
     end
 
     # NOTE: the three concealed-column helpers that used to live here — `concealed_col`,
@@ -2494,8 +2509,7 @@ module Gori::Tui
       # start a NEW step, or the next character would fold itself into the step it restored
       # and a second ⌃Z would take back more than the operator typed.
       break_run
-      @styled = nil
-      @edits += 1
+      content_changed
       refresh_env_complete
     end
 
@@ -2554,7 +2568,7 @@ module Gori::Tui
     private def set_env_literal_names(names : Set(String)) : Nil
       return if names == @env_literal_names
       @env_literal_names = names
-      @styled = nil
+      clear_highlight
     end
 
     # The literal set, re-derived from the evidence bytes when the grammar moved under it. Every
@@ -2656,8 +2670,7 @@ module Gori::Tui
       @lines[@cy] = newline
       @cx = ncx.clamp(0, newline.size)
       snap_cx_to_cluster(1) # the expansion's tail can merge with the text it was spliced into
-      @styled = nil
-      @edits += 1
+      content_changed
       # A NAMESPACE row is half a reference: refresh onto its names rather than closing, so
       # `$E` ↹ ↹ reaches `$ENV.HOST` without the operator having to reopen the popup by hand.
       # `refresh` closes it itself when the namespace has nothing left to offer.

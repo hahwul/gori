@@ -23,6 +23,7 @@ module Gori
       {ActionCable::NAME, ActionCable::LABEL, ->ActionCable.decode(Bytes), ->ActionCable.hinted?(String)},
     ]
     PROTOCOLS = DECODERS.map(&.[0])
+    private alias Readers = Array({String, Proc(Bytes, Array(Decoded)?)})
 
     # The decoded records a transcript carries, in transcript order. Empty ⇒ no pane.
     #
@@ -34,27 +35,23 @@ module Gori
     # something else therefore costs a failed parse, not a wrong pane.
     def from_messages(msgs : Array(Store::WsMessage),
                       subprotocols : Array(String)? = nil) : Array(Frame)
-      enabled = enabled_protocols(msgs, subprotocols)
+      enabled = enabled_readers(msgs, subprotocols)
       return [] of Frame if enabled.empty?
       frames = [] of Frame
-      capped = false
       msgs.each_with_index do |m, i|
-        if frames.size >= MAX_FRAMES
-          capped = true # there was another message to read, so something WAS dropped
-          break
-        end
         next unless decodable?(m)
         records = decode_frame(m.payload, enabled) || next
         records.each do |(protocol, d, via)|
+          # Only an actual extra record proves overflow. The tail may be entirely
+          # binary messages, notices or text that none of the readers recognizes.
           if frames.size >= MAX_FRAMES
-            capped = true
-            break
+            cap_marker(frames)
+            return frames
           end
           frames << Frame.new(i + 1, m.direction, protocol, d.kind, d.name, d.id, d.note,
             d.payload, via)
         end
       end
-      cap_marker(frames) if capped
       frames
     end
 
@@ -77,8 +74,8 @@ module Gori
     # merely consistent with it. Without this pass a one-character `h` heartbeat would light
     # up the SockJS pane on any socket that sends the letter h, and a chat protocol sending
     # `2` as a text frame would be reported as Socket.IO.
-    private def enabled_protocols(msgs : Array(Store::WsMessage),
-                                  subprotocols : Array(String)?) : Array(String)
+    private def enabled_readers(msgs : Array(Store::WsMessage),
+                                subprotocols : Array(String)?) : Readers
       strong = Set(String).new
       examined = 0
       msgs.each do |m|
@@ -87,17 +84,24 @@ module Gori
         examined += 1
         sniff(m.payload, strong, unwrap: true)
       end
-      hinted = hinted_protocols(subprotocols)
-      PROTOCOLS.select { |p| strong.includes?(p) || hinted.includes?(p) }
+      # Version affects the displayed headers only. Sniffing needs just the command
+      # and frame boundaries. Bind the reader once for both bare and wrapped records.
+      DECODERS.compact_map do |(name, _, read, hint)|
+        next unless strong.includes?(name) || subprotocols.try(&.any? { |s| hint.call(s) })
+        if name == Stomp::NAME && Stomp.v10?(subprotocols)
+          read = ->(bytes : Bytes) { Stomp.decode(bytes, unescape_headers: false) }
+        end
+        {name, read}
+      end
     end
 
     # Record every protocol that reads `payload` unmistakably. `unwrap` follows a SockJS
     # envelope one layer down, because the protocol SockJS carries is the one an operator came
     # for and its strong frames only ever appear inside the wrapper.
     private def sniff(payload : Bytes, strong : Set(String), *, unwrap : Bool) : Nil
-      PROTOCOLS.each do |p|
+      DECODERS.each do |(p, _, read, _)|
         next if strong.includes?(p) && !(unwrap && p == SockJs::NAME)
-        records = decode_with(p, payload) || next
+        records = read.call(payload) || next
         strong << p if records.any?(&.strong)
         next unless unwrap && p == SockJs::NAME
         records.each do |d|
@@ -109,9 +113,9 @@ module Gori
 
     # The first enabled decoder that reads the frame, as {protocol, record, via} triples.
     private def decode_frame(payload : Bytes,
-                             enabled : Array(String)) : Array({String, Decoded, String?})?
-      enabled.each do |p|
-        records = decode_with(p, payload) || next
+                             enabled : Readers) : Array({String, Decoded, String?})?
+      enabled.each do |(p, read)|
+        records = read.call(payload) || next
         return expand_sockjs(records, enabled) if p == SockJs::NAME
         return records.map { |d| {p, d, nil.as(String?)} }
       end
@@ -123,7 +127,7 @@ module Gori
     # with the wrapper it arrived in; a message nothing claims stays a SockJS message, showing
     # the unwrapped text — which is still strictly more than the raw `a["…\"…\"…"]` said.
     private def expand_sockjs(records : Array(Decoded),
-                              enabled : Array(String)) : Array({String, Decoded, String?})
+                              enabled : Readers) : Array({String, Decoded, String?})
       out = [] of {String, Decoded, String?}
       records.each do |d|
         inner = d.payload
@@ -139,27 +143,13 @@ module Gori
     end
 
     private def decode_inner(payload : Bytes,
-                             enabled : Array(String)) : Array({String, Decoded})?
-      enabled.each do |p|
+                             enabled : Readers) : Array({String, Decoded})?
+      enabled.each do |(p, read)|
         next if p == SockJs::NAME # a SockJS frame never wraps another SockJS frame
-        records = decode_with(p, payload) || next
+        records = read.call(payload) || next
         return records.map { |d| {p, d} }
       end
       nil
-    end
-
-    private def decode_with(protocol : String, payload : Bytes) : Array(Decoded)?
-      DECODERS.find { |d| d[0] == protocol }.try(&.[2].call(payload))
-    end
-
-    private def hinted_protocols(subprotocols : Array(String)?) : Array(String)
-      subs = subprotocols
-      return [] of String if subs.nil? || subs.empty?
-      PROTOCOLS.select do |p|
-        subs.any? do |s|
-          DECODERS.find { |d| d[0] == p }.try(&.[3].call(s)) || false
-        end
-      end
     end
 
     # TEXT frames only, and never a `notice?` row: those are gori's own prose ABOUT the socket
@@ -176,6 +166,7 @@ module Gori
       out = [] of String
       heads.each do |head|
         h = head || next
+        tokens = [] of String
         String.new(h).scrub.each_line do |raw|
           line = raw.chomp
           break if line.empty? # the blank line ends the head
@@ -183,11 +174,15 @@ module Gori
           next unless line[0, idx].strip.compare("sec-websocket-protocol", case_insensitive: true) == 0
           line[(idx + 1)..].split(',') do |tok|
             t = tok.strip.downcase
-            out << t unless t.empty? || out.includes?(t)
+            tokens << t unless t.empty?
           end
         end
+        # The server's STOMP selection supersedes the offered versions. Keep
+        # unrelated hints and request-only captures working as before.
+        out.reject! { |s| Stomp.hinted?(s) } if tokens.any? { |s| Stomp.hinted?(s) }
+        out.concat(tokens)
       end
-      out
+      out.uniq!
     end
 
     def label(protocol : String) : String
@@ -205,7 +200,8 @@ module Gori
     def primary(frames : Array(Frame)) : String?
       return nil if frames.empty?
       counts = Hash(String, Int32).new(0)
-      frames.each { |f| counts[f.protocol] += 1 }
+      frames.each { |f| counts[f.protocol] += 1 unless f.kind == TRUNCATION_KIND }
+      return nil if counts.empty?
       carried = PROTOCOLS.select { |p| p != SockJs::NAME && counts.has_key?(p) }
       candidates = carried.empty? ? [SockJs::NAME] : carried
       best = candidates.max_of { |p| counts[p] }

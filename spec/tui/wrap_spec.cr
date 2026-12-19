@@ -338,4 +338,12 @@ describe Gori::Tui::Wrap do
       (4..9).each { |x| b.bg_grid[0][x].should eq(Theme.yellow) }
     end
   end
+
+  it "lists each matching line once with the same lowercase semantics as occurrence search" do
+    lines = ["İİi", "abc", "ABC" * 1000, "x\xff", "", "가나"]
+    ["", "i", "\u0307", "bC", "가", "\xff", "missing"].each do |query|
+      hits = Wrap.search_hits(lines.size, query) { |i| Wrap::SearchLine.new(lines[i]) }
+      Wrap.search_lines(lines.size, query) { |i| Wrap::SearchLine.new(lines[i]) }.should eq(hits.map(&.[0]).uniq!)
+    end
+  end
 end
