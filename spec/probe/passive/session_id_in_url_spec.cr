@@ -40,6 +40,14 @@ describe Gori::Probe::Passive::SessionIdInUrl do
     end
   end
 
+  it "ignores empty and placeholder session identifiers" do
+    with_store do |store|
+      ["/x?JSESSIONID=", "/x?JSESSIONID=undefined", "/x;jsessionid=null?next=/"].each do |target|
+        probe_codes_of(sid_dets(store, target)).should_not contain("session_id_in_url")
+      end
+    end
+  end
+
   # Servlet URL rewriting carries the id as a `;jsessionid=` path parameter, never in the query.
   it "flags a session id carried as a path parameter" do
     with_store do |store|
