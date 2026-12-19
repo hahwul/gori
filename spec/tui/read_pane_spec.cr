@@ -412,3 +412,142 @@ private def key(k : Termisu::Input::Key, shift : Bool = false) : Termisu::Event:
   mods = shift ? Termisu::Input::Modifier::Shift : Termisu::Input::Modifier::None
   Termisu::Event::Key.new(k, mods, nil)
 end
+
+describe "ReadPane caret and selection cells" do
+  it "preserves the entire glyph under a focused caret, including across style changes" do
+    {"e\u0301", "한", "👩🏽‍💻", "🇰🇷", "1\uFE0F\u20E3"}.each do |glyph|
+      pane = ReadPane.new
+      pane.source(["a#{glyph}z"])
+      pane.goto_line(0, 1)
+      style = ->(_i : Int32) { [Highlight::Span.new("a#{glyph[0]}", Theme.text), Highlight::Span.new("#{glyph[1..]}z", Theme.green)] }
+      {nil, style}.each do |styled|
+        b = render_pane(pane, styled_at: styled)
+        b.cluster_grid[0][1].should eq(glyph)
+        b.bg_at(1, 0).should eq(Theme.accent_bg)
+        b.grid[0][1 + Screen.draw_width(glyph)].should eq('z')
+      end
+    end
+  end
+
+  it "does not let a wide caret or control badge overwrite the neighbouring pane" do
+    {"한", "👩‍💻", "\t", "\u200B"}.each do |glyph|
+      {false, true}.each do |wrap|
+        pane = ReadPane.new(wrap: wrap)
+        pane.source([glyph])
+        b = MemoryBackend.new(12, 1)
+        screen = Screen.new(b)
+        screen.text(3, 0, "│border", Theme.text)
+        pane.render(screen, Rect.new(2, 0, 1, 1), true)
+        b.row(0)[3, 7].should eq("│border")
+        screen.desired_cursor.should eq({2, 0})
+        b.bg_at(2, 0).should eq(Theme.accent_bg)
+      end
+    end
+  end
+
+  it "aligns a jump inside a match to the painted glyph and keeps the hit offset" do
+    pane = ReadPane.new(wrap: true)
+    pane.source(["ab👩‍💻z"])
+    pane.search_hl = "💻"
+    hit = pane.search_hits("💻").first
+    hit.should eq({0, 4})
+    pane.goto_line(*hit)
+    b = render_pane(pane, w: 3)
+    pane.cursor.cx.should eq(2)
+    b.cluster_grid[1][0].should eq("👩‍💻")
+    b.bg_at(0, 1).should eq(Theme.accent_bg)
+    b.grid[1][2].should eq('z')
+  end
+
+  it "keeps a complete wide glyph visible when following the caret with wrap disabled" do
+    old = Gori::Settings.wrap_lines?
+    Gori::Settings.wrap_lines = false
+    {"한", "한", "👩‍💻", "\t", "\u200B"}.each do |glyph|
+      pane = ReadPane.new(wrap: true)
+      pane.source(["abcdef#{glyph}z"])
+      pane.cursor.move_to(0, 6)
+      w = Screen.draw_width(glyph) + 1
+      b = render_pane(pane, w: w)
+      pane.xscroll.should eq(5)
+      b.cluster_grid[0][1].should eq(glyph) unless glyph == "\t" || glyph == "\u200B"
+      b.bg_at(1, 0).should eq(Theme.accent_bg)
+      b.cont_grid[0][w].should be_false
+    end
+  ensure
+    Gori::Settings.wrap_lines = old unless old.nil?
+  end
+
+  it "reveals the end caret across exact-fit, narrow and wider resizes" do
+    old = Gori::Settings.wrap_lines?
+    Gori::Settings.wrap_lines = false
+    pane = ReadPane.new(wrap: true)
+    pane.source(["ab한"])
+    pane.goto_line(0, 3)
+    {4, 1, 3, 5}.each do |w|
+      screen = Screen.new(MemoryBackend.new(7, 1))
+      pane.render(screen, Rect.new(1, 0, w, 1), true)
+      pane.xscroll.should eq(5 - w)
+      screen.desired_cursor.should eq({w, 0})
+    end
+  ensure
+    Gori::Settings.wrap_lines = old unless old.nil?
+  end
+
+  it "snaps a wheel-induced line change to a cluster boundary" do
+    pane = ReadPane.new
+    pane.source(["abcd", "x👩‍💻z", "last"])
+    pane.goto_line(0, 2)
+    render_pane(pane, h: 1)
+    pane.scroll_view(1)
+    {pane.cursor.cy, pane.cursor.cx}.should eq({1, 1})
+  end
+
+  it "forgets drawn rows and viewport dimensions after a collapse" do
+    pane = ReadPane.new(wrap: true)
+    pane.source(["long text"])
+    render_pane(pane, w: 4)
+    pane.render(Screen.new(MemoryBackend.new(4, 2)), Rect.new(0, 0, 0, 2), true)
+    pane.last_rows.should be_empty
+    {pane.last_cw, pane.last_h}.should eq({0, 0})
+  end
+
+  it "paints only visible lines of a selection over a lazy document" do
+    asked = [] of Int32
+    pane = ReadPane.new
+    pane.source(5000, ->(i : Int32) { asked << i; "row #{i}" })
+    pane.cursor.select_range(4999, 2, 0, 1)
+    b = render_pane(pane, h: 3)
+    asked.max.should eq(2)
+    b.bg_at(2, 0).should eq(Theme.accent_bg)
+    b.bg_at(0, 2).should eq(Theme.accent_bg)
+  end
+end
+
+describe "ReadPane relayout" do
+  it "keeps a caret on a valid row after the document shrinks" do
+    pane = ReadPane.new(wrap: true)
+    pane.source(["abc", "def", "ghi"])
+    pane.goto_line(2, 2)
+    render_pane(pane, h: 1)
+    pane.source(["x👩‍💻z"])
+    b = render_pane(pane, h: 1)
+    {pane.cursor.cy, pane.cursor.cx}.should eq({0, 1})
+    b.bg_at(1, 0).should eq(Theme.accent_bg)
+    b.cluster_grid[0][1].should eq("👩‍💻")
+  end
+
+  it "paints wrapped selections in both directions without touching neighbouring cells" do
+    pane = ReadPane.new(wrap: true)
+    pane.source(["ae\u0301👩‍💻한x"])
+    { {1, 7}, {7, 1} }.each do |(a, b)|
+      pane.cursor.select_range(0, a, 0, b)
+      backend = render_pane(pane, w: 4, h: 2)
+      backend.cluster_row(0).rstrip.should eq("ae\u0301👩‍💻")
+      backend.cluster_row(1).rstrip.should eq("한 x")
+      backend.bg_at(1, 0).should eq(Theme.accent_bg)
+      backend.bg_at(2, 0).should eq(Theme.accent_bg)
+      backend.bg_at(0, 1).should eq(Theme.accent_bg)
+      pane.copy_text.should eq("e\u0301👩‍💻한")
+    end
+  end
+end

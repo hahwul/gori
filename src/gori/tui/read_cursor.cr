@@ -134,40 +134,30 @@ module Gori::Tui
       # the whole TUI down (`Runner#absorb_tick_error`). The vertical branch already re-clamps;
       # this makes the horizontal one safe too, at the one place every `move` passes through.
       @cy = @cy.clamp(0, size - 1)
-      @linewise = false # a char step: what is selected now is the rectangle it paints
-      if selecting
-        @anchor ||= {@cy, @cx}
-        if dr != 0
-          @cy = (@cy + dr).clamp(0, size - 1)
-          @cx = @cx.clamp(0, line_at.call(@cy).size)
-        elsif dc != 0
-          line = line_at.call(@cy)
-          @cx = (@cx + dc).clamp(0, line.size)
-        end
+      if dr != 0
+        cy = (@cy + dr).clamp(0, size - 1)
+        line = line_at.call(cy)
+        move_to(cy, Screen.cluster_start(line, @cx.clamp(0, line.size)), selecting)
+      elsif dc != 0
+        move_horizontal(dc, size, line_at, selecting)
       else
-        @anchor = nil
-        if dr != 0
-          @cy = (@cy + dr).clamp(0, size - 1)
-          @cx = @cx.clamp(0, line_at.call(@cy).size)
-        elsif dc != 0
-          @cx += dc
-          line = line_at.call(@cy)
-          if @cx < 0
-            if @cy > 0
-              @cy -= 1
-              @cx = line_at.call(@cy).size
-            else
-              @cx = 0
-            end
-          elsif @cx > line.size
-            if @cy < size - 1
-              @cy += 1
-              @cx = 0
-            else
-              @cx = line.size
-            end
-          end
-        end
+        move_to(@cy, @cx, selecting)
+      end
+    end
+
+    # A plain arrow may cross a line boundary. Shift stops at the edge,
+    # but both gestures step over the entire glyph in their direction.
+    private def move_horizontal(dc : Int32, size : Int32, line_at : Int32 -> String, selecting : Bool) : Nil
+      line = line_at.call(@cy)
+      target = @cx + dc
+      if !selecting && target < 0 && @cy > 0
+        move_to(@cy - 1, line_at.call(@cy - 1).size)
+      elsif !selecting && target > line.size && @cy + 1 < size
+        move_to(@cy + 1, 0)
+      else
+        target = target.clamp(0, line.size)
+        cx = dc > 0 ? Screen.cluster_end(line, target) : Screen.cluster_start(line, target)
+        move_to(@cy, cx, selecting)
       end
     end
 
@@ -349,34 +339,34 @@ module Gori::Tui
     end
 
     def highlight_spans(size : Int32, line_at : Int32 -> String) : Array({Int32, Int32, Int32})
-      a = @anchor
-      return [] of {Int32, Int32, Int32} unless a
-      return [] of {Int32, Int32, Int32} if size <= 0
-      ay, ax = a
-      y0, y1 = {ay, @cy}.min, {ay, @cy}.max
-      y0 = y0.clamp(0, size - 1)
-      y1 = y1.clamp(0, size - 1)
-      # Boundary columns belong to their DOCUMENT-order lines (see selection_text):
-      # an upward selection puts the caret column on the top line, the anchor on the
-      # bottom — so the highlight matches the text a copy would produce.
-      top_x, bot_x = @cy < ay ? {@cx, ax} : {ax, @cx}
       spans = [] of {Int32, Int32, Int32}
-      (y0..y1).each do |yi|
-        line = line_at.call(yi)
-        x0, x1 = if y0 == y1
-                   xa = {ax, @cx}.min
-                   xb = {ax, @cx}.max
-                   {xa, xb}
-                 elsif yi == y0
-                   {top_x.clamp(0, line.size), line.size}
-                 elsif yi == y1
-                   {0, bot_x.clamp(0, line.size)}
-                 else
-                   {0, line.size}
-                 end
-        spans << {yi, x0, x1} if x0 < x1
+      range = selected_line_range
+      return spans unless range && size > 0
+      (range[0].clamp(0, size - 1)..range[1].clamp(0, size - 1)).each do |li|
+        if span = highlight_span(li, line_at.call(li).size, size)
+          spans << {li, span[0], span[1]}
+        end
       end
       spans
+    end
+
+    # A renderer already holds the visible line. Resolve its selection in
+    # constant space without materialising the rest of a lazy document.
+    def highlight_span(li : Int32, length : Int32, size : Int32) : {Int32, Int32}?
+      anchor = @anchor
+      return nil unless anchor && size > 0
+      ay, ax = anchor
+      y0 = {ay, @cy}.min.clamp(0, size - 1)
+      y1 = {ay, @cy}.max.clamp(0, size - 1)
+      return nil unless y0 <= li <= y1
+      if y0 == y1
+        left, right = {ax, @cx}.min, {ax, @cx}.max
+      else
+        left, right = @cy < ay ? {@cx, ax} : {ax, @cx}
+      end
+      x0 = li == y0 ? left.clamp(0, length) : 0
+      x1 = li == y1 ? right.clamp(0, length) : length
+      {x0, x1} if x0 < x1
     end
   end
 end
