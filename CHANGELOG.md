@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The TUI clears stray characters after overlapping wide text, keeps tabs and form controls inside narrow windows, and preserves combined characters across status line colour changes (#2228)
+- The TUI clears stray characters after overlapping wide text, keeps tabs and form controls inside narrow windows, and preserves combined characters across status line colour changes. Drawing long lines, scrolling wrapped text and placing the cursor now take less time and allocate fewer temporary strings (#2228)
 - Probe uses parsed request and response media types for HTML, JavaScript, JSON, GraphQL, API-spec, operations-endpoint, and body-leak checks.
 - Probe ignores placeholder session IDs, rejects non-JSON hash claims, and accepts vendor JSON and GraphQL response types where their structures match.
 - Probe reads credential bodies by parsed request type, reports cacheable vendor JSON, and matches `Pragma: no-cache` / `Cache-Control: no-store` as exact directives.

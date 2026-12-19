@@ -43,4 +43,50 @@ describe Gori::Tui::Screen do
       screen.desired_cursor.should be_nil
     end
   end
+
+  it "fits and draws a bounded prefix with the same ellipsis and one-cell rules" do
+    line = "abcdef" + "한" * 1000
+    backend = MemoryBackend.new(8, 1)
+    screen = Screen.new(backend)
+    {0 => "", 1 => "a", 2 => "a…", 5 => "abcd…"}.each do |width, expected|
+      Screen.fit(line, width).should eq(expected)
+      screen.text(0, 0, line, Theme.text, width: width).should eq(width)
+      backend.row(0)[0, width].should eq(expected)
+    end
+    Screen.fit("abc", 3).should eq("abc")
+    Screen.fit("abc", Int32::MAX).should eq("abc")
+  end
+
+  it "checks for a grapheme extension just past the last printable byte" do
+    keycap = "1\u{fe0f}\u{20e3}"
+    Screen.fit(keycap, 1).should eq("…")
+    Screen.fit("a#{keycap}", 2).should eq("a…")
+    Screen.fit("ae\u{301}", 2).should eq("ae\u{301}")
+    Screen.draw_width_upto("a#{keycap}", 2).should eq(3)
+    Screen.column_for("a#{keycap}", 2).should eq(1)
+    Screen.pointer_hit("a#{keycap}", 1, width: 2).character.should be_nil
+    Screen.pointer_hit("ae\u{301}", 1, width: 2).character.should eq(1)
+    backend = MemoryBackend.new(2, 1)
+    Screen.new(backend).text(0, 0, "ae\u{301}", Theme.text)
+    backend.cluster_grid[0][1].should eq("e\u{301}")
+  end
+
+  it "retains clipping, painted edges and out-of-range clicks on long lines" do
+    line = "abcdef한"
+    Screen.pointer_hit(line, 2, left: 3, width: 3).character.should be_nil
+    Screen.pointer_hit(line, 3, width: 4).character.should be_nil
+    Screen.pointer_hit(line, 3, width: 4, painted: 2..3).character.should eq(3)
+    Screen.pointer_hit("abc", Int32::MAX).should eq(Screen::PointerHit.new(3, nil))
+    Screen.column_for("abc", Int32::MAX).should eq(3)
+  end
+
+  it "scrolls by the available field width, reserving the caret and composition" do
+    line = "x" * 1000
+    Screen.input_start(line, 1000, "", 10).should eq(991)
+    Screen.input_window(line, 1000, "", 10, 991).should eq(991)
+    Screen.input_start(line, 1000, "한", 10).should eq(993)
+    Screen.input_start(line, 1000, "한", 2).should eq(1000)
+    Screen.input_start("ab\tcd", 5, "", 5).should eq(3)
+    Screen.input_start("a\tbcd", 5, "", 4).should eq(2)
+  end
 end

@@ -1,6 +1,14 @@
 require "./spec_helper"
 
 describe Gori::UnicodeReveal do
+  it "keeps printable cells unlabelled between the C0 and DEL controls" do
+    (0x20...0x7f).each { |cp| Gori::UnicodeReveal.label(cp).should be_nil }
+    Gori::UnicodeReveal.label(0x1f).should eq("US")
+    Gori::UnicodeReveal.label(0x7f).should eq("DEL")
+    Gori::UnicodeReveal.label('한'.ord).should be_nil
+    Gori::UnicodeReveal.label(0x0301).should eq("U+0301")
+  end
+
   it "names zero-width, bidi, tags, spaces, and terminal controls" do
     Gori::UnicodeReveal.label(0x200b).should eq("ZWSP")
     Gori::UnicodeReveal.label(0x202e).should eq("RLO")

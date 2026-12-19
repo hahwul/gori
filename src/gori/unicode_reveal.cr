@@ -31,6 +31,7 @@ module Gori::UnicodeReveal
   def self.label(codepoint : Int32) : String?
     return nil if codepoint < 0 || codepoint > 0x10ffff
     return C0_NAMES[codepoint]? if codepoint < 0x20
+    return nil if codepoint < 0x7f # Every printable ASCII cell reaches this from Screen#cell.
     return "DEL" if codepoint == 0x7f
     return "TAG #{(codepoint - 0xe0000).unsafe_chr}" if (0xe0020..0xe007e).includes?(codepoint)
 
@@ -89,7 +90,7 @@ module Gori::UnicodeReveal
 
   private def self.fallback_label(codepoint : Int32) : String?
     char = codepoint.unsafe_chr
-    return unless char.control? || Termisu::UnicodeWidth.grapheme_width(char.to_s) == 0
+    return unless char.control? || Termisu::UnicodeWidth.codepoint_width(codepoint) == 0
     "U+#{codepoint.to_s(16).upcase.rjust(4, '0')}"
   end
 
