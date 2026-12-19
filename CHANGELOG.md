@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Client-side Probe rules only scan bodies declared with a JavaScript media type.
+- Host-header probing only treats actual HTML documents as cacheable reflection surfaces.
 - gori intercepts HTTP/3 on transparent and reverse listeners with `http3` on, bounds frame buffering per stream, and supports HTTP/3 in Repeater, `gori run`, MCP and the `proto:h3` filter. Builds without OpenSSL 3.5, including the Windows and snap packages, leave HTTP/3 out and say so (#825, #2224)
 - Claude Desktop can install gori from a `.mcpb` bundle attached to each release. The bundle includes that platform's binary and starts the MCP server unbound, with the `@recon` tools (#2032)
 - On the classic Windows console, Hangul uses a fullwidth face for the session, captured text keeps its own symbols, and the selection bar and follow mark have ASCII fallbacks (#2222)

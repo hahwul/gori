@@ -1,4 +1,5 @@
 require "./types"
+require "../../media_type"
 require "../../miner/inject"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/content_decode"
@@ -89,7 +90,8 @@ module Gori
         end
 
         private def html?(ct : String?) : Bool
-          ct.try(&.downcase.includes?("html")) == true
+          media_type = Gori::MediaType.essence(ct) || return false
+          media_type == "text/html" || media_type == "application/xhtml+xml"
         end
 
         # `public` or a positive `max-age`, and not explicitly `no-store`/`private`.
