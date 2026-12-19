@@ -195,6 +195,12 @@ module Gori
                                  "application/vnd.ms-fontobject", "application/zip",
                                  "application/gzip", "application/x-gzip"}
 
+        JAVASCRIPT_MEDIA_TYPES = Set{
+          "application/javascript", "application/ecmascript", "application/x-javascript",
+          "application/x-ecmascript", "text/javascript", "text/ecmascript",
+          "text/x-javascript", "text/x-ecmascript",
+        }
+
         # The response DECLARES a binary media type. Only half of `body_text`'s skip: the body
         # must also fail UTF-8 validation, so a text error page mislabelled `image/png` is still
         # read.
@@ -217,8 +223,8 @@ module Gori
         def js? : Bool
           j = @js
           return j unless j.nil?
-          low = ct_low
-          @js = low.nil? ? false : (low.includes?("javascript") || low.includes?("ecmascript"))
+          essence = MediaType.essence(content_type)
+          @js = !essence.nil? && JAVASCRIPT_MEDIA_TYPES.includes?(essence)
         end
 
         def request_origin : String?
