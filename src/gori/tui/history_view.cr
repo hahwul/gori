@@ -665,7 +665,10 @@ module Gori::Tui
     end
 
     def set_colormarker(cm : Colormarker) : Nil
+      return if @colormarker == cm
       @colormarker = cm
+      @color_memo.clear
+      @color_rev = 0_u64
     end
 
     # --- user-defined columns (#819) -------------------------------------------------------
@@ -815,55 +818,26 @@ module Gori::Tui
 
     # Which rule paints `row`, or nil.
     #
-    # Memoised per flow id, and invalidated by comparing the engine's `revision` ONCE per call
-    # rather than by any callback: an edit on the Colormarker tab, an `apply_external_change`
-    # pulling in an MCP/CLI/peer-process edit, and a theme-independent reload all move the same
-    # counter, so the counter IS the notification and no cross-tab plumbing is needed.
-    #
-    # The memo (not a per-reload stamp like `Sitemap.stamp_tags!`) because History is the wrong
-    # shape for a stamp: it APPENDS live — `on_event(:inserted)` returns early when not
-    # filtering and never calls `reload`, so on an unfiltered list the next reload may never
-    # come — and it holds MAX_ROWS rows while a screenful is ~50. A stamp would be 100× the work
-    # for the same visible answer, and would leave every live-captured row uncoloured.
-    # `proto` is passed in because the row loop already computes it for the PROTO column —
-    # classifying twice per row per frame would be pure waste.
-    private def color_for(row : Store::FlowRow, proto : Proto::Kind) : Store::ColorRule?
-      cm = @colormarker
+    # Row-only rules use History's memo. Mixed rules already have a
+    # bounded winner cache in the engine, filled once for the visible rows.
+    # Do not turn an unresolved batch into per-row retries or permanent misses.
+    private def color_for(row : Store::FlowRow, proto : Proto::Kind, cm : Colormarker?, mixed : Bool) : Store::ColorRule?
       return nil unless cm
-      if cm.revision != @color_rev
-        @color_rev = cm.revision
-        @color_memo.clear
-      end
+      return cm.prefetched(row.id) { nil } if mixed
       @color_memo.fetch(row.id) { @color_memo[row.id] = cm.match(row, proto) }
     end
 
-    # Resolve the STORE-tier colour rules for the whole visible window at once, before the row
-    # loop starts asking about them one row at a time. A condition like `body:secret` cannot be
-    # answered from the row projection, so the engine has to read the database; batching turns a
-    # screenful of single-id queries into one query per such rule.
-    #
-    # A no-op — no allocation, no engine call — when every enabled rule is answerable from the
-    # row, which is the ordinary case and why nothing about the common path changed.
-    #
-    # Only the rows the loop will really draw, and only those the memo has no answer for: paging
-    # back over rows already painted asks for nothing. The revision check is the SAME one
-    # `color_for` makes, made first so a stale memo cannot make this skip a row the loop then
-    # resolves one at a time.
-    private def prefetch_colors(list_h : Int32) : Nil
+    private def prefetch_colors(list_h : Int32) : {Colormarker?, Bool}
       cm = @colormarker
-      return unless cm && cm.needs_store?
+      return {nil, false} unless cm
       if cm.revision != @color_rev
         @color_rev = cm.revision
         @color_memo.clear
       end
-      pending = [] of Store::FlowRow
-      (0...list_h).each do |i|
-        ri = @scroll + i
-        break if ri >= @rows.size
-        row = @rows[ri]
-        pending << row unless @color_memo.has_key?(row.id)
-      end
-      cm.prefetch(pending)
+      return {nil, false} unless cm.active?
+      mixed = cm.needs_store?
+      cm.prefetch(@rows, @scroll, list_h) if mixed
+      {cm, mixed}
     end
 
     # True when the displayed list is a filtered subset (QL query, Scope lens, or a view).
@@ -3446,7 +3420,7 @@ module Gori::Tui
         return
       end
 
-      prefetch_colors(list_h)
+      marker, mixed_rules = prefetch_colors(list_h)
 
       (0...list_h).each do |i|
         ri = @scroll + i
@@ -3462,7 +3436,7 @@ module Gori::Tui
         # PROTO is classified here rather than at its own column below, because Colormarker
         # needs it to build the match subject and classifying twice per row per frame is waste.
         kind = Proto.classify(row.status, row.content_type, row.request_content_type, row.connect_protocol)
-        mark = color_for(row, kind)
+        mark = color_for(row, kind, marker, mixed_rules)
         base = if selected
                  focused ? Theme.accent_bg : Theme.selection_dim
                elsif marked

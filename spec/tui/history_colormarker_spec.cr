@@ -367,3 +367,21 @@ describe "History — Colormarker row marks" do
     end
   end
 end
+
+describe "History Colormarker cache identity" do
+  it "repaints when the replacement engine has the same revision" do
+    with_store do |store|
+      add_flow(store)
+      view = HistoryView.new
+      view.reload(store)
+      backend = MemoryBackend.new(80, 12)
+      screen = Screen.new(backend)
+      %w[red blue].each do |color|
+        rule = Gori::Store::ColorRule.new(1_i64, true, "host:h.test", color, STRIP, "test")
+        view.set_colormarker(Gori::Colormarker.new(store, [rule]))
+        view.render_list(screen, Rect.new(0, 0, 80, 12))
+        backend.fg_grid[3][1].should eq(Theme.mark_color(color))
+      end
+    end
+  end
+end
