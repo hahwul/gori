@@ -407,8 +407,7 @@ module Gori
       # too — "cannot be recovered", not "its text exists nowhere else", which would be a claim
       # about text this surface cannot see.
       #
-      # Takes the ENTRY, not a title: `Notes.title` splits the whole note body, and the happy
-      # `--yes` path must not pay for a string the first line here throws away.
+      # Skip title extraction entirely when the caller already confirmed.
       private def self.note_delete_confirmation_error(n : Int32, entry : Notes::NoteEntry, yes : Bool) : String?
         return nil if yes
         named = Notes.title(entry.text).try { |t| " (#{note_title_for_message(t)})" } || ""
@@ -468,7 +467,8 @@ module Gori
         elsif doc.empty?
           listing_notice "no notes"
         else
-          doc.texts.each_with_index do |text, i|
+          doc.notes.each_with_index do |entry, i|
+            text = entry.text
             puts "" if i > 0
             puts "=== note #{i + 1}: #{CLI::Output.note_label(i, text)}#{doc.cur == i ? " *" : ""} ==="
             STDOUT.puts Issues::Export.scrub_controls(text)
@@ -483,8 +483,7 @@ module Gori
           listing_notice "no notes"
         else
           doc.notes.each_with_index do |entry, i|
-            text = Issues::Export.scrub_controls(entry.text)
-            puts CLI::Output.note_row_text(i, entry.id, text, current: doc.cur == i)
+            puts CLI::Output.note_row_text(i, entry.id, entry.text, current: doc.cur == i)
           end
         end
       end

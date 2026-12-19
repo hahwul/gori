@@ -43,7 +43,33 @@ describe Gori::Notes do
     end
   end
 
+  it "counts LF boundaries including empty and unterminated editor lines" do
+    ["", "\n", "\n\n", "가\r\n나\r", "a\nb", String.new(Bytes[255, 10])].each do |text|
+      Gori::Notes.line_count(text).should eq(text.split('\n').size)
+    end
+  end
+
+  it "keeps revision tokens compatible with the canonical document bytes" do
+    doc = Gori::Notes.parse(%({"notes":["가","B"]})).not_nil!
+    raw = Gori::Notes.serialize(doc.cur, doc.notes, doc.next_id)
+    Gori::Notes.revision(doc, "project").should eq(Digest::SHA256.hexdigest("project:" + raw))
+  end
+
   describe ".title" do
+    it "does not request the detail line to return a title" do
+      lines = ["", "# Title", "detail"].each
+      Gori::Notes.title(lines).should eq("Title")
+      lines.next.should eq("detail")
+    end
+
+    it "ignores closing hashes with trailing spaces and skips empty closed headings" do
+      Gori::Notes.title("# 제목 ### \t").should eq("제목")
+      Gori::Notes.title_and_detail("## ###  \n# Title\nbody").should eq({"Title", "body"})
+      Gori::Notes.title("# C#  ").should eq("C#")
+      Gori::Notes.title("# a # b").should eq("a # b")
+      Gori::Notes.title("# a" + " " * 100_000 + "###").should eq("a")
+    end
+
     # A note is Markdown (`export_basename` writes ".md"), so its first line is almost always
     # an ATX heading. The marker used to ride along into the TUI sub-tab chip, the `gori run
     # notes` listing, the MCP note title and the exported filename.
@@ -166,6 +192,13 @@ describe Gori::Notes do
   # cross-session-unique ids, so a peer's new note can't be mistaken for an edit of ours"):
   # the two notes with one id fold into one, and whichever text merged last wins.
   describe ".merge" do
+    it "skips occupied ids when a surviving id wraps the allocator" do
+      doc = Gori::Notes.parse(%({"notes":[{"id":1,"text":"one"}]})).not_nil!
+      edits = [Gori::Notes::NoteEntry.new(2_i64, "two"), Gori::Notes::NoteEntry.new(Int64::MAX, "max")]
+      merged = Gori::Notes.merge(doc, edits, Set(Int64).new, 1_i64, 2_i64)
+      merged.next_id.should eq(3_i64)
+    end
+
     it "never hands the id allocator back below what the persisted set already spent" do
       # Notes 2..4 were created and deleted by a peer, so nothing surviving carries their ids —
       # only `next_id` remembers them. This session opened before any of that and still counts
@@ -185,6 +218,21 @@ describe Gori::Notes do
       Gori::Notes.merge(persisted, mine, Set(Int64).new, 9_i64, 10_i64).next_id.should eq(10_i64)
     end
   end
+
+  it "never mutates a caller's revision snapshot during a successful write" do
+    with_store do |store|
+      empty = Gori::Notes.load(store)
+      id = Gori::Notes.create(store, "first", expected: empty).not_nil!
+      empty.should be_empty
+      first = Gori::Notes.load(store)
+      Gori::Notes.update(store, id, "next", expected: first).committed?.should be_true
+      first.texts.should eq(["first"])
+      second = Gori::Notes.load(store)
+      Gori::Notes.delete(store, id, expected: second).committed?.should be_true
+      second.texts.should eq(["next"])
+    end
+  end
+
   describe ".delete" do
     it "keeps the active note when deleting an earlier note, then selects its neighbour on deletion" do
       with_store do |store|

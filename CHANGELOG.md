@@ -38,7 +38,7 @@
 - Probe adds 10 passive and 10 active checks, including exposed data, vulnerable JavaScript libraries, JWT verification and OAuth redirects (#2154, #2203, #2204)
 - Fuzzer can target one parameter with `--param` or MCP `params` and highlights rare responses when no match rule is set (#2157)
 - `gori mcp --tools=@notes` supports note search, previews and appending text. MCP and CLI revision checks protect edits against concurrent changes (#2173, #2178, #2179, #2181, #2186)
-- The TUI remembers each project's last tab and lets you revisit recent tabs or recover closed notes in the same window (#2200)
+- The TUI remembers each project's last tab and lets you revisit recent tabs or recover closed notes in the same window. Notes keeps newer edits and links when another window closes a stale copy, and large notes use less memory during editing and listing (#2200, #1415)
 - Search Help by key or action with `?` then `/`, drag scrollbars, or press `Shift+B` in History to resume following live traffic (#2170, #2171, #2172)
 
 ### Changes

@@ -22,6 +22,143 @@ private def render_text(view : NotesView, w = 80, h = 10) : MemoryBackend
 end
 
 describe Gori::Tui::NotesView do
+  it "bounds recovery by UTF-8 bytes including line breaks" do
+    view = NotesView.new
+    note = view.note_at(0).not_nil!
+    view.set_current_text("가\n나\n")
+    view.recovery_text(note, 7).should be_nil
+    view.recovery_text(note, 8).should eq("가\n나\n")
+    view.set_current_text("\n\t")
+    view.recovery_text(note, 8).should be_nil
+  end
+
+  it "refreshes cached labels and blank state after typing, undo and peer replacement" do
+    with_store do |store|
+      view = NotesView.new
+      view.reload(store)
+      note = view.note_at(0).not_nil!
+      note.label(0).should eq("note 1")
+      note.label(7).should eq("note 8")
+      view.current_blank?.should be_true
+      view.insert('가')
+      view.current_label.should eq("가")
+      view.current_blank?.should be_false
+      view.undo
+      view.current_blank?.should be_true
+      view.current_label.should eq("note 1")
+      view.set_current_text("# first")
+      view.save(store).should be_true
+      view.current_label.should eq("first")
+      Gori::Notes.update(store, note.id, "# next")
+      view.reload(store)
+      view.current_label.should eq("next")
+    end
+  end
+
+  it "shares clean LF text between the baseline and filter without hiding later edits" do
+    with_store do |store|
+      id = Gori::Notes.create(store, "# 제목\n본문").not_nil!
+      view = NotesView.new
+      view.reload(store)
+      view.current_text.same?(view.@saved_texts[id]).should be_true
+      view.filter_rows.first.last.same?(view.current_text).should be_true
+      view.insert('a')
+      view.filter_rows.first.last.should eq("a# 제목\n본문")
+      view.save(store).should be_true
+      view.current_text.same?(view.@baseline[id]).should be_true
+      view.undo
+      view.current_text.should eq("# 제목\n본문")
+      view.save(store).should be_true
+      Gori::Notes.load(store).texts.should eq(["# 제목\n본문"])
+    end
+  end
+
+  it "keeps a clean editor unlocked across empty pastes and equivalent external text" do
+    with_store do |store|
+      id = Gori::Notes.create(store, "one\r\ntwo").not_nil!
+      view = NotesView.new
+      view.reload(store)
+      view.enter_insert!
+      view.paste("").should be_true
+      view.dirty?.should be_false
+      view.replace_current("one\ntwo")
+      view.set_current_text("one\r\ntwo")
+      view.dirty?.should be_false
+      Gori::Notes.update(store, id, "peer")
+      view.reload(store)
+      view.current_text.should eq("peer")
+    end
+  end
+
+  it "ignores out-of-range duplicate targets and clearing an empty buffer" do
+    view = NotesView.new
+    view.duplicate_at(-1)
+    view.duplicate_at(1)
+    view.clear_current
+    view.count.should eq(1)
+    view.dirty?.should be_false
+  end
+
+  it "clears an INSERT selection without replacing it on the next keystroke" do
+    view = NotesView.new
+    view.set_current_text("hello world")
+    view.enter_insert!
+    view.select_word_at(Rect.new(0, 0, 40, 6), 3, 0).should be_true
+    view.selection?.should be_true
+    view.clear_selection
+    view.selection?.should be_false
+    view.insert('!')
+    view.current_text.delete('!').should eq("hello world")
+  end
+
+  it "never deletes an unseen peer note through the startup placeholder" do
+    with_store do |store|
+      view = NotesView.new
+      Gori::Notes.create(store, "peer").should eq(1_i64)
+      view.close_note_at(0)
+      view.save(store).should be_true
+      Gori::Notes.load(store).texts.should contain("peer")
+    end
+  end
+
+  it "resolves each close once even when a peer restores an old document" do
+    with_store do |store|
+      Gori::Notes.create(store, "one")
+      Gori::Notes.create(store, "two")
+      raw = store.setting("notes.docs").not_nil!
+      view = NotesView.new
+      view.reload(store)
+      view.close_note_at(0)
+      view.save(store).should be_true
+      store.set_setting("notes.docs", raw)
+      view.reload(store)
+      view.insert('!')
+      view.save(store).should be_true
+      Gori::Notes.load(store).texts.should eq(["one", "!two"])
+    end
+  end
+
+  it "keeps changed closes, applies independent closes and copies conflicting edits together" do
+    with_store do |store|
+      kept = Gori::Notes.create(store, "keep").not_nil!
+      Gori::Notes.create(store, "delete")
+      edited = Gori::Notes.create(store, "edit").not_nil!
+      view = NotesView.new
+      view.reload(store)
+      view.close_note_at(0)
+      view.close_note_at(0)
+      view.set_current_text("mine")
+      Gori::Notes.update(store, kept, "peer kept")
+      Gori::Notes.update(store, edited, "peer edited")
+      view.save(store).should be_true
+      view.saved_copy_count.should eq(1)
+      view.kept_count.should eq(1)
+      view.current_text.should eq("mine")
+      Gori::Notes.load(store).texts.should eq(["peer kept", "peer edited", "mine"])
+      view.@deleted_ids.should be_empty
+    end
+  end
+
   it "releases both copies of a deleted note after the close commits" do
     with_store do |store|
       view = NotesView.new
@@ -177,12 +314,12 @@ describe Gori::Tui::NotesView do
       view.save(store)
       view.reload(store)
       view.@merged_raw.should_not be_nil
-      remembered = view.@merged_raw.not_nil![0].not_nil!
+      remembered = view.@merged_raw.not_nil!.raw.not_nil!
 
       # Nothing moved: the same rows, not re-merged — the remembered row is still the string
       # the FIRST read returned (a merge would have stored this read's copy).
       view.reload(store)
-      view.@merged_raw.not_nil![0].not_nil!.same?(remembered).should be_true
+      view.@merged_raw.not_nil!.raw.not_nil!.same?(remembered).should be_true
       view.current_text.should eq("stable")
 
       id = view.current_note_id
@@ -514,6 +651,26 @@ describe Gori::Tui::NotesView do
     doc.note_id(-1).should be_nil
     doc.note_id(0).should eq(1_i64)
     doc.note_id(2).should be_nil
+  end
+
+  it "watches legacy changes only while the document is missing or malformed" do
+    with_store do |store|
+      view = NotesView.new
+      store.set_setting("notes.docs", "null")
+      view.reload(store)
+      store.set_setting("notes", "legacy")
+      view.reload(store)
+      view.current_text.should eq("legacy")
+      store.set_setting("notes.docs", %({"notes":["current"]}))
+      view.reload(store)
+      view.@merged_raw.not_nil!.legacy.should be_nil
+      store.set_setting("notes", "other")
+      view.reload(store)
+      view.current_text.should eq("current")
+      store.set_setting("notes.docs", "null")
+      view.reload(store)
+      view.current_text.should eq("other")
+    end
   end
 
   it "migrates a legacy single-note document into the first note" do

@@ -163,6 +163,38 @@ end
 # back, so no later commit ever reaches its links and they would sit in `entity_links` for the
 # life of the project. That one is dropped at the close.
 describe "Gori::Tui::NotesController — a closed note's links" do
+  it "keeps a peer edit and its links when closing a stale tab" do
+    with_notes_controller do |controller|
+      host = controller.@host.as(NotesFakeHost)
+      store = host.session.store
+      view = controller.view
+      view.set_current_text("initial")
+      controller.save_notes.should be_true
+      id = view.current_note_id
+      store.add_link(Gori::Store::LinkOwnerKind::Note, id, Gori::Store::LinkRefKind::Flow, 7_i64)
+      Gori::Notes.update(store, id, "new version")
+      controller.notes_close
+      host.statuses.last.should contain("kept 1 changed note open")
+      view.switch_note_by_id(id).should be_true
+      view.current_text.should eq("new version")
+      store.list_links(Gori::Store::LinkOwnerKind::Note, id).size.should eq(1)
+      view.insert('!')
+      controller.save_notes.should be_true
+      Gori::Notes.load(store).texts.should contain("!new version")
+      controller.notes_close
+      Gori::Notes.load(store).notes.map(&.id).should_not contain(id)
+    end
+  end
+
+  it "retires a never-saved id when its editor closes" do
+    with_notes_controller do |controller|
+      id = controller.view.current_note_id
+      controller.notes_close
+      controller.view.unpersisted?(id).should be_false
+      controller.view.@deleted_ids.should be_empty
+    end
+  end
+
   it "drops them at once for a note that was never persisted" do
     with_notes_controller do |controller|
       controller.notes_new
@@ -232,6 +264,30 @@ end
 # The clear confirm answers for the note it NAMED: a peer reload under the modal can move the
 # selection to another note, which a "clear whatever is current" answer would wipe.
 describe "Gori::Tui::NotesController — clearing a note" do
+  it "rejects stale clear, close and batch prompts after reloading the same editor" do
+    with_notes_controller do |controller|
+      view = controller.view
+      host = controller.@host.as(NotesFakeHost)
+      host.hold_confirm = true
+      view.set_current_text("first")
+      controller.save_notes.should be_true
+      controller.reload
+      id = view.current_note_id
+      count = view.count
+      [:clear, :close, :batch].each do |command|
+        controller.mark_all_subtabs if command == :batch
+        command == :clear ? controller.notes_clear : controller.notes_close
+        Gori::Notes.update(host.session.store, id, "changed #{command}")
+        controller.reload
+        host.held_confirm.not_nil!.call
+        host.statuses.last.should contain("changed while confirming")
+        view.count.should eq(count)
+        view.current_text.should eq("changed #{command}")
+        view.dirty?.should be_false
+      end
+    end
+  end
+
   it "clears the note the prompt named, even after the selection moved" do
     with_notes_controller do |controller|
       view = controller.view

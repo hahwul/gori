@@ -287,7 +287,7 @@ module Gori::Tui
 
     def paste_text(text : String) : Bool
       return false unless @notes.paste(text)
-      report_replaced(@notes.last_replaced) # a paste over a selection REPLACES it, like a typed char
+      report_replaced(@notes.last_replaced) unless text.empty?
       true
     end
 
@@ -329,6 +329,11 @@ module Gori::Tui
     # --- sub-tab strip (shared chrome with Repeater) ---
     def subtab_labels : Array(String)
       @notes.subtab_labels
+    end
+
+    # Navigation, marks and hit tests only need the count.
+    def subtab_count : Int32
+      @notes.count
     end
 
     def subtab_index : Int32
@@ -450,9 +455,13 @@ module Gori::Tui
         return false
       end
       count = @notes.saved_copy_count
-      if count > 0
+      kept = @notes.kept_count
+      if count > 0 || kept > 0
         refresh_link_preview
-        notice = "notes changed in another session — saved your edits as #{Gori.plural(count, "new note")}"
+        actions = [] of String
+        actions << "saved your edits as #{Gori.plural(count, "new note")}" if count > 0
+        actions << "kept #{Gori.plural(kept, "changed note")} open" if kept > 0
+        notice = "notes changed in another session — #{actions.join(", ")}"
         @host.notifications.push(:warn, notice, goto: Jobs::Goto.new(:notes))
         @host.status(notice)
       end
@@ -540,8 +549,8 @@ module Gori::Tui
     # asking; a batch always asks, because it can discard notes that are not on screen.
     def notes_close : Nil
       if refs = batch_subtab_refs
-        @host.confirm("CLOSE NOTES", "Close #{marked_subtab_phrase(refs.size)}?\nRemoves notes and links from the project.\nText recovery in this window only (#{CLOSED_LIMIT} notes, #{CLOSED_MIB} MiB total).",
-          confirm_label: "close", danger: true) { close_marked_notes(refs) }
+        confirm_notes(refs, "CLOSE NOTES", "Close #{marked_subtab_phrase(refs.size)}?\nRemoves notes and links from the project.\nText recovery in this window only (#{CLOSED_LIMIT} notes, #{CLOSED_MIB} MiB total).",
+          "close") { close_marked_notes(refs) }
         return
       end
       links = begin
@@ -554,14 +563,27 @@ module Gori::Tui
         return
       end
       # By identity at answer time: a peer reload under the modal can move the selection.
-      ref = subtab_ref(@notes.current_index)
+      return unless ref = @notes.note_at(@notes.current_index)
       loss = links.empty? ? "Removes this note from the project." : "Removes this note and #{Gori.plural(links.size, "link")}."
       unless @notes.current_blank?
-        loss += @notes.current_text.bytesize > CLOSED_BYTES ? "\nOver #{CLOSED_MIB} MiB. Cannot reopen." : "\nReopen text only in this window."
+        loss += ref.fits?(CLOSED_BYTES) ? "\nReopen text only in this window." : "\nOver #{CLOSED_MIB} MiB. Cannot reopen."
       end
-      @host.confirm("CLOSE NOTE", "Close “#{@notes.current_label}”?\n#{loss}",
-        confirm_label: "close", danger: true) do
-        (idx = ref && subtab_index_of(ref)) ? do_notes_close(idx) : @host.status("already closed")
+      confirm_notes([ref] of SubtabRef, "CLOSE NOTE", "Close “#{@notes.current_label}”?\n#{loss}", "close") do
+        (idx = subtab_index_of(ref)) ? do_notes_close(idx) : @host.status("already closed")
+      end
+    end
+
+    # A reload may reuse the exact same Note object for new text while
+    # the prompt is open. The old confirmation only covers the old text.
+    private def confirm_notes(refs : Array(SubtabRef), title : String, message : String,
+                              label : String, &action : -> Nil) : Nil
+      versions = refs.map { |ref| ref.as(NotesView::Note).area.edits }
+      @host.confirm(title, message, confirm_label: label, danger: true) do
+        if refs.each_with_index.any? { |ref, i| ref.as(NotesView::Note).area.edits != versions[i] }
+          @host.status("Notes changed while confirming. Review them and try again.")
+        else
+          action.call
+        end
       end
     end
 
@@ -601,15 +623,17 @@ module Gori::Tui
     # `entity_links` for the life of the project. That one is dropped here, where the only
     # copy of it is being discarded (`NotesView#unpersisted?`).
     private def close_note_at(idx : Int32) : Nil
-      text = @notes.note_at(idx).try(&.area.text)
+      return unless note = @notes.note_at(idx)
+      local_only = @notes.unpersisted?(note.id)
       return unless closed_id = @notes.close_note_at(idx)
-      remember_closed(text) if text
-      return unless @notes.unpersisted?(closed_id)
+      if text = @notes.recovery_text(note, CLOSED_BYTES)
+        remember_closed(text)
+      end
+      return unless local_only
       @host.session.store.delete_links_for_owner(Store::LinkOwnerKind::Note, closed_id)
     end
 
     private def remember_closed(text : String) : Nil
-      return if text.bytesize > CLOSED_BYTES || text.blank?
       @closed << text
       while @closed.size > CLOSED_LIMIT || @closed.sum(&.bytesize) > CLOSED_BYTES
         @closed.shift
@@ -626,7 +650,7 @@ module Gori::Tui
       refresh_link_preview
       @host.focus_body
       # Keep a write refusal or a concurrent-edit warning visible.
-      return unless save_notes && @notes.saved_copy_count.zero?
+      return unless save_notes && @notes.saved_copy_count.zero? && @notes.kept_count.zero?
       @host.status("Recovered note text as a new note without links")
     end
 
@@ -674,8 +698,7 @@ module Gori::Tui
       # By identity at answer time, as notes_close: a peer reload under the modal can move the
       # selection, and the note named here is the one to clear.
       return unless note = @notes.note_at(@notes.current_index)
-      @host.confirm("CLEAR NOTE", "Clear this note's text?\nThis can't be undone.",
-        confirm_label: "clear", danger: true) do
+      confirm_notes([note] of SubtabRef, "CLEAR NOTE", "Clear this note's text?\nThis can't be undone.", "clear") do
         if subtab_index_of(note)
           @notes.clear_current(note)
           @host.status("note cleared")

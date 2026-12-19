@@ -494,6 +494,17 @@ describe "MCP current note and body search" do
     end
   end
 
+  it "starts body searches at the exact UTF-8 byte boundary after the heading" do
+    with_store do |store|
+      seed_note_texts(store, ["# 한글\r\n시작", "# 시작\r\n끝", "시작"])
+      tools = tools_for(store, allow_actions: false)
+      page = mcp_ok_json(tools, "list_notes", {query: "시작", body_only: true}.to_json)
+      page["notes"].as_a.map(&.["id"].as_i).should eq([1, 3])
+      page = mcp_ok_json(tools, "list_notes", {query: "\n시작", body_only: true}.to_json)
+      page["total"].should eq(0)
+    end
+  end
+
   it "optionally skips a leading Markdown heading before filtering and paging" do
     with_store do |store|
       seed_note_texts(store, ["# 반품", "\r\n  ## 반품\r\n발주", "반품", "# 보고\n반품", "첫 줄\n# 반품", "#반품"])
