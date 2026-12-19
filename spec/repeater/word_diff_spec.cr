@@ -93,3 +93,28 @@ describe Gori::Repeater::WordDiff do
     changed_text(la).should_not be_empty
   end
 end
+
+describe "WordDiff edge cases" do
+  it "keeps identical lines unchanged even at the fallback boundaries" do
+    WD::MAX_TOKENS.should be <= Gori::Repeater::Diff::MAX_LINES
+    ["", "a " * WD::MAX_TOKENS].each do |text|
+      left, right = lossless(text, text)
+      left.any?(&.changed).should be_false
+      right.any?(&.changed).should be_false
+    end
+  end
+
+  it "preserves a long single token without copying either string" do
+    a = "a" * 100_000
+    b = "b" * 100_000
+    left, right = lossless(a, b)
+    left.first.text.should be(a)
+    right.first.text.should be(b)
+  end
+
+  it "keeps edits on both sides of shared Unicode text separate" do
+    left, right = lossless("a=한글 b=1", "x=한글 b=2")
+    changed_text(left).should eq("a1")
+    changed_text(right).should eq("x2")
+  end
+end

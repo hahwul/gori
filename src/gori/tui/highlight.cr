@@ -565,20 +565,19 @@ module Gori::Tui
     # Verbatim, so a classic console does not rewrite the payload. Styled text
     # is captured or edited bytes; chrome stays on the substituting path.
     def self.draw(screen : Screen, x : Int32, y : Int32, line : Line,
-                  bg : Color = Theme.bg, width : Int32? = nil) : Int32
-      screen.verbatim { draw_cells(screen, x, y, line, bg, width) }
+                  bg : Color = Theme.bg, width : Int32? = nil, *, start_col : Int32 = 0) : Int32
+      screen.verbatim { draw_cells(screen, x, y, line, bg, width, start_col) }
     end
 
     private def self.draw_cells(screen : Screen, x : Int32, y : Int32, line : Line,
-                                bg : Color = Theme.bg, width : Int32? = nil) : Int32
+                                bg : Color, width : Int32?, start_col : Int32) : Int32
       limit = {width || screen.width - x, screen.width - x}.min
       return x if limit <= 0
       col = 0
-      each_glyph(line) do |glyph, style, next_span, _|
-        cols = glyph_cols(glyph)
+      each_visible_glyph(line, start_col) do |glyph, style, cols, more|
         # One glyph of lookahead distinguishes an exact fit from a line
         # needing an ellipsis. A single column retains a narrow first glyph.
-        if col + cols > limit || (limit > 1 && col + cols == limit && next_span < line.size)
+        if col + cols > limit || (limit > 1 && col + cols == limit && more)
           if limit == 1
             screen.cell(x, y, '…', style.fg, bg, style.attr)
           else
@@ -593,6 +592,28 @@ module Gori::Tui
       x + col
     end
 
+    # Equivalent to drawing slice_left(line, skip), without copying
+    # the entire remaining string on every horizontal scroll. The extra
+    # byte checked by printable_prefix? rules out a combining mark at the cut.
+    private def self.each_visible_glyph(line : Line, skip : Int32, &) : Nil
+      start_byte = 0
+      if skip > 0 && line.size == 1 && Screen.printable_prefix?(line[0].text, skip)
+        start_byte = Math.min(skip, line[0].text.bytesize)
+        skip = 0
+      end
+      each_glyph(line, start_byte) do |glyph, style, next_span, _|
+        cols = glyph_cols(glyph)
+        more = next_span < line.size
+        if skip > 0
+          skip -= cols
+          # The left edge crossed a wide glyph or control badge.
+          (-skip).times { |i| yield ' ', style, 1, more || i + 1 < -skip } if skip < 0
+        else
+          yield glyph, style, cols, more
+        end
+      end
+    end
+
     private def self.glyph_cols(glyph : Char | String) : Int32
       return 1 if glyph.is_a?(Char) && ' ' <= glyph <= '~'
       Screen.grapheme_cols(glyph.to_s)
@@ -603,13 +624,13 @@ module Gori::Tui
     # without joining or measuring an entire long line to draw its prefix.
     # Yield the first character's style and the next cluster's source
     # position (span, byte offset). Only compound glyphs need a builder.
-    private def self.each_glyph(line : Line, &) : Nil
+    private def self.each_glyph(line : Line, start_byte : Int32 = 0, &) : Nil
       state = previous = String::Grapheme::Property::Start
       first = '\0'
       owner = -1
       cluster = nil.as(String::Builder?)
       line.each_with_index do |span, index|
-        reader = Char::Reader.new(span.text)
+        reader = Char::Reader.new(span.text, index == 0 ? start_byte : 0)
         while reader.has_next?
           ch = reader.current_char
           prop = ' ' <= ch <= '~' ? String::Grapheme::Property::Any : String::Grapheme::Property.from(ch)

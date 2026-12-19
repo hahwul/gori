@@ -30,17 +30,14 @@ module Gori::Tui
 
     SEP_W = 3 # the centre marker band between the A and B columns
 
-    # Unchanged rows kept either side of a change when `fold` is on. Shared with
-    # `gori run compare --context` and MCP `compare_flows` (see `Repeater::Diff::FOLD_CONTEXT`)
-    # so the three surfaces mean the same thing by a folded diff. The rule is applied here
-    # rather than through `Diff.fold` because these rows are two-column and carry the
-    # per-row bookkeeping (`a_index`, `src`) that the unified projection has no place for.
+    # Shared with the unified diff. Diff.each_visible yields the source
+    # indices needed to keep syntax and cursor positions aligned.
     FOLD_CONTEXT = Repeater::Diff::FOLD_CONTEXT
 
-    # Ceiling on the intra-line highlight memo, mirroring `ReadPane::WRAP_CACHE_CAP` for the
+    # Ceiling on each style memo, mirroring `ReadPane::WRAP_CACHE_CAP` for the
     # same reason: a viewport is tens of rows, so this covers it many times over, while a
     # diff scrolled end-to-end can never accumulate an entry per changed row.
-    WORD_CACHE_CAP = 512
+    STYLE_CACHE_CAP = 512
 
     # One DRAWN row: a diff row, or the marker standing in for a run of unchanged rows that
     # `fold` collapsed. Everything downstream — the row cursor, the copy projection, the
@@ -81,19 +78,15 @@ module Gori::Tui
       # this tab has always shown; on, a 900-line response whose diff is three lines fits on
       # one screen instead of being somewhere inside 900 rows of identical text.
       @fold = false
-      # Styled overlay for the UNCHANGED (same) rows only — parallel to @display_cache, nil
-      # per changed/del/add/fold row (those get their own colours). Rebuilt with the rows and
-      # on a theme switch. See build_display / draw_diff_row.
-      @styled_same = nil.as(Array(Highlight::Line?)?)
-      @styled_same_rev = 0_u32
-      # Intra-line highlight of CHANGED rows, built lazily per drawn row and memoized: the
-      # word diff is cheap per row but this runs on every row of every frame. Keyed by
-      # display index, dropped with the rows and on a theme switch.
+      @fold_anchor = nil.as(Int32?)
+      # Style only rows that are drawn. Source indices survive folding.
+      @syntax = nil.as(Highlight::Windowed?)
+      @same_cache = {} of Int32 => Highlight::Line
       @word_cache = {} of Int32 => {Highlight::Line, Highlight::Line}
-      @word_rev = 0_u32
+      @style_rev = Theme.revision
       @truncated = false
       @source_cut = false
-      @change_count = 0 # cached with @rows_cache so the footer doesn't recount each frame
+      @changes = [] of Int32 # sorted indices in the current display
     end
 
     # Chip label (custom name, or a compact A ⇄ B summary). Capped like Repeater/Decoder.
@@ -103,7 +96,7 @@ module Gori::Tui
             else
               auto_label
             end
-      raw.size > max ? raw[0, max - 1] + "…" : raw
+      Screen.fit(raw, max)
     end
 
     # The sub-tab filter's searchable projection: the custom name + both slot summaries
@@ -141,8 +134,7 @@ module Gori::Tui
       @pane = other.@pane
       @fold = other.@fold
       @fill_next = other.@fill_next
-      @xscroll = 0
-      invalidate # resets the row cursor too
+      invalidate
     end
 
     # Reset to a blank pair (used when closing the last sub-tab).
@@ -153,7 +145,6 @@ module Gori::Tui
       @pane = :response
       @fold = false
       @rowsel = ReadPane.new(line_select_only: true) # see initialize
-      @xscroll = 0
       @fill_next = :a
       invalidate
     end
@@ -178,14 +169,7 @@ module Gori::Tui
     # rows SHARE a target can tell them apart: every row of a fuzz run is "GET /api", and
     # `#7 role=admin` is the only thing that names one. That label was being built and dropped.
     private def slot_short(s : ComparerSlot) : String
-      text = s.label
-      # Truncate by DISPLAY WIDTH, not char count: a CJK/emoji path is up to 2 cols per
-      # char, so `text.size > 12` / `text[0, 11]` let it overflow the slot budget. Use the
-      # grapheme-aware width + column helpers (identical to the old behavior for ASCII).
-      if Screen.display_width(text) > 12
-        text = text[0, Screen.column_for(text, 11)] + "…"
-      end
-      text
+      Screen.fit(s.label, 12)
     end
 
     # --- slot management (controller + cross-tab handoff) -------------------
@@ -228,8 +212,9 @@ module Gori::Tui
     # Skips the next-slot ring entirely (and re-arms it at A), so the caller decides which
     # flow is the baseline instead of inheriting whatever the ring's phase happened to be.
     def set_pair(a : ComparerSlot, b : ComparerSlot) : Nil
-      set_slot(:a, a)
-      set_slot(:b, b)
+      @slot_a = a
+      @slot_b = b
+      invalidate
       @fill_next = :a
     end
 
@@ -247,13 +232,12 @@ module Gori::Tui
       # Swapping moves those to the other side, so a ring left where it was would refill the
       # side that just became the newer one.
       @fill_next = @fill_next == :a ? :b : :a
-      invalidate
+      invalidate(keep_column: true)
     end
 
     def toggle_pane : Nil
       @pane = @pane == :response ? :request : :response
-      @xscroll = 0 # request/response differ in width, so start from the left edge too
-      invalidate   # …and in length, so the row cursor starts from the top
+      invalidate
     end
 
     def fold? : Bool
@@ -264,13 +248,17 @@ module Gori::Tui
     # ON, not on its index: folding renumbers every row after the first collapsed run, so
     # keeping the index would silently move the cursor somewhere else in the message.
     def toggle_fold : Bool
-      sync_rowsel # so the row the cursor names is a row of the diff it is about to leave
-      keep = display[@rowsel.cursor.cy]?.try(&.src)
+      current = display[@rowsel.cursor.cy]?
+      keep = current.try(&.src)
+      # A marker names the start of a run. Restore the original row only
+      # if the cursor is still on the marker that contains it.
+      if @fold && current && (anchor = @fold_anchor)
+        keep = anchor if current.src <= anchor < current.src + current.hidden
+      end
+      @fold_anchor = @fold ? nil : keep
       @fold = !@fold
       @display_cache = nil
-      @styled_same = nil
-      @word_cache.clear
-      sync_rowsel
+      display
       @rowsel.goto_line(keep ? row_covering(keep) : 0)
       @fold
     end
@@ -301,16 +289,14 @@ module Gori::Tui
     # response whose diff is one line put that line 400 rows from the top with no way to ask
     # for it. Folding hides the distance; this crosses it.
     def jump_change(dir : Int32) : Bool
-      rs = display
-      return false if rs.empty?
-      changed = rs.each_index.select { |i| rs[i].changed? }.to_a
-      return false if changed.empty?
-      sync_rowsel
+      display
+      return false if @changes.empty?
       cy = @rowsel.cursor.cy
       target = if dir >= 0
-                 changed.find { |i| i > cy } || changed.first
+                 @changes.bsearch { |i| i > cy } || @changes.first
                else
-                 changed.reverse_each.find { |i| i < cy } || changed.last
+                 index = @changes.bsearch_index { |i| i >= cy } || @changes.size
+                 @changes[index - 1] # -1 wraps to the final change
                end
       @rowsel.goto_line(target)
       true
@@ -322,9 +308,7 @@ module Gori::Tui
       rs = display
       cy = @rowsel.cursor.cy
       return nil unless (r = rs[cy]?) && r.changed?
-      n = 0
-      (0..cy).each { |i| n += 1 if rs[i].changed? }
-      n
+      @changes.bsearch_index { |i| i >= cy }.try(&.+(1))
     end
 
     # Jump straight to a half (mouse chip); no-op when already there.
@@ -332,7 +316,6 @@ module Gori::Tui
       return unless pane == :request || pane == :response
       return if @pane == pane
       @pane = pane
-      @xscroll = 0
       invalidate
     end
 
@@ -378,24 +361,24 @@ module Gori::Tui
     end
 
     def move_rows(delta : Int32, selecting : Bool) : Nil
-      sync_rowsel
+      display
       @rowsel.move(delta, 0, selecting: selecting)
     end
 
     # A wheel notch scrolls the viewport without moving the cursor — the same split every other
     # read pane makes between a reading gesture and a cursor gesture.
     def wheel(delta : Int32) : Nil
-      sync_rowsel
+      display
       @rowsel.scroll_view(delta)
     end
 
     def motion_key(ev : Termisu::Event::Key) : Bool
-      sync_rowsel
+      display
       @rowsel.motion_key(ev)
     end
 
     def select_row_line : Nil
-      sync_rowsel
+      display
       @rowsel.select_line
     end
 
@@ -409,18 +392,18 @@ module Gori::Tui
 
     # The selected rows (or the cursor's row) as unified-diff text — see `unified_lines`.
     def copy_text : String
-      sync_rowsel
+      display
       @rowsel.copy_text
     end
 
     def copy_all : String
-      sync_rowsel
+      display
       @rowsel.copy_all
     end
 
     # Place the row cursor at a click inside the diff BODY (`body_rect`), `selecting` for a drag.
     def click_row(body : Rect, mx : Int32, my : Int32, selecting : Bool = false) : Nil
-      sync_rowsel
+      display
       @rowsel.click(body, mx, my, selecting)
     end
 
@@ -428,7 +411,7 @@ module Gori::Tui
     # Intercept/Decoder/Fuzzer all use that step). Render clamps the ceiling against the
     # widest row currently on screen.
     def hscroll(delta : Int32) : Nil
-      @xscroll = {@xscroll + delta * 4, 0}.max
+      @xscroll = (@xscroll.to_i64 + delta.to_i64 * 4).clamp(0, Int32::MAX).to_i
     end
 
     def at_top? : Bool
@@ -444,20 +427,16 @@ module Gori::Tui
     # The rows hold plain text (theme-independent — colours are applied at draw
     # time), so the cache survives theme switches.
 
-    private def invalidate : Nil
+    private def invalidate(*, keep_column : Bool = false) : Nil
+      @xscroll = 0 unless keep_column
+      @fold_anchor = nil
+      @truncated = @source_cut = false
+      @changes.clear
+      @rowsel.source(0, ->(_i : Int32) { "" }) # reset alone retains the old row provider
       @rows_cache = nil
       @display_cache = nil
-      @styled_same = nil
-      @word_cache.clear
+      reset_styles
       @rowsel.reset # a new pair (or the other half of it) renumbers every row
-    end
-
-    # Point the row cursor at the current diff. Cheap and idempotent — `rows` is memoized, and
-    # this only re-hands the same two values — so every gesture and every verb can call it and
-    # none of them can act on a stale row count.
-    private def sync_rowsel : Nil
-      rs = display
-      @rowsel.source(rs.size, ->(i : Int32) { unified_line(rs[i]) })
     end
 
     # ONE row projected to ONE line of unified-diff text — what a copy produces, and the reason
@@ -487,106 +466,78 @@ module Gori::Tui
       bl = lines_b
       @truncated = Repeater::Diff.truncated?(al, bl)
       @source_cut = @slot_a.try(&.cut?(@pane)) || @slot_b.try(&.cut?(@pane)) || false
-      result = Repeater::SideBySide.rows(Repeater::Diff.lines(al, bl))
-      @change_count = Repeater::SideBySide.change_count(result)
-      result
+      Repeater::SideBySide.rows(Repeater::Diff.lines(al, bl))
     end
 
     # The rows as drawn — see `DisplayRow`. Memoized separately from `rows` so a fold toggle
     # re-lays them without re-running the diff.
     private def display : Array(DisplayRow)
-      @display_cache ||= build_display
+      @display_cache ||= begin
+        # ReadPane.source drops its caches and retains its provider. Bind it
+        # once per projection, including for gestures before the first draw.
+        data = build_display
+        @rowsel.source(data.size, ->(i : Int32) { unified_line(data[i]) })
+        data
+      end
     end
 
     private def build_display : Array(DisplayRow)
       rs = rows
-      # `acc`, not `out` — `out` is a Crystal keyword and `return out` does not parse.
-      acc = Array(DisplayRow).new(rs.size)
+      @changes.clear
+      acc = Array(DisplayRow).new(@fold ? 0 : rs.size)
       ai = 0
-      a_of = Array(Int32).new(rs.size)
-      rs.each do |r|
-        if r.kind.add_only?
-          a_of << -1
+      Repeater::Diff.each_visible(rs, @fold ? FOLD_CONTEXT : nil) do |i, hidden|
+        if hidden > 0
+          acc << DisplayRow.new(nil, -1, i, hidden)
+          ai += hidden # folded lines are all present on both sides
         else
-          a_of << ai
-          ai += 1
-        end
-      end
-      unless @fold
-        rs.each_index { |i| acc << DisplayRow.new(rs[i], a_of[i], i, 0) }
-        return acc
-      end
-
-      # A row is KEPT when it is a change or within FOLD_CONTEXT of one. Everything else
-      # falls into a run, and a run is only worth collapsing when the marker replaces more
-      # rows than it costs — a 1-row "1 unchanged line" marker is noise, not a saving.
-      keep = Array(Bool).new(rs.size, false)
-      rs.each_index do |i|
-        next if rs[i].kind.same?
-        lo = {i - FOLD_CONTEXT, 0}.max
-        hi = {i + FOLD_CONTEXT, rs.size - 1}.min
-        (lo..hi).each { |k| keep[k] = true }
-      end
-      i = 0
-      while i < rs.size
-        if keep[i]
-          acc << DisplayRow.new(rs[i], a_of[i], i, 0)
-          i += 1
-          next
-        end
-        start = i
-        while i < rs.size && !keep[i]
-          i += 1
-        end
-        run = i - start
-        if run > 1
-          acc << DisplayRow.new(nil, -1, start, run)
-        else
-          acc << DisplayRow.new(rs[start], a_of[start], start, 0)
+          row = rs[i]
+          @changes << acc.size unless row.kind.same?
+          acc << DisplayRow.new(row, row.kind.add_only? ? -1 : ai, i, 0)
+          ai += 1 unless row.kind.add_only?
         end
       end
       acc
     end
 
-    # Syntax-highlighted lines for the UNCHANGED rows, parallel to `display` (nil per
-    # changed/del/add/fold row). The A message is styled as a whole via `Highlight.from_lines`
-    # (so header vs body + content-type styling is correct), then mapped to rows by each
-    # row's own `a_index`. Cached with the rows and rebuilt on a theme switch. The input is
-    # capped to `Diff::MAX_LINES` — the diff (and thus every row index) is already truncated
-    # there, so styling past it would colour lines that can never be displayed.
-    private def styled_same : Array(Highlight::Line?)
-      cached = @styled_same
-      return cached if cached && @styled_same_rev == Theme.revision
-      rs = display
-      out = Array(Highlight::Line?).new(rs.size, nil)
-      if @slot_a
-        al = lines_a
-        al = al.first(Repeater::Diff::MAX_LINES) if al.size > Repeater::Diff::MAX_LINES
-        al_styled = Highlight.from_lines(al, request: @pane == :request)
-        rs.each_with_index do |d, idx|
-          next unless (r = d.row) && r.kind.same?
-          out[idx] = al_styled[d.a_index]?
-        end
-      end
-      @styled_same = out
-      @styled_same_rev = Theme.revision
-      out
+    private def reset_styles : Nil
+      @syntax = nil
+      @same_cache.clear
+      @word_cache.clear
+      @style_rev = Theme.revision
     end
 
-    # The two styled halves of a CHANGED row: the parts that actually differ are lit in the
-    # diff colour, the parts both sides share are dimmed. Built on demand for the rows being
-    # drawn and memoized (see WORD_CACHE_CAP).
-    private def word_lines(idx : Int32, r : Repeater::SideBySide::Row) : {Highlight::Line, Highlight::Line}
-      if @word_rev != Theme.revision
-        @word_cache.clear
-        @word_rev = Theme.revision
+    # Keep the message header and type information, but defer the body
+    # overlay until an unchanged row actually reaches the viewport.
+    private def styled_same(index : Int32) : Highlight::Line
+      if hit = @same_cache[index]?
+        return hit
       end
+      syntax = @syntax ||= begin
+        al = lines_a
+        al = al.first(Repeater::Diff::MAX_LINES) if al.size > Repeater::Diff::MAX_LINES
+        request = @pane == :request
+        Highlight.from_lines_windowed(al, request: request, env_tokens: request)
+      end
+      @same_cache.clear if @same_cache.size >= STYLE_CACHE_CAP
+      @same_cache[index] = syntax.line_at(index)
+    end
+
+    # Cache one-sided rows too, so scrolling past a run of additions
+    # does not allocate a fresh span for every line on each frame.
+    private def word_lines(idx : Int32, r : Repeater::SideBySide::Row) : {Highlight::Line, Highlight::Line}
       if hit = @word_cache[idx]?
         return hit
       end
-      la, lb = Repeater::WordDiff.pieces(r.left || "", r.right || "")
-      pair = {word_spans(la, Theme.red), word_spans(lb, Theme.green)}
-      @word_cache.clear if @word_cache.size >= WORD_CACHE_CAP
+      pair = if r.kind.changed?
+               la, lb = Repeater::WordDiff.pieces(r.left || "", r.right || "")
+               {word_spans(la, Theme.red), word_spans(lb, Theme.green)}
+             elsif left = r.left
+               {[Highlight::Span.new(left, Theme.red)], Highlight::Line.new}
+             else
+               {Highlight::Line.new, [Highlight::Span.new(r.right || "", Theme.green)]}
+             end
+      @word_cache.clear if @word_cache.size >= STYLE_CACHE_CAP
       @word_cache[idx] = pair
       pair
     end
@@ -644,19 +595,17 @@ module Gori::Tui
         return
       end
 
+      return if rect.w < SEP_W || rect.h < 3
       data = display
-      sr = styled_same
-      sync_rowsel
+      reset_styles if @style_rev != Theme.revision
+      return draw_footer(screen, rect, footer_y) if body_h == 0
       top = @rowsel.viewport_top(body_h) # the state half of ReadPane#render — this view draws its own rows
-      # Clamp against the NARROWER column: the two differ by at most one cell (odd frame
-      # width), and pinning to the wider one would leave the narrow column's last cell of
-      # the widest line permanently unreachable.
-      clamp_hscroll(data, body_h, {left_w, right_w}.min)
+      clamp_hscroll(data, body_h, left_w, right_w)
       (0...body_h).each do |i|
         di = top + i
         break if di >= data.size
         marked = focused && @rowsel.row_marked?(di)
-        draw_diff_row(screen, rect.x, body_top + i, left_w, sep_x, right_x, right_w, data[di], di, sr[di]?, marked)
+        draw_diff_row(screen, rect.x, body_top + i, left_w, sep_x, right_x, right_w, data[di], marked)
       end
       Frame.scroll_gauge(screen, Rect.new(rect.x, body_top, rect.w, body_h), data.size, top, focused) { |pos| @rowsel.seek_scrollbar(pos.top) }
       draw_footer(screen, rect, footer_y)
@@ -734,7 +683,7 @@ module Gori::Tui
     # honest highlight for a two-column diff — see the `line_select_only` note on `@rowsel`.
     private def draw_diff_row(screen : Screen, x : Int32, y : Int32, left_w : Int32,
                               sep_x : Int32, right_x : Int32, right_w : Int32,
-                              d : DisplayRow, idx : Int32, styled : Highlight::Line?,
+                              d : DisplayRow,
                               marked : Bool = false) : Nil
       bg = marked ? Theme.accent_bg : Theme.bg
       if marked
@@ -749,45 +698,25 @@ module Gori::Tui
           Theme.border, bg, width: {left_w + SEP_W + right_w, 0}.max)
         return
       end
-      lcolor, rcolor, glyph, gcolor = case r.kind
-                                      when .same?     then {Theme.text, Theme.text, '│', Theme.border}
-                                      when .changed?  then {Theme.red, Theme.green, '~', Theme.yellow}
-                                      when .del_only? then {Theme.red, Theme.muted, '-', Theme.red}
-                                      else                 {Theme.muted, Theme.green, '+', Theme.green} # add_only
-                                      end
-      # Unchanged rows get syntax highlighting (both columns hold identical text); a CHANGED
-      # row gets the intra-line diff (the differing runs lit red/green, the shared ones
-      # dimmed) so the eye lands on the actual change instead of the whole line; add/delete
-      # rows keep the flat diff colour, which is already the whole story for them.
-      # The centre marker band rides the frame, not the text: it stays put while the two
-      # columns scroll under it, so the ~/-/+ signal survives any h-offset.
-      if styled && r.kind.same?
-        shown = @xscroll > 0 ? Highlight.slice_left(styled, @xscroll) : styled
-        Highlight.draw(screen, x, y, shown, bg: bg, width: left_w) if left_w > 0
-        screen.cell(sep_x + 1, y, glyph, gcolor, bg)
-        Highlight.draw(screen, right_x, y, shown, bg: bg, width: right_w) if right_w > 0
-      elsif r.kind.changed?
-        wl, wr = word_lines(idx, r)
-        wl = Highlight.slice_left(wl, @xscroll) if @xscroll > 0
-        wr = Highlight.slice_left(wr, @xscroll) if @xscroll > 0
-        Highlight.draw(screen, x, y, wl, bg: bg, width: left_w) if left_w > 0
-        screen.cell(sep_x + 1, y, glyph, gcolor, bg)
-        Highlight.draw(screen, right_x, y, wr, bg: bg, width: right_w) if right_w > 0
+      glyph, color = case r.kind
+                     when .same?     then {'│', Theme.border}
+                     when .changed?  then {'~', Theme.yellow}
+                     when .del_only? then {'-', Theme.red}
+                     else                 {'+', Theme.green}
+                     end
+      screen.cell(sep_x + 1, y, glyph, color, bg)
+      if r.kind.same?
+        left = right = styled_same(d.a_index)
       else
-        screen.text(x, y, sliced(r.left), lcolor, bg, width: left_w) if left_w > 0
-        screen.cell(sep_x + 1, y, glyph, gcolor, bg)
-        screen.text(right_x, y, sliced(r.right), rcolor, bg, width: right_w) if right_w > 0
+        left, right = word_lines(d.src, r)
       end
-    end
-
-    private def sliced(text : String?) : String
-      t = text || ""
-      @xscroll > 0 ? Highlight.slice_left_text(t, @xscroll) : t
+      Highlight.draw(screen, x, y, left, bg: bg, width: left_w, start_col: @xscroll) unless left.empty?
+      Highlight.draw(screen, right_x, y, right, bg: bg, width: right_w, start_col: @xscroll) unless right.empty?
     end
 
     private def draw_footer(screen : Screen, rect : Rect, y : Int32) : Nil
       return if y <= rect.y + 1 # no room: header + divider already fill the frame
-      changed = @change_count
+      changed = @changes.size
       # Past the line cap nothing was compared, so zero changes there is "none in the compared
       # part", not "identical" (#1162) — the cap note below says where the cut is.
       note = if changed > 0
@@ -809,28 +738,24 @@ module Gori::Tui
       screen.text(rect.x + 1, y, note, Theme.muted, width: {rect.w - 2, 1}.max) # pane + ←/→ moved to the divider selector
     end
 
-    # Pin the h-offset to the widest row CURRENTLY ON SCREEN, across both columns — the
-    # same rule the Repeater response uses. Measured with draw_width_upto so a minified
-    # multi-MB body line is never fully walked once per frame.
-    private def clamp_hscroll(data : Array(DisplayRow), body_h : Int32, cw : Int32) : Nil
-      if cw <= 0
-        @xscroll = 0
-        return
-      end
-      limit = @xscroll + cw + 1
-      widest = 0
-      (0...body_h).each do |i|
+    # Only measure while scrolled. Stop once either side needs the full
+    # requested offset. An odd spare cell belongs to the right side only.
+    private def clamp_hscroll(data : Array(DisplayRow), body_h : Int32, left_w : Int32, right_w : Int32) : Nil
+      return if @xscroll == 0
+      max_offset = 0
+      body_h.times do |i|
         d = data[@rowsel.scroll + i]?
         break unless d
-        r = d.row
-        next unless r
-        {r.left, r.right}.each do |t|
-          next unless t
-          w = Screen.draw_width_upto(t, limit)
-          widest = w if w > widest
+        next unless r = d.row
+        { {r.left, left_w}, {r.right, right_w} }.each do |text, width|
+          next unless text && width > 0
+          limit = Math.min(@xscroll.to_i64 + width, Int32::MAX).to_i
+          offset = Screen.draw_width_upto(text, limit) - width
+          return if offset >= @xscroll
+          max_offset = Math.max(max_offset, offset)
         end
       end
-      @xscroll = @xscroll.clamp(0, {widest - cw, 0}.max)
+      @xscroll = max_offset
     end
   end
 end

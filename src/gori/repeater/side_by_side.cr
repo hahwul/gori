@@ -18,7 +18,9 @@ module Gori
       record Row, left : String?, right : String?, kind : RowKind
 
       def self.rows(diff : Array(DiffLine)) : Array(Row)
-        out = [] of Row
+        out = Array(Row).new(diff.size)
+        dels = [] of String
+        adds = [] of String
         i = 0
         n = diff.size
         while i < n
@@ -27,8 +29,8 @@ module Gori
             i += 1
           else
             # Collect the maximal run of non-Same lines, keeping dels/adds in order.
-            dels = [] of String
-            adds = [] of String
+            dels.clear
+            adds.clear
             while i < n && !diff[i].kind.same?
               diff[i].kind.del? ? (dels << diff[i].text) : (adds << diff[i].text)
               i += 1
