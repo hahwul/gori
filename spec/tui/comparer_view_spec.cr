@@ -581,3 +581,155 @@ describe "ComparerView meta readout" do
     b.row(0).should_not contain("31 ms")
   end
 end
+
+private def text_slot(lines : Array(String), label = "text", cut = false)
+  meta = Gori::Repeater::ExchangeMeta.of(nil, nil, nil, nil)
+  ComparerSlot.new(label, "", "", "", "", meta, text: lines, response_cut: cut)
+end
+
+describe "Comparer text rendering" do
+  it "fits the combined and custom labels without splitting graphemes" do
+    v = ComparerView.new
+    v.set_pair(text_slot([""], "가나다라마바"), text_slot([""], "일이삼사오육"))
+    Screen.draw_width(v.label).should be <= 18
+    v.name = "e\u0301가나다라"
+    v.label(4).should eq("e\u0301가…")
+    v.label(0).should be_empty
+    v.label(-1).should be_empty
+  end
+
+  it "detaches old rows and truncation state as soon as a slot is cleared" do
+    v = ComparerView.new
+    v.set_pair(text_slot(["old"], cut: true), text_slot(["other"]))
+    v.copy_all.should contain("old")
+    v.truncated?.should be_true
+    v.set_slot(:a, nil)
+    v.rowsel.empty?.should be_true
+    v.truncated?.should be_false
+    v.copy_all.should be_empty
+    v.jump_change(1).should be_false
+  end
+
+  it "opens a replacement pair at the left edge while a swap keeps the column" do
+    v = diff_view
+    v.hscroll(2)
+    v.swap
+    v.xscroll.should eq(8)
+    v.set_pair(text_slot(["next"]), text_slot(["last"]))
+    v.xscroll.should eq(0)
+    v.hscroll(2)
+    v.set_slot(:b, text_slot(["new"]))
+    v.xscroll.should eq(0)
+  end
+
+  it "restores the original hidden line on expansion and forgets it on a new pair" do
+    v = ComparerView.new
+    slot = text_slot(Array.new(80, &.to_s))
+    v.set_pair(slot, slot)
+    v.move_rows(37, false)
+    v.toggle_fold
+    v.copy_text.should contain("80 unchanged")
+    v.toggle_fold
+    v.copy_text.should eq("  37")
+    v.toggle_fold
+    v.set_pair(slot, slot)
+    v.toggle_fold
+    v.copy_text.should eq("  0")
+  end
+
+  it "jumps in both directions across markers and keeps the change number" do
+    a = Array.new(60, &.to_s)
+    b = a.dup
+    b[0] = "first"
+    b[30] = "middle"
+    b[59] = "last"
+    v = ComparerView.new
+    v.set_pair(text_slot(a), text_slot(b))
+    v.change_position.should eq(1)
+    v.jump_change(-1).should be_true
+    v.change_position.should eq(3)
+    v.toggle_fold
+    v.change_position.should eq(3)
+    v.jump_change(1)
+    v.change_position.should eq(1)
+    v.move_rows(1, false)
+    v.change_position.should be_nil
+    v.jump_change(1)
+    v.copy_text.should contain("middle")
+    v.change_position.should eq(2)
+    v.toggle_fold
+    v.rowsel.cursor.cy.should eq(30)
+  end
+
+  it "keeps a tiny diff's selection, separator and footer inside its rectangle" do
+    (1..4).each do |width|
+      v = ComparerView.new
+      v.set_pair(text_slot(["old"]), text_slot(["new"]))
+      backend = MemoryBackend.new(20, 6)
+      screen = Screen.new(backend)
+      (2..4).each { |y| screen.cell(5 + width, y, 'X', Theme.red) }
+      v.render(screen, Rect.new(5, 0, width, 5), true)
+      (2..4).each { |y| backend.row(y)[5 + width].should eq('X') }
+    end
+  end
+end
+
+describe "Comparer viewport" do
+  it "allows the right column its extra cell and clamps large scroll steps" do
+    v = ComparerView.new
+    v.set_pair(text_slot([""]), text_slot(["b" * 38 + "Z"]))
+    v.hscroll(Int32::MAX)
+    backend = MemoryBackend.new(80, 5)
+    v.render(Screen.new(backend), Rect.new(0, 0, 80, 5), true)
+    v.xscroll.should eq(0)
+    backend.row(2)[79].should eq('Z')
+    v.hscroll(Int32::MIN)
+    v.xscroll.should eq(0)
+  end
+
+  it "keeps syntax and word styles aligned across folding and a theme switch" do
+    saved_theme = Theme.active_name
+    begin
+      a = ["title", "Content-Type: application/json", ""] + Array.new(20) { |i| %({"n":#{i}}) }
+      b = a.dup
+      b.insert(5, "inserted")
+      b[-2] = %({"n":900})
+      v = ComparerView.new
+      v.set_pair(text_slot(a), text_slot(b))
+      {"goridark", "goriday"}.each do |theme|
+        Theme.apply(theme)
+        backend = MemoryBackend.new(100, 35)
+        v.render(Screen.new(backend), Rect.new(0, 0, 100, 35), true)
+        same = (2...34).find { |i| backend.row(i).includes?(%({"n":19})) }.not_nil!
+        backend.fg_at(5, same).should eq(Theme.syn_number)
+        backend.fg_at(5, same - 1).should eq(Theme.red)
+        backend.fg_at(56, same - 1).should eq(Theme.green)
+        v.toggle_fold
+      end
+    ensure
+      Theme.apply(saved_theme)
+    end
+  end
+end
+
+describe "Comparer compact display" do
+  it "retains the summary when there is space only for the header, divider and footer" do
+    backend = MemoryBackend.new(80, 3)
+    diff_view.render(Screen.new(backend), Rect.new(0, 0, 80, 3), true)
+    backend.row(2).should contain("1 changed line")
+  end
+
+  it "scrolls one-sided rows without copying or painting the opposite column" do
+    v = ComparerView.new
+    v.set_pair(text_slot(["head", "x" * 48 + "LEFT", "end"]), text_slot(["head", "end", "y" * 48 + "LAST"]))
+    2.times do
+      v.hscroll(50)
+      backend = MemoryBackend.new(79, 10)
+      v.render(Screen.new(backend), Rect.new(0, 0, 79, 10), true)
+      backend.row(3).should contain("LEFT")
+      backend.row(3)[41..].strip.should be_empty
+      backend.row(5).should contain("LAST")
+      backend.row(5)[0, 38].strip.should be_empty
+    end
+  end
+end

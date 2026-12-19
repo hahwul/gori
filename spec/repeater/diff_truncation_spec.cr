@@ -86,3 +86,27 @@ describe Gori::Repeater::Diff do
     Diff.change_count(Diff.lines(a, b)).should be > 0
   end
 end
+
+describe "Diff tail alignment" do
+  it "keeps a replacement even when each old value occurs beyond the other cut" do
+    prefix = lines(Diff::MAX_LINES - 1, "shared")
+    d = Diff.lines(prefix + ["a", "b"], prefix + ["b", "a"])
+    d.reject(&.kind.same?).map(&.text).should eq(["a", "b"])
+  end
+
+  it "counts a shifted duplicate only once, on either side" do
+    prefix = lines(Diff::MAX_LINES - 2, "shared")
+    a = prefix + ["x", "x"]
+    b = ["insert"] + prefix + ["new", "x"]
+    d = Diff.lines(a, b)
+    d.select(&.kind.del?).map(&.text).should eq(["x"])
+    Diff.lines(b, a).select(&.kind.add?).map(&.text).should eq(["x"])
+  end
+
+  it "keeps a changed line if its old value occurs at an unrelated position" do
+    a = lines(Diff::MAX_LINES, "shared")
+    b = ["first", "second"] + a
+    b[-2], b[-1] = b[-1], b[-2]
+    Diff.lines(a, b).select(&.kind.del?).map(&.text).should eq(a.last(2))
+  end
+end

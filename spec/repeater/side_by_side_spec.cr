@@ -47,3 +47,16 @@ describe Gori::Repeater::SideBySide do
     SideBySide.change_count(rows).should eq(1)
   end
 end
+
+describe Gori::Repeater::SideBySide do
+  it "preserves source order when additions and deletions interleave" do
+    rows = SideBySide.rows([
+      DiffLine.new(DiffKind::Add, "a"),
+      DiffLine.new(DiffKind::Del, "x"),
+      DiffLine.new(DiffKind::Add, "b"),
+      DiffLine.new(DiffKind::Same, ""),
+      DiffLine.new(DiffKind::Del, "z"),
+    ])
+    rows.map { |row| {row.left, row.right} }.should eq([{"x", "a"}, {nil, "b"}, {"", ""}, {"z", nil}])
+  end
+end

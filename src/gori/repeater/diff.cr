@@ -37,30 +37,37 @@ module Gori
       # nothing, so the ceiling is exact, and it keeps `i + context` from overflowing on a caller's
       # `--context 2147483647` (#1691).
       def self.fold(diff : Array(DiffLine), context : Int = FOLD_CONTEXT) : Array(Folded)
-        context = context.clamp(0, diff.size).to_i
-        keep = Array(Bool).new(diff.size, false)
-        diff.each_index do |i|
-          next if diff[i].kind == DiffKind::Same
-          lo = {i - context, 0}.max
-          hi = {i + context, diff.size - 1}.min
-          (lo..hi).each { |k| keep[k] = true }
-        end
         acc = [] of Folded
-        i = 0
-        while i < diff.size
-          if keep[i]
-            acc << Folded.new(diff[i], 0)
-            i += 1
-            next
-          end
-          start = i
-          while i < diff.size && !keep[i]
-            i += 1
-          end
-          run = i - start
-          acc << (run > 1 ? Folded.new(nil, run) : Folded.new(diff[start], 0))
+        each_visible(diff, context) do |index, hidden|
+          acc << Folded.new(hidden > 0 ? nil : diff[index], hidden)
         end
         acc
+      end
+
+      # Unified and side-by-side rows share the same fold rule. Emit each
+      # context window once, skipping any overlap with previous windows.
+      # The sentinel at size flushes the trailing gap, even for all-Same.
+      def self.each_visible(rows, context : Int?, &) : Nil
+        unless context
+          rows.each_index { |i| yield i, 0 }
+          return
+        end
+        size = rows.size
+        context = context.clamp(0, size).to_i
+        cursor = 0
+        (0..size).each do |i|
+          next if i < size && rows[i].kind.same?
+          left = i == size ? size : i - context
+          if left > cursor + 1
+            yield cursor, left - cursor
+            cursor = left
+          end
+          stop = i + Math.min(size - i, context + 1)
+          while cursor < stop
+            yield cursor, 0
+            cursor += 1
+          end
+        end
       end
 
       # Whether `lines` would CUT either side. The cap is silent by construction — `lines`
@@ -73,82 +80,104 @@ module Gori
       end
 
       def self.lines(a : Array(String), b : Array(String)) : Array(DiffLine)
-        full_a = a
-        full_b = b
-        a = a.first(MAX_LINES)
-        b = b.first(MAX_LINES)
-        m = a.size
-        n = b.size
-
-        # Intern each distinct line to a small Int32 id. Hashing pays once per line;
-        # the O(m*n) DP then compares ids (aid[i] == bid[j] iff a[i] == b[j]).
-        ids = {} of String => Int32
-        aid = a.map { |s| ids[s]? || (ids[s] = ids.size) }
-        bid = b.map { |s| ids[s]? || (ids[s] = ids.size) }
+        m = Math.min(a.size, MAX_LINES)
+        n = Math.min(b.size, MAX_LINES)
 
         # Common prefix, then common suffix of what's left. Peeling the prefix is
         # exactly what the greedy backtrack does; peeling the suffix likewise keeps
         # the diff optimal (identical trailing lines are always Same).
         p = 0
-        while p < m && p < n && aid[p] == bid[p]
+        while p < m && p < n && a[p] == b[p]
           p += 1
         end
         s = 0
-        while s < m - p && s < n - p && aid[m - 1 - s] == bid[n - 1 - s]
+        while s < m - p && s < n - p && a[m - 1 - s] == b[n - 1 - s]
           s += 1
         end
 
-        acc = Array(DiffLine).new(m + n)
+        acc = Array(DiffLine).new(m + n - p - s)
         p.times { |k| acc << DiffLine.new(DiffKind::Same, a[k]) }
-        emit_middle(acc, a, b, aid, bid, p, m - p - s, n - p - s)
+        emit_middle(acc, a, b, p, m - p - s, n - p - s)
         s.times { |k| acc << DiffLine.new(DiffKind::Same, a[m - s + k]) }
-        drop_cut_tail(acc, full_a, full_b)
+        drop_cut_tail(acc, a, b)
       end
 
-      # Past the last Same row, a Del whose twin sits just past b's CUT (one inserted line shifts
-      # the window) is not a deletion, and diffing the two windows as complete invented it as one.
-      # The same for an Add and a's cut. Dropped only when that twin is really there: a tail row
-      # with no twin is a real change, and dropping every one hid a body that differed throughout.
-      # A shift wide enough to push a twin out is at most the tail's length, so that bounds the look.
+      # A previous insertion can push the other side's last lines past the
+      # window. Only the surplus after the last match can be such a shift.
+      # Compare those rows at their aligned positions, once each. A set of
+      # values beyond the cut hid duplicates and even balanced replacements.
       private def self.drop_cut_tail(acc : Array(DiffLine), a : Array(String), b : Array(String)) : Array(DiffLine)
         return acc unless truncated?(a, b)
-        last_same = acc.rindex(&.kind.same?) || -1
-        tail = acc[(last_same + 1)..]
-        past_a = (a[MAX_LINES, tail.size]? || [] of String).to_set
-        past_b = (b[MAX_LINES, tail.size]? || [] of String).to_set
-        kept = tail.reject { |dl| (dl.kind.del? && past_b.includes?(dl.text)) || (dl.kind.add? && past_a.includes?(dl.text)) }
-        acc[0, last_same + 1] + kept
+        start = (acc.rindex(&.kind.same?) || -1) + 1
+        return acc if start == acc.size
+        dels = (start...acc.size).count { |i| acc[i].kind.del? }
+        adds = acc.size - start - dels
+        return acc if dels == adds
+        kind, past = dels > adds ? {DiffKind::Del, b} : {DiffKind::Add, a}
+        return acc if past.size <= MAX_LINES
+
+        # Each side's tail remains in source order even when edits interleave.
+        index = MAX_LINES - Math.min(dels, adds)
+        write = start
+        (start...acc.size).each do |i|
+          line = acc[i]
+          if line.kind == kind
+            index += 1
+            next if index > MAX_LINES && past[index - 1]? == line.text
+          end
+          acc[write] = line
+          write += 1
+        end
+        acc.truncate(0, write)
       end
 
       # Diff the changed middle a[p, mm] vs b[p, nn] (the prefix/suffix already peeled),
       # appending its del/add/same rows to `acc`. A one-sided middle is a pure run.
       private def self.emit_middle(acc : Array(DiffLine), a : Array(String), b : Array(String),
-                                   aid : Array(Int32), bid : Array(Int32),
                                    p : Int32, mm : Int32, nn : Int32) : Nil
-        if mm == 0
-          nn.times { |j| acc << DiffLine.new(DiffKind::Add, b[p + j]) }
-        elsif nn == 0
-          mm.times { |i| acc << DiffLine.new(DiffKind::Del, a[p + i]) }
-        else
-          w = nn + 1
-          backtrack(acc, a, b, aid, bid, lcs_table(aid, bid, p, mm, nn, w), p, mm, nn, w)
+        if mm > 0 && nn > 0 && (mm > 1 || nn > 1)
+          # Intern only the middle. IDs only need to match across sides, so
+          # every line absent from A can share one sentinel on B.
+          ids = Hash(String, Int32).new(initial_capacity: mm)
+          aid = Array.new(mm) { |i| ids.put_if_absent(a[p + i]) { ids.size } }
+          bid = Array.new(nn) { |j| ids[b[p + j]]? || -1 }
+          if bid.any? { |id| id >= 0 }
+            w = nn + 1
+            backtrack(acc, a, b, aid, bid, lcs_table(aid, bid, mm, nn, w), p, mm, nn, w)
+            return
+          end
         end
+
+        # Empty, a single replacement, or no shared line. The tie rule
+        # always emits all deletions before additions in a disjoint middle.
+        mm.times { |i| acc << DiffLine.new(DiffKind::Del, a[p + i]) }
+        nn.times { |j| acc << DiffLine.new(DiffKind::Add, b[p + j]) }
       end
 
-      # dp[i*w + j] = LCS length of amid[i..] and bmid[j..] (amid[i] = aid[p + i]), filled
+      # Each length is at most MAX_LINES (1500), so UInt16 halves the table.
+      # dp[i*w + j] = LCS length of amid[i..] and bmid[j..], filled
       # bottom-up in one flat zeroed buffer — the boundary row/col stay 0 — so the DP is
       # one contiguous allocation the CPU can stream, not an array-of-arrays.
       private def self.lcs_table(aid : Array(Int32), bid : Array(Int32),
-                                 p : Int32, mm : Int32, nn : Int32, w : Int32) : Slice(Int32)
-        dp = Slice(Int32).new((mm + 1) * w, 0)
+                                 mm : Int32, nn : Int32, w : Int32) : Slice(UInt16)
+        dp = Slice(UInt16).new((mm + 1) * w, 0_u16)
+        present = Slice(Bool).new(mm, false)
+        bid.each { |id| present[id] = true if id >= 0 }
         i = mm - 1
         while i >= 0
-          ai = aid[p + i]
+          ai = aid[i]
           row = i * w
           nxt = row + w
+          # Without a matching token anywhere on B, skipping this A
+          # line preserves every suffix length, including the tie rule.
+          unless present[ai]
+            dp[row, w].copy_from(dp[nxt, w])
+            i -= 1
+            next
+          end
           j = nn - 1
           while j >= 0
-            dp[row + j] = ai == bid[p + j] ? dp[nxt + j + 1] + 1 : Math.max(dp[nxt + j], dp[row + j + 1])
+            dp[row + j] = ai == bid[j] ? dp[nxt + j + 1] + 1_u16 : Math.max(dp[nxt + j], dp[row + j + 1])
             j -= 1
           end
           i -= 1
@@ -159,12 +188,12 @@ module Gori
       # Walk the filled table top-down, emitting Same/Del/Add with the same tie-break as
       # the classic backtrack (prefer Del on a length tie), then drain either surplus side.
       private def self.backtrack(acc : Array(DiffLine), a : Array(String), b : Array(String),
-                                 aid : Array(Int32), bid : Array(Int32), dp : Slice(Int32),
+                                 aid : Array(Int32), bid : Array(Int32), dp : Slice(UInt16),
                                  p : Int32, mm : Int32, nn : Int32, w : Int32) : Nil
         i = 0
         j = 0
         while i < mm && j < nn
-          if aid[p + i] == bid[p + j]
+          if aid[i] == bid[j]
             acc << DiffLine.new(DiffKind::Same, a[p + i]); i += 1; j += 1
           elsif dp[(i + 1) * w + j] >= dp[i * w + j + 1]
             acc << DiffLine.new(DiffKind::Del, a[p + i]); i += 1
