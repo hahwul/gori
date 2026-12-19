@@ -141,8 +141,8 @@ private def bogus_accept_port : Int32
   server = TCPServer.new("127.0.0.1", 0)
   port = server.local_address.port
   spawn do
-    while conn = server.accept?
-      spawn do
+    while accepted = server.accept?
+      spawn_with(accepted) do |conn|
         conn.read_timeout = 5.seconds
         Gori::Proxy::Codec::Http1.read_head(conn)
         conn << "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n" \

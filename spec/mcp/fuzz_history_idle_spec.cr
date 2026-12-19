@@ -9,8 +9,7 @@ private def slow_tail_origin(stall : Time::Span) : TCPServer
   origin = TCPServer.new("127.0.0.1", 0)
   spawn do
     while conn = origin.accept?
-      c = conn
-      spawn do
+      spawn_with(conn) do |c|
         head = String.new(Gori::Proxy::Codec::Http1.read_head(c) || Bytes.empty)
         sleep stall if head.includes?("q=slow")
         c << "HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nMATCHME"

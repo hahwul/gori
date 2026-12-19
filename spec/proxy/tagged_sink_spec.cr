@@ -93,7 +93,7 @@ private def start_h2_origin_for_tag : Int32
   origin = TCPServer.new("127.0.0.1", 0)
   spawn do
     while raw = origin.accept?
-      spawn { drain_h2(raw, ctx) }
+      spawn drain_h2(raw, ctx)
     end
   end
   origin.local_address.port

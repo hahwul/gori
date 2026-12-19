@@ -84,7 +84,7 @@ private class RecordingOrigin
 
   private def accept_loop : Nil
     while conn = @server.accept?
-      spawn(name: "rec-conn") { serve(conn) }
+      spawn serve(conn), name: "rec-conn"
     end
   rescue
     # listener closed — expected at teardown

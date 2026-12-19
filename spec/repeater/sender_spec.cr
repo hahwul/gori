@@ -6,8 +6,7 @@ private def answer_once_origin : {TCPServer, Int32}
   srv = TCPServer.new("127.0.0.1", 0)
   spawn do
     while conn = srv.accept?
-      c = conn
-      spawn do
+      spawn_with(conn) do |c|
         if Gori::Proxy::Codec::Http1.read_head(c)
           c << "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
           c.flush
