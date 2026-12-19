@@ -20,7 +20,8 @@ private def measure(name : String, n = 300, &)
   puts "#{name.ljust(24)} #{times.sort[2].round(3)} us/op  #{bytes.sort[2].round} B/op  check=#{checksum}"
 end
 
-screen = Screen.new(MemoryBackend.new(100, 1))
+backend = MemoryBackend.new(100, 1)
+screen = Screen.new(backend)
 short = "Hello, world! " * 6
 long = "x" * (1024 * 1024)
 mixed = "한글 example 👨‍👩‍👦 " * 40
@@ -45,3 +46,40 @@ calls = 0
 lookup = ->(_i : Int32) { calls += 1; layout }
 row = Wrap.step_forward(0, 0, 10000, 1, lookup)
 puts "scroll 10000 rows        #{calls} layout lookups  check=#{row}"
+
+# Single-line fields. Keep the caret in the middle to expose copies of the
+# off-screen suffix. Include both full words and short words on mixed lines.
+mid = long.size // 2
+colors = Array.new(100, Theme.accent)
+word = "가나다라" * 256
+field = TextField.new
+measure("input middle", 50) { screen.input_line(0, 0, long, mid, "", Theme.text) }
+measure("click scrolled", 50) { Screen.input_click(long, mid, 43) }
+measure("pointer scrolled", 50) { Screen.input_pointer(long, mid, 43, 100).caret }
+measure("selection visible", 50) do
+  screen.char_span_bg(0, 0, long, 0, mid, Theme.accent)
+  backend.grid[0].last.ord
+end
+measure("selection offscreen", 50) do
+  screen.char_span_bg(0, 0, long, mid, mid + 30, Theme.accent)
+  backend.grid[0].last.ord
+end
+measure("styled text", 1000) { screen.styled_text(0, 0, long, colors, Theme.text) }
+measure("short mixed window", 500) { Screen.input_start("한글 example", 10, "", 100) }
+measure("mixed window", 25) { Screen.input_start(mixed, mixed.size, "", 100) }
+measure("word left", 15) { LineEdit.word_left(word, word.size) }
+measure("word right", 15) { LineEdit.word_right(word, 0) }
+measure("word span", 15) { LineEdit.word_span(word, 512).try(&.[1]) || 0 }
+measure("short word", 1500) { LineEdit.word_left("one two three", 13) }
+measure("insert middle", 30) do
+  field.set(long, caret: mid)
+  field.insert('x')
+  field.value.bytesize
+end
+measure("erase middle", 30) { LineEdit.apply(:delete, long, mid)[0].bytesize }
+measure("replace selection", 30) do
+  field.set(long, caret: mid)
+  field.move(4, selecting: true)
+  field.insert('x')
+  field.value.bytesize
+end

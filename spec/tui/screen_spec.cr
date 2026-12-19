@@ -4,6 +4,47 @@ require "../support/memory_backend"
 include Gori::Tui
 
 describe Gori::Tui::Screen do
+  it "keeps one column of lookahead for scrolled styled input, selections and pointer hits" do
+    line = "0123456789" * 500
+    backend = MemoryBackend.new(7, 1)
+    screen = Screen.new(backend)
+    colors = Array.new(15, Theme.accent)
+    screen.input_line(1, 0, line, 12, "", Theme.text, width: 5, colors: colors, prev_start: 10).should eq(10)
+    backend.row(0).should eq(" 0123… ")
+    backend.fg_at(5, 0).should eq(Theme.accent)
+    Screen.input_pointer(line, 10, 4, 5).should eq(Screen::PointerHit.new(14, nil))
+    Screen.input_pointer(line, 10, 4, 5, 14..14).character.should eq(14)
+    Screen.input_pointer(line, line.size - 5, 4, 5).character.should eq(line.size - 1)
+    Screen.input_click(line, 10, Int32::MAX).should eq(line.size)
+    Screen.input_click(line, 10, -1).should eq(10)
+
+    screen.input_line(1, 0, line, 12, "", Theme.text, width: 5, sel: {13, line.size}, prev_start: 10)
+    backend.row(0).should eq(" 01234 ")
+    backend.bg_at(5, 0).should eq(Theme.accent_bg)
+    screen.char_span_bg(1, 0, line, 2000, 3000, Theme.accent, width: 5)
+    backend.row(0).should eq(" 01234 ")
+    backend.bg_at(5, 0).should eq(Theme.accent_bg)
+  end
+
+  it "uses source colours for a clipped run and falls back past the palette" do
+    backend = MemoryBackend.new(4, 1)
+    screen = Screen.new(backend)
+    colors = [Theme.accent]
+    screen.styled_text(0, 0, "abcd", colors, Theme.text, width: 1).should eq(1)
+    screen.styled_text(1, 0, "abcd", colors, Theme.text, Theme.accent_bg, width: 8).should eq(4)
+    backend.row(0).should eq("aab…")
+    backend.bg_grid[0].should eq([Theme.bg, Theme.accent_bg, Theme.accent_bg, Theme.accent_bg])
+    backend.fg_grid[0].should eq([Theme.accent, Theme.accent, Theme.text, Theme.text])
+  end
+
+  it "drops only whole leading clusters when fitting a mixed field" do
+    line = "ab한e\u{301}👩‍💻끝"
+    Screen.input_start(line, line.size, "", 6).should eq(3)
+    Screen.input_start(line, line.size, "", 5).should eq(5)
+    Screen.input_start(line, line.size, "한", 6).should eq(8)
+    Screen.input_pointer(line, 3, 2, 5).should eq(Screen::PointerHit.new(8, 5))
+  end
+
   it "clears both displaced cells when one wide glyph covers two others" do
     backend = MemoryBackend.new(4, 1)
     screen = Screen.new(backend)

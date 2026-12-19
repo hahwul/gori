@@ -4,6 +4,31 @@ require "../support/memory_backend"
 include Gori::Tui
 
 describe Gori::Tui::TextField do
+  it "replaces a selected cluster in one undo step and preserves the untouched bytes" do
+    field = TextField.new("a👩‍💻끝\xff")
+    field.home
+    field.move(1)
+    field.move(1, selecting: true)
+    field.set_preedit("ㅎ")
+    field.insert('한')
+    field.value.should eq("a한끝\xff")
+    field.caret.should eq(2)
+    field.selection?.should be_false
+    field.preedit.should be_empty
+    field.undo
+    field.value.should eq("a👩‍💻끝\xff")
+    field.caret.should eq(4)
+  end
+
+  it "keeps the original insertion offset when a stale anchor is inside a glyph" do
+    field = TextField.new("abc")
+    field.move(-2, selecting: true)
+    field.value = "e\u{301}xyz"
+    field.insert('!')
+    field.value.should eq("y!z")
+    field.caret.should eq(2)
+  end
+
   it "parks the caret at the end when the value is replaced" do
     # REGRESSION: `set` used to CLAMP the old caret into the new string
     # (`{@caret, v.size}.min`). Replacing a value wholesale makes an offset into the
