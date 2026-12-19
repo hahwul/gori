@@ -5026,7 +5026,7 @@ module Gori::Tui
         ls.concat(wrap(grpc_lines(head, deframed, @pretty, binding)))
         msgs = deframed[0]
         return DetailView.new(ls, EMPTY_BODY, :text, trailer, pretty: @pretty, binary: true, grpc: true,
-          grpc_json: !msgs.empty? && msgs.all?(&.json))
+          grpc_json: msgs.any?(&.json) && msgs.all? { |msg| msg.json || msg.trailer })
       end
 
       # Plain body → WINDOWED. Decode compressed/chunked bodies for display
@@ -5199,7 +5199,12 @@ module Gori::Tui
           # For a grpc-web flow this row is the ONLY place the call's outcome appears (there
           # are no HTTP trailers to merge into the head), and `grpc-status: 7` on its own asks
           # the operator to go look the number up.
-          Proxy::H2::Grpc.trailer_headers(m.data).each do |k, v|
+          plain = plains[i]
+          if plain.is_a?(String)
+            lines << "  ⚠ #{plain}"
+            next
+          end
+          Proxy::H2::Grpc.trailer_headers(plain).each do |k, v|
             lines << "  #{k}: #{k == "grpc-status" ? Proxy::H2::Grpc.status_label(v) : v}"
           end
         else
@@ -5213,10 +5218,6 @@ module Gori::Tui
       lines
     end
 
-    # A JSON payload's render ceiling in bytes, beside `ProtobufTree::MAX_LINES`: about what
-    # those lines hold when wrapped, so a minified multi-MiB message is not styled whole.
-    JSON_RENDER_BYTES = 16 * 1024
-
     # One gRPC message's payload, under its header line. `ProtobufTree.decode?` owns the
     # carve-outs (compressed / trailer), shared with the Repeater transcript so the two panes
     # cannot disagree about which payloads are protobuf.
@@ -5226,14 +5227,7 @@ module Gori::Tui
     private def grpc_payload_lines(m : Proxy::H2::Grpc::Message, plain : Bytes | String, tree : Bool,
                                    binding : Protobuf::Schemas::Binding? = nil) : Array(String)
       if m.json && plain.is_a?(Bytes) && tree
-        # The same ceiling as a protobuf tree (`ProtobufTree::MAX_LINES`): a payload is the
-        # origin's size, and the pane is styled eagerly. Bytes too: compact JSON is one line.
-        text = String.new(plain[0, {plain.size, JSON_RENDER_BYTES}.min]).scrub.lines
-        cut = text.size > ProtobufTree::MAX_LINES
-        lines = text.first(ProtobufTree::MAX_LINES).map { |l| "  #{l}" }
-        lines << "  … (render cut at #{ProtobufTree::MAX_LINES} lines)" if cut
-        lines << "  … (render cut at #{JSON_RENDER_BYTES} bytes of #{plain.size})" if !cut && plain.size > JSON_RENDER_BYTES
-        return lines
+        return ProtobufTree.json_lines(plain, "  ")
       end
       unless plain.is_a?(Bytes) && ProtobufTree.decode?(m, plain, tree)
         return plain.is_a?(String) && tree ? ["  ⚠ #{plain}"] + hex_preview(m.data) : hex_preview(m.data)

@@ -415,6 +415,23 @@ describe "RepeaterView gRPC over HTTP/1.1 (grpc-web)" do
     end
   end
 
+  it "shows a JSON response and compressed gRPC-Web trailer in the transcript" do
+    grpc_tmp_store do |store|
+      grpc = Gori::Proxy::H2::Grpc
+      view = def_web.call(store, "application/grpc-web+json", grpc.frame(false, "{}".to_slice))
+      view.pretty = true
+      head = "HTTP/1.1 200 OK\r\nContent-Type: application/grpc-web+json\r\ngrpc-encoding: gzip\r\n\r\n".to_slice
+      trailer = grpc.compress("gzip", "grpc-status: 5\r\ngrpc-message: missing".to_slice).not_nil!
+      body = grpc.frame(false, %({"greeting":"hello world"}).to_slice) + grpc.frame(true, trailer, trailer: true)
+      view.apply(Gori::Repeater::Result.new(head, body, Gori::Proxy::Codec::Http1.parse_response_head(head), 5000_i64))
+      backend = MemoryBackend.new(160, 24)
+      view.render(Screen.new(backend), Rect.new(0, 0, 160, 24))
+      backend.contains?(%({"greeting":"hello world"})).should be_true
+      backend.contains?("grpc-message: missing").should be_true
+      backend.contains?("grpc-status: 5 NOT_FOUND · missing").should be_true
+    end
+  end
+
   # The result body is WIRE bytes: under `Content-Encoding: gzip` the trailer frame is one
   # decode down, and reading the coded octets printed `⚠ no grpc-status trailer` for a denial.
   it "reads the status out of a gzipped grpc-web response" do

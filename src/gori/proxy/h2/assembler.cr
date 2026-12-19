@@ -70,6 +70,14 @@ module Gori::Proxy::H2
       # is a protocol violation a hostile peer uses to fabricate or erase a flow, so it is
       # dropped (#409).
       property? awaiting_continuation = false
+
+      # END_STREAM is set on HEADERS even when CONTINUATION frames still carry
+      # part of the block (RFC 9113 §6.2). Trailers such as grpc-status only
+      # reach the stored head once END_HEADERS arrives.
+      def complete? : Bool
+        ended? && !awaiting_continuation?
+      end
+
       # Names of the fields that arrived in a TRAILING HEADERS block. `finish_header_block`
       # merges trailers into `headers` (that merge is what makes grpc-status reachable), and
       # after it nothing distinguished a trailer from a real response header. Recorded here
@@ -613,8 +621,8 @@ module Gori::Proxy::H2
     # delete the stream in that case, or the later request END_STREAM would allocate a
     # fresh empty stream and lose both halves entirely.
     private def emit_ready(stream_id : UInt32, stream : Stream) : Nil
-      emit_request(stream_id, stream) if stream.req.ended? && stream.req.headers && !stream.request_emitted?
-      if stream.resp.ended? && stream.resp.headers && stream.request_emitted?
+      emit_request(stream_id, stream) if stream.req.complete? && stream.req.headers && !stream.request_emitted?
+      if stream.resp.complete? && stream.resp.headers && stream.request_emitted?
         # `flow_id` used to imply the request half was closed, because that is the only thing
         # that produced one. An extended CONNECT's flow is projected at the request HEAD
         # (`open_ws_capture` says why it must be), so on a live WebSocket it no longer does —
@@ -623,7 +631,7 @@ module Gori::Proxy::H2
         # have had the stream deleted out from under it, dropping the client's last frames and
         # the §7.1.1 closing handshake with them. Wait for the client's half; if it never comes,
         # `finalize_all` flushes at connection close as it always has.
-        return if stream.ws && !stream.req.ended?
+        return if stream.ws && !stream.req.complete?
         close_ws(stream) # flush a message whose FIN never came, ahead of the flow's own row
         emit_response(stream)
         notify_tunnel_complete(stream)
@@ -644,7 +652,7 @@ module Gori::Proxy::H2
         # transcript cap left ws nil and no flow row was emitted early. An accepted unarmed
         # tunnel still needs its final completion event, and a refusal must not turn a later
         # request frame into a new flow on the same stream id.
-        if stream.req.ended? || !stream.websocket_candidate?
+        if stream.req.complete? || !stream.websocket_candidate?
           @streams.delete(stream_id)
           note_closed(stream_id)
         end
@@ -1079,7 +1087,7 @@ module Gori::Proxy::H2
         stream.resp.headers = nil
       end
       if stream.resp.headers
-        if stream.resp.ended?
+        if stream.resp.complete?
           emit_response(stream)
         else
           emit_response(stream, state: Store::FlowState::Aborted, error: reason)

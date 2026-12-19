@@ -153,6 +153,27 @@ end
 describe "Gori::MCP::Serialize.emit_grpc_messages (compressed)" do
   hello = Bytes[0x0a, 0x05, 0x61, 0x6c, 0x69, 0x63, 0x65] # field 1 = "alice"
 
+  it "emits a JSON grpc-web-text message and its trailer status" do
+    head = "HTTP/2 200\r\ncontent-type: application/grpc-web-text+json\r\ngrpc-encoding: gzip\r\n\r\n".to_slice
+    grpc = Gori::Proxy::H2::Grpc
+    trailer = grpc.compress("gzip", "grpc-status: 5\r\n".to_slice).not_nil!
+    body = grpc.frame(false, %({"id":1}).to_slice) +
+           grpc.frame(true, trailer, trailer: true)
+    wire = Base64.strict_encode(body).to_slice
+    projection = JSON.parse(JSON.build do |j|
+      j.object { Gori::MCP::Serialize.emit_grpc_messages(j, "grpc", nil, head, wire, request: false) }
+    end)["grpc"]
+    projection["grpc_status"].as_i.should eq(5)
+    projection["messages"][1]["headers"]["grpc-status"].as_s.should eq("5")
+    JSON.parse(projection["messages"][0]["json"].as_s)["id"].as_i.should eq(1)
+    projection["messages"][0]["protobuf"]?.should be_nil
+    truncated = JSON.parse(JSON.build do |j|
+      j.object { Gori::MCP::Serialize.emit_grpc_messages(j, "grpc", nil, head, wire, request: false, message_limit: 1) }
+    end)["grpc"]
+    truncated["messages"].as_a.size.should eq(1)
+    truncated["grpc_status"].as_i.should eq(5)
+  end
+
   it "inflates a gzip unary message and decodes its fields" do
     head = "POST /S/M HTTP/2\r\ncontent-type: application/grpc\r\ngrpc-encoding: gzip\r\n\r\n".to_slice
     body = Gori::Proxy::H2::Grpc.frame(true, Gori::Proxy::H2::Grpc.compress("gzip", hello).not_nil!)
