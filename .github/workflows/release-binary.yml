@@ -64,7 +64,7 @@ jobs:
         run: |
           mkdir -p build
           docker run --rm -v $(pwd):/gori -w /gori --entrypoint="" crystallang/crystal:1.22.0-alpine sh -c "
-            apk add --no-cache git curl pkgconf \
+            apk add --no-cache git curl pkgconf cmake xz perl build-base \
               brotli-dev brotli-static \
               zstd-dev zstd-static \
               sqlite-dev sqlite-static \
@@ -74,8 +74,10 @@ jobs:
               gmp-dev gmp-static \
               pcre2-dev gc-dev &&
             git config --global --add safe.directory /gori &&
+            scripts/ci-http3-setup.sh &&
             shards install --production &&
             mkdir -p build &&
+            export PKG_CONFIG_PATH=/gori/.quic-deps/lib/pkgconfig &&
             crystal build src/main.cr -o build/gori-${GITHUB_REF_SLUG}-linux-${ARCH} --release --no-debug --static
           "
 
@@ -84,7 +86,7 @@ jobs:
         # sqlite3 is intentionally absent: the sqlite3 shard links plain
         # `@[Link("sqlite3")]`, which resolves to /usr/lib/libsqlite3.dylib —
         # present on every macOS, so nothing to install or bundle.
-        run: brew install brotli zstd openssl@3 pkg-config
+        run: brew install brotli zstd openssl@3 pkg-config cmake
 
       - if: matrix.platform == 'macos'
         name: Install shards (macOS)
@@ -102,7 +104,10 @@ jobs:
           OPENSSL_PREFIX="$(brew --prefix openssl@3)"
           # openssl@3 is keg-only, so its .pc files are not on the default
           # search path; brotli/zstd are linked into the prefix and found there.
+          # ngtcp2 is built against that same OpenSSL, then linked from .quic-deps.
           export PKG_CONFIG_PATH="${OPENSSL_PREFIX}/lib/pkgconfig"
+          scripts/build-quic-deps.sh
+          export PKG_CONFIG_PATH="$PWD/.quic-deps/lib/pkgconfig:${OPENSSL_PREFIX}/lib/pkgconfig"
           BIN="build/gori-${GITHUB_REF_SLUG}-osx-${ARCH}"
           crystal build src/main.cr -o "$BIN" --no-debug --release
           chmod +x scripts/package-macos.sh

@@ -7,6 +7,17 @@ alias bm := benchmark
 alias db := docker-build
 alias ds := docs-serve
 
+# When .quic-deps exists, recipes link the pinned ngtcp2 and nghttp3 there (#825).
+# just evaluates this once, as it loads, so `just quic-deps build` still sees the
+# path from before quic-deps ran. Run `just quic-deps`, then `just build`.
+export PKG_CONFIG_PATH := ```
+    if [ -d .quic-deps/lib/pkgconfig ]; then
+      printf '%s' "$PWD/.quic-deps/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+    else
+      printf '%s' "${PKG_CONFIG_PATH-}"
+    fi
+```
+
 # List available tasks.
 default:
     @just --list
@@ -20,6 +31,11 @@ dev: build
 [group('build')]
 build:
     shards build
+
+# Build pinned ngtcp2 1.26.0 and nghttp3 1.19.0 into .quic-deps (#825). Then `just build`.
+[group('build')]
+quic-deps:
+    scripts/build-quic-deps.sh
 
 # Build through the flake — the exact path `nix profile install` takes.
 [group('build')]

@@ -40,7 +40,9 @@ parts:
     override-build: |
       curl -fsSL https://crystal-lang.org/install.sh | bash
       shards install --production
-      crystal build src/main.cr -o $CRAFT_PART_INSTALL/gori --release --no-debug
+      # core24's libssl is OpenSSL 3.0. HTTP/3 needs 3.5 (SSL_set_quic_tls_cbs),
+      # so this package leaves QUIC out and says so at every HTTP/3 entry point.
+      crystal build src/main.cr -o $CRAFT_PART_INSTALL/gori --release --no-debug -Dwithout_http3
     # Ubuntu -dev packages for the libraries gori links (mirrors the Dockerfile's
     # apk list): brotli/zstd -> proxy codecs, sqlite3 -> store, yaml -> OAS
     # import, openssl -> TLS, gmp -> `require "big"`, plus zlib/pcre2/gc for the

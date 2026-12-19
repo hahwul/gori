@@ -83,7 +83,15 @@
           # so the stdlib emits `-lgmp` with no `-L` to match and the link dies.
           # brotli/zstd resolve through pkg-config, so they need their `dev` outputs —
           # which is exactly what listing them in buildInputs arranges.
-          nativeLibs = with pkgs; [ brotli zstd sqlite gmp ];
+          #
+          # ngtcp2 and nghttp3 are the HTTP/3 link (#825). This lock's nixpkgs
+          # builds ngtcp2 1.23.0 and nghttp3 1.16.0 against openssl 3.6, which is
+          # the `libngtcp2_crypto_ossl` adapter gori binds. The binding passes
+          # callbacks V1 to a library older than 1.24. CI and the release builds
+          # use the sha-pinned 1.26.0 and 1.19.0 instead. The compiler refuses the
+          # link when openssl is older than 3.5 (`SSL_set_quic_tls_cbs`);
+          # `-Dwithout_http3` is the opt-out, and this package does not take it.
+          nativeLibs = with pkgs; [ brotli zstd sqlite gmp ngtcp2 nghttp3 ];
 
           # `lib/` and `bin/` are shards' working dirs: buildCrystalPackage populates
           # `lib/` itself from packaging/nix/shards.nix, so a checkout that already ran

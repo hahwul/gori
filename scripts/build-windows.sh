@@ -6,6 +6,13 @@
 # vcpkg leaves out by default.
 #
 # usage: scripts/build-windows.sh SOURCE.cr OUT.exe [crystal build flags...]
+#
+# HTTP/3 is left out on purpose. ngtcp2's OpenSSL adapter needs OpenSSL 3.5
+# (SSL_set_quic_tls_cbs) and it has to be the same libssl Crystal links.
+# Crystal's Windows compiler reads its own openssl_VERSION, not a vcpkg tree,
+# and a second libssl inside one `--static` exe crashes. The snap makes the
+# same choice: core24 ships OpenSSL 3.0. `-Dwithout_http3` is inside this
+# script so every caller (windows.yml, the release workflow) gets it.
 set -euo pipefail
 src=${1:?usage: build-windows.sh SOURCE.cr OUT.exe [flags...]}
 out=${2:?usage: build-windows.sh SOURCE.cr OUT.exe [flags...]}
@@ -16,4 +23,4 @@ vcpkg install --triplet "$triplet" "sqlite3[fts5]" brotli zstd
 export CRYSTAL_LIBRARY_PATH="$(crystal env CRYSTAL_LIBRARY_PATH);C:\\vcpkg\\installed\\$triplet\\lib"
 shards install --production
 mkdir -p "$(dirname "$out")"
-crystal build "$src" -o "$out" --static "$@"
+crystal build "$src" -o "$out" --static -Dwithout_http3 "$@"
