@@ -180,3 +180,79 @@ describe Gori::Tui::TextReadState do
     end
   end
 end
+
+describe "ReadCursor grapheme boundaries" do
+  it "steps over each complete glyph in both directions" do
+    line = "e\u0301한👩🏽‍💻🇰🇷1\uFE0F\u20E3"
+    cursor = ReadCursor.new
+    stops = [0]
+    line.each_grapheme { |g| stops << stops.last + g.size }
+    stops[1..].each do |pos|
+      cursor.move(0, 1, [line])
+      cursor.cx.should eq(pos)
+    end
+    stops.reverse[1..].each do |pos|
+      cursor.move(0, -1, [line])
+      cursor.cx.should eq(pos)
+    end
+  end
+
+  it "selects the exact original cluster from either side and collapses on return" do
+    {"e\u0301", "한", "👩‍💻", "🇰🇷", "\r\n"}.each do |glyph|
+      lines = ["a#{glyph}b"]
+      {-1, 1}.each do |step|
+        cursor = ReadCursor.new
+        cursor.sync(0, step > 0 ? 1 : 1 + glyph.size)
+        cursor.move(0, step, lines, selecting: true)
+        cursor.selection_text(lines).should eq(glyph)
+        cursor.highlight_spans(lines).should eq([{0, 1, 1 + glyph.size}])
+        cursor.move(0, -step, lines, selecting: true)
+        cursor.selection?.should be_false
+      end
+    end
+  end
+
+  it "snaps a vertical landing to the beginning of a combined glyph" do
+    lines = ["abc", "x👩‍💻y"]
+    {false, true}.each do |selecting|
+      cursor = ReadCursor.new
+      cursor.sync(0, 2)
+      cursor.move(1, 0, lines, selecting: selecting)
+      cursor.cx.should eq(1)
+      cursor.selection_text(lines).should eq("c\nx") if selecting
+    end
+  end
+
+  it "keeps a trailing combining mark when selecting a word" do
+    cursor = ReadCursor.new
+    lines = ["cafe\u0301!"]
+    cursor.select_word_at_cursor(lines).should be_true
+    cursor.selection_text(lines).should eq("cafe\u0301")
+    cursor.cx.should eq(5)
+  end
+
+  it "keeps unshifted line crossings and clamps a shifted step at the line edge" do
+    lines = ["e\u0301", "👩‍💻"]
+    cursor = ReadCursor.new
+    cursor.sync(0, 2)
+    cursor.move(0, 1, lines, selecting: true)
+    cursor.selection?.should be_false
+    cursor.move(0, 1, lines)
+    {cursor.cy, cursor.cx}.should eq({1, 0})
+    cursor.move(0, -1, lines)
+    {cursor.cy, cursor.cx}.should eq({0, 2})
+  end
+end
+
+describe "ReadCursor word selection around combining marks" do
+  it "keeps punctuation separate from marks belonging to the preceding word" do
+    lines = ["a\u0301bcde\u0301!"]
+    cursor = ReadCursor.new
+    (0...7).each do |i|
+      cursor.select_word_at_cursor(lines, character: i).should be_true
+      cursor.selection_text(lines).should eq("a\u0301bcde\u0301")
+    end
+    cursor.select_word_at_cursor(lines, character: 7).should be_true
+    cursor.selection_text(lines).should eq("!")
+  end
+end

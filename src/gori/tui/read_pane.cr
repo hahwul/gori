@@ -125,6 +125,13 @@ module Gori::Tui
       @word_press = nil
       @size = {size, 0}.max
       @line_at = line_at
+      # A replacement document can be shorter or have a cluster across
+      # the old column. Keep the caret valid before any layout or motion.
+      if empty?
+        @cursor.reset
+      elsif @cursor.cx != 0 || @cursor.cy >= @size
+        sync_caret(@cursor.cy.clamp(0, @size - 1), @cursor.cx)
+      end
       drop_text_caches
     end
 
@@ -216,6 +223,7 @@ module Gori::Tui
         line = @line_at.call(li)
         cx = cx.clamp(0, line.size)
         cx = Wrap.find_jump_cx(line, cx) if @wrap && !wrap_on? # too long to pan to: the line start
+        cx = Screen.cluster_start(line, cx)
       end
       @cursor.move_to(li, {cx, 0}.max)
       ensure_visible(find: cx > 0)
@@ -301,7 +309,7 @@ module Gori::Tui
       lo = @scroll
       hi = {@scroll + @last_h - 1, @size - 1}.min
       cy = @cursor.cy.clamp(lo, hi)
-      @cursor.sync(cy, @cursor.cx.clamp(0, line(cy).size))
+      sync_caret(cy, @cursor.cx)
     end
 
     # ⇧←/→. Floored at 0 here; `render` clamps the upper bound to the widest row on screen.
@@ -489,7 +497,12 @@ module Gori::Tui
     def render(screen : Screen, rect : Rect, focused : Bool,
                styled_at : (Int32 -> Highlight::Line)? = nil,
                fg : Color = Theme.text, bg : Color = Theme.bg) : Nil
-      return if rect.empty?
+      if rect.empty?
+        @last_rows.clear
+        @last_cw = @last_h = 0
+        @word_press = nil
+        return
+      end
       @last_h = rect.h
       gw = gutter_w(rect)
       cw = {rect.w - gw, 0}.max
@@ -500,9 +513,6 @@ module Gori::Tui
       rows = visible_rows(cw, rect.h)
       @last_rows = rows
       clamp_xscroll(rows, cw)
-      # Built ONCE per frame rather than per row: this used to sit inside the per-row chrome
-      # painter in two of the panes, i.e. rebuilt and thrown away `rect.h` times.
-      spans = focused && @cursor.selection? ? @cursor.highlight_spans(@size, @line_at) : nil
       # `line_at` is called once per LOGICAL line, not once per drawn row: a wrapped line can
       # fill the whole viewport, and materialising it per row would multiply the cost of the one
       # case wrap exists to display.
@@ -532,7 +542,7 @@ module Gori::Tui
           Wrap.mark_search(screen, rect.x + gw, rect.y + i, cached_line, vr.a, vr.b,
             @search_hl, rect.x + gw + cw, xoff: @xscroll, memo: @search_memo)
         end
-        paint_chrome(screen, rect.x + gw, rect.y + i, vr, cached_line, spans, focused, cw)
+        paint_chrome(screen, rect.x + gw, rect.y + i, vr, cached_line, cw) if focused
       end
       # The gauge stays in LOGICAL lines under wrap — a deliberate approximation, matching
       # `TextArea#render`: it is a proportion indicator, not a coordinate.
@@ -606,14 +616,12 @@ module Gori::Tui
     # there. Both measure the PLAIN line with `Wrap.row_col`, which is what `screen.text` and
     # `Highlight.draw` advance by — so the tint covers the glyphs it addresses.
     private def paint_chrome(screen : Screen, x : Int32, y : Int32, vr : Wrap::Row, plain : String,
-                             spans : Array({Int32, Int32, Int32})?, focused : Bool, cw : Int32) : Nil
-      return unless focused
-      # Each span is clipped to the ROW, so a selection crossing a wrap break tints to the end
-      # of one row and resumes on the next; clipped to the LINE it would be painted once, at
-      # the first row's columns, and the rest would read as unselected.
-      spans.try &.each do |(l, x0, x1)|
-        next unless l == vr.li
-        paint_span_bg(screen, x, y, plain, {x0, vr.a}.max, {x1, vr.b}.min, vr.a, cw)
+                             cw : Int32) : Nil
+      return if cw <= 0
+      # Clip the selected columns to this visual row. A multi-line drag
+      # must never fetch off-screen lines just to paint the viewport.
+      if span = @cursor.highlight_span(vr.li, plain.size, @size)
+        paint_span_bg(screen, x, y, plain, span, vr, cw)
       end
       return unless vr.li == @cursor.cy
       cx = @cursor.cx.clamp(0, plain.size)
@@ -621,9 +629,12 @@ module Gori::Tui
       # a wrapped row losing to the row it starts (`Wrap::Layout#row_of`'s rule, spelled out
       # here because `ReadCursor` holds no layout of its own).
       return unless cx >= vr.a && (cx < vr.b || vr.b >= plain.size)
+      cx = Screen.cluster_start(plain, cx)
       px = x + Wrap.row_col(plain, nil, vr.a, cx) - @xscroll
       return if px < x || px >= x + cw
-      ch = cx < plain.size ? plain[cx] : ' '
+      ch = Screen.caret_glyph(plain, cx)
+      # A continuation cell or expanded badge must stay inside the pane.
+      ch = ' ' if px + Screen.grapheme_cols(ch.to_s) > x + cw
       screen.cell(px, y, ch, Theme.bg, Theme.accent_bg)
       screen.cursor(px, y)
     end
@@ -633,23 +644,21 @@ module Gori::Tui
     # (1 column for a skin tone, 9 for a ZWJ family) and drawing char-by-char also shreds a
     # cluster across cells. Span edges snap outward so the tint covers whole glyphs.
     #
-    # `row_start` is the char index the drawn row begins at — 0 for an unwrapped line, the wrap
-    # break for a continuation row. Columns are measured from THERE, so a tint on a
-    # continuation row starts at the pane's left edge like the text it covers.
+    # Row boundaries are already complete glyphs. Only selection endpoints
+    # inside the row need to be checked against the original line.
     private def paint_span_bg(screen : Screen, x : Int32, y : Int32, plain : String,
-                              x0 : Int32, x1 : Int32, row_start : Int32, cw : Int32) : Nil
-      return if x0 >= x1
-      a = Screen.cluster_start(plain, {x0, plain.size}.min)
-      b = Screen.cluster_end(plain, {x1, plain.size}.min)
-      px = x + Wrap.row_col(plain, nil, row_start, a) - @xscroll
-      i = a
-      while i < b
-        e = Screen.cluster_end(plain, i + 1)
-        seg = plain[i...e]
+                              span : {Int32, Int32}, vr : Wrap::Row, cw : Int32) : Nil
+      x0, x1 = span
+      return if x0 >= vr.b || x1 <= vr.a
+      a = x0 <= vr.a ? vr.a : Screen.cluster_start(plain, x0)
+      b = x1 >= vr.b ? vr.b : Screen.cluster_end(plain, x1)
+      px = x + Wrap.row_col(plain, nil, vr.a, a) - @xscroll
+      Wrap.each_cluster(plain, a, b) do |seg|
+        break if px >= x + cw
         w = Screen.draw_width(seg)
-        screen.text(px, y, seg, Theme.text, Theme.accent_bg) if px >= x && px + w <= x + cw
+        break if px + w > x + cw
+        screen.text(px, y, seg, Theme.text, Theme.accent_bg) if px >= x
         px += w
-        i = e
       end
     end
 
@@ -704,18 +713,22 @@ module Gori::Tui
         return
       end
       line = line(@cursor.cy.clamp(0, @size - 1))
+      cx = Screen.cluster_start(line, @cursor.cx.clamp(0, line.size))
+      if cx == line.size
+        # The blank end caret needs a column even on an exact fit. On
+        # resize restore as much preceding text as the pane can hold.
+        @xscroll = {Screen.draw_width(line) + 1 - cw, 0}.max
+        return
+      end
       if Screen.draw_width_upto(line, cw + 1) <= cw
-        @xscroll = 0 # the whole line is on screen — no reason to hold an offset
+        @xscroll = 0
         return
       end
-      curx = Wrap.row_col(line, nil, 0, @cursor.cx.clamp(0, line.size))
-      if find
-        @xscroll = Wrap.find_xscroll(curx, cw)
-        return
-      end
-      @xscroll = curx if curx < @xscroll
-      @xscroll = curx - cw + 1 if curx >= @xscroll + cw
-      @xscroll = 0 if @xscroll < 0
+      curx = Wrap.row_col(line, nil, 0, cx)
+      cols = Screen.grapheme_cols(Screen.caret_glyph(line, cx).to_s)
+      cols = 1 if cols > cw # paint_chrome draws a blank in this case
+      @xscroll = Wrap.find_xscroll(curx, cw) if find
+      @xscroll = @xscroll.clamp({curx + cols - cw, 0}.max, curx)
     end
 
     # --- soft-wrap layout ------------------------------------------------------
@@ -826,7 +839,12 @@ module Gori::Tui
       elsif cy > last.li || (cy == last.li && layout_of(last.li, cw).row_of(cx) > last.sub)
         cy, cx = last.li, last.a
       end
-      @cursor.sync(cy, cx.clamp(0, line(cy).size))
+      sync_caret(cy, cx)
+    end
+
+    private def sync_caret(cy : Int32, cx : Int32) : Nil
+      text = line(cy)
+      @cursor.sync(cy, Screen.cluster_start(text, cx.clamp(0, text.size)))
     end
 
     # Where the caret would land `dr` VISUAL rows away, or nil when this pane has nothing to

@@ -239,7 +239,10 @@ module Gori::Tui
     # Point the row cursor at the current report. Idempotent — `report` is the engine's own cached
     # value — so every gesture and every verb can call it and none can act on a stale row count.
     private def sync_analysis : Nil
-      ls = analysis_lines(report, {@analysis_w, 20}.max)
+      sync_analysis(analysis_lines(report, {@analysis_w, 20}.max))
+    end
+
+    private def sync_analysis(ls : Array(ALine)) : Nil
       @analysis.source(ls.size, ->(i : Int32) { analysis_plain(ls[i]) })
     end
 
@@ -316,7 +319,10 @@ module Gori::Tui
         @token.source(0, ->(_i : Int32) { "" })
         return
       end
-      ls = detail_lines(smp)
+      sync_token(detail_lines(smp))
+    end
+
+    private def sync_token(ls : Array({String, String, Color})) : Nil
       @token.source(ls.size, ->(i : Int32) { "#{ls[i][0]}  #{ls[i][1]}" })
     end
 
@@ -327,6 +333,10 @@ module Gori::Tui
     end
 
     def close_detail : Nil
+      # The read pane's provider captures the last detail lines. Release that snapshot
+      # when the detail is hidden instead of retaining it for the rest of the session.
+      @token.source(0, ->(_i : Int32) { "" })
+      @token.reset
       @focus = :samples
     end
 
@@ -375,6 +385,7 @@ module Gori::Tui
       @stopped = false
       @collected = 0
       @sent = 0
+      @requests = 0_i64
       @errors = 0
       @goal_display = progress_goal
       @samples.clear
@@ -384,7 +395,11 @@ module Gori::Tui
       @sel = 0
       @scroll = 0
       @follow = true # a fresh run streams into an empty list — follow until the operator scrolls up
+      @focus = :samples if @focus == :detail
       @analysis.reset
+      @analysis.source(0, ->(_i : Int32) { "" })
+      @token.source(0, ->(_i : Int32) { "" })
+      @token.reset
     end
 
     # `stopped` is `Sequencer::DoneEvent#stopped`: the operator halted the collection, so
@@ -392,6 +407,7 @@ module Gori::Tui
     def finish_run(stopped : Bool = false) : Nil
       @running = false
       @stopped = stopped
+      @engine = nil
     end
 
     getter? stopped : Bool = false
@@ -748,7 +764,7 @@ module Gori::Tui
         Frame.border_meta(screen, rect, "ANALYSIS", "as of #{n} of #{@samples.size} samples")
       end
       lines = analysis_lines(rep, inner.w)
-      sync_analysis
+      sync_analysis(lines)
       top = @analysis.viewport_top(inner.h) # the state half of ReadPane#render — this pane draws its own rows
       inner.h.times do |i|
         li = top + i
@@ -846,7 +862,7 @@ module Gori::Tui
         return
       end
       lines = detail_lines(s)
-      sync_token
+      sync_token(lines)
       top = @token.viewport_top(inner.h)
       inner.h.times do |i|
         li = top + i

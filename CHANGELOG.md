@@ -4,8 +4,9 @@
 
 - Comparer shows edits near the 1,500-line cutoff more accurately and returns to the same line after unfolding. Large comparisons and horizontal scrolling use less memory (#2242)
 - The README and docs feature Five Peaks in Gold, a wallpaper inspired by the Korean royal screen *Irworobongdo*. The Brand Kit offers versions with and without the gori logo (#2237)
+- Sequencer clears finished run resources and hidden pane content, resets request counts and detail focus for a new run, and avoids rebuilding report rows twice per frame (#2238)
 - gRPC responses keep their status and message across split HTTP/2 trailers and compressed gRPC-Web trailers. JSON messages display as JSON, including in gRPC-Web text responses.
-- The TUI clears stray characters after overlapping wide text and keeps controls and the cursor visible in narrow windows. Colour changes, search highlights and scrolling preserve combined characters (#2228, #2233)
+- The TUI clears stray characters after overlapping wide text and keeps controls and the cursor inside narrow windows. Colour changes, searches, scrolling and text selection preserve combined characters (#2228, #2233, #2241)
 - Probe uses parsed request and response media types for HTML, JavaScript, JSON, GraphQL, API-spec, operations-endpoint, and body-leak checks.
 - Probe ignores placeholder session IDs, rejects non-JSON hash claims, and accepts vendor JSON and GraphQL response types where their structures match.
 - Probe reads credential bodies by parsed request type, reports cacheable vendor JSON, and matches `Pragma: no-cache` / `Cache-Control: no-store` as exact directives.
@@ -18,7 +19,7 @@
 - gori intercepts HTTP/3 on transparent and reverse listeners with `http3` on, bounds frame buffering per stream, and supports HTTP/3 in Repeater, `gori run`, MCP and the `proto:h3` filter. Builds without OpenSSL 3.5, including the Windows and snap packages, leave HTTP/3 out and say so (#825, #2224)
 - Claude Desktop can install gori from a `.mcpb` bundle attached to each release. The bundle includes that platform's binary and starts the MCP server unbound, with the `@recon` tools (#2032)
 - On the classic Windows console, Hangul uses a fullwidth face for the session, captured text keeps its own symbols, and the selection bar and follow mark have ASCII fallbacks (#2222)
-- Text editors use less memory when opening, editing and searching large documents and release cached text when you switch documents. Drawing long lines, scrolling wrapped text and placing the cursor take less time and allocate fewer temporary strings (#2231, #2229, #2236)
+- Text editors use less memory when opening, editing and searching large documents and release cached text when you switch documents. Drawing and scrolling long lines and moving by word are faster, and single-line fields copy less text when typing and selecting (#2231, #2229, #2236, #2240)
 - Param Miner waits out a rate-limited answer (429, or 503 with `Retry-After`) and sends it again, instead of reporting it as a parameter. A name whose probe failed is reported as not tested, calibration holds to `--rate`/`--throttle`, a header name is tested once whatever its case, and a status the baseline itself returns is not a finding.
 - Param Miner isolates a name that makes the request time out or drop and reports it with `error` evidence, and reports a name that only adds or removes a response header with `response_headers` evidence. The TUI popup has a rate limit row, and a page whose size varies by itself no longer yields a false parameter.
 - The Compress project popup shows the current size and the estimated size after compression, updated as options change, including free pages and pruned old flows (#2218)

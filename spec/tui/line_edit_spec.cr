@@ -19,6 +19,27 @@ private def type_c0_then_a(controller) : String
 end
 
 describe Gori::Tui::LineEdit do
+  it "recounts characters when a deletion joins two partial UTF-8 sequences" do
+    edited, caret = LineEdit.apply(:delete, "\xc3-\xa9", 1)
+    edited.should eq("é")
+    edited.size.should eq(1)
+    caret.should eq(1)
+  end
+
+  it "keeps character indices while crossing multibyte words, spaces and punctuation" do
+    word = "한글_a-" * 100
+    text = "😀." + word + "　 " + "끝"
+    stop = 2 + word.size
+    LineEdit.word_left(text, stop + 2).should eq(2)
+    LineEdit.word_right(text, 2).should eq(stop + 2)
+    LineEdit.word_span(text, 200).should eq({2, stop})
+    LineEdit.word_span(text, 0).should eq({0, 2})
+    LineEdit.word_span(text, stop).should be_nil
+    LineEdit.word_right(text, Int32::MAX).should eq(text.size)
+    LineEdit.word_left("", 0).should eq(0)
+    LineEdit.word_span("a\xff.끝", 1).should eq({1, 3})
+  end
+
   it "reads the word chords, the line ends, forward delete and the modified backspace" do
     LineEdit.action(key(Termisu::Input::Key::Left, Termisu::Input::Modifier::Ctrl)).should eq(:word_left)
     LineEdit.action(key(Termisu::Input::Key::Right, Termisu::Input::Modifier::Alt)).should eq(:word_right)
@@ -43,6 +64,16 @@ describe Gori::Tui::LineEdit do
     LineEdit.apply(:delete, "abc", 3).should eq({"abc", 3}) # nothing after the caret
     LineEdit.apply(:delete_word, "status:200 host", 15).should eq({"status:200 ", 11})
     LineEdit.apply(:delete_word, "abc", 0).should eq({"abc", 0})
+  end
+
+  it "selects whole graphemes without borrowing letters from adjacent punctuation" do
+    text = "x\u0301y! 한글"
+    (0..2).each { |i| LineEdit.word_span(text, i).should eq({0, 3}) }
+    LineEdit.word_span(text, 3).should eq({3, 4})
+    LineEdit.word_span(text, 4).should be_nil
+    LineEdit.word_span(text, 5).should eq({5, 7})
+    LineEdit.word_span(text, 7).should be_nil
+    LineEdit.word_span("👩‍💻", 1).should eq({0, 3})
   end
 
   it "deletes whole glyphs and keeps word motions on their boundaries" do

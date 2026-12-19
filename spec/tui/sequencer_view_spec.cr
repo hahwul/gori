@@ -250,3 +250,37 @@ describe "Gori::Tui::SequencerView after a stopped collection" do
     view.stopped?.should be_false
   end
 end
+
+describe "Gori::Tui::SequencerView run cleanup" do
+  it "resets the previous request count and releases cached pane content" do
+    view = Gori::Tui::SequencerView.new
+    view.append_sample(Q::Sample.new(index: 1, token: "example", status: 200,
+      length: 7, duration_us: 0_i64, error: nil))
+    view.open_detail
+    view.detail_copy_all.should contain("example")
+    view.close_detail
+    view.@token.size.should eq(0)
+
+    view.analysis_copy_all
+    view.apply_progress(1, 1, 2, 0, 3_i64)
+    view.begin_run
+    view.focus.should eq(:samples)
+    view.@requests.should eq(0_i64)
+    view.@analysis.size.should eq(0)
+    view.@token.size.should eq(0)
+  end
+
+  it "releases the engine when a run finishes" do
+    view = Gori::Tui::SequencerView.new
+    view.load("", Bytes.empty, false, nil,
+      Q::Config.new(mode: Q::Mode::Manual, manual_tokens: ["example"]))
+    with_store do |store|
+      engine, err = view.build_engine(true, Gori::Scope.load(store), nil)
+      err.should be_nil
+      view.engine = engine
+      view.begin_run
+      view.finish_run
+      view.engine.should be_nil
+    end
+  end
+end

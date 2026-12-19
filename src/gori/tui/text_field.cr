@@ -84,11 +84,22 @@ module Gori::Tui
     def insert(ch : Char) : Nil
       push_undo
       # Keep the splice position: cutting a selection may join the surrounding clusters.
-      at = @sel.selection_span(@caret).try(&.[0]) || @caret
-      delete_selection
-      c = at.clamp(0, @value.size)
-      self.value = "#{@value[0, c]}#{ch}#{@value[c..]}"
-      @caret = c + 1
+      if span = @sel.selection_span(@caret)
+        from, to = selection_bounds(span)
+        at = span[0].clamp(0, @value.size)
+        if at == from
+          self.value = @value.sub(from...to, ch)
+        else
+          # An external value change can leave the old anchor inside a glyph.
+          cut = LineEdit.cut(@value, from, to)
+          at = {at, cut.size}.min
+          self.value = cut.insert(at, ch)
+        end
+      else
+        at = @caret.clamp(0, @value.size)
+        self.value = @value.insert(at, ch)
+      end
+      @caret = at + 1
       @sel.clear_selection
       @preedit = ""
     end
@@ -107,7 +118,7 @@ module Gori::Tui
       push_undo
       c = @caret.clamp(0, @value.size)
       from = Screen.cluster_start(@value, c - 1)
-      self.value = "#{@value[0, from]}#{@value[c..]}"
+      self.value = LineEdit.cut(@value, from, c)
       @caret = Screen.cluster_end(@value, from)
     end
 
@@ -122,7 +133,7 @@ module Gori::Tui
       return if c >= @value.size
       push_undo
       to = Screen.cluster_end(@value, c + 1)
-      self.value = "#{@value[0, c]}#{@value[to..]}"
+      self.value = LineEdit.cut(@value, c, to)
       @caret = Screen.cluster_end(@value, c)
     end
 
@@ -144,13 +155,7 @@ module Gori::Tui
     def delete_selection : Bool
       span = @sel.selection_span(@caret)
       return false unless span
-      # Clamp both ends: `selection_span` reports the raw anchor/caret pair without bounding
-      # it to the CURRENT value, so any path that shrinks `@value` while an anchor is live
-      # leaves `x1 > @value.size`, and `@value[x1..]` raises IndexError. `undo` was that
-      # path; clamping here keeps the next one from reaching the render loop.
-      x0, x1 = span
-      x0 = Screen.cluster_start(@value, x0.clamp(0, @value.size))
-      x1 = Screen.cluster_end(@value, x1.clamp(x0, @value.size))
+      x0, x1 = selection_bounds(span)
       # `selection_span` never reports an empty span, so the two can only meet here when the
       # whole selection sat past the end of the current value — a fully stale anchor with
       # nothing left to cut. Drop it and report "took nothing" so the caller falls back to
@@ -159,11 +164,22 @@ module Gori::Tui
         @sel.clear_selection
         return false
       end
-      self.value = "#{@value[0, x0]}#{@value[x1..]}"
+      self.value = LineEdit.cut(@value, x0, x1)
       @caret = Screen.cluster_end(@value, x0)
       @sel.clear_selection
       @preedit = ""
       true
+    end
+
+    private def selection_bounds(span : {Int32, Int32}) : {Int32, Int32}
+      # Clamp both ends: `selection_span` reports the raw anchor/caret pair without bounding
+      # it to the CURRENT value, so any path that shrinks `@value` while an anchor is live
+      # leaves `x1 > @value.size`, and `@value[x1..]` raises IndexError. `undo` was that
+      # path; clamping here keeps the next one from reaching the render loop.
+      x0, x1 = span
+      x0 = Screen.cluster_start(@value, x0.clamp(0, @value.size))
+      x1 = Screen.cluster_end(@value, x1.clamp(x0, @value.size))
+      {x0, x1}
     end
 
     def move(d : Int32, selecting : Bool = false) : Nil
@@ -210,7 +226,7 @@ module Gori::Tui
       push_undo
       from = @caret
       word_left
-      self.value = "#{@value[0, @caret]}#{@value[from..]}"
+      self.value = LineEdit.cut(@value, @caret, from)
       @caret = Screen.cluster_end(@value, @caret)
       true
     end
