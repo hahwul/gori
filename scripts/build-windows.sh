@@ -24,6 +24,25 @@ triplet=x64-windows-static
 # then exited during the exhausted-id archive example with no assertion. The
 # last green Windows run linked 3.53.4, which is what this manifest overrides to.
 # `--x-install-root` keeps the tree the workflow caches and Crystal links.
+#
+# The image clones vcpkg when the image is built, so a baseline committed after
+# that is not in the object database: `git show <baseline>:versions/baseline.json`
+# fails before install. vcpkg then reads versions/*.json from the working tree,
+# so the checkout has to be that same commit or the override is resolved against
+# a stale database.
+vcpkg_root=${VCPKG_ROOT:-C:/vcpkg}
+vcpkg_root=${vcpkg_root//\\//}
+baseline=$(sed -n 's/^[[:space:]]*"builtin-baseline"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' packaging/windows/vcpkg.json)
+if [[ -z "$baseline" ]]; then
+  echo "build-windows: packaging/windows/vcpkg.json has no builtin-baseline" >&2
+  exit 1
+fi
+if ! git -C "$vcpkg_root" cat-file -e "${baseline}^{commit}" 2>/dev/null; then
+  git -C "$vcpkg_root" fetch --no-tags origin "$baseline" \
+    || git -C "$vcpkg_root" fetch --no-tags origin master
+fi
+git -C "$vcpkg_root" checkout --detach --force "$baseline"
+echo "vcpkg baseline ${baseline}"
 vcpkg install --triplet "$triplet" \
   --x-manifest-root="packaging/windows" \
   --x-install-root="C:/vcpkg/installed"
