@@ -1,5 +1,6 @@
 require "./types"
 require "../../miner/inject"
+require "../../media_type"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/content_decode"
 
@@ -142,7 +143,7 @@ module Gori
           ct = detail.row.content_type
           # Non-HTML only — a SPA/framework catch-all returns the same index.html for any path and
           # would byte-match the traversal probe with no alias bug. nil type → treat as ineligible.
-          return nil unless ct && !ct.downcase.includes?("html")
+          return nil unless ct && !Gori::MediaType.html_document?(ct)
           path = path_only(Active.origin_form(target))
           return nil unless first_segment(path) # path must be /<seg>/<more>
           {method_up, path}
