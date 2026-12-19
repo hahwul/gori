@@ -71,10 +71,20 @@ module Gori::Tui
       delta > 0 ? Screen.cluster_end(text, to) : Screen.cluster_start(text, to)
     end
 
+    # delete_at carries the character count into the result. Only use
+    # that shortcut when the cut cannot join two partial UTF-8 sequences.
+    def self.cut(text : String, from : Int32, to : Int32) : String
+      if text.bytesize == text.size && (to == text.size || text.byte_at(to) < 0x80)
+        text.delete_at(from...to)
+      else
+        text.sub(from...to, "")
+      end
+    end
+
     # Removing the gap can join the two neighbours into a single glyph.
     private def self.erase(text : String, from : Int32, to : Int32) : {String, Int32}
       return {text, from} if from == to
-      edited = text[0, from] + text[to..]
+      edited = cut(text, from, to)
       {edited, Screen.cluster_end(edited, from)}
     end
 
@@ -122,28 +132,49 @@ module Gori::Tui
     # punctuation, with whitespace skipped first.
     def self.word_left(text : String, caret : Int32) : Int32
       i = caret.clamp(0, text.size)
-      while i > 0 && text[i - 1].whitespace?
+      reader = reader_at(text, i)
+      while ch = reader.previous_char?
         i -= 1
-      end
-      if i > 0
-        word = word_char?(text[i - 1])
-        while i > 0 && !text[i - 1].whitespace? && word_char?(text[i - 1]) == word
-          i -= 1
-        end
+        return run_start(reader, i, word_char?(ch)) unless ch.whitespace?
       end
       i
     end
 
     def self.word_right(text : String, caret : Int32) : Int32
       i = caret.clamp(0, text.size)
-      if i < text.size && !text[i].whitespace?
-        word = word_char?(text[i])
-        while i < text.size && !text[i].whitespace? && word_char?(text[i]) == word
-          i += 1
-        end
+      run_end(reader_at(text, i), i, skip_spaces: true)
+    end
+
+    # Locate the caret once. Re-indexing text[i] at every step decodes a
+    # mixed-width prefix over and over. Keep the returned indices in chars.
+    private def self.reader_at(text : String, i : Int32) : Char::Reader
+      offset = i == text.size ? text.bytesize : text.char_index_to_byte_index(i)
+      Char::Reader.new(text, offset || text.bytesize)
+    end
+
+    # Reader is a value type. Moving left here leaves the caller's copy at
+    # the pressed character for the forward half of a double-click.
+    private def self.run_start(reader : Char::Reader, i : Int32, word : Bool) : Int32
+      while ch = reader.previous_char?
+        break if ch.whitespace? || word_char?(ch) != word
+        i -= 1
       end
-      while i < text.size && text[i].whitespace?
+      i
+    end
+
+    private def self.run_end(reader : Char::Reader, i : Int32, *, skip_spaces : Bool) : Int32
+      return i unless reader.has_next?
+      word = word_char?(reader.current_char)
+      while ch = reader.current_char?
+        break if ch.whitespace? || word_char?(ch) != word
         i += 1
+        reader.next_char
+      end
+      if skip_spaces
+        while reader.has_next? && reader.current_char.whitespace?
+          i += 1
+          reader.next_char
+        end
       end
       i
     end
@@ -155,17 +186,9 @@ module Gori::Tui
       c = cx.clamp(0, line.size)
       return nil if c >= line.size
       return cluster_word_span(line, c) unless line.ascii_only?
-      return nil if line[c].whitespace?
-      word = word_char?(line[c])
-      a = c
-      while a > 0 && !line[a - 1].whitespace? && word_char?(line[a - 1]) == word
-        a -= 1
-      end
-      b = c
-      while b < line.size && !line[b].whitespace? && word_char?(line[b]) == word
-        b += 1
-      end
-      a == b ? nil : {a, b}
+      reader = reader_at(line, c)
+      return nil if reader.current_char.whitespace?
+      {run_start(reader, c, word_char?(reader.current_char)), run_end(reader, c, skip_spaces: false)}
     end
 
     # Classify the entire glyph by its leading character. A combining
@@ -174,15 +197,20 @@ module Gori::Tui
     private def self.cluster_word_span(line : String, cx : Int32) : {Int32, Int32}?
       start = pos = 0
       previous = nil # nil for whitespace, true for word, false for punctuation
+      # Keep a reader in step for the leading character without allocating
+      # a new string for every single-codepoint glyph in a long prefix.
+      reader = Char::Reader.new(line)
       line.each_grapheme do |glyph|
-        ch = glyph.to_s[0]
+        ch = reader.current_char
         kind = ch.whitespace? ? nil : word_char?(ch)
         if kind != previous
           return previous.nil? ? nil : {start, pos} if pos > cx
           start = pos
           previous = kind
         end
-        pos += glyph.size
+        count = glyph.size
+        count.times { reader.next_char }
+        pos += count
       end
       {start, pos} unless previous.nil?
     end
@@ -247,7 +275,7 @@ module Gori::Tui
     end
 
     def query_insert(ch : Char) : Nil
-      @query = "#{@query[0, @qcx]}#{ch}#{@query[@qcx..]}"
+      @query = @query.insert(@qcx, ch)
       @qcx += 1
       query_edited
     end
@@ -282,7 +310,7 @@ module Gori::Tui
       pick = @popup.choice(query_suggestions)
       return false unless pick
       s, e = query_token_span
-      @query = "#{@query[0, s]}#{pick}#{@query[e..]}"
+      @query = @query.sub(s...e, pick)
       @qcx = s + pick.size
       popup_close if close
       query_edited

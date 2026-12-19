@@ -19,6 +19,27 @@ private def type_c0_then_a(controller) : String
 end
 
 describe Gori::Tui::LineEdit do
+  it "recounts characters when a deletion joins two partial UTF-8 sequences" do
+    edited, caret = LineEdit.apply(:delete, "\xc3-\xa9", 1)
+    edited.should eq("é")
+    edited.size.should eq(1)
+    caret.should eq(1)
+  end
+
+  it "keeps character indices while crossing multibyte words, spaces and punctuation" do
+    word = "한글_a-" * 100
+    text = "😀." + word + "　 " + "끝"
+    stop = 2 + word.size
+    LineEdit.word_left(text, stop + 2).should eq(2)
+    LineEdit.word_right(text, 2).should eq(stop + 2)
+    LineEdit.word_span(text, 200).should eq({2, stop})
+    LineEdit.word_span(text, 0).should eq({0, 2})
+    LineEdit.word_span(text, stop).should be_nil
+    LineEdit.word_right(text, Int32::MAX).should eq(text.size)
+    LineEdit.word_left("", 0).should eq(0)
+    LineEdit.word_span("a\xff.끝", 1).should eq({1, 3})
+  end
+
   it "reads the word chords, the line ends, forward delete and the modified backspace" do
     LineEdit.action(key(Termisu::Input::Key::Left, Termisu::Input::Modifier::Ctrl)).should eq(:word_left)
     LineEdit.action(key(Termisu::Input::Key::Right, Termisu::Input::Modifier::Alt)).should eq(:word_right)
