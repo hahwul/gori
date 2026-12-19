@@ -30,6 +30,8 @@ class MemoryBackend < Gori::Tui::Backend
   def put(x : Int32, y : Int32, grapheme : Char | String, fg : Gori::Tui::Color, bg : Gori::Tui::Color, attr : Gori::Tui::Attribute) : Nil
     return unless x >= 0 && y >= 0 && x < @w && y < @h
     g = grapheme.is_a?(Char) ? grapheme.to_s : (grapheme.empty? ? " " : grapheme)
+    wide = Gori::Tui::Screen.display_width(g) == 2
+    return if wide && x + 1 >= @w
     # Writing onto a continuation column orphans the wide glyph that owns it.
     blank_cell(y, x - 1) if x > 0 && @cont_grid[y][x]
     @cont_grid[y][x] = false
@@ -37,17 +39,18 @@ class MemoryBackend < Gori::Tui::Backend
     @cluster_grid[y][x] = g
     @fg_grid[y][x] = fg
     @bg_grid[y][x] = bg
-    claim_trailing(y, x, g)
+    claim_trailing(y, x, wide)
   end
 
   # A width-2 glyph claims x+1 as its continuation; a narrow one drawn over a wide glyph's
   # lead orphans the trailing cell that glyph had claimed, which the terminal clears.
-  private def claim_trailing(y : Int32, x : Int32, g : String) : Nil
+  private def claim_trailing(y : Int32, x : Int32, wide : Bool) : Nil
     return if x + 1 >= @w
-    if Gori::Tui::Screen.display_width(g) == 2
+    if wide
+      blank_cell(y, x + 2) if x + 2 < @w && @cont_grid[y][x + 2]
+      blank_cell(y, x + 1)
       @cont_grid[y][x + 1] = true
     elsif @cont_grid[y][x + 1]
-      @cont_grid[y][x + 1] = false
       blank_cell(y, x + 1)
     end
   end
@@ -58,6 +61,7 @@ class MemoryBackend < Gori::Tui::Backend
   # on a caret that had just erased the wide glyph under it, which is exactly the bug the
   # caret specs exist to catch.
   private def blank_cell(y : Int32, x : Int32) : Nil
+    @cont_grid[y][x] = false
     @grid[y][x] = ' '
     @cluster_grid[y][x] = " "
     @fg_grid[y][x] = Gori::Tui::Color.default

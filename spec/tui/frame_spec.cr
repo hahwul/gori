@@ -1,0 +1,52 @@
+require "../spec_helper"
+require "../support/memory_backend"
+
+include Gori::Tui
+
+describe Gori::Tui::Frame do
+  it "keeps a narrow option row inside its border with or without a fixed value column" do
+    [nil, 9].each do |value_x|
+      (0..24).each do |width|
+        backend = MemoryBackend.new(32, 1)
+        right = 3 + width
+        screen = Screen.new(backend)
+        stop = Frame.option_cycle(screen, 3, 0, right, Theme.panel, "표시 방식:", ["한글", "English"], 0, true, value_x)
+        stop.should be <= right
+        backend.row(0)[right..].strip.should be_empty
+        backend.cont_grid[0][right].should be_false
+        backend.row(0).should contain("한") if width >= 12
+      end
+    end
+  end
+
+  it "keeps the complete cue when a short value fits exactly" do
+    backend = MemoryBackend.new(16, 1)
+    Frame.option_cycle(Screen.new(backend), 0, 0, 8, Theme.panel, "N:", ["1", "2"], 0, true)
+    backend.row(0).rstrip.should eq("N: 1 ‹/›")
+  end
+
+  it "leaves the border intact when a selected row has no interior" do
+    backend = MemoryBackend.new(12, 5)
+    screen = Screen.new(backend)
+    box = Rect.new(1, 1, 8, 3)
+    Frame.card(screen, box)
+    [0, 1, 3, 4].each { |y| Frame.row_band(screen, box, y, true) }
+    Frame.row_band(screen, Rect.new(1, 1, 2, 3), 2, true)
+    backend.row(1).strip.should eq("╭──────╮")
+    backend.row(2).strip.should eq("│      │")
+    backend.row(3).strip.should eq("╰──────╯")
+    backend.row(4).strip.should be_empty
+  end
+
+  it "drops the theme swatch before it can overwrite a label or the gauge column" do
+    (1..22).each do |width|
+      backend = MemoryBackend.new(36, 1)
+      Frame.theme_row(Screen.new(backend), 8, 0, width, Theme.active_name, true, gauge_col: true)
+      row = backend.row(0)
+      row[0, 8].strip.should be_empty
+      row[8 + width - 1..].strip.should be_empty
+      row.should contain("█████") if width >= 14
+      row.should_not contain("█") if width < 14
+    end
+  end
+end

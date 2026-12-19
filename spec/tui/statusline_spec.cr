@@ -264,6 +264,20 @@ private def statusline_row(w : Int32, segments : Array(Ansi::Segment), failed = 
 end
 
 describe Gori::Tui::Chrome, "render_statusline" do
+  it "clips the whole row once, without appending a later colour after an ellipsis" do
+    _, row = statusline_row(5, Ansi.parse("한글A\e[31mB"))
+    row.should eq(" 한 … ")
+    _, row = statusline_row(5, Ansi.parse("ABCD\e[32mE"))
+    row.should eq(" ABC…")
+  end
+
+  it "keeps a grapheme crossing an ANSI boundary in the colour of its first character" do
+    be, _ = statusline_row(12, Ansi.parse("\e[31me\e[32m\u0301한"))
+    be.cluster_row(1).should contain("e\u0301한")
+    be.fg_at(1, 1).should eq(Color.ansi8(1))
+    be.fg_at(2, 1).should eq(Color.ansi8(2))
+  end
+
   it "draws the script's line inset by one column and blanks the rest of the row" do
     _, row = statusline_row(20, Ansi.parse("up 3"))
     row.should eq(" up 3               ")

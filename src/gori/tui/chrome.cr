@@ -685,9 +685,10 @@ module Gori::Tui
           # A numbered label wears its `N:` dimmer than the name, as the sub-tab strip's chips do
           # (`chip_zones` is the one definition of that run). Widths are untouched: the number is
           # part of the label, so the click hit-test sees the same cells the paint does.
-          num_end = numbered ? chip_zones(label)[0] : 0
-          screen.text(seg.x + 1, seg.y, label[0, num_end], menu_number_ink, Theme.bg) if num_end > 0
-          screen.text(seg.x + 1 + num_end, seg.y, label[num_end..], Theme.muted, Theme.bg)
+          num_end = numbered ? Screen.cluster_end(label, chip_zones(label)[0]) : 0
+          x = seg.x + 1
+          x = screen.text(x, seg.y, label[0, num_end], menu_number_ink, Theme.bg) if num_end > 0
+          screen.text(x, seg.y, label[num_end..], Theme.muted, Theme.bg)
         end
       end
 
@@ -756,7 +757,7 @@ module Gori::Tui
     # The single source of menu-segment geometry: each visible tab's {symbol, label,
     # rect} plus the window `start` (so render can flag the `‹` overflow marker).
     # Mirrors the old inline render_menu loop exactly — windowing via scroll_start,
-    # segments laid " label " with a 1-col gap, the same `> rect.right + 1` break.
+    # segments laid " label " with a 1-col gap.
     # The `N:` run's ink on an inactive tab: a step below the name's `Theme.muted`, since the
     # bar's names are already muted and the number must read as the lesser half.
     MENU_NUMBER_DIM = 0.55
@@ -814,7 +815,7 @@ module Gori::Tui
         # take what is left — the old geometry, and the only shape a narrow row can hold.
         # (No room even for that: no stop is drawn, and `0` still works.)
         more = Rect.new(px, rect.y, pill_w, 1)
-        area = Rect.new(rect.x, rect.y, {px - 1 - rect.x, 0}.max, 1)
+        area = Rect.new(rect.x, rect.y, px - rect.x, 1)
       end
       segs, start, _ = pack_segments(area, tabs, labels, widths, active_idx)
 
@@ -843,8 +844,15 @@ module Gori::Tui
       tabs.each_with_index do |(sym, _), i|
         next if i < start
         seg_w = widths[i]
-        break if x + seg_w > area.right + 1
-        segs << {sym, labels[i], Rect.new(x, area.y, seg_w, 1)}
+        # Keep an oversized active tab visible, with the same clipped
+        # rectangle for painting and pointer hits. Leave both pads intact.
+        label = labels[i]
+        if x + seg_w > area.right
+          break unless i == active_idx && area.right - x >= 3
+          seg_w = area.right - x
+          label = Screen.fit(label, seg_w - 2)
+        end
+        segs << {sym, label, Rect.new(x, area.y, seg_w, 1)}
         x += seg_w + 1 # a column of breathing room between segments
       end
       {segs, start, x - 1}
@@ -953,6 +961,8 @@ module Gori::Tui
       screen.fill(seg, bg) if mark
       screen.cell(seg.x, seg.y, MARK, Theme.accent, bg) if mark
       num_end, tag_start = chip_zones(label)
+      # A name can begin with a combining mark attached to the colon.
+      num_end = Screen.cluster_end(label, num_end)
       x = seg.x + 1
       x = screen.text(x, seg.y, label[0, num_end], Theme.muted, bg, width: ink_end - x) if num_end > 0
       x = screen.text(x, seg.y, label[num_end...tag_start], mark ? Theme.text_bright : Theme.text, bg, width: ink_end - x)
@@ -1013,7 +1023,7 @@ module Gori::Tui
       # tail of one chip landing on the next. `x`, `rect.right` and scroll_start's `avail` were
       # always columns; they were merely being fed character counts.
       labels = fit_chip_labels(labels, vis, {rect.w - 2, 0}.max)
-      widths = labels.map { |l| Screen.display_width(l) + 2 } # one space of padding each side
+      widths = labels.map { |label| strip_chip_width(label) }
       # Window over the VISIBLE positions so the active chip stays on-screen; reserve a
       # column on each edge for the ‹ / › overflow markers.
       apos = vis.index(active) || 0
@@ -1058,8 +1068,14 @@ module Gori::Tui
       labels.map { |l| clip_chip_name(l, lo) }
     end
 
+    # A blank name still needs a selectable interior cell. A two-cell
+    # segment would stop the packer and hide every tab after it.
+    private def self.strip_chip_width(label : String) : Int32
+      {Screen.display_width(label), 1}.max + 2
+    end
+
     private def self.strip_width(labels : Array(String), vis : Array(Int32)) : Int32
-      vis.sum { |i| Screen.display_width(labels[i]) + 2 } + 2 * {vis.size - 1, 0}.max
+      vis.sum { |i| strip_chip_width(labels[i]) } + 2 * {vis.size - 1, 0}.max
     end
 
     private def self.name_cols(label : String) : Int32
@@ -1303,8 +1319,7 @@ module Gori::Tui
     # script's stdout, already split into ANSI-coloured segments. A nil fg/bg (the
     # script used the terminal default, or reset) resolves to the theme's own colours.
     # The whole row is filled with the canvas bg first so an unclosed colour or a short
-    # line can't leave stale cells; over-long output is truncated by display width via
-    # Screen#text's width clamp (CJK/emoji-safe).
+    # line can't leave stale cells. Fit the entire line before applying its colours.
     #
     # `failed` says the row is GORI's marker — "⋯ (exit 127)", "⋯ (timed out)" — rather
     # than anything the script printed, and it changes only the default ink: yellow, the
@@ -1319,11 +1334,29 @@ module Gori::Tui
       screen.fill(rect, Theme.bg)
       ink = failed ? Theme.yellow : Theme.text
       x = rect.x + 1
-      segments.each do |seg|
-        break if x >= rect.right
-        fg = seg.fg || ink
-        bg = seg.bg || Theme.bg
-        x = screen.text(x, rect.y, seg.text, fg, bg, seg.attr, width: {rect.right - x, 0}.max)
+      room = rect.right - x
+      return if room <= 0 || segments.empty?
+      if segments.size == 1
+        seg = segments.first
+        screen.text(x, rect.y, seg.text, seg.fg || ink, seg.bg || Theme.bg, seg.attr, width: room)
+        return
+      end
+
+      # An SGR change can be inside a grapheme. Use the style of its
+      # first byte and advance across all runs it consumed. Clipping a
+      # run at a time could also append unrelated text after an ellipsis.
+      line = segments.join(&.text)
+      index = offset = 0
+      Screen.fit(line, room).each_grapheme do |g|
+        while offset >= segments[index].text.bytesize
+          offset -= segments[index].text.bytesize
+          index += 1
+        end
+        seg = segments[index]
+        glyph = g.to_s
+        screen.cell(x, rect.y, glyph, seg.fg || ink, seg.bg || Theme.bg, seg.attr)
+        x += Screen.grapheme_cols(glyph)
+        offset += glyph.bytesize
       end
     end
 

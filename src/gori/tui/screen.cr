@@ -130,6 +130,11 @@ module Gori::Tui
       return if x + 1 >= @w
       ni = idx + 1
       if width == 2
+        # Covering a wide lead at x+1 also releases its tail at x+2.
+        # Otherwise flush skips that orphan as a continuation forever.
+        if x + 2 < @w && @back.unsafe_fetch(idx + 2).cont?
+          @back.unsafe_put(idx + 2, GridCell.blank)
+        end
         # Claim the trailing column as a continuation so the earlier full-screen `fill` (which
         # wrote a space there) can't forward that space and clobber termisu's continuation cell.
         @back.unsafe_put(ni, GridCell.new("", fg, bg, attr, cont: true))
@@ -265,7 +270,12 @@ module Gori::Tui
 
     private def note_ink(x : Int32, y : Int32, g : String) : Nil
       return unless w = @watch
-      @inked = true if g != " " && w.any?(&.contains?(x, y))
+      return if @inked || g == " "
+      # The companion must also yield when only a continuation overlaps.
+      @inked = w.any? do |spot|
+        spot.contains?(x, y) || (spot.x == x + 1 && spot.contains?(x + 1, y) &&
+          Termisu::UnicodeWidth.grapheme_width(g) == 2)
+      end
     end
 
     # Interned single-cell Strings for the 128 ASCII codepoints, so drawing a Char never
@@ -584,21 +594,22 @@ module Gori::Tui
     # past the (possibly truncated) text. Properly advances for full-width chars.
     def text(x : Int32, y : Int32, str : String, fg : Color, bg : Color = Theme.bg,
              attr : Attribute = Attribute::None, width : Int32? = nil) : Int32
-      limit = width || (@width - x)
+      limit = @width - x
+      limit = width if width && width < limit
       return x if limit <= 0
       # ASCII fast path — the common case (line numbers, method/host/path, headers):
       # display width == char count, so skip fit()'s full-width pre-scan, the second
       # grapheme walk, and the truncation String builder. Same ellipsis semantics.
-      if ascii_printable?(str)
+      if Screen.printable_ascii?(str)
         n = str.size
         draw = n <= limit ? n : (limit == 1 ? 1 : limit - 1)
         i = 0
         str.each_char do |ch|
-          break if i >= draw || x + i >= @width
+          break if i >= draw
           cell(x + i, y, ch, fg, bg, attr)
           i += 1
         end
-        if n > limit && limit >= 2 && x + limit - 1 < @width
+        if n > limit && limit >= 2
           cell(x + limit - 1, y, '…', fg, bg, attr)
           return x + limit
         end
@@ -622,10 +633,6 @@ module Gori::Tui
         cur_x += gw
       end
       cur_x
-    end
-
-    private def ascii_printable?(str : String) : Bool
-      str.to_slice.all? { |b| b >= 0x20_u8 && b <= 0x7e_u8 }
     end
 
     # Clipped here, once per rect, so the backend's span write never has to. `Theme.text` as
@@ -698,7 +705,7 @@ module Gori::Tui
     property desired_cursor : {Int32, Int32}? = nil
 
     def cursor(x : Int32, y : Int32) : Nil
-      @desired_cursor = {x, y}
+      @desired_cursor = (0 <= x < @width && 0 <= y < @height) ? {x, y} : nil
     end
 
     # Draws a single-line editable field at (x, y): the committed `value` with an
