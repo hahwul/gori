@@ -41,7 +41,14 @@ module Gori
         sub == "stomp" || sub.ends_with?(".stomp")
       end
 
-      def decode(payload : Bytes) : Array(Decoded)?
+      # Without a selection, a mixed offer cannot establish 1.0. Keep the existing
+      # modern interpretation in that case and for transcripts with no version.
+      def v10?(subs : Array(String)?) : Bool
+        return false unless subs && subs.includes?("v10.stomp")
+        subs.none? { |s| hinted?(s) && s != "v10.stomp" }
+      end
+
+      def decode(payload : Bytes, *, unescape_headers : Bool = true) : Array(Decoded)?
         return nil if payload.empty?
         # Both prefilters run on BYTES, before any String is materialised. This decoder is
         # offered every frame of every transcript on every pane rebuild, and one that allocates
@@ -52,7 +59,7 @@ module Gori
         # whitespace, so it never enables the decoder on its own.
         return [Decoded.new(kind: "heartbeat", strong: false)] if eol_only?(payload)
         return nil unless payload.index(0_u8) # no terminator, no STOMP
-        frames(payload)
+        frames(payload, unescape_headers)
       rescue
         nil
       end
@@ -61,22 +68,25 @@ module Gori
       # never a `split`: a message of nothing but NULs would otherwise materialise a substring
       # per byte before any cap could look at it, and — see `frame_end` — a NUL is not reliably
       # a boundary in the first place.
-      private def frames(payload : Bytes) : Array(Decoded)?
+      private def frames(payload : Bytes, unescape_headers : Bool) : Array(Decoded)?
         out = [] of Decoded
         pos = 0
         while out.size < MAX_RECORDS && pos < payload.size
           pos = skip_eol(payload, pos) # heartbeats sent between frames
           break if pos >= payload.size
           stop = frame_end(payload, pos) || break
-          out << (frame(String.new(payload[pos, stop - pos]).scrub) || WsProto.unreadable)
+          out << (frame(String.new(payload[pos, stop - pos]).scrub, unescape_headers) || WsProto.unreadable)
           pos = stop + 1
         end
-        out << WsProto.truncated if out.size == MAX_RECORDS && payload.index(0_u8, pos)
         # Bytes after the last terminator that are not inter-frame EOL: a message cut short, or
         # one that was never STOMP. Either way the frames already read stay read — dropping the
         # whole message over its tail is what lost a valid frame's siblings — and the tail gets
         # a row rather than vanishing.
-        out << WsProto.unreadable if skip_eol(payload, pos) < payload.size
+        if out.size == MAX_RECORDS && payload.index(0_u8, pos)
+          out << WsProto.truncated
+        elsif skip_eol(payload, pos) < payload.size
+          out << WsProto.unreadable
+        end
         # Every real STOMP frame is `strong`, so a message that yielded only unreadable rows
         # was never STOMP and falls through to raw.
         out.any?(&.strong) ? out : nil
@@ -132,11 +142,11 @@ module Gori
         pos
       end
 
-      private def frame(chunk : String) : Decoded?
+      private def frame(chunk : String, unescape_headers : Bool) : Decoded?
         nl = chunk.index('\n') || return nil
         command = chunk[0, nl].rstrip('\r')
         return nil unless COMMANDS.includes?(command)
-        escaped = !NO_ESCAPE.includes?(command)
+        escaped = unescape_headers && !NO_ESCAPE.includes?(command)
         headers = [] of {String, String}
         lines = chunk[(nl + 1)..].split('\n')
         body_at = lines.size

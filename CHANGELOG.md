@@ -10,6 +10,7 @@
 - Probe treats cookie scopes rejected by browsers as non-exposures and checks JSONP on every successful response status.
 - Probe confirms CORS exposure only when a body or an exposed custom response header is readable.
 - Probe requires exact operations media types and a non-empty Prometheus version parameter.
+- The WebSocket view preserves backslashes in STOMP 1.0 headers and reads Action Cable JSON with surrounding whitespace. It reports truncation only for omitted records, without marking valid STOMP batches as unreadable or changing the primary protocol (#1009)
 - gori intercepts HTTP/3 on transparent and reverse listeners with `http3` on, bounds frame buffering per stream, and supports HTTP/3 in Repeater, `gori run`, MCP and the `proto:h3` filter. Builds without OpenSSL 3.5, including the Windows and snap packages, leave HTTP/3 out and say so (#825, #2224)
 - Claude Desktop can install gori from a `.mcpb` bundle attached to each release. The bundle includes that platform's binary and starts the MCP server unbound, with the `@recon` tools (#2032)
 - On the classic Windows console, Hangul uses a fullwidth face for the session, captured text keeps its own symbols, and the selection bar and follow mark have ASCII fallbacks (#2222)
