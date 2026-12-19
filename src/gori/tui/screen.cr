@@ -404,8 +404,7 @@ module Gori::Tui
       # Include the pointed cell itself. Its cluster may extend past the viewport.
       cells = target < str.bytesize ? target + 1 : str.bytesize
       if printable_prefix?(str, cells)
-        character = target if target < str.bytesize && !clipped_pointer?(target, 1, left, width, painted.try(&.covers?(target))) { target + 1 < str.bytesize }
-        return PointerHit.new({target, str.bytesize}.min, character)
+        return ascii_hit(str.bytesize, target, left, width, painted)
       end
       acc = 0
       i = 0
@@ -422,6 +421,12 @@ module Gori::Tui
         i += g.size
       end
       PointerHit.new(str.size, nil)
+    end
+
+    private def self.ascii_hit(size : Int32, target : Int32, left : Int32, width : Int32?,
+                               painted : Range(Int32, Int32)?) : PointerHit
+      character = target if target < size && !clipped_pointer?(target, 1, left, width, painted.try(&.covers?(target))) { target + 1 < size }
+      PointerHit.new({target, size}.min, character)
     end
 
     # The renderer replaces a partial leading glyph with spaces and reserves the
@@ -621,19 +626,7 @@ module Gori::Tui
       # display width == char count, so skip fit()'s full-width pre-scan, the second
       # grapheme walk, and the truncation String builder. Same ellipsis semantics.
       if Screen.printable_prefix?(str, limit)
-        n = str.bytesize
-        draw = n <= limit ? n : (limit == 1 ? 1 : limit - 1)
-        i = 0
-        str.each_char do |ch|
-          break if i >= draw
-          cell(x + i, y, ch, fg, bg, attr)
-          i += 1
-        end
-        if n > limit && limit >= 2
-          cell(x + limit - 1, y, '…', fg, bg, attr)
-          return x + limit
-        end
-        return x + i
+        return draw_ascii(x, y, str, limit, bg, attr) { fg }
       end
       # Non-ASCII (CJK/emoji/combining) and controls: grapheme-aware truncation + draw.
       # Unsafe codepoints use their visible badge width, matching what `cell` writes.
@@ -653,6 +646,24 @@ module Gori::Tui
         cur_x += gw
       end
       cur_x
+    end
+
+    # Plain and styled runs use the same clipping rule. An ellipsis inherits
+    # the colour of the first omitted character, just as in the fitted run.
+    private def draw_ascii(x : Int32, y : Int32, str : String, limit : Int32, bg : Color,
+                           attr : Attribute, & : Int32 -> Color) : Int32
+      truncate = str.bytesize > limit && limit >= 2
+      draw = truncate ? limit - 1 : {str.bytesize, limit}.min
+      i = 0
+      while i < draw
+        cell(x + i, y, str.byte_at(i).unsafe_chr, yield(i), bg, attr)
+        i += 1
+      end
+      if truncate
+        cell(x + i, y, '…', yield(i), bg, attr)
+        i += 1
+      end
+      x + i
     end
 
     # Clipped here, once per rect, so the backend's span write never has to. `Theme.text` as
@@ -764,7 +775,19 @@ module Gori::Tui
       a = Screen.cluster_start(line, {x0, line.size}.min)
       b = Screen.cluster_end(line, {x1, line.size}.min)
       right = {x + width, @width}.min
+      return if right <= x
+      # A selection paints actual cells even at the clipping edge. Bound
+      # both the prefix check and the tint to the visible part of the row.
+      limit = {b, right - x}.min
+      if line.size == line.bytesize && Screen.printable_ascii?(line.to_slice[0, limit])
+        while a < limit
+          cell(x + a, y, line.byte_at(a).unsafe_chr, fg, bg)
+          a += 1
+        end
+        return
+      end
       px = x + Screen.draw_width(line[0, a])
+      return if px >= right
       # One forward walk (`Wrap.each_cluster`): `cluster_end` + `line[i...e]` per cluster
       # re-walked a non-ASCII line from byte 0 each time.
       Wrap.each_cluster(line, a, b) do |seg|
@@ -811,7 +834,7 @@ module Gori::Tui
               else
                 Screen.input_start(value, cx, preedit, right - x)
               end
-      value = value[start..]
+      value = input_slice(value, start, right - x)
       cx -= start
       prefix = value[0, cx]
       suffix = value[cx..]
@@ -851,8 +874,8 @@ module Gori::Tui
     # the caret glyph (or the preedit and its blank caret) would overflow, then far enough
     # right to keep it on screen. Walks by COLUMN width so a CJK value scrolls by columns —
     # specifically `draw_width`, the same grapheme measure as the field's renderer.
-    # A zero-width char can have a visible badge in the field. The window steps
-    # `start` back one grapheme at a time and returns a character index into `value`.
+    # A zero-width char can have a visible badge in the field. The returned
+    # index counts characters, even when several of them form a single glyph.
     # A value already windowed by it fits, so it answers 0 for that slice.
     def self.input_start(value : String, cx : Int32, preedit : String, width : Int32) : Int32
       c = cluster_start(value, cx.clamp(0, value.size))
@@ -873,15 +896,25 @@ module Gori::Tui
         count = {c, width - used}.min
         return c - count if printable_ascii?(value.to_slice[c - count, count])
       end
-      return 0 if draw_width(value[0, c]) + used <= width
+      # Short fields often fit outright. Avoid allocating a queue for them.
+      budget = width - used
+      return 0 if c <= budget && draw_width(value[0, c]) <= budget
+      # Each cluster costs at least one column. Keep only the last
+      # field-width clusters, then measure backwards until full. Looking
+      # up each preceding boundary separately would scan from zero again.
+      window = Deque(String::Grapheme).new
+      pos = 0
+      value.each_grapheme do |g|
+        window.shift if window.size == budget
+        window << g
+        pos += g.size
+        break if pos >= c
+      end
       start = c
-      # Whole clusters, so the window never opens on a combining mark or a ZWJ tail.
-      while start > 0
-        prev = cluster_start(value, start - 1)
-        w = draw_width(value[prev...start])
-        break if used + w > width
-        used += w
-        start = prev
+      while g = window.pop?
+        budget -= grapheme_cols(g)
+        break if budget < 0
+        start -= g.size
       end
       start
     end
@@ -921,19 +954,44 @@ module Gori::Tui
       {band, ink}
     end
 
+    # Keep one extra character to tell a clipped edge from the end. Only
+    # use byte offsets when every character is one byte and the window
+    # is printable. Otherwise preserve the original grapheme boundaries.
+    private def input_slice(value : String, start : Int32, columns : Int32) : String
+      count = {columns, 0}.max
+      if value.bytesize == value.size && count < value.size - start &&
+         Screen.printable_ascii?(value.to_slice[start, count + 1])
+        return value.byte_slice(start, count + 1)
+      end
+      value[start..]
+    end
+
     # The character index a click `dx` columns into an `input_line` field lands on, given the
     # `start` that field's last frame drew from (`input_line`'s return; 0 for a field drawn
     # unwindowed). The one place a click is rebased by the scroll offset.
     def self.input_click(value : String, start : Int32, dx : Int32) : Int32
-      start = start.clamp(0, value.size)
-      start + column_for_click(value[start..], dx)
+      input_hit(value, start, dx, nil, nil).caret
     end
 
     def self.input_pointer(value : String, start : Int32, dx : Int32, width : Int32,
                            painted : Range(Int32, Int32)? = nil) : PointerHit
+      input_hit(value, start, dx, width, painted)
+    end
+
+    private def self.input_hit(value : String, start : Int32, dx : Int32, width : Int32?,
+                               painted : Range(Int32, Int32)?) : PointerHit
       start = start.clamp(0, value.size)
+      return pointer_hit(value, dx, width: width, painted: painted) if start == 0
+      return PointerHit.new(start, nil) if dx < 0
       window = painted.try { |span| (span.begin - start)..(span.end - start) }
-      hit = pointer_hit(value[start..], dx, width: width, painted: window)
+      # Inspect through the pointed cell without copying the scrolled suffix.
+      size = value.size - start
+      cells = dx < size ? dx + 1 : size
+      hit = if value.bytesize == value.size && printable_ascii?(value.to_slice[start, cells])
+              ascii_hit(size, dx, 0, width, window)
+            else
+              pointer_hit(value[start..], dx, width: width, painted: window)
+            end
       PointerHit.new(start + hit.caret, hit.character.try { |i| start + i })
     end
 
@@ -951,6 +1009,10 @@ module Gori::Tui
       right = {right, @width}.min
       room = {right - x, 0}.max
       return text(x, y, str, fg, bg, width: room) unless colors
+      return x if room == 0
+      if Screen.printable_prefix?(str, room)
+        return draw_ascii(x, y, str, room, bg, Attribute::None) { |i| colors[offset + i]? || fg }
+      end
       px = x
       fit(str, room).each_grapheme do |g|
         glyph = g.to_s
