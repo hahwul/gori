@@ -195,11 +195,20 @@
     function close(t, time) {
       var e = ease(t);
       if (ok(wall)) {
-        var s = Math.max(W / wall.naturalWidth, H / wall.naturalHeight) * 1.06;
-        var dw = wall.naturalWidth * s, dh = wall.naturalHeight * s;
-        var dx = (W - dw) / 2 + (reduced ? 0 : Math.sin(time * 0.1) * W * 0.02), dy = (H - dh) / 2 + (1 - e) * H * 0.35;
-        o.filter = "grayscale(1) contrast(1.25) brightness(" + (0.25 + 0.75 * e) + ")";
-        o.drawImage(wall, dx, dy, dw, dh); o.filter = "none";
+        /* Anchor the sky and ridgeline separately so portrait screens keep
+           both discs and all five peaks around the install text. */
+        var w = wall.naturalWidth, h = wall.naturalHeight;
+        var drift = reduced ? 0 : Math.sin(time * 0.1) * W * 0.02;
+        var rise = (1 - e) * H * 0.35;
+        var skyW = Math.min(W * 0.45, H * 0.44), skyH = skyW * (h * 0.4) / (w * 0.25);
+        var skyY = H * 0.2 - skyH / 2 + rise;
+        o.filter = "grayscale(1) contrast(1.08) brightness(" + (0.25 + 1.35 * e) + ")";
+        o.drawImage(wall, 0, 0, w * 0.25, h * 0.4, drift, skyY, skyW, skyH);
+        o.drawImage(wall, w * 0.75, 0, w * 0.25, h * 0.4, W - skyW + drift, skyY, skyW, skyH);
+        var baseH = Math.min(H * 0.26, W * 0.36);
+        o.drawImage(wall, 0, h * 0.7, w, h * 0.3,
+          drift - W * 0.02, H * 0.92 - baseH + rise, W * 1.04, baseH);
+        o.filter = "none";
       } else drawStars(time, 0.4 * e);
       grey(0); o.globalAlpha = 0.35; o.fillRect(0, 0, W, H); o.globalAlpha = 1;
       pool(W / 2, H * 0.42, W * 0.28, 0.6);

@@ -73,7 +73,7 @@ homes:
 | Deep gold | `#8a6a28` | The same role on a light canvas, dark enough to stay readable | `focus_gold` in `goriday`; this site uses `#a8791f` |
 | Ink | `#0a0a0b` | The terminal canvas | `bg` in `goridark` |
 | Indigo-black | `#080a11` | This site's canvas: the same night, a shade bluer | The site's `--bg` |
-| Cloud indigo | `#6c7eb2` | The cloud and wave line-work in the wallpapers | The site's `--cloud-rgb` |
+| Cloud indigo | `#6c7eb2` | The site's background tints and note callouts | The site's `--cloud-rgb` |
 | Paper | `#faf9f7` | The light canvas, on both surfaces | `bg` in `goriday`, and the site's light `--bg` |
 
 Only HTTP status keeps functional colour in the TUI, and the theme decides
@@ -82,17 +82,18 @@ thirty-two built-in palettes.
 
 ## Wallpaper {#wallpaper}
 
-The palette was sampled from this painting of ink, gold leaf and brushed cloud
-line-work. It comes in two cuts, both at the 1920 × 1080 desktop size.
+**Five Peaks in Gold** draws on *Irworobongdo* (일월오봉도), the painted screen
+behind the Joseon throne. A silver moon and a red sun flank five peaks traced
+in fine gold lines. Both wallpapers are 1920 × 1080.
 
 <div class="art-gallery">
   <figure>
-    <img src="/images/gori-wallpaper.webp" alt="Dark ink-and-gold wallpaper of stylised clouds and waves, with the gold gori mark and wordmark centred" width="1920" height="1080" loading="lazy" decoding="async">
+    <img src="/images/gori-wallpaper.webp" alt="Gold gori mark and wordmark above five gold-lined peaks, with the moon on the left and the sun on the right" width="1920" height="1080" loading="lazy" decoding="async">
     <figcaption><strong>With the mark</strong>: 1920 × 1080<br>
       <a href="/images/gori-wallpaper.webp" download="gori-wallpaper.webp">WebP</a></figcaption>
   </figure>
   <figure>
-    <img src="/images/wallpaper.webp" alt="The same ink-and-gold cloud and wave painting without any logo" width="1920" height="1080" loading="lazy" decoding="async">
+    <img src="/images/wallpaper.webp" alt="Five peaks in fine gold lines beneath a silver moon and a red sun, without the logo" width="1920" height="1080" loading="lazy" decoding="async">
     <figcaption><strong>Plain</strong>: 1920 × 1080<br>
       <a href="/images/wallpaper.webp" download="gori-wallpaper-plain.webp">WebP</a></figcaption>
   </figure>

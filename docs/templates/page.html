@@ -6,13 +6,13 @@
    (style.css, "The landing"), with one fixed canvas behind them that
    js/home-art.js paints as an ordered-dither field: the knot approaching,
    the loop, a History table raining past the figures, the TUI captures as a
-   film strip, the seam, the name in pixel Hangul, the wallpaper's clouds.
+   film strip, the seam, the name in pixel Hangul, the wallpaper's five peaks.
    The DOM holds only the words, so a no-script visit or reduced motion still
    reads as eight plain screens; the canvas is decoration over them. #}
 <main id="main" class="home-main">
   <canvas class="home-art" id="homeArt" aria-hidden="true"
     data-knot="{{ base_url }}/images/gori.png"
-    data-wall="{{ base_url }}/images/gori-wallpaper.webp"
+    data-wall="{{ base_url }}/images/wallpaper.webp"
     data-shots="{{ base_url }}/images/tui/history.svg,{{ base_url }}/images/tui/repeater.svg,{{ base_url }}/images/tui/fuzzer.svg,{{ base_url }}/images/tui/issues.svg"></canvas>
 
   <nav class="home-rail" aria-label="{{ "home.rail_aria" | t }}">
