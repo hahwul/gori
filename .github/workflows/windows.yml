@@ -8,6 +8,7 @@ on:
     paths:
       - .github/workflows/windows.yml
       - scripts/build-windows.sh
+      - spec/scripts/build_windows_spec.sh
       - scripts/windows_specs.sh
       - packaging/windows/vcpkg.json
       - shard.yml
@@ -20,6 +21,7 @@ on:
     paths:
       - .github/workflows/windows.yml
       - scripts/build-windows.sh
+      - spec/scripts/build_windows_spec.sh
       - scripts/windows_specs.sh
       - packaging/windows/vcpkg.json
       - shard.yml
@@ -50,6 +52,8 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+      - name: Check vcpkg checkout safety
+        run: bash spec/scripts/build_windows_spec.sh
       - id: scope
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -59,8 +63,8 @@ jobs:
           if [ "$EVENT_NAME" = "pull_request" ]; then
             base="origin/$BASE_REF"
             mode=$(scripts/ci_test_scope.sh "$base")
-            if git diff --name-only "$(git merge-base "$base" HEAD)" HEAD |
-              grep -qxE '\.github/workflows/windows\.yml|scripts/(build-windows|windows_specs)\.sh|packaging/windows/vcpkg\.json'; then
+            if ! git diff --quiet "$base"...HEAD -- .github/workflows/windows.yml \
+              scripts/build-windows.sh scripts/windows_specs.sh packaging/windows/vcpkg.json; then
               mode=full
             fi
           fi
