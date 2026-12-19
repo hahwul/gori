@@ -10,6 +10,30 @@ private def rows_of(line : String, width : Int32, conceal = nil) : Array(String)
 end
 
 describe Gori::Tui::Wrap do
+  it "skips continuation rows with one layout lookup per crossed line" do
+    layouts = [Wrap.layout("a" * 100_000, 10), Wrap.layout("", 10), Wrap.layout("abcd", 2)]
+    calls = [] of Int32
+    at = ->(i : Int32) { calls << i; layouts[i] }
+    Wrap.step_forward(0, 3, 9996, 3, at).should eq({0, 9999})
+    calls.should eq([0])
+    calls.clear
+    Wrap.step_forward(0, 3, 9998, 3, at).should eq({2, 0})
+    calls.should eq([0, 1])
+    Wrap.step_forward(0, 3, Int32::MAX, 3, at).should eq({2, 1})
+    Wrap.step_forward(2, 1, 0, 3, at).should eq({2, 1})
+  end
+
+  it "maps clicks on continuation rows across clusters, markers and clipped edges" do
+    line = "x" * 200 + "a한e\u{301}\tb"
+    hit = Wrap.row_pointer(line, nil, 200, line.size, 2)
+    hit.should eq(Screen::PointerHit.new(202, 201))
+    Wrap.row_pointer(line, nil, 200, line.size, 3).character.should eq(202)
+    Wrap.row_pointer(line, nil, 200, line.size, 5, reveal: true).character.should eq(205)
+    Wrap.row_pointer(line, nil, 200, line.size, 5).character.should eq(204)
+    Wrap.row_pointer("aaabc xyz", nil, 2, 6, 8).caret.should eq(5)
+    Wrap.row_pointer("aaabc xyz", nil, 2, 6, 2, width: 3).character.should be_nil
+  end
+
   # The forward cursor answers char-index questions for callers that would otherwise re-walk
   # the prefix per cut. It has to count characters exactly as `String#[]` does, captured
   # binary lines included: a stray continuation byte is a character of its own there.
@@ -213,6 +237,12 @@ describe Gori::Tui::Wrap do
   end
 
   describe "row_col / row_index" do
+    it "measures the original bytes when a prepend codepoint precedes invalid UTF-8" do
+      line = String.new("xxxxxxxxb\u{600}\xFF\xFF한e\u{301}\x80 b".to_slice)
+      hit = Wrap.row_pointer(line, nil, 0, line.size, 13, nearest: false, reveal: true, left: 4, width: 16)
+      hit.should eq(Screen::PointerHit.new(9, 9))
+    end
+
     it "keeps the caret at the break on a click beyond the row and reports no glyph" do
       hit = Wrap.row_pointer("서울/next", nil, 0, 2, 5, width: 8)
       hit.should eq(Screen::PointerHit.new(2, nil))

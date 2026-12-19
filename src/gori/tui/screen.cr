@@ -320,7 +320,20 @@ module Gori::Tui
     # Whether every byte is printable ASCII (0x20..0x7e) — one byte, one width-1 cell.
     # Shared with wrap/highlight fast paths so controls cannot take the one-cell shortcut.
     def self.printable_ascii?(str : String) : Bool
-      str.to_slice.all? { |b| b >= 0x20_u8 && b <= 0x7e_u8 }
+      printable_prefix?(str, str.bytesize)
+    end
+
+    # One byte of lookahead proves the last ASCII cell is a complete
+    # grapheme. A combining mark or a keycap just beyond the cut must
+    # take the Unicode path. Never ask for the length in characters here:
+    # that can decode the entire unseen tail of a freshly loaded line.
+    def self.printable_prefix?(str : String, columns : Int32) : Bool
+      n = columns < str.bytesize ? columns + 1 : str.bytesize
+      printable_ascii?(str.to_slice[0, n])
+    end
+
+    def self.printable_ascii?(bytes : Bytes) : Bool
+      bytes.all? { |b| b >= 0x20_u8 && b <= 0x7e_u8 }
     end
 
     private def self.visible_grapheme_width(grapheme : String) : Int32
@@ -350,11 +363,11 @@ module Gori::Tui
       return 0 if target <= 0
       # ASCII fast path: 1 char == 1 cluster == 1 column (see draw_width), so the column IS
       # the index. Keeps every click off the grapheme walk + its per-glyph `to_s` String.
-      return {target, str.size}.min if printable_ascii?(str)
+      return {target, str.bytesize}.min if printable_prefix?(str, target)
       acc = 0
       i = 0
       str.each_grapheme do |g|
-        w = grapheme_cols(g.to_s)
+        w = grapheme_cols(g)
         return i if target < acc + w
         acc += w
         i += g.size # Grapheme#size is the cluster's CHARACTER count — allocates nothing
@@ -388,14 +401,16 @@ module Gori::Tui
                          painted : Range(Int32, Int32)? = nil) : PointerHit
       return PointerHit.new(0, nil) if target < 0
       return PointerHit.new(0, str.empty? ? nil : 0) if target == 0 && width.nil?
-      if printable_ascii?(str)
-        character = target if target < str.size && !clipped_pointer?(target, 1, left, width, painted.try(&.covers?(target))) { target + 1 < str.size }
-        return PointerHit.new({target, str.size}.min, character)
+      # Include the pointed cell itself. Its cluster may extend past the viewport.
+      cells = target < str.bytesize ? target + 1 : str.bytesize
+      if printable_prefix?(str, cells)
+        character = target if target < str.bytesize && !clipped_pointer?(target, 1, left, width, painted.try(&.covers?(target))) { target + 1 < str.bytesize }
+        return PointerHit.new({target, str.bytesize}.min, character)
       end
       acc = 0
       i = 0
       str.each_grapheme do |g|
-        w = grapheme_cols(g.to_s)
+        w = grapheme_cols(g)
         # (w + 1) // 2 keeps a 1-wide cluster flooring (its only cell is its near half) while
         # splitting a 2-wide one down the middle.
         if target < acc + w
@@ -480,6 +495,11 @@ module Gori::Tui
       {display_width(g), 1}.max
     end
 
+    # An existing cluster needs no second segmentation via display_width.
+    private def self.grapheme_cols(g : String::Grapheme) : Int32
+      {visible_grapheme_width(g.to_s), 1}.max
+    end
+
     # Columns `str` occupies when DRAWN: `grapheme_cols` summed over grapheme CLUSTERS,
     # which is exactly how `#text` and `Highlight.draw` advance. THE column measure — the
     # caret, click-to-cursor, h-scroll clamps and tint bands all use this one, and
@@ -512,7 +532,7 @@ module Gori::Tui
       # path off the grapheme walk + its per-glyph `g.to_s` String, as the siblings do.
       return str.size if printable_ascii?(str)
       w = 0
-      str.each_grapheme { |g| w += grapheme_cols(g.to_s) }
+      str.each_grapheme { |g| w += grapheme_cols(g) }
       w
     end
 
@@ -523,10 +543,10 @@ module Gori::Tui
     # multi-MB single line must never be measured in full. Exact for lines under `limit`.
     def self.draw_width_upto(str : String, limit : Int32) : Int32
       return 0 if str.empty? || limit <= 0
-      return {str.size, limit}.min if printable_ascii?(str) # see draw_width: 1 char == 1 cluster
+      return {str.bytesize, limit}.min if printable_prefix?(str, limit)
       w = 0
       str.each_grapheme do |g|
-        w += grapheme_cols(g.to_s)
+        w += grapheme_cols(g)
         return w if w >= limit
       end
       w
@@ -600,8 +620,8 @@ module Gori::Tui
       # ASCII fast path — the common case (line numbers, method/host/path, headers):
       # display width == char count, so skip fit()'s full-width pre-scan, the second
       # grapheme walk, and the truncation String builder. Same ellipsis semantics.
-      if Screen.printable_ascii?(str)
-        n = str.size
+      if Screen.printable_prefix?(str, limit)
+        n = str.bytesize
         draw = n <= limit ? n : (limit == 1 ? 1 : limit - 1)
         i = 0
         str.each_char do |ch|
@@ -670,6 +690,14 @@ module Gori::Tui
 
     def self.fit(str : String, w : Int32) : String
       return "" if w <= 0
+      if printable_prefix?(str, w)
+        return str if str.bytesize <= w
+        return str.byte_slice(0, 1) if w == 1
+        return String.build(w - 1 + "…".bytesize) do |io|
+          io.write(str.to_slice[0, w - 1])
+          io << '…'
+        end
+      end
       if w == 1 # first GRAPHEME (not codepoint): keep flags/ZWJ/combining intact, matching Highlight.draw
         g = str.each_grapheme.first?.try(&.to_s) || ""
         return Screen.grapheme_cols(g) <= 1 ? g : "…" # a wide glyph would paint 2 cells into 1
@@ -836,6 +864,15 @@ module Gori::Tui
              else
                draw_width(preedit) + 1
              end
+      return c if used >= width
+      # When byte and character offsets coincide we can inspect just the
+      # suffix that fills the field. Earlier clusters each cost at least
+      # one cell, so none can change the answer. Still check the bytes:
+      # controls and invalid UTF-8 can also have one byte per character.
+      if value.size == value.bytesize
+        count = {c, width - used}.min
+        return c - count if printable_ascii?(value.to_slice[c - count, count])
+      end
       return 0 if draw_width(value[0, c]) + used <= width
       start = c
       # Whole clusters, so the window never opens on a combining mark or a ZWJ tail.
@@ -864,7 +901,7 @@ module Gori::Tui
       prev = cluster_start(value, prev.clamp(0, value.size))
       return cluster_start(value, c) if c < prev
       fresh = input_start(value, c, preedit, width)
-      return fresh if fresh > prev # the caret ran past the right edge
+      return fresh if fresh >= prev # the end-of-field clamp cannot push us further left
       fill = input_start(value, value.size, preedit, width)
       {prev, {fill, fresh}.max}.min
     end
