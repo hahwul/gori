@@ -7,6 +7,22 @@ private def revealed(s : String, lf = false, max = 200) : String
 end
 
 describe Gori::Tui::Reveal do
+  it "clips ASCII runs without merging adjacent space markers or losing their style" do
+    spans = Reveal.styled(" ab  c " + "한" * 100, true, 6, Theme.accent)
+    spans.map(&.text).should eq(["·", "ab", "·", "·", "c"])
+    spans.map(&.fg).should eq([Theme.muted, Theme.accent, Theme.muted, Theme.muted, Theme.accent])
+    revealed(" a ", true, 4).should eq("·a·␊")
+    revealed(" ", true, 0).should eq("")
+  end
+
+  it "accounts for clusters and markers across the clipping boundary" do
+    keycap = "a1\u{fe0f}\u{20e3}"
+    revealed(keycap, false, 2).should eq("a")
+    Reveal.draw_width_upto(keycap, 2).should eq(3)
+    Reveal.draw_width_upto("a b" + "한" * 100, 2).should eq(2)
+    Reveal.draw_width_upto("a\t", Int32::MAX).should eq(2)
+  end
+
   it "splits on LF, keeping any CR so it can be shown" do
     Reveal.lines("a\r\nb\n".to_slice).should eq(["a\r", "b", ""])
   end

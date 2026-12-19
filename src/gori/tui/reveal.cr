@@ -29,21 +29,27 @@ module Gori::Tui
     # `lf` appends the ␊ newline marker. Stops at `max_cols` columns so a huge
     # minified line never builds spans past the pane width.
     def self.styled(line : String, lf : Bool, max_cols : Int32, fg : Color = Theme.text) : Highlight::Line
-      # Printable ASCII is already the reveal representation (spaces are handled below),
-      # and can be clipped with one slice rather than grapheme-walked.
-      if Screen.printable_ascii?(line) && !line.includes?(' ')
+      return [] of Highlight::Span if max_cols <= 0
+      if Screen.printable_prefix?(line, max_cols)
         return styled_ascii(line, lf, max_cols, fg)
       end
-      return [] of Highlight::Span if max_cols <= 0
       styled_graphemes(line, lf, max_cols, fg)
     end
 
+    # Every visible byte occupies one cell. Keep each space as a separate
+    # muted span, just as styled_graphemes does, but copy text by run.
     private def self.styled_ascii(line : String, lf : Bool, max_cols : Int32,
                                   fg : Color) : Highlight::Line
       spans = [] of Highlight::Span
-      return spans if max_cols <= 0
-      draw = {line.size, max_cols}.min
-      spans << Highlight::Span.new(line[0, draw], fg) if draw > 0
+      draw = {line.bytesize, max_cols}.min
+      start = 0
+      line.to_slice[0, draw].each_with_index do |byte, i|
+        next unless byte == 0x20
+        spans << Highlight::Span.new(line.byte_slice(start, i - start), fg) if start < i
+        spans << Highlight::Span.new(SPACE.to_s, Theme.muted)
+        start = i + 1
+      end
+      spans << Highlight::Span.new(line.byte_slice(start, draw - start), fg) if start < draw
       spans << Highlight::Span.new(LF.to_s, Theme.muted) if lf && draw < max_cols
       spans
     end
@@ -102,7 +108,7 @@ module Gori::Tui
 
     def self.draw_width_upto(text : String, limit : Int32) : Int32
       return 0 if text.empty? || limit <= 0
-      return {text.size, limit}.min if Screen.printable_ascii?(text)
+      return {text.bytesize, limit}.min if Screen.printable_prefix?(text, limit)
       width = 0
       text.each_grapheme do |grapheme|
         width += grapheme_cols(grapheme.to_s)

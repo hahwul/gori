@@ -278,16 +278,17 @@ module Gori::Tui
     # The position `fwd` visual rows BELOW (li, sub), stopping at the end of the buffer.
     def self.step_forward(li : Int32, sub : Int32, fwd : Int32, size : Int32,
                           layout_at : Int32 -> Layout) : {Int32, Int32}
-      fwd.times do
-        lay = layout_at.call(li)
-        if sub + 1 < lay.rows
-          sub += 1
-        elsif li < size - 1
-          li += 1
-          sub = 0
-        else
-          break
-        end
+      # Consume all remaining rows of a logical line in one lookup, even
+      # when a single long line spans thousands of screens.
+      while fwd > 0
+        remaining = {layout_at.call(li).rows - 1 - sub, 0}.max
+        step = {remaining, fwd}.min
+        sub += step
+        fwd -= step
+        break if fwd == 0 || li >= size - 1
+        li += 1
+        sub = 0
+        fwd -= 1
       end
       {li, sub}
     end
@@ -361,31 +362,9 @@ module Gori::Tui
       lay = layout_at.call(li)
       sub = lay.row_of(cx)
       goal = row_col(line_at.call(li), conceal_at.try &.call(li), lay.start_of(sub), cx, reveal: reveal)
-      n = dr.abs
-      while n > 0
-        if dr > 0
-          if sub + 1 < lay.rows
-            sub += 1
-          elsif li < size - 1
-            li += 1
-            lay = layout_at.call(li)
-            sub = 0
-          else
-            break
-          end
-        else
-          if sub > 0
-            sub -= 1
-          elsif li > 0
-            li -= 1
-            lay = layout_at.call(li)
-            sub = lay.rows - 1
-          else
-            break
-          end
-        end
-        n -= 1
-      end
+      dest, sub = dr > 0 ? step_forward(li, sub, dr, size, layout_at) : step_back(li, sub, -dr, layout_at)
+      lay = layout_at.call(dest) unless dest == li
+      li = dest
       target = line_at.call(li)
       {li, row_index(target, conceal_at.try &.call(li), lay.start_of(sub), lay.end_of(sub), goal,
         reveal: reveal)}
@@ -1015,24 +994,57 @@ module Gori::Tui
       lo = a.clamp(0, line.size)
       hi = b.clamp(lo, line.size)
       return Screen::PointerHit.new(lo, nil) if target < 0
-      col = 0
-      i = lo
-      last = lo # start of the row's last visible cluster
-      while i < hi
-        if conceal && (run = conceal.find { |(ra, rb)| i >= ra && i < rb })
-          i = {run[1], hi}.min
-          next
+      return Screen::PointerHit.new(lo, nil) if hi == lo
+      if (conceal.nil? || conceal.empty?) && printable_row_prefix?(line, lo, hi, target)
+        if target >= hi - lo
+          return Screen::PointerHit.new(past_row_end(line, lo, hi, hi - 1), nil)
         end
-        e = {Screen.cluster_end(line, i + 1), hi}.min
-        w = draw_width(line[i...e], reveal)
+        i = lo + target
+        return hit_cluster({i, i + 1}, {target, 1}, {lo, hi}, nil, target, nearest, left, width)
+      end
+
+      col = 0
+      last = lo
+      each_visible_cluster(line, lo, hi, conceal) do |i, e, glyph|
+        w = draw_width(glyph, reveal)
         if target < col + w
           return hit_cluster({i, e}, {col, w}, {lo, hi}, conceal, target, nearest, left, width)
         end
         col += w
         last = i
-        i = e
       end
       Screen::PointerHit.new(target == 0 ? lo : past_row_end(line, lo, hi, last), nil)
+    end
+
+    # Where byte offsets equal character offsets, check only the part up
+    # to the pointer, even on a continuation far into a long line.
+    private def self.printable_row_prefix?(line : String, lo : Int32, hi : Int32, target : Int32) : Bool
+      return false unless line.bytesize == line.size
+      count = target < hi - lo ? target + 1 : hi - lo
+      Screen.printable_ascii?(line.to_slice[lo, count])
+    end
+
+    # Walk the original cluster boundaries once. Looking up the end and
+    # slicing by character index for every glyph was quadratic on mixed
+    # lines. As in each_cluster, use the original bytes for the width:
+    # a grapheme can turn an invalid sequence into a replacement character.
+    private def self.each_visible_cluster(line : String, lo : Int32, hi : Int32,
+                                          conceal : Array({Int32, Int32})?, &) : Nil
+      offsets = Offsets.new(line, line.bytesize == line.size)
+      pos = 0
+      i = lo
+      line.each_grapheme do |g|
+        pos += g.size
+        next if pos <= i
+        break if i >= hi
+        if conceal && (run = conceal.find { |(ra, rb)| i >= ra && i < rb })
+          i = run[1]
+          next if i >= pos
+        end
+        e = {pos, hi}.min
+        yield i, e, offsets.slice(line, i, e) if i < e
+        i = e
+      end
     end
 
     private def self.hit_cluster(cluster : {Int32, Int32}, columns : {Int32, Int32}, row : {Int32, Int32},
