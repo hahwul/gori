@@ -191,7 +191,7 @@ module Gori
             leg = table.find(&.origin.==(sent)) || break
             row = detail.row
             if answer.credentialed?
-              next unless readable_data?(result)
+              break unless readable_data?(result)
               return [Detection.new(leg.code, Category::CORS, row.host, row.url, leg.title, Store::Severity::High,
                 leg.evidence, row.id)]
             elsif answer.error_echo?

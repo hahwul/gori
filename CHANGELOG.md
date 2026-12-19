@@ -2,29 +2,13 @@
 
 ## Unreleased
 
-- Probe uses parsed response media types for client-side rules, active targets, and body leak scanning.
-- Probe ignores empty or placeholder session identifiers in URLs.
-- Probe only reports password hashes from JSON response media types.
-- Probe uses JSON or GraphQL response types for GraphQL findings and accepts missing types when the suggestion body proves the format.
-- Probe recognizes vendor JSON media types for API specifications and ignores non-JSON profiles.
-- Probe reads cleartext password bodies according to their parsed request media type.
-- Probe requires a JSON response media type for JSON operations endpoints.
-- Probe confirms active GraphQL introspection only from JSON response media types.
-- Probe only flags JSON as HTML when `text/html` is the declared media type.
-- Probe only reads extended structured bodies from JSON response media types.
-- Probe recognizes `Pragma: no-cache` by its exact directive name.
-- Probe requires an exact `no-store` directive for OAuth token responses.
-- Probe fingerprints GraphQL requests only under parsed JSON, GraphQL, or form media types.
-- Probe requires exact operations media types and a real Prometheus version parameter.
-- Probe treats only valid 127/8 IP addresses as loopback for cleartext credential checks.
-- Probe requires a non-empty Basic credential before reporting cleartext authentication.
-- Probe ignores password field examples inside HTML comments.
-- Probe skips cookie scopes browsers reject as single-label suffixes.
-- Probe checks credentialed JSONP bodies on any successful response status.
-- Probe recognizes vendor JSON and JSON sequence responses in cache exposure checks.
-- Probe requires readable response data before reporting active credentialed CORS exposure.
-- Probe requires readable response data before reporting passive CORS exposure.
-- Probe excludes browser-trustworthy loopback HTTP from cleartext auth findings.
+- Probe uses parsed request and response media types for HTML, JavaScript, JSON, GraphQL, API-spec, operations-endpoint, and body-leak checks.
+- Probe ignores placeholder session IDs, rejects non-JSON hash claims, and accepts vendor JSON and GraphQL response types where their structures match.
+- Probe reads credential bodies by parsed request type, reports cacheable vendor JSON, and matches `Pragma: no-cache` / `Cache-Control: no-store` as exact directives.
+- Probe narrows cleartext-auth findings to non-loopback traffic with real Basic credentials and rendered password fields.
+- Probe treats cookie scopes rejected by browsers as non-exposures and checks JSONP on every successful response status.
+- Probe confirms CORS exposure only when a body or an exposed custom response header is readable.
+- Probe requires exact operations media types and a non-empty Prometheus version parameter.
 - gori intercepts HTTP/3 on transparent and reverse listeners with `http3` on, bounds frame buffering per stream, and supports HTTP/3 in Repeater, `gori run`, MCP and the `proto:h3` filter. Builds without OpenSSL 3.5, including the Windows and snap packages, leave HTTP/3 out and say so (#825, #2224)
 - Claude Desktop can install gori from a `.mcpb` bundle attached to each release. The bundle includes that platform's binary and starts the MCP server unbound, with the `@recon` tools (#2032)
 - On the classic Windows console, Hangul uses a fullwidth face for the session, captured text keeps its own symbols, and the selection bar and follow mark have ASCII fallbacks (#2222)

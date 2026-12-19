@@ -19,10 +19,9 @@ module Gori
         # for the process, not per flow.
         private GRAPHQL_PATH = "/graphql".to_slice
         private QUERY_KEY    = %("query").to_slice
-        # The two request families the JSON gate below excludes by construction, and which a
-        # GraphQL API accepts just as happily: the raw-document / `+json` content-types, and a
-        # `query=…` urlencoded body. Both are what a JSON-content-type filter is bypassed with,
-        # so the endpoint least likely to be fingerprinted was the one being attacked.
+        # The request families outside the JSON-document branch that a GraphQL API accepts just as
+        # happily: a raw GraphQL document and a `query=…` urlencoded body. `+json` envelopes stay
+        # on the JSON branch and are handled by the same top-level query check.
         private QUERY_PARAM = "query=".to_slice
 
         def info : RuleInfo

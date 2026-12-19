@@ -60,7 +60,7 @@ end
 private def front_end_flow(store, front : String, host = "api.acme.com")
   captured = "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: #{front}\r\nVary: Origin\r\n#{CREDS}\r\n"
   probe_capture_flow(store, captured, host: host, target: "/api/me", content_type: "application/json",
-    req_headers: "Origin: #{front}\r\nCookie: sid=abc\r\n")
+    req_headers: "Origin: #{front}\r\nCookie: sid=abc\r\n", body: "{}")
 end
 
 # {name, server, code or nil, severity, requests sent}.
