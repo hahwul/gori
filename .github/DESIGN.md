@@ -6997,3 +6997,31 @@ paint over the card.
 The census puts the project directory's mtime back along with the database files. A project
 with no `.id` sidecar takes its creation time from that mtime, and creating or removing the
 WAL would otherwise move the date the picker shows.
+
+### 2026-12-19 — HTTP/3 framing stays gori's
+
+HTTP/3 is intercepted on a transparent or reverse listener with `http3` on, and sent from
+Repeater, `gori run` and MCP. `proto:h3` selects those flows. QUIC is ngtcp2 1.26.0 with
+`libngtcp2_crypto_ossl`, and QPACK is nghttp3 1.19.0. The HTTP/3 framing layer is gori's,
+for the same reason the HTTP/2 one is (P7): `nghttp3_conn` drops a `host` it dislikes and
+resets a stream over a duplicate `content-length`, and those are messages a proxy exists
+to show.
+
+The adapter calls `SSL_set_quic_tls_cbs`, which needs OpenSSL 3.5 or newer, and it has to
+be the same libssl Crystal links. `scripts/build-quic-deps.sh` builds the two libraries,
+static, against the OpenSSL pkg-config finds, and refuses an older one. `-Dwithout_http3`
+leaves both unlinked; every HTTP/3 entry point then says so. The Windows package and the
+snap take that flag. Crystal's Windows compiler ships its own OpenSSL, and a second
+libssl in one static exe crashes. The snap base (core24) ships OpenSSL 3.0. Linux CI,
+the release binaries and Docker link the pinned libraries when their OpenSSL is 3.5 or
+newer. CI builds OpenSSL 3.5.4 into `.quic-deps` only when the runner's is older, and
+keeps that copy on `LD_LIBRARY_PATH`. The Nix package links the ngtcp2 and nghttp3 from
+the locked nixpkgs (1.23.0 and 1.16.0) against that nixpkgs' OpenSSL 3.6. The binding
+passes callbacks V1 to a library older than 1.24, which is the layout every ngtcp2 1.x
+understands.
+
+The binding pins struct versions instead of taking the header's latest. Settings and the
+first forty callbacks are V1, which every ngtcp2 1.x understands. Callbacks V4 adds
+`recv_stop_sending` (ngtcp2 1.24). Passing a newer version than the linked library knows
+aborts inside the library. `scripts/quic_abi_check.sh` reads the field names out of
+`src/gori/proxy/quic/lib.cr` and compares their offsets to the installed headers.

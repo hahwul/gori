@@ -21,11 +21,16 @@ for HTTP body decode:
 - Nix: `nix develop` sets all of it up, pinned to the compiler CI builds with
 
 HTTP/3 also links **ngtcp2** (with its OpenSSL adapter `libngtcp2_crypto_ossl`) and
-**nghttp3**, which need **OpenSSL 3.5 or newer**. `scripts/build-quic-deps.sh [PREFIX]`
-builds the pinned versions (ngtcp2 1.26.0, nghttp3 1.19.0) as static libraries into PREFIX
-(default `.quic-deps`) against the OpenSSL pkg-config finds, and prints the `PKG_CONFIG_PATH`
-line to export. On macOS, `brew install libngtcp2 libnghttp3` also works when Crystal links
-the same OpenSSL those were built against.
+**nghttp3**, which need **OpenSSL 3.5 or newer**. `just quic-deps` (or
+`scripts/build-quic-deps.sh [PREFIX]`) builds the pinned versions (ngtcp2 1.26.0,
+nghttp3 1.19.0) as static libraries into `.quic-deps` against the OpenSSL pkg-config
+finds. A later `just build` or `just test` picks that directory up. `just quic-deps build`
+as one invocation does not: just reads `PKG_CONFIG_PATH` when it starts. A raw
+`crystal build` still needs the `PKG_CONFIG_PATH` line the script prints. On macOS,
+`brew install libngtcp2 libnghttp3` also works when Crystal links the same OpenSSL
+those were built against. The Windows build and the snap leave HTTP/3 out
+(`-Dwithout_http3`): Crystal's Windows OpenSSL is not the one a second ngtcp2
+would link, and the snap base ships OpenSSL 3.0.
 
 Then:
 

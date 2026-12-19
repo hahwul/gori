@@ -133,7 +133,7 @@ Or pin it as an input to a NixOS / home-manager configuration:
 }
 ```
 
-Unlike the other channels this one builds from source. nixpkgs is still a Crystal release behind what gori needs, so the flake pins its own compiler and a cold build compiles that too. That takes several minutes and is cached from then on. Brotli and Zstd decoding are included, and nothing else is needed on the host.
+Unlike the other channels this one builds from source. nixpkgs is still a Crystal release behind what gori needs, so the flake pins its own compiler and a cold build compiles that too. That takes several minutes and is cached from then on. Brotli and Zstd decoding are included, and nothing else is needed on the host. HTTP/3 comes from that nixpkgs' ngtcp2 and nghttp3, built against its OpenSSL (3.6 in the current lock), which is newer than the 3.5 the adapter needs.
 
 The flake covers Linux (x86_64 and arm64) and Apple Silicon macOS. nixpkgs has dropped Intel macOS, so on those machines use [Homebrew](#homebrew) or a [pre-built binary](#pre-built-binary).
 
@@ -255,7 +255,7 @@ By default gori links against native decoders so it can display HTTP bodies sent
 
 HTTP/3 links two more native libraries: **ngtcp2**, with its OpenSSL adapter `libngtcp2_crypto_ossl`, and **nghttp3**. They need **OpenSSL 3.5 or newer**.
 
-`scripts/build-quic-deps.sh [PREFIX]` builds the pinned versions (ngtcp2 1.26.0, nghttp3 1.19.0) as static libraries into `PREFIX` (default `.quic-deps` in the repository), against the OpenSSL `pkg-config` finds. It prints the `PKG_CONFIG_PATH` line to export before you build. On macOS with Homebrew, `brew install libngtcp2 libnghttp3` also works, as long as Crystal links the same OpenSSL those were built against.
+`just quic-deps` (or `scripts/build-quic-deps.sh [PREFIX]`) builds the pinned versions (ngtcp2 1.26.0, nghttp3 1.19.0) as static libraries into `.quic-deps` (or `PREFIX`), against the OpenSSL `pkg-config` finds. A later `just build` or `just test` picks that directory up. One `just quic-deps build` does not, because `just` reads `PKG_CONFIG_PATH` when it starts. A raw `shards build` or `crystal build` still needs the `PKG_CONFIG_PATH` line the script prints. On macOS with Homebrew, `brew install libngtcp2 libnghttp3` also works, as long as Crystal links the same OpenSSL those were built against. The Windows package and the snap are built with `-Dwithout_http3`: the Windows compiler ships its own OpenSSL, and the snap base ships OpenSSL 3.0.
 
 ### Build
 
@@ -300,8 +300,10 @@ Crystal's Windows installer ships every library gori links except SQLite (with F
 vcpkg install --triplet x64-windows-static "sqlite3[fts5]" brotli zstd
 export CRYSTAL_LIBRARY_PATH="$(crystal env CRYSTAL_LIBRARY_PATH);C:\vcpkg\installed\x64-windows-static\lib"
 shards install
-crystal build src/main.cr -o bin/gori.exe --release --static
+crystal build src/main.cr -o bin/gori.exe --release --static -Dwithout_http3
 ```
+
+That build leaves HTTP/3 out. ngtcp2 has to link the same OpenSSL Crystal does, and the Windows compiler ships its own rather than a vcpkg copy. Passing `-Dwithout_http3` is what `scripts/build-windows.sh` does for the release `.exe`. Every HTTP/3 entry point then says HTTP/3 is not built in.
 
 ## Verify the Installation
 
