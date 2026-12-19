@@ -568,7 +568,11 @@ require "./stream"
               end
               next
             when LibNgtcp2::ERR_STREAM_DATA_BLOCKED
+              # This stream cannot take data. Another one might. With no stream left, trying
+              # again returns the same error and the fiber never yields, so the read timeout
+              # and the suite watchdog never run.
               stream.try(&.blocked = true)
+              break unless stream
               next
             when LibNgtcp2::ERR_STREAM_SHUT_WR, LibNgtcp2::ERR_STREAM_NOT_FOUND
               stream.try(&.write_refused)

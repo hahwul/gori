@@ -7,8 +7,10 @@ require "./conn"
     # The socket is connected (`Upstream.connect_udp`), which is what makes a closed port
     # fail fast: the kernel turns the ICMP port-unreachable into ECONNREFUSED on the next
     # send or receive, where an unconnected socket would hear nothing and sit out the whole
-    # handshake timeout. Linux delivers that error only with `IP_RECVERR` set. That
-    # distinction is most of what "this origin has no HTTP/3" looks like from here.
+    # handshake timeout. Linux delivers that error only with `IP_RECVERR` set, and only
+    # through the socket's error queue: a plain `recvfrom` leaves it queued, epoll stays
+    # level-triggered on `EPOLLERR`, and the read never returns. The reader drains that
+    # queue. That distinction is most of what "this origin has no HTTP/3" looks like from here.
     class Client
       include Wire
 
@@ -72,17 +74,63 @@ require "./conn"
         buf = Bytes.new(65_536)
         remote = conn.remote
         until @closed
-          n, _ = @socket.receive(buf)
-          conn.feed(buf[0, n], remote)
+          {% if flag?(:linux) %}
+            if linux_udp_error?
+              refuse_closed_port(conn)
+              return
+            end
+            n = linux_recv(buf)
+            if n < 0
+              raise IO::Error.from_errno("recvfrom") unless Errno.value.in?(Errno::EAGAIN, Errno::EWOULDBLOCK)
+              Crystal::EventLoop.current.wait_readable(@socket)
+              next
+            end
+            conn.feed(buf[0, n], remote)
+          {% else %}
+            n, _ = @socket.receive(buf)
+            conn.feed(buf[0, n], remote)
+          {% end %}
         end
       rescue ex : IO::Error
         return if @closed
         refused = ex.os_error == Errno::ECONNREFUSED
-        message = refused ? "UDP port #{conn.remote.port} refused the packet: nothing is listening for QUIC there" : "the UDP socket failed: #{ex.message}"
+        message = refused ? closed_port_message(conn) : "the UDP socket failed: #{ex.message}"
         conn.fail(Quic::Error.new(:connect, message), notify_peer: false)
       rescue ex
         conn.fail(Quic::Error.new(:protocol, "QUIC reader: #{ex.message}"), notify_peer: false)
       end
+
+      private def refuse_closed_port(conn : Conn) : Nil
+        conn.fail(Quic::Error.new(:connect, closed_port_message(conn)), notify_peer: false)
+      end
+
+      private def closed_port_message(conn : Conn) : String
+        "UDP port #{conn.remote.port} refused the packet: nothing is listening for QUIC there"
+      end
+
+      # Linux only. `MSG_ERRQUEUE | MSG_DONTWAIT` (0x2000 | 0x40): those constants are not
+      # in Crystal's LibC. A non-negative result means one ICMP error left the queue.
+      {% if flag?(:linux) %}
+        private def linux_udp_error? : Bool
+          byte = 0_u8
+          iov = LibC::Iovec.new
+          iov.iov_base = pointerof(byte).as(Void*)
+          iov.iov_len = LibC::SizeT.new(1)
+          control = uninitialized UInt8[256]
+          hdr = LibC::Msghdr.new
+          hdr.msg_iov = pointerof(iov)
+          hdr.msg_iovlen = LibC::SizeT.new(1)
+          hdr.msg_control = control.to_unsafe.as(Void*)
+          hdr.msg_controllen = LibC::SizeT.new(control.size)
+          LibC.recvmsg(@socket.fd, pointerof(hdr), 0x2040) != -1
+        end
+
+        private def linux_recv(buf : Bytes) : Int32
+          n = LibC.recvfrom(@socket.fd, buf.to_unsafe.as(Void*), LibC::SizeT.new(buf.size), 0x40,
+            Pointer(LibC::Sockaddr).null, Pointer(LibC::SocklenT).null)
+          n.to_i32
+        end
+      {% end %}
     end
   end
 {% end %}
