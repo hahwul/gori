@@ -29,7 +29,7 @@ module Gori
               "request Authorization: Bearer (token redacted)", ctx.fid)
           end
 
-          if ctx.req.headers.get_all("Authorization").any? { |v| basic?(v) }
+          if ctx.req.headers.get_all("Authorization").any? { |v| basic_credentials?(v) }
             # get_all, not get? (last-only): a duplicated Authorization header could hide the
             # real Basic credential behind a later Bearer, mirroring the response-side WWW-Auth check.
             acc << det(ctx, "HTTP Basic credentials sent over cleartext HTTP",
@@ -83,6 +83,11 @@ module Gori
         private def basic?(value : String) : Bool
           v = value.lstrip.downcase
           v == "basic" || v.starts_with?("basic ")
+        end
+
+        private def basic_credentials?(value : String) : Bool
+          scheme, separator, credentials = value.strip.partition(' ')
+          scheme.compare("Basic", case_insensitive: true) == 0 && !separator.empty? && !credentials.strip.empty?
         end
 
         private def det(ctx : Context, title : String, sev : Store::Severity, evidence : String) : Detection

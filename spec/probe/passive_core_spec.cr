@@ -1193,6 +1193,11 @@ describe "Gori::Probe::Passive (insecure Basic auth)" do
       bearer = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", scheme: "http",
         req_headers: "Authorization: Bearer token123\r\n", content_type: nil)
       probe_codes_of(bearer).should_not contain("insecure_basic_auth")
+      ["Authorization: Basic\r\n", "Authorization: Basic \r\n"].each do |header|
+        empty = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", scheme: "http",
+          req_headers: header, content_type: nil)
+        probe_codes_of(empty).should_not contain("insecure_basic_auth")
+      end
     end
   end
 end
