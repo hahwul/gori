@@ -112,6 +112,14 @@ jobs:
           crystal build src/main.cr -o "$BIN" --no-debug --release
           chmod +x scripts/package-macos.sh
           scripts/package-macos.sh "$BIN" "build/gori-${GITHUB_REF_SLUG}-osx-${ARCH}.tar.gz" gori
+          # The bundle needs gori and lib/ together: the binary loads dylibs
+          # from @executable_path/lib. Pack from the tarball, not the raw binary.
+          crystal build scripts/package_mcpb.cr -o /tmp/package_mcpb --no-debug
+          /tmp/package_mcpb \
+            --os osx --arch "$ARCH" \
+            --input "build/gori-${GITHUB_REF_SLUG}-osx-${ARCH}.tar.gz" \
+            --output "build/gori-${GITHUB_REF_SLUG}-osx-${ARCH}.mcpb"
+          /tmp/package_mcpb --check "build/gori-${GITHUB_REF_SLUG}-osx-${ARCH}.mcpb"
           rm -f "$BIN"
 
       - if: matrix.platform == 'windows'
@@ -122,6 +130,12 @@ jobs:
           scripts/build-windows.sh src/main.cr "$BIN" --release --no-debug
           rm -f build/*.pdb build/*.lib build/*.exp
           "./$BIN" --version
+          crystal build scripts/package_mcpb.cr -o /tmp/package_mcpb.exe --no-debug
+          /tmp/package_mcpb.exe \
+            --os windows --arch "$ARCH" \
+            --input "$BIN" \
+            --output "build/gori-${GITHUB_REF_SLUG}-windows-${ARCH}.mcpb"
+          /tmp/package_mcpb.exe --check "build/gori-${GITHUB_REF_SLUG}-windows-${ARCH}.mcpb"
 
       - name: Smoke-test binary (Linux)
         if: matrix.platform == 'linux'
@@ -136,6 +150,14 @@ jobs:
           # artifact would still run here but break on the user's distro.
           file "$BIN"
           file "$BIN" | grep -qE 'statically linked|static-pie linked'
+          # Claude Desktop bundle. The binary is static, so the zip holds it
+          # and a manifest; --check refuses a bundle that would not launch.
+          crystal build scripts/package_mcpb.cr -o /tmp/package_mcpb --no-debug
+          /tmp/package_mcpb \
+            --os linux --arch "$ARCH" \
+            --input "$BIN" \
+            --output "build/gori-${GITHUB_REF_SLUG}-linux-${ARCH}.mcpb"
+          /tmp/package_mcpb --check "build/gori-${GITHUB_REF_SLUG}-linux-${ARCH}.mcpb"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v6
@@ -162,10 +184,13 @@ jobs:
         run: |
           if [ "${{ matrix.platform }}" = "linux" ]; then
             cp "build/gori-${GITHUB_REF_SLUG}-linux-${ARCH}" "build/gori-linux-${ARCH}"
+            cp "build/gori-${GITHUB_REF_SLUG}-linux-${ARCH}.mcpb" "build/gori-linux-${ARCH}.mcpb"
           elif [ "${{ matrix.platform }}" = "windows" ]; then
             cp "build/gori-${GITHUB_REF_SLUG}-windows-${ARCH}.exe" "build/gori-windows-${ARCH}.exe"
+            cp "build/gori-${GITHUB_REF_SLUG}-windows-${ARCH}.mcpb" "build/gori-windows-${ARCH}.mcpb"
           else
             cp "build/gori-${GITHUB_REF_SLUG}-osx-${ARCH}.tar.gz" "build/gori-osx-${ARCH}.tar.gz"
+            cp "build/gori-${GITHUB_REF_SLUG}-osx-${ARCH}.mcpb" "build/gori-osx-${ARCH}.mcpb"
           fi
           ls -la build
 

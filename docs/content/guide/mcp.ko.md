@@ -161,6 +161,12 @@ MCP 서버가 프로젝트에 붙어 있는 동안에는 gori에 표시됩니다
 
 ## 에이전트에 설치하기 {#installing-into-an-agent}
 
+### Claude Desktop 확장 {#claude-desktop-extension}
+
+Claude Desktop은 `.mcpb` 번들을 한 번에 설치합니다. 더블클릭하거나, 창에 끌어다 놓거나, 설정 → Extensions → Advanced settings → Install Extension을 씁니다. 릴리스마다 플랫폼별 번들이 붙고, 그 안에 그 플랫폼의 바이너리가 들어 있으므로 gori를 먼저 설치하지 않아도 됩니다. 받는 곳은 [설치 페이지](/ko/getting-started/installation/#claude-desktop-extension)입니다. 공식 Claude Desktop은 macOS와 Windows이고, Linux 번들은 비공식 빌드용입니다.
+
+번들 안의 서버는 `gori mcp --no-project --tools=@recon`으로 실행됩니다. `--no-project`는 Claude의 작업 디렉터리(engagement가 아님)가 우연히 들어 있는 Git 체크아웃에 묶이지 않게 합니다. 에이전트가 프로젝트를 나열하거나 만듭니다. `@recon`은 아래 프로필입니다. 번들은 TUI를 설치하지 않고, 표의 플래그도 받지 않습니다. 프로젝트나 데이터베이스를 고정하거나 다른 도구 프로필을 쓰려면 gori를 설치하고 `--install-claude`를 쓰세요. 번들과 그 설정 항목은 서버가 둘이므로 하나만 켜 둡니다.
+
 gori는 널리 쓰이는 클라이언트의 MCP 설정을 대신 작성해 줍니다.
 
 | 플래그 | 클라이언트 | 작성되는 설정 |

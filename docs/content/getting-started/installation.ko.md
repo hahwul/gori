@@ -233,6 +233,28 @@ Move-Item gori-v*-windows-x86_64.exe "$env:LOCALAPPDATA\Programs\gori\gori.exe"
 
 TUI는 Windows Terminal에서 실행하세요. `.exe`를 더블클릭하거나 `cmd.exe`에서 실행할 때 열리는 기본 콘솔 창에서는 글꼴에 따라 테두리 선이 빠지거나 일부 기호가 겹쳐 보일 수 있습니다. `gori update`는 `.exe`를 제자리에서 교체합니다. `GORI_HOME`의 기본값은 `%USERPROFILE%\.gori`입니다.
 
+## Claude Desktop 확장 {#claude-desktop-extension}
+
+Claude Desktop은 [MCP Bundle](https://github.com/modelcontextprotocol/mcpb)(`.mcpb` 파일)로 MCP 서버를 한 번에 설치합니다. 파일을 더블클릭하거나, Claude 창에 끌어다 놓거나, 설정 → Extensions → Advanced settings → Install Extension에서 고르면 됩니다. 각 [릴리스](https://github.com/hahwul/gori/releases/latest)에는 플랫폼마다 번들 하나가 붙습니다. 번들 안에 그 플랫폼의 gori 바이너리가 들어 있으므로, 미리 `PATH`에 gori가 없어도 됩니다.
+
+| 플랫폼 | 번들 |
+|--------|------|
+| macOS Apple Silicon | [`gori-osx-arm64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-osx-arm64.mcpb) |
+| macOS Intel | [`gori-osx-x86_64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-osx-x86_64.mcpb) |
+| Windows x86_64 | [`gori-windows-x86_64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-windows-x86_64.mcpb) |
+| Linux x86_64 | [`gori-linux-x86_64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-linux-x86_64.mcpb) |
+| Linux arm64 | [`gori-linux-arm64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-linux-arm64.mcpb) |
+
+공식 Claude Desktop은 macOS와 Windows에서 동작합니다. Linux 번들은 비공식 Linux 빌드용입니다.
+
+설치되면 `gori mcp --no-project --tools=@recon`으로 서버가 뜹니다. Claude의 작업 디렉터리는 engagement가 아니므로 서버는 unbound로 시작하고, 에이전트가 트래픽을 읽기 전에 프로젝트를 나열하거나 만듭니다. `@recon`은 `gori mcp --install-*`가 기록하는 도구 프로필입니다. 캡처를 읽고 맵하고, 요청을 다시 보내고, 이슈와 노트를 남깁니다. 이 설치는 `gori`를 `PATH`에 올리지 않고 TUI도 설치하지 않습니다. 그 둘은 위의 채널로 설치합니다.
+
+macOS 번들에는 tarball과 같은 `lib/` 디렉터리가 들어 있고, 바이너리도 같은 방식으로 ad-hoc 서명되어 있습니다. 확장이 시작되지 않으면 Claude가 풀어 둔 복사본의 격리 플래그를 [macOS](#macos) 절과 같이 지우세요.
+
+번들과 `gori mcp --install-claude`가 쓰는 `claude_desktop_config.json` 항목은 서버가 둘입니다. 하나만 켜 두세요. 프로젝트나 데이터베이스를 고정하거나 다른 도구 프로필을 쓰려면 `--install-claude`를 쓰고, 번들은 항상 unbound와 `@recon`으로 시작합니다.
+
+위 링크는 버전이 빠진 이름입니다. 다른 릴리스 별칭과 같습니다. 버전이 붙은 파일(`gori-v*-osx-arm64.mcpb`, 다른 행도 같은 꼴)이 그 옆에 올라가고, `SHA256SUMS`에는 둘 다 적힙니다.
+
 ## 소스에서 빌드 {#build-from-source}
 
 ### 사전 요구 사항 {#prerequisites}

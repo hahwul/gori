@@ -234,6 +234,28 @@ Move-Item gori-v*-windows-x86_64.exe "$env:LOCALAPPDATA\Programs\gori\gori.exe"
 
 Run the TUI in Windows Terminal. The classic console window, which opens when you double-click the `.exe` or run it from `cmd.exe`, can drop border lines and overlap a few symbols, depending on its font. `gori update` replaces the `.exe` in place. `GORI_HOME` defaults to `%USERPROFILE%\.gori`.
 
+## Claude Desktop extension {#claude-desktop-extension}
+
+Claude Desktop installs an MCP server from an [MCP Bundle](https://github.com/modelcontextprotocol/mcpb) (a `.mcpb` file) in one step: double-click it, drop it onto the Claude window, or choose Settings → Extensions → Advanced settings → Install Extension. Each [release](https://github.com/hahwul/gori/releases/latest) attaches one bundle per platform. The bundle contains that platform's gori binary, so gori does not have to be on `PATH` first.
+
+| Platform | Bundle |
+|----------|--------|
+| macOS Apple Silicon | [`gori-osx-arm64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-osx-arm64.mcpb) |
+| macOS Intel | [`gori-osx-x86_64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-osx-x86_64.mcpb) |
+| Windows x86_64 | [`gori-windows-x86_64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-windows-x86_64.mcpb) |
+| Linux x86_64 | [`gori-linux-x86_64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-linux-x86_64.mcpb) |
+| Linux arm64 | [`gori-linux-arm64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-linux-arm64.mcpb) |
+
+Official Claude Desktop runs on macOS and Windows. The Linux bundles are for unofficial Linux builds of the app.
+
+The installed server runs `gori mcp --no-project --tools=@recon`. Claude's working directory is not an engagement, so the server starts unbound and the agent lists or creates a project before it reads traffic. `@recon` is the tool profile `gori mcp --install-*` writes: read and map a capture, replay a request, record issues and notes. This install does not put `gori` on your `PATH` and does not install the TUI. Those still come from a channel above.
+
+The macOS bundle carries the same `lib/` directory as the tarball, and the binary is ad-hoc signed the same way. If the extension fails to start, clear the quarantine flag on the copy Claude extracted, as in the [macOS](#macos) note above.
+
+A bundle and a `claude_desktop_config.json` entry from `gori mcp --install-claude` are two servers. Enable one of them. Use `--install-claude` when you want to pin a project, a database, or a different tool profile; the bundle always starts unbound on `@recon`.
+
+The links above are the version-less names, the same idea as the other release aliases. The versioned file (`gori-v*-osx-arm64.mcpb`, and the same shape for the other rows) is published beside it, and `SHA256SUMS` lists both.
+
 ## Build from Source
 
 ### Prerequisites

@@ -32,7 +32,7 @@ those were built against. The Windows build and the snap leave HTTP/3 out
 (`-Dwithout_http3`): Crystal's Windows OpenSSL is not the one a second ngtcp2
 would link, and the snap base ships OpenSSL 3.0.
 
-Then:
+Use [just](https://just.systems/) 1.45 or newer for task argument validation.
 
 ```sh
 shards install   # fetch dependencies (incl. ameba, into lib/)
@@ -45,20 +45,30 @@ work via stdlib) with `crystal build -Dwithout_native_codecs`, and without HTTP/
 QUIC library linked; every HTTP/3 entry point says it is not built in) with
 `-Dwithout_http3`.
 
+## Choosing a task
+
+| Task | Examples |
+| --- | --- |
+| Run a test area | `just test tui` or `just t store` runs the specs under `spec/tui/` or `spec/store/`. |
+| Select tests by change, file or shard | `just test-changed HEAD` checks uncommitted changes. `just test-file spec/gori_spec.cr` keeps debug info. `just test-shard 0` runs the first CI shard. |
+| Build and run a local image | `just image-build` and `just image-run` use Docker and `gori:dev`. For Apple container, use `just image-build container` and `just image-run container`. |
+| Choose a tag and pass arguments | `just image-build docker gori:local` (or `just db gori:local`), then `just image-run docker gori:local --version`. |
+| Refresh docs screenshots | `just docs-shots` captures both themes. Use `just docs-shots dark` or `just docs-shots light` for one theme. |
+
 ## Before you open a PR
 
 - **`crystal tool format --check src spec bench scripts eval`** must pass, and no file you
-  changed may gain ameba findings (`just lint-gate`, the diff gate CI runs; a full ameba
+  changed may gain ameba findings (`just lint`, the diff gate CI runs; a full ameba
   run carries a pre-existing backlog). `just check` runs the format check, the
-  `shards.nix` drift check and that diff gate. Both `just check REF` and `just lint-gate REF`
-  accept a base ref (default `origin/main`). `just lint-all` reports the full backlog and
+  `shards.nix` drift check and that diff gate. Both `just check REF` and `just lint gate REF`
+  accept a base ref (default `origin/main`). `just lint all` reports the full backlog and
   exits nonzero while findings remain; dependencies and generated `eval/out/` are excluded.
   Format only the files you changed (`crystal tool format <files>`); never run a whole-tree
   format (it reformats dozens of unrelated files due to Crystal version drift).
-- CI also type-checks `bench/`, `scripts/` and `eval/`: run `just benchmark-check` and
-  `just scripts-check`.
+- Run `just typecheck` for both CI type checks. Use `just typecheck bench` for `bench/`
+  or `just typecheck scripts` for `scripts/` and `eval/`.
 - **`just test`** must be green. Add or update specs under `spec/` mirroring the source
-  you touched; `just test-<area>` runs a single subdir while iterating.
+  you touched. Use `just test AREA` for a single subdirectory while iterating.
 - Never build or benchmark with `-Dpreview_mt` — gori assumes the single-threaded fiber
   scheduler.
 - If you change `shard.lock`, regenerate the Nix dependency set in the same commit:

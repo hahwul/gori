@@ -2,7 +2,7 @@
 # Fails when a Crystal file changed on this branch carries MORE ameba findings than it did
 # on the base ref. Per file, count against count — nothing about the backlog.
 #
-# Usage: scripts/ameba_gate.sh [BASE_REF]   (default origin/main; `just lint-gate`, and the
+# Usage: scripts/ameba_gate.sh [BASE_REF]   (default origin/main; `just lint`, and the
 #        CI `lint-gate` job on pull requests)
 #
 # Why a diff gate and not the plain `ameba` run: the tree carries ~640 pre-existing findings,
@@ -17,7 +17,7 @@
 # Both sides are linted with THIS checkout's .ameba.yml and the same compiled ameba, so a
 # rule added or relaxed on the branch applies to both counts and never reads as a change.
 # The HEAD side is the WORKING TREE (committed range plus uncommitted and untracked
-# files), so `just lint-gate` judges the bytes on disk; in CI the two are the same.
+# files), so `just lint` judges the bytes on disk; in CI the two are the same.
 set -uo pipefail
 
 base=${1:-origin/main}

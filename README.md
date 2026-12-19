@@ -156,6 +156,12 @@ gori mcp --install-pi            # Pi            (~/.pi/agent/mcp.json)
 Pi needs an MCP adapter, such as [pi-mcp-adapter](https://github.com/nicobailon/pi-mcp-adapter)
 (`pi install npm:pi-mcp-adapter`). The installer honors `PI_CODING_AGENT_DIR` when set.
 
+Claude Desktop can install gori without a separate binary. Download the `.mcpb` for your
+machine from the [latest release](https://github.com/hahwul/gori/releases/latest)
+(`gori-osx-arm64.mcpb`, `gori-osx-x86_64.mcpb`, `gori-windows-x86_64.mcpb`, or a Linux bundle)
+and open it. Claude starts the bundled `gori mcp` server unbound, on the `@recon` profile.
+The [AI setup guide](https://gori.hahwul.com/getting-started/ai-setup/) has the links.
+
 An installed entry serves the `@recon` tool profile (read and map the capture, replay a request,
 record issues and notes); add `--tools='*'` for every tool. Add `--read-only` for an untrusted
 agent: read tools only, no live requests. The

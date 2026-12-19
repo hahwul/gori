@@ -206,7 +206,7 @@ key grammar, the 2026-09-25 #1274 entries and the 2026-09-26 #1295 entries).
 
 ## Commands
 
-`just --list` shows everything. The ones that matter:
+Use `just` 1.45 or newer for argument validation. Run `just` or `just --list` to see the available tasks.
 
 | Task | Command |
 | --- | --- |
@@ -214,14 +214,18 @@ key grammar, the 2026-09-25 #1274 entries and the 2026-09-26 #1295 entries).
 | QUIC libraries for HTTP/3 | `just quic-deps` (`scripts/build-quic-deps.sh` into `.quic-deps`; a later `just build` or `just test` sees it) |
 | Full suite | `just test` (`crystal spec --no-debug`; a crashing example's backtrace then lacks file:line — rerun that file with `just test-file`) |
 | Specs mirroring your change | `just test-changed` (`scripts/spec_for_changes.sh`, against `origin/main`; `just test-changed HEAD` for uncommitted edits only) — the 3–9 s pre-flight before the ~35 s suite compile |
-| One file or dir | `just test-file spec/store_spec.cr` |
-| One area | `just test-tui`, `test-store`, `test-proxy`, `test-verb`, `test-repeater`, `test-discover`, `test-miner`, `test-oast`, `test-sequencer`, `test-import`, `test-mcp`, `test-settings` |
+| One file or dir with debug info | `just test-file spec/gori_spec.cr` |
+| One area | `just test AREA` runs `spec/AREA/`, e.g. `just test tui` or `just t store` |
+| One CI shard | `just test-shard 2` runs the third of four shards |
 | Format + lint check | `just check` (`crystal tool format --check src spec bench scripts eval`, `scripts/nix_shards_check.cr`, then the ameba diff gate; `just check REF` selects the base) |
-| Full lint report (includes existing findings) | `just lint-all` |
-| Lint diff gate | `just lint-gate` (`scripts/ameba_gate.sh`, fails when a changed file gained ameba findings) |
+| Full lint report (includes existing findings) | `just lint all` |
+| Lint diff gate | `just lint` (`scripts/ameba_gate.sh`, fails when a changed file gained ameba findings) |
 | Format + autofix | `just fix` |
-| Type-check `bench/` | `just benchmark-check` (`scripts/bench_check.sh`) |
-| Type-check `scripts/` and `eval/` | `just scripts-check` (`scripts/script_check.sh`) |
+| All type checks | `just typecheck` runs both checks below |
+| Type-check `bench/` | `just typecheck bench` (`scripts/bench_check.sh`) |
+| Type-check `scripts/` and `eval/` | `just typecheck scripts` (`scripts/script_check.sh`) |
+| Local image | `just image-build` and `just image-run` default to Docker and `gori:dev`. Pass `container` for Apple container, then an optional tag. |
+| Docs screenshots | `just docs-shots` captures both themes. Pass `dark` or `light` to select one. |
 | Proxy benchmark | `just benchmark` |
 | Seed a demo project | `just seed-demo` (`scripts/seed_demo.cr`) |
 | Agent eval (by hand, costs money) | `just eval-fixtures`, then `just eval` (`eval/README.md`) |
@@ -231,8 +235,8 @@ key grammar, the 2026-09-25 #1274 entries and the 2026-09-26 #1295 entries).
 What CI gates, and what it does not:
 
 - **Gated:** `shards build`, `crystal spec`, `crystal tool format --check src spec bench scripts eval`,
-  `scripts/bench_check.sh`, `scripts/script_check.sh` (type-checks `scripts/*.cr` and `eval/*.cr`; `just
-  scripts-check`), `scripts/nix_shards_check.cr` (packaging/nix/shards.nix against
+  `scripts/bench_check.sh` and `scripts/script_check.sh` (both run by `just typecheck`),
+  `scripts/nix_shards_check.cr` (packaging/nix/shards.nix against
   shard.lock), and the native Windows build in `windows.yml`. On a pull request `crystal spec`
   runs only the specs mirroring your change (`test-scope` → `changed-tests`) unless the change
   touches the selector, shard machinery, dependency set or a shared file; the full four-shard
@@ -246,9 +250,9 @@ What CI gates, and what it does not:
   large pre-existing backlog, mostly `Metrics/CyclomaticComplexity` in the TUI (the
   reasoning is in `.ameba.yml` and above the `lint-gate` job in `ci.yml`) — but
   `scripts/ameba_gate.sh` fails when any file you changed has MORE findings than it had on
-  `main`, and a new file starts from zero. `just check` includes that gate; `just lint-gate`
-  runs it alone. Both default to `origin/main` and accept a base ref. `just lint-all` reports
-  the full backlog and exits nonzero while findings remain; dependencies and generated
+  `main`, and a new file starts from zero. `just check` includes that gate; `just lint`
+  runs it alone. Use `just check REF` or `just lint gate REF` to override `origin/main`.
+  `just lint all` reports the full backlog and exits nonzero while findings remain; dependencies and generated
   `eval/out/` files are excluded.
 - On `pull_request` CI checks out `refs/pull/N/merge`, so it tests the merge result (the
   `merge_group` trigger is what stays inert until a merge queue is enabled). A local run on your
@@ -325,8 +329,8 @@ type(scope): what changed, imperative (#123)
 
 ### Before you commit
 
-- `just test-changed` while iterating, then `just check`, `just test` and `just benchmark-check` green. If you touched `scripts/`, also
-  run `just scripts-check` (`scripts/script_check.sh`, the same script CI's `benchmarks` job runs).
+- `just test-changed` while iterating, then `just check`, `just test` and `just typecheck bench` green.
+  If you touched `scripts/`, use `just typecheck` to cover both benchmarks and scripts.
 - **Format only the files you changed** (`crystal tool format <files>`). A whole-tree format
   rewrites 100+ unrelated files due to Crystal version drift.
 - Add or update specs mirroring the source you touched. `spec/spec_helper.cr` points
@@ -352,7 +356,7 @@ type(scope): what changed, imperative (#123)
 - Adding a `PlanError::Reason` member: three surfaces `case` it exhaustively.
 - Crystal has no `override`, so a subclass silently shadows a base-class contract method.
   Audit overlay and controller subclasses for accidental shadowing.
-- Shipping a green `just test` without `just check` and `just benchmark-check`: CI gates both.
+- Shipping a green `just test` without `just check` and `just typecheck bench`: CI gates both.
 - Picking a free-looking menu letter by hand, or copying one from an issue's "free letters" list
   (those go stale within days). Use the lexicon or a family, and let the boot checks and the R1
   guard decide.

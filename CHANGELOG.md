@@ -3,6 +3,7 @@
 ## Unreleased
 
 - gori intercepts HTTP/3 on a transparent or reverse listener with `http3` on, and Repeater, `gori run` and MCP can send it. `proto:h3` filters those flows. A build without OpenSSL 3.5, including the Windows and snap packages, leaves HTTP/3 out and says so (#825)
+- Claude Desktop can install gori from a `.mcpb` bundle attached to each release. The bundle includes that platform's binary and starts the MCP server unbound, with the `@recon` tools (#2032)
 - On the classic Windows console, Hangul uses a fullwidth face for the session, captured text keeps its own symbols, and the selection bar and follow mark have ASCII fallbacks (#2222)
 - Param Miner waits out a rate-limited answer (429, or 503 with `Retry-After`) and sends it again, instead of reporting it as a parameter. A name whose probe failed is reported as not tested, calibration holds to `--rate`/`--throttle`, a header name is tested once whatever its case, and a status the baseline itself returns is not a finding.
 - Param Miner isolates a name that makes the request time out or drop and reports it with `error` evidence, and reports a name that only adds or removes a response header with `response_headers` evidence. The TUI popup has a rate limit row, and a page whose size varies by itself no longer yields a false parameter.

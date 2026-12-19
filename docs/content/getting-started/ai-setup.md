@@ -8,11 +8,27 @@ gori has three entry points over one project and one engine: `gori` (the TUI, fo
 
 There is no chat window inside the TUI. You bring your own model and client. gori exposes the project as tools, and the agent reads your traffic and drives the same tools you do. For the full tool catalog and deeper topics (live intercept, the design rationale), see the [MCP Server guide](/guide/mcp/).
 
-> **Before you begin.** [Install gori](/getting-started/installation/) and have an MCP-capable client ready (Claude Code, Claude Desktop, OpenAI Codex, Antigravity, Grok, Hermes, and others).
+> **Before you begin.** [Install gori](/getting-started/installation/) and have an MCP-capable client ready (Claude Code, Claude Desktop, OpenAI Codex, Antigravity, Grok, Hermes, and others). Claude Desktop can skip the install and use the bundle below.
 
 ## 1. Install the server into your client
 
-`gori mcp` speaks JSON-RPC 2.0 over stdio. An AI client spawns it, sends requests on STDIN, and reads results on STDOUT. STDERR carries logs. gori can write each client's config for you:
+`gori mcp` speaks JSON-RPC 2.0 over stdio. An AI client spawns it, sends requests on STDIN, and reads results on STDOUT. STDERR carries logs.
+
+### Claude Desktop, from a bundle
+
+Download the `.mcpb` for your machine and open it. Claude installs the bundled binary; gori does not need to be on `PATH`.
+
+| Platform | Bundle |
+|----------|--------|
+| macOS Apple Silicon | [`gori-osx-arm64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-osx-arm64.mcpb) |
+| macOS Intel | [`gori-osx-x86_64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-osx-x86_64.mcpb) |
+| Windows x86_64 | [`gori-windows-x86_64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-windows-x86_64.mcpb) |
+| Linux x86_64 | [`gori-linux-x86_64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-linux-x86_64.mcpb) |
+| Linux arm64 | [`gori-linux-arm64.mcpb`](https://github.com/hahwul/gori/releases/latest/download/gori-linux-arm64.mcpb) |
+
+You can also double-click the file, or choose Settings → Extensions → Advanced settings → Install Extension. The server starts unbound on the `@recon` profile. Ask it to list or create a project. The bundle does not install the TUI. [Claude Desktop extension](/getting-started/installation/#claude-desktop-extension) has the details, including why not to enable this and `gori mcp --install-claude` together.
+
+When gori is already installed, it can write each client's config for you:
 
 ```bash
 gori mcp --install-claude-code   # Claude Code
