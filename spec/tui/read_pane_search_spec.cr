@@ -161,3 +161,19 @@ describe "Gori::Tui::ReadPane ^F search" do
     end
   end
 end
+
+describe "ReadPane search retention" do
+  it "forgets both scan sizes on a source change and applies the query to the new text" do
+    pane = search_pane(["a" * 8192, "a"])
+    pane.search_hl = "a"
+    render_pane(pane, focused: false)
+    pane.@search_memo.@big.should_not be_nil
+    pane.@search_memo.@small.should_not be_nil
+    pane.source(["ba"])
+    pane.@search_memo.@big.should be_nil
+    pane.@search_memo.@small.should be_nil
+    yellow_cols(render_pane(pane, focused: false), 0).size.should eq(1)
+    pane.reset
+    pane.@search_memo.@small.should be_nil
+  end
+end

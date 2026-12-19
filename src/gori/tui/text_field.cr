@@ -13,8 +13,15 @@ module Gori::Tui
   class TextField
     record UndoState, value : String, caret : Int32
 
-    property value : String
-    @word_press = nil.as({Int32, Int32, String, Int32?}?)
+    getter value : String
+    @word_press = nil.as({Int32, Int32, Int32?}?)
+
+    # A double-click only needs the previous hit until the next edit.
+    # Keeping the clicked String here could outlive even the undo stack.
+    def value=(value : String) : String
+      @word_press = nil
+      @value = value
+    end
 
     # Successive chars keep their exact insertion offset, even if they join the suffix.
     # Painting and discrete edit keys resolve that offset to the whole glyph's far edge.
@@ -63,7 +70,7 @@ module Gori::Tui
     # token completion, which splices a suggestion into the middle of a condition and has to
     # leave the caret after what it inserted rather than at the end of the line.
     def set(v : String, caret : Int32? = nil) : Nil
-      @value = v
+      self.value = v
       @caret = Screen.cluster_start(v, (caret || v.size).clamp(0, v.size))
       @preedit = ""
       @sel.clear_selection # the old anchor indexes a string that no longer exists
@@ -80,7 +87,7 @@ module Gori::Tui
       at = @sel.selection_span(@caret).try(&.[0]) || @caret
       delete_selection
       c = at.clamp(0, @value.size)
-      @value = "#{@value[0, c]}#{ch}#{@value[c..]}"
+      self.value = "#{@value[0, c]}#{ch}#{@value[c..]}"
       @caret = c + 1
       @sel.clear_selection
       @preedit = ""
@@ -100,7 +107,7 @@ module Gori::Tui
       push_undo
       c = @caret.clamp(0, @value.size)
       from = Screen.cluster_start(@value, c - 1)
-      @value = "#{@value[0, from]}#{@value[c..]}"
+      self.value = "#{@value[0, from]}#{@value[c..]}"
       @caret = Screen.cluster_end(@value, from)
     end
 
@@ -115,7 +122,7 @@ module Gori::Tui
       return if c >= @value.size
       push_undo
       to = Screen.cluster_end(@value, c + 1)
-      @value = "#{@value[0, c]}#{@value[to..]}"
+      self.value = "#{@value[0, c]}#{@value[to..]}"
       @caret = Screen.cluster_end(@value, c)
     end
 
@@ -152,7 +159,7 @@ module Gori::Tui
         @sel.clear_selection
         return false
       end
-      @value = "#{@value[0, x0]}#{@value[x1..]}"
+      self.value = "#{@value[0, x0]}#{@value[x1..]}"
       @caret = Screen.cluster_end(@value, x0)
       @sel.clear_selection
       @preedit = ""
@@ -203,7 +210,7 @@ module Gori::Tui
       push_undo
       from = @caret
       word_left
-      @value = "#{@value[0, @caret]}#{@value[from..]}"
+      self.value = "#{@value[0, @caret]}#{@value[from..]}"
       @caret = Screen.cluster_end(@value, @caret)
       true
     end
@@ -214,7 +221,7 @@ module Gori::Tui
       return false if @caret == 0
       push_undo
       @sel.clear_selection
-      @value = @value[@caret..]
+      self.value = @value[@caret..]
       @caret = 0
       true
     end
@@ -304,7 +311,7 @@ module Gori::Tui
       hit = Screen.input_pointer(@value, @last_start, mx - @last_x, @last_w, @last_painted)
       to = hit.caret
       @caret = @sel.move_cx(@caret, to.clamp(0, @value.size) - @caret, @value.size, selecting: selecting)
-      @word_press = {mx, my, @value, hit.character} unless selecting
+      @word_press = {mx, my, hit.character} unless selecting
       true
     end
 
@@ -313,12 +320,12 @@ module Gori::Tui
     def select_word_at(mx : Int32, my : Int32) : Bool
       return false if @last_composing || !hit?(mx, my)
       press = @word_press
-      unless press && press[0] == mx && press[1] == my && press[2].same?(@value)
+      unless press && press[0] == mx && press[1] == my
         click_to_cursor(mx, my)
         press = @word_press
       end
       @word_press = nil
-      return false unless character = press.try(&.[3])
+      return false unless character = press.try(&.[2])
       return false unless span = LineEdit.word_span(@value, character)
       from = Screen.cluster_start(@value, span[0])
       to = Screen.cluster_end(@value, span[1])
@@ -378,7 +385,7 @@ module Gori::Tui
     def undo : Nil
       return if @undo_stack.empty?
       state = @undo_stack.pop
-      @value = state.value
+      self.value = state.value
       @caret = state.caret.clamp(0, @value.size)
       # Same reason `set` does it: restoring an earlier (usually SHORTER) value leaves any
       # live ⇧arrow anchor pointing past the new end, and `selection_span` does not clamp.

@@ -311,3 +311,28 @@ describe "TextField pointer geometry after scrolling out of view" do
     field.select_word_at(5, 2).should be_false
   end
 end
+
+describe "TextField pointer state" do
+  it "drops the previous word hit on replacement, edits and undo" do
+    field = TextField.new("old value")
+    screen = Screen.new(MemoryBackend.new(20, 2))
+    press = -> {
+      field.render(screen, 0, 0, 20, false, Theme.text, Theme.bg)
+      field.click_to_cursor(1, 0).should be_true
+      field.@word_press.should_not be_nil
+    }
+    press.call
+    field.set("new value")
+    field.@word_press.should be_nil
+    press.call
+    field.insert('x')
+    field.@word_press.should be_nil
+    press.call
+    field.undo
+    field.@word_press.should be_nil
+    field.value.should eq("new value")
+    press.call
+    field.value = "a b"
+    field.select_word_at(1, 0).should be_false
+  end
+end

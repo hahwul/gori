@@ -1,0 +1,109 @@
+require "../spec_helper"
+require "../support/memory_backend"
+
+include Gori::Tui
+
+describe Gori::Tui::TextArea do
+  it "shares a single immutable line when loading a document" do
+    line = "가" * 4096
+    TextArea.new(line).each_line.first.same?(line).should be_true
+  end
+
+  it "agrees with split and rstrip for mixed endings, empty lines and invalid text" do
+    rng = Random.new(811)
+    pieces = ["\r", "\r\n", "\n", "\r\r\n", "abc", "다", "\xff", "\x00"]
+    200.times do
+      input = Array.new(rng.rand(0..60)) { pieces.sample(rng) }.join
+      parts = input.split('\n')
+      expected = parts.map_with_index { |part, i| i == parts.size - 1 ? part : part.rstrip('\r') }.join('\n')
+      area = TextArea.new(input)
+      area.wire_text.should eq(input)
+      area.text.should eq(expected)
+      TextArea.normalize_lf(input).should eq(expected)
+    end
+  end
+end
+
+describe "TextArea find and replace" do
+  it "reads a single line without joining it into a second string" do
+    area = TextArea.new("x" * 100_000)
+    area.text.same?(area.each_line.first).should be_true
+    area.insert_newline
+    area.text.should eq("\n" + "x" * 100_000)
+  end
+
+  it "validates every line independently, even across a broken codepoint" do
+    area = TextArea.new("가\r\n\xe2\n\x82\xac")
+    area.searchable?.should be_false
+    area.match_count("가").should eq(-1)
+    area.replace_matches("가", "나").should eq(0)
+    area.set_text("가\r\n€")
+    area.searchable?.should be_true
+  end
+
+  it "counts dense, nonoverlapping matches and preserves cross-line matching" do
+    area = TextArea.new("aA" * 20_000 + "\r\nb")
+    area.match_count("aa").should eq(20_000)
+    area.match_count("a\nB").should eq(1)
+  end
+end
+
+describe "TextArea line search" do
+  it "skips lowercasing for empty queries and keeps occurrence search complete" do
+    area = TextArea.new("aAa\n\nA")
+    area.search_hits("").should be_empty
+    area.search_lines("").should be_empty
+    area.@lc_lines.should be_nil
+    area.search_lines("A").should eq([0, 2])
+    area.search_hits("a").should eq([{0, 0}, {0, 1}, {0, 2}, {2, 0}])
+  end
+end
+
+describe "TextArea cache ownership" do
+  it "drops search data on close and keeps it across incremental searches" do
+    area = TextArea.new("a" * 8192)
+    area.search_hl = "a"
+    area.search_lines("a")
+    lines = area.@lc_lines.not_nil!
+    area.search_hits("aa")
+    area.@lc_lines.should be(lines)
+    area.render(Screen.new(MemoryBackend.new(40, 4)), Rect.new(0, 0, 40, 4), true)
+    area.@search_memo.@big.should_not be_nil
+    area.search_hl = ""
+    area.@lc_lines.should be_nil
+    area.@search_memo.@big.should be_nil
+  end
+
+  it "releases scans, styled rows and layout before another frame after a document switch" do
+    area = TextArea.new("a" * 8192)
+    area.wrap = true
+    area.search_hl = "a"
+    area.search_lines("a")
+    area.conceal_spans = [{2, 3}]
+    area.render(Screen.new(MemoryBackend.new(40, 4)), Rect.new(0, 0, 40, 4), true, highlight: :markdown)
+    area.@search_memo.@big.should_not be_nil
+    area.@styled_line.should_not be_nil
+    area.@wrap_cache.should_not be_empty
+    area.@line_offs.should_not be_nil
+
+    area.set_text("ba")
+    area.@search_memo.@big.should be_nil
+    area.@lc_lines.should be_nil
+    area.@styled_line.should be_nil
+    area.@styled.should be_nil
+    area.@wrap_cache.should be_empty
+    area.@line_offs.should be_nil
+    area.search_hits("a").should eq([{0, 1}])
+  end
+
+  it "refreshes search results after typing, undo, and external replacement" do
+    area = TextArea.new("xa")
+    area.search_hits("a").should eq([{0, 1}])
+    area.insert('a')
+    area.search_hits("a").should eq([{0, 0}, {0, 2}])
+    area.undo
+    area.search_hits("a").should eq([{0, 1}])
+    area.replace_from_outside("zzz")
+    area.search_hits("a").should be_empty
+  end
+end

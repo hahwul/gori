@@ -125,7 +125,7 @@ module Gori::Tui
       @word_press = nil
       @size = {size, 0}.max
       @line_at = line_at
-      drop_wrap_cache
+      drop_text_caches
     end
 
     def source(lines : Array(String)) : Nil
@@ -160,7 +160,7 @@ module Gori::Tui
     # pane whose provider builds its lines lazily (`Highlight::BodyLines`) would pay per line
     # here — fine for one keystroke, and the reason this is not called per frame.
     def search_lines(query : String) : Array(Int32)
-      search_hits(query).map(&.[0]).uniq!
+      Wrap.search_lines(@size, query) { |i| Wrap::SearchLine.new(@line_at.call(i)) }
     end
 
     # ^F hits per occurrence as `{line, char index}` (see `Wrap.search_hits`).
@@ -176,7 +176,7 @@ module Gori::Tui
       @scroll = 0
       @scroll_sub = 0
       @xscroll = 0
-      drop_wrap_cache
+      drop_text_caches
     end
 
     # --- keyboard -------------------------------------------------------------
@@ -738,7 +738,8 @@ module Gori::Tui
       @wrap && Settings.wrap_lines?
     end
 
-    private def drop_wrap_cache : Nil
+    private def drop_text_caches : Nil
+      @search_memo.clear
       @wrap_cache.clear
       @wrap_w = -1
     end
