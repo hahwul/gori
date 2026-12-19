@@ -126,3 +126,174 @@ describe "DecoderController ⌃Home/⌃End on the READ input" do
     end
   end
 end
+
+describe "DecoderController non-editing keys" do
+  it "keeps the current output on empty paste, boundary deletes and unavailable undo" do
+    with_decoder_controller do |ctl|
+      ctl.decoder_from_text("line\nlast")
+      s = ctl.@sessions[ctl.@idx]
+      ctl.commit.should be_true
+      s.view.goto_output_line(2, s.result)
+      ctl.editor_undo.should be_true
+      ctl.editor_enter_insert
+      ctl.paste_text("").should be_true
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Backspace))
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::LowerZ, Termisu::Input::Modifier::Ctrl))
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::End, Termisu::Input::Modifier::Ctrl))
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Delete))
+      ctl.@dirty.should be_false
+      s.view.output_copy_text(s.result).should eq("last")
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Backspace))
+      ctl.@dirty.should be_true
+      s.view.output_copy(s.result).should eq("line\nlas")
+    end
+  end
+
+  it "asks before clearing a blank buffer with undo history" do
+    with_decoder_controller do |ctl|
+      ctl.editor_enter_insert
+      ctl.paste_text("x")
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Backspace))
+      ctl.input_area.undoable?.should be_true
+      ctl.clear_all
+      ctl.@host.as(FakeHost).confirms.last[0].should eq("CLEAR INPUT")
+      ctl.input_area.undoable?.should be_false
+      ctl.clear_all
+      ctl.@host.as(FakeHost).confirms.size.should eq(1)
+    end
+  end
+
+  it "keeps Shift-Up inside OUTPUT at the top and allows ordinary Up to leave" do
+    with_decoder_controller do |ctl|
+      ctl.decoder_from_text("line")
+      ctl.focus_last
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Up, Termisu::Input::Modifier::Shift))
+      ctl.@sessions[ctl.@idx].pane.should eq(:output)
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Up))
+      ctl.@sessions[ctl.@idx].pane.should eq(:chain)
+    end
+  end
+end
+
+describe "DecoderController input modes" do
+  it "hands an insert selection to READ once and retires it on re-entry" do
+    with_decoder_controller do |ctl|
+      ctl.decoder_from_text("abc")
+      ctl.editor_enter_insert
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Right, Termisu::Input::Modifier::Shift))
+      ctl.set_preedit("한")
+      ctl.editor_exit_insert
+      ctl.selection_text.should eq("a")
+      ctl.input_area.selection?.should be_false
+      ctl.input_area.@preedit.should be_empty
+      ctl.editor_enter_insert
+      ctl.selection_active?.should be_false
+      ctl.selection_text.should eq("abc")
+    end
+  end
+
+  it "clears the insert selection without deleting it on the next keystroke" do
+    with_decoder_controller do |ctl|
+      ctl.decoder_from_text("abc")
+      ctl.editor_enter_insert
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Right, Termisu::Input::Modifier::Shift))
+      ctl.clear_selection
+      ctl.selection_active?.should be_false
+      ctl.paste_text("X")
+      ctl.input_area.text.should eq("aXbc")
+    end
+  end
+
+  it "drops pending input and field composition on pane changes" do
+    with_decoder_controller do |ctl|
+      ctl.editor_enter_insert
+      ctl.set_preedit("한")
+      ctl.pane_advance(1)
+      ctl.input_area.@preedit.should be_empty
+      ctl.set_preedit("글")
+      ctl.focus_last
+      ctl.@chain_pre.should be_empty
+    end
+  end
+end
+
+describe "DecoderController field editing" do
+  it "moves and erases whole displayed glyphs in both directions" do
+    with_decoder_controller do |ctl|
+      ctl.load_chain("example", "가e\u0301👩‍💻")
+      ctl.pane_advance(1)
+      s = ctl.@sessions[ctl.@idx]
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Left))
+      s.chain_cx.should eq(3)
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Backspace))
+      s.chain.should eq("가👩‍💻")
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Right))
+      s.chain_cx.should eq(s.chain.size)
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Left))
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Delete))
+      s.chain.should eq("가")
+    end
+  end
+
+  it "honours modified motion and word deletion in the field" do
+    with_decoder_controller do |ctl|
+      ctl.load_chain("example", "first second")
+      ctl.pane_advance(1)
+      s = ctl.@sessions[ctl.@idx]
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Left, Termisu::Input::Modifier::Alt))
+      s.chain_cx.should eq(6)
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::End))
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Backspace, Termisu::Input::Modifier::Alt))
+      s.chain.should eq("first ")
+    end
+  end
+
+  it "uses character offsets for completion between Unicode neighbours" do
+    with_decoder_controller do |ctl|
+      ctl.load_chain("example", "한글 | upp, 끝")
+      ctl.pane_advance(1)
+      3.times { ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Left)) }
+      ctl.completing?.should be_true
+      ctl.handle_complete_key(Termisu::Event::Key.new(Termisu::Input::Key::Enter))
+      ctl.chain_spec.should eq("한글 | upper > 끝")
+    end
+  end
+end
+
+describe "DecoderController session boundaries" do
+  it "keeps the picker budget in characters and retains line separators" do
+    with_decoder_controller do |ctl|
+      ctl.decoder_from_text("한\n\n" + "글" * 3000)
+      extra = ctl.subtab_search_extras.first
+      extra.valid_encoding?.should be_true
+      extra.size.should eq(TabController::SEARCH_EXTRA_MAX)
+      extra.should start_with("한\n\n글")
+      extra.should end_with("글")
+    end
+  end
+
+  it "discards composition when a new sub-tab takes focus" do
+    with_decoder_controller do |ctl|
+      ctl.editor_enter_insert
+      ctl.set_preedit("한")
+      ctl.decoder_new
+      ctl.jump_subtab(0)
+      ctl.input_area.@preedit.should be_empty
+    end
+  end
+
+  it "clears the confirmed session even if focus changes under the dialog" do
+    with_decoder_controller do |ctl|
+      ctl.decoder_from_text("first")
+      ctl.decoder_from_text("second")
+      ctl.@host.as(FakeHost).under_modal = -> { ctl.jump_subtab(0) }
+      ctl.clear_all
+      ctl.input_area.text.should eq("first")
+      ctl.focus_last
+      ctl.selection_text.should eq("first")
+      ctl.jump_subtab(1)
+      ctl.focus_last
+      ctl.selection_text.should be_empty
+    end
+  end
+end

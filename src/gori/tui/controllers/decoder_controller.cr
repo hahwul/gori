@@ -2,6 +2,7 @@ require "../tab_controller"
 require "../decoder_view"
 require "../decoder_sessions"
 require "../text_area"
+require "../line_edit"
 require "../input_mode"
 require "../text_read_state"
 require "../clipboard"
@@ -144,12 +145,32 @@ module Gori::Tui
         # first copied every open conversion's whole decode into a fresh String on the UI
         # fiber just to keep the first 2 KB of it — the shape `search_extra(Bytes)` exists to
         # avoid, and the picker builds one of these per open sub-tab.
-        text = s.input.text
-        text = text[0, half] if text.size > half
+        text = input_prefix(s.input, half)
         bytes = s.result.output
         next text unless bytes
         room = {SEARCH_EXTRA_MAX - text.size - 1, 0}.max # ...less the space between them
-        "#{text} #{String.new(bytes[0, {bytes.size, room}.min])}"
+        # A cut through a multibyte character must not leave invalid UTF-8
+        # in the picker. No more than four bytes per character are needed.
+        output = Utf8.text(bytes[0, {bytes.size, room * 4}.min])
+        "#{text} #{output[0, room]}"
+      end
+    end
+
+    # Preserve the editor's LF join without assembling a multi-MiB
+    # document to take its first thousand characters.
+    private def input_prefix(input : TextArea, limit : Int32) : String
+      String.build do |io|
+        input.each_line.with_index do |line, i|
+          if i > 0
+            io << '\n'
+            limit -= 1
+          end
+          break if limit == 0
+          prefix = line.each_char.first(limit).join
+          io << prefix
+          limit -= prefix.size
+          break if limit == 0
+        end
       end
     end
 
@@ -171,11 +192,12 @@ module Gori::Tui
     INPUT_LABEL_MAX = 20
 
     private def blank_session?(s : DecoderSession) : Bool
-      s.view.name.nil? && s.chain.empty? && s.input.text.empty? && !s.input.undoable?
+      s.view.name.nil? && s.chain.empty? && s.input.empty_for_placeholder? && !s.input.undoable?
     end
 
     # `MemorySessionStrip#switch_to`, plus dropping the CURRENT session's popup and preedit.
     private def switch_to(idx : Int32) : Nil
+      cur.input.set_preedit("")
       @idx = idx
       @popup.close
       @chain_pre = ""
@@ -242,6 +264,7 @@ module Gori::Tui
     # match the query; the batch clamp can land on a hidden chip too), close the popup and
     # preedit, and mark the set for the next persist.
     private def after_change : Nil
+      @sessions.each(&.input.set_preedit(""))
       reveal_active_subtab
       @popup.close
       @chain_pre = ""
@@ -313,10 +336,7 @@ module Gori::Tui
         @popup.close
         s = cur
         if s.pane == :input && s.input_mode == InputMode::Insert
-          s.input_mode = InputMode::Read
-          # Carry an INS ⇧arrow selection over to READ, so `esc` then `y` copies it —
-          # see TextReadState#adopt_editor_selection.
-          s.input_read.adopt_editor_selection(s.input)
+          leave_input_insert
         else
           commit
           @host.request_focus(:subtabs)
@@ -332,7 +352,7 @@ module Gori::Tui
       case cur.pane
       when :input  then edit_input(ev, c)
       when :output then handle_output(ev)
-      else              edit_chain(ev, c); true
+      else              edit_chain(ev); true
       end
     end
 
@@ -415,13 +435,12 @@ module Gori::Tui
       # The view frames each card itself; editable content lives one cell inside each card border.
       regions = s.view.layout(body)
       if regions.input.contains?(mx, my)
-        s.pane = :input
+        focus_pane(:input)
         @popup.close
         # READ/INS border chip toggles insert (same as ↵ / esc); don't move caret.
         if Frame.mode_badge_hit(mx, my, regions.input.y, regions.input.right - 1,
              regions.input.x + 6, s.input_mode == InputMode::Insert)
-          s.input_mode = s.input_mode == InputMode::Insert ? InputMode::Read : InputMode::Insert
-          s.input_read.sync_from(s.input) if s.input_mode == InputMode::Read
+          s.input_mode == InputMode::Insert ? leave_input_insert : editor_enter_insert
         elsif s.input_mode == InputMode::Insert
           s.input.click_to_cursor(regions.input.inset(1, 1), mx, my)
         else
@@ -435,7 +454,7 @@ module Gori::Tui
         end
       elsif regions.chain.contains?(mx, my)
         was_active = body_was_focused && s.pane == :chain
-        s.pane = :chain
+        focus_pane(:chain)
         field = regions.chain.inset(1, 1)
         # Rebase by the window the FRAME drew — the field scrolls with the caret, and only
         # the ACTIVE field is drawn windowed (an unfocused one shows its head).
@@ -443,7 +462,7 @@ module Gori::Tui
         s.chain_cx = off + Screen.column_for_click(s.chain[off..], mx - (field.x + 2))
         refilter_popup
       elsif regions.output.contains?(mx, my)
-        s.pane = :output
+        focus_pane(:output)
         @popup.close
         # Border ` ^X:MODE ` badge cycles display mode (same as ^X); don't move caret.
         if s.view.output_mode_hit(regions.output, mx, my, s.result)
@@ -540,11 +559,20 @@ module Gori::Tui
     def paste_text(text : String) : Bool
       return false unless accepts_bulk_paste?
       s = cur
+      return true if text.empty?
       s.input.insert_text(text)
       report_replaced(s.input.last_replaced) # a paste over a selection REPLACES it
       s.input.set_preedit("")
       touch
       true
+    end
+
+    private def focus_pane(pane : Symbol) : Nil
+      s = cur
+      return if s.pane == pane
+      s.input.set_preedit("")
+      @chain_pre = ""
+      s.pane = pane
     end
 
     # --- focus ring (Tab/Shift-Tab): menu ▸ input ▸ chain ▸ output ▸ menu ---
@@ -556,19 +584,19 @@ module Gori::Tui
       i = PANE_ORDER.index(s.pane) || 0
       ni = i + dir
       return false if ni < 0 || ni >= PANE_ORDER.size
-      s.pane = PANE_ORDER[ni]
+      focus_pane(PANE_ORDER[ni])
       # Surface the converter list when landing on CHAIN (discovery); close it otherwise.
       s.pane == :chain ? surface_chain_list : @popup.close
       true
     end
 
     def focus_first : Nil
-      cur.pane = :input
+      focus_pane(:input)
       @popup.close
     end
 
     def focus_last : Nil
-      cur.pane = :output
+      focus_pane(:output)
       @popup.close
     end
 
@@ -582,8 +610,8 @@ module Gori::Tui
     def focus_resume : Nil
       @popup.close
       return unless cur.pane == :chain
-      cur.pane = :input
-      cur.input_mode = InputMode::Read
+      focus_pane(:input)
+      leave_input_insert
     end
 
     def insert_key_refusal : String?
@@ -594,7 +622,7 @@ module Gori::Tui
     # Focus the CHAIN field and surface the converter list (used by ↓ from INPUT and ↑
     # from OUTPUT, mirroring the Tab focus ring).
     private def focus_chain : Nil
-      cur.pane = :chain
+      focus_pane(:chain)
       surface_chain_list
     end
 
@@ -711,17 +739,22 @@ module Gori::Tui
     # means no prompt.
     def clear_all : Nil
       s = cur
-      return clear_session(s) if s.input.text.empty? && s.chain.empty?
+      return if s.input.empty_for_placeholder? && s.chain.empty? && @chain_pre.empty? && !s.input.undoable?
       @host.confirm("CLEAR INPUT", "Clear this session's input and chain?\nThis can't be undone.",
         confirm_label: "clear", danger: true) { clear_session(s) }
     end
 
     private def clear_session(s : DecoderSession) : Nil
+      return unless @sessions.includes?(s)
       s.input.set_text("")
       s.chain = ""
       s.chain_cx = 0
-      @popup.close
-      touch
+      if s == cur
+        @popup.close
+        @chain_pre = ""
+      end
+      @dirty = true
+      recompute(s)
       @host.status("cleared")
     end
 
@@ -743,7 +776,7 @@ module Gori::Tui
       s = cur
       text = case s.pane
              when :output then s.view.output_copy(s.result)
-             when :input  then s.input_read.copy_all(s.input)
+             when :input  then s.input.text
                # The CHAIN pane has no selection of its own, so the Copy verb always lands HERE
                # from it — and `^Y` there has always meant "copy the OUTPUT" (the chain footer
                # advertises it as such): the spec is one short line the operator just typed,
@@ -801,7 +834,9 @@ module Gori::Tui
     def clear_selection : Nil
       s = cur
       case s.pane
-      when :input  then s.input_read.clear_selection
+      when :input
+        s.input.clear_selection
+        s.input_read.clear_selection
       when :output then s.view.output_clear_selection
       end
     end
@@ -810,22 +845,23 @@ module Gori::Tui
     private def edit_input(ev : Termisu::Event::Key, c : Char?) : Bool
       s = cur
       return handle_input_read(ev, c) unless s.input_mode == InputMode::Insert
+      before = s.input.edits
       key = ev.key
       case
       when ev.ctrl_z?
-        s.input.undo; touch
+        s.input.undo
       when key.enter?
-        s.input.insert_newline; touch
+        s.input.insert_newline
       when s.input.word_delete_key?(ev)
-        input_motion_key(ev, s) # before plain ⌫, which would swallow the modified form
+        s.input.handle_motion_key(ev) # before plain ⌫, which would swallow the modified form
       when key.backspace?
-        s.input.backspace; touch
+        s.input.backspace
         # ⇧↑/⇧↓ SELECT, through the same editor keymap ⇧←/→ already reach, and never cross
         # a pane: these arms used to run first, dropping the shift and — on the first/last
         # line — leaving for the strip or CHAIN mid-selection, while the footer promised
         # "⇧arrows select".
       when ev.shift? && (key.up? || key.down?)
-        input_motion_key(ev, s)
+        s.input.handle_motion_key(ev)
       when key.up?
         if s.input.at_top?
           commit
@@ -838,6 +874,9 @@ module Gori::Tui
       else
         edit_input_caret(ev, s, c) # ←/→/Home/End/Delete + literal insert
       end
+      # A key at a buffer boundary can leave the text untouched. Preserve
+      # the OUTPUT caret, selection and cached document on those keys.
+      touch if s.input.edits != before
       true
     end
 
@@ -884,6 +923,7 @@ module Gori::Tui
 
     def editor_enter_insert : Bool
       return false unless editor_pane?
+      cur.input_read.clear_selection
       cur.input_mode = InputMode::Insert
       true
     end
@@ -891,8 +931,18 @@ module Gori::Tui
     def editor_exit_insert : Bool
       return false unless editor_pane?
       commit
-      cur.input_mode = InputMode::Read
+      leave_input_insert
       true
+    end
+
+    # Escape, the mode badge and the editor verb all hand the same
+    # selection to READ. A pending IME composition is not committed text.
+    private def leave_input_insert : Nil
+      s = cur
+      return unless s.input_mode == InputMode::Insert
+      s.input.set_preedit("")
+      s.input_read.adopt_editor_selection(s.input)
+      s.input_mode = InputMode::Read
     end
 
     # READ-mode undo. The read cursor has to adopt the caret `undo` restored, since READ
@@ -900,6 +950,7 @@ module Gori::Tui
     def editor_undo : Bool
       return false unless editor_read_mode?
       s = cur
+      return true unless s.input.undoable?
       s.input.undo
       s.input_read.sync_from(s.input)
       touch
@@ -911,37 +962,27 @@ module Gori::Tui
     private def edit_input_caret(ev : Termisu::Event::Key, s, c : Char?) : Nil
       key = ev.key
       case
-      when key.delete? then s.input.delete; touch
-      # ⇧arrows select, Page keys, ⇧Home/⇧End, ⌥←/→ by word, ⌥⌫ deletes one — the shared
-      # editor keymap (TextArea#handle_motion_key). ↑/↓ are handled by the caller, which
-      # crosses panes at the buffer edges.
-      when input_motion_key(ev, s) then nil
+      when key.delete? then s.input.delete
+        # ⇧arrows select, Page keys, ⇧Home/⇧End, ⌥←/→ by word, ⌥⌫ deletes one — the shared
+        # editor keymap (TextArea#handle_motion_key). ↑/↓ are handled by the caller, which
+        # crosses panes at the buffer edges.
+      when s.input.handle_motion_key(ev) then nil
       else
         if c && !ev.ctrl? && !ev.alt?
           s.input.insert(c)
           report_replaced(s.input.last_replaced) # a printable over a selection REPLACES it
           s.input.set_preedit("")                # commit any preedit (termisu dup-guard)
-          touch
         end
       end
     end
 
-    # The shared motion keymap over the INPUT editor, marking the session touched only on a
-    # real buffer change (⌥⌫ is the one mutation in the set).
-    private def input_motion_key(ev : Termisu::Event::Key, s) : Bool
-      before = s.input.edits
-      return false unless s.input.handle_motion_key(ev)
-      touch if s.input.edits != before
-      true
-    end
-
     # ---- CHAIN spec line ----
-    private def edit_chain(ev : Termisu::Event::Key, c : Char?) : Nil
+    private def edit_chain(ev : Termisu::Event::Key) : Nil
       s = cur
       key = ev.key
       case
       when key.up?
-        s.pane = :input
+        focus_pane(:input)
         @popup.close
       when key.down?
         if @popup.open?
@@ -952,58 +993,33 @@ module Gori::Tui
           # handle_complete_key → @popup.move.
           @popup_engaged = true
         else
-          s.pane = :output # down from CHAIN drops into the OUTPUT pane
+          focus_pane(:output) # down from CHAIN drops into the OUTPUT pane
           @popup.close
         end
       when key.enter?
         recompute # the pipeline is already live; just re-derive
       else
-        edit_chain_caret(ev, s, c) # ←/→/Home/End/Delete/Backspace + literal insert
+        edit_chain_caret(ev, s) # ←/→/Home/End/Delete/Backspace + literal insert
       end
     end
 
     # The within-line caret keys + literal insert/delete for the CHAIN field (split
     # out of edit_chain so its up/down pane-transition + popup logic stays under the
     # complexity budget — mirrors edit_input_caret's split from edit_input).
-    private def edit_chain_caret(ev : Termisu::Event::Key, s, c : Char?) : Nil
-      key = ev.key
-      case
-      when key.backspace?
-        if s.chain_cx > 0
-          s.chain = s.chain[0, s.chain_cx - 1] + s.chain[s.chain_cx..]
-          s.chain_cx -= 1
-          @chain_pre = ""
-          touch
-          refilter_popup
-        end
-      when key.left?
-        s.chain_cx = {s.chain_cx - 1, 0}.max
-        refilter_popup
-      when key.right?
-        s.chain_cx = {s.chain_cx + 1, s.chain.size}.min
-        refilter_popup
-      when key.home?
-        s.chain_cx = 0
-        refilter_popup
-      when key.end?
-        s.chain_cx = s.chain.size
-        refilter_popup
-      when key.delete?
-        if s.chain_cx < s.chain.size
-          s.chain = s.chain[0, s.chain_cx] + s.chain[(s.chain_cx + 1)..]
-          @chain_pre = ""
-          touch
-          refilter_popup
-        end
+    private def edit_chain_caret(ev : Termisu::Event::Key, s : DecoderSession) : Nil
+      before = s.chain
+      if action = LineEdit.field_action(ev)
+        s.chain, s.chain_cx = LineEdit.apply(action, before, s.chain_cx)
+      elsif ch = LineEdit.typed_char(ev)
+        s.chain = before.insert(s.chain_cx, ch)
+        # A combining mark in the suffix can now belong to the new glyph.
+        s.chain_cx = Screen.cluster_end(s.chain, s.chain_cx + 1)
       else
-        if ch = LineEdit.typed_char(ev)
-          s.chain = s.chain[0, s.chain_cx] + ch.to_s + s.chain[s.chain_cx..]
-          s.chain_cx += 1
-          @chain_pre = ""
-          touch
-          refilter_popup
-        end
+        return
       end
+      @chain_pre = ""
+      touch unless before.same?(s.chain)
+      refilter_popup
     end
 
     # ---- OUTPUT pane (read-only but navigable) ----
@@ -1017,7 +1033,7 @@ module Gori::Tui
       selecting = ev.shift?
       case
       when key.up?, key.lower_k?
-        s.view.output_at_top? ? focus_chain : out_nav_step(s, -1, 0, selecting)
+        s.view.output_at_top? && !selecting ? focus_chain : out_nav_step(s, -1, 0, selecting)
       when key.down?, key.lower_j? then out_nav_step(s, 1, 0, selecting)
       when nav_left?(ev)           then out_nav_step(s, 0, -1, selecting)
       when nav_right?(ev)          then out_nav_step(s, 0, 1, selecting)
@@ -1070,6 +1086,7 @@ module Gori::Tui
       s = cur
       s.chain, s.chain_cx = @popup.accept(s.chain, s.chain_cx)
       @popup.close
+      @chain_pre = ""
       @popup_engaged = false
       touch
     end
@@ -1096,15 +1113,15 @@ module Gori::Tui
 
     # The token under the caret = the run of non-separator chars around it.
     private def token_span(chain : String, cx : Int32) : {Int32, Int32}
-      s = cx
-      while s > 0 && !SEPS.includes?(chain[s - 1])
-        s -= 1
+      # String indexing walks from a byte boundary for each non-ASCII
+      # character. Scan once, keeping offsets in characters for the editor.
+      start = 0
+      chain.each_char_with_index do |ch, i|
+        next unless SEPS.includes?(ch)
+        return {start, i} if i >= cx
+        start = i + 1
       end
-      e = cx
-      while e < chain.size && !SEPS.includes?(chain[e])
-        e += 1
-      end
-      {s, e}
+      {start, chain.size}
     end
 
     # Mark the session set dirty and re-run the current chain (the single recompute path).
@@ -1113,8 +1130,7 @@ module Gori::Tui
       recompute
     end
 
-    private def recompute : Nil
-      s = cur
+    private def recompute(s : DecoderSession = cur) : Nil
       s.result = Decoder.run(registry, s.input.text.to_slice, s.chain)
       s.view.reset_output_scroll
     end
@@ -1276,6 +1292,7 @@ module Gori::Tui
       s.chain = spec
       s.chain_cx = s.chain.size
       @popup.close
+      @chain_pre = ""
       touch
       @host.status("loaded chain \"#{name}\"")
     end

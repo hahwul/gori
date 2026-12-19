@@ -1,4 +1,5 @@
 require "./screen"
+require "./decoder_output"
 require "./theme"
 require "./frame"
 require "./text_area"
@@ -10,6 +11,7 @@ require "./viewport"
 require "./gutter"
 require "./text_field"
 require "../decoder"
+require "../utf8"
 require "../hotkeys"
 require "./subtab_marks"
 
@@ -43,23 +45,11 @@ module Gori::Tui
     @prefer : Decoder::RenderAs? = nil # nil = auto
     @prefer_idx : Int32 = 0
     @last_step_count : Int32 = 0
-    # Cached OUTPUT lines, rebuilt only when the chain recomputes or the display mode
-    # changes (NOT every frame) — encoding/splitting a near-MAX_OUT (32 MiB) output on
-    # the render hot path would stall the UI fiber. reset_output_scroll (called by the
-    # controller on every recompute) + cycle_out_mode set the dirty flag.
-    @out_lines : Array(String) = [] of String
-    # The same lines BEFORE `sanitize_display` — what a copy off this pane puts on the
-    # clipboard. Built in the same pass, and 1:1 with @out_lines (see `output_copy_text`).
-    @out_raw : Array(String) = [] of String
-    @out_dirty : Bool = true
-    # The PIPELINE rows' one-line previews, one per step, rebuilt on the same dirty flag.
-    # These were derived per FRAME — `Decoder.display` over each step's WHOLE output (a
-    # base64 pass for binary), then a char-by-char sanitize — to fill one ~75-cell row:
-    # three 16 MiB intermediates cost 1.5 s a frame, and a frame is anything that redraws
-    # (proxy traffic, the status tick, mouse motion), not just a Decoder edit. Now bounded
-    # to `PREVIEW_BYTES` of each step and cached until the next recompute.
-    @step_previews : Array(String) = [] of String
-    @steps_dirty : Bool = true
+    # Rebuilt on demand after a recompute or display-mode change.
+    @output : DecoderOutput?
+    # Derive a preview only when its row and at least one preview cell
+    # are visible. A taller or wider window can fill in missing rows later.
+    @step_previews = {} of Int32 => String
     # The OUTPUT pane's caret, selection, both scroll axes and its whole draw. Gutter on: these
     # rows ARE source lines of the decoded text, and ^G-style line references only mean
     # something with numbers beside them.
@@ -144,6 +134,7 @@ module Gori::Tui
       # insert on a pane change, so that state is ordinary. Focus is carried by the border.
       Frame.mode_badge(screen, card.right - 1, card.y, card.x + 6, mode == InputMode::Insert)
       body = card.inset(1, 1)
+      return if body.empty?
       input.render(screen, body, cursor: active, gauge: true, gauge_focused: active)
       paint_input_read_chrome(screen, body, input, read, reading) if reading && read
     end
@@ -168,20 +159,18 @@ module Gori::Tui
                              chain_pre : String, active : Bool) : Nil
       Frame.card(screen, card, "CHAIN", bg: Theme.bg, border: Frame.pane_border(active))
       c = card.inset(1, 1)
-      return if c.h <= 0
-      screen.text(c.x, c.y, "› ", Theme.accent, Theme.bg)
+      return if c.empty?
+      screen.text(c.x, c.y, "› ", Theme.accent, Theme.bg, width: c.w)
+      return if c.w <= 2
       fg = active ? Theme.text_bright : Theme.text
       if active
-        off, vw = chain_window(card, chain, chain_cx, chain_pre)
-        screen.input_line(c.x + 2, c.y, chain[off..], chain_cx - off, chain_pre, fg, Theme.bg, width: vw)
+        screen.input_line(c.x + 2, c.y, chain, chain_cx, chain_pre, fg, Theme.bg, width: c.w - 2)
       else
-        screen.text(c.x + 2, c.y, chain, fg, Theme.bg, width: {c.w - 2, 1}.max)
+        screen.text(c.x + 2, c.y, chain, fg, Theme.bg, width: c.w - 2)
       end
     end
 
-    # The CHAIN field's horizontal window: {first visible char index, field width}. Shared
-    # by the draw above and the controller's click handler, which must rebase the clicked
-    # column by the same offset or a click into a scrolled spec lands `off` chars early.
+    # Mirror Screen#input_line's window for clicks into a scrolled field.
     def chain_window(card : Rect, chain : String, chain_cx : Int32, chain_pre : String) : {Int32, Int32}
       vw = {card.inset(1, 1).w - 2, 1}.max
       {Screen.input_start(chain, chain_cx, chain_pre, vw), vw}
@@ -207,24 +196,27 @@ module Gori::Tui
     end
 
     private def render_steps(screen : Screen, rect : Rect, result : Decoder::ChainResult) : Nil
+      return if rect.empty?
       if result.steps.empty?
         screen.text(rect.x, rect.y, "(no chain — output mirrors input · type e.g. base64 > sha256)",
-          Theme.muted, Theme.bg, width: rect.w) if rect.h > 0
+          Theme.muted, Theme.bg, width: rect.w)
         return
       end
-      previews = step_previews(result)
       (0...rect.h).each do |i|
         s = result.steps[i]?
         break unless s
         y = rect.y + i
-        x = screen.text(rect.x, y, "#{i + 1} ", Theme.muted, Theme.bg)
+        x = screen.text(rect.x, y, "#{i + 1} ", Theme.muted, Theme.bg, width: rect.w)
         # Every run is width-clamped, the NAME included: an `exec:` step's name is its whole
         # argv, and unclamped it ran over the card's right border and left the trailing
         # status (the failure reason, most of all) a zero-width draw.
         if s.ok?
           x = screen.text(x, y, s.name, Theme.text_bright, Theme.bg, width: room(rect, x))
           x = screen.text(x, y, " › ", Theme.muted, Theme.bg, width: room(rect, x))
-          screen.text(x, y, previews[i]? || "", Theme.text, Theme.bg, width: room(rect, x))
+          if x < rect.right && (bytes = s.output)
+            text = @step_previews[i] ||= preview(bytes)
+            screen.text(x, y, text, Theme.text, Theme.bg, width: room(rect, x))
+          end
         elsif s.state.skipped?
           x = screen.text(x, y, s.name, Theme.muted, Theme.bg, width: room(rect, x))
           screen.text(x, y, " — skipped", Theme.muted, Theme.bg, width: room(rect, x))
@@ -241,16 +233,6 @@ module Gori::Tui
       {rect.right - x, 0}.max
     end
 
-    # The cached one-line previews (see `@step_previews`). A step that produced nothing
-    # (failed / skipped / held) gets "" — its row draws a status instead.
-    private def step_previews(result : Decoder::ChainResult) : Array(String)
-      if @steps_dirty
-        @step_previews = result.steps.map { |s| (s.ok? && (d = s.output)) ? preview(d) : "" }
-        @steps_dirty = false
-      end
-      @step_previews
-    end
-
     # The OUTPUT card's interior. Everything below `output_lines` — the scroll clamps, the
     # gutter, the h-slice, the selection band, the block caret, the gauge — is `ReadPane`'s;
     # this pane was one of the three hand-rolled copies that component was extracted from, and
@@ -258,14 +240,13 @@ module Gori::Tui
     # Red text is the only thing left that is the Decoder's own: a failed chain prints its
     # error here instead of bytes.
     private def render_output(screen : Screen, rect : Rect, result : Decoder::ChainResult, focused : Bool = false) : Nil
-      return if rect.h <= 0
-      output_lines(result) # keeps @out's source in step with the cache
+      output_lines(result) unless rect.empty?
       @out.render(screen, rect, focused, fg: result.output.nil? ? Theme.red : Theme.text)
     end
 
     # Every gesture below is `ReadPane`'s; the `result` argument stays because the OUTPUT text
     # is derived from it and `output_lines` is what keeps the pane's source in step with the
-    # cache (a recompute or a ^X mode flip re-splits, everything else is a hash-free read).
+    # cache (a recompute or a ^X mode flip re-indexes, everything else is a hash-free read).
 
     def output_move(dr : Int32, dc : Int32, result : Decoder::ChainResult, selecting : Bool = false) : Nil
       output_lines(result)
@@ -303,16 +284,12 @@ module Gori::Tui
     # `output_copy` (copy-the-whole-pane) has always copied the raw text, so this is the
     # selection half of the same answer rather than a new policy.
     #
-    # Addressing the raw lines with the drawn pane's cursor is sound because
-    # `sanitize_display` maps one char to one char and leaves '\n' alone: same line count,
-    # same char offsets within each line.
+    # Each displayed control occupies one character in the raw line too.
     def output_copy_text(result : Decoder::ChainResult) : String
-      output_lines(result)
-      raw = @out_raw
-      return "" if raw.empty?
-      at = ->(i : Int32) { raw[i]? || "" }
+      output = output_lines(result)
+      at = ->output.raw(Int32)
       cur = @out.cursor
-      cur.selection_text(raw.size, at) || cur.current_line(raw.size, at)
+      cur.selection_text(output.size, at) || cur.current_line(output.size, at)
     end
 
     def output_selection? : Bool
@@ -353,17 +330,20 @@ module Gori::Tui
       @out.search_hl = q
     end
 
-    # The displayed OUTPUT split into lines, cached until the next recompute / mode
-    # change (so an idle frame never re-encodes + re-splits a large output).
-    private def output_lines(result : Decoder::ChainResult) : Array(String)
-      if @out_dirty
-        raw = output_raw_text(result)
-        @out_raw = raw.split('\n')
-        @out_lines = sanitize_display(raw).split('\n')
-        @out_dirty = false
-        @out.source(@out_lines) # the pane addresses exactly the text it is about to draw
+    private def output_lines(result : Decoder::ChainResult) : DecoderOutput
+      if cached = @output
+        return cached
       end
-      @out_lines
+      output = DecoderOutput.new(output_raw_text(result))
+      @out.source(output.size, ->output.line(Int32))
+      @output = output
+    end
+
+    private def discard_output : Nil
+      @output = nil
+      # The pane holds a bound method, so reset alone retains the old text.
+      @out.source(0, ->(_i : Int32) { "" })
+      @out.reset
     end
 
     # The OUTPUT divider label: byte count, or a failure marker. The display mode moved
@@ -394,7 +374,7 @@ module Gori::Tui
 
     # Final output as display text (honoring the ^X mode), or the failure message.
     def output_text(result : Decoder::ChainResult) : String
-      sanitize_display(output_raw_text(result))
+      DecoderOutput.sanitize(output_raw_text(result))
     end
 
     # The same text before the control-char substitution — the clipboard's copy, and the
@@ -429,32 +409,16 @@ module Gori::Tui
         while cut > PREVIEW_BYTES - 3 && (bytes[cut] & 0xC0) == 0x80 # a continuation byte
           cut -= 1
         end
-        bytes = bytes[0, cut]
+        # Only back off for a split text glyph. If the prefix is binary,
+        # retain all three-byte groups so its Base64 has no false padding.
+        if cut < PREVIEW_BYTES && cut + Utf8.width_at(bytes.to_unsafe, cut, bytes.size) > PREVIEW_BYTES
+          prefix = bytes[0, cut]
+          return DecoderOutput.sanitize(String.new(prefix), row: true) if Unicode.valid?(prefix)
+        end
+        bytes = bytes[0, PREVIEW_BYTES]
       end
       s, _ = Decoder.display(bytes)
-      sanitize_row(s)
-    end
-
-    # Swap terminal-unsafe control chars for a visible placeholder. Without this,
-    # a control byte (e.g. from a base64/hex decode of binary) reaches `screen.cell`,
-    # which maps ASCII control bytes to a blank space — the byte is drawn but
-    # invisible, reading as truncated even though it isn't.
-    #
-    # '\n' is EXEMPT here, and that is structural rather than cosmetic: `output_lines`
-    # splits this text on it to get the OUTPUT pane's lines. Folding it into '·' handed
-    # `ReadPane` ONE enormous line for every multi-line result — jwt-decode, msgpack/cbor
-    # → JSON, a `typo` variant list, an inflated HTML body — so the gutter only ever
-    # numbered line 1, ^G had nothing to reach, ^F could only ever match line 0, and the
-    # decode read as one run-on smear of middle dots.
-    private def sanitize_display(text : String) : String
-      String.build(text.bytesize) { |io| text.each_char { |ch| io << (ch.control? && ch != '\n' ? '·' : ch) } }
-    end
-
-    # The single-ROW form, for the PIPELINE preview: '\n' folds too, because that row is
-    # one screen line by construction — an unfolded newline would leave the tail of the
-    # step's output drawn nowhere.
-    private def sanitize_row(text : String) : String
-      String.build(text.bytesize) { |io| text.each_char { |ch| io << (ch.control? ? '·' : ch) } }
+      DecoderOutput.sanitize(s, row: true)
     end
 
     # The pane is RESET with the re-encode: HEX/B64 is one line where text was many, so a
@@ -464,8 +428,7 @@ module Gori::Tui
     def cycle_out_mode : Nil
       @prefer_idx = (@prefer_idx + 1) % PREFER_CYCLE.size
       @prefer = PREFER_CYCLE[@prefer_idx]
-      @out_dirty = true # re-encode the output for the new mode
-      @out.reset
+      discard_output
     end
 
     # Hit-test the OUTPUT card's ` ^X:MODE ` badge (same geometry as render_output_card).
@@ -487,16 +450,15 @@ module Gori::Tui
     # Invoked by the controller after every recompute: reset scroll AND invalidate
     # the cached output lines (the content changed).
     def reset_output_scroll : Nil
-      @out_dirty = true
-      @steps_dirty = true
-      @out.reset
+      discard_output
+      invalidate_previews
     end
 
     # The result was re-derived but its OUTPUT text did not move (`library_changed` keeps the
     # operator's place then) — the PIPELINE rows may still differ, since a saved name's
     # recipe changing alters an INTERMEDIATE while the final answer stays the same.
     def invalidate_previews : Nil
-      @steps_dirty = true
+      @step_previews.clear
     end
   end
 
@@ -508,6 +470,8 @@ module Gori::Tui
     getter? open : Bool = false
     getter matches : Array(String) = [] of String
     getter selected : Int32 = 0
+    @width_room = 0
+    @width = 0
     @tok_start = 0
     @tok_end = 0
     @scroll = 0 # top visible row — keeps the selection on-screen past the 8-row fold
@@ -515,6 +479,7 @@ module Gori::Tui
     # Replace the current match set (opens iff non-empty). The token span is the
     # caret-relative run of non-separator chars the controller computed.
     def set(matches : Array(String), tok_start : Int32, tok_end : Int32) : Nil
+      @width_room = 0
       @matches = matches
       @tok_start = tok_start
       @tok_end = tok_end
@@ -541,13 +506,22 @@ module Gori::Tui
       # Drop leading whitespace AND a leading separator from the tail — repl already
       # ends in " > ", so a token abutting a separator ("b64>sha") must not yield "> >".
       tail = chain[@tok_end..]? || ""
-      ti = 0
-      while ti < tail.size && (tail[ti].whitespace? || tail[ti] == '>' || tail[ti] == '|' || tail[ti] == ',')
-        ti += 1
-      end
-      tail = tail[ti..]? || ""
+      tail = tail.lstrip { |ch| ch.whitespace? || ch.in?('>', '|', ',') }
       repl = "#{head}#{name} > "
       {"#{repl}#{tail}", repl.size}
+    end
+
+    # Measure wide glyphs once per match set and available width. Stop
+    # as soon as a name fills the field, even for very long saved names.
+    private def popup_width(room : Int32) : Int32
+      return @width if room == @width_room
+      @width_room = room
+      @width = {18, room}.min
+      @matches.each do |name|
+        break if @width == room
+        @width = {Screen.draw_width_upto(name, room) + 2, @width}.max.clamp(1, room)
+      end
+      @width
     end
 
     # A frame-less filled dropdown under the chain field, clamped within `inner` so
@@ -565,10 +539,10 @@ module Gori::Tui
       # the same overflow to a narrower body (measured: still outside the pane at widths 2-4).
       # A body with no room for the dropdown gets no dropdown.
       x = chain_rect.x + 2
-      room = chain_rect.right - x
+      room = {chain_rect.right, inner.right}.min - x
       return if room <= 0
-      w = ({@matches.max_of(&.size) + 2, 18}.max).clamp(1, room)
-      max_h = {inner.bottom - (chain_rect.y + 1), 1}.max
+      w = popup_width(room)
+      max_h = inner.bottom - (chain_rect.y + 1)
       h = {@matches.size, 8, max_h}.min
       return if h <= 0
       # Scroll the window so the selected row is always painted (the match list can be
@@ -584,7 +558,7 @@ module Gori::Tui
         bg = active ? Theme.accent_bg : Theme.elevated
         screen.fill(Rect.new(x, y + i, w, 1), bg)
         screen.cell(x, y + i, active ? '▎' : ' ', Theme.accent, bg)
-        screen.text(x + 1, y + i, name, active ? Theme.text_bright : Theme.text, bg, width: {w - 1, 1}.max)
+        screen.text(x + 1, y + i, name, active ? Theme.text_bright : Theme.text, bg, width: w - 1)
       end
     end
   end

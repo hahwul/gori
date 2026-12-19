@@ -34,4 +34,20 @@ describe Gori::Tui::DecoderSessions do
     legacy = %([{"input":"tok","chain":"base64-decode > json","name":"jwt"}])
     DecoderSessions.parse(legacy).should eq([{"tok", "base64-decode > json", "jwt"}])
   end
+
+  it "skips unknown nested values and preserves last-key and non-string defaults" do
+    raw = %([null,["skip"],{"input":"x","input":1,"other":[{"name":"bad"}],"chain":{},"name":"한글"},{}])
+    DecoderSessions.parse(raw).should eq([{"", "", "한글"}, {"", "", ""}])
+  end
+
+  it "rejects an incomplete session list as a unit and rejects trailing data" do
+    [%([{"input":"first"},), %([{"input":"first"}]{}), %([{"name":[,]}]), %([{},]), %([{}})].each do |raw|
+      DecoderSessions.parse(raw).should be_empty
+    end
+  end
+
+  it "keeps the first field of a valid tab following a non-object" do
+    raw = %([null,{"input":"a"},[{"ignored":1}],{"name":"b"},false,{"chain":"upper"}])
+    DecoderSessions.parse(raw).should eq([{"a", "", ""}, {"", "", "b"}, {"", "upper", ""}])
+  end
 end

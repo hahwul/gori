@@ -14,23 +14,46 @@ module Gori::Tui
     # a corrupt row must cost the operator their restored sub-tabs, never the whole tab.
     # Missing fields default to "" (a blank session is valid — an empty sub-tab).
     def self.parse(raw : String) : Array(Tuple3)
-      # NOT named `out` — that is a Crystal keyword, and `return out unless …` is a parse
-      # error (the settings.json parser gets away with it only by never using `return`).
       sessions = [] of Tuple3
-      arr = begin
-        JSON.parse(raw).as_a?
-      rescue JSON::ParseException
-        nil
+      pull = JSON::PullParser.new(raw)
+      pull.read_array do
+        case pull.kind
+        when .begin_object?
+          sessions << read_session(pull)
+        when .begin_array?
+          pull.read_array { pull.skip }
+        when .null?, .bool?, .int?, .float?, .string?
+          # PullParser#skip suppresses the first key of a following
+          # object when used directly on an array element (Crystal 1.22).
+          pull.read_next
+        else
+          pull.raise("Expected a session value")
+        end
       end
-      return sessions unless arr
-      arr.each do |e|
-        next unless o = e.as_h?
-        input = o["input"]?.try(&.as_s?) || ""
-        chain = o["chain"]?.try(&.as_s?) || ""
-        name = o["name"]?.try(&.as_s?) || ""
-        sessions << {input, chain, name}
+      pull.kind.eof? ? sessions : [] of Tuple3
+    rescue JSON::ParseException
+      [] of Tuple3
+    end
+
+    # Skip unknown subtrees without building a JSON::Any graph. As in
+    # JSON.parse, the last value wins even when it has the wrong type.
+    private def self.read_session(pull : JSON::PullParser) : Tuple3
+      input = chain = name = ""
+      pull.read_object do |key|
+        case key
+        when "input" then input = read_text(pull)
+        when "chain" then chain = read_text(pull)
+        when "name"  then name = read_text(pull)
+        else              pull.skip
+        end
       end
-      sessions
+      {input, chain, name}
+    end
+
+    private def self.read_text(pull : JSON::PullParser) : String
+      return pull.read_string if pull.kind.string?
+      pull.skip
+      ""
     end
 
     # `name` is omitted when unset, mirroring the legacy serializer.
