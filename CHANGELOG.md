@@ -5,6 +5,7 @@
 - The README and docs feature Five Peaks in Gold, a wallpaper inspired by the Korean royal screen *Irworobongdo*. The Brand Kit offers versions with and without the gori logo (#2237)
 - Sequencer clears finished run resources and hidden pane content, resets request counts and detail focus for a new run, and avoids rebuilding report rows twice per frame (#2238)
 - gRPC responses keep their status and message across split HTTP/2 trailers and compressed gRPC-Web trailers. JSON messages display as JSON, including in gRPC-Web text responses.
+- Rewriter keeps the selected rule when filtering across scopes, clips rows to the card, and marks disabled bindings even when a previous value remains. Long rows use less memory and hidden previews skip redraws (#2239)
 - The TUI clears stray characters after overlapping wide text and keeps controls and the cursor visible in narrow windows. Colour changes, search highlights and scrolling preserve combined characters (#2228, #2233)
 - Probe uses parsed request and response media types for HTML, JavaScript, JSON, GraphQL, API-spec, operations-endpoint, and body-leak checks.
 - Probe ignores placeholder session IDs, rejects non-JSON hash claims, and accepts vendor JSON and GraphQL response types where their structures match.

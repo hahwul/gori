@@ -35,9 +35,17 @@ module Gori::Tui
     # Below this the three chips want the row to themselves and the `↹ switch` hint is dropped.
     SUB_HINT_MIN_W = 56
 
+    MIN_WIDTH = 6
+
+    private def drawable?(rect : Rect) : Bool
+      rect.w >= MIN_WIDTH && rect.h >= 2
+    end
+
     # The strip row and what is left for the sub-tab's own body.
     def sub_layout(rect : Rect) : {Rect, Rect}
-      return {Rect.new(rect.x, rect.y, 0, 0), rect} if rect.h <= SUB_H + 1
+      empty = Rect.new(rect.x, rect.y, 0, 0)
+      return {empty, empty} if rect.w < MIN_WIDTH
+      return {empty, rect} if rect.h <= SUB_H + 1
       {Rect.new(rect.x, rect.y, rect.w, SUB_H),
        Rect.new(rect.x, rect.y + SUB_H, rect.w, rect.h - SUB_H)}
     end
@@ -67,6 +75,7 @@ module Gori::Tui
 
     # Which pane contains (mx,my): :list | :preview_in | :preview_out | nil.
     def pane_at(rect : Rect, mx : Int32, my : Int32) : Symbol?
+      return nil unless drawable?(rect)
       list, pin, pout = layout(rect)
       return :list if list.contains?(mx, my)
       return :preview_in if pin.w > 0 && pin.contains?(mx, my)
@@ -83,7 +92,7 @@ module Gori::Tui
                target : Store::RuleTarget = Store::RuleTarget::Request, host : String = "",
                empty_hint : String = "no rules — a add · p preset") : Nil
       @meta_x = nil
-      return if rect.w < 6 || rect.h < 2
+      return unless drawable?(rect)
       render_sub_strip(screen, rect, :rules)
       list_r, pin_r, pout_r = layout(rect)
       render_list(screen, list_r, rules, sel, scroll, total,
@@ -100,7 +109,8 @@ module Gori::Tui
     def render_extract(screen : Screen, rect : Rect, rules : Array(Store::ExtractRule),
                        bound : Set(String), sel : Int32, scroll : Int32, body_focused : Bool,
                        empty_hint : String = "no extract rules — press a to add one, then log in from a Repeater tab") : Nil
-      return if rect.w < 6 || rect.h < 2
+      @meta_x = nil
+      return unless drawable?(rect)
       render_sub_strip(screen, rect, :extract)
       _, body = sub_layout(rect)
       # No border TITLE: the sub-strip immediately above reads `Extract`. The `Rules` pane keeps
@@ -127,7 +137,8 @@ module Gori::Tui
     # log line or an event message could pick it up.
     def render_bindings(screen : Screen, rect : Rect, rows : Array(Bindings::Row),
                         sel : Int32, scroll : Int32, body_focused : Bool, now : Time) : Nil
-      return if rect.w < 6 || rect.h < 2
+      @meta_x = nil
+      return unless drawable?(rect)
       render_sub_strip(screen, rect, :bindings)
       _, body = sub_layout(rect)
       # No border TITLE — the sub-strip above already reads `Bindings`. See render_extract.
@@ -176,11 +187,19 @@ module Gori::Tui
       # typed paints straight through the card's right hairline on a narrow terminal.
       x = screen.text(x, py, nm, bound ? Theme.env_known : Theme.env_unknown, bg,
         bound ? Attribute::None : Attribute::Italic, width: {rect.right - x, 0}.max) + 1
+      return if x >= rect.right
       fg = rule.enabled? ? (selected ? Theme.text_bright : Theme.text) : Theme.muted
+      render_extract_details(screen, rect, rule, x, py, fg, bg)
+    end
+
+    private def render_extract_details(screen : Screen, rect : Rect, rule : Store::ExtractRule,
+                                       x : Int32, py : Int32, fg : Color, bg : Color) : Nil
       cond = rule.match_filter.presence || "any message"
-      x = clipped(screen, rect, x, py, "⟵ #{cond}", fg, bg)
+      x = clipped(screen, rect, x, py, "⟵ #{display_prefix(cond, rect.right - x)}", fg, bg)
+      return if x >= rect.right
       x = clipped(screen, rect, x, py, "⟵ #{rule.token_loc.label}", fg, bg)
-      clipped(screen, rect, x, py, "@#{rule.host}", Theme.muted, bg) unless rule.host.empty?
+      return if x >= rect.right || rule.host.empty?
+      clipped(screen, rect, x, py, "@#{display_prefix(rule.host, rect.right - x)}", Theme.muted, bg)
     end
 
     # Draw one clipped run and answer where the next one starts. Returns `x` unchanged once
@@ -210,9 +229,10 @@ module Gori::Tui
       # character-for-character identical apart from a masked preview, which is exactly the
       # pair an operator most needs to tell apart. `as NAME` is the spelling the Repeater's
       # send-context readout already uses; an unclaimed rule has one row and no tag.
+      return if x >= rect.right
       if slot = row.slot
-        x = screen.text(x, py, "as #{slot}", Theme.accent, bg,
-          width: {rect.right - x, 0}.max) + 1
+        x = clipped(screen, rect, x, py, "as #{display_prefix(slot, rect.right - x)}", Theme.accent, bg)
+        return if x >= rect.right
       end
       # `preview`, never the value: this row is the ONE place the operator sees a binding at
       # all, and it is still masked. The full value exists only in the captured traffic it
@@ -220,10 +240,15 @@ module Gori::Tui
       x = screen.text(x, py, row.preview, row.bound? ? Theme.text : Theme.muted, bg,
         width: {rect.right - x, 0}.max) + 2
       if x < rect.right
-        age = (t = row.bound_at) ? Fmt.ago_phrase(now - t) : (row.enabled ? "waiting" : "rule off")
+        age = binding_status(row, now)
         x = screen.text(x, py, age, Theme.muted, bg, width: {rect.right - x, 0}.max) + 2
       end
       screen.text(x, py, row.descriptor, Theme.muted, bg, width: {rect.right - x, 0}.max) if x < rect.right
+    end
+
+    private def binding_status(row : Bindings::Row, now : Time) : String
+      return "rule off" unless row.enabled
+      (t = row.bound_at) ? Fmt.ago_phrase(now - t) : "waiting"
     end
 
     # Visible rows in the extract / bindings list card.
@@ -272,15 +297,19 @@ module Gori::Tui
     private def render_list(screen : Screen, rect : Rect, rules : Array(Store::MatchRule),
                             sel : Int32, scroll : Int32, total : Int32,
                             focused : Bool, empty_hint : String) : Nil
-      return if rect.w < 6 || rect.h < 2
+      return unless drawable?(rect)
       Frame.card(screen, rect, RULES_TITLE, bg: Theme.bg, border: Frame.pane_border(focused))
       # Every number off ONE list — see `RowFilter.count_meta`. `enabled` counts what rewrites
       # (`active?`): an inert rule is listed, never applied.
-      meta = RowFilter.count_meta(rules.count(&.active?), rules.size, total)
+      enabled = globals = 0
+      rules.each do |rule|
+        enabled += 1 if rule.active?
+        globals += 1 if rule.global?
+      end
+      meta = RowFilter.count_meta(enabled, rules.size, total)
       # How many of them come from the global library, so the split is legible even when the
       # list is scrolled past the `G` rows. Only when there ARE any — a project with none
       # should not pay border width to be told "0 global".
-      globals = rules.count(&.global?)
       meta = "#{globals} global · #{meta}" if globals > 0
       # Count rides the top border (right of the title), not a list row.
       @meta_x = Frame.border_meta(screen, rect, RULES_TITLE, meta)
@@ -315,25 +344,45 @@ module Gori::Tui
       x = rect.x + 2
       screen.cell(x, py, rule_mark(rule), rule_mark_color(rule), bg)
       x += 2
-      x = render_scope_badge(screen, rule, x, py, bg)
+      x = render_scope_badge(screen, rect, rule, x, py, bg)
       fg = rule.active? ? (selected ? Theme.text_bright : Theme.text) : Theme.muted
-      screen.text(x, py, rule.target.request? ? "REQ" : "RES", fg, bg)
-      x += 4
-      tag = op_tag(rule)
-      x = screen.text(x, py, tag, fg, bg) + 1
+      return if x >= rect.right
+      side = rule.unknown_target ? "???" : (rule.target.request? ? "REQ" : "RES")
+      x = clipped(screen, rect, x, py, side, fg, bg)
+      return if x >= rect.right
+      x = clipped(screen, rect, x, py, Rules.op_tag(rule), fg, bg)
+      render_rule_details(screen, rect, rule, x, py, fg, bg)
+    end
+
+    private def render_rule_details(screen : Screen, rect : Rect, rule : Store::MatchRule,
+                                    x : Int32, py : Int32, fg : Color, bg : Color) : Nil
       # Column count, not character count — see `clipped` above. A rule named or scoped in
       # Hangul used to have its own name overwritten by the `@host` and the description
       # behind it.
-      unless rule.name.empty?
-        nm = "[#{rule.name}]"
-        x = screen.text(x, py, nm, Theme.accent, bg, width: {rect.right - x, 0}.max) + 1
+      if x < rect.right && !rule.name.empty?
+        x = clipped(screen, rect, x, py, "[#{display_prefix(rule.name, rect.right - x)}]", Theme.accent, bg)
       end
-      unless rule.host.empty?
-        hs = "@#{rule.host}"
-        x = screen.text(x, py, hs, Theme.muted, bg, width: {rect.right - x, 0}.max) + 1
+      if x < rect.right && !rule.host.empty?
+        x = clipped(screen, rect, x, py, "@#{display_prefix(rule.host, rect.right - x)}", Theme.muted, bg)
       end
-      desc = describe(rule)
-      screen.text(x, py, desc, fg, bg, width: {rect.right - x, 1}.max) if x < rect.right
+      return if x >= rect.right
+      width = rect.right - x
+      desc = Rules.describe(rule) { |field| display_prefix(field, width) }
+      screen.text(x, py, desc, fg, bg, width: width)
+    end
+
+    # Keep the final ellipsis decision with Screen.text, after the pieces
+    # have been joined. One extra whole grapheme proves overflow even if
+    # a wide glyph or a combining sequence straddles the last column.
+    private def display_prefix(field : String, width : Int32) : String
+      return field if field.bytesize <= width + 1
+      return field.byte_slice(0, width + 1) if Screen.printable_prefix?(field, width + 1)
+      bytes = 0
+      field.each_grapheme.with_index do |g, i|
+        bytes += g.bytesize
+        break if i == width
+      end
+      field.byte_slice(0, bytes)
     end
 
     private def rule_mark(rule : Store::MatchRule) : Char
@@ -351,10 +400,11 @@ module Gori::Tui
     # meaning opposite things elsewhere would look identical here.
     #
     # Always three columns wide, so every field right of it stays aligned down the list.
-    private def render_scope_badge(screen : Screen, rule : Store::MatchRule, x : Int32,
+    private def render_scope_badge(screen : Screen, rect : Rect, rule : Store::MatchRule, x : Int32,
                                    py : Int32, bg : Color) : Int32
+      return x if x >= rect.right
       badge = rule.overridden? ? "#{rule.scope.badge}*" : rule.scope.badge
-      screen.text(x, py, badge, rule.global? ? Theme.env_known : Theme.muted, bg)
+      screen.text(x, py, badge, rule.global? ? Theme.env_known : Theme.muted, bg, width: rect.right - x)
       x + 3
     end
 
@@ -398,17 +448,6 @@ module Gori::Tui
       pane.render(screen, body, focused)
     end
 
-    # Both moved onto `Rules` (rules.cr) when the global rule-preset library started
-    # rendering the same two strings: a preset's picker row and the list row it becomes on
-    # load must read identically, and two copies of this formatting would drift.
-    private def op_tag(rule : Store::MatchRule) : String
-      Rules.op_tag(rule)
-    end
-
-    private def describe(rule : Store::MatchRule) : String
-      Rules.describe(rule)
-    end
-
     # Visible row count inside the list card (for scroll clamping).
     def list_row_capacity(rect : Rect) : Int32
       list_r, _, _ = layout(rect)
@@ -418,12 +457,9 @@ module Gori::Tui
     # The rule index under (mx,my) in the list card.
     def row_at(rect : Rect, mx : Int32, my : Int32, scroll : Int32, count : Int32) : Int32?
       list_r, _, _ = layout(rect)
-      return nil unless list_r.contains?(mx, my)
       inner = list_r.inset(1, 1)
-      return nil if inner.empty?
-      i = my - inner.y
-      return nil if i < 0 || i >= inner.h
-      idx = scroll + i
+      return nil unless inner.contains?(mx, my)
+      idx = scroll + (my - inner.y)
       idx < count ? idx : nil
     end
 

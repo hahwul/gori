@@ -37,6 +37,10 @@ describe Gori::Tui::RowFilter do
     f.text.should eq("adm")
     f.matches?("GET /Admin").should be_true
     f.matches?("GET /login").should be_false
+    query = f.query
+    f.clear
+    f.matches?("GET /Admin", query).should be_true
+    f.matches?("GET /login", query).should be_false
   end
 
   it "keeps the query on ↵, clears it on esc, and never lets a key out" do

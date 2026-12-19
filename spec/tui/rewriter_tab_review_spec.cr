@@ -448,3 +448,120 @@ describe "RewriterController filter label" do
     end
   end
 end
+
+describe "Rewriter list redraws" do
+  it "keeps the selected scope when two rows share a numeric id" do
+    with_globals do
+      with_rewriter_controller do |ctl, _, session|
+        add_project(session.rules, "local")
+        id = session.rules.rules.first.id
+        Gori::Settings.rewriter_rules = [Gori::Settings::RewriterRule.new(
+          id, false, "global", "request", "head", "a", "b", "replace", "literal", "", "")]
+        session.rules.reload(announce: false)
+        down(ctl)
+        ctl.selected_rule.not_nil!.name.should eq("local")
+        ctl.rewriter_filter
+        ctl.handle_list_filter_key(key(Termisu::Input::Key::LowerL, char: 'l'))
+        ctl.selected_rule.not_nil!.name.should eq("local")
+        ctl.handle_list_filter_key(key(Termisu::Input::Key::Escape))
+        ctl.selected_rule.not_nil!.name.should eq("local")
+      end
+    end
+  end
+
+  it "lets the user clear a held filter after the last row disappears" do
+    with_rewriter_controller do |ctl, _, session|
+      add_project(session.rules, "one")
+      ctl.rewriter_filter
+      ctl.handle_list_filter_key(key(Termisu::Input::Key::LowerO, char: 'o'))
+      ctl.handle_list_filter_key(key(Termisu::Input::Key::Enter))
+      session.store.delete_rule(session.rules.rules.first.id)
+      ctl.on_external_change
+      ctl.rewriter_filter
+      ctl.list_filter_editing?.should be_true
+      ctl.handle_list_filter_key(key(Termisu::Input::Key::Escape))
+      ctl.@filter.active?.should be_false
+    end
+  end
+
+  it "uses the visible page size while typing into the filter" do
+    with_rewriter_controller do |ctl, _, session|
+      add_project(session.rules, "one")
+      ctl.rewriter_filter
+      rect = Rect.new(0, 0, 90, 21)
+      render(ctl, rect)
+      ctl.page_rows.should eq(ctl.@view.list_row_capacity(Rect.new(0, 1, 90, 20)) - 2)
+    end
+  end
+
+  it "only refreshes the output when visible and catches up on resize" do
+    with_rewriter_controller do |ctl, _, _|
+      render(ctl)
+      before = ctl.@out.copy_all
+      ctl.@preview_input.set_text("second sample")
+      render(ctl, Rect.new(0, 0, 100, 8))
+      ctl.@out.copy_all.should eq(before)
+      render(ctl)
+      ctl.@out.copy_all.should eq("second sample")
+    end
+  end
+end
+
+describe "Rewriter mouse coordinates during filter editing" do
+  it "tracks the drawn preview row while dragging across the first line" do
+    with_rewriter_controller do |ctl, _, session|
+      add_project(session.rules, "one")
+      ctl.@preview_input.set_text("first\nsecond\nthird")
+      ctl.rewriter_filter
+      rect = Rect.new(0, 0, 90, 20)
+      render(ctl, rect)
+      body = ctl.@view.preview_input_body(Rect.new(0, 1, 90, 19))
+      ctl.handle_click(rect, body.x, body.y)
+      ctl.handle_drag(rect, body.x + 4, body.y)
+      ctl.@preview_input.selection_text.should eq("firs")
+    end
+  end
+
+  it "does not open a rule from a double click on the list border" do
+    with_rewriter_controller do |ctl, host, session|
+      add_project(session.rules, "one")
+      render(ctl)
+      list = ctl.@view.layout(BODY).first
+      ctl.handle_click(BODY, list.x, list.y + 1)
+      ctl.handle_double_click(BODY, list.x, list.y + 1).should be_false
+      host.opened_rules.should be_empty
+    end
+  end
+end
+
+# Exercise the selection model with display rows alone. Two rows share
+# their rule id and differ only in which table the view is showing.
+private class DisplayRowsController < RewriterController
+  property rows = [] of Gori::Bindings::Row
+
+  private def binding_rows : Array(Gori::Bindings::Row)
+    @rows
+  end
+end
+
+describe "Rewriter binding selection" do
+  it "keeps the same slot after rows above it disappear" do
+    with_rewriter_controller do |_, host, _|
+      ctl = DisplayRowsController.new(host)
+      ctl.rows = ["first", "second", "third"].map do |slot|
+        Gori::Bindings::Row.new("LABEL", 1_i64, "", "info", true, nil, nil, slot)
+      end
+      2.times { ctl.pane_advance(1) }
+      ctl.handle_wheel(2)
+      render(ctl)
+      ctl.before_external_change
+      ctl.rows.shift
+      ctl.on_external_change
+      ctl.@sub_sel.should eq(1)
+      render(ctl)
+      ctl.rows.unshift(Gori::Bindings::Row.new("OTHER", 2_i64, "", "info", true, nil, nil))
+      ctl.on_enter
+      ctl.@sub_sel.should eq(2)
+    end
+  end
+end
