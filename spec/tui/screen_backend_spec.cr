@@ -172,6 +172,53 @@ module Gori::Tui
       end
     end
 
+    it "releases the far half of a wide glyph covered from the left" do
+      fake = FakeTerm.new(4, 1)
+      backend = TermisuBackend.new(fake)
+      screen = Screen.new(backend)
+      draw_frame(screen, ["abcd"])
+      backend.flush
+
+      # The second glyph covers the lead of the first. Its former tail
+      # must clear the previous frame's 'd', even on a diff flush.
+      screen.cell(2, 0, '한', Theme.text)
+      screen.cell(1, 0, '글', Theme.text)
+      backend.flush
+      fake.buffer.get_cell(3, 0).should eq(Termisu::Cell.default)
+
+      screen.cell(3, 0, '!', Theme.text)
+      backend.flush
+      fake.buffer.get_cell(1, 0).not_nil!.grapheme.should eq("글")
+      fake.buffer.get_cell(3, 0).not_nil!.grapheme.should eq("!")
+    end
+
+    it "matches eager drawing across overlapping writes, clears and resizes" do
+      fake = FakeTerm.new(8, 2)
+      backend = TermisuBackend.new(fake)
+      [8, 3, 1, 6].each do |width|
+        fake.resize(width, 2)
+        backend.resize(width, 2)
+        eager = EagerRefBackend.new(width, 2)
+        screens = [Screen.new(backend), Screen.new(eager)]
+        width.times do |a|
+          width.times do |b|
+            screens.each do |screen|
+              screen.fill(Rect.new(0, 0, width, 2), Theme.panel)
+              screen.cell(a, 0, '한', Theme.text)
+              screen.cell(b, 0, "👩‍💻", Theme.accent)
+              screen.cell(b, 1, '글', Theme.text)
+              screen.fill(Rect.new(a, 1, 1, 1), Theme.accent_bg)
+            end
+            backend.flush
+            Gori::Tui.buffers_identical(eager.buffer, fake.buffer, width, 2).should be_nil
+            fake.reset_counts
+            backend.flush
+            fake.set_calls.should eq(0)
+          end
+        end
+      end
+    end
+
     it "forwards zero cells on an unchanged repaint" do
       w, h = 40, 10
       fake = FakeTerm.new(w, h)

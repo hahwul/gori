@@ -1,0 +1,56 @@
+require "../spec_helper"
+require "../support/memory_backend"
+
+include Gori::Tui
+
+describe Gori::Tui::Chrome do
+  it "keeps a long active menu label visible and clickable beside the Tabs button" do
+    tabs = [{:one, "First"}, {:two, "한글" * 24}, {:three, "Third"}]
+    (36..100).each do |width|
+      backend = MemoryBackend.new(110, 1)
+      rect = Rect.new(2, 0, width, 1)
+      geo = Chrome.menu_geometry(rect, :two, tabs: tabs)
+      Chrome.render_menu(Screen.new(backend), rect, active_tab: :two, focused: true, tabs: tabs)
+      active = geo.segments.find! { |(sym, _)| sym == :two }[1]
+      active.right.should be <= geo.more.not_nil!.x
+      backend.row(0)[active.x, active.w].should contain("한 글")
+      backend.row(0)[active.x, active.w].should contain("…")
+      backend.bg_at(active.right - 1, 0).should eq(Theme.focus_gold)
+      backend.row(0).should contain(Chrome::MORE_LABEL)
+    end
+  end
+
+  it "keeps the last pad inside a menu too narrow for the Tabs button" do
+    rect = Rect.new(2, 0, 5, 1)
+    backend = MemoryBackend.new(10, 1)
+    tabs = [{:one, "abc"}]
+    Chrome.render_menu(Screen.new(backend), rect, active_tab: :one, focused: true, tabs: tabs)
+    backend.bg_at(rect.right, 0).should eq(Color.default)
+    Chrome.menu_geometry(rect, :one, tabs: tabs).segments.first[1].right.should eq(rect.right)
+  end
+
+  it "keeps the inactive tab index and name aligned across a combining mark" do
+    backend = MemoryBackend.new(40, 1)
+    tabs = [{:one, "\u0301name"}, {:two, "next"}]
+    Chrome.render_menu(Screen.new(backend), Rect.new(0, 0, 40, 1),
+      active_tab: :two, focused: true, numbered: true, tabs: tabs)
+    backend.cluster_row(0).should contain("1:\u0301name")
+  end
+
+  it "keeps the active sub-tab after an empty label in the strip" do
+    rect = Rect.new(1, 0, 32, 1)
+    labels = ["", "둘"]
+    chips = Chrome.strip_segments(rect, labels, 1)
+    chips.map(&.first).should eq([0, 1])
+    backend = MemoryBackend.new(36, 1)
+    Chrome.render_tab_strip(Screen.new(backend), rect, labels, 1, true)
+    backend.row(0)[chips.last[1].x + 1].should eq('둘')
+  end
+
+  it "does not detach combining marks at a sub-tab index colour change" do
+    backend = MemoryBackend.new(32, 1)
+    labels = ["1:\u0301name", "2:active"]
+    Chrome.render_tab_strip(Screen.new(backend), Rect.new(0, 0, 32, 1), labels, 1, true)
+    backend.cluster_row(0).should contain(labels.first)
+  end
+end

@@ -327,10 +327,16 @@ module Gori::Tui
                           label : String, options : Array(String), selected : Int32,
                           focused : Bool, value_x : Int32? = nil,
                           lit : Color? = nil) : Int32
-      after_label = screen.text(x, y, label, Theme.muted, bg) + 1
-      tx = value_x || after_label
-      cue = focused ? " ‹/›" : ""
+      return x if right <= x
+      # Leave room for a wide glyph and the ellipsis when a label or
+      # fixed column no longer fits. The optional cue yields first.
+      value = options[selected]? || ""
+      reserve = Screen.draw_width_upto(value, 3).clamp(1, 3)
+      tx = (value_x || x + Screen.draw_width(label) + 1).clamp(x, {x, right - reserve}.max)
+      screen.text(x, y, label, Theme.muted, bg, width: tx - x - 1)
+      cue = " ‹/›"
       cue_w = Screen.draw_width(cue)
+      cue_w = 0 unless focused && right - tx >= reserve + cue_w
       strip_w = options.sum { |o| Screen.draw_width(o) + 2 }
       # `lit` overrides the colour of the CHOSEN option. One caller needs it: the Probe active
       # scan's `unsafe methods:` row, where the chosen state can put DELETE on the wire and has
@@ -343,12 +349,12 @@ module Gori::Tui
           tx = screen.text(tx, y, " #{opt} ", on ? lit_col : Theme.muted, bg,
             on ? Attribute::Bold : Attribute::None)
         end
-      elsif value = options[selected]?
+      else
         # Clipped to the room left of the cue: a value wider than the row (a long Discover
         # start path) otherwise ran over the card border (#1373).
         tx = screen.text(tx, y, value, lit_col, bg, Attribute::Bold, width: right - tx - cue_w)
       end
-      focused ? screen.text(tx, y, cue, Theme.muted, bg) : tx
+      cue_w.zero? ? tx : screen.text(tx, y, cue, Theme.muted, bg)
     end
 
     # A right-anchored run of BARE text chips — no fill, one column of gap, each dropped
@@ -610,6 +616,7 @@ module Gori::Tui
     # cell. Returns that fill, for the row's own text.
     def self.row_band(screen : Screen, box : Rect, y : Int32, selected : Bool) : Color
       bg = selected ? Theme.accent_bg : Theme.panel
+      return bg if box.w < 3 || y <= box.y || y >= box.bottom - 1
       screen.fill(Rect.new(box.x + 1, y, box.w - 2, 1), bg)
       screen.cell(box.x + 1, y, selected ? '▎' : ' ', Theme.accent, bg)
       bg
@@ -621,13 +628,17 @@ module Gori::Tui
     def self.theme_row(screen : Screen, x : Int32, y : Int32, w : Int32, name : String,
                        selected : Bool, gauge_col : Bool = false) : Nil
       bg = selected ? Theme.accent_bg : Theme.panel
-      screen.fill(Rect.new(x, y, w, 1), bg)
+      room = w - (gauge_col ? 1 : 0)
+      return if room <= 0
+      screen.fill(Rect.new(x, y, room, 1), bg)
       screen.cell(x, y, selected ? '▎' : ' ', Theme.accent, bg)
+      return if room < 3
       screen.cell(x + 2, y, selected ? '◉' : '◯', selected ? Theme.accent : Theme.muted, bg)
-      sx = x + w - (gauge_col ? 1 : 0) - SWATCH_W
-      name_w = {sx - (x + 4) - 1, 1}.max
+      name_w = room - 4
+      swatch = name_w >= SWATCH_W + 2 # one name cell and a gap
+      name_w -= SWATCH_W + 1 if swatch
       screen.text(x + 4, y, name, selected ? Theme.text_bright : Theme.text, bg, width: name_w)
-      theme_swatch(screen, sx, y, name)
+      theme_swatch(screen, x + room - SWATCH_W, y, name) if swatch
     end
   end
 end
