@@ -18,6 +18,17 @@ describe Gori::Probe::Passive::GraphqlSuggestions do
     end
   end
 
+  it "uses the GraphQL response shape when Content-Type is missing, but rejects JSON parameters on other types" do
+    with_store do |store|
+      missing = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", content_type: nil,
+        body: GQL_SUGGESTION_BODY, status: 200, method: "POST", target: "/graphql",
+        req_headers: "Content-Type: application/json\r\n", req_body: %({"query":"{ me { nam } }"}))
+      probe_codes_of(missing).should contain("graphql_field_suggestions")
+      profile = gql(store, GQL_SUGGESTION_BODY, ct: "application/pdf; profile=application/json")
+      probe_codes_of(profile).should_not contain("graphql_field_suggestions")
+    end
+  end
+
   it "flags an argument suggestion returned with a 400 over a GET query" do
     with_store do |store|
       body = %({"errors":[{"message":"Unknown argument \\"frist\\" on field \\"Query.users\\". Did you mean \\"first\\"?"}]})

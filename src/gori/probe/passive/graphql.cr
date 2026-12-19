@@ -30,9 +30,7 @@ module Gori
           # An introspection result is JSON (some servers label it application/graphql-response
           # +json); gate on a JSON-ish content type to skip HTML/text bodies. Unknown → allow.
           ct = ctx.content_type
-          type = Gori::MediaType.essence(ct)
-          graphql_type = type == "application/graphql" || type.try(&.ends_with?("+graphql")) == true
-          return unless ct.nil? || Gori::MediaType.json_document?(ct) || graphql_type
+          return unless ct.nil? || Gori::MediaType.json_document?(ct) || Gori::MediaType.graphql_document?(ct)
           text = ctx.body_text
           return if text.nil? || text.empty?
           return unless GraphqlIntrospection.introspection_result.matches?(text)

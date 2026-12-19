@@ -95,6 +95,11 @@ module Gori
       (type.starts_with?("application/x-") || type.starts_with?("text/x-")) && type.includes?("json")
     end
 
+    def graphql_document?(value : String?) : Bool
+      type = essence(value) || return false
+      type == "application/graphql" || type.ends_with?("+graphql")
+    end
+
     # `essence(of(head))` — the common pairing.
     def essence_of(head : Bytes?) : String?
       essence(of(head))
