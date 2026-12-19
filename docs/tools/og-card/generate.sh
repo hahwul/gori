@@ -24,17 +24,12 @@ magick "$IMG/gori-wallpaper.webp" -resize '1200x675^' -gravity center \
 cp og-card.svg "$work/"
 rsvg-convert -w 1200 -h 630 "$work/og-card.svg" -o "$IMG/og-card.png"
 
-# Page backdrop: the logo-free wallpaper, dimmed by 65% overall (the gold
-# clouds otherwise outshine the title) and further in a feathered ellipse
-# where the title and description sit, with the gold mark and a soft glow
-# at the top. The dim lives here, not in og.auto_image.overlay_opacity,
-# because hwaro lays its overlay over the whole backdrop, mark included.
-# hwaro writes PNG only, and its encoder spends ~1MB a card on the gold-dust
-# grain; a median pass and 48 flat colours (wallpaper layer only, so the
-# glow stays smooth) halve the deployed og-images/ with no visible loss.
-magick "$IMG/wallpaper.webp" -resize '1200x675^' -gravity north \
-  -crop 1200x630+0+20 +repage -fill "$INK" -colorize 65% \
-  -statistic median 3 +dither -colors 48 "$work/wall.png"
+# Keep the fine gold contours intact. Dim only the landscape so the mark
+# stays clear, then shade the area behind the page title and description.
+# Limit the background palette to keep the generated PNGs small.
+magick "$IMG/wallpaper.webp" -resize '1200x675^' -gravity center \
+  -crop 1200x630+0+0 +repage -fill "$INK" -colorize 15% \
+  +dither -colors 48 "$work/wall.png"
 magick -size 1200x630 xc:black -fill white \
   -draw 'ellipse 600,350 520,190 0,360' -blur 0x90 -evaluate multiply 0.95 \
   "$work/mask.png"

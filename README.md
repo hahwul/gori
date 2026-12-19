@@ -1,6 +1,6 @@
 <div align="center">
   <br>
-  <img src="docs/static/images/gori-wallpaper.webp">
+  <img src="docs/static/images/gori-wallpaper.webp" alt="gori — the gold mark and wordmark above five peaks, flanked by the moon and sun">
   <p>A fast, keyboard-driven HTTP intercepting proxy and pentesting toolkit for the terminal,<br>built for humans and AI agents.</p>
 </div>
 <p align="center">

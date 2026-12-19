@@ -73,7 +73,7 @@ SVG는 `0 0 512 512` viewBox에 그려져 있어 어떤 크기로도 확대됩�
 | Deep gold | `#8a6a28` | 밝은 캔버스에서 같은 역할을 하되 읽히도록 낮춘 값 | `goriday`의 `focus_gold`. 이 사이트는 `#a8791f`를 씁니다 |
 | Ink | `#0a0a0b` | 터미널 캔버스 | `goridark`의 `bg` |
 | Indigo-black | `#080a11` | 이 사이트의 캔버스. 같은 밤을 한 톤 푸르게 | 사이트의 `--bg` |
-| Cloud indigo | `#6c7eb2` | 월페이퍼의 구름·물결 선묘 | 사이트의 `--cloud-rgb` |
+| Cloud indigo | `#6c7eb2` | 사이트 배경의 은은한 색조와 참고 상자 | 사이트의 `--cloud-rgb` |
 | Paper | `#faf9f7` | 터미널과 사이트 양쪽의 밝은 캔버스 | `goriday`의 `bg`, 사이트의 라이트 `--bg` |
 
 TUI에서 기능적인 색을 유지하는 것은 HTTP 상태뿐이며, 그 색은 테마가
@@ -81,17 +81,18 @@ TUI에서 기능적인 색을 유지하는 것은 HTTP 상태뿐이며, 그 색�
 
 ## 월페이퍼 {#wallpaper}
 
-팔레트는 먹과 금박, 붓으로 그린 구름 선묘로 이루어진 이 그림에서 샘플링했습니다.
-컷은 두 가지이며, 둘 다 1920 × 1080 데스크톱 크기입니다.
+**금선 오봉**은 조선 시대 어좌 뒤에 펼치던 병풍인 일월오봉도에서 영감을 받았습니다.
+은빛 달과 붉은 해 사이에 다섯 봉우리를 가는 금빛 선으로 그렸습니다.
+두 버전 모두 1920 × 1080 크기입니다.
 
 <div class="art-gallery">
   <figure>
-    <img src="/images/gori-wallpaper.webp" alt="양식화된 구름과 물결을 먹과 금으로 그린 어두운 월페이퍼. 가운데에 금색 gori 마크와 워드마크" width="1920" height="1080" loading="lazy" decoding="async">
+    <img src="/images/gori-wallpaper.webp" alt="금빛 선으로 그린 다섯 봉우리 위에 금색 gori 마크와 워드마크가 있고 왼쪽에는 달, 오른쪽에는 해가 떠 있는 그림" width="1920" height="1080" loading="lazy" decoding="async">
     <figcaption><strong>마크 포함</strong>: 1920 × 1080<br>
       <a href="/images/gori-wallpaper.webp" download="gori-wallpaper.webp">WebP</a></figcaption>
   </figure>
   <figure>
-    <img src="/images/wallpaper.webp" alt="같은 먹과 금의 구름·물결 그림에서 로고를 뺀 버전" width="1920" height="1080" loading="lazy" decoding="async">
+    <img src="/images/wallpaper.webp" alt="은빛 달과 붉은 해 아래 금빛 선으로 그린 다섯 봉우리, 로고 없는 버전" width="1920" height="1080" loading="lazy" decoding="async">
     <figcaption><strong>로고 없음</strong>: 1920 × 1080<br>
       <a href="/images/wallpaper.webp" download="gori-wallpaper-plain.webp">WebP</a></figcaption>
   </figure>
