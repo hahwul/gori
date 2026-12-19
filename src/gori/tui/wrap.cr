@@ -452,7 +452,7 @@ module Gori::Tui
         # this the loop still walked a match-dense line to its end to paint nothing.
         break if {col, x}.max >= max_x
         # The cursor is re-seated on this hit's own (char, byte) pair, recorded by the scan's
-        # one walk, so it steps at most `qn` chars instead of walking from byte 0.
+        # one walk, so it only walks the painted band instead of starting at byte 0.
         seek = (bytes ||= Offsets.new(src, scan.src_ascii?))
         seek.seat(i, scan.hit_src_bytes[k - 1])
         ma_b = seek.byte_at(ma)
@@ -460,15 +460,9 @@ module Gori::Tui
         # Concealed chars inside the match aren't on screen; drop them so the overdraw
         # reproduces exactly the cells the base draw painted.
         seg = strip_hidden(seg, conceal, ma) if conceal && !conceal.empty?
-        if col < x
-          # Cut the columns that scrolled off the left, cluster-wise (`slice_left_text`'s
-          # rule) — the base draw cut them the same way, so what is left lines up with it.
-          seg = reveal ? Reveal.slice_left_text(seg, x - col) : Highlight.slice_left_text(seg, x - col)
-          col = x
-        end
-        # `col < max_x` is not re-tested: the break above is that predicate, taken one match
-        # earlier, and the drawn column is `{col, x}.max` either way.
-        shown = reveal ? Reveal.rendered_text(seg) : seg
+        # Slice the display once so padding for a clipped glyph stays blank.
+        shown = reveal ? Reveal.slice_left_text(seg, x - col) : Highlight.slice_left_text(seg, x - col)
+        col = {col, x}.max
         screen.text(col, y, shown, Theme.bg, Theme.yellow, width: {max_x - col, 0}.max) unless shown.empty?
       end
     end
@@ -658,12 +652,11 @@ module Gori::Tui
       def initialize(@text : SearchText, @query : String)
         needle = @query.downcase
         @qn = needle.size
-        # On ordinary lines every end is start + query length. Store variable ends only
-        # when case expansion makes that rule insufficient.
-        @ends = ends = [] of Int32 if @text.search_line.expanded?
-        @text.search_line.each_match(needle, @qn) do |start, stop|
-          @hit_chars << start
-          ends.try(&.push(stop))
+        # ASCII has fixed-length paint bands except for the CRLF cluster.
+        if src_ascii? && !line.includes?("\r\n")
+          @text.search_line.each_match(needle, @qn) { |start, _| @hit_chars << start }
+        else
+          @ends = paint_bands(needle)
         end
         @hit_src_bytes = if @text.src_ascii?
                            @hit_chars
@@ -671,6 +664,31 @@ module Gori::Tui
                            seek = Offsets.new(line, false)
                            @hit_chars.map { |c| seek.byte_at(c) }
                          end
+      end
+
+      # Search navigation keeps the exact character offsets. Only the overlay
+      # expands to whole glyphs so it cannot replace a cluster with a fragment.
+      # Matches arrive in order, so walk the source once and paint overlapping
+      # bands (e.g. repeated combining marks on one base) just once.
+      private def paint_bands(needle : String) : Array(Int32)
+        ends = [] of Int32
+        clusters = line.each_grapheme
+        left = right = 0
+        @text.search_line.each_match(needle, @qn) do |start, stop|
+          first = left
+          while right < stop
+            left = right
+            first = left if left <= start
+            right += clusters.next.as(String::Grapheme).size
+          end
+          if !ends.empty? && first < ends.last
+            ends[-1] = right
+          else
+            @hit_chars << first
+            ends << right
+          end
+        end
+        ends
       end
 
       def first_ending_after(pos : Int32) : Int32?

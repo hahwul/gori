@@ -571,161 +571,92 @@ module Gori::Tui
 
     private def self.draw_cells(screen : Screen, x : Int32, y : Int32, line : Line,
                                 bg : Color = Theme.bg, width : Int32? = nil) : Int32
-      limit = width || (screen.width - x)
+      limit = {width || screen.width - x, screen.width - x}.min
       return x if limit <= 0
-
-      # Special case for width=1: show the first glyph, never an ellipsis — unless it is wide
-      # (e.g. Hangul), which would paint 2 cells into 1. Matches Screen#fit policy.
-      if limit == 1
-        if line.present? && !line[0].text.empty?
-          first = line[0].text.each_grapheme.first.to_s
-          first = "…" if Screen.grapheme_cols(first) > 1
-          # Char path so a leading C0 control becomes the space cell (not rejected).
-          if first.size == 1
-            screen.cell(x, y, first[0], line[0].fg, bg, line[0].attr)
+      col = 0
+      each_glyph(line) do |glyph, style, next_span, _|
+        cols = glyph_cols(glyph)
+        # One glyph of lookahead distinguishes an exact fit from a line
+        # needing an ellipsis. A single column retains a narrow first glyph.
+        if col + cols > limit || (limit > 1 && col + cols == limit && next_span < line.size)
+          if limit == 1
+            screen.cell(x, y, '…', style.fg, bg, style.attr)
           else
-            screen.cell(x, y, first, line[0].fg, bg, line[0].attr)
+            screen.cell(x + col, y, '…', Theme.muted, bg)
           end
-          return x + Screen.grapheme_cols(first)
+          return x + col + 1
         end
-        return x
+        screen.cell(x + col, y, glyph, style.fg, bg, style.attr)
+        col += cols
+        break if col == limit
       end
-
-      # Does the line exceed `limit`? Stop measuring as soon as it does — never walk a
-      # huge (e.g. minified-JSON, multi-KB header) line in full just to set a boolean.
-      # A printable-ASCII span (the common case — HTTP heads/bodies) is all width-1
-      # glyphs, so its width is its char count: skip the grapheme walk (and its per-glyph
-      # `g.to_s` String) entirely, mirroring Screen#text's ASCII fast path. Mixed lines
-      # stay correct — width accumulates across spans regardless of which branch each takes.
-      # Non-printable spans use `grapheme_cols`, which measures the visible badge for a
-      # control rather than the zero-width source codepoint.
-      overflow = false
-      acc = 0
-      line.each do |span|
-        t = span.text
-        if printable_ascii?(t, limit - acc)
-          if acc + t.size > limit
-            overflow = true
-            break
-          end
-          acc += t.size
-        else
-          t.each_grapheme do |g|
-            acc += Screen.grapheme_cols(g.to_s)
-            if acc > limit
-              overflow = true
-              break
-            end
-          end
-          break if overflow
-        end
-      end
-      ellipsis = overflow && limit > 1
-
-      visual_col = 0
-      room = limit - (ellipsis ? 1 : 0)
-      done = false
-      line.each do |span|
-        break if done
-        t = span.text
-        if printable_ascii?(t, room - visual_col)
-          # Each printable-ASCII char is one width-1 cell; pass the Char to `cell` (interned
-          # via Screen::ASCII_CELL — zero allocation) instead of a fresh `g.to_s` String.
-          t.each_char do |ch|
-            if visual_col + 1 > room
-              done = true
-              break
-            end
-            screen.cell(x + visual_col, y, ch, span.fg, bg, span.attr)
-            visual_col += 1
-          end
-        else
-          t.each_grapheme do |g|
-            gs = g.to_s
-            gw = Screen.grapheme_cols(gs)
-            # The FIRST grapheme that doesn't fit terminates ALL rendering — a single
-            # continuous walk, so a later span can't resume into the leftover room and draw
-            # a narrower glyph in place of the skipped wide one (Screen#fit glyph parity).
-            if visual_col + gw > room
-              done = true
-              break
-            end
-            # Single codepoint → Char path. Multi-codepoint clusters stay on the String
-            # path. Unsafe codepoints expand into named badges through Screen#cell.
-            if gs.size == 1
-              screen.cell(x + visual_col, y, gs[0], span.fg, bg, span.attr)
-            else
-              screen.cell(x + visual_col, y, gs, span.fg, bg, span.attr)
-            end
-            visual_col += gw
-          end
-        end
-        break if done || visual_col >= limit
-      end
-
-      if ellipsis && visual_col < limit
-        screen.cell(x + visual_col, y, '…', Theme.muted, bg)
-        visual_col += 1
-      end
-      x + visual_col
+      x + col
     end
 
-    # Drop the first `start_col` display columns of a styled line, mirroring the
-    # TextArea string slicer: whole spans before the cut are skipped, the span the
-    # cut lands in is trimmed (a straddling wide glyph → leading spaces), and every
-    # following span is kept verbatim. Used by horizontally-scrolled editors so the
-    # styled overlay lines up with the cells actually drawn. Identity when col <= 0.
+    private def self.glyph_cols(glyph : Char | String) : Int32
+      return 1 if glyph.is_a?(Char) && ' ' <= glyph <= '~'
+      Screen.grapheme_cols(glyph.to_s)
+    end
+
+    # A colour change can fall anywhere inside a cluster. Carry the same
+    # Unicode break state as String#each_grapheme across span boundaries,
+    # without joining or measuring an entire long line to draw its prefix.
+    # Yield the first character's style and the next cluster's source
+    # position (span, byte offset). Only compound glyphs need a builder.
+    private def self.each_glyph(line : Line, &) : Nil
+      state = previous = String::Grapheme::Property::Start
+      first = '\0'
+      owner = -1
+      cluster = nil.as(String::Builder?)
+      line.each_with_index do |span, index|
+        reader = Char::Reader.new(span.text)
+        while reader.has_next?
+          ch = reader.current_char
+          prop = ' ' <= ch <= '~' ? String::Grapheme::Property::Any : String::Grapheme::Property.from(ch)
+          boundary, state = String::Grapheme.break?(previous, prop, state)
+          if boundary
+            yield cluster.try(&.to_s) || first, line[owner], index, reader.pos if owner >= 0
+            first = ch
+            owner = index
+            cluster = nil
+          else
+            cluster ||= String::Builder.new << first
+            cluster << ch
+          end
+          previous = prop
+          reader.next_char
+        end
+      end
+      yield cluster.try(&.to_s) || first, line[owner], line.size, 0 if owner >= 0
+    end
+
+    # Keep the surviving runs intact. A cut through a wide glyph or a
+    # badge leaves blanks in the style that owned the displaced glyph.
     def self.slice_left(line : Line, start_col : Int32) : Line
       return line if start_col <= 0
+      # Long unstyled runs can jump straight to the cut. With multiple
+      # runs, even a final ASCII letter may join the next run's first mark.
+      if line.size == 1 && Screen.printable_ascii?(line[0].text)
+        span = line[0]
+        return Line.new if start_col >= span.text.bytesize
+        return [Span.new(span.text.byte_slice(start_col), span.fg, span.attr)]
+      end
       out = Line.new
-      acc = 0
-      cutting = true
-      line.each do |span|
-        unless cutting
-          out << span
-          next
+      col = 0
+      each_glyph(line) do |glyph, style, index, offset|
+        col += glyph_cols(glyph)
+        next if col < start_col
+        out << Span.new(" " * (col - start_col), style.fg, style.attr) if col > start_col
+        if offset > 0
+          span = line[index]
+          out << Span.new(span.text.byte_slice(offset), span.fg, span.attr)
+          index += 1
         end
-        # draw_width / a GRAPHEME walk, matching `draw`'s advance. Two reasons this cannot
-        # be the per-codepoint column_width: it over-counts a cluster (so the cut lands
-        # left of where the glyphs really are), and worse, cutting per codepoint can slice
-        # a ZWJ sequence in half and emit a bare ZWJ or a dangling skin-tone modifier as
-        # its own "glyph". Walking clusters keeps a cluster atomic: it is either kept
-        # whole or replaced by spaces, never split.
-        sw = Screen.draw_width(span.text)
-        if acc + sw <= start_col # whole span is left of the cut
-          acc += sw
-          next
+        while index < line.size
+          out << line[index]
+          index += 1
         end
-        # ASCII: one column per char, so the cut can never straddle a cluster and the char
-        # index IS the column — take the tail directly instead of walking start_col graphemes
-        # (each of which allocates a String for `grapheme_cols`). That walk is what a minified
-        # body line costs once it is panned to the right: O(the columns scrolled off), every
-        # frame, on the one line long enough to need panning.
-        if Screen.printable_ascii?(span.text)
-          kept = span.text[(start_col - acc)..]
-          acc = start_col
-          cutting = false
-          out << Span.new(kept, span.fg, span.attr) unless kept.empty?
-          next
-        end
-        kept = String.build do |io|
-          span.text.each_grapheme do |g|
-            if cutting
-              w = Screen.grapheme_cols(g.to_s)
-              if acc + w <= start_col
-                acc += w
-                next
-              end
-              io << " " * (acc + w - start_col) if acc < start_col # straddling cluster → visible cells as spaces
-              io << g if acc >= start_col                          # clean boundary keeps the cluster whole
-              acc += w
-              cutting = false
-            else
-              io << g # past the cut: append the cluster directly (no `to_s` allocation)
-            end
-          end
-        end
-        out << Span.new(kept, span.fg, span.attr) unless kept.empty?
+        break
       end
       out
     end
@@ -1425,27 +1356,6 @@ module Gori::Tui
     end
 
     # --- helpers -------------------------------------------------------------
-
-    # Whether every byte is printable ASCII (0x20..0x7e), so the string is all width-1
-    # glyphs with one byte per displayed cell. Lets `draw` skip grapheme clustering +
-    # `grapheme_width` + per-glyph `g.to_s` on the common HTTP-text span. A control byte
-    # (< 0x20 / 0x7f) or any byte >= 0x80 (a multibyte lead/continuation, or a codepoint
-    # whose display width may be 0/2) falls through to the exact grapheme-walk path. Empty
-    # string is trivially true (the fast path then draws nothing, matching each_grapheme).
-    # `upto` bounds the scan: only the first `upto + 1` BYTES decide the answer, because both
-    # callers stop consuming the span within that many COLUMNS and a printable-ASCII byte is
-    # exactly one column. If the prefix is clean and the span runs past it, the span is wider
-    # than the viewport either way — the measure pass overflows on `t.size` (≥ the prefix
-    # length) and the draw pass fills `room` before reaching a byte the check never looked at.
-    #
-    # Unbounded, this walks the whole span. That is invisible under soft wrap, where a row is
-    # pre-sliced to about the pane's width, and it is the frame's cost without it: a 1 MB
-    # minified body line is ONE span, scanned twice per draw.
-    private def self.printable_ascii?(s : String, upto : Int32) : Bool
-      n = {s.bytesize, {upto + 1, 0}.max}.min
-      return true if n == 0
-      s.to_slice[0, n].all? { |b| b >= 0x20_u8 && b <= 0x7e_u8 }
-    end
 
     private def self.plain(raw : String) : Line
       [Span.new(raw, Theme.text)]

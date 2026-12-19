@@ -57,7 +57,10 @@ module Gori::Tui
         source = grapheme.to_s
         marker = visible_grapheme(source)
         width = shown_cols(source, marker)
-        break if cols + width > max_cols
+        if cols + width > max_cols
+          lf = false # the actual line ending is beyond the clipped glyph
+          break
+        end
         if marker
           unless run.empty?
             spans << Highlight::Span.new(run.join, fg)
@@ -117,25 +120,21 @@ module Gori::Tui
       end
     end
 
+    # Return display text, including when no columns are skipped. Cut
+    # through the visible letters of a named badge like the styled row,
+    # padding only the clipped part of an indivisible wide glyph.
     def self.slice_left_text(text : String, start_col : Int32) : String
-      return text if start_col <= 0
-      acc = 0
-      cutting = true
+      return rendered_text(text) if start_col <= 0
+      skip = start_col
       String.build do |io|
         text.each_grapheme do |grapheme|
           source = grapheme.to_s
           marker = visible_grapheme(source)
           shown = marker || source
-          width = shown_cols(source, marker)
-          if cutting
-            if acc + width <= start_col
-              acc += width
-              next
-            end
-            io << " " * (acc + width - start_col) if acc < start_col
-            io << shown if acc >= start_col
-            acc += width
-            cutting = false
+          if skip > 0
+            width = shown_cols(source, marker)
+            io << Highlight.slice_left_text(shown, skip) if skip < width
+            skip -= width
           else
             io << shown
           end

@@ -1629,13 +1629,13 @@ module Gori::Tui
           # Concealed lines (a §…§ marker with a hidden ¦chain) go through a dedicated draw:
           # delete the concealed chars from the styled line, then slice + draw. The
           # IME-preedit caret line is left raw (its columns shift with the composing text).
-          cr = (@conceal_spans.empty? || composing) ? nil : line_conceal(line_off, line.size)
-          if cr && !cr.empty? && !@reveal
+          cr = (@reveal || @conceal_spans.empty? || composing) ? nil : line_conceal(line_off, line.size)
+          if cr && !cr.empty?
             draw_concealed_line(screen, cx0, rect.y + i, li, line, styled, cr, cw, a, b)
           elsif @xscroll > 0 # unwrapped editors only — `wrap=` pins @xscroll at 0
             draw_scrolled(screen, cx0, rect.y + i, li, line, styled, cw)
           elsif @reveal
-            shown = composing && !wrapping? ? "#{line[0, @cx]}#{@preedit}#{line[@cx..]}" : seg
+            shown = composing && !wrapping? ? with_preedit(line) : seg
             Highlight.draw(screen, cx0, rect.y + i, Reveal.styled(shown, false, cw), width: cw)
           elsif composing && wrapping?
             # Buffer highlighting cannot describe composing text. Draw the preview itself,
@@ -1683,7 +1683,11 @@ module Gori::Tui
             # query to the right of the real one. Unreachable while wrap was a per-editor
             # constant (the two editors with conceal both wrapped); the Display preference can
             # now send them down this path.
-            Wrap.mark_search(screen, cx0, rect.y + i, line, a, b, @search_hl, cx0 + cw, cr,
+            # Wrapped rows already include the IME preview. In an unwrapped
+            # row a match after the caret must move past that preview too.
+            search_line = composing && !wrapping? ? with_preedit(line) : line
+            search_end = whole ? search_line.size : b
+            Wrap.mark_search(screen, cx0, rect.y + i, search_line, a, search_end, @search_hl, cx0 + cw, cr,
               xoff: @xscroll, memo: @search_memo, reveal: @reveal)
           end
           # The INS selection tint, over the text and the search marks, under the caret —
@@ -1706,19 +1710,13 @@ module Gori::Tui
           prefix_w = Wrap.row_col(line, cr, a, ci, reveal: @reveal)
           # Unwrapped editors draw the preedit AFTER the buffer text without it being part of
           # `line`, so its width is added here; under wrap `drawn_line` already spliced it in.
-          preedit_w = wrapping? ? 0 : Screen.draw_width(@preedit)
+          preedit_w = wrapping? ? 0 : Wrap.draw_width(@preedit, @reveal)
           cxs = cx0 + prefix_w + preedit_w - @xscroll
           if cxs >= cx0 && cxs < cx0 + cw
             caret_cell = {cxs, rect.y + i}
             if cursor
               screen.cursor(cxs, rect.y + i)
-              # Use the drawn caret index, past any composing text under wrap. On a concealed
-              # line skip hidden `¦chain` bytes to the glyph the user sees (the closing §).
-              r = ci
-              cr.each { |(ra, rb)| r = rb if r >= ra && r < rb } if cr && !cr.empty?
-              # The whole CLUSTER at `r`, not `line[r]`: parking on `é` (e + U+0301) or a ZWJ
-              # family has to invert the glyph the user sees, not its leading codepoint.
-              ch = Screen.caret_glyph(line, r)
+              ch = caret_display(line, ci, cr)
               # ONE write, never two. The accent still spans both columns of a width-2 glyph,
               # though NOT because the continuation carries the lead's colors — it doesn't;
               # Cell.continuation is a default-colored singleton. It works because termisu's
@@ -1775,6 +1773,10 @@ module Gori::Tui
     private def drawn_line(li : Int32) : String
       line = @lines[li]
       return line unless wrapping? && li == @cy && !@preedit.empty?
+      with_preedit(line)
+    end
+
+    private def with_preedit(line : String) : String
       cx = @cx.clamp(0, line.size)
       "#{line[0, cx]}#{@preedit}#{line[cx..]}"
     end
@@ -1968,7 +1970,6 @@ module Gori::Tui
     private def paint_selection(screen : Screen, cx0 : Int32, y : Int32, li : Int32, line : String,
                                 cr : Array({Int32, Int32})?, a : Int32, b : Int32, cw : Int32) : Nil
       return if @sel_anchor.nil?
-      return if @reveal                       # reveal rewrites the glyphs — see paint_bg_regions
       return if li == @cy && !@preedit.empty? # composing: `line` holds text the buffer offsets don't index
       return unless r = selection_range
       y0, x0, y1, x1 = r
@@ -2006,6 +2007,19 @@ module Gori::Tui
       cr.empty? ? nil : cr
     end
 
+    # Invert the same visible glyph in READ and INSERT. A concealed range
+    # advances to the first visible cluster, and the synthetic end-of-line
+    # insertion cell must stay blank even with whitespace markers enabled.
+    private def caret_display(line : String, pos : Int32, cr : Array({Int32, Int32})?) : Char | String
+      cr.each { |(a, b)| pos = b if a <= pos < b } if cr
+      glyph = Screen.caret_glyph(line, pos)
+      return glyph unless @reveal && pos < line.size
+      # Pass named badges through as source glyphs. Screen#cell expands
+      # them into individual cells, while a tab or space has a single marker.
+      marker = Reveal.visible_grapheme(glyph.to_s)
+      marker && marker.size == 1 ? marker[0] : glyph
+    end
+
     # Where a READ block caret for buffer index `cx` on line `li` belongs: its drawn column
     # (relative to the visible row, after horizontal scrolling) and the first
     # VISIBLE glyph at or after it — a caret parked on a hidden `¦chain` byte has to invert the
@@ -2015,10 +2029,7 @@ module Gori::Tui
       line = @lines[li]? || ""
       cr = conceal_of(li)
       col = Wrap.row_col(line, cr, row_start, cx, reveal: @reveal) - @xscroll
-      r = cx
-      cr.each { |(ra, rb)| r = rb if r >= ra && r < rb } if cr
-      glyph = Screen.caret_glyph(line, r)
-      shown = @reveal ? (Reveal.visible_grapheme(glyph.to_s) || glyph) : glyph
+      shown = caret_display(line, cx, cr)
       shown = ' ' if col + Screen.grapheme_cols(shown.to_s) > width
       {col, shown}
     end
@@ -2072,13 +2083,10 @@ module Gori::Tui
       return if s >= e
       from = Wrap.row_col(line, cr, row_start, s, reveal: @reveal) - @xscroll
       to = {Wrap.row_col(line, cr, row_start, e, reveal: @reveal) - @xscroll, cw}.min
+      return if {from, 0}.max >= to
       seg = line[s...e]
-      if from < 0 # h-scrolled off the left edge (unwrapped follow_x editors only)
-        seg = @reveal ? Reveal.slice_left_text(seg, -from) : Highlight.slice_left_text(seg, -from)
-        from = 0
-      end
-      return if from >= to || seg.empty?
-      shown = @reveal ? Reveal.rendered_text(seg) : seg
+      shown = @reveal ? Reveal.slice_left_text(seg, -from) : Highlight.slice_left_text(seg, -from)
+      from = {from, 0}.max
       screen.text(cx0 + from, y, shown, Theme.text, Theme.accent_bg, width: to - from)
     end
 
@@ -2344,40 +2352,29 @@ module Gori::Tui
       # first two are one cluster and one codepoint, the third is one cluster of THREE. Only
       # a cluster measure is right for all of them, which is the collapse this file now
       # relies on everywhere else.
-      pw = Screen.draw_width(@preedit)
+      pw = Wrap.draw_width(@preedit, @reveal)
       # On a concealed line, measure in CONCEALED columns — the hidden ¦chain doesn't take
       # cells, so the caret window must be sized/positioned against what's actually drawn.
-      cr = @reveal || @conceal_spans.empty? ? nil : line_conceal(line_start_offset(@cy), line.size)
-      concealed = cr && !cr.empty?
-      # draw_width (not display_width) to match the actual draw: a raw control char
-      # occupies one drawn cell, so measuring it as width 0 here would let the caret render
-      # outside the window (cursor detaches / no scroll-into-view).
-      #
-      # These columns used to be per-CODEPOINT, because the caret was: @cx is a char index
-      # and `move` stepped it raw, so the caret could park inside a ZWJ/skin-tone cluster
-      # while Highlight.slice_left consumed @xscroll in per-CLUSTER (drawn) columns. The two
-      # disagreed by the cluster's "inflation" (1 column for a skin tone, 9 for a 4-person
-      # family) and the view over-scrolled by that much. @cx now snaps to cluster boundaries
-      # (snap_cx_to_cluster) and every measure here, in `cxs`/`prefix_w`, and in
-      # Highlight.slice_left is draw_width, so the window, the slice and the caret finally
-      # agree — that reconciliation was the caret-model change this comment used to defer.
-      full = concealed ? Wrap.row_col(line, cr, 0, line.size, reveal: @reveal) : Wrap.draw_width(line, @reveal)
-      if full + pw <= cw
-        @xscroll = 0
+      cr = @preedit.empty? ? conceal_of(@cy) : nil
+      full = cr ? Wrap.row_col(line, cr, 0, line.size) : Wrap.draw_width(line, @reveal)
+      cx = @cx.clamp(0, line.size)
+      # At end of line reserve the insertion cell and expose as much
+      # preceding text as fits, even after a resize.
+      if cx == line.size || full + pw <= cw
+        @xscroll = cx == line.size ? {full + pw + 1 - cw, 0}.max : 0
         return
       end
-      cx = @cx.clamp(0, line.size)
-      curx = (concealed ? Wrap.row_col(line, cr, 0, cx, reveal: @reveal) : Wrap.draw_width(line[0, cx], @reveal)) + pw
-      pan_to_caret(curx, cw, find)
+      curx = Wrap.row_col(line, cr, 0, cx, reveal: @reveal) + pw
+      cols = Screen.grapheme_cols(caret_display(line, cx, cr).to_s)
+      # The renderer substitutes one blank if even the whole pane is too narrow.
+      pan_to_caret(curx, cw, cols > cw ? 1 : cols, find)
     end
 
-    # A ^F jump seats the caret column mid-pane (`Wrap.find_xscroll`); any other move follows
-    # it to the nearer edge.
-    private def pan_to_caret(curx : Int32, cw : Int32, find : Bool) : Nil
-      return @xscroll = Wrap.find_xscroll(curx, cw) if find
-      @xscroll = curx if curx < @xscroll                # caret left of the window → snap left
-      @xscroll = curx - cw + 1 if curx >= @xscroll + cw # caret past the right edge → snap right
-      @xscroll = 0 if @xscroll < 0
+    # Centre a search jump, then keep the entire caret glyph inside either edge.
+    private def pan_to_caret(curx : Int32, cw : Int32, cols : Int32, find : Bool) : Nil
+      @xscroll = Wrap.find_xscroll(curx, cw) if find
+      @xscroll = curx if curx < @xscroll
+      @xscroll = curx + cols - cw if curx + cols > @xscroll + cw
     end
 
     # Draw one visual row `[a, b)` of a line whose §…§ markers hide a ¦chain: cut the row
@@ -2410,7 +2407,7 @@ module Gori::Tui
     private def draw_scrolled(screen : Screen, cx0 : Int32, y : Int32, li : Int32,
                               line : String, styled : Highlight::Windowed?, cw : Int32) : Nil
       if @reveal
-        line = "#{line[0, @cx]}#{@preedit}#{line[@cx..]}" if li == @cy && !@preedit.empty?
+        line = with_preedit(line) if li == @cy && !@preedit.empty?
         Highlight.draw(screen, cx0, y, Highlight.slice_left(Reveal.styled(line, false, cw + @xscroll), @xscroll), width: cw)
       elsif li == @cy && !@preedit.empty?
         cx = @cx.clamp(0, line.size)
