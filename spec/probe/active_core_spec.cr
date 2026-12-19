@@ -508,6 +508,11 @@ describe "Gori::Probe::Active (safety + coverage)" do
       Gori::Probe::Active::PRIMARY.detections(plan, res.call(json_head, %({"q":"#{raw}"})), detail)
         .first.severity.should eq(Gori::Store::Severity::Low)
 
+      # A JSON profile mentioning HTML is still JSON, so raw markup does not receive HTML severity.
+      profiled_json = "HTTP/1.1 200 OK\r\nContent-Type: application/json; profile=text/html\r\n\r\n"
+      Gori::Probe::Active::PRIMARY.detections(plan, res.call(profiled_json, %({"q":"#{raw}"})), detail)
+        .first.severity.should eq(Gori::Store::Severity::Low)
+
       # Quotes survived but `<` was escaped → attribute context only → Low.
       attr_echo = %(<a title="#{canary}"'&lt;&gt;">x</a>)
       d2 = Gori::Probe::Active::PRIMARY.detections(plan, res.call(html_head, attr_echo), detail).first
