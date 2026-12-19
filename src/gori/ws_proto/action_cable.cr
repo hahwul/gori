@@ -63,13 +63,17 @@ module Gori
       # other decoder, and 180ms to rebuild one busy socket's pane; nothing else in the family
       # was even measurable next to it.
       def decode(payload : Bytes) : Array(Decoded)?
-        return nil if payload.empty?
-        return nil unless payload.unsafe_fetch(0) == '{'.ord
+        # RFC 8259 permits exactly four whitespace bytes around a JSON value. Take a
+        # view so padding neither changes the lifecycle size check nor copies the frame.
+        first = payload.index { |b| !json_space?(b) } || return nil
+        return nil unless payload[first] == '{'.ord
         # …and CLOSES as one. A frame that merely opens with `{` reaches the parser and raises,
         # and a raise costs ~10µs — 10,000× the byte checks around it. This is what a
         # `0x1e`-terminated SignalR record or a NUL-terminated STOMP frame carrying JSON looks
         # like from here, so without it a SignalR transcript paid an exception per frame.
-        return nil unless payload.unsafe_fetch(payload.size - 1) == '}'.ord
+        last = payload.rindex { |b| !json_space?(b) } || return nil
+        return nil unless payload[last] == '}'.ord
+        payload = payload[first..last]
         return nil unless AsciiBytes.contains_ci?(payload, IDENTIFIER_NEEDLE) ||
                           (payload.size <= SMALL_FRAME && lifecycle?(payload))
         # RAW member text (the last of a duplicated key, as `JSON.parse` reads it), since
@@ -80,6 +84,10 @@ module Gori
         [d]
       rescue
         nil
+      end
+
+      private def json_space?(byte : UInt8) : Bool
+        byte.in?(0x20_u8, 0x09_u8, 0x0a_u8, 0x0d_u8)
       end
 
       private def lifecycle?(payload : Bytes) : Bool

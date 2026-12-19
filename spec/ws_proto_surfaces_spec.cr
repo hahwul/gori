@@ -17,7 +17,7 @@ private def cable_flow(store : Gori::Store) : Int64
   store.update_response(Gori::Store::CapturedResponse.new(
     flow_id: id, status: 101, head: resp.to_slice, body: nil, reason: "Switching Protocols",
     content_type: nil, duration_us: 1000_i64))
-  store.insert_ws_message(id, "in", 1, %({"type":"welcome"}).to_slice)
+  store.insert_ws_message(id, "in", 1, %( \t{"type":"welcome"}\r\n).to_slice)
   store.insert_ws_message(id, "out", 1,
     {"command" => "subscribe", "identifier" => %({"channel":"ChatChannel","room":"1"})}.to_json.to_slice)
   store.insert_ws_message(id, "out", 1,
@@ -39,6 +39,23 @@ private def decoded_json(detail : Gori::Store::FlowDetail,
 end
 
 describe "WebSocket subprotocols — the headless surfaces" do
+  it "uses the selected STOMP version in JSON and leaves the original message intact" do
+    req = "GET / HTTP/1.1\r\nSec-WebSocket-Protocol: v12.stomp, v10.stomp\r\n\r\n"
+    resp = "HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Protocol: v10.stomp\r\n\r\n"
+    raw = "RECEIPT\nreceipt-id:a\\cb\n\n\0"
+    msg = Gori::Store::WsMessage.new(0_i64, 1_i64, nil, 0_i64, "in", 1, raw.to_slice.dup)
+    json = JSON.parse(JSON.build do |j|
+      j.object do
+        Gori::DecodedView.emit_json(j, target: "/", req_head: req.to_slice, req_body: nil,
+          resp_head: resp.to_slice, resp_body: nil, ws_messages: [msg])
+      end
+    end)
+    record = json["ws_proto"]["frames"].as_a.first
+    record["id"].as_s.should eq("a\\cb")
+    record["payload"].as_s.should eq("receipt-id: a\\cb")
+    msg.payload.should eq(raw.to_slice)
+  end
+
   it "emits `ws_proto` from the shared DecodedView emitter (CLI json + MCP get_flow)" do
     with_store do |store|
       id = cable_flow(store)
@@ -47,6 +64,7 @@ describe "WebSocket subprotocols — the headless surfaces" do
       frames = json["ws_proto"]["frames"].as_a
       frames.size.should eq(3)
       frames[0]["kind"].as_s.should eq("welcome")
+      String.new(store.ws_messages(id).first.payload).should eq(%( \t{"type":"welcome"}\r\n))
       frames[0]["direction"].as_s.should eq("in")
       frames[1]["frame"].as_i.should eq(2)
       frames[1]["kind"].as_s.should eq("subscribe")

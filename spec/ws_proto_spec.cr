@@ -166,6 +166,35 @@ describe Gori::WsProto do
               "SEND\ndestination:/x\n\n" + NUL])[0].payload.should eq("passcode: a\\cb")
     end
 
+    it "keeps literal backslashes in STOMP 1.0, including inside a SockJS batch" do
+      text = "SEND\ndestination:/foo\\cbar\nx\\ckey:a\\nb\n\nhi#{NUL}"
+      fs = decode([text, sockjs(text)], ["v10.stomp"])
+      fs.map(&.name).should eq(["/foo\\cbar", "/foo\\cbar"])
+      fs.each { |f| f.payload.should eq("destination: /foo\\cbar\nx\\ckey: a\\nb\n\nhi") }
+      decode([text], ["v11.stomp"]).first.name.should eq("/foo:bar")
+      decode([text]).first.name.should eq("/foo:bar")
+    end
+
+    it "uses the server's STOMP selection when the request offers several versions" do
+      req = "GET / HTTP/1.1\r\nSec-WebSocket-Protocol: v12.stomp, v10.stomp\r\n\r\n"
+      text = "SEND\ndestination:/foo\\cbar\n\nhi#{NUL}"
+      {"v10.stomp" => "/foo\\cbar", "v12.stomp" => "/foo:bar"}.each do |version, expected|
+        resp = "HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Protocol: #{version}\r\n\r\n"
+        decode([text], WP.subprotocols(req.to_slice, resp.to_slice)).first.name.should eq(expected)
+      end
+      decode([text], WP.subprotocols(req.to_slice, nil)).first.name.should eq("/foo:bar")
+    end
+
+    it "distinguishes a capped STOMP batch from an incomplete tail" do
+      one = "RECEIPT\nreceipt-id:1\n\n#{NUL}"
+      full = one * WP::MAX_RECORDS
+      decode([full + "\r\n"]).map(&.kind).should eq(Array.new(WP::MAX_RECORDS, "RECEIPT"))
+      decode([full + "partial"]).last.kind.should eq("unreadable")
+      fs = decode([full + one])
+      fs.map(&.kind).should eq(Array.new(WP::MAX_RECORDS, "RECEIPT") + ["truncated"])
+      WP.summary(fs).should eq("#{WP::MAX_RECORDS} frames (cap reached) · STOMP")
+    end
+
     # §3.2 makes `content-length` authoritative exactly so a body MAY contain NUL bytes — a
     # broker relaying a binary payload sends them. Splitting on every NUL cut such a frame in
     # half, and the unreadable half discarded the whole WebSocket message with it.
@@ -247,6 +276,16 @@ describe Gori::WsProto do
   end
 
   describe "Action Cable" do
+    it "accepts only JSON whitespace around the object and preserves the text inside" do
+      welcome = %({"type":"welcome"})
+      padded = " " * 300 + "\t#{welcome}\r\n"
+      decode([padded]).map(&.kind).should eq(["welcome"])
+      decode(["\r\n#{welcome}", "#{welcome}\n"]).map(&.kind).should eq(["welcome", "welcome"])
+      disconnect = %( {"type":"disconnect","reason":"  later  "}\n)
+      decode([disconnect]).first.note.should eq("  later  ")
+      decode(["\t \r\n", "\v#{welcome}", "#{welcome}\f", "#{welcome}#{RS}"]).should be_empty
+    end
+
     # The channel and the action are both buried a layer down, inside JSON *strings* — which
     # is the whole reason the raw frame is unreadable and this pane is worth having.
     it "lifts the channel and action out of the nested JSON strings" do
@@ -442,6 +481,34 @@ describe Gori::WsProto do
       exact = WP.from_messages(Array.new(WP::MAX_FRAMES) { frame(%(42["chat",{}])) })
       exact.size.should eq(WP::MAX_FRAMES)
       exact.last.kind.should eq("event")
+    end
+
+    it "only reports a transcript overflow when a decoded row would be omitted" do
+      event = frame(%(42["chat",{}]))
+      msgs = Array.new(WP::MAX_FRAMES, event)
+      msgs << frame("binary", "out", 2) << frame(Gori::Proxy::WS::NOTICE_PREFIX + "note", "in")
+      msgs << frame("") << frame("ordinary text")
+      WP.from_messages(msgs).last.kind.should eq("event")
+      WP.from_messages(msgs << event).last.kind.should eq("truncated")
+    end
+
+    it "keeps a tied primary protocol stable across the transcript cap" do
+      ping = %({"type":6}) + RS
+      msgs = Array.new(WP::MAX_FRAMES // 2) { frame(ping) }
+      msgs.concat(Array.new(WP::MAX_FRAMES // 2) { frame(%(42["hi"])) })
+      exact = WP.from_messages(msgs)
+      WP.primary(exact).should eq("signalr")
+      capped = WP.from_messages(msgs << frame(ping))
+      WP.primary(capped).should eq(WP.primary(exact))
+      WP.summary(capped).should eq("#{WP::MAX_FRAMES} frames (cap reached) · SignalR + Socket.IO · hi")
+    end
+
+    it "reports overflow inside the final message exactly once" do
+      ping = %({"type":6}) + RS
+      msgs = Array.new(WP::MAX_FRAMES - 1) { frame(ping) }
+      fs = WP.from_messages(msgs << frame(ping * 2))
+      fs.size.should eq(WP::MAX_FRAMES + 1)
+      fs.last(2).map(&.kind).should eq(["ping", "truncated"])
     end
 
     it "skips a frame past the size cap rather than parsing it" do
