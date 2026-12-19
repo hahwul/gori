@@ -403,3 +403,123 @@ describe Gori::Tui::DecoderView do
     b.contains?("1 hex-encode › " + big[0, 8].hexstring).should be_true
   end
 end
+
+describe "DecoderView output lifetime" do
+  it "keeps search, line jumps and raw selections aligned at a checkpoint" do
+    view = DecoderView.new
+    result = Gori::Decoder.run(REG, ("\n" * 31 + "한\t글\r\n끝\n").to_slice, "")
+    view.output_search_lines("·글", result).should eq([31])
+    view.goto_output_line(32, result)
+    view.output_copy_text(result).should eq("한\t글\r")
+    view.output_move(0, 2, result, selecting: true)
+    view.output_copy_text(result).should eq("한\t")
+    view.goto_output_line(34, result)
+    view.output_copy_text(result).should be_empty
+  end
+
+  it "releases the previous document from both the view and pane before redraw" do
+    view = DecoderView.new
+    result = Gori::Decoder.run(REG, "first\nlast".to_slice, "")
+    view.goto_output_line(2, result)
+    view.reset_output_scroll
+    view.@output.should be_nil
+    view.@out.empty?.should be_true
+    view.output_copy_text(result).should eq("first")
+    view.cycle_out_mode
+    view.@out.empty?.should be_true
+    view.output_copy_text(result).should eq("first\nlast".to_slice.hexstring)
+  end
+end
+
+describe "DecoderView visible previews" do
+  it "does no work for hidden rows or clipped previews and fills them on resize" do
+    view = DecoderView.new
+    result = Gori::Decoder.run(REG, "hello".to_slice, "upper > lower > upper")
+    args = {input: TextArea.new("x"), chain: "", chain_cx: 0, chain_pre: "",
+            result: result, pane: :output, focused: true, popup: ChainComplete.new}
+    screen = Screen.new(MemoryBackend.new(80, 30))
+    view.render(screen, Rect.new(0, 0, 10, 12), **args)
+    view.@step_previews.should be_empty
+    view.render(screen, Rect.new(0, 0, 80, 12), **args)
+    view.@step_previews.should eq({0 => "HELLO"})
+    view.render(screen, Rect.new(0, 0, 80, 30), **args)
+    view.@step_previews.values.should eq(["HELLO", "hello", "HELLO"])
+    view.invalidate_previews
+    view.@step_previews.should be_empty
+  end
+end
+
+describe "DecoderView clipping" do
+  it "backs off only for a real split glyph and keeps Base64 groups intact" do
+    head = "a" * (DecoderView::PREVIEW_BYTES - 1)
+    binary = Bytes.new(DecoderView::PREVIEW_BYTES + 1, 0x80_u8)
+    invalid = (head + "\x80\x80").to_slice
+    steps = [binary, (head + "한").to_slice, invalid].map do |bytes|
+      Gori::Decoder::StepResult.new("test", nil, Gori::Decoder::StepState::Ok, bytes)
+    end
+    result = Gori::Decoder::ChainResult.new(Bytes.empty, steps)
+    view = DecoderView.new
+    view.render(Screen.new(MemoryBackend.new(80, 30)), Rect.new(0, 0, 80, 30),
+      input: TextArea.new(""), chain: "", chain_cx: 0, chain_pre: "",
+      result: result, pane: :output, focused: true, popup: ChainComplete.new)
+    view.@step_previews[0].should eq(Base64.strict_encode(binary[0, DecoderView::PREVIEW_BYTES]))
+    view.@step_previews[1].should eq(head)
+    view.@step_previews[2].should eq(Base64.strict_encode(invalid[0, DecoderView::PREVIEW_BYTES]))
+  end
+
+  it "contains the prompt, caret, step numbers and popup inside narrow cards" do
+    popup = ChainComplete.new
+    popup.set(["example"], 0, 0)
+    result = Gori::Decoder.run(REG, "x".to_slice, "upper")
+    (1..12).each do |width|
+      [:chain, :output].each do |pane|
+        backend = MemoryBackend.new(30, 16)
+        rect = Rect.new(2, 1, width, 12)
+        view = DecoderView.new
+        view.render(Screen.new(backend), rect, input: TextArea.new("x"), chain: "upper",
+          chain_cx: 5, chain_pre: "", result: result, pane: pane, focused: true, popup: popup)
+        (1...rect.bottom).each do |y|
+          backend.row(y)[rect.right..].strip.should be_empty, "width #{width}, row #{y}"
+        end
+        next if width < 2
+        regions = view.layout(rect)
+        {regions.chain, regions.pipeline}.each do |card|
+          backend.grid[card.y + 1][card.right - 1].should eq('│')
+        end
+      end
+    end
+  end
+
+  it "sizes the popup in cells and skips it when there is no row below the field" do
+    popup = ChainComplete.new
+    popup.set(["가나다라마바사아자차끝"], 0, 0)
+    backend = MemoryBackend.new(40, 6)
+    screen = Screen.new(backend)
+    popup.render(screen, Rect.new(0, 1, 40, 1), Rect.new(0, 0, 40, 2))
+    backend.row(2).strip.should be_empty
+    popup.render(screen, Rect.new(0, 1, 40, 1), Rect.new(0, 0, 40, 6))
+    backend.row(2).should contain("끝")
+  end
+end
+
+describe Gori::Tui::ChainComplete do
+  it "trims Unicode whitespace and extra separators without changing the suffix" do
+    popup = ChainComplete.new
+    popup.set(["upper"], 0, 2)
+    popup.accept("up　 ,|>　한글", 2).should eq({"upper > 한글", 8})
+  end
+
+  it "remeasures the dropdown after a resize or new matches" do
+    popup = ChainComplete.new
+    backend = MemoryBackend.new(50, 5)
+    screen = Screen.new(backend)
+    inner = Rect.new(0, 0, 50, 5)
+    popup.set(["short"], 0, 0)
+    popup.render(screen, Rect.new(0, 0, 50, 1), inner)
+    popup.set(["a" * 22 + "END"], 0, 0)
+    popup.render(screen, Rect.new(0, 0, 50, 1), inner)
+    backend.contains?("END").should be_true
+    popup.render(screen, Rect.new(0, 1, 8, 1), inner)
+    backend.row(2)[8..].strip.should be_empty
+  end
+end
