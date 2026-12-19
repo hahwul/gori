@@ -288,6 +288,15 @@ describe "Gori::Probe::Active::GraphqlIntrospection" do
     end
   end
 
+  it "ignores a JSON-shaped introspection result mislabeled as a PDF profile" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/graphql", method: "GET")
+      plan = probe.plan(detail).not_nil!
+      body = %({"data":{"__schema":{"queryType":{"name":"Query"}}}})
+      probe.detections(plan, resp.call(200, "application/pdf; profile=application/json", body), detail).should be_empty
+    end
+  end
+
   it "recognizes a GraphQL JSON body whose variables carry a number past Int64 (#1200)" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/api/gw", method: "POST",

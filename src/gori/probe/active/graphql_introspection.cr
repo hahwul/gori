@@ -91,7 +91,7 @@ module Gori
         # are gated out.
         private def introspection_response?(result : Repeater::Result) : Bool
           ct = response_content_type(result)
-          return false unless ct.empty? || ct.includes?("json") || ct.includes?("graphql")
+          return false unless ct.empty? || Gori::MediaType.json_document?(ct)
           bytes = decoded_body(result.head, result.body)
           return false unless bytes
           # `Utf8.text` rather than `String#scrub` — same repair, but a valid body (which a JSON
