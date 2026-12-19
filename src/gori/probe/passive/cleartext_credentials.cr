@@ -1,4 +1,5 @@
 require "uri"
+require "socket"
 require "./rule"
 require "./secrets"
 require "../../media_type"
@@ -174,7 +175,7 @@ module Gori
         private def loopback?(host : String) : Bool
           h = host.downcase
           h == "localhost" || h == "::1" || h == "[::1]" ||
-            h.ends_with?(".localhost") || h.starts_with?("127.")
+            h.ends_with?(".localhost") || Socket::IPAddress.valid_v4?(h) && h.starts_with?("127.")
         end
 
         private def det(ctx : Context, code : String, title : String,

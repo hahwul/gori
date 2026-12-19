@@ -149,6 +149,9 @@ describe Gori::Probe::Passive::CleartextCredentials do
     with_store do |store|
       dets(store, host: "localhost", req_body: "password=hunter2").should be_empty
       dets(store, host: "127.0.0.1", req_body: "password=hunter2").should be_empty
+      dets(store, host: "127.0.0.2", req_body: "password=hunter2").should be_empty
+      dets(store, host: "127.attacker.test", req_body: "password=hunter2")
+        .any?(&.code.==("cleartext_credentials")).should be_true
     end
   end
 

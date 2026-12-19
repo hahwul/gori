@@ -16,6 +16,7 @@
 - Probe requires an exact `no-store` directive for OAuth token responses.
 - Probe fingerprints GraphQL requests only under parsed JSON, GraphQL, or form media types.
 - Probe requires exact operations media types and a real Prometheus version parameter.
+- Probe treats only valid 127/8 IP addresses as loopback for cleartext credential checks.
 - gori intercepts HTTP/3 on transparent and reverse listeners with `http3` on, bounds frame buffering per stream, and supports HTTP/3 in Repeater, `gori run`, MCP and the `proto:h3` filter. Builds without OpenSSL 3.5, including the Windows and snap packages, leave HTTP/3 out and say so (#825, #2224)
 - Claude Desktop can install gori from a `.mcpb` bundle attached to each release. The bundle includes that platform's binary and starts the MCP server unbound, with the `@recon` tools (#2032)
 - On the classic Windows console, Hangul uses a fullwidth face for the session, captured text keeps its own symbols, and the selection bar and follow mark have ASCII fallbacks (#2222)
