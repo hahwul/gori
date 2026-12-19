@@ -362,7 +362,7 @@ module Gori
         def structured_body_text : String?
           return @structured_body_text if @structured_body_text_done
           @structured_body_text_done = true
-          return @structured_body_text = nil unless ct_low.try(&.includes?("json"))
+          return @structured_body_text = nil unless MediaType.json_document?(content_type)
           decoded, _ = Proxy::Codec::ContentDecode.decode(
             @detail.response_head, @detail.response_body, STRUCTURED_BODY_CAP)
           bytes = decoded || @detail.response_body

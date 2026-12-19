@@ -156,6 +156,9 @@ describe Gori::Probe::Passive::Context do
 
     it "does not decode non-JSON bodies through the structured path" do
       ctx_for("x".to_slice, "text/plain", TEXT_HEAD).structured_body_text.should be_nil
+      pdf = "application/pdf; profile=application/json"
+      ctx_for(%({"paths":{}}).to_slice, pdf,
+        "HTTP/1.1 200 OK\r\nContent-Type: #{pdf}\r\n\r\n").structured_body_text.should be_nil
     end
   end
 end
