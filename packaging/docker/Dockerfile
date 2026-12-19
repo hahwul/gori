@@ -21,7 +21,7 @@ WORKDIR /gori
 # no `-static` sibling; gmp does — `gmp-dev` alone links fine dynamically and
 # dies with `ld: cannot find -lgmp` only under `--static`.
 RUN apk add --no-cache \
-      git pkgconf \
+      bash git pkgconf \
       brotli-dev brotli-static \
       zstd-dev zstd-static \
       sqlite-dev sqlite-static \
