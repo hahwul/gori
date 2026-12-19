@@ -911,6 +911,16 @@ describe "Gori::Probe::Passive (new patterns)" do
       end
     end
 
+    it "covers vendor JSON and JSON sequence media types" do
+      with_store do |store|
+        ["application/x-amz-json-1.1", "application/json-seq"].each do |type|
+          head = "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\nCache-Control: max-age=60\r\n\r\n"
+          probe_codes_of(probe_analyze(store, resp_head: head, content_type: type, body: %({"me":1}),
+            req_headers: authed)).should contain("cacheable_json")
+        end
+      end
+    end
+
     it "does not treat an arbitrary media type containing json as JSON" do
       with_store do |store|
         ["application/notjson", "text/jsonp", "image/json-icon"].each do |content_type|

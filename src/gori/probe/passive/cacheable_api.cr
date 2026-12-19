@@ -1,6 +1,7 @@
 require "./rule"
 require "../../ascii_bytes"
 require "./cache_control"
+require "../../media_type"
 
 module Gori
   module Probe
@@ -55,11 +56,7 @@ module Gori
 
         # application/json, application/*+json (problem+json, ld+json, …), text/json.
         private def json_api?(ctx : Context) : Bool
-          ct = ctx.ct_low || return false
-          semi = ct.index(';')
-          media = (semi ? ct[0...semi] : ct).strip
-          media == "application/json" || media == "text/json" ||
-            media.starts_with?("application/") && media.ends_with?("+json")
+          Gori::MediaType.json_document?(ctx.content_type)
         end
 
         # The response is tied to a particular caller: the request authenticated with a Cookie or
