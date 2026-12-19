@@ -86,6 +86,15 @@ module Gori
       JAVASCRIPT_TYPES.includes?(type)
     end
 
+    # A response format that carries JSON documents or JSON records. This is narrower than
+    # `json?`, which is intentionally a permissive "worth trying to parse" check for readers.
+    def json_document?(value : String?) : Bool
+      type = essence(value) || return false
+      return true if type == "application/json" || type == "text/json" || type == "application/json-seq"
+      return true if type.ends_with?("+json")
+      (type.starts_with?("application/x-") || type.starts_with?("text/x-")) && type.includes?("json")
+    end
+
     # `essence(of(head))` — the common pairing.
     def essence_of(head : Bytes?) : String?
       essence(of(head))

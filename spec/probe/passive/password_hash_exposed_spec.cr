@@ -47,6 +47,14 @@ describe Gori::Probe::Passive::PasswordHashExposed do
     end
   end
 
+  it "does not treat JSON in a non-JSON media type parameter as a JSON response" do
+    with_store do |store|
+      body = %({"password_hash":"#{PWHASH_BCRYPT}"})
+      probe_codes_of(pw_json(store, body, ct: "application/pdf; profile=application/json"))
+        .should_not contain("password_hash_exposed")
+    end
+  end
+
   it "stays silent when the hash is quoted inside a longer string" do
     with_store do |store|
       body = %({"title":"bcrypt","body":"Example: #{PWHASH_BCRYPT} is a cost-10 hash"})
