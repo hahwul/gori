@@ -1405,3 +1405,95 @@ describe "Gori::Tui::TextArea find&replace with an oversized query" do
     ta.match_count("xa").should eq(1) # an ordinary query still counts
   end
 end
+
+describe "TextArea horizontal caret and reveal cells" do
+  it "keeps the insertion cell after an exact fit and restores the origin on resize" do
+    area = TextArea.new("abcd")
+    area.follow_x = true
+    area.end_of_line
+    {4, 5, 1, 3, 4}.each do |width|
+      screen = Screen.new(MemoryBackend.new(6, 1))
+      area.render(screen, Rect.new(0, 0, width, 1), cursor: true)
+      screen.desired_cursor.should eq({width - 1, 0})
+      area.@xscroll.should eq(5 - width)
+    end
+  end
+
+  it "pans far enough for the whole wide caret without touching the border" do
+    {"한", "한", "👩‍💻"}.each do |glyph|
+      area = TextArea.new("abc#{glyph}z")
+      area.follow_x = true
+      area.place_cursor(0, 3)
+      b = MemoryBackend.new(6, 1)
+      screen = Screen.new(b)
+      screen.cell(4, 0, '│', Theme.text)
+      area.render(screen, Rect.new(0, 0, 4, 1), cursor: true)
+      screen.desired_cursor.should eq({2, 0})
+      b.cluster_grid[0][2].should eq(glyph)
+      b.cont_grid[0][3].should be_true
+      b.grid[0][4].should eq('│')
+    end
+  end
+
+  it "keeps the revealed tab under the INSERT caret" do
+    area = TextArea.new("a\tb")
+    area.reveal = true
+    area.place_cursor(0, 1)
+    b = MemoryBackend.new(10, 1)
+    area.render(Screen.new(b), Rect.new(0, 0, 10, 1), cursor: true)
+    b.row(0).rstrip.should eq("a→b")
+    b.bg_at(1, 0).should eq(Theme.accent)
+  end
+
+  it "expands a named badge into cells and leaves the insertion cell blank" do
+    area = TextArea.new("a\u200Bb")
+    area.reveal = true
+    area.place_cursor(0, 1)
+    b = MemoryBackend.new(10, 1)
+    area.render(Screen.new(b), Rect.new(0, 0, 10, 1), cursor: true)
+    b.cluster_row(0).rstrip.should eq("a⟨ZWSP⟩b")
+    (1..6).each { |x| b.bg_at(x, 0).should eq(Theme.accent) }
+    area.read_caret_cell(0, 3, 0, 10).should eq({8, ' '})
+  end
+
+  it "measures the revealed preedit in the same columns as the suffix" do
+    area = TextArea.new("abcZ")
+    area.follow_x = true
+    area.reveal = true
+    area.place_cursor(0, 3)
+    area.set_preedit("\t")
+    b = MemoryBackend.new(4, 1)
+    area.render(Screen.new(b), Rect.new(0, 0, 4, 1), cursor: true)
+    b.row(0).should eq("bc→Z")
+    b.bg_at(3, 0).should eq(Theme.accent)
+    area.text.should eq("abcZ")
+  end
+
+  it "keeps suffix matches off the IME preview with wrap disabled" do
+    {false, true}.each do |reveal|
+      area = TextArea.new("abcZxy")
+      area.follow_x = true
+      area.reveal = reveal
+      area.place_cursor(0, 3)
+      area.set_preedit("한")
+      area.search_hl = "xy"
+      b = MemoryBackend.new(8, 1)
+      area.render(Screen.new(b), Rect.new(0, 0, 8, 1), cursor: true)
+      b.cluster_row(0).should eq("abc한 Zxy")
+      b.bg_at(6, 0).should eq(Theme.yellow)
+      b.bg_at(7, 0).should eq(Theme.yellow)
+      area.text.should eq("abcZxy")
+    end
+  end
+
+  it "distinguishes scroll padding from selected spaces" do
+    area = TextArea.new("한 abcd")
+    area.reveal = true
+    area.follow_x = true
+    3.times { area.move(0, 1, selecting: true) }
+    b = MemoryBackend.new(4, 1)
+    area.render(Screen.new(b), Rect.new(0, 0, 4, 1), cursor: true)
+    b.row(0).should eq(" ·ab")
+    b.bg_at(0, 0).should eq(Theme.accent_bg)
+  end
+end

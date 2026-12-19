@@ -927,3 +927,60 @@ describe "Highlight.from_lines_windowed vs from_lines" do
     plain.line_at(0).map(&.fg).should_not eq(overlaid.line_at(0).map(&.fg))
   end
 end
+
+describe "styled line cell boundaries" do
+  it "skips empty runs before the first visible glyph in a single cell" do
+    line = [Highlight::Span.new("", Theme.muted), Highlight::Span.new("abc", Theme.green)]
+    b = render(line, 1)
+    b.row(0).should eq("a")
+    b.fg_at(0, 0).should eq(Theme.green)
+  end
+
+  it "uses the physical screen edge when the caller gives a wider budget" do
+    backend = MemoryBackend.new(5, 1)
+    line = [Highlight::Span.new("a한글", Theme.text)]
+    Highlight.draw(Screen.new(backend), 3, 0, line, width: 40).should eq(5)
+    backend.row(0).should eq("   a…")
+  end
+
+  it "keeps the first style across an accent and resumes the next style after it" do
+    b = render([Highlight::Span.new("e", Theme.green), Highlight::Span.new("\u0301x", Theme.red)])
+    b.cluster_grid[0][0].should eq("e\u0301")
+    b.fg_at(0, 0).should eq(Theme.green)
+    b.fg_at(1, 0).should eq(Theme.red)
+  end
+
+  it "matches plain clipping for every split in a styled cluster, including empty runs" do
+    ["e\u0301", "한", "👩🏽‍💻", "🇰🇷🇨🇦", "1\uFE0F\u20E3", "\r\n", "\u0600a"].each do |glyph|
+      source = "a#{glyph}한b"
+      (1...source.size).each do |cut|
+        spans = [Highlight::Span.new(source[0, cut], Theme.text), Highlight::Span.new("", Theme.green),
+                 Highlight::Span.new(source[cut..], Theme.red)]
+        (1..Screen.draw_width(source) + 1).each do |w|
+          want = MemoryBackend.new(24, 1)
+          got = MemoryBackend.new(24, 1)
+          finish = Screen.new(want).text(1, 0, source, Theme.text, width: w)
+          Highlight.draw(Screen.new(got), 1, 0, spans, width: w).should eq(finish)
+          got.cluster_grid.should eq(want.cluster_grid)
+          got.cont_grid.should eq(want.cont_grid)
+        end
+      end
+    end
+  end
+
+  it "scrolls past clusters split across several colours without leaking partial glyphs" do
+    source = "a한👩🏽‍💻e\u0301🇰🇷🇨🇦\t한b"
+    spans = source.chars.map { |ch| Highlight::Span.new(ch.to_s, Theme.green) }
+    (0..Screen.draw_width(source) + 1).each do |col|
+      sliced = Highlight.slice_left(spans, col)
+      Highlight.plain(sliced).should eq(Highlight.slice_left_text(source, col))
+    end
+  end
+
+  it "pads a straddling emoji in its own style and preserves the following run" do
+    spans = [Highlight::Span.new("👩", Theme.green, Attribute::Bold), Highlight::Span.new("‍💻ok", Theme.red)]
+    tail = Highlight.slice_left(spans, 1)
+    tail.first.should eq(Highlight::Span.new(" ", Theme.green, Attribute::Bold))
+    tail.last.should eq(Highlight::Span.new("ok", Theme.red))
+  end
+end

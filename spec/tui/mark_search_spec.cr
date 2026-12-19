@@ -50,8 +50,10 @@ private def reference_mark(screen : Screen, x : Int32, y : Int32, line : String,
   pos = 0
   while i = dl.index(q, pos)
     pos = i + q.size
-    ma = {i, lo}.max
-    mb = {pos, hi}.min
+    next if i >= hi || pos <= lo
+    # Apply the whole-glyph paint rule independently of the scan cursor.
+    ma = {Screen.cluster_start(src, i), lo}.max
+    mb = {Screen.cluster_end(src, pos), hi}.min
     next if ma >= mb
     col = x + Wrap.row_col(src, conceal, lo, ma) - xoff
     seg = src[ma...mb]
@@ -320,12 +322,12 @@ describe "Gori::Tui::Wrap.mark_search (single unwrapped row)" do
   # The rewrite changed only HOW three things are computed — the match scan (`String#index`
   # on CHARACTER offsets → `String#byte_index`), the column (`Wrap.row_col` re-measured from
   # the row start per match → a forward-only cursor) and the segment slice (a char-index
-  # slice → a byte slice) — never WHAT they answer. `reference_mark` is the retired shape,
+  # slice → a byte slice). `reference_mark` is the retired shape,
   # kept here as the oracle for that claim, and the corpus is the shapes the three cursors
   # can disagree on: a non-ASCII haystack, a downcase that changes bytesize without changing
   # length, a match starting INSIDE a grapheme cluster, concealed runs, h-scroll, and the
   # right clip the new early exit rests on.
-  describe "matches the retired per-match-rewalk algorithm cell for cell" do
+  describe "matches a per-match rewalk with whole-glyph bands cell for cell" do
     zwj = "\u{1F468}\u{200D}\u{1F4BB}" # 👨‍💻 : 3 codepoints, 2 columns
 
     # {name, line, query, a, b, x, max_x, conceal, xoff}
@@ -497,5 +499,35 @@ describe "Gori::Tui::Wrap.mark_search (single unwrapped row)" do
       memo.scan("bar", "bar").hit_chars.should eq([0])
       memo.scan(edited, "bar").should be(s)
     end
+  end
+end
+
+describe "search painting preserves source graphemes" do
+  it "expands only the painted band for a partial match" do
+    {"e\u0301" => "e", "한" => "ᅡ", "👩‍💻" => "💻", "🇰🇷" => "🇰", "👍🏽" => "🏽"}.each do |glyph, query|
+      b = base_and_mark("a#{glyph}z", query, 40)
+      b.cluster_grid[0][1].should eq(glyph)
+      b.bg_at(1, 0).should eq(Theme.yellow)
+      b.row(0)[1 + Screen.draw_width(glyph)].should eq('z')
+    end
+  end
+
+  it "paints repeated marks once without coalescing navigation stops" do
+    line = "e\u0301\u0301z"
+    memo = Wrap::SearchMemo.new
+    memo.scan(line, "\u0301").hit_chars.should eq([0])
+    Wrap.search_hits(1, "\u0301") { Wrap::SearchLine.new(line) }.should eq([{0, 1}, {0, 2}])
+    2.times do
+      b = MemoryBackend.new(4, 1)
+      Wrap.mark_search(Screen.new(b), 0, 0, line, 0, line.size, "\u0301", 4, memo: memo)
+      b.cluster_grid[0][0].should eq("e\u0301\u0301")
+      b.bg_at(1, 0).should_not eq(Theme.yellow)
+    end
+  end
+
+  it "does not turn clipped padding into whitespace markers in reveal mode" do
+    b = MemoryBackend.new(8, 1)
+    Wrap.mark_search(Screen.new(b), 0, 0, "한 a", 0, 3, "한 a", 8, xoff: 1, reveal: true)
+    b.row(0).rstrip.should eq(" ·a")
   end
 end

@@ -60,4 +60,18 @@ describe Gori::Tui::Reveal do
       Reveal.grapheme_cols(g).should eq(Screen.draw_width(Reveal.visible_grapheme(g) || g))
     end
   end
+
+  it "shows the newline marker only if the entire source line fit" do
+    revealed("a한", true, 2).should eq("a")
+    revealed("a\u200B", true, 4).should eq("a")
+    revealed("a한", true, 4).should eq("a한␊")
+  end
+
+  it "slices markers like the styled row at every horizontal offset" do
+    line = "a\u200B 한\t👩‍💻z"
+    spans = Reveal.styled(line, false, 64)
+    (0..Reveal.draw_width(line)).each do |col|
+      Reveal.slice_left_text(line, col).should eq(Highlight.plain(Highlight.slice_left(spans, col)))
+    end
+  end
 end
