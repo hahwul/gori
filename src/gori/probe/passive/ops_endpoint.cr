@@ -127,7 +127,7 @@ module Gori
 
         # The Content-Type that endpoint's software sends.
         private def self.sent_as?(kind : Kind, ct_low : String?) : Bool
-          json = ct_low.try(&.includes?("json")) || false
+          json = Gori::MediaType.json_document?(ct_low)
           case kind
           when PROMETHEUS                         then prometheus_type?(ct_low)
           when EXPVAR, ACTUATOR, ACTUATOR_METRICS then json

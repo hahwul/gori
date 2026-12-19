@@ -111,6 +111,7 @@ private ROWS = [
   {"Prometheus carrying a non-UTF-8 label byte", PROM_CT, String.new(PROM.to_slice + "go_info{v=\"\xff\"} 1\n".to_slice), 200, "", "Prometheus metrics"},
   {"Go pprof index", "text/html; charset=utf-8", PPROF, 200, "", "Go pprof index"},
   {"Go expvar", "application/json; charset=utf-8", EXPVAR, 200, "", "Go expvar"},
+  {"Go expvar under a JSON profile on a PDF", "application/pdf; profile=application/json", EXPVAR, 200, "", nil},
   {"Go expvar with an app var sorted before cmdline", "application/json; charset=utf-8", EXPVAR_USER, 200, "", "Go expvar"},
   {"nginx stub_status", "text/plain", NGINX, 200, "", "nginx stub_status"},
   {"PHP-FPM status", "text/plain;charset=UTF-8", FPM, 200, "", "PHP-FPM status"},
