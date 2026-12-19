@@ -145,7 +145,7 @@ module Gori
         end
 
         private def pragma_no_cache?(pragma : String?) : Bool
-          !!pragma.try(&.downcase.includes?("no-cache"))
+          CacheControl.directive?(CacheControl.parse(pragma), "no-cache")
         end
 
         # Expires values that mean "already stale" / do not cache.

@@ -856,6 +856,15 @@ describe "Gori::Probe::Passive (new patterns)" do
       end
     end
 
+    it "does not treat a Pragma extension name as the no-cache directive" do
+      with_store do |store|
+        head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nExpires: 0\r\n" \
+               "Pragma: x-no-cache\r\n\r\n"
+        probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/json",
+          body: %({"me":1}), req_headers: authed)).should contain("cacheable_json")
+      end
+    end
+
     it "combines repeated Cache-Control fields instead of trusting the last one" do
       with_store do |store|
         vetoed = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" \
