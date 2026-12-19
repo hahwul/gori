@@ -202,6 +202,8 @@ describe Gori::Tui::IssuesController do
       ctl.handle_detail_key(esc)
       store.get_issue(id).not_nil!.notes.should eq("peer")
       ctl.view.notes_copy_all.should eq("ab")
+      ctl.editor_exit_insert.should be_false
+      store.get_issue(id).not_nil!.notes.should eq("peer")
       ctl.handle_detail_key(esc)
       store.get_issue(id).not_nil!.notes.should eq("ab")
     end

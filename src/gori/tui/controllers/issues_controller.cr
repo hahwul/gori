@@ -891,11 +891,15 @@ module Gori::Tui
       # `leave_confirm_message` put this conflict in the modal, because a status line posted
       # from inside a teardown is never rendered and the operator would have learned about it
       # by finding the writeup gone.
-      @notes_refusal = nil
-      case @issues.save_notes(@host.session.store).status
+      result = @issues.save_notes(@host.session.store)
+      case result.status
       in .committed?
+        @notes_refusal = nil
         true
       in .conflict?
+        # A refused focus change must neither grant nor consume the next
+        # Escape. Keep a prompt only while both versions still match.
+        @notes_refusal = nil unless pending_refusal.try(&.peer) == result.current
         @host.status(NOTES_REFUSED)
         allow_pending_conflict
       in .missing?
