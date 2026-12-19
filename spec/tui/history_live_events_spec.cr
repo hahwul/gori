@@ -29,6 +29,24 @@ end
 # An open event stream in History (#1631): the row says it is open and how many events it has
 # delivered, and EVENTS shows when each one arrived.
 describe "HistoryView — an open event stream" do
+  it "numbers the displayed window from the full count past the SSE prefix cap" do
+    with_store do |store|
+      id = le_flow(store)
+      total = Gori::Sse::MAX_EVENTS + 1
+      cap = HistoryView::DETAIL_LOG_CAP
+      store.append_live(id, 0_i64, ("data\n\n" * total).to_slice, le_head(id))
+      store.flush
+      view = HistoryView.new
+      view.reload(store)
+      view.open_detail_id(id, store).should be_true
+      view.set_detail_pane_public(:events)
+      backend = MemoryBackend.new(110, 16)
+      view.render_detail(Screen.new(backend), Rect.new(0, 0, 110, 16))
+      backend.contains?("showing the latest #{cap} of #{total} events").should be_true
+      backend.contains?("▸ event ##{total - cap + 1}").should be_true
+    end
+  end
+
   it "shows ● and the events so far on the row while the flow is Pending" do
     with_store do |store|
       id = le_flow(store)

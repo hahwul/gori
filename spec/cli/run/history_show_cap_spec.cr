@@ -24,6 +24,16 @@ private JWT_REQ = "GET / HTTP/1.1\r\nHost: x.test\r\nAuthorization: Bearer " \
                   "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl\r\n\r\n"
 
 describe "gori run show — --headers-only / --max-body (#1119)" do
+  it "reports the full SSE count even above the parser limit in count-only mode" do
+    count = Gori::Sse::MAX_EVENTS + 1
+    detail = cap_detail("GET / HTTP/1.1\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n",
+      "data\n\n" * count)
+    sse = Gori::CLI::Run.show_cap_json_for_spec(detail, Gori::CLI::Run::BodyCap.new(omit: true))["sse_events"]
+    sse["count"].as_i.should eq(count)
+    sse["omitted"].as_bool.should be_true
+    sse["events"]?.should be_nil
+  end
+
   it "applies only to the text and json views" do
     omit = Gori::CLI::Run::BodyCap.new(omit: true)
     Gori::CLI::Run.show_cap_error(:text, omit).should be_nil

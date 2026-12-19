@@ -137,7 +137,69 @@ describe Gori::Sse do
       events.size.should eq(2)
       events[0].data.bytesize.should be <= Gori::Sse::MAX_EVENT_DATA
       events[0].data.bytesize.should be > Gori::Sse::MAX_EVENT_DATA - 1024
+      events[0].data_truncated.should be_true
       events[1].data.should eq("next")
+      events[1].data_truncated.should be_false
+    end
+
+    it "keeps a whole UTF-8 prefix of an oversized first line and marks the event" do
+      prefix = "x" * (Gori::Sse::MAX_EVENT_DATA - 1)
+      rows = parse("data: #{prefix}한글\ndata: ignored\nid: 3\n\ndata: next\n\n")
+      rows.first.data.bytesize.should eq(prefix.bytesize)
+      rows.first.data.ends_with?("x").should be_true
+      rows.first.data_truncated.should be_true
+      Gori::Sse.display_lines(rows).first.should contain("[data truncated]")
+      rows.last.id.should eq("3")
+      rows.last.data.should eq("next")
+      rows.last.data_truncated.should be_false
+    end
+
+    it "counts the joining LF in the byte limit and distinguishes an exact fit" do
+      full = "data: a\ndata: " + "b" * (Gori::Sse::MAX_EVENT_DATA - 2)
+      parse(full).first.data_truncated.should be_false
+      parse(full + "\ndata:\n\n").first.data_truncated.should be_true
+    end
+  end
+
+  describe ".window" do
+    it "counts complete and trailing events across all line endings, including a BOM" do
+      ["\n", "\r", "\r\n"].each do |nl|
+        body = "\uFEFFid: first#{nl}data#{nl}#{nl}id: next#{nl}#{nl}: note#{nl}#{nl}data: tail"
+        expected = parse(body)
+        [0, 1, 2, 10].each do |limit|
+          first = Gori::Sse.window(body.to_slice, limit: limit)
+          last = Gori::Sse.window(body.to_slice, limit: limit, latest: true)
+          first.total.should eq(2)
+          last.total.should eq(2)
+          first.events.should eq(expected.first(limit))
+          last.events.should eq(expected.last(limit))
+          last.offset.should eq(2 - last.events.size)
+        end
+      end
+    end
+
+    it "keeps the real tail beyond the event cap, with inherited ids and absolute numbers" do
+      n = Gori::Sse::MAX_EVENTS
+      body = ("id: kept\n" + "data\n\n" * n + "id: bad\0id\n\ndata: last\n\n: comment\n\n").to_slice
+      first = Gori::Sse.window(body)
+      first.total.should eq(n + 1)
+      first.events.size.should eq(n)
+      last = Gori::Sse.window(body, limit: 1, latest: true)
+      last.total.should eq(n + 1)
+      last.lines([1000_i64]).should eq(["▸ event ##{n + 1}  id=kept", "    last"])
+    end
+
+    it "ignores data-less suffixes and counts a bare trailing data field" do
+      body = "data\n\n" * 3 + ": comment\n\nretry: 123\n\n"
+      Gori::Sse.window(body.to_slice, limit: 3).total.should eq(3)
+      Gori::Sse.window((body + "data").to_slice, limit: 3).total.should eq(4)
+    end
+
+    it "carries the last valid id across skipped blocks and honours an empty id reset" do
+      body = "id: 1\ndata: a\n\nid: 2\n\nid: x\0y\ndata: b\n\nid:\n\ndata: c\n\n"
+      tail = Gori::Sse.window(body.to_slice, limit: 2, latest: true)
+      tail.events.map(&.id).should eq(["2", ""])
+      tail.events.map(&.data).should eq(["b", "c"])
     end
   end
 
@@ -196,9 +258,20 @@ describe Gori::Sse do
         "▸ event #1  +0.000s", "▸ event #2  +0.412s  type=message  id=2", "▸ event #3  id=2", # the id carries over
       ])
       # A window keeps the first event as the origin, and the event numbers past it.
-      lines, _ = Gori::Sse.latest_lines(events, 1, times)
-      lines.first.should eq("▸ event #3  id=2")
-      Gori::Sse.latest_lines(events[0, 2], 1, times)[0].first.should eq("▸ event #2  +0.412s  type=message  id=2")
+      pair = "data: a\n\nid: 2\nevent: message\ndata: b\n\n"
+      last = Gori::Sse.window((pair + "data: c\n\n").to_slice, limit: 1, latest: true)
+      last.lines(times).first.should eq("▸ event #3  id=2")
+      timed = Gori::Sse.window(pair.to_slice, limit: 1, latest: true)
+      timed.lines(times).first.should eq("▸ event #2  +0.412s  type=message  id=2")
+    end
+
+    it "preserves empty lines and counts only omitted lines after the display limit" do
+      cap = Gori::Sse::EVENT_DATA_LINE_CAP
+      full = "data:\n" * cap
+      lines = Gori::Sse.display_lines(parse(full))
+      lines.size.should eq(cap + 1)
+      lines.last.should eq("    ")
+      Gori::Sse.display_lines(parse(full + "data: x\ndata:\n")).last.should eq("    … (2 more lines)")
     end
   end
 
