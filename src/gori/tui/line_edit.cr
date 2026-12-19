@@ -148,15 +148,14 @@ module Gori::Tui
       i
     end
 
-    # The WORD under character index `cx` for a double-click, as `{start, end}`: a run of word
-    # characters or a run of punctuation, on the same rule as `word_left`/`word_right`, so a URL
-    # breaks at every `/`, `?` and `=` while a host label stays whole, and a double-click and
-    # ⌥←/→ agree about where a word ends. nil on whitespace or past the end — the gesture means
-    # "give me this token", and there is none. The one span TextArea, ReadCursor and
-    # LineFieldRead select, so the three cannot disagree.
+    # Double-click selects the run of letters or punctuation under the
+    # pointer. The returned bounds are source character offsets. On ASCII
+    # we can scan directly from the hit without walking the whole prefix.
     def self.word_span(line : String, cx : Int32) : {Int32, Int32}?
       c = cx.clamp(0, line.size)
-      return nil if c >= line.size || line[c].whitespace?
+      return nil if c >= line.size
+      return cluster_word_span(line, c) unless line.ascii_only?
+      return nil if line[c].whitespace?
       word = word_char?(line[c])
       a = c
       while a > 0 && !line[a - 1].whitespace? && word_char?(line[a - 1]) == word
@@ -167,6 +166,25 @@ module Gori::Tui
         b += 1
       end
       a == b ? nil : {a, b}
+    end
+
+    # Classify the entire glyph by its leading character. A combining
+    # accent belongs to its base even next to a punctuation run. Snapping
+    # the ends of a codepoint run afterwards could take the base with it.
+    private def self.cluster_word_span(line : String, cx : Int32) : {Int32, Int32}?
+      start = pos = 0
+      previous = nil # nil for whitespace, true for word, false for punctuation
+      line.each_grapheme do |glyph|
+        ch = glyph.to_s[0]
+        kind = ch.whitespace? ? nil : word_char?(ch)
+        if kind != previous
+          return previous.nil? ? nil : {start, pos} if pos > cx
+          start = pos
+          previous = kind
+        end
+        pos += glyph.size
+      end
+      {start, pos} unless previous.nil?
     end
 
     private def self.word_char?(c : Char) : Bool

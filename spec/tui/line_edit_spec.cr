@@ -45,6 +45,16 @@ describe Gori::Tui::LineEdit do
     LineEdit.apply(:delete_word, "abc", 0).should eq({"abc", 0})
   end
 
+  it "selects whole graphemes without borrowing letters from adjacent punctuation" do
+    text = "x\u0301y! 한글"
+    (0..2).each { |i| LineEdit.word_span(text, i).should eq({0, 3}) }
+    LineEdit.word_span(text, 3).should eq({3, 4})
+    LineEdit.word_span(text, 4).should be_nil
+    LineEdit.word_span(text, 5).should eq({5, 7})
+    LineEdit.word_span(text, 7).should be_nil
+    LineEdit.word_span("👩‍💻", 1).should eq({0, 3})
+  end
+
   it "deletes whole glyphs and keeps word motions on their boundaries" do
     glyph = "e\u0301"
     text = "#{glyph}!"
