@@ -21,6 +21,25 @@ private SNI  = H3ProxyRig::SNI
 private WAIT = H3ProxyRig::WAIT
 
 describe Gori::Proxy::H3::Exchange do
+  it "bounds read-ahead even for events with no payload" do
+    ahead = H3::Exchange::ReadAhead.new(1)
+    empty = H3::Other.new(0x21_u64, 0_u64, Bytes.empty)
+    (H3::Exchange::MAX_BUFFERED_EVENTS - 1).times { ahead.append?(empty) }
+    ahead.append?(empty).should be_true
+    ahead.append?(empty).should be_false
+  end
+
+  it "counts both the encoded and decoded trailers separately from the body" do
+    ahead = H3::Exchange::ReadAhead.new(1)
+    block = Bytes[0, 0, 1]
+    size = 34 # 'x', 'y' and 32 bytes of field overhead
+    bytes = Bytes.new(H3::Exchange::MAX_BUFFERED_METADATA - size - block.size)
+    ahead.append?(H3::Other.new(0x21_u64, bytes.size.to_u64, bytes)).should be_true
+    ahead.append?(H3::Data.new(Bytes[1])).should be_true
+    ahead.append?(H3::Headers.new([Field.new("x", "y")], block, size)).should be_true
+    ahead.append?(H3::Other.new(0x21_u64, 1_u64, Bytes[1])).should be_false
+  end
+
   it "forwards a request body and trailers, and the response's, in both directions" do
     H3ProxyRig.with_rig do |rig, origin|
       origin.on do |req, stream|
@@ -199,6 +218,36 @@ describe Gori::Proxy::H3::Exchange do
         rig.sink.await
         String.new(rig.sink.requests.first.body.not_nil!).should eq("pw=REDACTED")
         String.new(rig.sink.requests.first.rewrite.not_nil!.body.not_nil!).should eq("pw=hunter2")
+        conn.close
+      end
+    end
+  end
+
+  it "streams the original body and trailers in order when read-ahead runs out of space" do
+    H3ProxyRig.with_project do |rules, ic, _scope, _store|
+      rules.add(RESP, BODY, "hello", "changed", host: SNI).should be_true
+      H3ProxyRig.with_rig(rules: rules, interceptor: ic) do |rig, origin|
+        origin.on do |_req, stream|
+          stream.write_headers([Field.new(":status", "200")])
+          stream.write_data("hel".to_slice)
+          part = Bytes.new(H3::RequestStream::OTHER_KEEP)
+          (H3::Exchange::MAX_BUFFERED_METADATA // part.size).times { stream.write_frame(0x21_u64, part) }
+          stream.write_frame(0x40_u64, Bytes[1])
+          stream.write_data("lo".to_slice)
+          stream.write_headers([Field.new("x-end", "yes")])
+          stream.finish
+        end
+        conn = rig.dial
+        answer = H3ProxyRig.exchange(conn, H3ProxyRig.get("/metadata"))
+        answer.body.should eq("hello")
+        answer.trailers.should eq([{"x-end", "yes"}])
+        rig.sink.await
+        rig.sink.responses.first.advisory.not_nil!.should contain("read-ahead")
+        types = rig.sink.frames.select { |f| f[:stream] == 0 && f[:direction] == "in" }.map(&.[:type])
+        padding = Array.new(H3::Exchange::MAX_BUFFERED_METADATA // H3::RequestStream::OTHER_KEEP, 0x21_u64)
+        types.first(2).should eq([H3::Frame::HEADERS, H3::Frame::DATA])
+        types.last(2).should eq([H3::Frame::DATA, H3::Frame::HEADERS])
+        types.reject { |type| type == H3::Frame::DATA }.should eq([H3::Frame::HEADERS] + padding + [0x40_u64, H3::Frame::HEADERS])
         conn.close
       end
     end
@@ -481,6 +530,52 @@ describe Gori::Proxy::H3::Exchange do
         faulted.error.not_nil!.should contain("injected reset")
         conn.close
       end
+    end
+  end
+
+  it "accepts the preamble limit and refuses another frame on just that stream" do
+    H3ProxyRig.with_rig do |rig, origin|
+      conn = rig.dial
+      stream = conn.open_request(WAIT)
+      stream.read_timeout = WAIT
+      H3::Exchange::MAX_PREAMBLE.times { stream.write_frame(0x21_u64, Bytes.empty) }
+      stream.write_headers(H3ProxyRig.get("/at-limit"))
+      stream.finish
+      H3ProxyRig.read_answer(stream).status.should eq("200")
+      rig.sink.frames.count { |f| f[:type] == 0x21_u64 }.should eq(H3::Exchange::MAX_PREAMBLE)
+
+      stream = conn.open_request(WAIT)
+      stream.read_timeout = WAIT
+      (H3::Exchange::MAX_PREAMBLE + 1).times { stream.write_frame(0x21_u64, Bytes.empty) }
+      expect_raises(IO::Error, /H3_EXCESSIVE_LOAD/) { stream.read_event }
+      origin.requests.size.should eq(1)
+      H3ProxyRig.exchange(conn, H3ProxyRig.get("/next")).status.should eq("200")
+      conn.close
+    end
+  end
+
+  it "checks cumulative preamble length before waiting for the next payload" do
+    H3ProxyRig.with_rig do |rig, origin|
+      conn = rig.dial
+      stream = conn.open_request(WAIT)
+      stream.read_timeout = WAIT
+      stream.write_frame(0x21_u64, "a".to_slice)
+      stream.write_raw(H3::Frame.header(0x21_u64, H3::Exchange::MAX_PREAMBLE_BYTES.to_u64))
+      expect_raises(IO::Error, /H3_EXCESSIVE_LOAD/) { stream.read_event }
+      origin.requests.should be_empty
+      conn.close
+    end
+  end
+
+  it "also refuses empty DATA before the request headers" do
+    H3ProxyRig.with_rig do |rig, origin|
+      conn = rig.dial
+      stream = conn.open_request(WAIT)
+      stream.read_timeout = WAIT
+      stream.write_frame(H3::Frame::DATA, Bytes.empty)
+      expect_raises(IO::Error, /H3_FRAME_UNEXPECTED/) { stream.read_event }
+      origin.requests.should be_empty
+      conn.close
     end
   end
 

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- gori intercepts HTTP/3 on a transparent or reverse listener with `http3` on, and Repeater, `gori run` and MCP can send it. `proto:h3` filters those flows. A build without OpenSSL 3.5, including the Windows and snap packages, leaves HTTP/3 out and says so (#825)
+- gori intercepts HTTP/3 on transparent and reverse listeners with `http3` on, bounds frame buffering per stream, and supports HTTP/3 in Repeater, `gori run`, MCP and the `proto:h3` filter. Builds without OpenSSL 3.5, including the Windows and snap packages, leave HTTP/3 out and say so (#825, #2224)
 - Claude Desktop can install gori from a `.mcpb` bundle attached to each release. The bundle includes that platform's binary and starts the MCP server unbound, with the `@recon` tools (#2032)
 - On the classic Windows console, Hangul uses a fullwidth face for the session, captured text keeps its own symbols, and the selection bar and follow mark have ASCII fallbacks (#2222)
 - Param Miner waits out a rate-limited answer (429, or 503 with `Retry-After`) and sends it again, instead of reporting it as a parameter. A name whose probe failed is reported as not tested, calibration holds to `--rate`/`--throttle`, a header name is tested once whatever its case, and a status the baseline itself returns is not a finding.

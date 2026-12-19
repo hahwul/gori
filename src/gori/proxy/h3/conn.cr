@@ -30,7 +30,7 @@ require "../quic/conn"
     end
 
     # A field section as it arrived: the decoded fields, and the encoded block they came from.
-    record Headers, fields : Array(Qpack::Field), block : Bytes
+    record Headers, fields : Array(Qpack::Field), block : Bytes, field_size : Int32
     # Some bytes of a DATA frame's payload. One frame may arrive as several of these.
     record Data, bytes : Bytes
     # Any other frame: a type gori gives no meaning on a request stream, or one it does not
@@ -284,7 +284,7 @@ require "../quic/conn"
         end
       end
 
-      protected def decode_field_section(request : RequestStream, block : Bytes) : Array(Qpack::Field)
+      protected def decode_field_section(request : RequestStream, block : Bytes) : Headers
         section = @decoder.section(request.id, @config.max_field_section)
         pos = 0
         deadline = Time.instant + (request.stream.read_timeout || 30.seconds)
@@ -305,7 +305,7 @@ require "../quic/conn"
           end
         end
         flush_decoder_stream
-        section.fields
+        Headers.new(section.fields, block, section.size)
       rescue ex : Qpack::Error
         raise Error.new(ex.message || "QPACK error", ex.code)
       end
@@ -556,6 +556,12 @@ require "../quic/conn"
 
       # The next thing on the stream, or nil once the peer has finished its side.
       def read_event : Event?
+        read_event { }
+      end
+
+      # Inspect each frame header before reading or skipping its payload. This also
+      # sees empty DATA frames, which produce no event.
+      def read_event(& : UInt64, UInt64 ->) : Event?
         loop do
           if @data_left > 0
             chunk = @reader.read_some(Math.min(@data_left, 65_536_u64).to_i)
@@ -570,6 +576,7 @@ require "../quic/conn"
             nil
           end
           raise Error.new("the stream ended inside a frame header", Code::FRAME_ERROR) unless length
+          yield type, length
           @frames << {type, length} if @frames.size < MAX_FRAME_LOG
           case type
           when Frame::DATA
@@ -591,7 +598,7 @@ require "../quic/conn"
         rescue IO::EOFError
           raise Error.new("the stream ended inside a HEADERS frame", Code::FRAME_ERROR)
         end
-        Headers.new(@conn.decode_field_section(self, block), block)
+        @conn.decode_field_section(self, block)
       end
 
       private def read_other(type : UInt64, length : UInt64) : Other

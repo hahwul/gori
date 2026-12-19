@@ -56,7 +56,14 @@ require "../../url"
       # A body buffered for a body rule or an extract rule: HTTP/1.1's ceiling.
       MAX_RULE_BODY = ClientConn::MAX_REWRITE_BODY
       # Frames a client may put ahead of its request head (reserved types, RFC 9114 §7.2.8).
-      MAX_PREAMBLE = 16
+      MAX_PREAMBLE       = 16
+      MAX_PREAMBLE_BYTES = MAX_PREAMBLE * RequestStream::OTHER_KEEP
+
+      # DATA can arrive a packet at a time. Allow a 16 MiB body in 512-byte
+      # pieces, but bound the queue even when the events carry no body bytes.
+      MAX_BUFFERED_EVENTS   = 32 * 1024
+      MAX_BUFFERED_METADATA = 1 << 20
+      BUFFER_LIMIT_REASON   = "HTTP/3 read-ahead exceeded its body, metadata or event limit"
 
       # Fields a stub's HTTP/1.1-shaped head may carry that have no HTTP/3 form (RFC 9114 §4.2).
       H1_ONLY_FIELDS = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te"}
@@ -73,6 +80,32 @@ require "../../url"
 
         def initialize(message : String, @client : Bool, @code : UInt64? = nil)
           super(message)
+        end
+      end
+
+      # The body and the frames retained beside it have independent limits.
+      # A hold and a subsequent body rule each count the backlog from the start.
+      struct ReadAhead
+        getter body = IO::Memory.new
+        @metadata = 0_i64
+        @events = 0
+
+        def initialize(@limit : Int32)
+        end
+
+        def append?(event : Event) : Bool
+          @events += 1
+          return false if @events > MAX_BUFFERED_EVENTS
+          case event
+          in Data
+            return false if @body.pos + event.bytes.size > @limit
+            @body.write(event.bytes)
+          in Other
+            @metadata += event.payload.size
+          in Headers
+            @metadata += event.block.size.to_i64 + event.field_size
+          end
+          @metadata <= MAX_BUFFERED_METADATA
         end
       end
 
@@ -111,10 +144,11 @@ require "../../url"
 
         # The rest of the message's body, when it ends within `limit` bytes — and, given
         # `wait`, within that long. nil when it does not. Nothing is lost either way: every
-        # frame read here is forwarded later, in the order it arrived.
+        # frame read here is forwarded later, in the order it arrived. Count
+        # metadata separately so trailers don't reduce the body's allowance.
         def buffer(limit : Int32, wait : Time::Span? = nil) : Bytes?
           seen = [] of Event
-          body = IO::Memory.new
+          ahead = ReadAhead.new(limit)
           deadline = wait.try { |span| Time.instant + span }
           complete = false
           loop do
@@ -127,13 +161,12 @@ require "../../url"
               complete = true
               break
             end
+            # Keep the event that crosses the limit for the streaming path.
             seen << event
-            next unless event.is_a?(Data)
-            break if body.pos + event.bytes.size > limit
-            body.write(event.bytes)
+            break unless ahead.append?(event)
           end
           seen.reverse_each { |event| @backlog.unshift(event) }
-          complete ? body.to_slice : nil
+          complete ? ahead.body.to_slice : nil
         end
 
         # Swap the buffered body for `body`: one DATA frame where the first one was, ahead of
@@ -265,18 +298,27 @@ require "../../url"
       # ---- the request ---------------------------------------------------------------------------
 
       private def read_request_head : Headers?
+        remaining = MAX_PREAMBLE_BYTES.to_u64
         loop do
-          case event = @req.next_event
+          event = @client.read_event do |type, length|
+            next if type == Frame::HEADERS
+            # No request to judge yet. Refuse DATA even when its length is zero.
+            if type == Frame::DATA
+              @client.abort(Code::FRAME_UNEXPECTED)
+              return nil
+            end
+            if @preamble.size >= MAX_PREAMBLE || length > remaining
+              @client.abort(Code::EXCESSIVE_LOAD)
+              return nil
+            end
+            remaining -= length
+          end
+          case event
           when Headers
             return event
           when Other
-            @preamble << event if @preamble.size < MAX_PREAMBLE
-          when Data
-            # DATA ahead of any HEADERS (RFC 9114 §4.1): there is no request to route, judge
-            # or record, and forwarding its bytes would put them past the Sandbox unjudged.
-            @client.abort(Code::FRAME_UNEXPECTED)
-            return nil
-          when Nil
+            @preamble << event
+          else
             return nil
           end
         end
@@ -648,8 +690,8 @@ require "../../url"
         else
           unless typed.empty?
             @relay.warn_once(:edit_body) do
-              "an intercept edit added a body (stream #{@client.id}) — this hold covers the head only " \
-              "(no declared content-length, or one over #{MAX_HOLD_BODY} bytes), so the body was ignored"
+              "an intercept edit added a body (stream #{@client.id}) — this hold covers the head only, " \
+              "so the body was ignored"
             end
             # A length that agrees with a body gori is not sending describes nothing; the
             # peer's own goes back.
@@ -678,7 +720,7 @@ require "../../url"
                  end
         return skip_body_rule(fields, "request", reason) if reason
         body = from_client { @req.buffer(MAX_RULE_BODY) }
-        return skip_body_rule(fields, "request", "it is over the #{MAX_RULE_BODY}-byte ceiling gori buffers a body to rewrite") unless body
+        return skip_body_rule(fields, "request", BUFFER_LIMIT_REASON) unless body
         apply_body_rule(rw, @req, fields, head, body, host, true)
       end
 
@@ -691,7 +733,7 @@ require "../../url"
           return skip_body_rule(fields, "response", reason)
         end
         body = from_origin { @resp.buffer(MAX_RULE_BODY) }
-        return skip_body_rule(fields, "response", "it is over the #{MAX_RULE_BODY}-byte ceiling gori buffers a body to rewrite") unless body
+        return skip_body_rule(fields, "response", BUFFER_LIMIT_REASON) unless body
         apply_body_rule(rw, @resp, fields, head, body, host, false)
       end
 
