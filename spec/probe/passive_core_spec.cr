@@ -999,6 +999,11 @@ describe "Gori::Probe::Passive (GraphQL introspection)" do
       partial = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
         content_type: "application/json", body: %({"note":"see the __schema field docs"}))
       probe_codes_of(partial).should_not contain("graphql_introspection")
+      # A JSON-like body in a non-JSON media type remains out, even when a parameter says JSON.
+      mislabeled = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+        content_type: "application/pdf; profile=application/json",
+        body: %({"data":{"__schema":{"types":[{"name":"User"}]}}}))
+      probe_codes_of(mislabeled).should_not contain("graphql_introspection")
     end
   end
 end
