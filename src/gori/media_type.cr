@@ -67,6 +67,25 @@ module Gori
       t.empty? ? nil : t
     end
 
+    private JAVASCRIPT_TYPES = %w[
+      application/javascript application/ecmascript application/x-javascript application/x-ecmascript
+      text/javascript text/ecmascript text/x-javascript text/x-ecmascript
+    ]
+
+    # A declared HTML document, not an arbitrary Content-Type parameter that happens to contain
+    # the word "html".
+    def html_document?(value : String?) : Bool
+      type = essence(value) || return false
+      type == "text/html" || type == "application/xhtml+xml"
+    end
+
+    # JavaScript media types accepted by browsers, compared as the parsed media type so profile
+    # parameters on JSON or other documents cannot activate client-side JavaScript rules.
+    def javascript?(value : String?) : Bool
+      type = essence(value) || return false
+      JAVASCRIPT_TYPES.includes?(type)
+    end
+
     # `essence(of(head))` — the common pairing.
     def essence_of(head : Bytes?) : String?
       essence(of(head))

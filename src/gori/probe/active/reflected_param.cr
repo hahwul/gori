@@ -89,8 +89,7 @@ module Gori
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           hits = reflections(result, plan.params)
           return [] of Detection if hits.empty?
-          media_type = Gori::MediaType.essence(response_content_type(result))
-          html = media_type == "text/html" || media_type == "application/xhtml+xml"
+          html = Gori::MediaType.html_document?(response_content_type(result))
           # Grade on the strongest echo: a raw `<` anywhere outranks a bare quote, which outranks
           # an escaped echo. Only the params at that tier are named, so the evidence describes the
           # finding rather than mixing an injection point in with correctly-escaped output.

@@ -167,22 +167,7 @@ module Gori
         def html? : Bool
           h = @html
           return h unless h.nil?
-          low = ct_low
-          @html = if low
-                    media_type?(low, "text/html") || media_type?(low, "application/xhtml+xml")
-                  else
-                    false
-                  end
-        end
-
-        private def media_type?(low : String, expected : String) : Bool
-          return false unless low.starts_with?(expected)
-          bytes = low.to_slice
-          i = expected.bytesize
-          while i < bytes.size && bytes[i].unsafe_chr.ascii_whitespace?
-            i += 1
-          end
-          i == bytes.size || bytes[i] == ';'.ord
+          @html = MediaType.html_document?(content_type)
         end
 
         # Media types whose body is binary by design: raster images, audio, video, fonts, wasm,
@@ -194,12 +179,6 @@ module Gori
                                  "application/x-font-ttf", "application/x-font-otf",
                                  "application/vnd.ms-fontobject", "application/zip",
                                  "application/gzip", "application/x-gzip"}
-
-        JAVASCRIPT_MEDIA_TYPES = Set{
-          "application/javascript", "application/ecmascript", "application/x-javascript",
-          "application/x-ecmascript", "text/javascript", "text/ecmascript",
-          "text/x-javascript", "text/x-ecmascript",
-        }
 
         # The response DECLARES a binary media type. Only half of `body_text`'s skip: the body
         # must also fail UTF-8 validation, so a text error page mislabelled `image/png` is still
@@ -223,8 +202,7 @@ module Gori
         def js? : Bool
           j = @js
           return j unless j.nil?
-          essence = MediaType.essence(content_type)
-          @js = !essence.nil? && JAVASCRIPT_MEDIA_TYPES.includes?(essence)
+          @js = MediaType.javascript?(content_type)
         end
 
         def request_origin : String?

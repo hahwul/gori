@@ -90,8 +90,7 @@ module Gori
         end
 
         private def html?(ct : String?) : Bool
-          media_type = Gori::MediaType.essence(ct) || return false
-          media_type == "text/html" || media_type == "application/xhtml+xml"
+          Gori::MediaType.html_document?(ct)
         end
 
         # `public` or a positive `max-age`, and not explicitly `no-store`/`private`.

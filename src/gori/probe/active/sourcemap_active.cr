@@ -1,6 +1,7 @@
 require "./types"
 require "../passive/sourcemap"
 require "../../discover/url"
+require "../../media_type"
 require "../../proxy/codec/http1"
 
 module Gori
@@ -117,8 +118,7 @@ module Gori
         private def script?(detail : Store::FlowDetail) : Bool
           row = detail.row
           return false unless row.method == "GET" && (status = row.status) && 200 <= status < 300
-          ct = row.content_type.try(&.downcase) || return false
-          (ct.includes?("javascript") || ct.includes?("ecmascript")) && origin_seed?(detail)
+          Gori::MediaType.javascript?(row.content_type) && origin_seed?(detail)
         end
 
         private def followed(base : Discover::Url::Parts, ref : String) : String?
