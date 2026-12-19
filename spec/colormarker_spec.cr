@@ -1008,3 +1008,129 @@ describe Gori::Colormarker do
     end
   end
 end
+
+# Count actual id-scoped reads and model a failed read without relying on SQLite timeouts.
+private class ColorReadStore < Gori::Store
+  getter batches = [] of Array(Int64)
+  getter lens_reads = 0
+  property? fail_read = false
+  property after_read : Proc(Nil)?
+
+  def ids_matching(filter : Gori::QL::Filter, ids : Array(Int64)) : Set(Int64)?
+    @batches << ids.dup
+    return nil if fail_read?
+    result = super
+    @after_read.try(&.call)
+    result
+  end
+
+  def scope_rules : Array({Int64, String, String, String})
+    @lens_reads += 1
+    super
+  end
+end
+
+private def with_color_reads(&)
+  path = File.tempname("cm-reads", ".db")
+  store = ColorReadStore.open(path).as(ColorReadStore)
+  begin
+    yield store
+  ensure
+    store.close
+    delete_db_files(path)
+  end
+end
+
+private def color_conditions(*queries : String)
+  queries.map_with_index { |q, i| Gori::Store::ColorRule.new(i.to_i64, true, q, RED, FULL, q) }.to_a
+end
+
+describe "Colormarker batch resolution" do
+  it "queries only unclaimed visible ids, caches misses and preserves mixed precedence" do
+    with_color_reads do |store|
+      rows = %w[first second third fourth fifth].map { |name| captured(store, name, "/", body: name) }
+      rules = color_conditions("host:first", "body:second", "host:third", "body:absent")
+      cm = Gori::Colormarker.new(store, rules)
+      cm.prefetch(rows, 0, 4)
+      store.batches.should eq([rows[1, 3].map(&.id), [rows[3].id]])
+      rows.first(4).map { |r| cm.match(r).try(&.name) }.should eq(["host:first", "body:second", "host:third", nil])
+      cm.prefetch(rows, 0, 4)
+      store.batches.size.should eq(2)
+      cm.forget(rows[1].id)
+      cm.prefetch(rows, 0, 4)
+      store.batches.last.should eq([rows[1].id])
+      cm.prefetch(rows, 4, 20)
+      store.batches.last.should eq([rows[4].id])
+    end
+  end
+
+  it "retries a failed batch without assigning a lower priority colour" do
+    with_color_reads do |store|
+      r = captured(store, "one", "/", body: "one")
+      cm = Gori::Colormarker.new(store, color_conditions("body:one", "host:one"))
+      store.fail_read = true
+      cm.prefetch([r])
+      cm.prefetched(r.id) { nil }.should be_nil
+      store.batches.size.should eq(1)
+      store.fail_read = false
+      cm.prefetch([r])
+      cm.match(r).try(&.name).should eq("body:one")
+      store.batches.size.should eq(2)
+    end
+  end
+
+  it "discards answers invalidated while a read was in flight" do
+    with_color_reads do |store|
+      r = captured(store, "one", "/", body: "one")
+      cm = Gori::Colormarker.new(store, color_conditions("body:one"))
+      store.after_read = -> { cm.forget(r.id) }
+      cm.prefetch([r])
+      cm.prefetched(r.id) { nil }.should be_nil
+      store.after_read = nil
+      cm.match(r).should_not be_nil
+      store.batches.size.should eq(2)
+    end
+  end
+
+  it "previews only candidate rows, stopping when the last is claimed" do
+    with_color_reads do |store|
+      one = captured(store, "one", "/", body: "a")
+      captured(store, "two", "/", body: "b")
+      rules = color_conditions("body:a", "body:b", "scope:in")
+      Gori::Colormarker.preview(store, "host:other", rules).matched.should eq(0)
+      store.batches.should be_empty
+      pv = Gori::Colormarker.preview(store, "host:one", rules)
+      {pv.matched, pv.painted, pv.scanned, pv.total}.should eq({1, 0, 2, 2_i64})
+      store.batches.should eq([[one.id]])
+      store.lens_reads.should eq(0)
+      Gori::Colormarker.preview(store, "scope:out", rules)
+      store.lens_reads.should eq(1)
+    end
+  end
+
+  it "splits large previews and windows into bounded id lists" do
+    with_color_reads do |store|
+      limit = Gori::Colormarker::PREVIEW_SCAN
+      req = Gori::Store::CapturedRequest.new(created_at: 1_i64, scheme: "https", host: "bulk.test", port: 443,
+        method: "GET", target: "/", http_version: "HTTP/1.1", head: "GET / HTTP/1.1\r\n\r\n".to_slice,
+        body: "bulk".to_slice, source: Gori::FlowSource::Kind::Proxy)
+      Array.new(limit + 1) { store.insert_flow_deferred(req) }.each(&.receive)
+      pv = Gori::Colormarker.preview(store, "body:bulk", limit: limit + 1)
+      pv.painted.should eq(limit + 1)
+      store.batches.map(&.size).should eq([limit, 1])
+      store.batches.clear
+      rows = store.recent_flows(limit + 1)
+      cm = Gori::Colormarker.new(store, color_conditions("body:bulk"))
+      cm.prefetch(rows)
+      rows.all? { |r| cm.match(r) }.should be_true
+      store.batches.map(&.size).should eq([limit, 1])
+    end
+  end
+
+  it "advises on actual terms and aliases, ignoring field-like text in values" do
+    Gori::Colormarker.advise("path:/host:one/body:two/ws:three").should be_empty
+    Gori::Colormarker.advise("host~example").should be_empty
+    Gori::Colormarker.advise("res.body:hello req.body:other").size.should eq(1)
+    Gori::Colormarker.advise("HOST:one STATUS:200").size.should eq(2)
+  end
+end

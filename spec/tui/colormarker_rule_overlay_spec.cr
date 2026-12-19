@@ -312,4 +312,67 @@ describe ColormarkerRuleOverlay do
       end
     end
   end
+
+  it "looks up hosts once per host token and uses the displayed result on Tab" do
+    calls = [] of String
+    ov = ColormarkerRuleOverlay.new(match_filter: "status:200")
+    ov.on_hosts = ->(prefix : String) { calls << prefix; ["example.test"] }
+    ov.set_selected(ColormarkerRuleOverlay::ROW_WHEN)
+    field = ov.text_fields.last
+    ov.suggestions
+    calls.should be_empty
+    field.set("-host:ex")
+    3.times { ov.suggestions.should contain("-host:example.test") }
+    ov.handle_key(key(Termisu::Input::Key::Tab))
+    ov.condition.should eq("-host:example.test")
+    calls.should eq(["ex"])
+    field.set("host:")
+    ov.suggestions
+    calls.should eq(["ex", ""])
+  end
+
+  it "advances past an already complete token and revalidates changed text" do
+    ov = ColormarkerRuleOverlay.new(match_filter: "method:GET")
+    ov.valid?.should be_true
+    ov.set_selected(ColormarkerRuleOverlay::ROW_WHEN)
+    ov.handle_key(key(Termisu::Input::Key::Tab))
+    ov.on_save_row?.should be_true
+    ov.text_fields.last.set("host:")
+    ov.valid?.should be_false
+    ov.text_fields.last.set("host:example")
+    ov.invalid_reason.should be_empty
+  end
+
+  it "keeps the selected name when a peer reorders or removes custom colours" do
+    old = Gori::Settings.colormarker_colors
+    begin
+      colors = %w[sky mint].map { |name| Gori::Settings::ColormarkerColor.new(name, "#445566") }
+      Gori::Settings.colormarker_colors = colors
+      ov = ColormarkerRuleOverlay.new(color: "sky")
+      Gori::Settings.colormarker_colors = colors.reverse
+      ov.color.should eq("sky")
+      ov.set_selected(ColormarkerRuleOverlay::ROW_COLOR)
+      ov.adjust(-1)
+      ov.color.should eq("mint")
+      Gori::Settings.colormarker_colors = colors.first(1)
+      ov.candidate_rule.color.should eq("mint")
+      ov.color_options.count("mint").should eq(1)
+    ensure
+      Gori::Settings.colormarker_colors = old
+    end
+  end
+
+  it "clips long wide colour names and style samples inside the card" do
+    ov = ColormarkerRuleOverlay.new(color: "하늘" * 100)
+    ov.set_selected(ColormarkerRuleOverlay::ROW_COLOR)
+    [44, 52, 120].each do |width|
+      area = Rect.new(0, 0, width, 24)
+      box = ov.overlay_box(area).not_nil!
+      backend = MemoryBackend.new(width, 24)
+      ov.render(Screen.new(backend), area)
+      [ColormarkerRuleOverlay::ROW_COLOR, ColormarkerRuleOverlay::ROW_STYLE].each do |row|
+        backend.row(box.y + 2 + row)[box.right - 1..].strip.should eq("│")
+      end
+    end
+  end
 end

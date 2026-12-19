@@ -23,6 +23,8 @@ describe "ColormarkerController double-click" do
       rect = TuiContract::AREA
       y = (0...rect.h).find { |row| backend.row(row).includes?("host:a.test") }.not_nil!
       ctl.handle_double_click(rect, 10, y + 2).should be_false # below the one row
+      ctl.handle_double_click(rect, rect.x, y).should be_false
+      ctl.handle_double_click(rect, rect.right - 1, y).should be_false
       host.opened_rules.should be_empty
       ctl.handle_double_click(rect, 10, y).should be_true
       host.opened_rules.map { |r| r.try(&.name) }.should eq(["one"])
@@ -243,6 +245,74 @@ describe "ColormarkerController write toasts" do
         note = host.notifications.all.find! { |entry| entry.message == "Colormarker: colour rule added, hidden by the filter" }
         note.detail.not_nil!.should contain("/ then esc clears the filter")
       end
+    end
+  end
+end
+
+describe "ColormarkerController selection and filtering" do
+  it "keeps the project selection when a visible global rule shares its id" do
+    cm_with_globals do
+      TuiContract.with_session("cm-overlap") do |session|
+        session.colormarker.add("host:a.test", name: "library", scope: Gori::Store::RuleScope::Global)
+        session.colormarker.add("host:b.test", name: "local")
+        ctl, _ = cm_controller(session)
+        cm_pick(ctl, "local")
+        cm_filter(ctl, "test")
+        ctl.selected_rule.not_nil!.name.should eq("local")
+        cm_clear_filter(ctl)
+        ctl.selected_rule.not_nil!.name.should eq("local")
+      end
+    end
+  end
+
+  it "distinguishes no matches and lets the filter clear after the last deletion" do
+    TuiContract.with_session("cm-no-matches") do |session|
+      session.colormarker.add("host:one.test")
+      ctl, _ = cm_controller(session)
+      cm_filter(ctl, "absent")
+      TuiContract.render(ctl).contains?("no colour rules match").should be_true
+      session.colormarker.remove(session.colormarker.rules.first.id)
+      ctl.colormarker_filter
+      ctl.list_filter_editing?.should be_true
+      cm_clear_filter(ctl)
+      session.colormarker.add("host:two.test")
+      ctl.selected_rule.not_nil!.match_filter.should eq("host:two.test")
+    end
+  end
+
+  it "retains selection on a manual reload and reflects edits in a filtered list" do
+    TuiContract.with_session("cm-manual") do |session|
+      session.colormarker.add("host:one.test")
+      session.colormarker.add("host:two.test")
+      ctl, _ = cm_controller(session)
+      cm_filter(ctl, "test")
+      first = ctl.selected_rule.not_nil!
+      session.store.move_color_rule(first.id, 1)
+      ctl.colormarker_reload
+      ctl.selected_rule.should eq(first)
+      session.colormarker.update(first.id, "host:hidden", first.color, first.style)
+      ctl.selected_rule.not_nil!.match_filter.should eq("host:two.test")
+    end
+  end
+
+  it "follows the selected custom colour when a peer removes an earlier colour" do
+    old = Gori::Settings.colormarker_colors
+    begin
+      TuiContract.with_session("cm-colour-anchor") do |session|
+        colors = %w[one two three].map { |name| Gori::Settings::ColormarkerColor.new(name, "#112233") }
+        Gori::Settings.colormarker_colors = colors
+        ctl, _ = cm_controller(session)
+        TuiContract.render(ctl)
+        ctl.focus_last
+        ctl.handle_wheel(1)
+        ctl.before_external_change
+        Gori::Settings.colormarker_colors = colors[1..]
+        session.colormarker.reload
+        ctl.on_external_change
+        ctl.selected_color.not_nil!.name.should eq("two")
+      end
+    ensure
+      Gori::Settings.colormarker_colors = old
     end
   end
 end

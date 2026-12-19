@@ -30,7 +30,7 @@ module Gori
   # when the row is already in hand on the render path"), and the reversal is narrow: for
   # `host:`/`status:`/`proto:` there is still no query to run, and none is run. The old statement
   # was wrong only about the fields the ROW PROJECTION cannot answer — `body:`, `header:`,
-  # `size:`, `dur:`, `url:` — where there is a query to run, it is bounded by the screenful of
+  # `size:`, `dur:` — where there is a query to run, it is bounded by the screenful of
   # ids being painted, and the alternative was what shipped: `body:` parsing fine, painting
   # nothing, and saying so only in a note.
   #
@@ -51,26 +51,24 @@ module Gori
   # repaints the list on the next poll rather than leaving a stale boundary painted.
   #
   # The tiers cover DISJOINT rule sets, so the two matchers can never disagree about one rule;
-  # for the fields they both implement (`host` `path` `method` `scheme` `status` `proto`, and
+  # for the fields they both implement (`host` `port` `path` `url` `method` `scheme` `status` `proto`, and
   # bare free text over method/host/target) they already agree term for term.
   #
   # ── performance contract ────────────────────────────────────────────────────────────────
-  # `match` runs on the History RENDER path, once per visible row per frame. So:
+  # History resolves colours on the render path, once per visible window.
   #
   #   * `InterceptFilter.new` / `QL.parse` run ONLY in `refresh` — once per rule per edit/reload.
   #     Neither may appear on the render path; `spec/colormarker_spec.cr` pins this.
-  #   * `active?` gates everything: a project with no enabled rule pays one atomic read per row.
-  #   * the `Subject` is built once per row and reused across the whole compiled walk, and
-  #     `proto` is passed IN because History's row loop already computes it.
+  #   * `active?` gates everything: an inactive project needs no per-row memo.
+  #   * the `Subject` is built once per row and reused across the whole compiled walk.
+  #     Row-only rules use the protocol that History already classified.
   #   * zero allocation is NOT claimed — `InterceptFilter::Term` downcases the subject for its
   #     substring fields. The budget is O(visible rows × rules until first match) short-string
   #     downcases per frame, which is why first-match-wins short-circuiting is load-bearing
   #     rather than cosmetic.
-  #   * `needs_store?` is the STORE tier's version of that gate, and it is what keeps this change
-  #     free for everyone who did not ask for it: with no store-tier rule the render path is
-  #     byte-identical to what it was, down to the absent `@sql_hits` lookup. With one, History
-  #     calls `prefetch` ONCE per frame for the whole visible window (one query per store-tier
-  #     rule, not per row) and every `match` after it reads a memo.
+  #   * With only row rules History memoises `match` locally. For a mixed list it
+  #     calls `prefetch` once per frame and reads the engine's winner cache.
+  #     Each store rule runs at most once per batch of unclaimed rows.
   class Colormarker
     # A rule with its condition already parsed, into whichever tier claims it: `filter` for the
     # ROW tier, `sql` for the STORE tier, exactly one of them non-nil. Same contract, same
@@ -121,23 +119,15 @@ module Gori
     # per poll tick on the overwhelmingly common project where no colour rule mentions scope.
     @needs_scope_lens : Bool
     @scope_lens : QL::ScopeLens?
-    # Store-tier answers: flow id → {rule index in `@compiled` → matched?}. Dropped wholesale by
-    # `refresh` (the compiled list those indices refer to is gone) and per id by `forget` (the
-    # row's own bytes changed). Bounded by `SQL_CACHE_MAX` flows, so a session that scrolls a
-    # million rows past a store-tier rule cannot grow it without limit.
-    #
-    # Keyed flow-id-OUTER, not by a `{rule, flow}` tuple: `forget` is called once per response
-    # that lands, on the render fiber, at capture rate, and against a flat tuple map it had to
-    # walk every entry to find the one row's. A nested map makes it one `delete`.
-    @sql_hits : Hash(Int64, Hash(Int32, Bool))
+    # When a list needs SQL, remember just the first winning index per flow.
+    # An explicit miss is different from an absent key (not resolved yet).
+    SQL_CACHE_MAX = 8192
+    private NO_MATCH      =   -1
+    @winners = {} of Int64 => Int32
+    @generation = 0_u64
 
     def initialize(@store : Store, rules : Array(Store::ColorRule))
       @mutex = Mutex.new
-      # A SECOND lock, and deliberately not `@mutex`: filling this cache means querying the store,
-      # `@mutex` is taken on the render path, and holding a render-path lock across DB I/O is how
-      # a frame turns into a stall. Nothing is ever held across a query — see `prefetch`.
-      @cache_mutex = Mutex.new
-      @sql_hits = {} of Int64 => Hash(Int32, Bool)
       @rules = rules
       @custom_colors = Settings.colormarker_colors
       @needs_scope_lens = Colormarker.needs_scope_lens?(rules)
@@ -204,23 +194,17 @@ module Gori
     # `proto` is accepted so History can pass the `Proto.classify` it already computed for its
     # PROTO column. The no-argument form classifies for itself, for callers off the render path.
     def match(row : Store::FlowRow, proto : Proto::Kind) : Store::ColorRule?
-      # The revision comes out of the SAME critical section as the list it stamps. Read after
-      # it (which is what this did) a `refresh` landing in between hands back a revision that
-      # belongs to a list this call is not walking, and the "did a rule edit land while the
-      # query was in flight" guard in `store_tier_hit?` then passes for answers whose `i` names
-      # a different rule — filing them under the new list's indices. See `prefetch`.
-      snap = @mutex.synchronize { @active ? {@compiled, @revision} : nil }
-      return nil unless snap
-      compiled, rev = snap
-      subject = InterceptFilter::Subject.new(
-        method: row.method, host: row.host, target: row.target,
-        scheme: row.scheme, status: row.status, proto: proto, port: row.port)
-      compiled.each_with_index do |c, i|
-        if f = c.filter
-          return c.rule if f.matches_stored?(subject)
-        elsif sql = c.sql
-          return c.rule if store_tier_hit?(i, row.id, sql, rev)
+      compiled, mixed = @mutex.synchronize { {@compiled, @needs_store} }
+      return nil if compiled.empty?
+      if mixed
+        return prefetched(row.id) do
+          prefetch([row])
+          prefetched(row.id) { nil }
         end
+      end
+      subject = Colormarker.subject(row, proto)
+      compiled.each do |c|
+        return c.rule if c.filter.try(&.matches_stored?(subject))
       end
       nil
     end
@@ -229,99 +213,95 @@ module Gori
       match(row, Proto.classify(row.status, row.content_type, row.request_content_type, row.connect_protocol))
     end
 
-    # Resolve every store-tier rule for `rows` in ONE query per rule, so the `match` calls that
-    # follow read a memo instead of each paying a round trip. History calls this once per frame
-    # with its visible window; skipping it is not a correctness bug — `store_tier_hit?` falls back
-    # to a single-id query — only a per-row one.
-    #
-    # A no-op, with no lock taken and no store touched, unless a store-tier rule exists.
-    def prefetch(rows : Array(Store::FlowRow)) : Nil
+    protected def self.subject(row : Store::FlowRow, proto : Proto::Kind) : InterceptFilter::Subject
+      InterceptFilter::Subject.new(method: row.method, host: row.host, target: row.target,
+        scheme: row.scheme, status: row.status, port: row.port, proto: proto)
+    end
+
+    # Resolve in precedence order. Each subsequent query only sees the rows
+    # left unclaimed by earlier rules, including rules answered in memory.
+    # No lock spans a query. An invalidation during I/O discards the batch.
+    def prefetch(rows : Array(Store::FlowRow), start : Int32 = 0, count : Int32 = rows.size) : Nil
       return if rows.empty? || !needs_store?
-      # Both under one lock — see `match`: a `rev` read after the snapshot can already belong
-      # to the list that REPLACED it, which is exactly the case the check below exists to catch.
-      snap = @mutex.synchronize { @active ? {@compiled, @revision} : nil }
-      return unless snap
-      compiled, rev = snap
-      compiled.each_with_index do |c, i|
-        sql = c.sql
-        next unless sql
-        want = @cache_mutex.synchronize do
-          rows.compact_map { |r| @sql_hits[r.id]?.try(&.has_key?(i)) ? nil : r.id }
+      return unless 0 <= start < rows.size && count > 0
+      stop = start + {rows.size - start, count}.min
+      pending = [] of Store::FlowRow
+      compiled, generation = @mutex.synchronize do
+        (start...stop).each do |i|
+          row = rows[i]
+          pending << row unless @winners.has_key?(row.id)
         end
-        next if want.empty?
-        # OUTSIDE both locks — see `@cache_mutex`'s note.
-        hits = @store.ids_matching(sql, want)
-        next unless hits # the query failed; leave the ids unresolved so the next frame retries
-        @cache_mutex.synchronize do
-          # A rule edit landed while the query was in flight, so `i` no longer names the rule
-          # these answers are about. Drop the batch rather than file it under the new indices.
-          if @revision == rev
-            trim_sql_cache
-            want.each { |id| (@sql_hits[id] ||= {} of Int32 => Bool)[i] = hits.includes?(id) }
-          end
+        if @winners.size + pending.size > SQL_CACHE_MAX
+          @winners.clear
+          pending = rows[start...stop]
         end
+        {@compiled, @generation}
+      end
+      return if pending.empty?
+      if pending.size <= PREVIEW_SCAN
+        resolve_batch(pending, compiled, generation)
+      else
+        pending.each_slice(PREVIEW_SCAN) { |batch| resolve_batch(batch, compiled, generation) }
       end
     end
 
-    # Forget what is known about one flow, because its own bytes changed. History calls this when
-    # a row is REPLACED (`:updated` — the response landed), the same moment it drops its per-row
-    # colour memo: a `body:`/`size:` rule resolved against the pending row genuinely answers
-    # differently once there is a response, and a cache that outlived the row it described would
-    # keep the pending answer for the rest of the session.
+    private def resolve_batch(rows : Array(Store::FlowRow), compiled : Array(Compiled), generation : UInt64) : Nil
+      failed = false
+      answers = {} of Int64 => Int32
+      subjects = {} of Int64 => InterceptFilter::Subject
+      compiled.each_with_index do |c, i|
+        break if rows.empty?
+        # A failed query leaves only the remaining rows unresolved. A later
+        # rule cannot safely claim them. History retries together next frame.
+        hits = c.sql.try { |sql| @store.ids_matching(sql, rows.map(&.id)) }
+        if c.sql && !hits
+          failed = true
+          break
+        end
+        resolved = Resolved.new(c.filter, hits)
+        rows.reject! do |row|
+          next false unless resolved.hit?(row, subjects)
+          answers[row.id] = i
+          true
+        end
+      end
+      rows.each { |row| answers[row.id] = NO_MATCH } unless failed
+      @mutex.synchronize do
+        return unless generation == @generation
+        @winners.clear if @winners.size + answers.size > SQL_CACHE_MAX
+        @winners.merge!(answers)
+      end
+    end
+
+    # A missing entry can request a single-row lookup outside the lock.
+    # History instead leaves it for the next batch, avoiding a query per row
+    # when the store is temporarily unavailable.
+    def prefetched(id : Int64, &) : Store::ColorRule?
+      @mutex.synchronize do
+        if i = @winners[id]?
+          return i == NO_MATCH ? nil : @compiled[i].rule
+        end
+      end
+      yield
+    end
+
     def forget(id : Int64) : Nil
-      return unless needs_store?
-      @cache_mutex.synchronize { @sql_hits.delete(id) }
+      @mutex.synchronize do
+        @generation &+= 1
+        @winners.delete(id)
+      end
     end
 
-    # Forget every flow, because the ROWS THEMSELVES are gone. History calls this after a
-    # `clear`, where `forget` per id cannot be called at all — the ids are not enumerated and
-    # the wipe RESTARTS SQLite's rowid numbering, so the very next capture is handed the id a
-    # deleted flow held. Without this the new flow reads the deleted one's answer out of the
-    # memo and is painted by a rule it does not match: `flows.id` is a reusable rowid, and a
-    # cache keyed by it is only correct for as long as the row behind the key is.
-    #
-    # Wholesale rather than per id, and cheap for the same reason `trim_sql_cache` is: the rows
-    # worth remembering are the ones on screen, and the next frame re-resolves them in one
-    # `prefetch`.
+    # A clear may restart SQLite rowids. Even a cached miss must go.
     def forget_all : Nil
-      @cache_mutex.synchronize { @sql_hits.clear }
+      @mutex.synchronize do
+        @generation &+= 1
+        @winners.clear
+      end
     end
 
-    # Is any enabled rule in the STORE tier? Read per frame by History (to decide whether to
-    # `prefetch`) and by `forget`, so it is a cached flag rather than a scan.
     def needs_store? : Bool
       @mutex.synchronize { @needs_store }
-    end
-
-    # One store-tier rule's answer for one row, memoised. The fallback path for a row `prefetch`
-    # did not cover; the cost is one indexed single-id query, paid once per {rule, row}.
-    # `rev` is the revision the CALLER's compiled list carries, taken in the same critical
-    # section as that list — never re-read here, where it could already name a newer one.
-    private def store_tier_hit?(index : Int32, id : Int64, filter : QL::Filter, rev : UInt64) : Bool
-      # `unless .nil?`, not a truthiness test: a cached FALSE is a real answer, and `if cached`
-      # would re-query for every row a rule does not paint — i.e. for almost every row.
-      cached = @cache_mutex.synchronize { @sql_hits[id]?.try(&.[index]?) }
-      return cached unless cached.nil?
-      hits = @store.ids_matching(filter, [id])
-      return false unless hits # failed, not "no match" — do not cache it (see `Store#ids_matching`)
-      hit = hits.includes?(id)
-      @cache_mutex.synchronize do
-        if @revision == rev
-          trim_sql_cache
-          (@sql_hits[id] ||= {} of Int32 => Bool)[index] = hit
-        end
-      end
-      hit
-    end
-
-    # Flows remembered — roughly a hundred screenfuls. Cleared wholesale rather than evicted
-    # LRU: the rows worth remembering are the ones on screen, the next frame re-resolves them in
-    # one `prefetch`, and an LRU's bookkeeping would cost more than the query it saves.
-    SQL_CACHE_MAX = 8192
-
-    # Caller MUST hold `@cache_mutex`.
-    private def trim_sql_cache : Nil
-      @sql_hits.clear if @sql_hits.size >= SQL_CACHE_MAX
     end
 
     # --- editing (persists, then refreshes the snapshot) ---------------------------------
@@ -588,23 +568,21 @@ module Gori
       if bad = unknown_fields(match_filter).first?
         return "unknown field `#{bad}:` — a colour rule knows #{USEFUL_FIELDS.join(": ")}:"
       end
-      if bad = QL.invalid_regex_terms(match_filter).first?
+      analysis = QL.analyze(match_filter, scope: QL::SCOPE_SHAPE_ONLY)
+      if bad = analysis.invalid_regex.first?
         return "`#{bad}` is not a valid regex — it would match nothing"
       end
       # Compiled the way `compile` compiles it, so what is judged match-all is what would RUN.
-      # BEFORE the dropped-term check below, so a condition whose EVERY term was dropped keeps
-      # naming the worse consequence: it paints every row, not merely one term fewer.
-      #
       # `SCOPE_SHAPE_ONLY` is the lens both compiles below run under, and it is not a shortcut:
       # whether the project HAS scope rules is not a property of the rule being validated (it
       # changes while the rule stands), and the two things asked here — does a term drop, does
       # the whole condition fold to match-all — answer identically under either lens. Passing
       # nothing instead would report `scope:in` as a DROPPED term and refuse, at every surface,
       # the one field `compile` goes out of its way to answer.
-      shape = QL.parse(match_filter, fts: false, scope: QL::SCOPE_SHAPE_ONLY)
-      if bad = QL.analyze(match_filter, scope: QL::SCOPE_SHAPE_ONLY).ignored.first?
+      if bad = analysis.ignored.first?
         return "`#{bad}` is not a value that field takes — it would be dropped, and the rule would paint more"
       end
+      shape = QL.parse(match_filter, fts: false, scope: QL::SCOPE_SHAPE_ONLY)
       return "this condition matches every flow" if QL.reject_empty?(match_filter, shape)
       nil
     end
@@ -629,37 +607,38 @@ module Gori
     # two accounts of the same caveat.
     def self.advise(match_filter : String) : Array(String)
       notes = [] of String
-      lower = match_filter.downcase
+      terms = QL.fields_used(match_filter)
+      fields = terms.map { |u| QL.canonical_field(u.name) }
       # The inverse of the note that used to stand here ("`body:` never matches here"). It is
       # worth saying because the difference runs the OTHER way from what an operator who knows
       # History's `body:` would assume: the filter bar's reads a trigram index bounded at
       # `Store::FTS_INDEX_MAX` bytes per side, and a rule cannot, because the index lags capture
       # and a colour has to be right for the row that just arrived. So a rule can paint rows the
       # identical query does not list. See `QL.parse`'s `fts:`.
-      if lower.includes?("body:") || lower.includes?("body~")
+      if fields.any?(&.in?("body", "req.body", "resp.body"))
         notes << "a body term scans here rather than reading the text index, so it reaches " \
                  "binary bodies the filter bar's `body:` skips — but only the first " \
                  "#{BODY_SCAN_MAX // 1024} KiB of each side, and the bytes are as CAPTURED, so " \
                  "a match past that bound, or inside a compressed body, is not painted."
       end
-      if lower.includes?("ws:") || lower.includes?("ws~")
+      if fields.includes?("ws")
         notes << "a ws term reads only a socket's first #{QL::WS_SCAN_MESSAGES} messages here, " \
                  "#{BODY_SCAN_MAX // 1024} KiB of each, so a later match is not painted."
       end
-      if lower.includes?("rpc:") || lower.includes?("llm:")
+      if fields.includes?("rpc") || fields.includes?("llm")
         notes << "an rpc: or llm: term reads only the first #{BODY_SCAN_MAX // 1024} KiB of the request " \
                  "body here, so a call whose \"method\" or \"model\" key comes later is not painted."
       end
-      if lower.includes?("host:")
+      if terms.any? { |u| u.name == "host" && !u.regex }
         notes << "`host:` is a substring here, not a DNS-label glob: `host:alpha.test` also matches `xalpha.test`."
       end
-      if lower.includes?("status:")
+      if fields.includes?("status")
         notes << "a flow with no response yet has no status; the row is painted once the response lands."
       end
       # Said unconditionally rather than only when the project has no scope rules: this runs
       # where a rule is WRITTEN, the rule outlives that state, and the surprising half — that
       # `scope:` ignores the `s` lens on purpose — is true either way.
-      if QL.uses_scope?(match_filter)
+      if fields.includes?("scope")
         notes << "`scope:` applies the project's include/exclude rules whether or not the `s` " \
                  "lens is on, and follows them as they change. With NO scope rules configured " \
                  "nothing is in scope, so `scope:in` and `scope:out` both paint nothing — while a " \
@@ -676,7 +655,7 @@ module Gori
     # rule already claims 24." `existing` is the enabled rules that would sit AHEAD of this one.
     #
     # Still cheap, and cheap in the same shape `match` is: one `recent_flows` page, plus at most
-    # ONE query per condition for the store-tier ones — never a `get_flow` per row (contrast
+    # ONE query per condition per 500 rows — never a `get_flow` per row (contrast
     # `Rules#preview`, which must pull bodies). A preview of `body:secret` against 500 scanned
     # rows is one query, not 500.
     record Preview, matched : Int32, painted : Int32, scanned : Int32, total : Int64
@@ -707,35 +686,35 @@ module Gori
     def self.preview(store : Store, match_filter : String,
                      existing : Array(Store::ColorRule) = [] of Store::ColorRule,
                      limit : Int32 = PREVIEW_SCAN) : Preview
-      rows = store.recent_flows(limit, nil)
-      ids = rows.map(&.id)
+      rows = store.recent_flows({limit, 0}.max, nil)
+      scanned = rows.size
+      return Preview.new(0, 0, 0, store.count) if rows.empty?
       # Read ONCE for the candidate and every rule ahead of it, so a `scope:` term previews
       # against the same boundary `compile` would paint with — and so this keystroke-path scan
       # adds one small `scope_rules` read, not one per rule.
-      lens = Scope.ql_lens(store)
-      candidate = resolve_over(store, match_filter, ids, lens)
-      ahead = existing.select(&.enabled?).map { |r| resolve_over(store, r.match_filter, ids, lens) }
-      scanned = 0
-      matched = 0
-      painted = 0
-      rows.each do |row|
-        scanned += 1
-        subject = InterceptFilter::Subject.new(
-          method: row.method, host: row.host, target: row.target,
-          scheme: row.scheme, status: row.status, port: row.port,
-          proto: Proto.classify(row.status, row.content_type, row.request_content_type, row.connect_protocol))
-        next unless candidate.hit?(row, subject)
-        matched += 1
-        painted += 1 unless ahead.any?(&.hit?(row, subject))
+      lens = Scope.ql_lens(store) if QL.uses_scope?(match_filter)
+      subjects = {} of Int64 => InterceptFilter::Subject
+      candidate = resolve_over(store, match_filter, rows, lens)
+      rows.select! { |row| candidate.hit?(row, subjects) }
+      matched = rows.size
+      existing.each do |rule|
+        break if rows.empty?
+        next unless rule.enabled?
+        if lens.nil? && QL.uses_scope?(rule.match_filter)
+          lens = Scope.ql_lens(store)
+        end
+        earlier = resolve_over(store, rule.match_filter, rows, lens)
+        rows.reject! { |row| earlier.hit?(row, subjects) }
       end
-      Preview.new(matched, painted, scanned, store.count)
+      Preview.new(matched, rows.size, scanned, store.count)
     end
 
-    # One condition resolved over a FIXED set of rows — `preview`'s counterpart to the tier split
-    # `compile` does for the render path, so the two cannot disagree about what a rule would paint.
+    # History and preview share the same per-row predicate and lazy subject cache.
     private record Resolved, filter : InterceptFilter?, ids : Set(Int64)? do
-      def hit?(row : Store::FlowRow, subject : InterceptFilter::Subject) : Bool
+      def hit?(row : Store::FlowRow, subjects : Hash(Int64, InterceptFilter::Subject)) : Bool
         if f = filter
+          subject = subjects[row.id] ||= Colormarker.subject(row, Proto.classify(row.status,
+            row.content_type, row.request_content_type, row.connect_protocol))
           f.matches_stored?(subject)
         elsif s = ids
           s.includes?(row.id)
@@ -745,11 +724,24 @@ module Gori
       end
     end
 
-    private def self.resolve_over(store : Store, match_filter : String, ids : Array(Int64),
-                                  lens : QL::ScopeLens) : Resolved
+    private def self.resolve_over(store : Store, match_filter : String, rows : Array(Store::FlowRow),
+                                  lens : QL::ScopeLens?) : Resolved
       return Resolved.new(InterceptFilter.new(match_filter), nil) if row_answerable?(match_filter)
-      Resolved.new(nil, store.ids_matching(
-        QL.parse(match_filter, fts: false, body_max: BODY_SCAN_MAX, scope: lens), ids))
+      sql = QL.parse(match_filter, fts: false, body_max: BODY_SCAN_MAX, scope: lens)
+      Resolved.new(nil, preview_hits(store, sql, rows))
+    end
+
+    # The CLI can request a much larger sample than the editor. Bound each
+    # IN list so large previews do not exceed SQLite's host parameter limit.
+    private def self.preview_hits(store : Store, sql : QL::Filter, rows : Array(Store::FlowRow)) : Set(Int64)?
+      ids = rows.map(&.id)
+      return store.ids_matching(sql, ids) if ids.size <= PREVIEW_SCAN
+      hits = Set(Int64).new
+      ids.each_slice(PREVIEW_SCAN) do |batch|
+        found = store.ids_matching(sql, batch) || return nil
+        hits.concat(found)
+      end
+      hits
     end
 
     # --- one-line rule formatting (shared) -------------------------------------------------
@@ -790,12 +782,9 @@ module Gori
         @needs_store = compiled.any?(&.sql)
         @strip_active = compiled.any?(&.rule.style.strip?)
         @revision &+= 1
+        @generation &+= 1
+        @winners.clear
       end
-      # Every key names a rule by its index in the list just replaced, so none of them mean
-      # anything now. Dropped AFTER the bump, so a `match` racing this either reads the old
-      # compiled list with its own answers still cached or the new one with a clean cache —
-      # never the new list against the old list's answers.
-      @cache_mutex.synchronize { @sql_hits.clear }
     end
 
     # ENABLED rules only, in precedence order: `match` then walks a list where every entry is a
