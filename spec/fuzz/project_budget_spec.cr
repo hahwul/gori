@@ -52,8 +52,7 @@ private def skew_origin(skews : Array(Int64)) : {TCPServer, Int32}
   srv = TCPServer.new("127.0.0.1", 0)
   spawn do
     while conn = srv.accept?
-      spawn do
-        c = conn
+      spawn_with(conn) do |c|
         if head = Gori::Proxy::Codec::Http1.read_head(c)
           if m = String.new(head).match(/t=(\d+)/)
             skews << Time.utc.to_unix_ms - m[1].to_i64
@@ -192,8 +191,7 @@ private def answer_once_origin : {TCPServer, Int32}
   srv = TCPServer.new("127.0.0.1", 0)
   spawn do
     while conn = srv.accept?
-      c = conn
-      spawn do
+      spawn_with(conn) do |c|
         if Gori::Proxy::Codec::Http1.read_head(c)
           c << "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
           c.flush

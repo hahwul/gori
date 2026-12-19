@@ -185,21 +185,18 @@ describe "an h1 race warm-up" do
     srv = TCPServer.new("127.0.0.1", 0)
     port = srv.local_address.port
     spawn do
-      while c = srv.accept?
-        spawn do
-          conn = c
-          begin
-            Gori::Proxy::Codec::Http1.read_head(conn)
-            conn << "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nokHTTP/1.1 418 FAKE\r\nContent-Length: 0\r\n\r\n"
-            conn.flush
-            Gori::Proxy::Codec::Http1.read_head(conn)
-            conn << "HTTP/1.1 201 Created\r\nContent-Length: 4\r\nConnection: close\r\n\r\nreal"
-            conn.flush
-            sleep 200.milliseconds
-          rescue
-          ensure
-            conn.close rescue nil
-          end
+      while accepted = srv.accept?
+        spawn_with(accepted) do |conn|
+          Gori::Proxy::Codec::Http1.read_head(conn)
+          conn << "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nokHTTP/1.1 418 FAKE\r\nContent-Length: 0\r\n\r\n"
+          conn.flush
+          Gori::Proxy::Codec::Http1.read_head(conn)
+          conn << "HTTP/1.1 201 Created\r\nContent-Length: 4\r\nConnection: close\r\n\r\nreal"
+          conn.flush
+          sleep 200.milliseconds
+        rescue
+        ensure
+          conn.close rescue nil
         end
       end
     end

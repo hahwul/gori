@@ -163,8 +163,8 @@ describe "proxy response head failures" do
     oversized = "HTTP/1.1 200 OK\r\nX-Big: #{"a" * (300 * 1024)}\r\nContent-Length: 6\r\n\r\nsecond"
 
     spawn do
-      while conn = origin.accept?
-        spawn do
+      while accepted = origin.accept?
+        spawn_with(accepted) do |conn|
           loop do
             request = Gori::Proxy::Codec::Http1.read_head(conn)
             break unless request
