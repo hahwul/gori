@@ -40,6 +40,21 @@ module Gori::Tui
     # Rows emitted per top-level message before the render gives up and says so.
     MAX_LINES = 400
 
+    # History and the response transcript both render framed JSON eagerly.
+    # Bound compact one-line messages as well as multi-line payloads.
+    JSON_RENDER_BYTES = 16 * 1024
+
+    def self.json_lines(plain : Bytes, indent : String) : Array(String)
+      text = String.new(plain[0, {plain.size, JSON_RENDER_BYTES}.min]).scrub.lines
+      lines = text.first(MAX_LINES).map { |line| "#{indent}#{line}" }
+      if text.size > MAX_LINES
+        lines << "#{indent}… (render cut at #{MAX_LINES} lines)"
+      elsif plain.size > JSON_RENDER_BYTES
+        lines << "#{indent}… (render cut at #{JSON_RENDER_BYTES} bytes of #{plain.size})"
+      end
+      lines
+    end
+
     # Nesting levels drawn. Deeper than this and a terminal pane is all indentation; the
     # decoder still walked it (to `Protobuf::MAX_DEPTH`), so the cut is named where it lands.
     MAX_RENDER_DEPTH = 8

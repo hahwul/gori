@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- gRPC responses keep their status and message across split HTTP/2 trailers and compressed gRPC-Web trailers. JSON messages display as JSON, including in gRPC-Web text responses.
 - The TUI clears stray characters after overlapping wide text, keeps tabs and form controls inside narrow windows, and preserves combined characters across status line colour changes (#2228)
 - Probe uses parsed request and response media types for HTML, JavaScript, JSON, GraphQL, API-spec, operations-endpoint, and body-leak checks.
 - Probe ignores placeholder session IDs, rejects non-JSON hash claims, and accepts vendor JSON and GraphQL response types where their structures match.

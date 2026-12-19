@@ -24,7 +24,7 @@ module Gori::Proxy::H2
     #
     # A Connect stream (`Connect`) shares the envelope: there `end_stream` is its 0x02 flag
     # (the JSON message that ends the call) and `json` marks a payload that is JSON text, not
-    # protobuf — every message of a `+json` stream, and the end-stream message of any.
+    # protobuf — data in a `+json` stream and any Connect end-stream message.
     record Message, compressed : Bool, data : Bytes, trailer : Bool = false,
       end_stream : Bool = false, json : Bool = false
 
@@ -39,7 +39,7 @@ module Gori::Proxy::H2
       !!MediaType.essence(content_type).try(&.starts_with?("application/grpc-web"))
     end
 
-    # `application/grpc-web-text[+proto]` — the grpc-web variant for clients that cannot carry
+    # `application/grpc-web-text[+format]` — the grpc-web variant for clients that cannot carry
     # binary (an `XMLHttpRequest` reading `responseText`, or any environment where the body
     # must survive as text). The FRAMING is identical; the whole framed stream is base64 on
     # the wire, so `scan` run over the raw body finds a length prefix built out of base64
@@ -47,7 +47,7 @@ module Gori::Proxy::H2
     # not gRPC" for a body whose content-type says it is.
     def self.web_text?(content_type : String?) : Bool
       e = MediaType.essence(content_type) || return false
-      e == "application/grpc-web-text" || e == "application/grpc-web-text+proto"
+      e == "application/grpc-web-text" || e.starts_with?("application/grpc-web-text+")
     end
 
     # The FRAMED bytes behind a body: the body itself for native gRPC and binary grpc-web,
@@ -60,9 +60,12 @@ module Gori::Proxy::H2
     end
 
     # `scan` over `framed_bytes` — for a body whose HTTP content-coding is already undone.
+    # The +json subtype names JSON message payloads on both native gRPC and grpc-web.
     def self.scan_body(content_type : String?, body : Bytes) : {Array(Message), Int32}
-      scan(framed_bytes(content_type, body), Connect.streaming?(content_type),
-        Connect.json_stream?(content_type))
+      essence = MediaType.essence(content_type)
+      json = Connect.json_stream?(content_type) || essence.in?("application/grpc+json",
+        "application/grpc-web+json", "application/grpc-web-text+json")
+      scan(framed_bytes(content_type, body), Connect.streaming?(content_type), json)
     end
 
     # The messages of ANY body gori deframes, or nil for one it does not: gRPC, a Connect
@@ -202,10 +205,10 @@ module Gori::Proxy::H2
     # grpc-web ONLY (`web?`): a native gRPC body carrying a 0x80-flagged frame is malformed,
     # and reading it as the outcome let one hostile frame report `0 OK` beside the real
     # trailer's 7. `body` is content-DECODED here; `wire_trailer_status` takes wire bytes.
-    def self.trailer_status(content_type : String?, body : Bytes?) : {Int32?, String?}
+    def self.trailer_status(content_type : String?, body : Bytes?, encoding : String? = nil) : {Int32?, String?}
       b = body || return {nil, nil}
       return {nil, nil} if b.empty? || !web?(content_type)
-      trailer_status(content_type, scan_body(content_type, b)[0])
+      trailer_status(content_type, scan_body(content_type, b)[0], encoding)
     end
 
     # :ditto: over a WIRE body (`scan_wire`), for a replay result or a stored flow.
@@ -213,24 +216,36 @@ module Gori::Proxy::H2
       b = body || return {nil, nil}
       ct = MediaType.of(head)
       return {nil, nil} if b.empty? || !web?(ct)
-      trailer_status(ct, scan_wire(head, b)[0])
+      trailer_status(ct, scan_wire(head, b)[0], encoding(head))
     end
 
     # :ditto: — for a caller that has already deframed the body. The projections scan once and
     # then ask, rather than paying a second scan (and, for grpc-web-text, a second base64
     # decode) to answer a question about the frames they are holding.
-    def self.trailer_status(content_type : String?, msgs : Array(Message)) : {Int32?, String?}
+    def self.trailer_status(content_type : String?, msgs : Array(Message), encoding : String? = nil,
+                            plains : Array(Bytes | String)? = nil) : {Int32?, String?}
       return {nil, nil} unless web?(content_type)
-      code = nil.as(Int32?)
-      message = nil.as(String?)
-      msgs.each do |m|
+      # PROTOCOL-WEB permits compressed trailers (0x81). Reuse the displayed
+      # payload if available. A status-only reader or a truncated message list
+      # still needs the final trailer, without inflating the data frames.
+      left = INFLATE_MAX
+      (msgs.size - 1).downto(0) do |i|
+        m = msgs[i]
         next unless m.trailer
-        fields = trailer_headers(m.data)
+        plain = plains.try(&.[i]?)
+        if !plain && m.compressed
+          # Even if several trailers arrive, spend at most one frame's
+          # allowance reading trailers outside the displayed prefix.
+          plain = inflate(encoding, m.data, left)
+          left -= plain.size if plain.is_a?(Bytes)
+        end
+        plain ||= m.data
+        return {nil, nil} if plain.is_a?(String)
+        fields = trailer_headers(plain)
         next unless raw = fields["grpc-status"]?
-        code = parse_status(raw)
-        message = fields["grpc-message"]?.try(&.presence)
+        return {parse_status(raw), fields["grpc-message"]?.try(&.presence)}
       end
-      {code, message}
+      {nil, nil}
     end
 
     # The inverse of `messages` for ONE message: the 5-byte length prefix (1-byte
@@ -312,7 +327,7 @@ module Gori::Proxy::H2
     # was only invisible in the views.
     #
     # `connect` reads the flag byte as Connect's (0x02 end-stream, no 0x80 trailer); `json`
-    # marks every payload as JSON text (`application/connect+json`).
+    # marks data messages as JSON text.
     def self.scan(body : Bytes, connect : Bool = false, json : Bool = false) : {Array(Message), Int32}
       msgs = [] of Message
       pos = 0
@@ -328,7 +343,7 @@ module Gori::Proxy::H2
         # raises) when len is near UInt32::MAX on a truncated/hostile frame.
         break if msg_start.to_i64 + len.to_i64 > body.size # truncated / mid-stream
         count = len.to_i
-        msgs << Message.new(compressed, body[msg_start, count], trailer, end_stream, json || end_stream)
+        msgs << Message.new(compressed, body[msg_start, count], trailer, end_stream, (json && !trailer) || end_stream)
         pos = msg_start + count
       end
       {msgs, body.size - pos}
@@ -369,7 +384,7 @@ module Gori::Proxy::H2
       inflate_into(encoding, data, max_out, IO::Memory.new)
     end
 
-    # The protobuf bytes behind each of `msgs`: the payload itself, or a compressed one
+    # The plain bytes behind each message or trailer: the payload itself, or a compressed one
     # inflated under the stream's `encoding` — a String says why there are none. Every frame
     # draws on ONE `budget` for the whole body (P6); once it is spent the remaining compressed
     # frames are not inflated at all. Charged by what each inflate actually PRODUCED, so a
@@ -378,7 +393,7 @@ module Gori::Proxy::H2
                       budget : Int32 = INFLATE_BUDGET) : Array(Bytes | String)
       left = budget
       msgs.map do |m|
-        next m.data if m.trailer || !m.compressed
+        next m.data unless m.compressed
         spent = "not inflated — this body's #{budget}-byte inflate budget is spent"
         next spent if left <= 0
         limit = {INFLATE_MAX, left}.min

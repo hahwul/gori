@@ -224,6 +224,18 @@ describe Gori::Proxy::H2::Grpc do
       String.new(msgs.first.data).should eq("hello")
     end
 
+    it "deframes a JSON grpc-web-text response and keeps its status" do
+      body = framed(%({"id":1})) + trailer_frame("grpc-status: 5\r\n")
+      wire = Base64.strict_encode(body).to_slice
+      msgs, residual = Grpc.scan_body("application/grpc-web-text+json", wire)
+      residual.should eq(0)
+      msgs.size.should eq(2)
+      msgs.first.json.should be_true
+      msgs.last.json.should be_false
+      String.new(msgs.first.data).should eq(%({"id":1}))
+      Grpc.trailer_status("application/grpc-web-text+json", msgs).should eq({5, nil})
+    end
+
     # Each HTTP chunk (and the trailer frame) is base64-encoded INDEPENDENTLY, so the wire
     # body is a concatenation of separately-padded base64 documents. One `Base64.decode` over
     # the join yields garbage from the first interior pad onward.
@@ -252,10 +264,38 @@ describe Gori::Proxy::H2::Grpc do
     end
   end
 
+  it "marks gRPC JSON messages as JSON for both native and web calls" do
+    ["application/grpc+json", "application/grpc-web+json"].each do |content_type|
+      msgs, residual = Grpc.scan_body(content_type, framed(%({"id":1})))
+      residual.should eq(0)
+      msgs.first.json.should be_true
+    end
+    Grpc.scan_body("application/grpc+proto", framed(%({"id":1})))[0].first.json.should be_false
+  end
+
   # grpc-web has no HTTP trailers: the call's outcome is a FRAME inside the body, and every
   # surface that only read the response head reported nothing for it — while the HTTP status
   # is 200 for a denial as much as for a grant.
   describe ".trailer_status" do
+    it "reads a compressed trailer under grpc-encoding on binary and text responses" do
+      trailer = "grpc-status: 5\r\ngrpc-message: missing".to_slice
+      ["gzip", "deflate"].each do |encoding|
+        frame = Grpc.frame(true, Grpc.compress(encoding, trailer).not_nil!, trailer: true)
+        body = framed("hello") + frame
+        ["application/grpc-web+proto", "application/grpc-web-text+json"].each do |type|
+          head = "HTTP/2 200\r\nContent-Type: #{type}\r\ngrpc-encoding: #{encoding}\r\n\r\n".to_slice
+          wire = Grpc.web_text?(type) ? Base64.strict_encode(body).to_slice : body
+          Grpc.wire_trailer_status(head, wire).should eq({5, "missing"})
+        end
+      end
+    end
+
+    it "does not read an undecodable compressed trailer as plain text or report an earlier OK" do
+      body = trailer_frame("grpc-status: 0") + Grpc.frame(true, "grpc-status: 5".to_slice, trailer: true)
+      Grpc.trailer_status("application/grpc-web", body, "gzip").should eq({nil, nil})
+      Grpc.trailer_status("application/grpc-web", body).should eq({nil, nil})
+    end
+
     it "reads grpc-status / grpc-message out of a binary grpc-web body" do
       body = framed("hi") + trailer_frame("grpc-status: 7\r\ngrpc-message: denied\r\n")
       Grpc.trailer_status("application/grpc-web+proto", body).should eq({7, "denied"})
@@ -379,11 +419,13 @@ describe "Grpc.inflate / compress" do
     Grpc.inflate("gzip", Grpc.compress("gzip", Bytes.new(1024)).not_nil!, max_out: 1024).should be_a(Bytes)
   end
 
-  it "inflates only compressed, non-trailer messages (payloads)" do
+  it "charges compressed messages and trailers to the same display budget" do
     gz = Grpc.compress("gzip", data).not_nil!
     plains = Grpc.payloads([Grpc::Message.new(true, gz), Grpc::Message.new(false, data),
                             Grpc::Message.new(true, gz, trailer: true)], "gzip")
-    plains.should eq([data, data, gz])
+    plains.should eq([data, data, data])
+    msgs = [Grpc::Message.new(true, gz), Grpc::Message.new(true, gz, trailer: true)]
+    Grpc.payloads(msgs, "gzip", budget: data.size).last.as(String).should contain("budget")
   end
 
   # One cap per BODY, not per frame: many small bombs must not add up to hundreds of MiB.

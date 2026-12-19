@@ -1097,7 +1097,7 @@ module Gori
         # messages.
         msgs, residual = Proxy::H2::Grpc.scan_call(request_head, head, body) || return
         return if msgs.empty? && residual == 0
-        binding = Protobuf::Schemas.resolve(target, request: request)
+        binding = Protobuf::Schemas.resolve(target, request: request) unless msgs.first?.try(&.json)
         shown = message_limit ? msgs.first(message_limit) : msgs
         j.field field_name do
           j.object do
@@ -1119,7 +1119,9 @@ module Gori
             # trailers, which reach the agent in this flow's response headers; grpc-web has
             # none, so without this an agent could only get it by hand-parsing a trailer frame's
             # `headers` map — and the HTTP status is 200 for a denial as much as for a grant.
-            gs, gm = Proxy::H2::Grpc.trailer_status(ct, msgs)
+            encoding = Proxy::H2::Grpc.encoding(head)
+            plains = Proxy::H2::Grpc.payloads(shown, encoding)
+            gs, gm = Proxy::H2::Grpc.trailer_status(ct, msgs, encoding, plains)
             if gs
               j.field "grpc_status", gs
               j.field "grpc_status_name", Proxy::H2::Grpc.status_name(gs)
@@ -1128,8 +1130,6 @@ module Gori
             j.field "truncated", true if message_limit && msgs.size > message_limit
             # One output budget for the whole body, not one per message (`Protobuf::JsonBudget`).
             budget = Protobuf::JsonBudget.new
-            encoding = Proxy::H2::Grpc.encoding(head)
-            plains = Proxy::H2::Grpc.payloads(shown, encoding)
             j.field "messages" do
               j.array do
                 shown.each_with_index do |m, i|
@@ -1142,25 +1142,23 @@ module Gori
                     j.field "end_stream", true if m.end_stream
                     # The codec a compressed message was inflated with, and what it inflated to
                     # (#1629) — the same projection the TUI and `gori run history show` make.
-                    if m.compressed && !m.trailer
+                    if m.compressed
                       j.field "encoding", encoding if encoding
                       j.field "inflated_size", plain.size if plain.is_a?(Bytes)
                     end
-                    if m.trailer
+                    if plain.is_a?(String)
+                      j.field "note", "compressed #{m.trailer ? "trailer" : "payload"} — #{plain}"
+                      emit_grpc_bytes(j, m.data, bytes_cap)
+                    elsif m.trailer
                       # grpc-web TRAILER frame: ASCII headers, not protobuf — and for gRPC the
                       # trailer IS the call's real status.
                       j.field "headers" do
                         j.object do
-                          Proxy::H2::Grpc.trailer_headers(m.data).each { |k, v| j.field k, text(v) }
+                          Proxy::H2::Grpc.trailer_headers(plain).each { |k, v| j.field k, text(v) }
                         end
                       end
-                    elsif plain.is_a?(String)
-                      # Honour the 0x01 flag: a compressed payload that did not inflate (an
-                      # unknown codec, a corrupt stream, a bomb) is not a protobuf message.
-                      j.field "note", "compressed payload — not decoded as protobuf: #{plain}"
-                      emit_grpc_bytes(j, m.data, bytes_cap)
                     elsif m.json
-                      # A Connect `+json` payload or end-stream message: JSON text, not protobuf.
+                      # A JSON message or Connect end-stream message.
                       emit_connect_json(j, plain)
                     else
                       decoded = Protobuf.decode(plain)
