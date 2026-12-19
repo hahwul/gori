@@ -31,6 +31,10 @@ describe Gori::Probe::Passive::ApiDocsExposed do
       probe_codes_of(probe_analyze(store,
         resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
         content_type: "application/json", body: swagger2)).should contain("api_docs_exposed")
+      vendor = %({"openapi":"3.1.0","paths":{"/v":{}}})
+      probe_codes_of(probe_analyze(store,
+        resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.oai.openapi+json\r\n\r\n",
+        content_type: "application/vnd.oai.openapi+json", body: vendor)).should contain("api_docs_exposed")
     end
   end
 
@@ -52,6 +56,11 @@ describe Gori::Probe::Passive::ApiDocsExposed do
       probe_codes_of(probe_analyze(store,
         resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
         content_type: "application/json", body: %({"note":"we use openapi: 3 internally"})))
+        .should_not contain("api_docs_exposed")
+      pdf = %({"openapi":"3.0.3","paths":{"/embedded":{}}})
+      probe_codes_of(probe_analyze(store,
+        resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\n\r\n",
+        content_type: "application/pdf; profile=application/json", body: pdf))
         .should_not contain("api_docs_exposed")
     end
   end
