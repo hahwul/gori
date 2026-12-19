@@ -32,7 +32,7 @@ module Gori
           return if body_empty?(ctx)
           if ctx.oauth_token_grant
             # A public OAuth client can receive credentials without sending a Cookie or Authorization.
-            unless ctx.cache_control.includes?("no-store")
+            unless CacheControl.directive?(ctx.cache_control, "no-store")
               emit(ctx, acc, "oauth_token_no_store", "OAuth token response lacks no-store",
                 "OAuth token response lacks Cache-Control: no-store")
             end

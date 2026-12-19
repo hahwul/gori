@@ -157,6 +157,8 @@ describe Gori::Probe::Passive::OAuthAuthorization do
       form = "gr%61nt_type=client_credentials"
       ignored = oauth_exchange(store, form, headers: "Cache-Control: note=\"private, no-store\"\r\n")
       probe_codes_of(ignored).should contain("oauth_token_no_store")
+      extension = oauth_exchange(store, form, headers: "Cache-Control: x-no-store\r\n")
+      probe_codes_of(extension).should contain("oauth_token_no_store")
       protected_response = oauth_exchange(store, form,
         headers: "Cache-Control: No-Store\r\nCache-Control: max-age=0\r\n")
       probe_codes_of(protected_response).should_not contain("oauth_token_no_store")
