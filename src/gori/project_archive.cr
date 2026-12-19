@@ -777,12 +777,14 @@ module Gori
                                   "(this build understands up to v#{Store::Schema::VERSION}) — upgrade gori")
           end
           validate_core_schema!(conn, version, tables)
+          # An id counter already at the top of int64 is refused either way. Say that
+          # before `PRAGMA quick_check`, which walks every page, including the contentless
+          # FTS index. A counter this build will not open does not need that walk, and the
+          # refusal the operator sees stays the one about the counter.
+          refuse_exhausted_ids!(conn, tables, version) if importing
           quick_check = conn.scalar("PRAGMA quick_check").as(String)
           raise Gori::Error.new("project database integrity check failed: #{quick_check}") unless quick_check == "ok"
-          if importing
-            refuse_exhausted_ids!(conn, tables, version)
-            refuse_mistyped_cells!(conn, tables)
-          end
+          refuse_mistyped_cells!(conn, tables) if importing
           flows = conn.scalar("SELECT COUNT(*) FROM flows").as(Int64)
           {version, build_inventory(conn, tables, flows)}
         end
