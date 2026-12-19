@@ -5,6 +5,7 @@ require "../../utf8"
 require "../../ascii_bytes"
 require "../../proxy/h2/grpc"
 require "../../sse"
+require "../../media_type"
 
 module Gori
   module Probe
@@ -17,14 +18,11 @@ module Gori
         # requires an already-lowercase needle). Held as constants so the slices are built once
         # for the process, not per flow.
         private GRAPHQL_PATH = "/graphql".to_slice
-        private JSON_CT      = "json".to_slice
         private QUERY_KEY    = %("query").to_slice
         # The two request families the JSON gate below excludes by construction, and which a
         # GraphQL API accepts just as happily: the raw-document / `+json` content-types, and a
         # `query=…` urlencoded body. Both are what a JSON-content-type filter is bypassed with,
         # so the endpoint least likely to be fingerprinted was the one being attacked.
-        private GRAPHQL_CT  = "graphql".to_slice
-        private FORM_CT     = "x-www-form-urlencoded".to_slice
         private QUERY_PARAM = "query=".to_slice
 
         def info : RuleInfo
@@ -182,7 +180,7 @@ module Gori
           ct = req_ct || return false
           body = ctx.detail.request_body
           return false unless body
-          return other_ct_graphql?(ct, body) unless AsciiBytes.contains_ci?(ct.to_slice, JSON_CT)
+          return other_ct_graphql?(ct, body) unless Gori::MediaType.json_document?(ct)
           # 8 KB truncated mid-JSON on real GraphQL requests (a sizeable `variables` object),
           # which then fails JSON.parse and mis-classified them as non-GraphQL; allow up to 256 KB.
           capped = body[0, {body.size, 256 * 1024}.min]
@@ -219,8 +217,8 @@ module Gori
         private def other_ct_graphql?(ct : String, body : Bytes) : Bool
           ctb = ct.to_slice
           capped = body[0, {body.size, 256 * 1024}.min]
-          return false unless AsciiBytes.contains_ci?(ctb, GRAPHQL_CT) ||
-                              (AsciiBytes.contains_ci?(ctb, FORM_CT) &&
+          return false unless Gori::MediaType.graphql_document?(ct) ||
+                              (Gori::MediaType.essence(ct) == "application/x-www-form-urlencoded" &&
                               AsciiBytes.contains_ci?(capped, QUERY_PARAM))
           !Graphql.from_body(capped, ct).nil?
         end

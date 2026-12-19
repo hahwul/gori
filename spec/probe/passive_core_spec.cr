@@ -593,6 +593,10 @@ describe "Gori::Probe::Passive (FP reduction)" do
         method: "POST", req_headers: "Content-Type: application/json\r\n",
         req_body: %({"items":[{"id":1,"qty":2}],"note":"ship fast"}), content_type: nil)
       probe_codes_of(plain).should_not contain("tech_graphql")
+      profiled = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: "/api/gw",
+        method: "POST", req_headers: "Content-Type: application/pdf; profile=application/json\r\n",
+        req_body: %({"query":"{ me { id } }"}), content_type: nil)
+      probe_codes_of(profiled).should_not contain("tech_graphql")
     end
   end
 end
