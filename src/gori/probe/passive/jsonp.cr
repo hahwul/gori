@@ -38,7 +38,7 @@ module Gori
         end
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          return unless (resp = ctx.response) && resp.status == 200 && ctx.js?
+          return unless (resp = ctx.response) && (200..299).includes?(resp.status) && ctx.js?
           params = credentialed_callbacks(ctx)
           return if params.empty?
           # The CLIENT_BODY_CAP text, the cap `body_capped?` measures for a JS flow, so a payload

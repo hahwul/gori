@@ -2,9 +2,9 @@ require "../../spec_helper"
 require "../../support/probe_harness"
 
 private def jsonp(store, body : String, *, target = "/api/me?callback=handleMe",
-                  ct = "application/javascript", cookie = true)
-  probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{ct}\r\n\r\n",
-    content_type: ct, body: body, target: target,
+                  ct = "application/javascript", cookie = true, status = 200)
+  probe_analyze(store, resp_head: "HTTP/1.1 #{status} Result\r\nContent-Type: #{ct}\r\n\r\n",
+    status: status, content_type: ct, body: body, target: target,
     req_headers: cookie ? "Cookie: sid=s3cr3t\r\n" : "")
 end
 
@@ -26,6 +26,15 @@ describe Gori::Probe::Passive::Jsonp do
       body = %(/**/ typeof jQuery1124_99 === 'function' && jQuery1124_99([{"order":1}]);)
       probe_codes_of(jsonp(store, body, target: "/orders?jsonp=jQuery1124_99&_=1"))
         .should contain("jsonp_credentialed")
+    end
+  end
+
+  it "flags a successful non-200 JSONP response and ignores client errors" do
+    with_store do |store|
+      probe_codes_of(jsonp(store, %(handleMe({"id":42});), status: 201))
+        .should contain("jsonp_credentialed")
+      probe_codes_of(jsonp(store, %(handleMe({"id":42});), status: 404))
+        .should_not contain("jsonp_credentialed")
     end
   end
 
