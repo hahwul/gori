@@ -98,6 +98,8 @@ module Gori::Tui
       # report "no divergence" for exactly the case that loses the peer's writeup. Kept in
       # lock-step with every `@notes.set_text` of stored text — see `seed_notes`.
       @notes_base = ""
+      @notes_checked = @notes.edits
+      @notes_dirty = false
       @notes_stored = "" # Exact persisted bytes for the write precondition.
       # The peer text already announced, so the lost-update toast fires ONCE per divergence.
       # The tick runs on this session's OWN captures too (data_version cannot say whose commit
@@ -124,6 +126,7 @@ module Gori::Tui
 
     def reload(store : Store) : Nil
       @all = store.issues
+      @preview_cache = nil
       @host_pool = nil
       apply_filter
       @loaded = true
@@ -141,6 +144,7 @@ module Gori::Tui
         else
           @selected.clamp(0, {@issues.size - 1, 0}.max)
         end
+      @preview_scroll = 0 if selected_id != prev_id
     end
 
     # The list cursor whatever has keyboard focus — the wheel over the list (`move` would
@@ -211,7 +215,7 @@ module Gori::Tui
     end
 
     def row_id_at(idx : Int32) : Int64?
-      @issues[idx]?.try(&.id)
+      @issues[idx]?.try(&.id) if idx >= 0
     end
 
     def empty? : Bool
@@ -246,7 +250,8 @@ module Gori::Tui
     # every few seconds).
     def detail_row_index : Int32?
       d = @detail || return nil
-      @issues.index { |i| i.id == d.id }
+      return @selected if selected_id == d.id
+      index_of(d.id)
     end
 
     # Rows in the filtered list — the bound the item step clamps against.
@@ -262,7 +267,9 @@ module Gori::Tui
     def rail_rows : Array(DrillIn::RailRow)
       n = rail_count
       return [] of DrillIn::RailRow if n == 0
-      @issues[rail_start, n].map do |i|
+      start = rail_start
+      Array.new(n) do |offset|
+        i = @issues[start + offset]
         DrillIn::RailRow.new(severity_badge(i.severity), i.title, i.host.try(&.presence),
           severity_color(i.severity))
       end
@@ -419,9 +426,12 @@ module Gori::Tui
     end
 
     def open_detail(store : Store) : Bool
-      issue = @issues[@selected]?
-      return false unless issue
-      open_detail_issue(issue, store)
+      # A peer can edit or remove the row between the last poll and Enter.
+      id = selected_id || return false
+      issue = store.get_issue(id)
+      return open_detail_issue(issue, store) if issue
+      reload(store)
+      false
     end
 
     # Cross-tab navigation from Evidence must open the linked Issue even when the current
@@ -430,9 +440,7 @@ module Gori::Tui
     def open_detail_id(id : Int64, store : Store) : Bool
       issue = store.get_issue(id)
       return false unless issue
-      if idx = @issues.index { |row| row.id == id }
-        @selected = idx
-      end
+      index_of(id).try { |idx| select_index(idx) }
       open_detail_issue(issue, store)
     end
 
@@ -499,6 +507,12 @@ module Gori::Tui
     # writeups is the ordinary case), and skipping them there would leave the previous issue's
     # peer latch armed against the new one.
     private def seed_notes(text : String) : Nil
+      # Same stored bytes and same clean revision: no normalization or join.
+      if text == @notes_stored && !notes_dirty?
+        @notes_peer_seen = nil
+        @notes_read.sync_from(@notes)
+        return
+      end
       key = notes_key(text)
       unless @notes.text == key
         @notes.set_text(text)
@@ -508,7 +522,13 @@ module Gori::Tui
         @notes_read.clear_selection
       end
       @notes_read.sync_from(@notes)
+      remember_notes(text, key)
+    end
+
+    private def remember_notes(text : String, key : String) : Nil
       @notes_base = key
+      @notes_checked = @notes.edits
+      @notes_dirty = false
       @notes_stored = text
       @notes_peer_seen = nil
     end
@@ -531,16 +551,21 @@ module Gori::Tui
     # filter that would hide the id, selects the row, and opens detail.
     def open_by_id(store : Store, id : Int64) : Bool
       reload(store)
-      unless @issues.index { |f| f.id == id }
-        cancel_query # drop any filter that would hide the freshly created issue
+      unless idx = index_of(id)
+        return false unless filtering? && @all.any? { |row| row.id == id }
+        cancel_query
+        idx = index_of(id) || return false
       end
-      return false unless idx = @issues.index { |f| f.id == id }
       select_index(idx)
-      open_detail(store)
+      open_detail_issue(@issues[idx], store)
     end
 
     def close_detail : Nil
       @detail = nil
+      # The next open starts a new document, including its undo history.
+      @notes.set_text("")
+      @notes_read.sync_from(@notes)
+      remember_notes("", "")
       @detail_links = [] of Store::EntityLink
       @detail_related = [] of RelatedRow
       @retest_summary = nil
@@ -726,6 +751,7 @@ module Gori::Tui
       issue = @detail
       return true unless issue
       level = (issue.severity.value + delta).clamp(0, 4)
+      return true if level == issue.severity.value
       return false unless store.update_issue(issue.id, severity: Store::Severity.new(level))
       refresh_detail(store)
       true
@@ -736,6 +762,7 @@ module Gori::Tui
       issue = @detail
       return true unless issue
       level = (issue.status.value + delta).clamp(0, 3)
+      return true if level == issue.status.value
       return false unless store.update_issue(issue.id, status: Store::Status.new(level))
       refresh_detail(store)
       true
@@ -791,14 +818,25 @@ module Gori::Tui
     # `ids` names the rows instead — the hidden-marks card's answer (the marks it was opened
     # over, or the cursor row alone).
     def copy_rows_text(ids : Array(Int64)? = nil) : String
-      rows = if ids
-               @all.select { |f| ids.includes?(f.id) }
-             elsif @marks.empty?
-               [@issues[@selected]?].compact
-             else
-               @all.select { |f| @marks.marked?(f.id) }
-             end
-      rows.map { |f| "[#{f.severity.label}] #{f.title}#{(h = f.host.try(&.presence)) ? " (#{h})" : ""}" }.join("\n")
+      if ids.nil? && @marks.empty?
+        issue = @issues[@selected]? || return ""
+        return String.build { |io| write_row(io, issue) }
+      end
+      wanted = ids.try(&.to_set)
+      String.build do |io|
+        @all.each do |issue|
+          next unless wanted ? wanted.includes?(issue.id) : @marks.marked?(issue.id)
+          io << '\n' unless io.empty?
+          write_row(io, issue)
+        end
+      end
+    end
+
+    private def write_row(io : IO, issue : Store::Issue) : Nil
+      io << '[' << issue.severity.label << "] " << issue.title
+      if host = issue.host.try(&.presence)
+        io << " (" << host << ')'
+      end
     end
 
     def marked_ids : Array(Int64)
@@ -950,9 +988,7 @@ module Gori::Tui
       return unless issue = @detail
       @detail_focus = :notes
       if @notes_mode == InputMode::Read && !notes_dirty?
-        # Re-seeding HERE is what closes `open_detail`'s window: that one seeds from the LIST
-        # row, which the tick re-anchors but does not re-read per issue, so the baseline an
-        # edit is measured against has to be taken from the row this detail is holding now.
+        # A peer edit can have arrived in INS before a switch back to READ.
         #
         # Skipped over unsaved text. The READ/INS chip exits INS without saving, so re-entry is
         # the ordinary way back into an edit in progress — and a re-seed there would hand the
@@ -1001,7 +1037,7 @@ module Gori::Tui
     end
 
     def notes_copy_all : String
-      @notes_read.copy_all(@notes)
+      @notes.text
     end
 
     def notes_selection? : Bool
@@ -1133,16 +1169,18 @@ module Gori::Tui
     # would make the draft unrecoverable. The baseline moves to the stored text, so a `^Z` back
     # to the draft is an ordinary edit over the version the operator has now seen. Re-reads the
     # row first, so "theirs" is what is stored now rather than what the detail last held.
-    def take_stored_notes(store : Store) : Nil
-      refresh_detail(store) # INS + dirty: updates `@detail` without touching the buffer
-      return unless issue = @detail
+    def take_stored_notes(store : Store) : Bool
+      refresh_detail(store)
+      # A deletion between the refusal and ^W leaves the draft reachable.
+      # The retained detail in that case holds stale text, not a peer version.
+      issue = @detail || return false
+      return false unless @all.any? { |row| row.id == issue.id }
       @notes.replace_from_outside(issue.notes)
       @notes_read.clear_selection
-      @notes_base = notes_key(issue.notes)
-      @notes_stored = issue.notes
-      @notes_peer_seen = nil
+      remember_notes(issue.notes, notes_key(issue.notes))
       exit_notes_insert!
       @notes_read.sync_from(@notes)
+      true
     end
 
     # --- rendering -----------------------------------------------------------
@@ -1251,9 +1289,10 @@ module Gori::Tui
         right = rect.right - 1
         if (host = f.host) && !host.empty?
           space = {rect.right - 1 - title_x, 0}.max
-          hw = {Screen.display_width(host), space - {space // 2, TITLE_MIN}.min - 1}.min
+          cap = space - {space // 2, TITLE_MIN}.min - 1
+          hw = {Screen.draw_width_upto(host, cap), cap}.min
           if hw > 0
-            screen.text(rect.right - hw - 1, y, ellipsize(host, hw), Theme.muted, bg, width: hw)
+            screen.text(rect.right - hw - 1, y, host, Theme.muted, bg, width: hw)
             right = rect.right - hw - 2
           end
         end
@@ -1267,13 +1306,16 @@ module Gori::Tui
         # title is drawn afterwards with `tw` floored at 0, so it never repaints those cells
         # and the damage stays. Dropping the score is the right loss — the SEV badge already
         # carries the same claim.
-        if (score = f.cvss_score) && right - (sc_w = sprintf("%.1f", score).size) >= title_x
-          screen.text(right - sc_w, y, sprintf("%.1f", score), severity_color(f.severity), bg, width: sc_w)
-          right = right - sc_w - 2
+        if score = f.cvss_score
+          label = sprintf("%.1f", score)
+          if right - label.size >= title_x
+            screen.text(right - label.size, y, label, severity_color(f.severity), bg, width: label.size)
+            right -= label.size + 2
+          end
         end
         title_fg = selected || marked ? Theme.text_bright : Theme.text
         tw = {right - title_x, 0}.max
-        screen.text(title_x, y, ellipsize(f.title, tw), title_fg, bg, width: tw)
+        screen.text(title_x, y, f.title, title_fg, bg, width: tw)
       end
       # `ensure_visible`'s own comment already named what was missing here: without a gauge,
       # 44 results silently read as the 3 that happen to be under the window.
@@ -1325,9 +1367,21 @@ module Gori::Tui
       Issues::Filter.unknown_field(@query)
     end
 
+    # A reload invalidates the data even if the cursor stays on the same id.
+    # Cache one row only. Its colors also depend on the current theme.
+    @preview_cache : {Int64, UInt32, Array({Color, String})}?
+
     private def selected_preview_lines : Array({Color, String})?
-      @issues[@selected]?.try { |f| issues_preview_lines(f) }
+      issue = @issues[@selected]? || return nil
+      cached = @preview_cache
+      revision = Theme.revision
+      return cached[2] if cached && cached[0] == issue.id && cached[1] == revision
+      lines = issues_preview_lines(issue)
+      @preview_cache = {issue.id, revision, lines}
+      lines
     end
+
+    private PREVIEW_NOTES_LINES = 12
 
     private def issues_preview_lines(f : Store::Issue) : Array({Color, String})
       lines = [] of {Color, String}
@@ -1351,11 +1405,23 @@ module Gori::Tui
         lines << {Theme.muted, "notes  (empty)"}
       else
         lines << {Theme.accent, "NOTES"}
-        notes.split('\n').first(12).each { |ln| lines << {Theme.text, ln} }
-        more = notes.split('\n').size - 12
-        lines << {Theme.muted, "… +#{more} more lines"} if more > 0
+        # Only split the visible prefix. The omitted lines need no UTF-8
+        # decoding, and LF cannot occur inside a multibyte character.
+        notes.each_line.first(PREVIEW_NOTES_LINES).each { |ln| lines << {Theme.text, ln} }
+        more = preview_line_count(notes) - PREVIEW_NOTES_LINES
+        lines << {Theme.muted, "… +#{Gori.plural(more, "more line")}"} if more > 0
       end
       lines
+    end
+
+    private def preview_line_count(notes : String) : Int32
+      count = 1
+      offset = 0
+      while lf = notes.byte_index('\n', offset)
+        offset = lf + 1
+        count += 1
+      end
+      count
     end
 
     # The `/` filter bar on the list's top row, while it is being typed in.
@@ -1700,14 +1766,18 @@ module Gori::Tui
       @notes_read.paint_chrome(screen, rect, @notes, active)
     end
 
-    # A filled "chip": ` LABEL ` painted with `color` as the background. Returns the
-    # x just past it so chips lay out left-to-right.
-    # The buffer holds text no `seed_notes` put there. Deliberately mode-INDEPENDENT: the
-    # READ/INS chip (and a click on it) leaves INS without saving, so unsaved text outlives the
-    # editor, and a "dirty" test that asked the mode instead would call that buffer clean and
-    # let the next re-seed erase it.
+    # READ can hold an unsaved draft too. Compare once per edit revision:
+    # undo and replacing text with itself can both return to the baseline.
     def notes_dirty? : Bool
-      @notes.text != @notes_base
+      if @notes_checked != @notes.edits
+        @notes_dirty = @notes.text != @notes_base
+        @notes_checked = @notes.edits
+      end
+      @notes_dirty
+    end
+
+    def notes_revision : Int32
+      @notes.edits
     end
 
     # Re-read the open issue (and the list). Returns true ONCE for each distinct peer notes
@@ -1723,32 +1793,31 @@ module Gori::Tui
     # the severity/status/notes it was opened with for as long as it stayed open, while the
     # LIST behind it (the only thing `on_external_change` refreshed) already showed the peer's.
     def refresh_detail(store : Store, *, announce : Bool = false) : Bool
-      peer_notes = false
-      if issue = @detail
-        if d = store.get_issue(issue.id)
-          @detail = d
-          reload_detail_links(store)
-          refresh_retest_summary(store)
-          if notes_insert_mode? || notes_dirty?
-            # NOT a re-seed. In INS `set_text` would discard what is being typed AND reset the
-            # caret and undo stack mid-keystroke; dirty-in-READ is the chip-click case above,
-            # where the text is on screen and `y` is the only thing that can rescue it. Report
-            # instead — and only for a value the operator has not already been told about,
-            # because this tick fires on this session's OWN captures too.
-            if d.notes != @notes_stored && d.notes != @notes_peer_seen
-              @notes_peer_seen = d.notes if announce
-              peer_notes = announce
-            end
-          else
-            seed_notes(d.notes)
-          end
-        elsif !notes_dirty?
-          # Keep a deleted issue's dirty editor reachable for copying or discarding the draft.
-          close_detail
-        end
-      end
+      # Take the detail and list from one snapshot, including filtered-out
+      # rows. A separate get_issue would also decode the same notes twice.
       reload(store)
-      peer_notes
+      issue = @detail || return false
+      unless current = @all.find { |row| row.id == issue.id }
+        close_detail unless notes_dirty?
+        return false
+      end
+      @detail = current
+      reload_detail_links(store)
+      refresh_retest_summary(store)
+      unless notes_insert_mode? || notes_dirty?
+        seed_notes(current.notes)
+        return false
+      end
+
+      # A peer returning to the baseline ends this divergence. If they
+      # change it again later, even to the same text, warn once more.
+      if current.notes == @notes_stored
+        @notes_peer_seen = nil
+        return false
+      end
+      return false unless announce && current.notes != @notes_peer_seen
+      @notes_peer_seen = current.notes
+      true
     end
 
     # Preview a conflict for the exit prompts. The writer checks atomically at save time.
@@ -1766,12 +1835,6 @@ module Gori::Tui
     # `render_related_card`, the same shape `@list_last_h` / `list_page_rows` use.
     private def links_visible_rows : Int32
       {@links_last_h, 1}.max
-    end
-
-    private def ellipsize(s : String, w : Int32) : String
-      return "" if w <= 0
-      return s if s.size <= w
-      w <= 1 ? "…" : "#{s[0, w - 1]}…"
     end
 
     # created_at/updated_at are unix MICROSECONDS (the issues.* unit) — to seconds

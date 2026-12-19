@@ -884,3 +884,220 @@ describe "Issues verbs" do
     keymap.lookup(typed_chord("e", shift: true), Gori::Verb::Scope::Issues).should eq("issues.export-key")
   end
 end
+
+describe Gori::Tui::IssuesView do
+  it "resets preview scrolling only when filtering or reloading changes the selection" do
+    with_store do |store|
+      marks_view(store) do |view, ids|
+        view.wheel_preview(5)
+        view.reload(store)
+        view.preview_scroll.should eq(5)
+        view.start_query
+        "host:b".each_char { |c| view.query_insert(c) }
+        view.stop_query
+        view.preview_scroll.should eq(0)
+        view.wheel_preview(3)
+        store.delete_issue(ids[2])
+        view.reload(store)
+        view.preview_scroll.should eq(0)
+      end
+    end
+  end
+
+  it "opens the current text even before a peer edit reaches the list" do
+    with_store do |store|
+      marks_view(store) do |view, ids|
+        store.update_issue(ids.first, notes: "new")
+        view.open_detail(store).should be_true
+        view.notes_copy_all.should eq("new")
+      end
+    end
+  end
+
+  it "refuses a deleted row without opening its replacement" do
+    with_store do |store|
+      marks_view(store) do |view, ids|
+        store.delete_issue(ids.first)
+        view.open_detail(store).should be_false
+        view.detail_open?.should be_false
+        view.selected_id.should eq(ids[1])
+      end
+    end
+  end
+
+  it "preserves a filter when a jump target has disappeared" do
+    with_store do |store|
+      marks_view(store) do |view, ids|
+        view.start_query
+        "host:b".each_char { |c| view.query_insert(c) }
+        view.stop_query
+        view.open_by_id(store, -1_i64).should be_false
+        view.query.should eq("host:b")
+        view.open_by_id(store, ids.first).should be_true
+        view.query.should be_empty
+        view.detail_issue.try(&.id).should eq(ids.first)
+      end
+    end
+  end
+
+  it "rejects negative row offsets and resets the preview on a jump to another row" do
+    with_store do |store|
+      marks_view(store) do |view, ids|
+        view.row_id_at(-1).should be_nil
+        view.wheel_preview(4)
+        view.open_detail_id(ids.last, store).should be_true
+        view.preview_scroll.should eq(0)
+        view.detail_row_index.should eq(3)
+      end
+    end
+  end
+
+  it "copies each requested row once in display order even across a filter" do
+    with_store do |store|
+      marks_view(store) do |view, ids|
+        view.start_query
+        "host:b".each_char { |c| view.query_insert(c) }
+        view.stop_query
+        view.copy_rows_text([ids.last, ids.first, ids.last, -1_i64]).should eq(
+          "[#{Gori::Store::Severity::Critical.label}] crit (a.test)\n[#{Gori::Store::Severity::Info.label}] info (b.test)")
+        view.copy_rows_text([] of Int64).should be_empty
+      end
+    end
+  end
+
+  it "does not truncate combining characters that fit in the title and host columns" do
+    with_store do |store|
+      host = "e\u0301" * 10
+      title = "a\u0301" * 17
+      store.insert_issue(title, Gori::Store::Severity::High, host, nil)
+      view = IssuesView.new
+      view.reload(store)
+      b = MemoryBackend.new(40, 10)
+      view.render(Screen.new(b), Rect.new(0, 0, 40, 10))
+      b.cluster_row(2).should contain(title)
+      b.cluster_row(2).should contain(host)
+    end
+  end
+
+  it "previews twelve CRLF lines and the exact remainder, then reflects a peer edit" do
+    previous = Gori::Settings.issues_preview
+    begin
+      Gori::Settings.issues_preview = true
+      with_store do |store|
+        notes = (1..1012).map { |i| "line #{i}" }.join("\r\n")
+        id = store.insert_issue("doc", Gori::Store::Severity::Low, nil, nil, notes: notes)
+        view = IssuesView.new
+        view.reload(store)
+        b = MemoryBackend.new(80, 44)
+        rect = Rect.new(0, 0, 80, 44)
+        view.render(Screen.new(b), rect)
+        b.row(29).strip.should eq("line 1")
+        b.contains?("line 12").should be_true
+        b.contains?("line 13").should be_false
+        b.contains?("+1000 more lines").should be_true
+        store.update_issue(id, notes: "changed")
+        view.reload(store)
+        view.render(Screen.new(b), rect)
+        b.contains?("changed").should be_true
+      end
+    ensure
+      Gori::Settings.issues_preview = previous
+    end
+  end
+
+  it "checks dirtiness again after undo and after accepting the peer text" do
+    with_store do |store|
+      id = store.insert_issue("title", Gori::Store::Severity::Low, nil, nil, notes: "one\r\ntwo")
+      view = IssuesView.new
+      view.open_by_id(store, id)
+      view.enter_notes_insert!
+      view.notes_insert('x')
+      2.times { view.notes_dirty?.should be_true }
+      view.notes_undo
+      view.notes_dirty?.should be_false
+      view.notes_insert('y')
+      store.update_issue(id, notes: "peer\r\ntext")
+      view.take_stored_notes(store).should be_true
+      view.notes_dirty?.should be_false
+      view.notes_copy_all.should eq("peer\ntext")
+      view.notes_read_undo
+      view.notes_dirty?.should be_true
+      view.notes_copy_all.should eq("yone\ntwo")
+    end
+  end
+
+  it "announces a renewed peer divergence after a return to the baseline" do
+    with_store do |store|
+      id = store.insert_issue("title", Gori::Store::Severity::Low, nil, nil)
+      view = IssuesView.new
+      view.open_by_id(store, id)
+      view.enter_notes_insert!
+      view.notes_insert('x')
+      2.times do
+        store.update_issue(id, notes: "peer")
+        view.refresh_detail(store, announce: true).should be_true
+        view.refresh_detail(store, announce: true).should be_false
+        store.update_issue(id, notes: "")
+        view.refresh_detail(store, announce: true).should be_false
+      end
+      view.notes_copy_all.should eq("x")
+    end
+  end
+
+  it "releases the notes document and undo history when detail closes" do
+    with_store do |store|
+      id = store.insert_issue("title", Gori::Store::Severity::Low, nil, nil, notes: "many\nlines")
+      view = IssuesView.new
+      view.open_by_id(store, id)
+      view.enter_notes_insert!
+      view.notes_insert('x')
+      view.save_notes(store)
+      view.close_detail
+      view.notes_copy_all.should be_empty
+      view.notes_dirty?.should be_false
+      view.@notes.undoable?.should be_false
+      view.open_detail(store)
+      view.notes_copy_all.should eq("xmany\nlines")
+    end
+  end
+
+  it "does not overwrite a peer edit by stepping past a displayed boundary" do
+    with_store do |store|
+      id = store.insert_issue("title", Gori::Store::Severity::Critical, nil, nil)
+      view = IssuesView.new
+      view.open_by_id(store, id)
+      store.update_issue(id, severity: Gori::Store::Severity::Low, status: Gori::Store::Status::Confirmed)
+      view.severity_delta(1, store).should be_true
+      view.status_delta(-1, store).should be_true
+      stored = store.get_issue(id).not_nil!
+      stored.severity.should eq(Gori::Store::Severity::Low)
+      stored.status.should eq(Gori::Store::Status::Confirmed)
+    end
+  end
+
+  it "counts internal empty lines at the preview cutoff without counting trailing whitespace" do
+    previous = Gori::Settings.issues_preview
+    begin
+      Gori::Settings.issues_preview = true
+      with_store do |store|
+        notes = ("한글\n" * 10) + "\nlast"
+        id = store.insert_issue("doc", Gori::Store::Severity::Low, nil, nil, notes: notes + "\r\n ")
+        view = IssuesView.new
+        rect = Rect.new(0, 0, 80, 44)
+        view.reload(store)
+        b = MemoryBackend.new(80, 44)
+        view.render(Screen.new(b), rect)
+        b.contains?("last").should be_true
+        b.contains?("more lines").should be_false
+        store.update_issue(id, notes: notes + "\r\nnext")
+        view.reload(store)
+        view.render(Screen.new(b), rect)
+        b.contains?("next").should be_false
+        b.contains?("+1 more line").should be_true
+        b.contains?("+1 more lines").should be_false
+      end
+    ensure
+      Gori::Settings.issues_preview = previous
+    end
+  end
+end

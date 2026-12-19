@@ -166,3 +166,69 @@ describe "IssuesController hidden-marks card" do
     end
   end
 end
+
+describe Gori::Tui::IssuesController do
+  it "refreshes a detail on tab entry even if the list filter now hides the row" do
+    TuiContract.with_session("issues-reenter") do |session|
+      store = session.store
+      id = store.insert_issue("old", Gori::Store::Severity::Low, nil, nil)
+      ctl = IssuesController.new(TuiContract::Host.new(session))
+      ctl.on_enter
+      ctl.view.start_query
+      "old".each_char { |c| ctl.view.query_insert(c) }
+      ctl.view.stop_query
+      ctl.issues_open
+      store.update_issue(id, title: "new", notes: "latest")
+      ctl.on_enter
+      ctl.view.empty?.should be_true
+      ctl.view.detail_issue.try(&.title).should eq("new")
+      ctl.view.notes_copy_all.should eq("latest")
+    end
+  end
+
+  it "asks again before overwriting after another edit to the draft" do
+    TuiContract.with_session("issues-revised-draft") do |session|
+      store = session.store
+      id = store.insert_issue("title", Gori::Store::Severity::Low, nil, nil)
+      ctl = IssuesController.new(TuiContract::Host.new(session))
+      ctl.on_enter
+      ctl.issues_open
+      ctl.view.enter_notes_insert!
+      ctl.view.notes_insert('a')
+      store.update_issue(id, notes: "peer")
+      esc = Termisu::Event::Key.new(Termisu::Input::Key::Escape)
+      ctl.handle_detail_key(esc)
+      ctl.view.notes_insert('b')
+      ctl.handle_detail_key(esc)
+      store.get_issue(id).not_nil!.notes.should eq("peer")
+      ctl.view.notes_copy_all.should eq("ab")
+      ctl.editor_exit_insert.should be_false
+      store.get_issue(id).not_nil!.notes.should eq("peer")
+      ctl.handle_detail_key(esc)
+      store.get_issue(id).not_nil!.notes.should eq("ab")
+    end
+  end
+
+  it "keeps the draft if a conflict becomes a deletion before taking the peer text" do
+    TuiContract.with_session("issues-conflict-deleted") do |session|
+      store = session.store
+      id = store.insert_issue("title", Gori::Store::Severity::Low, nil, nil)
+      host = TuiContract::Host.new(session)
+      ctl = IssuesController.new(host)
+      ctl.on_enter
+      ctl.issues_open
+      ctl.view.enter_notes_insert!
+      ctl.view.notes_insert('x')
+      store.update_issue(id, notes: "peer")
+      ctl.handle_detail_key(Termisu::Event::Key.new(Termisu::Input::Key::Escape))
+      store.delete_issue(id)
+      take = Termisu::Event::Key.new(Termisu::Input::Key::LowerW, Termisu::Input::Modifier::Ctrl)
+      ctl.handle_detail_key(take)
+      host.statuses.last.should eq(IssuesController::NOTES_ISSUE_DELETED)
+      ctl.view.notes_copy_all.should eq("x")
+      ctl.view.notes_insert_mode?.should be_true
+      ctl.handle_detail_key(take)
+      ctl.view.detail_open?.should be_false
+    end
+  end
+end

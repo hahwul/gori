@@ -32,10 +32,7 @@ module Gori::Tui
       super(host)
       @issues = IssuesView.new
       @issues.menu_registry = host.session.registry
-      # The issue id and exact peer notes an `esc` overwrite can replace.
-      @notes_overwrite_armed = nil.as({Int64, String}?)
-      # The issue whose draft a refused save found DELETED: `^W` discards it, as nothing else can.
-      @notes_discard_armed = nil.as(Int64?)
+      @notes_refusal = nil.as(NotesRefusal?)
     end
 
     # Would `commit` REFUSE the open Issues writeup right now? Asked by the quit and
@@ -553,6 +550,7 @@ module Gori::Tui
       if !card.empty? && Frame.mode_badge_hit(mx, my, card.y, card.right - 1, card.x + 7,
            @issues.notes_insert_mode?)
         if @issues.notes_insert_mode?
+          @notes_refusal = nil
           @issues.exit_notes_insert!
         else
           @issues.enter_notes_insert!
@@ -848,7 +846,7 @@ module Gori::Tui
     end
 
     def on_enter : Nil
-      @issues.reload(@host.session.store)
+      on_external_change
     end
 
     # `refresh_detail` reloads the list too, so it REPLACES the bare reload this used to do
@@ -893,17 +891,19 @@ module Gori::Tui
       # `leave_confirm_message` put this conflict in the modal, because a status line posted
       # from inside a teardown is never rendered and the operator would have learned about it
       # by finding the writeup gone.
-      case @issues.save_notes(@host.session.store).status
+      result = @issues.save_notes(@host.session.store)
+      case result.status
       in .committed?
-        @notes_overwrite_armed = nil
-        @notes_discard_armed = nil
+        @notes_refusal = nil
         true
       in .conflict?
+        # A refused focus change must neither grant nor consume the next
+        # Escape. Keep a prompt only while both versions still match.
+        @notes_refusal = nil unless pending_refusal.try(&.peer) == result.current
         @host.status(NOTES_REFUSED)
         allow_pending_conflict
       in .missing?
-        @notes_discard_armed = @issues.detail_issue.try(&.id)
-        @host.status(NOTES_ISSUE_DELETED)
+        report_deleted_draft
         false
       in .busy?
         @host.status(NOTES_BUSY)
@@ -911,55 +911,54 @@ module Gori::Tui
       end
     end
 
-    # A conflict arms the next `esc` for this issue and the value the writer just observed.
-    # The writer compares those same bytes at commit, so a newer peer edit re-arms the prompt.
+    # A refusal covers one draft and one peer value (nil for a deletion).
+    # Typing or undoing after a prompt requires a fresh confirmation.
+    private record NotesRefusal, id : Int64, revision : Int32, peer : String?
+
+    private def pending_refusal : NotesRefusal?
+      refusal = @notes_refusal || return nil
+      return nil unless refusal.id == @issues.detail_issue.try(&.id)
+      refusal if refusal.revision == @issues.notes_revision
+    end
+
+    private def report_deleted_draft : Nil
+      return unless issue = @issues.detail_issue
+      @notes_refusal = NotesRefusal.new(issue.id, @issues.notes_revision, nil)
+      @host.status(NOTES_ISSUE_DELETED)
+    end
+
     private def save_notes_or_report : Nil
       return unless issue = @issues.detail_issue
-      confirmation = @notes_overwrite_armed
-      @notes_overwrite_armed = nil
-      @notes_discard_armed = nil
-      overwrite = confirmation[1] if confirmation && confirmation[0] == issue.id
+      overwrite = pending_refusal.try(&.peer)
+      @notes_refusal = nil
       result = @issues.save_notes(@host.session.store, overwrite: overwrite)
       case result.status
       in .committed?
         nil
       in .conflict?
-        @notes_overwrite_armed = result.current.try { |current| {issue.id, current} }
+        @notes_refusal = NotesRefusal.new(issue.id, @issues.notes_revision, result.current)
         @host.status(NOTES_CONFLICT)
       in .missing?
-        @notes_discard_armed = issue.id
-        @host.status(NOTES_ISSUE_DELETED)
+        report_deleted_draft
       in .busy?
         @host.status(NOTES_BUSY)
       end
     end
 
-    # `^W` answers only a refusal on screen: it is a delete-word reflex everywhere else, and
-    # one key must not throw a whole writeup away. Armed by an `esc` conflict (take theirs) or
-    # by a save that found the issue deleted (discard, the only way to let go of that draft).
     private def notes_w_armed? : Bool
-      return true if notes_conflict_armed?
-      return false unless issue = @issues.detail_issue
-      @notes_discard_armed == issue.id
+      !pending_refusal.nil?
     end
 
     private def notes_conflict_armed? : Bool
-      return false unless issue = @issues.detail_issue
-      @notes_overwrite_armed.try(&.[0]) == issue.id
+      !pending_refusal.try(&.peer).nil?
     end
 
-    # Disarmed on the way out: an arm granted for a refusal the operator then answered with
-    # `^W` must not still be sitting there for the NEXT edit of this issue, where a second
-    # `esc` would write over a peer without ever showing the refusal that earns it. Taking
-    # theirs is one undoable edit (`IssuesView#take_stored_notes`), so `^Z` brings the draft
-    # back; a deleted issue's draft is discarded and the detail closes, as before.
     private def notes_take_theirs : Nil
-      conflict = notes_conflict_armed?
-      @notes_overwrite_armed = nil
-      @notes_discard_armed = nil
+      refusal = pending_refusal || return
+      @notes_refusal = nil
       store = @host.session.store
-      if conflict
-        @issues.take_stored_notes(store)
+      if refusal.peer
+        report_deleted_draft unless @issues.take_stored_notes(store)
       else
         @issues.cancel_notes_edit
         @issues.refresh_detail(store)
@@ -1012,7 +1011,8 @@ module Gori::Tui
     end
 
     def issues_open : Nil
-      @issues.open_detail(@host.session.store)
+      return unless @issues.selected_id
+      @host.status("issue no longer available") unless @issues.open_detail(@host.session.store)
     end
 
     def issue_close : Nil
@@ -1037,8 +1037,6 @@ module Gori::Tui
       notes = @issues.notes_focused?
       return unless prepare_detail_departure
       return @host.status("issue no longer available") unless @issues.open_detail_id(id, @host.session.store)
-      # Reset list-preview focus and the mark anchor only after a successful open.
-      @issues.detail_row_index.try { |idx| @issues.select_index(idx) }
       # The LEVEL survives the step, as the pane does on History: `open_detail` lands every
       # open on RELATED, which is right for a fresh drill-in and wrong for a step taken while
       # reading the notes.
