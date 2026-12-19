@@ -28,11 +28,12 @@ module Gori
             acc << cors(ctx, "cors_wildcard", "Permissive CORS (Access-Control-Allow-Origin: *)",
               Store::Severity::Info, creds ? "with credentials (browser-rejected combination)" : nil)
           elsif acao == "null"
+            return unless readable_data?(ctx, resp)
             sev = creds ? Store::Severity::High : Store::Severity::Medium
             acc << cors(ctx, "cors_null_origin", "CORS allows the null origin",
               sev, creds ? "with credentials" : nil)
           elsif creds && (origin = ctx.request_origin) && cross_origin?(origin, ctx) &&
-                acao == origin.strip
+                acao == origin.strip && readable_data?(ctx, resp)
             # The server echoes a CROSS-ORIGIN request Origin AND allows credentials — the classic
             # exploitable reflected-origin CORS misconfiguration. A same-origin echo (the page's
             # own scheme+host+port) is legitimate and suppressed to avoid the common false positive.
@@ -47,6 +48,17 @@ module Gori
         private def allows_credentials?(resp : Proxy::Codec::RawResponse) : Bool
           credentials = resp.headers.get_all("Access-Control-Allow-Credentials")
           credentials.size == 1 && credentials.first.strip == "true"
+        end
+
+        # An empty response exposes nothing unless it explicitly makes a custom response header
+        # readable. Cookie headers remain forbidden to browser scripts even when listed here.
+        private def readable_data?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
+          return true if ctx.detail.response_body.try { |body| !body.empty? }
+          safe = Set{"cache-control", "content-language", "content-length", "content-type",
+                     "expires", "last-modified", "pragma", "set-cookie", "set-cookie2"}
+          resp.headers.get_all("Access-Control-Expose-Headers").any? do |value|
+            value.split(',').any? { |name| n = name.strip.downcase; !n.empty? && n != "*" && !safe.includes?(n) }
+          end
         end
 
         # The request Origin is a DIFFERENT origin (scheme, host, OR port) from the page.

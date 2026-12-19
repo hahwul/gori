@@ -649,7 +649,7 @@ describe "Gori::Probe::Passive (new patterns)" do
       reflected = probe_analyze(store,
         resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: https://evil.example\r\n" \
                    "Access-Control-Allow-Credentials: true\r\n\r\n",
-        req_headers: "Origin: https://evil.example\r\n", content_type: nil)
+        req_headers: "Origin: https://evil.example\r\n", content_type: nil, body: "{}")
       hit = reflected.find(&.code.==("cors_reflected_origin")).not_nil!
       hit.severity.should eq(Gori::Store::Severity::High)
 
@@ -674,12 +674,12 @@ describe "Gori::Probe::Passive (new patterns)" do
       cross_scheme = probe_analyze(store, scheme: "https", host: "acme.test",
         resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: http://acme.test\r\n" \
                    "Access-Control-Allow-Credentials: true\r\n\r\n",
-        req_headers: "Origin: http://acme.test\r\n", content_type: nil)
+        req_headers: "Origin: http://acme.test\r\n", content_type: nil, body: "{}")
       probe_codes_of(cross_scheme).should contain("cors_reflected_origin")
       cross_port = probe_analyze(store, scheme: "https", host: "acme.test",
         resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: https://acme.test:8443\r\n" \
                    "Access-Control-Allow-Credentials: true\r\n\r\n",
-        req_headers: "Origin: https://acme.test:8443\r\n", content_type: nil)
+        req_headers: "Origin: https://acme.test:8443\r\n", content_type: nil, body: "{}")
       probe_codes_of(cross_port).should contain("cors_reflected_origin")
       # A bracketed IPv6 literal echoing its OWN origin is same-origin — not a false positive.
       ipv6_same = probe_analyze(store, scheme: "https", host: "::1",
@@ -745,8 +745,17 @@ describe "Gori::Probe::Passive (new patterns)" do
   it "flags the null CORS origin" do
     with_store do |store|
       dets = probe_analyze(store,
-        resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: null\r\n\r\n", content_type: nil)
+        resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: null\r\n\r\n", content_type: nil,
+        body: "{}")
       probe_codes_of(dets).should contain("cors_null_origin")
+      empty = probe_analyze(store,
+        resp_head: "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: null\r\n\r\n", status: 204,
+        content_type: nil)
+      probe_codes_of(empty).should_not contain("cors_null_origin")
+      exposed = probe_analyze(store,
+        resp_head: "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: null\r\n" \
+                   "Access-Control-Expose-Headers: X-Account\r\n\r\n", status: 204, content_type: nil)
+      probe_codes_of(exposed).should contain("cors_null_origin")
     end
   end
 
