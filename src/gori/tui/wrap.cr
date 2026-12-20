@@ -131,9 +131,8 @@ module Gori::Tui
       i = 0
       brk = 0     # `words`: char index just past the last space on this row (0 = none yet)
       brk_col = 0 # …and the row's width up to that index
-      line.each_grapheme do |g|
-        str = g.to_s
-        w = cluster_cols(str, conceal, i, reveal)
+      each_wrap_glyph(line, reveal) do |chars, cols, space|
+        w = hidden?(conceal, i) ? 0 : cols
         if words && brk > starts.last && col > 0 && col + w > width
           starts << brk # carry the partial word down
           col -= brk_col
@@ -145,8 +144,8 @@ module Gori::Tui
           col = 0
         end
         col += w
-        i += g.size
-        if words && (str == " " || str == "\t")
+        i += chars
+        if words && space
           brk = i
           brk_col = col
         end
@@ -169,9 +168,19 @@ module Gori::Tui
       starts
     end
 
-    private def self.cluster_cols(str : String, conceal : Array({Int32, Int32})?, i : Int32, reveal : Bool) : Int32
-      return 0 if hidden?(conceal, i)
-      reveal ? Reveal.grapheme_cols(str) : Screen.grapheme_cols(str)
+    # Share the screen's measurement pass. In normal mode single characters
+    # need neither a temporary string nor another grapheme walk.
+    private def self.each_wrap_glyph(line : String, reveal : Bool, &)
+      if reveal
+        line.each_grapheme do |g|
+          str = g.to_s
+          yield g.size, Reveal.grapheme_cols(str), str == " " || str == "\t"
+        end
+      else
+        Screen.each_measured_grapheme(line) do |glyph, width, _, chars|
+          yield chars, {width, 1}.max, glyph == ' ' || glyph == '\t'
+        end
+      end
     end
 
     def self.draw_width(line : String, reveal : Bool = false) : Int32

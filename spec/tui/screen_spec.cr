@@ -227,3 +227,12 @@ describe Gori::Tui::Screen do
     Screen.input_start("a\tbcd", 5, "", 4).should eq(2)
   end
 end
+
+describe Gori::Tui::Screen do
+  it "yields source byte boundaries and character counts alongside widths" do
+    text = "a한e\u0301"
+    metrics = [] of {Int32, Int32, Int32}
+    Screen.each_measured_grapheme(text) { |_, w, stop, n| metrics << {w, stop, n} }
+    metrics.should eq([{1, 1, 1}, {2, 4, 1}, {1, 7, 2}])
+  end
+end

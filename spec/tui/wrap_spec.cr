@@ -375,4 +375,11 @@ describe Gori::Tui::Wrap do
       Array.new(layout.rows) { |i| layout.start_of(i) }.should eq(expected)
     end
   end
+
+  it "measures mixed word breaks with the same glyph widths as the screen" do
+    line = "한 e\u0301👩‍💻\t끝"
+    layout = Wrap.layout(line, 4, words: true)
+    Array.new(layout.rows) { |i| line[layout.start_of(i)...layout.end_of(i)] }
+      .should eq(["한 ", "e\u0301👩‍💻", "\t", "끝"])
+  end
 end
