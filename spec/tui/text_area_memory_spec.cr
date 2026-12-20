@@ -128,4 +128,14 @@ describe Gori::Tui::TextArea do
     TextArea.normalize_lf(text).same?(text).should be_true
     TextArea.normalize_lf(text + "끝\r\r\n").should eq(text + "끝\n")
   end
+
+  it "copies the snapshot array while sharing immutable lines" do
+    area = TextArea.new("hello\n한글")
+    copy = area.lines_snapshot
+    copy.first.same?(area.each_line.first).should be_true
+    copy[0] = "changed"
+    area.replace_line(1, "edited")
+    area.text.should eq("hello\nedited")
+    copy.should eq(["changed", "한글"])
+  end
 end

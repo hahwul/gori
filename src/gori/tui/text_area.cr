@@ -450,7 +450,7 @@ module Gori::Tui
     end
 
     def lines_snapshot : Array(String)
-      @lines.map(&.itself)
+      @lines.dup
     end
 
     # The buffer's lines, lazily and without a copy — for a caller that reads a PREFIX of the
