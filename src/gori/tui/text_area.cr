@@ -62,9 +62,11 @@ module Gori::Tui
     # dropped and the next frame re-wraps just the visible window (cheap — see `layout_of`).
     WRAP_CACHE_CAP = 512
 
+    @lines : Array(String)
+    @eols : Array(String)
+
     def initialize(text : String = "")
-      @lines = [""]
-      @eols = [""]
+      @lines, @eols = TextArea.split_wire(text)
       @cy = 0
       @cx = 0
       @scroll = 0
@@ -112,7 +114,6 @@ module Gori::Tui
       @search_hl = ""                     # active ^F query → matches highlighted in render
       @search_memo = Wrap::SearchMemo.new # that query's whole-line scans, kept across frames
       @reveal = false                     # show whitespace (space ·, tab →) instead of syntax colours
-      @edits = 0                          # monotonic content-change counter — cheap cache key for owners
       @lc_lines = nil.as(Array(Wrap::SearchLine)?)
       # Opt-in background tints: [start, end) FULL-buffer char offsets + colour, painted
       # UNDER the text (over syntax/plain, beneath search + cursor). Empty for every editor
@@ -177,7 +178,8 @@ module Gori::Tui
       # — this widget has no route to the shell and must not grow one, so it reports the fact
       # and the controller decides whether to say anything about it.
       @last_replaced = 0
-      set_text(text)
+      # Initial load counts as one edit, just like set_text.
+      @edits = 1
     end
 
     setter gutter : Bool
@@ -350,7 +352,7 @@ module Gori::Tui
     # wire that the operator never captured. Request smuggling, CRLF-in-body and every binary
     # format that uses 0x0D were untestable from the TUI for exactly this reason.
     def set_text(text : String) : Nil
-      @lines, @eols = split_wire(text)
+      @lines, @eols = TextArea.split_wire(text)
       @cy = 0
       @cx = 0
       @scroll = 0
@@ -378,7 +380,7 @@ module Gori::Tui
     # line. `lines[i] + eols[i]` concatenated is `text`, byte for byte, always — including the
     # pathological `"a\r\r\n"` (line `"a"`, eol `"\r\r\n"`), which the old rstrip silently
     # collapsed to one CR.
-    private def split_wire(text : String) : {Array(String), Array(String)}
+    protected def self.split_wire(text : String) : {Array(String), Array(String)}
       return {[text], [""]} unless text.byte_index('\n')
       size = text.count('\n') + 1
       lines = Array(String).new(size)
@@ -2461,7 +2463,7 @@ module Gori::Tui
     # Replacing the entire document transfers ownership of the old arrays to
     # the undo step. No edit can mutate them again until the step is popped.
     private def swap_document(text : String) : Nil
-      lines, eols = split_wire(text)
+      lines, eols = TextArea.split_wire(text)
       remember_undo(UndoState.new(0, 0, @lines, @eols, @cy, @cx), true)
       @lines, @eols = lines, eols
     end

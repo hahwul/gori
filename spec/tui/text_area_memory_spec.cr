@@ -107,3 +107,14 @@ describe "TextArea cache ownership" do
     area.search_hits("a").should be_empty
   end
 end
+
+describe Gori::Tui::TextArea do
+  it "starts at the same revision and position as a fresh load" do
+    area = TextArea.new("a\r\nb\n")
+    {area.cy, area.cx, area.edits}.should eq({0, 0, 1})
+    area.wire_text.should eq("a\r\nb\n")
+    area.undoable?.should be_false
+    area.set_text("")
+    area.edits.should eq(2)
+  end
+end
