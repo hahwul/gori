@@ -264,6 +264,20 @@ private def statusline_row(w : Int32, segments : Array(Ansi::Segment), failed = 
 end
 
 describe Gori::Tui::Chrome, "render_statusline" do
+  it "styles a clipped ASCII row from the first omitted byte" do
+    segments = Ansi.parse("ab\e[32mcd\e[0m" + "z" * 1000)
+    be, row = statusline_row(4, segments)
+    row.should eq(" ab…")
+    be.fg_at(3, 1).should eq(Color.ansi8(2))
+    statusline_row(2, segments)[1].should eq(" a")
+    statusline_row(5, Ansi.parse("ab\e[32mcd"))[1].should eq(" abcd")
+  end
+
+  it "keeps a combining mark just past the last ASCII run" do
+    be, _ = statusline_row(3, Ansi.parse("ab\e[32m\u0301"))
+    be.cluster_row(1).should eq(" ab\u0301")
+  end
+
   it "clips the whole row once, without appending a later colour after an ellipsis" do
     _, row = statusline_row(5, Ansi.parse("한글A\e[31mB"))
     row.should eq(" 한 … ")

@@ -1390,6 +1390,8 @@ module Gori::Tui
         return
       end
 
+      return if paint_ascii_statusline(screen, x, rect.y, room, segments, ink)
+
       # An SGR change can be inside a grapheme. Use the style of its
       # first byte and advance across all runs it consumed. Clipping a
       # run at a time could also append unrelated text after an ellipsis.
@@ -1406,6 +1408,32 @@ module Gori::Tui
         x += {width, 1}.max
         start = stop
       end
+    end
+
+    # Check one byte beyond the viewport across style runs. A combining
+    # mark at that boundary must still join the preceding character.
+    private def self.paint_ascii_statusline(screen : Screen, x : Int32, y : Int32, room : Int32,
+                                            segments : Array(Ansi::Segment), ink : Color) : Bool
+      left = room
+      segments.each do |seg|
+        return false unless Screen.printable_prefix?(seg.text, left)
+        left -= seg.text.bytesize
+        break if left < 0
+      end
+
+      truncate = left < 0 && room > 1
+      remaining = room
+      segments.each do |seg|
+        count = {remaining, seg.text.bytesize}.min
+        count.times do |i|
+          glyph = truncate && remaining == 1 ? '…' : seg.text.byte_at(i).unsafe_chr
+          screen.cell(x, y, glyph, seg.fg || ink, seg.bg || Theme.bg, seg.attr)
+          x += 1
+          remaining -= 1
+        end
+        break if remaining == 0
+      end
+      true
     end
 
     # The right-aligned status chips, TAGGED so render and (were there a clickable
