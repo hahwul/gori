@@ -47,7 +47,7 @@ Sequencer, Cookie, Colormarker, Authorize) and Help, whose key sheet `?` opens a
 **Evidence** is behind `0` as well and is only offered once the project holds its first frozen
 snapshot.
 
-Rearrange the nine in Preferences (`Ctrl-,`) → **Network & Tabs** → **Tabs**, or
+Rearrange the nine in Preferences (`Ctrl-,`) → **Appearance** → **Tabs**, or
 `settings:tabs` in the palette. The rows above the seam are the nine
 slots in order, everything below it is what `0` reaches, and the slot numbers renumber as you
 go. `⇧K`/`⇧J` move a row. Moving one up across the seam puts that tab on the bar and pushes the

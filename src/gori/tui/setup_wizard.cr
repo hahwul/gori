@@ -21,7 +21,7 @@ module Gori::Tui
   # global Settings + live Theme, mirroring ProjectPicker's run-loop/render shape.
   #
   # Steps: NETWORK (bind ip/port) → THEME (list + live preview) → COMPANION (Miss Ring) →
-  # REVIEW (recap + finish). The editor keyset is left to Preferences → Keys: REVIEW names the
+  # REVIEW (recap + finish). The editor keyset is left to Preferences → Key Behavior: REVIEW names the
   # saved one and where to change it, and the wizard never writes it.
   #
   # Edits are STAGED in wizard-local fields and committed to Settings only on
@@ -1130,7 +1130,7 @@ module Gori::Tui
       recap(screen, box, ix, vx, y, "Theme", @theme_name); y += 1
       # The palette entry's name alone, no chord: the Shortcuts row below can change which
       # modifier opens the palette before finish, and a chord read here would go stale.
-      route = @keys_route ||= (Verbs.registry["settings.keys"]?.try(&.title) || "Settings: Keys")
+      route = @keys_route ||= (Verbs.registry["settings.keys"]?.try(&.title) || "Settings: Key Behavior")
       recap(screen, box, ix, vx, y, "Editor keys", SetupWizard.keys_recap(Hotkeys.editor_keyset, route)); y += 1
       recap(screen, box, ix, vx, y, "Miss Ring", @companion_enabled ? "on · #{@companion_motion}" : "off"); y += 1
       # The only EDITABLE recap row (←/→, or a click). Spell out both the chords it moves

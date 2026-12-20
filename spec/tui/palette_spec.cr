@@ -29,7 +29,7 @@ describe Gori::Tui::PaletteState do
     palette.selected_verb.try(&.id).should eq("scope.toggle-sandbox") # and it ranks first
   end
 
-  # The keyset lives under "Settings: Keys", a title no vim or helix user would type. The
+  # The keyset lives under "Settings: Key Behavior", a title no vim or helix user would type. The
   # section's keywords are what the search finds; a keyword match outranks an accidental
   # subsequence in another verb's title.
   it "finds the key settings by vim and helix" do
@@ -39,6 +39,16 @@ describe Gori::Tui::PaletteState do
       palette.reset(ctx)
       q.each_char { |c| palette.append(c, ctx) }
       palette.selected_verb.try(&.id).should eq("settings.keys")
+    end
+  end
+
+  it "keeps earlier settings names searchable" do
+    ctx = FakeExecContext.new
+    palette = PaletteState.new(Gori::Verbs.registry)
+    {"hotkeys" => "settings.hotkeys", "keys" => "settings.keys", "change prefix" => "env.edit-prefix"}.each do |query, id|
+      palette.reset(ctx)
+      query.each_char { |c| palette.append(c, ctx) }
+      palette.results.map(&.id).should contain(id), query
     end
   end
 

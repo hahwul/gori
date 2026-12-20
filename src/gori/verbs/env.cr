@@ -7,9 +7,7 @@ module Gori
     # act on the env-var list, never those. Mirrors the hostoverride.* block: the pane
     # is navigable (not a text editor), so the a/e/d direct chords double as the space-
     # menu mnemonics (menu_key derives from the plain chord); edit/delete are gated on a
-    # var existing. The prefix sigil is a GLOBAL setting (not per-project), so it has no
-    # direct chord — change-prefix is reachable ONLY via the space menu (mnemonic 'p'),
-    # keeping it out of the way of everyday add/edit and clear that it's app-wide.
+    # var existing.
     def self.register_env(r : Verb::Registry) : Nil
       have_var = ->(ctx : Verb::ExecContext) { ctx.env_var_selected? }
 
@@ -29,9 +27,6 @@ module Gori
         "env.delete-var", "Delete env var", "Remove the selected environment variable",
         Verb::Scope::Env, [Verb::Chord.new("d")], available: have_var, group: :danger, intent: :delete) { |ctx| ctx.env_delete_var; nil }
 
-      r.register Verb::Definition.new(
-        "env.edit-prefix", "Change prefix", "Edit the sigil that opens an env token (applies globally)",
-        Verb::Scope::Env, menu: :palette) { |ctx| ctx.env_edit_prefix; nil }
       # The token GRAMMAR (`env.syntax`) is deliberately not a verb here. Flipping it re-reads
       # every token already stored in project DBs, drafts, rule replacements and slot headers,
       # so the switch has to re-spell those bytes — which is `gori settings env-syntax`'s job

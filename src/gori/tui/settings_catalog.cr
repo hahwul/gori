@@ -1,6 +1,6 @@
 module Gori::Tui
   # The ONE list of settings sections. Both surfaces read it, so they can't drift:
-  #   - the Ctrl-P palette registers a `settings.*` verb per entry (verbs/core.cr)
+  #   - the Ctrl-P palette registers a global verb per entry (verbs/core.cr)
   #   - the Settings tab builds its grouped sub-tabs from the same entries
   # Adding a section is a single row here — it then appears in both places.
   #
@@ -29,7 +29,7 @@ module Gori::Tui
       group : Symbol,
       kind : Symbol,
       in_tab : Bool = true,
-      # Whether ^R on this row has a factory default to restore. False for the two openers
+      # Whether ^R on this row has a factory default to restore. False for the shared prefix and openers
       # that hold operator DATA rather than preferences — Env's values and the hostname map
       # have no "default" beyond empty, and silently emptying them from a row that only says
       # "↵ open" is not a reset anyone asked for. They are still cleared by the FULL factory
@@ -45,7 +45,8 @@ module Gori::Tui
       {:general, "General"},
       {:appearance, "Appearance"},
       {:editor, "Editor & Keys"},
-      {:network, "Network & Tabs"},
+      {:variables, "Variables"},
+      {:network, "Network"},
       {:ai, "AI"},
     ]
 
@@ -71,39 +72,37 @@ module Gori::Tui
       Section.new(:display, "settings.display", "Display",
         "List order, time and previews, message-pane rendering, tab bar and window chrome", :appearance, :form,
         keywords: %w[layout preview gutter wrap sitemap tab title meter wallpaper background picker]),
+      Section.new(:tabs, "settings.tabs", "Tabs",
+        "Customize the top tab bar — one ordered list, the top nine are the slots", :appearance, :opener),
       Section.new(:companion, "settings.companion", "Companion",
         "Miss Ring — the mascot in the body's bottom-right corner, her motion, and her notices", :appearance, :form),
       # Editor & Keys
       Section.new(:editor, "settings.editor", "Editor",
         "Set the external editor opened by ^E in editable fields", :editor, :form),
-      # Distinct from Hotkeys below: Keys sets WHICH MODIFIER fronts gori's built-in
-      # shortcut family (the chords a hardcoded guard claims before the keymap), while
-      # Hotkeys rebinds individual actions. Neither belongs in Editor — that section is
-      # text-editing prefs.
-      Section.new(:keys, "settings.keys", "Keys",
+      Section.new(:keys, "settings.keys", "Key Behavior",
         "Pick the modifier for gori's built-in shortcuts (^P ^N ^W ^1-9) and the editor keyset (helix-ish / vim-ish)", :editor, :form,
-        keywords: %w[vim helix keyset keybindings modifier option]),
-      # Mouse sits beside Keys, not in Editor: both configure INPUT, and the Mouse toggle spent
-      # its life as a lone row under "Editor" — the one heading an operator looking for pointer
-      # behaviour would not open. It brings the drag-release mode with it.
+        keywords: %w[keys vim helix keyset modifier option]),
+      Section.new(:hotkeys, "settings.hotkeys", "Key Bindings",
+        "Rebind keyboard shortcuts (press a key) + pick an OS default profile", :editor, :opener,
+        keywords: %w[hotkeys keybindings keymap shortcuts rebind]),
       Section.new(:mouse, "settings.mouse", "Mouse",
         "Click/scroll navigation, and whether releasing a drag also copies the selection", :editor, :form),
+      # Variables
       Section.new(:env, "settings.env", "Env",
-        "Global environment variables you can reference in requests", :editor, :opener, resettable: false,
+        "Global environment variables you can reference in requests", :variables, :opener, resettable: false,
         keywords: %w[environment variables]),
+      # Keep the old command ID so saved shortcuts and palette history still resolve.
+      Section.new(:prefix, "env.edit-prefix", "Prefix",
+        "Change the environment variable prefix for all projects", :variables, :opener, resettable: false,
+        keywords: ["change prefix", "global prefix", "env prefix"]),
       # Operator DATA like Env's values (#1154): the list the USER_AGENT generators draw from.
       # Its default — the built-in list — is reached by emptying it, not by ^R.
       Section.new(:user_agents, "settings.user-agents", "User-Agents",
-        "Your own list for $GEN.USER_AGENT — replaces the built-in browser list", :editor, :opener, resettable: false),
-      Section.new(:hotkeys, "settings.hotkeys", "Hotkeys",
-        "Rebind keyboard shortcuts (press a key) + pick an OS default profile", :editor, :opener,
-        keywords: %w[keybindings keymap shortcuts rebind]),
-      # Network & Tabs
+        "Your own list for $GEN.USER_AGENT — replaces the built-in browser list", :variables, :opener, resettable: false),
+      # Network
       Section.new(:network, "settings.network", "Network",
         "Edit the proxy bind address + upstream proxy", :network, :form,
         keywords: %w[proxy port bind listen upstream socks]),
-      Section.new(:tabs, "settings.tabs", "Tabs",
-        "Customize the top tab bar — one ordered list, the top nine are the slots", :network, :opener),
       # Reachable via the Network section's "Host overrides" opener field, so it
       # keeps its palette verb but is not given its own tab row (in_tab: false). The
       # keywords keep the section's old name findable ("Hostnames").

@@ -225,7 +225,7 @@ module Gori
       getter chord_of : String?
       # Extra words the palette's typed search matches besides the title and id: the names an
       # operator searches for that the title does not say. `settings.keys` is found by "vim" and
-      # "helix" though its title is "Settings: Keys". Search only — nothing draws them.
+      # "helix" though its title is "Settings: Key Behavior". Search only — nothing draws them.
       getter keywords : Array(String)
 
       def initialize(@id : String, @title : String, @description : String, @scope : Scope,

@@ -400,6 +400,27 @@ describe Gori::Tui::PreferencesView do
     backend.contains?("open a project to reset this").should be_true
   end
 
+  it "opens Prefix from Variables and shows that the change is global" do
+    v = PreferencesView.new
+    v.open(:env)
+    v.handle_key(pkey(DOWN))
+    backend = MemoryBackend.new(120, 40)
+    v.render(Screen.new(backend), Rect.new(0, 0, 120, 40))
+    backend.contains?("for all projects").should be_true
+    out = v.handle_key(pkey(Termisu::Input::Key::Enter))
+    out.kind.should eq(:open)
+    out.section.should eq(:prefix)
+    v.handle_key(pctrl(Termisu::Input::Key::LowerR)).kind.should eq(:none)
+  end
+
+  it "skips the empty Variables group before opening a project" do
+    picker = PreferencesView.new(Set{:theme})
+    picker.open_default
+    3.times { picker.handle_key(pkey(RIGHT)) }
+    picker.@group_labels.should eq(["General", "Appearance", "Editor & Keys", "Network", "AI"])
+    picker.@group_labels[picker.@group].should eq("Network")
+  end
+
   it "blocks opener rows the host has no editor for instead of emitting :open" do
     # The project picker passes Set{:theme}: Theme opens, everything else stays hidden and
     # Network's Host-overrides field is inert rather than opening a dead overlay.

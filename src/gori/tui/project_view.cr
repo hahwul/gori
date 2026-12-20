@@ -130,13 +130,10 @@ module Gori::Tui
       @env_items = [] of {String, String}
       @env_sel = 0
       @env_adding = false
-      @env_prefix_editing = false # the single-line prefix editor is up (shares @env_field)
       @env_edit_idx = nil.as(Int32?)
       # The KEY an open edit row targets, so `reload_env_vars` can re-anchor the index when a
       # peer process reorders or shortens the list under it.
       @env_edit_key = nil.as(String?)
-      # One field for the three sub-modes (add / edit / prefix), which are mutually exclusive —
-      # the same shape as `EnvOverlay`. See `@ov_field` for why a TextField and not a triple.
       @env_field = TextField.new
       @env_initial = ""
 
@@ -334,7 +331,7 @@ module Gori::Tui
     def set_preedit(text : String) : Nil
       if @pane == :overrides && @ov_adding
         @ov_field.set_preedit(text)
-      elsif @pane == :env && (@env_adding || @env_prefix_editing)
+      elsif @pane == :env && @env_adding
         @env_field.set_preedit(text)
       elsif @pane == :settings && settings_text_row?
         @set_preedit = text
@@ -503,7 +500,6 @@ module Gori::Tui
       @pane = :scope
       cancel_ov_add
       cancel_env_add
-      cancel_env_prefix_edit
     end
 
     # Whether `pane_advance` would land on a pane at all. Peeked SEPARATELY because the
@@ -666,14 +662,9 @@ module Gori::Tui
       @host_overrides.entries.index { |e| e.id == id }
     end
 
-    # Whether the ENV list starts ONE ROW DOWN. `render_env_list` gives the first interior line
-    # to EITHER top-anchored sub-mode — the ADD row or the prefix row — so both hit-tests have
-    # to ask about both. Passing `@env_adding` alone made every click land on the row after the
-    # one under the pointer while the prefix editor was open. An EDIT is not an offset: its
-    # field is drawn on the row it edits (`env_edit_row`). One predicate, three callers (the
-    # draw, `env_row_at`, `env_gauge_row`), which is the lockstep the geometry section promises.
+    # Adding reserves the first row. An edit stays on the selected row.
     private def env_row_offset? : Bool
-      (@env_adding && env_edit_row.nil?) || @env_prefix_editing
+      @env_adding && env_edit_row.nil?
     end
 
     # The list index the open ENV edit row sits on, or nil. `reload_env_vars` re-anchors
@@ -1244,10 +1235,6 @@ module Gori::Tui
       @env_adding
     end
 
-    def env_prefix_editing? : Bool
-      @env_prefix_editing
-    end
-
     def env_vars : Array({String, String})
       @env_items
     end
@@ -1267,7 +1254,6 @@ module Gori::Tui
     end
 
     def env_add_start : Nil
-      cancel_env_prefix_edit
       @env_adding = true
       @env_edit_idx = nil
       @env_edit_key = nil
@@ -1280,7 +1266,6 @@ module Gori::Tui
       entry = @env_items[@env_sel]?
       return unless entry
       key, val = entry
-      cancel_env_prefix_edit
       @env_adding = true
       @env_edit_idx = @env_sel
       @env_edit_key = key
@@ -1295,40 +1280,16 @@ module Gori::Tui
       @env_field.set("")
     end
 
-    # --- prefix editor: a one-line field seeded with the current GLOBAL sigil.
-    # Reuses the add-row field (mutually exclusive with @env_adding).
-    def env_prefix_edit_start : Nil
-      cancel_env_add
-      @env_prefix_editing = true
-      @env_initial = Settings.env_prefix
-      @env_field.set(@env_initial)
-    end
-
-    def cancel_env_prefix_edit : Nil
-      @env_prefix_editing = false
-      @env_field.set("")
-    end
-
-    # Commit the typed prefix: :empty rejects a blank sigil (the substitution engine
-    # treats an empty prefix as "disabled"), else :ok with the trimmed sigil. The
-    # caller persists it to global Settings.
-    def env_prefix_commit : {Symbol, String}
-      text = @env_field.value.strip
-      return {:empty, ""} if text.empty?
-      cancel_env_prefix_edit
-      {:ok, text}
-    end
-
-    # The open ENV row's field (add/edit/prefix), nil while none is open — see `ov_field`.
+    # The open ENV row's field (add/edit), nil while none is open — see `ov_field`.
     def env_field : TextField?
-      @env_field if @env_adding || @env_prefix_editing
+      @env_field if @env_adding
     end
 
     # The exit guard preserves text still in an inline editor. Opening a prefilled
     # field alone does not leave anything to save or discard.
     def inline_edit_dirty? : Bool
       (@ov_adding && @ov_field.value != @ov_initial) ||
-        ((@env_adding || @env_prefix_editing) && @env_field.value != @env_initial)
+        (@env_adding && @env_field.value != @env_initial)
     end
 
     # Keep the field and list intact until the controller persists the validated row.
@@ -2235,7 +2196,7 @@ module Gori::Tui
 
     private def render_env_list(screen : Screen, inner : Rect, focused : Bool) : Nil
       return if inner.h <= 0 || inner.w <= 0
-      # Nothing set yet, and not mid add/prefix-edit: the onboarding card owns the interior.
+      # Nothing set yet, and not mid add/edit: the onboarding card owns the interior.
       # The format hint and the input row return together the instant either editor opens.
       if @env_items.empty? && !env_row_offset?
         TrafficEmptyState.render(screen, inner, variant: :project_env)
@@ -2249,12 +2210,12 @@ module Gori::Tui
       if env_row_offset?
         # The two sub-modes are mutually exclusive and share this line; `env_row_offset?` is
         # what both hit-tests ask, so the offset cannot drift from the draw.
-        @env_prefix_editing ? render_env_prefix_row(screen, list, y, focused) : render_env_add_row(screen, list, y, focused)
+        render_env_add_row(screen, list, y, focused)
         y += 1
         rows -= 1
       end
       return if rows <= 0
-      # Empty here means an add/prefix row is open on a fresh pane (the onboarding card
+      # Empty here means an add row is open on a fresh pane (the onboarding card
       # handled the standing-empty case up top): nothing to window.
       return if @env_items.empty?
       edit_row = env_edit_row
@@ -2298,13 +2259,6 @@ module Gori::Tui
     private def render_env_add_row(screen : Screen, inner : Rect, y : Int32, focused : Bool) : Nil
       x = inner.x + 1
       x = screen.text(x, y, @env_edit_idx ? "edit " : "add ", Theme.accent, Theme.bg)
-      w = {inner.right - x, 3}.max
-      @env_field.render(screen, x, y, w, focused, Theme.text_bright, Theme.bg)
-    end
-
-    private def render_env_prefix_row(screen : Screen, inner : Rect, y : Int32, focused : Bool) : Nil
-      x = inner.x + 1
-      x = screen.text(x, y, "prefix ", Theme.accent, Theme.bg)
       w = {inner.right - x, 3}.max
       @env_field.render(screen, x, y, w, focused, Theme.text_bright, Theme.bg)
     end

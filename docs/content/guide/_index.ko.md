@@ -45,7 +45,7 @@ JWT, Comparer, Rewriter)과 특수 워크벤치(Miner, Sequencer, Cookie, Colorm
 그리고 Help가 있습니다. Help의 키 목록은 어디서든 `?`를 누르면 팝업으로 열립니다. **Evidence**도 `0` 뒤에 있으며, 프로젝트에 첫 동결
 스냅숏이 생긴 뒤에만 목록에 나타납니다.
 
-아홉 개의 구성은 Preferences(`Ctrl-,`) → **Network & Tabs** → **Tabs** 또는 팔레트의
+아홉 개의 구성은 Preferences(`Ctrl-,`) → **Appearance** → **Tabs** 또는 팔레트의
 `settings:tabs`에서 바꿉니다. 이음선 위의 행들이 순서대로 아홉 슬롯이고
 아래는 `0`으로 여는 탭들이며, 슬롯 번호는 옮길 때마다 다시 매겨집니다. `⇧K`/`⇧J`로 행을 옮기는데
 이음선을 넘겨 위로 올리면 그 탭이 바에 올라가고 마지막 슬롯이 내려갑니다.

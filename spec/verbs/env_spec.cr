@@ -27,12 +27,13 @@ describe "Gori::Verbs.register_env" do
     r["env.delete-var"].available?(ctx).should be_true
   end
 
-  it "leaves the GLOBAL prefix palette-only, out of the way of everyday edits" do
+  it "opens the global prefix through Settings with the original command ID" do
     # It does not apply per project — a direct chord next to add/edit would read as another
     # per-project field, and it is a once-a-session setting, so the palette lists it (#1282).
     verb = r["env.edit-prefix"]
     verb.chords.should be_empty
-    verb.palette_only?.should be_true
+    verb.category.should eq(Gori::Verb::Category::Settings)
+    verb.scope.should eq(Gori::Verb::Scope::Global)
     verb.menu_key.should be_nil
     verb.available?(FakeExecContext.new).should be_true
   end
@@ -55,7 +56,7 @@ describe "Gori::Verbs.register_env" do
     {"env.add-var"     => :env_add_var,
      "env.edit-var"    => :env_edit_var,
      "env.delete-var"  => :env_delete_var,
-     "env.edit-prefix" => :env_edit_prefix,
+     "env.edit-prefix" => :open_settings,
     }.each { |id, intent| verb_intents(r, id).should eq([intent]) }
   end
 end

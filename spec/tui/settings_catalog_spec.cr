@@ -8,7 +8,7 @@ include Gori::Tui
 # and the tab opener would hit Runner's internal "unknown settings section" guard.
 KNOWN_SETTINGS_SECTIONS = [
   :network, :editor, :mouse, :keys, :theme, :statusline, :display, :companion, :notifications,
-  :general, :tabs, :hosts, :env, :user_agents, :hotkeys, :reset_all, :mcp, :mcp_permissions,
+  :general, :tabs, :hosts, :env, :prefix, :user_agents, :hotkeys, :reset_all, :mcp, :mcp_permissions,
   :mcp_features,
 ]
 
@@ -40,6 +40,14 @@ describe Gori::Tui::SettingsCatalog do
     end
   end
 
+  it "groups tab layout, keyboard behavior and global variables by purpose" do
+    SettingsCatalog::GROUPS.map(&.first).should eq([:general, :appearance, :editor, :variables, :network, :ai])
+    SettingsCatalog.sections_in(:appearance).map(&.sym).should eq([:theme, :display, :tabs, :companion])
+    SettingsCatalog.sections_in(:editor).map(&.title).should eq(["Editor", "Key Behavior", "Key Bindings", "Mouse"])
+    SettingsCatalog.sections_in(:variables).map(&.sym).should eq([:env, :prefix, :user_agents])
+    SettingsCatalog.sections_in(:network).map(&.sym).should eq([:network])
+  end
+
   it "assigns every tab-visible section to a declared group" do
     group_syms = SettingsCatalog::GROUPS.map(&.first)
     SettingsCatalog::SECTIONS.select(&.in_tab).each { |s| group_syms.should contain(s.group) }
@@ -58,8 +66,8 @@ describe Gori::Tui::SettingsCatalog do
   # nothing to restore here", and the view says so instead of falling through to silence. The
   # false ones hold operator DATA (typed env values, a hand-built hostname map, a User-Agent list) rather
   # than preferences — only the full factory reset clears those, and it warns first.
-  it "marks exactly the data-holding openers as having no factory default" do
-    SettingsCatalog::SECTIONS.reject(&.resettable).map(&.sym).sort_by(&.to_s).should eq([:env, :hosts, :user_agents])
+  it "protects operator data and the shared prefix from row resets" do
+    SettingsCatalog::SECTIONS.reject(&.resettable).map(&.sym).sort_by(&.to_s).should eq([:env, :hosts, :prefix, :user_agents])
   end
 
   it "keeps the Host overrides section out of the tab (reachable via Network's opener field)" do

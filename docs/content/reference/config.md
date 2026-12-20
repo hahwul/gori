@@ -122,7 +122,7 @@ Patterns use the same dialect as scope `host` rules: `example.com` covers that h
 
 Empty (the default) means everything is intercepted. Plaintext HTTP is unaffected.
 
-A bypassed host produces no flow, so gori writes one line to its log the first time each host is relayed. Edit the list from Preferences → **Network & Tabs** → **Network** → **TLS passthrough** (comma-separated).
+A bypassed host produces no flow, so gori writes one line to its log the first time each host is relayed. Edit the list from Preferences → **Network** → **TLS passthrough** (comma-separated).
 
 #### strip_alt_svc {#strip-alt-svc}
 
@@ -142,7 +142,7 @@ On HTTP/2, removing a field means gori re-encodes that response's header block. 
 
 Every flow whose response was stripped carries an advisory naming what was removed and quoting the removed value, in the History detail pane, `gori run history --format json` and the MCP `get_flow` tool. The passive probe reads the *stored* response, which is the one gori delivered, so once the strip is on a captured flow stops raising the `tech_http3` fingerprint and its `Alt-Svc: <host> advertised HTTP/3` event line. The per-flow advisory records it instead. Only captured traffic is affected. A response gori elicited itself (a Repeater send, a Fuzz sweep, a Discover crawl, MCP `send_request`, an import) never goes through the proxy path, so it keeps the origin's `Alt-Svc` and still fingerprints. Resend the request from the Repeater to see the advertisement.
 
-It cannot cover three things. A host on [`tls_passthrough`](#tls-passthrough) is never decrypted, so there is no response for gori to edit. A client can learn an h3 route from a DNS `HTTPS` record, which no response-side strip reaches. A field-name spelled with whitespace before the colon (`Alt-Svc : h3=…`) is not recognised, by this setting or by gori's own header projection. A conforming client rejects that field too (RFC 9112 §5.1). Toggle the setting from Preferences → **Network & Tabs** → **Network** → **Strip HTTP/3 Alt-Svc**.
+It cannot cover three things. A host on [`tls_passthrough`](#tls-passthrough) is never decrypted, so there is no response for gori to edit. A client can learn an h3 route from a DNS `HTTPS` record, which no response-side strip reaches. A field-name spelled with whitespace before the colon (`Alt-Svc : h3=…`) is not recognised, by this setting or by gori's own header projection. A conforming client rejects that field too (RFC 9112 §5.1). Toggle the setting from Preferences → **Network** → **Strip HTTP/3 Alt-Svc**.
 
 #### strip_extended_connect {#strip-extended-connect}
 
@@ -154,7 +154,7 @@ It applies to connections opened after it is on. An origin normally sends the pa
 
 **gori says what it did.** A SETTINGS frame has no flow, so the record is in three places. The raw frame log holds the frame gori wrote, without the parameter. `gori.log` names each origin once. Each HTTP/1.1 WebSocket upgrade to that origin carries an advisory while the switch is on: *"gori withheld `<host>:<port>`'s SETTINGS_ENABLE_CONNECT_PROTOCOL from the client on HTTP/2 (settings network.strip_extended_connect), so a client that would have opened this WebSocket there used the HTTP/1.1 Upgrade instead."*
 
-The parameter is one bit for every extended `CONNECT` protocol, so this also withholds `connect-udp` (RFC 9298) and `connect-ip` (RFC 9484). An entry carrying `0` changes nothing and is left in place. A client that sends an extended `CONNECT` anyway is relayed, not refused. Only the proxy path is affected. A Repeater or Fuzzer replay dials the origin itself and still sees the offer. Toggle the setting from Preferences → **Network & Tabs** → **Network** → **Strip HTTP/2 ext. CONNECT**.
+The parameter is one bit for every extended `CONNECT` protocol, so this also withholds `connect-udp` (RFC 9298) and `connect-ip` (RFC 9484). An entry carrying `0` changes nothing and is left in place. A client that sends an extended `CONNECT` anyway is relayed, not refused. Only the proxy path is affected. A Repeater or Fuzzer replay dials the origin itself and still sees the offer. Toggle the setting from Preferences → **Network** → **Strip HTTP/2 ext. CONNECT**.
 
 #### strip_available_dictionary {#strip-available-dictionary}
 
@@ -172,7 +172,7 @@ On HTTP/2, removing a field means gori re-encodes that request's header block. H
 
 **gori says what it did.** Each flow whose request was stripped carries an advisory: *"removed 2 dictionary fields (`Available-Dictionary: :…:`, `Dictionary-ID: "…"`) from this request — a response compressed against a dictionary gori does not hold (RFC 9842 dcb/dcz) cannot be decoded (settings network.strip_available_dictionary)."* On HTTP/2 it adds that the connection's request heads are re-encoded from then on, and `gori.log` names the first strip once per connection.
 
-Only the proxy path is affected. A Repeater, Fuzzer or Miner send goes out with the operator's bytes, so a replay of a captured request that carries the field can still get a `dcb` answer, and its decode note says why. Toggle the setting from Preferences → **Network & Tabs** → **Network** → **Strip dictionary offer**.
+Only the proxy path is affected. A Repeater, Fuzzer or Miner send goes out with the operator's bytes, so a replay of a captured request that carries the field can still get a `dcb` answer, and its decode note says why. Toggle the setting from Preferences → **Network** → **Strip dictionary offer**.
 
 ### listeners
 
@@ -601,7 +601,7 @@ The value is an IP literal, optionally with a **port**: `IP`, `IP:PORT`, or `[v6
 
 SNI, the certificate hostname and the `Host` header keep the original name. Only the TCP connect target moves.
 
-Edit from Preferences → **Network & Tabs** → **Network** → **Host overrides**, or the Project tab for per-project entries. See [Proxy & History](/guide/proxy/#host-overrides).
+Edit from Preferences → **Network** → **Host overrides**, or the Project tab for per-project entries. See [Proxy & History](/guide/proxy/#host-overrides).
 
 ### env
 
@@ -642,7 +642,7 @@ Your own list for [`$GEN.USER_AGENT`](/guide/repeater-and-fuzzer/#environment-va
 }
 ```
 
-Each entry goes into a header verbatim, so an entry that is blank or carries a control or invisible format character is dropped on load, with a warning. `$GEN.USER_AGENT_CHROME` / `_FIREFOX` / `_SAFARI` draw from your lines of that browser (`Chrome/`, `Firefox/`, or `Safari/` without either), and from the built-in family when you listed none. Edit it from Preferences → **Editor & Keys** → **User-Agents**, or with [`gori settings user-agents`](/reference/cli/#user-agents). Like `env`, a running TUI or `gori mcp` server follows a change made by another process without a restart.
+Each entry goes into a header verbatim, so an entry that is blank or carries a control or invisible format character is dropped on load, with a warning. `$GEN.USER_AGENT_CHROME` / `_FIREFOX` / `_SAFARI` draw from your lines of that browser (`Chrome/`, `Firefox/`, or `Safari/` without either), and from the built-in family when you listed none. Edit it from Preferences → **Variables** → **User-Agents**, or with [`gori settings user-agents`](/reference/cli/#user-agents). Like `env`, a running TUI or `gori mcp` server follows a change made by another process without a restart.
 
 ### general
 

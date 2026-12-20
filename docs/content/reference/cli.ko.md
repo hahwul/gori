@@ -2147,7 +2147,7 @@ generator | gori settings user-agents --set -
 gori settings user-agents --reset        # 내장 목록으로 되돌리기
 ```
 
-`settings.json`에는 [`user_agents`](/ko/reference/config/#user-agents)로 저장되며, TUI에서는 Preferences → **Editor & Keys** → **User-Agents**에서 편집합니다.
+`settings.json`에는 [`user_agents`](/ko/reference/config/#user-agents)로 저장되며, TUI에서는 Preferences → **Variables** → **User-Agents**에서 편집합니다.
 
 ### 프로필 {#profiles}
 

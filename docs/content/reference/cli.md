@@ -2175,7 +2175,7 @@ generator | gori settings user-agents --set -
 gori settings user-agents --reset        # back to the built-in list
 ```
 
-Stored as [`user_agents`](/reference/config/#user-agents) in `settings.json`, and editable in the TUI from Preferences → **Editor & Keys** → **User-Agents**.
+Stored as [`user_agents`](/reference/config/#user-agents) in `settings.json`, and editable in the TUI from Preferences → **Variables** → **User-Agents**.
 
 ### Profiles
 

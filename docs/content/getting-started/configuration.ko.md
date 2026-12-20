@@ -25,7 +25,7 @@ gori settings          # settings.json 경로 출력
 gori settings --edit   # 에디터에서 열기
 ```
 
-파일을 직접 편집할 일은 거의 없습니다. 파일의 모든 항목은 **Preferences** 모달에서 편집할 수 있고, 서브탭 다섯 개(General, Appearance, Editor & Keys, Network & Tabs, AI)로 나뉩니다.
+파일을 직접 편집할 일은 거의 없습니다. 파일의 모든 항목은 **Preferences** 모달에서 편집할 수 있고, 서브탭 여섯 개(General, Appearance, Editor & Keys, Variables, Network, AI)로 나뉩니다.
 
 | 여는 방법 | 도착 지점 |
 |-----------|-----------|

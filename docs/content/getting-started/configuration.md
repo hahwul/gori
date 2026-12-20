@@ -25,7 +25,7 @@ gori settings          # print the settings.json path
 gori settings --edit   # open it in your editor
 ```
 
-You rarely need to edit the file by hand. Everything in it is editable in the **Preferences** modal, grouped into five sub-tabs (General, Appearance, Editor & Keys, Network & Tabs, AI):
+You rarely need to edit the file by hand. Everything in it is editable in the **Preferences** modal, grouped into six sub-tabs (General, Appearance, Editor & Keys, Variables, Network, AI):
 
 | Open it with | Lands on |
 |--------------|----------|

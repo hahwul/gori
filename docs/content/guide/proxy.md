@@ -852,7 +852,7 @@ Host overrides are a `/etc/hosts`-style map. They dial a specific IP (or `IP:POR
 | Layer | Where | Precedence |
 |-------|-------|------------|
 | **Project** | **Project** tab → Hosts pane (`a` / `e` / `d`) | Wins on collision |
-| **Global** | Preferences (`Ctrl-,`) → **Network & Tabs** → **Network** → **Host overrides**, `Ctrl-P` → **Settings: Host overrides**, or `hostname_overrides` in `settings.json` | Fallback |
+| **Global** | Preferences (`Ctrl-,`) → **Network** → **Host overrides**, `Ctrl-P` → **Settings: Host overrides**, or `hostname_overrides` in `settings.json` | Fallback |
 
 They are useful for staging hosts, IP-based virtual hosts, or pointing a production hostname at a lab box while keeping the `Host` header intact.
 
@@ -860,7 +860,7 @@ Only the TCP connect target moves. SNI, the certificate hostname and the `Host` 
 
 ## Upstream Proxy {#upstream-proxy}
 
-gori can dial through another proxy instead of going direct, for a corporate egress, a SOCKS tunnel, or a second tool chained behind it. Set it in Preferences (`Ctrl-,`) → **Network & Tabs** → **Network**: **Upstream proxy** (`None`, `HTTP`, `HTTP+TLS`, `SOCKS5` which resolves names locally, or `SOCKS5H` which resolves them at the proxy), **Proxy host** and **Proxy port**, plus **Proxy TLS CA** and **Verify proxy TLS** for an `HTTP+TLS` hop. A project can pin its own with `gori run project network set upstream_proxy=socks5h://127.0.0.1:1080` (with `upstream_destination_host` and `upstream_auth` beside it), which wins over the global value for that project only. `upstream_rules` routes individual hosts differently. While the protocol is `None` and nothing else claims a host, gori follows `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` from its environment (honouring `NO_PROXY`, and keeping localhost direct). The **Environment proxy** row shows what is in effect. When the upstream proxy does not answer, the TUI says so once on the status row and in Notifications, naming the setting that chose it, and stays quiet while it stays down; one that answers and fails again is named at most once every five minutes. The keys are in the [configuration reference](/reference/config/#network).
+gori can dial through another proxy instead of going direct, for a corporate egress, a SOCKS tunnel, or a second tool chained behind it. Set it in Preferences (`Ctrl-,`) → **Network**: **Upstream proxy** (`None`, `HTTP`, `HTTP+TLS`, `SOCKS5` which resolves names locally, or `SOCKS5H` which resolves them at the proxy), **Proxy host** and **Proxy port**, plus **Proxy TLS CA** and **Verify proxy TLS** for an `HTTP+TLS` hop. A project can pin its own with `gori run project network set upstream_proxy=socks5h://127.0.0.1:1080` (with `upstream_destination_host` and `upstream_auth` beside it), which wins over the global value for that project only. `upstream_rules` routes individual hosts differently. While the protocol is `None` and nothing else claims a host, gori follows `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` from its environment (honouring `NO_PROXY`, and keeping localhost direct). The **Environment proxy** row shows what is in effect. When the upstream proxy does not answer, the TUI says so once on the status row and in Notifications, naming the setting that chose it, and stays quiet while it stays down; one that answers and fails again is named at most once every five minutes. The keys are in the [configuration reference](/reference/config/#network).
 
 ## Clients That Cannot Use a Proxy {#clients-without-proxy}
 
@@ -907,7 +907,7 @@ Not carried on HTTP/3: server push, extended `CONNECT` (WebSocket over HTTP/3, R
 
 gori intercepts every HTTPS connection, which breaks any client that pins certificates: a mobile app, an auto-updater, a background agent. On a phone or a shared machine that traffic arrives anyway, and it fails while you are testing something else.
 
-List those hosts under **TLS passthrough** (Preferences → **Network & Tabs** → **Network**, comma-separated, or `network.tls_passthrough` in `settings.json`). A listed host is relayed as an opaque tunnel. The client sees the origin's real certificate and works normally. Nothing is captured for it.
+List those hosts under **TLS passthrough** (Preferences → **Network**, comma-separated, or `network.tls_passthrough` in `settings.json`). A listed host is relayed as an opaque tunnel. The client sees the origin's real certificate and works normally. Nothing is captured for it.
 
 Scope does not do this. Scope decides what is recorded and acted on, and an out-of-scope host is still decrypted. Passthrough is the only setting that leaves the TLS alone. See the [`tls_passthrough` reference](/reference/config/#tls-passthrough) for pattern syntax.
 

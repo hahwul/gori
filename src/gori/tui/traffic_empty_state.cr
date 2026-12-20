@@ -885,17 +885,10 @@ module Gori::Tui
           [ChordLine.new(" a ", "map a host to an IP", "hostoverride.add-entry"),
            ChordLine.new(" space ", "override actions")])
       when :project_env
-        # The line that names a TOKEN is built at render time (`Env.spell`), not frozen into the
-        # source: this card is the first thing an operator reads about the feature, and under
-        # the namespaced grammar a `$KEY` here would teach the one spelling that does not
-        # resolve. The prefix is a once-a-session setting, so its row is palette-only (#1282):
-        # the space menu offers only Add here, and the last bullet names the palette search that
-        # finds it, the way `Hotkeys.route` spells any palette-only verb (#1433).
-        title = verb_title("env.edit-prefix", "Change prefix")
         CardSpec.new("VARIABLES", "Store values to reuse across requests.",
           "#{Env.spell("KEY", Env::Namespace::Env)} in a request expands when you send",
           [ChordLine.new(" a ", "add a variable", "env.add-var"),
-           ChordLine.new(" ^P ", "→ #{title}", "app.palette")])
+           ChordLine.new(" ^, ", "Variables → Prefix (global)", "settings.open")])
       when :project_activity
         # Unlike its four neighbours this card asks for nothing: the pane REPORTS. So the
         # bullets name what makes rows appear rather than a key that would create one, and the

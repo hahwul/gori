@@ -7045,3 +7045,14 @@ layouts and the nine default shortcuts keep their positions. The existing
 
 Project keeps the strip in one place. Overview shares its space with the editable
 description. Scope, Hosts, Env and Settings each use the full area below the strip.
+
+### 2026-12-21 — Settings groups follow the scope of the edit
+
+Appearance owns tab layout and display. Key Behavior selects the modifier and
+editor keyset. Key Bindings edits individual shortcuts. Variables groups the
+global Env, Prefix and User-Agents editors. The project picker omits groups
+with no available editor.
+
+The prefix applies to every project. The original `env.edit-prefix` command
+now opens the prefix field in the global Env editor from any tab. Project
+keeps only its own variable rows. Persisted setting names stay unchanged.

@@ -202,7 +202,7 @@ describe Gori::Tui::EnvOverlay do
 end
 
 describe "the ENV pane's space menu" do
-  it "offers the prefix and no grammar switch" do
+  it "keeps the global prefix and grammar switch out of Project" do
     ctx = FakeExecContext.new
     ctx.current_tab = :project
     menu = Gori::Tui::SpaceMenu.new(Gori::Verbs.registry)
@@ -210,7 +210,7 @@ describe "the ENV pane's space menu" do
 
     # The prefix is a once-a-session setting: the palette lists it, not this menu (#1282).
     menu.entries.map(&.id).should_not contain("env.edit-prefix")
-    Gori::Verbs.registry["env.edit-prefix"].palette_only?.should be_true
+    Gori::Verbs.registry["env.edit-prefix"].category.settings?.should be_true
     # The grammar is not here: a menu row could only write the setting, leaving every token
     # already stored in this project's rows spelled for the grammar it just left.
     menu.entries.map(&.id).should_not contain("env.syntax")

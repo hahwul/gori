@@ -420,6 +420,21 @@ describe Gori::Tui::Runner do
     end
   end
 
+  it "opens the global prefix editor directly and cancels without changing the prefix" do
+    TuiContract.with_session("runner-global-prefix") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      prefix = Gori::Settings.env_prefix
+      runner.open_settings(:prefix)
+      editor = runner.@active_overlay.as(Gori::Tui::EnvOverlay)
+      editor.@prefix_editing.should be_true
+      runner.type("!")
+      runner.press(Termisu::Input::Key::Escape)
+      editor.@prefix_editing.should be_false
+      Gori::Settings.env_prefix.should eq(prefix)
+      editor.to_config.first.should eq(prefix)
+    end
+  end
+
   it "shows only applicable Activity actions and follows a committed text filter through both Esc presses" do
     TuiContract.with_session("runner-activity-footer") do |session|
       runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)

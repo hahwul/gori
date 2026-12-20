@@ -82,6 +82,6 @@ describe Gori::Tui::ActionContext do
         end
       end
     end
-    %w[history.grpc-reflect discover.next-run env.edit-prefix issue.severity-up].each { |id| found.should contain(id) }
+    %w[history.grpc-reflect discover.next-run activity.refresh issue.severity-up].each { |id| found.should contain(id) }
   end
 end

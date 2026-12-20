@@ -515,13 +515,13 @@ module Gori
       # A verb's search score for a lowercased query: the fuzzy "title id" match, or a keyword
       # the query is a PREFIX of, whichever is better. Each keyword is scored on its own rather
       # than appended to the haystack: `Fuzzy.score` charges a match for how far into the text
-      # it lands, so "vim" found at the end of "Settings: Keys settings.keys … vim" would rank
+      # it lands, so "vim" found at the end of "Settings: Key Behavior settings.keys … vim" would rank
       # under an accidental v…i…m subsequence in some other verb's title. A prefix, not a
       # subsequence, so "hi" does not find helix through a scattered match.
       #
       # A keyword hit always lands at index 0, the best score a query can earn, so it is held
       # under what the row itself SAYS, and a one-letter query never reaches keywords at all:
-      # `a` must not lift Settings: Keys over every title that merely contains an a.
+      # `a` must not lift Settings: Key Behavior over every title that merely contains an a.
       #
       # Three rungs, one point apart: a title that starts with the query, a title WORD that
       # does, then a keyword. The middle rung is what lets a tab carry other tools' names for
