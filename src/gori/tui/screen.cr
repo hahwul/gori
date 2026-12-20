@@ -95,6 +95,8 @@ module Gori::Tui
       @w, @h = @term.size
       @back = Array(GridCell).new(@w * @h) { GridCell.blank }
       @front = Array(GridCell).new(@w * @h) { GridCell.blank }
+      @dirty_top = @h
+      @dirty_bottom = 0
       @full = true # first flush forwards the whole frame
       @verbatim = false
     end
@@ -125,6 +127,7 @@ module Gori::Tui
       # 0 → termisu would reject this glyph (returns false, mutating nothing): leave the grid
       # cell untouched so it stays the fill's space, exactly the cell termisu keeps.
       return if width == 0
+      dirty_row(y)
       idx = y * @w + x
       # Overwriting a wide glyph's trailing (continuation) column orphans its lead at x-1;
       # termisu clears that lead to its default cell (clear_continuation_owner), so mirror it
@@ -186,6 +189,7 @@ module Gori::Tui
       end
       w = @w - x if w > @w - x
       return if w <= 0
+      dirty_row(y)
       idx = y * @w + x
       @back.unsafe_put(idx - 1, GridCell.blank) if x > 0 && @back.unsafe_fetch(idx).cont?
       stop = idx + w
@@ -217,6 +221,13 @@ module Gori::Tui
       w
     end
 
+    # Wide glyph overlaps never affect an adjacent row. Track a single
+    # half-open interval so a full repaint needs no per-row bookkeeping.
+    private def dirty_row(y : Int32) : Nil
+      @dirty_top = y if y < @dirty_top
+      @dirty_bottom = y + 1 if y >= @dirty_bottom
+    end
+
     # Forward the net-changed cells to termisu, then render (diff) or sync (full repaint).
     # A continuation cell is never forwarded — termisu materialises it from its lead cell.
     # The left-to-right scan order matters: termisu's `set_cell` clears the overlap of a
@@ -224,12 +235,14 @@ module Gori::Tui
     # column keeps our grid and termisu's buffer in agreement across width transitions.
     def flush(sync : Bool = false) : Nil
       full = @full || sync
-      i = 0
-      n = @back.size
+      y = full ? 0 : @dirty_top
+      i = y * @w
+      n = full ? @back.size : @dirty_bottom * @w
+      retry_top = @h
+      retry_bottom = 0
       # (x, y) are carried rather than derived: `i % @w` and `i // @w` are two integer
       # divisions per forwarded cell, and a `sync` forwards every cell on the screen.
       x = 0
-      y = 0
       while i < n
         b = @back.unsafe_fetch(i)
         if full || b != @front.unsafe_fetch(i)
@@ -237,7 +250,12 @@ module Gori::Tui
           # termisu builds from its lead). If termisu rejects a write it leaves the cell
           # unchanged, so caching it as sent would make the diff skip the still-wrong cell.
           accepted = b.cont? || @term.set_cell(x, y, b.grapheme, fg: b.fg, bg: b.bg, attr: b.attr)
-          @front.unsafe_put(i, b) if accepted
+          if accepted
+            @front.unsafe_put(i, b)
+          else
+            retry_top = y if y < retry_top
+            retry_bottom = y + 1
+          end
         end
         i += 1
         x += 1
@@ -246,6 +264,8 @@ module Gori::Tui
           y += 1
         end
       end
+      @dirty_top = retry_top
+      @dirty_bottom = retry_bottom
       @full = false
       sync ? @term.sync : @term.render
     end
@@ -259,6 +279,8 @@ module Gori::Tui
       @w, @h = w, h
       @back = Array(GridCell).new(w * h) { GridCell.blank }
       @front = Array(GridCell).new(w * h) { GridCell.blank }
+      @dirty_top = @h
+      @dirty_bottom = 0
       @full = true
     end
   end
