@@ -243,4 +243,16 @@ describe Gori::Tui::TextArea do
     area.render(screen, rect, true)
     area.last_rows.first.b.should eq(5)
   end
+
+  it "uses the same row boundaries for plain and styled prose" do
+    area = TextArea.new("abcd한글xyz")
+    area.wrap = true
+    screen = Screen.new(MemoryBackend.new(5, 5))
+    rect = Rect.new(0, 0, 5, 5)
+    area.render(screen, rect, false)
+    rows = area.last_rows
+    rows.size.should eq(3)
+    area.render(screen, rect, true, highlight: :markdown)
+    area.last_rows.should eq(rows)
+  end
 end

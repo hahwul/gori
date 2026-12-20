@@ -1680,7 +1680,6 @@ module Gori::Tui
           line = drawn_line(li)
           a, b = vr.a, vr.b
           whole = a == 0 && b == line.size
-          seg = whole ? line : line[a...b]
           # Concealed lines (a §…§ marker with a hidden ¦chain) go through a dedicated draw:
           # delete the concealed chars from the styled line, then slice + draw. The
           # IME-preedit caret line is left raw (its columns shift with the composing text).
@@ -1690,7 +1689,7 @@ module Gori::Tui
           elsif @xscroll > 0 # unwrapped editors only — `wrap=` pins @xscroll at 0
             draw_scrolled(screen, cx0, rect.y + i, li, line, styled, cw)
           elsif @reveal
-            shown = composing && !wrapping? ? with_preedit(line) : seg
+            shown = composing && !wrapping? ? with_preedit(line) : row_text(line, a, b)
             Highlight.draw(screen, cx0, rect.y + i, Reveal.styled(shown, false, cw), width: cw)
           elsif composing && wrapping?
             # Buffer highlighting cannot describe composing text. Draw the preview itself,
@@ -1720,7 +1719,7 @@ module Gori::Tui
                 screen.text(px, rect.y + i, suffix, Theme.text, width: cw - (px - cx0))
               end
             else
-              screen.text(cx0, rect.y + i, seg, Theme.text, width: cw)
+              screen.text(cx0, rect.y + i, row_text(line, a, b), Theme.text, width: cw)
             end
           end
           # Marker tint UNDER search/cursor — skip the IME-preedit line (its columns are
@@ -1801,6 +1800,12 @@ module Gori::Tui
       # The env-complete dropdown + value peek paint LAST (over the text, anchored at the
       # caret) so they never render when the caret is off-screen.
       render_env_popups(screen, caret_cell, rect, cursor, peek)
+    end
+
+    # Styled rows already slice their spans. Only plain and revealed rows
+    # need a separate substring of the original text.
+    private def row_text(line : String, a : Int32, b : Int32) : String
+      a == 0 && b == line.size ? line : line[a...b]
     end
 
     # --- soft-wrap layout ------------------------------------------------------
