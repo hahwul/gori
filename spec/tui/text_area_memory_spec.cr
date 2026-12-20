@@ -117,4 +117,9 @@ describe Gori::Tui::TextArea do
     area.set_text("")
     area.edits.should eq(2)
   end
+
+  it "counts breaks beside incomplete characters without decoding them" do
+    area = TextArea.new("\xc3\n\xa9\n끝\n")
+    area.lines_snapshot.should eq(["\xc3", "\xa9", "끝", ""])
+  end
 end

@@ -382,7 +382,8 @@ module Gori::Tui
     # collapsed to one CR.
     protected def self.split_wire(text : String) : {Array(String), Array(String)}
       return {[text], [""]} unless text.byte_index('\n')
-      size = text.count('\n') + 1
+      # Count delimiters without decoding each UTF-8 character.
+      size = text.to_slice.count(10_u8) + 1
       lines = Array(String).new(size)
       eols = Array(String).new(size)
       start = 0
