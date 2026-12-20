@@ -58,6 +58,7 @@ parts:
       - cmake
       - xz-utils
       - libssl-dev
+      - libjitterentropy3-dev
       - libyaml-dev
       - zlib1g-dev
       - libpcre2-dev
