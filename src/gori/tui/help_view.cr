@@ -59,7 +59,7 @@ module Gori::Tui
         Item.new("s", "toggle scope lens (or click scope:on(N))", "scope.toggle-lens"),
         Item.new("{capture.toggle} · {intercept.toggle} · {scope.toggle-lens}", "a tab binding the letter answers it in its body"),
         Item.new("^P →", "Match & Replace — open the Rewriter tab", "rules.edit"),
-        Item.new("^P →", "Notifications — e filters alerts, j shows background jobs", "app.notifications"),
+        Item.new("^P →", "Notifications — a opens linked Activity, e filters alerts, j shows jobs", "app.notifications"),
         Item.new("^, / ⚙", "preferences — every setting (also ^P → Settings)", "settings.open"),
         Item.new("^B", "reveal whitespace (·→␍␊)", "view.reveal-ws"),
         Item.new("^D / ^C ×2", "quit gori"),

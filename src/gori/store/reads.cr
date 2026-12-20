@@ -219,6 +219,11 @@ module Gori
 
     EVENT_COLS = "id, created_at, source, kind, level, message, goto_tab, goto_session_id, flow_id, payload, actor, actor_label"
 
+    # A notification may refer to an event outside the current page or filters.
+    def event_row(id : Int64) : EventRow?
+      @db.query_one?("SELECT #{EVENT_COLS} FROM events WHERE id = ?", id) { |rs| read_event(rs) }
+    end
+
     # #124 forward cursor: events with id strictly AFTER `since_id`, OLDEST-first, up to
     # `limit`. Mirrors ws_messages_after — the AI tails the feed exactly-once from a
     # monotonic high-water-mark (id is the never-reused AUTOINCREMENT key).

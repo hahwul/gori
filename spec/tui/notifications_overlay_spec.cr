@@ -60,6 +60,27 @@ describe Gori::Tui::NotificationsOverlay do
     OverlayHarness.new(NotificationsOverlay.new(store("a"))).assert_chrome(OverlayKind::Notifications, "NOTIFICATIONS")
   end
 
+  it "offers Activity only for linked notes and resets the action after a failed jump" do
+    ring = Notifications.new
+    ring.push(:warn, "linked", detail: "details", event_id: 42_i64)
+    ring.push(:info, "local")
+    ov = NotificationsOverlay.new(ring)
+    h = OverlayHarness.new(ov)
+    actions = [] of Bool
+    h.on_commit do
+      actions << ov.activity_requested?
+      false
+    end
+    h.press(Termisu::Input::Key::LowerA, 'a').should eq(:open)
+    actions.should be_empty
+    h.press(Termisu::Input::Key::LowerE, 'e')
+    h.press(Termisu::Input::Key::LowerA, 'a', ctrl: true)
+    h.press(Termisu::Input::Key::LowerA, 'a', alt: true)
+    h.press(Termisu::Input::Key::LowerA, 'a')
+    h.press(Termisu::Input::Key::Enter)
+    actions.should eq([true, false])
+  end
+
   it "↵ commits the SELECTED note, not just the first" do
     # Notes render newest-first, so pushing a,b,c lists them c,b,a — ↓ once lands on b.
     ov = NotificationsOverlay.new(store("a", "b", "c"))

@@ -4575,6 +4575,8 @@ module Gori::Tui
         elsif ov.inspect_requested?
           detail_note = note
           true
+        elsif ov.activity_requested?
+          open_notification_activity(ov, note)
         elsif q = answerable_question_for(note)
           question = {q, note.id}
           true
@@ -4609,6 +4611,22 @@ module Gori::Tui
         @notifications.mark_all_read
         mark_agent_replies_seen
       end
+    end
+
+    # A stale note stays selected in the ring so the message can still be read.
+    private def open_notification_activity(ov : NotificationsOverlay, note : Notifications::Note) : Bool
+      return false unless id = note.event_id
+      unless row = @session.store.event_row(id)
+        ov.flash = "Activity event no longer available"
+        return false
+      end
+      focus_tab(:activity)
+      activity_controller.show_notification(row)
+      true
+    rescue ex : DB::Error | SQLite3::Exception
+      Log.warn(exception: ex) { "activity: notification lookup failed" }
+      ov.flash = "Could not read Activity"
+      false
     end
 
     # One notification's long form (#1090), opened with ↵ on a ring row that carries a

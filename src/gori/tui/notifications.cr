@@ -35,23 +35,29 @@ module Gori::Tui
       # The feed id of the `ask_operator` question this note announced (#1324), or nil for
       # every other note. ↵ on the row opens the answer card while `question_open?` holds.
       getter question_id : Int64?
+      # A durable feed key, distinct from the ring's own id and from a job id.
+      # Questions already use their event id as the question key.
+      getter event_id : Int64?
       # How the question ended, once it has: `:answered`, `:dismissed`, `:expired`, or `:closed`
       # (another window answered it). nil while it is still open. Mutable because the note is announced before the answer exists, and the ring row
       # has to stop offering a card the moment another window or the expiry closes it.
       property question_state : Symbol?
 
       def initialize(@id, @level, @message, @goto = nil, @source = "app", @detail = nil,
-                     @addressed = false, @question_id = nil, @created_at = Time.instant)
+                     @addressed = false, @question_id = nil, @created_at = Time.instant, event_id : Int64? = nil)
+        @event_id = event_id || @question_id
         @read = false
         @question_state = nil
       end
 
-      # Whether ↵ on this note's ring row raises the long-form card rather than jumping. A
-      # note with a `detail` always does. So does one with nowhere to jump: its one line is
-      # clipped to the ring's width, and without the card the only way to read the rest was
-      # to copy it out.
+      # Only a linked summary with no other action uses Enter for Activity.
+      def opens_activity? : Bool
+        !event_id.nil? && question_id.nil? && detail.nil? && goto.nil?
+      end
+
+      # A clipped line with nowhere to jump can still be read in full.
       def opens_card? : Bool
-        !detail.nil? || goto.nil?
+        !detail.nil? || (goto.nil? && !opens_activity?)
       end
 
       # A question that can still be answered from this note.
@@ -74,8 +80,8 @@ module Gori::Tui
     # summary keep compiling untouched — a note carries a long form only when its producer
     # had one to carry (see Note#detail).
     def push(level : Symbol, message : String, goto : Jobs::Goto? = nil, source : String = "app",
-             detail : String? = nil, addressed : Bool = false, question_id : Int64? = nil) : Note
-      n = Note.new((@next_id += 1), level, message, goto, source, detail, addressed, question_id)
+             detail : String? = nil, addressed : Bool = false, question_id : Int64? = nil, event_id : Int64? = nil) : Note
+      n = Note.new((@next_id += 1), level, message, goto, source, detail, addressed, question_id, event_id: event_id)
       @notes << n
       # Drain to the live retention setting (CAP is the default; user may lower it).
       while @notes.size > Settings.notify_retention

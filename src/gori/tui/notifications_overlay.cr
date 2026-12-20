@@ -143,18 +143,17 @@ module Gori::Tui
       end
     end
 
-    # `↵ open` covers both of the things ↵ does — jump to a note's result, or open the long
-    # form of a note that carries one (#1090). The row itself says which, with the `›`
-    # marker draw_row puts before the age; naming both here would make the hint longer than
-    # the card for a distinction the row already draws.
+    # Linked summaries use Enter for Activity. Show the separate shortcut when
+    # Enter already opens a question, detail card or result.
     def shortcut_hints : HintRow
       row = HintRow.new
       if flash = @flash
         row.feedback(flash)
       end
-      if selected_note
+      if note = selected_note
         row.arrows("Select", :primary)
-        row.enter("Open", :essential)
+        row.enter(note.opens_activity? ? "Activity" : "Open", :essential)
+        row.add("a", "Activity", :primary) if note.event_id && !note.opens_activity?
         row.add("v/Space", "Detail", compact: "v") unless @page.jobs?
         row.add("y", "Copy", :secondary)
         row.add("c", "Clear", :secondary) if @page.all?
@@ -170,6 +169,7 @@ module Gori::Tui
 
     # True when `v` / `Space` asked to open the full detail card regardless of `goto`.
     getter? inspect_requested : Bool = false
+    getter? activity_requested : Bool = false
 
     # Formerly Runner#handle_notifications_key. ↵ commits (the open-site's closure jumps
     # to the selected note's result); `v`/Space opens the full wrapped detail card even on
@@ -183,6 +183,7 @@ module Gori::Tui
       k = ev.key
       @flash = nil
       @inspect_requested = false
+      @activity_requested = false
       if ev.ctrl? && k.lower_p?
         @on_palette.try(&.call)
       elsif k.escape?
@@ -190,7 +191,7 @@ module Gori::Tui
       elsif nav_key(ev)
         # ↑/↓, PgUp/PgDn/Home/End
       elsif k.enter?
-        return :commit
+        return open_selected
       else
         return handle_action_key(ev)
       end
@@ -203,6 +204,8 @@ module Gori::Tui
       if c == 'v' || ev.key.space?
         @inspect_requested = true
         return :commit
+      elsif c == 'a'
+        return open_selected(activity: true)
       elsif c == 'y'
         copy_selected
       elsif c == 'e'
@@ -217,6 +220,16 @@ module Gori::Tui
       :stay
     end
 
+    # Enter and a click share the default action. Only an explicit Activity
+    # request can take precedence over a detail card, question or result.
+    private def open_selected(*, activity : Bool = false) : Symbol
+      return :stay unless note = selected_note
+      return :stay if activity && !note.event_id
+      @inspect_requested = false
+      @activity_requested = activity || note.opens_activity?
+      :commit
+    end
+
     # A click on a row selects it and opens it (same as ↵); a click elsewhere inside the
     # card does nothing; a click outside dismisses. Mirrors Runner#click_notifications.
     def handle_click(area : Rect, mx : Int32, my : Int32) : Symbol
@@ -229,9 +242,8 @@ module Gori::Tui
         return :stay
       end
       if idx = row_at(box, mx, my)
-        @inspect_requested = false
         set_selected(idx)
-        return :commit
+        return open_selected
       end
       :stay
     end
