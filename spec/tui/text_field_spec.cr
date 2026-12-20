@@ -361,3 +361,12 @@ describe "TextField pointer state" do
     field.select_word_at(1, 0).should be_false
   end
 end
+
+describe Gori::Tui::TextField do
+  it "checks blank values without trimming a long field" do
+    field = TextField.new("\t\u3000 ")
+    field.blank?.should be_true
+    field.value = " " + "a" * 50_000 + " "
+    field.blank?.should be_false
+  end
+end

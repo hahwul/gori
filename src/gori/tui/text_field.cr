@@ -243,7 +243,7 @@ module Gori::Tui
     end
 
     def blank? : Bool
-      @value.strip.empty?
+      @value.blank?
     end
 
     # Apply one editing/caret key. Returns true when consumed — the shared single-line key
