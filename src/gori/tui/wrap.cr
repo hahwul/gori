@@ -159,16 +159,12 @@ module Gori::Tui
       starts = [0]
       bytes = line.to_slice
       row = 0
-      brk = 0
-      i = 0
-      while i < bytes.size
-        if i - row >= width
-          row = brk > row ? brk : i # carry the partial word down, else break by column
-          starts << row
-          next # `i` again: past `brk` it now sits inside the new row
-        end
-        brk = i + 1 if bytes[i] == 0x20
-        i += 1
+      # Only the last space in the available columns can affect the break.
+      # Bound each reverse search to one row, including for very long words.
+      while bytes.size - row > width
+        space = bytes[row, width].rindex(0x20_u8)
+        row += space ? space + 1 : width
+        starts << row
       end
       starts
     end

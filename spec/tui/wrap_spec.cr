@@ -357,4 +357,22 @@ describe Gori::Tui::Wrap do
       layout.end_of(0).should eq(5)
     end
   end
+
+  it "matches greedy word breaks across spaces and overlong words" do
+    rng = Random.new(731)
+    100.times do
+      line = Array.new(80) { rng.rand(4) == 0 ? ' ' : 'a' }.join
+      width = rng.rand(1..25)
+      layout = Wrap.layout(line, width, words: true)
+      expected = [0]
+      last_space = 0
+      line.each_char_with_index do |ch, i|
+        if i - expected.last >= width
+          expected << (last_space > expected.last ? last_space : i)
+        end
+        last_space = i + 1 if ch == ' '
+      end
+      Array.new(layout.rows) { |i| layout.start_of(i) }.should eq(expected)
+    end
+  end
 end
