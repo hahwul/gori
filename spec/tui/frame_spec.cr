@@ -62,4 +62,13 @@ describe Gori::Tui::Frame do
     Frame.crumb_rect(inner, crumb).should eq(Rect.new(2, 1, 10, 1))
     Frame.crumb_hit_rect(inner, crumb).should eq(Frame.crumb_rect(inner, crumb))
   end
+
+  it "falls back to the selected value on a one-column option overflow" do
+    b = MemoryBackend.new(10, 2)
+    s = Screen.new(b)
+    opts = ["A", "한"]
+    Frame.option_cycle(s, 0, 0, 7, Theme.bg, "", opts, 0, false, 0).should eq(7)
+    Frame.option_cycle(s, 0, 1, 6, Theme.bg, "", opts, 0, false, 0).should eq(1)
+    b.row(1).should eq("A         ")
+  end
 end

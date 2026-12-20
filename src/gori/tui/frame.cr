@@ -306,6 +306,19 @@ module Gori::Tui
       focused ? Theme.focus_gold : Theme.border
     end
 
+    OPTION_CUE       = " ‹/›"
+    OPTION_CUE_WIDTH = Screen.draw_width(OPTION_CUE)
+
+    private def self.options_fit?(options : Array(String), room : Int32) : Bool
+      options.each do |option|
+        room -= 2 # pads
+        return false if room < 0
+        room -= Screen.draw_width_upto(option, room + 1)
+        return false if room < 0
+      end
+      true
+    end
+
     # One `label: opt opt opt ‹/›` option row — the control every rule form and config popup
     # uses for a choice the ←/→ keys walk. Returns the x past what it drew.
     #
@@ -340,16 +353,14 @@ module Gori::Tui
       reserve = Screen.draw_width_upto(value, 3).clamp(1, 3)
       tx = (value_x || x + Screen.draw_width(label) + 1).clamp(x, {x, right - reserve}.max)
       screen.text(x, y, label, Theme.muted, bg, width: tx - x - 1)
-      cue = " ‹/›"
-      cue_w = Screen.draw_width(cue)
+      cue_w = OPTION_CUE_WIDTH
       cue_w = 0 unless focused && right - tx >= reserve + cue_w
-      strip_w = options.sum { |o| Screen.draw_width(o) + 2 }
       # `lit` overrides the colour of the CHOSEN option. One caller needs it: the Probe active
       # scan's `unsafe methods:` row, where the chosen state can put DELETE on the wire and has
       # to shout in red. Passing the colour beats repainting the option afterwards, which would
       # mean re-deriving the x this method already knows.
       lit_col = lit || (focused ? Theme.text_bright : Theme.accent)
-      if tx + strip_w + cue_w <= right
+      if options_fit?(options, right - tx - cue_w)
         options.each_with_index do |opt, i|
           on = i == selected
           tx = screen.text(tx, y, " #{opt} ", on ? lit_col : Theme.muted, bg,
@@ -360,7 +371,7 @@ module Gori::Tui
         # start path) otherwise ran over the card border (#1373).
         tx = screen.text(tx, y, value, lit_col, bg, Attribute::Bold, width: right - tx - cue_w)
       end
-      cue_w.zero? ? tx : screen.text(tx, y, cue, Theme.muted, bg)
+      cue_w.zero? ? tx : screen.text(tx, y, OPTION_CUE, Theme.muted, bg)
     end
 
     # A right-anchored run of BARE text chips — no fill, one column of gap, each dropped
