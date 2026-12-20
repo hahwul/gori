@@ -93,6 +93,23 @@ module Gori::Tui
   end
 
   describe TermisuBackend do
+    it "clears both wide edges of a horizontal rule and honors verbatim mode" do
+      term = FakeTerm.new(8, 2)
+      backend = TermisuBackend.new(term, ascii: true)
+      screen = Screen.new(backend)
+      screen.text(0, 0, "한  글", Theme.text)
+      backend.flush
+      screen.hline(1, 0, 4)
+      screen.verbatim { screen.hline(1, 1, 4) }
+      backend.flush
+      term.buffer.get_cell(0, 0).not_nil!.grapheme.should eq(" ")
+      term.buffer.get_cell(5, 0).not_nil!.grapheme.should eq(" ")
+      (1..4).each do |col|
+        term.buffer.get_cell(col, 0).not_nil!.grapheme.should eq("-")
+        term.buffer.get_cell(col, 1).not_nil!.grapheme.should eq("─")
+      end
+    end
+
     it "keeps the layout when classic console chrome is drawn as ASCII" do
       fake = FakeTerm.new(40, 8)
       backend = TermisuBackend.new(fake, ascii: true)

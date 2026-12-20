@@ -245,4 +245,13 @@ describe Gori::Tui::Screen do
     b.row(0).should eq("──   ")
     b.row(1).should eq("  ===")
   end
+
+  it "counts a horizontal stroke inside a watched box as ink" do
+    s = Screen.new(MemoryBackend.new(5, 1))
+    s.watch = [Rect.new(2, 0, 1, 1)]
+    s.hline(0, 0, 2)
+    s.inked?.should be_false
+    s.hline(1, 0, 4)
+    s.inked?.should be_true
+  end
 end

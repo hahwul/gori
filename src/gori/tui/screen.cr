@@ -35,6 +35,11 @@ module Gori::Tui
       w.times { |i| put(x + i, y, ' ', fg, bg, Attribute::None) }
     end
 
+    # A run of one-column box drawing glyphs, already clipped by Screen.
+    def rule_span(x : Int32, y : Int32, w : Int32, fg : Color, bg : Color) : Nil
+      w.times { |i| put(x + i, y, "─", fg, bg, Attribute::None) }
+    end
+
     # Captured and edited text opts out of classic-console ASCII substitution.
     # Recording backends never substitute, so the default just yields.
     def draw_verbatim(&)
@@ -166,19 +171,26 @@ module Gori::Tui
     # inside and has just been overwritten, so it is cleared too. A continuation INSIDE the
     # span is simply overwritten along with its lead.
     def fill_span(x : Int32, y : Int32, w : Int32, fg : Color, bg : Color) : Nil
-      return unless y >= 0 && y < @h
+      write_span(x, y, w, GridCell.new(" ", fg, bg, Attribute::None))
+    end
+
+    def rule_span(x : Int32, y : Int32, w : Int32, fg : Color, bg : Color) : Nil
+      write_span(x, y, w, GridCell.new(display_grapheme("─"), fg, bg, Attribute::None))
+    end
+
+    private def write_span(x : Int32, y : Int32, w : Int32, cell : GridCell) : Nil
+      return unless 0 <= y < @h && w > 0
       if x < 0
         w += x
         x = 0
       end
-      w = @w - x if x + w > @w
+      w = @w - x if w > @w - x
       return if w <= 0
-      blank = GridCell.new(" ", fg, bg, Attribute::None)
       idx = y * @w + x
       @back.unsafe_put(idx - 1, GridCell.blank) if x > 0 && @back.unsafe_fetch(idx).cont?
       stop = idx + w
       while idx < stop
-        @back.unsafe_put(idx, blank)
+        @back.unsafe_put(idx, cell)
         idx += 1
       end
       @back.unsafe_put(stop, GridCell.blank) if x + w < @w && @back.unsafe_fetch(stop).cont?
@@ -757,7 +769,12 @@ module Gori::Tui
       return unless 0 <= y < @height && w > 0 && x < @width
       left = {0, x}.max
       right = {x.to_i64 + w, @width}.min.to_i
-      (left...right).each { |col| cell(col, y, ch, fg, bg) }
+      return if right <= left
+      if ch == '─' && !@watch
+        @backend.rule_span(left, y, right - left, fg, bg)
+      else
+        (left...right).each { |col| cell(col, y, ch, fg, bg) }
+      end
     end
 
     # Truncate `str` so its display width (columns) <= `w`, using a trailing
