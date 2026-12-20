@@ -13,20 +13,22 @@ open an issue so the design can be settled before you write it.
 
 ## Getting set up
 
-Requires [Crystal](https://crystal-lang.org) `>= 1.21.0` and the native libraries used
-for HTTP body decode:
+Install [Crystal](https://crystal-lang.org) `>= 1.21.0`, the native libraries and the build tools for your platform.
 
-- macOS: `brew install crystal brotli zstd sqlite`
-- Debian/Ubuntu: `apt install crystal pkg-config libbrotli-dev libzstd-dev libsqlite3-dev`
+- macOS: `brew install crystal pkg-config cmake brotli zstd sqlite`
+- Debian/Ubuntu: `apt install crystal pkg-config cmake curl xz-utils libssl-dev libbrotli-dev libzstd-dev libsqlite3-dev`
 - Nix: `nix develop` sets all of it up, pinned to the compiler CI builds with
 
 HTTP/3 also links **ngtcp2** (with its OpenSSL adapter `libngtcp2_crypto_ossl`) and
-**nghttp3**, which need **OpenSSL 3.5 or newer**. `just quic-deps` (or
-`scripts/build-quic-deps.sh [PREFIX]`) builds the pinned versions (ngtcp2 1.26.0,
-nghttp3 1.19.0) as static libraries into `.quic-deps` against the OpenSSL pkg-config
-finds. A later `just build` or `just test` picks that directory up. `just quic-deps build`
-as one invocation does not: just reads `PKG_CONFIG_PATH` when it starts. A raw
-`crystal build` still needs the `PKG_CONFIG_PATH` line the script prints. On macOS,
+**nghttp3**, which need **OpenSSL 3.5 or newer**. On a fresh checkout, `just build`
+uses the system libraries if `pkg-config` finds all three. Otherwise it downloads,
+verifies and builds ngtcp2 1.26.0 and nghttp3 1.19.0 in `.quic-deps`. Later builds
+reuse that directory until the pins or OpenSSL version change.
+
+Run `just quic-deps` to prepare the pinned libraries separately, for example before
+running `just test` on a fresh checkout without system libraries.
+For `shards build` or `crystal build`, repeat the `export PKG_CONFIG_PATH=…` line
+printed by `just quic-deps` in each new shell. On macOS,
 `brew install libngtcp2 libnghttp3` also works when Crystal links the same OpenSSL
 those were built against. The Windows build and the snap leave HTTP/3 out
 (`-Dwithout_http3`): Crystal's Windows OpenSSL is not the one a second ngtcp2

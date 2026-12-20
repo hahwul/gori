@@ -104,11 +104,13 @@ nix profile install github:hahwul/gori   # install
 
 ### From source
 
-Requires [Crystal](https://crystal-lang.org/) `>= 1.21.0` and `pkg-config`, plus ngtcp2, nghttp3 and OpenSSL 3.5+ for HTTP/3 (or build with `-Dwithout_http3`).
+The default build needs [Crystal](https://crystal-lang.org/) `>= 1.21.0`, `pkg-config`, SQLite, Brotli, Zstd and OpenSSL 3.5+. For a debug build, [run `just build`](#development). For a release build, the script below uses CMake to build the pinned HTTP/3 libraries locally. Skip the script and the export if your system already provides ngtcp2 with its OpenSSL adapter and nghttp3.
 
 ```bash
 git clone https://github.com/hahwul/gori.git
 cd gori
+scripts/build-quic-deps.sh
+export PKG_CONFIG_PATH="$PWD/.quic-deps/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 shards build --release   # writes bin/gori
 ```
 
@@ -183,10 +185,14 @@ All three share one project database. The full guide is in the
 
 ## Development
 
+With [just](https://just.systems/) 1.45+, one command builds the debug binary. If `pkg-config` cannot find all three HTTP/3 libraries, `just build` downloads the pinned sources, verifies their checksums and builds them in `.quic-deps` for reuse.
+
 ```bash
-shards build          # debug binary at bin/gori (add --release to optimise)
-shards run gori       # run without installing
+just build            # debug binary at bin/gori
+./bin/gori            # run without installing
 ```
+
+If `shards build` fails with `ld: library 'nghttp3' not found`, repeat the [export above](#from-source) in your current shell or run `just build`. To omit HTTP/3, run `shards build -Dwithout_http3`.
 
 If linking fails with undefined `BrotliDecoder*` symbols, `libbrotlidec` is missing or
 `pkg-config` cannot find it. The

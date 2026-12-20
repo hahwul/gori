@@ -6,16 +6,9 @@ alias vu := version-update
 alias bm := benchmark
 alias ds := docs-serve
 
-# When .quic-deps exists, recipes link the pinned ngtcp2 and nghttp3 there (#825).
-# just evaluates this once, as it loads, so `just quic-deps build` still sees the
-# path from before quic-deps ran. Run `just quic-deps`, then `just build`.
-export PKG_CONFIG_PATH := ```
-    if [ -d .quic-deps/lib/pkgconfig ]; then
-      printf '%s' "$PWD/.quic-deps/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-    else
-      printf '%s' "${PKG_CONFIG_PATH-}"
-    fi
-```
+# just evaluates exports before running recipes. Include the path even on the
+# first build, when the directory will only exist by the time shards runs.
+export PKG_CONFIG_PATH := `printf '%s' "$PWD/.quic-deps/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"`
 
 [private]
 default:
@@ -26,9 +19,10 @@ default:
 dev: build
     ./bin/gori
 
-[doc('Build the debug binary in bin/gori.')]
+[doc('Build bin/gori, fetching and building missing HTTP/3 libraries.')]
 [group('build')]
 build:
+    @scripts/build-quic-deps.sh --if-needed
     shards build
 
 # Build pinned ngtcp2 1.26.0 and nghttp3 1.19.0 into .quic-deps (#825). Then `just build`.

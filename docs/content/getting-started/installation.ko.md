@@ -261,6 +261,7 @@ macOS 번들에는 tarball과 같은 `lib/` 디렉터리가 들어 있고, 바�
 
 - **Crystal** `>= 1.21.0`
 - **pkg-config**
+- **SQLite** (개발용 헤더 포함)
 - 리포지터리를 클론할 **Git**
 
 #### 시스템 라이브러리 (Brotli / Zstd) {#system-libraries-brotli-zstd}
@@ -269,28 +270,38 @@ macOS 번들에는 tarball과 같은 `lib/` 디렉터리가 들어 있고, 바�
 
 | 플랫폼 | 명령 |
 |----------|---------|
-| macOS (Homebrew) | `brew install brotli zstd` |
-| Debian / Ubuntu | `sudo apt install libbrotli-dev libzstd-dev` |
+| macOS (Homebrew) | `brew install brotli zstd sqlite` |
+| Debian / Ubuntu | `sudo apt install libbrotli-dev libzstd-dev libsqlite3-dev` |
 
 #### HTTP/3 라이브러리 (ngtcp2 / nghttp3) {#http3-libraries-ngtcp2-nghttp3}
 
 HTTP/3을 위해 네이티브 라이브러리 둘을 더 링크합니다. OpenSSL 어댑터 `libngtcp2_crypto_ossl`을 포함한 **ngtcp2**와 **nghttp3**입니다. 이 둘은 **OpenSSL 3.5 이상**이 필요합니다.
 
-`just quic-deps`(또는 `scripts/build-quic-deps.sh [PREFIX]`)는 고정된 버전(ngtcp2 1.26.0, nghttp3 1.19.0)을 `pkg-config`가 찾는 OpenSSL에 맞춰 정적 라이브러리로 빌드해 `.quic-deps`(또는 `PREFIX`)에 넣습니다. 그 다음 `just build`나 `just test`는 그 디렉터리를 알아서 씁니다. `just quic-deps build`를 한 번에 실행하면 그렇지 않습니다. `just`는 시작할 때 `PKG_CONFIG_PATH`를 읽습니다. `shards build`나 `crystal build`를 직접 쓰면 스크립트가 출력하는 `PKG_CONFIG_PATH` 줄을 그대로 export해야 합니다. Homebrew를 쓰는 macOS에서는 `brew install libngtcp2 libnghttp3`도 됩니다. 단, Crystal이 그 라이브러리를 빌드할 때 쓴 것과 같은 OpenSSL에 링크해야 합니다. Windows 패키지와 snap은 `-Dwithout_http3`로 빌드합니다. Windows의 Crystal은 자기 OpenSSL을 들고 있고, snap 베이스는 OpenSSL 3.0을 씁니다.
+아래 스크립트는 `pkg-config`가 찾은 OpenSSL로 ngtcp2 1.26.0과 nghttp3 1.19.0을 빌드해 `.quic-deps`에 정적 라이브러리로 설치합니다. CMake, curl, xz 압축을 풀 수 있는 tar가 필요합니다.
+
+시스템에 두 라이브러리와 OpenSSL 어댑터가 이미 있다면 스크립트 실행과 `export`를 건너뛰세요. macOS에서는 Crystal과 같은 OpenSSL에 링크되는 경우 `brew install libngtcp2 libnghttp3`로 설치할 수도 있습니다. OpenSSL 버전이 낮으면 [HTTP/3 없이 빌드](#building-without-http-3)하세요. Windows용 Crystal은 자체 OpenSSL을 포함하고 snap의 베이스는 OpenSSL 3.0을 제공하므로 두 패키지 모두 HTTP/3을 제외합니다.
 
 ### 빌드 {#build}
 
 ```bash
 git clone https://github.com/hahwul/gori
 cd gori
+scripts/build-quic-deps.sh
+export PKG_CONFIG_PATH="$PWD/.quic-deps/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 shards build --release
 ```
+
+`shards build`와 `crystal build`는 `.quic-deps`를 자동으로 찾지 않습니다. 새 셸을 열면 저장소 루트에서 위 `export`를 다시 실행하세요. 다른 디렉터리에 설치했다면 `scripts/build-quic-deps.sh [PREFIX]`가 출력한 `export`를 사용하세요.
+
+`ld: library 'nghttp3' not found` 등 링크 오류가 나면 같은 셸에서 `pkg-config --modversion libnghttp3 libngtcp2 libngtcp2_crypto_ossl`을 실행하세요. 버전이 세 줄 모두 나와야 합니다.
 
 릴리스 바이너리는 `bin/gori`에 생성됩니다. `PATH`에 있는 위치로 옮기세요:
 
 ```bash
 cp bin/gori /usr/local/bin/
 ```
+
+디버그 빌드는 클론한 뒤 `just build`만 실행하면 됩니다. `pkg-config`가 HTTP/3 라이브러리 세 개 중 하나라도 찾지 못하면 고정 버전의 소스를 내려받아 SHA256 해시를 검증하고 `.quic-deps`에 빌드합니다. 이후 `just build`와 `just test`는 별도 `export` 없이 이 디렉터리를 사용합니다. 라이브러리만 미리 준비하려면 `just quic-deps`를 실행하세요.
 
 ### Brotli / Zstd 없이 빌드 {#building-without-brotli-zstd}
 
