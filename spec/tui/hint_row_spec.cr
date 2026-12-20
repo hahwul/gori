@@ -480,4 +480,13 @@ describe Gori::Tui::HintRow do
     h.fit(4).forms.size.should eq(6)
     h.click_at(0, h.fit(4)).should eq(:go)
   end
+
+  it "uses full key width with a shortened action for drawing and clicks" do
+    h = HintRow.new(ascii: false)
+    h.add("한글", "Action", compact: "k", compact_action: "Go", click: :go)
+    fit = h.fit(7)
+    fit.width.should eq(7)
+    h.click_at(6, fit).should eq(:go)
+    h.click_at(7, fit).should be_nil
+  end
 end

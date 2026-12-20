@@ -16,7 +16,7 @@ module Gori::Tui
 
     private record Item, key : String, short : String, action : String?, priority : Priority,
       width : Int32, short_width : Int32, warning : Bool = false, click : Symbol? = nil,
-      compact_action : String? = nil
+      compact_action : String? = nil, key_delta : Int32 = 0
 
     # A single-letter binding can have identical key spellings even when
     # its action shrinks. Painting and hit testing share the chosen form.
@@ -228,10 +228,11 @@ module Gori::Tui
             compact_action : String? = nil) : Nil
       short = @ascii ? ascii_compact : compact
       suffix = Screen.draw_width(action) + 1
-      size = Screen.draw_width(key) + suffix
-      small = short == key ? size : Screen.draw_width(short) + suffix
-      small += Screen.draw_width(compact_action) + 1 - suffix if compact_action
-      append(Item.new(key, short, action, priority, size, small, click: click, compact_action: compact_action))
+      key_width = Screen.draw_width(key)
+      short_width = short == key ? key_width : Screen.draw_width(short)
+      small = short_width + (compact_action ? Screen.draw_width(compact_action) + 1 : suffix)
+      append(Item.new(key, short, action, priority, key_width + suffix, small, click: click,
+        compact_action: compact_action, key_delta: key_width - short_width))
     end
 
     private def append(item : Item) : Nil
@@ -366,7 +367,7 @@ module Gori::Tui
     private def width_for(item : Item, form : Form) : Int32
       return item.width if form.full?
       return item.short_width unless form.full_key?
-      item.short_width + Screen.draw_width(item.key) - Screen.draw_width(item.short)
+      item.short_width + item.key_delta
     end
 
     # First reserve compact keys, then spend spare cells on expanded spellings.
@@ -429,7 +430,7 @@ module Gori::Tui
         if used + cost > room
           break if item.priority.extra?
           if item.compact_action
-            delta = width_for(item, Form::FullKey) - item.short_width
+            delta = item.key_delta
             if used + delta <= room
               forms[i] = Form::FullKey
               used += delta
