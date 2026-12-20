@@ -179,4 +179,15 @@ describe Gori::Tui::TextArea do
     area.text.should eq("é")
     area.cx.should eq(1)
   end
+
+  it "reuses the surviving line when joining an empty neighbour" do
+    area = TextArea.new("\n" + "a" * 5000 + "\n")
+    original = area.lines_snapshot[1]
+    area.delete
+    area.each_line.first.same?(original).should be_true
+    area.end_of_line
+    area.delete
+    area.text.same?(original).should be_true
+    area.cx.should eq(5000)
+  end
 end

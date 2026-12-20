@@ -2255,6 +2255,8 @@ module Gori::Tui
     # its end and raised. The caret is `head.size` unless the seam fused, in which case it goes
     # after the character that absorbed it (the forward snap a combining-mark join gets).
     private def splice(head : String, tail : String) : {String, Int32}
+      return {tail, 0} if head.empty?
+      return {head, head.size} if tail.empty?
       joined = Utf8.join(head, tail)
       return {joined, head.size} if joined.size == head.size + tail.size
       {joined, Utf8.char_index_after(joined, head.bytesize)}
