@@ -49,4 +49,10 @@ describe Gori::Tui::Frame do
       row.should_not contain("█") if width < 14
     end
   end
+
+  it "keeps breadcrumb separators tied to the available fields" do
+    Frame::Crumb.new("Notes", "").text.should eq(" ‹ Notes ")
+    Frame::Crumb.new("Notes", "", "3/4").text.should eq(" ‹ Notes · 3/4 ")
+    Frame::Crumb.new("Notes", "한글").text.should eq(" ‹ Notes · 한글 ")
+  end
 end

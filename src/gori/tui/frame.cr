@@ -69,12 +69,12 @@ module Gori::Tui
       # itself. ONE derivation, read by the draw AND by the click hit-test, so the `‹`
       # cannot be drawn in cells the pointer misses.
       def text : String
-        parts = [@tab]
-        if pos = @pos
-          parts << pos
+        String.build do |io|
+          io << " ‹ " << @tab
+          io << " · " << @pos if @pos
+          io << " · " << @subject unless @subject.empty?
+          io << ' '
         end
-        parts << @subject unless @subject.empty?
-        " ‹ #{parts.join(" · ")} "
       end
     end
 
