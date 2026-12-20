@@ -7,7 +7,9 @@ weight = 110
 group = "Wrap up"
 +++
 
-By now you have findings scattered across the Probe tab, a Repeater tab, and your own memory. This playbook gathers them into something you can hand off: an issue with a severity, a diff that proves it, and a report a teammate can read without gori installed. Set aside about ten minutes. Almost nothing here sends new traffic, since you work with what you already captured.
+Gather the results from Probe and Repeater into a report your teammates can read without installing gori. Assign a severity to each issue and include a diff showing what changed after a fix.
+
+Allow about ten minutes. Most of the work uses data you already captured, so the exercise sends very little new traffic.
 
 > **Before you begin.** You need an engagement with some captured or tested traffic worth writing up. Work through the earlier playbooks first, or bring a project of your own. The examples use `api.example.com` as a stand-in.
 

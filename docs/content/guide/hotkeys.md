@@ -8,7 +8,9 @@ group = "Customize"
 shot = "hotkeys"
 +++
 
-gori's keyboard shortcuts are rebindable from the **Key Bindings** editor. Reach it from Preferences (`Ctrl-,` → **Editor & Keys** → **Key Bindings**, then `↵`), or jump straight there with **`Settings: Key Bindings`** in the command palette (`Ctrl-P`). The editor lists every rebindable action grouped by where it fires (GLOBAL, HISTORY, REPEATER, FUZZER, INTERCEPT, …). Pick a row and press a new key.
+To change a shortcut, open Preferences (`Ctrl-,`), choose **Editor & Keys** → **Key Bindings**, and press `↵`. You can also select **`Settings: Key Bindings`** in the command palette (`Ctrl-P`).
+
+The **Key Bindings** editor groups commands by where their shortcuts apply (GLOBAL, HISTORY, REPEATER, and so on). Select a row and press the new key.
 
 ```text
 Ctrl-,  → Editor & Keys → Key Bindings
@@ -89,24 +91,24 @@ Press `?` in the Intercept queue to see Condition first. On narrow screens
 long descriptions wrap. Search with `/` and press Esc to return to the
 section you were reading.
 
-## Key budget (how new shortcuts earn a key)
+## How gori assigns shortcuts {#key-budget-how-new-shortcuts-earn-a-key}
 
-Bare letter keys are scarce. New actions should pick a **price tier** before taking a chord:
+Only a limited number of commands can have single-letter shortcuts. gori assigns shortcuts based on how often you use a command and where it applies.
 
-| Tier | Price | When | Examples |
+| Category | How to access it | Frequency | Examples |
 |------|-------|------|----------|
-| **L0 Structural** | `Esc` `Enter` `Tab` arrows `Space` (leader) | Always | focus, open/close, READ/INS, space menu |
-| **L1 Loop** | bare letter or sticky family (`^R`) | many times / minute | History/Issues `j/k` `/` `y` `t` (mark), History `v` (view), sub-tab strip `t` (mark), Repeater send |
-| **L2 Session breath** | Global bare (cap: `c` `i` `s` only) | many times / session | capture, intercept, scope lens |
-| **L3 Contextual** | `Space` then mnemonic | occasional, pane-local | compare, mine, send-group, copy-as |
+| **L0 Structural** | `Esc` `Enter` `Tab` arrows `Space` (leader) | Always | focus, open/close, READ/INS, Space menu |
+| **L1 Frequent commands** | Single letter or key combination such as `^R` | Several times a minute | History and Issues `j/k`, `/`, `y`, `t` (mark), History `v` (view), sub-tab strip `t` (mark), Repeater send |
+| **L2 Global commands** | `c`, `i`, and `s` across tabs | Several times a session | Capture, intercept, scope filter |
+| **L3 Pane commands** | `Space` followed by the menu letter | Occasionally in a specific pane | Compare, mine, send to another tool, copy as |
 | **L4 Rare / config** | palette (`Ctrl-P`) or Preferences (`Ctrl-,`) | rare | settings, Match & Replace, notifications |
 
-Rules of thumb:
+These conventions guide shortcut assignments.
 
-- Default for new pane actions is L3 (space menu only). Promote to a direct key only after the loop proves it.
-- **Ctrl** is for actions that must work while typing (INS), and for run/stop on a workbench (`Ctrl-R` / `Ctrl-X`). It is not a general upgrade from bare.
-- **Shift** carries the whole-tab wipes. `⇧X` is `Clear` in every tab that has one (History, Probe, Authorize, Issues, and the Activity feed), with `X` as the space-menu letter beside it. The letter is `x` because bare `x` is bound in none of those five scopes, while bare `c` is live in all of them (`capture.toggle`, and `dismiss` on the Probe list), and a project wipe should not sit one shift above a key pressed all day. A destructive chord must also be named where it can be read before it is pressed (the Help sheet and the tab's own body hint, not the space menu alone), and it must ask first.
-- **`d` destroys.** Bare `d` deletes or dismisses the selected row in every scope that binds it (sixteen of them). The Repeater's response diff is on `⇧D` instead, so a `d` never lands on a display toggle. Its menu row is `Z` `d` (**Display…** → **Response diff**). The first-level `d` is **Duplicate sub-tab**, as on every sub-tab strip (see [the space menu](#space-menu)). A new pane action that is not a delete does not get `d`.
+- New pane commands start in the Space menu (L3). Commands that see frequent use can get a dedicated shortcut.
+- **Ctrl** combinations are for commands that need to work while typing (INS) and for running or stopping a task (`Ctrl-R` and `Ctrl-X`).
+- **Shift** carries the whole-tab wipes. `⇧X` is `Clear` in every tab that has one (History, Probe, Authorize, Issues, and the Activity feed), with `X` as the space-menu letter beside it. The letter is `x` because bare `x` is bound in none of those five scopes, while bare `c` is live in all of them (`capture.toggle`, and `dismiss` on the Probe list), and a project wipe should not sit one shift above a key pressed all day. A destructive chord must also be named where it can be read before it is pressed (the Help sheet and the tab's own body hint, not the Space menu alone), and it must ask first.
+- **`d` destroys.** Bare `d` deletes or dismisses the selected row in every scope that binds it (sixteen of them). The Repeater's response diff is on `⇧D` instead, so a `d` never lands on a display toggle. Its menu row is `Z` `d` (**Display…** → **Response diff**). The first-level `d` is **Duplicate sub-tab**, as on every sub-tab strip (see [the Space menu](#space-menu)). A new pane action that is not a delete does not get `d`.
 - **A pane's own key answers only in that pane.** The Repeater's `p` (pretty bodies) and `⇧D` (diff) act in the response pane, and the Fuzzer's `m` (matched only) and `v` (distribution sidebar) in RESULTS. In the request and template panes the bare key does nothing, since those lenses draw nothing there. In the Fuzzer template `v` is the menu's **Clear selection**.
 - **Copy works while typing.** `y` copies in READ, and `Ctrl-Y` copies in INS as well, in every text box. In INS a bare `y` is a literal character, and typing it over a `Shift`+arrows selection replaces the selection, so copy needs a chord there. Both are the same verb (`*.copy`). A rebind moves the READ letter, and `Ctrl-Y` stays pinned in every scope, even through an explicit unbind. Unbinding `y` affects READ mode only, so a text pane always keeps a way to copy what you selected.
 - **Every list that holds something worth copying binds `y`.** A pane that shows bytes, a row, or a line of record and does not answer `y` is a gap. The Intercept queue, the Evidence archive, the Activity feed and the OAST callback detail all answer it. Where two copies live in one place and mean opposite things (OAST's list copies the payload gori *sent*, its detail copies what came *back*), only one can hold the chord (a scope has no focus dimension in the keymap), and the other keeps its space-menu letter.
@@ -114,15 +116,14 @@ Rules of thumb:
 - **`f` has two tiers and one exception.** It is **freeze** in every evidence context (an Issue's RELATED card, the evidence viewer) and **find** on the sub-tab strip. The two are different tiers, so they cannot collide. History's follow and the Comparer's fold-unchanged are `Space` menu entries, since both are session-rare toggles (L3). The exception is the **Intercept queue**, where `f` forwards the held request and `⇧F` forwards them all. That is the tab's own loop key and its `f`/`⇧F` pair is consistent, so it stays, as `Ctrl-R` does for History → Repeater.
 - **`x` selects a line; `t` flips a row's flag.** `x` means "select this line" in fifteen scopes. The four rule lists (Colormarker, Match & Replace, the Probe **RULES** list and the OAST providers) enable or disable a rule with `t`, which matches `t` as **mark** in History, Issues, the Sitemap and the Intercept queue. A rule list has no marks, so nothing collides, and the Rewriter's toggle is an ordinary rebindable chord.
 - **`s` goes to the source, or flips the scope lens.** Those are its only two meanings. On the Evidence archive, an Issue's RELATED card, and the Probe list and detail, `s` opens the tab a row lives in. Everywhere else it is the Global scope lens. Swap A ⇄ B on the Comparer and the Diff is `w`, and global ⇄ project on the Colormarker and Match & Replace rule lists is a `Space` menu entry, so the lens is not shadowed there. One shadow remains. The **Activity** feed's `s` cycles the source chip, because that pane's `/` bar is a free-text query that does not parse `source:` / `level:` / `actor:`, so the three chips cannot fold into it.
-- The space menu does not work in INS. Text editors take keys first, so `Space` stays a literal character there. An action that has to be reachable while typing needs a Ctrl chord, not only a mnemonic. For this reason `Ctrl-Q` carries the Repeater/Fuzzer decoder-chain editor, which gave `Ctrl-Y` up to Copy.
+- The Space menu does not work in INS. Text editors take keys first, so `Space` stays a literal character there. An action that has to be reachable while typing needs a Ctrl chord, not only a mnemonic. For this reason `Ctrl-Q` carries the Repeater/Fuzzer decoder-chain editor, which gave `Ctrl-Y` up to Copy.
 - **History → Repeater** and **Repeater send** stay on **`Ctrl-R`** (same muscle memory). Do not move History→Repeater to bare `r`.
 - **`r` sends to the Repeater; `Ctrl-R` runs.** Bare `r` is "send this row to the Repeater" in the five scopes that have a flow to send, and nothing elsewhere. The Diff's Run moved to `Ctrl-R` (which already owns Run in nine scopes), OAST's Resume listener moved to `Shift-R`, and the Activity feed's Refresh is palette-only (`Ctrl-P` → **Refresh feed**), since the feed already re-reads on entry, on a peer's write and on the poll. The sub-tab strip renames on `e`, the menu's Rename letter, not `r`.
 - Match & Replace and Notifications ship keyless (palette / badge); rebind them if you want a Global chord.
 
-## One bare letter, one question {#grammar}
+## What each letter means {#grammar}
 
-Each bare letter answers one question on every tab. An action takes one of these only if it
-answers that letter's question. Anything else starts at L3 (the space menu).
+A single-letter shortcut has a consistent purpose across tabs. Commands that don’t fit the table below start in the Space menu (L3).
 
 | Key | Means |
 |-----|-------|
@@ -183,37 +184,28 @@ The tab bar is **nine numbered slots**, and the numbers are the primary way to m
 | Key | Action |
 |-----|--------|
 | `1`-`9` | Jump to slot N on the tab bar |
-| `0` | **Go to tab…**: a type-to-filter list of all 21 tabs, each with a line on what it is for |
+| `0` | Open **Go to tab…** to see a description of each tab and search by name. |
 | `⇧1`-`⇧9` | Jump to sub-tab N of the active tab |
 | `⇧0` | **Find sub-tab…**: the same picker `f` opens from the strip |
 
 <figure class="tui-shot">
-  <img src="/images/tui/tab-goto.svg" alt="gori Go to tab card: a filter bar over the whole tab catalog, the nine tabs on the bar wearing the digits 1 to 9 and everything else wearing none, each row followed by a line saying what that tab is for" width="1206" height="520">
-  <figcaption><code>0</code> opens the whole catalog. The nine on the bar show the digit that reaches them, and the rest show none. That is the only difference being off the bar makes.</figcaption>
+  <img src="/images/tui/tab-goto.svg" alt="Go to tab with a search field and tab descriptions. Only tabs on the bar have numbers, from 1 to 9." width="1206" height="520">
+  <figcaption>Press <code>0</code> to see all tabs, including those without numbers.</figcaption>
 </figure>
 
-These work from everywhere (the tab bar, the sub-tab strip, a list body, a drill-in
-detail, a read-only pane) except while a field is taking text (an editor in INS, a `/`
-query bar or search, a line prompt, a picker's filter, the CVSS scorer, the Decoder's
-CHAIN field). There a digit is a character, as `Space` is, so `base64`, `sha256` and
-`rot13` can be typed into a conversion chain.
+These shortcuts work on the tab bar, in sub-tab lists, in detail views, and in read-only panes. When you’re entering text, digits and `Space` work like other characters. For example, you can type `base64`, `sha256`, or `rot13` in the Decoder’s CHAIN field without switching tabs.
 
-The bar paints the numbers by default (**Preferences → Display → Tab numbers**, `settings:display`).
-The pill just past the last tab reads `0:Tabs`, the key and what it opens. It sits two
-columns after the ninth slot, so `→` walks the tabs in reading order. When the strip no
-longer fits beside it, it pins right and the tabs scroll. It shows in every layout, because
-`0` reaches the whole catalog, the nine on the bar included. The space to its right is kept
-free for a readout that is not a tab.
+Tab numbers appear by default. You can hide them in **Preferences → Display → Tab numbers** (`settings:display`).
 
-### Nine slots, and the tenth tab
+The `0:Tabs` label after the last tab reminds you that `0` opens the full list. In a narrow window, the label stays on the right while the tab names scroll.
 
-`settings:tabs` refuses a tenth tab and says so. Press `⇧K` on a row below the seam instead
-to trade it onto the bar and the last slot off. A layout saved by an older
-build (the bar used to be unbounded) is truncated to its first nine, in your own order,
-and gori names the folded tabs once on the launch that does it.
+### When the tab bar is full {#nine-slots-and-the-tenth-tab}
 
-One tab can still sit past the ninth slot. An off-bar tab you jumped to with `0` stays at the
-far right of the bar, without a number, until you leave it.
+If all nine slots are full, `settings:tabs` warns you when you try to add another tab. Press `⇧K` on the tab just below the divider to swap it with the ninth tab.
+
+If you saved more than nine tabs in an older version, gori keeps the first nine on the bar in their original order. It lists the remaining tabs once when it converts the layout.
+
+When you use `0` to open a tab outside the bar, it appears at the far right without a number until you switch tabs.
 
 If you want the old unbounded bar back, turn off **Preferences → Display → Tab bar slots**.
 The bar then scrolls with `‹` `›` again, `1`-`9` still reach its first nine tabs, and `0`
@@ -233,9 +225,9 @@ Shift (`>`, `?`, `{`, `}`, `~`, `|`, …) already implies Shift was held, so gor
 flag a terminal reports beside it (kitty's report-all-keys, xterm's `modifyOtherKeys`). A bare
 `>` opens [Send flow to…](#send-flow-to) and `?` opens Help on those terminals too.
 
-## The space menu {#space-menu}
+## The Space menu {#space-menu}
 
-> **Learning the menus?** [Space Menu & Palette](/guide/space-menu-and-palette/) walks through the space menu, its second cards and the palette's search, with a five-minute exercise. This section is the reference: the rules behind every letter and the full tables.
+> **Learning the menus?** [Space Menu & Palette](/guide/space-menu-and-palette/) walks through the Space menu, its second cards and the palette's search, with a five-minute exercise. This section is the reference: the rules behind every letter and the full tables.
 
 `Space` in a navigable pane opens the action menu for where you are. It lists the
 pane's own verbs, grouped under `COMMON` and the focused area's label, each fronted by one
@@ -263,7 +255,7 @@ commands. It uses the same set `Space` would show there, plus the actions that h
 letter. The pane's matches come first under `THIS TAB`, then the app commands under `APP`.
 Each tab row shows its fast path on the right: its key if it has one, else its menu letter
 (`␣ t` means `Space`, then `t`; `␣ > c` is a row inside [Send flow to…](#send-flow-to)). If you have rows marked, the title reads
-`COMMANDS · 3 MARKED`, as in the space menu, and a batch action acts on all of
+`COMMANDS · 3 MARKED`, as in the Space menu, and a batch action acts on all of
 them. With the query empty, the palette lists only the app commands.
 
 If there are no matches, the palette can suggest another pane on the same tab.
@@ -290,7 +282,7 @@ notifications. The `j` key toggles the read-only background jobs list.
 
 ### Actions only the palette lists {#palette-only}
 
-The space menu holds what you press often, and the palette holds the rest. An action that
+The Space menu holds what you press often, and the palette holds the rest. An action that
 only repeats a key you already have, for an editing or navigation convenience, or that you use
 about once a session to configure something, has no menu row. Type its name into `Ctrl-P` from
 the tab it belongs to and it is listed under `THIS TAB`. Its key, where it has one, still
@@ -527,7 +519,7 @@ These vim spellings are not offered:
 - **`:` commands, including `:42`.** A bare `:` is [reserved](#reserved-keys) for gori's own command line, so go-to-line stays `Ctrl-G` under both keysets.
 - **`x`, `D`, `P`, `o`, `J` and the rest of vim's editing keys.** Delete and paste are the READ-mode edits gori has. Everything else happens in INSERT.
 - **A rule list's enable/disable** (Colormarker, Probe rules, OAST providers, Rewriter), which is `t` on all four. It is not a selection, so no keyset moves it.
-- **The Intercept queue's select-line**, which has no key. That pane reaches it from the space menu, and a keyset only respells existing keys, so it does not add one.
+- **The Intercept queue's select-line**, which has no key. That pane reaches it from the Space menu, and a keyset only respells existing keys, so it does not add one.
 
 ### The override order
 
@@ -539,11 +531,11 @@ your own rebinding  >  the keyset  >  the OS default profile  >  the shipped cho
 
 If you pick `vim-ish` and then rebind one action in the [Key Bindings editor](#editing), that one stays where you put it. "Reset to default" on a row puts it back to the active keyset's spelling, not to the shipped one.
 
-The footer, Help, command palette, space menu and Key Bindings editor use the effective keymap. Under `vim-ish` the Notes footer shows `/:Find` in READ. In INS, slash types a character and the footer shows the command chord for Find. Binding another action to `⇧V` is refused because Select line already uses it.
+The footer, Help, command palette, Space menu and Key Bindings editor use the effective keymap. Under `vim-ish` the Notes footer shows `/:Find` in READ. In INS, slash types a character and the footer shows the command chord for Find. Binding another action to `⇧V` is refused because Select line already uses it.
 
-### It does not touch the space menu's letters
+### It does not touch the Space menu's letters
 
-A keyset moves the key you press in the pane, not the letter the [space menu](#space-menu) puts in front of a row. Any per-action rebind follows the same rule, so menu letters never change. Under `vim-ish` the menu still fronts Select line with `x`, and prints the live chord beside it:
+A keyset moves the key you press in the pane, not the letter the [Space menu](#space-menu) puts in front of a row. Any per-action rebind follows the same rule, so menu letters never change. Under `vim-ish` the menu still fronts Select line with `x`, and prints the live chord beside it:
 
 ```text
 │ x Select line   ⇧V │
@@ -628,9 +620,9 @@ An absent action uses the profile default. Unknown ids and unparseable chords ar
 ## Limitations
 
 - Only an action's **primary** chord is shown/edited. Navigation aliases (the arrow-key duplicates of `j` / `k`, for example) aren't listed.
-- Every surface that names a rebindable chord reads it from the effective keymap: the **command palette**, the **space menu**, the **Help** tab and its popup, the status-bar hint strips, and the empty-state cards. What stays literal is not a verb: the claimed `^P` / `^N` / `^W` / `^1-9` family (the sub-tab alias) and structural keys (`esc`, `↵`, arrows, `↹`).
+- Every surface that names a rebindable chord reads it from the effective keymap: the **command palette**, the **Space menu**, the **Help** tab and its popup, the status-bar hint strips, and the empty-state cards. What stays literal is not a verb: the claimed `^P` / `^N` / `^W` / `^1-9` family (the sub-tab alias) and structural keys (`esc`, `↵`, arrows, `↹`).
 - Space-menu mnemonic letters are fixed per action (Helix-like). Rebinding changes the direct chord, not the space-menu letter.
-- Where the **sub-tab strip** binds a letter for an action, the menu spells that action with the same letter: `t` marks the sub-tab, `f` lists and searches the sub-tabs, `⇧T` marks the whole strip, and `e` renames. `r` is `Run`/`Send` (the menu echo of `Ctrl-R`) in the Repeater, Fuzzer, Miner and Sequencer, so Rename on the strip (formerly `r`) is the menu's `e`, and `r` on the strip does nothing. See [the space menu](#space-menu) for the whole table.
+- Where the **sub-tab strip** binds a letter for an action, the menu spells that action with the same letter: `t` marks the sub-tab, `f` lists and searches the sub-tabs, `⇧T` marks the whole strip, and `e` renames. `r` is `Run`/`Send` (the menu echo of `Ctrl-R`) in the Repeater, Fuzzer, Miner and Sequencer, so Rename on the strip (formerly `r`) is the menu's `e`, and `r` on the strip does nothing. See [the Space menu](#space-menu) for the whole table.
 - The editor actions are rebindable individually, and as a set via [Editor keysets](#editor-keysets). The rebind editor does not move the few whose chord a hardcoded guard answers first: `Esc` (back to READ), `Ctrl-Z`, `Ctrl-F` and `Ctrl-G`. They are listed in the Help sheet so you can read them, and a keyset can give them a second, bare spelling, which is how `vim-ish` reaches `u` and `/`.
 - Press **`?`** from a navigable context to open the key cheat-sheet as a popup over the pane you are in, starting at that tab's section. Press **`?`** again inside it for the full **Help** tab.
 

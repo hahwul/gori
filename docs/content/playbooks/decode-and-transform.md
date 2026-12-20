@@ -1,13 +1,15 @@
 +++
 title = "Decode and transform data"
-description = "Chain converters into a pipeline (decode, decode again, hash) and watch each step's output, then save it for reuse."
+description = "Combine several conversions, check the output of each step, and save the sequence for reuse."
 weight = 60
 
 [extra]
 group = "Workbenches"
 +++
 
-The **Decoder** runs a value through a chain of converters (base64, URL, JWT, a hash, compression) one step at a time, showing the output of each. This playbook builds a chain, reads where it succeeds or garbles, and saves it under a name so the next value runs through it in one keystroke. It takes a few minutes and sends no traffic. The workbench only transforms values locally, so nothing here needs a target, a scope, or an authorized host.
+If you regularly apply the same conversions to different values, save them as a *chain* in **Decoder**. You can combine base64, URL, JWT, hashing, and compression steps. Check each step’s output, name the chain, and reuse it on another value.
+
+This exercise takes a few minutes. All conversions run locally and send no network traffic.
 
 > **Before you begin.** Have gori running (the [Quick Start](/getting-started/quick-start/) gets you there). No capture, project scope, or network target is required, and nothing the Decoder does leaves your machine.
 

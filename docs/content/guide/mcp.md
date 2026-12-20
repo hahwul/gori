@@ -539,7 +539,7 @@ unknown tool names: search_history ×2
 
 `--since=24h`, `--since=7d` (the default) or `--since=all` sets how far back it reads, and `--json` prints every tally, including the tools no session called. A call for a real tool the server was started without (`--tools`) is listed apart, as **not served, but asked for**.
 
-## Why an MCP Seam
+## Why gori uses MCP {#why-an-mcp-seam}
 
 gori has no built-in AI chat. Agents reach it through MCP, so you choose the model, your traffic goes nowhere you did not send it, and the same interface serves scripts and agents. [`gori run`](/guide/scripting/) covers the non-interactive path, and MCP covers the interactive-agent path.
 

@@ -1,6 +1,6 @@
 +++
 title = "TUI 테마"
-description = "gori의 내장 컬러 테마를 전환하거나, 직접 만든 테마를 넣습니다."
+description = "기본 제공 테마를 바꾸거나 직접 만든 테마를 추가하는 방법을 설명합니다."
 weight = 100
 
 [extra]
@@ -19,9 +19,9 @@ gori는 내장 컬러 테마 32개를 제공합니다. `goridark`(기본값), `g
 
 ## 테마 전환 {#switching-themes}
 
-`Ctrl-,`(또는 상단 바의 `⚙` 칩)로 Preferences를 열고 **Appearance**로 이동한 뒤 **Theme** 행에서 `↵`를 누릅니다. 이 행은 현재 테마를 인라인으로 미리 보여줍니다. 이름과 팔레트 스와치가 함께 표시됩니다. `Ctrl-P` → **Settings: Theme**으로 같은 선택기를 한 번에 열 수도 있습니다.
+`Ctrl-,` 또는 상단 바의 `⚙`로 Preferences를 열고 **Appearance**로 이동하세요. **Theme** 행에 현재 테마의 이름과 색상 견본이 보입니다. 이 행에서 `↵`를 누르거나 커맨드 팔레트(`Ctrl-P`)에서 **Settings: Theme**를 선택하면 테마 목록이 열립니다.
 
-선택기는 세로로 스크롤되는 목록입니다. 각 행은 테마 팔레트의 작은 스와치를 보여주며, 행을 선택하면 실시간으로 미리보기가 나타납니다. `Enter`는 선택을 적용해 저장하고, `Esc`는 되돌립니다.
+목록에서 다른 테마로 이동하면 화면 색상이 바로 바뀝니다. `Enter`를 누르면 선택한 테마를 저장하고, `Esc`를 누르면 원래 테마로 돌아갑니다.
 
 <figure class="tui-shot">
   <img src="/images/tui/appearance-themes.svg" alt="각 테마 이름 오른쪽에 대표 색상이 나란히 표시된 테마 선택기" width="1206" height="466" loading="lazy" decoding="async">

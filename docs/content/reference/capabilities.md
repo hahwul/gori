@@ -4,10 +4,7 @@ description = "What gori can capture, intercept, replay, and fuzz across protoco
 weight = 5
 +++
 
-gori has three entry points over shared project data and engine modules: the interactive TUI,
-the headless `gori run` CLI, and the MCP server. Sharing an engine means the same request policy
-and analysis apply wherever a workflow is exposed. Not every UI gesture is a CLI command or an
-MCP tool, though.
+The TUI, the `gori run` CLI, and the MCP server share project data and use the same engine. Features available in multiple interfaces follow the same request policies and analysis rules. Some actions, such as switching tabs, are specific to the TUI.
 
 ## Protocols and operations
 

@@ -112,6 +112,6 @@ gori mcp --read-only --install-claude-code
 
 ## 다음 단계 {#next-steps}
 
-- [MCP 서버](/ko/guide/mcp/): 전체 도구 목록, 라이브 인터셉트, gori가 MCP 이음새를 쓰는 이유
+- [MCP 서버](/ko/guide/mcp/)에서 전체 도구 목록과 라이브 인터셉트 기능, gori가 MCP를 사용하는 이유를 확인할 수 있습니다.
 - [CLI Reference](/ko/reference/cli/): 전체 `gori mcp` 플래그
 - [Query Language](/ko/reference/query-language/): 에이전트가 `list_history`에 사용하는 필터 문법
