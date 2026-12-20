@@ -6,7 +6,7 @@ weight = 10
 
 gori는 [Crystal](https://crystal-lang.org/)로 작성되었습니다. 아래에서 사전 빌드된 채널을 고르거나, 플랫폼에 맞는 것이 없으면 [소스에서 빌드](#build-from-source)하세요. `gori`가 `PATH`에 올라가면 [설치 확인](#verify-the-installation)으로 넘어가세요.
 
-**HTTP/3**은 v0.11.1 이후 `main`에 추가됐습니다. 현재 macOS와 Linux용 릴리스 빌드에는 HTTP/3이 포함됩니다. Windows 릴리스(Chocolatey 포함)와 Linux [Snap](#snap) 패키지는 [HTTP/3 없이 빌드](#building-without-http-3)됩니다.
+**HTTP/3**은 v0.11.1 이후 `main`에 추가됐습니다. macOS와 Linux용 릴리스 빌드와 새 [Snap](#snap) 빌드에는 HTTP/3이 포함됩니다. Windows 릴리스(Chocolatey 포함)는 [HTTP/3 없이 빌드](#building-without-http-3)됩니다. 이미 게시된 v0.11.1 패키지에는 HTTP/3이 없습니다.
 
 ## 빠른 설치 (curl) {#quick-install-curl}
 
@@ -103,7 +103,7 @@ sudo snap install gori
 
 strict confinement에서는 홈의 숨김 디렉터리에 접근할 수 없으므로, 스냅의 `GORI_HOME`(설정, 루트 CA, 프로젝트 데이터베이스)은 `~/.gori`가 아니라 `~/snap/gori/common`입니다. `gori update`는 스냅 설치를 인식해 `snap refresh gori`를 출력합니다(`PATH`에 `snap` 명령이 있으면 `gori update --exec`가 바로 실행합니다).
 
-스냅은 베이스가 OpenSSL 3.0을 싣고 있어 [HTTP/3 없이](#building-without-http-3) 빌드됩니다. 그래서 스냅에서는 `--http3`, MCP `http3:true`, `http3` 리스너 플래그가 HTTP/3이 빌드에 들어 있지 않다고 알립니다.
+새 스냅 빌드는 core26의 OpenSSL 3.5를 사용하며 HTTP/3을 포함합니다. 고정 버전의 ngtcp2와 nghttp3를 빌드 시 gori에 링크합니다. 이미 게시된 v0.11.1 스냅에는 HTTP/3이 없습니다.
 
 ## Nix {#nix}
 
@@ -281,7 +281,7 @@ HTTP/3을 위해 네이티브 라이브러리 둘을 더 링크합니다. OpenSS
 
 아래 스크립트는 `pkg-config`가 찾은 OpenSSL로 ngtcp2 1.26.0과 nghttp3 1.19.0을 빌드해 `.quic-deps`에 정적 라이브러리로 설치합니다. CMake, curl, xz 압축을 풀 수 있는 tar가 필요합니다.
 
-시스템에 두 라이브러리와 OpenSSL 어댑터가 이미 있다면 스크립트 실행과 `export`를 건너뛰세요. macOS에서는 Crystal과 같은 OpenSSL에 링크되는 경우 `brew install libngtcp2 libnghttp3`로 설치할 수도 있습니다. OpenSSL 버전이 낮으면 [HTTP/3 없이 빌드](#building-without-http-3)하세요. Windows용 Crystal은 자체 OpenSSL을 포함하고 snap의 베이스는 OpenSSL 3.0을 제공하므로 두 패키지 모두 HTTP/3을 제외합니다.
+시스템에 두 라이브러리와 OpenSSL 어댑터가 이미 있다면 스크립트 실행과 `export`를 건너뛰세요. macOS에서는 Crystal과 같은 OpenSSL에 링크되는 경우 `brew install libngtcp2 libnghttp3`로 설치할 수도 있습니다. OpenSSL 버전이 낮으면 [HTTP/3 없이 빌드](#building-without-http-3)하세요. Windows용 Crystal은 자체 OpenSSL을 포함하므로 Windows 패키지는 HTTP/3을 제외합니다. 새 스냅 빌드는 core26의 OpenSSL에 맞춰 두 라이브러리를 빌드합니다.
 
 ### 빌드 {#build}
 

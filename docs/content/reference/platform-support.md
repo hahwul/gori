@@ -22,7 +22,7 @@ Tier 1 platforms are "the whole of gori". Each one:
 | Linux x86_64 | `gori-v*-linux-x86_64` (static, musl) | AUR, Snap, Nix, Docker | The specs mirroring a change on every pull request, the full suite on every push to `main`; the release binary is checked to be static and run |
 | Linux arm64 | `gori-v*-linux-arm64` (static, musl) | Nix, Docker | The Docker image is built natively on every push to `main`; the release binary is checked to be static and run |
 
-The macOS and Linux release builds on `main` include [HTTP/3](/getting-started/installation/), added after v0.11.1. The Linux [Snap package](/getting-started/installation/#snap) omits it because its base ships OpenSSL 3.0.
+The macOS and Linux release builds on `main` include [HTTP/3](/getting-started/installation/), added after v0.11.1. New Linux [Snap builds](/getting-started/installation/#snap) use core26's OpenSSL 3.5 and include HTTP/3. The published v0.11.1 snap predates it.
 
 The spec suite does not run on macOS or Linux arm64 in CI, so CI does not catch a regression specific to one of those targets.
 

@@ -22,7 +22,7 @@ Tier 1은 "gori 전부가 동작하는" 플랫폼입니다. 각 플랫폼은 다
 | Linux x86_64 | `gori-v*-linux-x86_64` (정적, musl) | AUR, Snap, Nix, Docker | PR마다 변경에 대응하는 스펙, `main` 푸시마다 전체 스펙 스위트. 릴리스 바이너리는 정적 링크 여부 확인 후 실행 |
 | Linux arm64 | `gori-v*-linux-arm64` (정적, musl) | Nix, Docker | `main` 푸시마다 Docker 이미지를 네이티브로 빌드. 릴리스 바이너리는 정적 링크 여부 확인 후 실행 |
 
-macOS와 Linux용 릴리스 빌드에는 v0.11.1 이후 `main`에 추가된 [HTTP/3](/ko/getting-started/installation/)이 포함됩니다. Linux [Snap 패키지](/ko/getting-started/installation/#snap)는 기반 환경이 OpenSSL 3.0을 사용해 HTTP/3을 지원하지 않습니다.
+macOS와 Linux용 릴리스 빌드에는 v0.11.1 이후 `main`에 추가된 [HTTP/3](/ko/getting-started/installation/)이 포함됩니다. 새 Linux [Snap 빌드](/ko/getting-started/installation/#snap)는 core26의 OpenSSL 3.5를 사용해 HTTP/3을 포함합니다. 이미 게시된 v0.11.1 스냅에는 HTTP/3이 없습니다.
 
 macOS와 Linux arm64에서는 CI가 스펙 스위트를 돌리지 않으므로, 이 대상에서만 나타나는 회귀는 CI가 잡지 못합니다.
 

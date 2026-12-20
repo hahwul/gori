@@ -6,7 +6,7 @@ weight = 10
 
 gori is written in [Crystal](https://crystal-lang.org/). Pick a pre-built channel below, or [build from source](#build-from-source) if none fits your platform. Once `gori` is on your `PATH`, jump to [Verify the Installation](#verify-the-installation).
 
-**HTTP/3** landed on `main` after v0.11.1. The macOS and Linux release builds now include it. The Windows release (including Chocolatey) and the Linux [Snap](#snap) package ship [without HTTP/3](#building-without-http-3).
+**HTTP/3** landed on `main` after v0.11.1. The macOS and Linux release builds and new [Snap](#snap) builds include it. The Windows release (including Chocolatey) is [built without HTTP/3](#building-without-http-3). Published v0.11.1 packages predate HTTP/3.
 
 ## Quick install (curl)
 
@@ -103,7 +103,7 @@ sudo snap install gori
 
 Strict confinement keeps the snap out of hidden directories in your home, so its `GORI_HOME` (settings, root CA, project databases) is `~/snap/gori/common` rather than `~/.gori`. `gori update` recognises a snap install and prints `snap refresh gori` (`gori update --exec` runs it when a `snap` command is on `PATH`).
 
-The snap is built [without HTTP/3](#building-without-http-3), because its base ships OpenSSL 3.0. `--http3`, MCP `http3:true` and the `http3` listener flag say so there.
+New snap builds use core26's OpenSSL 3.5 and include HTTP/3. The pinned ngtcp2 and nghttp3 libraries are linked into gori at build time. The published v0.11.1 snap predates HTTP/3.
 
 ## Nix
 
@@ -282,7 +282,7 @@ HTTP/3 links two more native libraries: **ngtcp2**, with its OpenSSL adapter `li
 
 The script below builds ngtcp2 1.26.0 and nghttp3 1.19.0 as static libraries in `.quic-deps` against the OpenSSL found by `pkg-config`. It requires CMake, curl and tar with xz support.
 
-Skip the script and the `export` if your system already provides both libraries and the OpenSSL adapter. On macOS, `brew install libngtcp2 libnghttp3` also works if they link against the same OpenSSL as Crystal. With older OpenSSL, [build without HTTP/3](#building-without-http-3). The Windows package omits HTTP/3 because Crystal ships its own OpenSSL on Windows. The snap omits it because its base ships OpenSSL 3.0.
+Skip the script and the `export` if your system already provides both libraries and the OpenSSL adapter. On macOS, `brew install libngtcp2 libnghttp3` also works if they link against the same OpenSSL as Crystal. With older OpenSSL, [build without HTTP/3](#building-without-http-3). The Windows package omits HTTP/3 because Crystal ships its own OpenSSL on Windows. New snap builds use core26 and build the libraries against its OpenSSL.
 
 ### Build
 
