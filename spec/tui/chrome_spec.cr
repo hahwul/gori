@@ -96,4 +96,12 @@ describe Gori::Tui::Chrome do
     b.row(0).should contain("1:" + "a" * 20 + "… #x")
     b.row(0).should contain("2:" + "b" * 20 + "… #y")
   end
+
+  it "packs a window near the end of a long mixed-width strip" do
+    labels = Array.new(1000, "메모" * 20)
+    rect = Rect.new(0, 0, 54, 1)
+    segs = Chrome.strip_segments(rect, labels, 998)
+    segs.map(&.first).should eq([997, 998])
+    segs.map(&.[1].w).should eq([17, 17])
+  end
 end

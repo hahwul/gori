@@ -863,26 +863,31 @@ module Gori::Tui
     # Shared by the top tab menu + the Repeater/Notes sub-tab strips so the active tab
     # is never scrolled off into the hidden overflow.
     def self.scroll_start(widths : Array(Int32), active_idx : Int32, avail : Int32, prev_start : Int32 = 0, gap : Int32 = 1) : Int32
+      window_start(widths.size, active_idx, avail, prev_start, gap) { |i| widths[i] }
+    end
+
+    private def self.window_start(count : Int32, active_idx : Int32, avail : Int32,
+                                  prev_start : Int32, gap : Int32, & : Int32 -> Int32) : Int32
       return 0 if active_idx <= 0
       # Walk back from the active tab only as far as the current window.
       # A distant jump used to sum a shrinking prefix at every step.
       floor = prev_start.clamp(0, active_idx)
       start = active_idx
-      used = widths[start].to_i64
+      used = (yield start).to_i64
       while start > floor
-        extra = widths[start - 1].to_i64 + gap
+        extra = (yield start - 1).to_i64 + gap
         return start if used + extra > avail
         used += extra
         start -= 1
       end
       return 0 if start == 0
       # Reclaim space to the left only once the entire tail fits.
-      (active_idx + 1...widths.size).each do |i|
-        used += widths[i].to_i64 + gap
+      (active_idx + 1...count).each do |i|
+        used += (yield i).to_i64 + gap
         return start if used > avail
       end
       while start > 0
-        used += widths[start - 1].to_i64 + gap
+        used += (yield start - 1).to_i64 + gap
         break if used > avail
         start -= 1
       end
@@ -1033,22 +1038,25 @@ module Gori::Tui
       # they would agree with each other and disagree with the screen — a click on the visible
       # tail of one chip landing on the next. `x`, `rect.right` and scroll_start's `avail` were
       # always columns; they were merely being fed character counts.
-      labels = fit_chip_labels(labels, {rect.w - 2, 0}.max)
-      widths = labels.map { |label| strip_chip_width(label) }
+      avail = {rect.w - 2, 0}.max
+      budget = chip_name_budget(labels, avail)
       # Window over the VISIBLE positions so the active chip stays on-screen; reserve a
       # column on each edge for the ‹ / › overflow markers.
       apos = visible ? (visible.index(active) || 0) : active
-      start = scroll_start(widths, apos, {rect.w - 2, 0}.max, prev_start, gap: 2)
+      start = window_start(labels.size, apos, avail, prev_start, 2) do |i|
+        strip_chip_width(budget ? clip_chip_name(labels[i], budget) : labels[i])
+      end
       x = rect.x + 1
       last = start - 1
       (start...labels.size).each do |pos|
-        seg_w = widths[pos]
+        label = budget ? clip_chip_name(labels[pos], budget) : labels[pos]
+        seg_w = strip_chip_width(label)
         # A first chip wider than the whole strip (a long CJK session name on a narrow pane)
         # is clipped rather than dropped: `scroll_start` parked the window on it, so dropping
         # it left the strip with no active chip and nothing to click.
         seg_w = {seg_w, rect.right - 1 - x}.min if segs.empty?
         break if seg_w < 3 || x + seg_w > rect.right - 1 # leave the last column for the › marker
-        segs << {visible ? visible[pos] : pos, labels[pos], Rect.new(x, rect.y, seg_w, 1)}
+        segs << {visible ? visible[pos] : pos, label, Rect.new(x, rect.y, seg_w, 1)}
         x += seg_w + 2 # two columns of breathing room between chips
         last = pos
       end
@@ -1069,23 +1077,23 @@ module Gori::Tui
     # The name columns every chip keeps before the strip scrolls instead of clipping further.
     SUBTAB_NAME_FLOOR = 16
 
-    # `labels` with every name zone (`chip_zones`: between `N:` and ` #tags`) clipped to ONE
+    # Clip each name zone (between the index and tags) to a single
     # shared column budget — the widest that lets every visible chip fit in `avail`, never
     # under SUBTAB_NAME_FLOOR. A strip with room shows whole names; a crowded one clips them
     # all alike, then scrolls. Binary search: the strip is laid out several times a frame.
-    private def self.fit_chip_labels(labels : Array(String), avail : Int32) : Array(String)
+    private def self.chip_name_budget(labels : Array(String), avail : Int32) : Int32?
       lo = SUBTAB_NAME_FLOOR
       # Each segment needs at least three cells and each gap two. Once
       # even that cannot fit, no trial width can avoid scrolling.
-      return labels.map { |l| clip_chip_name(l, lo) } if labels.size.to_i64 * 5 - 2 > avail
-      return labels if strip_fits?(labels, avail)
+      return lo if labels.size.to_i64 * 5 - 2 > avail
+      return nil if strip_fits?(labels, avail)
       hi = labels.max_of { |label| name_cols(label) } - 1
-      return labels.map { |l| clip_chip_name(l, lo) } if hi <= lo
+      return lo if hi <= lo
       while lo < hi
         mid = (lo + hi + 1) // 2
         strip_fits?(labels, avail, mid) ? (lo = mid) : (hi = mid - 1)
       end
-      labels.map { |l| clip_chip_name(l, lo) }
+      lo
     end
 
     # A blank name still needs a selectable interior cell. A two-cell
