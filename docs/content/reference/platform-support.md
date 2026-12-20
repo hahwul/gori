@@ -40,7 +40,6 @@ Release binaries for Windows start with v0.8.0.
 
 | Area | On Windows |
 |------|------------|
-| HTTP/3 | The Windows release is [built without HTTP/3](/getting-started/installation/#building-without-http-3). Chocolatey and the Windows Claude Desktop bundle ship the same binary. |
 | Console | The TUI needs VT sequences (Windows 10 1809+). The classic console draws ASCII borders and symbols and maps RGB colors to its 16-color palette. Captured and edited text keeps the symbols it arrived with. When the console face is a Latin face such as Consolas, gori switches it to a fullwidth face (Malgun Gothic when that is installed) for the session so Hangul fills both columns, and restores the previous face on exit. Set `GORI_ASCII=1` to use the same symbols in any terminal, or `GORI_ASCII=0` to use Unicode chrome. For bold text in Windows Terminal, set the profile's [Intense text style](https://learn.microsoft.com/windows/terminal/customize-settings/profile-appearance#intense-text-formatting) to Bold or All. |
 | Windows Terminal shortcuts | Use `Alt+,` for gori Preferences and `Alt+V` for transport in the Repeater or Fuzzer. Windows Terminal reserves the Ctrl versions for its own Settings and Paste. |
 | Signals | There are no POSIX signals. Ctrl-C and Ctrl-Break act as `INT`. Closing the console window, logging off or shutting down act as `TERM`, but Windows ends the process soon after, so cleanup on those gets little time. |

@@ -6,7 +6,7 @@ weight = 10
 
 gori is written in [Crystal](https://crystal-lang.org/). Pick a pre-built channel below, or [build from source](#build-from-source) if none fits your platform. Once `gori` is on your `PATH`, jump to [Verify the Installation](#verify-the-installation).
 
-**HTTP/3** landed on `main` after v0.11.1. The macOS and Linux release builds and new [Snap](#snap) builds include it. The Windows release (including Chocolatey) is [built without HTTP/3](#building-without-http-3). Published v0.11.1 packages predate HTTP/3.
+**HTTP/3** landed on `main` after v0.11.1. New macOS, Linux and Windows release builds and new [Snap](#snap) builds include it. Published v0.11.1 packages predate HTTP/3.
 
 ## Quick install (curl)
 
@@ -282,7 +282,7 @@ HTTP/3 links two more native libraries: **ngtcp2**, with its OpenSSL adapter `li
 
 The script below builds ngtcp2 1.26.0 and nghttp3 1.19.0 as static libraries in `.quic-deps` against the OpenSSL found by `pkg-config`. It requires CMake, curl and tar with xz support.
 
-Skip the script and the `export` if your system already provides both libraries and the OpenSSL adapter. On macOS, `brew install libngtcp2 libnghttp3` also works if they link against the same OpenSSL as Crystal. With older OpenSSL, [build without HTTP/3](#building-without-http-3). The Windows package omits HTTP/3 because Crystal ships its own OpenSSL on Windows. New snap builds use core26 and build the libraries against its OpenSSL.
+Skip the script and the `export` if your system already provides both libraries and the OpenSSL adapter. On macOS, `brew install libngtcp2 libnghttp3` also works if they link against the same OpenSSL as Crystal. With older OpenSSL, [build without HTTP/3](#building-without-http-3). Windows builds use one vcpkg OpenSSL for both Crystal and ngtcp2. New snap builds use core26 and build the libraries against its OpenSSL.
 
 ### Build
 
@@ -329,16 +329,13 @@ Every HTTP/3 entry point then says it is not built in (`--http3`, MCP `http3:tru
 
 ### Building on Windows
 
-Crystal's Windows installer ships every library gori links except SQLite (with FTS5), Brotli and Zstd. Take those from [vcpkg](https://vcpkg.io/) as static libraries, and build with `--static` so the static C runtime matches them:
+The Windows build uses [vcpkg](https://vcpkg.io/) to install SQLite (with FTS5), Brotli, Zstd, ngtcp2, nghttp3 and one OpenSSL 3.5 for both Crystal and ngtcp2. On a Windows Git Bash shell with Crystal and vcpkg installed, run the same build script as CI:
 
 ```bash
-vcpkg install --triplet x64-windows-static "sqlite3[fts5]" brotli zstd
-export CRYSTAL_LIBRARY_PATH="$(crystal env CRYSTAL_LIBRARY_PATH);C:\vcpkg\installed\x64-windows-static\lib"
-shards install
-crystal build src/main.cr -o bin/gori.exe --release --static -Dwithout_http3
+scripts/build-windows.sh src/main.cr bin/gori.exe --release --no-debug
 ```
 
-That build leaves HTTP/3 out. ngtcp2 has to link the same OpenSSL Crystal does, and the Windows compiler ships its own rather than a vcpkg copy. Passing `-Dwithout_http3` is what `scripts/build-windows.sh` does for the release `.exe`. Every HTTP/3 entry point then says HTTP/3 is not built in.
+The script checks out the pinned vcpkg baseline, selects vcpkg's OpenSSL for Crystal and the QUIC adapter, then links a static `.exe` with HTTP/3.
 
 ## Verify the Installation
 

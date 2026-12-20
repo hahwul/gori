@@ -93,7 +93,11 @@ require "./conn"
         end
       rescue ex : IO::Error
         return if @closed
-        refused = ex.os_error == Errno::ECONNREFUSED
+        {% if flag?(:win32) %}
+          refused = ex.os_error == WinError::WSAECONNREFUSED
+        {% else %}
+          refused = ex.os_error == Errno::ECONNREFUSED
+        {% end %}
         message = refused ? closed_port_message(conn) : "the UDP socket failed: #{ex.message}"
         conn.fail(Quic::Error.new(:connect, message), notify_peer: false)
       rescue ex

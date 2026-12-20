@@ -6,7 +6,7 @@ weight = 10
 
 gori는 [Crystal](https://crystal-lang.org/)로 작성되었습니다. 아래에서 사전 빌드된 채널을 고르거나, 플랫폼에 맞는 것이 없으면 [소스에서 빌드](#build-from-source)하세요. `gori`가 `PATH`에 올라가면 [설치 확인](#verify-the-installation)으로 넘어가세요.
 
-**HTTP/3**은 v0.11.1 이후 `main`에 추가됐습니다. macOS와 Linux용 릴리스 빌드와 새 [Snap](#snap) 빌드에는 HTTP/3이 포함됩니다. Windows 릴리스(Chocolatey 포함)는 [HTTP/3 없이 빌드](#building-without-http-3)됩니다. 이미 게시된 v0.11.1 패키지에는 HTTP/3이 없습니다.
+**HTTP/3**은 v0.11.1 이후 `main`에 추가됐습니다. 새 macOS·Linux·Windows 릴리스 빌드와 새 [Snap](#snap) 빌드에는 HTTP/3이 포함됩니다. 이미 게시된 v0.11.1 패키지에는 HTTP/3이 없습니다.
 
 ## 빠른 설치 (curl) {#quick-install-curl}
 
@@ -281,7 +281,7 @@ HTTP/3을 위해 네이티브 라이브러리 둘을 더 링크합니다. OpenSS
 
 아래 스크립트는 `pkg-config`가 찾은 OpenSSL로 ngtcp2 1.26.0과 nghttp3 1.19.0을 빌드해 `.quic-deps`에 정적 라이브러리로 설치합니다. CMake, curl, xz 압축을 풀 수 있는 tar가 필요합니다.
 
-시스템에 두 라이브러리와 OpenSSL 어댑터가 이미 있다면 스크립트 실행과 `export`를 건너뛰세요. macOS에서는 Crystal과 같은 OpenSSL에 링크되는 경우 `brew install libngtcp2 libnghttp3`로 설치할 수도 있습니다. OpenSSL 버전이 낮으면 [HTTP/3 없이 빌드](#building-without-http-3)하세요. Windows용 Crystal은 자체 OpenSSL을 포함하므로 Windows 패키지는 HTTP/3을 제외합니다. 새 스냅 빌드는 core26의 OpenSSL에 맞춰 두 라이브러리를 빌드합니다.
+시스템에 두 라이브러리와 OpenSSL 어댑터가 이미 있다면 스크립트 실행과 `export`를 건너뛰세요. macOS에서는 Crystal과 같은 OpenSSL에 링크되는 경우 `brew install libngtcp2 libnghttp3`로 설치할 수도 있습니다. OpenSSL 버전이 낮으면 [HTTP/3 없이 빌드](#building-without-http-3)하세요. Windows 빌드는 Crystal과 ngtcp2에 같은 vcpkg OpenSSL을 사용합니다. 새 스냅 빌드는 core26의 OpenSSL에 맞춰 두 라이브러리를 빌드합니다.
 
 ### 빌드 {#build}
 
@@ -328,16 +328,13 @@ shards build --release -Dwithout_http3
 
 ### Windows에서 빌드 {#building-on-windows}
 
-Crystal의 Windows 설치본에는 SQLite(FTS5 포함), Brotli, Zstd를 뺀 gori의 링크 라이브러리가 모두 들어 있습니다. 이 셋은 [vcpkg](https://vcpkg.io/)에서 정적 라이브러리로 받고, 정적 C 런타임이 맞도록 `--static`으로 빌드하세요:
+Windows 빌드는 [vcpkg](https://vcpkg.io/)로 SQLite(FTS5 포함), Brotli, Zstd, ngtcp2, nghttp3와 Crystal·ngtcp2가 함께 사용할 OpenSSL 3.5를 설치합니다. Windows Git Bash에서 Crystal과 vcpkg를 설치한 뒤 CI와 같은 빌드 스크립트를 실행하세요:
 
 ```bash
-vcpkg install --triplet x64-windows-static "sqlite3[fts5]" brotli zstd
-export CRYSTAL_LIBRARY_PATH="$(crystal env CRYSTAL_LIBRARY_PATH);C:\vcpkg\installed\x64-windows-static\lib"
-shards install
-crystal build src/main.cr -o bin/gori.exe --release --static -Dwithout_http3
+scripts/build-windows.sh src/main.cr bin/gori.exe --release --no-debug
 ```
 
-이 빌드에는 HTTP/3이 들어 있지 않습니다. ngtcp2는 Crystal이 링크하는 OpenSSL과 같은 것을 써야 하는데, Windows의 Crystal은 vcpkg가 아니라 자기 OpenSSL을 들고 있습니다. 릴리스 `.exe`를 만드는 `scripts/build-windows.sh`도 `-Dwithout_http3`를 넘깁니다. HTTP/3 진입점은 그때 HTTP/3이 빌드에 들어 있지 않다고 알립니다.
+스크립트는 고정된 vcpkg 기준 버전을 체크아웃하고 Crystal과 QUIC 어댑터가 같은 vcpkg OpenSSL을 사용하도록 설정한 뒤 HTTP/3을 포함한 정적 `.exe`를 링크합니다.
 
 ## 설치 확인 {#verify-the-installation}
 

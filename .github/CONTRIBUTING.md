@@ -30,9 +30,8 @@ running `just test` on a fresh checkout without system libraries.
 For `shards build` or `crystal build`, repeat the `export PKG_CONFIG_PATH=…` line
 printed by `just quic-deps` in each new shell. On macOS,
 `brew install libngtcp2 libnghttp3` also works when Crystal links the same OpenSSL
-those were built against. The Windows build and the snap leave HTTP/3 out
-(`-Dwithout_http3`): Crystal's Windows OpenSSL is not the one a second ngtcp2
-would link, and the snap base ships OpenSSL 3.0.
+those were built against. The snap uses core26's OpenSSL 3.5, and the Windows
+build selects one vcpkg OpenSSL for Crystal and ngtcp2. Both include HTTP/3.
 
 Use [just](https://just.systems/) 1.45 or newer for task argument validation.
 

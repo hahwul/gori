@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
 # Build a static gori binary (or spec runner) on a GitHub windows runner, under Git Bash.
-# Crystal's Windows install ships every library gori links except these three, taken from
-# vcpkg as static libraries; `--static` then links the static CRT, so the .exe needs no DLL
+# vcpkg supplies ngtcp2, nghttp3, OpenSSL, and the other native dependencies as
+# static libraries; `--static` then links the static CRT, so the .exe needs no DLL
 # and no Visual C++ redistributable. The store's full-text index needs sqlite3's FTS5, which
 # vcpkg leaves out by default.
 #
 # usage: scripts/build-windows.sh SOURCE.cr OUT.exe [crystal build flags...]
 #
-# HTTP/3 is left out on purpose. ngtcp2's OpenSSL adapter needs OpenSSL 3.5
-# (SSL_set_quic_tls_cbs) and it has to be the same libssl Crystal links.
-# Crystal's Windows compiler reads its own openssl_VERSION, not a vcpkg tree,
-# and a second libssl inside one `--static` exe crashes. The snap makes the
-# same choice: core24 ships OpenSSL 3.0. `-Dwithout_http3` is inside this
-# script so every caller (windows.yml, the release workflow) gets it.
+# ngtcp2's OpenSSL adapter and Crystal must use one libssl. Crystal's Windows
+# bindings read openssl_VERSION and link ssl.lib/crypto.lib from the first
+# library path; the overlay below makes those names point to vcpkg's OpenSSL.
 set -euo pipefail
 src=${1:?usage: build-windows.sh SOURCE.cr OUT.exe [flags...]}
 out=${2:?usage: build-windows.sh SOURCE.cr OUT.exe [flags...]}
@@ -57,8 +54,32 @@ echo "vcpkg baseline ${baseline}"
 vcpkg install --triplet "$triplet" \
   --x-manifest-root="packaging/windows" \
   --x-install-root="C:/vcpkg/installed"
-CRYSTAL_LIBRARY_PATH="$(crystal env CRYSTAL_LIBRARY_PATH);C:\\vcpkg\\installed\\$triplet\\lib"
+libdir="C:/vcpkg/installed/$triplet/lib"
+overlay="$PWD/.windows-openssl"
+mkdir -p "$overlay"
+for name in ssl crypto; do
+  if [[ -s "$libdir/lib$name.lib" ]]; then
+    cp "$libdir/lib$name.lib" "$overlay/$name.lib"
+  elif [[ -s "$libdir/$name.lib" ]]; then
+    cp "$libdir/$name.lib" "$overlay/$name.lib"
+  else
+    echo "build-windows: vcpkg is missing $name.lib" >&2
+    exit 1
+  fi
+done
+openssl_version=$(sed -n '/"name": "openssl"/{n;s/.*"version": "\([^"]*\)".*/\1/p;}' packaging/windows/vcpkg.json)
+if [[ -z "$openssl_version" ]]; then
+  echo "build-windows: packaging/windows/vcpkg.json needs an OpenSSL version override" >&2
+  exit 1
+fi
+printf '%s\n' "$openssl_version" >"$overlay/openssl_VERSION"
+CRYSTAL_LIBRARY_PATH="$(cygpath -w "$overlay");$(crystal env CRYSTAL_LIBRARY_PATH);$(cygpath -w "$libdir")"
 export CRYSTAL_LIBRARY_PATH
+actual=$(crystal eval 'require "openssl"; print LibSSL::OPENSSL_VERSION')
+if [[ "$actual" != "$openssl_version" ]]; then
+  echo "build-windows: Crystal selected OpenSSL $actual, expected $openssl_version" >&2
+  exit 1
+fi
 shards install --production
 mkdir -p "$(dirname "$out")"
-crystal build "$src" -o "$out" --static -Dwithout_http3 "$@"
+crystal build "$src" -o "$out" --static "$@"

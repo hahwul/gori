@@ -52,8 +52,11 @@ end
     # `IntPtrT` is that width there. A `-Dwithout_http3` build never reaches this.
     {% if flag?(:win32) %}
       alias SSizeT = LibC::IntPtrT
+      # Winsock's socklen_t is int; Crystal's Windows LibC has no SocklenT.
+      alias Socklen = LibC::Int
     {% else %}
       alias SSizeT = LibC::SSizeT
+      alias Socklen = LibC::SocklenT
     {% end %}
     alias Tstamp = UInt64
     alias Duration = UInt64
@@ -121,7 +124,7 @@ end
 
     struct Addr
       addr : LibC::Sockaddr*
-      addrlen : LibC::SocklenT
+      addrlen : Socklen
     end
 
     struct Path

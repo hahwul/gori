@@ -7010,9 +7010,9 @@ to show.
 The adapter calls `SSL_set_quic_tls_cbs`, which needs OpenSSL 3.5 or newer, and it has to
 be the same libssl Crystal links. `scripts/build-quic-deps.sh` builds the two libraries,
 static, against the OpenSSL pkg-config finds, and refuses an older one. `-Dwithout_http3`
-leaves both unlinked; every HTTP/3 entry point then says so. The Windows package and the
-snap take that flag. Crystal's Windows compiler ships its own OpenSSL, and a second
-libssl in one static exe crashes. The snap base (core24) ships OpenSSL 3.0. Linux CI,
+leaves both unlinked; every HTTP/3 entry point then says so. The snap uses core26's
+OpenSSL 3.5. The Windows build selects vcpkg's OpenSSL for Crystal and ngtcp2, so the
+static exe links one libssl. Linux CI,
 the release binaries and Docker link the pinned libraries when their OpenSSL is 3.5 or
 newer. CI builds OpenSSL 3.5.4 into `.quic-deps` only when the runner's is older, and
 keeps that copy on `LD_LIBRARY_PATH`. The Nix package links the ngtcp2 and nghttp3 from
@@ -7025,3 +7025,13 @@ first forty callbacks are V1, which every ngtcp2 1.x understands. Callbacks V4 a
 `recv_stop_sending` (ngtcp2 1.24). Passing a newer version than the linked library knows
 aborts inside the library. `scripts/quic_abi_check.sh` reads the field names out of
 `src/gori/proxy/quic/lib.cr` and compares their offsets to the installed headers.
+
+### 2026-12-20 — Windows HTTP/3 uses one OpenSSL
+
+The Windows package links vcpkg's pinned ngtcp2, nghttp3 and OpenSSL as static
+libraries. The ngtcp2 adapter and Crystal's TLS bindings must use the same
+OpenSSL. Crystal's Windows bindings read the first `openssl_VERSION` on
+`CRYSTAL_LIBRARY_PATH` and link `ssl.lib` and `crypto.lib`; the build script
+puts aliases of vcpkg's libraries and its version marker first in that path.
+It checks the selected version before building the release binary. This keeps
+the compiler's bundled OpenSSL out of the resulting executable.
