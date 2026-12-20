@@ -479,19 +479,19 @@ module Gori::Tui
       room = rect.right - name_x - want - TOP_NAME_GAP - 1
       TOP_YIELDING.each do |tag|
         break if chips_width(chips) <= room
-        chips = chips.reject { |c| c.tag == tag && !(tag == :probe && c.label.ends_with?(":active")) }
+        chips.reject! { |c| c.tag == tag && !(tag == :probe && c.label.ends_with?(":active")) }
       end
       # Keep enough of the project name to identify the window before giving
       # space to an inactive scope label or an unread count. Warnings still win.
       identity_room = rect.right - name_x - 1 - TOP_NAME_GAP - {want, 8}.min
       if chips_width(chips) > identity_room
-        chips = chips.reject { |c| c.tag == :scope && c.label.includes?(":off") }
-        chips = chips.reject { |c| c.tag == :notify } if chips_width(chips) > identity_room
+        chips.reject! { |c| c.tag == :scope && c.label.includes?(":off") }
+        chips.reject! { |c| c.tag == :notify } if chips_width(chips) > identity_room
       end
       max_room = rect.right - name_x - 1
       TOP_OVERFLOW_YIELDING.each do |rule|
         break if chips_width(chips) <= max_room
-        chips = chips.reject do |c|
+        chips.reject! do |c|
           case rule
           when :listeners_ok then c.tag == :listeners && c.color != Theme.red
           else                    c.tag == rule
@@ -1263,7 +1263,8 @@ module Gori::Tui
     # Reclaim the companion's space for a complete action only when
     # doing so helps. Keep live and background status in the budget.
     private def self.navigation_layout(rect : Rect, focus : String, chips : Array(Chip), wanted : Int32)
-      chips = chips.reject { |c| c.tag == :companion }
+      # Keep the original available if compact navigation cannot fit.
+      chips = chips.reject { |c| c.tag == :companion } if chips.any? { |c| c.tag == :companion }
       x = status_hint_x(rect, focus)
       return {focus, x, chips, false} if wanted <= status_hint_room(rect, x, chips)
 
@@ -1286,15 +1287,16 @@ module Gori::Tui
     private def self.compact_status_chips(chips : Array(Chip), budget : Int32) : Array(Chip)
       return chips if chips_width(chips) <= budget
       # The first glyph is the running/paused indicator.
-      chips = chips.map do |chip|
+      chips.map! do |chip|
         chip.tag == :activity ? Chip.new(:activity, chip.label[0, 1], chip.color) : chip
       end
       return chips if chips_width(chips) <= budget
-      chips = chips.reject { |chip| chip.tag == :companion }
+      chips.reject! { |chip| chip.tag == :companion }
       # With LIVE already visible, even a one-cell activity indicator
       # plus its separator can crowd out both edit-conflict choices.
       return chips if chips_width(chips) <= budget || !chips.any? { |chip| chip.tag == :ws_live }
-      chips.reject { |chip| chip.tag == :activity }
+      chips.reject! { |chip| chip.tag == :activity }
+      chips
     end
 
     private def self.yield_chips(chips : Array(Chip), hints : StatusContent, rect : Rect, hint_x : Int32) : Array(Chip)
@@ -1305,7 +1307,7 @@ module Gori::Tui
               end
       YIELDING_CHIPS.each do |tag|
         break if width <= status_hint_room(rect, hint_x, chips)
-        chips = chips.reject { |c| c.tag == tag }
+        chips.reject! { |c| c.tag == tag }
       end
       chips
     end
