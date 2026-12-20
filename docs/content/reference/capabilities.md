@@ -17,7 +17,7 @@ explicit exclude rule stops a fuzz sweep but not a hand-made replay, as on the p
 up-front scope check differs by surface: MCP refuses an out-of-scope target, `gori run` does
 once the project has a scope, and the TUI does not ask.
 
-[HTTP/3 availability](/getting-started/installation/) depends on the build. The Windows package and published v0.11.1 snap omit it; new snap builds include it.
+[HTTP/3 availability](/getting-started/installation/) depends on the build. Published v0.11.1 packages predate it; newer Windows and Snap builds include it.
 
 | Protocol | Capture | Intercept | Replay | Fuzz |
 |----------|---------|-----------|--------|------|

@@ -7,13 +7,22 @@
       "features": ["fts5"]
     },
     "brotli",
-    "zstd"
+    "zstd",
+    {
+      "name": "ngtcp2",
+      "features": ["openssl"]
+    },
+    "nghttp3"
   ],
   "builtin-baseline": "27c5bb0a5135fc82649f2634cf0488342fd3b058",
   "overrides": [
     {
       "name": "sqlite3",
       "version": "3.53.4"
+    },
+    {
+      "name": "openssl",
+      "version": "3.5.10"
     }
   ]
 }

@@ -19,3 +19,4 @@
 
 # The pinned ngtcp2 + nghttp3 that scripts/build-quic-deps.sh builds for HTTP/3 (#825).
 /.quic-deps/
+/.windows-openssl/
