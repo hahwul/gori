@@ -781,8 +781,12 @@ module Gori::Tui
                                  slots : Int32? = nil) : {Array({Symbol, String, Rect}), Int32, Rect?, Rect}
       numbered_to = numbered_slots(slots || MAX_SLOTS)
       labels = tabs.map_with_index do |(sym, label), i|
-        num = numbered && i < numbered_to ? "#{i + 1}:" : ""
-        "#{num}#{label}#{menu_badge(sym, intercept_count)}"
+        badge = menu_badge(sym, intercept_count)
+        if numbered && i < numbered_to
+          "#{i + 1}:#{label}#{badge}"
+        else
+          badge.empty? ? label : label + badge
+        end
       end
       # Columns, like strip_layout's sibling line. The catalog TABS are fixed ASCII, where
       # display_width takes its bytesize fast path and this is a no-op — but `tabs` comes from
@@ -835,14 +839,15 @@ module Gori::Tui
     private def self.pack_segments(area : Rect, tabs : Array({Symbol, String}),
                                    labels : Array(String), widths : Array(Int32),
                                    active_idx : Int32) : {Array({Symbol, String, Rect}), Int32, Int32}
-      segs = [] of {Symbol, String, Rect}
       # Window the strip so the active segment is ALWAYS visible: on a narrow row
       # advance the start until segments [start..active] fit, so the menu scrolls
       # instead of breaking and hiding every tab from the overflow point on.
       start = scroll_start(widths, active_idx, area.w - 2)
+      capacity = {tabs.size - start, {area.w, 0}.max // 3}.min
+      segs = Array({Symbol, String, Rect}).new(capacity)
       x = area.x + 1
-      tabs.each_with_index do |(sym, _), i|
-        next if i < start
+      (start...tabs.size).each do |i|
+        sym = tabs[i][0]
         seg_w = widths[i]
         # Keep an oversized active tab visible, with the same clipped
         # rectangle for painting and pointer hits. Leave both pads intact.
