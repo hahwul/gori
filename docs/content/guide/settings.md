@@ -22,7 +22,7 @@ You can open every section of Preferences from the command palette.
 
 ## Moving Around
 
-The modal has a group strip across the top (five groups) and the focused group's sections below it. Focus starts on the strip when you open with `Ctrl-,`, and on a field when you jump in from the palette.
+The modal has a group strip across the top (six groups) and the focused group's sections below it. Focus starts on the strip when you open with `Ctrl-,`, and on a field when you jump in from the palette.
 
 <figure class="tui-shot">
   <img src="/images/tui/preferences.svg" alt="Preferences with Appearance selected in the top row and the Theme and Display sections below" width="1206" height="520" loading="lazy" decoding="async">
@@ -41,6 +41,8 @@ The modal has a group strip across the top (five groups) and the focused group's
 Edits go to a working copy. Nothing is written until you press `↵`, and `Esc` twice throws them away (the first press names the unsaved sections). Saving applies live, with no restart.
 
 On a field row, `Ctrl-R` restores that section's defaults into the working copy, which still needs `↵`. On an **opener** row there is no working copy, so it asks first and then writes immediately. The tab bar, the theme and your hotkeys can each be reset this way. **Env**, **User-Agents** and **Host overrides** hold entries you typed, so `Ctrl-R` there leaves them in place and tells you so. The factory reset below clears them, after a warning.
+
+**Prefix** applies to all projects. Press `↵` to edit it in the global editor. This row does not support `Ctrl-R` reset.
 
 ## Field Types
 
@@ -76,7 +78,13 @@ Two things survive a reset. The redaction salt is kept, because discarding it wo
 |---------|--------|
 | **Theme** | Opener: the theme picker (built-ins plus your own) |
 | **Display** | *lists:* History list order, History list time, History Req/Res preview, Probe finding preview, Issues preview, Sitemap expand depth · *message panes:* Default detail pane, Line numbers, Wrap long lines, Preview body limit (KiB) · *window:* Tab numbers, Tab bar slots, Resource meter, Terminal title |
+| **Tabs** | Tabs above the divider are numbered in order. Use `⇧K` and `⇧J` to reorder tabs or `Space` to move a tab across the divider. With **Tab bar slots** on and all nine slots full, use `⇧K` to replace the last tab. Press `0` to see all tabs. |
 | **Companion** | Companion (Miss Ring), Placement, Motion, Notices, Agent replies |
+
+<figure class="tui-shot">
+  <img src="/images/tui/tab-bar.svg" alt="Tab bar editor with all nine slots filled, Notes in slot 9 and Miner selected below the divider" width="1206" height="520" loading="lazy" decoding="async">
+  <figcaption>The divider marks the end of the numbered slots. Press <code>Shift+K</code> here to put Miner in slot 9 and move Notes below the divider.</figcaption>
+</figure>
 
 The Theme row previews the current theme inline, showing its name and a swatch of its palette. See the [Themes guide](/guide/themes/).
 
@@ -95,29 +103,29 @@ Placement decides what she costs *in a session* (the picker has only one spot). 
 | Section | Fields |
 |---------|--------|
 | **Editor** | External editor, Markdown highlight, Pretty-print bodies |
+| **Key Behavior** | Command modifier, Editor keyset, Keyset playground (opener) |
+| **Key Bindings** | Opener: rebind any shortcut, or pick an OS default profile |
 | **Mouse** | Mouse, Drag release |
-| **Keys** | Command modifier, Editor keyset, Keyset playground (opener) |
-| **Env** | Opener: global `$ENV.KEY` variables for outbound requests. It also reports the token grammar in force; switching that is [`gori settings env-syntax`](/reference/cli/#env-syntax), which re-spells the tokens already stored |
-| **User-Agents** | Opener: your own list for `$GEN.USER_AGENT`, one per line. It replaces the built-in browser list; empty means the built-in one |
-| **Hotkeys** | Opener: rebind any shortcut, or pick an OS default profile |
 
 **External editor** is what `^E` opens in editable fields. Blank falls back to `$VISUAL` / `$EDITOR` / `vi` (`notepad` on Windows). Quote a program path that has a space in it, as on Windows: `"C:\Program Files\Notepad++\notepad++.exe" -multiInst`. Windows needs the `.exe` itself, because gori cannot start a `.cmd` launcher such as VS Code's `code`.
 
 **Mouse** covers the pointer. Turning it off hands click, wheel and drag back to the terminal, so its own text selection works again. **Drag release** decides what letting go of a drag over a text pane does. `select only` leaves the band highlighted and waits for the copy key (`y` in READ, `^Y` while typing), which is gori's original behaviour. `select + copy` also copies it to the clipboard on release, like a terminal's primary selection. A plain click selects nothing, so under `select + copy` it still copies nothing. The mode acts only on a band a drag built, and copies through the same path as the copy key, so the toast and each tab's meaning of "copy" are the same either way.
 
-**Keys** picks which modifier fronts gori's built-in chord family (`^P` `^N` `^W` `^1-9`). `Option (⌥)` adds `⌥` aliases without giving up Ctrl, for terminals that never deliver the Ctrl form. **Hotkeys** rebinds individual actions. Keys also picks the **Editor keyset** (`helix` or `vim`), which respells a text pane's READ-mode keys. See [Editor keysets](/guide/hotkeys/#editor-keysets). See [Command modifier](/guide/hotkeys/#command-modifier), [Hotkeys](/guide/hotkeys/) and [environment variables](/guide/repeater-and-fuzzer/#environment-variables).
+**Key Behavior** picks which modifier fronts gori's built-in chord family (`^P` `^N` `^W` `^1-9`). `Option (⌥)` adds `⌥` aliases without giving up Ctrl, for terminals that never deliver the Ctrl form. **Key Bindings** rebinds individual actions. Key Behavior also picks the **Editor keyset** (`helix` or `vim`), which respells a text pane's READ-mode keys. See [Editor keysets](/guide/hotkeys/#editor-keysets). See [Command modifier](/guide/hotkeys/#command-modifier), [Hotkeys](/guide/hotkeys/) and [environment variables](/guide/repeater-and-fuzzer/#environment-variables).
 
-### Network & Tabs
+### Variables
+
+| Section | Fields |
+|---------|--------|
+| **Env** | Opener: global `$ENV.KEY` variables for outbound requests. It also reports the token grammar in force; switching that is [`gori settings env-syntax`](/reference/cli/#env-syntax), which re-spells the tokens already stored |
+| **Prefix** | Edit the variable prefix for all projects. The default is `$`. |
+| **User-Agents** | Opener: your own list for `$GEN.USER_AGENT`, one per line. It replaces the built-in browser list; empty means the built-in one |
+
+### Network {#network-tabs}
 
 | Section | Fields |
 |---------|--------|
 | **Network** | Bind IP, Bind Port, Upstream proxy, Proxy host, Proxy port, Proxy TLS CA, Verify proxy TLS, Verify upstream TLS, Info page and CA download, Connect timeout (s), Idle timeout (s), Capture body limit (MiB), HTTP/2, Strip HTTP/3 Alt-Svc, TLS passthrough, Upstream rules (read-only), Environment proxy (read-only), Outbound TLS (read-only), Host overrides (opener) |
-| **Tabs** | Tabs above the divider are numbered in order. Use `⇧K` and `⇧J` to reorder tabs or `Space` to move a tab across the divider. With **Tab bar slots** on and all nine slots full, use `⇧K` to replace the last tab. Press `0` to see all tabs. |
-
-<figure class="tui-shot">
-  <img src="/images/tui/tab-bar.svg" alt="Tab bar editor with all nine slots filled, Notes in slot 9 and Miner selected below the divider" width="1206" height="520" loading="lazy" decoding="async">
-  <figcaption>The divider marks the end of the numbered slots. Press <code>Shift+K</code> here to put Miner in slot 9 and move Notes below the divider.</figcaption>
-</figure>
 
 Network here is the **global default**. A project can pin its own bind address, port, and upstream from the **Project** tab, and those win for that project. See [Configuration](/getting-started/configuration/#network) for the full precedence order.
 
@@ -139,7 +147,7 @@ Network here is the **global default**. A project can pin its own bind address, 
 
 ## In the Project Picker
 
-`Ctrl-,` opens the same modal from the project picker, before any project is loaded, so you can set your theme on first launch. Every form section is editable there, but **Theme** is the only opener that works. The sections that need a live project (Tabs, Env, Hotkeys, the Keyset playground, hostname overrides, and User-Agents) stay hidden or report that you need to open a project first, and so does **Reset**, because a factory reset has to be applied to a running session.
+`Ctrl-,` opens the same modal from the project picker, before any project is loaded, so you can set your theme on first launch. Every form section is editable there, but **Theme** is the only opener that works. The sections that need a live project (Tabs, Env, Prefix, Key Bindings, the Keyset playground, hostname overrides, and User-Agents) stay hidden or report that you need to open a project first, and so does **Reset**, because a factory reset has to be applied to a running session.
 
 ## Where Settings Live
 

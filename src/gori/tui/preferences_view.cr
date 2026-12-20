@@ -31,7 +31,8 @@ module Gori::Tui
     record Outcome, kind : Symbol, section : Symbol? = nil, message : String? = nil
     NONE = Outcome.new(:none)
 
-    GROUP_LABELS = SettingsCatalog::GROUPS.map { |g| g[1] }
+    @groups : Array({Symbol, String})
+    @group_labels : Array(String)
 
     @group : Int32 = 0
     @focus : Int32 = 0                        # index into the active group's flat target list
@@ -49,6 +50,11 @@ module Gori::Tui
     @confirm_discard : Bool = false # an esc landed on unsaved edits; the next one discards
 
     def initialize(@allowed_openers : Set(Symbol)? = nil)
+      # The project picker only allows some editors. Drop empty groups there,
+      # keeping clicks, keyboard navigation and section jumps on the same strip.
+      @groups = SettingsCatalog::GROUPS.select { |(sym, _)| !sections_of(sym).empty? }
+      @group_labels = @groups.map(&.last)
+
       # One SettingsView per form section, reloaded from live Settings.
       @forms = {} of Symbol => SettingsView
       SettingsCatalog::SECTIONS.each do |s|
@@ -80,7 +86,7 @@ module Gori::Tui
     # jump to its group and land on its first field. Falls back to the default.
     def open(section : Symbol) : Nil
       reload_all
-      SettingsCatalog::GROUPS.each_with_index do |g, gi|
+      @groups.each_with_index do |g, gi|
         secs = sections_of(g[0])
         next unless secs.any?(&.sym.==(section))
         @group = gi
@@ -254,7 +260,7 @@ module Gori::Tui
       @confirm_discard = false
       strip = Rect.new(box.x + 2, box.y + 2, box.w - 4, 1)
       if strip.contains?(mx, my)
-        if seg = Chrome.strip_segments(strip, GROUP_LABELS, @group, @strip_start, nil).find { |(_, r)| r.contains?(mx, my) }
+        if seg = Chrome.strip_segments(strip, @group_labels, @group, @strip_start, nil).find { |(_, r)| r.contains?(mx, my) }
           @on_strip = true
           set_group(seg[0])
         end
@@ -272,7 +278,7 @@ module Gori::Tui
     end
 
     private def set_group(idx : Int32) : Nil
-      idx = idx.clamp(0, GROUP_LABELS.size - 1)
+      idx = idx.clamp(0, @group_labels.size - 1)
       return if idx == @group
       @group = idx
       @focus = 0
@@ -336,7 +342,7 @@ module Gori::Tui
     end
 
     # Hand the reset to the host, or say why there is nothing to hand over. `resettable` is
-    # false for the two openers holding operator data (Env, Hostnames): "restore the default"
+    # false for the shared prefix and openers holding operator data: "restore the default"
     # there would mean deleting what the operator typed, which is the full factory reset's
     # job to offer and to warn about — not a quiet side effect of a chord.
     private def reset_outcome(sec : SettingsCatalog::Section) : Outcome
@@ -350,7 +356,11 @@ module Gori::Tui
         return NONE
       end
       return Outcome.new(:reset, sec.sym) if sec.resettable
-      @status = "#{sec.title} holds your own entries — nothing to restore (^R resets defaults)"
+      @status = if sec.sym == :prefix
+                  "No row reset for Prefix — press Enter to edit it for all projects"
+                else
+                  "#{sec.title} holds your own entries — nothing to restore (^R resets defaults)"
+                end
       @status_warn = true
       NONE
     end
@@ -365,7 +375,7 @@ module Gori::Tui
       strip = Rect.new(box.x + 2, box.y + 2, box.w - 4, 1)
       # `bg: Theme.panel`: the strip sits inside the card, not on the canvas — the default
       # painted each unselected group label on its own black band.
-      @strip_start = Chrome.render_tab_strip(screen, strip, GROUP_LABELS, @group, @on_strip, @strip_start, bg: Theme.panel)
+      @strip_start = Chrome.render_tab_strip(screen, strip, @group_labels, @group, @on_strip, @strip_start, bg: Theme.panel)
       # `tee_divider`, not a bare hline: the seam now lands ├ and ┤ ON the card's side borders
       # instead of butting `─` straight into `│`, which is the whole reason frame.cr grew the
       # helper. Same focus tint as before.
@@ -400,7 +410,7 @@ module Gori::Tui
     end
 
     private def tallest_group : Int32
-      SettingsCatalog::GROUPS.max_of { |g| height_of(g[0]) }
+      @groups.max_of { |g| height_of(g[0]) }
     end
 
     # Rows the longest field description wraps to at `width`. The descriptions are constants,
@@ -569,6 +579,7 @@ module Gori::Tui
         return fld ? fld.hint : ""
       end
       return "restores every section to its factory default — asks before it writes" if sec.kind == :action
+      return "↵ edits the variable prefix for all projects" if sec.sym == :prefix
       "↵ opens the #{sec.title} editor"
     end
 
@@ -586,7 +597,7 @@ module Gori::Tui
 
     # --- catalog / geometry helpers ---
     private def group_sym : Symbol
-      SettingsCatalog::GROUPS[@group][0]
+      @groups[@group][0]
     end
 
     # The group's sections, honouring allowed_openers (the picker hides :opener rows it has

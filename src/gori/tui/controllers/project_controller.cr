@@ -3,7 +3,6 @@ require "../project_view"
 require "../hint_row"
 require "../clipboard"
 require "../../env"
-require "../env_syntax_seam"
 require "../../plural"
 
 module Gori::Tui
@@ -44,7 +43,7 @@ module Gori::Tui
 
     def body_badge : Symbol # the description INS editor, add-row capture text, and settings text fields capture keys; the lists/toggle are nav
       editing = (@project_view.pane == :desc && @project_view.desc_insert_mode?) ||
-                @project_view.ov_adding? || @project_view.env_adding? || @project_view.env_prefix_editing? ||
+                @project_view.ov_adding? || @project_view.env_adding? ||
                 (@project_view.pane == :settings && @project_view.settings_text_row?)
       editing ? :editor : :body
     end
@@ -54,7 +53,6 @@ module Gori::Tui
     # back up to it), so no hint advertises a sideways jump between panes any more.
     def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
       return description_hints if editor_pane?
-      return HintRow.input("Save", "Cancel", "Type prefix") if @project_view.env_prefix_editing?
       return HintRow.input("Save", "Cancel", "KEY VALUE") if @project_view.env_adding?
       return HintRow.input("Save", "Cancel", "IP host") if @project_view.ov_adding?
       return settings_hints if @project_view.pane == :settings
@@ -173,7 +171,6 @@ module Gori::Tui
       settle_pane_modes
       @project_view.cancel_ov_add
       @project_view.cancel_env_add
-      @project_view.cancel_env_prefix_edit
     end
 
     # Persist settings and leave Description INS mode before focusing the sub-tab strip.
@@ -263,7 +260,7 @@ module Gori::Tui
       when :env
         @project_view.focus_pane(:env)
         return true if @project_view.env_field.try(&.click_to_cursor(mx, my)) # caret — see :overrides
-        return true if env_row_open? && !leave_env_row                        # blur = save — see :overrides
+        return true if @project_view.env_adding? && !leave_env_row            # blur = save — see :overrides
         # The card's scroll gauge rides its right hairline, which `env_row_at` excludes.
         if row = @project_view.env_gauge_row(rect, mx, my)
           @project_view.select_env(row)
@@ -334,12 +331,12 @@ module Gori::Tui
       # the motion will actually run. As a flat disjunction the three disagreed: `focus_pane`
       # only assigns `@pane` and never closes an open HOST OVERRIDES / ENV row, so with one of
       # those still open a press on the DESCRIPTION card's mode badge armed a drag through
-      # `env_row_open?`, and `handle_drag`'s `:desc` arm then opened a band from the border
+      # `@project_view.env_adding?`, and `handle_drag`'s `:desc` arm then opened a band from the border
       # cell the press landed on.
       case @project_view.pane
       when :desc      then @press_on_desc
       when :overrides then @project_view.ov_adding?
-      when :env       then env_row_open?
+      when :env       then @project_view.env_adding?
       else                 false
       end
     end
@@ -410,16 +407,11 @@ module Gori::Tui
 
     private def double_click_env(rect : Rect, mx : Int32, my : Int32) : Bool
       return true if @project_view.env_field.try(&.select_word_at(mx, my))
-      return true if env_row_open? # as above
+      return true if @project_view.env_adding? # as above
       return false unless idx = @project_view.env_row_at(rect, mx, my)
       @project_view.select_env(idx)
       env_edit_var
       true
-    end
-
-    # Whether an ENV sub-mode row (add/edit or prefix) is open — the two share the field.
-    private def env_row_open? : Bool
-      @project_view.env_adding? || @project_view.env_prefix_editing?
     end
 
     # Save-on-leave for the HOST OVERRIDES row: true when the row is gone (committed, or empty
@@ -436,22 +428,12 @@ module Gori::Tui
     end
 
     private def leave_env_row : Bool
-      if @project_view.env_prefix_editing?
-        case commit_project_env_prefix
-        when :ok then true
-        when :empty
-          @project_view.cancel_env_prefix_edit
-          true
-        else false
-        end
-      else
-        case commit_project_env
-        when :ok then true
-        when :empty
-          @project_view.cancel_env_add
-          true
-        else false
-        end
+      case commit_project_env
+      when :ok then true
+      when :empty
+        @project_view.cancel_env_add
+        true
+      else false
       end
     end
 
@@ -485,7 +467,7 @@ module Gori::Tui
     private def project_text_field_focused? : Bool
       (@project_view.pane == :desc && @project_view.desc_insert_mode?) ||
         @project_view.ov_adding? ||
-        @project_view.env_adding? || @project_view.env_prefix_editing? ||
+        @project_view.env_adding? ||
         (@project_view.pane == :settings && @project_view.settings_text_row?)
     end
 
@@ -573,7 +555,7 @@ module Gori::Tui
     # SCOPE uses a modal popup, so Tab is not owned by the list while that overlay is open.
     def scope_adding? : Bool
       (@project_view.pane == :overrides && @project_view.ov_adding?) ||
-        (@project_view.pane == :env && (@project_view.env_adding? || @project_view.env_prefix_editing?))
+        (@project_view.pane == :env && @project_view.env_adding?)
     end
 
     def focus_scope : Nil
@@ -1064,13 +1046,12 @@ module Gori::Tui
       outcome
     end
 
-    # --- ENV pane: browse the var list (or route to an inline add/edit or prefix row).
+    # --- ENV pane: browse the var list (or route to an inline add/edit row).
     # Returns true when consumed; false defers to the keymap — a/e/d fire the env.*-var
-    # verbs, space opens the action menu (Env scope: add/edit/delete + change prefix),
-    # and Global chords work here too. The add/prefix sub-modes swallow everything (text).
+    # verbs, space opens the action menu (Env scope: add/edit/delete),
+    # and Global chords work here too. The inline editor takes text.
     private def handle_project_env_key(ev : Termisu::Event::Key) : Bool
       return (handle_project_env_add_key(ev); true) if @project_view.env_adding?
-      return (handle_project_env_prefix_key(ev); true) if @project_view.env_prefix_editing?
       list_pane_key(ev, @project_view.env_at_top?) do |delta|
         delta ? @project_view.env_select(delta) : @project_view.env_edit_start
       end
@@ -1136,11 +1117,6 @@ module Gori::Tui
       :ok
     end
 
-    def env_edit_prefix : Nil
-      @host.focus_body
-      @project_view.env_prefix_edit_start
-    end
-
     def env_var_selected? : Bool
       @project_view.env_vars.size > 0
     end
@@ -1178,43 +1154,6 @@ module Gori::Tui
         @host.status("env var saved — #{@project_view.env_vars.size} total")
       end
       outcome
-    end
-
-    # The one-line prefix editor: type the sigil, ↵ commits, ⌫ on an empty input
-    # cancels, esc cancels. Mirrors the add-row, but the prefix is a GLOBAL setting.
-    private def handle_project_env_prefix_key(ev : Termisu::Event::Key) : Nil
-      key = ev.key
-      if key.escape?
-        @project_view.cancel_env_prefix_edit
-      elsif key.enter?
-        commit_project_env_prefix
-      elsif key.backspace?
-        @project_view.cancel_env_prefix_edit unless ProjectController.backspace_row(@project_view.env_field)
-      else
-        @project_view.env_field.try(&.handle_edit_key(ev)) # a sigil has no separator, so ↹ is the field's no-op
-      end
-    end
-
-    # Persist the prefix to GLOBAL Settings (it's not per-project) + refresh highlight so
-    # every editor re-tints the new sigil immediately. Failure to write settings.json is
-    # surfaced but the in-memory prefix still applies for the session.
-    private def commit_project_env_prefix : Symbol
-      kind, prefix = @project_view.env_prefix_commit
-      case kind
-      when :empty then @host.status("env prefix: empty")
-      when :ok
-        # The SIGIL is global and shares the `env` section with the grammar, which the merge
-        # rewrites whole: follow the file's grammar first so this write says nothing about it
-        # (`EnvSyntaxSeam`, the same seam the Settings env card's saves take). FOLLOW, not just
-        # adopt — a peer's switch re-spells this project's stored tokens, and the notices go in
-        # the ring beside the open-time ones rather than being swallowed by a prefix save.
-        EnvSyntaxSeam.announce(EnvSyntaxSeam.follow(@host.session), @host.notifications)
-        Settings.env_prefix = prefix
-        ok = Settings.save
-        Env.bump_highlight_rev if ok
-        @host.status(ok ? "env prefix saved — #{prefix.inspect}" : "env prefix applied — could not save to #{Settings.path}")
-      end
-      kind
     end
 
     # --- NETWORK pane: scope-lens toggle (row 0) + inline network fields (rows 1-3).

@@ -7288,11 +7288,14 @@ module Gori::Tui
     private def open_settings_section(section : Symbol, back : PreferencesOverlay?) : Nil
       case section
       when :network, :editor, :mouse, :keys, :statusline, :display, :companion, :notifications, :general, :mcp, :mcp_permissions, :mcp_features
-        open_preferences(section)                                 # the unified grouped modal, positioned at this section
-      when :theme             then open_overlay(theme_card(back)) # theme keeps its dedicated swatch-list card
-      when :tabs              then open_overlay(tabs_editor(back))
-      when :hosts             then open_overlay(hosts_editor(back))
-      when :env               then open_overlay(env_editor(back))
+        open_preferences(section)                     # the unified grouped modal, positioned at this section
+      when :theme then open_overlay(theme_card(back)) # theme keeps its dedicated swatch-list card
+      when :tabs  then open_overlay(tabs_editor(back))
+      when :hosts then open_overlay(hosts_editor(back))
+      when :env, :prefix
+        editor = env_editor(back)
+        editor.prefix_edit_start if section == :prefix
+        open_overlay(editor)
       when :user_agents       then open_overlay(user_agents_editor(back))
       when :hotkeys           then open_overlay(hotkeys_editor(back))
       when :keyset_playground then open_overlay(keyset_playground(back))
@@ -7487,7 +7490,7 @@ module Gori::Tui
           prefs.refresh(section)
         end
       when :hotkeys
-        confirm("RESET HOTKEYS",
+        confirm("RESET KEY BINDINGS",
           "Drop every rebinding and the OS profile pin,\n" \
           "back to gori's defaults? This is saved immediately.",
           confirm_label: "reset", danger: true, return_to: :preferences) do

@@ -17,7 +17,7 @@ module Gori::Tui
     record Row, kind : Symbol, a : String, b : String, shortcut : Shortcut? = nil, key_label : String? = nil, lookup : Lookup? = nil
 
     # Left key column width + gap before the description. Long enough for labels like
-    # "palette / settings" / "Settings: Hotkeys" so they don't run into the desc text.
+    # "palette / settings" / "Key Bindings" so they don't run into the desc text.
     KEY_W   = 20
     KEY_GAP =  2
 
@@ -67,7 +67,7 @@ module Gori::Tui
         Item.new("^P →", "Go to Help — this tab, with its Query and About pages", "tab.help"),
         Item.new("^P →", "Query language reference — the Query page as a popup (also `?` on an empty filter bar)", "help.query"),
         Item.new("^P →", "Guided tour — a mock UI, then back here (also `gori tutorial`)", "help.tour"),
-        Item.new("Settings: Hotkeys", "change rebindable shortcuts (^P → Settings: Hotkeys)"),
+        Item.new("Key Bindings", "rebind shortcuts (^P → Settings: Key Bindings)"),
         Item.new("gori wizard", "re-run the first-run setup (bind · theme · Miss Ring) from a shell"),
       ]},
       {"TABS & FOCUS", [

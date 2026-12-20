@@ -53,7 +53,7 @@ private class SaveExitHarness
 end
 
 describe Gori::Tui::ExitGuard do
-  it "keeps the project open with changed inline overrides, env variables and prefix" do
+  it "keeps the project open with changed inline overrides and env variables" do
     TuiContract.with_session("project-draft-exit") do |session|
       project = Gori::Tui::ProjectController.new(TuiContract::Host.new(session))
       project.on_enter
@@ -76,16 +76,6 @@ describe Gori::Tui::ExitGuard do
       shell.exit_to(:back)
       shell.outcome.should eq(:running)
       view.env_field.not_nil!.value.should eq("K")
-      view.cancel_env_add
-
-      prefix = Gori::Settings.env_prefix
-      view.env_prefix_edit_start
-      view.env_field.not_nil!.insert('!')
-      shell = SaveExitHarness.new(project)
-      shell.exit_to(:quit)
-      shell.outcome.should eq(:running)
-      view.env_field.not_nil!.value.should eq("#{prefix}!")
-      Gori::Settings.env_prefix.should eq(prefix)
     end
   end
 
@@ -94,7 +84,9 @@ describe Gori::Tui::ExitGuard do
       project = Gori::Tui::ProjectController.new(TuiContract::Host.new(session))
       project.on_enter
       project.view.focus_pane(:env)
-      project.view.env_prefix_edit_start
+      project.view.env_vars << {"EXAMPLE", "original"}
+      project.view.env_edit_start
+      project.view.env_field.not_nil!.value.should eq("EXAMPLE original")
       shell = SaveExitHarness.new(project)
       shell.exit_to(:back)
       shell.outcome.should eq(:back)

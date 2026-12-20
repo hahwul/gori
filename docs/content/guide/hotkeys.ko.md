@@ -8,13 +8,13 @@ group = "커스터마이즈"
 shot = "hotkeys"
 +++
 
-단축키를 변경하려면 `Ctrl-,`로 Preferences를 열고 **Editor & Keys** → **Hotkeys**에서 `↵`를 누르세요. 커맨드 팔레트(`Ctrl-P`)에서 <strong>`settings:hotkeys`</strong>를 선택해도 됩니다.
+단축키를 변경하려면 `Ctrl-,`로 Preferences를 열고 **Editor & Keys** → **Key Bindings**에서 `↵`를 누르세요. 커맨드 팔레트(`Ctrl-P`)에서 <strong>`Settings: Key Bindings`</strong>를 선택해도 됩니다.
 
-**Hotkeys** 편집기에는 단축키를 바꿀 수 있는 명령이 GLOBAL, HISTORY, REPEATER 등 적용 범위별로 표시됩니다. 원하는 행을 선택하고 새 키를 누르세요.
+**Key Bindings** 편집기에는 단축키를 바꿀 수 있는 명령이 GLOBAL, HISTORY, REPEATER 등 적용 범위별로 표시됩니다. 원하는 행을 선택하고 새 키를 누르세요.
 
 ```text
-Ctrl-,  → Editor & Keys → Hotkeys
-Ctrl-P  → settings:hotkeys
+Ctrl-,  → Editor & Keys → Key Bindings
+Ctrl-P  → Settings: Key Bindings
 ```
 
 ## 하단 단축키 안내 읽기 {#reading-the-footer}
@@ -61,7 +61,7 @@ Space 메뉴의 **Display**에서도 Follow를 켜거나 끌 수 있습니다.
 Space 메뉴에서 왼쪽 글자는 메뉴가 열린 동안 누르는 키입니다. 오른쪽에는
 메뉴를 닫은 상태에서 쓸 수 있는 직접 단축키가 표시됩니다. 예를 들어 설정에
 `ctrl-r`로 저장한 키는 화면에 `Ctrl+R`로, 폭이 좁으면 `^R`로 보입니다.
-Help와 Hotkeys 편집기에서는 세 표기 모두 검색할 수 있습니다. Help에서는
+Help와 Key Bindings 편집기에서는 세 표기 모두 검색할 수 있습니다. Help에서는
 키가 정확히 일치하는 동작이 설명에 해당 글자가 들어간 동작보다 먼저 나옵니다.
 History에서 `?`를 누르고 `/`로 검색을 연 뒤 `d`를 입력하면 삭제 단축키를 확인할 수 있습니다.
 
@@ -70,7 +70,7 @@ Help에서 `End`를 검색하면 영역별 동작을 확인할 수 있습니다.
 정렬 방향과 관계없이 최신 항목을 따라가려면 `Shift+B`를 누르세요.
 `PgDn`, `PageDown`, `Page Down`은 모두 같은 키로 검색됩니다.
 Help 팝업에서 Home이나 End를 누르면 검색 결과가 스크롤되고,
-Hotkeys 검색창에서는 입력 커서가 이동합니다.
+Key Bindings 검색창에서는 입력 커서가 이동합니다.
 
 <figure class="tui-shot">
   <img src="/images/tui/help-search.svg" alt="Help에서 Home을 검색한 결과가 History, Tabs &amp; Focus, Editors로 나뉜 모습" width="1026" height="412" loading="lazy" decoding="async">
@@ -260,7 +260,7 @@ History 플로우 상세 위에서 열면 팔레트는 상세의 동작을 찾�
 ### 탭과 노트로 돌아가기 {#return-to-tab}
 
 `Ctrl-P`에서 **Go back**, **Go forward**, **Recent tabs**를 검색하면 현재 프로젝트 창에서
-방문한 탭으로 돌아갈 수 있습니다. **Hotkeys**에서 원하는 단축키를 지정할 수도 있습니다.
+방문한 탭으로 돌아갈 수 있습니다. **Key Bindings**에서 원하는 단축키를 지정할 수도 있습니다.
 프로젝트를 정상적으로 닫으면 이동 기록 중 마지막 탭 이름만 저장합니다. 다음에 열 때도
 해당 탭이 탭 바에 있으면 그곳에서 시작합니다. 임시 프로젝트는 위치를 저장하지 않습니다.
 
@@ -295,7 +295,6 @@ Notes에서 **Reopen closed note**를 검색하면 마지막으로 닫은 노트
 | Discover | Previous run · Next run | 팔레트 |
 | Sequencer | Export report (JSON)… | 팔레트 (**Export report**는 `Space` `E` 그대로) |
 | Activity | Refresh feed | 팔레트 |
-| Project | Change prefix (Env) | 팔레트 |
 | Notes | Go to line, Reopen closed note | 팔레트 |
 
 ### 포커스와 무관하게, 탭당 하나의 메뉴 {#one-menu-per-tab-whatever-has-focus}
@@ -465,7 +464,7 @@ History 상세에는 **Copy flow** 행이 없습니다. REQUEST 패널에서 `Sp
 
 gori의 텍스트 패널은 **모달**입니다. `Esc`와 `i`로 READ와 INSERT를 오가고, READ에서는 맨 글자가 명령입니다. 기본으로 제공되는 문법은 helix 형태로, 먼저 선택하고 그다음 동작합니다. `x`로 줄을 선택한 뒤 `y`로 복사하거나 `d`로 지우고, `p`로 붙여넣습니다. vim에서는 같은 편집을 `yy`, `dd`, `p`, 또는 `V` 다음 `y` / `d`로 씁니다.
 
-**Preferences → Editor & Keys → Keys → Editor keyset**(`Ctrl-,`) 또는 팔레트의 <strong>`settings:keys`</strong>에서 전환합니다. 팔레트(`Ctrl-P`)에 `vim`, `helix`, `keyset`을 입력해도 이 항목이 나옵니다. 첫 실행 마법사(`gori wizard`)는 키셋을 묻지 않습니다. Review 스텝에서 현재 키셋과 이곳을 알려 줍니다. Editor keyset 아래의 **Keyset playground** 행은 시험 중인 키셋으로 동작하는 세 줄짜리 연습 패드를 열고, 그 키셋의 READ 모드 키를 모두 그 아래에 보여 줍니다. 고르기 전에 `x` `d`와 `dd`를 직접 눌러 볼 수 있습니다. `↑`/`↓`로 키셋을 바꾸고, `⇥`, `↵`, 아무 글자를 누르면 패드로 들어갑니다. playground는 키셋을 바꾸지 않습니다. 키셋은 바로 위의 Editor keyset 행에서 고르세요. 패드에서 복사한 내용은 gori의 붙여넣기 레지스터에만 남고 클립보드에는 들어가지 않으며, playground는 닫힐 때 레지스터를 원래대로 되돌립니다.
+**Preferences → Editor & Keys → Key Behavior → Editor keyset**(`Ctrl-,`) 또는 팔레트의 <strong>`Settings: Key Behavior`</strong>에서 전환합니다. 팔레트(`Ctrl-P`)에 `vim`, `helix`, `keyset`을 입력해도 이 항목이 나옵니다. 첫 실행 마법사(`gori wizard`)는 키셋을 묻지 않습니다. Review 스텝에서 현재 키셋과 이곳을 알려 줍니다. Editor keyset 아래의 **Keyset playground** 행은 시험 중인 키셋으로 동작하는 세 줄짜리 연습 패드를 열고, 그 키셋의 READ 모드 키를 모두 그 아래에 보여 줍니다. 고르기 전에 `x` `d`와 `dd`를 직접 눌러 볼 수 있습니다. `↑`/`↓`로 키셋을 바꾸고, `⇥`, `↵`, 아무 글자를 누르면 패드로 들어갑니다. playground는 키셋을 바꾸지 않습니다. 키셋은 바로 위의 Editor keyset 행에서 고르세요. 패드에서 복사한 내용은 gori의 붙여넣기 레지스터에만 남고 클립보드에는 들어가지 않으며, playground는 닫힐 때 레지스터를 원래대로 되돌립니다.
 
 <figure class="tui-shot">
   <img src="/images/tui/keyset-playground.svg" alt="Keyset playground에서 vim-ish로 연습 중인 모습. 한 줄이 선택되어 있고 아래에 READ 단축키가 표시됩니다." width="1206" height="592" loading="lazy" decoding="async">
@@ -515,9 +514,9 @@ gori의 텍스트 패널은 **모달**입니다. `Esc`와 `i`로 READ와 INSERT�
 직접 지정한 재바인딩  >  키셋  >  OS 기본 프로파일  >  기본 제공 키 조합
 ```
 
-`vim-ish`를 고른 뒤 [Hotkeys 에디터](#editing)에서 동작 하나를 재지정하면, 그 하나는 지정한 자리에 남습니다. 행의 "기본값으로 되돌리기"는 현재 키셋의 표기로 되돌아가며, 기본 제공 키로 돌아가지 않습니다.
+`vim-ish`를 고른 뒤 [Key Bindings 에디터](#editing)에서 동작 하나를 재지정하면, 그 하나는 지정한 자리에 남습니다. 행의 "기본값으로 되돌리기"는 현재 키셋의 표기로 되돌아가며, 기본 제공 키로 돌아가지 않습니다.
 
-하단 안내, Help 탭, 커맨드 팔레트, Space 메뉴, Hotkeys 에디터는 현재 키맵을 따릅니다. `vim-ish`에서 Notes의 READ 모드에는 `/:Find`가 표시됩니다. INS 모드에서 `/`는 글자로 입력되므로 Find의 조합 키가 표시됩니다. `⇧V`는 Select line이 이미 사용하므로 다른 동작에 지정할 수 없습니다.
+하단 안내, Help 탭, 커맨드 팔레트, Space 메뉴, Key Bindings 에디터는 현재 키맵을 따릅니다. `vim-ish`에서 Notes의 READ 모드에는 `/:Find`가 표시됩니다. INS 모드에서 `/`는 글자로 입력되므로 Find의 조합 키가 표시됩니다. `⇧V`는 Select line이 이미 사용하므로 다른 동작에 지정할 수 없습니다.
 
 ### Space 메뉴의 글자는 건드리지 않습니다 {#it-does-not-touch-the-space-menus-letters}
 
@@ -565,7 +564,7 @@ gori의 텍스트 패널은 **모달**입니다. `Esc`와 `i`로 READ와 INSERT�
 - **`Ctrl-1`…`Ctrl-9`는 상당수 터미널에서 전달 불가**입니다. 대응하는 제어 문자가 없어서 서브탭 점프가 도착하지 않습니다. 없어도 됩니다. 서브탭 점프의 기본 키는 `⇧1`-`⇧9`이고([숫자 키 패밀리](#digits)), 서브탭 스트립에서는 어느 칩에 있든 `f`로 열려 있는 서브탭 전체를 나열·검색할 수 있습니다. 스트립 왼쪽 끝의 `⌕`도 같은 목록을 엽니다. 클릭하거나, 첫 칩에서 `←`를 누르면 됩니다.
 - **멀티플렉서가 키 조합을 먼저 가로챕니다.** tmux의 기본 프리픽스는 `Ctrl-B`인데, gori도 reveal-whitespace로 씁니다.
 
-**Preferences → Editor & Keys → Keys → Command modifier**(`Ctrl-,`), 또는 팔레트의 <strong>`settings:keys`</strong>에서 이 패밀리의 모디파이어를 `Ctrl`과 `Option (⌥)` 중에서 고릅니다. Ctrl을 유지한 채 별칭을 추가합니다. Option을 고르면 `⌥P`와 `^P` 모두 팔레트를 엽니다. 바뀌는 것은 표시뿐입니다. 상태 힌트, Help 탭, 팔레트가 모두 `⌥P`, `⌥N`, `⌥1-9`로 표시됩니다.
+**Preferences → Editor & Keys → Key Behavior → Command modifier**(`Ctrl-,`), 또는 팔레트의 <strong>`Settings: Key Behavior`</strong>에서 이 패밀리의 모디파이어를 `Ctrl`과 `Option (⌥)` 중에서 고릅니다. Ctrl을 유지한 채 별칭을 추가합니다. Option을 고르면 `⌥P`와 `^P` 모두 팔레트를 엽니다. 바뀌는 것은 표시뿐입니다. 상태 힌트, Help 탭, 팔레트가 모두 `⌥P`, `⌥N`, `⌥1-9`로 표시됩니다.
 
 | 모디파이어 | 동작 |
 |-----------|------|

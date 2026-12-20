@@ -95,7 +95,7 @@ describe Gori::Tui::SetupWizard do
   # On an 80-column card that row must fit the value column (`recap`'s width) unclipped.
   it "fits the Editor keys recap on an 80-column card" do
     route = Gori::Verbs.registry["settings.keys"].title
-    route.should eq("Settings: Keys")
+    route.should eq("Settings: Key Behavior")
     value_w = SW.card_w(80, 84) - 3 - 3 - ("Proxy default".size + 2) # right margin, ix, label column
     Gori::Hotkeys::KEYSETS.each do |name|
       Gori::Tui::Screen.draw_width(SW.keys_recap(name, route)).should be <= value_w

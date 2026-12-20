@@ -625,7 +625,7 @@ end
 describe "C5 · HotkeysOverlay on the Overlay seam" do
   it "supplies chrome, and its hint switches to the capture prompt" do
     ov = fresh_hotkeys
-    OverlayHarness.new(ov).assert_chrome(OverlayKind::Hotkeys, "HOTKEYS")
+    OverlayHarness.new(ov).assert_chrome(OverlayKind::Hotkeys, "KEY BINDINGS")
     ov.footer_text.should contain("Rebind")
     ov.footer_text.should contain("/:Search")
     ov.begin_capture

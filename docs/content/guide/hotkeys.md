@@ -8,13 +8,13 @@ group = "Customize"
 shot = "hotkeys"
 +++
 
-To change a shortcut, open Preferences (`Ctrl-,`), choose **Editor & Keys** → **Hotkeys**, and press `↵`. You can also select **`settings:hotkeys`** in the command palette (`Ctrl-P`).
+To change a shortcut, open Preferences (`Ctrl-,`), choose **Editor & Keys** → **Key Bindings**, and press `↵`. You can also select **`Settings: Key Bindings`** in the command palette (`Ctrl-P`).
 
-The **Hotkeys** editor groups commands by where their shortcuts apply (GLOBAL, HISTORY, REPEATER, and so on). Select a row and press the new key.
+The **Key Bindings** editor groups commands by where their shortcuts apply (GLOBAL, HISTORY, REPEATER, and so on). Select a row and press the new key.
 
 ```text
-Ctrl-,  → Editor & Keys → Hotkeys
-Ctrl-P  → settings:hotkeys
+Ctrl-,  → Editor & Keys → Key Bindings
+Ctrl-P  → Settings: Key Bindings
 ```
 
 ## Reading the footer
@@ -62,7 +62,7 @@ picker you can also click a shortcut such as **Ctrl+,**:Settings.
 In the Space menu, press the letter on the left while the menu is open.
 The shortcut on the right runs the action with the menu closed. A binding
 stored as `ctrl-r` appears as `Ctrl+R`, or `^R` when space is tight.
-Help and the Hotkeys editor accept all three spellings in search. In Help,
+Help and the Key Bindings editor accept all three spellings in search. In Help,
 an exact key match comes before mentions in descriptions. In History, press
 `?` then `/` and type `d` to find the delete shortcut without running it.
 
@@ -70,7 +70,7 @@ Type `End` in Help to see what it does in each pane. In History, `Home` and
 `End` select the first and last flows in the current sort order. To follow
 the newest flow in either order, press `Shift+B`. Help also accepts `PgDn`,
 `PageDown` and `Page Down`. Pressing Home or End in the Help popup scrolls
-the results. In the Hotkeys search field, those keys move the text cursor.
+the results. In the Key Bindings search field, those keys move the text cursor.
 
 <figure class="tui-shot">
   <img src="/images/tui/help-search.svg" alt="Help results for Home grouped under History, Tabs &amp; Focus and Editors" width="1026" height="412" loading="lazy" decoding="async">
@@ -268,7 +268,7 @@ palette returns you to that detail, and an action you pick runs against the flow
 ### Returning to a tab or note {#return-to-tab}
 
 In `Ctrl-P`, search for **Go back**, **Go forward** or **Recent tabs** to revisit
-tabs in this project window. You can assign shortcuts in **Hotkeys**. On a normal
+tabs in this project window. You can assign shortcuts in **Key Bindings**. On a normal
 exit, gori saves only the last tab name for navigation. It opens that tab again if
 it is still on the tab bar. Temporary projects skip this step.
 
@@ -307,7 +307,6 @@ works, and Help names the route: the key, or `^P → <name>` for an action with 
 | Discover | Previous run · Next run | palette |
 | Sequencer | Export report (JSON)… | palette (**Export report** keeps `Space` `E`) |
 | Activity | Refresh feed | palette |
-| Project | Change prefix (Env) | palette |
 | Notes | Go to line, Reopen closed note | palette |
 
 ### One menu per tab, whatever has focus
@@ -480,7 +479,7 @@ on the REQUEST pane has **Raw request**, the same text.
 
 gori's text panes are **modal**: `Esc` and `i` move between READ and INSERT, and in READ the bare letters are commands. The shipped grammar is helix-shaped: select first, then act. `x` selects the line, then `y` copies it or `d` deletes it, and `p` pastes. vim spells the same edits `yy`, `dd` and `p`, or `V` then `y` / `d`.
 
-**Preferences → Editor & Keys → Keys → Editor keyset** (`Ctrl-,`), or **`settings:keys`** in the palette, switches it. Typing `vim`, `helix` or `keyset` into the palette (`Ctrl-P`) finds that row too. The first-run wizard (`gori wizard`) does not ask. Its Review step shows the keyset in use and points here. The **Keyset playground** row under Editor keyset opens a three-line practice pad that answers in the keyset you are trying, with every READ-mode key of that keyset listed beneath it, so you can try `x` `d` against `dd` before choosing. `↑`/`↓` switch keysets, and `⇥`, `↵` or any letter moves into the pad. The playground does not change your keyset. Pick it on the Editor keyset row above. The pad's copies stay in gori's paste register and never reach your clipboard, and the playground puts the register back as it was when it closes.
+**Preferences → Editor & Keys → Key Behavior → Editor keyset** (`Ctrl-,`), or **`Settings: Key Behavior`** in the palette, switches it. Typing `vim`, `helix` or `keyset` into the palette (`Ctrl-P`) finds that row too. The first-run wizard (`gori wizard`) does not ask. Its Review step shows the keyset in use and points here. The **Keyset playground** row under Editor keyset opens a three-line practice pad that answers in the keyset you are trying, with every READ-mode key of that keyset listed beneath it, so you can try `x` `d` against `dd` before choosing. `↑`/`↓` switch keysets, and `⇥`, `↵` or any letter moves into the pad. The playground does not change your keyset. Pick it on the Editor keyset row above. The pad's copies stay in gori's paste register and never reach your clipboard, and the playground puts the register back as it was when it closes.
 
 <figure class="tui-shot">
   <img src="/images/tui/keyset-playground.svg" alt="Keyset playground with vim-ish active, a line selected in the practice pad and READ shortcuts below" width="1206" height="592" loading="lazy" decoding="async">
@@ -530,9 +529,9 @@ There are four layers, most specific first:
 your own rebinding  >  the keyset  >  the OS default profile  >  the shipped chord
 ```
 
-If you pick `vim-ish` and then rebind one action in the [Hotkeys editor](#editing), that one stays where you put it. "Reset to default" on a row puts it back to the active keyset's spelling, not to the shipped one.
+If you pick `vim-ish` and then rebind one action in the [Key Bindings editor](#editing), that one stays where you put it. "Reset to default" on a row puts it back to the active keyset's spelling, not to the shipped one.
 
-The footer, Help, command palette, Space menu and Hotkeys editor use the effective keymap. Under `vim-ish` the Notes footer shows `/:Find` in READ. In INS, slash types a character and the footer shows the command chord for Find. Binding another action to `⇧V` is refused because Select line already uses it.
+The footer, Help, command palette, Space menu and Key Bindings editor use the effective keymap. Under `vim-ish` the Notes footer shows `/:Find` in READ. In INS, slash types a character and the footer shows the command chord for Find. Binding another action to `⇧V` is refused because Select line already uses it.
 
 ### It does not touch the Space menu's letters
 
@@ -580,7 +579,7 @@ The chord family listed under *Reserved keys* is fixed because a hardcoded guard
 - **`Ctrl-1`…`Ctrl-9` is undeliverable on many terminals**: there is no control character for it, so the sub-tab jumps never arrive. You do not need it. `⇧1`-`⇧9` is the primary sub-tab jump (see [The digit family](#digits)), and on a sub-tab strip `f` lists and searches every open sub-tab, from whichever chip you are on. The `⌕` at the strip's left edge opens the same list. Click it, or press `←` from the first chip.
 - **A multiplexer eats the chord first.** tmux's default prefix is `Ctrl-B`, which gori also uses for reveal-whitespace.
 
-**Preferences → Editor & Keys → Keys → Command modifier** (`Ctrl-,`), or **`settings:keys`** in the palette, switches that family between `Ctrl` and `Option (⌥)`. It adds an alias and keeps Ctrl. With Option selected, both `⌥P` and `^P` open the palette. Only the advertised form changes: status hints, the Help tab and the palette all start showing `⌥P`, `⌥N`, `⌥1-9`.
+**Preferences → Editor & Keys → Key Behavior → Command modifier** (`Ctrl-,`), or **`Settings: Key Behavior`** in the palette, switches that family between `Ctrl` and `Option (⌥)`. It adds an alias and keeps Ctrl. With Option selected, both `⌥P` and `^P` open the palette. Only the advertised form changes: status hints, the Help tab and the palette all start showing `⌥P`, `⌥N`, `⌥1-9`.
 
 | Modifier | Effect |
 |----------|--------|

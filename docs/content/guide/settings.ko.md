@@ -22,7 +22,7 @@ Preferences의 모든 섹션을 커맨드 팔레트에서도 열 수 있습니�
 
 ## 이동하기 {#moving-around}
 
-모달 위쪽에는 그룹 스트립(다섯 개 그룹)이 있고, 그 아래에 포커스된 그룹의 섹션이 놓입니다. `Ctrl-,`로 열면 스트립에서 시작하고, 팔레트로 바로 들어가면 필드에서 시작합니다.
+모달 위쪽에는 그룹 스트립(여섯 개 그룹)이 있고, 그 아래에 포커스된 그룹의 섹션이 놓입니다. `Ctrl-,`로 열면 스트립에서 시작하고, 팔레트로 바로 들어가면 필드에서 시작합니다.
 
 <figure class="tui-shot">
   <img src="/images/tui/preferences.svg" alt="Preferences 상단에서 Appearance를 선택해 아래에 Theme과 Display 섹션이 보이는 모습" width="1206" height="520" loading="lazy" decoding="async">
@@ -41,6 +41,8 @@ Preferences의 모든 섹션을 커맨드 팔레트에서도 열 수 있습니�
 편집 내용은 작업 사본에 쌓입니다. `↵`를 누르기 전에는 아무것도 기록되지 않고, `Esc`를 두 번 누르면 버립니다(첫 번째는 저장하지 않은 섹션을 알려줍니다). 저장은 재시작 없이 즉시 적용됩니다.
 
 필드 행에서 `Ctrl-R`은 해당 섹션의 기본값을 작업 사본에 되돌려 놓으며, 저장하려면 `↵`가 필요합니다. **오프너** 행에는 작업 사본이 없으므로 확인을 물은 뒤 바로 기록합니다. 탭 바, 테마, 단축키를 이렇게 되돌릴 수 있습니다. **Env**, **User-Agents**, **Host overrides**는 직접 입력한 항목을 담으므로, 그곳의 `Ctrl-R`은 항목을 비우지 않고 그렇다고 알려 줍니다. 이 항목은 아래의 공장 초기화로 지우며, 지우기 전에 경고가 나옵니다.
+
+**Prefix**는 모든 프로젝트에 적용됩니다. 이 행에서는 `Ctrl-R`로 초기화할 수 없습니다. `↵`로 전역 편집기를 열어 직접 수정하세요.
 
 ## 필드 종류 {#field-types}
 
@@ -76,7 +78,13 @@ Preferences의 모든 섹션을 커맨드 팔레트에서도 열 수 있습니�
 |------|------|
 | **Theme** | 오프너: 테마 선택기(내장 테마와 직접 만든 테마) |
 | **Display** | *lists:* History list order, History list time, History Req/Res preview, Probe finding preview, Issues preview, Sitemap expand depth · *message panes:* Default detail pane, Line numbers, Wrap long lines, Preview body limit (KiB) · *window:* Tab numbers, Tab bar slots, Resource meter, Terminal title |
+| **Tabs** | 구분선 위의 탭에 순서대로 번호가 붙습니다. `⇧K`와 `⇧J`로 탭 순서를 바꾸고 `Space`로 구분선 반대편으로 옮깁니다. **Tab bar slots**가 켜져 있고 9칸이 모두 찼다면 `⇧K`로 마지막 탭을 교체하세요. `0`으로 전체 탭 목록을 열 수 있습니다. |
 | **Companion** | Companion (Miss Ring), Placement, Motion, Notices, Agent replies |
+
+<figure class="tui-shot">
+  <img src="/images/tui/tab-bar.svg" alt="탭 바 편집기에서 아홉 칸이 모두 찬 상태. 9번은 Notes이고 구분선 바로 아래의 Miner가 선택되어 있습니다." width="1206" height="520" loading="lazy" decoding="async">
+  <figcaption>번호가 붙는 탭은 구분선 위에 있습니다. 이 상태에서 <code>Shift+K</code>를 누르면 Miner가 9번에 들어가고 Notes는 구분선 아래로 이동합니다.</figcaption>
+</figure>
 
 Theme 행은 현재 테마를 인라인으로 미리 보여줍니다. 이름과 팔레트 스와치가 함께 표시됩니다. [테마 가이드](/ko/guide/themes/)를 참고하세요.
 
@@ -95,29 +103,29 @@ Placement는 *세션에서의* 비용을 결정합니다 (선택 화면에는 �
 | 섹션 | 필드 |
 |------|------|
 | **Editor** | External editor, Markdown highlight, Pretty-print bodies |
+| **Key Behavior** | Command modifier, Editor keyset, Keyset playground(오프너) |
+| **Key Bindings** | 오프너: 단축키 재지정, OS 기본 프로파일 선택 |
 | **Mouse** | Mouse, Drag release |
-| **Keys** | Command modifier, Editor keyset, Keyset playground(오프너) |
-| **Env** | 오프너: 아웃바운드 요청에 쓰는 전역 `$ENV.KEY` 변수. 적용 중인 토큰 문법도 함께 보여 줍니다. 문법은 [`gori settings env-syntax`](/ko/reference/cli/#env-syntax)로 바꾸며, 이 명령이 이미 저장된 토큰도 다시 적어 줍니다 |
-| **User-Agents** | 오프너: `$GEN.USER_AGENT`가 쓰는 직접 만든 목록(한 줄에 하나). 내장 브라우저 목록을 대체하며, 비워 두면 내장 목록을 씁니다 |
-| **Hotkeys** | 오프너: 단축키 재지정, OS 기본 프로파일 선택 |
 
 **External editor**는 편집 가능한 필드에서 `^E`가 여는 프로그램입니다. 비워 두면 `$VISUAL` / `$EDITOR` / `vi`(Windows에서는 `notepad`) 순으로 넘어갑니다. 경로에 공백이 있으면 따옴표로 감싸세요. Windows에서 흔한 경우입니다: `"C:\Program Files\Notepad++\notepad++.exe" -multiInst`. Windows에서는 `.exe` 자체를 지정해야 합니다. gori는 VS Code의 `code` 같은 `.cmd` 런처를 실행하지 못합니다.
 
 **Mouse**는 포인터 전반을 다룹니다. 끄면 클릭·휠·드래그가 터미널로 돌아가므로 터미널 고유의 텍스트 선택을 다시 쓸 수 있습니다. **Drag release**는 텍스트 패널 위에서 드래그를 놓았을 때 무엇을 할지 정합니다. `select only`는 선택 영역만 남기고 복사 키(READ에서는 `y`, 입력 중에는 `^Y`)를 기다립니다. gori의 원래 동작입니다. `select + copy`는 놓는 순간 클립보드에도 넣습니다. 터미널의 기본 선택(primary selection)과 같습니다. 그냥 클릭하면 선택되는 것이 없으므로 `select + copy`에서도 아무것도 복사되지 않습니다. 이 모드는 드래그가 만든 영역에만 작동하고 복사 키와 같은 경로로 복사하므로, 토스트 문구와 탭별 "복사"의 의미는 어느 모드에서나 같습니다.
 
-**Keys**는 gori 내장 키 조합 패밀리(`^P` `^N` `^W` `^1-9`)를 어떤 모디파이어로 열지 고릅니다. `Option (⌥)`은 Ctrl을 포기하지 않고 `⌥` 별칭을 추가하며, Ctrl 형태가 전달되지 않는 터미널에 유용합니다. **Hotkeys**는 개별 동작을 재지정합니다. Keys에서는 텍스트 패널의 READ 모드 키 표기를 바꾸는 **Editor keyset**(`helix` 또는 `vim`)도 고릅니다. [에디터 키셋](/ko/guide/hotkeys/#editor-keysets)을 참고하세요. [커맨드 모디파이어](/ko/guide/hotkeys/#command-modifier), [단축키](/ko/guide/hotkeys/), [환경 변수](/ko/guide/repeater-and-fuzzer/#environment-variables)를 참고하세요.
+**Key Behavior**는 gori 내장 키 조합 패밀리(`^P` `^N` `^W` `^1-9`)를 어떤 모디파이어로 열지 고릅니다. `Option (⌥)`은 Ctrl을 포기하지 않고 `⌥` 별칭을 추가하며, Ctrl 형태가 전달되지 않는 터미널에 유용합니다. **Key Bindings**는 개별 동작을 재지정합니다. Key Behavior에서는 텍스트 패널의 READ 모드 키 표기를 바꾸는 **Editor keyset**(`helix` 또는 `vim`)도 고릅니다. [에디터 키셋](/ko/guide/hotkeys/#editor-keysets)을 참고하세요. [커맨드 모디파이어](/ko/guide/hotkeys/#command-modifier), [단축키](/ko/guide/hotkeys/), [환경 변수](/ko/guide/repeater-and-fuzzer/#environment-variables)를 참고하세요.
 
-### Network & Tabs {#network-tabs}
+### Variables {#variables}
+
+| 섹션 | 필드 |
+|------|------|
+| **Env** | 오프너: 아웃바운드 요청에 쓰는 전역 `$ENV.KEY` 변수. 적용 중인 토큰 문법도 함께 보여 줍니다. 문법은 [`gori settings env-syntax`](/ko/reference/cli/#env-syntax)로 바꾸며, 이 명령이 이미 저장된 토큰도 다시 적어 줍니다 |
+| **Prefix** | 모든 프로젝트에 적용할 변수 접두사를 편집합니다. 기본값은 `$`입니다. |
+| **User-Agents** | 오프너: `$GEN.USER_AGENT`가 쓰는 직접 만든 목록(한 줄에 하나). 내장 브라우저 목록을 대체하며, 비워 두면 내장 목록을 씁니다 |
+
+### Network {#network-tabs}
 
 | 섹션 | 필드 |
 |------|------|
 | **Network** | Bind IP, Bind Port, Upstream proxy, Proxy host, Proxy port, Proxy TLS CA, Verify proxy TLS, Verify upstream TLS, Info page and CA download, Connect timeout (s), Idle timeout (s), Capture body limit (MiB), HTTP/2, Strip HTTP/3 Alt-Svc, TLS passthrough, Upstream rules(읽기 전용), Environment proxy(읽기 전용), Outbound TLS(읽기 전용), Host overrides(오프너) |
-| **Tabs** | 구분선 위의 탭에 순서대로 번호가 붙습니다. `⇧K`와 `⇧J`로 탭 순서를 바꾸고 `Space`로 구분선 반대편으로 옮깁니다. **Tab bar slots**가 켜져 있고 9칸이 모두 찼다면 `⇧K`로 마지막 탭을 교체하세요. `0`으로 전체 탭 목록을 열 수 있습니다. |
-
-<figure class="tui-shot">
-  <img src="/images/tui/tab-bar.svg" alt="탭 바 편집기에서 아홉 칸이 모두 찬 상태. 9번은 Notes이고 구분선 바로 아래의 Miner가 선택되어 있습니다." width="1206" height="520" loading="lazy" decoding="async">
-  <figcaption>번호가 붙는 탭은 구분선 위에 있습니다. 이 상태에서 <code>Shift+K</code>를 누르면 Miner가 9번에 들어가고 Notes는 구분선 아래로 이동합니다.</figcaption>
-</figure>
 
 여기의 Network는 **전역 기본값**입니다. 프로젝트는 **Project** 탭에서 자체 바인드 주소, 포트, 업스트림을 고정할 수 있고 그 프로젝트에서는 그쪽이 우선합니다. 전체 우선순위는 [설정](/ko/getting-started/configuration/#network)을 참고하세요.
 
@@ -139,7 +147,7 @@ Placement는 *세션에서의* 비용을 결정합니다 (선택 화면에는 �
 
 ## 프로젝트 선택기에서 {#in-the-project-picker}
 
-`Ctrl-,`는 프로젝트를 열기 전, 프로젝트 선택기에서도 같은 모달을 엽니다. 첫 실행에서 테마를 정할 수 있습니다. 폼 섹션은 모두 그곳에서도 편집할 수 있지만, 오프너는 **Theme**만 동작합니다. 실행 중인 프로젝트가 필요한 섹션(Tabs, Env, Hotkeys, 키셋 연습장, 호스트네임 오버라이드, User-Agents)은 숨겨지거나 프로젝트를 먼저 열라고 안내합니다. 공장 초기화는 실행 중인 세션에 적용해야 하므로 **Reset**도 마찬가지입니다.
+`Ctrl-,`는 프로젝트를 열기 전, 프로젝트 선택기에서도 같은 모달을 엽니다. 첫 실행에서 테마를 정할 수 있습니다. 폼 섹션은 모두 그곳에서도 편집할 수 있지만, 오프너는 **Theme**만 동작합니다. 실행 중인 프로젝트가 필요한 섹션(Tabs, Env, Prefix, Key Bindings, 키셋 연습장, 호스트네임 오버라이드, User-Agents)은 숨겨지거나 프로젝트를 먼저 열라고 안내합니다. 공장 초기화는 실행 중인 세션에 적용해야 하므로 **Reset**도 마찬가지입니다.
 
 ## 설정이 저장되는 곳 {#where-settings-live}
 

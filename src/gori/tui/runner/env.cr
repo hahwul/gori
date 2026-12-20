@@ -6,7 +6,6 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
 
   forward env_edit_var : Nil,
     env_delete_var : Nil,
-    env_edit_prefix : Nil,
     env_var_selected? : Bool,
     to: project_controller
 end

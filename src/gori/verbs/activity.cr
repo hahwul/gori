@@ -52,8 +52,7 @@ module Gori
 
       # MENU-ONLY, no direct chord. `s` and `l` each cycle back to "all" and `/`+esc drops the
       # text filter, so every narrowing can already be released where it was set. Kept as an
-      # entry because releasing all three at once is otherwise up to a dozen keystrokes. Same
-      # shape as `env.edit-prefix`.
+      # entry because releasing all three at once is otherwise up to a dozen keystrokes.
       #
       # 'N', not the 'x' this held before `activity.clear` took the house `X`. Two menu letters
       # one shift apart, `x Clear filters` above `X Clear activity`, would put "reset a

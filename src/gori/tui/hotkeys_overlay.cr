@@ -9,7 +9,7 @@ require "../hotkeys"
 require "../settings"
 
 module Gori::Tui
-  # The settings:hotkeys editor (settings:hotkeys). A scrollable, scope-grouped list of
+  # The Key Bindings editor (settings.hotkeys). A scrollable, scope-grouped list of
   # rebindable verbs; press a key on a row to rebind it. Edits a WORKING COPY — committed
   # on ↵, discarded on esc — like the settings:* family. Two sub-modes: :browse (navigate
   # the list) and :capture (the next key becomes the new binding). Conflict + reserved-key
@@ -126,7 +126,7 @@ module Gori::Tui
     end
 
     def title : String
-      "HOTKEYS"
+      "KEY BINDINGS"
     end
 
     def shortcut_hints : HintRow
@@ -619,7 +619,7 @@ module Gori::Tui
         Overlay.too_small(screen, area, "hotkeys editor needs a larger window")
         return
       end
-      Frame.card(screen, box, "HOTKEYS", border: Theme.border_focus)
+      Frame.card(screen, box, "KEY BINDINGS", border: Theme.border_focus)
       prof = "profile: #{Hotkeys.profile_label(@profile)}"
       screen.text({box.right - prof.size - 2, box.x + 12}.max, box.y, prof, Theme.muted, Theme.panel)
       render_search(screen, box)

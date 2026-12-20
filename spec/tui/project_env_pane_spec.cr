@@ -116,7 +116,7 @@ describe "ProjectView ENV pane" do
     end
   end
 
-  it "picks the row under the pointer while the prefix editor holds the first line" do
+  it "picks the row under the pointer while the add row holds the first line" do
     tmp_store do |store, project|
       with_project_vars([{"ALPHA", "1"}, {"BETA", "2"}, {"GAMMA", "3"}]) do
         view = env_view(store, project)
@@ -127,12 +127,6 @@ describe "ProjectView ENV pane" do
 
         # The add row takes that line, and the hit-test has always known about it.
         view.env_add_start
-        view.env_row_at(rect, 5, row_of(view, rect, "BETA")).should eq(1)
-        view.cancel_env_add
-
-        # …and so does the PREFIX row, which the draw offsets identically and the hit-test
-        # used to ignore — every click landed one row further down the list than the pointer.
-        view.env_prefix_edit_start
         view.env_row_at(rect, 5, row_of(view, rect, "BETA")).should eq(1)
         view.env_row_at(rect, 5, row_of(view, rect, "ALPHA")).should eq(0)
       end

@@ -104,7 +104,7 @@ gori run repeater ws <repeater-id> --engine-io --for 30s
 | `$GEN.USER_AGENT_SAFARI` | 위와 같되 Safari로 좁힌 값으로, `safari` TLS 프리셋과 짝을 이룹니다 |
 | `$GEN.TOTP` | 환경 변수 `TOTP_SECRET`의 시크릿으로 만든 현재 RFC 6238 일회용 코드 |
 
-직접 만든 목록에서 고르게 하려면 **Settings → Editor & Keys → User-Agents**(또는 `Ctrl-P` → **Settings: User-Agents**)를 열어 한 줄에 하나씩 User-Agent를 입력하거나, `gori settings user-agents --set FILE`을 실행합니다(`-`는 stdin에서 읽고, `--reset`은 내장 목록으로 되돌립니다). 직접 만든 목록은 내장 목록을 대체합니다. 해당 계열의 줄이 목록에 없는 패밀리 이름(예: Safari 줄이 없을 때의 `$GEN.USER_AGENT_SAFARI`)은 내장 패밀리를 그대로 씁니다. 브라우저 TLS 프리셋을 쓸 때 일반 `$GEN.USER_AGENT`는 목록에서 그 브라우저의 줄을 쓰고, 그런 줄이 없으면 목록 전체를 씁니다. `gori settings user-agents`는 현재 쓰는 목록을 출력하고, MCP `list_env`는 직접 만든 목록인지 알려 줍니다.
+직접 만든 목록에서 고르게 하려면 **Settings → Variables → User-Agents**(또는 `Ctrl-P` → **Settings: User-Agents**)를 열어 한 줄에 하나씩 User-Agent를 입력하거나, `gori settings user-agents --set FILE`을 실행합니다(`-`는 stdin에서 읽고, `--reset`은 내장 목록으로 되돌립니다). 직접 만든 목록은 내장 목록을 대체합니다. 해당 계열의 줄이 목록에 없는 패밀리 이름(예: Safari 줄이 없을 때의 `$GEN.USER_AGENT_SAFARI`)은 내장 패밀리를 그대로 씁니다. 브라우저 TLS 프리셋을 쓸 때 일반 `$GEN.USER_AGENT`는 목록에서 그 브라우저의 줄을 쓰고, 그런 줄이 없으면 목록 전체를 씁니다. `gori settings user-agents`는 현재 쓰는 목록을 출력하고, MCP `list_env`는 직접 만든 목록인지 알려 줍니다.
 
 `$GEN.TOTP`를 쓰면 2단계 인증을 요구하는 로그인도 다시 보낼 수 있고, [세션 슬롯의 갱신 단계](/ko/guide/authorize/#refreshing-a-slot)에서도 마찬가지입니다. `TOTP_SECRET`에 테스트 계정의 시크릿을 두 형식 중 하나로 넣습니다. 인증 앱이 보여 주는 base32 시크릿(대소문자와 공백은 상관없고 패딩은 생략해도 됨)이면 SHA1, 6자리, 30초로 계산합니다. 등록 QR 코드에 담긴 `otpauth://totp/…` URI를 넣으면 그 안의 `digits`, `period`, `algorithm`(SHA1, SHA256, SHA512)을 따릅니다. 프로젝트 내보내기에는 프로젝트 환경 변수가 함께 담기므로 전역 레이어에 두는 편이 좋습니다. 변수가 없거나 해석되지 않으면, HTTP 요청에 토큰을 담은 Repeater 전송, `gori run send`/`repeater`, MCP `send_request`, 갱신 단계는 연결하기 전에 거부되고, 메시지에는 변수 이름만 나오고 값은 나오지 않습니다. MCP `list_env`도 같은 이유를 생성기의 `unavailable`로 알려 줍니다. 그 밖의 경우(다른 도구, WebSocket 메시지, 세션 슬롯 헤더)에는 토큰이 텍스트 그대로 나갑니다. 코드는 한 주기 동안 같으므로, 재사용된 코드를 거부하는 서버라면 한 주기 안의 두 번째 로그인은 실패합니다. 코드는 이 컴퓨터의 시계를 따릅니다. 시크릿이 틀리거나 시계가 어긋나면 모든 갱신이 실패합니다. 자동 갱신은 세 번 연속 실패하면 멈추지만 그보다 먼저 계정을 잠그는 대상도 있으니, **refresh before**를 켜기 전에 갱신을 한 번 직접 실행해 확인하세요. `TOTP_SECRET` 자체는 `$ENV.TOTP_SECRET`으로 확장되지 않고(`$GEN.TOTP`만 읽습니다), MCP `list_env`는 `include_sensitive`를 줘도 그 값을 돌려주지 않습니다.
 
@@ -114,10 +114,10 @@ gori run repeater ws <repeater-id> --engine-io --for 30s
 
 | 레이어 | 위치 |
 |-------|-------|
-| **Global** | Preferences(`Ctrl-,`) → **Editor & Keys** → **Env**, `Ctrl-P` → **Settings: Env**, 또는 `settings.json`의 `env` 섹션 |
+| **Global** | Preferences(`Ctrl-,`) → **Variables** → **Env**, `Ctrl-P` → **Settings: Env**, 또는 `settings.json`의 `env` 섹션 |
 | **Project** | **Project** 탭 → **ENV** 패널 (`a` 추가, `e` 편집, `d` 삭제) |
 
-네임스페이스는 대문자이며 대소문자를 구분합니다. 점 뒤의 이름은 `A-Z a-z _`로 시작해 `A-Z a-z 0-9 _`가 이어집니다. 시길은 기본값이 `$`입니다(ENV 패널에서 팔레트로 찾는 **Change prefix**나 설정의 `env.prefix`로 변경 가능). 네임스페이스 표기는 바꿀 수 없습니다.
+네임스페이스는 대문자이며 대소문자를 구분합니다. 점 뒤의 이름은 `A-Z a-z _`로 시작해 `A-Z a-z 0-9 _`가 이어집니다. 시길은 기본값이 `$`입니다(모든 프로젝트에 적용되는 **Settings → Variables → Prefix** 또는 설정의 `env.prefix`로 변경 가능). 네임스페이스 표기는 바꿀 수 없습니다.
 
 시길로 시작하는 그 밖의 모든 것은 바이트입니다. GraphQL 변수(`$id`), MongoDB 연산자(`$ne`), OData 옵션(`$filter`), JSON Schema 키워드(`$ref`)는 참조가 아니므로 이스케이프가 필요하지 않습니다. 그런 바디는 붙여넣은 그대로 보내면 됩니다. 토큰의 텍스트를 보내려면 시길을 두 번 씁니다. `$$ENV.KEY`는 `$ENV.KEY`를, `$$BIND.NAME`은 `$BIND.NAME`을 보내고, `$$`만 있으면 리터럴 두 바이트입니다. 각 패스는 자기 이스케이프만 소비하므로 `$$BIND.NAME`은 환경 변수 확장을, `$$ENV.KEY`는 바인딩 패스를 그대로 통과합니다.
 
