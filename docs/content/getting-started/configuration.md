@@ -4,7 +4,7 @@ description = "Where gori stores data, how to configure the network, and the roo
 weight = 40
 +++
 
-gori keeps global preferences in a JSON settings file and stores each project as its own SQLite database. This page covers what you need on day one: where things live, how the proxy binds, and how clients trust gori's CA. For every key, see the [Configuration Reference](/reference/config/).
+gori stores global preferences in a JSON file and each project in a separate SQLite database. This page covers file locations, the proxy’s listening address, and how clients trust gori’s CA. See the [Configuration Reference](/reference/config/) for the full list of settings.
 
 ## The gori Home Directory
 

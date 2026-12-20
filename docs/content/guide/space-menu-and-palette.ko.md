@@ -1,6 +1,6 @@
 +++
-title = "space 메뉴와 팔레트"
-description = "키를 외우지 않고도 모든 동작을 찾는 법: 자주 쓰는 것은 space 메뉴, 나머지는 커맨드 팔레트."
+title = "Space 메뉴와 팔레트"
+description = "Space 메뉴에서 현재 패널의 명령을 살펴보고 커맨드 팔레트에서 이름으로 검색하는 방법을 설명합니다."
 weight = 5
 
 [extra]
@@ -8,25 +8,25 @@ group = "핵심"
 shot = "space-menu"
 +++
 
-gori에는 수백 가지 동작이 있지만, 그 키를 미리 외울 필요는 없습니다. 키 두 개로 모든 동작을 찾을 수 있습니다.
+단축키를 몰라도 명령을 실행할 수 있습니다. 지금 어떤 명령을 쓸 수 있는지 궁금하면 `Space`를, 이름을 안다면 `Ctrl-P`를 누르세요.
 
-| 누르는 키 | 열리는 것 | 이럴 때 |
+| 키 | 메뉴 | 사용법 |
 |-----------|-----------|---------|
-| `Space` | **space 메뉴**: 지금 있는 패널에서 가장 자주 하는 동작, 동작마다 글자 하나 | *여기서* 무엇을 할지 대략 알 때 |
-| `Ctrl-P` | **커맨드 팔레트**: 모든 동작을 이름을 입력해 찾기 | 어디에 있는지 모르거나, 드물게 쓰는 동작일 때 |
+| `Space` | **Space 메뉴** | 현재 패널에서 자주 쓰는 명령 중 하나를 골라 왼쪽에 표시된 글자를 누릅니다. |
+| `Ctrl-P` | **커맨드 팔레트** | 명령 이름을 입력해 검색합니다. Space 메뉴에 없는 명령도 찾을 수 있습니다. |
 
-둘 다 동작 옆에 단축키를 보여주므로, 쓰다 보면 단축키가 손에 익습니다. `?`는 전체 키 목록을 팝업으로 열고, 지금 있는 탭의 섹션부터 보여줍니다.
+두 메뉴 모두 명령 옆에 단축키를 표시합니다. `?`를 누르면 전체 단축키 목록이 열리고 현재 탭의 단축키가 먼저 보입니다.
 
 팝업에서 `/`를 눌러 검색하세요. `notes`를 입력하면 Notes 섹션 전체가, `copy`를 입력하면 현재 탭의 복사 단축키가 먼저 나옵니다. `Esc`로 검색을 끝내면 원래 위치로 돌아갑니다. 목록을 보다가 `?`를 누르면 Help 탭이, `Ctrl-P`를 누르면 팔레트가 열립니다.
 
-> **직접 해 보며 익히기.** `gori tutorial`(세션 안에서는 `Ctrl-P` → **Guided tour**)에 둘 다 다루는 레슨이 있습니다. 무엇을 눌러도 실제로는 아무 일도 일어나지 않는 모형 화면에서 연습합니다.
+> **단축키 연습하기**  `gori tutorial`을 실행하거나 세션에서 `Ctrl-P` → **Guided tour**를 선택하세요. 실제 프로젝트에 영향을 주지 않는 연습 화면에서 두 메뉴를 사용해 볼 수 있습니다.
 
-## space 메뉴 {#space-menu}
+## Space 메뉴 {#space-menu}
 
-아무 목록이나 패널에서 `Space`를 누르세요. 지금 있는 자리의 동작이 담긴 카드가 열립니다. History 행, 플로우 상세, Repeater 편집기, 규칙 목록마다 카드가 다릅니다.
+목록이나 패널에서 `Space`를 누르면 메뉴가 열립니다. History 목록과 플로우 상세 화면, Repeater 편집기, 규칙 목록에서 각각 다른 명령을 볼 수 있습니다.
 
 <figure class="tui-shot">
-  <img src="/images/tui/space-menu.svg" alt="History 탭 위에 열린 gori space 메뉴. VIEW, SEND, TRIAGE, COPY, SCOPE, COMMON, DANGER, WIPE 아래 행이 묶여 있고, 각 행 왼쪽에는 글자가, 일부 행 오른쪽에는 단축키가 붙은 모습" width="1206" height="520">
+  <img src="/images/tui/space-menu.svg" alt="History 탭 위에 열린 gori Space 메뉴. VIEW, SEND, TRIAGE, COPY, SCOPE, COMMON, DANGER, WIPE 아래 행이 묶여 있고, 각 행 왼쪽에는 글자가, 일부 행 오른쪽에는 단축키가 붙은 모습" width="1206" height="520">
   <figcaption>History 행에서 누른 <kbd>Space</kbd>. 왼쪽 글자는 그 행을 실행하고, 오른쪽 키는 메뉴 없이 같은 일을 하는 단축키이며, <code>›</code>는 두 번째 카드를 엽니다.</figcaption>
 </figure>
 
@@ -112,7 +112,7 @@ gori는 시작할 때 메뉴 글자가 같은 패널에서 맨 키로 다른 동
 
 ### 팔레트에만 있는 동작 {#palette-only}
 
-space 메뉴를 짧게 유지하려고, 몇 가지 동작은 메뉴에 행이 없습니다. 이미 있는 키를 되풀이하는 것(Mark word, `Ctrl-K`)이나 가끔만 쓰는 것(**Minimize request**, **Go to line**)입니다. 그 동작이 속한 탭에서 `Ctrl-P`에 이름을 입력하면 `THIS TAB` 아래에 나옵니다. Help는 각 동작의 경로를 알려 줍니다. 키가 있으면 그 키를, 없으면 `^P → <이름>`을 보여줍니다.
+**Mark word**(`Ctrl-K`)처럼 단축키가 있거나 **Minimize request**, **Go to line**처럼 가끔 쓰는 명령 중 일부는 Space 메뉴에 표시되지 않습니다. 해당 탭에서 `Ctrl-P`를 누르고 이름을 입력하면 `THIS TAB` 아래에 나타납니다. Help에서는 단축키가 있는 명령은 해당 키로, 나머지는 `^P → <이름>`으로 표시합니다.
 
 전체 목록은 [Hotkeys → 팔레트에만 있는 동작](/ko/guide/hotkeys/#palette-only)에 있습니다.
 

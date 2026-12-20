@@ -6,53 +6,47 @@ weight = 20
 
 ## The Interface at a Glance
 
-gori is organized into tabs. Move between them with `[` / `]` or jump with number keys. Two keys reach every action: `Space` opens the **space menu** (what you do most in the focused pane, one letter each), and `Ctrl-P` opens the **command palette** (any action, by typing its name). [Space Menu & Palette](/guide/space-menu-and-palette/) teaches both. Day-1 chords are in the [Quick Start](/getting-started/quick-start/).
+Use `[` and `]` to move between tabs, or press the number shown next to a tab to open it directly.
+
+Press `Space` to browse common commands for the current pane or `Ctrl-P` to search by name. See [Space Menu & Palette](/guide/space-menu-and-palette/) for details and [Quick Start](/getting-started/quick-start/) for essential shortcuts.
 
 | Tab | Purpose |
 |-----|---------|
 | **Project** | Home: scope, host overrides, env vars, description and tags, network |
-| **Activity** | Project events and agent actions (behind `0` by default) |
+| **Activity** | Project events and agent actions |
 | **Target** | Sitemap (host → path endpoint tree) + Discover (spider & directory brute-force) + Diff (retest: two projects at endpoint scale) + Params (parameter inventory per endpoint) |
 | **History** | Captured (and imported) flows with full request/response detail |
 | **Intercept** | Hold requests/responses for a manual decision |
 | **Repeater** | Request workbench (incl. WebSocket & gRPC modes) |
 | **Fuzzer** | Intruder-style fuzzer with four attack modes |
-| **Miner** | Hidden-parameter discovery (behind `0` by default) |
-| **OAST** | Out-of-band callback listener for blind vulnerabilities (behind `0` by default) |
-| **Sequencer** | Token randomness / predictability analysis (behind `0` by default) |
-| **Decoder** | Encode / decode / hash pipeline (behind `0` by default) |
-| **JWT** | Decode, re-sign, and attack JSON Web Tokens (behind `0` by default) |
-| **Cookie** | Decode, verify, crack, and re-sign Flask / Rack / Django session cookies (behind `0` by default) |
-| **Comparer** | Side-by-side diff of two flows (behind `0` by default) |
-| **Rewriter** | Match & Replace rules that rewrite traffic in flight (behind `0` by default) |
-| **Colormarker** | Row-colour rules for History, by query (behind `0` by default) |
+| **Miner** | Hidden-parameter discovery |
+| **OAST** | Out-of-band callback listener for blind vulnerabilities |
+| **Sequencer** | Token randomness / predictability analysis |
+| **Decoder** | Encode / decode / hash pipeline |
+| **JWT** | Decode, re-sign, and attack JSON Web Tokens |
+| **Cookie** | Decode, verify, crack, and re-sign Flask / Rack / Django session cookies |
+| **Comparer** | Side-by-side diff of two flows |
+| **Rewriter** | Match & Replace rules that rewrite traffic in flight |
+| **Colormarker** | Row-colour rules for History, by query |
 | **Probe** | Passive & light-touch active security scanner |
-| **Authorize** | Replay a request under several identities to find broken access control (behind `0` by default) |
+| **Authorize** | Replay a request under several identities to find broken access control |
 | **Issues** | Triage results by severity and status |
-| **Evidence** | Frozen request/response snapshots, project-wide (appears once one exists) |
+| **Evidence** | Request and response snapshots saved in the project |
 | **Notes** | Per-project Markdown notes |
-| **Help** | Key bindings and links (behind `0`; `?` from anywhere opens its key sheet as a popup) |
+| **Help** | Keyboard shortcuts and links |
 
-The tab bar has nine numbered slots. A fresh install fills them with the tabs you work in
-most:
+The tab bar shows these nine tabs by default.
 
 ```text
 1:Project  2:Target  3:History  4:Intercept  5:Repeater  6:Fuzzer  7:Probe  8:Issues  9:Notes   0:Tabs
 ```
 
-Press `1`-`9` to jump to a slot and **`0`** to reach any of the other thirteen through a
-type-to-filter list of the catalog. Behind `0` are the tabs you open now and then
-(Activity, OAST, Decoder, JWT, Comparer, Rewriter), plus the specialised workbenches (Miner,
-Sequencer, Cookie, Colormarker, Authorize) and Help, whose key sheet `?` opens as a popup from anywhere.
-**Evidence** is behind `0` as well and is only offered once the project holds its first frozen
-snapshot.
+Press `1` through `9` to open a numbered tab. Press `0` for the full list, including tabs outside the bar. Type a name to narrow the list. **Evidence** appears after you save the first snapshot in the project. Press `?` in any tab to see keyboard shortcuts.
 
-Rearrange the nine in Preferences (`Ctrl-,`) → **Network & Tabs** → **Tabs**, or
-`settings:tabs` in the palette. The rows above the seam are the nine
-slots in order, everything below it is what `0` reaches, and the slot numbers renumber as you
-go. `⇧K`/`⇧J` move a row. Moving one up across the seam puts that tab on the bar and pushes the
-last slot off. `space` sends a row straight across. For the old
-unbounded bar, turn off **Display → Tab bar slots**. `0` keeps working either way.
+To rearrange tabs, open Preferences (`Ctrl-,`) → **Network & Tabs** → **Tabs** or choose `settings:tabs` in the command palette. Tabs above the divider are numbered in the order they appear.
 
-Outside the tabs, three global lenses toggle from anywhere: **capture** (`c`),
-**intercept** (`i`), and the **scope lens** (`s`).
+- Use `⇧K` and `⇧J` to move the selected tab up or down. When all nine slots are full, moving a tab above the divider moves the last tab below it.
+- Press `Space` to move the selected tab across the divider. If the bar is full, use `⇧K` to swap tabs.
+- Turn off **Display → Tab bar slots** to remove the limit. `0` still opens the full list.
+
+You can toggle **capture** (`c`), **intercept** (`i`), and the **scope filter** (`s`) from any tab.

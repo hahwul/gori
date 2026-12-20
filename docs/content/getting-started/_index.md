@@ -4,28 +4,30 @@ description = "Install gori, trust its CA, and capture your first HTTP request w
 weight = 10
 +++
 
-Install gori, get live traffic into History, learn a few Day-1 keys, and send your first Repeater request.
+New to gori? The [Quick Start](/getting-started/quick-start/) introduces the keyboard shortcuts as you follow a request from History to Repeater.
 
 ## What You'll Learn
 
-1. How to install and build gori
-2. Starting the proxy and trusting the root CA (including a pre-trusted browser)
-3. Capturing, filtering, and inspecting your first flows
-4. The two discovery surfaces: command palette (`Ctrl-P`) and space menu (`Space`)
-5. Sending a flow to Repeater / Fuzzer and running one send
-6. Where gori stores its data and how to configure it
-7. Connecting an AI agent to the same project over MCP
+1. Install gori or build it from source.
+2. Start the proxy and choose how your browser trusts the root CA.
+3. Capture, filter, and inspect your first flows.
+4. Find commands in the Space menu (`Space`) and command palette (`Ctrl-P`).
+5. Send a flow to Repeater or Fuzzer and run it once.
+6. Find your project data and change your settings.
+7. Connect an AI agent to the same project over MCP.
 
 ## What Is gori?
 
-gori (고리, Korean for *ring, link, loop*) is a keyboard-driven HTTP/HTTPS **intercepting proxy** and web-hacking toolkit that runs in your terminal. It sits *in the loop* between your client and the target, records every request/response as a *flow*, and gives you a pentest workbench to inspect, replay, fuzz, and scan that traffic without leaving the shell.
+gori (고리, Korean for *ring* or *link*) is a keyboard-driven HTTP/HTTPS **intercepting proxy** for the terminal. It records each request and response between your client and the server as a *flow*. You can inspect, replay, fuzz, and scan that traffic in the terminal.
 
-It understands **HTTP/1.1, HTTP/2, HTTP/3, WebSocket, gRPC, and Server-Sent Events**, and decodes common formats inline: JWT, SAML, GraphQL, protobuf, MessagePack and CBOR. The core project and testing workflows use the same engines in the TUI, `gori run`, and the built-in [MCP server](/guide/mcp/), so agents and scripts can drive the same project. TUI navigation is not part of that surface. The [capability matrix](/reference/capabilities/) lists the boundaries.
+gori supports **HTTP/1.1, HTTP/2, HTTP/3, WebSocket, gRPC, and Server-Sent Events**. It decodes JWT, SAML, GraphQL, protobuf, MessagePack, and CBOR inline.
+
+The TUI, `gori run`, and the built-in [MCP server](/guide/mcp/) share the same engine, so scripts and agents can work on the same project as you. Some actions, such as navigating between tabs, are specific to the TUI. The [capability matrix](/reference/capabilities/) lists what each interface supports.
 
 ## Next Steps
 
-- [Installation](/getting-started/installation/): Homebrew, Chocolatey, the AUR, Nix, Docker, a binary, or from source
-- [Quick Start](/getting-started/quick-start/): capture, keys, and your first Repeater
-- [Playbooks](/playbooks/): follow-along lessons for each workflow, from scoping to reporting
-- [AI Setup](/getting-started/ai-setup/): connect an AI agent to the project over MCP
-- [Configuration](/getting-started/configuration/): settings, storage, and the CA
+- [Installation](/getting-started/installation/) lists packages, prebuilt binaries, and instructions for building from source.
+- [Quick Start](/getting-started/quick-start/) covers keyboard shortcuts, your first capture, and replaying a request in Repeater.
+- [Playbooks](/playbooks/) cover tasks from defining scope to writing a report.
+- [AI Setup](/getting-started/ai-setup/) explains how to connect an agent to your project over MCP.
+- [Configuration](/getting-started/configuration/) covers storage locations, preferences, and the CA.

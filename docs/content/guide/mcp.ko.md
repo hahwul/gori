@@ -538,7 +538,7 @@ unknown tool names: search_history ×2
 
 `--since=24h`, `--since=7d`(기본값), `--since=all`로 읽을 기간을 정하고, `--json`은 한 번도 불리지 않은 도구 목록을 포함한 모든 집계를 출력합니다. 서버가 `--tools`로 제외한 실제 도구를 부른 호출은 **not served, but asked for**로 따로 표시됩니다.
 
-## MCP 이음새인 이유 {#why-an-mcp-seam}
+## gori가 MCP를 사용하는 이유 {#why-an-mcp-seam}
 
 gori에는 내장 AI 챗이 없습니다. 에이전트는 MCP로 gori에 접근하므로 모델을 직접 고를 수 있고, 트래픽은 보낸 곳 외에는 가지 않으며, 같은 인터페이스가 스크립트와 에이전트를 모두 지원합니다. [`gori run`](/ko/guide/scripting/)은 비대화형 경로를, MCP는 대화형 에이전트 경로를 담당합니다.
 

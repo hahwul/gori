@@ -1,6 +1,6 @@
 +++
 title = "TUI 설정"
-description = "Preferences 모달: gori의 모든 설정을 한곳에서, 어디서나."
+description = "Preferences에서 gori의 설정을 찾고 변경하는 방법을 설명합니다."
 weight = 90
 
 [extra]
@@ -8,17 +8,17 @@ group = "커스터마이즈"
 shot = "preferences"
 +++
 
-gori에 저장되는 모든 환경설정은 **Preferences** 모달 한 곳에서 편집합니다. 앱 안에서든 프로젝트 선택기에서든 같은 모달입니다.
+프로젝트를 고를 때도, 작업 중에도 **Preferences**에서 gori의 설정을 변경할 수 있습니다.
 
 ## Preferences 열기 {#opening-preferences}
 
-| 여는 방법 | 도착 지점 |
+| 여는 방법 | 처음 표시되는 화면 |
 |-----------|-----------|
-| 어디서나 `Ctrl-,` | 그룹 스트립. 그룹을 먼저 고릅니다 |
-| 상단 바의 `⚙` 칩 | `Ctrl-,`와 동일 |
-| `Ctrl-P` → **Settings: …** 항목 | 해당 섹션의 필드로 바로 |
+| 어디서나 `Ctrl-,` | 설정 그룹 목록 |
+| 상단 바의 `⚙` | `Ctrl-,`와 동일 |
+| `Ctrl-P` → **Settings: …** 항목 | 선택한 항목의 설정 화면 |
 
-팔레트 항목과 모달의 섹션은 같은 목록에서 나오므로, 모든 섹션은 양쪽 어디서든 열 수 있습니다.
+Preferences의 모든 섹션을 커맨드 팔레트에서도 열 수 있습니다.
 
 ## 이동하기 {#moving-around}
 
@@ -112,7 +112,7 @@ Placement는 *세션에서의* 비용을 결정합니다 (선택 화면에는 �
 | 섹션 | 필드 |
 |------|------|
 | **Network** | Bind IP, Bind Port, Upstream proxy, Proxy host, Proxy port, Proxy TLS CA, Verify proxy TLS, Verify upstream TLS, Info page and CA download, Connect timeout (s), Idle timeout (s), Capture body limit (MiB), HTTP/2, Strip HTTP/3 Alt-Svc, TLS passthrough, Upstream rules(읽기 전용), Environment proxy(읽기 전용), Outbound TLS(읽기 전용), Host overrides(오프너) |
-| **Tabs** | 오프너: 하나로 이어진 목록이며, 경계선 위의 행이 탭 바의 번호 슬롯입니다. `⇧K` / `⇧J`로 행을 옮기고 `space`로 경계선 너머로 보냅니다. **Tab bar slots**가 켜져 있으면 열 번째는 거부됩니다(대신 `⇧K`로 행을 맞바꿔 올립니다). 바 밖의 탭도 `0`으로 계속 접근할 수 있습니다 |
+| **Tabs** | 구분선 위의 탭에 순서대로 번호가 붙습니다. `⇧K`와 `⇧J`로 탭 순서를 바꾸고 `Space`로 구분선 반대편으로 옮깁니다. **Tab bar slots**가 켜져 있고 9칸이 모두 찼다면 `⇧K`로 마지막 탭을 교체하세요. `0`으로 전체 탭 목록을 열 수 있습니다. |
 
 <figure class="tui-shot">
   <img src="/images/tui/tab-bar.svg" alt="탭 바 편집기에서 아홉 칸이 모두 찬 상태. 9번은 Notes이고 구분선 바로 아래의 Miner가 선택되어 있습니다." width="1206" height="520" loading="lazy" decoding="async">

@@ -1854,7 +1854,12 @@ gori run project rm api-test --yes            # actually delete
 | `--yes` | Perform the delete. Without it the command removes nothing |
 | `--format=FMT` | `text` (default) or `json` |
 
-The preview reports flow and issue counts, on-disk size, and both of the locks the delete honours: whether a capture is live (`capture_lock_held`) and whether any other gori instance has the database open (`open_in_another_instance`; an MCP server takes no capture lock and still writes to it). `deletable` combines the two, and the closing line says whether `--yes` would go through. A project held by either lock is refused. Stop that capture, or close the project in the other instance, first. A `capture_lock_held` of `null` means the lock could not be read (an unwritable project directory), and the delete refuses that too.
+The preview shows flow and issue counts, disk usage, and the two locks gori checks before deleting a project.
+
+- `capture_lock_held` indicates whether a capture is running. It is `null` if gori cannot read the lock because the project directory is not writable.
+- `open_in_another_instance` indicates whether another gori instance has the database open. An MCP server can write to the database without holding the capture lock.
+
+`deletable` combines both checks. The last line tells you whether deletion with `--yes` would succeed. If either lock is held, stop the capture or close the project in the other instance first. gori also refuses to delete the project when `capture_lock_held` is `null`.
 
 Display names are not unique (two workspaces with the same basename share one). When a name matches more than one project, delete refuses and lists their slugs and short ids, as every `--project` does. Slugs and short ids are unique, so either always resolves.
 
