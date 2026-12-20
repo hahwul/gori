@@ -382,4 +382,11 @@ describe Gori::Tui::Wrap do
     Array.new(layout.rows) { |i| line[layout.start_of(i)...layout.end_of(i)] }
       .should eq(["한 ", "e\u0301👩‍💻", "\t", "끝"])
   end
+
+  it "measures only the requested printable span and still expands controls" do
+    line = "\t" + "abc" * 1000 + "\t"
+    Wrap.row_col(line, nil, 1, 3001).should eq(3000)
+    Wrap.row_col(line, nil, 0, 3).should eq(Screen.draw_width("\tab"))
+    Wrap.row_col(line, nil, 0, 3, reveal: true).should eq(Reveal.draw_width("\tab"))
+  end
 end

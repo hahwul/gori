@@ -953,7 +953,10 @@ module Gori::Tui
       lo = a.clamp(0, line.size)
       hi = cx.clamp(lo, line.size)
       return 0 if lo >= hi
-      return draw_width(line[lo...hi], reveal) if conceal.nil? || conceal.empty?
+      if conceal.nil? || conceal.empty?
+        return hi - lo if printable_row_prefix?(line, lo, hi, hi - lo)
+        return draw_width(line[lo...hi], reveal)
+      end
       w = 0
       pos = lo
       conceal.each do |(ra, rb)|
