@@ -122,4 +122,10 @@ describe Gori::Tui::TextArea do
     area = TextArea.new("\xc3\n\xa9\n끝\n")
     area.lines_snapshot.should eq(["\xc3", "\xa9", "끝", ""])
   end
+
+  it "keeps LF-only text by reference and normalizes long mixed documents" do
+    text = "한\n" * 5000
+    TextArea.normalize_lf(text).same?(text).should be_true
+    TextArea.normalize_lf(text + "끝\r\r\n").should eq(text + "끝\n")
+  end
 end

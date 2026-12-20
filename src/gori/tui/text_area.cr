@@ -311,7 +311,7 @@ module Gori::Tui
     # Only a run of CRs directly before LF is part of a terminator.
     def self.normalize_lf(text : String) : String
       return text unless text.byte_index("\r\n")
-      String.build do |io|
+      String.build(text.bytesize) do |io|
         start = 0
         each_break(text) do |stop, lf|
           io.write(text.to_slice[start, stop - start])
