@@ -104,4 +104,11 @@ describe Gori::Tui::Chrome do
     segs.map(&.first).should eq([997, 998])
     segs.map(&.[1].w).should eq([17, 17])
   end
+
+  it "recognizes ASCII number prefixes independently of Unicode names and tags" do
+    Chrome.chip_zones("123:한글 #a").should eq({4, 6})
+    Chrome.chip_zones("２:한글").should eq({0, 4})
+    Chrome.chip_zones("123").should eq({0, 3})
+    Chrome.chip_zones("").should eq({0, 0})
+  end
 end

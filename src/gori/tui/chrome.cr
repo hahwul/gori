@@ -685,7 +685,7 @@ module Gori::Tui
           # A numbered label wears its `N:` dimmer than the name, as the sub-tab strip's chips do
           # (`chip_zones` is the one definition of that run). Widths are untouched: the number is
           # part of the label, so the click hit-test sees the same cells the paint does.
-          num_end = numbered ? Screen.cluster_end(label, chip_zones(label)[0]) : 0
+          num_end = numbered ? Screen.cluster_end(label, number_prefix(label)) : 0
           x = seg.x + 1
           x = screen.text(x, seg.y, label[0, num_end], menu_number_ink, Theme.bg) if num_end > 0
           screen.text(x, seg.y, label[num_end..], Theme.muted, Theme.bg)
@@ -1001,11 +1001,7 @@ module Gori::Tui
     # one definition and this is it — re-deriving it next to the new caller is the shape
     # AGENTS.md names as a trap.
     def self.chip_zones(label : String) : {Int32, Int32}
-      num_end = 0
-      while num_end < label.size && label[num_end].ascii_number?
-        num_end += 1
-      end
-      num_end = (num_end > 0 && num_end < label.size && label[num_end] == ':') ? num_end + 1 : 0
+      num_end = number_prefix(label)
       ts = label.size
       while (sp = label.rindex(' ', ts - 1)) && sp >= num_end
         break unless ts - sp >= 3 && label[sp + 1] == '#' # " #token", token ≥ 1 char, no inner space
@@ -1159,6 +1155,15 @@ module Gori::Tui
     # right-anchor (and every hit rect with it) by a cell per wide glyph.
     private def self.chips_width(chips : Array(Chip)) : Int32
       chips.sum { |c| Screen.display_width(c.label) } + 3 * {chips.size - 1, 0}.max
+    end
+
+    # The numeric prefix is ASCII, so its byte and character offsets agree.
+    private def self.number_prefix(label : String) : Int32
+      i = 0
+      while i < label.bytesize && label.byte_at(i).unsafe_chr.ascii_number?
+        i += 1
+      end
+      i > 0 && i < label.bytesize && label.byte_at(i) == ':'.ord ? i + 1 : 0
     end
 
     # Inline badge for the held-intercept count — the one hot state worth flagging
