@@ -397,7 +397,7 @@ module Gori::Tui
     # highlight, and termisu can't report hover (mode 1000 = press/release, no motion — see
     # `enable_mouse`), so a permanent tint was noise rather than an affordance.
     struct Chip
-      getter tag : Symbol, label : String, color : Color, width : Int32
+      getter tag : Symbol, width : Int32, label : String, color : Color
       getter? clickable : Bool
 
       def initialize(@tag : Symbol, @label : String, @color : Color, @clickable : Bool = false)
@@ -510,7 +510,7 @@ module Gori::Tui
                                    listeners : Int32 = 0, listener_errors : Int32 = 0,
                                    authorize : String = "", session : String = "",
                                    agents : String = "", asks : Int32 = 0) : Array(Chip)
-      chips = [] of Chip
+      chips = Array(Chip).new(8)
       chips << Chip.new(:notify, "notify:#{unread}", Theme.accent, clickable: true) if unread > 0
       unless scope.empty?
         chips << Chip.new(:scope, scope, scope.includes?(":off") ? Theme.muted : Theme.text,
@@ -1418,7 +1418,7 @@ module Gori::Tui
     private def self.status_chips(*, activity : {String, Color}?, resource : String? = nil,
                                   time : String? = nil, companion : Mascot::Frame? = nil,
                                   live : Bool = false) : Array(Chip)
-      chips = [] of Chip
+      chips = Array(Chip).new(5)
       # A live WebSocket session on the focused Repeater tab. Leftmost and transient (comes and
       # goes with the socket), so its appearance shifts only itself, never the anchored chips.
       chips << Chip.new(:ws_live, "● LIVE", Theme.green) if live
