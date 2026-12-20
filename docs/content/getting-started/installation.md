@@ -262,6 +262,7 @@ The links above are the version-less names, the same idea as the other release a
 
 - **Crystal** `>= 1.21.0`
 - **pkg-config**
+- **SQLite** (including development headers)
 - **Git**, to clone the repository
 
 #### System libraries (Brotli / Zstd)
@@ -270,28 +271,38 @@ By default gori links against native decoders so it can display HTTP bodies sent
 
 | Platform | Command |
 |----------|---------|
-| macOS (Homebrew) | `brew install brotli zstd` |
-| Debian / Ubuntu | `sudo apt install libbrotli-dev libzstd-dev` |
+| macOS (Homebrew) | `brew install brotli zstd sqlite` |
+| Debian / Ubuntu | `sudo apt install libbrotli-dev libzstd-dev libsqlite3-dev` |
 
 #### HTTP/3 libraries (ngtcp2 / nghttp3) {#http3-libraries-ngtcp2-nghttp3}
 
 HTTP/3 links two more native libraries: **ngtcp2**, with its OpenSSL adapter `libngtcp2_crypto_ossl`, and **nghttp3**. They need **OpenSSL 3.5 or newer**.
 
-`just quic-deps` (or `scripts/build-quic-deps.sh [PREFIX]`) builds the pinned versions (ngtcp2 1.26.0, nghttp3 1.19.0) as static libraries into `.quic-deps` (or `PREFIX`), against the OpenSSL `pkg-config` finds. A later `just build` or `just test` picks that directory up. One `just quic-deps build` does not, because `just` reads `PKG_CONFIG_PATH` when it starts. A raw `shards build` or `crystal build` still needs the `PKG_CONFIG_PATH` line the script prints. On macOS with Homebrew, `brew install libngtcp2 libnghttp3` also works, as long as Crystal links the same OpenSSL those were built against. The Windows package and the snap are built with `-Dwithout_http3`: the Windows compiler ships its own OpenSSL, and the snap base ships OpenSSL 3.0.
+The script below builds ngtcp2 1.26.0 and nghttp3 1.19.0 as static libraries in `.quic-deps` against the OpenSSL found by `pkg-config`. It requires CMake, curl and tar with xz support.
+
+Skip the script and the `export` if your system already provides both libraries and the OpenSSL adapter. On macOS, `brew install libngtcp2 libnghttp3` also works if they link against the same OpenSSL as Crystal. With older OpenSSL, [build without HTTP/3](#building-without-http-3). The Windows package omits HTTP/3 because Crystal ships its own OpenSSL on Windows. The snap omits it because its base ships OpenSSL 3.0.
 
 ### Build
 
 ```bash
 git clone https://github.com/hahwul/gori
 cd gori
+scripts/build-quic-deps.sh
+export PKG_CONFIG_PATH="$PWD/.quic-deps/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 shards build --release
 ```
+
+Neither `shards build` nor `crystal build` searches `.quic-deps` automatically. Repeat the `export` from the repository root in each new shell. For a custom install directory, use the line printed by `scripts/build-quic-deps.sh [PREFIX]`.
+
+If linking fails with an error such as `ld: library 'nghttp3' not found`, run `pkg-config --modversion libnghttp3 libngtcp2 libngtcp2_crypto_ossl` in the same shell. It should print all three versions.
 
 The release binary is written to `bin/gori`. Move it somewhere on your `PATH`:
 
 ```bash
 cp bin/gori /usr/local/bin/
 ```
+
+For a debug build, run `just build` after cloning. If `pkg-config` cannot find all three HTTP/3 libraries, the recipe downloads the pinned sources, checks their SHA256 hashes and builds them in `.quic-deps`. Both `just build` and `just test` reuse that directory without a manual `export`. To prepare the libraries alone, run `just quic-deps`.
 
 ### Building without Brotli / Zstd
 
