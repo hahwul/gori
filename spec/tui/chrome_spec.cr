@@ -88,4 +88,12 @@ describe Gori::Tui::Chrome do
     segs.map(&.first).should eq([499])
     segs.first[1].w.should eq(22)
   end
+
+  it "fits a shared name budget while preserving both tag suffixes" do
+    labels = ["1:" + "a" * 35 + " #x", "2:" + "b" * 35 + " #y"]
+    b = MemoryBackend.new(60, 1)
+    Chrome.render_tab_strip(Screen.new(b), Rect.new(0, 0, 60, 1), labels, 0, true)
+    b.row(0).should contain("1:" + "a" * 20 + "… #x")
+    b.row(0).should contain("2:" + "b" * 20 + "… #y")
+  end
 end

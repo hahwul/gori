@@ -1078,12 +1078,12 @@ module Gori::Tui
       # Each segment needs at least three cells and each gap two. Once
       # even that cannot fit, no trial width can avoid scrolling.
       return labels.map { |l| clip_chip_name(l, lo) } if labels.size.to_i64 * 5 - 2 > avail
-      return labels if strip_width(labels) <= avail
+      return labels if strip_fits?(labels, avail)
       hi = labels.max_of { |label| name_cols(label) } - 1
       return labels.map { |l| clip_chip_name(l, lo) } if hi <= lo
       while lo < hi
         mid = (lo + hi + 1) // 2
-        strip_width(labels.map { |l| clip_chip_name(l, mid) }) <= avail ? (lo = mid) : (hi = mid - 1)
+        strip_fits?(labels, avail, mid) ? (lo = mid) : (hi = mid - 1)
       end
       labels.map { |l| clip_chip_name(l, lo) }
     end
@@ -1094,8 +1094,13 @@ module Gori::Tui
       {Screen.display_width(label), 1}.max + 2
     end
 
-    private def self.strip_width(labels : Array(String)) : Int32
-      labels.sum { |label| strip_chip_width(label) } + 2 * {labels.size - 1, 0}.max
+    private def self.strip_fits?(labels : Array(String), avail : Int32, budget : Int32? = nil) : Bool
+      remaining = avail - 2 * (labels.size - 1)
+      labels.each do |label|
+        remaining -= strip_chip_width(budget ? clip_chip_name(label, budget) : label)
+        return false if remaining < 0
+      end
+      true
     end
 
     private def self.name_cols(label : String) : Int32
