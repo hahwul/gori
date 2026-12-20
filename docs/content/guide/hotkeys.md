@@ -280,6 +280,12 @@ To find a save error after its message disappears, open **Notifications** from
 the palette and press `e` for warnings and errors. Press `e` again to see all
 notifications. The `j` key toggles the read-only background jobs list.
 
+Press `a` on a linked notification to see its exact **Activity** event, even if
+your filters hide it. Press `Esc` to return to the feed with those filters intact.
+`Enter` opens a question, detail or result when available. On a linked summary
+it opens Activity. Use `v` or `Space` to read the full notification even after
+the event has been cleared.
+
 ### Actions only the palette lists {#palette-only}
 
 The Space menu holds what you press often, and the palette holds the rest. An action that

@@ -170,7 +170,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     page.rows.each do |row|
       next if expiry_delivery?(row)
       level, message = AgentMessageNotes.line(row)
-      @notifications.push(level, message, nil, source: "app")
+      @notifications.push(level, message, nil, source: "app", event_id: row.id)
       pushed = true
     end
     pushed
@@ -197,7 +197,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     return false if page.rows.empty?
     page.rows.each do |row|
       level, message = AgentMessageNotes.reply_line(row)
-      @notifications.push(level, message, nil, source: AgentMessageNotes.note_source(row), detail: row.detail, addressed: true)
+      @notifications.push(level, message, nil, source: AgentMessageNotes.note_source(row), detail: row.detail, addressed: true, event_id: row.id)
     end
     # Announced is shown: a second window opening on this project must not summarize these as
     # missed while this one is still up with them in its ring (#1322).
@@ -243,7 +243,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     return false if rows.empty?
     level, message, detail = AgentMessageNotes.missed_replies(rows, total)
     source = rows.any? { |r| AgentMessageNotes.note_source(r) == "agent" } ? "agent" : "script"
-    @notifications.push(level, message, nil, source: source, detail: detail, addressed: true)
+    @notifications.push(level, message, nil, source: source, detail: detail, event_id: total == 1 ? rows.first.id : nil, addressed: true)
     mark_agent_replies_seen
     true
   rescue ex

@@ -158,6 +158,8 @@ describe Gori::Tui::Notifications, "question notes" do
     ring.push(:info, "unrelated")
     n = ring.push(:info, "claude-code asks: x", nil, source: "agent", addressed: true, question_id: 9_i64)
     n.question_open?.should be_true
+    n.event_id.should eq(9_i64)
+    n.opens_activity?.should be_false
     ring.for_question(9_i64).should be(n)
     ring.for_question(10_i64).should be_nil
     n.question_state = :answered

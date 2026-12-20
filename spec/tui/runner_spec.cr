@@ -23,6 +23,10 @@ private class RunnerSpecTerminal < Termisu
 end
 
 private class RunnerSpecShell < Gori::Tui::Runner
+  def activity : Gori::Tui::ActivityController
+    activity_controller
+  end
+
   def history : Gori::Tui::HistoryController
     history_controller
   end
@@ -1075,6 +1079,79 @@ describe Gori::Tui::Runner do
       runner.overlay.should eq(:none)
       runner.active_tab.should eq(:fuzzer)
       fuzzer.current_session_db_id.should eq(live)
+    end
+  end
+
+  it "links the delivery receipt itself and leaves a batch of missed replies unlinked" do
+    TuiContract.with_session("runner-notification-receipt") do |session|
+      2.times { session.store.record_agent_reply("same", nil, "info", "agent", 1_i64) }
+      session.store.flush
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.announce_missed_replies.should be_true
+      summary = runner.notifications.latest.not_nil!
+      summary.event_id.should be_nil
+      summary.opens_card?.should be_true
+
+      message = session.store.post_agent_message("hello", "agent", nil)
+      receipt = session.store.record_agent_delivery(message, "poll", "agent", true)
+      session.store.flush
+      runner.drain_agent_deliveries.should be_true
+      runner.notifications.latest.try(&.event_id).should eq(receipt)
+    end
+  end
+
+  it "opens an older reply by event id without replacing the detail action or feed filters" do
+    TuiContract.with_session("runner-notification-event") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      id = session.store.record_agent_reply("same", "long detail", "info", "agent", 1_i64)
+      session.store.flush
+      runner.drain_agent_replies.should be_true
+      runner.notifications.latest.try(&.event_id).should eq(id)
+      Gori::Tui::ActivityView::ACT_PAGE.times { session.store.insert_event("app", "note", :info, "same") }
+      session.store.flush
+      runner.activity.view.activity_filter_field.set("absent")
+      runner.open_notifications
+      runner.press(Termisu::Input::Key::Enter)
+      runner.overlay.should eq(:note_detail)
+      runner.press(Termisu::Input::Key::Escape)
+      runner.overlay.should eq(:notifications)
+      runner.type("a")
+      runner.overlay.should eq(:none)
+      runner.active_tab.should eq(:activity)
+      runner.activity.view.activity_selected_row.try(&.id).should eq(id)
+      session.store.insert_event("app", "note", :info, "same")
+      session.store.flush
+      runner.activity.on_external_change
+      runner.activity.view.activity_selected_row.try(&.id).should eq(id)
+      runner.press(Termisu::Input::Key::Escape)
+      runner.activity.view.activity_filter_field.value.should eq("absent")
+      runner.activity.view.activity_rows.should be_empty
+    end
+  end
+
+  it "opens a linked summary on Enter and leaves an expired link readable" do
+    TuiContract.with_session("runner-expired-notification") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      id = session.store.record_script_notice("same", nil, "info", "script", 1_i64)
+      session.store.flush
+      runner.drain_agent_replies.should be_true
+      runner.open_notifications
+      runner.press(Termisu::Input::Key::Enter)
+      runner.active_tab.should eq(:activity)
+      runner.activity.view.activity_selected_row.try(&.id).should eq(id)
+      session.store.clear_events
+      session.store.insert_event("app", "note", :info, "same")
+      session.store.flush
+      runner.activity.on_external_change
+      runner.activity.view.notification.should be_nil
+      runner.focus_tab(:history)
+      runner.open_notifications
+      runner.press(Termisu::Input::Key::Enter)
+      runner.overlay.should eq(:notifications)
+      runner.active_tab.should eq(:history)
+      runner.notification_hint.should contain("no longer available")
+      runner.type("v")
+      runner.overlay.should eq(:note_detail)
     end
   end
 

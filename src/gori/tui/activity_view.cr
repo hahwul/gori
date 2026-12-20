@@ -8,7 +8,9 @@ require "../plural"
 module Gori::Tui
   # Project event log. Only read the feed when the Activity tab needs it.
   class ActivityView
-    def initialize(@registry : Verb::Registry? = nil)
+    getter notification : Store::EventRow?
+
+    def initialize(@registry : Verb::Registry? = nil, @notification : Store::EventRow? = nil)
       # ACTIVITY pane: a materialized PAGE of the #124 event feed, not a live object. The
       # cursor is anchored to an event ID rather than a row index — the list is newest-first and
       # PREPENDS, so a bare index slides onto a neighbour the moment a peer's write lands and
@@ -44,6 +46,11 @@ module Gori::Tui
       @act_actor = nil.as(String?)
       @act_filter = TextField.new
       @act_querying = false
+      if row = @notification
+        @act_rows << row
+        @act_anchor = row.id
+        @act_feed_empty = false
+      end
     end
 
     # --- ACTIVITY pane (#864): a human window over the #124 event feed ------------------
@@ -625,6 +632,9 @@ module Gori::Tui
     # kind of state that turns an empty list into a lie about the project — the operator has to
     # be able to see, without pressing anything, why they are looking at four rows.
     private def activity_meta : String
+      if row = @notification
+        return "Notification · event ##{row.id}"
+      end
       parts = [] of String
       n = @act_rows.size
       parts << (activity_more? ? "#{n}+ events" : Gori.plural(n, "event"))
@@ -819,6 +829,7 @@ module Gori::Tui
     # to list (`s source`, `l level`, `a actor`, `↵ open`) are the footer's, which already
     # named every one of them.
     private def render_activity_filter(screen : Screen, card : Rect, inner : Rect) : Nil
+      return if @notification
       return render_activity_filter_bar(screen, Rect.new(inner.x, inner.y, inner.w, 1)) if @act_querying
       Frame.filter_label(screen, card.x + 2, card.y, RowFilter.label_limit(card, @act_meta_x), @act_filter.value.strip, key: {@registry, "activity.find"})
     end

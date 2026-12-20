@@ -4,10 +4,11 @@ require "../activity_view"
 module Gori::Tui
   class ActivityController < TabController
     getter view : ActivityView
+    @feed : ActivityView
 
     def initialize(host : Host)
       super(host)
-      @view = ActivityView.new(host.session.registry)
+      @feed = @view = ActivityView.new(host.session.registry)
       @view.on_activity_scroll = -> { page_activity }
     end
 
@@ -35,6 +36,15 @@ module Gori::Tui
       return false unless activity_querying?
       @view.activity_filter_field.set_preedit(text)
       true
+    end
+
+    def show_notification(row : Store::EventRow) : Nil
+      # Keep the regular feed's filters intact, even when they hide this event.
+      @view = ActivityView.new(@host.session.registry, notification: row)
+    end
+
+    private def notification? : Bool
+      !@view.notification.nil?
     end
 
     def on_enter : Nil
@@ -71,6 +81,10 @@ module Gori::Tui
         row.verb("activity.open", "Open") if ActivityView.activity_target(event)
         row.verb("activity.copy", "Copy", :secondary)
       end
+      if notification?
+        row.add("Esc", "Back to feed", :exit)
+        return row
+      end
       row.verb("activity.find", "Filter")
       row.verb("activity.clear-filters", "Reset filters", :secondary) if view.activity_filtered?
       row.verb("activity.filter-source", "Source", :extra)
@@ -87,6 +101,7 @@ module Gori::Tui
     # the pane's rows ARE the answer, so degrading to `[]` here would render an unreadable feed
     # as "nothing has happened" — the one reading that tells the operator to stop looking.
     def reload_activity : Nil
+      @view = @feed
       @view.reload_activity(@host.session.store)
     rescue ex : DB::Error | SQLite3::Exception
       Log.warn(exception: ex) { "activity: event feed read failed" }
@@ -96,6 +111,12 @@ module Gori::Tui
     # As `reload_activity`, but keeps the pages already loaded. Same rescue, same reason: the
     # rows ARE the answer, so a swallowed read error must not render as a quiet feed.
     def on_external_change : Nil
+      if row = @view.notification
+        return if @host.session.store.event_row(row.id)
+        reload_activity
+        @host.status("Activity event no longer available")
+        return
+      end
       @view.refresh_activity(@host.session.store, @host.list_cursor_held?)
     rescue ex : DB::Error | SQLite3::Exception
       Log.warn(exception: ex) { "activity: event feed refresh failed" }
@@ -114,13 +135,15 @@ module Gori::Tui
         # them — so without this the pane shows a subset as if it were the whole feed, under a
         # filter bar that says nothing is on, and paging from that cursor drops the events in
         # between.
-        if @view.activity_filter_cancel
+        if notification? || @view.activity_filter_cancel
           reload_activity
         else
           @host.request_focus(:menu)
         end
       elsif nav_up?(ev)
-        if @view.activity_at_top?
+        if notification?
+          reload_activity
+        elsif @view.activity_at_top?
           @host.request_focus(:menu)
         else
           @view.activity_select(-1)
@@ -173,28 +196,29 @@ module Gori::Tui
 
     # --- ACTIVITY verbs (`s` `l` `a` `/` `r` `⇧X` via the keymap + the pane's action menu) ---
     def activity_filter_source : Nil
-      @view.activity_cycle_source
+      @feed.activity_cycle_source
       reload_activity
       src = @view.activity_source
       @host.status(src ? "activity: source #{src}" : "activity: all sources")
     end
 
     def activity_filter_level : Nil
-      @view.activity_cycle_level
+      @feed.activity_cycle_level
       reload_activity
       lvl = @view.activity_level
       @host.status(lvl ? "activity: level #{lvl}" : "activity: all levels")
     end
 
     def activity_filter_actor : Nil
-      @view.activity_cycle_actor
+      @feed.activity_cycle_actor
       reload_activity
       act = @view.activity_actor
       @host.status(act ? "activity: actor #{ActivityView.act_actor_label(act)}" : "activity: all actors")
     end
 
     def activity_clear_filters : Nil
-      unless @view.activity_clear_filters
+      reload_activity if notification?
+      unless @feed.activity_clear_filters
         @host.status("activity: no filters set")
         return
       end
@@ -203,6 +227,7 @@ module Gori::Tui
     end
 
     def activity_find : Nil
+      reload_activity if notification?
       @host.focus_body
       @view.activity_filter_start
     end
