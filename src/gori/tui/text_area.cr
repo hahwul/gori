@@ -484,7 +484,7 @@ module Gori::Tui
       cut_selection
       line = @lines[@cy]
       cx = @cx.clamp(0, line.size)
-      @lines[@cy] = "#{line[0, cx]}#{ch}#{line[cx..]}"
+      @lines[@cy] = line.insert(cx, ch)
       # Forward-snap: the typed char can MERGE with what follows (typing `e` in front of a
       # lone U+0301 makes one `é` cluster), which would leave the caret inside it.
       @cx = cx + 1
@@ -568,7 +568,7 @@ module Gori::Tui
       cut_selection # replace-on-type, one undo step — see `insert`
       line = @lines[@cy]
       cx = @cx.clamp(0, line.size)
-      @lines[@cy] = "#{line[0, cx]}#{ch}#{ch}#{line[cx..]}"
+      @lines[@cy] = line.insert(cx, "#{ch}#{ch}")
       @cx = cx + 2
       snap_cx_to_cluster(1) # `§`/`¦` are their own clusters, but the char after may combine
       content_changed

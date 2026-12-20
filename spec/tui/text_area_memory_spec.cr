@@ -155,4 +155,15 @@ describe Gori::Tui::TextArea do
     area.selection_text.should eq("나다\n끝")
     {area.cy, area.cx}.should eq({0, 1})
   end
+
+  it "inserts single and paired characters between intact byte runs" do
+    area = TextArea.new("한\xff끝")
+    area.place_cursor(0, 1)
+    area.insert('다')
+    area.insert_pair('é')
+    area.text.should eq("한다éé\xff끝")
+    area.cx.should eq(4)
+    area.undo
+    area.text.should eq("한다\xff끝")
+  end
 end
