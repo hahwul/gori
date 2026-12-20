@@ -105,16 +105,16 @@ gori run android undo              # clear the proxy and the mapping
 
 **Checkpoint.** Switch to **History** (press `3`). You should see at least one row: your `GET https://example.com/` request with a `200` status. If History is empty, capture isn't reaching gori. Recheck the proxy setting (Option B) or use **Open browser** (Option A).
 
-## 3. Learn the two discovery surfaces
+## 3. Find commands with Space and Ctrl-P {#3-learn-the-two-discovery-surfaces}
 
-You don't need to memorize tab-specific keys. Two keys reach every action:
+If you forget a shortcut, browse the commands for the current pane or search by name.
 
-| Surface | Key | What it is for |
+| Menu | Key | What it does |
 |---------|-----|----------------|
-| **Space menu** | `Space` | What you do most in the pane you are in (a History row, a flow's detail, the Repeater editor, …), one letter per action |
-| **Command palette** | `Ctrl-P` | Every action, found by typing its name: the pane's own actions first, then app-wide ones such as settings and **Open browser** |
+| **Space menu** | `Space` | Lists common commands for the current pane. Press the letter on the left to run a command. |
+| **Command palette** | `Ctrl-P` | Searches by name. Commands for the current pane appear first, followed by global commands such as settings and **Open browser**. |
 
-Both show each action's shortcut beside it, so opening them is also how you learn the keys. Try it now on the flow you just captured:
+Both menus show shortcuts next to commands. Try them on the flow you just captured.
 
 1. In **History**, press `↓` to select your flow, then `Space`. The letter on the left of a row runs it. The key on the right (`^R` beside **Send to Repeater**) does the same without the menu. A row marked `›`, such as `>` **Send flow to…**, opens a second card, and `Esc` steps back. Press `Esc` until the menu closes.
 2. Press `Ctrl-P` and type `send`. The History actions come first under `THIS TAB`, each with the key or menu path that reaches it (`Space → > → c` means `Space`, `>`, `c`). Press `Esc`.
@@ -217,7 +217,7 @@ The [Playbooks](/playbooks/) walk one workflow at a time (scope, map, intercept,
 - **Intercept and edit in flight.** Press `i` to hold matching requests and forward, drop, or modify them before they continue. See [Proxy & History](/guide/proxy/#intercept).
 - **Track what you find.** Turn anything worth reporting into an **Issue** with `Shift-F`, and read passive findings on the **Probe** tab as you browse. See [Scanning & Issues](/guide/scanning/).
 
-## Day-1 key map
+## Essential shortcuts {#day-1-key-map}
 
 | Key | Where | Action |
 |-----|--------|--------|
@@ -254,15 +254,17 @@ The final **Review** step recaps what you picked, names your [editor keyset](/gu
 
 ## Guided UI tour
 
-The tour is a mock-UI walkthrough of tab/pane navigation, the space menu (including its second cards), the command palette's search, and READ/INS edit mode. It then covers traffic: where to point a client and how to trust the CA, the capture switch, and intercept. It is safe to run without a live proxy session. Each lesson shows a short demo and asks you to try the real key. A hands-on sandbox covers the first four moves, and the tour ends with Help and quitting, then a first-session checklist. The mock menus use the same letters and keys as your install, rebinds included.
+Practice in a simulated session without starting the proxy. Each lesson shows a short demo, then lets you try the keys yourself. The first four lessons cover navigating tabs and panes, opening the Space menu and its submenus, searching the command palette, and switching between READ and INS. The tour uses your current key bindings.
+
+The remaining lessons introduce client proxy settings, CA trust, capture, and intercept. The tour ends with how to open Help, how to quit, and a checklist for your first session.
 
 ```bash
 gori tutorial
 ```
 
 <figure class="tui-shot">
-  <img src="/images/tui/tutorial.svg" alt="Guided tour welcome screen covering navigation, the space menu, the command palette, editing and traffic capture" width="1206" height="538" loading="lazy" decoding="async">
-  <figcaption>The guided tour walks through tabs and panes, the space menu, the palette, and READ / INS edit mode. Try each key, then practice all four in a harmless sandbox.</figcaption>
+  <img src="/images/tui/tutorial.svg" alt="Guided tour welcome screen covering navigation, the Space menu, the command palette, editing and traffic capture" width="1206" height="538" loading="lazy" decoding="async">
+  <figcaption>The guided tour walks through tabs and panes, the Space menu, the palette, and READ / INS edit mode. Try each key, then practice all four in a harmless sandbox.</figcaption>
 </figure>
 
 It is also offered at the end of the first-run wizard, and from inside a session as the palette command **Guided tour** (`Ctrl-P`). Its last card tells you whether finishing leads to the project picker, a `--db` session, the shell, or your current session.

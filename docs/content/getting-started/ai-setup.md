@@ -112,6 +112,6 @@ Each agent action lands in gori's notification center tagged as agent-driven and
 
 ## Next Steps
 
-- [MCP Server](/guide/mcp/): the full tool catalog, live intercept, and why gori uses an MCP seam
+- [MCP Server](/guide/mcp/) covers the available tools, live intercept, and why gori uses MCP.
 - [CLI Reference](/reference/cli/): every `gori mcp` flag
 - [Query Language](/reference/query-language/): the filter syntax agents use with `list_history`

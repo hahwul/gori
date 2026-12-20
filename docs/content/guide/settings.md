@@ -1,6 +1,6 @@
 +++
 title = "TUI Settings"
-description = "The Preferences modal: one place for every gori setting, reachable from anywhere."
+description = "Change gori settings from the project picker or an open project."
 weight = 90
 
 [extra]
@@ -8,17 +8,17 @@ group = "Customize"
 shot = "preferences"
 +++
 
-Every persisted preference in gori is edited from one surface, the **Preferences** modal. It is the same modal in the app and in the project picker.
+Open **Preferences** from the project picker or while working in a project to change your settings.
 
 ## Opening Preferences
 
-| Open it with | Lands on |
+| How to open Preferences | Initial view |
 |--------------|----------|
-| `Ctrl-,` from anywhere | The group strip, so you pick a group first |
-| The `⚙` chip in the top bar | Same as `Ctrl-,` |
-| `Ctrl-P` → any **Settings: …** entry | That section's fields directly |
+| `Ctrl-,` from anywhere | Settings groups |
+| `⚙` in the top bar | Same as `Ctrl-,` |
+| `Ctrl-P` → any **Settings: …** entry | Settings for the selected section |
 
-The palette entries and the modal's sections come from the same list, so every section is reachable both ways.
+You can open every section of Preferences from the command palette.
 
 ## Moving Around
 
@@ -112,7 +112,7 @@ Placement decides what she costs *in a session* (the picker has only one spot). 
 | Section | Fields |
 |---------|--------|
 | **Network** | Bind IP, Bind Port, Upstream proxy, Proxy host, Proxy port, Proxy TLS CA, Verify proxy TLS, Verify upstream TLS, Info page and CA download, Connect timeout (s), Idle timeout (s), Capture body limit (MiB), HTTP/2, Strip HTTP/3 Alt-Svc, TLS passthrough, Upstream rules (read-only), Environment proxy (read-only), Outbound TLS (read-only), Host overrides (opener) |
-| **Tabs** | Opener: one ordered list, where the rows above the seam are the bar's numbered slots. `⇧K` / `⇧J` move a row and `space` sends it across the seam; while **Tab bar slots** is on, a tenth is refused (`⇧K` trades a row in instead). Everything off the bar stays reachable with `0` |
+| **Tabs** | Tabs above the divider are numbered in order. Use `⇧K` and `⇧J` to reorder tabs or `Space` to move a tab across the divider. With **Tab bar slots** on and all nine slots full, use `⇧K` to replace the last tab. Press `0` to see all tabs. |
 
 <figure class="tui-shot">
   <img src="/images/tui/tab-bar.svg" alt="Tab bar editor with all nine slots filled, Notes in slot 9 and Miner selected below the divider" width="1206" height="520" loading="lazy" decoding="async">

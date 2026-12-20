@@ -1,6 +1,6 @@
 +++
 title = "Space Menu & Palette"
-description = "Find any action without memorizing keys: the space menu for what you do often, the command palette for everything else."
+description = "Browse common commands in the Space menu or search by name in the command palette."
 weight = 5
 
 [extra]
@@ -8,25 +8,25 @@ group = "Core"
 shot = "space-menu"
 +++
 
-gori has hundreds of actions, and you do not need to learn their keys up front. Two keys reach all of them:
+You can run a command without knowing its shortcut. Press `Space` to see common commands for the current pane or `Ctrl-P` if you know the name.
 
-| Press | You get | Reach for it when |
+| Key | Menu | How to use it |
 |-------|---------|-------------------|
-| `Space` | The **space menu**: what you do most in the pane you are in, one letter per action | You know roughly what you want to do *here* |
-| `Ctrl-P` | The **command palette**: every action, found by typing its name | You don't know where something lives, or you rarely need it |
+| `Space` | **Space menu** | Find a command for the current pane and press the letter on its left. |
+| `Ctrl-P` | **Command palette** | Search by name, even for commands that don’t appear in the Space menu. |
 
-Both show each action's key beside it, so you pick up the shortcuts as you use them. `?` opens the full key sheet as a popup, starting at the tab you are on.
+Both menus show shortcuts next to commands. Press `?` to see the full list of shortcuts, starting with the current tab.
 
 Press `/` in the popup to search. Type `notes` to see the whole Notes section or `copy` to see matching shortcuts from the current tab first. `Esc` clears the search and returns you to your place. While browsing, press `?` to open the Help tab or `Ctrl-P` to switch to the palette.
 
-> **Learn it hands-on.** `gori tutorial` (or `Ctrl-P` → **Guided tour** from inside a session) has a lesson on each, on a mock UI where nothing you press is real.
+> **Practice the shortcuts.** Run `gori tutorial` or choose `Ctrl-P` → **Guided tour** in a session. Try both menus in a practice screen without changing your project.
 
-## The space menu {#space-menu}
+## The Space menu {#space-menu}
 
 Press `Space` in any list or pane. A card opens with the actions for where you are: a History row, a flow's detail, the Repeater editor, a rule list. The same key on a different pane gives a different card.
 
 <figure class="tui-shot">
-  <img src="/images/tui/space-menu.svg" alt="gori space menu open over the History tab, its rows grouped under VIEW, SEND, TRIAGE, COPY, SCOPE, COMMON, DANGER and WIPE, each with a letter on the left and, for some, a shortcut on the right" width="1206" height="520">
+  <img src="/images/tui/space-menu.svg" alt="gori Space menu open over the History tab, its rows grouped under VIEW, SEND, TRIAGE, COPY, SCOPE, COMMON, DANGER and WIPE, each with a letter on the left and, for some, a shortcut on the right" width="1206" height="520">
   <figcaption><kbd>Space</kbd> on a History row. The letter on the left runs the row, the key on the right is the shortcut that does the same without the menu, and <code>›</code> opens a second card.</figcaption>
 </figure>
 
@@ -112,7 +112,7 @@ Press `Ctrl-P` on any tab and start typing the name of what you want.
 
 ### Actions only the palette lists {#palette-only}
 
-To keep the space menu short, a few kinds of action have no row in it. Some repeat a key you already have, such as Mark word (`Ctrl-K`). Others you need only now and then, such as **Minimize request** or **Go to line**. Type the name into `Ctrl-P` from the tab it belongs to and it appears under `THIS TAB`. Help names the route for each one: its key, or `^P → <name>`.
+The Space menu leaves out some commands that have direct shortcuts, such as **Mark word** (`Ctrl-K`), and less common commands such as **Minimize request** and **Go to line**. In the relevant tab, press `Ctrl-P` and type the command name to find it under `THIS TAB`. Help shows its shortcut if it has one, or `^P → <name>` otherwise.
 
 The full list is in [Hotkeys → Actions only the palette lists](/guide/hotkeys/#palette-only).
 

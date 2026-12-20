@@ -105,16 +105,16 @@ gori run android undo              # 프록시와 포트 매핑 해제
 
 **체크포인트.** **History**로 전환하세요(`3`). 행이 하나 이상 보여야 합니다. `200` 상태의 `GET https://example.com/` 요청입니다. History가 비어 있다면 트래픽이 gori에 닿지 않고 있습니다. 프록시 설정(Option B)을 다시 확인하거나 **Open browser**(Option A)를 사용하세요.
 
-## 3. 두 가지 탐색 표면 익히기 {#3-learn-the-two-discovery-surfaces}
+## 3. Space 메뉴와 커맨드 팔레트로 명령 찾기 {#3-learn-the-two-discovery-surfaces}
 
-탭별 단축키를 외울 필요는 없습니다. 키 두 개면 모든 동작을 찾을 수 있습니다.
+단축키가 기억나지 않을 때는 현재 화면에서 쓸 수 있는 명령을 둘러보거나 이름으로 검색하세요.
 
-| 표면 | 키 | 용도 |
+| 메뉴 | 키 | 용도 |
 |---------|-----|----------------|
-| **space 메뉴** | `Space` | 지금 있는 패널(History 행, 플로우 상세, Repeater 편집기, …)에서 가장 자주 하는 동작, 동작마다 글자 하나 |
-| **커맨드 팔레트** | `Ctrl-P` | 모든 동작을 이름을 입력해 찾기: 그 패널의 동작이 먼저, 이어서 설정이나 **Open browser** 같은 앱 전역 동작 |
+| **Space 메뉴** | `Space` | 현재 패널에서 자주 쓰는 명령을 확인하고 왼쪽에 표시된 글자로 실행 |
+| **커맨드 팔레트** | `Ctrl-P` | 이름으로 명령 검색. 현재 패널의 명령이 먼저 나오고 설정이나 **Open browser** 같은 공통 명령이 뒤에 표시됩니다. |
 
-둘 다 동작 옆에 단축키를 보여주므로, 열어 보는 것만으로도 키를 익힐 수 있습니다. 방금 캡처한 플로우로 바로 해 보세요.
+두 메뉴 모두 명령 옆에 단축키를 표시합니다. 방금 캡처한 플로우에서 확인해 보세요.
 
 1. **History**에서 `↓`로 플로우를 고른 뒤 `Space`를 누릅니다. 행 왼쪽 글자는 그 행을 실행하고, 오른쪽 키(**Send to Repeater** 옆의 `^R`)는 메뉴 없이 같은 일을 합니다. `>` <strong>Send flow to…</strong>처럼 `›`가 붙은 행은 두 번째 카드를 열고, `Esc`는 한 단계 뒤로 갑니다. 메뉴가 닫힐 때까지 `Esc`를 누르세요.
 2. `Ctrl-P`를 누르고 `send`를 입력합니다. History의 동작이 `THIS TAB` 아래 먼저 나오고, 각 동작을 실행하는 키나 메뉴 경로가 함께 보입니다(`Space → > → c`는 `Space`, `>`, `c` 순서). `Esc`를 누릅니다.
@@ -124,7 +124,7 @@ gori run android undo              # 프록시와 포트 매핑 해제
   <figcaption>History에서 <kbd>Ctrl-P</kbd>를 누르고 <code>send</code>를 입력하세요. 오른쪽 열에서 각 동작의 단축키나 메뉴 경로를 확인할 수 있습니다.</figcaption>
 </figure>
 
-[space 메뉴와 팔레트](/ko/guide/space-menu-and-palette/)에서 `Z` **Display…**, `P` **Protocol…** 카드와 팔레트에만 있는 동작까지 자세히 다룹니다.
+[Space 메뉴와 팔레트](/ko/guide/space-menu-and-palette/)에서 `Z` **Display…**, `P` **Protocol…** 카드와 팔레트에만 있는 동작까지 자세히 다룹니다.
 
 전역 토글 세 가지:
 
@@ -217,14 +217,14 @@ method:POST body:password
 - **오가는 도중에 잡아 편집하기.** `i`를 눌러 일치하는 요청을 잡아 두고, 계속 진행되기 전에 forward, drop, 또는 수정합니다. [Proxy & History](/ko/guide/proxy/#intercept)를 보세요.
 - **찾은 것 추적하기.** 보고할 가치가 있는 것은 `Shift-F`로 **Issue**로 만들고, 둘러보는 동안 **Probe** 탭에서 패시브 결과를 읽으세요. [Scanning & Issues](/ko/guide/scanning/)를 보세요.
 
-## Day-1 키 맵 {#day-1-key-map}
+## 처음 익혀 두면 좋은 단축키 {#day-1-key-map}
 
 | 키 | 위치 | 동작 |
 |-----|--------|--------|
-| `Space` | 포커스된 패널 | space 메뉴: 이 패널의 동작, 동작마다 글자 하나 |
-| `Ctrl-P` | 어디서나 | 커맨드 팔레트: 아무 동작이나 이름으로 찾기 |
-| `?` | 어디서나 | Help: 키 목록 팝업, 지금 탭의 섹션부터 |
-| `Ctrl-,` | 어디서나 | Preferences(모든 설정을 담은 모달 하나) |
+| `Space` | 현재 패널 | Space 메뉴 열기 |
+| `Ctrl-P` | 어디서나 | 커맨드 팔레트에서 명령 검색 |
+| `?` | 어디서나 | 현재 탭의 단축키부터 보기 |
+| `Ctrl-,` | 어디서나 | 환경설정(Preferences) 열기 |
 | `c` / `i` / `s` | 어디서나 | 캡처 / 인터셉트 / 스코프 렌즈 |
 | `[` `]` · `1`-`9` | 어디서나 | 탭 전환 |
 | `/` | History | 쿼리 언어 필터 |
@@ -252,17 +252,19 @@ gori wizard
 
 마지막 **Review** 스텝은 선택한 값을 요약하고, 현재 [에디터 키셋](/ko/guide/hotkeys/#editor-keysets)과 바꾸는 곳을 알려 줍니다(마법사는 키셋을 바꾸지 않습니다). 편집할 수 있는 행은 **Shortcuts** 하나입니다. `←`/`→`로 gori 내장 키 조합 패밀리(`^P` `^N` `^W` `^1-9`)의 모디파이어를 `Ctrl`과 `Option (⌥)` 사이에서 전환합니다. Option을 고르면 Ctrl은 그대로 두고 `⌥` 별칭을 추가합니다. 터미널이나 멀티플렉서가 Ctrl 형태를 전달하지 않을 때 쓰세요. macOS의 Option-as-Meta 요구사항은 [커맨드 모디파이어](/ko/guide/hotkeys/#command-modifier)를 참고하세요.
 
-## 가이드 UI 투어 {#guided-ui-tour}
+## 가이드 투어 {#guided-ui-tour}
 
-목업 UI로 진행하는 안내입니다. 탭/패널 이동, space 메뉴(두 번째 카드 포함), 커맨드 팔레트 검색, READ/INS 편집 모드를 차례로 익힌 뒤 트래픽으로 넘어갑니다. 트래픽에서는 클라이언트를 어디로 향하게 하고 CA를 어떻게 신뢰시키는지, 캡처 스위치, 인터셉트를 다룹니다. 실제 프록시 세션 없이 안전하게 실행할 수 있습니다. 각 레슨은 짧은 데모를 보여 주고 실제 키를 눌러 보게 합니다. 앞의 네 가지 동작은 실습 샌드박스에서 직접 해 보고, 투어는 도움말과 종료 방법, 첫 세션 체크리스트로 끝납니다. 목업 메뉴는 재지정한 키를 포함해 설치된 gori와 같은 글자와 키를 씁니다.
+실제 프록시 세션을 열지 않고도 연습 화면에서 gori 사용법을 익힐 수 있습니다. 짧은 시연을 보고 탭과 패널 이동, Space 메뉴와 하위 메뉴 열기, 커맨드 팔레트 검색, READ/INS 편집 모드 전환을 직접 연습합니다. 단축키를 변경했다면 연습 화면에도 그대로 적용됩니다.
+
+이어서 클라이언트의 프록시 설정과 CA 신뢰 설정, 캡처와 인터셉트를 살펴봅니다. 마지막에는 도움말을 여는 방법과 종료 방법, 첫 세션을 위한 체크리스트를 확인합니다.
 
 ```bash
 gori tutorial
 ```
 
 <figure class="tui-shot">
-  <img src="/images/tui/tutorial.svg" alt="탭과 패널 이동, space 메뉴, 커맨드 팔레트, 편집, 트래픽 캡처를 소개하는 가이드 투어 첫 화면" width="1206" height="538" loading="lazy" decoding="async">
-  <figcaption>가이드 투어는 탭과 패널, space 메뉴, 팔레트, READ / INS 편집 모드를 안내합니다. 각 키를 눌러 본 뒤, 안전한 샌드박스에서 네 가지를 모두 연습하세요.</figcaption>
+  <img src="/images/tui/tutorial.svg" alt="탭과 패널 이동, Space 메뉴, 커맨드 팔레트, 편집, 트래픽 캡처를 소개하는 가이드 투어 첫 화면" width="1206" height="538" loading="lazy" decoding="async">
+  <figcaption>가이드 투어는 탭과 패널, Space 메뉴, 팔레트, READ / INS 편집 모드를 안내합니다. 각 키를 눌러 본 뒤, 안전한 샌드박스에서 네 가지를 모두 연습하세요.</figcaption>
 </figure>
 
 이 투어는 첫 실행 마법사의 마지막에도 제안되며, 세션 안에서는 팔레트 명령 **Guided tour**(`Ctrl-P`)로 열 수 있습니다. 마지막 카드는 투어를 마치면 프로젝트 선택 화면, `--db` 세션, 셸, 현재 세션 중 어디로 이어지는지 안내합니다.
@@ -273,5 +275,5 @@ gori tutorial
 - [Proxy & History](/ko/guide/proxy/): 캡처, 인터셉트, 스코프, 가져오기, match & replace
 - [Repeater & Fuzzer](/ko/guide/repeater-and-fuzzer/): 테스트 워크벤치와 env 토큰
 - [Query Language](/ko/reference/query-language/): 전체 필터 문법
-- [space 메뉴와 팔레트](/ko/guide/space-menu-and-palette/): 키를 외우지 않고 모든 동작 찾기
+- [Space 메뉴와 팔레트](/ko/guide/space-menu-and-palette/): 키를 외우지 않고 모든 동작 찾기
 - [Hotkeys](/ko/guide/hotkeys/): 위의 키 조합을 원하는 대로 재지정
