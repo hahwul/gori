@@ -466,3 +466,73 @@ describe "PreferencesView#takes_pasted?" do
     ov.takes_pasted?(pkey(Termisu::Input::Key::Space, ' ')).should be_false
   end
 end
+
+private def type_setting(v : PreferencesView, text : String) : Nil
+  text.each_char { |c| v.handle_key(pkey(Termisu::Input::Key.from_char(c), c)) }
+end
+
+describe Gori::Tui::PreferencesView, "search" do
+  it "focuses an exact field across groups and keeps edits when jumping and cancelling" do
+    v = PreferencesView.new
+    v.open(:editor)
+    type_setting(v, "/tmp/editor")
+    editor = v.@forms[:editor]
+    editor.@values.first.should end_with("/tmp/editor")
+    v.handle_key(pctrl(Termisu::Input::Key::LowerF))
+    type_setting(v, "absentxxx")
+    v.handle_key(pkey(Termisu::Input::Key::Enter)).kind.should eq(:none)
+    v.handle_key(pkey(ESC)).kind.should eq(:none)
+    v.@group_labels[v.@group].should eq("Editor & Keys")
+    v.handle_key(pctrl(Termisu::Input::Key::LowerF))
+    type_setting(v, "ViM")
+    v.handle_key(pkey(Termisu::Input::Key::Enter)).kind.should eq(:none)
+    v.@forms[:keys].@focused.should eq(1)
+    v.dirty?.should be_true
+    editor.@values.first.should end_with("/tmp/editor")
+    v.handle_key(pkey(ESC)).kind.should eq(:none)
+  end
+
+  it "skips headers and prefers the named field to a broad section alias" do
+    v = PreferencesView.new
+    v.open_default
+    type_setting(v, "/layout")
+    v.handle_key(pkey(Termisu::Input::Key::Enter))
+    v.@forms[:display].@focused.should eq(1)
+    type_setting(v, "/picker wallpaper")
+    v.handle_key(pkey(Termisu::Input::Key::Enter))
+    idx = v.@forms[:display].@focused
+    SettingsView::SECTIONS[:display][idx].label.should eq("Picker wallpaper")
+  end
+
+  it "navigates section matches and focuses openers without running them" do
+    v = PreferencesView.new
+    v.open_default
+    type_setting(v, "/notifications")
+    v.handle_key(pkey(DOWN))
+    v.handle_key(pkey(Termisu::Input::Key::Enter))
+    v.@forms[:notifications].@focused.should eq(1)
+    type_setting(v, "/hotkeys")
+    v.handle_key(pkey(Termisu::Input::Key::Enter)).kind.should eq(:none)
+    v.handle_key(pkey(Termisu::Input::Key::Enter)).section.should eq(:hotkeys)
+  end
+
+  it "uses the picker's available rows and shows an empty result on a narrow card" do
+    v = PreferencesView.new(Set{:theme})
+    area = Rect.new(0, 0, 32, 12)
+    v.open_default
+    ["prefix", "hotkeys", "host overrides", "keyset playground"].each do |query|
+      type_setting(v, "/#{query}")
+      backend = MemoryBackend.new(32, 12)
+      v.render(Screen.new(backend), area)
+      backend.contains?("No matching settings").should be_true
+      v.handle_key(pkey(ESC)).kind.should eq(:none)
+    end
+    type_setting(v, "/dark mode")
+    box = v.overlay_box(area)
+    backend = MemoryBackend.new(32, 12)
+    v.render(Screen.new(backend), area)
+    backend.contains?("Appearance › Theme").should be_true
+    v.click(area, box.x + 3, box.y + 5).kind.should eq(:none)
+    v.handle_key(pkey(Termisu::Input::Key::Enter)).section.should eq(:theme)
+  end
+end

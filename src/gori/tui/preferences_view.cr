@@ -1,4 +1,5 @@
 require "./settings_catalog"
+require "./preferences_search"
 require "./settings_view"
 require "./frame"
 require "./chrome"
@@ -34,6 +35,7 @@ module Gori::Tui
     @groups : Array({Symbol, String})
     @group_labels : Array(String)
 
+    @search : PreferencesSearch?
     @group : Int32 = 0
     @focus : Int32 = 0                        # index into the active group's flat target list
     @scroll : Int32 = 0                       # first visible virtual row (derived — follows @focus)
@@ -109,6 +111,7 @@ module Gori::Tui
     end
 
     private def reload_all : Nil
+      @search = nil
       @forms.each { |sym, v| v.reload(sym) }
       @status = nil
       @confirm_discard = false
@@ -142,15 +145,15 @@ module Gori::Tui
     # clipboard pasted there would rewrite settings. Shared by the in-app modal
     # (`PreferencesOverlay#takes_pasted?`) and the project picker's Settings screen.
     def takes_pasted?(ev : Termisu::Event::Key) : Bool
-      return false if @on_strip
       return false if LineEdit.typed_char(ev).nil?
+      return true if @search
+      return false if @on_strip
       !!focused_form.try(&.text_field?)
     end
 
     # --- input: returns an Outcome the host acts on ---
     def handle_key(ev : Termisu::Event::Key) : Outcome
       key = ev.key
-      c = ev.char || key.to_char
       @status = nil # clear stale save/reset feedback; activate_focus/reset_focused re-set it
       @status_warn = false
       # A discard warning survives exactly one keystroke: the esc that would confirm it.
@@ -166,6 +169,19 @@ module Gori::Tui
         return Outcome.new(:palette)
       end
       return close_or_warn(confirming) if ev.ctrl? && key.comma?
+      if search = @search
+        return handle_search(search, ev)
+      end
+      if search_key?(ev)
+        @search = PreferencesSearch.new(search_hits)
+        return NONE
+      end
+      handle_form_key(ev, confirming)
+    end
+
+    private def handle_form_key(ev : Termisu::Event::Key, confirming : Bool) : Outcome
+      key = ev.key
+      c = ev.char || key.to_char
       return handle_strip_key(key, confirming) if @on_strip
 
       case
@@ -208,6 +224,51 @@ module Gori::Tui
       NONE
     end
 
+    private def search_key?(ev : Termisu::Event::Key) : Bool
+      return true if ev.ctrl? && ev.key.lower_f?
+      !ev.ctrl? && !ev.alt? && (ev.char || ev.key.to_char) == '/' && (@on_strip || !focused_form.try(&.text_field?))
+    end
+
+    private def search_hits : Array(PreferencesSearch::Hit)
+      hits = [] of PreferencesSearch::Hit
+      seen = Set(Symbol).new
+      @groups.each_with_index do |(group, title), gi|
+        targets(group).each_with_index do |(sec, index), focus|
+          field = SettingsView::SECTIONS[sec.sym][index] if index >= 0
+          next if (opener = field.try(&.opener)) && !opener_allowed?(opener)
+          label = field.try(&.label) || sec.title
+          path = "#{title} › #{sec.title}"
+          # Alias-only matches lead to the section's first field. Choice names
+          # such as vim and helix lead directly to the corresponding selector.
+          aliases = seen.add?(sec.sym) ? sec.keywords.join(' ') : ""
+          choices = field.try(&.choices).try(&.join(' '))
+          terms = "#{path} #{label} #{choices}".downcase
+          hits << PreferencesSearch::Hit.new(gi, focus, label, path, terms, aliases)
+        end
+      end
+      hits
+    end
+
+    private def handle_search(search : PreferencesSearch, ev : Termisu::Event::Key) : Outcome
+      case ev.key
+      when .escape? then @search = nil
+      when .up?     then search.move(-1)
+      when .down?   then search.move(1)
+      when .enter?  then search.selected.try { |hit| focus_match(hit) }
+      else               search.edit(ev)
+      end
+      NONE
+    end
+
+    private def focus_match(hit : PreferencesSearch::Hit) : Nil
+      @search = nil
+      @group = hit.group
+      @focus = hit.focus
+      @on_strip = false
+      @scroll = 0
+      sync_focus
+    end
+
     # ↑ off the top of the strip leaves the card like esc, but it never CONFIRMS a discard:
     # the warning says "esc again discards", and an operator pressing ↑ to climb back to the
     # strip presses it twice without reading anything. Over unsaved edits ↑ only warns.
@@ -235,6 +296,10 @@ module Gori::Tui
     end
 
     def set_preedit(text : String) : Bool
+      if search = @search
+        search.query.set_preedit(text)
+        return true
+      end
       return false if @on_strip
       if f = focused_form
         f.set_preedit(text)
@@ -244,6 +309,9 @@ module Gori::Tui
     end
 
     def wheel(step : Int32) : Nil
+      if search = @search
+        return search.move(step)
+      end
       return if @on_strip
       @focus = (@focus + step).clamp(0, {targets.size - 1, 0}.max)
       sync_focus
@@ -251,6 +319,12 @@ module Gori::Tui
 
     def click(area : Rect, mx : Int32, my : Int32) : Outcome
       box = overlay_box(area)
+      if search = @search
+        @search = nil unless box.contains?(mx, my)
+        return NONE if search.query.click_to_cursor(mx, my)
+        search.at(box, mx, my).try { |hit| focus_match(hit) }
+        return NONE
+      end
       # Click outside the card → close, through the same unsaved-edits guard as esc (a
       # stray click must not silently drop what was typed; the second click confirms).
       unless box.contains?(mx, my)
@@ -371,6 +445,9 @@ module Gori::Tui
       # Too small for the grouped form. The modal still HOLDS input, so it must not render
       # nothing — that reads as a frozen app. Say why and how to get out instead.
       return render_too_small(screen, area) if box.empty?
+      if search = @search
+        return search.render(screen, box, standalone)
+      end
       Frame.card(screen, box, "PREFERENCES", border: Theme.border_focus)
       strip = Rect.new(box.x + 2, box.y + 2, box.w - 4, 1)
       # `bg: Theme.panel`: the strip sits inside the card, not on the canvas — the default
@@ -544,11 +621,19 @@ module Gori::Tui
     # The keys that work where focus is: the card footer and the status bar both read it, so the
     # status bar cannot say "←/→ group" while ←/→ edits the selected field.
     def nav_hint : String
-      @on_strip ? "←/→ group · ↓/↵ enter · esc close" : "↑/↓ field · ←/→ edit · ↵ save/open · ^R reset · esc close"
+      return "↑/↓ select · ↵ focus · esc back" if @search
+      @on_strip ? "←/→ group · ↓/↵ enter · / search · esc close" : "↑/↓ field · ←/→ edit · ↵ save/open · ^F search · ^R reset · esc close"
     end
 
     def shortcut_hints : HintRow
       row = HintRow.new
+      if @search
+        row.arrows("Select")
+        row.enter("Focus", :essential)
+        row.add("Esc", "Back", :exit)
+        return row
+      end
+      row.add("Ctrl+F", "Search", :primary, compact: "^F")
       if @on_strip
         row.arrows("Group", :primary, horizontal: true)
         row.enter("Fields", :essential)
@@ -615,9 +700,9 @@ module Gori::Tui
       SettingsView::SECTIONS[sym]?.try(&.size) || 0
     end
 
-    private def targets : Array({SettingsCatalog::Section, Int32})
+    private def targets(group : Symbol = group_sym) : Array({SettingsCatalog::Section, Int32})
       out = [] of {SettingsCatalog::Section, Int32}
-      group_sections.each do |sec|
+      sections_of(group).each do |sec|
         if sec.kind == :form
           field_count(sec.sym).times { |i| out << {sec, i} unless SettingsView.header?(sec.sym, i) }
         else
