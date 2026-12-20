@@ -55,4 +55,11 @@ describe Gori::Tui::Frame do
     Frame::Crumb.new("Notes", "", "3/4").text.should eq(" ‹ Notes · 3/4 ")
     Frame::Crumb.new("Notes", "한글").text.should eq(" ‹ Notes · 한글 ")
   end
+
+  it "clamps breadcrumb geometry even when a wide glyph straddles the edge" do
+    inner = Rect.new(1, 2, 12, 1)
+    crumb = Frame::Crumb.new("한" * 1000, "한글")
+    Frame.crumb_rect(inner, crumb).should eq(Rect.new(2, 1, 10, 1))
+    Frame.crumb_hit_rect(inner, crumb).should eq(Frame.crumb_rect(inner, crumb))
+  end
 end

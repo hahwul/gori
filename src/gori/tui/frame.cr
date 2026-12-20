@@ -86,11 +86,17 @@ module Gori::Tui
     # IS the list rail's divider when a rail is up and the card's own top border when it is
     # not (see DrillIn.rail_split), so no caller has to be rail-aware to place it.
     def self.crumb_rect(inner : Rect, crumb : Crumb) : Rect?
+      crumb_layout(inner, crumb).try(&.first)
+    end
+
+    private def self.crumb_layout(inner : Rect, crumb : Crumb) : {Rect, String}?
       y = inner.y - 1
       return nil if y < 0 || inner.w <= 8
-      w = {Screen.draw_width(crumb.text), inner.w - 2}.min
+      text = crumb.text
+      limit = inner.w - 2
+      w = {Screen.draw_width_upto(text, limit), limit}.min
       return nil if w < 6
-      Rect.new(inner.x + 1, y, w, 1)
+      {Rect.new(inner.x + 1, y, w, 1), text}
     end
 
     # The CLICKABLE run within that: ` ‹ TAB `, and not the position or the subject after it.
@@ -101,7 +107,7 @@ module Gori::Tui
     # that acts like one; this is the run that LOOKS pressable, so it is the run that is.
     def self.crumb_hit_rect(inner : Rect, crumb : Crumb) : Rect?
       r = crumb_rect(inner, crumb) || return nil
-      Rect.new(r.x, r.y, {Screen.draw_width(crumb.tab) + 4, r.w}.min, 1)
+      Rect.new(r.x, r.y, {Screen.draw_width_upto(crumb.tab, r.w) + 4, r.w}.min, 1)
     end
 
     # Draws it. Call AFTER the frame, like every border decoration here — it overwrites the
@@ -116,8 +122,8 @@ module Gori::Tui
     # whole when it would collide with the crumb, like every other border decoration here.
     def self.crumb(screen : Screen, inner : Rect, crumb : Crumb, bg : Color = Theme.bg,
                    meta : String? = nil) : Nil
-      r = crumb_rect(inner, crumb) || return
-      screen.text(r.x, r.y, crumb.text, Theme.muted, bg, width: r.w)
+      r, text = crumb_layout(inner, crumb) || return
+      screen.text(r.x, r.y, text, Theme.muted, bg, width: r.w)
       screen.text(r.x + 1, r.y, "‹", Theme.accent, bg, Attribute::Bold)
       screen.text(r.x + 3, r.y, crumb.tab, Theme.text_bright, bg, Attribute::Bold,
         width: {r.w - 3, 0}.max)
