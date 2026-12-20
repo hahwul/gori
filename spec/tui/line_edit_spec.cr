@@ -287,3 +287,13 @@ describe "QueryBarEdit's per-bar hooks" do
     back.contains?("zq").should be_false
   end
 end
+
+describe Gori::Tui::LineEdit do
+  it "steps from the far edge of a compound glyph" do
+    line = "한e\u0301글"
+    LineEdit.apply(:left, line, 2).should eq({line, 1})
+    LineEdit.apply(:right, line, 2).should eq({line, 4})
+    LineEdit.apply(:home, line, 2).should eq({line, 0})
+    LineEdit.apply(:end, line, 2).should eq({line, 4})
+  end
+end
