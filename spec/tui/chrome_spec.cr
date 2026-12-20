@@ -81,4 +81,11 @@ describe Gori::Tui::Chrome do
     Chrome.strip_segments(rect, labels, 0, 0, Set{0, 1, 2, 3}).should be_empty
     Chrome.strip_segments(rect, labels, 3, 0, Set(Int32).new).should eq(Chrome.strip_segments(rect, labels, 3))
   end
+
+  it "keeps the final active tab reachable when minimum chip widths overflow" do
+    labels = Array.new(500) { |i| "#{i + 1}:" + "x" * 35 }
+    segs = Chrome.strip_segments(Rect.new(0, 0, 26, 1), labels, 499)
+    segs.map(&.first).should eq([499])
+    segs.first[1].w.should eq(22)
+  end
 end

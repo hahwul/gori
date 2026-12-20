@@ -1074,8 +1074,11 @@ module Gori::Tui
     # under SUBTAB_NAME_FLOOR. A strip with room shows whole names; a crowded one clips them
     # all alike, then scrolls. Binary search: the strip is laid out several times a frame.
     private def self.fit_chip_labels(labels : Array(String), avail : Int32) : Array(String)
-      return labels if strip_width(labels) <= avail
       lo = SUBTAB_NAME_FLOOR
+      # Each segment needs at least three cells and each gap two. Once
+      # even that cannot fit, no trial width can avoid scrolling.
+      return labels.map { |l| clip_chip_name(l, lo) } if labels.size.to_i64 * 5 - 2 > avail
+      return labels if strip_width(labels) <= avail
       hi = labels.max_of { |label| name_cols(label) } - 1
       return labels.map { |l| clip_chip_name(l, lo) } if hi <= lo
       while lo < hi
