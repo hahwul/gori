@@ -381,4 +381,11 @@ describe Gori::Tui::TextField do
     field.home(selecting: true)
     field.selection_text.should eq("a\u0301")
   end
+
+  it "selects complete accented words on double click" do
+    field = TextField.new("e\u0301cho tail")
+    field.render(Screen.new(MemoryBackend.new(20, 1)), 0, 0, 20, false, Theme.text, Theme.bg)
+    field.select_word_at(1, 0).should be_true
+    field.selection_text.should eq("e\u0301cho")
+  end
 end

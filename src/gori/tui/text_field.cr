@@ -345,8 +345,8 @@ module Gori::Tui
       @word_press = nil
       return false unless character = press.try(&.[2])
       return false unless span = LineEdit.word_span(@value, character)
-      from = Screen.cluster_start(@value, span[0])
-      to = Screen.cluster_end(@value, span[1])
+      # word_span already classifies whole graphemes.
+      from, to = span
       @sel.clear_selection
       @caret = @sel.move_cx(from, to - from, @value.size, selecting: true)
       true
