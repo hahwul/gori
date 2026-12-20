@@ -524,9 +524,9 @@ module Gori::Tui
       cut_selection # replace-on-paste, one undo step — see `insert`
       line = @lines[@cy]
       cx = @cx.clamp(0, line.size)
-      head = line[0, cx]
-      tail = line[cx..]
       if text.byte_index('\n')
+        head = line[0, cx]
+        tail = line[cx..]
         parts = text.split('\n')
         parts[0] = Utf8.join(head, parts[0])
         last = parts.size - 1
@@ -538,8 +538,12 @@ module Gori::Tui
         parts[last] = eol_at(@cy)
         @eols[@cy, 1] = parts
         @cy += last
+      elsif text.valid_encoding?
+        # A complete UTF-8 insertion cannot fuse with either neighbour.
+        @lines[@cy] = line.empty? ? text : line.insert(cx, text)
+        @cx = cx + text.size
       else
-        @lines[@cy], @cx = splice(Utf8.join(head, text), tail)
+        @lines[@cy], @cx = splice(Utf8.join(line[0, cx], text), line[cx..])
       end
       snap_cx_to_cluster(1) # the paste's last char can merge with the text it landed before
       content_changed

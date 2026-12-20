@@ -166,4 +166,17 @@ describe Gori::Tui::TextArea do
     area.undo
     area.text.should eq("한다\xff끝")
   end
+
+  it "shares a plain paste and still joins incomplete pasted characters" do
+    area = TextArea.new
+    value = "가" * 4096
+    area.insert_text(value)
+    area.text.same?(value).should be_true
+    area.cx.should eq(4096)
+    area.set_text("\xc3")
+    area.end_of_line
+    area.insert_text("\xa9")
+    area.text.should eq("é")
+    area.cx.should eq(1)
+  end
 end
