@@ -70,7 +70,7 @@ module Gori::Tui
       # One section for what used to be Display + Layout; settings.json keeps both keys.
       Section.new(:display, "settings.display", "Display",
         "List order, time and previews, message-pane rendering, tab bar and window chrome", :appearance, :form,
-        keywords: %w[layout preview gutter wrap sitemap tab title meter]),
+        keywords: %w[layout preview gutter wrap sitemap tab title meter wallpaper background picker]),
       Section.new(:companion, "settings.companion", "Companion",
         "Miss Ring — the mascot in the body's bottom-right corner, her motion, and her notices", :appearance, :form),
       # Editor & Keys

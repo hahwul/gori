@@ -758,7 +758,7 @@ describe Gori::Settings do
     prev = ENV["GORI_HOME"]?
     prev_display = {Gori::Settings.default_detail_pane, Gori::Settings.history_time_format,
                     Gori::Settings.show_gutter, Gori::Settings.wrap_lines?,
-                    Gori::Settings.preview_body_kib, Gori::Settings.terminal_title}
+                    Gori::Settings.preview_body_kib, Gori::Settings.terminal_title, Gori::Settings.picker_wallpaper}
     begin
       ENV["GORI_HOME"] = dir
       Gori::Settings.default_detail_pane = "response"
@@ -767,6 +767,7 @@ describe Gori::Settings do
       Gori::Settings.wrap_lines = false
       Gori::Settings.preview_body_kib = 128
       Gori::Settings.terminal_title = "off"
+      Gori::Settings.picker_wallpaper = "gold"
       Gori::Settings.save.should be_true
       raw = File.read(Gori::Settings.path)
       raw.should contain(%("display"))
@@ -780,6 +781,7 @@ describe Gori::Settings do
       Gori::Settings.wrap_lines = true
       Gori::Settings.preview_body_kib = 64
       Gori::Settings.terminal_title = "project"
+      Gori::Settings.picker_wallpaper = "stars"
       Gori::Settings.load
       Gori::Settings.default_detail_pane.should eq("response")
       Gori::Settings.history_time_format.should eq("relative")
@@ -788,12 +790,14 @@ describe Gori::Settings do
       Gori::Settings.preview_body_kib.should eq(128)
       Gori::Settings.preview_body_cap.should eq(128 * 1024) # byte helper derives from the KiB int
       Gori::Settings.terminal_title.should eq("off")
+      Gori::Settings.picker_wallpaper.should eq("gold")
 
       # An unknown mode (hand-edited config) falls back to the default rather than
       # leaving the Runner with a value it has no branch for.
-      File.write(Gori::Settings.path, %({"display":{"terminal_title":"bogus"}}))
+      File.write(Gori::Settings.path, %({"display":{"terminal_title":"bogus","picker_wallpaper":"bogus"}}))
       Gori::Settings.load
       Gori::Settings.terminal_title.should eq(Gori::Settings::DEFAULT_TERMINAL_TITLE)
+      Gori::Settings.picker_wallpaper.should eq("stars")
 
       # Back to defaults → section omitted
       Gori::Settings.default_detail_pane = Gori::Settings::DEFAULT_DETAIL_PANE
@@ -807,7 +811,7 @@ describe Gori::Settings do
     ensure
       prev ? (ENV["GORI_HOME"] = prev) : ENV.delete("GORI_HOME")
       FileUtils.rm_rf(dir)
-      Gori::Settings.default_detail_pane, Gori::Settings.history_time_format, Gori::Settings.show_gutter, Gori::Settings.wrap_lines, Gori::Settings.preview_body_kib, Gori::Settings.terminal_title = prev_display
+      Gori::Settings.default_detail_pane, Gori::Settings.history_time_format, Gori::Settings.show_gutter, Gori::Settings.wrap_lines, Gori::Settings.preview_body_kib, Gori::Settings.terminal_title, Gori::Settings.picker_wallpaper = prev_display
     end
   end
 

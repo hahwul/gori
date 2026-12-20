@@ -4,7 +4,7 @@
 
 - `just build` downloads and builds missing HTTP/3 libraries once and reuses them on later builds (#825)
 - Comparer shows edits near the 1,500-line cutoff more accurately and returns to the same line after unfolding. Large comparisons and horizontal scrolling use less memory (#2242)
-- The README and docs feature Five Peaks in Gold, a wallpaper inspired by the Korean royal screen *Irworobongdo*. The Brand Kit offers versions with and without the gori logo (#2237)
+- The README and Brand Kit feature Five Peaks in Gold, inspired by the Korean royal screen *Irworobongdo*. Choose it under Display → Picker wallpaper or keep the default starfield (#2237)
 - Sequencer clears finished run resources and hidden pane content, resets request counts and detail focus for a new run, and avoids rebuilding report rows twice per frame (#2238)
 - Rewriter keeps the selected rule when filtering across scopes, clips rows to the card, and marks disabled bindings even when a previous value remains. Long rows use less memory and hidden previews skip redraws (#2239)
 - gRPC responses keep their status and message across split HTTP/2 trailers and compressed gRPC-Web trailers. JSON messages display as JSON, including in gRPC-Web text responses.

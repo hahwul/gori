@@ -566,7 +566,8 @@ Message-body and chrome prefs (command palette → **Settings: Display**). Omitt
     "wrap_lines": true,
     "preview_body_kib": 64,
     "resource_meter": true,
-    "terminal_title": "project"
+    "terminal_title": "project",
+    "picker_wallpaper": "stars"
   }
 }
 ```
@@ -580,6 +581,7 @@ Message-body and chrome prefs (command palette → **Settings: Display**). Omitt
 | `preview_body_kib` | integer | `64` | How many body bytes the History list preview reads (display only, not the capture limit) |
 | `resource_meter` | bool | `true` | CPU/memory readout for gori's own process, at the far right of the bottom bar |
 | `terminal_title` | string | `"project"` | Terminal window title: `"project"` → `Gori - <project> - <tab>`, `"tab"` → `Gori - <tab>`, `"off"` → gori never writes the title (leave it to your shell or tmux) |
+| `picker_wallpaper` | string | `"stars"` | Project picker background. Choose the default [twinkling stars](/images/picker-stars.png) (`"stars"`) or [Five Peaks in Gold](/images/picker-gold.png) (`"gold"`). |
 
 ### hostname_overrides
 
@@ -995,7 +997,7 @@ A `colormarker` rule carries `when` (the History QL condition, `--when`), `color
 | `layout` | History / Probe / Issues previews, History list order, Sitemap expand depth, tab-bar numbers and slots. See [layout](#layout) above |
 | `statusline` | Bottom status row that runs a command on an interval. See [statusline](#statusline) above |
 | `redaction` | Safe-export profiles, the active one, the on-by-default switch and the placeholder salt. See [redaction](#redaction) above |
-| `display` | Default detail pane, list time format, line-number gutter, `wrap_lines` (soft-wrap long lines, on by default), preview body cap, `resource_meter` (the CPU/memory readout at the far right of the bottom bar, on by default), and `terminal_title` |
+| `display` | Default detail pane, list time format, line-number gutter, `wrap_lines` (soft-wrap long lines, on by default), preview body cap, `resource_meter` (the CPU/memory readout at the far right of the bottom bar, on by default), `terminal_title`, and `picker_wallpaper` |
 | `mcp` | Preferences › AI › MCP server: two switches for the `gori mcp` server. `channels` (off by default) enables the `claude/channel` push as a last resort, tried only when neither the inbox socket nor the Codex queue answered. Those two, the tool-result carry and the `operator_messages` poll always run. See [Messages from gori](/guide/mcp/#messages-from-gori). `usage_log` (off by default) records each tool call's name, argument names, outcome and size, never a value, for `gori mcp --usage`. See [Usage Log](/guide/mcp/#usage-log) |
 | `mcp_permissions` | Preferences › AI › MCP permissions: the groups of `gori mcp` tools an attached agent may NOT use, as `"<group>": false`, or may use only with the operator's approval, as `"<group>": "ask"` (`send`, `intercept`, `write`, `scope`, `projects`, `exec`). Absent means every group is allowed. The object is the whole set, so a group it does not name is allowed (except `scope` beside a `write` set to `false` or `"ask"`, read as denied because `scope` was split out of `write`; write `"scope": true` to keep it); an unknown key is kept. Read when `gori mcp` starts. See [Permissions from Preferences](/guide/mcp/#permissions-from-preferences) |
 | `mcp_features` | Preferences › AI › MCP features: the workbench tabs whose `gori mcp` tools are NOT served, as `"<tab>": false` (`target`, `intercept`, `repeater`, `fuzzer`, `miner`, `oast`, `sequencer`, `decoder`, `jwt`, `cookie`, `comparer`, `rewriter`, `colormarker`, `probe`, `authorize`, `issues`, `evidence`, `notes`). Absent means every tab is served. Only `true` turns a known tab on, so any other value reads as off; an unknown key set to `false` is kept. Read when `gori mcp` starts. See [Features from Preferences](/guide/mcp/#features-from-preferences) |
