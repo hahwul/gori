@@ -369,4 +369,16 @@ describe Gori::Tui::TextField do
     field.value = " " + "a" * 50_000 + " "
     field.blank?.should be_false
   end
+
+  it "keeps a snapped selection anchor across word and endpoint motions" do
+    field = TextField.new("\u0301 다")
+    field.home
+    field.insert('a')
+    field.end_of_line(selecting: true)
+    field.selection_text.should eq(" 다")
+    field.word_left(selecting: true)
+    field.selection_text.should eq(" ")
+    field.home(selecting: true)
+    field.selection_text.should eq("a\u0301")
+  end
 end
