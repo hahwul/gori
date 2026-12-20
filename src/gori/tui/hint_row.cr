@@ -315,7 +315,13 @@ module Gori::Tui
 
     # Plain projection for status consumers that don't paint a row.
     def plain : String
-      @items.join("  ") { |item| item.action ? "#{item.key}:#{item.action}" : item.key }
+      String.build do |io|
+        @items.each_with_index do |item, i|
+          io << "  " unless i.zero?
+          io << item.key
+          io << ':' << item.action if item.action
+        end
+      end
     end
 
     def draw_centered(screen : Screen, y : Int32, width : Int32) : Nil

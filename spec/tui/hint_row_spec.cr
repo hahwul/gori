@@ -489,4 +489,12 @@ describe Gori::Tui::HintRow do
     h.click_at(6, fit).should eq(:go)
     h.click_at(7, fit).should be_nil
   end
+
+  it "separates plain notes and shortcuts without outer padding" do
+    h = HintRow.new
+    h.plain.should eq("")
+    h.note("메모")
+    h.add("F1", "Help")
+    h.plain.should eq("메모  F1:Help")
+  end
 end
