@@ -311,9 +311,7 @@ module Gori::Tui
       # through to the exact grapheme walk. Empty string → bytesize 0 (old early return).
       return str.bytesize if printable_ascii?(str)
       w = 0
-      str.each_grapheme do |g|
-        w += visible_grapheme_width(g.to_s)
-      end
+      each_measured_grapheme(str) { |_, width| w += width }
       w
     end
 
@@ -334,6 +332,31 @@ module Gori::Tui
 
     def self.printable_ascii?(bytes : Bytes) : Bool
       bytes.all? { |b| b >= 0x20_u8 && b <= 0x7e_u8 }
+    end
+
+    # Grapheme#to_s allocates for every single character. Read those directly
+    # at the cluster's byte boundary so mixed text can use the same interned
+    # cells as ASCII. Compound clusters keep their original String.
+    private def self.each_measured_grapheme(str : String, &) : Nil
+      offset = 0
+      str.each_grapheme do |g|
+        chars = g.size
+        glyph = chars == 1 ? Char::Reader.new(str, offset).current_char : g.to_s
+        offset += g.bytesize
+        yield glyph, visible_grapheme_width(glyph), offset, chars
+      end
+    end
+
+    @[AlwaysInline]
+    private def self.visible_grapheme_width(ch : Char) : Int32
+      return 1 if ' ' <= ch <= '~'
+      # A standalone labelled character always draws as ⟨name⟩. Measure
+      # the label directly, without building and segmenting the badge.
+      if name = UnicodeReveal.label(ch.ord)
+        return 2 + name.bytesize if printable_ascii?(name)
+        return visible_grapheme_width(ch.to_s)
+      end
+      Termisu::UnicodeWidth.codepoint_width(ch.ord).to_i32
     end
 
     private def self.visible_grapheme_width(grapheme : String) : Int32
@@ -366,13 +389,12 @@ module Gori::Tui
       return {target, str.bytesize}.min if printable_prefix?(str, target)
       acc = 0
       i = 0
-      str.each_grapheme do |g|
-        w = grapheme_cols(g)
-        return i if target < acc + w
-        acc += w
-        i += g.size # Grapheme#size is the cluster's CHARACTER count — allocates nothing
+      each_measured_grapheme(str) do |_, width, _, chars|
+        acc += {width, 1}.max
+        return i if target < acc
+        i += chars
       end
-      str.size
+      i
     end
 
     # `column_for` for a POINTER rather than for a measurement: rounds to the NEAREST cluster
@@ -408,19 +430,19 @@ module Gori::Tui
       end
       acc = 0
       i = 0
-      str.each_grapheme do |g|
-        w = grapheme_cols(g)
+      each_measured_grapheme(str) do |_, measured, stop, chars|
+        w = {measured, 1}.max
         # (w + 1) // 2 keeps a 1-wide cluster flooring (its only cell is its near half) while
         # splitting a 2-wide one down the middle.
         if target < acc + w
-          caret = target < acc + (w + 1) // 2 ? i : i + g.size
-          character = i unless clipped_pointer?(acc, w, left, width, painted.try(&.covers?(i))) { i + g.size < str.size }
+          caret = target < acc + (w + 1) // 2 ? i : i + chars
+          character = i unless clipped_pointer?(acc, w, left, width, painted.try(&.covers?(i))) { stop < str.bytesize }
           return PointerHit.new(caret, character)
         end
         acc += w
-        i += g.size
+        i += chars
       end
-      PointerHit.new(str.size, nil)
+      PointerHit.new(i, nil)
     end
 
     private def self.ascii_hit(size : Int32, target : Int32, left : Int32, width : Int32?,
@@ -537,7 +559,7 @@ module Gori::Tui
       # path off the grapheme walk + its per-glyph `g.to_s` String, as the siblings do.
       return str.size if printable_ascii?(str)
       w = 0
-      str.each_grapheme { |g| w += grapheme_cols(g) }
+      each_measured_grapheme(str) { |_, width| w += {width, 1}.max }
       w
     end
 
@@ -550,8 +572,8 @@ module Gori::Tui
       return 0 if str.empty? || limit <= 0
       return {str.bytesize, limit}.min if printable_prefix?(str, limit)
       w = 0
-      str.each_grapheme do |g|
-        w += grapheme_cols(g)
+      each_measured_grapheme(str) do |_, width|
+        w += {width, 1}.max
         return w if w >= limit
       end
       w
@@ -563,7 +585,7 @@ module Gori::Tui
       if grapheme.is_a?(Char)
         o = grapheme.ord
         if name = UnicodeReveal.label(o)
-          put_visible(x, y, "⟨#{name}⟩", fg, bg, attr)
+          put_badge(x, y, name, fg, bg, attr)
           return
         end
         # ASCII → interned cell; other non-ASCII interns (glyph_cell). Unsafe codepoints were
@@ -576,8 +598,27 @@ module Gori::Tui
         end
         g = grapheme
       end
-      note_ink(x, y, g)
-      @backend.put(x, y, g, fg, bg, attr)
+      put_glyph(x, y, g, fg, bg, attr)
+    end
+
+    private def put_glyph(x : Int32, y : Int32, glyph : String, fg : Color, bg : Color, attr : Attribute) : Nil
+      note_ink(x, y, glyph)
+      @backend.put(x, y, glyph, fg, bg, attr)
+    end
+
+    # Reuse the bracket literals and interned ASCII cells for standalone
+    # labels. Direct cell writes can start right at the edge of the screen.
+    private def put_badge(x : Int32, y : Int32, name : String, fg : Color, bg : Color, attr : Attribute) : Nil
+      unless Screen.printable_ascii?(name)
+        return put_visible(x, y, "⟨#{name}⟩", fg, bg, attr)
+      end
+      put_glyph(x, y, "⟨", fg, bg, attr)
+      name.each_byte do |byte|
+        x += 1
+        return if x >= @width
+        put_glyph(x, y, ASCII_CELL[byte], fg, bg, attr)
+      end
+      put_glyph(x + 1, y, "⟩", fg, bg, attr) if x + 1 < @width
     end
 
     # `cell` accepts one source grapheme, but a named badge is ordinary multi-cell text. Expand
@@ -591,8 +632,7 @@ module Gori::Tui
         width = Termisu::UnicodeWidth.grapheme_width(cluster).to_i32
         width = 1 if width <= 0
         break if col + width > @width
-        note_ink(col, y, cluster)
-        @backend.put(col, y, cluster, fg, bg, attr)
+        put_glyph(col, y, cluster, fg, bg, attr)
         col += width
       end
     end
@@ -628,24 +668,57 @@ module Gori::Tui
       if Screen.printable_prefix?(str, limit)
         return draw_ascii(x, y, str, limit, bg, attr) { fg }
       end
-      # Non-ASCII (CJK/emoji/combining) and controls: grapheme-aware truncation + draw.
-      # Unsafe codepoints use their visible badge width, matching what `cell` writes.
-      s = fit(str, limit)
-      cur_x = x
-      s.each_grapheme do |g|
-        gs = g.to_s
-        gw = Screen.grapheme_cols(gs)
-        break if cur_x + gw > @width
-        # Single-codepoint → Char path; multi-codepoint clusters (emoji ZWJ, …) stay on
-        # the String path. Unsafe codepoints expand into named badges inside `cell`.
-        if gs.size == 1
-          cell(cur_x, y, gs[0], fg, bg, attr)
-        else
-          cell(cur_x, y, gs, fg, bg, attr)
-        end
-        cur_x += gw
+      draw_unicode(x, y, str, limit, bg, attr) { fg }
+    end
+
+    # Yield only whole clusters that will survive clipping. Return the byte
+    # offset for an ellipsis, or nil if none is needed. The end byte tells
+    # us whether an exact fit has more text without decoding the next cluster.
+    protected def self.each_fitting_grapheme(str : String, limit : Int32, &) : Int32?
+      start = 0
+      left = limit
+      each_measured_grapheme(str) do |glyph, width, stop, chars|
+        cols = {width, 1}.max
+        return start if cols > left || (limit > 1 && cols == left && stop < str.bytesize)
+        yield glyph, cols, chars, stop
+        left -= cols
+        break if left == 0
+        start = stop
       end
-      cur_x
+      nil
+    end
+
+    # Keep the last glyph pending until we know its neighbour. Replacing
+    # a control with … can join it to a Prepend character (UAX #29 GB9b),
+    # changing both the cluster's width and which colour owns the ellipsis.
+    private def draw_unicode(x : Int32, y : Int32, str : String, limit : Int32, bg : Color,
+                             attr : Attribute, & : Int32 -> Color) : Int32
+      col = last_col = x
+      index = last_index = 0
+      pending = nil.as((Char | String)?)
+      cut = Screen.each_fitting_grapheme(str, limit) do |glyph, cols, chars|
+        if last = pending
+          cell(last_col, y, last, yield(last_index), bg, attr)
+        end
+        pending = glyph
+        last_col = col
+        last_index = index
+        col += cols
+        index += chars
+      end
+      if last = pending
+        if cut && !String::Grapheme.break?(Char::Reader.new(str, cut).previous_char, '…')
+          joined = "#{last}…"
+          cell(last_col, y, joined, yield(last_index), bg, attr)
+          return last_col + Screen.grapheme_cols(joined)
+        end
+        cell(last_col, y, last, yield(last_index), bg, attr)
+      end
+      if cut
+        cell(col, y, '…', yield(index), bg, attr)
+        col += 1
+      end
+      col
     end
 
     # Plain and styled runs use the same clipping rule. An ellipsis inherits
@@ -709,30 +782,15 @@ module Gori::Tui
           io << '…'
         end
       end
-      if w == 1 # first GRAPHEME (not codepoint): keep flags/ZWJ/combining intact, matching Highlight.draw
-        g = str.each_grapheme.first?.try(&.to_s) || ""
-        return Screen.grapheme_cols(g) <= 1 ? g : "…" # a wide glyph would paint 2 cells into 1
+      cut = each_fitting_grapheme(str, w) do |_, _, _, stop|
+        # Keep the original bytes even when the decoded glyph is U+FFFD.
+        return str.byte_slice(0, stop) if w == 1
       end
-      cur = 0   # width accumulated into `head` (the ellipsis prefix, within w-1)
-      total = 0 # running total width, to detect overflow past `w`
-      overflow = false
-      head = String.build do |io|
-        str.each_grapheme do |g|
-          gs = g.to_s
-          gw = Screen.grapheme_cols(gs) # ≥1 so a control byte keeps its cell under truncation too
-          total += gw
-          if total > w
-            overflow = true
-            break
-          end
-          if cur + gw <= w - 1
-            io << gs
-            cur += gw
-          end
-        end
+      return str unless cut
+      String.build(cut + "…".bytesize) do |io|
+        io.write(str.to_slice[0, cut])
+        io << '…'
       end
-      return str unless overflow # the whole string fit within `w`
-      "#{head}…"
     end
 
     # IME / terminal cursor positioning support.
@@ -1013,14 +1071,7 @@ module Gori::Tui
       if Screen.printable_prefix?(str, room)
         return draw_ascii(x, y, str, room, bg, Attribute::None) { |i| colors[offset + i]? || fg }
       end
-      px = x
-      fit(str, room).each_grapheme do |g|
-        glyph = g.to_s
-        cell(px, y, g.size == 1 ? glyph[0] : glyph, colors[offset]? || fg, bg)
-        px += Screen.grapheme_cols(glyph)
-        offset += g.size
-      end
-      px
+      draw_unicode(x, y, str, room, bg, Attribute::None) { |i| colors[offset + i]? || fg }
     end
   end
 end

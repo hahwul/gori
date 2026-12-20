@@ -37,6 +37,102 @@ describe Gori::Tui::Screen do
     backend.fg_grid[0].should eq([Theme.accent, Theme.accent, Theme.text, Theme.text])
   end
 
+  it "clips whole mixed clusters and colours the ellipsis by source character" do
+    line = "e\u{301}한👩‍💻!"
+    colors = [Theme.accent, Theme.muted, Theme.text, Theme.border_focus]
+    {
+      1 => {"e\u{301}", 1, "e\u{301}     "},
+      2 => {"e\u{301}…", 2, "e\u{301}…    "},
+      3 => {"e\u{301}…", 2, "e\u{301}…    "},
+      4 => {"e\u{301}한…", 4, "e\u{301}한 …  "},
+      5 => {"e\u{301}한…", 4, "e\u{301}한 …  "},
+      6 => {line, 6, "e\u{301}한 👩‍💻 !"},
+    }.each do |width, (fitted, stop, row)|
+      backend = MemoryBackend.new(6, 2)
+      screen = Screen.new(backend)
+      Screen.fit(line, width).should eq(fitted)
+      screen.text(0, 0, line, Theme.text, width: width).should eq(stop)
+      screen.styled_text(0, 1, line, colors, Theme.text, width: width).should eq(stop)
+      backend.cluster_row(0).should eq(row)
+      backend.cluster_row(1).should eq(row)
+      backend.fg_at(0, 1).should eq(Theme.accent)
+      backend.fg_at(1, 1).should eq(Theme.text) if stop >= 2
+      backend.fg_at(3, 1).should eq(Theme.border_focus) if stop >= 4
+    end
+  end
+
+  it "keeps the preceding colour when clipping joins the ellipsis to a Prepend character" do
+    line = "\u{600}\t"
+    backend = MemoryBackend.new(9, 1)
+    screen = Screen.new(backend)
+    Screen.fit(line, 9).should eq("\u{600}…")
+    screen.styled_text(0, 0, line, [Theme.accent, Theme.muted], Theme.text).should eq(9)
+    backend.row(0).should eq("⟨U+0600⟩…")
+    backend.fg_at(8, 0).should eq(Theme.accent)
+  end
+
+  it "draws a visible Prepend run and the ellipsis as one cluster with its final width" do
+    prefix = "\u{d4e}\u{d4e}"
+    line = prefix + "\t"
+    backend = MemoryBackend.new(3, 2)
+    screen = Screen.new(backend)
+    Screen.fit(line, 3).should eq("#{prefix}…")
+    screen.text(0, 0, line, Theme.text).should eq(2)
+    screen.styled_text(0, 1, line, [Theme.accent], Theme.text).should eq(2)
+    expected = ["#{prefix}…", " ", " "]
+    backend.cluster_grid.should eq([expected, expected])
+    backend.fg_at(0, 1).should eq(Theme.accent)
+  end
+
+  it "measures standalone labels at the width of their rendered badges" do
+    ["\t", "\u{200b}", "\u{a0}", "\u{301}", "\u{fe0f}", "\u{e0041}", "\u{e0100}"].each do |glyph|
+      badge = Gori::UnicodeReveal.visible(glyph).not_nil!
+      Screen.display_width(glyph).should eq(Screen.display_width(badge))
+      Screen.draw_width(glyph).should eq(Screen.draw_width(badge))
+    end
+  end
+
+  it "clips a directly painted badge at the edge and tracks ink inside the label" do
+    backend = MemoryBackend.new(4, 1)
+    screen = Screen.new(backend)
+    screen.watch = [Rect.new(3, 0, 1, 1)]
+    screen.cell(1, 0, '\t', Theme.accent, Theme.accent_bg)
+    backend.row(0).should eq(" ⟨TA")
+    backend.fg_at(3, 0).should eq(Theme.accent)
+    backend.bg_at(3, 0).should eq(Theme.accent_bg)
+    screen.inked?.should be_true
+  end
+
+  it "keeps the source bytes when a one-column fit shows a replacement glyph" do
+    line = String.new(Bytes[0xff, 0x61])
+    Screen.fit(line, 1).to_slice.should eq(Bytes[0xff])
+  end
+
+  it "measures and draws a control badge as a single clipping unit" do
+    line = "한\t"
+    Screen.display_width(line).should eq(7)
+    Screen.draw_width(line).should eq(7)
+    Screen.draw_width_upto(line, 3).should eq(7)
+    Screen.fit(line, 7).should be(line)
+    backend = MemoryBackend.new(7, 3)
+    screen = Screen.new(backend)
+    screen.text(0, 0, line, Theme.text).should eq(7)
+    screen.text(0, 1, line + "x", Theme.text).should eq(3)
+    screen.text(0, 2, "한", Theme.text, width: 1).should eq(1)
+    backend.row(0).should eq("한 ⟨TAB⟩")
+    backend.row(1).should eq("한 …    ")
+    backend.row(2).should eq("…      ")
+  end
+
+  it "counts pointer positions in characters and detects clipping at a byte boundary" do
+    line = "e\u{301}한"
+    Screen.pointer_hit(line, 2, width: 3).should eq(Screen::PointerHit.new(3, 2))
+    Screen.pointer_hit(line + "글", 2, width: 3).should eq(Screen::PointerHit.new(3, nil))
+    Screen.pointer_hit(line, 3).should eq(Screen::PointerHit.new(3, nil))
+    Screen.column_for(line, 2).should eq(2)
+    Screen.column_for(line, 3).should eq(3)
+  end
+
   it "drops only whole leading clusters when fitting a mixed field" do
     line = "ab한e\u{301}👩‍💻끝"
     Screen.input_start(line, line.size, "", 6).should eq(3)
