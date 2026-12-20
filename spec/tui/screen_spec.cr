@@ -254,4 +254,15 @@ describe Gori::Tui::Screen do
     s.hline(1, 0, 4)
     s.inked?.should be_true
   end
+
+  it "keeps ASCII offsets and ink tracking when the left edge is clipped" do
+    b = MemoryBackend.new(4, 1)
+    s = Screen.new(b)
+    s.watch = [Rect.new(0, 0, 1, 1)]
+    s.text(-2, 2, "abcdefgh", Theme.text).should eq(4)
+    s.inked?.should be_false
+    s.text(-2, 0, "abcdefgh", Theme.text).should eq(4)
+    s.inked?.should be_true
+    b.row(0).should eq("cde…")
+  end
 end

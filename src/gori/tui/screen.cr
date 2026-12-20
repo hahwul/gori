@@ -739,16 +739,16 @@ module Gori::Tui
                            attr : Attribute, & : Int32 -> Color) : Int32
       truncate = str.bytesize > limit && limit >= 2
       draw = truncate ? limit - 1 : {str.bytesize, limit}.min
-      i = 0
-      while i < draw
-        cell(x + i, y, str.byte_at(i).unsafe_chr, yield(i), bg, attr)
-        i += 1
+      # The caller checked the visible prefix and bounded it at the right edge.
+      if 0 <= y < @height
+        i = {0, -x}.max
+        while i < draw
+          put_glyph(x + i, y, ASCII_CELL[str.byte_at(i)], yield(i), bg, attr)
+          i += 1
+        end
+        cell(x + draw, y, '…', yield(draw), bg, attr) if truncate
       end
-      if truncate
-        cell(x + i, y, '…', yield(i), bg, attr)
-        i += 1
-      end
-      x + i
+      x + draw + (truncate ? 1 : 0)
     end
 
     # Clipped here, once per rect, so the backend's span write never has to. `Theme.text` as
