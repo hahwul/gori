@@ -53,4 +53,24 @@ describe Gori::Tui::Chrome do
     Chrome.render_tab_strip(Screen.new(backend), Rect.new(0, 0, 32, 1), labels, 1, true)
     backend.cluster_row(0).should contain(labels.first)
   end
+
+  it "matches sticky scrolling across distant jumps and resizes" do
+    rng = Random.new(673)
+    300.times do
+      widths = Array.new(rng.rand(1..50)) { rng.rand(1..25) }
+      active = rng.rand(widths.size)
+      room = rng.rand(0..200)
+      prev = rng.rand(0..60)
+      gap = rng.rand(0..3)
+      first = prev.clamp(0, active)
+      while first < active && widths[first..active].sum + (active - first) * gap > room
+        first += 1
+      end
+      while first > 0 && widths[(first - 1)..].sum + (widths.size - first) * gap <= room
+        first -= 1
+      end
+      Chrome.scroll_start(widths, active, room, prev, gap).should eq(first)
+    end
+    Chrome.scroll_start(Array.new(50_000, 20), 49_999, 41).should eq(49_998)
+  end
 end

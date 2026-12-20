@@ -863,17 +863,27 @@ module Gori::Tui
     # Shared by the top tab menu + the Repeater/Notes sub-tab strips so the active tab
     # is never scrolled off into the hidden overflow.
     def self.scroll_start(widths : Array(Int32), active_idx : Int32, avail : Int32, prev_start : Int32 = 0, gap : Int32 = 1) : Int32
-      start = prev_start.clamp(0, active_idx)
-      while start < active_idx
-        used = (start..active_idx).sum { |i| widths[i] + (i > start ? gap : 0) }
-        break if used <= avail
-        start += 1
+      return 0 if active_idx <= 0
+      # Walk back from the active tab only as far as the current window.
+      # A distant jump used to sum a shrinking prefix at every step.
+      floor = prev_start.clamp(0, active_idx)
+      start = active_idx
+      used = widths[start].to_i64
+      while start > floor
+        extra = widths[start - 1].to_i64 + gap
+        return start if used + extra > avail
+        used += extra
+        start -= 1
       end
-      # Room to spare once the strip's tail is on screen (the window widened, a chip closed):
-      # bring back the chips hidden on the left rather than keep an offset nothing needs.
-      # Only then — while the tail is still cut off the offset stays put, so stepping left
-      # through a long strip does not jolt it.
-      while start > 0 && (start - 1...widths.size).sum { |i| widths[i] + (i > start - 1 ? gap : 0) } <= avail
+      return 0 if start == 0
+      # Reclaim space to the left only once the entire tail fits.
+      (active_idx + 1...widths.size).each do |i|
+        used += widths[i].to_i64 + gap
+        return start if used > avail
+      end
+      while start > 0
+        used += widths[start - 1].to_i64 + gap
+        break if used > avail
         start -= 1
       end
       start
