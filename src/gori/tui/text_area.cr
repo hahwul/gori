@@ -193,12 +193,18 @@ module Gori::Tui
 
     # A hidden editor may never render or search again. Release the previous
     # document's derived data at the edit, while keeping the active query.
-    private def content_changed : Nil
+    private def content_changed(line : Int32? = nil) : Nil
       @edits += 1
       clear_highlight
       clear_search_cache
       @line_offs = nil
-      @wrap_cache.clear unless @wrap_cache.empty?
+      # Only edits that preserve line indices can keep neighbouring layouts.
+      # Conceal ranges are document offsets and may move even on other lines.
+      if line && @conceal_spans.empty?
+        @wrap_cache.delete(line)
+      else
+        @wrap_cache.clear unless @wrap_cache.empty?
+      end
     end
 
     private def clear_highlight : Nil
@@ -490,7 +496,7 @@ module Gori::Tui
       @cx = cx + 1
       snap_cx_to_cluster(1)
       continue_run(ch) # the next character may join this step — see push_undo
-      content_changed
+      content_changed(@cy)
       refresh_env_complete
     end
 
@@ -575,7 +581,7 @@ module Gori::Tui
       @lines[@cy] = line.insert(cx, "#{ch}#{ch}")
       @cx = cx + 2
       snap_cx_to_cluster(1) # `§`/`¦` are their own clusters, but the char after may combine
-      content_changed
+      content_changed(@cy)
       refresh_env_complete
     end
 
@@ -751,7 +757,8 @@ module Gori::Tui
       # for "there is no character before the caret") must not fire first.
       return if delete_selection
       return if @cx == 0 && @cy == 0 # buffer start — nothing to delete, don't dirty (mirrors delete)
-      if @cx > 0
+      inline = @cx > 0
+      if inline
         push_undo
         line = @lines[@cy]
         cx = @cx.clamp(0, line.size)
@@ -782,7 +789,7 @@ module Gori::Tui
         # base ("caf́x") — the exact outcome the whole-cluster delete above exists to avoid.
         snap_cx_to_cluster(1)
       end
-      content_changed
+      content_changed(inline ? @cy : nil)
       refresh_env_complete
     end
 
@@ -908,7 +915,7 @@ module Gori::Tui
       word_left
       line = @lines[@cy]
       @lines[@cy], @cx = cut_line(line, @cx, from.clamp(0, line.size))
-      content_changed
+      content_changed(@cy)
       refresh_env_complete
       true
     end
@@ -919,7 +926,8 @@ module Gori::Tui
       return if delete_selection # a selection outranks the char under the caret — see `backspace`
       line = @lines[@cy]
       cx = @cx.clamp(0, line.size)
-      if cx < line.size
+      inline = cx < line.size
+      if inline
         push_undo
         # Whole-cluster forward delete, mirroring backspace — see the note there.
         @lines[@cy], cx = cut_line(line, cx, Screen.cluster_end(line, cx + 1))
@@ -938,7 +946,7 @@ module Gori::Tui
       # Delete would take the pre-existing base char with it ("cafe" → "cafx"). A no-op on
       # the common in-line branch, where `cx` was already a boundary.
       snap_cx_to_cluster(1)
-      content_changed
+      content_changed(inline ? @cy : nil)
       refresh_env_complete
     end
 
@@ -1462,7 +1470,7 @@ module Gori::Tui
         snap_cx_to_cluster(0) # the replacement line re-clusters under the old index
         break_run             # the run's {cy, cx} named a line that is now different
       end
-      content_changed
+      content_changed(idx)
     end
 
     # Flat char offset of the cursor into `text` (LF-joined) — for marking helpers

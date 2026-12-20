@@ -225,4 +225,22 @@ describe Gori::Tui::TextArea do
     area.replace_line(0, "a")
     area.cursor_offset.should eq(6)
   end
+
+  it "keeps unrelated wraps on typing and drops them when indices shift" do
+    area = TextArea.new("abc\n한글\nthird")
+    area.wrap = true
+    screen = Screen.new(MemoryBackend.new(12, 5))
+    rect = Rect.new(0, 0, 12, 5)
+    area.render(screen, rect, true)
+    area.insert('a')
+    area.@wrap_cache.has_key?(0).should be_false
+    area.@wrap_cache.has_key?(1).should be_true
+    area.backspace
+    area.@wrap_cache.has_key?(1).should be_true
+    area.end_of_line
+    area.delete
+    area.@wrap_cache.should be_empty
+    area.render(screen, rect, true)
+    area.last_rows.first.b.should eq(5)
+  end
 end
