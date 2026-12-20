@@ -49,7 +49,12 @@ describe "Project tab double-click" do
   it "ACTIVITY: opens what the event names, through the Host, like ↵ / o" do
     TuiContract.with_session("dclick-activity") do |session|
       session.store.insert_event("probe", "notice", "info", "something happened", goto_tab: "probe")
-      ctl, host = project(session, :activity)
+      session.store.flush
+      host = TuiContract::Host.new(session)
+      host.tab = :activity
+      ctl = ActivityController.new(host)
+      ctl.on_enter
+      TuiContract.render(ctl)
       x, y = cell_where { |x, y| ctl.view.activity_row_at(RECT, x, y) == 0 }
       ctl.handle_click(RECT, x, y)
       ctl.handle_double_click(RECT, x, y).should be_true

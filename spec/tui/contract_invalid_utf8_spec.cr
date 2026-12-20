@@ -54,7 +54,7 @@ describe "TUI contract — invalid UTF-8 never raises on the render path" do
   end
 
   it "the activity feed folds a message that is not UTF-8 onto one line" do
-    ProjectView.act_one_line(bad("a\n\nb")).should_not contain("\n")
+    ActivityView.act_one_line(bad("a\n\nb")).should_not contain("\n")
   end
 
   it "a hint template that is not UTF-8 is returned as written" do

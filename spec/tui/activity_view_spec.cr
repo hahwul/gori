@@ -2,7 +2,7 @@ require "../spec_helper"
 require "../support/memory_backend"
 
 # The border's "↑N new" count, read directly: `activity_meta` formats it.
-class Gori::Tui::ProjectView
+class Gori::Tui::ActivityView
   def new_above_for_spec : Int32
     @act_new_above
   end
@@ -10,7 +10,7 @@ end
 
 include Gori::Tui
 
-# The Project tab's ACTIVITY pane (#864) — the human window over the #124 event feed.
+# The Activity tab (#864) — the human window over the #124 event feed.
 #
 # Four of the expectations below exist because the obvious implementation is wrong in a way
 # that reads as working:
@@ -29,7 +29,7 @@ private def tmp_store(events_retention : Int32 = Gori::Store::EVENTS_RETENTION, 
   path = File.tempname("gori-activity-pane", ".db")
   store = Gori::Store.open(path, events_retention: events_retention)
   begin
-    yield store, Gori::Project.new("p", path)
+    yield store
   ensure
     store.close rescue nil
     File.delete?(path)
@@ -38,33 +38,26 @@ private def tmp_store(events_retention : Int32 = Gori::Store::EVENTS_RETENTION, 
   end
 end
 
-private def activity_view(store : Gori::Store, project : Gori::Project) : ProjectView
-  view = ProjectView.new(Gori::Scope.load(store), Gori::HostOverrides.load(store))
-  view.reload(project, store)
-  view.focus_pane(:activity)
-  view
-end
-
 # Cycle the source chip until it lands on `name`. By NAME and not by a count of presses:
 # adding a chip re-points every counted cycle, which is how three specs started asserting
 # about a source they never meant when `config` joined the list.
-private def cycle_source_to(view : ProjectView, name : String) : Nil
-  ProjectView::ACT_SOURCES.size.times do
+private def cycle_source_to(view : ActivityView, name : String) : Nil
+  ActivityView::ACT_SOURCES.size.times do
     return if view.activity_source == name
     view.activity_cycle_source
   end
   raise "source chip never reached #{name.inspect}"
 end
 
-private def cycle_level_to(view : ProjectView, name : String) : Nil
-  ProjectView::ACT_LEVELS.size.times do
+private def cycle_level_to(view : ActivityView, name : String) : Nil
+  ActivityView::ACT_LEVELS.size.times do
     return if view.activity_level == name
     view.activity_cycle_level
   end
   raise "level chip never reached #{name.inspect}"
 end
 
-private def screen_rows(view : ProjectView, rect : Rect) : Array(String)
+private def screen_rows(view : ActivityView, rect : Rect) : Array(String)
   b = MemoryBackend.new(rect.w, rect.h)
   view.render(Screen.new(b), rect, focused: true)
   (0...rect.h).map { |r| b.row(r) }
@@ -72,7 +65,7 @@ end
 
 # The screen row a message is drawn on, so a hit-test is asserted against the DRAW rather than
 # against a hand-computed offset that would drift with the card geometry.
-private def row_of(view : ProjectView, rect : Rect, needle : String) : Int32
+private def row_of(view : ActivityView, rect : Rect, needle : String) : Int32
   screen_rows(view, rect).index(&.includes?(needle)) || raise "#{needle.inspect} was not drawn"
 end
 
@@ -93,18 +86,18 @@ private def ev(goto_tab : String? = nil, goto_session_id : Int64? = nil, flow_id
     goto_tab, goto_session_id, flow_id)
 end
 
-describe "ProjectView ACTIVITY pane" do
-  it "is the sixth sub-tab, with a chip label parallel to its symbol" do
-    ProjectView::PANES.size.should eq(6)
-    ProjectView::PANES.last.should eq(:activity)
+describe "ActivityView Activity tab" do
+  it "leaves the Project strip with five cards" do
+    ProjectView::PANES.size.should eq(5)
+    ProjectView::PANES.includes?(:activity).should be_false
     ProjectView::PANE_LABELS.size.should eq(ProjectView::PANES.size)
-    ProjectView::PANE_LABELS.last.should eq("Activity")
+    ProjectView::PANE_LABELS.first.should eq("Overview")
   end
 
   it "lists the feed newest-first with the level glyph and the source" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       seed(store)
-      view = activity_view(store, project)
+      view = ActivityView.new
       view.reload_activity(store)
 
       view.activity_rows.map(&.message).first(2).should eq(
@@ -121,9 +114,9 @@ describe "ProjectView ACTIVITY pane" do
   # The whole reason the cursor is an id and not an index. Without this, an agent writing while
   # the operator reads moves the selection under them.
   it "keeps the cursor on the same event when newer ones arrive above it" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       seed(store)
-      view = activity_view(store, project)
+      view = ActivityView.new
       view.reload_activity(store)
 
       view.activity_select(2) # the bindings miss, third from the top
@@ -142,9 +135,9 @@ describe "ProjectView ACTIVITY pane" do
   # …while a cursor on the NEWEST row follows the head, as the live prepend does: anchored by
   # id, a tab entry after a burst parked it mid-list with the newest rows scrolled off above.
   it "keeps a cursor on the newest row on the newest row across a reload" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       seed(store)
-      view = activity_view(store, project)
+      view = ActivityView.new
       view.reload_activity(store)
       view.activity_selected_row.not_nil!.message.should eq("Probe: reflected parameter")
 
@@ -157,8 +150,8 @@ describe "ProjectView ACTIVITY pane" do
   end
 
   it "says the feed is empty and says a filter is hiding it, in different words" do
-    tmp_store do |store, project|
-      view = activity_view(store, project)
+    tmp_store do |store|
+      view = ActivityView.new
       view.reload_activity(store)
       rect = Rect.new(0, 0, 100, 30)
 
@@ -183,9 +176,9 @@ describe "ProjectView ACTIVITY pane" do
 
   # "warn" and "warning" are one level with two spellings; only the Sequencer writes the second.
   it "catches every spelling of a level under one chip" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       seed(store)
-      view = activity_view(store, project)
+      view = ActivityView.new
       cycle_level_to(view, "warn")
       view.reload_activity(store)
 
@@ -198,10 +191,10 @@ describe "ProjectView ACTIVITY pane" do
   # only reachable on a feed grown past its own retention cap — the sentence has to say how far
   # it got, or it reports events it never looked at as absent.
   it "says how far it looked when the scan stopped short of the feed" do
-    tmp_store(events_retention: 40) do |store, project|
+    tmp_store(events_retention: 40) do |store|
       100.times { |i| store.insert_event("agent", "agent_action", "info", "event #{i}") }
       store.flush
-      view = activity_view(store, project)
+      view = ActivityView.new
       cycle_source_to(view, "bindings") # no row has one
       view.reload_activity(store)
       rect = Rect.new(0, 0, 100, 30)
@@ -222,9 +215,9 @@ describe "ProjectView ACTIVITY pane" do
   end
 
   it "claims nothing matched, flat, once the scan reached the whole feed" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       seed(store)
-      view = activity_view(store, project)
+      view = ActivityView.new
       cycle_source_to(view, "rewriter") # nothing wrote one
       view.reload_activity(store)
 
@@ -240,9 +233,9 @@ describe "ProjectView ACTIVITY pane" do
   # whole feed — under a filter bar that says nothing is on — and pages on from the filtered
   # resume cursor, dropping every event in between.
   it "re-queries when a committed filter is released" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       seed(store)
-      view = activity_view(store, project)
+      view = ActivityView.new
       view.activity_filter_field.set("create_issue")
       view.reload_activity(store)
       view.activity_rows.size.should eq(1)
@@ -262,15 +255,15 @@ describe "ProjectView ACTIVITY pane" do
   # is what the external-change poll used to do, several times a second during live capture)
   # truncates the list and drops the cursor onto an unrelated event.
   it "folds in new events without discarding the pages already loaded" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       600.times { |i| store.insert_event("agent", "agent_action", "info", "event #{i}") }
       store.flush
-      view = activity_view(store, project)
+      view = ActivityView.new
       view.reload_activity(store)
       view.activity_load_more(store).should be_true
       view.activity_load_more(store).should be_true
       deep = view.activity_rows.size
-      deep.should be > ProjectView::ACT_PAGE
+      deep.should be > ActivityView::ACT_PAGE
 
       view.activity_select(deep - 1) # cursor well below page one
       picked = view.activity_selected_row.not_nil!
@@ -294,9 +287,9 @@ describe "ProjectView ACTIVITY pane" do
   # that event is still following, so the first refresh after the card closes goes back to
   # the head.
   it "keeps a following cursor on its event while a card is open, then follows again" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       seed(store)
-      view = activity_view(store, project)
+      view = ActivityView.new
       view.reload_activity(store)
       looked_at = view.activity_selected_row.not_nil!
       view.activity_rows.first.id.should eq(looked_at.id)
@@ -318,14 +311,14 @@ describe "ProjectView ACTIVITY pane" do
   # reload, which replaces the list, and the held event is not on page one. Under a card the
   # list is kept instead; the first refresh after the card closes reloads and follows.
   it "keeps the held event through a burst the catch-up walk cannot cover" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       5.times { |i| store.insert_event("agent", "agent_action", "info", "seed #{i}") }
       store.flush
-      view = activity_view(store, project)
+      view = ActivityView.new
       view.reload_activity(store)
       looked_at = view.activity_selected_row.not_nil!
 
-      burst = ProjectView::ACT_CATCHUP_PAGES * ProjectView::ACT_PAGE + 100
+      burst = ActivityView::ACT_CATCHUP_PAGES * ActivityView::ACT_PAGE + 100
       burst.times { |i| store.insert_event("agent", "agent_action", "info", "burst #{i}") }
       store.flush
       view.refresh_activity(store, hold: true)
@@ -344,9 +337,9 @@ describe "ProjectView ACTIVITY pane" do
   end
 
   it "falls back to a full reload when the head it was anchored to is gone" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       seed(store)
-      view = activity_view(store, project)
+      view = ActivityView.new
       view.reload_activity(store)
       view.activity_rows.size.should eq(5)
 
@@ -360,9 +353,9 @@ describe "ProjectView ACTIVITY pane" do
   end
 
   it "clears every narrowing at once, and reports when there is none" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       seed(store)
-      view = activity_view(store, project)
+      view = ActivityView.new
       view.activity_clear_filters.should be_false # nothing set yet
 
       view.activity_cycle_source
@@ -375,9 +368,9 @@ describe "ProjectView ACTIVITY pane" do
   end
 
   it "shows the selected event's whole message under the list" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       seed(store)
-      view = activity_view(store, project)
+      view = ActivityView.new
       view.reload_activity(store)
       view.activity_select(2) # the long bindings message
 
@@ -387,16 +380,15 @@ describe "ProjectView ACTIVITY pane" do
     end
   end
 
-  # A short card keeps the LIST and loses the band, in that order — the same "a fact gets
-  # smaller, it never disappears" rule the OVERVIEW band above it follows.
+  # A short card keeps the list and loses the detail band.
   it "drops the detail band before it drops list rows on a short card" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       seed(store)
-      view = activity_view(store, project)
+      view = ActivityView.new
       view.reload_activity(store)
 
       tall = screen_rows(view, Rect.new(0, 0, 100, 34))
-      short = screen_rows(view, Rect.new(0, 0, 100, 16))
+      short = screen_rows(view, Rect.new(0, 0, 100, 9))
 
       # The tee divider is the band's only structural mark, and it is the band that goes.
       tall.count(&.includes?('├')).should be > 0
@@ -409,9 +401,9 @@ describe "ProjectView ACTIVITY pane" do
   # `act_list_inner` folds the filter bar AND the detail band. A hit-test that knew about only
   # one of them would select the event above or below the one under the pointer.
   it "picks the row under the pointer with both the filter bar and the detail band drawn" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       seed(store)
-      view = activity_view(store, project)
+      view = ActivityView.new
       view.reload_activity(store)
       rect = Rect.new(0, 0, 120, 34)
 
@@ -425,8 +417,8 @@ describe "ProjectView ACTIVITY pane" do
   # card returned before the bar, so every keystroke — `s`, `l`, the destructive clear — was
   # swallowed as filter text with nothing on screen to say so.
   it "draws the filter bar it is typing into, even on an empty feed" do
-    tmp_store do |store, project|
-      view = activity_view(store, project)
+    tmp_store do |store|
+      view = ActivityView.new
       view.reload_activity(store)
       view.activity_feed_empty?.should be_true
       rect = Rect.new(0, 0, 100, 30)
@@ -452,9 +444,9 @@ describe "ProjectView ACTIVITY pane" do
   # The border summary names the chips in force, so it grows with them; a held query is
   # clipped short of it instead of painting over it.
   it "clips a held query short of the border summary" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       seed(store)
-      view = activity_view(store, project)
+      view = ActivityView.new
       cycle_source_to(view, "agent")
       cycle_level_to(view, "warn")
       view.activity_filter_field.set("a-long-query-that-matches-no-event-at-all")
@@ -466,8 +458,8 @@ describe "ProjectView ACTIVITY pane" do
   end
 
   it "keeps the bar when a chip narrows an empty feed, and the geometry agrees" do
-    tmp_store do |store, project|
-      view = activity_view(store, project)
+    tmp_store do |store|
+      view = ActivityView.new
       view.activity_cycle_source # → agent
       view.reload_activity(store)
       rect = Rect.new(0, 0, 100, 30)
@@ -475,11 +467,8 @@ describe "ProjectView ACTIVITY pane" do
       view.activity_feed_empty?.should be_true
       view.activity_filtered?.should be_true
       rows = screen_rows(view, rect)
-      # At rest the filter rides the card's BORDER, which also names the chip doing the
-      # narrowing; the bar has a row only while it is typed in. Located from the pane's chip
-      # (the card's top border is the row under the strip) rather than from a hardcoded
-      # offset, so the assertion cannot drift with the OVERVIEW band above it.
-      card = rows.index(&.includes?("Activity")).not_nil! + 1
+      # The standalone tab's card starts at the top of the body.
+      card = 0
       rows[card].should contain("╭─ / filter ─")
       rows[card].should contain("agent")
       rows[card + 1].should_not contain("/ filter")
@@ -490,10 +479,10 @@ describe "ProjectView ACTIVITY pane" do
   # The number in "in the newest N events" has to count every window walked, not just the
   # first: an operator following the hint down is told less was read than actually was.
   it "counts every window it walked, not only the first" do
-    tmp_store(events_retention: 40) do |store, project|
+    tmp_store(events_retention: 40) do |store|
       200.times { |i| store.insert_event("agent", "agent_action", "info", "event #{i}") }
       store.flush
-      view = activity_view(store, project)
+      view = ActivityView.new
       cycle_source_to(view, "bindings") # matching nothing
       view.reload_activity(store)
 
@@ -510,7 +499,7 @@ describe "ProjectView ACTIVITY pane" do
 
   describe ".activity_target" do
     it "honours the tab the producer declared, session and all" do
-      t = ProjectView.activity_target(ev(goto_tab: "fuzzer", goto_session_id: 7_i64)).not_nil!
+      t = ActivityView.activity_target(ev(goto_tab: "fuzzer", goto_session_id: 7_i64)).not_nil!
       t.tab.should eq(:fuzzer)
       t.session_id.should eq(7_i64)
       t.flow_id.should be_nil
@@ -519,11 +508,11 @@ describe "ProjectView ACTIVITY pane" do
     # A row carrying both chose its tab deliberately (Probe's H3 notice does exactly this), so
     # the pane must not second-guess it into the flow.
     it "prefers the declared tab over a flow the same row carries" do
-      ProjectView.activity_target(ev(goto_tab: "probe", flow_id: 9_i64)).not_nil!.tab.should eq(:probe)
+      ActivityView.activity_target(ev(goto_tab: "probe", flow_id: 9_i64)).not_nil!.tab.should eq(:probe)
     end
 
     it "falls back to the flow for a row that names no tab" do
-      t = ProjectView.activity_target(ev(flow_id: 9_i64)).not_nil!
+      t = ActivityView.activity_target(ev(flow_id: 9_i64)).not_nil!
       t.tab.should be_nil
       t.flow_id.should eq(9_i64)
     end
@@ -531,32 +520,32 @@ describe "ProjectView ACTIVITY pane" do
     # An unknown string must not become a Symbol `switch_tab` would then fail to find — the
     # feed is written by other processes and outlives any one build's tab catalog.
     it "refuses a goto_tab this build has no tab for" do
-      ProjectView.activity_target(ev(goto_tab: "atlantis")).should be_nil
-      ProjectView.activity_target(ev(goto_tab: "")).should be_nil
-      ProjectView.activity_target(ev).should be_nil
+      ActivityView.activity_target(ev(goto_tab: "atlantis")).should be_nil
+      ActivityView.activity_target(ev(goto_tab: "")).should be_nil
+      ActivityView.activity_target(ev).should be_nil
     end
 
     it "still reaches the flow when the tab name is unknown" do
-      ProjectView.activity_target(ev(goto_tab: "atlantis", flow_id: 4_i64)).not_nil!.flow_id.should eq(4_i64)
+      ActivityView.activity_target(ev(goto_tab: "atlantis", flow_id: 4_i64)).not_nil!.flow_id.should eq(4_i64)
     end
   end
 end
 
-# The external-change poll (`Runner#apply_external_change` → `ProjectController#refresh_activity`).
+# The external-change poll (`Runner#apply_external_change` → `ActivityController#refresh_activity`).
 # It fires on every commit, and on a project nobody is touching it STILL fires every 3 s — the
 # capture-lock holder rewrites the intercept-bridge heartbeat on that cadence, which moves
 # `PRAGMA data_version`. So everything this refresh does, it does to an operator who is reading.
-describe "ProjectView ACTIVITY refresh (the data_version poll)" do
+describe "ActivityView ACTIVITY refresh (the data_version poll)" do
   # The walked scan is the state this poll used to destroy. `↓` on an empty narrowing walks the
   # cursor back one scan window per press; a reload restarts at page one, and at one reload per
   # 3 s the walk could never outrun the heartbeat. The pane then insisted, permanently, that it
   # had looked no further than the newest window — the exact claim `activity_no_match_line`
   # exists to keep honest.
   it "does not rewind a walked-back scan" do
-    tmp_store(events_retention: 40) do |store, project|
+    tmp_store(events_retention: 40) do |store|
       200.times { |i| store.insert_event("agent", "agent_action", "info", "event #{i}") }
       store.flush
-      view = activity_view(store, project)
+      view = ActivityView.new
       cycle_source_to(view, "bindings") # nothing wrote one
       view.reload_activity(store)
       rect = Rect.new(0, 0, 100, 30)
@@ -575,10 +564,10 @@ describe "ProjectView ACTIVITY refresh (the data_version poll)" do
   # Not rewinding must not become not looking: an event that matches the narrowing can still
   # arrive, and `id` being AUTOINCREMENT is what makes the head the only place it can land.
   it "still picks up a new match at the head of a walked, empty list" do
-    tmp_store(events_retention: 40) do |store, project|
+    tmp_store(events_retention: 40) do |store|
       200.times { |i| store.insert_event("agent", "agent_action", "info", "event #{i}") }
       store.flush
-      view = activity_view(store, project)
+      view = ActivityView.new
       cycle_source_to(view, "bindings")
       view.reload_activity(store)
       view.activity_load_more(store)
@@ -601,10 +590,10 @@ describe "ProjectView ACTIVITY refresh (the data_version poll)" do
   # reachable when more than one page of matches arrives at once, which is what an attached
   # agent's burst under an `actor`/`source` narrowing is.
   it "adopts page one's resume point when a burst refills a walked, empty list" do
-    tmp_store(events_retention: 40) do |store, project|
+    tmp_store(events_retention: 40) do |store|
       200.times { |i| store.insert_event("agent", "agent_action", "info", "noise #{i}") }
       store.flush
-      view = activity_view(store, project)
+      view = ActivityView.new
       cycle_source_to(view, "bindings")
       view.reload_activity(store)
       3.times { view.activity_load_more(store) }
@@ -635,8 +624,8 @@ describe "ProjectView ACTIVITY refresh (the data_version poll)" do
   # was empty has no walk to protect, and must adopt page one's resume point or it can never
   # page past the first screenful it ever receives.
   it "adopts a resume point for a feed that was empty when the pane opened" do
-    tmp_store(events_retention: 40) do |store, project|
-      view = activity_view(store, project)
+    tmp_store(events_retention: 40) do |store|
+      view = ActivityView.new
       view.activity_feed_empty?.should be_true
 
       500.times { |i| store.insert_event("agent", "agent_action", "info", "event #{i}") }
@@ -655,10 +644,10 @@ describe "ProjectView ACTIVITY refresh (the data_version poll)" do
   # neighbour-slide the id anchor exists to prevent — that one happens to a cursor parked on a
   # particular event further down. Without this the pane silently stopped being a feed.
   it "follows the head when the cursor is on it" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       10.times { |i| store.insert_event("agent", "agent_action", "info", "old #{i}") }
       store.flush
-      view = activity_view(store, project)
+      view = ActivityView.new
       view.reload_activity(store)
       view.activity_selected_row.not_nil!.message.should eq("old 9")
 
@@ -674,10 +663,10 @@ describe "ProjectView ACTIVITY refresh (the data_version poll)" do
   # And a cursor parked mid-list keeps its EVENT — but is TOLD, because a list that is quietly
   # no longer at the top of its own feed reads as a feed that has gone quiet.
   it "keeps a parked cursor's event and counts what arrived above it" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       10.times { |i| store.insert_event("agent", "agent_action", "info", "old #{i}") }
       store.flush
-      view = activity_view(store, project)
+      view = ActivityView.new
       view.reload_activity(store)
       view.activity_select(3)
       parked = view.activity_selected_row.not_nil!.message
@@ -706,10 +695,10 @@ describe "ProjectView ACTIVITY refresh (the data_version poll)" do
   # operator had paged in and dropped the cursor, via `clamp_act_sel`, on a row nobody chose —
   # during exactly the burst this pane exists to show.
   it "catches up over a burst larger than one page without discarding the loaded pages" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       1_000.times { |i| store.insert_event("agent", "agent_action", "info", "old #{i}") }
       store.flush
-      view = activity_view(store, project)
+      view = ActivityView.new
       view.reload_activity(store)
       3.times { view.activity_load_more(store) }
       deep = view.activity_rows.size
@@ -728,19 +717,19 @@ describe "ProjectView ACTIVITY refresh (the data_version poll)" do
   # Bounded, though: chasing an agent mid-fuzz down an unbounded number of pages on the render
   # fiber is a worse trade than the reload, so past the cap the honest restart comes back.
   it "gives up and reloads once the burst outruns the catch-up bound" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       500.times { |i| store.insert_event("agent", "agent_action", "info", "old #{i}") }
       store.flush
-      view = activity_view(store, project)
+      view = ActivityView.new
       view.reload_activity(store)
       view.activity_load_more(store)
 
-      flood = ProjectView::ACT_PAGE * ProjectView::ACT_CATCHUP_PAGES + 1
+      flood = ActivityView::ACT_PAGE * ActivityView::ACT_CATCHUP_PAGES + 1
       flood.times { |i| store.insert_event("agent", "agent_action", "info", "flood #{i}") }
       store.flush
       view.refresh_activity(store)
 
-      view.activity_rows.size.should eq(ProjectView::ACT_PAGE)
+      view.activity_rows.size.should eq(ActivityView::ACT_PAGE)
       view.activity_rows.first.message.should eq("flood #{flood - 1}")
     end
   end
@@ -752,10 +741,10 @@ describe "ProjectView ACTIVITY refresh (the data_version poll)" do
   # on the render fiber each time. Nothing is lost by capping it: the resume point moves up to
   # the last row kept, so the trimmed tail pages straight back in.
   it "caps the rows it keeps at the head, and pages the trimmed tail back in" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       200.times { |i| store.insert_event("agent", "agent_action", "info", "old #{i}") }
       store.flush
-      view = activity_view(store, project)
+      view = ActivityView.new
       view.reload_activity(store)
 
       total = 200
@@ -766,8 +755,8 @@ describe "ProjectView ACTIVITY refresh (the data_version poll)" do
         store.flush
         view.refresh_activity(store)
       end
-      total.should be > ProjectView::ACT_MAX_ROWS
-      view.activity_rows.size.should eq(ProjectView::ACT_MAX_ROWS)
+      total.should be > ActivityView::ACT_MAX_ROWS
+      view.activity_rows.size.should eq(ActivityView::ACT_MAX_ROWS)
       # Newest-first still: the cap cut the TAIL, not the head the operator is watching.
       view.activity_rows.first.message.should eq("burst 7-799")
 
@@ -788,10 +777,10 @@ describe "ProjectView ACTIVITY refresh (the data_version poll)" do
   # to the selection exactly what a reload does — hand `↵` a different event — which is the one
   # thing the id anchor exists to prevent.
   it "never trims the row the cursor is parked on" do
-    tmp_store do |store, project|
+    tmp_store do |store|
       200.times { |i| store.insert_event("agent", "agent_action", "info", "old #{i}") }
       store.flush
-      view = activity_view(store, project)
+      view = ActivityView.new
       view.reload_activity(store)
       view.activity_select(3)
       parked = view.activity_selected_row.not_nil!
@@ -805,7 +794,18 @@ describe "ProjectView ACTIVITY refresh (the data_version poll)" do
       view.activity_selected_row.not_nil!.id.should eq(parked.id)
       # Everything above it is still there — that growth is the operator's own parking, and
       # cutting into it is what would move the cursor.
-      view.activity_rows.size.should be > ProjectView::ACT_MAX_ROWS
+      view.activity_rows.size.should be > ActivityView::ACT_MAX_ROWS
     end
+  end
+end
+
+describe "ActivityView actor label" do
+  it "names the client beside the actor, and stays the bare actor without one" do
+    labeled = Gori::Store::EventRow.new(1_i64, 0_i64, "agent", "agent_action", "info", "x",
+      actor: "mcp", actor_label: "claude-code pid 4242")
+    ActivityView.act_actor_text(labeled).should eq("agent · claude-code pid 4242")
+    ActivityView.act_copy_line(labeled).should contain("agent · claude-code pid 4242 · x")
+    bare = Gori::Store::EventRow.new(1_i64, 0_i64, "scope", "edit", "info", "x", actor: "tui")
+    ActivityView.act_actor_text(bare).should eq("tui")
   end
 end

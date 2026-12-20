@@ -103,18 +103,18 @@ Intercept 큐에서 `?`를 누르면 도움말 맨 위에 Condition이 나옵니
 
 - 새 패널 동작의 기본값은 L3(space 메뉴 전용)입니다. 루프가 입증된 뒤에야 직접 키로 승격하세요.
 - **Ctrl**은 타이핑 중(INS)에도 작동해야 하는 동작과 워크벤치의 실행·중지(`Ctrl-R` / `Ctrl-X`)에 씁니다. 맨 글자에서 한 단계 올리는 범용 승격 수단이 아닙니다.
-- **Shift**는 탭 전체를 비우는 동작을 맡습니다. `⇧X`는 clear가 있는 모든 탭(History·Probe·Authorize·Issues·프로젝트 ACTIVITY 피드)에서 같은 키이고, space 메뉴 글자는 그 옆의 `X`입니다. 글자가 `x`인 이유는 맨 `x`가 그 다섯 스코프 어디에도 바인딩되어 있지 않지만 맨 `c`는 다섯 곳 모두에서 쓰이고(`capture.toggle`, Probe 목록에서는 dismiss), 프로젝트를 지우는 동작이 하루 종일 누르는 키에 shift만 더한 자리에 있으면 안 되기 때문입니다. 파괴적인 코드는 누르기 전에 읽을 수 있는 곳에 이름이 적혀 있어야 하고(space 메뉴만이 아니라 Help 시트와 그 탭의 본문 힌트에), 먼저 확인을 물어야 합니다.
+- **Shift**는 탭 전체를 비우는 동작을 맡습니다. `⇧X`는 clear가 있는 모든 탭(History·Probe·Authorize·Issues·Activity 피드)에서 같은 키이고, space 메뉴 글자는 그 옆의 `X`입니다. 글자가 `x`인 이유는 맨 `x`가 그 다섯 스코프 어디에도 바인딩되어 있지 않지만 맨 `c`는 다섯 곳 모두에서 쓰이고(`capture.toggle`, Probe 목록에서는 dismiss), 프로젝트를 지우는 동작이 하루 종일 누르는 키에 shift만 더한 자리에 있으면 안 되기 때문입니다. 파괴적인 코드는 누르기 전에 읽을 수 있는 곳에 이름이 적혀 있어야 하고(space 메뉴만이 아니라 Help 시트와 그 탭의 본문 힌트에), 먼저 확인을 물어야 합니다.
 - **`d`는 삭제입니다.** 맨 `d`는 이 키를 바인딩한 모든 스코프(16곳)에서 선택한 행을 삭제하거나 무시합니다. Repeater의 응답 diff는 `⇧D`에 있으므로 `d`가 표시 토글에 걸리지 않습니다. 메뉴 행은 `Z` `d`(**Display…** → **Response diff**)입니다. 첫 단계의 `d`는 모든 서브탭 스트립에서처럼 **서브탭 복제**입니다([space 메뉴](#space-menu) 참고). 삭제가 아닌 새 패널 동작은 `d`를 가져가지 않습니다.
 - **패널 고유의 키는 그 패널에서만 응답합니다.** Repeater의 `p`(본문 보기 좋게)와 `⇧D`(diff)는 응답 패널에서, Fuzzer의 `m`(매치된 것만)과 `v`(분포 사이드바)는 RESULTS에서만 동작합니다. 요청 패널과 템플릿 패널에서는 이 렌즈가 그릴 것이 없으므로 맨 키도 동작하지 않습니다. Fuzzer 템플릿에서 `v`는 메뉴의 **Clear selection**입니다.
 - **복사는 타이핑 중에도 됩니다.** `y`는 READ에서, `Ctrl-Y`는 INS에서도, 모든 텍스트 상자에서 복사합니다. INS에서 맨 `y`는 그냥 문자이고, `Shift`+화살표로 만든 선택 위에 타이핑하면 그 선택을 덮어씁니다. 그래서 INS에서는 복사에 코드가 필요합니다. 둘은 같은 동사(`*.copy`)입니다. 재지정은 READ 쪽 글자만 옮기고, `Ctrl-Y`는 모든 스코프에서 고정되어 해제(unbind)를 해도 남습니다. `y`를 풀어도 READ 모드에만 적용되므로, 텍스트 패널에는 선택한 것을 복사할 방법이 늘 남습니다.
-- **복사할 것이 있는 목록은 모두 `y`를 바인딩합니다.** 바이트나 행, 기록 한 줄을 보여주면서 `y`에 반응하지 않는 패널은 구멍입니다. Intercept 큐, Evidence 보관함, 프로젝트 ACTIVITY 피드, OAST 콜백 상세 모두 이 글자에 응답합니다. 한 곳에 복사가 둘 있고 서로 반대 방향을 가리킬 때(OAST 목록은 gori가 *보낸* 페이로드를, 상세는 *돌아온* 것을 복사합니다) 둘 중 하나만 코드를 가질 수 있고(키맵에는 포커스 차원이 없습니다), 나머지는 space 메뉴 글자를 유지합니다.
+- **복사할 것이 있는 목록은 모두 `y`를 바인딩합니다.** 바이트나 행, 기록 한 줄을 보여주면서 `y`에 반응하지 않는 패널은 구멍입니다. Intercept 큐, Evidence 보관함, Activity 피드, OAST 콜백 상세 모두 이 글자에 응답합니다. 한 곳에 복사가 둘 있고 서로 반대 방향을 가리킬 때(OAST 목록은 gori가 *보낸* 페이로드를, 상세는 *돌아온* 것을 복사합니다) 둘 중 하나만 코드를 가질 수 있고(키맵에는 포커스 차원이 없습니다), 나머지는 space 메뉴 글자를 유지합니다.
 - **`/`는 지금 보고 있는 목록을 거릅니다.** 스크롤이 필요한 목록은 모두 이 키에 응답하며, 세 규칙 목록(Colormarker, Match & Replace, 세 섹션에 걸친 내장 규칙 약 40개가 있는 Probe **RULES** 서브탭)도 포함됩니다. 이 바는 **렌즈**입니다. 행을 숨길 뿐 비활성화하지 않으며, `Esc`로 지웁니다. 순서에 따라 이기는 규칙이 정해지는 두 목록에서는 질의가 걸린 동안 이동이 거절됩니다. 걸러진 목록은 규칙 엔진이 들고 있는 순서를 보여주지 않기 때문입니다.
 - **`f`는 계층이 둘이고 예외가 하나입니다.** 증거 맥락(Issue의 RELATED 카드, 증거 뷰어)에서는 **freeze**이고, 서브탭 스트립에서는 **find**입니다. 계층이 다르므로 충돌할 수 없습니다. History의 follow와 Comparer의 변경 없는 줄 접기는 세션에 드물게 뒤집는 토글이므로 `Space` 메뉴 항목(L3)입니다. 예외는 **Intercept 큐**입니다. 거기서 `f`는 잡아둔 요청을 전달하고 `⇧F`는 전부 전달합니다. 그 탭 고유의 루프 키이고 `f`/`⇧F` 짝이 일관되므로 그대로 둡니다. History → Repeater의 `Ctrl-R`과 같습니다.
 - **`x`는 줄을 선택하고, `t`는 행의 플래그를 뒤집습니다.** `x`는 열다섯 개 스코프에서 "이 줄 선택"입니다. 네 규칙 목록(Colormarker·Match & Replace·Probe **RULES** 목록·OAST providers)은 `t`로 규칙을 켜고 끕니다. `t`는 History·Issues·Sitemap·Intercept 큐에서 <strong>표시(mark)</strong>를 뜻하고, 규칙 목록에는 표시가 없으므로 충돌하지 않습니다. Rewriter의 토글도 평범한 재지정 가능 코드입니다.
-- **`s`는 출처로 가거나, scope 렌즈를 뒤집습니다.** 의미는 이 둘뿐입니다. `s`는 행이 속한 탭을 엽니다(Evidence 보관함, Issue의 RELATED 카드, Probe 목록과 상세). 그 밖의 모든 곳에서는 전역 scope 렌즈입니다. Comparer와 Diff의 A ⇄ B 교체는 `w`이고, Colormarker와 Match & Replace 규칙 목록의 global ⇄ project는 `Space` 메뉴 항목이라 렌즈를 가리지 않습니다. 가리는 곳이 한 군데 남아 있습니다. 프로젝트 **ACTIVITY** 피드의 `s`는 source 칩을 순환합니다. 그 패널의 `/` 바는 자유 텍스트 질의라 `source:` / `level:` / `actor:`를 파싱하지 않으므로, 세 칩을 그 안으로 합칠 수 없기 때문입니다.
+- **`s`는 출처로 가거나, scope 렌즈를 뒤집습니다.** 의미는 이 둘뿐입니다. `s`는 행이 속한 탭을 엽니다(Evidence 보관함, Issue의 RELATED 카드, Probe 목록과 상세). 그 밖의 모든 곳에서는 전역 scope 렌즈입니다. Comparer와 Diff의 A ⇄ B 교체는 `w`이고, Colormarker와 Match & Replace 규칙 목록의 global ⇄ project는 `Space` 메뉴 항목이라 렌즈를 가리지 않습니다. 가리는 곳이 한 군데 남아 있습니다. **Activity** 피드의 `s`는 source 칩을 순환합니다. 그 패널의 `/` 바는 자유 텍스트 질의라 `source:` / `level:` / `actor:`를 파싱하지 않으므로, 세 칩을 그 안으로 합칠 수 없기 때문입니다.
 - space 메뉴는 INS에서 동작하지 않습니다. 텍스트 에디터가 키를 먼저 받으므로 그곳에서 `Space`는 그냥 문자입니다. 타이핑 중에도 쓸 수 있어야 하는 동작에는 니모닉만이 아니라 Ctrl 코드가 필요합니다. 그래서 `Ctrl-Y`를 Copy에 넘겨준 Repeater/Fuzzer의 디코더 체인 편집기는 `Ctrl-Q`에 있습니다.
 - **History → Repeater**와 **Repeater 전송**은 <strong>`Ctrl-R`</strong>로 유지됩니다(손에 익은 키 그대로). History→Repeater를 맨 글자 `r`로 옮기지 마세요.
-- **`r`은 Repeater로 보내고, `Ctrl-R`은 실행합니다.** 맨 `r`은 보낼 플로우가 있는 다섯 스코프에서 "이 행을 Repeater로 보내기"이고, 그 밖에서는 아무 동작도 하지 않습니다. Diff의 Run은 `Ctrl-R`로 옮겼고(아홉 스코프에서 이미 Run을 맡고 있습니다), OAST의 Resume listener는 `Shift-R`로, 프로젝트 ACTIVITY 피드의 Refresh는 팔레트 전용(`Ctrl-P` → **Refresh feed**)이 되었습니다. 피드는 진입할 때, 피어가 쓸 때, 폴링할 때 이미 다시 읽기 때문입니다. 서브탭 스트립은 `r`이 아니라 메뉴의 Rename 글자인 `e`로 이름을 바꿉니다.
+- **`r`은 Repeater로 보내고, `Ctrl-R`은 실행합니다.** 맨 `r`은 보낼 플로우가 있는 다섯 스코프에서 "이 행을 Repeater로 보내기"이고, 그 밖에서는 아무 동작도 하지 않습니다. Diff의 Run은 `Ctrl-R`로 옮겼고(아홉 스코프에서 이미 Run을 맡고 있습니다), OAST의 Resume listener는 `Shift-R`로, Activity 피드의 Refresh는 팔레트 전용(`Ctrl-P` → **Refresh feed**)이 되었습니다. 피드는 진입할 때, 피어가 쓸 때, 폴링할 때 이미 다시 읽기 때문입니다. 서브탭 스트립은 `r`이 아니라 메뉴의 Rename 글자인 `e`로 이름을 바꿉니다.
 - Match & Replace와 알림은 키 없이(팔레트 / 배지) 제공됩니다. Global 키 조합을 원하면 재지정하세요.
 
 ## 맨 글자 하나에 질문 하나 {#grammar}
@@ -140,7 +140,7 @@ Intercept 큐에서 `?`를 누르면 도움말 맨 위에 Condition이 나옵니
 | `Shift-X` | 이 탭 비우기(먼저 확인) |
 | `Space` | 이 탭의 명령 메뉴 |
 
-예외는 셋이며, 각각 그 탭 고유의 루프 키입니다. **Intercept**의 `f`는 전달하고(`Shift-F`는 전부 전달), **History → Repeater**와 **Repeater 전송**은 `Ctrl-R`을 유지하며, 프로젝트 **ACTIVITY** 피드의 `s`는 source 칩을 순환합니다.
+예외는 셋이며, 각각 그 탭 고유의 루프 키입니다. **Intercept**의 `f`는 전달하고(`Shift-F`는 전부 전달), **History → Repeater**와 **Repeater 전송**은 `Ctrl-R`을 유지하며, **Activity** 피드의 `s`는 source 칩을 순환합니다.
 
 ## 편집 {#editing}
 
@@ -305,7 +305,8 @@ space 메뉴에는 자주 누르는 것을 두고, 나머지는 팔레트가 맡
 | Rewriter · Colormarker | Reload rules | 팔레트 |
 | Discover | Previous run · Next run | 팔레트 |
 | Sequencer | Export report (JSON)… | 팔레트 (**Export report**는 `Space` `E` 그대로) |
-| Project | Refresh feed (ACTIVITY) · Change prefix (ENV) | 팔레트 |
+| Activity | Refresh feed | 팔레트 |
+| Project | Change prefix (Env) | 팔레트 |
 | Notes | Go to line, Reopen closed note | 팔레트 |
 
 ### 포커스와 무관하게, 탭당 하나의 메뉴 {#one-menu-per-tab-whatever-has-focus}

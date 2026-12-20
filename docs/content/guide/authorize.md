@@ -164,7 +164,7 @@ The tab keeps a live readout of what passive has done (`N seen · M queued · K 
 | `↑` / `↓` | Move between requests |
 | `⇥` | Move between the selected request's identities |
 | `PgUp` / `PgDn` | Scroll the detail pane |
-| `⇧X` | Clear: empty the queue and every identity's results (asks first). `Space` → `X` does the same; `⇧X` is the clear-all key in History, Probe, Issues and the Project ACTIVITY feed too |
+| `⇧X` | Clear: empty the queue and every identity's results (asks first). `Space` → `X` does the same; `⇧X` is the clear-all key in History, Probe, Issues and the Activity feed too |
 
 From **History** or **Sitemap**, `Space` `>` `a` (**Send flow to…** → **Send to Authorize**) queues a request here.
 

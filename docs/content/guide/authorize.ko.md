@@ -164,7 +164,7 @@ SimHash는 숫자와 16진 토큰을 건너뛰므로 크기가 다른 두 페이
 | `↑` / `↓` | 요청 간 이동 |
 | `⇥` | 선택한 요청의 아이덴티티 간 이동 |
 | `PgUp` / `PgDn` | 상세 패널 스크롤 |
-| `⇧X` | Clear: 큐와 모든 아이덴티티의 결과를 비움(먼저 확인을 묻습니다). `Space` → `X`도 같은 동작이며, `⇧X`는 History·Probe·Issues·프로젝트 ACTIVITY 피드에서도 같은 clear-all 키입니다 |
+| `⇧X` | Clear: 큐와 모든 아이덴티티의 결과를 비움(먼저 확인을 묻습니다). `Space` → `X`도 같은 동작이며, `⇧X`는 History·Probe·Issues·Activity 피드에서도 같은 clear-all 키입니다 |
 
 **History**나 **Sitemap**에서 `Space` `>` `a`(**Send flow to…** → **Send to Authorize**)로 요청을 이 탭에 넣습니다.
 

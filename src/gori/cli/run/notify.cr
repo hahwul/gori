@@ -85,7 +85,7 @@ module Gori
           "(if none is, the next one to open sums it up)"
         when 0
           "no gori TUI is open on #{name}, so nobody was shown this yet: the next one to open " \
-          "sums it up, and the Project tab's Activity pane keeps it"
+          "sums it up, and the Activity tab keeps it"
         else
           "shown in the gori TUI open on #{name} (#{Gori.plural(windows, "window")})"
         end

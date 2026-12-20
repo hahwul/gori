@@ -281,7 +281,7 @@ gori는 gRPC 페이로드를 protobuf 와이어 포맷만으로 디코드합니�
 protoc --descriptor_set_out=api.desc --include_imports -I. api.proto
 ```
 
-경로는 **Project → Project settings → Proto schema**에서 지정합니다. `.desc` 파일 하나여도 되고, 그런 파일들이 든 디렉터리(`.desc`, `.pb`, `.protoset`, `.fds`, `.bin`)여도 됩니다. 비워 두면 `~/.gori/protos/`에 있는 디스크립터 셋을 전부 읽으므로, 거기 둔 파일은 경로를 따로 지정하지 않은 모든 프로젝트에 적용됩니다. 그 행은 무엇이 로드됐는지(`2 files · 41 messages · 12 rpcs`), 아무것도 로드되지 않았다면 그 이유를 보여 줍니다. `.proto`는 한 대상의 API를 기술하므로 프로젝트 단위 설정입니다.
+경로는 **Project → Settings → Proto schema**에서 지정합니다. `.desc` 파일 하나여도 되고, 그런 파일들이 든 디렉터리(`.desc`, `.pb`, `.protoset`, `.fds`, `.bin`)여도 됩니다. 비워 두면 `~/.gori/protos/`에 있는 디스크립터 셋을 전부 읽으므로, 거기 둔 파일은 경로를 따로 지정하지 않은 모든 프로젝트에 적용됩니다. 그 행은 무엇이 로드됐는지(`2 files · 41 messages · 12 rpcs`), 아무것도 로드되지 않았다면 그 이유를 보여 줍니다. `.proto`는 한 대상의 API를 기술하므로 프로젝트 단위 설정입니다.
 
 디스크립터 셋 자체가 protobuf라서 gori는 자기 디코더로 파싱하며, 런타임에 `protoc`이 필요 없습니다. gori는 `.proto` 소스 파일을 읽지 **않습니다**. 소스를 지정하면 위 명령과 함께 그렇게 안내합니다.
 
@@ -850,7 +850,7 @@ gori run project import acme-api.gori
 
 | 레이어 | 위치 | 우선순위 |
 |-------|-------|------------|
-| **Project** | **Project** 탭 → Host overrides 패널 (`a` / `e` / `d`) | 충돌 시 우선 |
+| **Project** | **Project** 탭 → Hosts 패널 (`a` / `e` / `d`) | 충돌 시 우선 |
 | **Global** | Preferences(`Ctrl-,`) → **Network & Tabs** → **Network** → **Host overrides**, `Ctrl-P` → **Settings: Host overrides**, 또는 `settings.json`의 `hostname_overrides` | 폴백 |
 
 스테이징 호스트, IP 기반 가상 호스트, 또는 `Host` 헤더를 그대로 유지하면서 프로덕션 호스트명을 랩 박스로 향하게 할 때 유용합니다.
@@ -968,7 +968,7 @@ Wireshark에서 Preferences → Protocols → TLS → **(Pre)-Master-Secret log 
 
 ## Project 탭 {#project-tab}
 
-**Project** 탭의 개요 아래에는 서브탭 스트립이 있습니다. `←`/`→`로 카드를 바꾸고, `↓`/`Enter`로 열려 있는 카드 안으로 들어가며, `Esc`(또는 맨 위에서 `↑`)로 다시 스트립으로 올라옵니다.
+**Project** 탭 상단에는 서브탭 스트립이 있습니다. `←`/`→`로 카드를 바꾸고, `↓`/`Enter`로 열려 있는 카드 안으로 들어가며, `Esc`(또는 맨 위에서 `↑`)로 다시 스트립으로 올라옵니다. 개요와 설명은 첫 카드에 함께 표시되고, 나머지 카드는 화면 높이를 모두 사용합니다.
 
 개요 밴드는 프로젝트 정보를 담습니다. 이름, 디렉터리, 레지스트리 short id와 바인딩된
 워크스페이스, 캡처 여부가 함께 표시되는 프록시 주소, 플로우/바이트 수, 확인된 이슈(미검토 Probe
@@ -976,22 +976,21 @@ Wireshark에서 Preferences → Protocols → TLS → **(Pre)-Master-Secret log 
 터미널에서는 2열로 배치되고, 좁으면 그룹별 요약 한 줄로 접힙니다. 창이 좁아지면 세부 표현만
 줄고 정보는 남습니다.
 
-
-<figure class="tui-shot">
-  <img src="/images/tui/project.svg" alt="개요, 한눈에 보는 상태 바, 스코프, 호스트 오버라이드, 환경 변수, 설명, 네트워크, 활동 패널을 갖춘 gori Project 탭" width="1206" height="520" loading="lazy" decoding="async">
-  <figcaption><strong>Project</strong> 홈: 개요와 한눈에 보는 상태, 그리고 스코프, 호스트 오버라이드, 환경 변수, 프로젝트별 네트워크 설정, 활동 피드 패널.</figcaption>
-</figure>
-
 | 서브탭 | 용도 |
 |------|---------|
-| **Description** | 자유 형식 프로젝트 노트 |
+| **Overview** | 프로젝트 정보, 상태, 편집 가능한 설명 |
 | **Scope** | include/exclude 규칙 (호스트, 문자열, 정규식) |
-| **Host overrides** | 프로젝트별 접속 맵 |
+| **Hosts** | 프로젝트별 호스트 오버라이드 |
 | **Env** | 아웃바운드 요청을 위한 프로젝트별 `$ENV.KEY` 변수. [Repeater & Fuzzer](/ko/guide/repeater-and-fuzzer/#environment-variables) 참고 |
-| **Project settings** | scope 렌즈 + **샌드박스** 토글, 전역 Settings 기본값을 재정의하는 프로젝트별 네트워크 고정(bind, 업스트림 프록시, 타임아웃, 캡처 한도), 그리고 gRPC [`.proto` 스키마](#proto-schema) 경로 |
-| **Activity** | 이 프로젝트에 누가 무엇을 바꿨는지. 추가 전용 이벤트 피드를 최신순으로. 설정 변경(스코프 규칙, 샌드박스, host override, `$ENV.KEY` 변수, rewrite 규칙, 네트워크 고정)은 어디서 바꾸든 기록되고, 각 행에 변경한 **주체**(`tui` · `cli` · `agent`)가 나옵니다. 백그라운드 작업 결과와 에이전트 도구 호출도 함께 들어오고, 붙어 있는 에이전트에게 보낸 오퍼레이터 메시지도 마찬가지입니다(source `operator`, 전달마다 한 행, 어느 경로로 나갔는지 또는 왜 못 나갔는지 밝힘). 스크립트의 [`gori run notify`](/ko/reference/cli/#run-notify) 한 줄은 source `script`로 들어옵니다. `s` source, `l` level, `a` actor, `/` 텍스트로 필터하고 `↵`로 이벤트가 가리키는 플로우·세션을 열며, `⇧X`로 피드를 비웁니다(에이전트 감사 기록도 함께 사라지므로 먼저 확인을 묻습니다). `⇧X`는 History·Probe 이슈·Issues 목록·Authorize 큐를 비우는 키와 같으며, 각각 자기 탭 안에서만 동작합니다. 소문자 `c`는 다른 곳처럼 캡처 토글로 남습니다. 알림을 띄우지 *않고* 실패한 훅이나 세션 바인딩이 보이는 곳입니다 |
+| **Settings** | scope 렌즈 + **샌드박스** 토글, 전역 Settings 기본값을 재정의하는 프로젝트별 네트워크 고정(bind, 업스트림 프록시, 타임아웃, 캡처 한도), 그리고 gRPC [`.proto` 스키마](#proto-schema) 경로 |
 
 스코프 규칙과 호스트 오버라이드는 스크립트로도 다룰 수 있습니다. `gori run project scope add --kind=include --type=host --pattern=api.example.com`, `gori run project host-override add --host=api.example.com --ip=10.0.0.1`을 씁니다. 전체 플래그는 [CLI Reference](/ko/reference/cli/#run-project)에 있습니다.
+
+## Activity 탭 {#activity-tab}
+
+독립된 **Activity** 탭에는 프로젝트 이벤트가 최신순으로 표시됩니다. 설정 변경, 백그라운드 작업, 에이전트 도구 호출을 행위자별로 확인할 수 있습니다. `s` source, `l` level, `a` actor, `/` 텍스트로 필터하고 `↵`로 이벤트가 가리키는 플로우나 세션을 엽니다. `⇧X`로 기록을 비울 때는 먼저 확인을 묻습니다. 기본적으로 `0:Tabs`에서 열 수 있습니다.
+
+에이전트에 보낸 메시지는 전달 시도마다 `operator`로, [`gori run notify`](/ko/reference/cli/#run-notify)로 보낸 알림은 `script`로 기록됩니다. **기록을 비우면 에이전트 감사 기록도 함께 삭제됩니다.**
 
 ## 다음 단계 {#next-steps}
 

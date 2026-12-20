@@ -46,7 +46,7 @@ gori run project scope add --kind=exclude --type=regex --pattern='\.(css|js|png|
 
 ## 4. 샌드박스로 테스트 가두기 {#4-contain-the-test-with-the-sandbox}
 
-**샌드박스**는 스코프 밖 트래픽을 차단합니다. **Project → Project settings** 패널에서 켜거나, 어디서든 `Ctrl-P` → **Toggle sandbox**로 켭니다:
+**샌드박스**는 스코프 밖 트래픽을 차단합니다. **Project → Settings** 패널에서 켜거나, 어디서든 `Ctrl-P` → **Toggle sandbox**로 켭니다:
 
 ```bash
 gori run project sandbox on
@@ -60,7 +60,7 @@ gori run project sandbox on
 
 ## 5. DNS를 건드리지 않고 호스트 리다이렉트 (선택) {#5-redirect-a-host-without-touching-dns-optional}
 
-대상의 이름이 공개 DNS가 아닌 다른 곳(스테이징 서버, 로컬 인스턴스)으로 해석되어야 한다면, **Project → Host overrides** 서브탭에 **host override**를 추가하세요. TCP 연결 대상만 바뀌고 SNI·인증서 이름·`Host` 헤더는 원래 이름을 유지하므로, 서버에는 일반 요청으로 보입니다:
+대상의 이름이 공개 DNS가 아닌 다른 곳(스테이징 서버, 로컬 인스턴스)으로 해석되어야 한다면, **Project → Hosts** 서브탭에 **host override**를 추가하세요. TCP 연결 대상만 바뀌고 SNI·인증서 이름·`Host` 헤더는 원래 이름을 유지하므로, 서버에는 일반 요청으로 보입니다:
 
 ```bash
 gori run project host-override add --host=api.example.com --ip=10.0.0.1

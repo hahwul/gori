@@ -401,8 +401,10 @@ module Gori::Tui
         Item.new("{editor.insert} / {editor.insert-enter}", "edit description"),
         Item.new("{project.select-line} · {project.copy}", "description · select line · copy"),
         Item.new("Space", "more actions in READ mode"),
-        Item.new("{activity.filter-source} · {activity.filter-level} · {activity.filter-actor}", "activity · source · level · actor"),
-        Item.new("{activity.find} · ↵ · {activity.copy}", "activity · filter · open · copy"),
+      ]},
+      {"ACTIVITY", [
+        Item.new("{activity.filter-source} · {activity.filter-level} · {activity.filter-actor}", "filter by source · level · actor"),
+        Item.new("{activity.find} · {activity.open} · {activity.copy}", "filter · open · copy"),
         Item.new("⇧X", "clear the activity feed", "activity.clear"),
       ]},
       {"INTERCEPT", [

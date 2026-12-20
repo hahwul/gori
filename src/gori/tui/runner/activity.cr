@@ -1,7 +1,7 @@
-# Project ACTIVITY pane (#864) — ExecContext verb implementations plus the one CROSS-TAB hop,
+# Activity tab (#864) — ExecContext verb implementations plus the one CROSS-TAB hop,
 # reopens Gori::Tui::Runner (see tui/runner.cr for the event loop, Host facade and rendering).
 class Gori::Tui::Runner < Gori::Verb::ExecContext
-  # Open whatever the selected event NAMES. The routing rule is `ProjectView.activity_target`,
+  # Open whatever the selected event NAMES. The routing rule is `ActivityView.activity_target`,
   # a pure function of the row, so the decision is spec-able without a Runner and there is
   # exactly one of it.
   #
@@ -12,11 +12,11 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # SAME one `discover_open_flow` makes — drive the History controller, then raise its detail —
   # because the detail overlay's own navigation is gated on `@active_tab == :history`.
   def activity_open : Nil
-    unless row = project_controller.view.activity_selected_row
+    unless row = activity_controller.view.activity_selected_row
       @toast = "no event selected"
       return
     end
-    unless target = ProjectView.activity_target(row)
+    unless target = ActivityView.activity_target(row)
       # Most of the feed records something that happened rather than something to look at, and
       # a key that silently does nothing reads as a bug. Name the absence instead.
       @toast = "this event records no jump target"
@@ -32,15 +32,15 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   end
 
   # `y` on the feed — the copy reflex 24 other scopes answer, on a pane that had no copy at
-  # all. One event, one line (`ProjectView.act_copy_line`): an event is a sentence about
+  # all. One event, one line (`ActivityView.act_copy_line`): an event is a sentence about
   # something that already happened, so there is nothing here to copy "as" and no selection
   # model to build — which is why this is a bare verb and not a `read_copy` pane.
   def activity_copy : Nil
-    unless row = project_controller.view.activity_selected_row
+    unless row = activity_controller.view.activity_selected_row
       @toast = "no event selected"
       return
     end
-    text = ProjectView.act_copy_line(row)
+    text = ActivityView.act_copy_line(row)
     written = Clipboard.copy(text)
     @toast = "copied event (#{written}b)#{Clipboard.note(written, text)}"
   end
@@ -51,7 +51,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     activity_clear_filters : Nil,
     activity_find : Nil,
     activity_refresh : Nil,
-    to: project_controller
+    to: activity_controller
 
   # DESTRUCTIVE, and the prompt has to say which record is going. `c` in the notification
   # center empties a hundred in-memory notes; `c` here deletes the durable log of what every
@@ -86,12 +86,12 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       "This can't be undone.",
       confirm_label: "clear", danger: true) do
       ok = @session.store.clear_events
-      project_controller.reload_activity
+      activity_controller.reload_activity
       @toast = ok ? "activity cleared" : "activity NOT cleared (project busy) — the feed is unchanged"
     end
   end
 
   def activity_row_selected? : Bool
-    !project_controller.view.activity_selected_row.nil?
+    !activity_controller.view.activity_selected_row.nil?
   end
 end

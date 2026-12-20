@@ -649,10 +649,6 @@ module Gori::Tui
       (subtab_labels.try(&.size) || 0) >= 2
     end
 
-    # The controller draws its own chip strip somewhere other than the body's top edge, so the
-    # shell's strip geometry does not describe it and must not hit-test with it — the
-    # controller's handle_click owns chip clicks instead. Project sets this: its strip rides
-    # UNDER the OVERVIEW band, and the shell's strip rect would land on OVERVIEW rows.
     # Whether this strip gets the ⌕ affordance. ONE predicate: the render (framed_body) and
     # the shell's click hit-test both read it, so the pill and its click zone cannot drift
     # apart.

@@ -7,8 +7,8 @@ require "../env_syntax_seam"
 require "../../plural"
 
 module Gori::Tui
-  # The Project tab: the project overview plus five SUB-TABS (DESCRIPTION · SCOPE · HOST
-  # OVERRIDES · ENV · PROJECT SETTINGS). Owns ProjectView. The Scope object itself is
+  # The Project tab: five cards (OVERVIEW · SCOPE · HOSTS · ENV · SETTINGS). Owns
+  # ProjectView. The Scope object itself is
   # session-global (shared with History/Sitemap filters), so this controller edits it through
   # @host.session.scope; the cross-tab scope quick-actions (add-host, toggle-lens,
   # jump-to-editor) are shell mediators.
@@ -17,8 +17,6 @@ module Gori::Tui
       super(host)
       s = @host.session
       @project_view = ProjectView.new(s.scope, s.host_overrides)
-      @project_view.registry = s.registry
-      @project_view.on_activity_scroll = -> { page_activity }
       # The exact peer description an `esc` overwrite may replace (see `save_desc_or_report`).
       @desc_overwrite_armed = nil.as(String?)
     end
@@ -39,7 +37,6 @@ module Gori::Tui
       when :scope     then Verb::Scope::Project
       when :overrides then Verb::Scope::HostOverrides
       when :env       then Verb::Scope::Env
-      when :activity  then Verb::Scope::ProjectActivity
       when :desc      then Verb::Scope::ProjectDesc
       else                 Verb::Scope::ProjectSettings # :settings, the pane left
       end
@@ -48,8 +45,7 @@ module Gori::Tui
     def body_badge : Symbol # the description INS editor, add-row capture text, and settings text fields capture keys; the lists/toggle are nav
       editing = (@project_view.pane == :desc && @project_view.desc_insert_mode?) ||
                 @project_view.ov_adding? || @project_view.env_adding? || @project_view.env_prefix_editing? ||
-                (@project_view.pane == :settings && @project_view.settings_text_row?) ||
-                (@project_view.pane == :activity && @project_view.activity_querying?)
+                (@project_view.pane == :settings && @project_view.settings_text_row?)
       editing ? :editor : :body
     end
 
@@ -58,7 +54,6 @@ module Gori::Tui
     # back up to it), so no hint advertises a sideways jump between panes any more.
     def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
       return description_hints if editor_pane?
-      return activity_hints(menu) if @project_view.pane == :activity
       return HintRow.input("Save", "Cancel", "Type prefix") if @project_view.env_prefix_editing?
       return HintRow.input("Save", "Cancel", "KEY VALUE") if @project_view.env_adding?
       return HintRow.input("Save", "Cancel", "IP host") if @project_view.ov_adding?
@@ -100,27 +95,6 @@ module Gori::Tui
 
     def feedback_hints(message : String) : HintRow?
       HintRow.conflict if message.same?(DESC_CONFLICT) && description_conflict?
-    end
-
-    private def activity_hints(menu : HintRow::Menu?) : HintRow
-      return HintRow.input("Keep", "Clear") if activity_querying?
-      view = @project_view
-      row = HintRow.new(@host.session.registry, menu: menu)
-      if event = view.activity_selected_row
-        row.arrows("Select", :primary) if view.activity_rows.size > 1 || view.activity_more?
-        row.verb("activity.open", "Open") if ProjectView.activity_target(event)
-        row.verb("activity.copy", "Copy", :secondary)
-      end
-      row.verb("activity.find", "Filter")
-      row.verb("activity.clear-filters", "Reset filters", :secondary) if view.activity_filtered?
-      row.verb("activity.filter-source", "Source", :extra)
-      row.verb("activity.filter-level", "Level", :extra)
-      row.verb("activity.filter-actor", "Actor", :extra)
-      row.verb("activity.clear", "Clear all") unless view.activity_feed_empty?
-      row.add("Space", "Menu", :essential)
-      # Esc clears a committed text query first. The filter chips survive it.
-      row.add("Esc", view.activity_filter_field.value.empty? ? "Strip" : "Clear query", :exit)
-      row
     end
 
     private def settings_hints : HintRow
@@ -172,24 +146,15 @@ module Gori::Tui
       true
     end
 
-    # ProjectView draws the strip itself, UNDER the OVERVIEW band rather than at the body's
-    # top edge, so the shell's strip hit-test would claim OVERVIEW rows instead. handle_click
-    # owns chip clicks here (see the strip_chip_at branch below).
+    # Project draws and hit-tests its own strip and cards together.
     def subtab_strip_self_drawn? : Bool
       true
     end
 
-    # A REFUSED step is inert; SETTLING one is not. `settle_subtab` drops the ACTIVITY text
-    # filter and `settle_activity_entry` re-reads page one, so `→` on the last chip used to
-    # throw away every page the operator had walked in (500 rows back to 200) and re-seat the
-    # cursor, by `clamp_act_sel`, on a different event — the exact "stale but in range" failure
-    # the id anchor exists to prevent, triggered by an arrow key that moves nothing. Peek
-    # first, so the strip's clamp costs nothing beyond not moving.
     def move_subtab(dir : Int32) : Nil
       return unless @project_view.pane_can_advance?(dir)
       settle_subtab
       @project_view.pane_advance(dir) # clamps at both ends, like the chips read
-      settle_activity_entry
     end
 
     def jump_subtab(idx : Int32) : Nil
@@ -197,20 +162,6 @@ module Gori::Tui
       return if pane == @project_view.pane
       settle_subtab
       @project_view.focus_pane(pane)
-      settle_activity_entry
-    end
-
-    # Every route ONTO the ACTIVITY card re-reads the feed. Two independent reasons, and the
-    # pane is wrong without either:
-    #
-    #   * `settle_subtab` drops the text filter on the way past, so the rows left behind are
-    #     narrowed by a filter that no longer exists;
-    #   * `on_external_change` refreshes only while the pane is SHOWING, so every commit made
-    #     while another sub-tab was open is one this card has not seen. Arriving to a stale
-    #     snapshot — at worst the "no activity recorded yet" card over a feed that has since
-    #     filled — is the one thing a log must never do.
-    private def settle_activity_entry : Nil
-      reload_activity if @project_view.pane == :activity
     end
 
     # Everything a sub-tab change has to settle, wherever it came from (strip ←/→, ^1-9, a
@@ -220,7 +171,6 @@ module Gori::Tui
     # to enter INS once for every later visit to that chip to land in the editor again.
     private def settle_subtab : Nil
       settle_pane_modes
-      @project_view.activity_filter_cancel
       @project_view.cancel_ov_add
       @project_view.cancel_env_add
       @project_view.cancel_env_prefix_edit
@@ -244,7 +194,7 @@ module Gori::Tui
     end
 
     # Every field on the Project tab that takes characters: the description editor in INS, the
-    # HOST OVERRIDES / ENV inline add rows, a text row in SETTINGS, and the ACTIVITY `/` bar.
+    # HOST OVERRIDES / ENV inline add rows, and text rows in SETTINGS.
     # The same set `set_preedit` accepts — an IME composes into exactly the fields a digit is
     # a character in — so the two are written as one expression rather than drifting apart.
     def body_takes_text? : Bool
@@ -259,7 +209,6 @@ module Gori::Tui
       when :scope     then handle_project_scope_key(ev)
       when :overrides then handle_project_overrides_key(ev)
       when :env       then handle_project_env_key(ev)
-      when :activity  then handle_project_activity_key(ev)
       when :settings
         handle_project_settings_key(ev)
         true
@@ -270,13 +219,12 @@ module Gori::Tui
 
     def handle_click(rect : Rect, mx : Int32, my : Int32) : Bool
       @press_on_desc = false
-      # Chip strip FIRST: it sits inside this tab's body rect (under the OVERVIEW band), so a
+      # Chip strip FIRST: it sits inside this tab's body rect, so a
       # chip click reads as a body click unless it's claimed here. It lands on the STRIP, not
-      # in the card — clicking "Description" selects the sub-tab, it doesn't open the editor.
+      # in the card — clicking "Overview" selects the sub-tab, it doesn't open the editor.
       if chip = @project_view.strip_chip_at(rect, mx, my)
         if chip == @project_view.pane
           settle_pane_modes
-          reload_activity if @project_view.activity_filter_cancel
         else
           jump_subtab(ProjectView::PANES.index(chip) || 0)
         end
@@ -321,20 +269,6 @@ module Gori::Tui
           @project_view.select_env(row)
         elsif idx = @project_view.env_row_at(rect, mx, my)
           @project_view.select_env(idx)
-        end
-      when :activity
-        @project_view.focus_pane(:activity)
-        # The card's scroll gauge rides its right hairline, which `activity_row_at` excludes.
-        # BOTH branches page. This is the one Project list whose rows are a PAGE rather than
-        # the whole set, so a gauge grab that lands on the last loaded row has to pull the next
-        # one exactly as `↓` does — without it the gauge stopped dead at the end of page one
-        # while the keyboard walked straight past it.
-        if row = @project_view.activity_gauge_row(rect, mx, my)
-          @project_view.activity_select_at(row)
-          page_activity
-        elsif idx = @project_view.activity_row_at(rect, mx, my)
-          @project_view.activity_select_at(idx)
-          page_activity
         end
       when :desc
         @project_view.focus_pane(:desc)
@@ -420,8 +354,7 @@ module Gori::Tui
 
     # A pair on a row does what ↵ does there — the universal list gesture, and the same
     # method the key and the `e` verb run, so the three cannot drift: SCOPE opens the rule
-    # popup, HOST OVERRIDES / ENV open the row's inline editor, ACTIVITY jumps to what the
-    # event names. On the DESCRIPTION (and on an open row's text) the pair selects a word.
+    # popup, HOST OVERRIDES / ENV open the row's inline editor. On the DESCRIPTION (and on an open row's text) the pair selects a word.
     # False off every row, so the shell delivers the second press as an ordinary click; the
     # SETTINGS pane declines outright because a single click already activates its rows.
     def handle_double_click(rect : Rect, mx : Int32, my : Int32) : Bool
@@ -431,7 +364,6 @@ module Gori::Tui
       when :scope     then double_click_scope(rect, mx, my)
       when :overrides then double_click_override(rect, mx, my)
       when :env       then double_click_env(rect, mx, my)
-      when :activity  then double_click_activity(rect, mx, my)
       else                 false
       end
     end
@@ -482,13 +414,6 @@ module Gori::Tui
       return false unless idx = @project_view.env_row_at(rect, mx, my)
       @project_view.select_env(idx)
       env_edit_var
-      true
-    end
-
-    private def double_click_activity(rect : Rect, mx : Int32, my : Int32) : Bool
-      return false unless idx = @project_view.activity_row_at(rect, mx, my)
-      @project_view.activity_select_at(idx)
-      @host.activity_open
       true
     end
 
@@ -544,9 +469,6 @@ module Gori::Tui
       when :overrides then @project_view.ov_select(step)
       when :env       then @project_view.env_select(step)
       when :settings  then @project_view.set_select(step)
-      when :activity
-        @project_view.activity_select(step)
-        page_activity
       end # :overview band / outside → nothing to scroll
       true
     end
@@ -564,8 +486,7 @@ module Gori::Tui
       (@project_view.pane == :desc && @project_view.desc_insert_mode?) ||
         @project_view.ov_adding? ||
         @project_view.env_adding? || @project_view.env_prefix_editing? ||
-        (@project_view.pane == :settings && @project_view.settings_text_row?) ||
-        (@project_view.pane == :activity && @project_view.activity_querying?)
+        (@project_view.pane == :settings && @project_view.settings_text_row?)
     end
 
     def project_desc_read_mode? : Bool
@@ -652,8 +573,7 @@ module Gori::Tui
     # SCOPE uses a modal popup, so Tab is not owned by the list while that overlay is open.
     def scope_adding? : Bool
       (@project_view.pane == :overrides && @project_view.ov_adding?) ||
-        (@project_view.pane == :env && (@project_view.env_adding? || @project_view.env_prefix_editing?)) ||
-        (@project_view.pane == :activity && @project_view.activity_querying?)
+        (@project_view.pane == :env && (@project_view.env_adding? || @project_view.env_prefix_editing?))
     end
 
     def focus_scope : Nil
@@ -662,20 +582,6 @@ module Gori::Tui
 
     def reload : Nil
       @project_view.reload(@host.session.project, @host.session.store)
-      reload_activity
-    end
-
-    # The ACTIVITY page. Split out from `reload` because the two other routes to it — a filter
-    # change and the external-change poll — must NOT re-snapshot the whole tab.
-    #
-    # A failed read is a TOAST, not an empty list. `events_recent` deliberately does not rescue:
-    # the pane's rows ARE the answer, so degrading to `[]` here would render an unreadable feed
-    # as "nothing has happened" — the one reading that tells the operator to stop looking.
-    def reload_activity : Nil
-      @project_view.reload_activity(@host.session.store)
-    rescue ex : DB::Error | SQLite3::Exception
-      Log.warn(exception: ex) { "activity: event feed read failed" }
-      @host.status("could not read the event feed — see gori.log")
     end
 
     # Runner#apply_external_change already refreshed the live Scope / HostOverrides objects
@@ -690,14 +596,6 @@ module Gori::Tui
     def on_external_change : Nil
       @project_view.reanchor_selections
       @project_view.reload_env_vars
-      # `insert_event` is an ordinary insert, so a peer's write (an attached agent's tool call,
-      # most of all) moves `PRAGMA data_version` and lands here. Refresh only while the pane is
-      # showing: the poll runs on every commit, including our own captures, and re-reading a
-      # card nobody is looking at would put a query on the render fiber for nothing.
-      # HEAD refresh, not a reload: `data_version` moves on our own captures as well as on a
-      # peer's write, so re-reading page one here would snap a deeply-paged list back to 200
-      # rows several times a second during live capture. See `ProjectView#refresh_activity`.
-      refresh_activity if @project_view.pane == :activity
       announce_peer_description
     end
 
@@ -709,15 +607,6 @@ module Gori::Tui
       @host.status(DESC_PEER_CHANGED)
     rescue DB::Error | SQLite3::Exception
       nil # a busy read only delays the notice; `esc` still checks inside the write
-    end
-
-    # As `reload_activity`, but keeps the pages already loaded. Same rescue, same reason: the
-    # rows ARE the answer, so a swallowed read error must not render as a quiet feed.
-    def refresh_activity : Nil
-      @project_view.refresh_activity(@host.session.store, @host.list_cursor_held?)
-    rescue ex : DB::Error | SQLite3::Exception
-      Log.warn(exception: ex) { "activity: event feed refresh failed" }
-      @host.status("could not read the event feed — see gori.log")
     end
 
     # Every passive save (a sub-tab change, ↑ off the top, a tab switch, ^P). NOT armable from
@@ -961,133 +850,6 @@ module Gori::Tui
       else
         return false
       end
-      true
-    end
-
-    # --- ACTIVITY pane (#864) ---------------------------------------------------------
-    #
-    # Read-only: the pane holds nothing to commit, so unlike its four siblings there is no
-    # settle path and `esc` is free to mean "close the filter bar, then leave".
-    private def handle_project_activity_key(ev : Termisu::Event::Key) : Bool
-      key = ev.key
-      if ev.ctrl? && key.lower_p?
-        @host.open_palette
-      elsif key.escape?
-        # esc peels one layer at a time: an open filter first (clearing it), then the card.
-        #
-        # Releasing a filter MUST re-query. `activity_filter_cancel` clears the query and the
-        # cursor but leaves the narrowed `@act_rows` — and the paging cursor that goes with
-        # them — so without this the pane shows a subset as if it were the whole feed, under a
-        # filter bar that says nothing is on, and paging from that cursor drops the events in
-        # between.
-        if @project_view.activity_filter_cancel
-          reload_activity
-        else
-          leave_to_strip
-        end
-      elsif key.up? || key.lower_k?
-        @project_view.activity_at_top? ? leave_to_strip : @project_view.activity_select(-1)
-      elsif key.down? || key.lower_j?
-        @project_view.activity_select(1)
-        page_activity
-      elsif key.left? || key.right?
-        # Inert: ←/→ belong to the STRIP one tier up (see the SCOPE handler).
-      else
-        # ↵ included: it is the second chord on `activity.open` (the shape `discover.open-flow`
-        # already uses), so it reaches the verb through the keymap and stays rebindable rather
-        # than being a hard-coded twin the Hotkeys editor cannot see.
-        return false # ↵/o, s, l, a, /, r, ⇧X (activity.* verbs), space (menu), Global chords
-      end
-      true
-    end
-
-    # The filter bar owns keys while it is editing; claimed by the shell before the keymap so a
-    # typed "s" filters instead of cycling the source chip. ↵ keeps the query and leaves edit
-    # mode, esc clears it — the OAST callback-filter contract, so `/` means one thing app-wide.
-    def activity_querying? : Bool
-      @project_view.pane == :activity && @project_view.activity_querying?
-    end
-
-    def handle_activity_query_key(ev : Termisu::Event::Key) : Bool
-      if ev.key.enter?
-        @project_view.activity_filter_commit
-        reload_activity
-      elsif ev.key.escape?
-        @project_view.activity_filter_cancel
-        reload_activity
-      else
-        return false unless @project_view.activity_filter_field.handle_edit_key(ev)
-        # Re-query per keystroke, like History's QL bar: the narrowing is the whole point of
-        # typing, and a bar that only answered on ↵ would hide what the operator is aiming at.
-        reload_activity
-      end
-      true
-    end
-
-    # Pull the next page once the cursor reaches the end of what is loaded. A short page does
-    # NOT mean the feed ended — `events_recent` bounds each call to a scan window, so
-    # `next_before` is the only thing that may be read as "that is all of it".
-    private def page_activity : Nil
-      return unless @project_view.activity_at_end? && @project_view.activity_more?
-      @project_view.activity_load_more(@host.session.store)
-    rescue ex : DB::Error | SQLite3::Exception
-      Log.warn(exception: ex) { "activity: paging the event feed failed" }
-      @host.status("could not read more of the event feed — see gori.log")
-    end
-
-    # --- ACTIVITY verbs (`s` `l` `a` `/` `r` `⇧X` via the keymap + the pane's action menu) ---
-    def activity_filter_source : Nil
-      @project_view.focus_pane(:activity)
-      @project_view.activity_cycle_source
-      reload_activity
-      src = @project_view.activity_source
-      @host.status(src ? "activity: source #{src}" : "activity: all sources")
-    end
-
-    def activity_filter_level : Nil
-      @project_view.focus_pane(:activity)
-      @project_view.activity_cycle_level
-      reload_activity
-      lvl = @project_view.activity_level
-      @host.status(lvl ? "activity: level #{lvl}" : "activity: all levels")
-    end
-
-    def activity_filter_actor : Nil
-      @project_view.focus_pane(:activity)
-      @project_view.activity_cycle_actor
-      reload_activity
-      act = @project_view.activity_actor
-      @host.status(act ? "activity: actor #{ProjectView.act_actor_label(act)}" : "activity: all actors")
-    end
-
-    def activity_clear_filters : Nil
-      @project_view.focus_pane(:activity)
-      unless @project_view.activity_clear_filters
-        @host.status("activity: no filters set")
-        return
-      end
-      reload_activity
-      @host.status("activity: filters cleared")
-    end
-
-    def activity_find : Nil
-      @project_view.focus_pane(:activity)
-      @host.focus_body
-      @project_view.activity_filter_start
-    end
-
-    def activity_refresh : Nil
-      @project_view.focus_pane(:activity)
-      reload_activity
-    end
-
-    # Selection-driven lists get PageUp/PageDown/Home/End by moving the cursor a screenful.
-    # `ProjectController` has never overridden `body_scroll`, so those keys were dead on every
-    # Project pane; a log is the one card where an operator reaches for them by reflex.
-    def body_scroll(delta : Int32) : Bool
-      return false unless @project_view.pane == :activity
-      @project_view.activity_select(delta)
-      page_activity
       true
     end
 

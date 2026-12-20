@@ -22,6 +22,7 @@ require "./controllers/issues_controller"
 require "./controllers/evidence_controller"
 require "./controllers/probe_controller"
 require "./controllers/project_controller"
+require "./controllers/activity_controller"
 require "./navigation_hints"
 require "./tab_history"
 require "./timing_report_overlay"
@@ -424,6 +425,7 @@ module Gori::Tui
         EvidenceController.new(self),
         ProbeController.new(self),
         ProjectController.new(self),
+        ActivityController.new(self),
         RepeaterController.new(self),
         FuzzerController.new(self),
         MinerController.new(self),
@@ -444,7 +446,7 @@ module Gori::Tui
     # actions, the shell's ExecContext delegates) is downcast here, ONCE per tab, so
     # call sites stay cast-free. The key is always present after initialize, so `.as`
     # never raises in practice (a missing key would be a registry-wiring bug).
-    {% for tab in %w(help target intercept notes history issues evidence probe project repeater fuzzer miner oast sequencer comparer authorize decoder jwt cookie rewriter colormarker) %}
+    {% for tab in %w(help target intercept notes history issues evidence probe project activity repeater fuzzer miner oast sequencer comparer authorize decoder jwt cookie rewriter colormarker) %}
       private def {{ tab.id }}_controller : {{ tab.camelcase.id }}Controller
         @tabs[:{{ tab.id }}].as({{ tab.camelcase.id }}Controller)
       end
@@ -1852,11 +1854,11 @@ module Gori::Tui
       if @active_tab == :authorize && @overlay.none? && @focus == :body && authorize_controller.querying?
         return if authorize_controller.handle_query_key(ev)
       end
-      # The Project ACTIVITY pane's `/` bar (#864). Claimed here for the same reason as the six
+      # The Activity tab's `/` bar (#864). Claimed here for the same reason as the six
       # above: while it is editing, a typed "s" has to reach the field rather than the keymap,
       # where it would cycle the source chip out from under the query being written.
-      if @active_tab == :project && @overlay.none? && @focus == :body && project_controller.activity_querying?
-        return if project_controller.handle_activity_query_key(ev)
+      if @active_tab == :activity && @overlay.none? && @focus == :body && activity_controller.activity_querying?
+        return if activity_controller.handle_activity_query_key(ev)
       end
       # The BODY's own `/` bar on the five rule lists (Colormarker, Rewriter, Probe RULES,
       # Host overrides, Env). One generic arm rather than five named ones: they all carry the

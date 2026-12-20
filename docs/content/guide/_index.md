@@ -11,6 +11,7 @@ gori is organized into tabs. Move between them with `[` / `]` or jump with numbe
 | Tab | Purpose |
 |-----|---------|
 | **Project** | Home: scope, host overrides, env vars, description and tags, network |
+| **Activity** | Project events and agent actions (behind `0` by default) |
 | **Target** | Sitemap (host → path endpoint tree) + Discover (spider & directory brute-force) + Diff (retest: two projects at endpoint scale) + Params (parameter inventory per endpoint) |
 | **History** | Captured (and imported) flows with full request/response detail |
 | **Intercept** | Hold requests/responses for a manual decision |
@@ -39,9 +40,9 @@ most:
 1:Project  2:Target  3:History  4:Intercept  5:Repeater  6:Fuzzer  7:Probe  8:Issues  9:Notes   0:Tabs
 ```
 
-Press `1`-`9` to jump to a slot and **`0`** to reach any of the other twelve through a
+Press `1`-`9` to jump to a slot and **`0`** to reach any of the other thirteen through a
 type-to-filter list of the catalog. Behind `0` are the tabs you open now and then
-(OAST, Decoder, JWT, Comparer, Rewriter), plus the specialised workbenches (Miner,
+(Activity, OAST, Decoder, JWT, Comparer, Rewriter), plus the specialised workbenches (Miner,
 Sequencer, Cookie, Colormarker, Authorize) and Help, whose key sheet `?` opens as a popup from anywhere.
 **Evidence** is behind `0` as well and is only offered once the project holds its first frozen
 snapshot.

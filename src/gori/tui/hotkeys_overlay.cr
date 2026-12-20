@@ -41,7 +41,7 @@ module Gori::Tui
       Verb::Scope::ProjectDesc     => "PROJECT DESCRIPTION",
       Verb::Scope::Project         => "PROJECT SCOPE",
       Verb::Scope::Env             => "PROJECT ENV",
-      Verb::Scope::ProjectActivity => "PROJECT ACTIVITY",
+      Verb::Scope::ProjectActivity => "ACTIVITY",
       Verb::Scope::PaletteOpen     => "PALETTE",
     }
 
