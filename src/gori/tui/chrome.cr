@@ -654,7 +654,7 @@ module Gori::Tui
       chips = fit_top_chips(chips, rect, name_x, project)
       rects = chip_layout(rect, chips, name_x + 1)
       chips.each_with_index do |chip, i|
-        next unless chip.clickable
+        next unless chip.clickable?
         r = rects[i]?
         return chip.tag if r && r.contains?(mx, my)
       end
@@ -1308,7 +1308,7 @@ module Gori::Tui
       _, hint_x, chips, _ = status_layout(rect, focus, hints, chips)
       rects = chip_layout(rect, chips, hint_x)
       chips.each_with_index do |chip, i|
-        next unless chip.clickable
+        next unless chip.clickable?
         r = rects[i]?
         return chip.tag if r && r.contains?(mx, my)
       end
