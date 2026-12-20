@@ -754,7 +754,10 @@ module Gori::Tui
 
     def hline(x : Int32, y : Int32, w : Int32, ch : Char = '─',
               fg : Color = Theme.border, bg : Color = Theme.bg) : Nil
-      w.times { |i| cell(x + i, y, ch, fg, bg) }
+      return unless 0 <= y < @height && w > 0 && x < @width
+      left = {0, x}.max
+      right = {x.to_i64 + w, @width}.min.to_i
+      (left...right).each { |col| cell(col, y, ch, fg, bg) }
     end
 
     # Truncate `str` so its display width (columns) <= `w`, using a trailing

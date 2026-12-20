@@ -235,4 +235,14 @@ describe Gori::Tui::Screen do
     Screen.each_measured_grapheme(text) { |_, w, stop, n| metrics << {w, stop, n} }
     metrics.should eq([{1, 1, 1}, {2, 4, 1}, {1, 7, 2}])
   end
+
+  it "clips horizontal lines at the viewport before drawing" do
+    b = MemoryBackend.new(5, 2)
+    s = Screen.new(b)
+    s.hline(-100_000, 0, 100_002)
+    s.hline(2, 1, Int32::MAX, '=')
+    s.hline(0, -1, Int32::MAX)
+    b.row(0).should eq("──   ")
+    b.row(1).should eq("  ===")
+  end
 end
