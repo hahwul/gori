@@ -384,7 +384,8 @@ module Gori::Tui
     # tab-hiding vocabulary talking. `0` opens the whole twenty-one-tab catalog, the nine on
     # the bar included; "twelve more" names a drawer that no longer exists. The count also made
     # the pill vanish at zero, which left a working key with nothing on screen pointing at it.
-    MORE_LABEL = "0:Tabs"
+    MORE_LABEL    = "0:Tabs"
+    private MENU_PREFIXES = Array.new(MAX_SLOTS) { |i| "#{i + 1}:" }
 
     # The gap between the last tab and the `0` stop: one column wider than the gap between two
     # tabs. The stop is not a tenth slot, and on a row where everything else is spaced by one
@@ -679,6 +680,7 @@ module Gori::Tui
 
       segs, start, more, _ = menu_layout(rect, active_tab, tabs, intercept_count, numbered, slots)
       screen.cell(rect.x, rect.y, '‹', Theme.muted, Theme.bg) if start > 0 # earlier tabs hidden
+      number_ink = menu_number_ink
       segs.each do |(sym, label, seg)|
         if sym == active_tab
           bg = focused ? Theme.focus_gold : Theme.selection_dim
@@ -686,18 +688,32 @@ module Gori::Tui
           screen.fill(seg, bg)
           screen.text(seg.x + 1, seg.y, label, fg, bg, Attribute::Bold)
         else
-          # A numbered label wears its `N:` dimmer than the name, as the sub-tab strip's chips do
-          # (`chip_zones` is the one definition of that run). Widths are untouched: the number is
-          # part of the label, so the click hit-test sees the same cells the paint does.
-          num_end = numbered ? Screen.cluster_end(label, number_prefix(label)) : 0
-          x = seg.x + 1
-          x = screen.text(x, seg.y, label[0, num_end], menu_number_ink, Theme.bg) if num_end > 0
-          screen.text(x, seg.y, label[num_end..], Theme.muted, Theme.bg)
+          paint_menu_label(screen, seg, label, numbered, number_ink)
         end
       end
 
       render_right_overflow(screen, rect, segs, start, tabs.size, more, active_tab)
-      render_more_button(screen, more, more_focused) if more
+      render_more_button(screen, more, more_focused, number_ink) if more
+    end
+
+    private def self.paint_menu_label(screen : Screen, seg : Rect, label : String,
+                                      numbered : Bool, ink : Color) : Nil
+      prefix = numbered ? number_prefix(label) : 0
+      x = seg.x + 1
+      if prefix == 0
+        screen.text(x, seg.y, label, Theme.muted, Theme.bg)
+      elsif Screen.printable_ascii?(label) && x + label.bytesize <= screen.width
+        # A whole ASCII label fits. Switch ink without slicing either run.
+        muted = Theme.muted
+        bg = Theme.bg
+        label.bytesize.times do |i|
+          screen.cell(x + i, seg.y, label.byte_at(i).unsafe_chr, i < prefix ? ink : muted, bg)
+        end
+      else
+        split = Screen.cluster_end(label, prefix)
+        x = screen.text(x, seg.y, label[0, split], ink, Theme.bg)
+        screen.text(x, seg.y, label[split..], Theme.muted, Theme.bg)
+      end
     end
 
     # Later tabs hidden: `›` in the gap column right after the last drawn tab, the mirror of
@@ -721,23 +737,21 @@ module Gori::Tui
     # focus AND the affordance (not a tab) is the current stop.
     #
     # At rest it wears the SAME two tones an inactive numbered tab does — `0:` in
-    # `menu_number_ink`, the rest in `Theme.muted` — through the same `chip_zones` split.
+    # `menu_number_ink`, the rest in `Theme.muted` — through the same prefix split.
     # It is the one chip on the row whose whole job is to teach a key, and it was the only
     # one painting that key in a flat single tone: the bar said "the number is the lesser
     # half of a label" nine times and then unsaid it in the tenth position. Focused, the
     # pill fills gold and the label is one bold ink, exactly as the active tab's is — a
     # dimmed run inside a solid fill would be reading the number as secondary on the one
     # chip the operator is standing on.
-    private def self.render_more_button(screen : Screen, seg : Rect, focused : Bool) : Nil
+    private def self.render_more_button(screen : Screen, seg : Rect, focused : Bool, ink : Color) : Nil
       label = MORE_LABEL
       if focused
         bg = Theme.focus_gold
         screen.fill(seg, bg)
         screen.text(seg.x + 1, seg.y, label, Theme.ink_on(bg), bg, Attribute::Bold)
       else
-        num_end = chip_zones(label)[0]
-        screen.text(seg.x + 1, seg.y, label[0, num_end], menu_number_ink, Theme.bg) if num_end > 0
-        screen.text(seg.x + 1 + num_end, seg.y, label[num_end..], Theme.muted, Theme.bg)
+        paint_menu_label(screen, seg, label, true, ink)
       end
     end
 
@@ -787,7 +801,8 @@ module Gori::Tui
       labels = tabs.map_with_index do |(sym, label), i|
         badge = menu_badge(sym, intercept_count)
         if numbered && i < numbered_to
-          "#{i + 1}:#{label}#{badge}"
+          prefix = MENU_PREFIXES[i]
+          badge.empty? ? prefix + label : "#{prefix}#{label}#{badge}"
         else
           badge.empty? ? label : label + badge
         end
