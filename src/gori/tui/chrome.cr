@@ -1023,8 +1023,9 @@ module Gori::Tui
                                   prev_start : Int32 = 0, hidden : Set(Int32)? = nil) : {Array({Int32, String, Rect}), Int32, Int32, Int32}
       segs = [] of {Int32, String, Rect}
       # The absolute indices actually shown, in order (filtered chips skipped).
-      vis = (0...labels.size).select { |i| hidden.nil? || !hidden.includes?(i) }
-      return {segs, 0, -1, -1} if vis.empty?
+      visible = visible_indices(labels.size, hidden)
+      return {segs, 0, -1, -1} if visible && visible.empty?
+      labels = visible.map { |i| labels[i] } if visible
       # DISPLAY width, not `String#size` — the same reason chips_width states below. A chip
       # label is user data (a Repeater session name or CJK path, a Notes first line), and
       # `screen.text` advances by COLUMNS: measuring in characters makes every wide-glyph chip
@@ -1032,27 +1033,33 @@ module Gori::Tui
       # they would agree with each other and disagree with the screen — a click on the visible
       # tail of one chip landing on the next. `x`, `rect.right` and scroll_start's `avail` were
       # always columns; they were merely being fed character counts.
-      labels = fit_chip_labels(labels, vis, {rect.w - 2, 0}.max)
+      labels = fit_chip_labels(labels, {rect.w - 2, 0}.max)
       widths = labels.map { |label| strip_chip_width(label) }
       # Window over the VISIBLE positions so the active chip stays on-screen; reserve a
       # column on each edge for the ‹ / › overflow markers.
-      apos = vis.index(active) || 0
-      start = scroll_start(vis.map { |i| widths[i] }, apos, {rect.w - 2, 0}.max, prev_start, gap: 2)
+      apos = visible ? (visible.index(active) || 0) : active
+      start = scroll_start(widths, apos, {rect.w - 2, 0}.max, prev_start, gap: 2)
       x = rect.x + 1
       last = start - 1
-      vis.each_with_index do |i, pos|
-        next if pos < start
-        seg_w = widths[i]
+      (start...labels.size).each do |pos|
+        seg_w = widths[pos]
         # A first chip wider than the whole strip (a long CJK session name on a narrow pane)
         # is clipped rather than dropped: `scroll_start` parked the window on it, so dropping
         # it left the strip with no active chip and nothing to click.
         seg_w = {seg_w, rect.right - 1 - x}.min if segs.empty?
         break if seg_w < 3 || x + seg_w > rect.right - 1 # leave the last column for the › marker
-        segs << {i, labels[i], Rect.new(x, rect.y, seg_w, 1)}
+        segs << {visible ? visible[pos] : pos, labels[pos], Rect.new(x, rect.y, seg_w, 1)}
         x += seg_w + 2 # two columns of breathing room between chips
         last = pos
       end
-      {segs, start, last, vis.size - 1}
+      {segs, start, last, labels.size - 1}
+    end
+
+    # Keep absolute indices for clicks. Without a filter the position
+    # already is the absolute index, so the strip needs no mapping.
+    private def self.visible_indices(size : Int32, hidden : Set(Int32)?) : Array(Int32)?
+      return nil if hidden.nil? || hidden.empty?
+      (0...size).reject { |i| hidden.includes?(i) }
     end
 
     # The longest sub-tab name a strip label builder hands over (`N:` and ` #tags` aside).
@@ -1066,14 +1073,14 @@ module Gori::Tui
     # shared column budget — the widest that lets every visible chip fit in `avail`, never
     # under SUBTAB_NAME_FLOOR. A strip with room shows whole names; a crowded one clips them
     # all alike, then scrolls. Binary search: the strip is laid out several times a frame.
-    private def self.fit_chip_labels(labels : Array(String), vis : Array(Int32), avail : Int32) : Array(String)
-      return labels if strip_width(labels, vis) <= avail
+    private def self.fit_chip_labels(labels : Array(String), avail : Int32) : Array(String)
+      return labels if strip_width(labels) <= avail
       lo = SUBTAB_NAME_FLOOR
-      hi = vis.max_of { |i| name_cols(labels[i]) } - 1
+      hi = labels.max_of { |label| name_cols(label) } - 1
       return labels.map { |l| clip_chip_name(l, lo) } if hi <= lo
       while lo < hi
         mid = (lo + hi + 1) // 2
-        strip_width(labels.map { |l| clip_chip_name(l, mid) }, vis) <= avail ? (lo = mid) : (hi = mid - 1)
+        strip_width(labels.map { |l| clip_chip_name(l, mid) }) <= avail ? (lo = mid) : (hi = mid - 1)
       end
       labels.map { |l| clip_chip_name(l, lo) }
     end
@@ -1084,8 +1091,8 @@ module Gori::Tui
       {Screen.display_width(label), 1}.max + 2
     end
 
-    private def self.strip_width(labels : Array(String), vis : Array(Int32)) : Int32
-      vis.sum { |i| strip_chip_width(labels[i]) } + 2 * {vis.size - 1, 0}.max
+    private def self.strip_width(labels : Array(String)) : Int32
+      labels.sum { |label| strip_chip_width(label) } + 2 * {labels.size - 1, 0}.max
     end
 
     private def self.name_cols(label : String) : Int32

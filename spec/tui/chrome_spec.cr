@@ -73,4 +73,12 @@ describe Gori::Tui::Chrome do
     end
     Chrome.scroll_start(Array.new(50_000, 20), 49_999, 41).should eq(49_998)
   end
+
+  it "keeps absolute tab indices when filtered names are wider than the strip" do
+    labels = ["한" * 1000, "2:Plan", "a" * 2000, "4:Notes"]
+    rect = Rect.new(0, 0, 24, 1)
+    Chrome.strip_segments(rect, labels, 3, 0, Set{0, 2}).map(&.first).should eq([1, 3])
+    Chrome.strip_segments(rect, labels, 0, 0, Set{0, 1, 2, 3}).should be_empty
+    Chrome.strip_segments(rect, labels, 3, 0, Set(Int32).new).should eq(Chrome.strip_segments(rect, labels, 3))
+  end
 end
