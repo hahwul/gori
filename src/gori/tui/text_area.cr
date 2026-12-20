@@ -1628,6 +1628,9 @@ module Gori::Tui
       # under a live editor, and a leftover offset would shift every wrapped row left by it
       # (or leave the caret anchored to a continuation row that no longer exists).
       if wrapping?
+        # Layout, caret and all continuation rows share this preview for
+        # one frame. Composition and cursor moves do not bump @edits.
+        @frame_preview = with_preedit(@lines[@cy]) unless @preedit.empty?
         @xscroll = 0
         @find_x = false # nothing to pan under wrap
         ensure_visible_wrapped(cw, rect.h)
@@ -1800,7 +1803,13 @@ module Gori::Tui
       # The env-complete dropdown + value peek paint LAST (over the text, anchored at the
       # caret) so they never render when the caret is off-screen.
       render_env_popups(screen, caret_cell, rect, cursor, peek)
+    ensure
+      @frame_preview = nil
+      @frame_layout = nil
     end
+
+    @frame_preview : String?
+    @frame_layout : Wrap::Layout?
 
     # Styled rows already slice their spans. Only plain and revealed rows
     # need a separate substring of the original text.
@@ -1833,12 +1842,12 @@ module Gori::Tui
     private def drawn_line(li : Int32) : String
       line = @lines[li]
       return line unless wrapping? && li == @cy && !@preedit.empty?
-      with_preedit(line)
+      @frame_preview || with_preedit(line)
     end
 
     private def with_preedit(line : String) : String
       cx = @cx.clamp(0, line.size)
-      "#{line[0, cx]}#{@preedit}#{line[cx..]}"
+      line.insert(cx, @preedit)
     end
 
     # The caret's index into `drawn_line(li)` — past the composing text, which is where an
@@ -1860,7 +1869,12 @@ module Gori::Tui
       # The caret line while an IME is composing changes with every jamo WITHOUT bumping
       # @edits, so it must never enter the memo — a stale layout there desyncs the caret
       # from the row it is drawn on.
-      return Wrap.layout(drawn_line(li), cw, cr, reveal: @reveal, words: @word_wrap) if li == @cy && !@preedit.empty?
+      if li == @cy && !@preedit.empty?
+        if preview = @frame_preview
+          return @frame_layout ||= Wrap.layout(preview, cw, cr, reveal: @reveal, words: @word_wrap)
+        end
+        return Wrap.layout(drawn_line(li), cw, cr, reveal: @reveal, words: @word_wrap)
+      end
       if @wrap_w != cw
         @wrap_cache.clear
         @wrap_w = cw

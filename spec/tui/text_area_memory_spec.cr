@@ -255,4 +255,21 @@ describe Gori::Tui::TextArea do
     area.render(screen, rect, true, highlight: :markdown)
     area.last_rows.should eq(rows)
   end
+
+  it "discards a composing preview before the next caret move or resize" do
+    area = TextArea.new("abcdef")
+    area.wrap = true
+    screen = Screen.new(MemoryBackend.new(8, 5))
+    area.set_preedit("한글")
+    area.render(screen, Rect.new(0, 0, 4, 5), true)
+    area.last_rows.first.b.should eq(2)
+    area.@frame_preview.should be_nil
+    area.@frame_layout.should be_nil
+    area.end_of_line
+    area.set_preedit("가")
+    area.render(screen, Rect.new(0, 0, 8, 5), true)
+    area.last_rows.size.should eq(1)
+    area.last_rows.first.b.should eq(7)
+    area.text.should eq("abcdef")
+  end
 end
