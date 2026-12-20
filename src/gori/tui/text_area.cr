@@ -62,9 +62,11 @@ module Gori::Tui
     # dropped and the next frame re-wraps just the visible window (cheap — see `layout_of`).
     WRAP_CACHE_CAP = 512
 
+    @lines : Array(String)
+    @eols : Array(String)
+
     def initialize(text : String = "")
-      @lines = [""]
-      @eols = [""]
+      @lines, @eols = TextArea.split_wire(text)
       @cy = 0
       @cx = 0
       @scroll = 0
@@ -112,7 +114,6 @@ module Gori::Tui
       @search_hl = ""                     # active ^F query → matches highlighted in render
       @search_memo = Wrap::SearchMemo.new # that query's whole-line scans, kept across frames
       @reveal = false                     # show whitespace (space ·, tab →) instead of syntax colours
-      @edits = 0                          # monotonic content-change counter — cheap cache key for owners
       @lc_lines = nil.as(Array(Wrap::SearchLine)?)
       # Opt-in background tints: [start, end) FULL-buffer char offsets + colour, painted
       # UNDER the text (over syntax/plain, beneath search + cursor). Empty for every editor
@@ -177,7 +178,8 @@ module Gori::Tui
       # — this widget has no route to the shell and must not grow one, so it reports the fact
       # and the controller decides whether to say anything about it.
       @last_replaced = 0
-      set_text(text)
+      # Initial load counts as one edit, just like set_text.
+      @edits = 1
     end
 
     setter gutter : Bool
@@ -191,12 +193,18 @@ module Gori::Tui
 
     # A hidden editor may never render or search again. Release the previous
     # document's derived data at the edit, while keeping the active query.
-    private def content_changed : Nil
+    private def content_changed(line : Int32? = nil) : Nil
       @edits += 1
       clear_highlight
       clear_search_cache
       @line_offs = nil
-      @wrap_cache.clear unless @wrap_cache.empty?
+      # Only edits that preserve line indices can keep neighbouring layouts.
+      # Conceal ranges are document offsets and may move even on other lines.
+      if line && @conceal_spans.empty?
+        @wrap_cache.delete(line)
+      else
+        @wrap_cache.clear unless @wrap_cache.empty?
+      end
     end
 
     private def clear_highlight : Nil
@@ -309,7 +317,7 @@ module Gori::Tui
     # Only a run of CRs directly before LF is part of a terminator.
     def self.normalize_lf(text : String) : String
       return text unless text.byte_index("\r\n")
-      String.build do |io|
+      String.build(text.bytesize) do |io|
         start = 0
         each_break(text) do |stop, lf|
           io.write(text.to_slice[start, stop - start])
@@ -350,7 +358,7 @@ module Gori::Tui
     # wire that the operator never captured. Request smuggling, CRLF-in-body and every binary
     # format that uses 0x0D were untestable from the TUI for exactly this reason.
     def set_text(text : String) : Nil
-      @lines, @eols = split_wire(text)
+      @lines, @eols = TextArea.split_wire(text)
       @cy = 0
       @cx = 0
       @scroll = 0
@@ -378,9 +386,10 @@ module Gori::Tui
     # line. `lines[i] + eols[i]` concatenated is `text`, byte for byte, always — including the
     # pathological `"a\r\r\n"` (line `"a"`, eol `"\r\r\n"`), which the old rstrip silently
     # collapsed to one CR.
-    private def split_wire(text : String) : {Array(String), Array(String)}
+    protected def self.split_wire(text : String) : {Array(String), Array(String)}
       return {[text], [""]} unless text.byte_index('\n')
-      size = text.count('\n') + 1
+      # Count delimiters without decoding each UTF-8 character.
+      size = text.to_slice.count(10_u8) + 1
       lines = Array(String).new(size)
       eols = Array(String).new(size)
       start = 0
@@ -447,7 +456,7 @@ module Gori::Tui
     end
 
     def lines_snapshot : Array(String)
-      @lines.map(&.itself)
+      @lines.dup
     end
 
     # The buffer's lines, lazily and without a copy — for a caller that reads a PREFIX of the
@@ -481,13 +490,13 @@ module Gori::Tui
       cut_selection
       line = @lines[@cy]
       cx = @cx.clamp(0, line.size)
-      @lines[@cy] = "#{line[0, cx]}#{ch}#{line[cx..]}"
+      @lines[@cy] = line.insert(cx, ch)
       # Forward-snap: the typed char can MERGE with what follows (typing `e` in front of a
       # lone U+0301 makes one `é` cluster), which would leave the caret inside it.
       @cx = cx + 1
       snap_cx_to_cluster(1)
       continue_run(ch) # the next character may join this step — see push_undo
-      content_changed
+      content_changed(@cy)
       refresh_env_complete
     end
 
@@ -521,9 +530,9 @@ module Gori::Tui
       cut_selection # replace-on-paste, one undo step — see `insert`
       line = @lines[@cy]
       cx = @cx.clamp(0, line.size)
-      head = line[0, cx]
-      tail = line[cx..]
       if text.byte_index('\n')
+        head = line[0, cx]
+        tail = line[cx..]
         parts = text.split('\n')
         parts[0] = Utf8.join(head, parts[0])
         last = parts.size - 1
@@ -535,8 +544,12 @@ module Gori::Tui
         parts[last] = eol_at(@cy)
         @eols[@cy, 1] = parts
         @cy += last
+      elsif text.valid_encoding?
+        # A complete UTF-8 insertion cannot fuse with either neighbour.
+        @lines[@cy] = line.empty? ? text : line.insert(cx, text)
+        @cx = cx + text.size
       else
-        @lines[@cy], @cx = splice(Utf8.join(head, text), tail)
+        @lines[@cy], @cx = splice(Utf8.join(line[0, cx], text), line[cx..])
       end
       snap_cx_to_cluster(1) # the paste's last char can merge with the text it landed before
       content_changed
@@ -551,7 +564,12 @@ module Gori::Tui
     # the ones that replace nothing — so an owner reading it right after a call can never see a
     # stale count from an earlier keystroke.
     private def note_replaced : Nil
-      @last_replaced = @sel_anchor.nil? ? 0 : (selection_text.try(&.size) || 0)
+      @last_replaced = 0
+      return unless range = selection_range
+      y0, x0, y1, x1 = range
+      # The selection is LF-joined, even if the original breaks were CRLF.
+      @last_replaced = x1 - x0
+      (y0...y1).each { |i| @last_replaced += @lines[i].size + 1 }
     end
 
     def insert_pair(ch : Char) : Nil
@@ -560,10 +578,10 @@ module Gori::Tui
       cut_selection # replace-on-type, one undo step — see `insert`
       line = @lines[@cy]
       cx = @cx.clamp(0, line.size)
-      @lines[@cy] = "#{line[0, cx]}#{ch}#{ch}#{line[cx..]}"
+      @lines[@cy] = line.insert(cx, "#{ch}#{ch}")
       @cx = cx + 2
       snap_cx_to_cluster(1) # `§`/`¦` are their own clusters, but the char after may combine
-      content_changed
+      content_changed(@cy)
       refresh_env_complete
     end
 
@@ -724,13 +742,23 @@ module Gori::Tui
       refresh_env_complete
     end
 
+    # A cut can complete a codepoint across the gap. Only that case
+    # needs the byte offset of the old seam to locate the new caret.
+    private def cut_line(line : String, from : Int32, to : Int32) : {String, Int32}
+      edited = LineEdit.cut(line, from, to)
+      return {edited, from} if edited.size == line.size - (to - from)
+      seam = line.char_index_to_byte_index(from) || raise IndexError.new
+      {edited, Utf8.char_index_after(edited, seam)}
+    end
+
     def backspace : Nil
       # A selection outranks the character: ⌫ with text selected removes the SELECTION, at
       # the buffer start as much as anywhere else — so the early return below (which exists
       # for "there is no character before the caret") must not fire first.
       return if delete_selection
       return if @cx == 0 && @cy == 0 # buffer start — nothing to delete, don't dirty (mirrors delete)
-      if @cx > 0
+      inline = @cx > 0
+      if inline
         push_undo
         line = @lines[@cy]
         cx = @cx.clamp(0, line.size)
@@ -742,7 +770,7 @@ module Gori::Tui
         # (Composing a cluster codepoint-by-codepoint is the IME's job, via preedit; once it
         # has COMMITTED a glyph, taking it apart is not something a backspace should do.)
         st = Screen.cluster_start(line, cx - 1)
-        @lines[@cy], @cx = splice(line[0, st], line[cx..])
+        @lines[@cy], @cx = cut_line(line, st, cx)
       elsif @cy > 0
         push_undo(@cy - 1, 2)
         prev = @lines[@cy - 1]
@@ -761,7 +789,7 @@ module Gori::Tui
         # base ("caf́x") — the exact outcome the whole-cluster delete above exists to avoid.
         snap_cx_to_cluster(1)
       end
-      content_changed
+      content_changed(inline ? @cy : nil)
       refresh_env_complete
     end
 
@@ -886,8 +914,8 @@ module Gori::Tui
       push_undo
       word_left
       line = @lines[@cy]
-      @lines[@cy], @cx = splice(line[0, @cx], line[from.clamp(0, line.size)..])
-      content_changed
+      @lines[@cy], @cx = cut_line(line, @cx, from.clamp(0, line.size))
+      content_changed(@cy)
       refresh_env_complete
       true
     end
@@ -898,10 +926,11 @@ module Gori::Tui
       return if delete_selection # a selection outranks the char under the caret — see `backspace`
       line = @lines[@cy]
       cx = @cx.clamp(0, line.size)
-      if cx < line.size
+      inline = cx < line.size
+      if inline
         push_undo
         # Whole-cluster forward delete, mirroring backspace — see the note there.
-        @lines[@cy], cx = splice(line[0, cx], line[Screen.cluster_end(line, cx + 1)..])
+        @lines[@cy], cx = cut_line(line, cx, Screen.cluster_end(line, cx + 1))
       elsif @cy < @lines.size - 1
         push_undo(@cy, 2)
         @lines[@cy], cx = splice(line, @lines[@cy + 1])
@@ -917,7 +946,7 @@ module Gori::Tui
       # Delete would take the pre-existing base char with it ("cafe" → "cafx"). A no-op on
       # the common in-line branch, where `cx` was already a boundary.
       snap_cx_to_cluster(1)
-      content_changed
+      content_changed(inline ? @cy : nil)
       refresh_env_complete
     end
 
@@ -998,20 +1027,10 @@ module Gori::Tui
     # clamps each to its own line's length — the fix for an upward selection copying the
     # wrong text and raising `IndexError` on a short top line. Duplicating it here is exactly
     # how that bug would come back on the INS side only.
-    #
-    # The anchor is planted through `move(0, 0, selecting: true)`, whose `@anchor ||= {cy, cx}`
-    # runs while both motion branches are guarded off by the zero deltas, and the caret is
-    # then placed with `sync`, which documents itself as moving the caret WITHOUT disturbing
-    # the selection. That dance exists because `ReadCursor` exposes no anchor setter and
-    # read_cursor.cr is owned elsewhere this round; an `anchor=` there would replace it.
     def selection_text : String?
-      r = selection_range
-      return nil unless r
-      y0, x0, y1, x1 = r
+      return nil unless range = selection_range
       rc = ReadCursor.new
-      rc.sync(y0, x0)
-      rc.move(0, 0, @lines, selecting: true)
-      rc.sync(y1, x1)
+      rc.select_range(*range)
       rc.selection_text(@lines)
     end
 
@@ -1062,12 +1081,16 @@ module Gori::Tui
       @sel_anchor = nil
       return false unless r
       y0, x0, y1, x1 = r
-      joined, @cx = splice(@lines[y0][0, x0], @lines[y1][x1..])
-      count = y1 - y0 + 1
-      old_size = @lines.size
-      @lines[y0, count] = joined
-      @eols[y0, count] = eol_at(y1)
-      trim_line_storage(old_size)
+      if y0 == y1
+        @lines[y0], @cx = cut_line(@lines[y0], x0, x1)
+      else
+        joined, @cx = splice(@lines[y0][0, x0], @lines[y1][x1..])
+        count = y1 - y0 + 1
+        old_size = @lines.size
+        @lines[y0, count] = joined
+        @eols[y0, count] = eol_at(y1)
+        trim_line_storage(old_size)
+      end
       @cy = y0
       # The splice re-clusters across the seam the same way a backspace-join does: if the
       # kept tail opens with a combining mark it has just fused onto the head's last glyph,
@@ -1447,15 +1470,23 @@ module Gori::Tui
         snap_cx_to_cluster(0) # the replacement line re-clusters under the old index
         break_run             # the run's {cy, cx} named a line that is now different
       end
-      content_changed
+      content_changed(idx)
     end
 
     # Flat char offset of the cursor into `text` (LF-joined) — for marking helpers
     # that operate on the whole buffer text (e.g. the Fuzzer's §-position toggle).
     def cursor_offset : Int32
+      prefix_size(@cy) + @cx.clamp(0, @lines[@cy].size)
+    end
+
+    # Reuse an existing offset table, without building one for a single lookup.
+    private def prefix_size(line : Int32) : Int32
+      if offsets = @line_offs
+        return offsets[line]
+      end
       off = 0
-      (0...@cy).each { |i| off += @lines[i].size + 1 } # +1 for the joining '\n'
-      off + @cx.clamp(0, @lines[@cy].size)
+      line.times { |i| off += @lines[i].size + 1 }
+      off
     end
 
     # Inverse of cursor_offset: place the caret at a flat char offset into the LF-joined
@@ -1597,6 +1628,9 @@ module Gori::Tui
       # under a live editor, and a leftover offset would shift every wrapped row left by it
       # (or leave the caret anchored to a continuation row that no longer exists).
       if wrapping?
+        # Layout, caret and all continuation rows share this preview for
+        # one frame. Composition and cursor moves do not bump @edits.
+        @frame_preview = with_preedit(@lines[@cy]) unless @preedit.empty?
         @xscroll = 0
         @find_x = false # nothing to pan under wrap
         ensure_visible_wrapped(cw, rect.h)
@@ -1617,8 +1651,7 @@ module Gori::Tui
       # knows its start for the bg-region overlay without an O(n²) rescan. Only the
       # opt-in bg_regions consumer (the Fuzzer template) pays the O(@scroll) prefix sum;
       # Repeater/Notes (no regions) skip it so their hot path is unchanged.
-      line_off = 0
-      (0...@scroll).each { |k| line_off += @lines[k].size + 1 } unless @bg_regions.empty? && @conceal_spans.empty? # +1 for '\n'
+      line_off = @bg_regions.empty? && @conceal_spans.empty? ? 0 : prefix_size(@scroll)
       cur_li = @scroll
       caret_cell = nil.as({Int32, Int32}?) # the drawn caret's screen cell — anchors the env-complete popup
       # Plain lines go through `screen.text` and never reach Highlight.draw.
@@ -1650,7 +1683,6 @@ module Gori::Tui
           line = drawn_line(li)
           a, b = vr.a, vr.b
           whole = a == 0 && b == line.size
-          seg = whole ? line : line[a...b]
           # Concealed lines (a §…§ marker with a hidden ¦chain) go through a dedicated draw:
           # delete the concealed chars from the styled line, then slice + draw. The
           # IME-preedit caret line is left raw (its columns shift with the composing text).
@@ -1660,7 +1692,7 @@ module Gori::Tui
           elsif @xscroll > 0 # unwrapped editors only — `wrap=` pins @xscroll at 0
             draw_scrolled(screen, cx0, rect.y + i, li, line, styled, cw)
           elsif @reveal
-            shown = composing && !wrapping? ? with_preedit(line) : seg
+            shown = composing && !wrapping? ? with_preedit(line) : row_text(line, a, b)
             Highlight.draw(screen, cx0, rect.y + i, Reveal.styled(shown, false, cw), width: cw)
           elsif composing && wrapping?
             # Buffer highlighting cannot describe composing text. Draw the preview itself,
@@ -1690,7 +1722,7 @@ module Gori::Tui
                 screen.text(px, rect.y + i, suffix, Theme.text, width: cw - (px - cx0))
               end
             else
-              screen.text(cx0, rect.y + i, seg, Theme.text, width: cw)
+              screen.text(cx0, rect.y + i, row_text(line, a, b), Theme.text, width: cw)
             end
           end
           # Marker tint UNDER search/cursor — skip the IME-preedit line (its columns are
@@ -1771,6 +1803,18 @@ module Gori::Tui
       # The env-complete dropdown + value peek paint LAST (over the text, anchored at the
       # caret) so they never render when the caret is off-screen.
       render_env_popups(screen, caret_cell, rect, cursor, peek)
+    ensure
+      @frame_preview = nil
+      @frame_layout = nil
+    end
+
+    @frame_preview : String?
+    @frame_layout : Wrap::Layout?
+
+    # Styled rows already slice their spans. Only plain and revealed rows
+    # need a separate substring of the original text.
+    private def row_text(line : String, a : Int32, b : Int32) : String
+      a == 0 && b == line.size ? line : line[a...b]
     end
 
     # --- soft-wrap layout ------------------------------------------------------
@@ -1798,12 +1842,12 @@ module Gori::Tui
     private def drawn_line(li : Int32) : String
       line = @lines[li]
       return line unless wrapping? && li == @cy && !@preedit.empty?
-      with_preedit(line)
+      @frame_preview || with_preedit(line)
     end
 
     private def with_preedit(line : String) : String
       cx = @cx.clamp(0, line.size)
-      "#{line[0, cx]}#{@preedit}#{line[cx..]}"
+      line.insert(cx, @preedit)
     end
 
     # The caret's index into `drawn_line(li)` — past the composing text, which is where an
@@ -1825,7 +1869,12 @@ module Gori::Tui
       # The caret line while an IME is composing changes with every jamo WITHOUT bumping
       # @edits, so it must never enter the memo — a stale layout there desyncs the caret
       # from the row it is drawn on.
-      return Wrap.layout(drawn_line(li), cw, cr, reveal: @reveal, words: @word_wrap) if li == @cy && !@preedit.empty?
+      if li == @cy && !@preedit.empty?
+        if preview = @frame_preview
+          return @frame_layout ||= Wrap.layout(preview, cw, cr, reveal: @reveal, words: @word_wrap)
+        end
+        return Wrap.layout(drawn_line(li), cw, cr, reveal: @reveal, words: @word_wrap)
+      end
       if @wrap_w != cw
         @wrap_cache.clear
         @wrap_w = cw
@@ -2253,6 +2302,8 @@ module Gori::Tui
     # its end and raised. The caret is `head.size` unless the seam fused, in which case it goes
     # after the character that absorbed it (the forward snap a combining-mark join gets).
     private def splice(head : String, tail : String) : {String, Int32}
+      return {tail, 0} if head.empty?
+      return {head, head.size} if tail.empty?
       joined = Utf8.join(head, tail)
       return {joined, head.size} if joined.size == head.size + tail.size
       {joined, Utf8.char_index_after(joined, head.bytesize)}
@@ -2461,7 +2512,7 @@ module Gori::Tui
     # Replacing the entire document transfers ownership of the old arrays to
     # the undo step. No edit can mutate them again until the step is popped.
     private def swap_document(text : String) : Nil
-      lines, eols = split_wire(text)
+      lines, eols = TextArea.split_wire(text)
       remember_undo(UndoState.new(0, 0, @lines, @eols, @cy, @cx), true)
       @lines, @eols = lines, eols
     end

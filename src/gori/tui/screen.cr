@@ -337,7 +337,7 @@ module Gori::Tui
     # Grapheme#to_s allocates for every single character. Read those directly
     # at the cluster's byte boundary so mixed text can use the same interned
     # cells as ASCII. Compound clusters keep their original String.
-    private def self.each_measured_grapheme(str : String, &) : Nil
+    def self.each_measured_grapheme(str : String, &) : Nil
       offset = 0
       str.each_grapheme do |g|
         chars = g.size

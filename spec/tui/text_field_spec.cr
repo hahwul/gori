@@ -361,3 +361,31 @@ describe "TextField pointer state" do
     field.select_word_at(1, 0).should be_false
   end
 end
+
+describe Gori::Tui::TextField do
+  it "checks blank values without trimming a long field" do
+    field = TextField.new("\t\u3000 ")
+    field.blank?.should be_true
+    field.value = " " + "a" * 50_000 + " "
+    field.blank?.should be_false
+  end
+
+  it "keeps a snapped selection anchor across word and endpoint motions" do
+    field = TextField.new("\u0301 다")
+    field.home
+    field.insert('a')
+    field.end_of_line(selecting: true)
+    field.selection_text.should eq(" 다")
+    field.word_left(selecting: true)
+    field.selection_text.should eq(" ")
+    field.home(selecting: true)
+    field.selection_text.should eq("a\u0301")
+  end
+
+  it "selects complete accented words on double click" do
+    field = TextField.new("e\u0301cho tail")
+    field.render(Screen.new(MemoryBackend.new(20, 1)), 0, 0, 20, false, Theme.text, Theme.bg)
+    field.select_word_at(1, 0).should be_true
+    field.selection_text.should eq("e\u0301cho")
+  end
+end

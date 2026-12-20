@@ -184,19 +184,23 @@ module Gori::Tui
 
     def move(d : Int32, selecting : Bool = false) : Nil
       @caret = caret
-      to = (@caret + d).clamp(0, @value.size)
-      to = d > 0 ? Screen.cluster_end(@value, to) : Screen.cluster_start(@value, to)
+      move_to((@caret + d).clamp(0, @value.size), selecting)
+    end
+
+    # All motions resolve the anchor once, before choosing a destination.
+    private def move_to(to : Int32, selecting : Bool) : Nil
+      to = to > @caret ? Screen.cluster_end(@value, to) : Screen.cluster_start(@value, to)
       @caret = @sel.move_cx(@caret, to - @caret, @value.size, selecting: selecting)
     end
 
     def home(selecting : Bool = false) : Nil
       @caret = caret
-      move(-@caret, selecting: selecting)
+      move_to(0, selecting)
     end
 
     def end_of_line(selecting : Bool = false) : Nil
       @caret = caret
-      move(@value.size - @caret, selecting: selecting)
+      move_to(@value.size, selecting)
     end
 
     # ⌥←/⌥→ — the same word rule `TextArea#word_left`/`#word_right` walk, so a field and a
@@ -204,14 +208,12 @@ module Gori::Tui
     # not, which makes a URL step token by token instead of end to end.
     def word_left(selecting : Bool = false) : Nil
       @caret = caret
-      i = LineEdit.word_left(@value, @caret)
-      move(i - @caret, selecting: selecting)
+      move_to(LineEdit.word_left(@value, @caret), selecting)
     end
 
     def word_right(selecting : Bool = false) : Nil
       @caret = caret
-      i = LineEdit.word_right(@value, @caret)
-      move(i - @caret, selecting: selecting)
+      move_to(LineEdit.word_right(@value, @caret), selecting)
     end
 
     # ⌥⌫ — delete back to the previous word boundary as one step. Returns whether anything
@@ -225,7 +227,7 @@ module Gori::Tui
       return false if @caret == 0
       push_undo
       from = @caret
-      word_left
+      move_to(LineEdit.word_left(@value, @caret), false)
       self.value = LineEdit.cut(@value, @caret, from)
       @caret = Screen.cluster_end(@value, @caret)
       true
@@ -243,7 +245,7 @@ module Gori::Tui
     end
 
     def blank? : Bool
-      @value.strip.empty?
+      @value.blank?
     end
 
     # Apply one editing/caret key. Returns true when consumed — the shared single-line key
@@ -343,8 +345,8 @@ module Gori::Tui
       @word_press = nil
       return false unless character = press.try(&.[2])
       return false unless span = LineEdit.word_span(@value, character)
-      from = Screen.cluster_start(@value, span[0])
-      to = Screen.cluster_end(@value, span[1])
+      # word_span already classifies whole graphemes.
+      from, to = span
       @sel.clear_selection
       @caret = @sel.move_cx(from, to - from, @value.size, selecting: true)
       true

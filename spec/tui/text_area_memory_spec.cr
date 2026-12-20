@@ -107,3 +107,169 @@ describe "TextArea cache ownership" do
     area.search_hits("a").should be_empty
   end
 end
+
+describe Gori::Tui::TextArea do
+  it "starts at the same revision and position as a fresh load" do
+    area = TextArea.new("a\r\nb\n")
+    {area.cy, area.cx, area.edits}.should eq({0, 0, 1})
+    area.wire_text.should eq("a\r\nb\n")
+    area.undoable?.should be_false
+    area.set_text("")
+    area.edits.should eq(2)
+  end
+
+  it "counts breaks beside incomplete characters without decoding them" do
+    area = TextArea.new("\xc3\n\xa9\n끝\n")
+    area.lines_snapshot.should eq(["\xc3", "\xa9", "끝", ""])
+  end
+
+  it "keeps LF-only text by reference and normalizes long mixed documents" do
+    text = "한\n" * 5000
+    TextArea.normalize_lf(text).same?(text).should be_true
+    TextArea.normalize_lf(text + "끝\r\r\n").should eq(text + "끝\n")
+  end
+
+  it "copies the snapshot array while sharing immutable lines" do
+    area = TextArea.new("hello\n한글")
+    copy = area.lines_snapshot
+    copy.first.same?(area.each_line.first).should be_true
+    copy[0] = "changed"
+    area.replace_line(1, "edited")
+    area.text.should eq("hello\nedited")
+    copy.should eq(["changed", "한글"])
+  end
+
+  it "counts replaced characters in either direction including each LF once" do
+    area = TextArea.new("한글\r\n\r\r\né끝")
+    area.select_span(2, 1, 0, 1)
+    area.insert('x')
+    area.last_replaced.should eq(4)
+    area.text.should eq("한x끝")
+    area.insert('y')
+    area.last_replaced.should eq(0)
+  end
+
+  it "copies a reverse selection without moving the editor caret" do
+    area = TextArea.new("가나다\r\n끝")
+    area.select_span(1, 1, 0, 1)
+    area.selection_text.should eq("나다\n끝")
+    {area.cy, area.cx}.should eq({0, 1})
+  end
+
+  it "inserts single and paired characters between intact byte runs" do
+    area = TextArea.new("한\xff끝")
+    area.place_cursor(0, 1)
+    area.insert('다')
+    area.insert_pair('é')
+    area.text.should eq("한다éé\xff끝")
+    area.cx.should eq(4)
+    area.undo
+    area.text.should eq("한다\xff끝")
+  end
+
+  it "shares a plain paste and still joins incomplete pasted characters" do
+    area = TextArea.new
+    value = "가" * 4096
+    area.insert_text(value)
+    area.text.same?(value).should be_true
+    area.cx.should eq(4096)
+    area.set_text("\xc3")
+    area.end_of_line
+    area.insert_text("\xa9")
+    area.text.should eq("é")
+    area.cx.should eq(1)
+  end
+
+  it "reuses the surviving line when joining an empty neighbour" do
+    area = TextArea.new("\n" + "a" * 5000 + "\n")
+    original = area.lines_snapshot[1]
+    area.delete
+    area.each_line.first.same?(original).should be_true
+    area.end_of_line
+    area.delete
+    area.text.same?(original).should be_true
+    area.cx.should eq(5000)
+  end
+
+  it "recounts the caret after cutting a glyph between partial characters" do
+    area = TextArea.new("한\xe2x\x82\xac!")
+    area.place_cursor(0, 3)
+    area.backspace
+    area.text.should eq("한€!")
+    area.cx.should eq(2)
+    area.undo
+    area.place_cursor(0, 2)
+    area.delete
+    area.text.should eq("한€!")
+    area.cx.should eq(2)
+  end
+
+  it "cuts within one line without disturbing adjacent terminators" do
+    area = TextArea.new("one\r\n한abc글\r\r\nthree")
+    area.select_span(1, 4, 1, 1)
+    area.delete_selection.should be_true
+    area.wire_text.should eq("one\r\n한글\r\r\nthree")
+    area.undo
+    area.wire_text.should eq("one\r\n한abc글\r\r\nthree")
+  end
+
+  it "uses character offsets before and after a cached prefix changes" do
+    area = TextArea.new("한글\r\nab\n끝")
+    area.place_cursor(2, 1)
+    area.cursor_offset.should eq(7)
+    area.@line_offs.should be_nil
+    area.conceal_spans = [{0, 1}]
+    area.conceal_of(1)
+    area.@line_offs.should_not be_nil
+    area.cursor_offset.should eq(7)
+    area.replace_line(0, "a")
+    area.cursor_offset.should eq(6)
+  end
+
+  it "keeps unrelated wraps on typing and drops them when indices shift" do
+    area = TextArea.new("abc\n한글\nthird")
+    area.wrap = true
+    screen = Screen.new(MemoryBackend.new(12, 5))
+    rect = Rect.new(0, 0, 12, 5)
+    area.render(screen, rect, true)
+    area.insert('a')
+    area.@wrap_cache.has_key?(0).should be_false
+    area.@wrap_cache.has_key?(1).should be_true
+    area.backspace
+    area.@wrap_cache.has_key?(1).should be_true
+    area.end_of_line
+    area.delete
+    area.@wrap_cache.should be_empty
+    area.render(screen, rect, true)
+    area.last_rows.first.b.should eq(5)
+  end
+
+  it "uses the same row boundaries for plain and styled prose" do
+    area = TextArea.new("abcd한글xyz")
+    area.wrap = true
+    screen = Screen.new(MemoryBackend.new(5, 5))
+    rect = Rect.new(0, 0, 5, 5)
+    area.render(screen, rect, false)
+    rows = area.last_rows
+    rows.size.should eq(3)
+    area.render(screen, rect, true, highlight: :markdown)
+    area.last_rows.should eq(rows)
+  end
+
+  it "discards a composing preview before the next caret move or resize" do
+    area = TextArea.new("abcdef")
+    area.wrap = true
+    screen = Screen.new(MemoryBackend.new(8, 5))
+    area.set_preedit("한글")
+    area.render(screen, Rect.new(0, 0, 4, 5), true)
+    area.last_rows.first.b.should eq(2)
+    area.@frame_preview.should be_nil
+    area.@frame_layout.should be_nil
+    area.end_of_line
+    area.set_preedit("가")
+    area.render(screen, Rect.new(0, 0, 8, 5), true)
+    area.last_rows.size.should eq(1)
+    area.last_rows.first.b.should eq(7)
+    area.text.should eq("abcdef")
+  end
+end

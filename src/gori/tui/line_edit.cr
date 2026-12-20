@@ -89,14 +89,15 @@ module Gori::Tui
     end
 
     def self.apply(action : Symbol, text : String, caret : Int32) : {String, Int32}
+      # move already snaps the starting point, including mid-glyph carets.
+      return {text, move(text, caret, -1)} if action == :left
+      return {text, move(text, caret, 1)} if action == :right
+      return {text, 0} if action == :home
+      return {text, text.size} if action == :end
       caret = Screen.cluster_end(text, caret)
       case action
-      when :left       then {text, move(text, caret, -1)}
-      when :right      then {text, move(text, caret, 1)}
       when :word_left  then {text, Screen.cluster_start(text, word_left(text, caret))}
       when :word_right then {text, Screen.cluster_end(text, word_right(text, caret))}
-      when :home       then {text, 0}
-      when :end        then {text, text.size}
       when :delete     then erase(text, caret, Screen.cluster_end(text, caret + 1))
       when :backspace  then erase(text, Screen.cluster_start(text, caret - 1), caret)
       when :delete_word

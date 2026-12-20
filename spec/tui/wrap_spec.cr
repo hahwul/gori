@@ -347,3 +347,46 @@ describe Gori::Tui::Wrap do
     end
   end
 end
+
+describe Gori::Tui::Wrap do
+  it "keeps fitting prose on the arithmetic grid" do
+    {5, 80, Int32::MAX}.each do |width|
+      layout = Wrap.layout("ab cd", width, words: true)
+      layout.rows.should eq(1)
+      layout.@starts.should be_nil
+      layout.end_of(0).should eq(5)
+    end
+  end
+
+  it "matches greedy word breaks across spaces and overlong words" do
+    rng = Random.new(731)
+    100.times do
+      line = Array.new(80) { rng.rand(4) == 0 ? ' ' : 'a' }.join
+      width = rng.rand(1..25)
+      layout = Wrap.layout(line, width, words: true)
+      expected = [0]
+      last_space = 0
+      line.each_char_with_index do |ch, i|
+        if i - expected.last >= width
+          expected << (last_space > expected.last ? last_space : i)
+        end
+        last_space = i + 1 if ch == ' '
+      end
+      Array.new(layout.rows) { |i| layout.start_of(i) }.should eq(expected)
+    end
+  end
+
+  it "measures mixed word breaks with the same glyph widths as the screen" do
+    line = "한 e\u0301👩‍💻\t끝"
+    layout = Wrap.layout(line, 4, words: true)
+    Array.new(layout.rows) { |i| line[layout.start_of(i)...layout.end_of(i)] }
+      .should eq(["한 ", "e\u0301👩‍💻", "\t", "끝"])
+  end
+
+  it "measures only the requested printable span and still expands controls" do
+    line = "\t" + "abc" * 1000 + "\t"
+    Wrap.row_col(line, nil, 1, 3001).should eq(3000)
+    Wrap.row_col(line, nil, 0, 3).should eq(Screen.draw_width("\tab"))
+    Wrap.row_col(line, nil, 0, 3, reveal: true).should eq(Reveal.draw_width("\tab"))
+  end
+end

@@ -45,7 +45,7 @@ module Gori::Tui
       # ascending, `starts[0] == 0`.
       def initialize(@len : Int32, @width : Int32, @starts : Array(Int32)?)
         s = @starts
-        @rows = s ? s.size : (@len <= 0 ? 1 : (@len + @width - 1) // @width)
+        @rows = s ? s.size : (@len <= 0 ? 1 : 1 + (@len - 1) // @width)
       end
 
       # Char index where visual row `r` begins (clamped into [0, len]).
@@ -113,7 +113,7 @@ module Gori::Tui
       if ascii && (conceal.nil? || conceal.empty?)
         # A `words` line with no space has nowhere to break but the grid, and one with spaces
         # takes a byte walk: a pasted body in a note must not cost a grapheme walk per keystroke.
-        return Layout.new(len, width, nil) unless words && line.byte_index(0x20)
+        return Layout.new(len, width, nil) unless words && len > width && line.byte_index(0x20)
         return Layout.new(len, width, ascii_word_starts(line, width))
       end
       # `reveal` is Reveal.styled's visible whitespace markers. Tabs and controls can be
@@ -131,9 +131,8 @@ module Gori::Tui
       i = 0
       brk = 0     # `words`: char index just past the last space on this row (0 = none yet)
       brk_col = 0 # …and the row's width up to that index
-      line.each_grapheme do |g|
-        str = g.to_s
-        w = cluster_cols(str, conceal, i, reveal)
+      each_wrap_glyph(line, reveal) do |chars, cols, space|
+        w = hidden?(conceal, i) ? 0 : cols
         if words && brk > starts.last && col > 0 && col + w > width
           starts << brk # carry the partial word down
           col -= brk_col
@@ -145,8 +144,8 @@ module Gori::Tui
           col = 0
         end
         col += w
-        i += g.size
-        if words && (str == " " || str == "\t")
+        i += chars
+        if words && space
           brk = i
           brk_col = col
         end
@@ -159,23 +158,29 @@ module Gori::Tui
       starts = [0]
       bytes = line.to_slice
       row = 0
-      brk = 0
-      i = 0
-      while i < bytes.size
-        if i - row >= width
-          row = brk > row ? brk : i # carry the partial word down, else break by column
-          starts << row
-          next # `i` again: past `brk` it now sits inside the new row
-        end
-        brk = i + 1 if bytes[i] == 0x20
-        i += 1
+      # Only the last space in the available columns can affect the break.
+      # Bound each reverse search to one row, including for very long words.
+      while bytes.size - row > width
+        space = bytes[row, width].rindex(0x20_u8)
+        row += space ? space + 1 : width
+        starts << row
       end
       starts
     end
 
-    private def self.cluster_cols(str : String, conceal : Array({Int32, Int32})?, i : Int32, reveal : Bool) : Int32
-      return 0 if hidden?(conceal, i)
-      reveal ? Reveal.grapheme_cols(str) : Screen.grapheme_cols(str)
+    # Share the screen's measurement pass. In normal mode single characters
+    # need neither a temporary string nor another grapheme walk.
+    private def self.each_wrap_glyph(line : String, reveal : Bool, &)
+      if reveal
+        line.each_grapheme do |g|
+          str = g.to_s
+          yield g.size, Reveal.grapheme_cols(str), str == " " || str == "\t"
+        end
+      else
+        Screen.each_measured_grapheme(line) do |glyph, width, _, chars|
+          yield chars, {width, 1}.max, glyph == ' ' || glyph == '\t'
+        end
+      end
     end
 
     def self.draw_width(line : String, reveal : Bool = false) : Int32
@@ -948,7 +953,10 @@ module Gori::Tui
       lo = a.clamp(0, line.size)
       hi = cx.clamp(lo, line.size)
       return 0 if lo >= hi
-      return draw_width(line[lo...hi], reveal) if conceal.nil? || conceal.empty?
+      if conceal.nil? || conceal.empty?
+        return hi - lo if printable_row_prefix?(line, lo, hi, hi - lo)
+        return draw_width(line[lo...hi], reveal)
+      end
       w = 0
       pos = lo
       conceal.each do |(ra, rb)|
