@@ -1,0 +1,149 @@
+require "./screen"
+require "./theme"
+
+module Gori::Tui
+  # Five Peaks in Gold (docs/static/images/wallpaper.webp). Two by four
+  # Braille dots per cell give a nearly square pixel on a terminal grid.
+  class PickerWallpaper
+    private record Cell, x : Int32, y : Int32, glyph : String, fg : Color
+
+    DOTS  = {1, 8, 2, 16, 4, 32, 64, 128}
+    BAYER = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5}
+    FADE  = 8
+
+    @cells = [] of Cell
+    @key : Tuple(Int32, Int32, UInt32)?
+
+    def initialize(@ascii : Bool = ConsoleGlyphs.ascii?)
+    end
+
+    # The picker repaints on a 50 ms poll. Keep only the inked cells and
+    # reuse their strings and settled colours throughout the idle loop.
+    def draw(screen : Screen, frame : Int32) : Nil
+      return if frame <= 0
+      key = {screen.width, screen.height, Theme.revision}
+      if @key != key
+        @cells.clear
+        compose(screen.width, screen.height)
+        @key = key
+      end
+      bg = Theme.bg
+      @cells.each do |cell|
+        fg = frame >= FADE ? cell.fg : Theme.blend(cell.fg, bg, frame / FADE)
+        screen.cell(cell.x, cell.y, cell.glyph, fg, bg)
+      end
+    end
+
+    private def compose(w : Int32, h : Int32) : Nil
+      box, _ = ProjectPicker.card_metrics(w, h)
+      # Leave the smallest panes clear rather than clipping the sun and moon.
+      return if box.x < 9 || h < 18
+      margin = box.x * 2
+      radius = {(w * 0.046).round.to_i.clamp(4, 10), h // 4}.min
+      cx = {(w * 2 * 0.108).round.to_i, margin - radius - 3}.min
+      cy = (h * 4 * 0.205).round.to_i
+      disc(cx, cy, radius, Theme.text)
+      disc(w * 2 - 1 - cx, cy, radius, Theme.red)
+      contours(w, h, margin, box.bottom + ProjectPicker::DETAIL_ROWS)
+    end
+
+    # Reserve a one-column gutter around the picker through the last tag.
+    private def start_row(col, w, margin, below) : Int32
+      {col, w - col - 1}.min < margin // 2 - 1 ? 0 : below
+    end
+
+    private def contours(w, h, margin, below) : Nil
+      # Two rows of reflections above the notice and shortcut rows.
+      shore = (h - 5) * 4 + 1
+      room = shore - below * 4
+      # Grow the central peak into the available space. Ease the two
+      # flanking pairs down as it appears instead of snapping on resize.
+      limit = {margin * 0.55, 56.0}.min
+      centre = (room - 3.5).clamp(0.0, limit)
+      sides = {margin * 0.45, h * 1.1, limit}.min
+      sides += (centre - sides) * (centre / 20).clamp(0.0, 1.0)
+      w.times do |col|
+        first = start_row(col, w, margin, below)
+        left = ridge(col * 2, w, margin, sides, centre)
+        right = ridge(col * 2 + 1, w, margin, sides, centre)
+        landscape(col, first, shore, left, right, sides)
+      end
+    end
+
+    private def disc(cx, cy, radius, hue) : Nil
+      ((cx - radius) // 2..(cx + radius) // 2).each do |col|
+        raster(col, (cy - radius) // 4, (cy + radius) // 4, hue) do |px, py|
+          x = px - cx
+          y = py - cy
+          next 0.0 if x * x + y * y > radius * radius
+          threshold(x, y) < 13 - 4 * y / radius ? 0.75 - 0.15 * y / radius : 0.0
+        end
+      end
+    end
+
+    # Sample the two columns independently. The slopes meet at the higher
+    # contour, so the valleys don't double in brightness.
+    private def landscape(col, first, shore, left, right, rise) : Nil
+      top = {(shore - {left, right}.max) // 4, first}.max
+      raster(col, top, shore // 4 + 1, Theme.focus_gold) do |x, y|
+        mountain(x, shore - y, x.even? ? left : right, rise)
+      end
+    end
+
+    private def ridge(x, w, margin, sides, centre) : Int32
+      u = {x, 2 * w - 1 - x}.min / margin
+      outer = 0.65 * peak((u - 0.35) / 0.21)
+      inner = 0.86 * peak((u - 0.82) / 0.24)
+      middle = centre * peak((x - w) / (w * 0.175))
+      ripple = 0.55 * Math.sin(x * 0.13) + 0.35 * Math.sin(x * 0.31)
+      ({sides * outer, sides * inner, middle}.max + ripple).round.to_i
+    end
+
+    private def peak(distance : Float64) : Float64
+      Math.exp(-distance * distance * 0.78)
+    end
+
+    # A few broken horizontal reflections, then fine gold contours with
+    # sparse ordered dithering in the shadows between them.
+    private def mountain(x, y, height, rise) : Float64
+      if y <= 0
+        return 0.0 if y.odd?
+        return 0.0 if y < -2 && Math.sin(0.15 * x + y) + Math.sin(0.053 * x + y) < -0.35
+        return (0.47 + 0.05 * y) * (0.8 + 0.2 * Math.sin(0.07 * x + y))
+      end
+      return 0.0 if y > height
+      depth = height - y
+      t = depth / rise
+      offset = (t * 2.2 * Math.sin(x * 0.115 + depth * 0.11)).round.to_i
+      if (depth + offset) % 4 == 0
+        return (0.92 - 0.60 * t) * (0.87 + 0.13 * Math.sin(0.09 * x + t * 5))
+      end
+      threshold(x, y) < 1.8 - 2.3 * t ? 0.29 : 0.0
+    end
+
+    # All dots in a terminal cell share the brightest dot's colour.
+    private def raster(col, first, last, hue, &) : Nil
+      (first..last).each do |row|
+        mask = 0
+        light = 0.0
+        DOTS.each_with_index do |bit, i|
+          tone = yield col * 2 + i % 2, row * 4 + i // 2
+          next if tone <= 0
+          mask |= bit
+          light = tone if tone > light
+        end
+        ink(col, row, mask, hue, light)
+      end
+    end
+
+    private def threshold(x, y) : Int32
+      BAYER[(y & 3) * 4 + (x & 3)]
+    end
+
+    private def ink(x, y, mask, hue, light) : Nil
+      return if mask.zero?
+      glyph = @ascii ? " ..:-=+*#"[mask.popcount] : (0x2800 + mask).chr
+      @cells << Cell.new(x, y, glyph.to_s, Theme.blend(hue, Theme.bg, light))
+    end
+  end
+end

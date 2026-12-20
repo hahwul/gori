@@ -186,6 +186,7 @@ module Gori::Tui
     DISPLAY_TAB_SLOTS       = 14
     DISPLAY_RESOURCE_METER  = 15
     DISPLAY_TERMINAL_TITLE  = 16
+    DISPLAY_WALLPAPER       = 17
     DISPLAY_FIELDS          = [
       Field.new("lists", "", header: true),
       Field.new("History list order",
@@ -231,6 +232,9 @@ module Gori::Tui
       Field.new("Terminal title",
         "what gori writes into the terminal window title — off leaves it to your shell/tmux — ←/→ cycles",
         choices: DISPLAY_TITLE_CHOICES, choice_labels: DISPLAY_TITLE_LABELS),
+      Field.new("Picker wallpaper",
+        "project picker background — twinkling stars or Five Peaks in Gold",
+        choices: Settings::PICKER_WALLPAPERS),
     ]
     # Companion: Miss Ring, the mascot in the body's bottom-right corner.
     COMPANION_MOTION_CHOICES    = ["lively", "calm", "still"]
@@ -447,6 +451,7 @@ module Gori::Tui
                   Settings::DEFAULT_TAB_SLOTS ? "on" : "off",
                   Settings::DEFAULT_RESOURCE_METER ? "on" : "off",
                   Settings::DEFAULT_TERMINAL_TITLE,
+                  Settings::DEFAULT_PICKER_WALLPAPER,
                 ])
                 when :companion then [
                   Settings::DEFAULT_COMPANION ? "on" : "off",
@@ -653,10 +658,11 @@ module Gori::Tui
         Settings.tab_slots? ? "on" : "off",
         Settings.resource_meter? ? "on" : "off",
         Settings.terminal_title,
+        Settings.picker_wallpaper,
       ])
     end
 
-    # The 14 DISPLAY values in field order → the positional row, with a "" under each header.
+    # The DISPLAY values in field order → the positional row, with a "" under each header.
     private def display_row(values : Array(String)) : Array(String)
       it = values.each
       DISPLAY_FIELDS.map { |f| f.header ? "" : it.next.as(String) }
@@ -944,6 +950,7 @@ module Gori::Tui
         Settings.tab_slots = @values[DISPLAY_TAB_SLOTS] == "on"
         Settings.resource_meter = @values[DISPLAY_RESOURCE_METER] == "on"
         Settings.terminal_title = Settings.normalize_terminal_title(@values[DISPLAY_TERMINAL_TITLE])
+        Settings.picker_wallpaper = @values[DISPLAY_WALLPAPER]
         @values = display_values
         return persist
       end

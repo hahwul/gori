@@ -564,7 +564,8 @@ TUI 맨 아래에 선택적으로 추가되는 행입니다 (Preferences → **G
     "wrap_lines": true,
     "preview_body_kib": 64,
     "resource_meter": true,
-    "terminal_title": "project"
+    "terminal_title": "project",
+    "picker_wallpaper": "stars"
   }
 }
 ```
@@ -578,6 +579,7 @@ TUI 맨 아래에 선택적으로 추가되는 행입니다 (Preferences → **G
 | `preview_body_kib` | integer | `64` | History 목록 미리보기가 읽는 본문 바이트 수 (표시 전용이며 캡처 상한과는 별개) |
 | `resource_meter` | bool | `true` | 하단 바 맨 오른쪽에 표시되는 gori 자신의 CPU/메모리 |
 | `terminal_title` | string | `"project"` | 터미널 창 제목: `"project"` → `Gori - <프로젝트> - <탭>`, `"tab"` → `Gori - <탭>`, `"off"` → gori가 제목을 건드리지 않음 (셸이나 tmux에 맡김) |
+| `picker_wallpaper` | string | `"stars"` | 프로젝트 선택 화면의 배경입니다. 기본값은 [별이 반짝이는 우주](/images/picker-stars.png)(`"stars"`)이며, [금선 오봉](/images/picker-gold.png)(`"gold"`)을 선택할 수 있습니다. |
 
 ### hostname_overrides {#hostname-overrides}
 
@@ -993,7 +995,7 @@ salt는 **비밀**이며, `env`의 토큰 값과 같은 조건으로 보관됩�
 | `layout` | History / Probe / Issues 미리보기, History 목록 순서, Sitemap 펼침 깊이, 탭 바 번호와 슬롯. 위의 [layout](#layout) 참고 |
 | `statusline` | 일정 간격으로 명령을 실행하는 하단 상태 행. 위의 [statusline](#statusline) 참고 |
 | `redaction` | 안전한 내보내기 프로파일, 활성 프로파일, 기본 적용 스위치, 자리표시자 salt. 위의 [redaction](#redaction) 참고 |
-| `display` | 기본 상세 페인, 목록 시간 형식, 줄번호 거터, `wrap_lines`(긴 줄 접기, 기본 켜짐), 미리보기 본문 상한, `resource_meter`(하단 바 맨 오른쪽 CPU/메모리 표시, 기본 켜짐), `terminal_title` |
+| `display` | 기본 상세 페인, 목록 시간 형식, 줄번호 거터, `wrap_lines`(긴 줄 접기, 기본 켜짐), 미리보기 본문 상한, `resource_meter`(하단 바 맨 오른쪽 CPU/메모리 표시, 기본 켜짐), `terminal_title`, `picker_wallpaper` |
 | `mcp` | Preferences › AI › MCP server: `gori mcp` 서버에 대한 스위치 둘. `channels`(기본 off)는 inbox socket과 Codex queue 중 어느 쪽도 답하지 않았을 때에만 쓰이는 마지막 수단으로 `claude/channel` push를 켭니다. 그 둘과 tool-result 전달, `operator_messages` poll은 항상 동작합니다. [gori가 보내는 메시지](/ko/guide/mcp/#messages-from-gori) 참고. `usage_log`(기본 off)는 `gori mcp --usage`를 위해 도구 호출마다 이름, 인자 이름, 결과, 크기를 기록하며 값은 남기지 않습니다. [사용 기록](/ko/guide/mcp/#usage-log) 참고 |
 | `mcp_permissions` | Preferences › AI › MCP permissions: 붙은 에이전트가 쓸 수 *없는* `gori mcp` 도구 묶음은 `"<group>": false`로, 운영자 승인을 받아야만 쓸 수 있는 묶음은 `"<group>": "ask"`로 적습니다(`send`, `intercept`, `write`, `scope`, `projects`, `exec`). 없으면 모든 묶음이 허용됩니다. 객체가 집합 전체이므로 이름이 없는 묶음은 허용되고(단, `write`가 `false`나 `"ask"`일 때 그 옆에 없는 `scope`는 `scope`가 `write`에서 갈라져 나왔기 때문에 거부로 읽습니다. 허용하려면 `"scope": true`를 적습니다), 모르는 키는 보존됩니다. `gori mcp`가 시작할 때 읽습니다. [Preferences에서 권한 정하기](/ko/guide/mcp/#permissions-from-preferences) 참고 |
 | `mcp_features` | Preferences › AI › MCP features: `gori mcp`가 도구를 제공하지 *않는* 워크벤치 탭을 `"<tab>": false`로 적습니다(`target`, `intercept`, `repeater`, `fuzzer`, `miner`, `oast`, `sequencer`, `decoder`, `jwt`, `cookie`, `comparer`, `rewriter`, `colormarker`, `probe`, `authorize`, `issues`, `evidence`, `notes`). 없으면 모든 탭을 제공합니다. 아는 탭은 `true`일 때만 켜지므로 다른 값은 꺼짐으로 읽고, `false`로 적힌 모르는 키는 보존됩니다. `gori mcp`가 시작할 때 읽습니다. [Preferences에서 기능 고르기](/ko/guide/mcp/#features-from-preferences) 참고 |

@@ -71,6 +71,8 @@ module Gori::Settings
   DEFAULT_PREVIEW_BODY_KIB    = 64
   DEFAULT_RESOURCE_METER      = true
   DEFAULT_TERMINAL_TITLE      = "project" # "project" | "tab" | "off"
+  PICKER_WALLPAPERS           = %w[stars gold]
+  DEFAULT_PICKER_WALLPAPER    = "stars"
   # Upper bound on the preview cap (KiB): kib*1024 must stay within Int32 or
   # preview_body_cap raises on the History navigation path. 65536 KiB = 64 MiB.
   MAX_PREVIEW_BODY_KIB = 65536
@@ -129,6 +131,7 @@ module Gori::Settings
   class_property? resource_meter : Bool = DEFAULT_RESOURCE_METER
   # Read live by the Runner's sync_terminal_title; validated to its three-value set on load.
   class_property terminal_title : String = DEFAULT_TERMINAL_TITLE
+  class_property picker_wallpaper : String = DEFAULT_PICKER_WALLPAPER
   # Notification prefs (settings:notifications). bell/toast are `?` toggles read live at the
   # emit sites; retention bounds the ring buffer (read live by Notifications#push).
   class_property? notify_bell : Bool = DEFAULT_NOTIFY_BELL
@@ -226,6 +229,9 @@ module Gori::Settings
     if v = o["terminal_title"]?.try(&.as_s?)
       self.terminal_title = normalize_terminal_title(v)
     end
+    if v = o["picker_wallpaper"]?.try(&.as_s?)
+      self.picker_wallpaper = PICKER_WALLPAPERS.includes?(v) ? v : DEFAULT_PICKER_WALLPAPER
+    end
   end
 
   # Allowed terminal-title modes; anything else falls back to the default.
@@ -302,7 +308,8 @@ module Gori::Settings
     {"wrap_lines", wrap_lines?, DEFAULT_WRAP_LINES},
     {"preview_body_kib", preview_body_kib, DEFAULT_PREVIEW_BODY_KIB},
     {"resource_meter", resource_meter?, DEFAULT_RESOURCE_METER},
-    {"terminal_title", terminal_title, DEFAULT_TERMINAL_TITLE}
+    {"terminal_title", terminal_title, DEFAULT_TERMINAL_TITLE},
+    {"picker_wallpaper", picker_wallpaper, DEFAULT_PICKER_WALLPAPER}
 
   defaulted_section notifications, "notifications",
     {"bell", notify_bell?, DEFAULT_NOTIFY_BELL},

@@ -562,9 +562,9 @@ describe SettingsView do
     end
   end
 
-  # Display is the TUI's merge of the settings.json `layout` and `display` sections: 14 fields
+  # Display is the TUI's merge of the settings.json `layout` and `display` sections: 15 fields
   # under three subheaders, which focus never lands on, persisted to the same two keys as before.
-  it "saves and resets the merged DISPLAY section (14 fields, 3 headers, both settings.json keys)" do
+  it "saves and resets the merged DISPLAY section (15 fields, 3 headers, both settings.json keys)" do
     dir = File.tempname("gori-settings-display-view")
     Dir.mkdir_p(dir)
     prev_home = ENV["GORI_HOME"]?
@@ -574,7 +574,7 @@ describe SettingsView do
       Gori::Settings.sitemap_expand_depth, Gori::Settings.default_detail_pane,
       Gori::Settings.show_gutter, Gori::Settings.wrap_lines?, Gori::Settings.preview_body_kib,
       Gori::Settings.tab_numbers?, Gori::Settings.tab_slots?,
-      Gori::Settings.resource_meter?, Gori::Settings.terminal_title,
+      Gori::Settings.resource_meter?, Gori::Settings.terminal_title, Gori::Settings.picker_wallpaper,
     }
     begin
       ENV["GORI_HOME"] = dir
@@ -592,10 +592,11 @@ describe SettingsView do
       Gori::Settings.tab_slots = false
       Gori::Settings.resource_meter = true
       Gori::Settings.terminal_title = "project"
+      Gori::Settings.picker_wallpaper = "stars"
 
       fields = SettingsView::SECTIONS[:display]
       fields.count(&.header).should eq(3)
-      fields.count { |f| !f.header }.should eq(14)
+      fields.count { |f| !f.header }.should eq(15)
       fields.select(&.header).map(&.label).should eq(["lists", "message panes", "window"])
       SettingsView::SECTIONS.has_key?(:layout).should be_false
 
@@ -610,7 +611,7 @@ describe SettingsView do
       backend.contains?("Probe finding preview").should be_true
 
       # Focus starts on the first field (not the `lists` header), and every move_field below
-      # steps over a header: 13 moves visit exactly the 14 fields.
+      # steps over a header: 14 moves visit exactly the 15 fields.
       v.toggle_or_move(1) # history list order: newest → oldest (choice)
       v.move_field(1)
       v.toggle_or_move(1) # history list time: absolute → relative (choice)
@@ -638,7 +639,9 @@ describe SettingsView do
       v.toggle_or_move(1) # resource meter off
       v.move_field(1)
       v.toggle_or_move(1) # terminal title: project + tab → tab
-      v.move_field(-3)
+      v.move_field(1)
+      v.toggle_or_move(1) # wallpaper: stars → gold
+      v.move_field(-4)
       v.move_field(-1) # back up over `window` onto the preview limit
       set_text(v, "0")
       v.save.should contain("invalid preview body limit \"0\"")
@@ -662,6 +665,7 @@ describe SettingsView do
       raw = JSON.parse(File.read(Gori::Settings.path))
       raw["layout"]["history_list_order"].as_s.should eq("oldest")
       raw["display"]["terminal_title"].as_s.should eq("tab")
+      raw["display"]["picker_wallpaper"].as_s.should eq("gold")
 
       v.reset_to_defaults
       v.save
@@ -679,9 +683,10 @@ describe SettingsView do
       Gori::Settings.tab_slots?.should eq(Gori::Settings::DEFAULT_TAB_SLOTS)
       Gori::Settings.resource_meter?.should eq(Gori::Settings::DEFAULT_RESOURCE_METER)
       Gori::Settings.terminal_title.should eq(Gori::Settings::DEFAULT_TERMINAL_TITLE)
+      Gori::Settings.picker_wallpaper.should eq("stars")
     ensure
       prev_home ? (ENV["GORI_HOME"] = prev_home) : ENV.delete("GORI_HOME")
-      Gori::Settings.history_list_order, Gori::Settings.history_time_format, Gori::Settings.history_preview, Gori::Settings.probe_preview, Gori::Settings.issues_preview, Gori::Settings.sitemap_expand_depth, Gori::Settings.default_detail_pane, Gori::Settings.show_gutter, Gori::Settings.wrap_lines, Gori::Settings.preview_body_kib, Gori::Settings.tab_numbers, Gori::Settings.tab_slots, Gori::Settings.resource_meter, Gori::Settings.terminal_title = prev
+      Gori::Settings.history_list_order, Gori::Settings.history_time_format, Gori::Settings.history_preview, Gori::Settings.probe_preview, Gori::Settings.issues_preview, Gori::Settings.sitemap_expand_depth, Gori::Settings.default_detail_pane, Gori::Settings.show_gutter, Gori::Settings.wrap_lines, Gori::Settings.preview_body_kib, Gori::Settings.tab_numbers, Gori::Settings.tab_slots, Gori::Settings.resource_meter, Gori::Settings.terminal_title, Gori::Settings.picker_wallpaper = prev
       FileUtils.rm_rf(dir)
     end
   end

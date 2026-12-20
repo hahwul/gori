@@ -1,0 +1,71 @@
+require "../spec_helper"
+require "../support/memory_backend"
+
+include Gori::Tui
+
+private def wallpaper_frame(art : PickerWallpaper, w = 160, h = 48, frame = ProjectPicker::ART_ANIM_DONE)
+  backend = MemoryBackend.new(w, h)
+  art.draw(Screen.new(backend), frame)
+  backend
+end
+
+describe Gori::Tui::PickerWallpaper do
+  it "protects the hero, card, details and footer as the terminal resizes" do
+    art = PickerWallpaper.new(ascii: false)
+    [{80, 24}, {120, 36}, {160, 48}, {192, 56}, {69, 18}, {101, 31}, {80, 24}].each do |w, h|
+      grid = wallpaper_frame(art, w, h)
+      box, _ = ProjectPicker.card_metrics(w, h)
+      (box.bottom + ProjectPicker::DETAIL_ROWS).times do |y|
+        grid.row(y)[box.x, box.w].strip.should be_empty
+      end
+      (h - 3...h).each { |y| grid.row(y).strip.should be_empty }
+      grid.row(h - 5).strip.should_not be_empty
+      grid.grid.flatten.uniq!.each { |c| Screen.draw_width(c.to_s).should eq(1) }
+    end
+    wallpaper_frame(art, 40, 20).grid.flatten.uniq!.should eq([' '])
+  end
+
+  it "places two discs above five distinct summits with the tallest in the middle" do
+    grid = wallpaper_frame(PickerWallpaper.new(ascii: false))
+    grid.row(10)[0, 55].strip.should_not be_empty
+    grid.row(10)[105, 55].strip.should_not be_empty
+
+    # Read the skyline from the painted cells. The low points between
+    # neighbouring summits must fall below both of them.
+    skyline = (0...160).map do |x|
+      (24..43).find { |y| grid.grid[y][x] != ' ' }.not_nil!
+    end
+    summits = [19, 45, 80, 114, 140].map { |x| skyline[x] }
+    [30, 61, 98, 129].each_with_index do |x, i|
+      skyline[x].should be > {summits[i], summits[i + 1]}.max
+    end
+    summits[2].should be < {summits[1], summits[3]}.min
+  end
+
+  it "fades in once, then holds still until the palette changes" do
+    saved = Theme.active_name
+    begin
+      Theme.apply("goridark")
+      art = PickerWallpaper.new
+      wallpaper_frame(art, frame: 0).grid.flatten.uniq!.should eq([' '])
+      early = wallpaper_frame(art, frame: 1)
+      dark = wallpaper_frame(art)
+      early.grid.should eq(dark.grid)
+      early.fg_grid.should_not eq(dark.fg_grid)
+      wallpaper_frame(art, frame: 100).fg_grid.should eq(dark.fg_grid)
+      Theme.apply("goriday")
+      light = wallpaper_frame(art)
+      light.grid.should eq(dark.grid)
+      light.fg_grid.should_not eq(dark.fg_grid)
+      light.bg_at(80, 43).should eq(Theme.bg)
+    ensure
+      Theme.apply(saved)
+    end
+  end
+
+  it "uses a printable density ramp on ASCII consoles" do
+    grid = wallpaper_frame(PickerWallpaper.new(ascii: true))
+    grid.grid.flatten.uniq!.size.should be > 2
+    grid.grid.flatten.all? { |c| ' ' <= c <= '~' }.should be_true
+  end
+end

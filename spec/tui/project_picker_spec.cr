@@ -24,11 +24,44 @@ private class ResizedProjectPicker < ProjectPicker
     @backend = MemoryBackend.new(width, height)
   end
 
+  def settled_frame(tick = 0) : MemoryBackend
+    @art_frame = ART_ANIM_DONE
+    @star_frame = tick
+    render
+    @backend.as(MemoryBackend)
+  end
+
   def screen_text : String
     @backend.as(MemoryBackend).grid.map(&.join).join('\n')
   end
 
   private def start_update_check : Nil
+  end
+end
+
+describe "ProjectPicker wallpaper selection" do
+  it "defaults to twinkling stars and switches to gold and back without resizing" do
+    root = File.tempname("gori-picker-wallpaper")
+    saved = Gori::Settings.picker_wallpaper
+    begin
+      picker = ResizedProjectPicker.new(Gori::ProjectRegistry.new(root), 160, 48)
+      Gori::Settings.picker_wallpaper = Gori::Settings::DEFAULT_PICKER_WALLPAPER
+      stars = picker.settled_frame
+      sky = picker.screen_text
+      sky.should contain("✦")
+      colours = stars.fg_grid.map(&.dup)
+      picker.settled_frame(1 << ProjectPicker::STAR_TWINKLE_SHIFT).fg_grid.should_not eq(colours)
+      picker.screen_text.should eq(sky)
+      Gori::Settings.picker_wallpaper = "gold"
+      picker.settled_frame.row(10)[0, 55].strip.should_not be_empty
+      picker.screen_text.should_not contain("✦")
+      Gori::Settings.picker_wallpaper = "stars"
+      picker.settled_frame
+      picker.screen_text.should eq(sky)
+    ensure
+      Gori::Settings.picker_wallpaper = saved
+      FileUtils.rm_rf(root)
+    end
   end
 end
 

@@ -19,6 +19,7 @@ require "./theme"
 require "./frame"
 require "./confirm_dialog"
 require "./project_marks"
+require "./picker_wallpaper"
 require "./notifications"
 require "./companion"
 require "./settings_view"
@@ -163,7 +164,7 @@ module Gori::Tui
       @entries = @registry.entries
       # Derived ONCE per registry read, both of them. `@projects` keeps the unfiltered array
       # allocation-free for the idle path (see `filtered_projects`), and `@discriminators` is
-      # constant between mutations while `render_list` runs ~20×/s off the starfield clock.
+      # constant between mutations while `render_list` runs ~20×/s on the idle poll.
       @projects = @entries.map(&.project).as(Array(Project))
       @discriminators = ProjectPicker.row_discriminators(@entries).as(Hash(String, String))
       # Shown only under the card for the project row the cursor is on — never on the rows.
@@ -2346,6 +2347,15 @@ module Gori::Tui
       end
     end
 
+    private def draw_wallpaper(screen : Screen, w : Int32, h : Int32) : Nil
+      case Settings.picker_wallpaper
+      when "gold"
+        (@gold_wallpaper ||= PickerWallpaper.new).draw(screen, @art_frame)
+      else
+        draw_starfield(screen, w, h)
+      end
+    end
+
     private def render : Nil
       screen = Screen.new(@backend)
       bars = @scrollbars ||= Scrollbars.new
@@ -2358,7 +2368,7 @@ module Gori::Tui
         present(screen)
         return
       end
-      draw_starfield(screen, w, h)
+      draw_wallpaper(screen, w, h)
       cw = {w - 4, MENU_WIDTH}.min
       cx = {(w - cw) // 2, 0}.max
       case @mode
@@ -2474,9 +2484,7 @@ module Gori::Tui
 
       # The decorative art (when it fits) sits ART_GAP rows above the wordmark;
       # card_metrics reserved ART_H + ART_GAP rows above `top` for exactly this.
-      # The logo stack (art + wordmark + tagline) draws straight on the starred
-      # canvas — no lifted panel band, and no band re-fill, which would punch a
-      # starless hole across the backdrop render already painted.
+      # Draw directly over the wallpaper so the logo has no panel behind it.
       draw_brand_art(screen, top - ART_H - ART_GAP, w, @art_frame) if ProjectPicker.art_shown?(w, h)
       render_hero_text(screen, top, w, h)
 
@@ -2615,7 +2623,7 @@ module Gori::Tui
       [{number, n ? Theme.text : Theme.muted}, {n == 1 ? " #{noun}" : " #{noun}s", Theme.muted}]
     end
 
-    # Miss Ring stands in the bottom-right corner, over the starfield and beside the card
+    # Miss Ring stands in the bottom-right corner, over the wallpaper and beside the card
     # — but only on the plain list: every other mode floats something of its own (the space
     # menu shares her corner outright), and the picker draws those AFTER the list, which
     # would clip her box and leave an orphaned corner behind.
