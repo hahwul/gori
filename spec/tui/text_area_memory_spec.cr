@@ -190,4 +190,17 @@ describe Gori::Tui::TextArea do
     area.text.same?(original).should be_true
     area.cx.should eq(5000)
   end
+
+  it "recounts the caret after cutting a glyph between partial characters" do
+    area = TextArea.new("한\xe2x\x82\xac!")
+    area.place_cursor(0, 3)
+    area.backspace
+    area.text.should eq("한€!")
+    area.cx.should eq(2)
+    area.undo
+    area.place_cursor(0, 2)
+    area.delete
+    area.text.should eq("한€!")
+    area.cx.should eq(2)
+  end
 end

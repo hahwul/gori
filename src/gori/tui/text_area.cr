@@ -736,6 +736,15 @@ module Gori::Tui
       refresh_env_complete
     end
 
+    # A cut can complete a codepoint across the gap. Only that case
+    # needs the byte offset of the old seam to locate the new caret.
+    private def cut_line(line : String, from : Int32, to : Int32) : {String, Int32}
+      edited = LineEdit.cut(line, from, to)
+      return {edited, from} if edited.size == line.size - (to - from)
+      seam = line.char_index_to_byte_index(from) || raise IndexError.new
+      {edited, Utf8.char_index_after(edited, seam)}
+    end
+
     def backspace : Nil
       # A selection outranks the character: ⌫ with text selected removes the SELECTION, at
       # the buffer start as much as anywhere else — so the early return below (which exists
@@ -754,7 +763,7 @@ module Gori::Tui
         # (Composing a cluster codepoint-by-codepoint is the IME's job, via preedit; once it
         # has COMMITTED a glyph, taking it apart is not something a backspace should do.)
         st = Screen.cluster_start(line, cx - 1)
-        @lines[@cy], @cx = splice(line[0, st], line[cx..])
+        @lines[@cy], @cx = cut_line(line, st, cx)
       elsif @cy > 0
         push_undo(@cy - 1, 2)
         prev = @lines[@cy - 1]
@@ -898,7 +907,7 @@ module Gori::Tui
       push_undo
       word_left
       line = @lines[@cy]
-      @lines[@cy], @cx = splice(line[0, @cx], line[from.clamp(0, line.size)..])
+      @lines[@cy], @cx = cut_line(line, @cx, from.clamp(0, line.size))
       content_changed
       refresh_env_complete
       true
@@ -913,7 +922,7 @@ module Gori::Tui
       if cx < line.size
         push_undo
         # Whole-cluster forward delete, mirroring backspace — see the note there.
-        @lines[@cy], cx = splice(line[0, cx], line[Screen.cluster_end(line, cx + 1)..])
+        @lines[@cy], cx = cut_line(line, cx, Screen.cluster_end(line, cx + 1))
       elsif @cy < @lines.size - 1
         push_undo(@cy, 2)
         @lines[@cy], cx = splice(line, @lines[@cy + 1])
