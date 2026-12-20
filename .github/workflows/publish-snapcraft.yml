@@ -1,6 +1,12 @@
 ---
 name: Snapcraft Publish
 on:
+  pull_request:
+    paths:
+      - snap/snapcraft.yaml
+      - scripts/build-quic-deps.sh
+      - scripts/quic_abi_check.sh
+      - .github/workflows/publish-snapcraft.yml
   release:
     types: [published]
   workflow_dispatch:
@@ -37,7 +43,7 @@ jobs:
         # `--version` starts at all, the whole library set is present in the snap.
         # This gate runs before publish, so a broken snap never reaches the store.
         run: |
-          sudo snap install core24
+          sudo snap install core26
           sudo snap install --dangerous "${{ steps.build.outputs.snap }}"
           /snap/bin/gori --version
       - if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
