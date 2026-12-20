@@ -4,7 +4,9 @@ description = "Install gori via curl, Chocolatey, Homebrew, the AUR, Snap, Nix, 
 weight = 10
 +++
 
-gori is written in [Crystal](https://crystal-lang.org/). Pick a pre-built channel below, or [build from source](#build-from-source) if none fits your platform. Every channel installs the same `gori` binary. Once it's on your `PATH`, jump to [Verify the Installation](#verify-the-installation).
+gori is written in [Crystal](https://crystal-lang.org/). Pick a pre-built channel below, or [build from source](#build-from-source) if none fits your platform. Once `gori` is on your `PATH`, jump to [Verify the Installation](#verify-the-installation).
+
+**HTTP/3** landed on `main` after v0.11.1. The macOS and Linux release builds now include it. The Windows release (including Chocolatey) and the Linux [Snap](#snap) package ship [without HTTP/3](#building-without-http-3).
 
 ## Quick install (curl)
 

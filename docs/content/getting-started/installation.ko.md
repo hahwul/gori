@@ -4,7 +4,9 @@ description = "curl, Chocolatey, Homebrew, AUR, Snap, Nix, Docker, 사전 빌드
 weight = 10
 +++
 
-gori는 [Crystal](https://crystal-lang.org/)로 작성되었습니다. 아래에서 사전 빌드된 채널을 고르거나, 플랫폼에 맞는 것이 없으면 [소스에서 빌드](#build-from-source)하세요. 모든 채널은 동일한 `gori` 바이너리를 설치합니다. 바이너리가 `PATH`에 올라가면 [설치 확인](#verify-the-installation)으로 넘어가세요.
+gori는 [Crystal](https://crystal-lang.org/)로 작성되었습니다. 아래에서 사전 빌드된 채널을 고르거나, 플랫폼에 맞는 것이 없으면 [소스에서 빌드](#build-from-source)하세요. `gori`가 `PATH`에 올라가면 [설치 확인](#verify-the-installation)으로 넘어가세요.
+
+**HTTP/3**은 v0.11.1 이후 `main`에 추가됐습니다. 현재 macOS와 Linux용 릴리스 빌드에는 HTTP/3이 포함됩니다. Windows 릴리스(Chocolatey 포함)와 Linux [Snap](#snap) 패키지는 [HTTP/3 없이 빌드](#building-without-http-3)됩니다.
 
 ## 빠른 설치 (curl) {#quick-install-curl}
 

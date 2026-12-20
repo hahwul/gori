@@ -150,7 +150,9 @@ Mouse works when enabled (Preferences → **Editor & Keys** → **Mouse**): clic
 
 ## 5. Read a flow in History
 
-Make sure History is active (`3`). Every request/response is a *flow*: start line, headers, body (the first 2 MiB by default), plus HTTP/2 frames, WebSocket messages, and decoded JWT / SAML / GraphQL when present.
+Make sure History is active (`3`). Every request/response is a *flow*: start line, headers, body (the first 2 MiB by default), plus HTTP/2 or HTTP/3 frames, WebSocket messages, and decoded JWT / SAML / GraphQL when present.
+
+Expect HTTP/1.1 or HTTP/2 in this walkthrough. The default forward proxy carries TCP, while [HTTP/3 (QUIC)](/reference/capabilities/#protocols-and-operations) uses UDP.
 
 <figure class="tui-shot">
   <img src="/images/tui/history.svg" alt="gori History tab listing captured HTTP flows with time, method, protocol, host, path, status, type, size and duration columns" width="1206" height="520" loading="lazy" decoding="async">

@@ -1,6 +1,6 @@
 +++
 title = "Gori: HTTP Intercepting Proxy for the Terminal"
-description = "gori is a fast, keyboard-driven HTTP/HTTPS intercepting proxy and web security toolkit for authorized testing in the terminal."
+description = "gori is a keyboard-driven intercepting proxy for authorized security testing in the terminal. It supports HTTP/1.1, HTTP/2, HTTP/3, WebSocket, gRPC and SSE."
 image = "/images/og-card.png"
 +++
 

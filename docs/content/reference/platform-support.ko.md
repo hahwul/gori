@@ -22,6 +22,8 @@ Tier 1은 "gori 전부가 동작하는" 플랫폼입니다. 각 플랫폼은 다
 | Linux x86_64 | `gori-v*-linux-x86_64` (정적, musl) | AUR, Snap, Nix, Docker | PR마다 변경에 대응하는 스펙, `main` 푸시마다 전체 스펙 스위트. 릴리스 바이너리는 정적 링크 여부 확인 후 실행 |
 | Linux arm64 | `gori-v*-linux-arm64` (정적, musl) | Nix, Docker | `main` 푸시마다 Docker 이미지를 네이티브로 빌드. 릴리스 바이너리는 정적 링크 여부 확인 후 실행 |
 
+macOS와 Linux용 릴리스 빌드에는 v0.11.1 이후 `main`에 추가된 [HTTP/3](/ko/getting-started/installation/)이 포함됩니다. Linux [Snap 패키지](/ko/getting-started/installation/#snap)는 기반 환경이 OpenSSL 3.0을 사용해 HTTP/3을 지원하지 않습니다.
+
 macOS와 Linux arm64에서는 CI가 스펙 스위트를 돌리지 않으므로, 이 대상에서만 나타나는 회귀는 CI가 잡지 못합니다.
 
 ## Tier 2 {#tier-2}
@@ -38,6 +40,7 @@ Windows 릴리스 바이너리는 v0.8.0부터 제공됩니다.
 
 | 영역 | Windows에서는 |
 |------|---------------|
+| HTTP/3 | Windows 릴리스는 [HTTP/3 없이 빌드](/ko/getting-started/installation/#building-without-http-3)됩니다. Chocolatey와 Windows용 Claude Desktop 번들도 같은 바이너리를 사용합니다. |
 | 콘솔 | TUI는 VT 시퀀스(Windows 10 1809 이상)가 필요합니다. 기본 Windows 콘솔에서는 ASCII 테두리와 기호를 쓰고, 콘솔이 RGB 색상을 16색 팔레트로 표시합니다. 캡처하거나 편집 중인 본문은 들어온 기호를 그대로 둡니다. 콘솔 글꼴이 Consolas 같은 라틴 글꼴이면, 세션 동안 한글이 두 칸을 채우도록 전각 글꼴(설치되어 있으면 Malgun Gothic)로 바꾸고 종료할 때 원래 글꼴로 되돌립니다. 어느 터미널에서든 같은 기호를 쓰려면 `GORI_ASCII=1`, 유니코드 테두리와 기호를 쓰려면 `GORI_ASCII=0`을 설정하세요. Windows Terminal에서 굵은 글자를 쓰려면 프로필의 [강조 텍스트 스타일](https://learn.microsoft.com/windows/terminal/customize-settings/profile-appearance#intense-text-formatting)을 Bold 또는 All로 설정하세요. |
 | Windows Terminal 단축키 | gori Preferences에는 `Alt+,`를, Repeater나 Fuzzer의 프로토콜 전환에는 `Alt+V`를 사용하세요. Windows Terminal은 Ctrl 조합을 자체 설정과 붙여넣기에 사용합니다. |
 | 시그널 | POSIX 시그널이 없습니다. Ctrl-C와 Ctrl-Break는 `INT`로, 콘솔 창 닫기·로그오프·종료는 `TERM`으로 처리합니다. 다만 후자는 Windows가 곧바로 프로세스를 끝내므로 정리 작업에 쓸 시간이 거의 없습니다. |
