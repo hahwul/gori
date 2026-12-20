@@ -423,8 +423,7 @@ describe Gori::Tui::Runner do
   it "shows only applicable Activity actions and follows a committed text filter through both Esc presses" do
     TuiContract.with_session("runner-activity-footer") do |session|
       runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
-      runner.focus_tab(:project, :body)
-      runner.activity_refresh
+      runner.focus_tab(:activity, :body)
       footer = -> {
         y = Gori::Tui::Layout.compute(160, 24, Gori::Settings.statusline_active?).status.y
         runner.paint(160, 24).row(y)
@@ -452,9 +451,10 @@ describe Gori::Tui::Runner do
       line.should_not contain(":Copy")
       line.should_not contain(":Open")
       runner.press(Termisu::Input::Key::Escape)
-      footer.call.should contain("Esc:Strip")
-      runner.press(Termisu::Input::Key::Escape)
       footer.call.should contain("Esc:Tabs")
+      runner.@focus.should eq(:body)
+      runner.press(Termisu::Input::Key::Escape)
+      runner.@focus.should eq(:menu)
     end
   end
 
@@ -1096,11 +1096,10 @@ describe Gori::Tui::Runner do
       runner.discover.add(Gori::Tui::DiscoverRun.new("http://localhost/second", Gori::Discover::Config.new))
       session.store.insert_event("discover", "job_done", :info, "Live run", goto_tab: "target", goto_session_id: run.id)
       session.store.insert_event("discover", "job_done", :info, "Old run", goto_tab: "target", goto_session_id: 1_i64)
-      runner.focus_tab(:project)
-      runner.activity_refresh
+      runner.focus_tab(:activity)
 
       runner.press(Termisu::Input::Key::Enter)
-      runner.active_tab.should eq(:project)
+      runner.active_tab.should eq(:activity)
       runner.toast.should eq("Result is no longer available")
 
       runner.press(Termisu::Input::Key::Down)

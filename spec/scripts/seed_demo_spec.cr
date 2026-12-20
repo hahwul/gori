@@ -50,9 +50,9 @@ describe DemoActivity do
     with_store do |store|
       seed_activity(store)
       warnings = store.events_recent(10, source: "bindings", levels: ["warn"]).rows
-      warnings.map { |row| Gori::Tui::ProjectView.activity_target(row).not_nil!.flow_id }.should eq([15_i64, 12_i64])
+      warnings.map { |row| Gori::Tui::ActivityView.activity_target(row).not_nil!.flow_id }.should eq([15_i64, 12_i64])
       jobs = store.events_after(0_i64, 500).select { |row| row.kind == "job_done" }
-      targets = jobs.map { |row| Gori::Tui::ProjectView.activity_target(row).not_nil! }
+      targets = jobs.map { |row| Gori::Tui::ActivityView.activity_target(row).not_nil! }
       targets.map { |t| {t.tab, t.session_id} }.should eq([
         {:miner, 21_i64}, {:sequencer, 22_i64}, {:target, nil}, {:fuzzer, 23_i64},
       ])

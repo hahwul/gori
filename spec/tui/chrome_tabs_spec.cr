@@ -16,6 +16,18 @@ describe "Chrome.reconcile" do
     out.find { |(s, _, _)| s == :project }.not_nil![2].should be_true
   end
 
+  it "adds Activity to old layouts without taking a slot or masking the legacy default" do
+    old = Chrome::TABS.reject { |(sym, _)| sym == :activity }
+    prefs = old.map { |(sym, _)| {sym.to_s, !Chrome::LEGACY_DEFAULT_HIDDEN.includes?(sym)} }
+    restored = Chrome.reconcile(prefs, capped: false)
+    Chrome.legacy_default?(restored).should be_true
+    restored[1].should eq({:activity, "Activity", false})
+
+    custom = [{"notes", true}, {"project", true}, {"target", false}]
+    Chrome.visible_tabs(custom).map(&.first).first(2).should eq([:notes, :project])
+    Chrome.visible_tabs(custom).map(&.first).should_not contain(:activity)
+  end
+
   it "fills the nine slots with the capture → triage → record loop, and nothing else" do
     # The default set IS nine, chosen rather than truncated to: an operator's first session
     # goes Project → Target → History → Intercept → Repeater → Fuzzer → Probe → Issues →
@@ -151,21 +163,7 @@ end
 describe "Chrome.split_tabs hidden list" do
   it "returns the specialised tabs hidden from the bar by default" do
     hid = Chrome.split_tabs([] of {String, Bool})[1].map(&.first)
-    # Colormarker joins them: it is a niche display lens, and a fresh install should not
-    # spend a tab slot on a list that is empty until someone writes a colour rule. Authorize
-    # is the same kind of specialised workbench (seeded on demand), so it starts hidden too.
-    # Cookie (#863) is a specialised tool tab like the others — a fresh install with 15 tabs
-    # already on the bar should not spend a slot on it until a tester reaches for it.
-    # JWT was made visible by #747 and is behind `0` again now that the bar is nine slots:
-    # it is a workbench you reach FOR once a Bearer token turns up, not one you live in.
-    # Evidence is also hidden until the operator opts into the archive after freezing the
-    # first exchange (#1039).
-    #
-    # The list is longer than DEFAULT_HIDDEN because the bar is nine slots: the six above plus
-    # the six the cap pushed off a fifteen-tab default strip, in catalog order.
-    # Twelve, in catalog order — the six specialised tabs above plus the five workbenches
-    # and Help that the nine-slot default moved behind `0` (see DEFAULT_HIDDEN).
-    hid.should eq([:miner, :oast, :sequencer, :decoder, :jwt, :cookie, :comparer,
+    hid.should eq([:activity, :miner, :oast, :sequencer, :decoder, :jwt, :cookie, :comparer,
                    :rewriter, :colormarker, :authorize, :evidence, :help])
     hid.size.should eq(Chrome::TABS.size - Chrome::MAX_SLOTS)
   end

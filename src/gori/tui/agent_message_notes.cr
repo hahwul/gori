@@ -140,14 +140,14 @@ module Gori::Tui
           if (d = r.detail) && !d.empty?
             io << "\n\n"
             if d.size > MISSED_DETAIL_MAX
-              io << d[0, MISSED_DETAIL_MAX] << "\n… (cut here; the full reply is in the Activity pane)"
+              io << d[0, MISSED_DETAIL_MAX] << "\n… (cut here; the full reply is in the Activity tab)"
             else
               io << d
             end
           end
         end
         if count > rows.size
-          io << "\n\n… and " << (count - rows.size) << " more in the Project tab's Activity pane."
+          io << "\n\n… and " << (count - rows.size) << " more in the Activity tab."
         end
       end
     end

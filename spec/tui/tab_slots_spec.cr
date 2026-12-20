@@ -124,7 +124,7 @@ describe "the nine-slot cap as a setting" do
       ov.slot_of(0).should eq(1)
       ov.slot_of(1).should eq(2)
       # the SYMBOLS swapped, which is the point: the numbers belong to positions, not tabs
-      ov.to_prefs.first[0].should eq(Chrome::TABS[1][0].to_s)
+      ov.to_prefs.first(2).map(&.first).should eq(["target", "project"])
     end
   end
 end

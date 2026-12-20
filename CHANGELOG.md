@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Activity has its own tab for project events and agent actions. Project shows its overview and description together, with Scope, Hosts, Env and Settings in separate cards.
 - `just build` downloads and builds missing HTTP/3 libraries once and reuses them on later builds (#825)
 - Comparer shows edits near the 1,500-line cutoff more accurately and returns to the same line after unfolding. Large comparisons and horizontal scrolling use less memory (#2242)
 - The README and Brand Kit feature Five Peaks in Gold, inspired by the Korean royal screen *Irworobongdo*. Choose it under Display → Picker wallpaper or keep the default starfield (#2237)

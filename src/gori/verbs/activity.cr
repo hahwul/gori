@@ -2,8 +2,8 @@ require "../verb"
 
 module Gori
   module Verbs
-    # The Project tab's ACTIVITY pane actions — a DISTINCT scope from the four configuration
-    # panes beside it, so `s`/`l`/`a` narrow the event feed and never touch Scope or Env.
+    # The Activity tab's actions — a distinct scope, so `s`/`l`/`a` narrow the
+    # event feed and never touch Scope or Env.
     #
     # Unlike its siblings this pane has no a/e/d: the feed is append-only and read here, so the
     # verbs are all lenses over it plus one jump. They go through the keymap rather than being

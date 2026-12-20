@@ -26,7 +26,7 @@ describe "Gori::Verbs.register_activity" do
     r["activity.copy"].chords.should eq([typed_chord("y")])
     r["activity.copy"].menu_key.should eq('y')
     ctx = FakeExecContext.new
-    ctx.current_tab = :project
+    ctx.current_tab = :activity
     r["activity.copy"].available?(ctx).should be_false
     ctx.activity_has_row = true
     r["activity.copy"].available?(ctx).should be_true

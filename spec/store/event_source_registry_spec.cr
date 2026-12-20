@@ -1,7 +1,7 @@
 require "../spec_helper"
 
 # `events.source` is a FREE STRING — `insert_event` writes whatever it is handed — and three
-# surfaces narrow on it: the Activity pane's `s` chip (`ProjectView::ACT_SOURCES`), that chip's
+# surfaces narrow on it: the Activity tab's `s` chip (`ActivityView::ACT_SOURCES`), that chip's
 # keybinding help, and MCP `list_events{source}`. All three read `Store::EVENT_SOURCES`, which is
 # what keeps them from drifting apart.
 #
@@ -81,8 +81,8 @@ describe "Store::EVENT_SOURCES" do
   # The pane's chip and MCP's closed filter are the two consumers, and both are generated from
   # the list rather than spelled again — so a registered source is reachable from both by
   # construction. This pins that they still are.
-  it "is what the Activity pane's chip cycles" do
-    Gori::Tui::ProjectView::ACT_SOURCES.should eq([nil] + Gori::Store::EVENT_SOURCES)
+  it "is what the Activity tab's chip cycles" do
+    Gori::Tui::ActivityView::ACT_SOURCES.should eq([nil] + Gori::Store::EVENT_SOURCES)
   end
 end
 

@@ -428,8 +428,8 @@ describe "ProjectView#pane_at" do
       rect = Rect.new(0, 0, 120, 30)
       view.render(Screen.new(MemoryBackend.new(120, 30)), rect, focused: false)
 
-      view.pane_at(rect, rect.x + 1, rect.y).should eq(:overview)
-      # DESCRIPTION is the first chip, so it's active by default: both edges of the body
+      view.pane_at(rect, rect.x + 1, rect.y + 1).should eq(:overview)
+      # Overview is the first chip, so it's active by default: both edges of the body
       # belong to it, where the old tiling would have answered :scope on the left.
       body_y = rect.y + 14
       view.pane_at(rect, rect.x + 1, body_y).should eq(:desc)
@@ -437,6 +437,7 @@ describe "ProjectView#pane_at" do
 
       view.focus_pane(:settings)
       view.render(Screen.new(MemoryBackend.new(120, 30)), rect, focused: false)
+      view.pane_at(rect, rect.x + 1, rect.y + 1).should eq(:settings)
       view.pane_at(rect, rect.x + 1, body_y).should eq(:settings)
       view.pane_at(Rect.new(0, 0, 0, 0), 0, 0).should be_nil
     end
@@ -451,7 +452,7 @@ describe "ProjectView#pane_at" do
       rect = Rect.new(0, 0, 120, 14) # short enough that the old layout hid ENV
       view.render(Screen.new(MemoryBackend.new(120, 14)), rect, focused: false)
 
-      view.pane.should eq(:desc) # the strip opens on DESCRIPTION
+      view.pane.should eq(:desc) # the strip opens on Overview
       visited = [view.pane]
       while view.pane_advance(1)
         visited << view.pane
@@ -489,8 +490,12 @@ describe "ProjectView#pane_at" do
       chips = (rect.x...rect.right).compact_map { |x| view.strip_chip_at(rect, x, strip_y) }.uniq
       chips.should eq(hits)
       view.strip_chip_at(rect, rect.x + 1, rect.y + 14).should be_nil # inside the card
-      view.strip_chip_at(rect, rect.x + 1, rect.y).should be_nil      # OVERVIEW band
-      view.strip_chip_at(Rect.new(0, 0, 0, 0), 0, 0).should be_nil    # empty layout
+      strip_y.should eq(rect.y)
+      view.strip_chip_at(rect, rect.x + 1, rect.y + 1).should be_nil # OVERVIEW band
+      view.focus_pane(:settings)
+      view.render(Screen.new(MemoryBackend.new(160, 30)), rect, focused: true)
+      view.strip_chip_at(rect, rect.x + 1, strip_y).should eq(:desc)
+      view.strip_chip_at(Rect.new(0, 0, 0, 0), 0, 0).should be_nil # empty layout
     end
   end
 end
@@ -1078,16 +1083,5 @@ describe "ProjectView DESCRIPTION READ selection across a document hand-over" do
       view.desc_selection?.should be_true
       view.desc_copy_text.should eq("beta")
     end
-  end
-end
-
-describe "ProjectView activity actor label" do
-  it "names the client beside the actor, and stays the bare actor without one" do
-    labeled = Gori::Store::EventRow.new(1_i64, 0_i64, "agent", "agent_action", "info", "x",
-      actor: "mcp", actor_label: "claude-code pid 4242")
-    ProjectView.act_actor_text(labeled).should eq("agent · claude-code pid 4242")
-    ProjectView.act_copy_line(labeled).should contain("agent · claude-code pid 4242 · x")
-    bare = Gori::Store::EventRow.new(1_i64, 0_i64, "scope", "edit", "info", "x", actor: "tui")
-    ProjectView.act_actor_text(bare).should eq("tui")
   end
 end

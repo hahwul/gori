@@ -431,7 +431,7 @@ module Gori
       # this list in sync with Tui::Chrome::TABS so every catalog tab — including the
       # default-hidden ones (Miner, Sequencer) — stays reachable from the command palette.
       {
-        :project => "Project", :target => "Target", :history => "History", :intercept => "Intercept",
+        :project => "Project", :activity => "Activity", :target => "Target", :history => "History", :intercept => "Intercept",
         :repeater => "Repeater", :fuzzer => "Fuzzer", :miner => "Miner", :oast => "OAST",
         :sequencer => "Sequencer", :decoder => "Decoder", :jwt => "JWT", :cookie => "Cookie",
         :comparer => "Comparer", :evidence => "Evidence",

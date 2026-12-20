@@ -95,7 +95,7 @@ describe Gori::Tui::HelpView do
     registry = Gori::Verbs.registry
     rows = help_item_rows(registry)
     {"HISTORY" => "history.clear", "ISSUES" => "issues.clear", "PROBE" => "probe.clear",
-     "AUTHORIZE" => "authorize.clear", "PROJECT" => "activity.clear"}.each do |section, id|
+     "AUTHORIZE" => "authorize.clear", "ACTIVITY" => "activity.clear"}.each do |section, id|
       _, _, row = rows.find! { |(name, item, _)| name == section && item.verb_id == id }
       row.a.should eq("⇧X"), id
       row.b.should contain("clear"), id

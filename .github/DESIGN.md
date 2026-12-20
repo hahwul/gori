@@ -7035,3 +7035,13 @@ OpenSSL. Crystal's Windows bindings read the first `openssl_VERSION` on
 puts aliases of vcpkg's libraries and its version marker first in that path.
 It checks the selected version before building the release binary. This keeps
 the compiler's bundled OpenSSL out of the resulting executable.
+
+### 2026-12-20 — Activity is a top-level tab
+
+The event feed records actions across the project. It has its own controller and
+view, reached through the tab picker or palette. It starts off the bar so saved
+layouts and the nine default shortcuts keep their positions. The existing
+`ProjectActivity` keymap scope stays valid for saved bindings.
+
+Project keeps the strip in one place. Overview shares its space with the editable
+description. Scope, Hosts, Env and Settings each use the full area below the strip.

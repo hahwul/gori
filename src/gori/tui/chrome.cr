@@ -11,6 +11,7 @@ module Gori::Tui
     # this constant is only the catalog every config is reconciled against.
     TABS = [
       {:project, "Project"},
+      {:activity, "Activity"},
       {:target, "Target"},
       {:history, "History"},
       {:intercept, "Intercept"},
@@ -43,6 +44,7 @@ module Gori::Tui
     # columns — what survives beside the label in the picker's 58-wide card.
     TAB_SUMMARY = {
       :project     => "targets, scope and project settings",
+      :activity    => "project events and agent actions",
       :target      => "one host, mapped — tree and discover",
       :history     => "every request the proxy captured",
       :intercept   => "hold requests and edit them in flight",
@@ -127,14 +129,14 @@ module Gori::Tui
     # `TABS` is deliberately NOT reordered to achieve this: its order is what reconcile uses
     # to slot a NEW tab next to its catalog neighbours in an existing config, so it has to keep
     # meaning "where this tab lives relative to the others", not "the default bar".
-    DEFAULT_HIDDEN = [:miner, :oast, :sequencer, :decoder, :jwt, :cookie, :comparer,
+    DEFAULT_HIDDEN = [:activity, :miner, :oast, :sequencer, :decoder, :jwt, :cookie, :comparer,
                       :rewriter, :colormarker, :authorize, :evidence, :help]
 
     # The default set BEFORE the nine slots. Kept so a saved layout that was never customised
     # can be RECOGNISED (`legacy_default?`) and handed the new default, rather than truncated
     # by position into a bar that is neither the old one nor the new one — see
     # `Runner.settle_tab_slots`. Delete this once no config in the wild predates the slots.
-    LEGACY_DEFAULT_HIDDEN = [:miner, :sequencer, :colormarker, :authorize, :cookie, :evidence]
+    LEGACY_DEFAULT_HIDDEN = [:activity, :miner, :sequencer, :colormarker, :authorize, :cookie, :evidence]
 
     # The bar is NINE NUMBERED SLOTS and nothing more. `1`-`9` is the primary way to move
     # between tabs, so a slot without a digit — or a digit without a slot — is a bar that

@@ -33,9 +33,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     @tabs[@active_tab]?.try(&.subtab_strip_shown?) || false
   end
 
-  # The active tab renders its OWN chip strip away from the body's top edge (Project puts it
-  # under the OVERVIEW band), so the shell's strip rect describes the wrong rows — skip the
-  # shell's strip click path and let the controller's handle_click claim chips itself.
+  # Project draws its own strip and handles its chip clicks in the controller.
   private def subtab_strip_self_drawn? : Bool
     @tabs[@active_tab]?.try(&.subtab_strip_self_drawn?) || false
   end

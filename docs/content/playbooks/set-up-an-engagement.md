@@ -46,7 +46,7 @@ Press `s` anywhere to toggle the **scope lens**. It filters History, the Sitemap
 
 ## 4. Contain the test with the sandbox
 
-The **sandbox** blocks out-of-scope traffic. Turn it on from the **Project → Project settings** pane, or from anywhere with `Ctrl-P` → **Toggle sandbox**:
+The **sandbox** blocks out-of-scope traffic. Turn it on from the **Project → Settings** pane, or from anywhere with `Ctrl-P` → **Toggle sandbox**:
 
 ```bash
 gori run project sandbox on
@@ -60,7 +60,7 @@ Because scope is an allowlist, **a sandbox with no include rule blocks everythin
 
 ## 5. Redirect a host without touching DNS (optional)
 
-If your target's name has to resolve somewhere other than public DNS (a staging box, a local instance), add a **host override** in the **Project → Host overrides** sub-tab. It changes only the TCP dial target. The SNI, certificate name, and `Host` header keep the original name, so the server sees an ordinary request:
+If your target's name has to resolve somewhere other than public DNS (a staging box, a local instance), add a **host override** in the **Project → Hosts** sub-tab. It changes only the TCP dial target. The SNI, certificate name, and `Host` header keep the original name, so the server sees an ordinary request:
 
 ```bash
 gori run project host-override add --host=api.example.com --ip=10.0.0.1

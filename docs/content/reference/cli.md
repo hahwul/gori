@@ -1373,7 +1373,7 @@ gori run fuzz --flow 42 --auto --preset sqli > hits.txt && gori run notify "fuzz
 | `--level=LEVEL` | `info` (default) \| `success` \| `warn` \| `error`; anything else is refused |
 | `--format json` / `--json` | `{ok, id, project, summary, tui}`, where `tui` is `{live, windows}` or `{unknown: true}`, the shape MCP `reply_to_operator` and `get_current_context` use |
 
-The line is written to the project's event feed under the `script` source, so the ring shows it without the `ai` marker an agent's reply carries, and the Activity pane can filter it. It is written whether or not a TUI is open, and `notify` exits `0` either way. The output says whether a window was there to show it. When none was, the next TUI to open on the project sums it up in one note along with any agent replies that also arrived while it was closed.
+The line is written to the project's event feed under the `script` source, so the ring shows it without the `ai` marker an agent's reply carries, and the Activity tab can filter it. It is written whether or not a TUI is open, and `notify` exits `0` either way. The output says whether a window was there to show it. When none was, the next TUI to open on the project sums it up in one note along with any agent replies that also arrived while it was closed.
 
 ### run links
 

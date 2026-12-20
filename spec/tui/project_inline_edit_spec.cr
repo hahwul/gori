@@ -95,7 +95,7 @@ describe "Project HOST OVERRIDES inline edit" do
     end
   end
 
-  it "exits Description INS mode and saves when clicking the active Description chip" do
+  it "exits Description INS mode and saves when clicking the active Overview chip" do
     with_overrides do |ctl, _host, session|
       ctl.jump_subtab(ProjectView::PANES.index(:desc).not_nil!)
       ctl.view.enter_desc_insert!
@@ -103,8 +103,8 @@ describe "Project HOST OVERRIDES inline edit" do
       ctl.view.desc_insert_mode?.should be_true
 
       frame = TuiContract.render(ctl)
-      chip_row = (0...RECT.h).find! { |y| frame.row(y).includes?("Description") }
-      chip_x = frame.row(chip_row).index!("Description") + 1
+      chip_row = (0...RECT.h).find! { |y| frame.row(y).includes?("Overview") }
+      chip_x = frame.row(chip_row).index!("Overview") + 1
       ctl.handle_click(RECT, chip_x, chip_row).should be_true
 
       ctl.view.desc_insert_mode?.should be_false

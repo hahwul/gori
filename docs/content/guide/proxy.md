@@ -281,7 +281,7 @@ When you *have* the schema, gori uses it. Point a project at a **descriptor set*
 protoc --descriptor_set_out=api.desc --include_imports -I. api.proto
 ```
 
-Set the path in **Project → Project settings → Proto schema**: a `.desc` file, or a directory of them (`.desc`, `.pb`, `.protoset`, `.fds`, `.bin`). Leave it blank and gori loads every descriptor set in `~/.gori/protos/`, so a file there serves every project that has no path of its own. The row shows what loaded (`2 files · 41 messages · 12 rpcs`) or why nothing did. It is a project setting, since a `.proto` describes one target's API.
+Set the path in **Project → Settings → Proto schema**: a `.desc` file, or a directory of them (`.desc`, `.pb`, `.protoset`, `.fds`, `.bin`). Leave it blank and gori loads every descriptor set in `~/.gori/protos/`, so a file there serves every project that has no path of its own. The row shows what loaded (`2 files · 41 messages · 12 rpcs`) or why nothing did. It is a project setting, since a `.proto` describes one target's API.
 
 A descriptor set is itself protobuf, so gori parses one with its own decoder and needs no `protoc` at runtime. gori does **not** read `.proto` source files. Point it at one and it says so, with the command above.
 
@@ -851,7 +851,7 @@ Host overrides are a `/etc/hosts`-style map. They dial a specific IP (or `IP:POR
 
 | Layer | Where | Precedence |
 |-------|-------|------------|
-| **Project** | **Project** tab → Host overrides pane (`a` / `e` / `d`) | Wins on collision |
+| **Project** | **Project** tab → Hosts pane (`a` / `e` / `d`) | Wins on collision |
 | **Global** | Preferences (`Ctrl-,`) → **Network & Tabs** → **Network** → **Host overrides**, `Ctrl-P` → **Settings: Host overrides**, or `hostname_overrides` in `settings.json` | Fallback |
 
 They are useful for staging hosts, IP-based virtual hosts, or pointing a production hostname at a lab box while keeping the `Host` header intact.
@@ -969,7 +969,7 @@ In Wireshark, set Preferences → Protocols → TLS → **(Pre)-Master-Secret lo
 
 ## Project Tab
 
-A sub-tab strip sits under the **Project** tab's overview. `←`/`→` switch cards, `↓`/`Enter` drop into the one showing, and `Esc` (or `↑` at the top) comes back up to the strip.
+A sub-tab strip sits at the top of **Project**. `←`/`→` switch cards, `↓`/`Enter` drop into the one showing, and `Esc` (or `↑` at the top) comes back up to the strip. The overview and description share the first card. Other cards use the full available height.
 
 The overview band carries the project's own facts: name, directory, its registry short id and
 bound workspace, the proxy address with whether capture is live, flow and byte counts, confirmed
@@ -978,22 +978,21 @@ touched, and the technologies Probe fingerprinted. It lays those out in two colu
 terminal and folds them into one summary line per group on a short one, so a narrow window loses
 detail rather than whole facts.
 
-
-<figure class="tui-shot">
-  <img src="/images/tui/project.svg" alt="gori Project tab with overview, at-a-glance status bars, scope, host overrides, environment variables, description, network, and activity panes" width="1206" height="520" loading="lazy" decoding="async">
-  <figcaption>The <strong>Project</strong> home: overview and status at a glance, plus panes for scope, host overrides, env vars, per-project network settings, and the activity feed.</figcaption>
-</figure>
-
 | Sub-tab | Purpose |
 |------|---------|
-| **Description** | Free-form project notes |
+| **Overview** | Project facts, status and editable description |
 | **Scope** | Include/exclude rules (host, string, or regex) |
-| **Host overrides** | Per-project dial map |
+| **Hosts** | Per-project host overrides |
 | **Env** | Per-project `$ENV.KEY` variables for outbound requests. See [Repeater & Fuzzer](/guide/repeater-and-fuzzer/#environment-variables) |
-| **Project settings** | Scope-lens + **sandbox** toggles, per-project network pins (bind, upstream proxy, timeouts, capture limit) that override the global Settings default, and the gRPC [`.proto` schema](#proto-schema) path |
-| **Activity** | Who changed what on this project: the append-only event feed, newest first. Config changes (scope rules, the sandbox, host overrides, `$ENV.KEY` vars, rewrite rules, the network pins) are recorded wherever they are made, and every row names the **actor** that made it: `tui`, `cli`, or `agent`. Background job results and agent tool calls land here too, and so does an operator message sent to an attached agent (source `operator`, one row per delivery, naming which layer it went out through or why it did not). A script's [`gori run notify`](/reference/cli/#run-notify) line lands here as source `script`. Filter by `s` source, `l` level, `a` actor or `/` text. `↵` opens the flow or session an event names, and `⇧X` empties the feed (it asks first, since the agent audit trail goes with it). `⇧X` is the same key that clears History, Probe issues, the Issues list and the Authorize queue, each in its own tab. Plain `c` stays the capture toggle here, as everywhere else. This is where a hook or a session binding that failed *without* raising a notification becomes visible |
+| **Settings** | Scope-lens + **sandbox** toggles, per-project network pins (bind, upstream proxy, timeouts, capture limit) that override the global Settings default, and the gRPC [`.proto` schema](#proto-schema) path |
 
 Scope rules and host overrides are also scriptable: `gori run project scope add --kind=include --type=host --pattern=api.example.com`, `gori run project host-override add --host=api.example.com --ip=10.0.0.1`. Full flags are in the [CLI Reference](/reference/cli/#run-project).
+
+## Activity Tab {#activity-tab}
+
+The **Activity** tab shows the project's event feed, newest first. Config changes, background jobs and agent tool calls appear with their actor. Filter by `s` source, `l` level, `a` actor or `/` text. `↵` opens a flow or session named by an event. `⇧X` clears the feed after confirmation. The tab is available through `0:Tabs` by default.
+
+Each message delivery to an agent appears under `operator`. Notifications from [`gori run notify`](/reference/cli/#run-notify) appear under `script`. **Clearing the feed also deletes the agent audit trail.**
 
 ## Next Steps
 

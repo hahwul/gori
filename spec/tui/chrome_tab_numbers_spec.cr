@@ -8,7 +8,7 @@ include Gori::Tui
 # The number is the tab's VISIBLE position (what `nav.posN` answers to), so a scrolled bar
 # that starts at `5:History` still sends `5` there. Off, the bar is byte-identical to before.
 describe "Chrome tab-bar numbers" do
-  rect = Rect.new(0, 0, 260, 1) # wide enough for all twenty tabs, numbered
+  rect = Rect.new(0, 0, 260, 1) # wide enough for the numbered catalog
 
   it "leaves the default layout untouched" do
     plain = Chrome.menu_geometry(rect, :history).segments
@@ -42,7 +42,7 @@ describe "Chrome tab-bar numbers" do
   end
 
   it "names the whole catalog, not a count of what is off the bar" do
-    # `0:+12` counted a drawer of leftovers. `0` opens all twenty-one tabs, the nine on the bar
+    # `0:+12` counted a drawer of leftovers. `0` opens the whole catalog, the nine on the bar
     # included, so the pill says what the key does rather than how many tabs are behind it —
     # and it no longer disappears when that count is zero.
     Chrome::MORE_LABEL.should eq("0:Tabs") # capitalised like the tabs it opens
@@ -63,8 +63,11 @@ describe "Chrome tab-bar numbers" do
 
   it "paints the number on the bar and dims it beside the name" do
     backend = MemoryBackend.new(260, 1)
-    Chrome.render_menu(Screen.new(backend), rect, active_tab: :history, focused: true, numbered: true)
+    tabs = Chrome.visible_tabs([] of {String, Bool})
+    Chrome.render_menu(Screen.new(backend), rect, active_tab: :history, focused: true,
+      tabs: tabs, numbered: true)
     row = backend.row(0)
+    row.should_not contain("Activity")
     row.should contain("1:Project")
     row.should contain("3:History")
     x = row.index("2:Target").not_nil!

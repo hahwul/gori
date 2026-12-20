@@ -49,14 +49,14 @@ describe Gori::Tui::AgentMessageNotes, ".missed_replies" do
   it "counts past the page it lists and says where the rest are" do
     _, message, detail = Gori::Tui::AgentMessageNotes.missed_replies([reply(9, "last one")], 12)
     message.should eq("claude-code sent 12 replies while you were away")
-    detail.should contain("11 more in the Project tab's Activity pane")
+    detail.should contain("11 more in the Activity tab")
   end
 
   it "cuts a long detail instead of carrying every byte of it" do
     long = "z" * (Gori::Tui::AgentMessageNotes::MISSED_DETAIL_MAX + 500)
     _, _, detail = Gori::Tui::AgentMessageNotes.missed_replies([reply(1, "s", detail: long)], 1)
     detail.count('z').should eq(Gori::Tui::AgentMessageNotes::MISSED_DETAIL_MAX)
-    detail.should contain("full reply is in the Activity pane")
+    detail.should contain("full reply is in the Activity tab")
   end
 
   it "scrubs the peer's summary on the way in" do

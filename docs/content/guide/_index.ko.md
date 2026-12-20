@@ -11,6 +11,7 @@ gori는 탭으로 구성됩니다. `[` / `]`로 탭 사이를 이동하거나 �
 | 탭 | 용도 |
 |-----|---------|
 | **Project** | 홈: 스코프, 호스트 오버라이드, 환경 변수, 설명과 태그, 네트워크 |
+| **Activity** | 프로젝트 이벤트와 AI 에이전트의 작업 기록 (기본은 `0` 뒤) |
 | **Target** | Sitemap(host → path 엔드포인트 트리) + Discover(스파이더 & 디렉터리 브루트포스) + Diff(리테스트: 프로젝트 두 개를 엔드포인트 단위로 비교) + Params(엔드포인트별 파라미터 목록) |
 | **History** | 캡처(및 임포트)된 플로우와 전체 요청/응답 상세 |
 | **Intercept** | 요청/응답을 붙잡아 두고 수동으로 판단 |
@@ -38,8 +39,8 @@ gori는 탭으로 구성됩니다. `[` / `]`로 탭 사이를 이동하거나 �
 1:Project  2:Target  3:History  4:Intercept  5:Repeater  6:Fuzzer  7:Probe  8:Issues  9:Notes   0:Tabs
 ```
 
-`1`-`9`로 슬롯에 점프하고, 나머지 열두 개는 <strong>`0`</strong>을 눌러 타이핑으로 거르는
-카탈로그 목록에서 엽니다. `0` 뒤에는 가끔 여는 탭(OAST, Decoder,
+`1`-`9`로 슬롯에 점프하고, 나머지 열세 개는 <strong>`0`</strong>을 눌러 타이핑으로 거르는
+카탈로그 목록에서 엽니다. `0` 뒤에는 가끔 여는 탭(Activity, OAST, Decoder,
 JWT, Comparer, Rewriter)과 특수 워크벤치(Miner, Sequencer, Cookie, Colormarker, Authorize),
 그리고 Help가 있습니다. Help의 키 목록은 어디서든 `?`를 누르면 팝업으로 열립니다. **Evidence**도 `0` 뒤에 있으며, 프로젝트에 첫 동결
 스냅숏이 생긴 뒤에만 목록에 나타납니다.
