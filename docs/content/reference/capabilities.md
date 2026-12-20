@@ -17,15 +17,17 @@ explicit exclude rule stops a fuzz sweep but not a hand-made replay, as on the p
 up-front scope check differs by surface: MCP refuses an out-of-scope target, `gori run` does
 once the project has a scope, and the TUI does not ask.
 
+[HTTP/3 availability](/getting-started/installation/) depends on the build. The Windows and Snap packages omit it.
+
 | Protocol | Capture | Intercept | Replay | Fuzz |
 |----------|---------|-----------|--------|------|
 | **HTTP/1.1** | Full request and response flows | Requests and finite responses; upgrades, SSE, and close-delimited responses stream through | Yes | Yes |
 | **HTTP/2** | Per-stream flows plus raw frame log | Per stream; a declared body up to 1 MiB can be edited, otherwise the hold is head-only | Yes, over a real h2 connection | Yes |
+| **HTTP/3** | On a transparent or reverse listener with `http3` on: request and response flows plus a frame log. Not through a forward or SOCKS5 proxy | Requests and responses, as on HTTP/2; a body over the hold limit is held head-only | Yes, over QUIC | Yes |
 | **WebSocket over HTTP/1.1** | Handshake and message transcript | Messages when the filter explicitly contains `proto:ws`; a frame can be injected into a socket the proxy still relays | Yes, message scripts or a live session kept open | Yes, handshake and message positions |
 | **WebSocket over HTTP/2 (RFC 8441)** | Handshake, h2 frames, and message transcript | Handshake only; messages are not held or injected | Yes, message scripts (no live session); the socket is reopened with the capture's own extended `CONNECT` | Yes, handshake and message positions |
 | **gRPC over HTTP/2** | Framed messages, trailers, and protobuf projections | Unary/small declared bodies can be edited; streaming bodies are head-only | Yes; unary calls can be schema-aware | Yes; schema-known unary fields or raw request positions |
 | **Server-Sent Events** | The response is captured and projected as events, live while the stream is open | The request can be held; the streaming response cannot | As an HTTP request | As an HTTP request |
-| **HTTP/3** | On a transparent or reverse listener with `http3` on: request and response flows plus a frame log. Not through a forward or SOCKS5 proxy | Requests and responses, as on HTTP/2; a body over the hold limit is held head-only | Yes, over QUIC | Yes |
 
 The [Proxy & History guide](/guide/proxy/) explains the buffering, WebSocket, gRPC, and HTTP/3
 details. "Full" capture is still subject to the configured body-storage cap. Traffic continues

@@ -150,7 +150,9 @@ gori의 화면은 한 줄로 늘어선 탭입니다. 기본 순서는 Project �
 
 ## 5. History에서 플로우 읽기 {#5-read-a-flow-in-history}
 
-History가 활성화되어 있는지 확인하세요(`3`). 모든 요청/응답은 *플로우*입니다. 플로우에는 시작 줄, 헤더, 본문(기본값으로 앞 2 MiB까지 저장)이 담기고, 해당하면 HTTP/2 프레임, WebSocket 메시지, 디코드된 JWT / SAML / GraphQL도 함께 담깁니다.
+History가 활성화되어 있는지 확인하세요(`3`). 모든 요청/응답은 *플로우*입니다. 플로우에는 시작 줄, 헤더, 본문(기본값으로 앞 2 MiB까지 저장)이 담기고, 해당하면 HTTP/2 또는 HTTP/3 프레임, WebSocket 메시지, 디코드된 JWT / SAML / GraphQL도 함께 담깁니다.
+
+이 예제에서는 HTTP/1.1이나 HTTP/2가 보입니다. 기본 포워드 프록시는 TCP를 사용하고 [HTTP/3(QUIC)](/ko/reference/capabilities/#protocols-and-operations)은 UDP를 사용하기 때문입니다.
 
 <figure class="tui-shot">
   <img src="/images/tui/history.svg" alt="시간, 메서드, 프로토콜, 호스트, 경로, 상태, 유형, 크기, 소요 시간 열로 캡처된 HTTP 플로우를 나열하는 gori History 탭" width="1206" height="520" loading="lazy" decoding="async">

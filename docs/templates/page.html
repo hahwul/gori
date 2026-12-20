@@ -44,14 +44,13 @@
     <p class="home-lede">{{ "home.loop_lede" | t | safe }}</p>
   </div></section>
 
-  {# The figures are the ones AGENTS.md states: one binary, three surfaces,
-     five protocols, ~25µs per request for proxy plus codec, 675 verbs. #}
+  {% set protocols = ["h1", "h2", "h3", "ws", "grpc", "sse"] %}
   <section class="home-ch" id="home-numbers" aria-label="{{ "home.numbers_k" | t }}"><div style="max-width: 72rem">
     <p class="home-k" data-decode>{{ "home.numbers_k" | t }}</p>
     <div class="home-nums">
       <div><b>1</b><span>{{ "home.n1" | t | safe }}</span></div>
       <div><b>3</b><span>{{ "home.n2" | t | safe }}</span></div>
-      <div><b>5</b><span>{{ "home.n3" | t | safe }}</span></div>
+      <div><b>{{ protocols | length }}</b><span>{{ "home.n3" | t }}<br>{{ protocols | join(" · ") }}</span></div>
       <div><b>25<small>µs</small></b><span>{{ "home.n4" | t | safe }}</span></div>
       <div><b>675</b><span>{{ "home.n5" | t | safe }}</span></div>
     </div>

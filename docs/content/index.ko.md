@@ -1,6 +1,6 @@
 +++
 title = "Gori: 터미널용 HTTP 인터셉트 프록시"
-description = "gori는 허가된 보안 테스트를 위한 빠른 키보드 중심의 HTTP/HTTPS 인터셉트 프록시이자 터미널 웹 보안 툴킷입니다."
+description = "gori는 허가된 보안 테스트를 위해 터미널에서 키보드로 조작하는 인터셉트 프록시입니다. HTTP/1.1, HTTP/2, HTTP/3, WebSocket, gRPC, SSE를 지원합니다."
 image = "/images/og-card.png"
 +++
 
