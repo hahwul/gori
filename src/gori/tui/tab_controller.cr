@@ -58,6 +58,9 @@ module Gori::Tui
     # the Activity feed's jump to the flow or tab an event names (`activity.open`), the
     # Discover FINDINGS row's flow in the History detail (`discover.open-flow`), and the Diff
     # row's pair sent to the Comparer (`diff.to-comparer`). Defaults, not abstracts, as above.
+    def open_project_event(id : Int64) : Nil
+    end
+
     def activity_open : Nil
     end
 

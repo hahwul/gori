@@ -988,6 +988,11 @@ detail rather than whole facts.
 
 Scope rules and host overrides are also scriptable: `gori run project scope add --kind=include --type=host --pattern=api.example.com`, `gori run project host-override add --host=api.example.com --ip=10.0.0.1`. Full flags are in the [CLI Reference](/reference/cli/#run-project).
 
+**Overview** shows up to three recent events with the time and actor. Click an event
+to open it in Activity. From Overview, press `Ctrl-P`, choose **Recent activity**,
+then use `↑`, `↓` and `Enter` to open a record. This also works when the preview
+is hidden to leave room for the description. `Esc` returns to the filtered Activity feed.
+
 ## Activity Tab {#activity-tab}
 
 The **Activity** tab shows the project's event feed, newest first. Config changes, background jobs and agent tool calls appear with their actor. Filter by `s` source, `l` level, `a` actor or `/` text. `↵` opens a flow or session named by an event. `⇧X` clears the feed after confirmation. The tab is available through `0:Tabs` by default.

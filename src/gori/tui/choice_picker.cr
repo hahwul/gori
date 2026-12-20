@@ -93,6 +93,7 @@ module Gori::Tui
     # either — it opens a shell or copies one's env.
     private def hint_action : String
       case @kind
+      when :recent_activity then "open"
       when :export_format   then "export"
       when :shell, :android then "go"
       when :past_sends      then "restore"

@@ -219,7 +219,17 @@ module Gori
 
     EVENT_COLS = "id, created_at, source, kind, level, message, goto_tab, goto_session_id, flow_id, payload, actor, actor_label"
 
-    # A notification may refer to an event outside the current page or filters.
+    # The Overview preview needs only a few rows at the head, without the
+    # scan bounds and paging metadata of a filtered Activity page.
+    def latest_events(limit : Int32) : Array(EventRow)
+      rows = [] of EventRow
+      @db.query("SELECT #{EVENT_COLS} FROM events ORDER BY id DESC LIMIT ?", limit.clamp(1, 500)) do |rs|
+        rs.each { rows << read_event(rs) }
+      end
+      rows
+    end
+
+    # A link may refer to an event outside the current page or filters.
     def event_row(id : Int64) : EventRow?
       @db.query_one?("SELECT #{EVENT_COLS} FROM events WHERE id = ?", id) { |rs| read_event(rs) }
     end
