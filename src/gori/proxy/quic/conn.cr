@@ -638,8 +638,13 @@ require "./stream"
       # the BSDs report `ECONNREFUSED` on a connected UDP socket without that option.
       private def udp_port_refused?(ex : IO::Error) : Bool
         case ex.os_error
+        {% if flag?(:win32) %}
+        when WinError::WSAECONNREFUSED, WinError::WSAEHOSTUNREACH, WinError::WSAENETUNREACH
+          true
+        {% else %}
         when Errno::ECONNREFUSED, Errno::EHOSTUNREACH, Errno::ENETUNREACH
           true
+        {% end %}
         else
           false
         end
