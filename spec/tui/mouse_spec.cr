@@ -24,7 +24,7 @@ end
 
 describe "Chrome.menu_geometry segments" do
   it "lays out every tab left-to-right, non-overlapping, on a wide row" do
-    rect = Rect.new(2, 1, 220, 1)
+    rect = Rect.new(2, 1, 320, 1)
     segs = Chrome.menu_geometry(rect, :project).segments
     segs.size.should eq(Chrome::TABS.size) # all tabs fit on a wide row
     segs.map(&.first).should eq(Chrome::TABS.map(&.first))

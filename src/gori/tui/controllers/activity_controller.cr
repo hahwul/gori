@@ -119,13 +119,13 @@ module Gori::Tui
         else
           @host.request_focus(:menu)
         end
-      elsif key.up? || key.lower_k?
+      elsif nav_up?(ev)
         if @view.activity_at_top?
           @host.request_focus(:menu)
         else
           @view.activity_select(-1)
         end
-      elsif key.down? || key.lower_j?
+      elsif nav_down?(ev)
         @view.activity_select(1)
         page_activity
       else

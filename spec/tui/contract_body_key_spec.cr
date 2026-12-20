@@ -67,7 +67,7 @@ describe "TabController contract — a bindable chord reaches the central keymap
   it "the bare vim keys those panes navigate with are still consumed" do
     TuiContract.with_session("bare-letter-control") do |session|
       TuiContract.each_controller(session) do |controller, _host|
-        next unless {:comparer, :discover, :fuzzer, :miner, :sequencer}.includes?(controller.tab)
+        next unless {:activity, :comparer, :discover, :fuzzer, :miner, :sequencer}.includes?(controller.tab)
         controller.handle_body_key(TuiContract.plain('k')).should be_true
       end
     end
