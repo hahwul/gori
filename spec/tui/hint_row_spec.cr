@@ -468,3 +468,33 @@ describe HintRow do
     end
   end
 end
+
+describe Gori::Tui::HintRow do
+  it "refreshes priority order after additions and navigation trimming" do
+    h = HintRow.new
+    8.times { |i| h.note("note#{i}", :secondary) }
+    h.fit(5).forms.first.full?.should be_true
+    h.add("x", "Go", :exit, click: :go)
+    h.click_at(0, h.fit(4)).should eq(:go)
+    h.navigation!
+    h.fit(4).forms.size.should eq(6)
+    h.click_at(0, h.fit(4)).should eq(:go)
+  end
+
+  it "uses full key width with a shortened action for drawing and clicks" do
+    h = HintRow.new(ascii: false)
+    h.add("한글", "Action", compact: "k", compact_action: "Go", click: :go)
+    fit = h.fit(7)
+    fit.width.should eq(7)
+    h.click_at(6, fit).should eq(:go)
+    h.click_at(7, fit).should be_nil
+  end
+
+  it "separates plain notes and shortcuts without outer padding" do
+    h = HintRow.new
+    h.plain.should eq("")
+    h.note("메모")
+    h.add("F1", "Help")
+    h.plain.should eq("메모  F1:Help")
+  end
+end

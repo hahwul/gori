@@ -35,6 +35,11 @@ module Gori::Tui
       w.times { |i| put(x + i, y, ' ', fg, bg, Attribute::None) }
     end
 
+    # A run of one-column box drawing glyphs, already clipped by Screen.
+    def rule_span(x : Int32, y : Int32, w : Int32, fg : Color, bg : Color) : Nil
+      w.times { |i| put(x + i, y, "─", fg, bg, Attribute::None) }
+    end
+
     # Captured and edited text opts out of classic-console ASCII substitution.
     # Recording backends never substitute, so the default just yields.
     def draw_verbatim(&)
@@ -90,6 +95,8 @@ module Gori::Tui
       @w, @h = @term.size
       @back = Array(GridCell).new(@w * @h) { GridCell.blank }
       @front = Array(GridCell).new(@w * @h) { GridCell.blank }
+      @dirty_top = @h
+      @dirty_bottom = 0
       @full = true # first flush forwards the whole frame
       @verbatim = false
     end
@@ -120,6 +127,7 @@ module Gori::Tui
       # 0 → termisu would reject this glyph (returns false, mutating nothing): leave the grid
       # cell untouched so it stays the fill's space, exactly the cell termisu keeps.
       return if width == 0
+      dirty_row(y)
       idx = y * @w + x
       # Overwriting a wide glyph's trailing (continuation) column orphans its lead at x-1;
       # termisu clears that lead to its default cell (clear_continuation_owner), so mirror it
@@ -166,19 +174,27 @@ module Gori::Tui
     # inside and has just been overwritten, so it is cleared too. A continuation INSIDE the
     # span is simply overwritten along with its lead.
     def fill_span(x : Int32, y : Int32, w : Int32, fg : Color, bg : Color) : Nil
-      return unless y >= 0 && y < @h
+      write_span(x, y, w, GridCell.new(" ", fg, bg, Attribute::None))
+    end
+
+    def rule_span(x : Int32, y : Int32, w : Int32, fg : Color, bg : Color) : Nil
+      write_span(x, y, w, GridCell.new(display_grapheme("─"), fg, bg, Attribute::None))
+    end
+
+    private def write_span(x : Int32, y : Int32, w : Int32, cell : GridCell) : Nil
+      return unless 0 <= y < @h && w > 0
       if x < 0
         w += x
         x = 0
       end
-      w = @w - x if x + w > @w
+      w = @w - x if w > @w - x
       return if w <= 0
-      blank = GridCell.new(" ", fg, bg, Attribute::None)
+      dirty_row(y)
       idx = y * @w + x
       @back.unsafe_put(idx - 1, GridCell.blank) if x > 0 && @back.unsafe_fetch(idx).cont?
       stop = idx + w
       while idx < stop
-        @back.unsafe_put(idx, blank)
+        @back.unsafe_put(idx, cell)
         idx += 1
       end
       @back.unsafe_put(stop, GridCell.blank) if x + w < @w && @back.unsafe_fetch(stop).cont?
@@ -205,6 +221,13 @@ module Gori::Tui
       w
     end
 
+    # Wide glyph overlaps never affect an adjacent row. Track a single
+    # half-open interval so a full repaint needs no per-row bookkeeping.
+    private def dirty_row(y : Int32) : Nil
+      @dirty_top = y if y < @dirty_top
+      @dirty_bottom = y + 1 if y >= @dirty_bottom
+    end
+
     # Forward the net-changed cells to termisu, then render (diff) or sync (full repaint).
     # A continuation cell is never forwarded — termisu materialises it from its lead cell.
     # The left-to-right scan order matters: termisu's `set_cell` clears the overlap of a
@@ -212,12 +235,14 @@ module Gori::Tui
     # column keeps our grid and termisu's buffer in agreement across width transitions.
     def flush(sync : Bool = false) : Nil
       full = @full || sync
-      i = 0
-      n = @back.size
+      y = full ? 0 : @dirty_top
+      i = y * @w
+      n = full ? @back.size : @dirty_bottom * @w
+      retry_top = @h
+      retry_bottom = 0
       # (x, y) are carried rather than derived: `i % @w` and `i // @w` are two integer
       # divisions per forwarded cell, and a `sync` forwards every cell on the screen.
       x = 0
-      y = 0
       while i < n
         b = @back.unsafe_fetch(i)
         if full || b != @front.unsafe_fetch(i)
@@ -225,7 +250,12 @@ module Gori::Tui
           # termisu builds from its lead). If termisu rejects a write it leaves the cell
           # unchanged, so caching it as sent would make the diff skip the still-wrong cell.
           accepted = b.cont? || @term.set_cell(x, y, b.grapheme, fg: b.fg, bg: b.bg, attr: b.attr)
-          @front.unsafe_put(i, b) if accepted
+          if accepted
+            @front.unsafe_put(i, b)
+          else
+            retry_top = y if y < retry_top
+            retry_bottom = y + 1
+          end
         end
         i += 1
         x += 1
@@ -234,6 +264,8 @@ module Gori::Tui
           y += 1
         end
       end
+      @dirty_top = retry_top
+      @dirty_bottom = retry_bottom
       @full = false
       sync ? @term.sync : @term.render
     end
@@ -247,6 +279,8 @@ module Gori::Tui
       @w, @h = w, h
       @back = Array(GridCell).new(w * h) { GridCell.blank }
       @front = Array(GridCell).new(w * h) { GridCell.blank }
+      @dirty_top = @h
+      @dirty_bottom = 0
       @full = true
     end
   end
@@ -727,16 +761,16 @@ module Gori::Tui
                            attr : Attribute, & : Int32 -> Color) : Int32
       truncate = str.bytesize > limit && limit >= 2
       draw = truncate ? limit - 1 : {str.bytesize, limit}.min
-      i = 0
-      while i < draw
-        cell(x + i, y, str.byte_at(i).unsafe_chr, yield(i), bg, attr)
-        i += 1
+      # The caller checked the visible prefix and bounded it at the right edge.
+      if 0 <= y < @height
+        i = {0, -x}.max
+        while i < draw
+          put_glyph(x + i, y, ASCII_CELL[str.byte_at(i)], yield(i), bg, attr)
+          i += 1
+        end
+        cell(x + draw, y, '…', yield(draw), bg, attr) if truncate
       end
-      if truncate
-        cell(x + i, y, '…', yield(i), bg, attr)
-        i += 1
-      end
-      x + i
+      x + draw + (truncate ? 1 : 0)
     end
 
     # Clipped here, once per rect, so the backend's span write never has to. `Theme.text` as
@@ -754,7 +788,15 @@ module Gori::Tui
 
     def hline(x : Int32, y : Int32, w : Int32, ch : Char = '─',
               fg : Color = Theme.border, bg : Color = Theme.bg) : Nil
-      w.times { |i| cell(x + i, y, ch, fg, bg) }
+      return unless 0 <= y < @height && w > 0 && x < @width
+      left = {0, x}.max
+      right = {x.to_i64 + w, @width}.min.to_i
+      return if right <= left
+      if ch == '─' && !@watch
+        @backend.rule_span(left, y, right - left, fg, bg)
+      else
+        (left...right).each { |col| cell(col, y, ch, fg, bg) }
+      end
     end
 
     # Truncate `str` so its display width (columns) <= `w`, using a trailing

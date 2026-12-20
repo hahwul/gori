@@ -384,7 +384,8 @@ module Gori::Tui
     # tab-hiding vocabulary talking. `0` opens the whole twenty-one-tab catalog, the nine on
     # the bar included; "twelve more" names a drawer that no longer exists. The count also made
     # the pill vanish at zero, which left a working key with nothing on screen pointing at it.
-    MORE_LABEL = "0:Tabs"
+    MORE_LABEL    = "0:Tabs"
+    private MENU_PREFIXES = Array.new(MAX_SLOTS) { |i| "#{i + 1}:" }
 
     # The gap between the last tab and the `0` stop: one column wider than the gap between two
     # tabs. The stop is not a tenth slot, and on a row where everything else is spaced by one
@@ -396,7 +397,14 @@ module Gori::Tui
     # "this is pressable" cue and dropped: it only earns its keep paired with a hover
     # highlight, and termisu can't report hover (mode 1000 = press/release, no motion — see
     # `enable_mouse`), so a permanent tint was noise rather than an affordance.
-    record Chip, tag : Symbol, label : String, color : Color, clickable : Bool = false
+    struct Chip
+      getter tag : Symbol, width : Int32, label : String, color : Color
+      getter? clickable : Bool
+
+      def initialize(@tag : Symbol, @label : String, @color : Color, @clickable : Bool = false)
+        @width = Screen.display_width(@label)
+      end
+    end
 
     def self.render_top_bar(screen : Screen, rect : Rect, *, project : String,
                             listen : String, probe : String = "",
@@ -472,19 +480,19 @@ module Gori::Tui
       room = rect.right - name_x - want - TOP_NAME_GAP - 1
       TOP_YIELDING.each do |tag|
         break if chips_width(chips) <= room
-        chips = chips.reject { |c| c.tag == tag && !(tag == :probe && c.label.ends_with?(":active")) }
+        chips.reject! { |c| c.tag == tag && !(tag == :probe && c.label.ends_with?(":active")) }
       end
       # Keep enough of the project name to identify the window before giving
       # space to an inactive scope label or an unread count. Warnings still win.
       identity_room = rect.right - name_x - 1 - TOP_NAME_GAP - {want, 8}.min
       if chips_width(chips) > identity_room
-        chips = chips.reject { |c| c.tag == :scope && c.label.includes?(":off") }
-        chips = chips.reject { |c| c.tag == :notify } if chips_width(chips) > identity_room
+        chips.reject! { |c| c.tag == :scope && c.label.includes?(":off") }
+        chips.reject! { |c| c.tag == :notify } if chips_width(chips) > identity_room
       end
       max_room = rect.right - name_x - 1
       TOP_OVERFLOW_YIELDING.each do |rule|
         break if chips_width(chips) <= max_room
-        chips = chips.reject do |c|
+        chips.reject! do |c|
           case rule
           when :listeners_ok then c.tag == :listeners && c.color != Theme.red
           else                    c.tag == rule
@@ -503,7 +511,7 @@ module Gori::Tui
                                    listeners : Int32 = 0, listener_errors : Int32 = 0,
                                    authorize : String = "", session : String = "",
                                    agents : String = "", asks : Int32 = 0) : Array(Chip)
-      chips = [] of Chip
+      chips = Array(Chip).new(8)
       chips << Chip.new(:notify, "notify:#{unread}", Theme.accent, clickable: true) if unread > 0
       unless scope.empty?
         chips << Chip.new(:scope, scope, scope.includes?(":off") ? Theme.muted : Theme.text,
@@ -652,11 +660,8 @@ module Gori::Tui
         session: session, agents: agents, asks: asks)
       name_x = rect.x + 1 + Screen.display_width(WORDMARK) + 1
       chips = fit_top_chips(chips, rect, name_x, project)
-      rects = chip_layout(rect, chips, name_x + 1)
-      chips.each_with_index do |chip, i|
-        next unless chip.clickable
-        r = rects[i]?
-        return chip.tag if r && r.contains?(mx, my)
+      each_chip_rect(rect, chips, name_x + 1) do |chip, box|
+        return chip.tag if chip.clickable? && box.contains?(mx, my)
       end
       nil
     end
@@ -675,6 +680,7 @@ module Gori::Tui
 
       segs, start, more, _ = menu_layout(rect, active_tab, tabs, intercept_count, numbered, slots)
       screen.cell(rect.x, rect.y, '‹', Theme.muted, Theme.bg) if start > 0 # earlier tabs hidden
+      number_ink = menu_number_ink
       segs.each do |(sym, label, seg)|
         if sym == active_tab
           bg = focused ? Theme.focus_gold : Theme.selection_dim
@@ -682,18 +688,32 @@ module Gori::Tui
           screen.fill(seg, bg)
           screen.text(seg.x + 1, seg.y, label, fg, bg, Attribute::Bold)
         else
-          # A numbered label wears its `N:` dimmer than the name, as the sub-tab strip's chips do
-          # (`chip_zones` is the one definition of that run). Widths are untouched: the number is
-          # part of the label, so the click hit-test sees the same cells the paint does.
-          num_end = numbered ? Screen.cluster_end(label, chip_zones(label)[0]) : 0
-          x = seg.x + 1
-          x = screen.text(x, seg.y, label[0, num_end], menu_number_ink, Theme.bg) if num_end > 0
-          screen.text(x, seg.y, label[num_end..], Theme.muted, Theme.bg)
+          paint_menu_label(screen, seg, label, numbered, number_ink)
         end
       end
 
       render_right_overflow(screen, rect, segs, start, tabs.size, more, active_tab)
-      render_more_button(screen, more, more_focused) if more
+      render_more_button(screen, more, more_focused, number_ink) if more
+    end
+
+    private def self.paint_menu_label(screen : Screen, seg : Rect, label : String,
+                                      numbered : Bool, ink : Color) : Nil
+      prefix = numbered ? number_prefix(label) : 0
+      x = seg.x + 1
+      if prefix == 0
+        screen.text(x, seg.y, label, Theme.muted, Theme.bg)
+      elsif Screen.printable_ascii?(label) && x + label.bytesize <= screen.width
+        # A whole ASCII label fits. Switch ink without slicing either run.
+        muted = Theme.muted
+        bg = Theme.bg
+        label.bytesize.times do |i|
+          screen.cell(x + i, seg.y, label.byte_at(i).unsafe_chr, i < prefix ? ink : muted, bg)
+        end
+      else
+        split = Screen.cluster_end(label, prefix)
+        x = screen.text(x, seg.y, label[0, split], ink, Theme.bg)
+        screen.text(x, seg.y, label[split..], Theme.muted, Theme.bg)
+      end
     end
 
     # Later tabs hidden: `›` in the gap column right after the last drawn tab, the mirror of
@@ -717,23 +737,21 @@ module Gori::Tui
     # focus AND the affordance (not a tab) is the current stop.
     #
     # At rest it wears the SAME two tones an inactive numbered tab does — `0:` in
-    # `menu_number_ink`, the rest in `Theme.muted` — through the same `chip_zones` split.
+    # `menu_number_ink`, the rest in `Theme.muted` — through the same prefix split.
     # It is the one chip on the row whose whole job is to teach a key, and it was the only
     # one painting that key in a flat single tone: the bar said "the number is the lesser
     # half of a label" nine times and then unsaid it in the tenth position. Focused, the
     # pill fills gold and the label is one bold ink, exactly as the active tab's is — a
     # dimmed run inside a solid fill would be reading the number as secondary on the one
     # chip the operator is standing on.
-    private def self.render_more_button(screen : Screen, seg : Rect, focused : Bool) : Nil
+    private def self.render_more_button(screen : Screen, seg : Rect, focused : Bool, ink : Color) : Nil
       label = MORE_LABEL
       if focused
         bg = Theme.focus_gold
         screen.fill(seg, bg)
         screen.text(seg.x + 1, seg.y, label, Theme.ink_on(bg), bg, Attribute::Bold)
       else
-        num_end = chip_zones(label)[0]
-        screen.text(seg.x + 1, seg.y, label[0, num_end], menu_number_ink, Theme.bg) if num_end > 0
-        screen.text(seg.x + 1 + num_end, seg.y, label[num_end..], Theme.muted, Theme.bg)
+        paint_menu_label(screen, seg, label, true, ink)
       end
     end
 
@@ -781,8 +799,13 @@ module Gori::Tui
                                  slots : Int32? = nil) : {Array({Symbol, String, Rect}), Int32, Rect?, Rect}
       numbered_to = numbered_slots(slots || MAX_SLOTS)
       labels = tabs.map_with_index do |(sym, label), i|
-        num = numbered && i < numbered_to ? "#{i + 1}:" : ""
-        "#{num}#{label}#{menu_badge(sym, intercept_count)}"
+        badge = menu_badge(sym, intercept_count)
+        if numbered && i < numbered_to
+          prefix = MENU_PREFIXES[i]
+          badge.empty? ? prefix + label : "#{prefix}#{label}#{badge}"
+        else
+          badge.empty? ? label : label + badge
+        end
       end
       # Columns, like strip_layout's sibling line. The catalog TABS are fixed ASCII, where
       # display_width takes its bytesize fast path and this is a no-op — but `tabs` comes from
@@ -835,14 +858,15 @@ module Gori::Tui
     private def self.pack_segments(area : Rect, tabs : Array({Symbol, String}),
                                    labels : Array(String), widths : Array(Int32),
                                    active_idx : Int32) : {Array({Symbol, String, Rect}), Int32, Int32}
-      segs = [] of {Symbol, String, Rect}
       # Window the strip so the active segment is ALWAYS visible: on a narrow row
       # advance the start until segments [start..active] fit, so the menu scrolls
       # instead of breaking and hiding every tab from the overflow point on.
       start = scroll_start(widths, active_idx, area.w - 2)
+      capacity = {tabs.size - start, {area.w, 0}.max // 3}.min
+      segs = Array({Symbol, String, Rect}).new(capacity)
       x = area.x + 1
-      tabs.each_with_index do |(sym, _), i|
-        next if i < start
+      (start...tabs.size).each do |i|
+        sym = tabs[i][0]
         seg_w = widths[i]
         # Keep an oversized active tab visible, with the same clipped
         # rectangle for painting and pointer hits. Leave both pads intact.
@@ -863,17 +887,32 @@ module Gori::Tui
     # Shared by the top tab menu + the Repeater/Notes sub-tab strips so the active tab
     # is never scrolled off into the hidden overflow.
     def self.scroll_start(widths : Array(Int32), active_idx : Int32, avail : Int32, prev_start : Int32 = 0, gap : Int32 = 1) : Int32
-      start = prev_start.clamp(0, active_idx)
-      while start < active_idx
-        used = (start..active_idx).sum { |i| widths[i] + (i > start ? gap : 0) }
-        break if used <= avail
-        start += 1
+      window_start(widths.size, active_idx, avail, prev_start, gap) { |i| widths[i] }
+    end
+
+    private def self.window_start(count : Int32, active_idx : Int32, avail : Int32,
+                                  prev_start : Int32, gap : Int32, & : Int32 -> Int32) : Int32
+      return 0 if active_idx <= 0
+      # Walk back from the active tab only as far as the current window.
+      # A distant jump used to sum a shrinking prefix at every step.
+      floor = prev_start.clamp(0, active_idx)
+      start = active_idx
+      used = (yield start).to_i64
+      while start > floor
+        extra = (yield start - 1).to_i64 + gap
+        return start if used + extra > avail
+        used += extra
+        start -= 1
       end
-      # Room to spare once the strip's tail is on screen (the window widened, a chip closed):
-      # bring back the chips hidden on the left rather than keep an offset nothing needs.
-      # Only then — while the tail is still cut off the offset stays put, so stepping left
-      # through a long strip does not jolt it.
-      while start > 0 && (start - 1...widths.size).sum { |i| widths[i] + (i > start - 1 ? gap : 0) } <= avail
+      return 0 if start == 0
+      # Reclaim space to the left only once the entire tail fits.
+      (active_idx + 1...count).each do |i|
+        used += (yield i).to_i64 + gap
+        return start if used > avail
+      end
+      while start > 0
+        used += (yield start - 1).to_i64 + gap
+        break if used > avail
         start -= 1
       end
       start
@@ -981,11 +1020,7 @@ module Gori::Tui
     # one definition and this is it — re-deriving it next to the new caller is the shape
     # AGENTS.md names as a trap.
     def self.chip_zones(label : String) : {Int32, Int32}
-      num_end = 0
-      while num_end < label.size && label[num_end].ascii_number?
-        num_end += 1
-      end
-      num_end = (num_end > 0 && num_end < label.size && label[num_end] == ':') ? num_end + 1 : 0
+      num_end = number_prefix(label)
       ts = label.size
       while (sp = label.rindex(' ', ts - 1)) && sp >= num_end
         break unless ts - sp >= 3 && label[sp + 1] == '#' # " #token", token ≥ 1 char, no inner space
@@ -1013,8 +1048,9 @@ module Gori::Tui
                                   prev_start : Int32 = 0, hidden : Set(Int32)? = nil) : {Array({Int32, String, Rect}), Int32, Int32, Int32}
       segs = [] of {Int32, String, Rect}
       # The absolute indices actually shown, in order (filtered chips skipped).
-      vis = (0...labels.size).select { |i| hidden.nil? || !hidden.includes?(i) }
-      return {segs, 0, -1, -1} if vis.empty?
+      visible = visible_indices(labels.size, hidden)
+      return {segs, 0, -1, -1} if visible && visible.empty?
+      labels = visible.map { |i| labels[i] } if visible
       # DISPLAY width, not `String#size` — the same reason chips_width states below. A chip
       # label is user data (a Repeater session name or CJK path, a Notes first line), and
       # `screen.text` advances by COLUMNS: measuring in characters makes every wide-glyph chip
@@ -1022,27 +1058,36 @@ module Gori::Tui
       # they would agree with each other and disagree with the screen — a click on the visible
       # tail of one chip landing on the next. `x`, `rect.right` and scroll_start's `avail` were
       # always columns; they were merely being fed character counts.
-      labels = fit_chip_labels(labels, vis, {rect.w - 2, 0}.max)
-      widths = labels.map { |label| strip_chip_width(label) }
+      avail = {rect.w - 2, 0}.max
+      budget = chip_name_budget(labels, avail)
       # Window over the VISIBLE positions so the active chip stays on-screen; reserve a
       # column on each edge for the ‹ / › overflow markers.
-      apos = vis.index(active) || 0
-      start = scroll_start(vis.map { |i| widths[i] }, apos, {rect.w - 2, 0}.max, prev_start, gap: 2)
+      apos = visible ? (visible.index(active) || 0) : active
+      start = window_start(labels.size, apos, avail, prev_start, 2) do |i|
+        strip_chip_width(budget ? clip_chip_name(labels[i], budget) : labels[i])
+      end
       x = rect.x + 1
       last = start - 1
-      vis.each_with_index do |i, pos|
-        next if pos < start
-        seg_w = widths[i]
+      (start...labels.size).each do |pos|
+        label = budget ? clip_chip_name(labels[pos], budget) : labels[pos]
+        seg_w = strip_chip_width(label)
         # A first chip wider than the whole strip (a long CJK session name on a narrow pane)
         # is clipped rather than dropped: `scroll_start` parked the window on it, so dropping
         # it left the strip with no active chip and nothing to click.
         seg_w = {seg_w, rect.right - 1 - x}.min if segs.empty?
         break if seg_w < 3 || x + seg_w > rect.right - 1 # leave the last column for the › marker
-        segs << {i, labels[i], Rect.new(x, rect.y, seg_w, 1)}
+        segs << {visible ? visible[pos] : pos, label, Rect.new(x, rect.y, seg_w, 1)}
         x += seg_w + 2 # two columns of breathing room between chips
         last = pos
       end
-      {segs, start, last, vis.size - 1}
+      {segs, start, last, labels.size - 1}
+    end
+
+    # Keep absolute indices for clicks. Without a filter the position
+    # already is the absolute index, so the strip needs no mapping.
+    private def self.visible_indices(size : Int32, hidden : Set(Int32)?) : Array(Int32)?
+      return nil if hidden.nil? || hidden.empty?
+      (0...size).reject { |i| hidden.includes?(i) }
     end
 
     # The longest sub-tab name a strip label builder hands over (`N:` and ` #tags` aside).
@@ -1052,20 +1097,23 @@ module Gori::Tui
     # The name columns every chip keeps before the strip scrolls instead of clipping further.
     SUBTAB_NAME_FLOOR = 16
 
-    # `labels` with every name zone (`chip_zones`: between `N:` and ` #tags`) clipped to ONE
+    # Clip each name zone (between the index and tags) to a single
     # shared column budget — the widest that lets every visible chip fit in `avail`, never
     # under SUBTAB_NAME_FLOOR. A strip with room shows whole names; a crowded one clips them
     # all alike, then scrolls. Binary search: the strip is laid out several times a frame.
-    private def self.fit_chip_labels(labels : Array(String), vis : Array(Int32), avail : Int32) : Array(String)
-      return labels if strip_width(labels, vis) <= avail
+    private def self.chip_name_budget(labels : Array(String), avail : Int32) : Int32?
       lo = SUBTAB_NAME_FLOOR
-      hi = vis.max_of { |i| name_cols(labels[i]) } - 1
-      return labels.map { |l| clip_chip_name(l, lo) } if hi <= lo
+      # Each segment needs at least three cells and each gap two. Once
+      # even that cannot fit, no trial width can avoid scrolling.
+      return lo if labels.size.to_i64 * 5 - 2 > avail
+      return nil if strip_fits?(labels, avail)
+      hi = labels.max_of { |label| name_cols(label) } - 1
+      return lo if hi <= lo
       while lo < hi
         mid = (lo + hi + 1) // 2
-        strip_width(labels.map { |l| clip_chip_name(l, mid) }, vis) <= avail ? (lo = mid) : (hi = mid - 1)
+        strip_fits?(labels, avail, mid) ? (lo = mid) : (hi = mid - 1)
       end
-      labels.map { |l| clip_chip_name(l, lo) }
+      lo
     end
 
     # A blank name still needs a selectable interior cell. A two-cell
@@ -1074,8 +1122,13 @@ module Gori::Tui
       {Screen.display_width(label), 1}.max + 2
     end
 
-    private def self.strip_width(labels : Array(String), vis : Array(Int32)) : Int32
-      vis.sum { |i| strip_chip_width(labels[i]) } + 2 * {vis.size - 1, 0}.max
+    private def self.strip_fits?(labels : Array(String), avail : Int32, budget : Int32? = nil) : Bool
+      remaining = avail - 2 * (labels.size - 1)
+      labels.each do |label|
+        remaining -= strip_chip_width(budget ? clip_chip_name(label, budget) : label)
+        return false if remaining < 0
+      end
+      true
     end
 
     private def self.name_cols(label : String) : Int32
@@ -1120,7 +1173,16 @@ module Gori::Tui
     # and `screen.text` advances by display width — measuring any other way would drift the
     # right-anchor (and every hit rect with it) by a cell per wide glyph.
     private def self.chips_width(chips : Array(Chip)) : Int32
-      chips.sum { |c| Screen.display_width(c.label) } + 3 * {chips.size - 1, 0}.max
+      chips.sum(&.width) + 3 * {chips.size - 1, 0}.max
+    end
+
+    # The numeric prefix is ASCII, so its byte and character offsets agree.
+    private def self.number_prefix(label : String) : Int32
+      i = 0
+      while i < label.bytesize && label.byte_at(i).unsafe_chr.ascii_number?
+        i += 1
+      end
+      i > 0 && i < label.bytesize && label.byte_at(i) == ':'.ord ? i + 1 : 0
     end
 
     # Inline badge for the held-intercept count — the one hot state worth flagging
@@ -1173,9 +1235,11 @@ module Gori::Tui
       # the two can't disagree about where it sits. Her plate is Theme.panel, not the
       # canvas — the bar is a lifted band.
       if frame = companion
-        idx = chips.index { |c| c.tag == :companion }
-        if idx && (box = chip_layout(rect, chips, hint_x)[idx]?) && box.right <= rect.right
+        each_chip_rect(rect, chips, hint_x) do |chip, box|
+          next unless chip.tag == :companion
+          break if box.right > rect.right
           Mascot.draw_row(screen, box.x, box.y, frame, Mascot.palette(frame.mood, Theme.panel))
+          break
         end
       end
     end
@@ -1213,7 +1277,8 @@ module Gori::Tui
     # Reclaim the companion's space for a complete action only when
     # doing so helps. Keep live and background status in the budget.
     private def self.navigation_layout(rect : Rect, focus : String, chips : Array(Chip), wanted : Int32)
-      chips = chips.reject { |c| c.tag == :companion }
+      # Keep the original available if compact navigation cannot fit.
+      chips = chips.reject { |c| c.tag == :companion } if chips.any? { |c| c.tag == :companion }
       x = status_hint_x(rect, focus)
       return {focus, x, chips, false} if wanted <= status_hint_room(rect, x, chips)
 
@@ -1236,15 +1301,16 @@ module Gori::Tui
     private def self.compact_status_chips(chips : Array(Chip), budget : Int32) : Array(Chip)
       return chips if chips_width(chips) <= budget
       # The first glyph is the running/paused indicator.
-      chips = chips.map do |chip|
+      chips.map! do |chip|
         chip.tag == :activity ? Chip.new(:activity, chip.label[0, 1], chip.color) : chip
       end
       return chips if chips_width(chips) <= budget
-      chips = chips.reject { |chip| chip.tag == :companion }
+      chips.reject! { |chip| chip.tag == :companion }
       # With LIVE already visible, even a one-cell activity indicator
       # plus its separator can crowd out both edit-conflict choices.
       return chips if chips_width(chips) <= budget || !chips.any? { |chip| chip.tag == :ws_live }
-      chips.reject { |chip| chip.tag == :activity }
+      chips.reject! { |chip| chip.tag == :activity }
+      chips
     end
 
     private def self.yield_chips(chips : Array(Chip), hints : StatusContent, rect : Rect, hint_x : Int32) : Array(Chip)
@@ -1255,7 +1321,7 @@ module Gori::Tui
               end
       YIELDING_CHIPS.each do |tag|
         break if width <= status_hint_room(rect, hint_x, chips)
-        chips = chips.reject { |c| c.tag == tag }
+        chips.reject! { |c| c.tag == tag }
       end
       chips
     end
@@ -1306,11 +1372,8 @@ module Gori::Tui
       return nil unless rect.contains?(mx, my)
       chips = status_chips(activity: activity, resource: resource, time: time, companion: companion, live: live)
       _, hint_x, chips, _ = status_layout(rect, focus, hints, chips)
-      rects = chip_layout(rect, chips, hint_x)
-      chips.each_with_index do |chip, i|
-        next unless chip.clickable
-        r = rects[i]?
-        return chip.tag if r && r.contains?(mx, my)
+      each_chip_rect(rect, chips, hint_x) do |chip, box|
+        return chip.tag if chip.clickable? && box.contains?(mx, my)
       end
       nil
     end
@@ -1342,22 +1405,50 @@ module Gori::Tui
         return
       end
 
+      return if paint_ascii_statusline(screen, x, rect.y, room, segments, ink)
+
       # An SGR change can be inside a grapheme. Use the style of its
       # first byte and advance across all runs it consumed. Clipping a
       # run at a time could also append unrelated text after an ellipsis.
       line = segments.join(&.text)
-      index = offset = 0
-      Screen.fit(line, room).each_grapheme do |g|
-        while offset >= segments[index].text.bytesize
-          offset -= segments[index].text.bytesize
+      index = start = 0
+      boundary = segments.first.text.bytesize
+      Screen.each_measured_grapheme(Screen.fit(line, room)) do |glyph, width, stop|
+        while start >= boundary
           index += 1
+          boundary += segments[index].text.bytesize
         end
         seg = segments[index]
-        glyph = g.to_s
         screen.cell(x, rect.y, glyph, seg.fg || ink, seg.bg || Theme.bg, seg.attr)
-        x += Screen.grapheme_cols(glyph)
-        offset += glyph.bytesize
+        x += {width, 1}.max
+        start = stop
       end
+    end
+
+    # Check one byte beyond the viewport across style runs. A combining
+    # mark at that boundary must still join the preceding character.
+    private def self.paint_ascii_statusline(screen : Screen, x : Int32, y : Int32, room : Int32,
+                                            segments : Array(Ansi::Segment), ink : Color) : Bool
+      left = room
+      segments.each do |seg|
+        return false unless Screen.printable_prefix?(seg.text, left)
+        left -= seg.text.bytesize
+        break if left < 0
+      end
+
+      truncate = left < 0 && room > 1
+      remaining = room
+      segments.each do |seg|
+        count = {remaining, seg.text.bytesize}.min
+        count.times do |i|
+          glyph = truncate && remaining == 1 ? '…' : seg.text.byte_at(i).unsafe_chr
+          screen.cell(x, y, glyph, seg.fg || ink, seg.bg || Theme.bg, seg.attr)
+          x += 1
+          remaining -= 1
+        end
+        break if remaining == 0
+      end
+      true
     end
 
     # The right-aligned status chips, TAGGED so render and (were there a clickable
@@ -1370,7 +1461,7 @@ module Gori::Tui
     private def self.status_chips(*, activity : {String, Color}?, resource : String? = nil,
                                   time : String? = nil, companion : Mascot::Frame? = nil,
                                   live : Bool = false) : Array(Chip)
-      chips = [] of Chip
+      chips = Array(Chip).new(5)
       # A live WebSocket session on the focused Repeater tab. Leftmost and transient (comes and
       # goes with the socket), so its appearance shifts only itself, never the anchored chips.
       chips << Chip.new(:ws_live, "● LIVE", Theme.green) if live
@@ -1394,16 +1485,12 @@ module Gori::Tui
 
     # The drawn rect of each chip, computed IDENTICALLY to render_chips' x-advance, so a
     # hit-test maps to the same cells.
-    private def self.chip_layout(rect : Rect, chips : Array(Chip), min_x : Int32?) : Array(Rect)
-      rects = [] of Rect
-      x = {rect.right - chips_width(chips) - 1, min_x || rect.x}.max
-      chips.each_with_index do |chip, i|
-        w = Screen.display_width(chip.label)
-        rects << Rect.new(x, rect.y, w, 1)
-        x += w
-        x += 3 if i < chips.size - 1 # the " · " separator
+    private def self.each_chip_rect(rect : Rect, chips : Array(Chip), min_x : Int32, &) : Nil
+      x = {rect.right - chips_width(chips) - 1, min_x}.max
+      chips.each do |chip|
+        yield chip, Rect.new(x, rect.y, chip.width, 1)
+        x += chip.width + 3 # the " · " separator
       end
-      rects
     end
   end
 end

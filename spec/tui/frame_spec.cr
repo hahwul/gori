@@ -49,4 +49,41 @@ describe Gori::Tui::Frame do
       row.should_not contain("█") if width < 14
     end
   end
+
+  it "keeps breadcrumb separators tied to the available fields" do
+    Frame::Crumb.new("Notes", "").text.should eq(" ‹ Notes ")
+    Frame::Crumb.new("Notes", "", "3/4").text.should eq(" ‹ Notes · 3/4 ")
+    Frame::Crumb.new("Notes", "한글").text.should eq(" ‹ Notes · 한글 ")
+  end
+
+  it "clamps breadcrumb geometry even when a wide glyph straddles the edge" do
+    inner = Rect.new(1, 2, 12, 1)
+    crumb = Frame::Crumb.new("한" * 1000, "한글")
+    Frame.crumb_rect(inner, crumb).should eq(Rect.new(2, 1, 10, 1))
+    Frame.crumb_hit_rect(inner, crumb).should eq(Frame.crumb_rect(inner, crumb))
+  end
+
+  it "falls back to the selected value on a one-column option overflow" do
+    b = MemoryBackend.new(10, 2)
+    s = Screen.new(b)
+    opts = ["A", "한"]
+    Frame.option_cycle(s, 0, 0, 7, Theme.bg, "", opts, 0, false, 0).should eq(7)
+    Frame.option_cycle(s, 0, 1, 6, Theme.bg, "", opts, 0, false, 0).should eq(1)
+    b.row(1).should eq("A         ")
+  end
+
+  it "matches padded badge edges and clicks across an omitted badge" do
+    badges = [{:one, "OK"}, {:skip, "a" * 40}, {:two, "한"}]
+    Frame.right_badge_edge(10, 2, badges).should eq(2)
+    Frame.right_badge_hit(2, 0, 0, 10, 2, badges).should eq(:two)
+    Frame.right_badge_hit(6, 0, 0, 10, 2, badges).should eq(:one)
+    Frame.right_badge_hit(10, 0, 0, 10, 2, badges).should be_nil
+  end
+
+  it "clips card borders without moving offscreen corners into view" do
+    b = MemoryBackend.new(5, 2)
+    Frame.card(Screen.new(b), Rect.new(-4, -1000, 9, 1002))
+    b.row(0).should eq("    │")
+    b.row(1).should eq("────╯")
+  end
 end

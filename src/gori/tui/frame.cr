@@ -35,11 +35,9 @@ module Gori::Tui
       screen.cell(x0, y1, BL, border, bg)
       screen.cell(x1, y1, BR, border, bg)
       # edges
-      ((x0 + 1)...x1).each do |xx|
-        screen.cell(xx, y0, H, border, bg)
-        screen.cell(xx, y1, H, border, bg)
-      end
-      ((y0 + 1)...y1).each do |yy|
+      screen.hline(x0 + 1, y0, rect.w - 2, H, border, bg)
+      screen.hline(x0 + 1, y1, rect.w - 2, H, border, bg)
+      ({y0 + 1, 0}.max...{y1, screen.height}.min).each do |yy|
         screen.cell(x0, yy, V, border, bg)
         screen.cell(x1, yy, V, border, bg)
       end
@@ -69,12 +67,12 @@ module Gori::Tui
       # itself. ONE derivation, read by the draw AND by the click hit-test, so the `‹`
       # cannot be drawn in cells the pointer misses.
       def text : String
-        parts = [@tab]
-        if pos = @pos
-          parts << pos
+        String.build do |io|
+          io << " ‹ " << @tab
+          io << " · " << @pos if @pos
+          io << " · " << @subject unless @subject.empty?
+          io << ' '
         end
-        parts << @subject unless @subject.empty?
-        " ‹ #{parts.join(" · ")} "
       end
     end
 
@@ -86,11 +84,17 @@ module Gori::Tui
     # IS the list rail's divider when a rail is up and the card's own top border when it is
     # not (see DrillIn.rail_split), so no caller has to be rail-aware to place it.
     def self.crumb_rect(inner : Rect, crumb : Crumb) : Rect?
+      crumb_layout(inner, crumb).try(&.first)
+    end
+
+    private def self.crumb_layout(inner : Rect, crumb : Crumb) : {Rect, String}?
       y = inner.y - 1
       return nil if y < 0 || inner.w <= 8
-      w = {Screen.draw_width(crumb.text), inner.w - 2}.min
+      text = crumb.text
+      limit = inner.w - 2
+      w = {Screen.draw_width_upto(text, limit), limit}.min
       return nil if w < 6
-      Rect.new(inner.x + 1, y, w, 1)
+      {Rect.new(inner.x + 1, y, w, 1), text}
     end
 
     # The CLICKABLE run within that: ` ‹ TAB `, and not the position or the subject after it.
@@ -101,7 +105,7 @@ module Gori::Tui
     # that acts like one; this is the run that LOOKS pressable, so it is the run that is.
     def self.crumb_hit_rect(inner : Rect, crumb : Crumb) : Rect?
       r = crumb_rect(inner, crumb) || return nil
-      Rect.new(r.x, r.y, {Screen.draw_width(crumb.tab) + 4, r.w}.min, 1)
+      Rect.new(r.x, r.y, {Screen.draw_width_upto(crumb.tab, r.w) + 4, r.w}.min, 1)
     end
 
     # Draws it. Call AFTER the frame, like every border decoration here — it overwrites the
@@ -116,8 +120,8 @@ module Gori::Tui
     # whole when it would collide with the crumb, like every other border decoration here.
     def self.crumb(screen : Screen, inner : Rect, crumb : Crumb, bg : Color = Theme.bg,
                    meta : String? = nil) : Nil
-      r = crumb_rect(inner, crumb) || return
-      screen.text(r.x, r.y, crumb.text, Theme.muted, bg, width: r.w)
+      r, text = crumb_layout(inner, crumb) || return
+      screen.text(r.x, r.y, text, Theme.muted, bg, width: r.w)
       screen.text(r.x + 1, r.y, "‹", Theme.accent, bg, Attribute::Bold)
       screen.text(r.x + 3, r.y, crumb.tab, Theme.text_bright, bg, Attribute::Bold,
         width: {r.w - 3, 0}.max)
@@ -222,7 +226,7 @@ module Gori::Tui
       thumb = focused ? Theme.focus_gold : Theme.muted
       thumb = Theme.accent if screen.scrollbars.try(&.grabbed?(content))
       rail = Theme.blend(Theme.muted, bg, 0.65)
-      (content.y...content.bottom).each do |y|
+      ({content.y, 0}.max...{content.bottom, screen.height}.min).each do |y|
         if track.thumb?(y)
           screen.cell(content.right, y, '┃', thumb, thumb)
         else
@@ -300,6 +304,19 @@ module Gori::Tui
       focused ? Theme.focus_gold : Theme.border
     end
 
+    OPTION_CUE       = " ‹/›"
+    OPTION_CUE_WIDTH = Screen.draw_width(OPTION_CUE)
+
+    private def self.options_fit?(options : Array(String), room : Int32) : Bool
+      options.each do |option|
+        room -= 2 # pads
+        return false if room < 0
+        room -= Screen.draw_width_upto(option, room + 1)
+        return false if room < 0
+      end
+      true
+    end
+
     # One `label: opt opt opt ‹/›` option row — the control every rule form and config popup
     # uses for a choice the ←/→ keys walk. Returns the x past what it drew.
     #
@@ -334,16 +351,14 @@ module Gori::Tui
       reserve = Screen.draw_width_upto(value, 3).clamp(1, 3)
       tx = (value_x || x + Screen.draw_width(label) + 1).clamp(x, {x, right - reserve}.max)
       screen.text(x, y, label, Theme.muted, bg, width: tx - x - 1)
-      cue = " ‹/›"
-      cue_w = Screen.draw_width(cue)
+      cue_w = OPTION_CUE_WIDTH
       cue_w = 0 unless focused && right - tx >= reserve + cue_w
-      strip_w = options.sum { |o| Screen.draw_width(o) + 2 }
       # `lit` overrides the colour of the CHOSEN option. One caller needs it: the Probe active
       # scan's `unsafe methods:` row, where the chosen state can put DELETE on the wire and has
       # to shout in red. Passing the colour beats repainting the option afterwards, which would
       # mean re-deriving the x this method already knows.
       lit_col = lit || (focused ? Theme.text_bright : Theme.accent)
-      if tx + strip_w + cue_w <= right
+      if options_fit?(options, right - tx - cue_w)
         options.each_with_index do |opt, i|
           on = i == selected
           tx = screen.text(tx, y, " #{opt} ", on ? lit_col : Theme.muted, bg,
@@ -354,7 +369,7 @@ module Gori::Tui
         # start path) otherwise ran over the card border (#1373).
         tx = screen.text(tx, y, value, lit_col, bg, Attribute::Bold, width: right - tx - cue_w)
       end
-      cue_w.zero? ? tx : screen.text(tx, y, cue, Theme.muted, bg)
+      cue_w.zero? ? tx : screen.text(tx, y, OPTION_CUE, Theme.muted, bg)
     end
 
     # A right-anchored run of BARE text chips — no fill, one column of gap, each dropped
@@ -496,6 +511,10 @@ module Gori::Tui
       " #{name} "
     end
 
+    private def self.badge_width(name : String) : Int32
+      Screen.printable_ascii?(name) ? name.bytesize + 2 : Screen.draw_width(badge_text(name))
+    end
+
     # Hit-test for a single `mode_badge` at the same geometry as draw. Miss → false.
     def self.mode_badge_hit(mx : Int32, my : Int32, y : Int32, right_edge : Int32,
                             min_x : Int32, insert : Bool) : Bool
@@ -503,7 +522,7 @@ module Gori::Tui
       text = mode_badge_label(insert)
       x = right_edge - Screen.draw_width(text)
       return false if x < min_x
-      mx >= x && mx < x + Screen.draw_width(text)
+      mx >= x && mx < right_edge
     end
 
     # Left edge after a `mode_badge` — the right_edge for whatever chains further left of it.
@@ -521,8 +540,7 @@ module Gori::Tui
                               badges : Array({Symbol, String})) : Int32
       edge = right_edge
       badges.each do |(_, name)|
-        text = badge_text(name)
-        x = edge - Screen.draw_width(text)
+        x = edge - badge_width(name)
         next if x < min_x # `next`, not `break` — see right_badge_hit
         edge = x
       end
@@ -565,9 +583,10 @@ module Gori::Tui
       return nil if my != y
       x = start_x
       chips.each do |(id, label)|
-        break if limit && x + Screen.draw_width(label) > limit
-        return id if mx >= x && mx < x + Screen.draw_width(label)
-        x += Screen.draw_width(label) + 1
+        stop = x + Screen.draw_width(label)
+        break if limit && stop > limit
+        return id if mx >= x && mx < stop
+        x = stop + 1
       end
       nil
     end
@@ -589,10 +608,9 @@ module Gori::Tui
       return nil if my != y
       edge = right_edge
       badges.each do |(id, name)|
-        text = badge_text(name)
-        x = edge - Screen.draw_width(text)
+        x = edge - badge_width(name)
         next if x < min_x
-        return id if mx >= x && mx < x + Screen.draw_width(text)
+        return id if mx >= x && mx < edge
         edge = x
       end
       nil

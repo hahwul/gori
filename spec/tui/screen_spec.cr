@@ -235,4 +235,34 @@ describe Gori::Tui::Screen do
     Screen.each_measured_grapheme(text) { |_, w, stop, n| metrics << {w, stop, n} }
     metrics.should eq([{1, 1, 1}, {2, 4, 1}, {1, 7, 2}])
   end
+
+  it "clips horizontal lines at the viewport before drawing" do
+    b = MemoryBackend.new(5, 2)
+    s = Screen.new(b)
+    s.hline(-100_000, 0, 100_002)
+    s.hline(2, 1, Int32::MAX, '=')
+    s.hline(0, -1, Int32::MAX)
+    b.row(0).should eq("──   ")
+    b.row(1).should eq("  ===")
+  end
+
+  it "counts a horizontal stroke inside a watched box as ink" do
+    s = Screen.new(MemoryBackend.new(5, 1))
+    s.watch = [Rect.new(2, 0, 1, 1)]
+    s.hline(0, 0, 2)
+    s.inked?.should be_false
+    s.hline(1, 0, 4)
+    s.inked?.should be_true
+  end
+
+  it "keeps ASCII offsets and ink tracking when the left edge is clipped" do
+    b = MemoryBackend.new(4, 1)
+    s = Screen.new(b)
+    s.watch = [Rect.new(0, 0, 1, 1)]
+    s.text(-2, 2, "abcdefgh", Theme.text).should eq(4)
+    s.inked?.should be_false
+    s.text(-2, 0, "abcdefgh", Theme.text).should eq(4)
+    s.inked?.should be_true
+    b.row(0).should eq("cde…")
+  end
 end

@@ -53,4 +53,62 @@ describe Gori::Tui::Chrome do
     Chrome.render_tab_strip(Screen.new(backend), Rect.new(0, 0, 32, 1), labels, 1, true)
     backend.cluster_row(0).should contain(labels.first)
   end
+
+  it "matches sticky scrolling across distant jumps and resizes" do
+    rng = Random.new(673)
+    300.times do
+      widths = Array.new(rng.rand(1..50)) { rng.rand(1..25) }
+      active = rng.rand(widths.size)
+      room = rng.rand(0..200)
+      prev = rng.rand(0..60)
+      gap = rng.rand(0..3)
+      first = prev.clamp(0, active)
+      while first < active && widths[first..active].sum + (active - first) * gap > room
+        first += 1
+      end
+      while first > 0 && widths[(first - 1)..].sum + (widths.size - first) * gap <= room
+        first -= 1
+      end
+      Chrome.scroll_start(widths, active, room, prev, gap).should eq(first)
+    end
+    Chrome.scroll_start(Array.new(50_000, 20), 49_999, 41).should eq(49_998)
+  end
+
+  it "keeps absolute tab indices when filtered names are wider than the strip" do
+    labels = ["한" * 1000, "2:Plan", "a" * 2000, "4:Notes"]
+    rect = Rect.new(0, 0, 24, 1)
+    Chrome.strip_segments(rect, labels, 3, 0, Set{0, 2}).map(&.first).should eq([1, 3])
+    Chrome.strip_segments(rect, labels, 0, 0, Set{0, 1, 2, 3}).should be_empty
+    Chrome.strip_segments(rect, labels, 3, 0, Set(Int32).new).should eq(Chrome.strip_segments(rect, labels, 3))
+  end
+
+  it "keeps the final active tab reachable when minimum chip widths overflow" do
+    labels = Array.new(500) { |i| "#{i + 1}:" + "x" * 35 }
+    segs = Chrome.strip_segments(Rect.new(0, 0, 26, 1), labels, 499)
+    segs.map(&.first).should eq([499])
+    segs.first[1].w.should eq(22)
+  end
+
+  it "fits a shared name budget while preserving both tag suffixes" do
+    labels = ["1:" + "a" * 35 + " #x", "2:" + "b" * 35 + " #y"]
+    b = MemoryBackend.new(60, 1)
+    Chrome.render_tab_strip(Screen.new(b), Rect.new(0, 0, 60, 1), labels, 0, true)
+    b.row(0).should contain("1:" + "a" * 20 + "… #x")
+    b.row(0).should contain("2:" + "b" * 20 + "… #y")
+  end
+
+  it "packs a window near the end of a long mixed-width strip" do
+    labels = Array.new(1000, "메모" * 20)
+    rect = Rect.new(0, 0, 54, 1)
+    segs = Chrome.strip_segments(rect, labels, 998)
+    segs.map(&.first).should eq([997, 998])
+    segs.map(&.[1].w).should eq([17, 17])
+  end
+
+  it "recognizes ASCII number prefixes independently of Unicode names and tags" do
+    Chrome.chip_zones("123:한글 #a").should eq({4, 6})
+    Chrome.chip_zones("２:한글").should eq({0, 4})
+    Chrome.chip_zones("123").should eq({0, 3})
+    Chrome.chip_zones("").should eq({0, 0})
+  end
 end

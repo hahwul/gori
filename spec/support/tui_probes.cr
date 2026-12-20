@@ -40,7 +40,7 @@ module Gori::Tui
     # chips_width - 1` (chips have room; the name gets whatever's left) or `name_x +
     # 1` (chips are wider than available space, so the name is squeezed to zero
     # width) — never something in between, since the name's own drawn width is
-    # itself bounded by the same floor. `chip_layout`'s `{A, min_x}.max` picks the
+    # itself bounded by the same floor. `each_chip_rect`'s `{A, min_x}.max` picks the
     # right one either way, so passing `name_x + 1` here matches the real render
     # exactly regardless of the actual project string or its truncation.
     def self.top_bar_chip_rect(rect : Rect, tag : Symbol, *, scope : String, probe : String = "",
@@ -53,10 +53,11 @@ module Gori::Tui
         sandbox: sandbox, listen: listen, unread: unread, capturing: capturing,
         write_failures: write_failures, bypass: bypass, authorize: authorize, session: session,
         agents: agents, asks: asks)
-      idx = chips.index { |c| c.tag == tag }
-      return nil unless idx
       name_x = rect.x + 1 + Screen.display_width(WORDMARK) + 1
-      chip_layout(rect, chips, name_x + 1)[idx]?
+      each_chip_rect(rect, chips, name_x + 1) do |chip, box|
+        return box if chip.tag == tag
+      end
+      nil
     end
   end
 

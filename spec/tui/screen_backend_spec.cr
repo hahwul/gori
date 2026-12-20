@@ -17,6 +17,7 @@ module Gori::Tui
     getter set_calls : Int32 = 0
     getter renders : Int32 = 0
     getter syncs : Int32 = 0
+    property? reject = false
 
     def initialize(@w : Int32, @h : Int32)
       @buffer = Termisu::Buffer.new(@w, @h)
@@ -24,6 +25,7 @@ module Gori::Tui
 
     def set_cell(x : Int32, y : Int32, g : String, *, fg : Color, bg : Color, attr : Attribute) : Bool
       @set_calls += 1
+      return false if @reject
       @buffer.set_cell(x, y, g, fg: fg, bg: bg, attr: attr)
     end
 
@@ -93,6 +95,45 @@ module Gori::Tui
   end
 
   describe TermisuBackend do
+    it "retries rejected rows and still presents idle frames" do
+      term = FakeTerm.new(6, 10)
+      backend = TermisuBackend.new(term)
+      s = Screen.new(backend)
+      backend.flush
+      term.reset_counts
+      term.reject = true
+      s.cell(4, 7, 'A', Theme.text)
+      s.fill(Rect.new(0, 2, 1, 1), Theme.panel)
+      backend.flush
+      term.set_calls.should eq(2)
+      term.reject = false
+      backend.flush
+      term.set_calls.should eq(4)
+      term.buffer.get_cell(4, 7).not_nil!.grapheme.should eq("A")
+      backend.flush
+      term.set_calls.should eq(4)
+      term.renders.should eq(4)
+      backend.flush(sync: true)
+      term.set_calls.should eq(64)
+    end
+
+    it "clears both wide edges of a horizontal rule and honors verbatim mode" do
+      term = FakeTerm.new(8, 2)
+      backend = TermisuBackend.new(term, ascii: true)
+      screen = Screen.new(backend)
+      screen.text(0, 0, "한  글", Theme.text)
+      backend.flush
+      screen.hline(1, 0, 4)
+      screen.verbatim { screen.hline(1, 1, 4) }
+      backend.flush
+      term.buffer.get_cell(0, 0).not_nil!.grapheme.should eq(" ")
+      term.buffer.get_cell(5, 0).not_nil!.grapheme.should eq(" ")
+      (1..4).each do |col|
+        term.buffer.get_cell(col, 0).not_nil!.grapheme.should eq("-")
+        term.buffer.get_cell(col, 1).not_nil!.grapheme.should eq("─")
+      end
+    end
+
     it "keeps the layout when classic console chrome is drawn as ASCII" do
       fake = FakeTerm.new(40, 8)
       backend = TermisuBackend.new(fake, ascii: true)
