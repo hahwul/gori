@@ -71,4 +71,12 @@ describe Gori::Tui::Frame do
     Frame.option_cycle(s, 0, 1, 6, Theme.bg, "", opts, 0, false, 0).should eq(1)
     b.row(1).should eq("A         ")
   end
+
+  it "matches padded badge edges and clicks across an omitted badge" do
+    badges = [{:one, "OK"}, {:skip, "a" * 40}, {:two, "한"}]
+    Frame.right_badge_edge(10, 2, badges).should eq(2)
+    Frame.right_badge_hit(2, 0, 0, 10, 2, badges).should eq(:two)
+    Frame.right_badge_hit(6, 0, 0, 10, 2, badges).should eq(:one)
+    Frame.right_badge_hit(10, 0, 0, 10, 2, badges).should be_nil
+  end
 end

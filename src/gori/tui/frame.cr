@@ -513,6 +513,10 @@ module Gori::Tui
       " #{name} "
     end
 
+    private def self.badge_width(name : String) : Int32
+      Screen.printable_ascii?(name) ? name.bytesize + 2 : Screen.draw_width(badge_text(name))
+    end
+
     # Hit-test for a single `mode_badge` at the same geometry as draw. Miss → false.
     def self.mode_badge_hit(mx : Int32, my : Int32, y : Int32, right_edge : Int32,
                             min_x : Int32, insert : Bool) : Bool
@@ -520,7 +524,7 @@ module Gori::Tui
       text = mode_badge_label(insert)
       x = right_edge - Screen.draw_width(text)
       return false if x < min_x
-      mx >= x && mx < x + Screen.draw_width(text)
+      mx >= x && mx < right_edge
     end
 
     # Left edge after a `mode_badge` — the right_edge for whatever chains further left of it.
@@ -538,8 +542,7 @@ module Gori::Tui
                               badges : Array({Symbol, String})) : Int32
       edge = right_edge
       badges.each do |(_, name)|
-        text = badge_text(name)
-        x = edge - Screen.draw_width(text)
+        x = edge - badge_width(name)
         next if x < min_x # `next`, not `break` — see right_badge_hit
         edge = x
       end
@@ -582,9 +585,10 @@ module Gori::Tui
       return nil if my != y
       x = start_x
       chips.each do |(id, label)|
-        break if limit && x + Screen.draw_width(label) > limit
-        return id if mx >= x && mx < x + Screen.draw_width(label)
-        x += Screen.draw_width(label) + 1
+        stop = x + Screen.draw_width(label)
+        break if limit && stop > limit
+        return id if mx >= x && mx < stop
+        x = stop + 1
       end
       nil
     end
@@ -606,10 +610,9 @@ module Gori::Tui
       return nil if my != y
       edge = right_edge
       badges.each do |(id, name)|
-        text = badge_text(name)
-        x = edge - Screen.draw_width(text)
+        x = edge - badge_width(name)
         next if x < min_x
-        return id if mx >= x && mx < x + Screen.draw_width(text)
+        return id if mx >= x && mx < edge
         edge = x
       end
       nil
