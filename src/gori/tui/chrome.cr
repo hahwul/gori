@@ -659,11 +659,8 @@ module Gori::Tui
         session: session, agents: agents, asks: asks)
       name_x = rect.x + 1 + Screen.display_width(WORDMARK) + 1
       chips = fit_top_chips(chips, rect, name_x, project)
-      rects = chip_layout(rect, chips, name_x + 1)
-      chips.each_with_index do |chip, i|
-        next unless chip.clickable?
-        r = rects[i]?
-        return chip.tag if r && r.contains?(mx, my)
+      each_chip_rect(rect, chips, name_x + 1) do |chip, box|
+        return chip.tag if chip.clickable? && box.contains?(mx, my)
       end
       nil
     end
@@ -1223,9 +1220,11 @@ module Gori::Tui
       # the two can't disagree about where it sits. Her plate is Theme.panel, not the
       # canvas — the bar is a lifted band.
       if frame = companion
-        idx = chips.index { |c| c.tag == :companion }
-        if idx && (box = chip_layout(rect, chips, hint_x)[idx]?) && box.right <= rect.right
+        each_chip_rect(rect, chips, hint_x) do |chip, box|
+          next unless chip.tag == :companion
+          break if box.right > rect.right
           Mascot.draw_row(screen, box.x, box.y, frame, Mascot.palette(frame.mood, Theme.panel))
+          break
         end
       end
     end
@@ -1358,11 +1357,8 @@ module Gori::Tui
       return nil unless rect.contains?(mx, my)
       chips = status_chips(activity: activity, resource: resource, time: time, companion: companion, live: live)
       _, hint_x, chips, _ = status_layout(rect, focus, hints, chips)
-      rects = chip_layout(rect, chips, hint_x)
-      chips.each_with_index do |chip, i|
-        next unless chip.clickable?
-        r = rects[i]?
-        return chip.tag if r && r.contains?(mx, my)
+      each_chip_rect(rect, chips, hint_x) do |chip, box|
+        return chip.tag if chip.clickable? && box.contains?(mx, my)
       end
       nil
     end
@@ -1446,16 +1442,12 @@ module Gori::Tui
 
     # The drawn rect of each chip, computed IDENTICALLY to render_chips' x-advance, so a
     # hit-test maps to the same cells.
-    private def self.chip_layout(rect : Rect, chips : Array(Chip), min_x : Int32?) : Array(Rect)
-      rects = [] of Rect
-      x = {rect.right - chips_width(chips) - 1, min_x || rect.x}.max
-      chips.each_with_index do |chip, i|
-        w = chip.width
-        rects << Rect.new(x, rect.y, w, 1)
-        x += w
-        x += 3 if i < chips.size - 1 # the " · " separator
+    private def self.each_chip_rect(rect : Rect, chips : Array(Chip), min_x : Int32, &) : Nil
+      x = {rect.right - chips_width(chips) - 1, min_x}.max
+      chips.each do |chip|
+        yield chip, Rect.new(x, rect.y, chip.width, 1)
+        x += chip.width + 3 # the " · " separator
       end
-      rects
     end
   end
 end
