@@ -347,3 +347,14 @@ describe Gori::Tui::Wrap do
     end
   end
 end
+
+describe Gori::Tui::Wrap do
+  it "keeps fitting prose on the arithmetic grid" do
+    {5, 80, Int32::MAX}.each do |width|
+      layout = Wrap.layout("ab cd", width, words: true)
+      layout.rows.should eq(1)
+      layout.@starts.should be_nil
+      layout.end_of(0).should eq(5)
+    end
+  end
+end

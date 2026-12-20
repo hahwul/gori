@@ -45,7 +45,7 @@ module Gori::Tui
       # ascending, `starts[0] == 0`.
       def initialize(@len : Int32, @width : Int32, @starts : Array(Int32)?)
         s = @starts
-        @rows = s ? s.size : (@len <= 0 ? 1 : (@len + @width - 1) // @width)
+        @rows = s ? s.size : (@len <= 0 ? 1 : 1 + (@len - 1) // @width)
       end
 
       # Char index where visual row `r` begins (clamped into [0, len]).
@@ -113,7 +113,7 @@ module Gori::Tui
       if ascii && (conceal.nil? || conceal.empty?)
         # A `words` line with no space has nowhere to break but the grid, and one with spaces
         # takes a byte walk: a pasted body in a note must not cost a grapheme walk per keystroke.
-        return Layout.new(len, width, nil) unless words && line.byte_index(0x20)
+        return Layout.new(len, width, nil) unless words && len > width && line.byte_index(0x20)
         return Layout.new(len, width, ascii_word_starts(line, width))
       end
       # `reveal` is Reveal.styled's visible whitespace markers. Tabs and controls can be
