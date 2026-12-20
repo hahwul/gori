@@ -396,7 +396,14 @@ module Gori::Tui
     # "this is pressable" cue and dropped: it only earns its keep paired with a hover
     # highlight, and termisu can't report hover (mode 1000 = press/release, no motion — see
     # `enable_mouse`), so a permanent tint was noise rather than an affordance.
-    record Chip, tag : Symbol, label : String, color : Color, clickable : Bool = false
+    struct Chip
+      getter tag : Symbol, label : String, color : Color, width : Int32
+      getter? clickable : Bool
+
+      def initialize(@tag : Symbol, @label : String, @color : Color, @clickable : Bool = false)
+        @width = Screen.display_width(@label)
+      end
+    end
 
     def self.render_top_bar(screen : Screen, rect : Rect, *, project : String,
                             listen : String, probe : String = "",
@@ -1154,7 +1161,7 @@ module Gori::Tui
     # and `screen.text` advances by display width — measuring any other way would drift the
     # right-anchor (and every hit rect with it) by a cell per wide glyph.
     private def self.chips_width(chips : Array(Chip)) : Int32
-      chips.sum { |c| Screen.display_width(c.label) } + 3 * {chips.size - 1, 0}.max
+      chips.sum(&.width) + 3 * {chips.size - 1, 0}.max
     end
 
     # The numeric prefix is ASCII, so its byte and character offsets agree.
@@ -1441,7 +1448,7 @@ module Gori::Tui
       rects = [] of Rect
       x = {rect.right - chips_width(chips) - 1, min_x || rect.x}.max
       chips.each_with_index do |chip, i|
-        w = Screen.display_width(chip.label)
+        w = chip.width
         rects << Rect.new(x, rect.y, w, 1)
         x += w
         x += 3 if i < chips.size - 1 # the " · " separator
