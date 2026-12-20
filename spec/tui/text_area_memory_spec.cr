@@ -203,4 +203,13 @@ describe Gori::Tui::TextArea do
     area.text.should eq("한€!")
     area.cx.should eq(2)
   end
+
+  it "cuts within one line without disturbing adjacent terminators" do
+    area = TextArea.new("one\r\n한abc글\r\r\nthree")
+    area.select_span(1, 4, 1, 1)
+    area.delete_selection.should be_true
+    area.wire_text.should eq("one\r\n한글\r\r\nthree")
+    area.undo
+    area.wire_text.should eq("one\r\n한abc글\r\r\nthree")
+  end
 end

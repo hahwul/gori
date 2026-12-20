@@ -1073,12 +1073,16 @@ module Gori::Tui
       @sel_anchor = nil
       return false unless r
       y0, x0, y1, x1 = r
-      joined, @cx = splice(@lines[y0][0, x0], @lines[y1][x1..])
-      count = y1 - y0 + 1
-      old_size = @lines.size
-      @lines[y0, count] = joined
-      @eols[y0, count] = eol_at(y1)
-      trim_line_storage(old_size)
+      if y0 == y1
+        @lines[y0], @cx = cut_line(@lines[y0], x0, x1)
+      else
+        joined, @cx = splice(@lines[y0][0, x0], @lines[y1][x1..])
+        count = y1 - y0 + 1
+        old_size = @lines.size
+        @lines[y0, count] = joined
+        @eols[y0, count] = eol_at(y1)
+        trim_line_storage(old_size)
+      end
       @cy = y0
       # The splice re-clusters across the seam the same way a backspace-join does: if the
       # kept tail opens with a combining mark it has just fused onto the head's last glyph,
