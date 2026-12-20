@@ -79,4 +79,11 @@ describe Gori::Tui::Frame do
     Frame.right_badge_hit(6, 0, 0, 10, 2, badges).should eq(:one)
     Frame.right_badge_hit(10, 0, 0, 10, 2, badges).should be_nil
   end
+
+  it "clips card borders without moving offscreen corners into view" do
+    b = MemoryBackend.new(5, 2)
+    Frame.card(Screen.new(b), Rect.new(-4, -1000, 9, 1002))
+    b.row(0).should eq("    │")
+    b.row(1).should eq("────╯")
+  end
 end

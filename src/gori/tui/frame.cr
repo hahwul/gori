@@ -35,11 +35,9 @@ module Gori::Tui
       screen.cell(x0, y1, BL, border, bg)
       screen.cell(x1, y1, BR, border, bg)
       # edges
-      ((x0 + 1)...x1).each do |xx|
-        screen.cell(xx, y0, H, border, bg)
-        screen.cell(xx, y1, H, border, bg)
-      end
-      ((y0 + 1)...y1).each do |yy|
+      screen.hline(x0 + 1, y0, rect.w - 2, H, border, bg)
+      screen.hline(x0 + 1, y1, rect.w - 2, H, border, bg)
+      ({y0 + 1, 0}.max...{y1, screen.height}.min).each do |yy|
         screen.cell(x0, yy, V, border, bg)
         screen.cell(x1, yy, V, border, bg)
       end
@@ -228,7 +226,7 @@ module Gori::Tui
       thumb = focused ? Theme.focus_gold : Theme.muted
       thumb = Theme.accent if screen.scrollbars.try(&.grabbed?(content))
       rail = Theme.blend(Theme.muted, bg, 0.65)
-      (content.y...content.bottom).each do |y|
+      ({content.y, 0}.max...{content.bottom, screen.height}.min).each do |y|
         if track.thumb?(y)
           screen.cell(content.right, y, '┃', thumb, thumb)
         else
