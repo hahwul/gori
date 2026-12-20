@@ -8,7 +8,7 @@
 - Sequencer clears finished run resources and hidden pane content, resets request counts and detail focus for a new run, and avoids rebuilding report rows twice per frame (#2238)
 - Rewriter keeps the selected rule when filtering across scopes, clips rows to the card, and marks disabled bindings even when a previous value remains. Long rows use less memory and hidden previews skip redraws (#2239)
 - gRPC responses keep their status and message across split HTTP/2 trailers and compressed gRPC-Web trailers. JSON messages display as JSON, including in gRPC-Web text responses.
-- The TUI clears stray characters after overlapping wide text and keeps controls and the cursor inside narrow windows. Colour changes, searches, scrolling and text selection preserve combined characters (#2228, #2233, #2241)
+- The TUI draws Unicode text faster with fewer allocations, clears stray characters after wide glyphs overlap and keeps controls and the cursor inside narrow windows. Colour changes, searches, scrolling and text selection preserve combined characters (#2228, #2233, #2241, #2250)
 - Probe uses parsed request and response media types for HTML, JavaScript, JSON, GraphQL, API-spec, operations-endpoint, and body-leak checks.
 - Probe ignores placeholder session IDs, rejects non-JSON hash claims, and accepts vendor JSON and GraphQL response types where their structures match.
 - Probe reads credential bodies by parsed request type, reports cacheable vendor JSON, and matches `Pragma: no-cache` / `Cache-Control: no-store` as exact directives.

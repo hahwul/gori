@@ -33,7 +33,14 @@ measure("width to 100") { Screen.draw_width_upto(long, 100) }
 measure("column at 80") { Screen.column_for(long, 80) }
 measure("pointer at 80") { Screen.pointer_hit(long, 80, width: 100).caret }
 measure("field at end", 100) { Screen.input_window(long, long.size, "", 100, long.size - 99) }
+badges = "a\t한\u{200b}b\u{a0}" * 30
+measure("draw badges") { screen.text(0, 0, badges, Theme.text) }
+measure("width badges") { Screen.draw_width(badges) }
+measure("draw mixed") { screen.text(0, 0, mixed, Theme.text) }
+measure("fit mixed") { Screen.fit(mixed, 100).bytesize }
+measure("fit mixed short") { Screen.fit("한글 example 👨‍👩‍👦", 100).bytesize }
 measure("mixed width") { Screen.draw_width(mixed) }
+measure("mixed pointer") { Screen.pointer_hit(mixed, 98, width: 100).caret }
 measure("mixed row hit", 50) { Wrap.row_index(mixed, nil, 0, mixed.size, 380) }
 measure("reveal spaces") { Reveal.styled(short, true, 100).size }
 measure("reveal clipped") { Reveal.styled(long, false, 100).size }
@@ -64,6 +71,7 @@ measure("selection offscreen", 50) do
   screen.char_span_bg(0, 0, long, mid, mid + 30, Theme.accent)
   backend.grid[0].last.ord
 end
+measure("styled mixed") { screen.styled_text(0, 0, mixed, colors, Theme.text) }
 measure("styled text", 1000) { screen.styled_text(0, 0, long, colors, Theme.text) }
 measure("short mixed window", 500) { Screen.input_start("한글 example", 10, "", 100) }
 measure("mixed window", 25) { Screen.input_start(mixed, mixed.size, "", 100) }
