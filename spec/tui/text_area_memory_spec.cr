@@ -212,4 +212,17 @@ describe Gori::Tui::TextArea do
     area.undo
     area.wire_text.should eq("one\r\n한abc글\r\r\nthree")
   end
+
+  it "uses character offsets before and after a cached prefix changes" do
+    area = TextArea.new("한글\r\nab\n끝")
+    area.place_cursor(2, 1)
+    area.cursor_offset.should eq(7)
+    area.@line_offs.should be_nil
+    area.conceal_spans = [{0, 1}]
+    area.conceal_of(1)
+    area.@line_offs.should_not be_nil
+    area.cursor_offset.should eq(7)
+    area.replace_line(0, "a")
+    area.cursor_offset.should eq(6)
+  end
 end

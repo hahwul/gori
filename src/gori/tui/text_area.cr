@@ -1468,9 +1468,17 @@ module Gori::Tui
     # Flat char offset of the cursor into `text` (LF-joined) — for marking helpers
     # that operate on the whole buffer text (e.g. the Fuzzer's §-position toggle).
     def cursor_offset : Int32
+      prefix_size(@cy) + @cx.clamp(0, @lines[@cy].size)
+    end
+
+    # Reuse an existing offset table, without building one for a single lookup.
+    private def prefix_size(line : Int32) : Int32
+      if offsets = @line_offs
+        return offsets[line]
+      end
       off = 0
-      (0...@cy).each { |i| off += @lines[i].size + 1 } # +1 for the joining '\n'
-      off + @cx.clamp(0, @lines[@cy].size)
+      line.times { |i| off += @lines[i].size + 1 }
+      off
     end
 
     # Inverse of cursor_offset: place the caret at a flat char offset into the LF-joined
@@ -1632,8 +1640,7 @@ module Gori::Tui
       # knows its start for the bg-region overlay without an O(n²) rescan. Only the
       # opt-in bg_regions consumer (the Fuzzer template) pays the O(@scroll) prefix sum;
       # Repeater/Notes (no regions) skip it so their hot path is unchanged.
-      line_off = 0
-      (0...@scroll).each { |k| line_off += @lines[k].size + 1 } unless @bg_regions.empty? && @conceal_spans.empty? # +1 for '\n'
+      line_off = @bg_regions.empty? && @conceal_spans.empty? ? 0 : prefix_size(@scroll)
       cur_li = @scroll
       caret_cell = nil.as({Int32, Int32}?) # the drawn caret's screen cell — anchors the env-complete popup
       # Plain lines go through `screen.text` and never reach Highlight.draw.
