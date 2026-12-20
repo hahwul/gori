@@ -554,7 +554,12 @@ module Gori::Tui
     # the ones that replace nothing — so an owner reading it right after a call can never see a
     # stale count from an earlier keystroke.
     private def note_replaced : Nil
-      @last_replaced = @sel_anchor.nil? ? 0 : (selection_text.try(&.size) || 0)
+      @last_replaced = 0
+      return unless range = selection_range
+      y0, x0, y1, x1 = range
+      # The selection is LF-joined, even if the original breaks were CRLF.
+      @last_replaced = x1 - x0
+      (y0...y1).each { |i| @last_replaced += @lines[i].size + 1 }
     end
 
     def insert_pair(ch : Char) : Nil

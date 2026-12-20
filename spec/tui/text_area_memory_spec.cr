@@ -138,4 +138,14 @@ describe Gori::Tui::TextArea do
     area.text.should eq("hello\nedited")
     copy.should eq(["changed", "한글"])
   end
+
+  it "counts replaced characters in either direction including each LF once" do
+    area = TextArea.new("한글\r\n\r\r\né끝")
+    area.select_span(2, 1, 0, 1)
+    area.insert('x')
+    area.last_replaced.should eq(4)
+    area.text.should eq("한x끝")
+    area.insert('y')
+    area.last_replaced.should eq(0)
+  end
 end
