@@ -1006,20 +1006,10 @@ module Gori::Tui
     # clamps each to its own line's length — the fix for an upward selection copying the
     # wrong text and raising `IndexError` on a short top line. Duplicating it here is exactly
     # how that bug would come back on the INS side only.
-    #
-    # The anchor is planted through `move(0, 0, selecting: true)`, whose `@anchor ||= {cy, cx}`
-    # runs while both motion branches are guarded off by the zero deltas, and the caret is
-    # then placed with `sync`, which documents itself as moving the caret WITHOUT disturbing
-    # the selection. That dance exists because `ReadCursor` exposes no anchor setter and
-    # read_cursor.cr is owned elsewhere this round; an `anchor=` there would replace it.
     def selection_text : String?
-      r = selection_range
-      return nil unless r
-      y0, x0, y1, x1 = r
+      return nil unless range = selection_range
       rc = ReadCursor.new
-      rc.sync(y0, x0)
-      rc.move(0, 0, @lines, selecting: true)
-      rc.sync(y1, x1)
+      rc.select_range(*range)
       rc.selection_text(@lines)
     end
 

@@ -148,4 +148,11 @@ describe Gori::Tui::TextArea do
     area.insert('y')
     area.last_replaced.should eq(0)
   end
+
+  it "copies a reverse selection without moving the editor caret" do
+    area = TextArea.new("가나다\r\n끝")
+    area.select_span(1, 1, 0, 1)
+    area.selection_text.should eq("나다\n끝")
+    {area.cy, area.cx}.should eq({0, 1})
+  end
 end
