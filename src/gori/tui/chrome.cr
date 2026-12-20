@@ -1394,17 +1394,17 @@ module Gori::Tui
       # first byte and advance across all runs it consumed. Clipping a
       # run at a time could also append unrelated text after an ellipsis.
       line = segments.join(&.text)
-      index = offset = 0
-      Screen.fit(line, room).each_grapheme do |g|
-        while offset >= segments[index].text.bytesize
-          offset -= segments[index].text.bytesize
+      index = start = 0
+      boundary = segments.first.text.bytesize
+      Screen.each_measured_grapheme(Screen.fit(line, room)) do |glyph, width, stop|
+        while start >= boundary
           index += 1
+          boundary += segments[index].text.bytesize
         end
         seg = segments[index]
-        glyph = g.to_s
         screen.cell(x, rect.y, glyph, seg.fg || ink, seg.bg || Theme.bg, seg.attr)
-        x += Screen.grapheme_cols(glyph)
-        offset += glyph.bytesize
+        x += {width, 1}.max
+        start = stop
       end
     end
 
