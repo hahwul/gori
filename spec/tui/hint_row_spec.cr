@@ -468,3 +468,16 @@ describe HintRow do
     end
   end
 end
+
+describe Gori::Tui::HintRow do
+  it "refreshes priority order after additions and navigation trimming" do
+    h = HintRow.new
+    8.times { |i| h.note("note#{i}", :secondary) }
+    h.fit(5).forms.first.full?.should be_true
+    h.add("x", "Go", :exit, click: :go)
+    h.click_at(0, h.fit(4)).should eq(:go)
+    h.navigation!
+    h.fit(4).forms.size.should eq(6)
+    h.click_at(0, h.fit(4)).should eq(:go)
+  end
+end

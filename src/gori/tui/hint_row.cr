@@ -32,6 +32,7 @@ module Gori::Tui
     alias Menu = Shortcut::Menu
 
     @items = [] of Item
+    @order : Array(Int32)?
     getter width = 0
     @exit_width = 0
     @instruction_width = 0
@@ -75,6 +76,7 @@ module Gori::Tui
         break if priority <= Priority::Primary
         index = @items.rindex! { |item| item.priority == priority }
         @width -= @items.delete_at(index).width + 2
+        @order = nil
       end
     end
 
@@ -240,6 +242,7 @@ module Gori::Tui
         @exit_width += item.short_width
       end
       @items << item
+      @order = nil
     end
 
     def arrows(action : String, priority : Priority = :secondary, *, horizontal : Bool = false) : Nil
@@ -389,7 +392,9 @@ module Gori::Tui
     end
 
     private def fit_pairs(forms, room) : Fitted
-      order = (0...@items.size).to_a.sort_by { |i| {@items[i].priority, i} }
+      order = @order ||= Array.new(@items.size) { |i| i }.sort! do |a, b|
+        {@items[a].priority, a} <=> {@items[b].priority, b}
+      end
       gap = 2
       used = 0
       order.each_with_index do |i, count|
