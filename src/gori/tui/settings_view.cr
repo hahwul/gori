@@ -337,6 +337,7 @@ module Gori::Tui
     THEME_LIST_MAX = 10
 
     getter? saved : Bool = false
+    getter invalid_field : Int32?
     getter section : Symbol = :network
     # Where the proxy is listening right now, nil while nothing is (capture off, view-only,
     # the project picker). A Proc, not a snapshot: saving NETWORK re-binds the listener while
@@ -402,6 +403,7 @@ module Gori::Tui
       @preedit = ""
       @status = nil
       @saved = false
+      @invalid_field = nil
       @baseline = @values.dup
       @theme_scroll = 0 # render scrolls to the selected theme on the first frame
     end
@@ -882,60 +884,138 @@ module Gori::Tui
       @section == :theme ? @values[0] : nil
     end
 
-    # Validate, apply, and persist. Returns a status message for the caller to
-    # toast (nil decoded values are not possible here — port is the only check).
-    def save : String
-      # Per attempt: a refused edit after a good save must not read as saved (or applied).
-      @saved = false
-      @applied = false
-      if @section == :theme
-        Settings.theme = @values[0] # always one of THEME_FIELDS' choices (set only via cycle)
-        return persist
+    # Compare the working copy with the last load or successful save. Keep
+    # raw commands and proxy credentials out of the cross-section summary.
+    def pending_change(index : Int32) : {String, String}?
+      field = fields[index]
+      return if field.header || field.readonly || field.opener
+      before, after = @baseline[index], @values[index]
+      return if before == after
+      {review_value(field, index, before), review_value(field, index, after)}
+    end
+
+    private def review_value(field : Field, index : Int32, value : String) : String
+      return "(empty)" if value.empty?
+      if (@section == :statusline && index == 1) || (@section == :editor && index == 0)
+        return "(command)"
       end
-      if @section == :editor
+      if @section == :network
+        return "(invalid)" if index == NETWORK_PROXY_PROTOCOL && !PROXY_PROTOCOL_CHOICES.includes?(value)
+        return "(hidden)" if index == NETWORK_PROXY_HOST && value.includes?('@')
+      end
+      field.choice_labels.try(&.[value]?) || value
+    end
+
+    def save : String
+      SettingsView.save_all([self]).first
+    end
+
+    # Single-section and batch saves share the same validators and setters.
+    # Validate every form before running any setter, then write the file once.
+    # A failed write leaves applied edits live and available for retry.
+    def self.save_all(forms : Array(SettingsView)) : {String, SettingsView?}
+      return {"No pending changes", nil} if forms.empty?
+      changes = [] of Proc(Nil)
+      forms.each do |form|
+        change = form.prepare_save
+        return {change, form} if change.is_a?(String)
+        changes << change
+      end
+      changes.each(&.call)
+      ok = Settings.save
+      forms.each(&.finish_save(ok))
+      message = ok ? "settings saved" : "settings applied — could not save to #{Settings.path}"
+      {message, nil}
+    end
+
+    protected def prepare_save : String | Proc(Nil)
+      @saved = false
+      @invalid_field = nil
+      @applied = false
+      case @section
+      when :theme           then prepare_theme_save
+      when :editor          then prepare_editor_save
+      when :mouse           then prepare_mouse_save
+      when :keys            then prepare_keys_save
+      when :statusline      then prepare_statusline_save
+      when :display         then prepare_display_save
+      when :companion       then prepare_companion_save
+      when :notifications   then prepare_notifications_save
+      when :general         then prepare_general_save
+      when :mcp             then prepare_mcp_save
+      when :mcp_permissions then prepare_mcp_permissions_save
+      when :mcp_features    then prepare_mcp_features_save
+      else                       prepare_network_save
+      end
+    end
+
+    private def prepare_theme_save : Proc(Nil)
+      -> {
+        Settings.theme = @values[0] # always one of THEME_FIELDS' choices (set only via cycle)
+        nil
+      }
+    end
+
+    private def prepare_editor_save : Proc(Nil)
+      -> {
         Settings.editor = @values[0].strip # blank is valid → clears to $VISUAL/$EDITOR/vi
         Settings.editor_markdown = @values[1] == "on"
         Settings.pretty_bodies_default = @values[2] == "on"
         @values = editor_values
-        return persist
-      end
-      if @section == :mouse
+        nil
+      }
+    end
+
+    private def prepare_mouse_save : Proc(Nil)
+      -> {
         Settings.mouse = @values[0] == "on"
         Settings.mouse_drag = Settings.normalize_mouse_drag(@values[1])
         @values = mouse_values
-        return persist
-      end
-      if @section == :keys
+        nil
+      }
+    end
+
+    private def prepare_keys_save : Proc(Nil)
+      -> {
         Settings.command_modifier = Settings.normalize_command_modifier(@values[0])
         Settings.editor_keyset = Settings.normalize_editor_keyset(@values[1])
         @values = keys_values
-        return persist
+        nil
+      }
+    end
+
+    private def prepare_statusline_save : String | Proc(Nil)
+      iv = @values[2].strip.to_i?
+      unless iv && iv >= 1
+        @invalid_field = 2
+        @status = "invalid interval"
+        return "settings: invalid statusline interval #{@values[2].inspect} (seconds, min 1)"
       end
-      if @section == :statusline
-        iv = @values[2].strip.to_i?
-        unless iv && iv >= 1
-          @status = "invalid interval"
-          return "settings: invalid statusline interval #{@values[2].inspect} (seconds, min 1)"
-        end
-        to = @values[3].strip.to_i?
-        unless to && to >= 1
-          @status = "invalid timeout"
-          return "settings: invalid statusline timeout #{@values[3].inspect} (seconds, min 1)"
-        end
+      to = @values[3].strip.to_i?
+      unless to && to >= 1
+        @invalid_field = 3
+        @status = "invalid timeout"
+        return "settings: invalid statusline timeout #{@values[3].inspect} (seconds, min 1)"
+      end
+      -> {
         Settings.statusline_enabled = @values[0] == "on"
         Settings.statusline_command = @values[1] # blank is valid (the row is simply not reserved)
         Settings.statusline_interval = iv
         Settings.statusline_timeout = to
         @values = statusline_values
-        return persist
+        nil
+      }
+    end
+
+    private def prepare_display_save : String | Proc(Nil)
+      kib = @values[DISPLAY_PREVIEW_KIB].strip.to_i?
+      unless kib && kib >= 1
+        @invalid_field = DISPLAY_PREVIEW_KIB
+        @status = "invalid preview limit"
+        return "settings: invalid preview body limit #{@values[DISPLAY_PREVIEW_KIB].inspect} (KiB, min 1)"
       end
-      if @section == :display
-        kib = @values[DISPLAY_PREVIEW_KIB].strip.to_i?
-        unless kib && kib >= 1
-          @status = "invalid preview limit"
-          return "settings: invalid preview body limit #{@values[DISPLAY_PREVIEW_KIB].inspect} (KiB, min 1)"
-        end
-        kib = kib.clamp(1, Settings::MAX_PREVIEW_BODY_KIB) # keep kib*1024 within Int32
+      kib = kib.clamp(1, Settings::MAX_PREVIEW_BODY_KIB) # keep kib*1024 within Int32
+      -> {
         Settings.history_list_order = Settings.normalize_history_list_order(@values[DISPLAY_LIST_ORDER])
         Settings.history_time_format = @values[DISPLAY_LIST_TIME] == "relative" ? "relative" : "absolute"
         Settings.history_preview = @values[DISPLAY_HISTORY_PREVIEW] == "on"
@@ -952,71 +1032,96 @@ module Gori::Tui
         Settings.terminal_title = Settings.normalize_terminal_title(@values[DISPLAY_TERMINAL_TITLE])
         Settings.picker_wallpaper = @values[DISPLAY_WALLPAPER]
         @values = display_values
-        return persist
-      end
-      if @section == :companion
+        nil
+      }
+    end
+
+    private def prepare_companion_save : Proc(Nil)
+      -> {
         Settings.companion = @values[0] == "on"
         Settings.companion_placement = Settings.normalize_companion_placement(@values[1])
         Settings.companion_motion = Settings.normalize_companion_motion(@values[2])
         Settings.companion_notices = @values[3] == "on"
         Settings.companion_replies = Settings.normalize_companion_replies(@values[4])
         @values = companion_values
-        return persist
+        nil
+      }
+    end
+
+    private def prepare_notifications_save : String | Proc(Nil)
+      ret = @values[2].strip.to_i?
+      unless ret && ret >= 1
+        @invalid_field = 2
+        @status = "invalid retention"
+        return "settings: invalid notification retention #{@values[2].inspect} (count, min 1)"
       end
-      if @section == :notifications
-        ret = @values[2].strip.to_i?
-        unless ret && ret >= 1
-          @status = "invalid retention"
-          return "settings: invalid notification retention #{@values[2].inspect} (count, min 1)"
-        end
+      -> {
         Settings.notify_bell = @values[0] == "on"
         Settings.notify_toast = @values[1] == "on"
         Settings.notify_retention = ret
         @values = [Settings.notify_bell? ? "on" : "off", Settings.notify_toast? ? "on" : "off", ret.to_s]
-        return persist
+        nil
+      }
+    end
+
+    private def prepare_general_save : String | Proc(Nil)
+      if err = Settings.retention_error(@values[3])
+        @invalid_field = 3
+        @status = "invalid retention"
+        return err
       end
-      if @section == :general
-        if err = Settings.retention_error(@values[3])
-          @status = "invalid retention"
-          return err
-        end
+      -> {
         Settings.clipboard_osc52 = @values[0] == "on"
         Settings.confirm_quit = @values[1] == "on"
         Settings.update_check_enabled = @values[2] == "on"
         Settings.retention_max_flows = @values[3].strip.to_i
         Settings.repeater_record_history = @values[4] == "on"
         @values = general_values
-        return persist
-      end
-      if @section == :mcp
+        nil
+      }
+    end
+
+    private def prepare_mcp_save : Proc(Nil)
+      -> {
         Settings.mcp_channels = @values[0] == "on"
         Settings.mcp_usage_log = @values[1] == "on"
         @values = mcp_values
-        return persist
-      end
-      if @section == :mcp_permissions
-        # Per group, never a rebuilt set: a key this gori does not draw (a newer gori's group)
-        # stays denied rather than being dropped by a save from here.
+        nil
+      }
+    end
+
+    private def prepare_mcp_permissions_save : Proc(Nil)
+      # Per group, never a rebuilt set: a key this gori does not draw (a newer gori's group)
+      # stays denied rather than being dropped by a save from here.
+      -> {
         Settings::MCP_PERMISSIONS.each_with_index do |perm, i|
           Settings.set_mcp_permission_state(perm.key, @values[i])
         end
         @values = mcp_permission_values
-        return persist
-      end
-      if @section == :mcp_features
-        # Per feature, never a rebuilt set: an unknown disabled key from a newer gori survives.
+        nil
+      }
+    end
+
+    private def prepare_mcp_features_save : Proc(Nil)
+      # Per feature, never a rebuilt set: an unknown disabled key from a newer gori survives.
+      -> {
         Settings::MCP_FEATURES.each_with_index do |feat, i|
           Settings.set_mcp_feature_enabled(feat.key, @values[i] == "on")
         end
         @values = mcp_feature_values
-        return persist
-      end
+        nil
+      }
+    end
+
+    private def prepare_network_save : String | Proc(Nil)
       if err = Settings.bind_host_error(@values[NETWORK_BIND_HOST])
+        @invalid_field = NETWORK_BIND_HOST
         @status = "invalid bind IP"
         return err
       end
       port = @values[NETWORK_BIND_PORT].strip.to_i?
       unless port && 0 <= port <= 65535
+        @invalid_field = NETWORK_BIND_PORT
         @status = "invalid port"
         return "settings: invalid bind port #{@values[NETWORK_BIND_PORT].inspect}"
       end
@@ -1025,6 +1130,7 @@ module Gori::Tui
         # A non-string declaration reads as a blank `upstream_proxy`; saving that blank would
         # retire the refusal, so it is refused until repaired, like an invalid string.
         if Settings.upstream_proxy_unparsed
+          @invalid_field = NETWORK_PROXY_PROTOCOL
           @status = "invalid upstream proxy"
           return "settings: network.upstream_proxy must be a string"
         end
@@ -1034,86 +1140,92 @@ module Gori::Tui
           @values[NETWORK_PROXY_PROTOCOL],
           @values[NETWORK_PROXY_HOST], @values[NETWORK_PROXY_PORT])
         if proxy_error
+          @invalid_field = NETWORK_PROXY_PROTOCOL
           @status = "invalid upstream proxy"
           return proxy_error
         end
       end
       if err = Settings.upstream_proxy_error(up)
+        @invalid_field = NETWORK_PROXY_PROTOCOL
         @status = "invalid upstream proxy"
         return err
       end
       proxy_ca = @values[NETWORK_PROXY_TLS_CA].strip
       if err = Settings.upstream_proxy_ca_error(proxy_ca)
+        @invalid_field = NETWORK_PROXY_TLS_CA
         @status = "invalid proxy TLS CA"
         return err
       end
+      prepare_network_limits(port, up, proxy_ca)
+    end
+
+    private def prepare_network_limits(port, up, proxy_ca) : String | Proc(Nil)
       ct = @values[NETWORK_CONNECT_TIMEOUT].strip.to_i?
       unless ct && ct >= 1
+        @invalid_field = NETWORK_CONNECT_TIMEOUT
         @status = "invalid connect timeout"
         return "settings: invalid connect timeout #{@values[NETWORK_CONNECT_TIMEOUT].inspect} (seconds, min 1)"
       end
       it = @values[NETWORK_IO_TIMEOUT].strip.to_i?
       unless it && it >= 1
+        @invalid_field = NETWORK_IO_TIMEOUT
         @status = "invalid idle timeout"
         return "settings: invalid idle timeout #{@values[NETWORK_IO_TIMEOUT].inspect} (seconds, min 1)"
       end
       cap = @values[NETWORK_CAPTURE_MAX].strip.to_i?
       unless cap && cap >= 1
+        @invalid_field = NETWORK_CAPTURE_MAX
         @status = "invalid capture limit"
         return "settings: invalid capture limit #{@values[NETWORK_CAPTURE_MAX].inspect} (MiB, min 1)"
       end
       cap = cap.clamp(1, Settings::MAX_CAPTURE_MAX_MIB) # keep cap*1024*1024 within Int32 (never break the proxy)
       passthrough = passthrough_from_label(@values[NETWORK_TLS_PASSTHROUGH])
       if err = Settings.tls_passthrough_error(passthrough)
+        @invalid_field = NETWORK_TLS_PASSTHROUGH
         @status = "invalid TLS passthrough host"
         return err
       end
-      # An explicit bind edit HERE supersedes a `-l`/`-p` launch override. That override is
-      # process-only and invisible on this screen, and the rebind Runner#apply_settings performs
-      # compares `effective_bind_*` — where the override wins — so leaving it in place made this
-      # edit report "settings saved" while the proxy stayed on the flag's address, with no
-      # in-session way to clear it. Only on an actual CHANGE: a save that left the bind alone
-      # (an upstream-proxy or timeout edit) must not silently drop the override and yank the
-      # proxy off the port the operator launched it on.
-      if @values[NETWORK_BIND_HOST].strip != Settings.bind_host || port != Settings.bind_port
-        Settings.cli_bind_host = nil
-        Settings.cli_bind_port = nil
-      end
-      Settings.bind_host = @values[NETWORK_BIND_HOST].strip
-      Settings.bind_port = port
-      Settings.upstream_proxy = up
-      Settings.upstream_proxy_ca = proxy_ca
-      Settings.upstream_proxy_insecure = @values[NETWORK_PROXY_TLS_VERIFY] != "on"
-      Settings.verify_upstream = @values[NETWORK_VERIFY_UPSTREAM] == "on"
-      Settings.serve_landing = @values[NETWORK_SERVE_LANDING] == "on"
-      Settings.connect_timeout_secs = ct
-      Settings.io_timeout_secs = it
-      Settings.capture_max_mib = cap
-      Settings.http2 = @values[NETWORK_HTTP2]
-      Settings.strip_alt_svc = @values[NETWORK_STRIP_ALT_SVC] == "on"
-      Settings.strip_extended_connect = @values[NETWORK_STRIP_H2_CONNECT] == "on"
-      Settings.strip_available_dictionary = @values[NETWORK_STRIP_DICTIONARY] == "on"
-      Settings.tls_passthrough = passthrough
-      @values = network_values
-      persist
+      -> {
+        # An explicit bind edit HERE supersedes a `-l`/`-p` launch override. That override is
+        # process-only and invisible on this screen, and the rebind Runner#apply_settings performs
+        # compares `effective_bind_*` — where the override wins — so leaving it in place made this
+        # edit report "settings saved" while the proxy stayed on the flag's address, with no
+        # in-session way to clear it. Only on an actual CHANGE: a save that left the bind alone
+        # (an upstream-proxy or timeout edit) must not silently drop the override and yank the
+        # proxy off the port the operator launched it on.
+        if @values[NETWORK_BIND_HOST].strip != Settings.bind_host || port != Settings.bind_port
+          Settings.cli_bind_host = nil
+          Settings.cli_bind_port = nil
+        end
+        Settings.bind_host = @values[NETWORK_BIND_HOST].strip
+        Settings.bind_port = port
+        Settings.upstream_proxy = up
+        Settings.upstream_proxy_ca = proxy_ca
+        Settings.upstream_proxy_insecure = @values[NETWORK_PROXY_TLS_VERIFY] != "on"
+        Settings.verify_upstream = @values[NETWORK_VERIFY_UPSTREAM] == "on"
+        Settings.serve_landing = @values[NETWORK_SERVE_LANDING] == "on"
+        Settings.connect_timeout_secs = ct
+        Settings.io_timeout_secs = it
+        Settings.capture_max_mib = cap
+        Settings.http2 = @values[NETWORK_HTTP2]
+        Settings.strip_alt_svc = @values[NETWORK_STRIP_ALT_SVC] == "on"
+        Settings.strip_extended_connect = @values[NETWORK_STRIP_H2_CONNECT] == "on"
+        Settings.strip_available_dictionary = @values[NETWORK_STRIP_DICTIONARY] == "on"
+        Settings.tls_passthrough = passthrough
+        @values = network_values
+        nil
+      }
     end
 
     # Whether the last `save` ran its setters — the change is live in this session whether or
     # not it then reached disk, so the host still has to apply it.
     getter? applied = false
 
-    private def persist : String
+    protected def finish_save(ok : Bool) : Nil
       @applied = true
-      ok = Settings.save
       @saved = ok
-      @baseline = @values.dup if ok # the working copy IS the persisted state now → no longer dirty
+      @baseline = @values.dup if ok
       @status = ok ? "saved" : "save failed"
-      # `<thing> applied — could not save to <path>`, the shape the rest of the app uses and
-      # `Runner#toggle_companion` documents: every setter above ran BEFORE `Settings.save`, so on a
-      # failed write the change IS live in this session and only persistence is missing. The
-      # old `settings: save failed (…)` said the second half and left the operator to guess
-      # the first — on the highest-traffic save in the app.
-      ok ? "settings saved" : "settings applied — could not save to #{Settings.path}"
     end
 
     # The centred settings box for `area` — the exact Rect render draws into (so

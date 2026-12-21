@@ -7069,6 +7069,15 @@ uses the same saved override flags as the row markers. Project-only fields
 have no global source. The Env and Hosts lists explain what deletion reveals
 when a matching global entry exists.
 
+### 2026-12-21 — Review edits across Settings groups
+
+Ctrl+S opens the pending changes list. A second Ctrl+S saves the listed
+forms together. Enter on a change goes back to its field. The review and
+search use the same field coordinates and never create a second working copy.
+Each form prepares its changes before any setter runs. A validation failure
+keeps all edits pending. The host applies every changed section after the
+single write attempt, including when only the in-memory update succeeded.
+
 ### 2026-12-21 — Empty panes show one available next step
 
 Activity, Notes and Project centre first-use guidance in the pane. Drop the

@@ -31,7 +31,7 @@ module Gori::Tui
     # :reset is the one the view CANNOT perform itself: an opener row has no working copy
     # here (unlike a form row, whose ^R edits one and waits for ↵), so restoring it means
     # writing to disk — which needs a confirm, and confirms belong to the host.
-    record Outcome, kind : Symbol, section : Symbol? = nil, message : String? = nil
+    record Outcome, kind : Symbol, section : Symbol? = nil, message : String? = nil, sections : Array(Symbol)? = nil
     NONE = Outcome.new(:none)
 
     @groups : Array({Symbol, String})
@@ -148,7 +148,9 @@ module Gori::Tui
     # (`PreferencesOverlay#takes_pasted?`) and the project picker's Settings screen.
     def takes_pasted?(ev : Termisu::Event::Key) : Bool
       return false if LineEdit.typed_char(ev).nil?
-      return true if @search
+      if search = @search
+        return !search.reviewing?
+      end
       return false if @on_strip
       !!focused_form.try(&.text_field?)
     end
@@ -172,8 +174,10 @@ module Gori::Tui
       end
       return close_or_warn(confirming) if ev.ctrl? && key.comma?
       if search = @search
+        return save_pending(search) if search.reviewing? && review_key?(ev)
         return handle_search(search, ev)
       end
+      return open_review if review_key?(ev)
       if search_key?(ev)
         @search = PreferencesSearch.new(search_hits)
         return NONE
@@ -226,6 +230,53 @@ module Gori::Tui
       NONE
     end
 
+    private def open_review : Outcome
+      changes = pending_hits
+      if changes.empty?
+        @status = "No pending changes"
+      else
+        @search = PreferencesSearch.new(changes, reviewing: true)
+      end
+      NONE
+    end
+
+    private def review_key?(ev : Termisu::Event::Key) : Bool
+      ev.ctrl? && !ev.alt? && !ev.shift? && ev.key.lower_s?
+    end
+
+    private def pending_hits : Array(PreferencesSearch::Hit)
+      hits = [] of PreferencesSearch::Hit
+      @groups.each_with_index do |(group, _), gi|
+        targets(group).each_with_index do |(sec, index), focus|
+          next if index < 0
+          next unless change = @forms[sec.sym].pending_change(index)
+          label = SettingsView::SECTIONS[sec.sym][index].label
+          hits << PreferencesSearch::Hit.new(gi, focus, "#{label} · #{sec.title}", sec.title, change: change)
+        end
+      end
+      hits
+    end
+
+    private def save_pending(review : PreferencesSearch) : Outcome
+      forms = @forms.values.select(&.dirty?)
+      msg, rejected = SettingsView.save_all(forms)
+      @search = nil
+      if rejected
+        # Jump directly to the invalid field, keeping every working copy.
+        @groups.each_with_index do |(group, _), gi|
+          next unless focus = targets(group).index { |(sec, i)| sec.sym == rejected.section && i == rejected.invalid_field }
+          focus_position(gi, focus)
+          break
+        end
+        @status = msg
+        @status_warn = true
+        return NONE
+      end
+      @status_warn = !forms.all?(&.saved?)
+      @status = @status_warn ? msg : "Saved #{Gori.plural(review.matches.size, "change")}"
+      Outcome.new(:saved, message: msg, sections: forms.map(&.section))
+    end
+
     private def search_key?(ev : Termisu::Event::Key) : Bool
       return true if ev.ctrl? && ev.key.lower_f?
       !ev.ctrl? && !ev.alt? && (ev.char || ev.key.to_char) == '/' && (@on_strip || !focused_form.try(&.text_field?))
@@ -257,15 +308,19 @@ module Gori::Tui
       when .up?     then search.move(-1)
       when .down?   then search.move(1)
       when .enter?  then search.selected.try { |hit| focus_match(hit) }
-      else               search.edit(ev)
+      else               search.edit(ev) unless search.reviewing?
       end
       NONE
     end
 
     private def focus_match(hit : PreferencesSearch::Hit) : Nil
+      focus_position(hit.group, hit.focus)
+    end
+
+    private def focus_position(group : Int32, focus : Int32) : Nil
       @search = nil
-      @group = hit.group
-      @focus = hit.focus
+      @group = group
+      @focus = focus
       @on_strip = false
       @scroll = 0
       sync_focus
@@ -291,14 +346,16 @@ module Gori::Tui
     private def close_or_warn(confirming : Bool) : Outcome
       dirty = dirty_titles
       return Outcome.new(:close) if confirming || dirty.empty?
+      @search = nil
       @confirm_discard = true
-      @status = "unsaved: #{dirty.join(", ")} — ↵ saves the focused section, esc again discards"
+      @status = "unsaved: #{dirty.join(", ")} — Ctrl+S review, esc again discards"
       @status_warn = true
       NONE
     end
 
     def set_preedit(text : String) : Bool
       if search = @search
+        return false if search.reviewing?
         search.query.set_preedit(text)
         return true
       end
@@ -323,7 +380,7 @@ module Gori::Tui
       box = overlay_box(area)
       if search = @search
         @search = nil unless box.contains?(mx, my)
-        return NONE if search.query.click_to_cursor(mx, my)
+        return NONE if !search.reviewing? && search.query.click_to_cursor(mx, my)
         search.at(box, mx, my).try { |hit| focus_match(hit) }
         return NONE
       end
@@ -450,7 +507,9 @@ module Gori::Tui
       if search = @search
         return search.render(screen, box, standalone)
       end
-      Frame.card(screen, box, "#{TITLE} · global", border: Theme.border_focus)
+      title = "#{TITLE} · global"
+      Frame.card(screen, box, title, border: Theme.border_focus)
+      Frame.border_meta(screen, box, title, "Ctrl+S Review", fg: Theme.focus_gold, bg: Theme.panel) if dirty?
       strip = Rect.new(box.x + 2, box.y + 2, box.w - 4, 1)
       # `bg: Theme.panel`: the strip sits inside the card, not on the canvas — the default
       # painted each unselected group label on its own black band.
@@ -624,21 +683,30 @@ module Gori::Tui
     # status bar cannot say "←/→ group" while ←/→ edits the selected field.
     def nav_hint : String
       if search = @search
+        return "↑/↓ select · ↵ edit · ^S save all · esc back" if search.reviewing?
         return search.matches.empty? ? "esc back" : "↑/↓ select · ↵ focus · esc back"
       end
+      return "^S review · ↵ save/open · esc close" if dirty? && !@on_strip
       @on_strip ? "←/→ group · ↓/↵ enter · / search · esc close" : "↑/↓ field · ←/→ edit · ↵ save/open · ^F search · ^R reset · esc close"
     end
 
-    def shortcut_hints : HintRow
+    private def list_hints(search : PreferencesSearch) : HintRow
       row = HintRow.new
-      if search = @search
-        unless search.matches.empty?
-          row.arrows("Select")
-          row.enter("Focus", :essential)
-        end
-        row.add("Esc", "Back", :exit)
-        return row
+      unless search.matches.empty?
+        row.arrows("Select")
+        row.enter(search.reviewing? ? "Edit" : "Focus", :essential)
+        row.add("Ctrl+S", "Save all", :essential, compact: "^S") if search.reviewing?
       end
+      row.add("Esc", "Back", :exit)
+      row
+    end
+
+    def shortcut_hints : HintRow
+      if search = @search
+        return list_hints(search)
+      end
+      row = HintRow.new
+      row.add("Ctrl+S", "Review", :essential, compact: "^S") if dirty?
       row.add("Ctrl+F", "Search", :primary, compact: "^F")
       if @on_strip
         row.arrows("Group", :primary, horizontal: true)
@@ -905,9 +973,11 @@ module Gori::Tui
       case outcome.kind
       when :close   then return :cancel
       when :palette then on_palette.try(&.call)
-      when :saved   then on_saved.try(&.call(outcome.section.not_nil!, outcome.message || ""))
-      when :open    then on_open_editor.try(&.call(outcome.section.not_nil!))
-      when :reset   then on_reset.try(&.call(outcome.section.not_nil!))
+      when :saved
+        sections = outcome.sections || [outcome.section.not_nil!]
+        sections.each { |section| on_saved.try(&.call(section, outcome.message || "")) }
+      when :open  then on_open_editor.try(&.call(outcome.section.not_nil!))
+      when :reset then on_reset.try(&.call(outcome.section.not_nil!))
       end
       :stay
     end
