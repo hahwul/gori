@@ -500,12 +500,13 @@ describe "Gori::Verbs.register_cache_checks" do
     palette_ids.call(Gori::Verb::Scope::Body, on(:history, 1_i64), "cache dec").should contain("history.cache-deception")
   end
 
-  it "checks the selected Miner finding for cache poisoning only when it is a header or query finding" do
+  # Offered for any selected finding: the run path names why a cookie, body or flow-less finding
+  # cannot be checked, which a hidden row could not.
+  it "checks the selected Miner finding for cache poisoning" do
     ctx = on(:miner)
-    ctx.miner_has_issue = true
     r["mine.cache-poisoning"].available?(ctx).should be_false
     palette_ids.call(Gori::Verb::Scope::Miner, ctx, "cache pois").should_not contain("mine.cache-poisoning")
-    ctx.miner_cache_poisonable = true
+    ctx.miner_has_issue = true
     r["mine.cache-poisoning"].available?(ctx).should be_true
     verb_intents(r, "mine.cache-poisoning", ctx).should eq([:miner_cache_poisoning])
     r["mine.cache-poisoning"].palette_only?.should be_true
@@ -515,7 +516,7 @@ describe "Gori::Verbs.register_cache_checks" do
 
   it "lists neither check from another tab's palette" do
     ctx = on(:repeater, 1_i64)
-    ctx.miner_cache_poisonable = true
+    ctx.miner_has_issue = true
     found = palette_ids.call(Gori::Verb::Scope::Repeater, ctx, "cache")
     found.should_not contain("history.cache-deception")
     found.should_not contain("mine.cache-poisoning")

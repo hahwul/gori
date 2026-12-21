@@ -489,10 +489,6 @@ module Gori::Tui
       !current_view.try(&.selected_finding).nil?
     end
 
-    def cache_poisonable? : Bool
-      cache_poisoning_target.is_a?(Tuple)
-    end
-
     # The selected finding's mined flow and its cache-poisoning input, or why there is none.
     def cache_poisoning_target : {Int64, CachePoisoning::Input} | String
       tab = current_tab_obj

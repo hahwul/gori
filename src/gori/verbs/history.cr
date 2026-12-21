@@ -1264,7 +1264,7 @@ module Gori
       r.register Verb::Definition.new(
         "mine.cache-poisoning", "Check cache poisoning",
         "Send the selected header or query finding with a canary, then without, and report whether the cache served the poisoned response",
-        Verb::Scope::Miner, available: ->(ctx : Verb::ExecContext) { ctx.current_tab == :miner && ctx.miner_cache_poisonable? },
+        Verb::Scope::Miner, available: ->(ctx : Verb::ExecContext) { ctx.current_tab == :miner && ctx.miner_finding_selected? },
         menu: :palette, keywords: ["web cache poisoning", "unkeyed"]) { |ctx| ctx.miner_cache_poisoning; nil }
     end
 

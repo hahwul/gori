@@ -103,10 +103,6 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     @toast = "repeater ← miner: #{seed.label}"
   end
 
-  def miner_cache_poisonable? : Bool
-    miner_controller.cache_poisonable?
-  end
-
   def miner_cache_poisoning : Nil
     target = miner_controller.cache_poisoning_target
     return (@toast = target) if target.is_a?(String)

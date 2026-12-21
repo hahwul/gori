@@ -497,29 +497,32 @@ describe "MinerController after stop_all" do
 end
 
 # #2276: the cache-poisoning check replays the flow a session was mined from, so a session with
-# no flow link (seeded from Repeater, or a duplicate) does not offer it.
+# no flow link (seeded from Repeater, or a duplicate) explains why it cannot run.
 describe "MinerController cache-poisoning target" do
-  it "offers a header finding only on a session mined from a flow" do
+  it "takes a header finding only from a session mined from a flow" do
     with_miner_controller do |_ctl, session|
       store = session.store
       config = MinerView.new.config_json
       store.insert_miner_session("http://127.0.0.1:9", "GET / HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n".to_slice,
         false, nil, config, nil, 0)
-      store.insert_miner_session("http://127.0.0.1:9", "GET / HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n".to_slice,
-        false, nil, config, 42_i64, 1)
+      {1, 2}.each do |pos|
+        store.insert_miner_session("http://127.0.0.1:9", "GET / HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n".to_slice,
+          false, nil, config, 42_i64, pos)
+      end
       ctl = MinerController.new(FakeHost.new(session))
-      {0, 1}.each do |i|
-        ctl.view_at(i).not_nil!.append_finding(Gori::Miner::Finding.new("lang", Gori::Miner::Location::Headers,
+      {0 => Gori::Miner::Location::Headers, 1 => Gori::Miner::Location::Headers,
+       2 => Gori::Miner::Location::Cookies}.each do |i, location|
+        ctl.view_at(i).not_nil!.append_finding(Gori::Miner::Finding.new("lang", location,
           Gori::Miner::Evidence::Reflection, Gori::Miner::Confidence::Confirmed, "c", 200, 0_i64))
       end
 
-      ctl.cache_poisonable?.should be_false
       ctl.cache_poisoning_target.should eq("this session was not mined from a captured flow: mine a History flow to check it")
       ctl.jump_subtab(1)
-      ctl.cache_poisonable?.should be_true
       target = ctl.cache_poisoning_target.as(Tuple)
       target[0].should eq(42_i64)
       target[1].label.should eq("header lang")
+      ctl.jump_subtab(2)
+      ctl.cache_poisoning_target.should eq("cache poisoning tests a header or query finding, not cookies")
     end
   end
 end
