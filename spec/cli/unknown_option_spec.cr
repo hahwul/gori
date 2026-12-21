@@ -86,6 +86,7 @@ describe "an MCP tool name as a gori run subcommand" do
       "list_session_slots" => "session", "create_rule" => "rewriter",
       "create_color_rule" => "colormarker", "add_scope_rule" => "project scope",
       "list_host_overrides" => "project host-override", "cache_deception_check" => "cache-deception",
+      "cache_poisoning_check" => "cache-poisoning",
       "graphql_schema" => "graphql schema", "list_probe_rules" => "probe rules",
       "get_repeater_context" => "repeater show",
     }.each do |tool, path|

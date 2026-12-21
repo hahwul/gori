@@ -59,7 +59,7 @@ gori run issues --db /path/to/project.db --format json
 |-----------|-----------------|------------------|
 | `history` | 배열 하나, 스트리밍 | 한 줄에 객체 하나 |
 | `capture` | 배열 하나, 캡처가 멈출 때(`--for`, `--max`, Ctrl-C) 닫힘 | 플로우가 완료될 때마다 객체 하나 |
-| `fuzz`, `mine`, `discover`, `authorize`, `cache-deception` | JSON 배열 하나(`fuzz`는 인덱스 순서) | 결과가 나올 때마다 한 줄씩 |
+| `fuzz`, `mine`, `discover`, `authorize`, `cache-deception`, `cache-poisoning` | JSON 배열 하나(`fuzz`는 인덱스 순서) | 결과가 나올 때마다 한 줄씩 |
 | `sequence` | 보고서 하나 | 샘플이 나올 때마다 한 줄씩, 마지막에 보고서 |
 
 긴 스윕 결과를 실행 중에 받아 쓰려면 `jsonl`을, 끝에 문서 하나를 받으려면 `json`을 씁니다(`… --format json | jq length`로 행 수를 셉니다).
@@ -69,9 +69,9 @@ gori run issues --db /path/to/project.db --format json
 | 코드 | 의미 |
 |------|------|
 | `0` | 성공 |
-| `1` | 오류: 전송 실패, 열 수 없는 프로젝트, 적용되지 못한 변경, 또는 어떤 요청도 응답을 받지 못한 스윕(`fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`) |
+| `1` | 오류: 전송 실패, 열 수 없는 프로젝트, 적용되지 못한 변경, 또는 어떤 요청도 응답을 받지 못한 스윕(`fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`, `cache-poisoning`) |
 | `3` | 판정 게이트: `gori run fuzz --fail-if-no-matches`가 정상 완료했지만 매칭이 하나도 없음(`--stop-on` / `--stop-after-matches`가 발동했다면 `0`), 또는 `gori run probe --fail-on=LEVEL`이 LEVEL 이상의 이슈를 보고함 |
-| `130` | SIGINT/SIGTERM으로 중단. `capture`(`--for`나 `--max`로 끝나면 `0`), `fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`, `repeater minimize`는 모아 둔 것을 먼저 내보내므로, `&& next-step`이 잘린 실행을 끝난 실행으로 오해하지 않습니다 |
+| `130` | SIGINT/SIGTERM으로 중단. `capture`(`--for`나 `--max`로 끝나면 `0`), `fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`, `cache-poisoning`, `repeater minimize`는 모아 둔 것을 먼저 내보내므로, `&& next-step`이 잘린 실행을 끝난 실행으로 오해하지 않습니다 |
 
 매칭이 없으면서 *동시에* 모든 전송이 실패한 fuzz 실행(대상 다운, TLS 실패, 스코프 차단)은 `1`로 끝나므로, `--fail-if-no-matches` 없이도 스크립트가 "결과 없음"과 "대상에 닿지도 못함"을 구분할 수 있습니다(플래그를 주면 `3`이 우선합니다).
 

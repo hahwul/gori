@@ -29,6 +29,7 @@ require "./tool"
 require "./tool_filter"
 require "./tools/authorize"
 require "./tools/cache_deception"
+require "./tools/cache_poisoning"
 require "./tools/compare"
 require "./tools/diff"
 require "./tools/context"
@@ -1829,6 +1830,7 @@ module Gori
           list_graphql_tools j
           list_authorize_tools j
           list_cache_deception_tools j
+          list_cache_poisoning_tools j
           list_jobs_tools j
           list_ws_session_tools j
         end

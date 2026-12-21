@@ -70,7 +70,7 @@ The JSON that `gori run` emits is a stable, documented shape meant for parsing. 
 |------------|-----------------|------------------|
 | `history` | One array, streamed | One object per line |
 | `capture` | One array, closed when the capture stops (`--for`, `--max`, Ctrl-C) | One object per flow, as it completes |
-| `fuzz`, `mine`, `discover`, `authorize`, `cache-deception` | One JSON array (`fuzz`'s in index order) | One object per line, as each result lands |
+| `fuzz`, `mine`, `discover`, `authorize`, `cache-deception`, `cache-poisoning` | One JSON array (`fuzz`'s in index order) | One object per line, as each result lands |
 | `sequence` | The single report | Each sample as it lands, then the report |
 
 Use `jsonl` to consume a long sweep while it runs, and `json` for one document at the end (`… --format json | jq length` counts the rows).
@@ -80,9 +80,9 @@ Use `jsonl` to consume a long sweep while it runs, and `json` for one document a
 | Code | Meaning |
 |------|---------|
 | `0` | Success |
-| `1` | Error: a failed send, an unreadable project, a mutation that could not be applied, or a sweep (`fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`) in which no request got an answer |
+| `1` | Error: a failed send, an unreadable project, a mutation that could not be applied, or a sweep (`fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`, `cache-poisoning`) in which no request got an answer |
 | `3` | A verdict gate: `gori run fuzz --fail-if-no-matches` completed cleanly but nothing matched (a `--stop-on` / `--stop-after-matches` that fired exits `0`), or `gori run probe --fail-on=LEVEL` reported an issue at or above LEVEL |
-| `130` | Interrupted by SIGINT/SIGTERM. `capture` (which exits `0` when `--for` or `--max` ends it), `fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception` and `repeater minimize` flush what they collected first, so `&& next-step` does not treat a truncated run as a finished one |
+| `130` | Interrupted by SIGINT/SIGTERM. `capture` (which exits `0` when `--for` or `--max` ends it), `fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`, `cache-poisoning` and `repeater minimize` flush what they collected first, so `&& next-step` does not treat a truncated run as a finished one |
 
 A fuzz run where nothing matched *and* every send errored (target down, TLS failure, scope-blocked) exits `1`, so a script can tell "no findings" apart from "never reached the target" even without `--fail-if-no-matches` (with the flag, `3` wins).
 

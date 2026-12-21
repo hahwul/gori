@@ -38,7 +38,7 @@ private def seed_tls_repeater(store, port : Int32, path : String) : Int64
 end
 
 describe "gori mcp --insecure-upstream" do
-  it "reaches a self-signed target from race_requests, timing_requests and cache_deception_check" do
+  it "reaches a self-signed target from race_requests, timing_requests and the cache checks" do
     with_store do |store|
       with_self_signed_origin do |port|
         a = seed_tls_repeater(store, port, "/a")
@@ -63,6 +63,9 @@ describe "gori mcp --insecure-upstream" do
         cd = tools.call("cache_deception_check", JSON.parse(%({"flow_id":#{fid},"allow_unscoped":true})))
         cd.text.should_not contain("TLS verification failed")
         JSON.parse(cd.text)["verdict"].as_s.should_not eq("errored")
+        cp = tools.call("cache_poisoning_check", JSON.parse(%({"flow_id":#{fid},"headers":["X-Forwarded-Host"],"allow_unscoped":true})))
+        cp.text.should_not contain("TLS verification failed")
+        JSON.parse(cp.text)["inputs"][0]["verdict"].as_s.should_not eq("errored")
       end
     end
   end
