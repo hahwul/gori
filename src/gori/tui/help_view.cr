@@ -60,7 +60,7 @@ module Gori::Tui
         Item.new("{capture.toggle} · {intercept.toggle} · {scope.toggle-lens}", "a tab binding the letter answers it in its body"),
         Item.new("^P →", "Match & Replace — open the Rewriter tab", "rules.edit"),
         Item.new("^P →", "Notifications — a opens linked Activity, e filters alerts, j shows jobs", "app.notifications"),
-        Item.new("^, / ⚙", "preferences — every setting (also ^P → Settings)", "settings.open"),
+        Item.new("^, / ⚙", "preferences — ^F searches all settings (also ^P → Settings)", "settings.open"),
         Item.new("^B", "reveal whitespace (·→␍␊)", "view.reveal-ws"),
         Item.new("^D / ^C ×2", "quit gori"),
         Item.new("q", "back to projects (on the tab bar)"),

@@ -10,6 +10,11 @@ shot = "hotkeys"
 
 단축키를 변경하려면 `Ctrl-,`로 Preferences를 열고 **Editor & Keys** → **Key Bindings**에서 `↵`를 누르세요. 커맨드 팔레트(`Ctrl-P`)에서 <strong>`Settings: Key Bindings`</strong>를 선택해도 됩니다.
 
+Preferences에서 `Ctrl-F`를 누르면 모든 그룹의 항목과 섹션, 별칭을 검색할 수 있습니다.
+`vim`을 입력하면 **Editor keyset**을, `hotkeys`를 입력하면 **Key Bindings**를 찾습니다.
+텍스트 입력란 밖에서는 `/`로도 검색할 수 있습니다. `↑`와 `↓`로 결과를 고르고 `Enter`로
+해당 항목으로 이동하세요. `Esc`로 검색을 취소하거나 다른 항목으로 이동해도 작성 중인 값은 유지됩니다.
+
 **Key Bindings** 편집기에는 단축키를 바꿀 수 있는 명령이 GLOBAL, HISTORY, REPEATER 등 적용 범위별로 표시됩니다. 원하는 행을 선택하고 새 키를 누르세요.
 
 ```text

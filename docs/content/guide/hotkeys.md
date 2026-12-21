@@ -10,6 +10,11 @@ shot = "hotkeys"
 
 To change a shortcut, open Preferences (`Ctrl-,`), choose **Editor & Keys** → **Key Bindings**, and press `↵`. You can also select **`Settings: Key Bindings`** in the command palette (`Ctrl-P`).
 
+Press `Ctrl-F` in Preferences to search all groups by field, section or alias.
+Try `vim` for **Editor keyset** or `hotkeys` for **Key Bindings**. Outside a text field,
+`/` also starts a search. Use `↑` and `↓` to pick a result and `Enter` to focus it.
+`Esc` cancels the search. Both paths keep unsaved edits.
+
 The **Key Bindings** editor groups commands by where their shortcuts apply (GLOBAL, HISTORY, REPEATER, and so on). Select a row and press the new key.
 
 ```text
