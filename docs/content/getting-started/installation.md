@@ -266,6 +266,7 @@ The links above are the version-less names, the same idea as the other release a
 - **pkg-config**
 - **SQLite** (including development headers)
 - **Git**, to clone the repository
+- **CMake**, curl, and tar with xz support, to build the pinned HTTP/3 libraries
 
 #### System libraries (Brotli / Zstd)
 
@@ -280,7 +281,14 @@ By default gori links against native decoders so it can display HTTP bodies sent
 
 HTTP/3 links two more native libraries: **ngtcp2**, with its OpenSSL adapter `libngtcp2_crypto_ossl`, and **nghttp3**. They need **OpenSSL 3.5 or newer**.
 
-The script below builds ngtcp2 1.26.0 and nghttp3 1.19.0 as static libraries in `.quic-deps` against the OpenSSL found by `pkg-config`. It requires CMake, curl and tar with xz support.
+`scripts/build-quic-deps.sh` builds ngtcp2 1.26.0 and nghttp3 1.19.0 as static libraries in `.quic-deps` against the OpenSSL found by `pkg-config`. `just quic-deps` runs that script. `just build` runs it when `pkg-config` cannot find all three HTTP/3 libraries. The build needs CMake, curl, and tar with xz support.
+
+| Platform | Command |
+|----------|---------|
+| macOS (Homebrew) | `brew install cmake` |
+| Debian / Ubuntu | `sudo apt install cmake curl xz-utils` |
+
+macOS already includes curl and a tar that reads xz.
 
 Skip the script and the `export` if your system already provides both libraries and the OpenSSL adapter. On macOS, `brew install libngtcp2 libnghttp3` also works if they link against the same OpenSSL as Crystal. With older OpenSSL, [build without HTTP/3](#building-without-http-3). Windows builds use one vcpkg OpenSSL for both Crystal and ngtcp2. New snap builds use core26 and build the libraries against its OpenSSL.
 
@@ -304,7 +312,7 @@ The release binary is written to `bin/gori`. Move it somewhere on your `PATH`:
 cp bin/gori /usr/local/bin/
 ```
 
-For a debug build, run `just build` after cloning. If `pkg-config` cannot find all three HTTP/3 libraries, the recipe downloads the pinned sources, checks their SHA256 hashes and builds them in `.quic-deps`. Both `just build` and `just test` reuse that directory without a manual `export`. To prepare the libraries alone, run `just quic-deps`.
+For a debug build, run `just build` after cloning. If `pkg-config` cannot find all three HTTP/3 libraries, the recipe downloads the pinned sources, checks their SHA256 hashes and builds them in `.quic-deps`. Install CMake first. The [HTTP/3 libraries](#http3-libraries-ngtcp2-nghttp3) section lists the packages. Both `just build` and `just test` reuse that directory without a manual `export`. To prepare the libraries alone, run `just quic-deps`.
 
 ### Building without Brotli / Zstd
 

@@ -210,8 +210,8 @@ Use `just` 1.45 or newer for argument validation. Run `just` or `just --list` to
 
 | Task | Command |
 | --- | --- |
-| Build (debug, → `bin/gori`) | `just build` (prepares missing HTTP/3 libraries, then runs `shards build`) |
-| QUIC libraries for HTTP/3 | `just quic-deps` (`scripts/build-quic-deps.sh` into `.quic-deps`; a later `just build` or `just test` sees it) |
+| Build (debug, → `bin/gori`) | `just build` (prepares missing HTTP/3 libraries with cmake, then runs `shards build`) |
+| QUIC libraries for HTTP/3 | `just quic-deps` (`scripts/build-quic-deps.sh` into `.quic-deps`; needs cmake, curl, and tar with xz; a later `just build` or `just test` sees it) |
 | Full suite | `just test` (`crystal spec --no-debug`; a crashing example's backtrace then lacks file:line — rerun that file with `just test-file`) |
 | Specs mirroring your change | `just test-changed` (`scripts/spec_for_changes.sh`, against `origin/main`; `just test-changed HEAD` for uncommitted edits only) — the 3–9 s pre-flight before the ~35 s suite compile |
 | One file or dir with debug info | `just test-file spec/gori_spec.cr` |

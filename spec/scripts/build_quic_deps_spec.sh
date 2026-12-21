@@ -60,3 +60,22 @@ expect_fetch
 echo archive >.quic-deps/lib/libnghttp3.a
 echo stale >.quic-deps/.versions
 expect_fetch
+
+# A missing cmake names the install command and does not download.
+# PATH for the script is only the stub bin, so a system cmake cannot satisfy it.
+pkg_config=$(command -v pkg-config)
+rm -f bin/cmake fetched
+cp "$pkg_config" bin/pkg-config
+ln -sf /bin/bash bin/bash
+ln -sf "$(command -v dirname)" bin/dirname
+ln -sf "$(command -v mkdir)" bin/mkdir
+ln -sf /bin/pwd bin/pwd
+chmod +x bin/pkg-config
+if PATH="$PWD/bin" scripts/build-quic-deps.sh >log 2>&1; then
+  cat log >&2
+  echo 'expected a missing-cmake failure' >&2
+  exit 1
+fi
+grep -q 'brew install cmake' log
+grep -q 'apt install cmake curl xz-utils' log
+[[ ! -f fetched ]]

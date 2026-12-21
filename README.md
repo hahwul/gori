@@ -104,7 +104,7 @@ nix profile install github:hahwul/gori   # install
 
 ### From source
 
-The default build needs [Crystal](https://crystal-lang.org/) `>= 1.21.0`, `pkg-config`, SQLite, Brotli, Zstd and OpenSSL 3.5+. For a debug build, [run `just build`](#development). For a release build, the script below uses CMake to build the pinned HTTP/3 libraries locally. Skip the script and the export if your system already provides ngtcp2 with its OpenSSL adapter and nghttp3.
+The default build needs [Crystal](https://crystal-lang.org/) `>= 1.21.0`, `pkg-config`, SQLite, Brotli, Zstd and OpenSSL 3.5+. For a debug build, [run `just build`](#development). For a release build, the script below uses CMake to build the pinned HTTP/3 libraries locally. Install CMake first (`brew install cmake` on macOS, `apt install cmake curl xz-utils` on Debian or Ubuntu). Skip the script and the export if your system already provides ngtcp2 with its OpenSSL adapter and nghttp3.
 
 ```bash
 git clone https://github.com/hahwul/gori.git
@@ -185,7 +185,7 @@ All three share one project database. The full guide is in the
 
 ## Development
 
-With [just](https://just.systems/) 1.45+, one command builds the debug binary. If `pkg-config` cannot find all three HTTP/3 libraries, `just build` downloads the pinned sources, verifies their checksums and builds them in `.quic-deps` for reuse.
+With [just](https://just.systems/) 1.45+, one command builds the debug binary. If `pkg-config` cannot find all three HTTP/3 libraries, `just build` downloads the pinned sources, verifies their checksums and builds them in `.quic-deps` for reuse. That step needs CMake, curl, and tar with xz support. Install CMake with `brew install cmake` on macOS, or `apt install cmake curl xz-utils` on Debian or Ubuntu.
 
 ```bash
 just build            # debug binary at bin/gori

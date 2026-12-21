@@ -13,6 +13,8 @@
 #
 # Then put PREFIX/lib/pkgconfig on PKG_CONFIG_PATH (the last line printed says how; the
 # justfile does it by itself when .quic-deps exists).
+#
+# pkg-config is always required. A local build also needs cmake, curl, and tar with xz.
 set -euo pipefail
 
 NGTCP2_VERSION=1.26.0
@@ -58,7 +60,11 @@ if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$want" ] && installed; then
   if ! $auto; then echo "build-quic-deps: $prefix is up to date ($want)"; fi
 else
   for tool in cmake curl tar; do
-    command -v "$tool" >/dev/null 2>&1 || { echo "build-quic-deps: $tool is required" >&2; exit 1; }
+    command -v "$tool" >/dev/null 2>&1 || {
+      echo "build-quic-deps: $tool is required to build ngtcp2 and nghttp3." \
+        "macOS: brew install cmake. Debian/Ubuntu: apt install cmake curl xz-utils." >&2
+      exit 1
+    }
   done
   echo "build-quic-deps: fetching and building nghttp3 $NGHTTP3_VERSION and ngtcp2 $NGTCP2_VERSION"
   ssl=$(pkg-config --variable=prefix openssl)
