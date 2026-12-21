@@ -242,6 +242,8 @@ module Gori
       "sql_in_param"                   => "Do not accept SQL from the client. Replace the parameter with named operations or a constrained filter the server translates into parameterized queries, and run anything that must stay under a database role limited to the data it needs. Until then, treat the endpoint as SQL injection by design.",
       "source_code_disclosed"          => "The server returned source code it should have executed (the evidence names the language). Make sure the interpreter handles the file type on every path (PHP-FPM or mod_php for .php, the servlet container for .jsp, IIS handlers for .aspx), remove backup and include copies (.bak, .old, .inc, ~) from the web root, and deny them at the edge. Read the exposed code for credentials and rotate any it contains.",
       "ops_endpoint_exposed"           => "An operations or diagnostics endpoint answers clients (the evidence names which). Bind it to an internal interface or port, or require authentication at the edge: Prometheus /metrics, Go's /debug/pprof and /debug/vars, nginx stub_status, PHP-FPM status, Apache server-status and Spring Boot Actuator are meant for monitoring systems, not the internet. A heap dump hands over process memory, so treat every secret the process held as compromised and rotate it. For Spring Boot, expose only health over the web (`management.endpoints.web.exposure.include=health`); for Go, serve pprof and expvar from a separate internal listener instead of the default mux.",
+      "cache_deception"                => "The cache stored a response that needs a session and served it to a request without one. Mark responses that carry per-user data `Cache-Control: no-store` (or `private`), and configure the cache to key on, or bypass for, the path the origin actually serves: a cache that maps `/account/x.css` to a static rule while the origin ignores the suffix is the usual cause.",
+      "cache_poisoning"                => "A request input the cache leaves out of its key changed a response the cache then served to requests that never sent it. Stop the origin from reflecting or acting on the input (the evidence names it), or add it to the cache key; strip forwarding headers such as X-Forwarded-Host at the edge unless the origin needs them.",
     } of String => String
 
     TECH_REMEDIATION = "Detected technology — informational; recorded as a project fact."
@@ -406,6 +408,7 @@ module Gori
       "sql_in_param"              => {89, "Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"},
       "source_code_disclosed"     => {433, "Unparsed Raw Web Content Delivery"},
       "ops_endpoint_exposed"      => {497, "Exposure of Sensitive System Information to an Unauthorized Control Sphere"},
+      "cache_deception"           => {524, "Use of Cache Containing Sensitive Information"},
       # --- active confirmations: forged tokens, query operators, lookups ----------------
       "jwt_signature_not_verified" => {347, "Improper Verification of Cryptographic Signature"},
       "nosql_operator_injection"   => {943, "Improper Neutralization of Special Elements in Data Query Logic"},

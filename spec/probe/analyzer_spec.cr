@@ -712,7 +712,9 @@ describe "Gori::Probe.cwe" do
     # Info hardening note (a Domain scoped to a parent domain) that no CWE fits cleanly — 1275 is
     # SameSite, 565/732/668 all overreach — so it stays unmapped rather than borrowing a wrong id.
     # ws_cross_site_cookie describes an accepted handshake. Cross-site access may be intentional.
-    unmapped.sort.should eq(["cookie_broad_domain", "jwt_in_body", "jwt_in_ws", "ws_cross_site_cookie"])
+    # cache_poisoning (#2276) has no CWE of its own: CAPEC-141 spreads web cache poisoning over
+    # several input-trust weaknesses, and picking one would misname the finding.
+    unmapped.sort.should eq(["cache_poisoning", "cookie_broad_domain", "jwt_in_body", "jwt_in_ws", "ws_cross_site_cookie"])
   end
 
   it "renders the canonical CWE-<id> identifier and name" do
