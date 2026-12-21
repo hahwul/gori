@@ -49,6 +49,7 @@ require "../../interceptor"
       # The id the client's next request stream will have (they count up by four).
       @next_request = 0_i64
       @warned = Set(Symbol).new
+      @ws_captures = 0
 
       # `host` and `port` are the origin this connection is for — the name the client's
       # ClientHello asked for (or a reverse listener's configured origin) and the port gori
@@ -145,6 +146,17 @@ require "../../interceptor"
 
       def open_upstream : RequestStream
         @upstream.open_request(OPEN_TIMEOUT)
+      end
+
+      # An h3 connection can multiplex many tunnels; bound the frame reassemblers as h2 does.
+      def claim_ws_capture : Bool
+        return false if @ws_captures >= H2::WsCapture::MAX_STREAMS
+        @ws_captures += 1
+        true
+      end
+
+      def release_ws_capture : Nil
+        @ws_captures -= 1 if @ws_captures > 0
       end
 
       # The origin will take no request at or past the one on client stream `id` (it sent

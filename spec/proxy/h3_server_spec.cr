@@ -25,6 +25,7 @@ describe Gori::Proxy::H3Server do
     H3ProxyRig.with_rig do |rig, origin|
       origin.on { |req, stream| H3Origin.respond(stream, 200, {"content-type" => "text/plain", "x-origin" => "yes"}, "hello #{req.path}") }
       conn = rig.dial
+      H3::Settings.value(conn.await_settings(WAIT).not_nil!, H3::Settings::ENABLE_CONNECT_PROTOCOL).should be_nil
       answer = H3ProxyRig.exchange(conn, H3ProxyRig.get("/shop?item=1") + [Field.new("user-agent", "spec/1"), Field.new("x-probe", "A b\tC")])
       answer.status.should eq("200")
       answer["x-origin"].should eq("yes")

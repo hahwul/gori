@@ -60,12 +60,12 @@ module Gori
       # What gori has to SAY about this flow that its bytes cannot — see `FlowRow#advisory`.
       # Settable for the proxy's record funnel, which adds what it removed from the head.
       property advisory : String?
-      # The RFC 8441 extended CONNECT's `:protocol` pseudo-header, verbatim (nil = this was not
+      # The RFC 8441 / RFC 9220 extended CONNECT's `:protocol` pseudo-header, verbatim (nil = this was not
       # one, or the capture path cannot know). Carried on the DTO rather than lifted off `head`
       # by the store the way `request_content_type` is: `:protocol` is a pseudo-header, so it
       # survives into the stored head only as `HeadCodec`'s synthetic `X-Gori-Protocol` marker
       # line — and a marker line is forgeable by an IMPORTED flow, where a pseudo-header the h2
-      # decoder read off the wire is not. Only `H2::Assembler` sets this. See V16.
+      # decoder read off the wire is not. The h2 and h3 capture paths set this. See V16.
       getter connect_protocol : String?
       # Which gori tool produced this flow, which surface issued it, and which of that tool's
       # sessions it belongs to. See `Gori::FlowSource` and the V17 migration.
@@ -302,10 +302,10 @@ module Gori
       # the column existed — NOT "the request declared none"; `Proto.classify` treats it as
       # unknown and falls back to what it always read. See the V14 migration.
       getter request_content_type : String?
-      # The RFC 8441 extended CONNECT's `:protocol` token — `websocket` for a WebSocket over
-      # HTTP/2, `connect-udp`/`connect-ip`/… for the extended CONNECTs that are not RFC 6455
+      # The extended CONNECT's `:protocol` token — `websocket` for a WebSocket over
+      # HTTP/2 or HTTP/3, `connect-udp`/`connect-ip`/… for protocols that are not RFC 6455
       # framing. NULL means "not recorded" — a row captured before the column existed, or any
-      # flow that was not an h2 extended CONNECT — NOT "this is not a WebSocket"; `Proto.classify`
+      # flow that was not an extended CONNECT — NOT "this is not a WebSocket"; `Proto.classify`
       # treats it as unknown and falls back to what it always read. See the V16 migration.
       getter connect_protocol : String?
       # Which gori tool produced this flow. NULL — here a nil `Kind` — means "not recorded": a
@@ -489,7 +489,7 @@ module Gori
       # * HTTP/1.1 (RFC 6455): a request carrying `Upgrade: websocket` that was ANSWERED 101.
       #   The status is required — a handshake the origin rejected with a 403 is an ordinary
       #   failed request, and HAR must keep exporting it as one.
-      # * HTTP/2 (RFC 8441 §5.1): an extended CONNECT whose `:protocol` is `websocket`,
+      # * HTTP/2 or HTTP/3 (RFC 8441 / RFC 9220): an extended CONNECT whose `:protocol` is `websocket`,
       #   answered 2xx. `HeadCodec` filters every pseudo-header out of the stored head and
       #   re-adds this one as `X-Gori-Protocol`, so the marker line IS the `:protocol`
       #   pseudo-header; a peer field of the same name is renamed away by the same codec, and
@@ -500,16 +500,16 @@ module Gori
         status = @row.status
         return true if status == 101 && Gori::Proxy::WS.upgrade_request?(String.new(@request_head))
         return false unless status && status >= 200 && status < 300
-        # Method and version before the head scan: an extended CONNECT is a CONNECT over h2 by
+        # Method and version before the head scan: an extended CONNECT is a CONNECT over h2/h3 by
         # definition, and those two columns settle every other flow without touching bytes.
-        @row.method == "CONNECT" && @http_version == "HTTP/2" && h2_websocket_protocol?
+        @row.method == "CONNECT" && @http_version.in?("HTTP/2", "HTTP/3") && extended_connect_websocket_protocol?
       end
 
-      # The `X-Gori-Protocol: websocket` marker `HeadCodec.synth_request` writes for an RFC
-      # 8441 extended CONNECT. Token-only recognition, matching `H2::WsCapture.websocket?`:
+      # The `X-Gori-Protocol: websocket` marker `HeadCodec.synth_request` writes for an
+      # extended CONNECT. Token-only recognition, matching `H2::WsCapture.websocket?`:
       # `connect-udp` (RFC 9298) and `connect-ip` (RFC 9484) are extended CONNECTs too and are
       # not RFC 6455 framing.
-      private def h2_websocket_protocol? : Bool
+      private def extended_connect_websocket_protocol? : Bool
         marker = Gori::Proxy::H2::HeadCodec::PROTOCOL_MARKER
         String.new(@request_head).scrub.each_line do |line|
           name, _, value = line.partition(':')

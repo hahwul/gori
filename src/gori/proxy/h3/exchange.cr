@@ -10,6 +10,7 @@ require "../head_rewriter"
 require "../live_capture"
 require "../sink"
 require "../upstream"
+require "../h2/ws_capture"
 require "../../dictionary_transport"
 require "../../interceptor"
 require "../../media_type"
@@ -44,8 +45,8 @@ require "../../url"
     # * `Alt-Svc`. `network.strip_alt_svc` exists to keep a client off a transport gori
     #   cannot read; a client on this path is already on HTTP/3 and gori is reading it.
     # * Server push. gori sends no `MAX_PUSH_ID`, so an origin may not push (RFC 9114 §4.6).
-    # * Extended CONNECT (RFC 9220). gori's SETTINGS do not offer it, so a client keeps its
-    #   WebSockets on HTTP/1.1 or HTTP/2, where the frames are captured as messages.
+    # * WebSocket DATA is forwarded unchanged and projected into messages after a 2xx
+    #   extended CONNECT answer. Per-message edits belong to the HTTP/1.1 Upgrade path.
     class Exchange
       SCHEME = "https"
 
@@ -211,6 +212,10 @@ require "../../url"
       @pumping = false
       @preamble = [] of Other
       @advisories = [] of String
+      @ws : H2::WsCapture?
+      @ws_candidate = false
+      @ws_accepted = false
+      @ws_slot = false
 
       def initialize(@relay : Relay, @client : RequestStream)
         @created_at = (Time.utc - Time::UNIX_EPOCH).total_microseconds.to_i64
@@ -232,12 +237,18 @@ require "../../url"
         fail(Cut.new(ex.message || ex.class.name, client: true))
       ensure
         @resp_done.receive if @pumping
+        @ws.try(&.finish)
         settle
+        if @ws_accepted
+          flow_id.try { |id| @relay.sink.on_tunnel_complete(id) }
+        end
+        @relay.release_ws_capture if @ws_slot
       end
 
       private def serve : Nil
         opening = from_client { read_request_head } || return
         fields = admit(opening) || return
+        open_ws_capture(fields)
         up = open_upstream || return
         @up = up
         up.tap = ->(type : UInt64, payload : Bytes) { @relay.log_frame("out", type, @client.id, payload) }
@@ -816,6 +827,7 @@ require "../../url"
             in Data
               @req.body.write(event.bytes)
               from_origin { up.write_data(event.bytes) }
+              @ws.try { |ws| ws.push("out", event.bytes) if ws.active? }
             in Headers
               @req.trailers = trailer_names(event.fields)
               from_origin { write_head(up, event, event.fields) }
@@ -908,6 +920,7 @@ require "../../url"
             @resp.body.write(event.bytes)
             copy_for_extract(event.bytes)
             from_client { @client.write_data(event.bytes) }
+            @ws.try { |ws| ws.push("in", event.bytes) if ws.active? }
           in Other
             from_client { forward_other(@client, event) }
           in Nil
@@ -964,8 +977,44 @@ require "../../url"
         end
         arm_live_capture(fields, status)
         from_client { write_head(@client, event, fields) }
+        if @ws_candidate && status >= 200 && status < 300
+          @ws_accepted = true
+          if ws = @ws
+            cap = @req.body
+            ws.activate(cap.total > 0 && !cap.truncated? ? cap.to_slice.dup : nil)
+          end
+          # A live tunnel may not FIN for hours. Put its accepted response in History now.
+          emit_response(Store::FlowState::Pending, nil)
+        elsif @ws_candidate
+          # A refusal's DATA is an HTTP error body. Free its capture slot without waiting
+          # for a client that may leave the CONNECT request half open.
+          @ws = nil
+          if @ws_slot
+            @relay.release_ws_capture
+            @ws_slot = false
+          end
+        end
         start_extract(fields, status)
         true
+      end
+
+      private def open_ws_capture(fields : Array(Qpack::Field)) : Nil
+        return unless pseudo(fields, ":method") == "CONNECT"
+        protocol = pseudo(fields, ":protocol") || return
+        return unless H2::WsCapture.websocket?(protocol)
+        @ws_candidate = true
+        @ws_slot = @relay.claim_ws_capture
+        advise("RFC 9220 extended CONNECT (:protocol #{protocol.inspect}): WebSocket over HTTP/3; " \
+               "#{@ws_slot ? "message frames are captured" : "message capture is full on this connection"}. " \
+               "Per-message intercept and Match&Replace are available on HTTP/1.1 Upgrade only.")
+        # The request half stays open for the life of a WebSocket. Its History row must exist
+        # before any frame can be attached, including a frame sent before the 2xx answer.
+        emit_request
+        if @ws_slot
+          if id = flow_id
+            @ws = H2::WsCapture.new(id, @relay.sink)
+          end
+        end
       end
 
       # An event-stream response is appended to the flow while it is open (#1631), as on the

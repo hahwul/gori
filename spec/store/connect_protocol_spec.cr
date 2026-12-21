@@ -24,19 +24,21 @@ end
 # and into the column of its own that V16 added, and the origin's 2xx. The head comes out of the
 # real codec so a change to the marker's spelling is not silently absorbed here.
 private def h2_connect_flow(store : Gori::Store, *, protocol : String? = "websocket",
-                            status : Int32? = 200, scheme : String = "https") : Int64
+                            status : Int32? = 200, scheme : String = "https",
+                            http_version : String = "HTTP/2") : Int64
   fields = [
     {":method", "CONNECT"}, {":scheme", scheme}, {":authority", "ws.test"},
     {":path", "/chat"}, {"sec-websocket-version", "13"},
   ]
   id = store.insert_flow(Gori::Store::CapturedRequest.new(
     created_at: 1_i64, scheme: scheme, host: "ws.test", port: scheme == "https" ? 443 : 80,
-    method: "CONNECT", target: "/chat", http_version: "HTTP/2",
-    head: HeadCodec.synth_request(fields, "ws.test", protocol: protocol), body: nil,
+    method: "CONNECT", target: "/chat", http_version: http_version,
+    head: http_version == "HTTP/3" ? Gori::Proxy::H3::HeadCodec.synth_request(fields, "ws.test", protocol: protocol) : HeadCodec.synth_request(fields, "ws.test", protocol: protocol), body: nil,
     h2_conn_id: 1_i64, h2_stream_id: 1_i64, connect_protocol: protocol, source: Gori::FlowSource::Kind::Proxy))
   if s = status
     store.update_response(Gori::Store::CapturedResponse.new(
-      flow_id: id, status: s, head: HeadCodec.synth_response([{":status", s.to_s}]),
+      flow_id: id, status: s,
+      head: http_version == "HTTP/3" ? Gori::Proxy::H3::HeadCodec.synth_response([{":status", s.to_s}]) : HeadCodec.synth_response([{":status", s.to_s}]),
       body: nil, duration_us: 1_i64))
   end
   id
@@ -94,6 +96,19 @@ describe "the extended CONNECT protocol column (V16)" do
       row.status.should eq(200) # no 101 anywhere in an RFC 8441 handshake
       classify(row).should eq(Gori::Proto::Kind::Ws)
       classify(row).label(row.scheme).should eq("WSS")
+    end
+  end
+
+  it "shows an accepted HTTP/3 extended CONNECT as a WebSocket in History and detail" do
+    tmp_store do |store|
+      id = h2_connect_flow(store, http_version: "HTTP/3")
+      detail = store.get_flow(id).not_nil!
+      detail.websocket?.should be_true
+      classify(detail.row).should eq(Gori::Proto::Kind::Ws)
+      ids_for(store, "proto:ws").should contain(id)
+      refused = h2_connect_flow(store, http_version: "HTTP/3", status: 403)
+      store.get_flow(refused).not_nil!.websocket?.should be_false
+      classify(row_of(store, refused)).should eq(Gori::Proto::Kind::Http)
     end
   end
 
