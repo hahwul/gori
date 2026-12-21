@@ -309,8 +309,8 @@ module Gori
       nil
     end
 
-    # Header-value scan: Authorization (Bearer prefix stripped) and each Cookie /
-    # Set-Cookie name=value pair. `side` disambiguates the location label.
+    # Header-value scan: Authorization (Bearer prefix stripped), DPoP proof, and each
+    # Cookie / Set-Cookie name=value pair. `side` disambiguates the location label.
     private def scan_head(head : Bytes?, side : String, & : String, String ->)
       return unless head
       pfx = side == "response" ? "response " : "" # request headers are the common case → unprefixed
@@ -332,6 +332,8 @@ module Gori
                   value
                 end
           yield "#{pfx}Authorization", tok.strip
+        when "dpop"
+          yield "#{pfx}DPoP", value
         when "cookie", "set-cookie"
           label = name == "cookie" ? "Cookie" : "Set-Cookie"
           value.split(';').each do |part|

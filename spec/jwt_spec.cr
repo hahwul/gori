@@ -90,6 +90,12 @@ describe "Gori::Jwt.locate" do
 end
 
 describe "Gori::Jwt.from_flow" do
+  it "finds a DPoP proof in the request header" do
+    head = "GET / HTTP/1.1\r\nDPoP: #{TOKEN}\r\n\r\n".to_slice
+    found = Gori::Jwt.from_flow("/", head, nil, nil, nil)
+    found.map(&.token).should eq([TOKEN])
+    found.map(&.location).should eq(["DPoP"])
+  end
   it "finds a token behind a non-Bearer scheme, in a quoted cookie and in an encoded query value" do
     head = "GET / HTTP/1.1\r\nAuthorization: JWT #{TOKEN}\r\n\r\n".to_slice
     Gori::Jwt.from_flow("/", head, nil, nil, nil).map(&.token).should eq([TOKEN])
