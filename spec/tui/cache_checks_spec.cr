@@ -130,6 +130,22 @@ describe CacheChecks do
     end
   end
 
+  it "does not claim a Probe finding for a host where the operator deleted it" do
+    with_checks(MockCache.new) do |checks, host, session|
+      store = session.store
+      store.upsert_probe_issue(Gori::Probe::Detection.new(CacheChecks::DECEPTION_CODE, "active", "h.test",
+        "https://h.test/x", "t", Gori::Store::Severity::High))
+      store.delete_probe_issue(store.probe_issues.first.id).should be_true
+      checks.deception(flow(7_i64, "/account.css", extra: "Cookie: sid=1\r\n"))
+      drain_until_landed(checks)
+      message = host.notifications.latest.not_nil!.message
+      message.should start_with("cache deception #7: cached")
+      message.should_not contain("recorded as a Probe finding")
+      message.should end_with("not listed in Probe: this finding was deleted, dismissed or promoted for h.test")
+      store.probe_issues.should be_empty
+    end
+  end
+
   it "posts a protected verdict without a candidate" do
     with_checks(MockCache.new(caches: false)) do |checks, host, session|
       checks.deception(flow(7_i64, "/account.css", extra: "Cookie: sid=1\r\n"))

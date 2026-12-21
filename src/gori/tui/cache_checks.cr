@@ -167,16 +167,22 @@ module Gori::Tui
 
     # The notification, plus the candidate stored in Probe when the verdict is actionable.
     private def report(level : Symbol, line : String, detail : String?, candidate : Probe::Detection?) : Nil
-      if candidate
-        if @host.session.store.upsert_probe_issues([candidate])
-          line += " — recorded as a Probe finding to promote"
-        else
-          line += " — NOT recorded in Probe (project busy)"
-        end
-      end
+      line += candidate_line(candidate) if candidate
       # No `goto`: a note with a detail opens its card on ↵, so a jump would never fire.
       @host.notifications.push(level, line, source: "cache", detail: detail)
       @host.status(line)
+    end
+
+    # A committed upsert writes nothing for a (code, host) the operator deleted, and leaves a
+    # dismissed or promoted finding as it was, so the open row is what says it is listed.
+    private def candidate_line(candidate : Probe::Detection) : String
+      store = @host.session.store
+      return " — NOT recorded in Probe (project busy)" unless store.upsert_probe_issues([candidate])
+      if store.open_probe_issue_count(candidate.code, candidate.host) > 0
+        " — recorded as a Probe finding to promote"
+      else
+        " — not listed in Probe: this finding was deleted, dismissed or promoted for #{DisplayColumns.display_safe(candidate.host)}"
+      end
     end
 
     private def deception_candidate(detail : Store::FlowDetail, report : CacheDeception::Report) : Probe::Detection
