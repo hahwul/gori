@@ -231,6 +231,13 @@ module Gori::Tui
       @selected = idx.clamp(0, {@items.size - 1, 0}.max)
     end
 
+    # Filtered pickers address a tab by identity, never by their row number.
+    def toggle_tab(sym : Symbol) : Bool
+      return false unless i = @items.index { |item| item[0] == sym }
+      set_selected(i)
+      toggle_selected
+    end
+
     private def visible_count : Int32
       @items.count { |(_, _, v)| v }
     end
