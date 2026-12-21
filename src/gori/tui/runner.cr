@@ -4548,18 +4548,20 @@ module Gori::Tui
       @notifications
     end
 
-    # Open the notification center (the app.notifications verb + the clickable top-bar
-    # badge). Marks everything read, clearing the unread badge.
+    # The durable reply watermark records announcements. The in-memory
+    # unread badge waits until the operator leaves this visit.
     def open_notifications : Nil
       open_notifications_at(nil)
+      mark_agent_replies_seen
     end
 
-    # `anchor` is the id of the note the centre puts its cursor on, instead of the newest.
-    # Detail cards and Activity links restore their source row by id even
-    # when newer notifications arrived during the detour.
-    private def open_notifications_at(anchor : Int32?, page = NotificationsOverlay::Page::All, *, mark_read : Bool = page.all?) : Nil
-      ov = NotificationsOverlay.new(@notifications, @jobs, page)
-      ov.anchor_to(anchor) if anchor
+    private def open_notifications_at(position : NotificationsOverlay::Position?) : Nil
+      ov = if position
+             NotificationsOverlay.new(@notifications, @jobs, position.page, position.read_through)
+           else
+             NotificationsOverlay.new(@notifications, @jobs)
+           end
+      ov.anchor_to(position.id) if position
       # ↵ on a row means "open this one", and what that opens depends on what the note
       # carries. A note with a `detail` (#1090) has a long form the 60-column row could only
       # clip, so it raises the detail card; a note with only a `goto` still jumps.
@@ -4571,7 +4573,7 @@ module Gori::Tui
       detail_note = nil.as(Notifications::Note?)
       # …and an agent's open question (#1324) raises its answer card the same way, from
       # on_close, carrying the row's id so the card hands the operator back to it.
-      question = nil.as({Gori::AgentQuestion, Int32}?)
+      question = nil.as({Gori::AgentQuestion, NotificationsOverlay::Position}?)
       ov.on_commit = -> {
         note = ov.selected_note
         if note.nil?
@@ -4582,13 +4584,14 @@ module Gori::Tui
         elsif ov.activity_requested?
           open_notification_activity(ov, note)
         elsif q = answerable_question_for(note)
-          question = {q, note.id}
+          question = {q, ov.position(note)}
           true
         elsif note.opens_card?
           detail_note = note
           true
         elsif (target = note.goto) && run_goto(target)
-          # The jump owns the destination overlay, which can be a History flow detail.
+          # The jump owns the destination overlay and bypasses on_close.
+          ov.finish_reading
           @active_overlay = nil
           true
         else
@@ -4600,7 +4603,9 @@ module Gori::Tui
         if asked = question
           open_question_card(asked[0], from_ring: asked[1])
         elsif note = detail_note
-          open_note_detail(note, from_page: ov.page)
+          open_note_detail(note, ov.position(note))
+        else
+          ov.finish_reading
         end
         nil
       }
@@ -4609,12 +4614,8 @@ module Gori::Tui
       # leave_overlay, not close_active_overlay: this exit goes somewhere else entirely, so
       # the modal is dropped WITHOUT running on_close (a pop-back would land on top of the
       # palette). Order matters either way — closing after open_palette would drop it.
-      ov.on_palette = -> { leave_overlay; open_palette }
+      ov.on_palette = -> { ov.finish_reading; leave_overlay; open_palette }
       open_overlay(ov)
-      if mark_read
-        @notifications.mark_all_read
-        mark_agent_replies_seen
-      end
     end
 
     # A stale note stays selected in the ring so the message can still be read.
@@ -4626,10 +4627,11 @@ module Gori::Tui
         return false
       end
       # Keep only the origin coordinates, never the old overlay or its callbacks.
-      anchor, page = note.id, ov.page
+      position = ov.position(note)
+      ov.on_close = nil # Activity is a detour within the same visit.
       activity_controller.back_to_notifications = -> {
         focus_tab(tab, focus) unless tab == :activity
-        open_notifications_at(anchor, page, mark_read: false)
+        open_notifications_at(position)
       }
       true
     end
@@ -4639,9 +4641,9 @@ module Gori::Tui
     #
     # The page and row id together identify the reading position. A job id
     # can coincide with a notification id and must never select that note.
-    private def open_note_detail(note : Notifications::Note, *, from_page : NotificationsOverlay::Page) : Nil
+    private def open_note_detail(note : Notifications::Note, position : NotificationsOverlay::Position) : Nil
       ov = NoteDetailOverlay.new(note)
-      ov.on_close = -> { open_notifications_at(note.id, from_page) }
+      ov.on_close = -> { open_notifications_at(position) }
       open_overlay(ov)
     end
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Notifications marks new messages with a dot and separates them from older ones. Closing the list leaves later arrivals unread (#2259)
 - `gori run cache-poisoning` and MCP `cache_poisoning_check` test the headers and query params you name for web cache poisoning, using a unique canary under a fresh cache buster and refusing to inject when the buster is not part of the cache key (#2272)
 - Activity distinguishes an empty log, filtered results and read failures. Notes and Project show the next step with your current shortcut (#2265)
 - Press `Ctrl+S` in Settings to review changes across sections and again to save them together (#2261)

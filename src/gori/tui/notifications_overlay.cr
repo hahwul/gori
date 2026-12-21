@@ -44,15 +44,29 @@ module Gori::Tui
       Jobs
     end
 
+    # Row IDs are page-specific. The read cutoff always belongs to the ring,
+    # even when a job card temporarily replaces the list.
+    record Position, id : Int32, page : Page, read_through : Int32
+
     getter page : Page
 
-    def initialize(@store : Notifications, @jobs : Jobs? = nil, @page = Page::All)
+    def initialize(@store : Notifications, @jobs : Jobs? = nil, @page = Page::All,
+                   read_through : Int32? = nil)
+      @read_through = read_through || @store.latest_id
       @selected = 0
       # Seeded at open — the Runner builds a fresh overlay per open_notifications, so this
       # IS the open — which covers the cursor the operator never moved. `latest` is the
       # newest note, i.e. row 0 of the newest-first list, and is O(1) where `all` reverses
       # the whole ring.
       @anchor = @page.all? ? @store.latest.try(&.id) : notes.first?.try(&.id)
+    end
+
+    def position(note : Notifications::Note) : Position
+      Position.new(note.id, @page, @read_through)
+    end
+
+    def finish_reading : Nil
+      @store.mark_read_through(@read_through)
     end
 
     # Put the cursor back on ONE note by id, rather than on the newest (#1090). The detail
@@ -302,50 +316,96 @@ module Gori::Tui
       end
     end
 
-    # Centered box for `area`, sized to the content (min 6 rows), or nil when it can't
-    # fit. Mirrors HostsOverlay#overlay_box so the geometry math is consistent.
+    # The read boundary occupies one display row, never a selectable note.
+    # Rendering, pointer hits and the scroll gauge all use this same mapping.
+    private struct Rows
+      getter unread : Int32
+      getter size : Int32
+
+      def initialize(list : Array(Notifications::Note), page : Page)
+        @unread = page.jobs? ? 0 : (list.index(&.read) || list.size)
+        @divider = 0 < @unread < list.size
+        @size = list.size + (@divider ? 1 : 0)
+      end
+
+      def start(selected : Int32, capacity : Int32) : Int32
+        line = selected + (@divider && selected >= @unread ? 1 : 0)
+        {line - capacity + 1, 0}.max
+      end
+
+      def index(line : Int32) : Int32?
+        return unless 0 <= line < @size
+        return line unless @divider
+        return if line == @unread
+        line > @unread ? line - 1 : line
+      end
+
+      # A gauge jump to the separator lands on the first older note.
+      def gauge_index(line : Int32) : Int32
+        index(line) || @unread
+      end
+
+      def box(area : Rect) : Rect?
+        area.card?(60, {@size, 6}.max + 3, 28, 6)
+      end
+    end
+
     def overlay_box(area : Rect) : Rect?
-      rows = {notes.size, 6}.max
-      area.card?(60, rows + 3, 28, 6) # h: title gap + list + bottom border
+      Rows.new(notes, @page).box(area)
     end
 
     def render(screen : Screen, area : Rect) : Nil
-      box = overlay_box(area)
+      list = notes
+      rows = Rows.new(list, @page)
+      box = rows.box(area)
       unless box
         Overlay.too_small(screen, area, "notifications need a larger window")
         return
       end
-      # ONE reversed copy per frame, and one resolved cursor: `notes` allocates, draw_row
-      # used to call it per row, and the window must be computed against the SAME index the
-      # highlight uses or the two disagree the first time a drain prepends.
-      list = notes
       Frame.card(screen, box, title, border: Theme.border_focus)
-      meta = Gori.plural(list.size, "item")
-      Frame.border_meta(screen, box, title, meta, bg: Theme.panel)
-
+      draw_count(screen, box, list.size, rows.unread)
       cap = list_capacity(box)
       @list_last_h = cap
+      content = Rect.new(box.x + 1, box.y + 2, box.w - 2, cap)
       if list.empty?
-        list_area = Rect.new(box.x + 1, box.y + 2, box.w - 2, cap)
-        empty_guidance.render(screen, list_area, bg: Theme.panel)
+        empty_guidance.render(screen, content, bg: Theme.panel)
         return
       end
       sel = index_in(list)
-      start = list_window(cap, list, sel)
-      cap.times do |row|
-        i = start + row
-        break if i >= list.size
-        draw_row(screen, box, list[i], i == sel, box.y + 2 + row)
+      start = rows.start(sel, cap)
+      {cap, rows.size - start}.min.times do |row|
+        y = content.y + row
+        if i = rows.index(start + row)
+          draw_row(screen, box, list[i], i == sel, y)
+        else
+          @list_last_h -= 1
+          Frame.tee_divider(screen, box, y)
+          screen.text(box.x + (box.w - 11) // 2, y, " Last read ", Theme.muted, Theme.panel)
+        end
       end
-      Frame.scroll_gauge(screen, Rect.new(box.x + 1, box.y + 2, box.w - 2, cap),
-        list.size, start, true, Theme.panel, native_click: true) { |pos| set_selected(pos.anchored_row(cap - 1)) }
+      Frame.scroll_gauge(screen, content, rows.size, start, true, Theme.panel, native_click: true) do |pos|
+        set_selected(rows.gauge_index(pos.anchored_row(cap - 1)))
+      end
+    end
+
+    private def draw_count(screen : Screen, box : Rect, total : Int32, unread : Int32) : Nil
+      count = Gori.plural(total, "item")
+      if unread > 0
+        label = "#{unread} new"
+        Frame.border_meta(screen, box, title, "#{label} · #{count}", fg: Theme.focus_gold) ||
+          Frame.border_meta(screen, box, title, label, fg: Theme.focus_gold)
+      else
+        Frame.border_meta(screen, box, title, count)
+      end
     end
 
     private def draw_row(screen : Screen, box : Rect, note : Notifications::Note, sel : Bool, py : Int32) : Nil
       bg = Frame.row_band(screen, box, py, sel)
       g, gc = glyph(note.level)
       screen.cell(box.x + 3, py, g, gc, bg)
-      bold = note.read ? Attribute::None : Attribute::Bold
+      unread = !@page.jobs? && !note.read
+      screen.cell(box.x + 2, py, '●', Theme.focus_gold, bg) if unread
+      bold = unread ? Attribute::Bold : Attribute::None
       fg = sel ? Theme.text_bright : Theme.text
       stamp = Fmt.ago(note.created_at)
       # Agent-originated notes (an MCP co-pilot acting in the loop) get a distinct "ai"
@@ -375,8 +435,10 @@ module Gori::Tui
     # The row a click on the list's scroll gauge asks for. The gauge rides the card's right
     # hairline; the window is derived from the selection, so this answers with a selection.
     def gauge_row_at(box : Rect, mx : Int32, my : Int32) : Int32?
-      Frame.scroll_gauge_row(Rect.new(box.x + 1, box.y + 2, box.w - 2, list_capacity(box)),
-        notes.size, mx, my)
+      rows = Rows.new(notes, @page)
+      line = Frame.scroll_gauge_row(Rect.new(box.x + 1, box.y + 2, box.w - 2, list_capacity(box)),
+        rows.size, mx, my)
+      rows.gauge_index(line) if line
     end
 
     # Row index under (mx,my) — inverts render's windowed layout so a click maps to the
@@ -388,20 +450,12 @@ module Gori::Tui
       row = my - (box.y + 2)
       return nil if row < 0 || row >= cap
       list = notes
-      i = list_window(cap, list, index_in(list)) + row
-      i < list.size ? i : nil
+      rows = Rows.new(list, @page)
+      rows.index(rows.start(index_in(list), cap) + row)
     end
 
     private def list_capacity(box : Rect) : Int32
       {box.bottom - 1 - (box.y + 2), 0}.max
-    end
-
-    # Takes the list and the RESOLVED cursor rather than reading @selected: after a drain
-    # prepends, @selected is the stale row number and scrolling by it would put the window
-    # somewhere the highlight is not.
-    private def list_window(cap : Int32, list : Array(Notifications::Note), sel : Int32) : Int32
-      return 0 if cap <= 0 || list.size <= cap
-      { {sel - cap + 1, 0}.max, list.size - cap }.min
     end
 
     private def glyph(level : Symbol) : {Char, Color}
