@@ -7,7 +7,7 @@ module Gori::Tui
   class Notifications
     CAP = 100
 
-    # A CLASS not a record: `read` flips via mark_read (a struct fetched from the array
+    # A CLASS not a record: `read` flips via mark_read_through (a struct fetched from the array
     # would mutate a copy and lose it).
     class Note
       getter id : Int32
@@ -141,7 +141,16 @@ module Gori::Tui
     end
 
     def mark_all_read : Nil
-      @notes.each(&.read=(true))
+      mark_read_through(latest_id)
+    end
+
+    # IDs keep increasing across retention and clear. A visit can acknowledge
+    # its original prefix without consuming arrivals while the list was open.
+    def mark_read_through(id : Int32) : Nil
+      @notes.each do |note|
+        break if note.id > id
+        note.read = true
+      end
     end
 
     def clear : Nil

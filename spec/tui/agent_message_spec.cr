@@ -215,7 +215,7 @@ describe "Runner agent-reply watermark wiring" do
 
   it "moves the watermark on the ring's open and in run's ensure" do
     body = src("tui", "runner.cr").join('\n')
-    body.should match(/@notifications\.mark_all_read\s*\n\s*mark_agent_replies_seen/)
+    body.should match(/open_notifications_at\(nil\)\s*\n\s*mark_agent_replies_seen/)
     body.should match(/release_tui_presence\s*\n(?:.*\n){0,3}\s*mark_agent_replies_seen/)
   end
 

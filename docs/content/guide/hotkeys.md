@@ -292,6 +292,11 @@ In Notes, search for **Reopen closed note** to restore the most recently closed
 text as a new note without links. The window keeps up to 12 nonblank notes in
 memory, with an 8 MiB total limit. Closing the project ends recovery.
 
+In **Notifications**, a `●` marks each new message. The **Last read** line
+separates new messages from older ones. Closing the list marks the messages
+present when you opened it as read. Messages that arrive while you read the
+list, open a detail card or visit Activity stay unread for your next visit.
+
 To find a save error after its message disappears, open **Notifications** from
 the palette and press `e` for warnings and errors. Press `e` again to see all
 notifications. The `j` key toggles the read-only background jobs list.

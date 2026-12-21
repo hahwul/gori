@@ -7104,3 +7104,15 @@ edits still start a fresh search. The detail reader holds a snapshot and
 leaves Enter available for the event target. Esc closes one layer at a time.
 A link from Notifications carries the originating page and row id, so a
 return can restore both without marking intervening messages as read.
+
+### 2026-12-21 — Notifications keeps new messages visible until close
+
+The notification center records the latest ring ID when it opens. Closing
+marks only messages through that ID as read. Detail cards, questions and
+Activity carry that ID back with the original page and cursor. A new message
+during any of those views stays unread for the next visit. The durable reply
+watermark still tracks announcements independently of this local badge.
+
+The separator occupies a display row only when the page has both new and
+read messages. Keyboard selection counts notes. Clicks and the scroll gauge
+translate display rows back to note indices. Jobs have no unread state.

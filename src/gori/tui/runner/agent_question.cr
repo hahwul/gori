@@ -102,11 +102,11 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
 
   # `from_ring` hands esc (and the answer) back to the notification centre, on the row the
   # card was opened from — the same pop-back the note detail card makes.
-  private def open_question_card(q : Gori::AgentQuestion, *, from_ring : Int32? = nil) : Nil
+  private def open_question_card(q : Gori::AgentQuestion, *, from_ring : NotificationsOverlay::Position? = nil) : Nil
     ov = AgentQuestionOverlay.new(q, AgentMessageNotes.question_sender(q))
     ov.on_commit = -> { commit_question(q, ov) }
-    if note_id = from_ring
-      ov.on_close = -> { open_notifications_at(note_id) }
+    if position = from_ring
+      ov.on_close = -> { open_notifications_at(position) }
     end
     open_overlay(ov)
   end

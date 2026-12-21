@@ -56,6 +56,72 @@ describe Gori::Tui::Notifications do
 end
 
 describe Gori::Tui::NotificationsOverlay do
+  it "separates unread rows without making the boundary selectable or clickable" do
+    s = store("older", "seen")
+    s.mark_all_read
+    s.push(:warn, "fresh")
+    ov = NotificationsOverlay.new(s)
+    h = OverlayHarness.new(ov)
+    box = h.box.not_nil!
+    image = h.render
+    image.contains?("1 new · 3 items").should be_true
+    image.row(box.y + 2).should contain("●")
+    image.row(box.y + 3).should contain("Last read")
+    image.row(box.y + 4).should_not contain("●")
+    ov.entry_count.should eq(3)
+    h.click_in_box(6, 3).should eq(:open)
+    ov.selected_note.try(&.message).should eq("fresh")
+    h.press(Termisu::Input::Key::Down)
+    ov.selected_note.try(&.message).should eq("seen")
+    h.click_in_box(6, 5).should eq(:closed)
+    ov.selected_note.try(&.message).should eq("older")
+  end
+
+  it "keeps a short scrolled viewport and pointer hits aligned across the divider" do
+    s = store("oldest", "older", "seen")
+    s.mark_all_read
+    4.times { |i| s.push(:info, "fresh #{i}") }
+    ov = NotificationsOverlay.new(s)
+    h = OverlayHarness.new(ov, area: Rect.new(0, 0, 32, 8))
+    ov.set_selected(4)
+    box = h.box.not_nil!
+    image = h.render
+    image.contains?("4 new").should be_true
+    image.row(box.y + 2).should contain("fresh 0")
+    image.row(box.y + 3).should contain("Last read")
+    image.row(box.y + 4).should contain("seen")
+    ov.row_at(box, box.x + 4, box.y + 3).should be_nil
+    ov.row_at(box, box.x + 4, box.y + 4).should eq(4)
+    h.press(Termisu::Input::Key::End)
+    h.rendered?("Last read").should be_false
+    ov.row_at(box, box.x + 4, box.y + 4).should eq(6)
+    ov.gauge_row_at(box, box.right - 1, box.y + 2).should eq(0)
+    ov.gauge_row_at(box, box.right - 1, box.y + 4).should eq(6)
+    h.press(Termisu::Input::Key::Home)
+    h.rendered?("fresh 3").should be_true
+  end
+
+  it "uses the current page's unread count and draws no divider for a single group" do
+    s = Notifications.new
+    s.push(:error, "earlier")
+    s.mark_all_read
+    ov = NotificationsOverlay.new(s)
+    h = OverlayHarness.new(ov)
+    h.rendered?("Last read").should be_false
+    h.rendered?("●").should be_false
+    s.push(:info, "info")
+    s.push(:warn, "alert")
+    h.rendered?("2 new").should be_true
+    h.press(Termisu::Input::Key::LowerE, 'e')
+    h.rendered?("1 new").should be_true
+    h.rendered?("Last read").should be_true
+    s.clear
+    s.push(:warn, "replacement")
+    ov.finish_reading
+    s.unread.should eq(1)
+    h.rendered?("Last read").should be_false
+  end
+
   it "exposes the chrome the collapsed ladders used to hard-code" do
     OverlayHarness.new(NotificationsOverlay.new(store("a"))).assert_chrome(OverlayKind::Notifications, "NOTIFICATIONS")
   end
@@ -358,6 +424,9 @@ describe "Notification pages" do
     jobs.pause(id, true)
     jobs.start(:import, "second")
     h.rendered?("paused 2/7").should be_true
+    h.rendered?("●").should be_false
+    h.rendered?(" new").should be_false
+    h.rendered?("Last read").should be_false
     jobs.finish(id, :error, "read failed")
     ov.selected_note.try(&.detail).should eq("first\nread failed")
     ov.selected_note.try(&.level).should eq(:error)

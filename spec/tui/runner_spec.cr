@@ -1160,6 +1160,32 @@ describe Gori::Tui::Runner do
     end
   end
 
+  it "acknowledges the opening batch only on final close, including a detail detour" do
+    TuiContract.with_session("runner-notification-read") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      ring = runner.notifications
+      ring.push(:info, "previous")
+      ring.mark_all_read
+      first = ring.push(:info, "message", detail: "full message")
+      runner.open_notifications
+      ring.unread.should eq(1)
+      runner.paint(100, 24).contains?("Last read").should be_true
+      runner.type("v")
+      runner.overlay.should eq(:note_detail)
+      ring.push(:info, "later")
+      runner.press(Termisu::Input::Key::Escape)
+      runner.notification_list.selected_note.try(&.id).should eq(first.id)
+      ring.unread.should eq(2)
+      runner.press(Termisu::Input::Key::Escape)
+      first.read.should be_true
+      ring.unread.should eq(1)
+      runner.open_notifications
+      runner.paint(100, 24).contains?("1 new").should be_true
+      runner.feed(TuiContract.ctrl('p'))
+      ring.unread.should eq(0)
+    end
+  end
+
   it "returns from Activity to the same alert without marking arrivals read" do
     TuiContract.with_session("runner-activity-alert") do |session|
       runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
@@ -1179,6 +1205,8 @@ describe Gori::Tui::Runner do
       runner.active_tab.should eq(:notes)
       runner.notification_list.page.alerts?.should be_true
       runner.notification_list.selected_note.try(&.id).should eq(note.id)
+      runner.notifications.unread.should eq(2)
+      runner.press(Termisu::Input::Key::Escape)
       runner.notifications.unread.should eq(1)
     end
   end
@@ -1253,7 +1281,9 @@ describe Gori::Tui::Runner do
       runner.press(Termisu::Input::Key::Enter)
       runner.overlay.should eq(:notifications)
       runner.notification_hint.should contain("no longer available")
+      runner.notifications.unread.should eq(2)
       runner.press(Termisu::Input::Key::Escape)
+      runner.notifications.unread.should eq(0)
       runner.overlay.should eq(:detail)
       runner.history.view.detail_flow_id.should eq(first)
 

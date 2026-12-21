@@ -8,6 +8,7 @@
 - Press `Ctrl+S` in Settings to review changes across sections and again to save them together (#2261)
 - Settings shows which edits apply globally, which values a project inherits and what happens when you remove an override (#2263)
 - Press `Ctrl+S` in `0:Tabs` to pin or unpin a tab without leaving your search (#2260)
+- A dot marks new messages in Notifications. Closing the list marks only the messages present when you opened it as read (#2259)
 - Activity keeps your place across tabs. Press `v` to read the full event, or `a` in Notifications to open a linked event and `Esc` to return to the original notification (#2259)
 - Find a field across all Settings groups with `Ctrl+F` without losing unsaved edits. Searching the command palette for `Preferences` still opens Settings (#2261, #2264)
 - Settings groups tab layout under Appearance and global Env, Prefix and User-Agents under Variables. Key Behavior and Key Bindings separate editor preferences from individual shortcuts.
