@@ -12,14 +12,15 @@ module Gori
     #
     # A ledger token is a `Miner::Canary`, the per-parameter canary the active rules mint, and
     # that module is the one home of its shape: a response is scanned once with
-    # `Canary.each_token` and each match is a keyed read, so the cost does not grow with the
-    # ledger.
+    # `Canary.each_token` and its matches are one keyed batch read, so the cost does not grow
+    # with the ledger.
     #
     # Named Planted for the reason `OutOfBand` is not `Oast`: it is the in-band twin of that
     # module, and the split is the same. Nothing is emitted on the plant alone.
     module Planted
-      # The ledger read a passive scan is handed. A Proc so `Passive` stays Store-free.
-      alias Lookup = Proc(String, Store::PlantedToken?)
+      # The ledger read a passive scan is handed: the rows among these tokens, in one batch. A
+      # Proc so `Passive` stays Store-free.
+      alias Lookup = Proc(Array(String), Array(Store::PlantedToken))
 
       NAME_MAX = 128
 
@@ -39,8 +40,8 @@ module Gori
       rescue DB::Error | SQLite3::Exception
       end
 
-      def self.lookup(store : Store) : Lookup
-        ->(token : String) { store.probe_planted(token) }
+      def self.lookup(store : Store, max_age : Time::Span? = Store::PROBE_PLANTED_MAX_AGE) : Lookup
+        ->(tokens : Array(String)) { store.probe_planted(tokens, max_age) }
       end
     end
   end

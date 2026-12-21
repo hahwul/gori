@@ -29,7 +29,7 @@ module Gori
         getter ws_messages : Array(Store::WsMessage)
         # The planted-token ledger read (`Probe::Planted::Lookup`), nil for a caller with no
         # store. Spelled out rather than aliased so this file does not pull in the active types.
-        getter planted : Proc(String, Store::PlantedToken?)?
+        getter planted : Proc(Array(String), Array(Store::PlantedToken))?
 
         @req : Proxy::Codec::RawRequest?
         @resp : Proxy::Codec::RawResponse?
@@ -63,7 +63,7 @@ module Gori
         @websocket : Bool?
 
         def initialize(@detail : Store::FlowDetail, @ws_messages = [] of Store::WsMessage,
-                       @planted : Proc(String, Store::PlantedToken?)? = nil)
+                       @planted : Proc(Array(String), Array(Store::PlantedToken))? = nil)
         end
 
         # Request head parsed lazily + memoized. The HTTP analyze() path reaches this on its

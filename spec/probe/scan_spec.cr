@@ -253,7 +253,7 @@ describe "Probe::Scan second-order reflection" do
           .select(&.code.==("second_order_reflection"))
         hits.map(&.flow_id).uniq!.should eq([rendered])
         hits.map(&.evidence.not_nil!).any?(&.ends_with?(
-          " in body: planted in query q by reflected_param (nonexistent.invalid flow ##{source})")).should be_true
+          " planted in query q by reflected_param (nonexistent.invalid flow ##{source})")).should be_true
       end
     ensure
       origin.close

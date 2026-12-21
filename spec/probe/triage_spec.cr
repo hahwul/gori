@@ -79,7 +79,7 @@ describe "Gori::Probe::Triage.promote report carry-over" do
         [Gori::Probe::Active::Param.new("query", "name", "gq5ec0de01", minted: true)], "acme.test", planted)
       triage_hit(store, "https://acme.test/admin/users", rendered, code: "second_order_reflection", category: "active")
       store.@db.exec("UPDATE probe_issues SET evidence = ?",
-        "gq5ec0de01 in body: planted in query name by reflected_param (acme.test flow ##{planted})")
+        "gq5ec0de01 planted in query name by reflected_param (acme.test flow ##{planted})")
 
       res = Gori::Probe::Triage.promote(store, store.probe_issues.first)
       links = store.list_links(Gori::Store::LinkOwnerKind::Issue, res.issue_id.not_nil!)

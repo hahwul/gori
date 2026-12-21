@@ -1116,13 +1116,13 @@ describe "Probe::Analyzer second-order reflection" do
           analyzer.spec_release_worker_sender
         end
         token = plan.params[0].canary
-        store.probe_planted(token).not_nil!.flow_id.should eq(source.row.id)
+        store.probe_planted([token]).map(&.flow_id).should eq([source.row.id])
 
         rendered = flow.call("/admin/users", "<td>#{token}</td>")
         analyzer.scan_detail(rendered)
         issue = store.probe_issues.find!(&.code.==("second_order_reflection"))
         issue.sample_flow_id.should eq(rendered.row.id)
-        issue.evidence.not_nil!.should eq("#{token} in body: planted in query name by reflected_param (127.0.0.1 flow ##{source.row.id})")
+        issue.evidence.not_nil!.should eq("#{token} planted in query name by reflected_param (127.0.0.1 flow ##{source.row.id})")
         analyzer.stop
       ensure
         origin.close

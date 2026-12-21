@@ -42,7 +42,7 @@ describe Gori::Probe::Passive::SecondOrderReflection do
           .should eq({"second_order_reflection", "active", Gori::Store::Severity::Low, "acme.test",
                       "https://acme.test/admin/users"})
         d.flow_id.should_not eq(source)
-        d.evidence.should eq("#{TOKEN} in body: planted in query name by reflected_param (acme.test flow ##{source})")
+        d.evidence.should eq("#{TOKEN} planted in query name by reflected_param (acme.test flow ##{source})")
       end
     end
 
@@ -57,8 +57,7 @@ describe Gori::Probe::Passive::SecondOrderReflection do
     it "is found in a response header" do
       with_store do |store|
         plant(store)
-        dets = check(store, "HTTP/1.1 302 Found\r\nLocation: /u/#{TOKEN}\r\n\r\n", target: "/me", status: 302)
-        dets.map(&.evidence.not_nil!.starts_with?("#{TOKEN} in header: ")).should eq([true])
+        check(store, "HTTP/1.1 302 Found\r\nLocation: /u/#{TOKEN}\r\n\r\n", target: "/me", status: 302).size.should eq(1)
       end
     end
 
@@ -150,16 +149,38 @@ describe Gori::Probe::Passive::SecondOrderReflection do
   end
 
   describe "the work one response can cost" do
-    it "reads the ledger at most MAX_LOOKUPS times, not counting tokens the request carries" do
+    it "is one ledger read, for the distinct tokens the request does not carry" do
       with_store do |store|
         carried = (0...40).map { |i| "gq000000%02x" % i }
         unknown = (0...60).map { |i| "gq111111%02x" % i }
         detail = probe_capture_flow(store, HTML, target: "/mine?" + carried.map_with_index { |c, i| "p#{i}=#{c}" }.join('&'),
-          body: (carried + unknown + [TOKEN]).join(' '))
-        asked = [] of String
-        ledger = ->(t : String) { asked << t; nil.as(Gori::Store::PlantedToken?) }
+          body: (carried + unknown + unknown + [TOKEN]).join(' '))
+        asked = [] of Array(String)
+        ledger = ->(t : Array(String)) { asked << t; [] of Gori::Store::PlantedToken }
         Rule.new.check(Gori::Probe::Passive::Context.new(detail, planted: ledger), [] of Gori::Probe::Detection)
-        asked.should eq(unknown.first(Rule::MAX_LOOKUPS))
+        asked.should eq([unknown + [TOKEN]])
+      end
+    end
+
+    it "reads at most MAX_CANDIDATES tokens, and none when the request carries them all" do
+      with_store do |store|
+        asked = [] of Int32
+        ledger = ->(t : Array(String)) { asked << t.size; [] of Gori::Store::PlantedToken }
+        flood = (0...(Rule::MAX_CANDIDATES + 50)).map { |i| "gq%08x" % i }.join(' ')
+        echo = probe_capture_flow(store, HTML, target: "/a?q=gq5ec0de0f", body: "gq5ec0de0f")
+        [probe_capture_flow(store, HTML, target: "/flood", body: flood), echo].each do |detail|
+          Rule.new.check(Gori::Probe::Passive::Context.new(detail, planted: ledger), [] of Gori::Probe::Detection)
+        end
+        asked.should eq([Rule::MAX_CANDIDATES])
+      end
+    end
+
+    # Stored Miner canaries are the realistic flood: token-shaped, never in the ledger.
+    it "still finds a planted marker behind hundreds of token-shaped strings the ledger does not hold" do
+      with_store do |store|
+        plant(store)
+        foreign = (0...500).map { |i| "gq7777%04x" % i }
+        check(store, target: "/admin", body: (foreign + [TOKEN]).join(' ')).size.should eq(1)
       end
     end
 
@@ -169,6 +190,14 @@ describe Gori::Probe::Passive::SecondOrderReflection do
         carried = (0...200).map { |i| "gq000000%02x" % i }
         check(store, target: "/mine?" + carried.map_with_index { |c, i| "p#{i}=#{c}" }.join('&'),
           body: (carried + [TOKEN]).join(' ')).size.should eq(1)
+      end
+    end
+
+    it "raises at most MAX_FINDINGS for one response" do
+      with_store do |store|
+        many = (0...(Rule::MAX_FINDINGS + 4)).map { |i| "gq5ec0%04x" % i }
+        plant(store, many)
+        check(store, target: "/admin", body: many.join(' ')).size.should eq(Rule::MAX_FINDINGS)
       end
     end
   end

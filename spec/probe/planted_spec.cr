@@ -20,7 +20,7 @@ describe Gori::Probe::Planted do
         params = [Param.new("query", "q", "gq0a1b2c3d", minted: true), Param.new("query", "id", "gq0a1b2c3e"),
                   Param.new("query", "n", "42", minted: true), Param.new("path", "/gori-x.json", "")]
         Planted.record(store, "reflected_param", params, "acme.test", 0_i64)
-        row = Planted.lookup(store).call("gq0a1b2c3d").not_nil!
+        row = Planted.lookup(store).call(["gq0a1b2c3d", "gq0a1b2c3e"]).first
         {row.rule_id, row.location, row.name, row.flow_id}.should eq({"reflected_param", "query", "q", nil})
         store.@db.scalar("SELECT COUNT(*) FROM probe_planted_tokens").should eq(1)
       end

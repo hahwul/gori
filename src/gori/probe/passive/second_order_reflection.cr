@@ -11,7 +11,7 @@ module Gori
       #
       # Precision rests on three refusals:
       #   * only a token in the ledger counts (`Probe::Planted`): a token-shaped string the
-      #     target emits on its own is one failed keyed read;
+      #     target emits on its own is one more key in the batched read, and matches nothing;
       #   * a request that carries the token is being echoed, which is ordinary reflection and
       #     the planting rule's own finding. That covers the planting request itself;
       #   * a token past the body text this path already reads (`Context::BODY_CAP`, or
@@ -22,11 +22,17 @@ module Gori
         CODE  = "second_order_reflection"
         TITLE = "Stored value reflected in a later response (second-order)"
 
-        # Ledger reads one response may cost, so a page stuffed with token-shaped strings is
-        # bounded. Tokens the request carries are dropped before this is counted.
-        MAX_LOOKUPS = 16
-        # Token occurrences collected from one response before the request is consulted.
+        # Distinct tokens collected from one response before the request is consulted. A Miner
+        # request carries up to 1024, and its response may echo each of them.
         MAX_SEEN = 4096
+        # Distinct tokens the request does not carry, read from the ledger in one batched pass.
+        # Far above what a page holds, so token-shaped strings that are not ledger rows (stored
+        # Miner canaries) cannot crowd a planted marker out of the read.
+        MAX_CANDIDATES = 1024
+        # Findings one response raises. Only ledger hits count against it.
+        MAX_FINDINGS = 16
+
+        NONE = [] of Store::PlantedToken
 
         def info : RuleInfo
           RuleInfo.new(CODE, "Second-order reflection",
@@ -35,30 +41,40 @@ module Gori
         end
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          lookup = ctx.planted || return
-          seen = nil.as(Array({Bytes, String})?)
-          ctx.detail.response_head.try { |head| seen = collect(head, "header", seen) }
-          (ctx.client_body_text || ctx.body_text).try { |text| seen = collect(text.to_slice, "body", seen) }
-          return unless found = seen
-          sent = request_tokens(ctx.detail)
-          found.reject! { |(token, _)| sent.includes?(token) }
-          found.uniq! { |(token, _)| token }
-          found.first(MAX_LOOKUPS).each do |(token, where)|
-            planted = lookup.call(String.new(token)) || next
+          planted(ctx).each_with_index do |row, i|
+            break if i >= MAX_FINDINGS
             acc << Detection.new(CODE, Category::ACTIVE, ctx.host, ctx.url, TITLE,
-              Store::Severity::Low, evidence(planted, where), ctx.fid)
+              Store::Severity::Low, evidence(row), ctx.fid)
           end
         end
 
+        # The ledger rows whose markers this response renders for a request that did not carry
+        # them, oldest plant first. `NONE` is shared: read only.
+        def planted(ctx : Context) : Array(Store::PlantedToken)
+          lookup = ctx.planted || return NONE
+          seen = nil.as(Set(Bytes)?)
+          ctx.detail.response_head.try { |head| seen = collect(head, seen) }
+          (ctx.client_body_text || ctx.body_text).try { |text| seen = collect(text.to_slice, seen) }
+          return NONE unless found = seen
+          sent = request_tokens(ctx.detail)
+          candidates = [] of String
+          found.each do |token|
+            next if sent.includes?(token)
+            break if candidates.size >= MAX_CANDIDATES
+            candidates << String.new(token)
+          end
+          candidates.empty? ? NONE : lookup.call(candidates)
+        end
+
         # Slices into `bytes`, so the common response (no token) allocates nothing: 0 B and
-        # 2.5-21 µs per body-bearing shape in bench/probe_passive_bench --rules, and 18 µs for
-        # its `256 canaries echoed` page, where every token is one the request carries.
-        private def collect(bytes : Bytes, where : String,
-                            seen : Array({Bytes, String})?) : Array({Bytes, String})?
+        # 2.7-21 µs per body-bearing shape in bench/probe_passive_bench --rules. Its two slow
+        # shapes: `256 canaries echoed` (every token is one the request carries) is 14 µs, and
+        # `500 foreign canaries` read from a ledger at its 20,000-row bound is 112 µs.
+        private def collect(bytes : Bytes, seen : Set(Bytes)?) : Set(Bytes)?
           Miner::Canary.each_token(bytes) do |at|
-            seen ||= [] of {Bytes, String}
+            seen ||= Set(Bytes).new
             return seen if seen.size >= MAX_SEEN
-            seen << {bytes[at, Miner::Canary::LEN], where}
+            seen << bytes[at, Miner::Canary::LEN]
           end
           seen
         end
@@ -78,11 +94,11 @@ module Gori
         end
 
         # Both ends of the finding in one comma-free label (`Store.merge_evidence` splits on
-        # ", "): where the marker came back, then the insertion point, the check, the host and
-        # the flow that planted it. The detection's own flow is the response.
-        private def evidence(planted : Store::PlantedToken, where : String) : String
+        # ", "): the marker, then the insertion point, the check, the host and the flow that
+        # planted it. The detection's own flow is the response.
+        private def evidence(planted : Store::PlantedToken) : String
           origin = planted.flow_id.try { |id| " flow ##{id}" } || ""
-          "#{planted.token} in #{where}: planted in #{evidence_text(planted.location, 16)} " \
+          "#{planted.token} planted in #{evidence_text(planted.location, 16)} " \
           "#{evidence_text(planted.name, 40)} by #{evidence_text(planted.rule_id, 32)} " \
           "(#{evidence_text(planted.host, 60)}#{origin})"
         end

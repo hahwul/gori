@@ -1,4 +1,5 @@
 require "db"
+require "json"
 
 module Gori
   class Store
@@ -47,13 +48,24 @@ module Gori
       }
     end
 
-    # The live ledger row for `token`, or nil. `max_age: nil` also answers for a row past its
-    # age that no later insert has evicted yet, for a reader that only names the plant.
-    def probe_planted(token : String, max_age : Time::Span? = PROBE_PLANTED_MAX_AGE) : PlantedToken?
+    # The live ledger rows among `tokens`, oldest plant first, in ONE keyed read: a response
+    # that holds many token-shaped strings costs a statement, not one per string. The tokens
+    # ride one JSON parameter, so the statement text (and its cached plan) is the same for
+    # any count. `max_age: nil` also answers for a row past its age that no later insert has
+    # evicted yet, for a reader that only names the plant.
+    def probe_planted(tokens : Array(String), max_age : Time::Span? = PROBE_PLANTED_MAX_AGE) : Array(PlantedToken)
+      rows = [] of PlantedToken
+      return rows if tokens.empty?
       floor = max_age ? now_us - max_age.total_microseconds.to_i64 : Int64::MIN
-      @db.query_one?("SELECT id, created_at, token, rule_id, location, name, host, flow_id " \
-                     "FROM probe_planted_tokens WHERE token = ? AND created_at >= ?", token, floor,
-        as: {Int64, Int64, String, String, String, String, String, Int64?}).try { |row| PlantedToken.new(*row) }
+      @db.query("SELECT id, created_at, token, rule_id, location, name, host, flow_id " \
+                "FROM probe_planted_tokens WHERE token IN (SELECT value FROM json_each(?)) " \
+                "AND created_at >= ? ORDER BY id", tokens.to_json, floor) do |rs|
+        rs.each do
+          rows << PlantedToken.new(rs.read(Int64), rs.read(Int64), rs.read(String), rs.read(String),
+            rs.read(String), rs.read(String), rs.read(String), rs.read(Int64?))
+        end
+      end
+      rows
     end
   end
 end

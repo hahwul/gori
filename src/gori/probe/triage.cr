@@ -124,13 +124,11 @@ module Gori
       # from the ledger by the tokens the evidence names. `max_age: nil`: a promotion long after
       # the plant still names it while the row exists.
       private def planting_flow_ids(store : Store, issue : Store::ProbeIssue) : Array(Int64)
-        ids = [] of Int64
-        return ids unless issue.code == Passive::SecondOrderReflection::CODE
-        return ids unless evidence = issue.evidence
-        Miner::Canary.each_token(evidence.to_slice) do |at|
-          store.probe_planted(evidence.byte_slice(at, Miner::Canary::LEN), max_age: nil).try(&.flow_id).try { |id| ids << id }
-        end
-        ids
+        return [] of Int64 unless issue.code == Passive::SecondOrderReflection::CODE
+        return [] of Int64 unless evidence = issue.evidence
+        tokens = [] of String
+        Miner::Canary.each_token(evidence.to_slice) { |at| tokens << evidence.byte_slice(at, Miner::Canary::LEN) }
+        store.probe_planted(tokens, max_age: nil).compact_map(&.flow_id)
       end
 
       # Toggle a Probe issue between dismissed (false-positive) and open — the one-key triage
