@@ -460,6 +460,32 @@ module Gori
         splice_request_target(wire, at, line, target)
       end
 
+      CACHE_BUST_PARAM = "__gori_cache_bust"
+
+      # A fresh `name=value` pair no cache has seen, so a send carrying it is the first request
+      # for its cache key (the cache deception control, every cache poisoning send).
+      def self.cache_buster : String
+        "#{CACHE_BUST_PARAM}=#{Random::Secure.hex(8)}"
+      end
+
+      # The replay's request-target with `pairs` appended to its query, in order, or nil when the
+      # request has no replaceable request-target. A raw fragment-like suffix stays after the
+      # query, so the appended pairs land where an origin reads them.
+      def self.target_with_query(detail : Store::FlowDetail, pairs : Array(String)) : String?
+        bytes = build(detail).bytes
+        target = Proxy::Codec::Http1.request_target_line(bytes)
+        fragment_at = target.to_slice.index(0x23_u8)
+        prefix = fragment_at ? target.byte_slice(0, fragment_at) : target
+        fragment = fragment_at ? target.byte_slice(fragment_at, target.bytesize - fragment_at) : ""
+        separator = if prefix.includes?('?')
+                      prefix.ends_with?("?") || prefix.ends_with?("&") ? "" : "&"
+                    else
+                      "?"
+                    end
+        query = "#{prefix}#{separator}#{pairs.join('&')}#{fragment}"
+        replace_request_target(bytes, query) ? query : nil
+      end
+
       # {byte offset, text} of the request line: the first line that is not blank by
       # `String#strip`, as the scope gate finds it (see `replace_request_target`). One home, so
       # the method and the target splice can never disagree about which line they edit.

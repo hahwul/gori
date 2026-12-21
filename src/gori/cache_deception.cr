@@ -154,7 +154,7 @@ module Gori
       # at two sends, especially when the operator opted into an unsafe method.
       return classify(target, sent_count: sent) unless cache_candidate
 
-      request_target = cache_busted_target(detail)
+      request_target = Repeater::FlowRequest.target_with_query(detail, [Repeater::FlowRequest.cache_buster])
       return classify(target, sent_count: sent) unless request_target
       control_target = engine.run(detail, [cache_bust_identity], stop, request_target: request_target)
       return nil unless control_target
@@ -253,22 +253,6 @@ module Gori
       anonymous = target.trials.find { |trial| !trial.baseline? }
       baseline.nil? || anonymous.nil? || !baseline.summary.error.nil? || target.baseline_denied? ||
         !anonymous.summary.error.nil?
-    end
-
-    private def self.cache_busted_target(detail : Store::FlowDetail) : String?
-      bytes = Repeater::FlowRequest.build(detail).bytes
-      target = Proxy::Codec::Http1.request_target_line(bytes)
-      target_bytes = target.to_slice
-      fragment_at = target_bytes.index(0x23_u8) # Keep a raw fragment-like suffix after the query.
-      prefix = fragment_at ? target.byte_slice(0, fragment_at) : target
-      fragment = fragment_at ? target.byte_slice(fragment_at, target.bytesize - fragment_at) : ""
-      separator = if prefix.includes?('?')
-                    prefix.ends_with?("?") || prefix.ends_with?("&") ? "" : "&"
-                  else
-                    "?"
-                  end
-      query = "#{prefix}#{separator}__gori_cache_bust=#{Random::Secure.hex(8)}#{fragment}"
-      Repeater::FlowRequest.replace_request_target(bytes, query) ? query : nil
     end
   end
 end
