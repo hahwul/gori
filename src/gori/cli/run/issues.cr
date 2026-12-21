@@ -69,7 +69,8 @@ module Gori
           p.on("-qQUERY", "--query=QUERY", "Filter the issues (the TUI's / bar; a bare word searches title and host)") { |v| query = once(query, v, "-q/--query") }
           p.on("--count", "Print how many issues match instead of listing them") { count_only = true }
           p.on("--lenient", "Don't refuse a query naming an unknown field — search that token as text, as the TUI bar does") { lenient = true }
-          format_flag(p, [:text, :json, :markdown, :sarif], "Output: text (default) | json | markdown | sarif") { |f| format = f }
+          format_flag(p, [:text, :json, :markdown, :sarif], "Output: text (default) | json | markdown | sarif",
+            {:nuclei, "a template is one issue: gori run issues show <id> --format nuclei"}) { |f| format = f }
           p.on("--export=PATH", "Write to PATH instead of STDOUT (`-` = STDOUT, with the count on STDERR)") { |v| export_path = v }
           p.on("--include-sensitive", "Emit Authorization/Cookie/Set-Cookie/API-key values in --format sarif's webRequest/webResponse headers instead of [REDACTED]") { include_sensitive = true }
         end
