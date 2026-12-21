@@ -540,6 +540,26 @@ describe "MCP cancellation stops the work" do
       end
     end
 
+    it "stops cache_poisoning_check before it sends when the call is cancelled" do
+      origin = CountingOrigin.new
+      begin
+        with_store do |store|
+          id = cancel_flow(store, origin.port, "/account")
+          tools = tools_for(store)
+          args = JSON.parse(%({"flow_id":#{id},"headers":["X-Forwarded-Host"],"allow_unscoped":true,"verify":false}))
+          stopped = tools.call("cache_poisoning_check", args, cancelled: -> { true })
+          stopped.is_error.should be_true
+          origin.hits.should eq(0)
+
+          completed = tools.call("cache_poisoning_check", args)
+          completed.is_error.should be_false
+          origin.hits.should eq(2) # the preflight, then a poison the page does not reflect
+        end
+      ensure
+        origin.close
+      end
+    end
+
     # A stop during CALIBRATION aborts the run, but a stop mid-SEARCH does not: it returns
     # `aborted: false` with the removals proven so far. `apply` was guarded only on `aborted`,
     # so a cancelled minimize would have rewritten the stored request under a caller that is

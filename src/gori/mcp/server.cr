@@ -939,23 +939,27 @@ module Gori
         kept.empty? ? nil : kept.join(", ")
       end
 
+      # The clause each tool adds to the action paragraph, in the order it is read.
+      ACTION_CLAUSES = {
+        "send_request"          => "send_request (supports flow_id/repeater_id)",
+        "send_websocket"        => "send_websocket (executes a persisted WS repeater)",
+        "race_requests"         => "race_requests (fire several saved repeaters as one synchronized multi-endpoint race)",
+        "fuzz_start"            => "fuzz_*",
+        "mine_start"            => "mine_*",
+        "authorize_start"       => "authorize_* (replay captured requests under several identities to find broken access control)",
+        "cache_deception_check" => "cache_deception_check (prime a flow as authenticated, re-request anonymous, and report a cached private response)",
+        "cache_poisoning_check" => "cache_poisoning_check (send a named unkeyed header or param with a canary under a cache buster and report a poisoned cache entry)",
+      }
+
       # The action paragraph, naming only what is reachable. Each clause carries its own
       # tool, so a filtered server describes the workbench it actually has.
       private def actions_note : String
-        clauses = [] of String
-        clauses << "send_request (supports flow_id/repeater_id)" if @tools.advertises?("send_request")
-        clauses << "send_websocket (executes a persisted WS repeater)" if @tools.advertises?("send_websocket")
-        clauses << "race_requests (fire several saved repeaters as one synchronized multi-endpoint race)" if @tools.advertises?("race_requests")
-        clauses << "fuzz_*" if @tools.advertises?("fuzz_start")
-        clauses << "mine_*" if @tools.advertises?("mine_start")
-        clauses << "authorize_* (replay captured requests under several identities to find " \
-                   "broken access control)" if @tools.advertises?("authorize_start")
-        clauses << "cache_deception_check (prime a flow as authenticated, re-request anonymous, " \
-                   "and report a cached private response)" if @tools.advertises?("cache_deception_check")
+        clauses = ACTION_CLAUSES.compact_map { |tool, clause| clause if @tools.advertises?(tool) }
         clauses << "create/update_issue" if advertised("create_issue", "update_issue")
         clauses << "create/delete_rule + set_rule_enabled" if advertised("create_rule", "delete_rule", "set_rule_enabled")
         return "" if clauses.empty?
-        gated = advertised("send_request", "send_websocket", "fuzz_start", "mine_start", "authorize_start", "cache_deception_check")
+        gated = advertised("send_request", "send_websocket", "fuzz_start", "mine_start", "authorize_start", "cache_deception_check",
+          "cache_poisoning_check")
         " Action tools are enabled: #{clauses.join(", ")} make real outbound requests or " \
         "mutate issues/rules." + (gated ? " Active requests are gated by the project scope: a target outside — or without — a " \
                                           "configured scope is refused (SCOPE_BLOCKED)#{@tools.waiver_spelling.try { |w| " unless you pass #{w}" }}." : "")
@@ -975,6 +979,7 @@ module Gori
         disabled << "mine_*" if @tools.advertises?("mine_start")
         disabled << "authorize_*" if @tools.advertises?("authorize_start")
         disabled << "cache_deception_check" if @tools.advertises?("cache_deception_check")
+        disabled << "cache_poisoning_check" if @tools.advertises?("cache_poisoning_check")
         disabled << "create/update_issue" if restorable("create_issue", "update_issue")
         disabled << "create/delete_rule" if restorable("create_rule", "delete_rule")
         head = if disabled.empty?
