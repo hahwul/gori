@@ -34,6 +34,10 @@ module Gori
   # Crystal for a `FlowDetail` in hand. The two share this one classifier so they cannot
   # disagree about what a header means.
   module CacheStatus
+    # Request headers that tell a cache to neither store nor serve the entry. A hard-reload
+    # capture carries them, so a cache check drops them from its replays.
+    REQUEST_NO_CACHE_HEADERS = ["Cache-Control", "Pragma"]
+
     enum Signal
       Hit
       Miss
