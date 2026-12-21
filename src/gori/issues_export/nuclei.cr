@@ -78,17 +78,20 @@ module Gori
       end
 
       # The request as the template sends it. A body profile rewrites the copy only when it
-      # matched something, so an unmatched body keeps its captured framing (P7).
+      # matched something or withheld the body whole (a multipart or binary body, which is what
+      # Markdown and SARIF withhold too), so an untouched body keeps its captured framing (P7).
       private def self.nuclei_wire(snap : Evidence::Snapshot, include_sensitive : Bool,
                                    matcher : Redact::Matcher?, notes : Array(String)) : String
         head = Repeater::FlowRequest.export_head(snap.request_head, snap.request_body, snap.request_truncated?)
         body = snap.request_body
         if (m = matcher) && body && !body.empty?
           clean = Redact::Wire.message(head, body, m)
-          if clean.count > 0
-            head, body = clean.head, clean.body
+          if clean.result.withheld?
+            notes << "the request body is withheld whole by profile #{m.profile.name}; the template sends its placeholder"
+          elsif clean.count > 0
             notes << "#{Gori.plural(clean.count, "body value")} redacted by profile #{m.profile.name}"
           end
+          head, body = clean.head, clean.body if clean.count > 0 || clean.result.withheld?
         end
         text, redacted = Redact.redact_head_with_status(String.new(head), include_sensitive)
         notes << SESSION_NOTE if redacted

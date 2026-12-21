@@ -134,6 +134,24 @@ describe "Gori::Issues::Export.nuclei" do
     end
   end
 
+  it "sends the profile's placeholder for a multipart body it withholds whole" do
+    with_store do |store|
+      body = "--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nhunter2\r\n--b--\r\n"
+      fid = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "h.test", port: 443,
+        method: "POST", target: "/up", http_version: "HTTP/1.1",
+        head: "POST /up HTTP/1.1\r\nHost: h.test\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: #{body.bytesize}\r\n\r\n".to_slice,
+        body: body.to_slice, source: Gori::FlowSource::Kind::Proxy))
+      store.update_response(Gori::Store::CapturedResponse.new(
+        flow_id: fid, status: 200, head: "HTTP/1.1 200 OK\r\n\r\n".to_slice, body: nil))
+      f = issue(store, fid)
+      t = with_default_profile { |m| Gori::Issues::Export.nuclei(f, store, false, m).as(Nuclei::Template) }
+      t.document.should_not contain("hunter2")
+      t.notes.should contain("the request body is withheld whole by profile default; the template sends its placeholder")
+      raw(template(store, f, include_sensitive: true)).should end_with(body)
+    end
+  end
+
   it "does not put a value the profile withholds into a word matcher" do
     with_store do |store|
       f = issue(store)
