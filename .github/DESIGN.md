@@ -7068,3 +7068,21 @@ A value can be pinned even when it equals the global default, so the label
 uses the same saved override flags as the row markers. Project-only fields
 have no global source. The Env and Hosts lists explain what deletion reveals
 when a matching global entry exists.
+
+### 2026-12-21 — Empty panes show one available next step
+
+Activity, Notes and Project centre first-use guidance in the pane. Drop the
+illustration first on short screens and keep the action ahead of the detail.
+Show the key that works at the current focus, including custom bindings.
+Read-only panes can explain how the data arrives.
+
+For an empty search, put the way back where the first row would appear.
+Activity offers to search older events while more remain. A read failure
+uses the warning colour and keeps any previously loaded events visible.
+Retry older events from the same page. A successful refresh of newer events
+does not mean the older page loaded.
+
+Help and the tab pickers use the same layout for a search miss. Esc clears
+a Help search but closes a picker. Offer Ctrl+U in the picker only when the
+caret is at the end of the query. Empty Alerts and Jobs pages show their own
+toggle key for returning to all notifications.

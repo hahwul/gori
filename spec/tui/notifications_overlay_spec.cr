@@ -258,7 +258,8 @@ describe Gori::Tui::NotificationsOverlay do
     h = OverlayHarness.new(NotificationsOverlay.new(Notifications.new))
     h.press(Termisu::Input::Key::Down).should eq(:open)
     h.overlay.as(NotificationsOverlay).selected_note.should be_nil
-    h.rendered?("(no notifications yet)").should be_true
+    h.rendered?("No notifications yet").should be_true
+    h.rendered?("Esc   Close").should be_true
   end
 end
 
@@ -315,6 +316,21 @@ describe "a notification with nowhere to jump" do
 end
 
 describe "Notification pages" do
+  it "offers the current page key to return from empty alerts and jobs" do
+    ov = NotificationsOverlay.new(store("notice"), Jobs.new)
+    h = OverlayHarness.new(ov)
+    h.press(Termisu::Input::Key::LowerE, 'e')
+    h.rendered?("No warnings or errors").should be_true
+    h.rendered?(" e   All notifications").should be_true
+    h.press(Termisu::Input::Key::LowerE, 'e')
+    h.rendered?("notice").should be_true
+    h.press(Termisu::Input::Key::LowerJ, 'j')
+    h.rendered?("No recent jobs").should be_true
+    h.rendered?(" j   All notifications").should be_true
+    h.press(Termisu::Input::Key::LowerJ, 'j')
+    h.rendered?("notice").should be_true
+  end
+
   it "filters alerts, supports End and protects the entire ring against filtered clear" do
     s = store("first")
     s.push(:warn, "check")

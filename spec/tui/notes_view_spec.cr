@@ -194,8 +194,8 @@ describe Gori::Tui::NotesView do
       view = NotesView.new
       view.reload(store)
       backend = render_text(view, 80, 14)
-      backend.contains?("NOTES").should be_true
-      backend.contains?("scratchpad").should be_true
+      backend.contains?("This note is blank").should be_true
+      backend.contains?("The first line becomes the title.").should be_true
     end
   end
 
@@ -207,8 +207,8 @@ describe Gori::Tui::NotesView do
       view.reload(store)
       view.enter_insert!
       backend = render_text(view, 80, 14)
-      backend.contains?("NOTES").should be_false
-      backend.contains?("start writing").should be_false
+      backend.contains?("This note is blank").should be_false
+      backend.contains?("Start writing").should be_false
     end
   end
 

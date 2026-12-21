@@ -1,3 +1,4 @@
+require "./empty_guidance"
 require "./text_field"
 require "./viewport"
 require "./frame"
@@ -62,14 +63,15 @@ module Gori::Tui
       screen.text(rows.right - count.size, box.y + 2, count, Theme.muted, Theme.panel)
       Frame.tee_divider(screen, box, box.y + 3, Theme.panel, Theme.border)
       render_matches(screen, rows)
-      if standalone
+      if standalone && !@matches.empty?
         screen.text(rows.x, box.bottom - 2, "↵ focus · esc back", Theme.muted, Theme.panel, width: rows.w)
       end
     end
 
     private def render_matches(screen : Screen, rows : Rect) : Nil
       if @matches.empty?
-        screen.text(rows.x, rows.y, "No matching settings", Theme.muted, Theme.panel, width: rows.w)
+        EmptyGuidance.new("No matching settings", "Try a field or section name.", "Back to Settings",
+          Shortcut.new("Esc", "esc")).render(screen, rows, bg: Theme.panel)
         return
       end
       size = rows.h // 2

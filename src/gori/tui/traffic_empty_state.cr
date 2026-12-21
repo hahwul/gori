@@ -3,6 +3,7 @@ require "./theme"
 require "./frame"
 require "./hint_row"
 require "./empty_art"
+require "./empty_guidance"
 require "../bind_address"
 require "../settings"
 require "../proxy/conn/self_page"
@@ -17,7 +18,7 @@ module Gori::Tui
     extend self
 
     # No FULL_MIN_H: a full card runs 6..13 rows depending on variant and flags, so a single
-    # shared height floor cannot decide whether one fits. `full_rows` does, per variant.
+    # shared height floor cannot decide whether one fits. `full_size?` does, per variant.
     FULL_MIN_W = 42
     MED_MIN_H  =  5
     MED_MIN_W  = 30
@@ -66,6 +67,11 @@ module Gori::Tui
       return if suppressed?
       return if rect.empty?
 
+      if CENTERED.includes?(variant)
+        render_first_use(screen, rect, variant, body_focused)
+        return
+      end
+
       host, port = listen || {Settings.effective_bind_host, Settings.effective_bind_port}
       headline = title || default_title(variant, running: running, scan_on: scan_on)
       # The card has to FIT, not merely clear a shared floor. The old test (7 rows, or 5 for
@@ -74,9 +80,7 @@ module Gori::Tui
       # of its pane — through the outer frame's bottom border and, at some heights, below the
       # status bar onto the last terminal row. Degrading to medium/minimal is what this module
       # already promises for short panes.
-      full_h = full_rows(variant, capturing: capturing, running: running, scan_on: scan_on)
-
-      full = rect.h >= full_h && rect.w >= FULL_MIN_W
+      full = full_size?(rect, variant, capturing: capturing, running: running, scan_on: scan_on)
       if variant == :fuzzer_results
         render_fuzzer_card(screen, rect, headline, running, fuzz_step, fuzz_keys, menu, full)
         return
@@ -140,9 +144,7 @@ module Gori::Tui
       when :miner_results     then running ? 2 : 4
       when :sequencer_samples then running ? 2 : 5
       when :oast              then 5 + 1 # six, and flat — see render_oast_full
-      when :notes, :project_desc, :project_scope, :project_overrides, :project_env, :project_activity
-        5 + 1
-      else 0 # unknown variant — render_full draws nothing, as before
+      else                         0     # unknown variant — render_full draws nothing, as before
       end
     end
 
@@ -153,11 +155,10 @@ module Gori::Tui
     CENTERED = {:notes, :project_desc, :project_scope, :project_overrides, :project_env,
                 :project_activity}
 
-    # Rows the full card needs inside `rect`: its interior plus two borders, plus the headline
-    # row that rides above it for every variant except the CENTERED ones.
-    private def full_rows(variant : Symbol, *, capturing : Bool,
-                          running : Bool, scan_on : Bool) : Int32
-      full_inner_h(variant, capturing: capturing, running: running, scan_on: scan_on) + 2 + (CENTERED.includes?(variant) ? 0 : 1)
+    # The remaining cards all need two borders and one headline row.
+    private def full_size?(rect : Rect, variant : Symbol, *, capturing : Bool,
+                           running : Bool, scan_on : Bool) : Bool
+      rect.w >= FULL_MIN_W && rect.h >= full_inner_h(variant, capturing: capturing, running: running, scan_on: scan_on) + 3
     end
 
     # `:discover` says "no runs", the phrase that pane has used for this state all along, so a
@@ -180,13 +181,7 @@ module Gori::Tui
       when :sequencer         then "no sequencer session"
       when :sequencer_samples then running ? "collecting…" : "no samples yet"
       when :oast              then "no callbacks yet"
-      when :notes             then "empty note"
       when :diff              then "no baseline picked"
-      when :project_desc      then "no description yet"
-      when :project_scope     then "no scope rules yet"
-      when :project_overrides then "no host overrides yet"
-      when :project_env       then "no env variables yet"
-      when :project_activity  then "no activity recorded yet"
       else                         "nothing here yet"
       end
     end
@@ -196,8 +191,6 @@ module Gori::Tui
                             scan_on : Bool, has_provider : Bool, body_focused : Bool) : Nil
       if card = standard_card(variant)
         render_standard_full(screen, rect, variant, headline, card)
-      elsif card = centered_card(variant, body_focused)
-        render_centered_full(screen, rect, variant, card)
       else
         case variant
         when :history           then render_history_full(screen, rect, headline, addr, capturing)
@@ -253,20 +246,8 @@ module Gori::Tui
                 else
                   [headline, "no provider yet — ^2 Providers", "then #{key("g", "oast.generate")} for a payload URL"]
                 end
-              when :notes
-                [headline, "scratchpad for this project", notes_hint(body_focused)]
               when :diff
                 [headline, "baseline (A) ──► newer (B)", diff_hint]
-              when :project_desc
-                [headline, "target · scope · credentials · rules", "#{insert_keys} edit · ^E $EDITOR"]
-              when :project_scope
-                [headline, "incl / excl ──► scope lens", "#{key("a", "scope.add-rule")} add rule · space menu"]
-              when :project_overrides
-                [headline, "host ──► your IP", "#{key("a", "hostoverride.add-entry")} add · #{key("e", "hostoverride.edit-entry")} edit · #{key("d", "hostoverride.delete-entry")} delete"]
-              when :project_env
-                [headline, "#{Env.spell("KEY", Env::Namespace::Env)} ──► value on send", "#{key("a", "env.add-var")} add var · space menu"]
-              when :project_activity
-                [headline, "agents & jobs ──► one log", "#{key("s", "activity.filter-source")} source · #{key("l", "activity.filter-level")} level · ↵ open"]
               else
                 [headline]
               end
@@ -305,20 +286,8 @@ module Gori::Tui
                running ? "collecting…" : "#{sequence_config_key(body_focused, "configure")}#{key("^R", "sequence.run")} collect"
              when :oast
                has_provider ? "#{key("g", "oast.generate")} payload · #{key("^R", "oast.listen")} listen" : "^2 Providers — add one first"
-             when :notes
-               notes_hint(body_focused)
              when :diff
                diff_hint
-             when :project_desc
-               "#{insert_keys} describe this engagement · ^E $EDITOR"
-             when :project_scope
-               "#{key("a", "scope.add-rule")} add rule · space menu"
-             when :project_overrides
-               "#{key("a", "hostoverride.add-entry")} map host→IP · space menu"
-             when :project_env
-               "#{key("a", "env.add-var")} add a variable · space menu"
-             when :project_activity
-               "agent calls & job results land here"
              else
                headline
              end
@@ -334,7 +303,7 @@ module Gori::Tui
     # how a layout decision computed twice starts disagreeing with itself.
     #
     # The figure is OPPORTUNISTIC. `render`'s height gate promises room for the card ALONE
-    # (`full_rows`), and art is deliberately absent from `full_inner_h` — so a figure is added
+    # (`full_size?`), and art is deliberately absent from `full_inner_h` — so a figure is added
     # inside an already-granted full tier or not at all, and can never be the thing that
     # overflows the pane. A short pane keeps the card and loses the art, in that order.
     private def place_art_and_card(screen : Screen, body : Rect, variant : Symbol,
@@ -354,7 +323,7 @@ module Gori::Tui
       screen.text(rect.x + 1, y0, headline, Theme.muted, width: {rect.w - 2, 0}.max)
     end
 
-    # Shared by `begin_card`/`begin_centered_card`. `min_w` is the caller's longest
+    # For `begin_card`. `min_w` is the caller's longest
     # description line, in DISPLAY columns (not `.size` — `Screen.display_width` is what
     # every sibling box-sizing call site in this codebase measures with, and it is the only
     # one that stays correct once a caption line picks up a wide/CJK glyph) — `floor` is a
@@ -851,84 +820,52 @@ module Gori::Tui
       end
     end
 
-    # The CENTERED variants: the whole rect goes to `place_art_and_card` — there is no headline
-    # row to carve off first (see CENTERED) — and the muted line is a hint, not a diagram.
-    private def centered_card(variant : Symbol, body_focused : Bool = true) : CardSpec?
+    # One next step at every size. A key in a body scope is not a valid
+    # shortcut on the tab strip, where the same letter can mean something else.
+    private def render_first_use(screen : Screen, rect : Rect, variant : Symbol, focused : Bool) : Nil
+      guide = first_use(variant, focused, rect.w) || return
+      height = {rect.h, EmptyGuidance::HEIGHT}.min
+      area = if rect.w >= FULL_MIN_W && rect.h >= 10
+               place_art_and_card(screen, rect, variant, rect.w, height)
+             else
+               rect.center(rect.w, height)
+             end
+      guide.render(screen, area, centered: true)
+    end
+
+    private def first_use(variant : Symbol, focused : Bool, width : Int32) : EmptyGuidance?
       case variant
-      when :notes
-        # The first row is how to WRITE, which is the one thing an empty note is for and the
-        # one thing the pane does not do on its own: it opens in READ. From the tab bar or the
-        # strip the row names `↵` alone, because a bare `i` up there is the Global intercept
-        # toggle. Closing an empty note is not a first step, so `^W` left for the footer.
-        write = body_focused ? ChordLine.new(" #{insert_keys} ", "start writing") : ChordLine.new(" ↵ ", "into the note, then #{insert_keys} writes")
-        CardSpec.new("NOTES", "Your project scratchpad — observations, hypotheses, write-ups.",
-          "notes stack as sub-tabs · first line becomes the title",
-          [write, ChordLine.new(" ^N ", "new note tab")])
-      when :project_desc
-        # The Project tab's DESCRIPTION sub-tab with nothing written yet. Sibling cards on that
-        # tab all name their own emptiness ("no scope rules — press a to add"); this one used to
-        # render as pure void, which is why it exists.
-        CardSpec.new("PROJECT", "Notes: target, scope, credentials, rules.", "free text, read first on re-entry",
-          [ChordLine.new(" #{insert_keys} ", "start writing"), ChordLine.new(" ^E ", "open in $EDITOR")])
-      when :project_scope
-        # Titled TARGETS, not SCOPE — the outer card already says SCOPE on its border, and the
-        # rules are the list of targets.
-        CardSpec.new("TARGETS", "Scope rules mark which hosts you're testing.",
-          "incl keeps a host in · excl passes it through",
-          [ChordLine.new(" a ", "add an include or exclude rule", "scope.add-rule"),
-           ChordLine.new(" space ", "rule actions")])
-      when :project_overrides
-        # DNS MAP because that is what an entry does — resolve past DNS — where "overrides" only
-        # repeats the border.
-        CardSpec.new("DNS MAP", "Pin a hostname to a chosen IP for this project.",
-          "requests resolve there before real DNS",
-          [ChordLine.new(" a ", "map a host to an IP", "hostoverride.add-entry"),
-           ChordLine.new(" space ", "override actions")])
-      when :project_env
-        CardSpec.new("VARIABLES", "Store values to reuse across requests.",
-          "#{Env.spell("KEY", Env::Namespace::Env)} in a request expands when you send",
-          [ChordLine.new(" a ", "add a variable", "env.add-var"),
-           ChordLine.new(" ^, ", "Variables → Prefix (global)", "settings.open")])
       when :project_activity
-        # Unlike its four neighbours this card asks for nothing: the pane REPORTS. So the
-        # bullets name what makes rows appear rather than a key that would create one, and the
-        # sentence names the half an operator does not expect to be here — the failures that
-        # were recorded without ever raising a notification.
-        CardSpec.new("ACTIVITY", "What agents and background jobs did to this project.",
-          "including hooks and bindings that failed quietly",
-          [ChordLine.new(" s ", "filter by source", "activity.filter-source"),
-           ChordLine.new(" space ", "all commands")])
+        detail = width >= 52 ? "Agent actions and background jobs will appear here." : "Agent actions and jobs appear here."
+        EmptyGuidance.new("No activity yet", detail, "Updates automatically")
+      when :notes
+        writing_guide("This note is blank", "The first line becomes the title.", "Open note", focused)
+      when :project_desc
+        writing_guide("No description yet", "Describe this project and its goals.", "Open description", focused)
+      when :project_scope
+        project_guide("No scope rules yet", "Rules include or exclude hosts.", "Add rule", "scope.add-rule", focused)
+      when :project_overrides
+        project_guide("No project hosts", "Project entries override global mappings.", "Add host", "hostoverride.add-entry", focused)
+      when :project_env
+        project_guide("No project variables", "Project values override global values.", "Add variable", "env.add-var", focused)
       end
     end
 
-    private def render_centered_full(screen : Screen, rect : Rect, variant : Symbol, card : CardSpec) : Nil
-      inner, ix, iw = begin_centered_card(screen, rect, variant, card.title, full_inner_h(variant),
-        {Screen.display_width(card.desc), Screen.display_width(card.line)}.max)
-      y = inner.y
-
-      draw_wrapped_message(screen, ix, y, iw, card.desc)
-      y += 2
-      screen.text(ix, y, card.line, Theme.muted, Theme.bg, width: iw)
-      y += 2
-      draw_chord_lines(screen, ix, y, iw, card.chords)
+    private def writing_guide(title, detail, open, focused) : EmptyGuidance
+      return EmptyGuidance.new(title, detail, open, Shortcut.new("Enter", "↵")) unless focused
+      key = if reg = registry
+              binding = Hotkeys.binding_for(reg, "editor.insert") || Hotkeys.binding_for(reg, "editor.insert-enter")
+              Shortcut.chord(binding) if binding
+            else
+              Shortcut.new("i", "i")
+            end
+      EmptyGuidance.new(title, detail, key ? "Start writing" : "Check Key Bindings", key)
     end
 
-    # `begin_card` for a CENTERED variant: the same figure-and-card block, but centred in the
-    # whole rect because these draw no headline. Narrower floor than `begin_card`'s 50 —
-    # all sit inside a pane that is otherwise empty, where a wide card reads as chrome.
-    private def begin_centered_card(screen : Screen, rect : Rect, variant : Symbol,
-                                    card_title : String, inner_h : Int32, min_w : Int32 = 0) : {Rect, Int32, Int32}
-      card_w = card_width(rect, min_w, 46)
-      card = place_art_and_card(screen, rect, variant, card_w, inner_h + 2)
-      Frame.card(screen, card, card_title, bg: Theme.bg, border: Theme.border)
-      inner = card.inset(1, 1)
-      {inner, inner.x + 1, {inner.w - 2, 1}.max}
-    end
-
-    # The medium/minimal tiers' one line for an empty note: the same route the card's first
-    # row names (see `centered_card`).
-    private def notes_hint(body_focused : Bool) : String
-      "#{body_focused ? "#{insert_keys} write" : "↵ into the note"} · ^N new note"
+    private def project_guide(title, detail, action, id, focused) : EmptyGuidance
+      return EmptyGuidance.new(title, detail, "Focus pane", Shortcut.new("Enter", "↵")) unless focused
+      key = (reg = registry) ? Shortcut.guide(reg, id) : Shortcut.new("a", "a")
+      EmptyGuidance.new(title, detail, action, key)
     end
 
     # The medium/minimal tiers' one line for the Diff card. Both picks, because either side
@@ -937,12 +874,6 @@ module Gori::Tui
       "#{key("a", "diff.pick-a")} baseline · #{key("b", "diff.pick-b")} newer side"
     end
 
-    # `i/↵`, as the keymap has them: READ → INS in a text pane (`EditorPane::INSERT_KEYS`).
-    private def insert_keys : String
-      "#{key("i", "editor.insert")}/#{key("↵", "editor.insert-enter")}"
-    end
-
-    # The compact Sequencer hints' configure key: named only where it is the tab's own.
     private def sequence_config_key(body_focused : Bool, label : String) : String
       body_focused ? "#{key("c", "sequence.configure")} #{label} · " : ""
     end
