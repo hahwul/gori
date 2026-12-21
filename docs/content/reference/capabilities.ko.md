@@ -43,6 +43,7 @@ TUI와 커맨드라인(`gori run`), MCP 서버는 같은 프로젝트 데이터�
 | 요청 재전송과 액티브 send | 지원 | 지원 | 지원 |
 | Fuzzer, Miner, Discover, Sequencer, Authorize 엔진 실행 | 지원 | 지원 | 지원 |
 | 이슈 보고서 내보내기 | Markdown / SARIF | `issues --format markdown\|sarif` | `list_issues{format:"markdown"\|"sarif"}` (페이지 및 크기 제한) |
+| 이슈를 Nuclei 템플릿으로 내보내기 | Export → Nuclei (이슈 하나) | `issues show <id> --format nuclei` | `get_issue{format:"nuclei"}` |
 | 요청 코드 및 CSRF PoC 내보내기 | Copy as 메뉴 | `show --format curl\|python\|fetch\|go\|httpie\|csrf` | `get_flow{format:…}` (크기 제한, 소켓은 핸드셰이크만) |
 | UI 탐색, 패널 포커스, 테마, 단축키 편집 | 지원 | 해당 없음 | 해당 없음 |
 
