@@ -193,25 +193,21 @@ module Gori::Tui
     private def draw_prefix_row(screen : Screen, box : Rect, py : Int32) : Nil
       bg = @prefix_editing ? Theme.accent_bg : Theme.panel
       screen.fill(Rect.new(box.x + 1, py, box.w - 2, 1), bg)
-      x = box.x + 3
+      label = @prefix_editing && box.w >= 38 ? "prefix (all projects) " : "global prefix "
+      x = screen.text(box.x + 3, py, label, @prefix_editing ? Theme.accent : Theme.muted, bg)
       if @prefix_editing
-        x = screen.text(x, py, "prefix ", Theme.accent, bg)
-        w = {box.right - 1 - x, 3}.max
-        @field.render(screen, x, py, w, true, Theme.text_bright, bg)
+        @field.render(screen, x, py, box.right - 1 - x, true, Theme.text_bright, bg)
       else
-        screen.text(x, py, "prefix ", Theme.muted, bg)
-        x = screen.text(x + 7, py, @prefix, Theme.text_bright, bg, width: {box.right - x - 8, 1}.max)
-        # The grammar sits on the SAME row as the sigil: they are the two halves of one
-        # spelling, and the syntax on a row of its own read as a third kind of thing to edit.
-        # It is REPORTED, not edited — `p` is the only key on this row.
-        x = screen.text(x + 2, py, "syntax ", Theme.muted, bg) if box.right - 2 > x + 2
-        screen.text(x, py, syntax.namespaced? ? "namespaced" : "bare", Theme.text_bright, bg,
-          width: {box.right - 2 - x, 0}.max)
-        # Only the key this row owns. The card is capped at 56 cells and the spelling eats most
-        # of them, so `gori settings env-syntax` — the one way to change the value beside it —
-        # would not fit here at any width; the docs carry it.
+        # Keep the edit key inside the card. Show the grammar only when it fits whole.
         hint = "p edit"
-        screen.text({box.right - hint.size - 3, x + 1}.max, py, hint, Theme.muted, bg)
+        hx = box.right - hint.size - 2
+        x = screen.text(x, py, @prefix, Theme.text_bright, bg, width: hx - x - 1)
+        grammar = syntax.namespaced? ? "namespaced" : "bare"
+        if x + 2 + 7 + grammar.size < hx
+          x = screen.text(x + 2, py, "syntax ", Theme.muted, bg)
+          screen.text(x, py, grammar, Theme.text_bright, bg)
+        end
+        screen.text(hx, py, hint, Theme.muted, bg)
       end
     end
 

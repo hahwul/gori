@@ -122,7 +122,7 @@ h1과 h2의 차이(요청 프레이밍, 헤더 이름 처리, 스머글링)를 �
 
 비어 있으면(기본값) 모두 가로챕니다. 평문 HTTP는 영향을 받지 않습니다.
 
-우회된 호스트는 플로우를 남기지 않으므로, gori는 호스트별로 처음 중계할 때 로그에 한 줄을 남깁니다. 목록은 Preferences → **Network** → **TLS passthrough**에서 쉼표로 구분해 편집합니다.
+우회된 호스트는 플로우를 남기지 않으므로, gori는 호스트별로 처음 중계할 때 로그에 한 줄을 남깁니다. 목록은 Settings → **Network** → **TLS passthrough**에서 쉼표로 구분해 편집합니다.
 
 #### strip_alt_svc {#strip-alt-svc}
 
@@ -142,7 +142,7 @@ HTTP/2에서 필드를 하나 제거하면 gori는 그 응답의 헤더 블록�
 
 응답에서 필드를 제거한 플로우에는 무엇을 지웠는지 밝히고 지운 값을 인용한 안내가 남습니다. History 상세 패널, `gori run history --format json`, MCP `get_flow` 도구에서 볼 수 있습니다. 패시브 프로브는 *저장된* 응답, 곧 gori가 전달한 응답을 읽으므로, 제거를 켜고 나면 캡처된 플로우에서는 `tech_http3` 핑거프린트와 그 `Alt-Svc: <host> advertised HTTP/3` 이벤트 줄이 뜨지 않습니다. 그 사실은 플로우별 안내에 기록됩니다. 영향을 받는 것은 캡처된 트래픽뿐입니다. gori가 직접 보낸 요청의 응답(Repeater 전송, Fuzz 스윕, Discover 크롤, MCP `send_request`, import)은 프록시 경로를 지나지 않으므로 원 서버의 `Alt-Svc`가 남고 핑거프린트도 뜹니다. 광고를 보려면 Repeater로 다시 보내세요.
 
-메울 수 없는 것이 셋 있습니다. [`tls_passthrough`](#tls-passthrough)에 등록된 호스트는 복호화되지 않으므로 gori가 편집할 응답이 없습니다. 클라이언트는 DNS `HTTPS` 레코드로도 h3 경로를 알아낼 수 있고, 응답 쪽 제거로는 이를 막지 못합니다. 콜론 앞에 공백이 있는 필드명(`Alt-Svc : h3=…`)은 이 설정도, gori의 헤더 투영도 인식하지 않습니다. 규격을 지키는 클라이언트도 그 필드는 거부합니다(RFC 9112 §5.1). 이 설정은 Preferences → **Network** → **Strip HTTP/3 Alt-Svc**에서 켜고 끕니다.
+메울 수 없는 것이 셋 있습니다. [`tls_passthrough`](#tls-passthrough)에 등록된 호스트는 복호화되지 않으므로 gori가 편집할 응답이 없습니다. 클라이언트는 DNS `HTTPS` 레코드로도 h3 경로를 알아낼 수 있고, 응답 쪽 제거로는 이를 막지 못합니다. 콜론 앞에 공백이 있는 필드명(`Alt-Svc : h3=…`)은 이 설정도, gori의 헤더 투영도 인식하지 않습니다. 규격을 지키는 클라이언트도 그 필드는 거부합니다(RFC 9112 §5.1). 이 설정은 Settings → **Network** → **Strip HTTP/3 Alt-Svc**에서 켜고 끕니다.
 
 #### strip_extended_connect {#strip-extended-connect}
 
@@ -154,7 +154,7 @@ HTTP/2에서 필드를 하나 제거하면 gori는 그 응답의 헤더 블록�
 
 **gori는 한 일을 밝힙니다.** SETTINGS 프레임에는 플로우가 없으므로 기록은 세 곳에 남습니다. raw 프레임 로그에는 gori가 보낸, 파라미터가 빠진 프레임이 남습니다. `gori.log`에는 원 서버마다 한 번 이름이 적힙니다. 설정이 켜진 동안 그 원 서버로 가는 HTTP/1.1 WebSocket 업그레이드마다 다음 안내가 남습니다: *"gori withheld `<host>:<port>`'s SETTINGS_ENABLE_CONNECT_PROTOCOL from the client on HTTP/2 (settings network.strip_extended_connect), so a client that would have opened this WebSocket there used the HTTP/1.1 Upgrade instead."*
 
-이 파라미터는 모든 확장 `CONNECT` 프로토콜이 함께 쓰는 비트 하나이므로, `connect-udp`(RFC 9298)와 `connect-ip`(RFC 9484)도 함께 막힙니다. 값이 `0`인 항목은 아무것도 바꾸지 않으므로 그대로 둡니다. 그래도 확장 `CONNECT`를 보내는 클라이언트는 거부하지 않고 중계합니다. 영향을 받는 것은 프록시 경로뿐입니다. Repeater나 Fuzzer의 재전송은 원 서버에 직접 접속하므로 여전히 제안을 받습니다. 이 설정은 Preferences → **Network** → **Strip HTTP/2 ext. CONNECT**에서 켜고 끕니다.
+이 파라미터는 모든 확장 `CONNECT` 프로토콜이 함께 쓰는 비트 하나이므로, `connect-udp`(RFC 9298)와 `connect-ip`(RFC 9484)도 함께 막힙니다. 값이 `0`인 항목은 아무것도 바꾸지 않으므로 그대로 둡니다. 그래도 확장 `CONNECT`를 보내는 클라이언트는 거부하지 않고 중계합니다. 영향을 받는 것은 프록시 경로뿐입니다. Repeater나 Fuzzer의 재전송은 원 서버에 직접 접속하므로 여전히 제안을 받습니다. 이 설정은 Settings → **Network** → **Strip HTTP/2 ext. CONNECT**에서 켜고 끕니다.
 
 #### strip_available_dictionary {#strip-available-dictionary}
 
@@ -172,7 +172,7 @@ HTTP/2에서 필드를 하나 제거하면 gori는 그 요청의 헤더 블록�
 
 **gori는 한 일을 밝힙니다.** 요청에서 필드를 제거한 플로우마다 다음 안내가 남습니다: *"removed 2 dictionary fields (`Available-Dictionary: :…:`, `Dictionary-ID: "…"`) from this request — a response compressed against a dictionary gori does not hold (RFC 9842 dcb/dcz) cannot be decoded (settings network.strip_available_dictionary)."* HTTP/2에서는 그 연결의 요청 헤드를 이후 다시 인코딩한다는 문장이 덧붙고, `gori.log`에는 연결마다 첫 제거가 한 번 적힙니다.
 
-영향을 받는 것은 프록시 경로뿐입니다. Repeater, Fuzzer, Miner의 전송은 운영자의 바이트를 그대로 보내므로, 그 필드를 담은 캡처 요청을 재전송하면 여전히 `dcb` 응답을 받을 수 있고, 그 디코드 안내가 이유를 밝힙니다. 이 설정은 Preferences → **Network** → **Strip dictionary offer**에서 켜고 끕니다.
+영향을 받는 것은 프록시 경로뿐입니다. Repeater, Fuzzer, Miner의 전송은 운영자의 바이트를 그대로 보내므로, 그 필드를 담은 캡처 요청을 재전송하면 여전히 `dcb` 응답을 받을 수 있고, 그 디코드 안내가 이유를 밝힙니다. 이 설정은 Settings → **Network** → **Strip dictionary offer**에서 켜고 끕니다.
 
 ### listeners {#listeners}
 
@@ -523,7 +523,7 @@ TUI에서는 같은 문장이 알림으로 뜹니다. 잘못된 규칙은 그 �
 
 ### statusline {#statusline}
 
-TUI 맨 아래에 선택적으로 추가되는 행입니다 (Preferences → **General** → **Statusline**). 활성화하면 gori가 일정 간격으로 셸 명령을 실행하고 그 stdout을 해당 행으로 렌더링합니다. Claude Code의 상태 표시줄에서 영감을 받은, 커스터마이즈할 수 있는 상태 바입니다. 기본값은 비활성화입니다. 변경하기 전까지는 이 섹션이 `settings.json`에서 생략됩니다.
+TUI 맨 아래에 선택적으로 추가되는 행입니다 (Settings → **General** → **Statusline**). 활성화하면 gori가 일정 간격으로 셸 명령을 실행하고 그 stdout을 해당 행으로 렌더링합니다. Claude Code의 상태 표시줄에서 영감을 받은, 커스터마이즈할 수 있는 상태 바입니다. 기본값은 비활성화입니다. 변경하기 전까지는 이 섹션이 `settings.json`에서 생략됩니다.
 
 ```json
 {
@@ -599,7 +599,7 @@ TUI 맨 아래에 선택적으로 추가되는 행입니다 (Preferences → **G
 
 SNI, 인증서 호스트명, `Host` 헤더는 원래 이름을 유지합니다. TCP 연결 대상만 바뀝니다.
 
-Preferences → **Network** → **Host overrides**에서, 또는 프로젝트별 항목은 Project 탭에서 편집합니다. [Proxy & History](/ko/guide/proxy/#host-overrides)를 참고하세요.
+Settings → **Network** → **Host overrides**에서, 또는 프로젝트별 항목은 Project 탭에서 편집합니다. [Proxy & History](/ko/guide/proxy/#host-overrides)를 참고하세요.
 
 ### env {#env}
 
@@ -640,11 +640,11 @@ Preferences → **Network** → **Host overrides**에서, 또는 프로젝트별
 }
 ```
 
-각 항목은 헤더에 그대로 들어가므로, 비어 있거나 제어 문자·보이지 않는 서식 문자가 들어 있는 항목은 불러올 때 경고와 함께 버려집니다. `$GEN.USER_AGENT_CHROME` / `_FIREFOX` / `_SAFARI`는 목록에서 해당 브라우저의 줄(`Chrome/`, `Firefox/`, 또는 둘 다 없는 `Safari/`)을 쓰고, 그런 줄이 없으면 내장 패밀리를 씁니다. Preferences → **Variables** → **User-Agents** 또는 [`gori settings user-agents`](/ko/reference/cli/#user-agents)로 편집합니다. `env`와 마찬가지로, 실행 중인 TUI나 `gori mcp` 서버는 다른 프로세스가 바꾼 목록을 재시작 없이 따라갑니다.
+각 항목은 헤더에 그대로 들어가므로, 비어 있거나 제어 문자·보이지 않는 서식 문자가 들어 있는 항목은 불러올 때 경고와 함께 버려집니다. `$GEN.USER_AGENT_CHROME` / `_FIREFOX` / `_SAFARI`는 목록에서 해당 브라우저의 줄(`Chrome/`, `Firefox/`, 또는 둘 다 없는 `Safari/`)을 쓰고, 그런 줄이 없으면 내장 패밀리를 씁니다. Settings → **Variables** → **User-Agents** 또는 [`gori settings user-agents`](/ko/reference/cli/#user-agents)로 편집합니다. `env`와 마찬가지로, 실행 중인 TUI나 `gori mcp` 서버는 다른 프로세스가 바꾼 목록을 재시작 없이 따라갑니다.
 
 ### general {#general}
 
-Preferences → **General** → **General**:
+Settings → **General** → **General**:
 
 ```json
 {
@@ -664,7 +664,7 @@ Preferences → **General** → **General**:
 
 ### notifications {#notifications}
 
-백그라운드 작업(Miner, Fuzzer, Probe, Discover)이 결과를 알리는 방식입니다. Preferences → **General** → **Notifications**:
+백그라운드 작업(Miner, Fuzzer, Probe, Discover)이 결과를 알리는 방식입니다. Settings → **General** → **Notifications**:
 
 ```json
 {
@@ -996,9 +996,9 @@ salt는 **비밀**이며, `env`의 토큰 값과 같은 조건으로 보관됩�
 | `statusline` | 일정 간격으로 명령을 실행하는 하단 상태 행. 위의 [statusline](#statusline) 참고 |
 | `redaction` | 안전한 내보내기 프로파일, 활성 프로파일, 기본 적용 스위치, 자리표시자 salt. 위의 [redaction](#redaction) 참고 |
 | `display` | 기본 상세 페인, 목록 시간 형식, 줄번호 거터, `wrap_lines`(긴 줄 접기, 기본 켜짐), 미리보기 본문 상한, `resource_meter`(하단 바 맨 오른쪽 CPU/메모리 표시, 기본 켜짐), `terminal_title`, `picker_wallpaper` |
-| `mcp` | Preferences › AI › MCP server: `gori mcp` 서버에 대한 스위치 둘. `channels`(기본 off)는 inbox socket과 Codex queue 중 어느 쪽도 답하지 않았을 때에만 쓰이는 마지막 수단으로 `claude/channel` push를 켭니다. 그 둘과 tool-result 전달, `operator_messages` poll은 항상 동작합니다. [gori가 보내는 메시지](/ko/guide/mcp/#messages-from-gori) 참고. `usage_log`(기본 off)는 `gori mcp --usage`를 위해 도구 호출마다 이름, 인자 이름, 결과, 크기를 기록하며 값은 남기지 않습니다. [사용 기록](/ko/guide/mcp/#usage-log) 참고 |
-| `mcp_permissions` | Preferences › AI › MCP permissions: 붙은 에이전트가 쓸 수 *없는* `gori mcp` 도구 묶음은 `"<group>": false`로, 운영자 승인을 받아야만 쓸 수 있는 묶음은 `"<group>": "ask"`로 적습니다(`send`, `intercept`, `write`, `scope`, `projects`, `exec`). 없으면 모든 묶음이 허용됩니다. 객체가 집합 전체이므로 이름이 없는 묶음은 허용되고(단, `write`가 `false`나 `"ask"`일 때 그 옆에 없는 `scope`는 `scope`가 `write`에서 갈라져 나왔기 때문에 거부로 읽습니다. 허용하려면 `"scope": true`를 적습니다), 모르는 키는 보존됩니다. `gori mcp`가 시작할 때 읽습니다. [Preferences에서 권한 정하기](/ko/guide/mcp/#permissions-from-preferences) 참고 |
-| `mcp_features` | Preferences › AI › MCP features: `gori mcp`가 도구를 제공하지 *않는* 워크벤치 탭을 `"<tab>": false`로 적습니다(`target`, `intercept`, `repeater`, `fuzzer`, `miner`, `oast`, `sequencer`, `decoder`, `jwt`, `cookie`, `comparer`, `rewriter`, `colormarker`, `probe`, `authorize`, `issues`, `evidence`, `notes`). 없으면 모든 탭을 제공합니다. 아는 탭은 `true`일 때만 켜지므로 다른 값은 꺼짐으로 읽고, `false`로 적힌 모르는 키는 보존됩니다. `gori mcp`가 시작할 때 읽습니다. [Preferences에서 기능 고르기](/ko/guide/mcp/#features-from-preferences) 참고 |
+| `mcp` | Settings › AI › MCP server: `gori mcp` 서버에 대한 스위치 둘. `channels`(기본 off)는 inbox socket과 Codex queue 중 어느 쪽도 답하지 않았을 때에만 쓰이는 마지막 수단으로 `claude/channel` push를 켭니다. 그 둘과 tool-result 전달, `operator_messages` poll은 항상 동작합니다. [gori가 보내는 메시지](/ko/guide/mcp/#messages-from-gori) 참고. `usage_log`(기본 off)는 `gori mcp --usage`를 위해 도구 호출마다 이름, 인자 이름, 결과, 크기를 기록하며 값은 남기지 않습니다. [사용 기록](/ko/guide/mcp/#usage-log) 참고 |
+| `mcp_permissions` | Settings › AI › MCP permissions: 붙은 에이전트가 쓸 수 *없는* `gori mcp` 도구 묶음은 `"<group>": false`로, 운영자 승인을 받아야만 쓸 수 있는 묶음은 `"<group>": "ask"`로 적습니다(`send`, `intercept`, `write`, `scope`, `projects`, `exec`). 없으면 모든 묶음이 허용됩니다. 객체가 집합 전체이므로 이름이 없는 묶음은 허용되고(단, `write`가 `false`나 `"ask"`일 때 그 옆에 없는 `scope`는 `scope`가 `write`에서 갈라져 나왔기 때문에 거부로 읽습니다. 허용하려면 `"scope": true`를 적습니다), 모르는 키는 보존됩니다. `gori mcp`가 시작할 때 읽습니다. [Settings에서 권한 정하기](/ko/guide/mcp/#permissions-from-preferences) 참고 |
+| `mcp_features` | Settings › AI › MCP features: `gori mcp`가 도구를 제공하지 *않는* 워크벤치 탭을 `"<tab>": false`로 적습니다(`target`, `intercept`, `repeater`, `fuzzer`, `miner`, `oast`, `sequencer`, `decoder`, `jwt`, `cookie`, `comparer`, `rewriter`, `colormarker`, `probe`, `authorize`, `issues`, `evidence`, `notes`). 없으면 모든 탭을 제공합니다. 아는 탭은 `true`일 때만 켜지므로 다른 값은 꺼짐으로 읽고, `false`로 적힌 모르는 키는 보존됩니다. `gori mcp`가 시작할 때 읽습니다. [Settings에서 기능 고르기](/ko/guide/mcp/#features-from-preferences) 참고 |
 
 ## 프로젝트별 오버라이드 {#per-project-overrides}
 

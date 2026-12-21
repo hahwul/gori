@@ -400,6 +400,14 @@ describe Gori::Tui::PreferencesView do
     backend.contains?("open a project to reset this").should be_true
   end
 
+  it "keeps the global Settings title visible at the minimum width" do
+    view = PreferencesView.new
+    view.open(:general)
+    backend = MemoryBackend.new(28, 18)
+    view.render(Screen.new(backend), Rect.new(0, 0, 28, 18))
+    backend.contains?("SETTINGS · global").should be_true
+  end
+
   it "opens Prefix from Variables and shows that the change is global" do
     v = PreferencesView.new
     v.open(:env)

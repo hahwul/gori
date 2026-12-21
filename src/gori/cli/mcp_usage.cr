@@ -7,7 +7,7 @@ require "../plural"
 module Gori::CLI
   MCP_USAGE_DEFAULT_SINCE = "7d"
 
-  MCP_USAGE_ENABLE_HINT = "switch on Preferences › AI › MCP server › Usage log, or set " \
+  MCP_USAGE_ENABLE_HINT = "switch on Settings › AI › MCP server › Usage log, or set " \
                           "\"mcp\": {\"usage_log\": true} in settings.json " \
                           "(`gori settings --edit`), then restart the agent's gori MCP server"
 

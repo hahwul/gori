@@ -43,7 +43,7 @@ The tab bar shows these nine tabs by default.
 
 Press `1` through `9` to open a numbered tab. Press `0` for the full list, including tabs outside the bar. Type a name to narrow the list. **Evidence** appears after you save the first snapshot in the project. Press `?` in any tab to see keyboard shortcuts.
 
-To rearrange tabs, open Preferences (`Ctrl-,`) → **Appearance** → **Tabs** or choose `settings:tabs` in the command palette. Tabs above the divider are numbered in the order they appear.
+To rearrange tabs, open Settings (`Ctrl-,`) → **Appearance** → **Tabs** or choose `settings:tabs` in the command palette. Tabs above the divider are numbered in the order they appear.
 
 - Use `⇧K` and `⇧J` to move the selected tab up or down. When all nine slots are full, moving a tab above the divider moves the last tab below it.
 - Press `Space` to move the selected tab across the divider. If the bar is full, use `⇧K` to swap tabs.

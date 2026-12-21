@@ -146,7 +146,7 @@ gori is a row of tabs. The default order starts Project → Target → **History
 | `Esc` | Pop focus back toward the tab bar |
 | `Tab` / `Shift-Tab` | Move focus between the tab bar and panes |
 
-Mouse works when enabled (Preferences → **Editor & Keys** → **Mouse**): click a tab, click a row to select, click again to open. `?` opens the key cheatsheet as a popup, starting at the tab you are on.
+Mouse works when enabled (Settings → **Editor & Keys** → **Mouse**): click a tab, click a row to select, click again to open. `?` opens the key cheatsheet as a popup, starting at the tab you are on.
 
 ## 5. Read a flow in History
 
@@ -224,7 +224,7 @@ The [Playbooks](/playbooks/) walk one workflow at a time (scope, map, intercept,
 | `Space` | Focused pane | Space menu: this pane's actions, one letter each |
 | `Ctrl-P` | Anywhere | Command palette: type any action's name |
 | `?` | Anywhere | Help: the key sheet as a popup, starting at this tab |
-| `Ctrl-,` | Anywhere | Preferences (all settings in one modal) |
+| `Ctrl-,` | Anywhere | Settings (all settings in one modal) |
 | `c` / `i` / `s` | Anywhere | Capture / intercept / scope lens |
 | `[` `]` · `1`-`9` | Anywhere | Switch tabs |
 | `/` | History | Query-language filter |

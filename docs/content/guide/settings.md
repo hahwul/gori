@@ -8,24 +8,26 @@ group = "Customize"
 shot = "preferences"
 +++
 
-Open **Preferences** from the project picker or while working in a project to change your settings.
+Open **Settings** from the project picker or while working in a project to change your settings.
 
-## Opening Preferences
+## Opening Settings {#opening-preferences}
 
-| How to open Preferences | Initial view |
+| How to open Settings | Initial view |
 |--------------|----------|
 | `Ctrl-,` from anywhere | Settings groups |
 | `⚙` in the top bar | Same as `Ctrl-,` |
 | `Ctrl-P` → any **Settings: …** entry | Settings for the selected section |
 
-You can open every section of Preferences from the command palette.
+In an open project, search the command palette for **Settings** or its previous name, `Preferences`. Search for `keys` to open **Settings: Key Behavior** or `hotkeys` to open **Settings: Key Bindings**. Both sections are under **Editor & Keys**.
+
+Inside Settings, press `Ctrl-F` to search all groups. Press `↵` to focus the result. Outside a text field, `/` also starts a search.
 
 ## Moving Around
 
 The modal has a group strip across the top (six groups) and the focused group's sections below it. Focus starts on the strip when you open with `Ctrl-,`, and on a field when you jump in from the palette.
 
 <figure class="tui-shot">
-  <img src="/images/tui/preferences.svg" alt="Preferences with Appearance selected in the top row and the Theme and Display sections below" width="1206" height="520" loading="lazy" decoding="async">
+  <img src="/images/tui/preferences.svg" alt="Settings with Appearance selected in the top row and the Theme and Display sections below" width="1206" height="520" loading="lazy" decoding="async">
   <figcaption>With <strong>Appearance</strong> selected, press <code>↓</code> to reach <strong>Theme</strong>. Press <code>↓</code> again to move into <strong>Display</strong>.</figcaption>
 </figure>
 
@@ -42,7 +44,17 @@ Edits go to a working copy. Nothing is written until you press `↵`, and `Esc` 
 
 On a field row, `Ctrl-R` restores that section's defaults into the working copy, which still needs `↵`. On an **opener** row there is no working copy, so it asks first and then writes immediately. The tab bar, the theme and your hotkeys can each be reset this way. **Env**, **User-Agents** and **Host overrides** hold entries you typed, so `Ctrl-R` there leaves them in place and tells you so. The factory reset below clears them, after a warning.
 
-**Prefix** applies to all projects. Press `↵` to edit it in the global editor. This row does not support `Ctrl-R` reset.
+## Global and project settings
+
+With a project open, check the label at the top of the editor before making a change.
+
+| Global editor | Project editor | Which value applies |
+|---|---|---|
+| **Variables → Env** | **Project → Env** | A project variable wins for the same key. Delete it to use the global value again, if one exists. |
+| **Network → Host overrides** | **Project → Hosts** | A project entry wins for the same hostname. Deleting it leaves the global list intact. |
+| **Variables → Prefix** | — | The prefix changes for all projects, including projects with their own variables. |
+
+In **Project → Settings**, select a row to see its saved source. **Inherits global** follows changes to the global default. A **project override** stays in effect until changed or removed. Removing it restores inheritance. **Project only** has no global value to fall back to. A blank field may be invalid, so check the source again after saving.
 
 ## Field Types
 
@@ -141,9 +153,9 @@ Network here is the **global default**. A project can pin its own bind address, 
 
 **Usage log** makes `gori mcp` record each tool call's name, argument names, outcome, size and duration in `~/.gori/mcp-usage.jsonl`, never an argument's value, a reply, a host or a project name. Nothing is sent anywhere, and `gori mcp --usage` prints the summary. It is off by default and, like Channel delivery, read when the server starts. See [Usage Log](/guide/mcp/#usage-log).
 
-**MCP permissions** decides what an agent attached over `gori mcp` may do, one group at a time: `off` withholds the group, and `ask` holds each of its calls for your approval on the TUI's `ask:` card. Reading the capture is always allowed. Like Channel delivery, the setting is read when the server starts. See [Permissions from Preferences](/guide/mcp/#permissions-from-preferences).
+**MCP permissions** decides what an agent attached over `gori mcp` may do, one group at a time: `off` withholds the group, and `ask` holds each of its calls for your approval on the TUI's `ask:` card. Reading the capture is always allowed. Like Channel delivery, the setting is read when the server starts. See [Permissions from Settings](/guide/mcp/#permissions-from-preferences).
 
-**MCP features** picks which workbench tabs' tools `gori mcp` serves at all. Unchecking a tab removes its tools from `tools/list`, which shrinks what an agent loads into its context. The core tools (reading the capture, projects, scope, env and the operator channel) are always served. It is read when the server starts too. See [Features from Preferences](/guide/mcp/#features-from-preferences).
+**MCP features** picks which workbench tabs' tools `gori mcp` serves at all. Unchecking a tab removes its tools from `tools/list`, which shrinks what an agent loads into its context. The core tools (reading the capture, projects, scope, env and the operator channel) are always served. It is read when the server starts too. See [Features from Settings](/guide/mcp/#features-from-preferences).
 
 ## In the Project Picker
 

@@ -143,11 +143,11 @@ module Gori
       # below jump straight to one section. Both the palette list and the modal's groups
       # come from the SAME Tui::SettingsCatalog, so they can't list different sections.
       r.register Verb::Definition.new(
-        "settings.open", "Settings", "Open Settings — the preferences modal (all sections)",
+        "settings.open", Tui::SettingsCatalog::TITLE, "Open global settings for all projects",
         Verb::Scope::Global, category: Verb::Category::Settings, keywords: ["preferences", "options", "user options"]) { |ctx| ctx.open_preferences; nil }
       Tui::SettingsCatalog::SECTIONS.each do |s|
         r.register Verb::Definition.new(
-          s.id, "Settings: #{s.title}", s.desc,
+          s.id, "#{Tui::SettingsCatalog::TITLE}: #{s.title}", s.desc,
           Verb::Scope::Global, category: Verb::Category::Settings, keywords: s.keywords) { |ctx| ctx.open_settings(s.sym); nil }
       end
 

@@ -13,7 +13,7 @@ This playbook takes a token off a captured request, reads its claims, changes on
 
 ## 1. Send a token to the JWT tab
 
-The **JWT** tab is off the bar by default. Press **`0`** and type "jwt", or use `Ctrl-P` → **Go to JWT**. Give it one of the nine slots in Preferences if you work with tokens often. To find the token, open the captured flow in **History**, select the token text after `Bearer ` in the request detail, and press `Space` `S` (**Send selection to…**) → `j` **JWT**. That seeds a new JWT sub-tab and decodes the token live into its **header**, **payload**, and **signature** on the Decode lens.
+The **JWT** tab is off the bar by default. Press **`0`** and type "jwt", or use `Ctrl-P` → **Go to JWT**. Give it one of the nine slots in **Settings → Appearance → Tabs** if you work with tokens often. To find the token, open the captured flow in **History**, select the token text after `Bearer ` in the request detail, and press `Space` `S` (**Send selection to…**) → `j` **JWT**. That seeds a new JWT sub-tab and decodes the token live into its **header**, **payload**, and **signature** on the Decode lens.
 
 The decode shows what the token *claims* without checking the signature, so a token that decodes cleanly is not necessarily one the server trusts. The rest of this playbook tests whether the server verifies it.
 

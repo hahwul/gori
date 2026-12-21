@@ -1050,7 +1050,7 @@ module Gori
       # binders, `--tools` alone cannot bring them back, and when both did, either alone fails.
       def no_binder_recovery : String
         return NO_BINDER_RECOVERY unless denied_permission("switch_project")
-        fixes = ["allow \"Manage projects\" in gori Preferences › AI › MCP permissions"]
+        fixes = ["allow \"Manage projects\" in gori Settings › AI › MCP permissions"]
         fixes << "include switch_project in --tools" if (f = @tool_filter) && !f.allows?("switch_project")
         "this server advertises no project-selection tool, so no call can bind one — the " \
         "operator must restart gori mcp with a project (--project/--db), or #{fixes.join(" and ")}"
@@ -1106,7 +1106,7 @@ module Gori
         return h unless @waiver_tools.includes?(name)
         if !v.raw.nil? && bool_value(v) != false
           return err("'allow_unscoped' is not served here: the operator switched \"Change scope & sandbox\" off in " \
-                     "gori Preferences › AI › MCP permissions, so this server sends only where the project's " \
+                     "gori Settings › AI › MCP permissions, so this server sends only where the project's " \
                      "scope rules allow. Ask the operator to add a scope include rule.", "TOOL_DISABLED",
             field: "allow_unscoped")
         end
@@ -2694,14 +2694,14 @@ module Gori
                  "this '#{name}' call (#{why})"
                end
         err("#{what} is disabled by the operator: \"#{title}\" is switched off in gori " \
-            "Preferences › AI › MCP permissions. Ask the operator to allow it; the change applies " \
+            "Settings › AI › MCP permissions. Ask the operator to allow it; the change applies " \
             "when this MCP server is started again.", "TOOL_DISABLED")
       end
 
       private def feature_disabled(name : String, key : String) : Result
         title = Settings.mcp_feature(key).try(&.title) || key
         err("tool '#{name}' is disabled by the operator: \"#{title}\" is turned off in gori " \
-            "Preferences › AI › MCP features. Ask the operator to enable it; the change applies " \
+            "Settings › AI › MCP features. Ask the operator to enable it; the change applies " \
             "when this MCP server is started again.", "TOOL_DISABLED")
       end
 

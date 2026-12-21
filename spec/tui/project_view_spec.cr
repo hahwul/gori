@@ -622,6 +622,46 @@ describe "ProjectView PROJECT SETTINGS pane" do
     reset_projnet
   end
 
+  it "shows the saved scope of the selected setting even on a narrow card" do
+    with_store do |store|
+      reset_projnet
+      Gori::Settings.project_bind_port = 9100
+      view = ProjectView.new(Gori::Scope.load(store), Gori::HostOverrides.load(store))
+      view.refresh_settings
+      view.focus_pane(:settings)
+      draw = ->(row : Int32, width : Int32) {
+        view.select_setting(row)
+        b = MemoryBackend.new(width, 22)
+        view.render(Screen.new(b), Rect.new(0, 0, width, 22))
+        b
+      }
+      draw.call(ProjectView::SETTINGS_FIELD_BASE, 24).contains?("inherits global").should be_true
+      draw.call(ProjectView::SETTINGS_FIELD_BASE, 34).contains?("project · inherits global").should be_true
+      draw.call(ProjectView::SETTINGS_FIELD_BASE + 1, 34).contains?("project override").should be_true
+      draw.call(ProjectView::SETTINGS_FIELD_BASE + 1, 80).contains?("removing it restores global").should be_true
+      draw.call(ProjectView::SETTINGS_DESTINATION_ROW, 34).contains?("project only").should be_true
+      draw.call(ProjectView::SETTINGS_AUTH_ROW, 34).contains?("project only").should be_true
+      view.settings_dirty?.should be_false
+    ensure
+      reset_projnet
+    end
+  end
+
+  it "identifies the local Hosts and Env lists before editing" do
+    with_store do |store|
+      view = ProjectView.new(Gori::Scope.load(store), Gori::HostOverrides.load(store))
+      [:overrides, :env].each do |pane|
+        view.focus_pane(pane)
+        b = MemoryBackend.new(80, 22)
+        view.render(Screen.new(b), Rect.new(0, 0, 80, 22))
+        b.contains?("overrides global").should be_true
+        narrow = MemoryBackend.new(24, 22)
+        view.render(Screen.new(narrow), Rect.new(0, 0, 24, 22))
+        narrow.contains?("project ·").should be_true
+      end
+    end
+  end
+
   it "marks a field · project when a per-project override is active" do
     with_store do |store|
       reset_projnet

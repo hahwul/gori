@@ -8,7 +8,7 @@ require "./viewport"
 require "./note_detail_overlay"
 
 module Gori::Tui
-  # The unified Preferences modal — ONE grouped settings surface reachable everywhere:
+  # The unified Settings modal — ONE grouped settings surface reachable everywhere:
   # in-app (Ctrl+, / the ⚙ top-bar chip / the "Settings: …" palette entries) and the
   # project picker (Ctrl+,). It replaces both the small per-section overlay card and the
   # (removed) Settings tab, so there is a single settings paradigm — a modal layer — in
@@ -24,6 +24,8 @@ module Gori::Tui
   # + fire: nil = all (in-app); the picker passes a small set (just :theme, which it can
   # host as a card) so tabs/hosts/env/hotkeys stay hidden there.
   class PreferencesView
+    TITLE = SettingsCatalog::TITLE.upcase
+
     # What a keystroke asks the host to do. :saved / :open / :reset carry the section
     # symbol; :saved also carries the toast the host shows after its own live-apply.
     # :reset is the one the view CANNOT perform itself: an opener row has no working copy
@@ -448,7 +450,7 @@ module Gori::Tui
       if search = @search
         return search.render(screen, box, standalone)
       end
-      Frame.card(screen, box, "PREFERENCES", border: Theme.border_focus)
+      Frame.card(screen, box, "#{TITLE} · global", border: Theme.border_focus)
       strip = Rect.new(box.x + 2, box.y + 2, box.w - 4, 1)
       # `bg: Theme.panel`: the strip sits inside the card, not on the canvas — the default
       # painted each unselected group label on its own black band.
@@ -469,7 +471,7 @@ module Gori::Tui
       return if area.w < 4 || area.h < 3
       w = {area.w - 2, 34}.min
       box = Rect.new(area.x + (area.w - w) // 2, area.y + area.h // 2 - 1, w, 3)
-      Frame.card(screen, box, "PREFERENCES", border: Theme.border_focus)
+      Frame.card(screen, box, TITLE, border: Theme.border_focus)
       screen.text(box.x + 2, box.y + 1, "terminal too small · esc", Theme.muted, Theme.panel, width: {w - 4, 1}.max)
     end
 
@@ -664,6 +666,7 @@ module Gori::Tui
         return fld ? fld.hint : ""
       end
       return "restores every section to its factory default — asks before it writes" if sec.kind == :action
+      return "↵ edits global variables · project values take precedence" if sec.sym == :env
       return "↵ edits the variable prefix for all projects" if sec.sym == :prefix
       "↵ opens the #{sec.title} editor"
     end
@@ -810,7 +813,7 @@ module Gori::Tui
     end
   end
 
-  # The unified Preferences modal on the Overlay seam (@overlay is :preferences).
+  # The unified Settings modal on the Overlay seam (@overlay is :preferences).
   # PreferencesView stays a plain view because the project picker drives it too, with its
   # own `@mode` state machine and no Overlay seam — so the modal is this thin Overlay
   # around it, translating the view's Outcome into the shell's :stay | :commit | :cancel.
@@ -857,7 +860,7 @@ module Gori::Tui
     end
 
     def title : String
-      "PREFERENCES"
+      PreferencesView::TITLE
     end
 
     def shortcut_hints : HintRow

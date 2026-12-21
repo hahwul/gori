@@ -5,7 +5,7 @@ weight = 50
 +++
 
 Miss Ring is gori's companion. She is on by default and switched off in
-**Preferences → Appearance → Companion**. The [Settings guide](/guide/settings/)
+**Settings → Appearance → Companion**. The [Settings guide](/guide/settings/)
 covers what she does and the [`companion` key](/reference/config/) covers how to
 configure her. This page is about how she is drawn.
 

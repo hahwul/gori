@@ -19,7 +19,7 @@ gori는 내장 컬러 테마 32개를 제공합니다. `goridark`(기본값), `g
 
 ## 테마 전환 {#switching-themes}
 
-`Ctrl-,` 또는 상단 바의 `⚙`로 Preferences를 열고 **Appearance**로 이동하세요. **Theme** 행에 현재 테마의 이름과 색상 견본이 보입니다. 이 행에서 `↵`를 누르거나 커맨드 팔레트(`Ctrl-P`)에서 **Settings: Theme**를 선택하면 테마 목록이 열립니다.
+`Ctrl-,` 또는 상단 바의 `⚙`로 Settings를 열고 **Appearance**로 이동하세요. **Theme** 행에 현재 테마의 이름과 색상 견본이 보입니다. 이 행에서 `↵`를 누르거나 커맨드 팔레트(`Ctrl-P`)에서 **Settings: Theme**를 선택하면 테마 목록이 열립니다.
 
 목록에서 다른 테마로 이동하면 화면 색상이 바로 바뀝니다. `Enter`를 누르면 선택한 테마를 저장하고, `Esc`를 누르면 원래 테마로 돌아갑니다.
 
@@ -152,5 +152,5 @@ gori는 내장 컬러 테마 32개를 제공합니다. `goridark`(기본값), `g
 ## 다음 단계 {#next-steps}
 
 - [Hotkeys](/ko/guide/hotkeys/): 같은 방식으로 gori의 단축키를 재지정합니다
-- [Settings](/ko/guide/settings/): Preferences 모달과 그 안의 모든 섹션
+- [Settings](/ko/guide/settings/): Settings 모달과 그 안의 모든 섹션
 - [Configuration](/ko/getting-started/configuration/): `settings.json`이 있는 위치와 그 밖에 담는 내용

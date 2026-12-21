@@ -17,7 +17,7 @@ shot = "statusline"
 
 ## 켜기 {#turning-it-on}
 
-`Ctrl-,`로 Preferences를 열고 **General**로 가면 **Statusline** 행들이 있습니다. **Statusline** 토글(기본 꺼짐), `Command` 입력란, `Interval`과 `Timeout` 초입니다. 토글을 켜고 명령을 입력하면 상태 바 아래에 행이 나타납니다.
+`Ctrl-,`로 Settings를 열고 **General**로 가면 **Statusline** 행들이 있습니다. **Statusline** 토글(기본 꺼짐), `Command` 입력란, `Interval`과 `Timeout` 초입니다. 토글을 켜고 명령을 입력하면 상태 바 아래에 행이 나타납니다.
 
 `settings.json`으로는 이렇습니다:
 

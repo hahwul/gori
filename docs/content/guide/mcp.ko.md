@@ -70,7 +70,7 @@ gori mcp --read-only
 
 전문 검색(`body:`)이 읽는 인덱스는 캡처 커밋과 분리되어 만들어지는데, 읽기 전용 서버는 그 인덱스를 만들 수 없습니다. 아직 인덱싱되지 않은 flow가 남아 있으면 그런 질의는 부분 인덱스로 답하는 대신 `FTS_BACKLOG`로 거부됩니다. gori로 프로젝트를 열거나 `--read-only`를 빼고 실행해서 백로그를 비우세요.
 
-### Preferences에서 권한 정하기 {#permissions-from-preferences}
+### Settings에서 권한 정하기 {#permissions-from-preferences}
 
 `--read-only`는 에이전트에 설치할 때 정해집니다. gori 안에서 바꾸는 스위치는 **Settings → AI → MCP permissions**에 있습니다. 도구 묶음마다 행이 하나씩 있고, 각 행은 **on**, **ask**, **off** 중 하나입니다. 기본은 모두 on이고 **Change scope & sandbox**만 ask입니다. 에이전트는 gori에서 승인을 받은 뒤에만 scope를 바꾸거나 sandbox를 끄거나 scope 밖으로 요청을 보낼 수 있습니다.
 
@@ -89,7 +89,7 @@ gori mcp --read-only
 
 묶음은 도구를 막을 뿐이고, 바이트를 대상에 보낼 수 있는 묶음은 하나가 아닙니다. **Intercept control**이 켜져 있으면 에이전트는 보류된 요청을 고쳐서 forward할 수 있고, **Send traffic**이 꺼져 있어도 그 바이트는 대상에 도달합니다. 에이전트의 바이트가 대상에 닿지 않게 하려면 둘 다 끄세요. **Change scope & sandbox**를 끄면 에이전트는 운영자가 쓴 scope 안에 묶입니다. scope와 sandbox를 고치는 도구가 사라지고, `allow_unscoped`는 모든 스키마에서 빠지며 그 값을 준 호출은 거부됩니다. host override를 쓰는 도구도 함께 거부됩니다. override는 scope 안의 호스트 이름이 어느 주소로 연결될지를 정하기 때문입니다. ask로 두면 이들 각각이 승인을 기다립니다. waiver는 그 호스트에 대한 승인을, override는 다른 scope 수정과 같은 승인을 받습니다. **Manage projects**가 켜져 있으면 에이전트는 다른 프로젝트로 옮겨 갈 수 있고, 그 프로젝트에는 그 프로젝트의 scope와 sandbox가 적용됩니다. 에이전트가 새로 만든 프로젝트에는 scope 규칙이 없습니다. **Change scope & sandbox**가 꺼져 있거나 ask일 때 가져온 프로젝트는 아카이브의 scope 규칙과 sandbox 설정 없이 등록됩니다. 어느 쪽도 에이전트가 고른 울타리를 들여오지 못합니다.
 
-### Preferences에서 기능 고르기 {#features-from-preferences}
+### Settings에서 기능 고르기 {#features-from-preferences}
 
 **Settings → AI → MCP features**는 능력이 아니라 워크벤치 탭 단위로 카탈로그를 줄입니다. 탭마다 체크박스가 하나씩 있고(Target, Intercept, Repeater, Fuzzer, Miner, OAST, Sequencer, Decoder, JWT, Cookie, Comparer, Rewriter, Colormarker, Probe, Authorize, Issues, Evidence, Notes), 기본은 모두 켜져 있습니다. 탭의 체크를 끄면 그 탭의 도구가 읽기·쓰기 구분 없이 `tools/list`에서 빠지고, 그래도 호출하면 `TOOL_DISABLED`로 거부됩니다. 핸드셰이크 instructions가 어떤 탭이 꺼졌는지 알려줍니다. 코어 도구는 어느 탭에도 속하지 않고 항상 제공됩니다. History와 flow 읽기, QL, 저장한 뷰, 프로젝트, scope, env, host override, 세션 슬롯, 워드리스트, GraphQL·gRPC 스키마 도구, `list_jobs` / `get_job` / `stop_job`, 링크, 운영자 채널이 그렇습니다.
 

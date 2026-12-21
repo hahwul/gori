@@ -21,7 +21,7 @@ module Gori::Tui
   # global Settings + live Theme, mirroring ProjectPicker's run-loop/render shape.
   #
   # Steps: NETWORK (bind ip/port) → THEME (list + live preview) → COMPANION (Miss Ring) →
-  # REVIEW (recap + finish). The editor keyset is left to Preferences → Key Behavior: REVIEW names the
+  # REVIEW (recap + finish). The editor keyset is left to Settings → Editor & Keys → Key Behavior: REVIEW names the
   # saved one and where to change it, and the wizard never writes it.
   #
   # Edits are STAGED in wizard-local fields and committed to Settings only on
@@ -1124,14 +1124,15 @@ module Gori::Tui
       rerun = "re-run anytime: gori wizard"
       screen.text(tx + 3, y, rerun, Theme.muted, Theme.panel) if tx + 3 + rerun.size <= box.right - 1
       y = box.y + REVIEW_RECAP_ROW
-      recap_labels = ["Proxy default", "Theme", "Editor keys", "Miss Ring", "Shortcuts", "HTTPS"]
+      recap_labels = ["Proxy default", "Theme", "Editor keyset", "Miss Ring", "Shortcuts", "HTTPS"]
       vx = ix + recap_labels.max_of { |l| Screen.draw_width(l) } + 2 # +2 = min visible gap before the value column
       recap(screen, box, ix, vx, y, "Proxy default", BindAddress.authority(effective_ip, @port.strip.to_i)); y += 1
       recap(screen, box, ix, vx, y, "Theme", @theme_name); y += 1
       # The palette entry's name alone, no chord: the Shortcuts row below can change which
       # modifier opens the palette before finish, and a chord read here would go stale.
       route = @keys_route ||= (Verbs.registry["settings.keys"]?.try(&.title) || "Settings: Key Behavior")
-      recap(screen, box, ix, vx, y, "Editor keys", SetupWizard.keys_recap(Hotkeys.editor_keyset, route)); y += 1
+      label, value = SetupWizard.keys_recap(Hotkeys.editor_keyset, route, box.right - 3 - vx)
+      recap(screen, box, ix, vx, y, label, value); y += 1
       recap(screen, box, ix, vx, y, "Miss Ring", @companion_enabled ? "on · #{@companion_motion}" : "off"); y += 1
       # The only EDITABLE recap row (←/→, or a click). Spell out both the chords it moves
       # and the macOS caveat — a user who picks ⌥ without Option-as-Meta would see nothing
@@ -1153,10 +1154,13 @@ module Gori::Tui
       render_offer_row(screen, box, y, "Skip — finish setup", @offer == :skip)
     end
 
-    # The Editor keys recap value: the SAVED keyset (the wizard never sets it) and where to
-    # change it, short enough for the 80-column card's value column (the floor spec checks).
-    def self.keys_recap(keyset : String, route : String) : String
-      "#{Hotkeys::KEYSET_LABELS[keyset]? || keyset} · change in #{route}"
+    # On narrow cards use the section name as the label so the route never
+    # ends halfway through a word. Keep the saved keyset visible at the floor.
+    def self.keys_recap(keyset : String, route : String, width : Int32) : {String, String}
+      name = Hotkeys::KEYSET_LABELS[keyset]? || keyset
+      full = "#{name} · change in #{route}"
+      return {"Editor keyset", full} if Screen.draw_width(full) <= width
+      {route.lchop("Settings: "), name.rchop(" (default)")}
     end
 
     # The Shortcuts recap value: what's staged, plus how to change it / what it costs.

@@ -110,6 +110,7 @@ describe "ProjectView ENV pane" do
           (0...rect.h).map { |r| b.row(r) }.join("\n")
         end
 
+        drawn.call.should contain("delete to use global if set")
         with_env_syntax(Gori::Env::Syntax::Bare) { drawn.call.should contain("project · $KEY · 2") }
         with_env_syntax(Gori::Env::Syntax::Namespaced) { drawn.call.should contain("project · $ENV.KEY · 2") }
       end

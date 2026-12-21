@@ -25,7 +25,7 @@ gori settings          # print the settings.json path
 gori settings --edit   # open it in your editor
 ```
 
-You rarely need to edit the file by hand. Everything in it is editable in the **Preferences** modal, grouped into six sub-tabs (General, Appearance, Editor & Keys, Variables, Network, AI):
+You rarely need to edit the file by hand. Everything in it is editable in the **Settings** modal, grouped into six sub-tabs (General, Appearance, Editor & Keys, Variables, Network, AI):
 
 | Open it with | Lands on |
 |--------------|----------|
@@ -41,7 +41,7 @@ With no upstream setting or process proxy environment, the proxy listens on `127
 
 1. **Per-project**: pin a bind address, port, and upstream for one project from the **Project** tab, or headless with [`gori run project network`](/reference/cli/#project-network). These win for that project only.
 2. **CLI flags**: `--listen` / `--port` override the global default for the current process, without writing to disk.
-3. **`settings.json` `network`**: the shared default, edited by the first-run wizard and Preferences → **Network**.
+3. **`settings.json` `network`**: the shared default, edited by the first-run wizard and Settings → **Network**.
 
 When nothing is set, the factory default is `127.0.0.1:8070`, direct. If `network.upstream_proxy` is blank, gori also honors the conventional `HTTPS_PROXY`, `HTTP_PROXY`, and `ALL_PROXY` variables (including lowercase spellings), with `NO_PROXY` / `no_proxy` exceptions. `localhost` and loopback destinations always stay direct. A project upstream, an upstream rule, or a non-empty `network.upstream_proxy` wins over those variables. See [network](/reference/config/#network) for every key and [Per-Project Overrides](/reference/config/#per-project-overrides) for the precedence.
 

@@ -70,7 +70,7 @@ A default (actions-on) server still has a writer (`send_request` and `create_iss
 
 Free-text search (`body:`) reads an index built off the capture commit, and a read-only server cannot build it. If flows are still waiting to be indexed, such a query is refused with `FTS_BACKLOG` instead of being answered from a partial index. Open the project in gori, or drop `--read-only`, to drain it.
 
-### Permissions from Preferences {#permissions-from-preferences}
+### Permissions from Settings {#permissions-from-preferences}
 
 `--read-only` is decided where the agent is installed. For a switch you flip from gori itself, **Settings → AI → MCP permissions** has one row per group of tools, each **on**, **ask** or **off**. All are on by default except **Change scope & sandbox**, which asks: an agent changes the scope, turns the Sandbox off or sends outside the scope only after you approve it in gori.
 
@@ -89,7 +89,7 @@ The read tools and `operator_messages` / `reply_to_operator` belong to no group 
 
 A group gates tools, and more than one group can put bytes on the wire. With **Intercept control** on, an agent can still forward a held request it has edited, and those bytes reach the target even with **Send traffic** off. Turn both off to keep an agent's bytes away from the target. **Change scope & sandbox** off holds an agent to the scope you wrote. The scope and Sandbox writers are gone, `allow_unscoped` leaves every schema and a call that sets it is refused, and the host override writers are refused as well, because an override decides which address an in-scope hostname is dialled at. Set it to ask and each of those waits for your approval instead: a waiver for the host it names, an override like any scope edit. **Manage projects** still lets the agent bind another project, and that project has its own scope and Sandbox. A project the agent creates has no scope rules, and one it imports while **Change scope & sandbox** is off or in ask is registered without the archive's scope rules and Sandbox flag, so neither brings a fence the agent chose.
 
-### Features from Preferences {#features-from-preferences}
+### Features from Settings {#features-from-preferences}
 
 **Settings → AI → MCP features** narrows the catalogue by workbench tab instead of by capability. It has one checkbox per tab (Target, Intercept, Repeater, Fuzzer, Miner, OAST, Sequencer, Decoder, JWT, Cookie, Comparer, Rewriter, Colormarker, Probe, Authorize, Issues, Evidence, Notes), all on by default. Unchecking a tab hides that tab's tools from `tools/list`, reads and writes alike, and refuses them with `TOOL_DISABLED` if called anyway. The handshake instructions name the tabs you turned off. Core tools belong to no tab and are always served: History and flow reading, QL, saved views, projects, scope, env, host overrides, session slots, wordlists, the GraphQL and gRPC schema tools, `list_jobs` / `get_job` / `stop_job`, links, and the operator channel.
 

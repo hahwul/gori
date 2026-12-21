@@ -1,7 +1,7 @@
 module Gori::Tui
   # The ONE list of settings sections. Both surfaces read it, so they can't drift:
   #   - the Ctrl-P palette registers a global verb per entry (verbs/core.cr)
-  #   - the Settings tab builds its grouped sub-tabs from the same entries
+  #   - the Settings modal builds its grouped sub-tabs from the same entries
   # Adding a section is a single row here — it then appears in both places.
   #
   # Before this existed the section symbol lived only inside each verb's handler
@@ -9,7 +9,9 @@ module Gori::Tui
   # palette verbs, SettingsView::SECTIONS, and the Runner dispatch. This lifts the
   # identity into data so the tab can enumerate sections the same way the palette does.
   module SettingsCatalog
-    # `kind` decides how the Settings tab presents the section:
+    TITLE = "Settings"
+
+    # `kind` decides how the Settings modal presents the section:
     #   :form   → editable inline via the shared SettingsView field engine
     #   :opener → a single row whose ↵ opens the section's dedicated overlay
     #             (theme list, tabs/env/hotkeys editors) — reusing open_settings.
@@ -39,7 +41,7 @@ module Gori::Tui
       # the names an operator types that the title does not say, "vim" for Keys above all.
       keywords : Array(String) = [] of String
 
-    # The Settings tab's sub-tab strip, in display order. Each group gathers the
+    # The Settings modal's sub-tab strip, in display order. Each group gathers the
     # catalog sections tagged with its symbol (see `sections_in`).
     GROUPS = [
       {:general, "General"},

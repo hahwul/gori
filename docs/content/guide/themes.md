@@ -19,7 +19,7 @@ gori ships thirty-two built-in colour themes: `goridark` (the default), `goriday
 
 ## Switching Themes
 
-Open Preferences with `Ctrl-,` (or the `⚙` chip in the top bar), go to **Appearance**, and press `↵` on the **Theme** row. The row previews the current theme inline, with its name and a small swatch of its palette. `Ctrl-P` → **Settings: Theme** opens the same picker in one step.
+Open Settings with `Ctrl-,` (or the `⚙` chip in the top bar), go to **Appearance**, and press `↵` on the **Theme** row. The row previews the current theme inline, with its name and a small swatch of its palette. `Ctrl-P` → **Settings: Theme** opens the same picker in one step.
 
 The picker is a vertical, scrollable list. Each row shows a small swatch of the theme's palette, and selecting a row previews it live. `Enter` applies and saves the choice, and `Esc` reverts.
 
@@ -152,5 +152,5 @@ This lists every field. Each one inherits from `base` when omitted:
 ## Next Steps
 
 - [Hotkeys](/guide/hotkeys/): rebind gori's keyboard shortcuts the same way
-- [Settings](/guide/settings/): the Preferences modal and every section in it
+- [Settings](/guide/settings/): the Settings modal and every section in it
 - [Configuration](/getting-started/configuration/): where `settings.json` lives and what else it holds

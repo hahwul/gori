@@ -1,6 +1,6 @@
 +++
 title = "Keyboard Shortcuts"
-description = "Rebind gori's keyboard shortcuts from the Preferences modal."
+description = "Rebind gori's keyboard shortcuts from the Settings modal."
 weight = 110
 
 [extra]
@@ -8,9 +8,9 @@ group = "Customize"
 shot = "hotkeys"
 +++
 
-To change a shortcut, open Preferences (`Ctrl-,`), choose **Editor & Keys** → **Key Bindings**, and press `↵`. You can also select **`Settings: Key Bindings`** in the command palette (`Ctrl-P`).
+To change a shortcut, open Settings (`Ctrl-,`), choose **Editor & Keys** → **Key Bindings**, and press `↵`. You can also select **`Settings: Key Bindings`** in the command palette (`Ctrl-P`).
 
-Press `Ctrl-F` in Preferences to search all groups by field, section or alias.
+Press `Ctrl-F` in Settings to search all groups by field, section or alias.
 Try `vim` for **Editor keyset** or `hotkeys` for **Key Bindings**. Outside a text field,
 `/` also starts a search. Use `↑` and `↓` to pick a result and `Enter` to focus it.
 `Esc` cancels the search. Both paths keep unsaved edits.
@@ -106,7 +106,7 @@ Only a limited number of commands can have single-letter shortcuts. gori assigns
 | **L1 Frequent commands** | Single letter or key combination such as `^R` | Several times a minute | History and Issues `j/k`, `/`, `y`, `t` (mark), History `v` (view), sub-tab strip `t` (mark), Repeater send |
 | **L2 Global commands** | `c`, `i`, and `s` across tabs | Several times a session | Capture, intercept, scope filter |
 | **L3 Pane commands** | `Space` followed by the menu letter | Occasionally in a specific pane | Compare, mine, send to another tool, copy as |
-| **L4 Rare / config** | palette (`Ctrl-P`) or Preferences (`Ctrl-,`) | rare | settings, Match & Replace, notifications |
+| **L4 Rare / config** | palette (`Ctrl-P`) or Settings (`Ctrl-,`) | rare | settings, Match & Replace, notifications |
 
 These conventions guide shortcut assignments.
 
@@ -200,7 +200,7 @@ The tab bar is **nine numbered slots**, and the numbers are the primary way to m
 
 These shortcuts work on the tab bar, in sub-tab lists, in detail views, and in read-only panes. When you’re entering text, digits and `Space` work like other characters. For example, you can type `base64`, `sha256`, or `rot13` in the Decoder’s CHAIN field without switching tabs.
 
-Tab numbers appear by default. You can hide them in **Preferences → Display → Tab numbers** (`settings:display`).
+Tab numbers appear by default. You can hide them in **Settings → Appearance → Display → Tab numbers** (`settings:display`).
 
 The `0:Tabs` label after the last tab reminds you that `0` opens the full list. In a narrow window, the label stays on the right while the tab names scroll.
 
@@ -217,7 +217,7 @@ If you saved more than nine tabs in an older version, gori keeps the first nine 
 
 When you use `0` to open a tab outside the bar, it appears at the far right without a number until you switch tabs.
 
-If you want the old unbounded bar back, turn off **Preferences → Display → Tab bar slots**.
+If you want the old unbounded bar back, turn off **Settings → Appearance → Display → Tab bar slots**.
 The bar then scrolls with `‹` `›` again, `1`-`9` still reach its first nine tabs, and `0`
 still reaches every tab.
 
@@ -495,7 +495,7 @@ on the REQUEST pane has **Raw request**, the same text.
 
 gori's text panes are **modal**: `Esc` and `i` move between READ and INSERT, and in READ the bare letters are commands. The shipped grammar is helix-shaped: select first, then act. `x` selects the line, then `y` copies it or `d` deletes it, and `p` pastes. vim spells the same edits `yy`, `dd` and `p`, or `V` then `y` / `d`.
 
-**Preferences → Editor & Keys → Key Behavior → Editor keyset** (`Ctrl-,`), or **`Settings: Key Behavior`** in the palette, switches it. Typing `vim`, `helix` or `keyset` into the palette (`Ctrl-P`) finds that row too. The first-run wizard (`gori wizard`) does not ask. Its Review step shows the keyset in use and points here. The **Keyset playground** row under Editor keyset opens a three-line practice pad that answers in the keyset you are trying, with every READ-mode key of that keyset listed beneath it, so you can try `x` `d` against `dd` before choosing. `↑`/`↓` switch keysets, and `⇥`, `↵` or any letter moves into the pad. The playground does not change your keyset. Pick it on the Editor keyset row above. The pad's copies stay in gori's paste register and never reach your clipboard, and the playground puts the register back as it was when it closes.
+**Settings → Editor & Keys → Key Behavior → Editor keyset** (`Ctrl-,`), or **`Settings: Key Behavior`** in the palette, switches it. Typing `vim`, `helix` or `keyset` into the palette (`Ctrl-P`) finds that row too. The first-run wizard (`gori wizard`) does not ask. Its Review step shows the keyset in use and points here. The **Keyset playground** row under Editor keyset opens a three-line practice pad that answers in the keyset you are trying, with every READ-mode key of that keyset listed beneath it, so you can try `x` `d` against `dd` before choosing. `↑`/`↓` switch keysets, and `⇥`, `↵` or any letter moves into the pad. The playground does not change your keyset. Pick it on the Editor keyset row above. The pad's copies stay in gori's paste register and never reach your clipboard, and the playground puts the register back as it was when it closes.
 
 <figure class="tui-shot">
   <img src="/images/tui/keyset-playground.svg" alt="Keyset playground with vim-ish active, a line selected in the practice pad and READ shortcuts below" width="1206" height="592" loading="lazy" decoding="async">
@@ -574,7 +574,7 @@ Some keys can't be rebound because the terminal or gori needs them:
 - **Quit**: `Ctrl-C`, `Ctrl-D`.
 - **Indistinguishable from named keys**: `Ctrl-M` / `Ctrl-J` (Enter), `Ctrl-I` (Tab), `Ctrl-H` (Backspace), `Ctrl-[` (Escape).
 - **Structural**: `Enter`, `Esc`, `Tab`, `Backspace`, `Space` (the space-menu leader), and a bare `:` (the command line).
-- **gori shortcuts claimed before the keymap**: `Ctrl-G` (go to line), `Ctrl-F` (find, then `Tab` for find & replace), `Ctrl-B` (reveal whitespace), `Ctrl-E` (external editor), `Ctrl-P` (command palette), `Ctrl-N` (new repeater/fuzz/note), `Ctrl-W` (close the sub-tab, or every marked one), `Ctrl-Z` (undo, consumed by every text editor: Repeater, Fuzzer, Notes, Issues, Intercept, Decoder, JWT, Cookie, Rewriter and the Project description), `Ctrl-,` (Preferences), and `Ctrl-1`…`Ctrl-9` (switch sub-tab, the **alias** for `⇧1`-`⇧9`; see [The digit family](#digits)). These are handled by a hardcoded guard before the keymap, so a binding on them would never fire. For the same reason **Command palette**, **Reveal whitespace**, **Quit**, **Back to projects**, each tab's **New …** (Repeater, Fuzzer, Decoder, JWT, Cookie, Notes, Comparer) and its close-sub-tab action aren't listed in the editor. Their key is fixed.
+- **gori shortcuts claimed before the keymap**: `Ctrl-G` (go to line), `Ctrl-F` (find, then `Tab` for find & replace), `Ctrl-B` (reveal whitespace), `Ctrl-E` (external editor), `Ctrl-P` (command palette), `Ctrl-N` (new repeater/fuzz/note), `Ctrl-W` (close the sub-tab, or every marked one), `Ctrl-Z` (undo, consumed by every text editor: Repeater, Fuzzer, Notes, Issues, Intercept, Decoder, JWT, Cookie, Rewriter and the Project description), `Ctrl-,` (Settings), and `Ctrl-1`…`Ctrl-9` (switch sub-tab, the **alias** for `⇧1`-`⇧9`; see [The digit family](#digits)). These are handled by a hardcoded guard before the keymap, so a binding on them would never fire. For the same reason **Command palette**, **Reveal whitespace**, **Quit**, **Back to projects**, each tab's **New …** (Repeater, Fuzzer, Decoder, JWT, Cookie, Notes, Comparer) and its close-sub-tab action aren't listed in the editor. Their key is fixed.
 
   You can't move an individual key out of that family, but you can give the whole family a second modifier. See [Command modifier](#command-modifier) below.
 
@@ -595,7 +595,7 @@ The chord family listed under *Reserved keys* is fixed because a hardcoded guard
 - **`Ctrl-1`…`Ctrl-9` is undeliverable on many terminals**: there is no control character for it, so the sub-tab jumps never arrive. You do not need it. `⇧1`-`⇧9` is the primary sub-tab jump (see [The digit family](#digits)), and on a sub-tab strip `f` lists and searches every open sub-tab, from whichever chip you are on. The `⌕` at the strip's left edge opens the same list. Click it, or press `←` from the first chip.
 - **A multiplexer eats the chord first.** tmux's default prefix is `Ctrl-B`, which gori also uses for reveal-whitespace.
 
-**Preferences → Editor & Keys → Key Behavior → Command modifier** (`Ctrl-,`), or **`Settings: Key Behavior`** in the palette, switches that family between `Ctrl` and `Option (⌥)`. It adds an alias and keeps Ctrl. With Option selected, both `⌥P` and `^P` open the palette. Only the advertised form changes: status hints, the Help tab and the palette all start showing `⌥P`, `⌥N`, `⌥1-9`.
+**Settings → Editor & Keys → Key Behavior → Command modifier** (`Ctrl-,`), or **`Settings: Key Behavior`** in the palette, switches that family between `Ctrl` and `Option (⌥)`. It adds an alias and keeps Ctrl. With Option selected, both `⌥P` and `^P` open the palette. Only the advertised form changes: status hints, the Help tab and the palette all start showing `⌥P`, `⌥N`, `⌥1-9`.
 
 | Modifier | Effect |
 |----------|--------|
@@ -644,6 +644,6 @@ An absent action uses the profile default. Unknown ids and unparseable chords ar
 
 ## Next Steps
 
-- [Settings](/guide/settings/): the Preferences modal and every section in it
+- [Settings](/guide/settings/): the Settings modal and every section in it
 - [Themes](/guide/themes/): switch or create colour themes the same way
 - [Configuration Reference](/reference/config/): the `hotkeys` key in `settings.json`

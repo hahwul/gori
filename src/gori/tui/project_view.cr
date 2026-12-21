@@ -2136,12 +2136,18 @@ module Gori::Tui
       return if rect.w < 2 || rect.h < 2
       Frame.card(screen, rect, bg: Theme.bg, border: Frame.pane_border(focused))
       n = @host_overrides.size
-      # `project`, against Settings' identically titled HOST OVERRIDES — these are
-      # layered OVER those, and a bare count said nothing about which list you are editing.
-      # Empty title: the meta only needs the left stop it implies, and there is none to clear.
-      Frame.border_meta(screen, rect, "", "project · #{n}",
-        fg: n > 0 ? Theme.text_bright : Theme.muted)
+      render_project_list_meta(screen, rect, "project · #{n}", n)
       render_overrides_list(screen, rect.inset(1, 1), focused)
+    end
+
+    # Hosts and Env both shadow matching global entries. Keep scope ahead of
+    # the explanation and count on narrow cards or with a long variable prefix.
+    private def render_project_list_meta(screen : Screen, rect : Rect, label : String, count : Int32) : Nil
+      note = count > 0 ? "delete to use global if set" : "overrides global"
+      fg = count > 0 ? Theme.text_bright : Theme.muted
+      Frame.border_meta(screen, rect, "", "#{label} · #{note}", fg: fg) ||
+        Frame.border_meta(screen, rect, "", label, fg: fg) ||
+        Frame.border_meta(screen, rect, "", "project · #{count}", fg: fg)
     end
 
     # The override list (windowed around the selection) + the inline add/edit row, drawn
@@ -2252,8 +2258,7 @@ module Gori::Tui
       # The live SPELLING, not just the sigil: under the namespaced grammar the sigil alone is
       # half the answer, and this line is the only place on the tab that says which grammar the
       # editors two tabs over are reading these vars under.
-      Frame.border_meta(screen, rect, "",
-        "project · #{Env.spell("KEY", Env::Namespace::Env)} · #{n}")
+      render_project_list_meta(screen, rect, "project · #{Env.spell("KEY", Env::Namespace::Env)} · #{n}", n)
       render_env_list(screen, rect.inset(1, 1), focused)
     end
 
@@ -2371,6 +2376,7 @@ module Gori::Tui
     private def render_settings_card(screen : Screen, rect : Rect, focused : Bool) : Nil
       return if rect.w < 2 || rect.h < 2
       Frame.card(screen, rect, bg: Theme.bg, border: Frame.pane_border(focused))
+      render_setting_scope(screen, rect)
       inner = rect.inset(1, 1)
       return if inner.h <= 0 || inner.w <= 0
       @set_drawn = nil
@@ -2382,6 +2388,23 @@ module Gori::Tui
         render_settings_row(screen, inner, inner.y + row, i, SETTINGS_LABELS[i], focused && @set_sel == i)
       end
       Frame.scroll_gauge(screen, inner, SETTINGS_LABELS.size, start, focused, Theme.bg) { |pos| select_setting(pos.anchored_row(inner.h // 2)) }
+    end
+
+    # Describe the saved source, even when the row marker is offscreen.
+    # A cleared override falls back to global. An empty field need not be valid.
+    private def render_setting_scope(screen : Screen, rect : Rect) : Nil
+      fi = @set_sel - SETTINGS_FIELD_BASE
+      if fi < 0 || fi == SETTINGS_PROTOS_FIELD || fi == SETTINGS_AUTH_INDEX || SETTINGS_PROJECT_ONLY_INDICES.includes?(fi)
+        label = "project only"
+      elsif @set_overridden[fi]
+        label = "project override"
+        return if Frame.border_meta(screen, rect, "", "#{label} · removing it restores global")
+      else
+        return if Frame.border_meta(screen, rect, "", "project · inherits global")
+        label = "inherits global"
+      end
+      Frame.border_meta(screen, rect, "", label) ||
+        Frame.border_meta(screen, rect, "", "project")
     end
 
     # Rows scrolled off the TOP of the settings card, so render and hit-test agree.

@@ -1,6 +1,6 @@
 +++
 title = "TUI 설정"
-description = "Preferences에서 gori의 설정을 찾고 변경하는 방법을 설명합니다."
+description = "Settings에서 gori의 설정을 찾고 변경하는 방법을 설명합니다."
 weight = 90
 
 [extra]
@@ -8,9 +8,9 @@ group = "커스터마이즈"
 shot = "preferences"
 +++
 
-프로젝트를 고를 때도, 작업 중에도 **Preferences**에서 gori의 설정을 변경할 수 있습니다.
+프로젝트를 고를 때도, 작업 중에도 **Settings**에서 gori의 설정을 변경할 수 있습니다.
 
-## Preferences 열기 {#opening-preferences}
+## Settings 열기 {#opening-preferences}
 
 | 여는 방법 | 처음 표시되는 화면 |
 |-----------|-----------|
@@ -18,14 +18,16 @@ shot = "preferences"
 | 상단 바의 `⚙` | `Ctrl-,`와 동일 |
 | `Ctrl-P` → **Settings: …** 항목 | 선택한 항목의 설정 화면 |
 
-Preferences의 모든 섹션을 커맨드 팔레트에서도 열 수 있습니다.
+프로젝트를 연 뒤 커맨드 팔레트에서 **Settings** 또는 이전 이름인 `Preferences`를 검색하세요. `keys`로 **Settings: Key Behavior**를, `hotkeys`로 **Settings: Key Bindings**를 찾을 수 있습니다. 두 섹션 모두 **Editor & Keys**에 있습니다.
+
+Settings 안에서는 `Ctrl-F`로 모든 그룹을 검색하고 `↵`로 선택한 항목에 이동합니다. 텍스트 입력 칸 밖에서는 `/`로도 검색할 수 있습니다.
 
 ## 이동하기 {#moving-around}
 
 모달 위쪽에는 그룹 스트립(여섯 개 그룹)이 있고, 그 아래에 포커스된 그룹의 섹션이 놓입니다. `Ctrl-,`로 열면 스트립에서 시작하고, 팔레트로 바로 들어가면 필드에서 시작합니다.
 
 <figure class="tui-shot">
-  <img src="/images/tui/preferences.svg" alt="Preferences 상단에서 Appearance를 선택해 아래에 Theme과 Display 섹션이 보이는 모습" width="1206" height="520" loading="lazy" decoding="async">
+  <img src="/images/tui/preferences.svg" alt="Settings 상단에서 Appearance를 선택해 아래에 Theme과 Display 섹션이 보이는 모습" width="1206" height="520" loading="lazy" decoding="async">
   <figcaption><strong>Appearance</strong>에서 <code>↓</code>를 누르면 <strong>Theme</strong>으로, 한 번 더 누르면 <strong>Display</strong>의 첫 항목으로 이동합니다.</figcaption>
 </figure>
 
@@ -42,7 +44,17 @@ Preferences의 모든 섹션을 커맨드 팔레트에서도 열 수 있습니�
 
 필드 행에서 `Ctrl-R`은 해당 섹션의 기본값을 작업 사본에 되돌려 놓으며, 저장하려면 `↵`가 필요합니다. **오프너** 행에는 작업 사본이 없으므로 확인을 물은 뒤 바로 기록합니다. 탭 바, 테마, 단축키를 이렇게 되돌릴 수 있습니다. **Env**, **User-Agents**, **Host overrides**는 직접 입력한 항목을 담으므로, 그곳의 `Ctrl-R`은 항목을 비우지 않고 그렇다고 알려 줍니다. 이 항목은 아래의 공장 초기화로 지우며, 지우기 전에 경고가 나옵니다.
 
-**Prefix**는 모든 프로젝트에 적용됩니다. 이 행에서는 `Ctrl-R`로 초기화할 수 없습니다. `↵`로 전역 편집기를 열어 직접 수정하세요.
+## 전역 설정과 프로젝트 설정 {#global-and-project-settings}
+
+프로젝트를 연 뒤 편집기 상단의 `global`과 `project` 표시로 변경 범위를 확인하세요.
+
+| 전역 편집기 | 프로젝트 편집기 | 적용되는 값 |
+|---|---|---|
+| **Variables → Env** | **Project → Env** | 같은 키가 있으면 프로젝트 값이 우선합니다. 프로젝트 항목을 지우면 같은 키의 전역값이 있을 때 다시 적용됩니다. |
+| **Network → Host overrides** | **Project → Hosts** | 같은 호스트 이름이 있으면 프로젝트 항목이 우선합니다. 이 항목을 지워도 전역 목록은 그대로 남습니다. |
+| **Variables → Prefix** | — | 자체 변수가 있는 프로젝트를 포함해 모든 프로젝트의 접두사가 바뀝니다. |
+
+**Project → Settings**에서 행을 선택하면 저장된 값의 출처가 보입니다. **inherits global**은 전역 기본값이 바뀌면 함께 바뀝니다. **project override**는 이 프로젝트에 따로 저장한 값으로, 해제하면 다시 전역값을 따릅니다. **project only**에는 상속할 전역값이 없습니다. 빈 값을 허용하지 않는 항목도 있으므로 저장 후 출처 표시를 확인하세요.
 
 ## 필드 종류 {#field-types}
 
@@ -141,9 +153,9 @@ Placement는 *세션에서의* 비용을 결정합니다 (선택 화면에는 �
 
 **Usage log**를 켜면 `gori mcp`가 도구 호출마다 이름, 인자 이름, 결과, 크기, 걸린 시간을 `~/.gori/mcp-usage.jsonl`에 기록합니다. 인자의 값, 응답, 호스트, 프로젝트 이름은 남기지 않습니다. 어디로도 전송되지 않으며, `gori mcp --usage`가 요약을 출력합니다. 기본은 off이고, Channel delivery처럼 서버가 시작할 때 읽습니다. [사용 기록](/ko/guide/mcp/#usage-log)을 참고하세요.
 
-**MCP permissions**는 `gori mcp`로 붙은 에이전트가 무엇을 할 수 있는지 묶음 단위로 정합니다. `off`는 그 묶음을 막고, `ask`는 각 호출을 TUI의 `ask:` 카드에 올려 승인을 기다리게 합니다. 캡처를 읽는 것은 항상 허용됩니다. 이 설정도 Channel delivery처럼 서버가 시작할 때 읽습니다. [Preferences에서 권한 정하기](/ko/guide/mcp/#permissions-from-preferences)를 참고하세요.
+**MCP permissions**는 `gori mcp`로 붙은 에이전트가 무엇을 할 수 있는지 묶음 단위로 정합니다. `off`는 그 묶음을 막고, `ask`는 각 호출을 TUI의 `ask:` 카드에 올려 승인을 기다리게 합니다. 캡처를 읽는 것은 항상 허용됩니다. 이 설정도 Channel delivery처럼 서버가 시작할 때 읽습니다. [Settings에서 권한 정하기](/ko/guide/mcp/#permissions-from-preferences)를 참고하세요.
 
-**MCP features**는 `gori mcp`가 어떤 워크벤치 탭의 도구를 제공할지 정합니다. 탭의 체크를 끄면 그 탭의 도구가 `tools/list`에서 빠지고, 에이전트가 컨텍스트에 싣는 양도 그만큼 줄어듭니다. 코어 도구(캡처 읽기, 프로젝트, scope, env, 운영자 채널)는 항상 제공됩니다. 이 설정도 서버가 시작할 때 읽습니다. [Preferences에서 기능 고르기](/ko/guide/mcp/#features-from-preferences)를 참고하세요.
+**MCP features**는 `gori mcp`가 어떤 워크벤치 탭의 도구를 제공할지 정합니다. 탭의 체크를 끄면 그 탭의 도구가 `tools/list`에서 빠지고, 에이전트가 컨텍스트에 싣는 양도 그만큼 줄어듭니다. 코어 도구(캡처 읽기, 프로젝트, scope, env, 운영자 채널)는 항상 제공됩니다. 이 설정도 서버가 시작할 때 읽습니다. [Settings에서 기능 고르기](/ko/guide/mcp/#features-from-preferences)를 참고하세요.
 
 ## 프로젝트 선택기에서 {#in-the-project-picker}
 

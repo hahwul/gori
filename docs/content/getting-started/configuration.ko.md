@@ -25,7 +25,7 @@ gori settings          # settings.json 경로 출력
 gori settings --edit   # 에디터에서 열기
 ```
 
-파일을 직접 편집할 일은 거의 없습니다. 파일의 모든 항목은 **Preferences** 모달에서 편집할 수 있고, 서브탭 여섯 개(General, Appearance, Editor & Keys, Variables, Network, AI)로 나뉩니다.
+파일을 직접 편집할 일은 거의 없습니다. 파일의 모든 항목은 **Settings** 모달에서 편집할 수 있고, 서브탭 여섯 개(General, Appearance, Editor & Keys, Variables, Network, AI)로 나뉩니다.
 
 | 여는 방법 | 도착 지점 |
 |-----------|-----------|
@@ -41,7 +41,7 @@ gori settings --edit   # 에디터에서 열기
 
 1. **프로젝트별**: **Project** 탭이나 헤드리스로 [`gori run project network`](/ko/reference/cli/#project-network)를 써서 한 프로젝트의 바인드 주소, 포트, 업스트림을 고정합니다. 해당 프로젝트에서만 우선합니다.
 2. **CLI 플래그**: `--listen` / `--port`는 현재 프로세스에서만 전역 기본값을 재정의하며 디스크에 기록되지 않습니다.
-3. **`settings.json`의 `network`**: 공유되는 기본값으로, 첫 실행 마법사와 Preferences → **Network**에서 편집합니다.
+3. **`settings.json`의 `network`**: 공유되는 기본값으로, 첫 실행 마법사와 Settings → **Network**에서 편집합니다.
 
 아무것도 설정되지 않으면 공장 기본값은 `127.0.0.1:8070`, 직접 연결입니다. `network.upstream_proxy`가 비어 있으면 gori는 일반적인 `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` 환경변수(소문자 표기도 지원)와 `NO_PROXY` / `no_proxy` 예외도 사용합니다. `localhost`와 루프백 목적지는 항상 직접 연결합니다. 프로젝트 업스트림, 업스트림 규칙, 비어 있지 않은 `network.upstream_proxy`는 이 환경변수보다 우선합니다. 모든 키는 [network](/ko/reference/config/#network)를, 우선순위는 [프로젝트별 재정의](/ko/reference/config/#per-project-overrides)를 참고하세요.
 

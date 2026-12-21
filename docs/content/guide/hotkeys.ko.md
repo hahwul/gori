@@ -1,6 +1,6 @@
 +++
 title = "키보드 단축키"
-description = "Preferences에서 단축키를 확인하고 자주 쓰는 명령에 원하는 키를 지정하세요."
+description = "Settings에서 단축키를 확인하고 자주 쓰는 명령에 원하는 키를 지정하세요."
 weight = 110
 
 [extra]
@@ -8,9 +8,9 @@ group = "커스터마이즈"
 shot = "hotkeys"
 +++
 
-단축키를 변경하려면 `Ctrl-,`로 Preferences를 열고 **Editor & Keys** → **Key Bindings**에서 `↵`를 누르세요. 커맨드 팔레트(`Ctrl-P`)에서 <strong>`Settings: Key Bindings`</strong>를 선택해도 됩니다.
+단축키를 변경하려면 `Ctrl-,`로 Settings를 열고 **Editor & Keys** → **Key Bindings**에서 `↵`를 누르세요. 커맨드 팔레트(`Ctrl-P`)에서 <strong>`Settings: Key Bindings`</strong>를 선택해도 됩니다.
 
-Preferences에서 `Ctrl-F`를 누르면 모든 그룹의 항목과 섹션, 별칭을 검색할 수 있습니다.
+Settings에서 `Ctrl-F`를 누르면 모든 그룹의 항목과 섹션, 별칭을 검색할 수 있습니다.
 `vim`을 입력하면 **Editor keyset**을, `hotkeys`를 입력하면 **Key Bindings**를 찾습니다.
 텍스트 입력란 밖에서는 `/`로도 검색할 수 있습니다. `↑`와 `↓`로 결과를 고르고 `Enter`로
 해당 항목으로 이동하세요. `Esc`로 검색을 취소하거나 다른 항목으로 이동해도 작성 중인 값은 유지됩니다.
@@ -104,7 +104,7 @@ Intercept 큐에서 `?`를 누르면 도움말 맨 위에 Condition이 나옵니
 | **L1 자주 쓰는 명령** | 글자 하나 또는 키 조합(`^R` 등) | 분당 여러 번 | History와 Issues의 `j/k`, `/`, `y`, `t`(표시), History의 `v`(뷰), 서브탭 목록의 `t`(표시), Repeater 전송 |
 | **L2 공통 명령** | 모든 탭에서 쓰는 `c`, `i`, `s` | 세션당 여러 번 | 캡처, 인터셉트, 스코프 필터 |
 | **L3 패널별 명령** | `Space`를 누른 뒤 메뉴에 표시된 글자 입력 | 특정 패널에서 가끔 | 비교, 마이닝, 다른 도구로 보내기, 형식을 선택해 복사 |
-| **L4 드문 동작 / 설정** | 팔레트(`Ctrl-P`) 또는 Preferences(`Ctrl-,`) | 드물게 | 설정, Match & Replace, 알림 |
+| **L4 드문 동작 / 설정** | 팔레트(`Ctrl-P`) 또는 Settings(`Ctrl-,`) | 드물게 | 설정, Match & Replace, 알림 |
 
 단축키를 배정할 때는 다음 원칙을 따릅니다.
 
@@ -196,7 +196,7 @@ Intercept 큐에서 `?`를 누르면 도움말 맨 위에 Condition이 나옵니
 
 탭 바, 서브탭 목록, 상세 화면, 읽기 전용 패널 등에서 이 단축키를 쓸 수 있습니다. 텍스트 입력 중에는 숫자와 `Space`가 그대로 입력됩니다. 예를 들어 Decoder의 CHAIN 필드에 `base64`, `sha256`, `rot13`을 입력해도 탭이 바뀌지 않습니다.
 
-기본적으로 탭 이름 옆에 번호가 표시됩니다. 번호 표시는 **Preferences → Display → Tab numbers**(`settings:display`)에서 바꿀 수 있습니다.
+기본적으로 탭 이름 옆에 번호가 표시됩니다. 번호 표시는 **Settings → Appearance → Display → Tab numbers**(`settings:display`)에서 바꿀 수 있습니다.
 
 마지막 탭 오른쪽의 `0:Tabs`는 `0`으로 전체 탭 목록을 열 수 있다는 뜻입니다. 창이 좁아지면 이 표시는 오른쪽에 고정되고 탭 이름만 스크롤됩니다.
 
@@ -213,7 +213,7 @@ Intercept 큐에서 `?`를 누르면 도움말 맨 위에 Condition이 나옵니
 
 `0`으로 탭 바에 없는 탭을 열면 오른쪽 끝에 번호 없이 표시됩니다. 다른 탭으로 옮기면 사라집니다.
 
-탭 수 제한을 없애려면 **Preferences → Display → Tab bar slots**를 끄세요. `‹`와 `›`로 탭 바를 스크롤할 수 있습니다. `1`-`9`는 처음 9개 탭을 열고 `0`은 전체 목록을 엽니다.
+탭 수 제한을 없애려면 **Settings → Appearance → Display → Tab bar slots**를 끄세요. `‹`와 `›`로 탭 바를 스크롤할 수 있습니다. `1`-`9`는 처음 9개 탭을 열고 `0`은 전체 목록을 엽니다.
 
 ### 키보드 레이아웃 {#keyboard-layouts}
 
@@ -479,7 +479,7 @@ History 상세에는 **Copy flow** 행이 없습니다. REQUEST 패널에서 `Sp
 
 gori의 텍스트 패널은 **모달**입니다. `Esc`와 `i`로 READ와 INSERT를 오가고, READ에서는 맨 글자가 명령입니다. 기본으로 제공되는 문법은 helix 형태로, 먼저 선택하고 그다음 동작합니다. `x`로 줄을 선택한 뒤 `y`로 복사하거나 `d`로 지우고, `p`로 붙여넣습니다. vim에서는 같은 편집을 `yy`, `dd`, `p`, 또는 `V` 다음 `y` / `d`로 씁니다.
 
-**Preferences → Editor & Keys → Key Behavior → Editor keyset**(`Ctrl-,`) 또는 팔레트의 <strong>`Settings: Key Behavior`</strong>에서 전환합니다. 팔레트(`Ctrl-P`)에 `vim`, `helix`, `keyset`을 입력해도 이 항목이 나옵니다. 첫 실행 마법사(`gori wizard`)는 키셋을 묻지 않습니다. Review 스텝에서 현재 키셋과 이곳을 알려 줍니다. Editor keyset 아래의 **Keyset playground** 행은 시험 중인 키셋으로 동작하는 세 줄짜리 연습 패드를 열고, 그 키셋의 READ 모드 키를 모두 그 아래에 보여 줍니다. 고르기 전에 `x` `d`와 `dd`를 직접 눌러 볼 수 있습니다. `↑`/`↓`로 키셋을 바꾸고, `⇥`, `↵`, 아무 글자를 누르면 패드로 들어갑니다. playground는 키셋을 바꾸지 않습니다. 키셋은 바로 위의 Editor keyset 행에서 고르세요. 패드에서 복사한 내용은 gori의 붙여넣기 레지스터에만 남고 클립보드에는 들어가지 않으며, playground는 닫힐 때 레지스터를 원래대로 되돌립니다.
+**Settings → Editor & Keys → Key Behavior → Editor keyset**(`Ctrl-,`) 또는 팔레트의 <strong>`Settings: Key Behavior`</strong>에서 전환합니다. 팔레트(`Ctrl-P`)에 `vim`, `helix`, `keyset`을 입력해도 이 항목이 나옵니다. 첫 실행 마법사(`gori wizard`)는 키셋을 묻지 않습니다. Review 스텝에서 현재 키셋과 이곳을 알려 줍니다. Editor keyset 아래의 **Keyset playground** 행은 시험 중인 키셋으로 동작하는 세 줄짜리 연습 패드를 열고, 그 키셋의 READ 모드 키를 모두 그 아래에 보여 줍니다. 고르기 전에 `x` `d`와 `dd`를 직접 눌러 볼 수 있습니다. `↑`/`↓`로 키셋을 바꾸고, `⇥`, `↵`, 아무 글자를 누르면 패드로 들어갑니다. playground는 키셋을 바꾸지 않습니다. 키셋은 바로 위의 Editor keyset 행에서 고르세요. 패드에서 복사한 내용은 gori의 붙여넣기 레지스터에만 남고 클립보드에는 들어가지 않으며, playground는 닫힐 때 레지스터를 원래대로 되돌립니다.
 
 <figure class="tui-shot">
   <img src="/images/tui/keyset-playground.svg" alt="Keyset playground에서 vim-ish로 연습 중인 모습. 한 줄이 선택되어 있고 아래에 READ 단축키가 표시됩니다." width="1206" height="592" loading="lazy" decoding="async">
@@ -558,7 +558,7 @@ gori의 텍스트 패널은 **모달**입니다. `Esc`와 `i`로 READ와 INSERT�
 - **종료**: `Ctrl-C`, `Ctrl-D`.
 - **명명된 키와 구별 불가**: `Ctrl-M` / `Ctrl-J` (Enter), `Ctrl-I` (Tab), `Ctrl-H` (Backspace), `Ctrl-[` (Escape).
 - **구조적**: `Enter`, `Esc`, `Tab`, `Backspace`, `Space`(Space 메뉴 리더), 맨 `:`(명령줄).
-- **키맵보다 먼저 점유되는 gori 단축키**: `Ctrl-G` (go to line), `Ctrl-F` (find, `Tab`으로 find & replace), `Ctrl-B` (reveal whitespace), `Ctrl-E` (external editor), `Ctrl-P` (command palette), `Ctrl-N` (new repeater/fuzz/note), `Ctrl-W` (서브탭 닫기, 마크가 있으면 전부), `Ctrl-Z` (undo. 모든 텍스트 에디터가 소비합니다: Repeater, Fuzzer, Notes, Issues, Intercept, Decoder, JWT, Cookie, Rewriter, Project 설명), `Ctrl-,` (Preferences), `Ctrl-1`…`Ctrl-9` (switch sub-tab, `⇧1`-`⇧9`의 **별칭**입니다. [숫자 키 패밀리](#digits) 참고). 이 키들은 키맵보다 먼저 하드코딩된 가드로 처리되므로, 여기에 바인딩해도 발동하지 않습니다. 같은 이유로 **Command palette**, **Reveal whitespace**, **Quit**, **Back to projects**, 각 탭의 **New …**(Repeater, Fuzzer, Decoder, JWT, Cookie, Notes, Comparer)와 서브탭 닫기 동작은 에디터에 나열되지 않습니다. 그 키는 고정입니다.
+- **키맵보다 먼저 점유되는 gori 단축키**: `Ctrl-G` (go to line), `Ctrl-F` (find, `Tab`으로 find & replace), `Ctrl-B` (reveal whitespace), `Ctrl-E` (external editor), `Ctrl-P` (command palette), `Ctrl-N` (new repeater/fuzz/note), `Ctrl-W` (서브탭 닫기, 마크가 있으면 전부), `Ctrl-Z` (undo. 모든 텍스트 에디터가 소비합니다: Repeater, Fuzzer, Notes, Issues, Intercept, Decoder, JWT, Cookie, Rewriter, Project 설명), `Ctrl-,` (Settings), `Ctrl-1`…`Ctrl-9` (switch sub-tab, `⇧1`-`⇧9`의 **별칭**입니다. [숫자 키 패밀리](#digits) 참고). 이 키들은 키맵보다 먼저 하드코딩된 가드로 처리되므로, 여기에 바인딩해도 발동하지 않습니다. 같은 이유로 **Command palette**, **Reveal whitespace**, **Quit**, **Back to projects**, 각 탭의 **New …**(Repeater, Fuzzer, Decoder, JWT, Cookie, Notes, Comparer)와 서브탭 닫기 동작은 에디터에 나열되지 않습니다. 그 키는 고정입니다.
 
   이 패밀리에서 개별 키를 옮길 수는 없지만, 패밀리 전체에 두 번째 모디파이어를 줄 수는 있습니다. 아래 [커맨드 모디파이어](#command-modifier)를 참고하세요.
 
@@ -579,7 +579,7 @@ gori의 텍스트 패널은 **모달**입니다. `Esc`와 `i`로 READ와 INSERT�
 - **`Ctrl-1`…`Ctrl-9`는 상당수 터미널에서 전달 불가**입니다. 대응하는 제어 문자가 없어서 서브탭 점프가 도착하지 않습니다. 없어도 됩니다. 서브탭 점프의 기본 키는 `⇧1`-`⇧9`이고([숫자 키 패밀리](#digits)), 서브탭 스트립에서는 어느 칩에 있든 `f`로 열려 있는 서브탭 전체를 나열·검색할 수 있습니다. 스트립 왼쪽 끝의 `⌕`도 같은 목록을 엽니다. 클릭하거나, 첫 칩에서 `←`를 누르면 됩니다.
 - **멀티플렉서가 키 조합을 먼저 가로챕니다.** tmux의 기본 프리픽스는 `Ctrl-B`인데, gori도 reveal-whitespace로 씁니다.
 
-**Preferences → Editor & Keys → Key Behavior → Command modifier**(`Ctrl-,`), 또는 팔레트의 <strong>`Settings: Key Behavior`</strong>에서 이 패밀리의 모디파이어를 `Ctrl`과 `Option (⌥)` 중에서 고릅니다. Ctrl을 유지한 채 별칭을 추가합니다. Option을 고르면 `⌥P`와 `^P` 모두 팔레트를 엽니다. 바뀌는 것은 표시뿐입니다. 상태 힌트, Help 탭, 팔레트가 모두 `⌥P`, `⌥N`, `⌥1-9`로 표시됩니다.
+**Settings → Editor & Keys → Key Behavior → Command modifier**(`Ctrl-,`), 또는 팔레트의 <strong>`Settings: Key Behavior`</strong>에서 이 패밀리의 모디파이어를 `Ctrl`과 `Option (⌥)` 중에서 고릅니다. Ctrl을 유지한 채 별칭을 추가합니다. Option을 고르면 `⌥P`와 `^P` 모두 팔레트를 엽니다. 바뀌는 것은 표시뿐입니다. 상태 힌트, Help 탭, 팔레트가 모두 `⌥P`, `⌥N`, `⌥1-9`로 표시됩니다.
 
 | 모디파이어 | 동작 |
 |-----------|------|
@@ -628,6 +628,6 @@ Ctrl이 계속 동작하므로 Option을 골라도 팔레트에 못 들어가는
 
 ## 다음 단계 {#next-steps}
 
-- [Settings](/ko/guide/settings/): Preferences 모달과 그 안의 모든 섹션
+- [Settings](/ko/guide/settings/): Settings 모달과 그 안의 모든 섹션
 - [Themes](/ko/guide/themes/): 같은 방식으로 컬러 테마를 전환하거나 만듭니다
 - [Configuration Reference](/ko/reference/config/): `settings.json`의 `hotkeys` 키

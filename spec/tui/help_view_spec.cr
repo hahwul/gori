@@ -17,6 +17,14 @@ private def help_item_rows(registry : Gori::Verb::Registry?) : Array({String, He
 end
 
 describe Gori::Tui::HelpView do
+  it "finds current Settings routes by their previous names" do
+    rows = HelpView.shortcut_rows(Gori::Verbs.registry)
+    {"preferences" => "Settings ·", "hotkeys" => "Settings: Key Bindings"}.each do |query, label|
+      hits = HelpView.search_rows(rows, query, shortcuts: true)
+      hits.any?(&.b.includes?(label)).should be_true
+    end
+  end
+
   it "keeps a long description beside its key and wraps wide text in terminal cells" do
     text = "전송 " * 12 + "완료"
     row = HelpView::Row.new(:item, "v", text, Shortcut.new("v", "v"), "v")

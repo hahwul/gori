@@ -168,7 +168,7 @@ module Gori
         st = @store
         unless st && @allow_actions && !st.read_only?
           return err("this '#{tool}' call needs the operator's approval (\"#{titles}\" is set to ask in gori " \
-                     "Preferences › AI › MCP permissions), but this server has no writable project to put " \
+                     "Settings › AI › MCP permissions), but this server has no writable project to put " \
                      "the approval card on", "TOOL_DISABLED")
         end
         now = Time.utc.to_unix_ms * 1000
@@ -204,7 +204,7 @@ module Gori
         shown = host && host.size > APPROVAL_HOST_SHOWN ? " to …#{host[-APPROVAL_HOST_SHOWN..]}#{":#{port}" if port}" : target
         question = "Allow #{tool}#{shown}?"
         detail = "#{session_label} asked gori mcp to run #{tool}#{target}#{want.facts.try { |f| " with #{f}" }}. " \
-                 "#{titles} is set to ask in Preferences › AI › MCP permissions."
+                 "#{titles} is set to ask in Settings › AI › MCP permissions."
         # Every per-host tool passes the dialled port, so a host card always offers host:port.
         choices = host ? [APPROVAL_ONCE, APPROVAL_HOST, APPROVAL_HOST_PORT, APPROVAL_DENY] : [APPROVAL_ONCE, APPROVAL_ALWAYS, APPROVAL_DENY]
         label = session_label
