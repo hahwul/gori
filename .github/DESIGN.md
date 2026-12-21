@@ -7124,14 +7124,26 @@ it, so a value the target stores and renders on another request went unseen.
 `Probe::Planted` records each marker a sent request carried, and the passive
 `second_order_reflection` rule looks up what a captured response holds.
 
-A response is scanned once for the token shape and each match is one keyed
-read, so the cost does not grow with the ledger (P6). The grammar has two
-shapes because both were already on the wire and each is pinned where it is
-minted: `Miner::Canary` for the active rules, whose payloads repeat it per
-parameter, and the wide marker for the cache poisoning check. A marker in the
-response to a request that carries it is ordinary reflection, not a finding.
-Miner canaries are not recorded: a run mints up to 1024 per request.
+A response is scanned once for the token shape, and the tokens its request
+does not carry are read from the ledger in one keyed batch, so the cost does
+not grow with the ledger (P6). There is one shape with one home,
+`Miner::Canary`, the per-parameter canary the active rules already mint. A
+plan marks the params it minted (`Active::Param#minted`). The shape alone is
+not provenance: a captured Miner flow's value has it too. Miner's own
+canaries are not recorded, since a run mints up to 1024 per request.
 
-The ledger is a project table bounded by count and age, written only after a
-probe left. The rule reaches it through a Proc on the passive `Context`, so
-`Passive` still names no Store. Nothing here originates a request.
+The cache poisoning canary is not recorded. A canary served back from a
+poisoned cache under gori's own buster is the cache finding that check
+already reports, not application storage.
+
+A marker in the response to a request that carries it is ordinary
+reflection, not a finding. The evidence label names the plant (insertion
+point, check, flow) and not the per-send token, so re-probing one parameter
+does not spend the grouped finding's label cap. Promotion reads the planting
+flow back from the rendering response and the ledger, not from that text.
+
+The ledger is a project table bounded by count and age, written after a
+probe left. A response rendered while that probe is still in flight is
+therefore missed once. The rule reaches the ledger through a Proc on the
+passive `Context`, so `Passive` still names no Store. Nothing here
+originates a request.

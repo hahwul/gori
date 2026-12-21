@@ -2352,7 +2352,7 @@ module Gori
       V56        = V56_TABLES.map { |table| "ALTER TABLE #{table} ADD COLUMN http3 INTEGER NOT NULL DEFAULT 0" }
 
       # V57 — the ledger of markers gori planted in a target (#2273): which active check sent
-      # the token, in which insertion point, and the captured flow the request was built from.
+      # the canary, in which insertion point, and the captured flow the request was built from.
       # It outlives the scan for the reason `probe_oast_probes` (V12) does: the response that
       # proves the value was stored arrives later, on another request, possibly in another run.
       # `Probe::Planted` writes it and the passive `second_order_reflection` rule reads it by

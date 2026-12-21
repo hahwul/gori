@@ -17,6 +17,14 @@ module Gori
     #
     # Named Planted for the reason `OutOfBand` is not `Oast`: it is the in-band twin of that
     # module, and the split is the same. Nothing is emitted on the plant alone.
+    #
+    # KNOWN LIMIT. A row is written after the probe's send returns, as `OutOfBand.record` is,
+    # because a row for a request that never left would name a plant that did not happen. So a
+    # response that renders the marker while its planting probe is still in flight is scanned
+    # before the row exists, and a flow is scanned once: that one rendering is missed, the
+    # next capture of the page is not. Writing first and deleting on a refused send would
+    # close it at the price of two writer round trips per refused probe and a second callback
+    # through `Active.analyze`.
     module Planted
       # The ledger read a passive scan is handed: the rows among these tokens, in one batch. A
       # Proc so `Passive` stays Store-free.
