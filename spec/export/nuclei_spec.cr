@@ -78,6 +78,17 @@ describe Gori::Export::Nuclei do
     end
   end
 
+  it "keeps a folded Host, or one with trailing whitespace, verbatim" do
+    raw_of(render("GET / HTTP/1.1\r\nHost: h.test\r\n x\r\nA: 1\r\n\r\n")).should contain("Host: h.test\n x\n")
+    raw_of(render("GET / HTTP/1.1\r\nHost: h.test \r\n\r\n")).should contain("Host: h.test \n")
+  end
+
+  it "refuses a head that does not end in CRLF CRLF" do
+    {"GET / HTTP/1.1\r\nHost: h.test\n\n", "GET / HTTP/1.1\r\nHost: h.test\n\r\nbody", "GET / HTTP/1.1\r\nHost: h.test\r\n"}.each do |wire|
+      Nuclei.render(meta, check(wire)).as(String).should contain("CRLF CRLF")
+    end
+  end
+
   it "keeps a Host that names another authority verbatim" do
     raw_of(render("GET / HTTP/1.1\r\nHost: evil.test\r\n\r\n")).should contain("Host: evil.test\n")
   end

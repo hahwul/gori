@@ -3,6 +3,7 @@ require "yaml"
 require "./curl"
 require "./escape"
 require "../proxy/codec/content_decode"
+require "../env"
 
 module Gori
   module Export
@@ -46,10 +47,9 @@ module Gori
 
       WORD_MIN = 4
 
-      STATUS_ONLY_NOTE = "status-only: no string the issue records occurs in the stored response, " \
-                         "so this template matches on the status code alone"
-      EXPRESSION_NOTE = "the captured request contains {{, which nuclei evaluates as an expression; " \
-                        "check it still sends the captured bytes"
+      STATUS_ONLY_NOTE = "status-only: no word matcher, so this template matches on the status code alone"
+      EXPRESSION_NOTE  = "the captured request contains {{, which nuclei evaluates as an expression; " \
+                         "check it still sends the captured bytes"
       GENERIC_WORD_NOTE = "the retest's expected value is not used as a word matcher: shorter than " \
                           "#{WORD_MIN} characters, or a JSON boolean, null or number, matches almost any body"
       VERSION_NOTE = "captured over HTTP/2 or HTTP/3; the request line says HTTP/1.1, the version nuclei " \
@@ -74,6 +74,9 @@ module Gori
       # `{raw text, contains {{, version rewritten}` or the refusal.
       def self.raw_request(wire : String, target : String, framed : Bool = false) : {String, Bool, Bool} | String
         return "the request is not UTF-8 text, which a nuclei template cannot carry verbatim" unless wire.valid_encoding?
+        unless crlf_terminated?(wire)
+          return "the request head does not end in CRLF CRLF, and a raw block would send it as if it did"
+        end
         head, body = Curl.split_message(wire)
         lines = Curl.split_lines(head)
         request_line = lines.first? || ""
@@ -89,6 +92,14 @@ module Gori
         out = [first]
         out.concat(templated_headers(lines[1..], target))
         {out.join("\n") + "\n\n" + body, wire.includes?("{{"), downgraded}
+      end
+
+      # The blank line `split_message` strips is the one line break the bare CR/LF check below
+      # never sees, and the raw block writes it back as CRLF CRLF.
+      private def self.crlf_terminated?(wire : String) : Bool
+        bytes = wire.to_slice
+        off, width = Env.head_body_separator(bytes) || return false
+        width == 4 && bytes[off, 4] == "\r\n\r\n".to_slice
       end
 
       # A framed capture's version token was never sent by anyone, and nuclei sends a raw block
@@ -115,11 +126,12 @@ module Gori
 
       # The header lines with gori's synthesized h2 markers and the browser's proxy-only
       # headers dropped (neither was sent to the target), their obs-fold continuations with
-      # them, and a Host naming the target templated.
+      # them, and a Host naming the target templated. A folded Host is left whole: templating
+      # its first line would change a header the capture sent across two.
       private def self.templated_headers(lines : Array(String), target : String) : Array(String)
         out = [] of String
         dropping = false
-        lines.each do |line|
+        lines.each_with_index do |line, i|
           if line.starts_with?(' ') || line.starts_with?('\t')
             out << line unless dropping
             next
@@ -128,14 +140,15 @@ module Gori
           name = colon ? line[0, colon].strip.downcase : ""
           dropping = Curl::MARKER_HEADERS.includes?(name) || Curl::PROXY_ONLY_HEADERS.includes?(name)
           next if dropping
-          out << (name == "host" && colon ? templated_host(line, colon, target) : line)
+          folded = lines[i + 1]?.try { |n| n.starts_with?(' ') || n.starts_with?('\t') }
+          out << (name == "host" && colon && !folded ? templated_host(line, colon, target) : line)
         end
         out
       end
 
       private def self.templated_host(line : String, colon : Int32, target : String) : String
         value = line[(colon + 1)..]
-        return line unless Curl.host_is_url_authority?(value.strip, target)
+        return line unless value == value.rstrip && Curl.host_is_url_authority?(value.strip, target)
         "#{line[0..colon]}#{value[0, value.size - value.lstrip.size]}{{Hostname}}"
       end
 
