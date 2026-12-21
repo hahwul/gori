@@ -39,6 +39,22 @@ private def issue(store : Gori::Store, flow_id : Int64? = nil) : Gori::Store::Is
   store.get_issue(id).not_nil!
 end
 
+# A global env var `$APIK` under the bare grammar the suite pins, restored after.
+private def with_env_var(&)
+  prev_prefix, prev_global, prev_project = Gori::Settings.env_prefix, Gori::Settings.env_vars, Gori::Settings.project_env_vars
+  Gori::Settings.env_prefix = "$"
+  Gori::Settings.env_vars = [{"APIK", "key-from-env"}]
+  Gori::Settings.project_env_vars = [] of {String, String}
+  begin
+    yield
+  ensure
+    Gori::Settings.env_prefix = prev_prefix
+    Gori::Settings.env_vars = prev_global
+    Gori::Settings.project_env_vars = prev_project
+    Gori::Env.bump_highlight_rev
+  end
+end
+
 private def variant(store, f, request : String, resp_body = "ok", assertion = "") : Int64
   rid = seed_repeater(store, request, resp_body)
   store.add_retest_step(f.id, Gori::Store::RetestRole::Variant, Gori::Store::LinkRefKind::Repeater, rid, assertion)
@@ -177,6 +193,57 @@ describe "Gori::Issues::Export.nuclei" do
       t = template(store, f)
       YAML.parse(t.document)["http"][0]["matchers"][0]["status"][0].as_i.should eq(200)
       t.notes.should contain("the retest expects status:403 but the stored response answered 200; the template matches 200")
+    end
+  end
+
+  it "builds a hand-typed draft as the retest sends it: $ENV expanded, LF head promoted to CRLF" do
+    with_store do |store|
+      with_env_var do
+        f = issue(store)
+        rid = variant(store, f, "GET /b?k=$APIK HTTP/1.1\nHost: h.test\n\n")
+        t = template(store, f)
+        raw(t).should eq("GET /b?k=key-from-env HTTP/1.1\nHost: {{Hostname}}\n\n")
+        t.notes.should contain("repeater ##{rid}'s draft is built as the retest sends it ($ENV values, head line endings, Content-Length)")
+      end
+    end
+  end
+
+  it "keeps a flow-seeded evidence tab's tokens as captured" do
+    with_store do |store|
+      with_env_var do
+        fid = seed_flow(store, "GET /b?k=$APIK HTTP/1.1\r\nHost: h.test\r\n\r\n")
+        detail = store.get_flow(fid).not_nil!
+        rid = store.insert_repeater("https://h.test", Gori::Repeater::FlowRequest.build(detail).bytes, false, true, fid, 0)
+        req = store.get_repeater_full(rid).not_nil!.request
+        store.update_repeater_response(rid, "HTTP/1.1 200 OK\r\n\r\n".to_slice, "x".to_slice, nil, 1_i64,
+          request_sha256: Gori::Evidence.request_digest(req))
+        f = issue(store)
+        store.add_retest_step(f.id, Gori::Store::RetestRole::Variant, Gori::Store::LinkRefKind::Repeater, rid)
+        raw(template(store, f)).should start_with("GET /b?k=$APIK HTTP/1.1\n")
+      end
+    end
+  end
+
+  it "refuses a draft that names a binding with no value here" do
+    with_store do |store|
+      prev = Gori::Env.layer
+      bindings = Gori::Bindings.load(store)
+      bindings.add("SESSION", "", Gori::ExtractKind::Cookie, "sid").should be_nil
+      Gori::Env.layer = bindings
+      begin
+        f = issue(store)
+        variant(store, f, "GET /b HTTP/1.1\r\nHost: h.test\r\nAuthorization: Bearer $SESSION\r\n\r\n")
+        Gori::Issues::Export.nuclei(f, store).as(String).should contain("uses $SESSION")
+      ensure
+        Gori::Env.layer = prev
+      end
+    end
+  end
+
+  it "keeps refusing a captured flow whose head has a bare LF" do
+    with_store do |store|
+      f = issue(store, seed_flow(store, "GET /a HTTP/1.1\nHost: h.test\r\n\r\n"))
+      Gori::Issues::Export.nuclei(f, store).as(String).should contain("bare CR or LF")
     end
   end
 

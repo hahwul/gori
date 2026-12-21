@@ -3,6 +3,8 @@ require "../evidence"
 require "../retest"
 require "../redact/wire"
 require "../redact/headers"
+require "../repeater/plan"
+require "../retest/live_backend"
 
 module Gori
   module Issues
@@ -11,11 +13,16 @@ module Gori
                      "needs a live session to reproduce, so put one in or export with include-sensitive"
 
       # Where an issue's template request comes from, and what the operator said to expect.
+      # `head`/`body` are the request the template sends: a flow's capture, or a variant step's
+      # request as the retest would send it.
       private record NucleiSource,
         snap : Evidence::Snapshot,
+        head : Bytes,
+        body : Bytes?,
         target : String,
         assertion : Retest::Assertion,
-        label : String
+        label : String,
+        notes : Array(String) = [] of String
 
       # One issue as a Nuclei template, or the sentence saying why it has none. The request is
       # the retest's first runnable variant step when the issue has one (the operator's own
@@ -28,9 +35,9 @@ module Gori
         src = nuclei_source(f, store, plan)
         return src if src.is_a?(String)
         snap = src.snap
-        notes = ["request: #{src.label}"]
+        notes = ["request: #{src.label}"] + src.notes
         status = nuclei_status(src.assertion, snap, notes) || return "#{src.label} has no response status to match on"
-        wire = nuclei_wire(snap, include_sensitive, matcher, notes)
+        wire = nuclei_wire(src, include_sensitive, matcher, notes)
         notes << "the stored request body was cut at the capture limit" if snap.request_truncated?
         setup = plan.count { |p| p.runnable? && p.role.setup? }
         notes << "the issue's retest runs #{Gori.plural(setup, "setup step")} first; this template sends one request" if setup > 0
@@ -45,19 +52,40 @@ module Gori
 
       private def self.nuclei_source(f : Store::Issue, store : Store, plan : Array(Retest::Planned)) : NucleiSource | String
         if step = plan.find { |p| p.runnable? && p.role.variant? }
-          rid = step.step.ref_id
-          rec = store.get_repeater_full(rid) || return "repeater ##{rid} no longer exists"
-          snap = Evidence.from_repeater(rec) || return "repeater ##{rid} has never been sent; send it first"
-          return "#{Evidence::DRIFT_REFUSAL}; send repeater ##{rid} again, then export" if snap.request_drifted?
-          scheme, host, port = Repeater::FlowRequest.parse_target(rec.target)
-          return NucleiSource.new(snap, Repeater::FlowRequest.build_target(scheme, host, port),
-            step.assertion, "repeater ##{rid} (the retest's variant step)")
+          return variant_source(store, step)
         end
         fid = f.flow_id || return "issue ##{f.id} has no evidence request; link a flow or add a retest variant step"
         d = store.get_flow(fid) || return "flow ##{fid} no longer exists"
         row = d.row
-        NucleiSource.new(Evidence.from_flow(d), Repeater::FlowRequest.build_target(row.scheme, row.host, row.port),
-          Retest::Assertion.none, "flow ##{fid}")
+        head = Repeater::FlowRequest.export_head(d)
+        NucleiSource.new(Evidence.from_flow(d), head, d.request_body,
+          Repeater::FlowRequest.build_target(row.scheme, row.host, row.port), Retest::Assertion.none, "flow ##{fid}")
+      end
+
+      # The step's request as the retest sends it: `Repeater::Plan` with the retest's own options
+      # (the draft pass: `$ENV` expansion, head CRLF, Content-Length), then the send seam's
+      # binding pass without its session refresh. An evidence tab skips both, as the send does.
+      # Nothing is dialled; the throwaway `Outbound` only satisfies the builder.
+      private def self.variant_source(store : Store, step : Retest::Planned) : NucleiSource | String
+        rid = step.step.ref_id
+        rec = store.get_repeater_full(rid) || return "repeater ##{rid} no longer exists"
+        snap = Evidence.from_repeater(rec) || return "repeater ##{rid} has never been sent; send it first"
+        return "#{Evidence::DRIFT_REFUSAL}; send repeater ##{rid} again, then export" if snap.request_drifted?
+        evidence = Repeater::DraftMarkers.evidence?(store, rec)
+        plan = Repeater::Plan.build(Retest.plan_options(rec, nil, true, Retest::LiveBackend::DEFAULT_TIMEOUT,
+          evidence: evidence), Gori::Outbound.cli(nil, false))
+        wire = plan.sender.predict(plan.bytes)
+        unbound = evidence ? [] of String : Env.unbound(wire)
+        unless unbound.empty?
+          return "repeater ##{rid} uses #{unbound.join(", ") { |n| Env.spell(n, Env::Namespace::Bind) }}, which has no value outside the session that bound it"
+        end
+        at = Env.head_body_boundary(wire)
+        notes = wire == rec.request ? [] of String : ["repeater ##{rid}'s draft is built as the retest sends it ($ENV values, head line endings, Content-Length)"]
+        NucleiSource.new(snap, wire[0, at], at < wire.size ? wire[at..] : nil,
+          Repeater::FlowRequest.build_target(plan.scheme, plan.host, plan.port), step.assertion,
+          "repeater ##{rid} (the retest's variant step)", notes)
+      rescue ex : Repeater::PlanError
+        "could not build repeater ##{rid}'s request as the retest sends it: #{ex.message}"
       end
 
       # The stored response's status, narrowed to the retest's `status:` expectation only when
@@ -85,10 +113,9 @@ module Gori
       # The request as the template sends it. A body profile rewrites the copy only when it
       # matched something or withheld the body whole (a multipart or binary body, which is what
       # Markdown and SARIF withhold too), so an untouched body keeps its captured framing (P7).
-      private def self.nuclei_wire(snap : Evidence::Snapshot, include_sensitive : Bool,
+      private def self.nuclei_wire(src : NucleiSource, include_sensitive : Bool,
                                    matcher : Redact::Matcher?, notes : Array(String)) : String
-        head = Repeater::FlowRequest.export_head(snap.request_head, snap.request_body, snap.request_truncated?)
-        body = snap.request_body
+        head, body = src.head, src.body
         if (m = matcher) && body && !body.empty?
           clean = Redact::Wire.message(head, body, m)
           if clean.result.withheld?
