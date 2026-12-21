@@ -311,6 +311,26 @@ describe "HistoryController hidden-marks card" do
 end
 
 describe "HistoryController back to live" do
+  it "returns to capture order when follow is enabled from a timing sort" do
+    TuiContract.with_session("history-follow-ranked") do |session|
+      store = session.store
+      ids = (0...3).map { |i| hm_flow(store, "h.test", "/#{i}") }
+      store.flush
+      ctl = HistoryController.new(TuiContract::Host.new(session))
+      ctl.view.reload(store)
+      settle_history(ctl, store)
+
+      ctl.sort_history(Gori::Store::Rank::Ttfb)
+      settle_history(ctl, store)
+      ctl.view.follow?.should be_false
+      ctl.toggle_follow
+      settle_history(ctl, store)
+      ctl.view.rank.should be_nil
+      ctl.view.follow?.should be_true
+      ctl.view.selected_id.should eq(ids.last)
+    end
+  end
+
   it "ends a shift-range and starts the next one at the newest row" do
     TuiContract.with_session("history-back-to-live-range") do |session|
       store = session.store

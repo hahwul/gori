@@ -42,7 +42,7 @@ describe "History list covering index (schema V37)" do
       # (V44, V49, V55), not `flows` columns, so they are the projected terms the index does not
       # carry.
       projected = Gori::Store::SELECT_ROW.sub(Gori::Store::INTERCEPT_EDITED, "").sub(Gori::Store::RULE_HITS, "")
-        .sub(Gori::Store::CLIENT_TAG, "")
+        .sub(Gori::Store::CLIENT_TAG, "").sub(Gori::Store::TTFB_PROBE, "")
         .split("FROM").first.sub("SELECT", "").split(',').map(&.strip).reject(&.empty?)
       (projected - cols).should be_empty
     end
@@ -99,10 +99,10 @@ describe "History list covering index (schema V37)" do
     end
   end
 
-  it "ranks (Store#ranked) off the covering index, never the table" do
+  it "ranks duration and size off the covering index" do
     with_store do |store|
       sel = Gori::Store::SELECT_ROW
-      Gori::Store::Rank.values.each do |rank|
+      Gori::Store::Rank.values.reject(&.ttfb?).each do |rank|
         plan = query_plan(store, "#{sel} ORDER BY #{rank.column} DESC, id DESC LIMIT 50")
         plan.should contain("COVERING INDEX idx_flows_list")
       end

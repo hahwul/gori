@@ -411,6 +411,62 @@ describe Gori::Tui::HistoryView do
   # SIZE and DUR are memoized on their VALUE, like TIME and TYPE beside them — the reason the
   # key is the value and never the row is that a captured flow is drawn PENDING first and
   # settles later. A row-keyed memo would keep painting "—" for a response that has landed.
+  it "shows first-byte time beside total duration for a matching History query" do
+    with_store do |store|
+      id = add_flow(store, "GET", "/timing")
+      store.update_response(Gori::Store::CapturedResponse.new(
+        flow_id: id, status: 200, head: "HTTP/1.1 200 OK\r\n\r\n".to_slice,
+        ttfb_us: 42_000_i64, duration_us: 90_000_i64))
+      view = HistoryView.new
+      view.set_query("ttfb:>40ms")
+      view.reload(store)
+      backend = MemoryBackend.new(140, 12)
+      view.render_list(Screen.new(backend), Rect.new(0, 0, 140, 12))
+      rows = (0...12).map { |y| backend.row(y) }.join("\n")
+      rows.should contain("TTFB")
+      rows.should contain(Fmt.dur(42_000_i64))
+    end
+  end
+
+  it "sorts timing columns and returns to capture order" do
+    with_store do |store|
+      short = add_flow(store, "GET", "/short")
+      long = add_flow(store, "GET", "/long")
+      store.update_response(Gori::Store::CapturedResponse.new(
+        flow_id: short, status: 200, head: "HTTP/1.1 200 OK\r\n\r\n".to_slice,
+        ttfb_us: 80_000_i64, duration_us: 90_000_i64))
+      store.update_response(Gori::Store::CapturedResponse.new(
+        flow_id: long, status: 200, head: "HTTP/1.1 200 OK\r\n\r\n".to_slice,
+        ttfb_us: 10_000_i64, duration_us: 200_000_i64))
+      view = HistoryView.new
+      view.set_rank(Gori::Store::Rank::Ttfb)
+      view.reload(store)
+      view.rows.map(&.id).should eq([short, long])
+      view.select_row(1)
+      store.update_response(Gori::Store::CapturedResponse.new(
+        flow_id: long, status: 200, head: "HTTP/1.1 200 OK\r\n\r\n".to_slice,
+        ttfb_us: 120_000_i64, duration_us: 200_000_i64))
+      view.reload(store)
+      view.rows.map(&.id).should eq([long, short])
+      view.selected_id.should eq(long)
+      view.set_rank(Gori::Store::Rank::Slowest)
+      view.reload(store)
+      view.rows.map(&.id).should eq([long, short])
+      view.set_rank(nil)
+      view.reload(store)
+      view.rows.map(&.id).should eq([long, short])
+
+      view.toggle_ttfb_column
+      backend = MemoryBackend.new(140, 12)
+      view.render_list(Screen.new(backend), Rect.new(0, 0, 140, 12))
+      backend.contains?("TTFB").should be_true
+      view.toggle_duration_column
+      backend = MemoryBackend.new(140, 12)
+      view.render_list(Screen.new(backend), Rect.new(0, 0, 140, 12))
+      backend.contains?("DUR").should be_false
+    end
+  end
+
   it "re-reads SIZE and DUR once a pending row's response lands" do
     prev = Gori::Settings.history_preview
     begin

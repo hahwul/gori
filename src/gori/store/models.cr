@@ -272,6 +272,7 @@ module Gori
       getter state : FlowState
       getter response_size : Int64? # response bytes alone (nil until the response lands)
       getter duration_us : Int64?   # request→response latency in µs (nil until complete)
+      getter ttfb_us : Int64?       # request→first response byte in µs
       getter content_type : String? # response Content-Type header (nil until the response lands)
       # gori answered this flow itself — a short-circuit rule matched and no origin was
       # dialed (#511). In the LIST projection, not just the detail, because the whole point
@@ -340,7 +341,7 @@ module Gori
                      @request_content_type = nil, @connect_protocol = nil,
                      @source = nil, @source_surface = nil, @source_ref = nil,
                      @intercept_edited_request = false, @rewritten_by = nil, @error = nil,
-                     *, @intercept_edited_response = false, @client_tag = nil)
+                     *, @intercept_edited_response = false, @client_tag = nil, @ttfb_us = nil)
       end
 
       # Either side holds the operator's bytes rather than its peer's: SRC's `EDIT`, the

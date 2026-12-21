@@ -26,6 +26,8 @@ Match a field with `field:value` (substring or exact, depending on the field):
 | `size` | Total request + response bytes |
 | `reqsize` / `respsize` | Per-side byte count |
 | `dur` | Response time in milliseconds |
+| `duration` | Total response time in milliseconds, equivalent to `dur` |
+| `ttfb` | Time to first byte in milliseconds |
 | `header` | Substring over the head (request + response headers) |
 | `body` | Full-text match over bodies (trigram FTS index) |
 | `ws` | A WebSocket flow whose socket carried a TEXT or BINARY message containing the value, in either direction ([below](#websocket-messages)) |
@@ -181,16 +183,19 @@ status:2xx      status:4xx      status:5xx
 
 ## Comparisons
 
-Numeric fields (`status`, `port`, `size`, `reqsize`, `respsize`, `dur`) support comparison operators `<`, `<=`, `>`, `>=`, `=`:
+Numeric fields (`status`, `port`, `size`, `reqsize`, `respsize`, `dur`, `duration`, `ttfb`) support comparison operators `<`, `<=`, `>`, `>=`, `=`:
 
 ```text
 status:>=500        server errors
 size:>100000        large exchanges
 dur:>500            slower than 500 ms
 dur:<2s             faster than 2 s (s / ms suffixes allowed)
+ttfb:>2s           time to first byte over 2 s
 size:>100k          byte fields take k/kb, m/mb, g/gb suffixes
 status:>=4xx        a class shorthand takes a comparison too
 ```
+
+In History, open the command palette (`Ctrl+P`) to toggle the **DUR** and **TTFB** columns, or sort by capture time, duration, or TTFB. Timing sorts show the longest values first; the list refreshes as responses arrive. A `ttfb:` filter also shows the TTFB column when there is room.
 
 ## Regular Expressions
 
@@ -316,7 +321,7 @@ Every filter bar shares the boolean grammar above (`AND`/`OR`/`NOT`, `-`, parent
 
 A hold gate and an extract-rule condition evaluate one live message, before it is captured, so
 they refuse every History field that message cannot answer: `scope:` (a
-project's scope rules are not part of a message), `size:`, `reqsize:`, `respsize:` and `dur:`
+project's scope rules are not part of a message), `size:`, `reqsize:`, `respsize:`, `dur:`, `duration:` and `ttfb:`
 (the exchange has not finished), `stub:`, `rewritten:`, `static:`, `src:`, `via:`, `cache:`, `rpc:`, `llm:` and `ws:` (a gate holds
 one message, not a transcript; its `body:` already means that message), and the one-sided
 `req.`/`resp.` spellings. A refused field is never searched as free text instead. The
@@ -353,7 +358,7 @@ Every `body:` term, on every surface, reads the bytes **as they went over the wi
 
 In a few cases a query result looks complete even though some rows were never checked:
 
-- **A pending flow** has no status, duration or response size, so it drops out of both `status:` and `-status:` (and the same for `dur` and `respsize`).
+- **A pending flow** has no status, duration, time to first byte or response size, so it drops out of both `status:` and `-status:` (and the same for `dur`, `duration`, `ttfb` and `respsize`).
 - **A dropped term widens the query.** A value gori cannot read (`status:>=foo`) is ignored, not refused, but it is named: `gori run` prints a warning (`--strict` refuses instead), and the MCP query tools list it in the reply's `ignored_terms` (pass `strict:true` to have them refuse the query instead). `list_history` with `count_only` is the exception: a count has no rows to show that the filter moved, so it refuses such a query unless you pass `strict:false`. Check what survived with `ql_explain`.
 - **A bad regex is an error**, never silently dropped: `body~[` fails the whole query.
 - **`-body:` on a big body** keeps a hit past the 8 KiB index bound, because the index never saw it.

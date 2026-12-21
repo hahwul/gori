@@ -223,6 +223,14 @@ describe Gori::QL do
     Gori::QL.parse("dur:<=1.5s").args.should eq([1_500_000_i64]) # fractional seconds
   end
 
+  it "filters first-byte and total time with the same units as dur" do
+    Gori::QL.parse("ttfb:>2s").sql.should eq("(ttfb_us > ?)")
+    Gori::QL.parse("ttfb:>2s").args.should eq([2_000_000_i64])
+    Gori::QL.parse("duration:<=1.5s").sql.should eq("(duration_us <= ?)")
+    Gori::QL.parse("duration:<=1.5s").args.should eq([1_500_000_i64])
+    Gori::QL.parse("ttfb:>fast").sql.should eq("1")
+  end
+
   it "parses the dur: ms/s suffix case-insensitively (like size:'s kb/mb)" do
     Gori::QL.parse("dur:>2S").sql.should eq("(duration_us > ?)") # not silently dropped
     Gori::QL.parse("dur:>2S").args.should eq([2_000_000_i64])
@@ -1177,7 +1185,7 @@ describe "Gori::Store#search (QL)" do
         head: "GET /big HTTP/1.1\r\nHost: acme.test\r\n\r\n".to_slice, body: nil, source: Gori::FlowSource::Kind::Proxy))
       store.update_response(Gori::Store::CapturedResponse.new(
         flow_id: big, status: 200, head: "HTTP/1.1 200 OK\r\n\r\n".to_slice,
-        body: ("A" * 20_000).to_slice, duration_us: 800_000_i64)) # 20KB, 800ms
+        body: ("A" * 20_000).to_slice, ttfb_us: 700_000_i64, duration_us: 800_000_i64)) # 20KB, 800ms
 
       small = store.insert_flow(Gori::Store::CapturedRequest.new(
         created_at: 2_i64, scheme: "http", host: "acme.test", port: 80,
@@ -1185,13 +1193,15 @@ describe "Gori::Store#search (QL)" do
         head: "GET /small HTTP/1.1\r\nHost: acme.test\r\n\r\n".to_slice, body: nil, source: Gori::FlowSource::Kind::Proxy))
       store.update_response(Gori::Store::CapturedResponse.new(
         flow_id: small, status: 200, head: "HTTP/1.1 200 OK\r\n\r\n".to_slice,
-        body: "ok".to_slice, duration_us: 50_000_i64)) # 2B, 50ms
+        body: "ok".to_slice, ttfb_us: 10_000_i64, duration_us: 50_000_i64)) # 2B, 50ms
 
       pending = capture(store, "acme.test", "GET", "/pending") # no response → NULL size/dur
 
       store.search(Gori::QL.parse("size:>10000"), 50).map(&.id).should eq([big]) # total ~20KB
       store.search(Gori::QL.parse("dur:>500"), 50).map(&.id).should eq([big])    # 500ms
-      store.search(Gori::QL.parse("dur:<100"), 50).map(&.id).should eq([small])  # 100ms
+      store.search(Gori::QL.parse("duration:>500ms"), 50).map(&.id).should eq([big])
+      store.search(Gori::QL.parse("ttfb:>500ms"), 50).map(&.id).should eq([big])
+      store.search(Gori::QL.parse("dur:<100"), 50).map(&.id).should eq([small]) # 100ms
 
       # size: spans the TOTAL (incl. the request), so a pending flow matches on its
       # request bytes — consistent with the displayed `size` column.

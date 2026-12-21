@@ -729,6 +729,7 @@ module Gori::Tui
     end
 
     def toggle_follow : Nil
+      return back_to_live if @history.rank
       @history.toggle_follow
       @host.status(@history.follow? ? "following newest" : "follow off")
     end
@@ -737,8 +738,29 @@ module Gori::Tui
     # its marks went; otherwise the jump itself is what the operator just did.
     def back_to_live : Nil
       ended = end_range_gesture
+      ranked = !@history.rank.nil?
       @history.back_to_live
+      @history.reload(@host.session.store) if ranked
       @host.status("following newest") if ended == 0
+    end
+
+    def sort_history(rank : Store::Rank?) : Nil
+      return if @history.rank == rank
+      @history.set_rank(rank)
+      @history.reload(@host.session.store)
+      label = case rank
+              when Store::Rank::Ttfb    then "TTFB"
+              when Store::Rank::Slowest then "duration"
+              else                           "time"
+              end
+      @host.status("sorted by #{label}")
+    end
+
+    def toggle_timing_column(kind : Symbol) : Nil
+      case kind
+      when :duration then @history.toggle_duration_column
+      when :ttfb     then @history.toggle_ttfb_column
+      end
     end
 
     def selected_flow_id : Int64?

@@ -179,6 +179,10 @@ module Gori::Tui
       # oldest-first (id ASC). index_of binary-searches the matching direction.
       @rows = [] of Store::FlowRow
       @rows_newest_first = Settings.history_newest_first?
+      @rank = nil.as(Store::Rank?)
+      @rows_rank = nil.as(Store::Rank?)
+      @show_duration = true
+      @show_ttfb = false
       @selected = 0
       @scroll = 0
       @follow = true
@@ -635,6 +639,31 @@ module Gori::Tui
       @scope = scope
     end
 
+    def rank : Store::Rank?
+      @rank
+    end
+
+    def set_rank(rank : Store::Rank?) : Nil
+      @rank = rank
+      @follow = false unless rank.nil?
+    end
+
+    def duration_column? : Bool
+      @show_duration
+    end
+
+    def ttfb_column? : Bool
+      @show_ttfb
+    end
+
+    def toggle_duration_column : Nil
+      @show_duration = !@show_duration
+    end
+
+    def toggle_ttfb_column : Nil
+      @show_ttfb = !@show_ttfb
+    end
+
     def set_registry(registry : Verb::Registry) : Nil
       @registry = registry
     end
@@ -848,7 +877,7 @@ module Gori::Tui
     # let the list fill, permanently, with exactly the rows the view exists to exclude, while
     # the chip claimed otherwise.
     def filtering? : Bool
-      !@query.blank? || (@scope.try(&.active?) == true) || !active_view.nil? || @hide_static
+      !@query.blank? || (@scope.try(&.active?) == true) || !active_view.nil? || @hide_static || !@rank.nil?
     end
 
     # Load flows applying the Scope lens AND the QL query. store.search returns
@@ -872,14 +901,14 @@ module Gori::Tui
       @seen_id = store.max_flow_id || 0_i64 if @follow || @seen_id.nil?
     end
 
-    record SearchRequest, filter : QL::Filter, view : SavedViews::View?, note : String?
+    record SearchRequest, filter : QL::Filter, view : SavedViews::View?, note : String?, rank : Store::Rank?
     record SearchResult, rows : Array(Store::FlowRow), note : String?, no_flows : Bool,
       view_note : String?, error : String? = nil
 
-    alias SearchIdentity = Tuple(String, QL::Filter?, Bool, SavedViews::View?, Bool)
+    alias SearchIdentity = Tuple(String, QL::Filter?, Bool, SavedViews::View?, Bool, Store::Rank?)
 
     def search_identity : SearchIdentity
-      {@query, @scope.try(&.ql_lens.predicate), @scope.try(&.active?) == true, active_view, @hide_static}
+      {@query, @scope.try(&.ql_lens.predicate), @scope.try(&.active?) == true, active_view, @hide_static, @rank}
     end
 
     # Compilation stays on the UI fiber. Workers receive a snapshot and never
@@ -922,6 +951,7 @@ module Gori::Tui
       # (empty list + a note), mirroring the MCP/CLI surfaces which both reject_empty?.
       if @view_broken || QL.reject_empty?(@query, query_filter)
         @rows = [] of Store::FlowRow
+        @rows_rank = @rank
         @view_note = @view_broken ? broken_view_note(view) : nil
         @no_flows = false # a refused filter says nothing about what the project holds
         @filter_dirty = false
@@ -933,7 +963,7 @@ module Gori::Tui
       combined = QL.and(QL.and(@scope.try(&.filter) || QL::EMPTY, view_filter || QL::EMPTY),
         query_filter)
       combined = QL.and(combined, QL.hide_static) if @hide_static
-      request = SearchRequest.new(combined, view, @query_note)
+      request = SearchRequest.new(combined, view, @query_note, @rank)
       # Read BEFORE the search runs, so every flow at or below it is in that search's snapshot.
       @inc_prepared = {request, store.max_flow_id || 0_i64, search_identity}
       request
@@ -941,7 +971,11 @@ module Gori::Tui
 
     def fetch_search(store : Store, request : SearchRequest,
                      control : Store::QueryControl? = nil) : SearchResult
-      rows = store.search(request.filter, PAGE, raise_on_error: true, control: control)
+      rows = if rank = request.rank
+               store.ranked(request.filter, rank, PAGE, control: control)
+             else
+               store.search(request.filter, PAGE, raise_on_error: true, control: control)
+             end
       SearchResult.new(rows, request.note, rows.empty? && store.recent_flows(1).empty?,
         rows.empty? ? empty_view_note(request.view, store) : nil)
     rescue ex : Store::QueryCancelled
@@ -967,9 +1001,10 @@ module Gori::Tui
       @inc_base, @inc_prepared = @inc_prepared, nil
       @inc_capped = result.rows.size >= PAGE
       @rows = result.rows
+      @rows_rank = @inc_base.try(&.[0].rank) || @rank
       @rows_newest_first = Settings.history_newest_first?
       @query_note = result.note
-      @rows.reverse! unless newest_first?
+      @rows.reverse! if @rows_rank.nil? && !newest_first?
       @no_flows = result.no_flows
       @view_note = result.view_note
       apply_search_selection(prev_id, identity)
@@ -981,7 +1016,7 @@ module Gori::Tui
       # starts at the newest row: the old row INDEX means nothing in a different result. A
       # live refresh of the same question keeps clamping it, which holds the highlight still.
       previous = @applied_search
-      new_question = previous && {identity[0], identity[3]} != {previous[0], previous[3]}
+      new_question = previous && {identity[0], identity[3], identity[5]} != {previous[0], previous[3], previous[5]}
       @applied_search = identity
       kept = prev_id ? index_of(prev_id) : nil
       # A card over the list holds a following cursor on its flow too (`cursor_hold`): a
@@ -1283,7 +1318,7 @@ module Gori::Tui
 
     # The applied answer `refresh_filtered` may extend, or nil when only the whole question will do.
     private def extendable_base : {SearchRequest, Int64, SearchIdentity}?
-      return nil if @inc_full || !filtering?
+      return nil if @inc_full || !filtering? || @rank
       return nil unless base = @inc_base
       return nil unless base[2] == search_identity && newest_first? == Settings.history_newest_first?
       return nil if base[0].filter.uses_fts? || @inc_updated.size > INC_MAX_UPDATES
@@ -1395,7 +1430,7 @@ module Gori::Tui
       return if @rows.empty?
       @selected = (@selected + delta).clamp(0, @rows.size - 1)
       # "Following" the live tail means sitting on the newest row (top or bottom).
-      @follow = (@selected == follow_index)
+      @follow = @rank.nil? && (@selected == follow_index)
       @preview_id = nil   # force refresh_preview to re-fetch on the next controller tick
       @marks.reset_anchor # a plain move re-seeds the range anchor, like a GUI list
     end
@@ -1476,12 +1511,14 @@ module Gori::Tui
     end
 
     def toggle_follow : Nil
+      return if @rank
       @follow = !@follow
       @selected = follow_index if @follow && !@rows.empty?
     end
 
     # Select the newest flow and turn Follow on; idempotent, unlike toggle_follow.
     def back_to_live : Nil
+      @rank = nil
       @follow = true
       @preview_focus = :list # a focused preview pane holds the cursor, which stops following
       @selected = follow_index if !@rows.empty?
@@ -1617,7 +1654,9 @@ module Gori::Tui
     def marked_ids : Array(Int64)
       ids = @marks.to_a.sort!
       ids.reverse! if newest_first?
-      ids
+      return ids unless @rows_rank
+      visible = @rows.compact_map { |row| row.id if @marks.marked?(row.id) }
+      visible + (ids - visible)
     end
 
     # The effective target set every batch verb acts on: the marks if any are set, else
@@ -1655,7 +1694,7 @@ module Gori::Tui
       else
         @mark_stamps.delete(id)
       end
-      step_cursor(newest_first? ? 1 : -1)
+      step_cursor(@rows_rank ? 1 : (newest_first? ? 1 : -1))
     end
 
     # ⇧T — mark every LOADED row in the current filtered list, unioned with what's already
@@ -3283,10 +3322,15 @@ module Gori::Tui
         cluster_w += 7
         spare -= 7
       end
-      if show_dur = spare >= 6
+      if show_dur = spare >= 6 && (@show_duration || @rank == Store::Rank::Slowest)
         cluster_w += 6
         spare -= 6
       end
+      view_query = active_view.try(&.query)
+      show_ttfb = spare >= 7 && (@show_ttfb || @rank == Store::Rank::Ttfb ||
+                                 timing_field_used?(@query) || view_query.try { |q| timing_field_used?(q) } == true)
+      cluster_w += 7 if show_ttfb
+      spare -= 7 if show_ttfb
       # CACHE is granted LAST — lowest priority, so it is the FIRST cluster column to drop on a
       # narrow terminal (#1247). It is a specialised signal for web-cache testing, unlike the
       # STA/SRC/TYPE/SIZE/DUR an operator reads on every list, and it is the one built-in whose
@@ -3295,7 +3339,6 @@ module Gori::Tui
       # cells fit the "CACHE" header and the widest cell ("MISS"); the values are abbreviated.
       # CACHE is an opt-in diagnostic column. Reading it requires one response-head lookup per
       # visible row, so only show it when the bar or active saved view asks a cache: question.
-      view_query = active_view.try(&.query)
       show_cache = spare >= 6 && (cache_field_used?(@query) || view_query.try { |q| cache_field_used?(q) } == true)
       cluster_w += 6 if show_cache
 
@@ -3316,6 +3359,8 @@ module Gori::Tui
       cx += 7 if show_size
       dur_x = cx
       cx += 6 if show_dur
+      ttfb_x = cx
+      cx += 7 if show_ttfb
       cache_x = cx
       cx += 6 if show_cache
       # The custom block sits at the far RIGHT of the cluster, after the built-ins. It is granted
@@ -3329,7 +3374,8 @@ module Gori::Tui
       path_x = host_x + host_w + 1
       path_w = {status_x - path_x - 1, 0}.max
 
-      screen.text(time_x, hdr_y, "TIME", Theme.muted)
+      time_heading = @rows_rank ? "TIME" : (newest_first? ? "TIME↓" : "TIME↑")
+      screen.text(time_x, hdr_y, time_heading, Theme.muted)
       screen.text(method_x, hdr_y, "METHOD", Theme.muted)
       screen.text(proto_x, hdr_y, "PROTO", Theme.muted)
       screen.text(host_x, hdr_y, "HOST", Theme.muted, width: host_w) if host_w > 0
@@ -3338,7 +3384,8 @@ module Gori::Tui
       screen.text(src_x, hdr_y, "SRC", Theme.muted, width: 5) if show_src
       screen.text(type_x, hdr_y, "TYPE", Theme.muted, width: 6) if show_type
       screen.text(size_x, hdr_y, "SIZE", Theme.muted, width: 6) if show_size
-      screen.text(dur_x, hdr_y, "DUR", Theme.muted, width: 6) if show_dur
+      screen.text(dur_x, hdr_y, @rows_rank == Store::Rank::Slowest ? "DUR↓" : "DUR", Theme.muted, width: 6) if show_dur
+      screen.text(ttfb_x, hdr_y, @rows_rank == Store::Rank::Ttfb ? "TTFB↓" : "TTFB", Theme.muted, width: 6) if show_ttfb
       screen.text(cache_x, hdr_y, "CACHE", Theme.muted, width: 5) if show_cache
       render_columns_header(screen, cols_x, hdr_y, shown_cols)
       Frame.inner_divider(screen, rect, hdr_y + 1, border: Frame.pane_border(focused))
@@ -3541,6 +3588,7 @@ module Gori::Tui
             screen.text(dur_x, y, fmt_dur(row.duration_us), Theme.muted, bg, width: 6)
           end
         end
+        screen.text(ttfb_x, y, fmt_dur(row.ttfb_us), Theme.muted, bg, width: 6) if show_ttfb
         # User columns FIRST, so a row they read for their own values also settles the CACHE
         # memo below (one SQLite read feeds both — see `column_values`). Position is unaffected:
         # each cell draws at its own absolute x.
@@ -3579,6 +3627,10 @@ module Gori::Tui
 
     private def cache_field_used?(query : String) : Bool
       QL.fields_used(query).any? { |use| use.name == "cache" && !use.regex }
+    end
+
+    private def timing_field_used?(query : String) : Bool
+      QL.fields_used(query).any? { |use| use.name == "ttfb" && !use.regex }
     end
 
     # Each column is granted `width + 1` and DRAWN one cell in, so the spare cell is a LEADING
@@ -4194,6 +4246,7 @@ module Gori::Tui
       line << sep << Highlight::Span.new("req ", Theme.muted) << Highlight::Span.new(Fmt.size(req), Theme.text_bright)
       line << sep << Highlight::Span.new("res ", Theme.muted) << Highlight::Span.new(Fmt.size(row.response_size), Theme.text_bright)
       line << sep << Highlight::Span.new(Fmt.dur(row.duration_us), Theme.text_bright)
+      line << sep << Highlight::Span.new("TTFB #{Fmt.dur(row.ttfb_us)}", Theme.text_bright) if row.ttfb_us
       if (ct = row.content_type) && !(essence = ct.split(';', 2)[0].strip).empty?
         line << sep << Highlight::Span.new(essence, Theme.muted)
       end
@@ -4732,12 +4785,14 @@ module Gori::Tui
 
     private def newest_id : Int64?
       return nil if @rows.empty?
+      return @rows.max_of(&.id) if @rows_rank
       newest_first? ? @rows.first.id : @rows.last.id
     end
 
     # Rows newer than `@seen_id`; the rows are id-sorted, so a bisect rather than a scan.
     def unseen_count : Int32
       return 0 unless seen = @seen_id
+      return @rows.count { |row| row.id > seen } if @rows_rank
       if newest_first?
         @rows.bsearch_index { |r| r.id <= seen } || @rows.size
       else
@@ -4748,6 +4803,7 @@ module Gori::Tui
     # Position of `id` in @rows. Sorted id-DESC (newest first) or id-ASC (oldest
     # first) per Settings.history_list_order — O(log n) binary search either way.
     private def index_of(id : Int64) : Int32?
+      return @rows.index { |row| row.id == id } if @rows_rank
       lo = 0
       hi = @rows.size - 1
       desc = newest_first?

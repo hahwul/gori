@@ -127,6 +127,22 @@ module Gori
         Verb::Scope::Body,
         available: in_history, intent: :columns, group: :view) { |ctx| ctx.history_columns_edit; nil }
 
+      r.register Verb::Definition.new(
+        "history.show-duration", "Toggle duration column", "Show or hide total response time in the History list",
+        Verb::Scope::Body, available: in_history, group: :view, menu: :palette) { |ctx| ctx.history_toggle_timing_column(:duration); nil }
+      r.register Verb::Definition.new(
+        "history.show-ttfb", "Toggle TTFB column", "Show or hide time to first byte in the History list",
+        Verb::Scope::Body, available: in_history, group: :view, menu: :palette) { |ctx| ctx.history_toggle_timing_column(:ttfb); nil }
+      r.register Verb::Definition.new(
+        "history.sort-time", "Sort by time", "Show History in capture order",
+        Verb::Scope::Body, available: in_history, group: :view, menu: :palette) { |ctx| ctx.history_sort(nil); nil }
+      r.register Verb::Definition.new(
+        "history.sort-duration", "Sort by duration", "Rank History by total response time, longest first",
+        Verb::Scope::Body, available: in_history, group: :view, menu: :palette) { |ctx| ctx.history_sort(Store::Rank::Slowest); nil }
+      r.register Verb::Definition.new(
+        "history.sort-ttfb", "Sort by TTFB", "Rank History by time to first byte, longest first",
+        Verb::Scope::Body, available: in_history, group: :view, menu: :palette) { |ctx| ctx.history_sort(Store::Rank::Ttfb); nil }
+
       # --- multi-select marks (#442) ---
       # Marks make the EXISTING space menu act on N flows — every batch verb below reads
       # ctx.selected_flow_ids ("marks if any, else the cursor row"), so there are no
