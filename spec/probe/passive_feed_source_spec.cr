@@ -215,7 +215,7 @@ describe "Probe::Analyzer passive feed provenance" do
     # Repeater: RepeaterController (HTTP + WS) and MCP send_request's saved-repeater scan.
     src.should contain("probe.scan_detail(detail, repeater_id: repeater_id)")
     src.should contain("probe.scan_detail(detail, repeater_id: repeater_id, ws_messages: msgs)")
-    src.should contain("Probe::Passive.analyze(detail, planted: Probe::Planted.lookup(store))")
+    src.should contain("found = Probe::Passive.analyze(detail, disabled: rules.disabled, custom: rules.custom,")
     # Fuzzer: FuzzerController#probe_scan_fuzz_result.
     src.should contain("probe.scan_detail(detail)")
     Gori::FlowSource::Kind.values.select(&.self_scanned?).map(&.to_s).sort!

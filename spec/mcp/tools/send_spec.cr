@@ -17,17 +17,34 @@ private def with_page_origin(body : String, &)
   end
 end
 
+private def saved_send_codes(store : Gori::Store, body : String) : Array(String)
+  with_page_origin(body) do |port|
+    result = tools_for(store).call("send_request",
+      JSON.parse(%({"url":"http://127.0.0.1:#{port}/admin","save_as_repeater":true,"allow_unscoped":true})))
+    result.is_error.should be_false
+  end
+  store.probe_issues.map(&.code)
+end
+
 describe "MCP send_request(save_as_repeater) passive scan" do
   it "reports a planted marker the saved response renders" do
     with_store do |store|
       Gori::Probe::Planted.record(store, "reflected_param",
         [Gori::Probe::Active::Param.new("query", "name", "gq5ec0de01", minted: true)], "acme.test", nil)
-      with_page_origin("<td>gq5ec0de01</td>") do |port|
-        result = tools_for(store).call("send_request",
-          JSON.parse(%({"url":"http://127.0.0.1:#{port}/admin","save_as_repeater":true,"allow_unscoped":true})))
-        result.is_error.should be_false
-        store.probe_issues.map(&.code).should contain("second_order_reflection")
-      end
+      saved_send_codes(store, "<td>gq5ec0de01</td>").should contain("second_order_reflection")
+    end
+  end
+
+  it "leaves a rule the operator disabled off, and runs their custom rules" do
+    with_store do |store|
+      Gori::Probe::Planted.record(store, "reflected_param",
+        [Gori::Probe::Active::Param.new("query", "name", "gq5ec0de01", minted: true)], "acme.test", nil)
+      store.set_probe_rule_enabled("second_order_reflection", false).should be_true
+      rid = store.insert_probe_custom_rule("Build tag", "", "response", "body", "string", "build-7f3a",
+        Gori::Store::Severity::Info)
+      codes = saved_send_codes(store, "<td>gq5ec0de01</td><!-- build-7f3a -->")
+      codes.should_not contain("second_order_reflection")
+      codes.should contain("custom_p_#{rid}")
     end
   end
 end

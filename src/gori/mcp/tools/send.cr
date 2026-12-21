@@ -2001,9 +2001,12 @@ module Gori
           repeater_id, target, request.to_slice, http2, true, flow_id, 0,
           head, body, nil, duration_us, nil, nil, http3: http3)
         return unless detail = Probe.detail_from_repeater(rec)
-        store.upsert_probe_issues(
-          Probe::Passive.analyze(detail, planted: Probe::Planted.lookup(store))
-            .map { |d| Probe.with_source(d, flow_id: flow_id, repeater_id: repeater_id) })
+        # The operator's Rules config, as every other scan surface reads it: a built-in they
+        # switched off stays off here, and their custom rules run.
+        rules = Probe::Scan::RuleConfig.load(store)
+        found = Probe::Passive.analyze(detail, disabled: rules.disabled, custom: rules.custom,
+          planted: Probe::Planted.lookup(store))
+        store.upsert_probe_issues(found.map { |d| Probe.with_source(d, flow_id: flow_id, repeater_id: repeater_id) })
       rescue
         # Probe must never break send_request
       end
