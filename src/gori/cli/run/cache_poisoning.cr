@@ -36,7 +36,7 @@ module Gori
           p.on("--param=SPEC", "Query param to test, NAME or NAME=VALUE (repeatable)") { |v| inputs << cache_poisoning_input(CachePoisoning::Input.param(v), prefix) }
           p.on("--flow=ID", "Check this captured flow (repeatable; same as a positional id)") { |v| flow_ids << parse_flow_id(v, prefix) }
           project_options(p, proj, "read")
-          p.on("--unsafe-methods", "Also check POST/PUT/PATCH/DELETE: side effects run twice, then up to three times per input") { unsafe_methods = true }
+          p.on("--unsafe-methods", "Also check POST/PUT/PATCH/DELETE: side effects run twice, then up to four times per input") { unsafe_methods = true }
           p.on("--allow-unscoped", "Send even if the target is outside the project scope (Sandbox/exclude still apply)") { allow_unscoped = true }
           p.on("-k", "--insecure-upstream", "Do not verify upstream TLS certificates") { insecure = true }
           p.on("--timeout=SEC", "Per-request connect + idle timeout (seconds)") { |v| timeout = parse_count(v, "--timeout").seconds }
@@ -140,7 +140,7 @@ module Gori
         report.results.each do |r|
           line = String.build do |io|
             io << "  [" << r.verdict.label << "] " << r.input.label
-            {"poison" => r.poison, "probe" => r.probe, "control" => r.control}.each do |name, trial|
+            {"poison" => r.poison, "probe" => r.probe, "control" => r.control, "anonymous" => r.anonymous}.each do |name, trial|
               io << "  ·  " << name << ": " << cache_poisoning_trial_text(trial) if trial
             end
           end
@@ -189,6 +189,7 @@ module Gori
                   cache_poisoning_trial_fields(j, "poison", r.poison)
                   cache_poisoning_trial_fields(j, "probe", r.probe)
                   cache_poisoning_trial_fields(j, "control", r.control)
+                  cache_poisoning_trial_fields(j, "anonymous", r.anonymous)
                 end
               end
             end

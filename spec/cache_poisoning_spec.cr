@@ -16,7 +16,8 @@ private class PoisonOrigin < Gori::Fuzz::Backend
 
   def initialize(*, @keyed_header = false, @keyed_param = false, @ignore_buster = false,
                  @caches = true, @gzip = false, @in_location = false, @sticky = false,
-                 @refuse : String? = nil, @fail = false, @announce = true, @cold_first = 0)
+                 @refuse : String? = nil, @fail = false, @announce = true, @cold_first = 0,
+                 @keyed_cookie = false)
   end
 
   def origin : Gori::Fuzz::Origin
@@ -60,6 +61,7 @@ private class PoisonOrigin < Gori::Fuzz::Backend
     pairs.reject!(&.starts_with?("__gori_cache_bust=")) if @ignore_buster
     key = "#{path}?#{pairs.join('&')}"
     key += "|#{xfh}" if @keyed_header
+    key += "|#{lines.find(&.starts_with?("Cookie: "))}" if @keyed_cookie
     {xfh, utm, key}
   end
 
@@ -250,6 +252,26 @@ describe Gori::CachePoisoning do
     target_of(origin.sent[0]).should start_with("/home?utm=spring&a=1&")
     target_of(origin.sent[2]).should match(/\A\/home\?a=1&__gori_cache_bust=[0-9a-f]{16}&utm=#{result.canary}\z/)
     target_of(origin.sent[3]).should eq(target_of(origin.sent[2]).rchop("&utm=#{result.canary}"))
+  end
+
+  it "confirms POISONED without the captured session when the capture carries one" do
+    origin = PoisonOrigin.new
+    report = CP.check(poison_engine(origin), home_flow(extra: "Cookie: sid=1\r\n"), [header("X-Forwarded-Host")]).not_nil!
+    result = report.results.first
+    result.verdict.should eq(CP::Verdict::Poisoned)
+    result.anonymous.should_not be_nil
+    origin.sent.size.should eq(6)
+    origin.sent.last.should_not contain("Cookie")
+    target_of(origin.sent.last).should eq(target_of(origin.sent[3]))
+    origin.sent[0, 5].all?(&.includes?("Cookie: sid=1")).should be_true
+  end
+
+  it "reports REVIEW when only the captured session is served the poisoned entry" do
+    origin = PoisonOrigin.new(keyed_cookie: true)
+    report = CP.check(poison_engine(origin), home_flow(extra: "Cookie: sid=1\r\n"), [header("X-Forwarded-Host")]).not_nil!
+    report.results.first.verdict.should eq(CP::Verdict::Review)
+    report.results.first.anonymous.should_not be_nil
+    report.poisoned?.should be_false
   end
 
   it "drops the captured no-cache request headers from every send" do
