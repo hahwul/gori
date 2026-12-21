@@ -191,6 +191,75 @@ describe "Probe::Scan active surface dedup" do
   end
 end
 
+# Keeps every `q` it is sent and renders them all on /recent: a stored-reflection target.
+private class StoringOrigin
+  getter stored = [] of String
+
+  def initialize
+    @server = TCPServer.new("127.0.0.1", 0)
+    spawn do
+      while conn = @server.accept?
+        serve(conn)
+      end
+    rescue
+    end
+  end
+
+  def port : Int32
+    @server.local_address.port
+  end
+
+  def close : Nil
+    @server.close rescue nil
+  end
+
+  def recent : String
+    "<ul>#{@stored.map { |v| "<li>#{v}</li>" }.join}</ul>"
+  end
+
+  private def serve(conn : TCPSocket) : Nil
+    spawn do
+      line = conn.gets("\r\n", chomp: true) || ""
+      while (header = conn.gets("\r\n", chomp: true)) && !header.empty?
+      end
+      line.match(/[?&]q=([^& ]*)/).try { |m| @stored << m[1] }
+      body = line.includes?("/recent") ? recent : "ok"
+      conn << "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n" << body
+      conn.flush rescue nil
+      conn.close rescue nil
+    rescue
+      conn.close rescue nil
+    end
+  end
+end
+
+describe "Probe::Scan second-order reflection" do
+  it "records what its probes planted and reports a later capture that renders one" do
+    origin = StoringOrigin.new
+    begin
+      with_store do |store|
+        ov = Gori::HostOverrides.load(store)
+        ov.add("nonexistent.invalid", "127.0.0.1:#{origin.port}").should be_true
+        source = seed_unresolvable(store, origin.port, "/search?q=hello")
+        Gori::Probe::Scan.scan_flows(store, [source], active: true, verify_upstream: false,
+          allow_unscoped: true, overrides: ov)
+
+        # What a browser is served from /recent after the scan, captured as its own flow.
+        rendered = seed_unresolvable(store, origin.port, "/recent")
+        store.update_response(Gori::Store::CapturedResponse.new(
+          flow_id: rendered, status: 200, head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_slice,
+          body: origin.recent.to_slice, duration_us: 1_i64))
+        hits = Gori::Probe::Scan.scan_flows(store, [rendered], active: false)
+          .select(&.code.==("second_order_reflection"))
+        hits.map(&.flow_id).uniq!.should eq([rendered])
+        hits.map(&.evidence).should contain("query q planted by reflected_param (nonexistent.invalid flow ##{source})")
+      end
+    ensure
+      origin.close
+    end
+  end
+end
+
 describe "Probe::Scan passive pass" do
   # A request-free scan never waits on I/O, so it used to hold the fiber for the whole capture:
   # whoever arms `stop` (an MCP reader taking `notifications/cancelled`) never ran until the

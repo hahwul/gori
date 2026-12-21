@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Probe now reports second-order reflection. It records the canaries that active checks send, then flags a later captured response that renders one for a request that did not carry it, naming the parameter, the check and the planting flow (#2273)
 - Export an issue as a Nuclei template so CI or a team without gori can re-run the check: `gori run issues show <id> --format nuclei`, MCP `get_issue{format:"nuclei"}`, or Export → Nuclei on the Issues tab. Session headers are redacted, and a retest draft's `$ENV` and binding tokens stay as written, unless you pass `--include-sensitive`. A template that can only match the status code says so (#2274)
 - `gori run cache-poisoning` and MCP `cache_poisoning_check` test the headers and query params you name for web cache poisoning, and refuse to inject when the cache buster is not part of the cache key. In the TUI, run both cache checks from the palette on a History flow or a Miner finding; a hit is recorded as a Probe finding (#2272, #2281, #2276)
 - `gori run cache-deception` and `cache_deception_check` no longer miss a cached response when the captured request carried `Cache-Control: no-cache` or `Pragma` (#2281)

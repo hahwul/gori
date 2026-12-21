@@ -860,8 +860,8 @@ module Gori
         "ALTER TABLE repeaters ADD COLUMN ws_http_only INTEGER NOT NULL DEFAULT 0",
       ]
 
-      # `probe_oast_probes` is the ONE piece of probe state that outlives the scan that created
-      # it. Every other active rule is a synchronous function of a response gori read on the same
+      # `probe_oast_probes` is probe state that outlives the scan that created it (V57's
+      # `probe_planted_tokens` is the other). Every other active rule is a synchronous function of a response gori read on the same
       # socket it wrote; an OAST rule cannot be, because the evidence — a DNS/HTTP callback the
       # TARGET makes to a third-party interaction server — arrives seconds to hours later, over a
       # channel gori is not part of, quite possibly in a different process run.
@@ -2351,10 +2351,34 @@ module Gori
       V56_TABLES = %w[repeaters fuzz_sessions miner_sessions sequencer_sessions fuzz_runs]
       V56        = V56_TABLES.map { |table| "ALTER TABLE #{table} ADD COLUMN http3 INTEGER NOT NULL DEFAULT 0" }
 
+      # V57 — the ledger of markers gori planted in a target (#2273): which active check sent
+      # the canary, in which insertion point, and the captured flow the request was built from.
+      # It outlives the scan for the reason `probe_oast_probes` (V12) does: the response that
+      # proves the value was stored arrives later, on another request, possibly in another run.
+      # `Probe::Planted` writes it and the passive `second_order_reflection` rule reads it by
+      # the UNIQUE token. Bounded by count and age (`Store#insert_probe_planted`); the
+      # `created_at` index is what keeps the age half of that eviction off a table scan.
+      V57 = [
+        <<-SQL,
+          CREATE TABLE IF NOT EXISTS probe_planted_tokens (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at INTEGER NOT NULL,
+            token      TEXT    NOT NULL,
+            rule_id    TEXT    NOT NULL,
+            location   TEXT    NOT NULL,
+            name       TEXT    NOT NULL,
+            host       TEXT    NOT NULL,
+            flow_id    INTEGER,
+            UNIQUE(token)
+          )
+          SQL
+        "CREATE INDEX IF NOT EXISTS idx_probe_planted_created ON probe_planted_tokens (created_at)",
+      ]
+
       MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
                     V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33,
                     V34, V35, V36, V37, V38, V39, V40, V41, V42, V43, V44, V45, V46,
-                    V47, V48, V49, V50, V51, V52, V53, V54, V55, V56]
+                    V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57]
 
       def self.migrate!(db : DB::Database, read_only : Bool = false) : Nil
         db.using_connection do |conn|

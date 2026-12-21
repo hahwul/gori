@@ -71,6 +71,28 @@ describe "Gori::Probe::Triage.promote report carry-over" do
     end
   end
 
+  # The planting flow is read back from the rendering flow's stored response and the ledger.
+  # The finding's evidence text is capped at 12 labels and carries no token, so it cannot be
+  # what names the flow: here it is overwritten and the link still lands.
+  it "links the flow that planted a second-order marker beside the one that rendered it" do
+    with_store do |store|
+      planted = triage_flow(store, "/profile?name=alice")
+      rendered = triage_flow(store, "/admin/users")
+      store.update_response(Gori::Store::CapturedResponse.new(flow_id: rendered, status: 200,
+        head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_slice, body: "<td>gq5ec0de01</td>".to_slice,
+        content_type: "text/html"))
+      Gori::Probe::Planted.record(store, "reflected_param",
+        [Gori::Probe::Active::Param.new("query", "name", "gq5ec0de01", minted: true)], "acme.test", planted)
+      triage_hit(store, "https://acme.test/admin/users", rendered, code: "second_order_reflection", category: "active")
+      store.@db.exec("UPDATE probe_issues SET evidence = 'twelve other labels'")
+      store.@db.exec("UPDATE probe_planted_tokens SET created_at = 1")
+
+      res = Gori::Probe::Triage.promote(store, store.probe_issues.first)
+      links = store.list_links(Gori::Store::LinkOwnerKind::Issue, res.issue_id.not_nil!)
+      links.map(&.ref_id).should eq([rendered, planted])
+    end
+  end
+
   it "uses a custom rule's own description in place of the built-in remediation" do
     with_store do |store|
       rid = store.insert_probe_custom_rule("Internal hostname", "Strip internal hostnames from responses.",

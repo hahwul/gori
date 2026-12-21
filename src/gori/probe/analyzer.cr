@@ -2,6 +2,7 @@ require "./mode"
 require "./issue"
 require "./passive"
 require "./active"
+require "./planted"
 require "./from_repeater" # Probe.ws_transcript_possible?
 require "./event"
 require "../store"
@@ -50,6 +51,7 @@ module Gori
       @warned_degraded : Bool        # one-shot: the "active skipped, list unreadable" warning
       @oob : OutOfBand::Minter?      # OAST payload minter — nil until this project registers one
       @oob_watermark : Int64 = 0_i64 # highest oast_callbacks id already swept
+      @planted : Planted::Lookup     # the planted-token ledger read handed to every passive scan
       @oob_floor : Int64? = nil      # rewind the next sweep to this: see `execute_active`
       # The stored inputs of the Rules config, compared tick to tick by `apply_stored_config`: the
       # disabled-list row as written, and the ENABLED custom rules of both scopes (a disabled one
@@ -133,6 +135,7 @@ module Gori
         # planted in an earlier run and answered while gori was closed is matched on open.
         @oob = load_oob
         @oob_watermark = 0_i64
+        @planted = Planted.lookup(@store)
         # The mode the ROW still holds after an operator edit this process could not persist —
         # see the write path below. nil whenever memory and disk agree.
         @uncommitted_from = nil.as(Mode?)
@@ -408,7 +411,8 @@ module Gori
       private def scan_detail_result(detail : Store::FlowDetail, *,
                                      ws_messages : Array(Store::WsMessage),
                                      repeater_id : Int64?) : Bool
-        detections = Passive.analyze(detail, ws_messages, disabled: @disabled, custom: @custom)
+        detections = Passive.analyze(detail, ws_messages, disabled: @disabled, custom: @custom,
+          planted: @planted)
         persist(detections, flow_id: detail.row.id, repeater_id: repeater_id)
         true
       rescue ex : DB::Error | SQLite3::Exception
@@ -1062,6 +1066,9 @@ module Gori
         # payload, and may be slow precisely because it is fetching it. See `Probe::OutOfBand`.
         if result.ok? || result.timed_out?
           record_oob(rule, plan, detail)
+          # The in-band twin: the canaries this plan carried, for a response that renders one
+          # later (`Probe::Planted`). Same line as in `Active.analyze`, same condition.
+          Planted.record(@store, rule.info.id, plan.params, row.host, row.id)
           # The send yields for up to ACTIVE_TIMEOUT, and a target that fetches the payload at
           # once has its callback stored, and swept past with no pending row to match, before
           # the row above exists. Rewind the next sweep to where this send started; a re-read

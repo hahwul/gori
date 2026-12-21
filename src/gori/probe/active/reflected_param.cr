@@ -76,7 +76,7 @@ module Gori
           changes = [] of {InsertionPoints::Slot, InsertionPoints::Change}
           s.slots.each do |slot|
             canary = Miner::Canary.fresh
-            params << Param.new(slot.loc.label, slot.name, canary)
+            params << Param.new(slot.loc.label, slot.name, canary, minted: true)
             changes << {slot, InsertionPoints::Change.new(replace: ReflectedParam.probe_value(canary))}
           end
           request = InsertionPoints.build(detail, changes)

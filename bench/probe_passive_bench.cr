@@ -339,6 +339,46 @@ SIGNED_VIEWSTATE_FLOW = flow("GET", "/Default.aspx", "text/html; charset=utf-8",
   ("GET /Default.aspx HTTP/1.1\r\nHost: app.example.com\r\n\r\n").to_slice, nil,
   HTML_RESP_HEAD, SIGNED_VIEWSTATE_BODY)
 
+# A Miner-shaped flow: 256 canaries in the query, every one echoed in the page. The slow path
+# of `SecondOrderReflection`: each token is collected, then dropped because the request carries it.
+CANARY_ECHO_FLOW = begin
+  canaries = Array.new(256) { |i| "gq%08x" % (i.to_i64 * 2654435761_i64 % 4294967296_i64) }
+  target = "/search?" + canaries.map_with_index { |c, i| "p#{i}=#{c}" }.join('&')
+  flow("GET", target, "text/html; charset=utf-8",
+    "GET #{target} HTTP/1.1\r\nHost: app.example.com\r\n\r\n".to_slice, nil,
+    HTML_RESP_HEAD, ("<html><body>" + canaries.map { |c| "<li>#{c}</li>" }.join + "</body></html>").to_slice)
+end
+
+# 500 token-shaped strings the request does not carry and the ledger does not hold (a page of
+# stored Miner canaries): the widest batched read `SecondOrderReflection` makes for a real page.
+FOREIGN_CANARY_FLOW = begin
+  foreign = Array.new(500) { |i| "gq%08x" % (i.to_i64 * 40503 + 7) }
+  flow("GET", "/admin/params", "text/html; charset=utf-8",
+    "GET /admin/params HTTP/1.1\r\nHost: app.example.com\r\n\r\n".to_slice, nil,
+    HTML_RESP_HEAD, ("<html><body>" + foreign.map { |c| "<li>#{c}</li>" }.join + "</body></html>").to_slice)
+end
+
+# A ledger that holds nothing: every rule runs as it does in the analyzer, which always hands
+# `SecondOrderReflection` one, and each token-shaped match costs the call and no store read.
+EMPTY_LEDGER = ->(_tokens : Array(String)) { [] of Gori::Store::PlantedToken }
+
+# A real ledger at its count bound, so the foreign-canary shape pays the store's keyed read.
+FULL_LEDGER = begin
+  path = File.tempname("gori-bench-ledger", ".db")
+  store = Gori::Store.open(path)
+  cap = Gori::Store::PROBE_PLANTED_CAP
+  (0...cap).each_slice(1000) do |ids|
+    store.insert_probe_planted(ids.map { |i| {"gq%08x" % (0x80000000_i64 + i), "query", "q"} }, "reflected_param", "app.example.com", nil)
+  end
+  at_exit do
+    store.close
+    {path, "#{path}-wal", "#{path}-shm"}.each { |f| File.delete?(f) }
+  end
+  Gori::Probe::Planted.lookup(store)
+end
+
+LEDGERS = {"500 foreign canaries" => FULL_LEDGER}
+
 SHAPES = {
   "JSON API POST flow"   => JSON_FLOW,
   "JSON records POST"    => JSON_RECORD_FLOW,
@@ -361,6 +401,8 @@ SHAPES = {
   "weak JWT session"       => WEAK_JWT_FLOW,
   "ViewState page"         => VIEWSTATE_FLOW,
   "signed ViewState 15KiB" => SIGNED_VIEWSTATE_FLOW,
+  "256 canaries echoed"    => CANARY_ECHO_FLOW,
+  "500 foreign canaries"   => FOREIGN_CANARY_FLOW,
 }
 
 # `--rules`: where one flow's cost goes, rule by rule, in the order `Passive.analyze` runs them
@@ -376,7 +418,7 @@ def rule_breakdown(name : String, detail : Gori::Store::FlowDetail, n : Int32) :
     acc.clear
     b0 = GC.stats.total_bytes
     t0 = Time.instant
-    ctx = Gori::Probe::Passive::Context.new(detail)
+    ctx = Gori::Probe::Passive::Context.new(detail, planted: LEDGERS[name]? || EMPTY_LEDGER)
     nanos[0] += (Time.instant - t0).total_nanoseconds.to_i64
     bytes[0] += (GC.stats.total_bytes - b0).to_i64
     rules.each_with_index do |r, i|
@@ -443,6 +485,7 @@ puts "  (detections: json=#{Gori::Probe::Passive.analyze(JSON_FLOW).size}" \
 Benchmark.ips do |x|
   SHAPES.each do |name, detail|
     next unless only.empty? || only.any? { |o| name.includes?(o) }
-    x.report(name.ljust(22)) { Gori::Probe::Passive.analyze(detail) }
+    ledger = LEDGERS[name]? || EMPTY_LEDGER
+    x.report(name.ljust(22)) { Gori::Probe::Passive.analyze(detail, planted: ledger) }
   end
 end

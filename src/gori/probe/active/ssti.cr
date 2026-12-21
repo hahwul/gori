@@ -71,7 +71,7 @@ module Gori
           changes_b = [] of {InsertionPoints::Slot, InsertionPoints::Change}
           s.slots.each do |slot|
             canary = Miner::Canary.fresh
-            params << Param.new(slot.loc.label, slot.name, canary)
+            params << Param.new(slot.loc.label, slot.name, canary, minted: true)
             changes_a << {slot, InsertionPoints::Change.new(replace: polyglot(canary, EXPR_A))}
             changes_b << {slot, InsertionPoints::Change.new(replace: polyglot(canary, EXPR_B))}
           end

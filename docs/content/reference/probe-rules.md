@@ -76,6 +76,7 @@ Passive rules read traffic you have already captured (History flows and Repeater
 | `ops_endpoint_exposed` | Operations endpoint exposed | `infoleak` | Detects operations and diagnostics output served to clients by its machine format: Prometheus metrics, Go pprof and expvar, nginx stub_status, PHP-FPM status, Apache server-status, a Spring Boot Actuator index, and JVM heap dumps. |
 | `source_code_disclosed` | Server-side source code disclosed | `infoleak` | Detects PHP, JSP and ASP.NET source served instead of executed: a body that opens with the language's open tag or page directive, or a raw PHP tag in an HTML page. |
 | `weak_signing_secret` | Weak token signing secret | `headers` | Verifies HMAC-signed JWTs and Flask, Django and Rack session cookies against a short list of well-known default secrets. |
+| `second_order_reflection` | Second-order reflection | `active` | Flags a marker an active check sent earlier when it comes back in the response to a request that did not carry it (stored XSS, second-order injection). |
 
 ## Active rules {#active}
 

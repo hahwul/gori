@@ -54,7 +54,7 @@ module Gori
           trace_req = rebuild(detail.request_head, "TRACE", canary)
           # The TRACE canary rides a Param so detections_all can read it back positionally; the
           # location "trace" is a label, not an injection surface.
-          Plan.new(options_req, [Param.new("trace", "trace", canary)], key_string(detail, target), [trace_req])
+          Plan.new(options_req, [Param.new("trace", "trace", canary, minted: true)], key_string(detail, target), [trace_req])
         end
 
         private def key_string(detail : Store::FlowDetail, target : String) : String

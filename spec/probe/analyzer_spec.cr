@@ -1088,3 +1088,45 @@ describe "Gori::Probe::Analyzer#apply_stored_config" do
     end
   end
 end
+
+describe "Probe::Analyzer second-order reflection" do
+  it "records the canaries a sent probe carried and reports the response that renders one" do
+    with_store do |store|
+      origin = SlowFetchOrigin.new(-> { nil })
+      begin
+        flow = ->(target : String, body : String) do
+          id = store.insert_flow(Gori::Store::CapturedRequest.new(
+            created_at: 1_i64, scheme: "http", host: "127.0.0.1", port: origin.port,
+            method: "GET", target: target, http_version: "HTTP/1.1",
+            head: "GET #{target} HTTP/1.1\r\nHost: 127.0.0.1:#{origin.port}\r\n\r\n".to_slice,
+            source: Gori::FlowSource::Kind::Proxy))
+          store.update_response(Gori::Store::CapturedResponse.new(
+            flow_id: id, status: 200, head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_slice,
+            body: body.to_slice, duration_us: 1_i64))
+          store.get_flow(id).not_nil!
+        end
+        source = flow.call("/profile?name=alice", "saved")
+        analyzer = Gori::Probe::Analyzer.new(store, Gori::Scope.load(store),
+          Channel(Gori::Store::FlowEvent).new(1), Gori::Probe::Mode::Active, false)
+        rule = Gori::Probe::Active::ReflectedParam.new
+        plan = rule.plan(source).not_nil!
+        begin
+          analyzer.spec_worker_task(rule, plan, source)
+        ensure
+          analyzer.spec_release_worker_sender
+        end
+        token = plan.params[0].canary
+        store.probe_planted([token]).map(&.flow_id).should eq([source.row.id])
+
+        rendered = flow.call("/admin/users", "<td>#{token}</td>")
+        analyzer.scan_detail(rendered)
+        issue = store.probe_issues.find!(&.code.==("second_order_reflection"))
+        issue.sample_flow_id.should eq(rendered.row.id)
+        issue.evidence.should eq("query name planted by reflected_param (127.0.0.1 flow ##{source.row.id})")
+        analyzer.stop
+      ensure
+        origin.close
+      end
+    end
+  end
+end
