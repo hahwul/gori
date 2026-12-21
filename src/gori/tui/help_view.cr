@@ -405,6 +405,7 @@ module Gori::Tui
       ]},
       {"ACTIVITY", [
         Item.new("{activity.filter-source} · {activity.filter-level} · {activity.filter-actor}", "filter by source · level · actor"),
+        Item.new("{activity.detail}", "read full event details"),
         Item.new("{activity.find} · {activity.open} · {activity.copy}", "filter · open · copy"),
         Item.new("⇧X", "clear the activity feed", "activity.clear"),
       ]},

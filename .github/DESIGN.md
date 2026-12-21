@@ -7086,3 +7086,12 @@ Help and the tab pickers use the same layout for a search miss. Esc clears
 a Help search but closes a picker. Offer Ctrl+U in the picker only when the
 caret is at the end of the query. Empty Alerts and Jobs pages show their own
 toggle key for returning to all notifications.
+
+### 2026-12-21 — Activity preserves the reading position
+
+Returning to Activity refreshes the head of the feed. Replacing it with the
+first page loses selections below that page. Explicit refresh and filter
+edits still start a fresh search. The detail reader holds a snapshot and
+leaves Enter available for the event target. Esc closes one layer at a time.
+A link from Notifications carries the originating page and row id, so a
+return can restore both without marking intervening messages as read.

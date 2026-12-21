@@ -95,6 +95,7 @@ require "./notifications"
 require "./companion"
 require "./notifications_overlay"
 require "./note_detail_overlay"
+require "./event_detail_overlay"
 require "./passthrough_overlay"
 require "./listeners_overlay"
 require "./agents_overlay"
@@ -4554,10 +4555,9 @@ module Gori::Tui
     end
 
     # `anchor` is the id of the note the centre puts its cursor on, instead of the newest.
-    # Only the detail card passes one: it hands the operator back to the row they opened it
-    # from, which a fresh overlay would otherwise miss whenever a drain landed while the card
-    # was up. The verb, the badge and the chip want the newest, so they pass nil.
-    private def open_notifications_at(anchor : Int32?, page = NotificationsOverlay::Page::All) : Nil
+    # Detail cards and Activity links restore their source row by id even
+    # when newer notifications arrived during the detour.
+    private def open_notifications_at(anchor : Int32?, page = NotificationsOverlay::Page::All, *, mark_read : Bool = page.all?) : Nil
       ov = NotificationsOverlay.new(@notifications, @jobs, page)
       ov.anchor_to(anchor) if anchor
       # ↵ on a row means "open this one", and what that opens depends on what the note
@@ -4611,7 +4611,7 @@ module Gori::Tui
       # palette). Order matters either way — closing after open_palette would drop it.
       ov.on_palette = -> { leave_overlay; open_palette }
       open_overlay(ov)
-      if page.all?
+      if mark_read
         @notifications.mark_all_read
         mark_agent_replies_seen
       end
@@ -4620,9 +4620,18 @@ module Gori::Tui
     # A stale note stays selected in the ring so the message can still be read.
     private def open_notification_activity(ov : NotificationsOverlay, note : Notifications::Note) : Bool
       return false unless id = note.event_id
-      problem = open_activity_event(id)
-      ov.flash = problem
-      problem.nil?
+      tab, focus = @active_tab, @focus
+      if problem = open_activity_event(id)
+        ov.flash = problem
+        return false
+      end
+      # Keep only the origin coordinates, never the old overlay or its callbacks.
+      anchor, page = note.id, ov.page
+      activity_controller.back_to_notifications = -> {
+        focus_tab(tab, focus) unless tab == :activity
+        open_notifications_at(anchor, page, mark_read: false)
+      }
+      true
     end
 
     # One notification's long form (#1090), opened with ↵ on a ring row that carries a

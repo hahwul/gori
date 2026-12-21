@@ -246,7 +246,7 @@ report-all-keys, xterm의 `modifyOtherKeys`)를 gori가 버립니다. 그래서 
 쓰고 화살표로 움직입니다.
 
 이 규칙에 따라 <strong>Link…</strong>와 **Manage links**는 모든 탭에서 `L`(원래 `k`나 `l`),
-**Add host to scope**는 `H`(원래 `h`), Activity 피드의 **Filter by level**은 메뉴에서 `v`입니다(맨
+**Add host to scope**는 `H`(원래 `h`), Activity 피드의 **Filter by level**은 메뉴에서 `L`입니다(맨
 키는 여전히 `l`). Discover 탭의 다음/이전 실행과 Fuzzer의 **Add List payload set**은
 [팔레트](#palette-only)에만 있습니다.
 
@@ -283,7 +283,7 @@ Notes에서 **Reopen closed note**를 검색하면 마지막으로 닫은 노트
 `j`로 읽기 전용 백그라운드 작업 목록을 열고 닫을 수 있습니다.
 
 **Activity** 기록이 연결된 알림에서 `a`를 누르면 현재 필터에 가려진 기록도 바로 볼 수 있습니다.
-`Esc`를 누르면 기존 필터를 유지한 채 목록으로 돌아갑니다.
+`Esc`를 누르면 기존 알림 목록에서 읽던 항목으로 돌아갑니다. Activity의 필터와 읽던 위치도 유지됩니다.
 `Enter`는 질문, 상세 내용, 결과가 있으면 해당 항목을 열고, 기록이 연결된 요약 알림에서는
 Activity를 엽니다. 기록이 삭제된 뒤에도 `v`나 `Space`로 알림 전문을 읽을 수 있습니다.
 

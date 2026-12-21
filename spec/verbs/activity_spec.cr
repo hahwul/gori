@@ -10,6 +10,7 @@ describe "Gori::Verbs.register_activity" do
     {"activity.open"          => :activity_open,
      "activity.filter-source" => :activity_filter_source,
      "activity.filter-level"  => :activity_filter_level,
+     "activity.detail"        => :activity_detail,
      "activity.copy"          => :activity_copy,
      "activity.find"          => :activity_find,
      "activity.clear-filters" => :activity_clear_filters,
@@ -18,6 +19,12 @@ describe "Gori::Verbs.register_activity" do
       r[id].scope.should eq(Gori::Verb::Scope::ProjectActivity)
       verb_intents(r, id).should eq([intent])
     end
+  end
+
+  it "keeps the event reader distinct from the level filter in the menu" do
+    r["activity.detail"].chords.should eq([typed_chord("v")])
+    r["activity.detail"].menu_key.should eq('v')
+    r["activity.filter-level"].menu_key.should eq('L')
   end
 
   # The feed was one of four scopes with no copy at all, on a tab whose rows are the record an

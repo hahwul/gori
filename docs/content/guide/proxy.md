@@ -997,6 +997,8 @@ is hidden to leave room for the description. `Esc` returns to the filtered Activ
 
 The **Activity** tab shows the project's event feed, newest first. Config changes, background jobs and agent tool calls appear with their actor. Filter by `s` source, `l` level, `a` actor or `/` text. `↵` opens a flow or session named by an event. `⇧X` clears the feed after confirmation. The tab is available through `0:Tabs` by default.
 
+Press `v` to read the full event. Scroll with the arrow or page keys, copy the displayed details with `y`, and press `Esc` to return. When you switch tabs, Activity keeps the selected event and loaded pages. Newer events appear above the selection with a count on the border. Staying on the newest event follows new arrivals.
+
 Each message delivery to an agent appears under `operator`. Notifications from [`gori run notify`](/reference/cli/#run-notify) appear under `script`. **Clearing the feed also deletes the agent audit trail.**
 
 ## Next Steps
