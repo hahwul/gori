@@ -91,3 +91,19 @@ measure("replace selection", 30) do
   field.insert('x')
   field.value.bytesize
 end
+
+# A non-ASCII prefix takes the field and selection off the byte-per-cell
+# path. The viewport stays near the beginning of a long, already sized line.
+wide = "한글 e\u{301}👩‍💻 " * 32768
+ending = wide.size - 1
+measure("mixed selection", 15) do
+  screen.char_span_bg(0, 0, wide, 1, ending, Theme.accent)
+  backend.grid[0][2].ord
+end
+measure("mixed offscreen", 15) do
+  screen.char_span_bg(0, 0, wide, ending - 20, ending, Theme.accent)
+  backend.grid[0][2].ord
+end
+measure("mixed input", 30) { screen.input_line(0, 0, wide, 135, "", Theme.text) }
+measure("mixed scrolled hit", 30) { Screen.input_pointer(wide, 45, 43, 100).caret }
+measure("mixed drag window", 15) { Screen.input_window(wide, 54, "", 100, 45) }
