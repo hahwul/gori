@@ -19,14 +19,14 @@ default:
 dev: build
     ./bin/gori
 
-[doc('Build bin/gori, fetching and building missing HTTP/3 libraries.')]
+[doc('Build bin/gori. Builds missing HTTP/3 libraries with cmake.')]
 [group('build')]
 build:
     @scripts/build-quic-deps.sh --if-needed
     shards build
 
 # Build pinned ngtcp2 1.26.0 and nghttp3 1.19.0 into .quic-deps (#825). Then `just build`.
-[doc('Build pinned ngtcp2 and nghttp3 for HTTP/3.')]
+[doc('Build pinned ngtcp2 and nghttp3 for HTTP/3. Needs cmake.')]
 [group('build')]
 quic-deps:
     scripts/build-quic-deps.sh
