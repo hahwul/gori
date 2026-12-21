@@ -4,6 +4,7 @@
 
 - Decoder inspects WebAuthn, FIDO2 and passkey credential responses, authenticator data, and DPoP proofs; the JWT flow view also finds DPoP request headers. These views do not verify signatures or request binding (#2292).
 - History identifies A2A JSON-RPC calls and shows their task IDs, parameters and paired replies in an A2A pane. CLI and MCP flow details identify these calls too (#2294).
+- History details identify gRPC-Web and Connect calls and show application errors from body trailers, end-stream messages or unary JSON responses. (#2295)
 - Filter captured flows by first-byte or total response time with `ttfb:` and `duration:`. Show or hide timing columns, sort History by either metric, or select `ttfb_us` and `duration_us` in MCP `list_history` (#2275)
 - Probe now reports second-order reflection. It records the canaries that active checks send, then flags a later captured response that renders one for a request that did not carry it, naming the parameter, the check and the planting flow (#2273)
 - Export an issue as a Nuclei template so CI or a team without gori can re-run the check: `gori run issues show <id> --format nuclei`, MCP `get_issue{format:"nuclei"}`, or Export → Nuclei on the Issues tab. Session headers are redacted, and a retest draft's `$ENV` and binding tokens stay as written, unless you pass `--include-sensitive`. A template that can only match the status code says so (#2274)
