@@ -86,7 +86,8 @@ module Gori
     # newest first: "the slowest request", "the largest response". An agent without it hunted
     # the slowest flow with `dur:>N` guesses, five calls for one row. A top-N, not a pager: a
     # rank is not stable while capture appends, so it takes no cursor. Duration and size sit in
-    # `idx_flows_list` (V37); TTFB is read from the flow only when that rank is requested.
+    # `idx_flows_list` (V37); sorting by TTFB reads the flow table. The list
+    # projection's keyed TTFB lookup runs only for returned rows.
     # A flow with no response yet ranks last by duration,
     # and by its request bytes by size, as `size:` counts it. Raises on a failed query.
     def ranked(filter : QL::Filter?, by : Rank, limit : Int32, control : QueryControl? = nil) : Array(FlowRow)

@@ -729,6 +729,7 @@ module Gori::Tui
     end
 
     def toggle_follow : Nil
+      return back_to_live if @history.rank
       @history.toggle_follow
       @host.status(@history.follow? ? "following newest" : "follow off")
     end
