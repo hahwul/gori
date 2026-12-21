@@ -162,14 +162,14 @@ module Gori
 
       Fields (: value match, a case-insensitive SUBSTRING on host path url header; ~ regex):
       path:/v1/ also hits /api/v1/x and host:shop.test hits cdn.shop.test — anchor: path~^/v1/ host~^shop\\.test$
-        host port path method scheme proto status size reqsize respsize dur header body ws rpc llm url stub rewritten static src via scope cache
+        host port path method scheme proto status size reqsize respsize dur duration ttfb header body ws rpc llm url stub rewritten static src via scope cache
 
       Sides: header: and body: search REQUEST AND RESPONSE; prefix req. or resp. (res.) for one side —
       req.body:token resp.header:set-cookie -resp.body:abcd. req.size/resp.size = reqsize/respsize.
       header: is a substring of the head, so header:authorization also hits X-Authorization-Debug;
       one header NAME: req.header~(?im)^authorization: (-req.header~… = requests without it).
 
-      Comparisons (status port size reqsize respsize dur): status:>=500  port:8443  size:>10000  dur:<2s (ms default; ms|s)
+      Comparisons (status port size reqsize respsize dur duration ttfb): status:>=500  size:>10000  ttfb:>2s (ms default; ms|s)
       Status class: status:5xx  status:4xx
       Protocol: proto:ws  proto:grpc  proto:sse  proto:http   HTTP version: proto:h1  proto:h2  proto:h3
 
@@ -307,8 +307,8 @@ module Gori
       when "size", "reqsize", "respsize"
         return nil if numeric_cond("size", value)
         "size expects a number (e.g. >1000, 50k)"
-      when "dur"
-        return nil if duration_cond(value)
+      when "dur", "duration", "ttfb"
+        return nil if duration_cond(value, field == "ttfb" ? "ttfb_us" : "duration_us")
         "duration expects a number or unit (e.g. >500ms, 1.5s)"
       end
     end
@@ -487,7 +487,7 @@ module Gori
     # History's and Colormarker's completion pools, Colormarker's unknown-field refusal and the
     # docs all read it, so a field added to `field_cond` becomes offerable everywhere at once
     # instead of in the four hand-kept copies that used to drift.
-    FIELDS = %w[host port path url method scheme proto status size reqsize respsize dur header body ws rpc llm stub rewritten static src via client scope cache
+    FIELDS = %w[host port path url method scheme proto status size reqsize respsize dur duration ttfb header body ws rpc llm stub rewritten static src via client scope cache
       req.header resp.header req.body resp.body]
 
     # The fields `~` compiles on. `method` and `scheme` are text columns like `host`, so a regex over
@@ -872,6 +872,8 @@ module Gori
       "reqsize"     => "request bytes only",
       "respsize"    => "response bytes only",
       "dur"         => "latency; ms unless suffixed — dur:>1.5s",
+      "duration"    => "total response time — duration:>1.5s",
+      "ttfb"        => "time to first byte — ttfb:>500ms",
       "header"      => "head bytes, BOTH sides — see req./resp.",
       "body"        => "body via index: 8 KiB/side, no compressed",
       "ws"          => "WebSocket text/binary messages — ws~ regex",
@@ -957,7 +959,7 @@ module Gori
       {"compressed bodies", "body: skips them, body~ reads the gzip — neither matches"},
       {"-body: on a big body", "the index stops at 8 KiB/side, so it KEEPS a deep hit"},
       {"path: vs the query string", "path: matches both, so -path:x drops ?q=x too"},
-      {"-status: -dur: -respsize:", "a pending flow has NULL there and falls out of both"},
+      {"-status: -dur: -ttfb: -respsize:", "a pending flow has NULL there and falls out of both"},
       {"a dropped term broadens", "status:>=foo is ignored, not refused — use ql_explain"},
       {"a bad regex matches nothing", "body~[ is a HARD error, never silently dropped"},
       {"scope: with no scope rules", "nothing is in scope, so in AND out match nothing"},
@@ -975,7 +977,7 @@ module Gori
       {"-path:/static", "leading - excludes — so does NOT path:/static"},
       {"NOT (host:cdn OR host:img)", "NOT or -( negates a whole group"},
       {"body~secret\\d+", "~ is regex; : is plain substring"},
-      {"status:>=500 dur:>1.5s", ">= <= > < = on status port size dur"},
+      {"status:>=500 ttfb:>1.5s", ">= <= > < = on status port size dur duration ttfb"},
       {"resp.body:token", "req. / resp. picks one side of body: header:"},
       {"host:\"my host\"", "quotes keep spaces inside one term"},
       {"login", "a bare word searches method, host and path"},
@@ -1067,7 +1069,7 @@ module Gori
       when "status"                              then status_cond(value)
       when "port"                                then port_cond(value)
       when "size", "reqsize", "respsize"         then size_cond(field, value)
-      when "dur"                                 then duration_cond(value)
+      when "dur", "duration", "ttfb"             then duration_cond(value, field == "ttfb" ? "ttfb_us" : "duration_us")
       when "header", "req.header", "resp.header" then header_cond(value, side_of(field))
       when "body", "req.body", "resp.body"       then body_cond(value, fts, body_max, side_of(field))
       when "ws"                                  then ws_cond(value, regex: false, body_max: body_max)
@@ -1673,7 +1675,7 @@ module Gori
     # `duration_us`. A trailing `ms` (×1000) or `s` (×1_000_000) overrides the default
     # ms scale; the magnitude is parsed as a float so `dur:>1.5s` works. NULL duration
     # (no response yet) never matches, same as size:.
-    private def self.duration_cond(value : String) : {String, Array(DB::Any)}?
+    private def self.duration_cond(value : String, column : String = "duration_us") : {String, Array(DB::Any)}?
       op, rest = split_op(value)
       scale_us = 1000.0 # ms → µs (default)
       # Match the unit suffix case-insensitively, mirroring numeric_cond's kb/mb/… handling,
@@ -1694,7 +1696,7 @@ module Gori
       # QL.parse (a crash on a single TUI keystroke); size: drops the same way via
       # to_i64?. 9e18 is safely inside Int64 and astronomically beyond any real latency.
       return nil unless us.abs < 9.0e18
-      {"duration_us #{op} ?", [us.to_i64] of DB::Any}
+      {"#{column} #{op} ?", [us.to_i64] of DB::Any}
     end
 
     # header: substring-matches the raw request/response head bytes (request line /

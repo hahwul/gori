@@ -10,7 +10,7 @@ private def seed_count_flow(store : Gori::Store, host : String, status : Int32) 
   id
 end
 
-private def seed_ranked_flow(store : Gori::Store, host : String, dur_us : Int64?, size : Int32) : Int64
+private def seed_ranked_flow(store : Gori::Store, host : String, dur_us : Int64?, size : Int32, ttfb_us : Int64? = nil) : Int64
   id = store.insert_flow(Gori::Store::CapturedRequest.new(
     created_at: 1_i64, scheme: "https", host: host, port: 443,
     method: "GET", target: "/", http_version: "HTTP/1.1",
@@ -18,7 +18,7 @@ private def seed_ranked_flow(store : Gori::Store, host : String, dur_us : Int64?
   return id unless dur_us # no response yet
   store.update_response(Gori::Store::CapturedResponse.new(
     flow_id: id, status: 200, head: "HTTP/1.1 200 OK\r\n\r\n".to_slice, body: Bytes.new(size),
-    body_size: size.to_i64, duration_us: dur_us))
+    body_size: size.to_i64, ttfb_us: ttfb_us, duration_us: dur_us))
   id
 end
 
@@ -84,13 +84,14 @@ describe Gori::Store do
   describe "#ranked" do
     it "returns the top flows by duration or total size, ties newest first, unanswered last by duration" do
       with_store do |store|
-        fast = seed_ranked_flow(store, "a.test", 5_000_i64, 900)
-        slow = seed_ranked_flow(store, "a.test", 90_000_i64, 10)
-        tie = seed_ranked_flow(store, "b.test", 90_000_i64, 20)
+        fast = seed_ranked_flow(store, "a.test", 5_000_i64, 900, 4_000_i64)
+        slow = seed_ranked_flow(store, "a.test", 90_000_i64, 10, 10_000_i64)
+        tie = seed_ranked_flow(store, "b.test", 90_000_i64, 20, 50_000_i64)
         pending = seed_ranked_flow(store, "a.test", nil, 0)
         store.ranked(nil, Gori::Store::Rank::Slowest, 10).map(&.id).should eq([tie, slow, fast, pending])
         store.ranked(nil, Gori::Store::Rank::Slowest, 1).map(&.id).should eq([tie])
         store.ranked(nil, Gori::Store::Rank::Largest, 1).map(&.id).should eq([fast])
+        store.ranked(nil, Gori::Store::Rank::Ttfb, 4).map(&.id).should eq([tie, slow, fast, pending])
         filter = Gori::QL.parse("host:a.test")
         store.ranked(filter, Gori::Store::Rank::Slowest, 2).map(&.id).should eq([slow, fast])
       end

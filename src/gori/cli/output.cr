@@ -119,6 +119,7 @@ module Gori
           j.field "size", row.size
           j.field "response_size", row.response_size
           j.field "duration_us", row.duration_us
+          j.field "ttfb_us", row.ttfb_us
           json_captured(j, "content_type", row.content_type)
           # Kept in lockstep with MCP::Serialize.flow_row (spec/cli/run/history_spec.cr pins
           # the two key sets against each other): a consumer of either feed has no other way

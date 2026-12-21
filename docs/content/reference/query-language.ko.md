@@ -26,6 +26,8 @@ gori에는 플로우를 걸러내는 작은 쿼리 언어(QL)가 있습니다. �
 | `size` | 요청 + 응답 전체 바이트 |
 | `reqsize` / `respsize` | 각 방향의 바이트 수 |
 | `dur` | 응답 시간(밀리초) |
+| `duration` | 전체 응답 시간(밀리초), `dur`와 동일 |
+| `ttfb` | 첫 바이트까지 걸린 시간(밀리초) |
 | `header` | 헤드(요청 + 응답 헤더) 부분 문자열 |
 | `body` | 본문 전문 검색(trigram FTS 인덱스) |
 | `ws` | 소켓이 값을 담은 TEXT 또는 BINARY 메시지를 주고받은 WebSocket 플로우, 방향 무관([아래](#websocket-messages)) |
@@ -181,16 +183,19 @@ status:2xx      status:4xx      status:5xx
 
 ## 비교 {#comparisons}
 
-숫자 필드(`status`, `port`, `size`, `reqsize`, `respsize`, `dur`)는 비교 연산자 `<`, `<=`, `>`, `>=`, `=`를 지원합니다:
+숫자 필드(`status`, `port`, `size`, `reqsize`, `respsize`, `dur`, `duration`, `ttfb`)는 비교 연산자 `<`, `<=`, `>`, `>=`, `=`를 지원합니다:
 
 ```text
 status:>=500        서버 오류
 size:>100000        큰 교환
 dur:>500            500ms보다 느림
 dur:<2s             2s보다 빠름 (s / ms 접미사 허용)
+ttfb:>2s           첫 바이트까지 2초 초과
 size:>100k          바이트 필드는 k/kb, m/mb, g/gb 접미사 허용
 status:>=4xx        클래스 약어에도 비교 연산자를 붙일 수 있음
 ```
+
+History의 Space 메뉴에서 **DUR**와 **TTFB** 열 표시를 켜거나 끄고, 캡처 시간·전체 응답 시간·첫 바이트 시간 순으로 정렬할 수 있습니다. 응답 시간 정렬은 긴 값부터 보여주며 응답이 도착하면 목록을 갱신합니다. `ttfb:` 필터를 쓰면 공간이 허락할 때 TTFB 열도 표시합니다.
 
 ## 정규 표현식 {#regular-expressions}
 
@@ -317,7 +322,7 @@ host:"my host"                        공백까지 포함한 하나의 host 값
 
 홀드 게이트와 Extract 규칙 조건은 캡처되기 전의 흐르는 메시지 하나를 평가하므로, 그 메시지가
 답할 수 없는 History 필드는 거부합니다. `scope:`(프로젝트의 스코프 규칙은 메시지의
-일부가 아님), `size:`·`reqsize:`·`respsize:`·`dur:`(교환이 아직 끝나지 않음), `stub:`·`rewritten:`·`static:`·
+일부가 아님), `size:`·`reqsize:`·`respsize:`·`dur:`·`duration:`·`ttfb:`(교환이 아직 끝나지 않음), `stub:`·`rewritten:`·`static:`·
 `src:`·`via:`·`cache:`·`rpc:`·`llm:`·`ws:`(게이트가 쥔 것은 트랜스크립트가 아니라 메시지 하나이고, 그 `body:`가 이미
 그 메시지를 뜻함), 한쪽 방향만 보는 `req.`/`resp.` 표기가 그렇습니다. 거부된 필드를 대신
 자유 텍스트로 검색하는 일도 없습니다. 입력하는 자리에서 그렇게 알려주고, 그런 필드를
@@ -354,7 +359,7 @@ Intercept 바와 컬러 규칙 바 모두 입력하는 동안 필드 이름과 �
 
 쿼리 결과가 멀쩡해 보여도 실제로는 일부 행을 확인하지 않은 경우가 몇 가지 있습니다.
 
-- **대기 중인 플로우**에는 상태, 지속 시간, 응답 크기가 없어 `status:`와 `-status:` 양쪽에서 모두 빠집니다(`dur`, `respsize`도 같습니다).
+- **대기 중인 플로우**에는 상태, 지속 시간, 첫 바이트 시간, 응답 크기가 없어 `status:`와 `-status:` 양쪽에서 모두 빠집니다(`dur`, `duration`, `ttfb`, `respsize`도 같습니다).
 - **버려진 항목은 쿼리를 넓힙니다.** gori가 읽을 수 없는 값(`status:>=foo`)은 거부되지 않고 무시되지만, 무시된 사실은 알려 줍니다. `gori run`은 경고를 출력하고, MCP 쿼리 도구는 응답의 `ignored_terms`에 그 항목을 적습니다(`strict:true`를 주면 쿼리를 거절합니다). `count_only`를 준 `list_history`는 예외입니다. 개수에는 필터가 넓어졌음을 보여 줄 행이 없으므로, `strict:false`를 주지 않으면 그런 쿼리를 거절합니다. 무엇이 남았는지는 `ql_explain`으로 확인하세요.
 - **잘못된 정규식은 오류입니다.** 조용히 버려지지 않고 `body~[`는 쿼리 전체를 실패시킵니다.
 - <strong>큰 본문에 `-body:`</strong>를 쓰면 8 KiB 인덱스 한도 너머의 일치를 인덱스가 보지 못해 그대로 남깁니다.

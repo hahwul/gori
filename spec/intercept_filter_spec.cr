@@ -394,7 +394,7 @@ describe Gori::InterceptFilter do
   # from `QL::FIELDS - FIELDS` is what keeps the two from disagreeing again.
   describe "every QL field a live message cannot answer" do
     it "is refused by name rather than degraded to free text" do
-      %w[size reqsize respsize dur stub static src via scope req.header resp.header req.body resp.body].each do |f|
+      %w[size reqsize respsize dur duration ttfb stub static src via scope req.header resp.header req.body resp.body].each do |f|
         Gori::InterceptFilter::UNSUPPORTED_FIELDS.should contain(f)
       end
       # An alias resolves before the check, so `res.body:` cannot free-text past it.
@@ -418,6 +418,8 @@ describe Gori::InterceptFilter do
 
     it "says WHY, per field, in the one sentence the five refusing surfaces share" do
       Gori::InterceptFilter.unsupported_field_reason("dur:>500")
+        .not_nil!.should contain("has no size or duration yet")
+      Gori::InterceptFilter.unsupported_field_reason("ttfb:>500")
         .not_nil!.should contain("has no size or duration yet")
       Gori::InterceptFilter.unsupported_field_reason("stub:yes")
         .not_nil!.should contain("CAPTURE decision")

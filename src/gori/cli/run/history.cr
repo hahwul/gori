@@ -369,8 +369,8 @@ module Gori
           p.on("-qQL", "--query=QL", "Filter with a QL query (host: status:>=500 size:>10000 dur:>500 header: body~rx …)") { |v| query = once(query, v, "-q/--query") }
           p.on("-nN", "--limit=N", "Max rows, newest first (oldest first with --since) (default 50)") { |v| limit = parse_count(v, "--limit"); limit_given = true }
           p.on("--count", "Print how many flows match (the same filters as the listing) instead of listing them") { count_only = true }
-          p.on("--sort=RANK", "List the top -n matches by slowest (duration) or largest (request + response bytes) instead of newest first") do |v|
-            rank = Store::Rank.parse?(v) || usage_abort("gori run history: --sort is slowest or largest, got #{v.inspect}")
+          p.on("--sort=RANK", "List the top -n matches by slowest (duration), ttfb (time to first byte), or largest (request + response bytes) instead of newest first") do |v|
+            rank = Store::Rank.parse?(v) || usage_abort("gori run history: --sort is slowest, ttfb or largest, got #{v.inspect}")
           end
           p.on("--since=ID", "Tail newer: only flows with id > ID, OLDEST first (0 = from the start). Pass the last row's id back for the next page") { |v| since_id = history_cursor(v, "--since") }
           p.on("--before-id=ID", "Page older: only flows with id < ID, newest first. Pass the last row's id back for the next page") { |v| before_id = history_cursor(v, "--before-id") }

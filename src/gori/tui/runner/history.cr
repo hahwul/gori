@@ -77,6 +77,14 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
 
   forward history_query : Nil, to: history_controller
 
+  def history_sort(rank : Store::Rank?) : Nil
+    history_controller.sort_history(rank)
+  end
+
+  def history_toggle_timing_column(kind : Symbol) : Nil
+    history_controller.toggle_timing_column(kind)
+  end
+
   # A flow id is an object selector, not a QL field (#1369). Keep the prompt separate from
   # History's `/` bar. Resolve the detail while the card is still open, then perform the
   # cross-tab hop from on_close: the generic modal dispatcher would otherwise erase :detail

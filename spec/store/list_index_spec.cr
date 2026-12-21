@@ -77,7 +77,7 @@ describe "History list covering index (schema V37)" do
   it "answers the projection filters from the index without a sort" do
     with_store do |store|
       ["host:api", "path:/admin", "url:example.com/api", "method:DELETE", "scheme:https",
-       "src:repeater", "src:gori", "via:mcp", "-via:mcp", "size:>1000", "reqsize:>1000", "respsize:>1mb", "dur:>800ms",
+       "src:repeater", "src:gori", "via:mcp", "-via:mcp", "size:>1000", "reqsize:>1000", "respsize:>1mb", "dur:>800ms", "ttfb:>200ms",
        "stub:true", "static:false", "-status:200", "proto:grpc", "proto:sse", "host~^cdn",
        "path~/v2/.*/items", "zzqxnomatch",
        # A two-sided status range is spelled `+status` so it does not take idx_flows_status
@@ -158,6 +158,36 @@ describe "History list covering index (schema V37)" do
         index_columns(store, "idx_flows_list").first.should eq("id")
         store.recent_flows(10).should eq(before)
         store.search(Gori::QL.parse("status:404"), 10).map(&.id).should eq([ids[2]])
+      ensure
+        store.close
+      end
+    ensure
+      File.delete?(path)
+      File.delete?("#{path}-wal")
+      File.delete?("#{path}-shm")
+      File.delete?("#{path}.open.lock")
+    end
+  end
+
+  it "adds first-byte time to the covering index when upgrading V57" do
+    path = File.tempname("gori-list-v58", ".db")
+    begin
+      store = Gori::Store.open(path)
+      id = store.insert_flow(list_request("/timing"))
+      store.update_response(Gori::Store::CapturedResponse.new(flow_id: id, status: 200,
+        head: "HTTP/1.1 200 OK\r\n\r\n".to_slice, ttfb_us: 31_000_i64,
+        duration_us: 50_000_i64))
+      store.flush
+      store.@db.exec("DROP INDEX idx_flows_list")
+      store.@db.exec(Gori::Store::Schema::V37.first)
+      store.@db.exec("PRAGMA user_version = 57")
+      store.close
+
+      store = Gori::Store.open(path)
+      begin
+        index_columns(store, "idx_flows_list").should contain("ttfb_us")
+        store.search(Gori::QL.parse("ttfb:>30ms"), 10).map(&.id).should eq([id])
+        store.flow_row(id).not_nil!.ttfb_us.should eq(31_000_i64)
       ensure
         store.close
       end

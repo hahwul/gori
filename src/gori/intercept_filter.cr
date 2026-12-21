@@ -256,7 +256,7 @@ module Gori
       case QL::FIELD_ALIASES[field]? || field
       when "scope"
         "the project's scope rules are not part of a message"
-      when "size", "reqsize", "respsize", "dur"
+      when "size", "reqsize", "respsize", "dur", "duration", "ttfb"
         "an exchange that has not finished has no size or duration yet"
       when "stub"
         "whether a body was stored is a CAPTURE decision, made after this gate"

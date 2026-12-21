@@ -20,7 +20,7 @@ module Gori
 
     SELECT_ROW = <<-SQL
       SELECT id, created_at, scheme, method, host, port, target, status,
-             request_size, response_size, state, duration_us, content_type,
+             request_size, response_size, state, duration_us, ttfb_us, content_type,
              short_circuited, advisory, request_content_type, connect_protocol,
              source, source_surface, source_ref, #{INTERCEPT_EDITED}, #{RULE_HITS}, #{CLIENT_TAG}
       FROM flows
@@ -66,10 +66,15 @@ module Gori
     # What `ranked` orders by, highest first.
     enum Rank
       Slowest # duration_us
+      Ttfb    # time to first byte
       Largest # request + response bytes, the `size` a row prints and `size:` filters on
 
       def column : String
-        slowest? ? "duration_us" : "(request_size + COALESCE(response_size, 0))"
+        case self
+        when .slowest? then "duration_us"
+        when .ttfb?    then "ttfb_us"
+        else                "(request_size + COALESCE(response_size, 0))"
+        end
       end
     end
 
@@ -650,7 +655,7 @@ module Gori
       detail = nil.as(FlowDetail?)
       @db.query(<<-SQL, args: args) do |rs|
         SELECT id, created_at, scheme, method, host, port, target, status,
-               request_size, response_size, state, duration_us, content_type,
+               request_size, response_size, state, duration_us, ttfb_us, content_type,
                short_circuited, advisory, request_content_type, connect_protocol,
                source, source_surface, source_ref, #{INTERCEPT_EDITED}, #{RULE_HITS}, #{CLIENT_TAG},
                http_version, request_head, #{request_body}, response_head, #{response_body},
