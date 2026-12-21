@@ -36,7 +36,7 @@ abstract class Gori::Verb::ExecContext
   abstract def history_view_pick : Nil    # open the view picker (#776)
   abstract def toggle_static_assets : Nil # hide/show static assets in History + Sitemap (#1239)
   abstract def history_columns_edit : Nil # open the user-defined column editor (#819)
-  abstract def history_sort(rank : Store::Rank?) : Nil
+  abstract def history_sort(rank : Gori::Store::Rank?) : Nil
   abstract def history_toggle_timing_column(kind : Symbol) : Nil
   # Fetch the selected flow's target schema by gRPC server reflection (#827). An OUTBOUND
   # request, made only here — never on capture and never on opening a flow (P4).
