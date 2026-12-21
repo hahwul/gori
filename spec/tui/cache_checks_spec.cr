@@ -79,6 +79,15 @@ private def drain_until_landed(checks : CacheChecks) : Nil
   end
 end
 
+private def drain_until_idle(checks : CacheChecks) : Nil
+  deadline = Time.instant + 10.seconds
+  while checks.running?
+    raise "the cache checks never finished" if Time.instant > deadline
+    checks.drain
+    sleep 1.millisecond
+  end
+end
+
 private def poison_input : Gori::CachePoisoning::Input
   Gori::CachePoisoning::Input.header("X-Forwarded-Host").as(Gori::CachePoisoning::Input)
 end
@@ -163,6 +172,19 @@ describe CacheChecks do
       host.statuses.last.should eq("cache deception: already checking flow #7")
       host.jobs.active.size.should eq(1)
       drain_until_landed(checks)
+    end
+  end
+
+  it "checks two inputs of one flow side by side, and refuses only the same input twice" do
+    with_checks(MockCache.new) do |checks, host, _session|
+      lang = Gori::CachePoisoning::Input.header("lang").as(Gori::CachePoisoning::Input)
+      checks.poisoning(flow(9_i64, "/home"), poison_input)
+      checks.poisoning(flow(9_i64, "/home"), lang)
+      host.jobs.active.size.should eq(2)
+      checks.poisoning(flow(9_i64, "/home"), lang)
+      host.statuses.last.should eq("cache poisoning: already checking flow #9 (header lang)")
+      host.jobs.active.size.should eq(2)
+      drain_until_idle(checks)
     end
   end
 

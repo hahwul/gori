@@ -45,7 +45,7 @@ module Gori::Tui
       if reason = CacheDeception.skip_reason(detail, false)
         return refuse("cache deception", detail, reason, "cache-deception")
       end
-      start("deception:#{detail.row.id}", "cache deception", detail) do |engine, stop|
+      start("deception:#{detail.row.id}", "cache deception", "flow ##{detail.row.id}", detail) do |engine, stop|
         CacheDeception.check(engine, detail, stop)
       end
     end
@@ -54,7 +54,8 @@ module Gori::Tui
       if reason = CachePoisoning.skip_reason(detail, false)
         return refuse("cache poisoning", detail, reason, "cache-poisoning")
       end
-      start("poisoning:#{detail.row.id}", "cache poisoning", detail) do |engine, stop|
+      subject = "flow ##{detail.row.id} (#{DisplayColumns.display_safe(input.label)})"
+      start("poisoning:#{detail.row.id}:#{input.label}", "cache poisoning", subject, detail) do |engine, stop|
         CachePoisoning.check(engine, detail, [input], stop)
       end
     end
@@ -90,14 +91,14 @@ module Gori::Tui
       @host.status(line)
     end
 
-    private def start(key : String, what : String, detail : Store::FlowDetail,
+    private def start(key : String, what : String, subject : String, detail : Store::FlowDetail,
                       &check : Authorize::Engine, Proc(Bool) -> Outcome) : Nil
-      return @host.status("#{what}: already checking flow ##{detail.row.id}") if @inflight.includes?(key)
+      return @host.status("#{what}: already checking #{subject}") if @inflight.includes?(key)
       outbound = Outbound.interactive(@host.session.scope)
       engine = @engine_for.call(outbound)
-      job = @host.jobs.start(:cache_check, "#{what} ##{detail.row.id}")
+      job = @host.jobs.start(:cache_check, "#{what} #{subject}")
       @inflight << key
-      @host.status("#{what}: checking flow ##{detail.row.id}…")
+      @host.status("#{what}: checking #{subject}…")
       results = @results
       stop = -> { @stopping }
       spawn(name: "gori-cache-check") do
