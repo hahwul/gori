@@ -188,6 +188,17 @@ describe CacheChecks do
     end
   end
 
+  it "delivers every result when more checks finish than the buffer holds" do
+    with_checks(MockCache.new) do |checks, host, _session|
+      count = CacheChecks::RESULTS_BUFFER + 4
+      (1..count).each { |i| checks.deception(flow(i.to_i64, "/account.css", extra: "Cookie: sid=1\r\n")) }
+      sleep 50.milliseconds # every check finishes before the first drain
+      drain_until_idle(checks)
+      host.notifications.all.size.should eq(count)
+      host.jobs.active.should be_empty
+    end
+  end
+
   it "stops a running check on project exit and reports no verdict" do
     backend = MockCache.new
     with_checks(backend) do |checks, host, _session|

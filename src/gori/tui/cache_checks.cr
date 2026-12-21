@@ -18,6 +18,9 @@ module Gori::Tui
     alias Outcome = CacheDeception::Report | CachePoisoning::Report | String?
     alias EngineFor = Proc(Outbound, Authorize::Engine)
 
+    # A full buffer makes a finished fiber wait for the next drain (see `deliver`).
+    RESULTS_BUFFER = 32
+
     DECEPTION_CODE = "cache_deception"
     POISONING_CODE = "cache_poisoning"
 
@@ -26,9 +29,7 @@ module Gori::Tui
     # `engine_for` builds the engine on the UI fiber; specs hand in one over a fake backend.
     def initialize(@host : Host, engine_for : EngineFor? = nil)
       @engine_for = engine_for || live_engine
-      # Buffered so a finished fiber never waits on the UI; a result left after the project
-      # closed is dropped (`select … else`).
-      @results = Channel(Done).new(32)
+      @results = Channel(Done).new(RESULTS_BUFFER)
       @inflight = Set(String).new
       @stopping = false
     end
@@ -109,9 +110,20 @@ module Gori::Tui
         ensure
           outbound.close
         end
+        deliver(results, Done.new(key, job, detail, outcome))
+      end
+    end
+
+    # Waits while the buffer is full, since the UI drains it every tick: a dropped result would
+    # leave its in-flight key and job behind. Gives up only once the project is closing and
+    # nothing drains any more.
+    private def deliver(results : Channel(Done), done : Done) : Nil
+      loop do
         select
-        when results.send(Done.new(key, job, detail, outcome))
+        when results.send(done) then return
         else
+          return if @stopping
+          sleep 20.milliseconds
         end
       end
     end
