@@ -1366,6 +1366,10 @@ end
 # and the process-wide preferences local to this example.
 private def with_picker_tabs(count : Int32, &)
   previous = {Gori::Settings.tab_slots?, Gori::Settings.tab_prefs}
+  # This group runs outside Runner's around_each. Constructing the shell
+  # installs a live registry even when the next card expects literal keys.
+  registry = Gori::Tui::TrafficEmptyState.registry
+  suppressed = Gori::Tui::TrafficEmptyState.suppressed?
   home = ENV["GORI_HOME"]?
   dir = File.tempname("gori-picker-tabs")
   Dir.mkdir_p(dir)
@@ -1380,6 +1384,8 @@ private def with_picker_tabs(count : Int32, &)
   ensure
     home ? (ENV["GORI_HOME"] = home) : ENV.delete("GORI_HOME")
     Gori::Settings.tab_slots, Gori::Settings.tab_prefs = previous
+    Gori::Tui::TrafficEmptyState.registry = registry
+    Gori::Tui::TrafficEmptyState.suppressed = suppressed
     FileUtils.rm_rf(dir)
   end
 end
