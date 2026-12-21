@@ -85,6 +85,9 @@ describe Gori::Export::Nuclei do
   it "templates an absolute-form target only when it names the target" do
     raw_of(render("GET https://h.test/a?b HTTP/1.1\r\nHost: h.test\r\n\r\n")).should start_with("GET {{RootURL}}/a?b HTTP/1.1\n")
     raw_of(render("GET http://other.test/a HTTP/1.1\r\nHost: h.test\r\n\r\n")).should start_with("GET http://other.test/a HTTP/1.1\n")
+    raw_of(render("GET http://h.test:443/a HTTP/1.1\r\nHost: h.test\r\n\r\n")).should start_with("GET http://h.test:443/a HTTP/1.1\n")
+    raw_of(render("GET https://other.test/a HTTP/1.1\r\nHost: h.test\r\n\r\n")).should start_with("GET https://other.test/a HTTP/1.1\n")
+    raw_of(render("GET HTTPS://h.test/a HTTP/1.1\r\nHost: h.test\r\n\r\n")).should start_with("GET {{RootURL}}/a HTTP/1.1\n")
   end
 
   it "drops gori's synthesized h2 markers and proxy-only headers with their continuations" do
@@ -130,6 +133,16 @@ describe Gori::Export::Nuclei do
 
     it "is absent when there is no recorded string" do
       render(wire, body: "admin").notes.should contain(Nuclei::STATUS_ONLY_NOTE)
+    end
+
+    it "is absent, with the reason, for a short or JSON-scalar value" do
+      {"true", "null", "12345", "1.5", "ok"}.each do |w|
+        t = render(wire, body: %({"v":#{w.to_json},"x":#{w}}), word: w)
+        parsed(t)["http"][0]["matchers"].as_a.size.should eq(1)
+        t.notes.should contain(Nuclei::GENERIC_WORD_NOTE)
+        t.notes.should contain(Nuclei::STATUS_ONLY_NOTE)
+      end
+      render(wire, body: %({"role":"admin"}), word: "admin").notes.should_not contain(Nuclei::GENERIC_WORD_NOTE)
     end
 
     it "is absent when nuclei would evaluate the string" do

@@ -1,3 +1,4 @@
+require "json"
 require "yaml"
 require "./curl"
 require "./escape"
@@ -43,10 +44,14 @@ module Gori
 
       record Template, document : String, notes : Array(String)
 
+      WORD_MIN = 4
+
       STATUS_ONLY_NOTE = "status-only: no string the issue records occurs in the stored response, " \
                          "so this template matches on the status code alone"
       EXPRESSION_NOTE = "the captured request contains {{, which nuclei evaluates as an expression; " \
                         "check it still sends the captured bytes"
+      GENERIC_WORD_NOTE = "the retest's expected value is not used as a word matcher: shorter than " \
+                          "#{WORD_MIN} characters, or a JSON boolean, null or number, matches almost any body"
       VERSION_NOTE = "captured over HTTP/2 or HTTP/3; the request line says HTTP/1.1, the version nuclei " \
                      "sends a raw request with"
 
@@ -61,6 +66,7 @@ module Gori
         notes << EXPRESSION_NOTE if expression
         notes << VERSION_NOTE if downgraded
         word = word_matcher(check)
+        notes << GENERIC_WORD_NOTE if (w = check.word.presence) && generic_word?(w)
         notes << STATUS_ONLY_NOTE unless word
         Template.new(header(meta, notes) + document(meta, text, check.status, word), notes)
       end
@@ -99,6 +105,7 @@ module Gori
         req_target = parts[1]? || return line
         return line unless Url.absolute_form?(req_target)
         sep = req_target.index("://") || return line
+        return line unless req_target[0, sep].downcase == target[0, target.index("://") || 0].downcase
         rest = req_target[(sep + 3)..]
         stop = rest.index(/[\/?#]/) || rest.size
         return line unless Curl.host_is_url_authority?(rest[0, stop], target)
@@ -136,10 +143,20 @@ module Gori
       # would evaluate (`{{`) is not the recorded string any more.
       private def self.word_matcher(check : Check) : String?
         word = check.word.presence || return nil
-        return nil unless word.valid_encoding? && !word.includes?("{{")
+        return nil unless word.valid_encoding? && !word.includes?("{{") && !generic_word?(word)
         body = check.response_body || return nil
         decoded, _ = Proxy::Codec::ContentDecode.decode(check.response_head, body)
         String.new(decoded || body).byte_index(word) ? word : nil
+      end
+
+      # `true`, `1`, `null`: a retest literal like these is a JSON value check, not a marker, and
+      # as a bare word it would match nearly every response.
+      private def self.generic_word?(word : String) : Bool
+        return true if word.size < WORD_MIN
+        value = JSON.parse(word).raw
+        value.nil? || value.is_a?(Bool) || value.is_a?(Int64) || value.is_a?(Float64)
+      rescue JSON::ParseException
+        false
       end
 
       private def self.header(meta : Meta, notes : Array(String)) : String
