@@ -18,8 +18,7 @@ module Gori
     # `target` is the hub METHOD — the name an authorization gap hides behind, and the reason
     # this pane exists at all.
     #
-    # The MessagePack hub protocol is binary and out of scope: this reads TEXT frames, like
-    # every other decoder in the family.
+    # Binary hub messages use SignalRMessagePack; this reader handles JSON TEXT frames.
     module SignalR
       extend self
 

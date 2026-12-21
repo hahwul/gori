@@ -208,7 +208,7 @@ module Gori
     end
 
     # The non-GraphQL real-time framings the transcript carries — Socket.IO, SignalR, STOMP,
-    # SockJS, Action Cable — as `ws_proto`.
+    # SockJS, Action Cable, MQTT — as `ws_proto`.
     #
     # ONE key with a `protocol` discriminator rather than a key per subprotocol, unlike
     # `graphql_ws`: SockJS WRAPS another framing, so a single transcript legitimately decodes

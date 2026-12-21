@@ -58,18 +58,19 @@ module Gori
 
     # Render `data`, with everything a caller needs to decide whether the rendering is about
     # THIS body: see `BinaryDocument::Rendering`. `indent` pretty-prints; nil is compact.
+    # `max_json_bytes` lets a caller use a smaller work ceiling for batched documents.
     #
     # The text is never round-tripped through `JSON.parse` on its way anywhere — a document may
     # legitimately carry a DUPLICATE member (two identical map keys), which is a fact about the
     # body and often the point of it, and re-parsing would keep one and drop the other.
     def render(data : Bytes, *, max_depth : Int32 = MAX_DEPTH,
-               indent : String? = nil) : BinaryDocument::Rendering
+               indent : String? = nil, max_json_bytes : Int32 = MAX_JSON_BYTES) : BinaryDocument::Rendering
       # An `IO::Memory` we own rather than `JSON.build`'s hidden `String::Builder`, so the
       # parser can see how much it has produced and stop at `MAX_JSON_BYTES`. `JSON.build(io,
       # indent)` is the same stdlib entry point the one-argument form wraps, so the text is
       # byte-identical.
       sink = IO::Memory.new
-      p = Parser.new(data, max_depth, sink)
+      p = Parser.new(data, max_depth, sink, Math.min(max_json_bytes, MAX_JSON_BYTES))
       JSON.build(sink, indent) { |j| p.value(j, 0) }
       json = sink.to_s
       # Trailing bytes are not an error the parse can report from inside — MessagePack has no
@@ -119,7 +120,7 @@ module Gori
       # does, and answered `describes?` with a document that had decoded nothing.
       getter? decoded : Bool = true
 
-      def initialize(@data : Bytes, @max_depth : Int32, @sink : IO::Memory)
+      def initialize(@data : Bytes, @max_depth : Int32, @sink : IO::Memory, @max_json_bytes : Int32)
         # The REAL output buffer, kept so `bail` can tell a marker written as the document's
         # own value from one written into a scratch key render (`key_text` swaps `@sink`).
         @root = @sink
@@ -149,7 +150,7 @@ module Gori
         return bail(j, "max_items") if @items > MAX_ITEMS
         # Entering: what has already been produced, including finished key renders. `key_text`
         # tests again on the way OUT, and that one is the load-bearing half — see there.
-        return bail(j, "max_bytes") if produced >= MAX_JSON_BYTES
+        return bail(j, "max_bytes") if produced >= @max_json_bytes
         b = byte || return bail(j, "truncated")
         # The one-byte forms, where the header IS the value or carries the length in its low
         # bits. Everything else has a separate length or width and goes to `headed`.
@@ -221,7 +222,7 @@ module Gori
         # it is clear. That is a property of this parser and not of the shape, and the CBOR
         # sibling — which has no such latch — needed the explicit test; both carry it, so
         # neither depends on the other's control flow staying as it is.
-        if produced >= MAX_JSON_BYTES
+        if produced >= @max_json_bytes
           @ok = false
           @stop ||= "max_bytes"
           return %({"$partial":"max_bytes"})
