@@ -478,6 +478,52 @@ describe "Gori::Verbs.register_history" do
   end
 end
 
+describe "Gori::Verbs.register_cache_checks" do
+  r = Gori::Verbs.registry
+
+  # The palette's typed search from `scope` with `ctx` on its tab (what ^P lists there).
+  palette_ids = ->(scope : Gori::Verb::Scope, ctx : FakeExecContext, query : String) {
+    palette = Gori::Tui::PaletteState.new(r)
+    palette.capture(Gori::Tui::ActionContext.new(scope, :common, r.has_section?(scope, :subtab)), ctx)
+    palette.reset(ctx)
+    query.each_char { |c| palette.append(c, ctx) }
+    palette.results.map(&.id)
+  }
+
+  it "checks the selected History flow for cache deception, from the palette only" do
+    r["history.cache-deception"].available?(on(:history)).should be_false
+    r["history.cache-deception"].available?(on(:history, 1_i64)).should be_true
+    r["history.cache-deception"].available?(on(:repeater, 1_i64)).should be_false
+    verb_intents(r, "history.cache-deception", on(:history, 1_i64)).should eq([:history_cache_deception])
+    r["history.cache-deception"].palette_only?.should be_true
+    r["history.cache-deception"].chords.should be_empty
+    palette_ids.call(Gori::Verb::Scope::Body, on(:history, 1_i64), "cache dec").should contain("history.cache-deception")
+  end
+
+  it "checks the selected Miner finding for cache poisoning only when it is a header or query finding" do
+    ctx = on(:miner)
+    ctx.miner_has_issue = true
+    r["mine.cache-poisoning"].available?(ctx).should be_false
+    palette_ids.call(Gori::Verb::Scope::Miner, ctx, "cache pois").should_not contain("mine.cache-poisoning")
+    ctx.miner_cache_poisonable = true
+    r["mine.cache-poisoning"].available?(ctx).should be_true
+    verb_intents(r, "mine.cache-poisoning", ctx).should eq([:miner_cache_poisoning])
+    r["mine.cache-poisoning"].palette_only?.should be_true
+    r["mine.cache-poisoning"].chords.should be_empty
+    palette_ids.call(Gori::Verb::Scope::Miner, ctx, "cache pois").should contain("mine.cache-poisoning")
+  end
+
+  it "lists neither check from another tab's palette" do
+    ctx = on(:repeater, 1_i64)
+    ctx.miner_cache_poisonable = true
+    found = palette_ids.call(Gori::Verb::Scope::Repeater, ctx, "cache")
+    found.should_not contain("history.cache-deception")
+    found.should_not contain("mine.cache-poisoning")
+    palette_ids.call(Gori::Verb::Scope::Miner, ctx, "cache dec").should_not contain("history.cache-deception")
+    palette_ids.call(Gori::Verb::Scope::Body, ctx, "cache pois").should_not contain("mine.cache-poisoning")
+  end
+end
+
 # `space` on a project with no flows answered "what can I do here" with Mark all and Clear
 # history, and with nothing that gets traffic in.
 describe "History verbs on an empty project" do

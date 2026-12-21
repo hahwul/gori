@@ -18,6 +18,7 @@ require "./controllers/target_controller"
 require "./controllers/intercept_controller"
 require "./controllers/notes_controller"
 require "./controllers/history_controller"
+require "./cache_checks"
 require "./controllers/issues_controller"
 require "./controllers/evidence_controller"
 require "./controllers/probe_controller"
@@ -1347,6 +1348,9 @@ module Gori::Tui
     # Anything left over is drained on the next tick, 50 ms later.
     FLOW_DRAIN_CAP = 512
 
+    # The cache checks' runner (#2276), built on first use.
+    private getter(cache_checks : CacheChecks) { CacheChecks.new(self) }
+
     private def drain_events : Bool
       drained = false
       n = 0
@@ -1358,6 +1362,7 @@ module Gori::Tui
       # Probe analyzer events (issues persisted / reflections found) — coalesced to one
       # list reload per tick inside the controller; drives a redraw when anything landed.
       drained = true if probe_controller.drain_events
+      drained = true if @cache_checks.try(&.drain)
       # Coalesce a filtered-view reload to once per drain (on_event only flagged it). A
       # filtered / Scope-lens History can't update incrementally, so flush_filter re-runs
       # the FULL-table search; do it only while History is the ACTIVE tab. In the
@@ -4097,6 +4102,7 @@ module Gori::Tui
       # A retest run is the Issues tab's one background sender (#1036). Cooperative like the
       # rest: the fiber owns its sockets and checks the flag between steps.
       issues_controller.halt_retest
+      @cache_checks.try(&.stop_all)
     end
 
     private def quit_message : String

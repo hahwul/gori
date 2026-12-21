@@ -163,6 +163,7 @@ class FakeExecContext < Gori::Verb::ExecContext
   end
 
   property? miner_has_issue = false
+  property? miner_cache_poisonable : Bool = false
 
   def miner_finding_selected? : Bool
     @miner_has_issue

@@ -826,7 +826,9 @@ describe Gori::Tui::PaletteState, "Burp and Caido words" do
     end
     {
       "hi" => "history.clear", "int" => "intercept.toggle", "inter" => "intercept.toggle",
-      "fuzz" => "history.fuzz", "rep" => "history.repeater", "dec" => "tab.decoder",
+      # History's own Check cache deception (#2276) says "dec" before the Decoder tab does, as
+      # its Run active scan says "pro" before Probe.
+      "fuzz" => "history.fuzz", "rep" => "history.repeater", "dec" => "history.cache-deception",
       "pro" => "history.probe-active", "sett" => "settings.open", "tar" => "tab.target",
       "min" => "history.mine", "seq" => "history.sequence", "comp" => "history.compare",
       "col" => "history.columns", "rew" => "tab.rewriter", "iss" => "issue.create",
