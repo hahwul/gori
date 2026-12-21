@@ -5,6 +5,7 @@ require "../redact/wire"
 require "../redact/headers"
 require "../repeater/plan"
 require "../retest/live_backend"
+require "../entity"
 
 module Gori
   module Issues
@@ -41,8 +42,8 @@ module Gori
         notes << "the stored request body was cut at the capture limit" if snap.request_truncated?
         setup = plan.count { |p| p.runnable? && p.role.setup? }
         notes << "the issue's retest runs #{Gori.plural(setup, "setup step")} first; this template sends one request" if setup > 0
-        word = src.assertion.kind.json_equals? ? src.assertion.value : nil
         resp_head, resp_body = nuclei_response(snap, matcher)
+        word = nuclei_word(src.assertion, snap, resp_head, resp_body, matcher, notes)
         check = Gori::Export::Nuclei::Check.new(wire, src.target, status, resp_head, resp_body, word,
           framed: snap.protocol.in?("HTTP/2", "HTTP/3"))
         meta = Gori::Export::Nuclei::Meta.new(f.id, f.title, f.severity.label, f.notes, f.cvss_score,
@@ -121,6 +122,27 @@ module Gori
         return Gori::Export::Nuclei::Status.new(a.lo, a.hi) if a.kind.status? && a.lo <= code <= a.hi
         notes << "the retest expects #{a} but the stored response answered #{code}; the template matches #{code}" if a.kind.status?
         Gori::Export::Nuclei::Status.new(code, code)
+      end
+
+      # A `json:<path>=<value>` expectation's value, only when the stored (redacted) response meets
+      # it at that path: the value appearing somewhere else in the body says nothing. When the
+      # raw response meets it but the redacted one does not, the profile withheld the value.
+      private def self.nuclei_word(a : Retest::Assertion, snap : Evidence::Snapshot, head : Bytes?, body : Bytes?,
+                                   matcher : Redact::Matcher?, notes : Array(String)) : String?
+        return nil unless a.kind.json_equals?
+        return a.value if meets?(a, snap, head, body)
+        if matcher && meets?(a, snap, snap.response_head, snap.response_body)
+          notes << "the retest's expected value is withheld by profile #{matcher.profile.name} in the stored response; " \
+                   "export with include-sensitive to keep the word matcher"
+        else
+          notes << "the retest expects #{a} but the stored response does not meet it; no word matcher"
+        end
+        nil
+      end
+
+      private def self.meets?(a : Retest::Assertion, snap : Evidence::Snapshot, head : Bytes?, body : Bytes?) : Bool
+        obs = Retest::Observation.new(status: snap.status, body: Entity.bytes(head, body))
+        Retest.evaluate(a, obs, nil)[0].pass?
       end
 
       # The response the word matcher is checked against: redacted like the request, so a

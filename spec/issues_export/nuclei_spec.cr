@@ -262,6 +262,27 @@ describe "Gori::Issues::Export.nuclei" do
     end
   end
 
+  it "uses a json value only where the stored response meets the expectation" do
+    with_store do |store|
+      f = issue(store)
+      variant(store, f, "GET /b HTTP/1.1\r\nHost: h.test\r\n\r\n", %({"role":"user","note":"admin"}), "json:role=admin")
+      t = template(store, f)
+      YAML.parse(t.document)["http"][0]["matchers"].as_a.size.should eq(1)
+      t.notes.should contain("the retest expects json:role=admin but the stored response does not meet it; no word matcher")
+    end
+  end
+
+  it "says when the profile withheld the expected value" do
+    with_store do |store|
+      f = issue(store)
+      variant(store, f, "GET /b HTTP/1.1\r\nHost: h.test\r\n\r\n", %({"access_token":"tok-123456"}), "json:access_token=tok-123456")
+      t = with_default_profile { |m| Gori::Issues::Export.nuclei(f, store, false, m).as(Nuclei::Template) }
+      t.notes.should contain("the retest's expected value is withheld by profile default in the stored response; " \
+                             "export with include-sensitive to keep the word matcher")
+      t.notes.should_not contain("the retest expects json:access_token=tok-123456 but the stored response does not meet it; no word matcher")
+    end
+  end
+
   it "refuses a variant step whose request was edited after its stored response" do
     with_store do |store|
       f = issue(store)
