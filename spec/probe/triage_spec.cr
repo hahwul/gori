@@ -71,6 +71,22 @@ describe "Gori::Probe::Triage.promote report carry-over" do
     end
   end
 
+  it "links the flow that planted a second-order marker beside the one that rendered it" do
+    with_store do |store|
+      planted = triage_flow(store, "/profile?name=alice")
+      rendered = triage_flow(store, "/admin/users")
+      Gori::Probe::Planted.record(store, "reflected_param",
+        [Gori::Probe::Active::Param.new("query", "name", "gq5ec0de01")], "acme.test", planted)
+      triage_hit(store, "https://acme.test/admin/users", rendered, code: "second_order_reflection", category: "active")
+      store.@db.exec("UPDATE probe_issues SET evidence = ?",
+        "gq5ec0de01 in body: planted in query name by reflected_param (acme.test flow ##{planted})")
+
+      res = Gori::Probe::Triage.promote(store, store.probe_issues.first)
+      links = store.list_links(Gori::Store::LinkOwnerKind::Issue, res.issue_id.not_nil!)
+      links.map(&.ref_id).should eq([rendered, planted])
+    end
+  end
+
   it "uses a custom rule's own description in place of the built-in remediation" do
     with_store do |store|
       rid = store.insert_probe_custom_rule("Internal hostname", "Strip internal hostnames from responses.",

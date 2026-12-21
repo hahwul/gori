@@ -1,4 +1,6 @@
 require "../store"
+require "./planted"
+require "./passive/second_order_reflection"
 
 module Gori
   module Probe
@@ -50,7 +52,8 @@ module Gori
         # names each exchange the finding fired on, not only the one sample (#1377). Best
         # effort: the notes already list every URL, so a URL with no captured flow (a Repeater
         # send, a pruned row) or a failed link write costs a pointer, never the promotion.
-        refs = affected_flow_ids(store, issue).map { |fid| {Store::LinkRefKind::Flow, fid} }
+        refs = (affected_flow_ids(store, issue) + planting_flow_ids(store, issue))
+          .map { |fid| {Store::LinkRefKind::Flow, fid} }
         store.add_links(Store::LinkOwnerKind::Issue, issue_id, refs)
         # Mark the source confirmed (= "promoted to an Issue") so it leaves the default
         # open-only lens instead of lingering as unreviewed noise; still reachable via "show all".
@@ -113,6 +116,20 @@ module Gori
         urls = sample ? issue.affected.reject(sample.url) : issue.affected
         ids = urls.compact_map { |url| store.flow_id_for_url(url, issue.host, method) }.uniq!
         issue.sample_flow_id.try { |fid| ids.delete(fid) }
+        ids
+      end
+
+      # A second-order finding has two ends, and the affected URLs are only the responses that
+      # rendered the marker. The other end is the flow each marker was planted from, read back
+      # from the ledger by the tokens the evidence names. `max_age: nil`: a promotion long after
+      # the plant still names it while the row exists.
+      private def planting_flow_ids(store : Store, issue : Store::ProbeIssue) : Array(Int64)
+        ids = [] of Int64
+        return ids unless issue.code == Passive::SecondOrderReflection::CODE
+        return ids unless evidence = issue.evidence
+        Planted.each_token(evidence.to_slice) do |at, len|
+          store.probe_planted(evidence.byte_slice(at, len), max_age: nil).try(&.flow_id).try { |id| ids << id }
+        end
         ids
       end
 
