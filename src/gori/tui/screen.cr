@@ -871,31 +871,28 @@ module Gori::Tui
     # this is the plain one.
     def char_span_bg(x : Int32, y : Int32, line : String, x0 : Int32, x1 : Int32, bg : Color,
                      width : Int32 = @width - x, fg : Color = Theme.text) : Nil
-      return if x0 >= x1
-      a = Screen.cluster_start(line, {x0, line.size}.min)
-      b = Screen.cluster_end(line, {x1, line.size}.min)
       right = {x + width, @width}.min
-      return if right <= x
-      # A selection paints actual cells even at the clipping edge. Bound
-      # both the prefix check and the tint to the visible part of the row.
-      limit = {b, right - x}.min
-      if line.size == line.bytesize && Screen.printable_ascii?(line.to_slice[0, limit])
-        while a < limit
-          cell(x + a, y, line.byte_at(a).unsafe_chr, fg, bg)
-          a += 1
+      return if x0 >= x1 || x1 <= 0 || right <= x
+      # One byte of lookahead rules out a mark joining the last ASCII cell.
+      # Never size or snap a distant selection endpoint just to paint this row.
+      limit = {x1, right - x, line.bytesize}.min
+      if Screen.printable_prefix?(line, limit)
+        {x0, 0}.max.upto(limit - 1) do |i|
+          cell(x + i, y, line.byte_at(i).unsafe_chr, fg, bg)
         end
         return
       end
-      px = x + Screen.draw_width(line[0, a])
-      return if px >= right
-      # One forward walk (`Wrap.each_cluster`): `cluster_end` + `line[i...e]` per cluster
-      # re-walked a non-ASCII line from byte 0 each time.
-      Wrap.each_cluster(line, a, b) do |seg|
-        break if px >= right
-        cols = Screen.draw_width(seg)
-        break if px + cols > right
-        text(px, y, seg, fg, bg)
-        px += cols
+
+      # Intersect the selection with whole clusters as we draw. This snaps
+      # both ends outwards without copying the prefix or the selected text.
+      pos = 0
+      Screen.each_measured_grapheme(line) do |glyph, measured, _, chars|
+        cols = {measured, 1}.max
+        break if x + cols > right
+        pos += chars
+        cell(x, y, glyph, fg, bg) if pos > x0
+        x += cols
+        break if pos >= x1 || x >= right
       end
     end
 
@@ -934,7 +931,7 @@ module Gori::Tui
               else
                 Screen.input_start(value, cx, preedit, right - x)
               end
-      value = input_slice(value, start, right - x)
+      value = value.byte_slice(Screen.input_span(value, start, right - x))
       cx -= start
       prefix = value[0, cx]
       suffix = value[cx..]
@@ -1035,6 +1032,12 @@ module Gori::Tui
       return cluster_start(value, c) if c < prev
       fresh = input_start(value, c, preedit, width)
       return fresh if fresh >= prev # the end-of-field clamp cannot push us further left
+      # If even a full window plus lookahead leaves text, the end clamp
+      # cannot pull us left. Avoid walking the rest of a mixed line on
+      # every drag. For single-byte text the end check is already cheap.
+      if value.bytesize != value.size && value.size - prev > width
+        return prev if input_span(value, prev, width).end < value.bytesize
+      end
       fill = input_start(value, value.size, preedit, width)
       {prev, {fill, fresh}.max}.min
     end
@@ -1054,16 +1057,31 @@ module Gori::Tui
       {band, ink}
     end
 
-    # Keep one extra character to tell a clipped edge from the end. Only
-    # use byte offsets when every character is one byte and the window
-    # is printable. Otherwise preserve the original grapheme boundaries.
-    private def input_slice(value : String, start : Int32, columns : Int32) : String
+    # A cluster costs at least one column. Keep one more than can fit so
+    # clipping and pointer hits can distinguish the last cell from an ellipsis.
+    protected def self.input_span(value : String, start : Int32, columns : Int32) : Range(Int32, Int32)
       count = {columns, 0}.max
-      if value.bytesize == value.size && count < value.size - start &&
-         Screen.printable_ascii?(value.to_slice[start, count + 1])
-        return value.byte_slice(start, count + 1)
+      offset = value.char_index_to_byte_index(start) || raise IndexError.new
+      return offset...value.bytesize if count >= value.size - start - 1
+      if printable_ascii?(value.to_slice[offset, count + 1])
+        return offset...(offset + count + 1)
       end
-      value[start..]
+
+      # Start at the scrolled byte offset and carry the same break state as
+      # String#each_grapheme. Slicing first would copy the entire unseen tail.
+      reader = Char::Reader.new(value, offset)
+      state = String::Grapheme::Property::Start
+      previous = String::Grapheme::Property.from(reader.current_char)
+      while reader.has_next?
+        current = String::Grapheme::Property.from(reader.next_char)
+        boundary, state = String::Grapheme.break?(previous, current, state)
+        if boundary
+          break if count == 0
+          count -= 1
+        end
+        previous = current
+      end
+      offset...reader.pos
     end
 
     # The character index a click `dx` columns into an `input_line` field lands on, given the
@@ -1090,7 +1108,8 @@ module Gori::Tui
       hit = if value.bytesize == value.size && printable_ascii?(value.to_slice[start, cells])
               ascii_hit(size, dx, 0, width, window)
             else
-              pointer_hit(value[start..], dx, width: width, painted: window)
+              span = input_span(value, start, cells)
+              pointer_hit(value.byte_slice(span), dx, width: width, painted: window)
             end
       PointerHit.new(start + hit.caret, hit.character.try { |i| start + i })
     end

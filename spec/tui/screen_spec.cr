@@ -26,6 +26,66 @@ describe Gori::Tui::Screen do
     backend.bg_at(5, 0).should eq(Theme.accent_bg)
   end
 
+  it "tints intersecting clusters even when both selection edges split glyphs" do
+    backend = MemoryBackend.new(8, 1)
+    screen = Screen.new(backend)
+    line = "ab e\u{301}👩‍💻한" + "글" * 5000
+    screen.char_span_bg(1, 0, line, 4, 6, Theme.accent, fg: Theme.muted)
+    backend.cluster_row(0).should eq("    e\u{301}👩‍💻  ")
+    backend.bg_at(3, 0).should eq(Color.default)
+    backend.bg_at(4, 0).should eq(Theme.accent)
+    backend.fg_at(5, 0).should eq(Theme.muted)
+    backend.bg_at(7, 0).should eq(Color.default)
+  end
+
+  it "keeps partial wide glyphs and badges out of the selection at the right edge" do
+    backend = MemoryBackend.new(8, 2)
+    screen = Screen.new(backend)
+    screen.char_span_bg(0, 0, "a한글", -1, 99, Theme.accent, width: 2)
+    screen.char_span_bg(0, 1, "a\t글", 0, 99, Theme.accent, width: 5)
+    backend.row(0).should eq("a       ")
+    backend.row(1).should eq("a       ")
+    screen.char_span_bg(0, 1, "a\t글", 1, 2, Theme.accent, width: 6)
+    backend.row(1).should eq("a⟨TAB⟩  ")
+  end
+
+  it "matches a full suffix for scrolled clicks across compound glyphs and clipped cells" do
+    prefix = "한글"
+    ["e\u{301}👩‍💻말", "🇰🇷🇫🇷!", "a\t글", "ab1️⃣", "한글", "한글!"].each do |suffix|
+      line = prefix + suffix
+      [1, 2, 3, 4, 6].each do |width|
+        (-1..8).each do |dx|
+          hit = Screen.pointer_hit(suffix, dx, width: width)
+          expected = Screen::PointerHit.new(prefix.size + hit.caret, hit.character.try { |i| prefix.size + i })
+          Screen.input_pointer(line, prefix.size, dx, width).should eq(expected)
+          Screen.input_click(line, prefix.size, dx).should eq(prefix.size + Screen.column_for_click(suffix, dx))
+        end
+      end
+      Screen.input_click(line, prefix.size, Int32::MAX).should eq(line.size)
+    end
+  end
+
+  it "retains complete graphemes when a scrolled field paints over the ellipsis" do
+    backend = MemoryBackend.new(5, 2)
+    screen = Screen.new(backend)
+    line = "한글" + "e\u{301}" * 3 + "👩‍💻" + "글" * 5000
+    screen.input_line(0, 0, line, 2, "", Theme.text, prev_start: 2).should eq(2)
+    backend.cluster_row(0).should eq("e\u{301}e\u{301}e\u{301}… ")
+    screen.input_line(0, 1, line, 2, "", Theme.text, prev_start: 2, sel: {8, line.size}).should eq(2)
+    backend.cluster_row(1).should eq("e\u{301}e\u{301}e\u{301}👩‍💻 ")
+    backend.bg_at(3, 1).should eq(Theme.accent_bg)
+  end
+
+  it "keeps a scrolled mixed window until deletion leaves room to pull it left" do
+    value = "한글" + "e\u{301}" * 20
+    Screen.input_window(value, 3, "", 6, 2).should eq(2)
+    # Many characters can occupy very few columns. The end clamp must
+    # still run when only two clusters remain after the previous start.
+    short = "한글" + "e\u{301}\u{301}\u{301}" * 2
+    Screen.input_window(short, 2, "", 6, 2).should eq(1)
+    Screen.input_window(short, 2, "한", 6, 2).should eq(2)
+  end
+
   it "uses source colours for a clipped run and falls back past the palette" do
     backend = MemoryBackend.new(4, 1)
     screen = Screen.new(backend)
