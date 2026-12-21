@@ -5,9 +5,6 @@ module Gori::Tui
   class ActivityController < TabController
     getter view : ActivityView
     @feed : ActivityView
-    # A failed filter change leaves the cached page under its old query.
-    # Re-run that read before appending rows under the new query.
-    @reload_pending = false
 
     def initialize(host : Host)
       super(host)
@@ -104,11 +101,8 @@ module Gori::Tui
     def reload_activity : Nil
       @view = @feed
       @view.reload_activity(@host.session.store)
-      @reload_pending = false
-      @view.read_failed = false
     rescue ex : DB::Error | SQLite3::Exception
-      @reload_pending = true
-      @view.read_failed = true
+      @view.read_failure = ActivityView::ReadFailure::Reload
       Log.warn(exception: ex) { "activity: event feed read failed" }
       @host.status("could not read the event feed — see gori.log")
     end
@@ -118,18 +112,17 @@ module Gori::Tui
     def on_external_change : Nil
       if row = @view.linked_event
         if @host.session.store.event_row(row.id)
-          @view.read_failed = false
+          @view.read_failure = nil
           return
         end
         reload_activity
         @host.status("Activity event no longer available")
         return
       end
-      return reload_activity if @reload_pending
+      return reload_activity if @view.read_failure.try(&.reload?)
       @view.refresh_activity(@host.session.store, @host.list_cursor_held?)
-      @view.read_failed = false
     rescue ex : DB::Error | SQLite3::Exception
-      @view.read_failed = true
+      @view.read_failure ||= ActivityView::ReadFailure::Refresh
       Log.warn(exception: ex) { "activity: event feed refresh failed" }
       @host.status("could not read the event feed — see gori.log")
     end
@@ -199,11 +192,10 @@ module Gori::Tui
     # `next_before` is the only thing that may be read as "that is all of it".
     private def page_activity : Nil
       return unless @view.activity_at_end? && @view.activity_more?
-      return reload_activity if @reload_pending
+      return reload_activity if @view.read_failure.try(&.reload?)
       @view.activity_load_more(@host.session.store)
-      @view.read_failed = false
     rescue ex : DB::Error | SQLite3::Exception
-      @view.read_failed = true
+      @view.read_failure = ActivityView::ReadFailure::Older
       Log.warn(exception: ex) { "activity: paging the event feed failed" }
       @host.status("could not read more of the event feed — see gori.log")
     end

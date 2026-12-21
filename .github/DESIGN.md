@@ -7079,3 +7079,10 @@ Read-only panes can explain how the data arrives.
 For an empty search, put the way back where the first row would appear.
 Activity offers to search older events while more remain. A read failure
 uses the warning colour and keeps any previously loaded events visible.
+Retry older events from the same page. A successful refresh of newer events
+does not mean the older page loaded.
+
+Help and the tab pickers use the same layout for a search miss. Esc clears
+a Help search but closes a picker. Offer Ctrl+U in the picker only when the
+caret is at the end of the query. Empty Alerts and Jobs pages show their own
+toggle key for returning to all notifications.

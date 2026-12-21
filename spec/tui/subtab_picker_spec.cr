@@ -14,6 +14,16 @@ private def sample_picker : SubtabPicker
 end
 
 describe Gori::Tui::SubtabPicker do
+  it "restores the sub-tabs with the displayed filter shortcut" do
+    picker = sample_picker
+    h = OverlayHarness.new(picker)
+    h.type("zzz")
+    h.rendered?("No matching sub-tabs").should be_true
+    h.rendered?("Ctrl+U   Clear filter").should be_true
+    h.press(Termisu::Input::Key::LowerU, ctrl: true).should eq(:open)
+    picker.entry_count.should eq(3)
+  end
+
   it "starts on the first row and hands back its absolute index" do
     p = sample_picker
     p.selected.should eq(0)

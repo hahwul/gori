@@ -323,7 +323,10 @@ describe Gori::Tui::HelpPopupOverlay do
       begin_search(h)
       h.type("zzzznotathing")
       ov.rows.should be_empty
-      OverlayHarness.new(ov).rendered?("no rows match").should be_true
+      h.rendered?("No matching help entries").should be_true
+      h.rendered?("Esc   Clear search").should be_true
+      h.press(Termisu::Input::Key::Escape).should eq(:open)
+      ov.rows.should_not be_empty
     end
   end
 

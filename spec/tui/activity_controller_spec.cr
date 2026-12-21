@@ -173,6 +173,27 @@ describe "Activity tab controller wiring" do
     end
   end
 
+  it "keeps a failed page visible across a successful head poll and retries at the same position" do
+    with_activity do |ctl, store|
+      page = Gori::Tui::ActivityView::ACT_PAGE
+      (page + 1).times { |i| store.insert_event("agent", "agent_action", "info", "e#{i}") }
+      store.flush
+      ctl.on_enter
+      store.@db.exec("ALTER TABLE events RENAME TO unavailable_events")
+      ctl.body_scroll(page)
+      ctl.view.activity_rows.size.should eq(page)
+      store.@db.exec("ALTER TABLE unavailable_events RENAME TO events")
+      ctl.on_external_change
+      b = MemoryBackend.new(58, 16)
+      ctl.render_body(Gori::Tui::Screen.new(b), Gori::Tui::Rect.new(0, 0, 58, 16), :body)
+      b.contains?("Older events unavailable · ↓ retry").should be_true
+      ctl.handle_body_key(Termisu::Event::Key.new(Termisu::Input::Key::Down))
+      ctl.view.read_failed?.should be_false
+      ctl.view.activity_rows.size.should eq(page + 1)
+      ctl.view.activity_rows.last.message.should eq("e0")
+    end
+  end
+
   it "loads older events when a thumb drag reaches the end of the loaded page" do
     with_activity do |ctl, store|
       page = Gori::Tui::ActivityView::ACT_PAGE

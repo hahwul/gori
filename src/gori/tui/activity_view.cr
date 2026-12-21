@@ -9,7 +9,20 @@ module Gori::Tui
   # Project event log. Only read the feed when the Activity tab needs it.
   class ActivityView
     getter linked_event : Store::EventRow?
-    property? read_failed : Bool = false
+    # Preserve which read failed. Retrying a page from the head would lose
+    # the windows already searched, while paging after a filter change would
+    # mix rows from different queries.
+    enum ReadFailure
+      Reload
+      Refresh
+      Older
+    end
+
+    property read_failure : ReadFailure?
+
+    def read_failed? : Bool
+      !@read_failure.nil?
+    end
 
     def initialize(@registry : Verb::Registry? = nil, @linked_event : Store::EventRow? = nil)
       # ACTIVITY pane: a materialized PAGE of the #124 event feed, not a live object. The
@@ -218,6 +231,7 @@ module Gori::Tui
         levels: ActivityView.act_level_set(@act_level), actor: @act_actor, query: filter_query)
       # Finish both reads before replacing the last good page.
       @act_feed_empty = feed_empty?(store, page)
+      @read_failure = nil
       @act_rows = page.rows
       @act_next_before = page.next_before
       @act_scanned = page.window
@@ -272,6 +286,14 @@ module Gori::Tui
     # (`activity.open`, `activity.copy`) reads the row under the cursor when it RUNS, so a
     # following cursor keeps its event until the card closes (see `@act_follow_held`).
     def refresh_activity(store : Store, hold : Bool = false) : Nil
+      # Polling the head does not retry a failed page. Keep the warning only
+      # while the same page is still next, even if new events have arrived.
+      retry_before = @act_next_before if @read_failure.try(&.older?)
+      refresh_rows(store, hold)
+      @read_failure = nil unless retry_before && retry_before == @act_next_before
+    end
+
+    private def refresh_rows(store : Store, hold : Bool) : Nil
       page = store.events_recent(ACT_PAGE, source: @act_source,
         levels: ActivityView.act_level_set(@act_level), actor: @act_actor, query: filter_query)
       if head = @act_rows.first?
@@ -289,6 +311,8 @@ module Gori::Tui
       # nothing about it. Only an UNWALKED list adopts this page's resume point; without that a
       # feed empty at open would keep `next_before = nil` and refuse to page at all.
       if page.rows.empty?
+        # Clearing the entire feed also invalidates every previous window.
+        @act_walked = false if @act_feed_empty
         unless @act_walked
           @act_next_before = page.next_before
           @act_scanned = page.window
@@ -428,6 +452,7 @@ module Gori::Tui
       return false unless before = @act_next_before
       page = store.events_recent(ACT_PAGE, before, source: @act_source,
         levels: ActivityView.act_level_set(@act_level), actor: @act_actor, query: filter_query)
+      @read_failure = nil if @read_failure.try(&.older?)
       @act_rows.concat(page.rows)
       @act_next_before = page.next_before
       # The empty-state sentence promises the pane looked no further than this number, so every
@@ -613,17 +638,24 @@ module Gori::Tui
     def render(screen : Screen, rect : Rect, focused : Bool) : Nil
       return if rect.w < 2 || rect.h < 2
       Frame.card(screen, rect, bg: Theme.bg, border: Frame.pane_border(focused))
-      @act_meta_x = if @read_failed
-                      # Keep cached rows visible without claiming they are up to date.
-                      unless @act_rows.empty?
-                        Frame.border_meta(screen, rect, "", "Refresh failed · showing saved results", fg: Theme.yellow) ||
-                          Frame.border_meta(screen, rect, "", "Read failed", fg: Theme.yellow)
-                      end
-                    else
-                      Frame.border_meta(screen, rect, "", activity_meta,
-                        fg: @act_rows.empty? ? Theme.muted : Theme.text_bright)
-                    end
+      @act_meta_x = render_meta(screen, rect, focused)
       render_activity_body(screen, rect, rect.inset(1, 1), focused)
+    end
+
+    private def render_meta(screen, rect, focused) : Int32?
+      unless failure = @read_failure
+        return Frame.border_meta(screen, rect, "", activity_meta,
+          fg: @act_rows.empty? ? Theme.muted : Theme.text_bright)
+      end
+      return if @act_rows.empty?
+      # Rows stay readable while the border explains which read failed.
+      text = if failure.older?
+               focused && !@act_querying && activity_at_end? ? "Older events unavailable · ↓ retry" : "Older events unavailable"
+             else
+               "Refresh failed · showing saved results"
+             end
+      Frame.border_meta(screen, rect, "", text, fg: Theme.yellow) ||
+        Frame.border_meta(screen, rect, "", "Read failed", fg: Theme.yellow)
     end
 
     # Where the card's border summary starts this frame (nil: none drawn). The resting filter
@@ -701,7 +733,7 @@ module Gori::Tui
     # Keep the active query above the message. A failed read leaves the
     # previous feed state unknown, even when the last read returned no rows.
     private def render_empty_activity(screen, list, focused) : Nil
-      if @read_failed
+      if read_failed?
         unavailable_guidance(focused).render(screen, list, warning: true)
       elsif @act_feed_empty
         TrafficEmptyState.render(screen, list, variant: :project_activity)
@@ -719,6 +751,10 @@ module Gori::Tui
     end
 
     private def unavailable_guidance(focused : Bool) : EmptyGuidance
+      if @read_failure.try(&.older?)
+        return feed_action("Older events unavailable", "#{Fmt.count(@act_scanned.to_i64)} checked so far.",
+          focused, "Retry older events", Shortcut.new("↓", "↓"))
+      end
       action = "Refresh feed"
       if reg = @registry
         if key = Hotkeys.binding_for(reg, "activity.refresh")

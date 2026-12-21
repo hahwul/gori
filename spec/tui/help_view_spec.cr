@@ -563,6 +563,10 @@ describe Gori::Tui::HelpView do
       view.render_query(Screen.new(empty), Rect.new(0, 0, 100, 12))
       empty.contains?("No matching help entries").should be_true
       empty.contains?("Clear search").should be_true
+      strip = MemoryBackend.new(58, 12)
+      view.render_query(Screen.new(strip), Rect.new(0, 0, 58, 12), focused: false)
+      strip.contains?("Enter   Focus Help").should be_true
+      strip.contains?("Clear search").should be_false
     end
 
     it "restores the pre-search scroll on escape" do

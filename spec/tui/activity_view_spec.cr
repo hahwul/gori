@@ -178,7 +178,7 @@ describe "ActivityView Activity tab" do
     previous = Gori::Settings.keymap_overrides
     Gori::Settings.keymap_overrides = {"activity.refresh" => ["z"]}
     view = ActivityView.new(Gori::Verbs.registry)
-    view.read_failed = true
+    view.read_failure = ActivityView::ReadFailure::Reload
     rect = Rect.new(0, 0, 58, 16)
     screen_rows(view, rect).join("\n").should contain(" z   Refresh feed")
     b = MemoryBackend.new(58, 16)
@@ -256,6 +256,11 @@ describe "ActivityView Activity tab" do
       drawn.should contain("↓   Search older events")
       drawn.should_not contain("r   Search older events")
       drawn.should_not contain("c clears")
+      view.read_failure = ActivityView::ReadFailure::Older
+      failed = screen_rows(view, rect).join("\n")
+      failed.should contain("39 checked so far")
+      failed.should contain("↓   Retry older events")
+      failed.should_not contain("Refresh feed")
     end
   end
 
@@ -603,6 +608,24 @@ describe "ActivityView ACTIVITY refresh (the data_version poll)" do
 
       view.refresh_activity(store)
       screen_rows(view, rect).find(&.includes?("No matches in the newest")).should eq(walked)
+    end
+  end
+
+  it "drops a failed older window when the entire feed has been cleared" do
+    tmp_store(events_retention: 40) do |store|
+      120.times { |i| store.insert_event("agent", "agent_action", "info", "event #{i}") }
+      store.flush
+      view = ActivityView.new
+      cycle_source_to(view, "bindings")
+      view.reload_activity(store)
+      view.activity_load_more(store)
+      view.activity_more?.should be_true
+      view.read_failure = ActivityView::ReadFailure::Older
+      store.clear_events.should be_true
+      view.refresh_activity(store)
+      view.activity_more?.should be_false
+      view.read_failed?.should be_false
+      screen_rows(view, Rect.new(0, 0, 58, 16)).join("\n").should contain("No activity yet")
     end
   end
 

@@ -1,4 +1,5 @@
 require "./screen"
+require "./empty_guidance"
 require "./theme"
 require "./fmt"
 require "./frame"
@@ -290,6 +291,17 @@ module Gori::Tui
       list[index_in(list)]?
     end
 
+    private def empty_guidance : EmptyGuidance
+      case @page
+      when .alerts?
+        EmptyGuidance.new("No warnings or errors", "Only alerts appear here.", "All notifications", Shortcut.new("e", "e"))
+      when .jobs?
+        EmptyGuidance.new("No recent jobs", "Background jobs appear here.", "All notifications", Shortcut.new("j", "j"))
+      else
+        EmptyGuidance.new("No notifications yet", "New messages appear here.", "Close", Shortcut.new("Esc", "esc"))
+      end
+    end
+
     # Centered box for `area`, sized to the content (min 6 rows), or nil when it can't
     # fit. Mirrors HostsOverlay#overlay_box so the geometry math is consistent.
     def overlay_box(area : Rect) : Rect?
@@ -314,12 +326,8 @@ module Gori::Tui
       cap = list_capacity(box)
       @list_last_h = cap
       if list.empty?
-        empty = case @page
-                when .alerts? then "No warnings or errors"
-                when .jobs?   then "No recent jobs"
-                else               "(no notifications yet)"
-                end
-        screen.text(box.x + 3, box.y + 2, empty, Theme.muted, Theme.panel, width: box.w - 5) if cap > 0
+        list_area = Rect.new(box.x + 1, box.y + 2, box.w - 2, cap)
+        empty_guidance.render(screen, list_area, bg: Theme.panel)
         return
       end
       sel = index_in(list)

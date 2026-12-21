@@ -74,8 +74,9 @@ module Gori::Tui
       box, list_top, list_h = render_card(screen, area, @title) || return
 
       if @filtered.empty?
-        msg = @rows.empty? ? "no sub-tabs open" : "no sub-tabs match"
-        screen.text(box.x + 3, list_top, msg, Theme.muted, Theme.panel)
+        list = Rect.new(box.x + 1, list_top, box.w - 2, list_h)
+        guide = @rows.empty? ? empty_picker("No open sub-tabs", "Open sub-tabs appear here.") : empty_picker("No matching sub-tabs", "Try a name or number.")
+        guide.render(screen, list, bg: Theme.panel)
         return
       end
 

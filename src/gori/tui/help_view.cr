@@ -872,6 +872,12 @@ module Gori::Tui
       @scroll == 0
     end
 
+    def self.no_matches(focused : Bool) : EmptyGuidance
+      key = focused ? Shortcut.new("Esc", "esc") : Shortcut.new("Enter", "↵")
+      EmptyGuidance.new("No matching help entries", "Try a different search.",
+        focused ? "Clear search" : "Focus Help", key)
+    end
+
     def render(screen : Screen, rect : Rect, focused : Bool = true) : Nil
       return if rect.empty?
       list = render_search_bar(screen, rect, :shortcuts, focused)
@@ -880,8 +886,7 @@ module Gori::Tui
       rows, @scroll = page.layout(source, list.w, @scroll)
       clamp_scroll(list.h, rows.size)
       if rows.empty?
-        EmptyGuidance.new("No matching help entries", "Try a different search.", "Clear search",
-          Shortcut.new("Esc", "esc")).render(screen, list)
+        HelpView.no_matches(focused).render(screen, list)
         return
       end
       (0...list.h).each do |i|
@@ -1081,8 +1086,7 @@ module Gori::Tui
       rows = visible_rows(:query, query_rows)
       @query_scroll = @query_scroll.clamp(0, {rows.size - list.h, 0}.max)
       if rows.empty?
-        EmptyGuidance.new("No matching help entries", "Try a different search.", "Clear search",
-          Shortcut.new("Esc", "esc")).render(screen, list)
+        HelpView.no_matches(focused).render(screen, list)
         return
       end
       (0...list.h).each do |i|
