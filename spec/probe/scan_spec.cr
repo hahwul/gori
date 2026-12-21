@@ -252,8 +252,7 @@ describe "Probe::Scan second-order reflection" do
         hits = Gori::Probe::Scan.scan_flows(store, [rendered], active: false)
           .select(&.code.==("second_order_reflection"))
         hits.map(&.flow_id).uniq!.should eq([rendered])
-        hits.map(&.evidence.not_nil!).any?(&.ends_with?(
-          " planted in query q by reflected_param (nonexistent.invalid flow ##{source})")).should be_true
+        hits.map(&.evidence).should contain("query q planted by reflected_param (nonexistent.invalid flow ##{source})")
       end
     ensure
       origin.close

@@ -30,7 +30,7 @@ module Gori
         # Miner canaries) cannot crowd a planted marker out of the read.
         MAX_CANDIDATES = 1024
         # Findings one response raises. Only ledger hits count against it.
-        MAX_FINDINGS = 16
+        MAX_FINDINGS = 16 # distinct plants, see `evidence`
 
         NONE = [] of Store::PlantedToken
 
@@ -41,10 +41,11 @@ module Gori
         end
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          planted(ctx).each_with_index do |row, i|
-            break if i >= MAX_FINDINGS
+          rows = planted(ctx)
+          return if rows.empty?
+          rows.map { |row| evidence(row) }.uniq!.first(MAX_FINDINGS).each do |label|
             acc << Detection.new(CODE, Category::ACTIVE, ctx.host, ctx.url, TITLE,
-              Store::Severity::Low, evidence(row), ctx.fid)
+              Store::Severity::Low, label, ctx.fid)
           end
         end
 
@@ -93,14 +94,15 @@ module Gori
           sent
         end
 
-        # Both ends of the finding in one comma-free label (`Store.merge_evidence` splits on
-        # ", "): the marker, then the insertion point, the check, the host and the flow that
-        # planted it. The detection's own flow is the response.
+        # The plant, as the operator acts on it: the insertion point, the check, and the host
+        # and flow the probe was built from. The per-send token is left out on purpose, so
+        # every re-probe of one parameter from one flow is the SAME label and a grouped
+        # finding's `PROBE_EVIDENCE_CAP` is spent on distinct plants, not on sends. Comma-free
+        # (`Store.merge_evidence` splits on ", "). The detection's own flow is the response.
         private def evidence(planted : Store::PlantedToken) : String
           origin = planted.flow_id.try { |id| " flow ##{id}" } || ""
-          "#{planted.token} planted in #{evidence_text(planted.location, 16)} " \
-          "#{evidence_text(planted.name, 40)} by #{evidence_text(planted.rule_id, 32)} " \
-          "(#{evidence_text(planted.host, 60)}#{origin})"
+          "#{evidence_text(planted.location, 16)} #{evidence_text(planted.name, 40)} planted by " \
+          "#{evidence_text(planted.rule_id, 32)} (#{evidence_text(planted.host, 60)}#{origin})"
         end
       end
     end

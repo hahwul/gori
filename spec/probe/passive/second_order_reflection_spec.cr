@@ -15,10 +15,11 @@ private def gzip(text : String) : String
   String.new(io.to_slice)
 end
 
-# The flow a probe was built from, and the ledger rows its request planted.
-private def plant(store : Gori::Store, tokens = [TOKEN]) : Int64
+# The flow a probe was built from, and the ledger rows its request planted in `names`.
+private def plant(store : Gori::Store, tokens = [TOKEN], names = ["name"]) : Int64
   source = probe_capture_flow(store, HTML, target: "/profile?name=alice", body: "saved")
-  Planted.record(store, "reflected_param", tokens.map { |t| Param.new("query", "name", t, minted: true) }, "acme.test", source.row.id)
+  params = tokens.map_with_index { |t, i| Param.new("query", names[i % names.size], t, minted: true) }
+  Planted.record(store, "reflected_param", params, "acme.test", source.row.id)
   source.row.id
 end
 
@@ -42,7 +43,7 @@ describe Gori::Probe::Passive::SecondOrderReflection do
           .should eq({"second_order_reflection", "active", Gori::Store::Severity::Low, "acme.test",
                       "https://acme.test/admin/users"})
         d.flow_id.should_not eq(source)
-        d.evidence.should eq("#{TOKEN} planted in query name by reflected_param (acme.test flow ##{source})")
+        d.evidence.should eq("query name planted by reflected_param (acme.test flow ##{source})")
       end
     end
 
@@ -61,12 +62,12 @@ describe Gori::Probe::Passive::SecondOrderReflection do
       end
     end
 
-    it "is reported once per marker, and each marker of a page on its own" do
+    it "is reported once per plant: a parameter planted twice from one flow is one finding" do
       with_store do |store|
-        plant(store, [TOKEN, "gq5ec0de02"])
-        dets = check(store, target: "/admin", body: "#{TOKEN} #{TOKEN} gq5ec0de02")
-        dets.map(&.evidence.not_nil![0, 10]).should eq([TOKEN, "gq5ec0de02"])
-        dets.each { |d| d.evidence.not_nil!.should_not contain(", ") }
+        source = plant(store, [TOKEN, "gq5ec0de02", "gq5ec0de03"], names: ["name", "name", "bio"])
+        dets = check(store, target: "/admin", body: "#{TOKEN} #{TOKEN} gq5ec0de02 gq5ec0de03")
+        dets.map(&.evidence).should eq(["query name planted by reflected_param (acme.test flow ##{source})",
+                                        "query bio planted by reflected_param (acme.test flow ##{source})"])
       end
     end
   end
@@ -196,21 +197,35 @@ describe Gori::Probe::Passive::SecondOrderReflection do
     it "raises at most MAX_FINDINGS for one response" do
       with_store do |store|
         many = (0...(Rule::MAX_FINDINGS + 4)).map { |i| "gq5ec0%04x" % i }
-        plant(store, many)
+        plant(store, many, names: many.map { |t| "p#{t}" })
         check(store, target: "/admin", body: many.join(' ')).size.should eq(Rule::MAX_FINDINGS)
       end
     end
   end
 
-  it "accumulates each marker's label on the grouped finding" do
+  it "accumulates each plant's label on the grouped finding" do
     with_store do |store|
-      source = plant(store, [TOKEN, "gq5ec0de02"])
+      source = plant(store, [TOKEN, "gq5ec0de02"], names: ["name", "bio"])
       store.upsert_probe_issues(check(store, target: "/admin", body: TOKEN))
       store.upsert_probe_issues(check(store, target: "/log", body: "gq5ec0de02"))
       issue = store.probe_issues.find!(&.code.==("second_order_reflection"))
       issue.affected.should eq(["https://acme.test/admin", "https://acme.test/log"])
-      issue.evidence.not_nil!.split(", ").map(&.[0, 10]).should eq([TOKEN, "gq5ec0de02"])
-      issue.evidence.not_nil!.scan("(acme.test flow ##{source})").size.should eq(2)
+      issue.evidence.should eq("query name planted by reflected_param (acme.test flow ##{source}), " \
+                               "query bio planted by reflected_param (acme.test flow ##{source})")
+    end
+  end
+
+  # Every scan mints a new token. Were the label keyed on it, the grouped finding's evidence
+  # cap (12) would fill with re-sends of one parameter and the next real plant would go unnamed.
+  it "does not spend the evidence cap on repeated sends of one plant" do
+    with_store do |store|
+      resent = (0...(Gori::Store::PROBE_EVIDENCE_CAP + 3)).map { |i| "gq5ec1%04x" % i }
+      source = plant(store, resent + [TOKEN], names: Array.new(resent.size, "name") + ["bio"])
+      resent.each_with_index { |t, i| store.upsert_probe_issues(check(store, target: "/admin?page=#{i}", body: t)) }
+      store.upsert_probe_issues(check(store, target: "/log", body: TOKEN))
+      store.probe_issues.find!(&.code.==("second_order_reflection")).evidence
+        .should eq("query name planted by reflected_param (acme.test flow ##{source}), " \
+                   "query bio planted by reflected_param (acme.test flow ##{source})")
     end
   end
 end
