@@ -104,7 +104,7 @@ module Gori::Tui
       row.verb("activity.filter-source", "Source", :extra)
       row.verb("activity.filter-level", "Level", :extra)
       row.verb("activity.filter-actor", "Actor", :extra)
-      row.verb("activity.clear", "Clear all") unless view.activity_rows.empty?
+      row.verb("activity.clear", "Clear all", :secondary) unless view.activity_rows.empty?
       row.add("Space", "Menu", :essential)
       # Esc clears a committed text query first. The filter chips survive it.
       row.add("Esc", view.activity_filter_field.value.empty? ? "Tabs" : "Clear query", :exit)

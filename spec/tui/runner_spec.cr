@@ -455,12 +455,14 @@ describe Gori::Tui::Runner do
       line.should_not contain(":Open")
       line.should_not contain(":Copy")
       line.should_not contain(":Clear all")
+      line.should_not contain(":Detail")
       session.store.insert_event("project", "note", "info", "draft", goto_tab: "notes")
       session.store.insert_event("project", "notice", "info", "done")
       session.store.flush
       runner.activity_refresh
       line = footer.call
       line.should contain(":Copy")
+      line.should contain("v:Detail")
       line.should_not contain(":Open")
       runner.press(Termisu::Input::Key::Down)
       footer.call.should contain(":Open")
