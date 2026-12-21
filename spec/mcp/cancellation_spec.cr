@@ -553,7 +553,7 @@ describe "MCP cancellation stops the work" do
 
           completed = tools.call("cache_poisoning_check", args)
           completed.is_error.should be_false
-          origin.hits.should eq(2) # the preflight, then a poison the page does not reflect
+          origin.hits.should eq(3) # two preflights, then a poison the page does not reflect
         end
       ensure
         origin.close

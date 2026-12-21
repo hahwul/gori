@@ -878,7 +878,7 @@ Each flow reports one verdict: `cached` (the deception: anonymous served the aut
 
 ### run cache-poisoning
 
-Check each selected flow for **web cache poisoning** through the inputs you name, usually ones `gori run mine` found. Each input is sent with a unique canary under a fresh cache-busting query, then the same buster is requested without the input, then a new buster without it. A preflight first requests a fresh buster with no input: if that is already a cache hit, the buster is not part of the cache key, so nothing is injected. The check sends one preflight plus up to three requests per input. It uses the Authorize engine.
+Check each selected flow for **web cache poisoning** through the inputs you name, usually ones `gori run mine` found. Each input is sent with a unique canary under a fresh cache-busting query, then the same buster is requested without the input, then a new buster without it. Two preflights first request fresh busters with no input: if either one is a cache hit, the buster is not part of the cache key, so nothing is injected. The check sends two preflights plus up to three requests per input. It uses the Authorize engine.
 
 ```bash
 gori run cache-poisoning 12 --header X-Forwarded-Host --param utm_content
@@ -890,7 +890,7 @@ gori run cache-poisoning 12 --header 'X-Forwarded-Host: {canary}.example' --form
 | `<flow-id>…`, `--flow=ID` | Captured flows to check, in the order given (repeatable) |
 | `--header=NAME[:VALUE]` | Header to test (repeatable). `VALUE` must contain `{canary}` and defaults to it |
 | `--param=NAME[=VALUE]` | Query param to test, appended after the buster (repeatable). `VALUE` must contain `{canary}` and defaults to it |
-| `--unsafe-methods` | Also check `POST`/`PUT`/`PATCH`/`DELETE`; the side effect runs once, then up to three times per input |
+| `--unsafe-methods` | Also check `POST`/`PUT`/`PATCH`/`DELETE`; the side effect runs twice, then up to three times per input |
 | `--allow-unscoped` | Send even when the target is outside the project scope (sandbox and excludes still apply) |
 | `--timeout=SEC`, `-k`/`--insecure-upstream` | Per-request connect + idle timeout; skip upstream TLS verification |
 | `--project`, `--db` | Project to read |

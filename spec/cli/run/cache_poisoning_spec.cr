@@ -95,7 +95,7 @@ describe "gori run cache-poisoning — per-flow loop" do
       reports.map(&.flow_id).should eq([first, last])
       reports.map(&.results.first.verdict).should eq([CP::Verdict::Poisoned, CP::Verdict::Poisoned])
       checked.should eq(2)
-      sent.should eq(8)
+      sent.should eq(10)
       failed.should eq(1) # the POST is a skip, not a failure
     end
   end

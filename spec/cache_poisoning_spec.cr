@@ -116,9 +116,9 @@ describe Gori::CachePoisoning do
     canary = result.canary.not_nil!
     canary.should match(/\Agori[0-9a-f]{16}\z/)
 
-    origin.sent.size.should eq(4) # preflight, poison, probe, control
-    report.sent_count.should eq(4)
-    preflight, poison, probe, control = origin.sent
+    origin.sent.size.should eq(5) # two preflights, poison, probe, control
+    report.sent_count.should eq(5)
+    _, preflight, poison, probe, control = origin.sent
     preflight.should_not contain("X-Forwarded-Host")
     poison.should contain("X-Forwarded-Host: #{canary}\r\n")
     probe.should_not contain("X-Forwarded-Host")
@@ -133,7 +133,7 @@ describe Gori::CachePoisoning do
     result = check(origin, [param("utm")]).not_nil!.results.first
     result.verdict.should eq(CP::Verdict::Poisoned)
     canary = result.canary.not_nil!
-    poison, probe = target_of(origin.sent[1]), target_of(origin.sent[2])
+    poison, probe = target_of(origin.sent[2]), target_of(origin.sent[3])
     poison.should match(/\A\/home\?__gori_cache_bust=[0-9a-f]{16}&utm=#{canary}\z/)
     probe.should eq(poison.rchop("&utm=#{canary}"))
   end
@@ -143,7 +143,7 @@ describe Gori::CachePoisoning do
     report = check(origin, [header("X-Forwarded-Host")]).not_nil!
     report.results.first.verdict.should eq(CP::Verdict::Reflected)
     report.results.first.control.should be_nil
-    origin.sent.size.should eq(3)
+    origin.sent.size.should eq(4)
   end
 
   it "reports REFLECTED when nothing is cached" do
@@ -156,7 +156,7 @@ describe Gori::CachePoisoning do
     result = check(origin, [header("X-Original-URL: /{canary}")]).not_nil!.results.first
     result.verdict.should eq(CP::Verdict::Clean)
     result.probe.should be_nil
-    origin.sent.size.should eq(2)
+    origin.sent.size.should eq(3)
   end
 
   it "reports REVIEW when the control under a new buster carries the canary too" do
@@ -164,7 +164,7 @@ describe Gori::CachePoisoning do
     result = check(origin, [header("X-Forwarded-Host")]).not_nil!.results.first
     result.verdict.should eq(CP::Verdict::Review)
     result.control.should_not be_nil
-    origin.sent.size.should eq(4)
+    origin.sent.size.should eq(5)
   end
 
   # The safety rule: a fresh buster drawing a cache hit means the buster is not in the key, so
@@ -182,6 +182,15 @@ describe Gori::CachePoisoning do
     report.sent_count.should eq(1)
   end
 
+  it "injects nothing when the buster is not keyed and the shared entry is cold" do
+    origin = PoisonOrigin.new(ignore_buster: true)
+    report = check(origin, [header("X-Forwarded-Host"), param("utm")]).not_nil!
+    report.buster_keyed.should be_false
+    report.results.map(&.verdict).should eq([CP::Verdict::Review, CP::Verdict::Review])
+    origin.sent.size.should eq(2)
+    origin.sent.none? { |r| r.includes?("X-Forwarded-Host") || r.includes?("utm=") }.should be_true
+  end
+
   it "finds the canary in a gzip-encoded body" do
     origin = PoisonOrigin.new(gzip: true)
     result = check(origin, [header("X-Forwarded-Host")]).not_nil!.results.first
@@ -195,19 +204,19 @@ describe Gori::CachePoisoning do
     result.verdict.should eq(CP::Verdict::Poisoned)
   end
 
-  it "budgets one preflight plus each input's own sends" do
+  it "budgets two preflights plus each input's own sends" do
     origin = PoisonOrigin.new
     report = check(origin, [header("X-Forwarded-Host"), header("X-Other: {canary}")]).not_nil!
     report.results.map(&.verdict).should eq([CP::Verdict::Poisoned, CP::Verdict::Clean])
-    origin.sent.size.should eq(1 + 3 + 1)
-    report.sent_count.should eq(5)
+    origin.sent.size.should eq(2 + 3 + 1)
+    report.sent_count.should eq(6)
   end
 
   it "sends a `$` token in the operator's header value as typed" do
     with_env_syntax(Gori::Env::Syntax::Namespaced) do
       origin = PoisonOrigin.new
       check(origin, [header("X-Forwarded-Host: $GEN.UUID.{canary}")])
-      origin.sent[1].should contain("X-Forwarded-Host: $GEN.UUID.gori")
+      origin.sent[2].should contain("X-Forwarded-Host: $GEN.UUID.gori")
     end
   end
 

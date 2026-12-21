@@ -69,7 +69,7 @@ gori run probe --persist             # also write the findings into the triage l
 
 ### 웹 캐시 포이즈닝 {#web-cache-poisoning}
 
-`gori run cache-poisoning <flow-id>… --header NAME --param NAME`(MCP `cache_poisoning_check`)은 캐시 키에 들어가지 않는 입력이 응답을 바꾸고, 캐시가 그 응답을 다른 사람에게 내주는지 확인합니다. 후보는 보통 [Param Miner](#param-miner)에서 찾은 것을 지정합니다. 값의 기본은 `{canary}`이고, `NAME:VALUE`나 `NAME=VALUE`로 직접 쓴 값에는 `{canary}`가 들어 있어야 합니다. 입력마다 새 캐시 버스팅 쿼리를 붙여 고유한 canary와 함께 플로우를 보내고, 같은 버스터로 입력 없이 다시 요청한 뒤, 새 버스터로 입력 없이 한 번 더 요청합니다. 두 번째 응답에 canary가 있고 세 번째에는 없으면 `poisoned`입니다. 첫 응답에만 있으면 `reflected`(입력이 키에 들어가거나 캐시되지 않음), 어느 응답에도 없으면 `clean`, 세 번째 응답에도 있으면 `review`입니다. 먼저 입력 없이 새 버스터로 사전 요청을 보냅니다. 이 요청이 이미 캐시 히트라면 버스터가 캐시 키에 들어가지 않는 것이므로 아무것도 주입하지 않고 모든 입력을 `review`로 보고합니다. `--unsafe-methods`를 주지 않으면 `GET`/`HEAD`/`OPTIONS`만 확인합니다.
+`gori run cache-poisoning <flow-id>… --header NAME --param NAME`(MCP `cache_poisoning_check`)은 캐시 키에 들어가지 않는 입력이 응답을 바꾸고, 캐시가 그 응답을 다른 사람에게 내주는지 확인합니다. 후보는 보통 [Param Miner](#param-miner)에서 찾은 것을 지정합니다. 값의 기본은 `{canary}`이고, `NAME:VALUE`나 `NAME=VALUE`로 직접 쓴 값에는 `{canary}`가 들어 있어야 합니다. 입력마다 새 캐시 버스팅 쿼리를 붙여 고유한 canary와 함께 플로우를 보내고, 같은 버스터로 입력 없이 다시 요청한 뒤, 새 버스터로 입력 없이 한 번 더 요청합니다. 두 번째 응답에 canary가 있고 세 번째에는 없으면 `poisoned`입니다. 첫 응답에만 있으면 `reflected`(입력이 키에 들어가거나 캐시되지 않음), 어느 응답에도 없으면 `clean`, 세 번째 응답에도 있으면 `review`입니다. 먼저 입력 없이 새 버스터로 사전 요청을 두 번 보냅니다. 둘 중 하나라도 캐시 히트라면 버스터가 캐시 키에 들어가지 않는 것이므로 아무것도 주입하지 않고 모든 입력을 `review`로 보고합니다. `--unsafe-methods`를 주지 않으면 `GET`/`HEAD`/`OPTIONS`만 확인합니다.
 
 ## Param Miner {#param-miner}
 

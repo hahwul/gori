@@ -79,8 +79,8 @@ describe "MCP cache_poisoning_check" do
         header["note"].as_s.should contain("never sent it")
         param["kind"].as_s.should eq("param")
         param["verdict"].as_s.should eq("clean")
-        report["sent"].as_i.should eq(5)
-        origin.requests.size.should eq(5)
+        report["sent"].as_i.should eq(6)
+        origin.requests.size.should eq(6)
       end
     ensure
       origin.close

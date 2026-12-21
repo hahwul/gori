@@ -856,7 +856,7 @@ gori run cache-deception --flow 12 --flow 13 --format json
 
 ### run cache-poisoning {#run-cache-poisoning}
 
-지정한 입력으로 선택한 각 플로우에 **웹 캐시 포이즈닝**이 있는지 검사합니다. 입력은 보통 `gori run mine`이 찾은 것입니다. 입력마다 새 캐시 무효화 쿼리와 고유한 canary를 붙여 보내고, 같은 버스터로 입력 없이 요청한 뒤, 새 버스터로 입력 없이 요청합니다. 먼저 입력 없이 새 버스터로 사전 요청을 보냅니다. 이 요청이 이미 캐시 히트라면 버스터가 캐시 키에 들어가지 않는 것이므로 아무것도 주입하지 않습니다. 사전 요청 하나와 입력당 최대 세 번 요청합니다. Authorize 엔진을 사용합니다.
+지정한 입력으로 선택한 각 플로우에 **웹 캐시 포이즈닝**이 있는지 검사합니다. 입력은 보통 `gori run mine`이 찾은 것입니다. 입력마다 새 캐시 무효화 쿼리와 고유한 canary를 붙여 보내고, 같은 버스터로 입력 없이 요청한 뒤, 새 버스터로 입력 없이 요청합니다. 먼저 입력 없이 새 버스터로 사전 요청을 두 번 보냅니다. 둘 중 하나라도 캐시 히트라면 버스터가 캐시 키에 들어가지 않는 것이므로 아무것도 주입하지 않습니다. 사전 요청 둘과 입력당 최대 세 번 요청합니다. Authorize 엔진을 사용합니다.
 
 ```bash
 gori run cache-poisoning 12 --header X-Forwarded-Host --param utm_content
@@ -868,7 +868,7 @@ gori run cache-poisoning 12 --header 'X-Forwarded-Host: {canary}.example' --form
 | `<flow-id>…`, `--flow=ID` | 검사할 캡처 플로우(순서대로, 반복 가능) |
 | `--header=NAME[:VALUE]` | 검사할 헤더(반복 가능). `VALUE`에는 `{canary}`가 들어 있어야 하며 기본값도 `{canary}` |
 | `--param=NAME[=VALUE]` | 검사할 쿼리 매개변수, 버스터 뒤에 붙음(반복 가능). `VALUE`에는 `{canary}`가 들어 있어야 하며 기본값도 `{canary}` |
-| `--unsafe-methods` | `POST`/`PUT`/`PATCH`/`DELETE`도 검사; 부작용이 한 번, 그리고 입력당 최대 세 번 실행됨 |
+| `--unsafe-methods` | `POST`/`PUT`/`PATCH`/`DELETE`도 검사; 부작용이 두 번, 그리고 입력당 최대 세 번 실행됨 |
 | `--allow-unscoped` | 대상이 프로젝트 스코프 밖이어도 전송(샌드박스·제외 규칙은 여전히 적용) |
 | `--timeout=SEC`, `-k`/`--insecure-upstream` | 요청별 연결 + 유휴 타임아웃; 업스트림 TLS 검증 생략 |
 | `--project`, `--db` | 읽을 프로젝트 |

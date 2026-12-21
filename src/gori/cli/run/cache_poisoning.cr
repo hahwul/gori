@@ -29,14 +29,14 @@ module Gori
                      "under a new buster, means the input is unkeyed and the cache stored the\n" \
                      "poisoned response (`poisoned`). VALUE must contain {canary}; it defaults to\n" \
                      "{canary}. Candidates usually come from `gori run mine`.\n\n" \
-                     "A preflight first requests a fresh buster with no input. If that is already\n" \
+                     "Two preflights first request fresh busters with no input. If either one is\n" \
                      "a cache hit, the buster is not part of the cache key, and nothing is injected.\n\n" \
                      "Only safe methods (GET/HEAD/OPTIONS) are checked without --unsafe-methods."
           p.on("--header=SPEC", "Header to test, NAME or NAME:VALUE (repeatable)") { |v| inputs << cache_poisoning_input(CachePoisoning::Input.header(v), prefix) }
           p.on("--param=SPEC", "Query param to test, NAME or NAME=VALUE (repeatable)") { |v| inputs << cache_poisoning_input(CachePoisoning::Input.param(v), prefix) }
           p.on("--flow=ID", "Check this captured flow (repeatable; same as a positional id)") { |v| flow_ids << parse_flow_id(v, prefix) }
           project_options(p, proj, "read")
-          p.on("--unsafe-methods", "Also check POST/PUT/PATCH/DELETE: side effects run once, then up to three times per input") { unsafe_methods = true }
+          p.on("--unsafe-methods", "Also check POST/PUT/PATCH/DELETE: side effects run twice, then up to three times per input") { unsafe_methods = true }
           p.on("--allow-unscoped", "Send even if the target is outside the project scope (Sandbox/exclude still apply)") { allow_unscoped = true }
           p.on("-k", "--insecure-upstream", "Do not verify upstream TLS certificates") { insecure = true }
           p.on("--timeout=SEC", "Per-request connect + idle timeout (seconds)") { |v| timeout = parse_count(v, "--timeout").seconds }
@@ -128,7 +128,7 @@ module Gori
         pre = report.preflight
         lines << "  preflight: #{pre ? cache_poisoning_trial_text(pre) : "—"}"
         if report.buster_keyed == false
-          lines << "  buster not keyed: a fresh cache buster was already a cache hit, so no input was sent"
+          lines << "  buster not keyed: a fresh cache buster drew a cache hit, so no input was sent"
         end
         report.results.each do |r|
           line = String.build do |io|

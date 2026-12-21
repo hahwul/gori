@@ -15,7 +15,7 @@ module Gori
   # the way `CacheDeception` does, so every send goes through the same sender and `Outbound`.
   #
   # Every send carries a fresh cache buster, so a poisoned entry is one only this check can
-  # reach. A preflight refuses the flow when a fresh buster already draws a cache hit: the
+  # reach. Two preflights refuse the flow when a fresh buster draws a cache hit: the
   # buster is not in the key, and an injection would land in the entry real users get.
   module CachePoisoning
     CANARY = "{canary}"
@@ -24,6 +24,11 @@ module Gori
     POISON_NAME    = "cache-poisoning-poison"
     PROBE_NAME     = "cache-poisoning-probe"
     CONTROL_NAME   = "cache-poisoning-control"
+
+    # Two, because the first fresh buster misses on a cold entry even when the buster is not
+    # keyed; it stores that entry, and the second one then hits. Two also cover a cache that
+    # stores on the second request.
+    PREFLIGHTS = 2
 
     enum Verdict
       # The canary came back on a request that did not send it, under the poisoned buster
@@ -158,7 +163,7 @@ module Gori
     end
 
     # `CacheDeception.skip_reason` without its `:nothing_to_strip` rung: this check strips
-    # nothing. An unsafe method's side effect runs once for the preflight and up to three
+    # nothing. An unsafe method's side effect runs once per preflight and up to three
     # times per input.
     def self.skip_reason(detail : Store::FlowDetail, unsafe : Bool) : Symbol?
       row = detail.row
@@ -169,7 +174,7 @@ module Gori
       nil
     end
 
-    # Sends 1 preflight, then per input a poison, a probe when the poison reflected the canary,
+    # Sends the preflights, then per input a poison, a probe when the poison reflected the canary,
     # and a control when the probe carried it. nil when `stop` ended the run part-way.
     def self.check(engine : Authorize::Engine, detail : Store::FlowDetail, inputs : Array(Input),
                    stop : Proc(Bool)? = nil) : Report?
@@ -186,15 +191,14 @@ module Gori
         result
       end
 
-      pre = send.call(Authorize::Identity.as_captured(PREFLIGHT_NAME), [Repeater::FlowRequest.cache_buster]) || return nil
-      preflight = pre.trials.first
-      decided = if pre.fully_blocked?
-                  Verdict::Blocked
-                elsif preflight.summary.error
-                  Verdict::Errored
-                elsif CacheStatus.classify(preflight.response_head).hit?
-                  Verdict::Review
-                end
+      preflight = nil.as(Authorize::Trial?)
+      decided = nil.as(Verdict?)
+      PREFLIGHTS.times do
+        pre = send.call(Authorize::Identity.as_captured(PREFLIGHT_NAME), [Repeater::FlowRequest.cache_buster]) || return nil
+        preflight = pre.trials.first
+        decided = preflight_verdict(pre)
+        break if decided
+      end
       results = if decided
                   inputs.map { |input| InputResult.new(input, nil, decided) }
                 else
@@ -207,6 +211,18 @@ module Gori
       row = detail.row
       Report.new(row.id > 0 ? row.id : nil, row.method, row.url, preflight, keyed, results,
         blocked_reason, sent)
+    end
+
+    # The verdict a preflight settles for every input, or nil when the inputs may be sent.
+    private def self.preflight_verdict(pre : Authorize::Target) : Verdict?
+      trial = pre.trials.first
+      if pre.fully_blocked?
+        Verdict::Blocked
+      elsif trial.summary.error
+        Verdict::Errored
+      elsif CacheStatus.classify(trial.response_head).hit?
+        Verdict::Review
+      end
     end
 
     private def self.check_input(input : Input,

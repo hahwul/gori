@@ -27,7 +27,7 @@ module Gori
         return not_found("no flow with id #{flow_id}") unless detail
         if reason = CachePoisoning.skip_reason(detail, bool_arg(h, "unsafe_methods", false))
           return err("flow #{flow_id} cannot be checked: #{Authorize::Passive.reason_label(reason)}" \
-                     "#{reason == :unsafe_method ? " (pass unsafe_methods:true to replay it anyway — its side effect runs once, then up to three times per input)" : ""}",
+                     "#{reason == :unsafe_method ? " (pass unsafe_methods:true to replay it anyway — its side effect runs twice, then up to three times per input)" : ""}",
             "INVALID_ARGUMENT", field: "flow_id")
         end
 
@@ -117,7 +117,7 @@ module Gori
           "the response did not carry the canary, so this input did not change it."
         in .review?
           if report.buster_keyed == false
-            "not sent: a fresh cache buster was already a cache hit, so the buster is not part of the " \
+            "not sent: a fresh cache buster drew a cache hit, so the buster is not part of the " \
             "cache key and an injection would reach the entry real users get. Nothing was injected."
           else
             "the control under a new cache buster carried the canary too, so the reflection is not " \
@@ -139,13 +139,13 @@ module Gori
           "buster, then the same buster is requested WITHOUT it: the canary served back, and absent " \
           "under a new buster, is `verdict:poisoned`. `reflected` = echoed but keyed or not cached, " \
           "`clean` = not echoed, `review` = the control carried it too or (with `buster_keyed:false`) " \
-          "a fresh buster was already a cache hit so nothing was injected. A value must contain " \
-          "{canary} and defaults to it. ACTIVE: 1 preflight plus up to 3 requests per input, " \
+          "a fresh buster drew a cache hit so nothing was injected. A value must contain " \
+          "{canary} and defaults to it. ACTIVE: 2 preflights plus up to 3 requests per input, " \
           "GET/HEAD/OPTIONS only unless unsafe_methods:true." do |s|
           s.field "flow_id", intprop("captured flow id to check (from list_history)"), required: true
           s.field "headers", arr_or_str_prop("headers to test: \"NAME\" or \"NAME: VALUE\", VALUE containing {canary}")
           s.field "params", arr_or_str_prop("query params to test: \"NAME\" or \"NAME=VALUE\", VALUE containing {canary}")
-          s.field "unsafe_methods", boolprop("also check a non-GET/HEAD/OPTIONS flow: its side effect runs once, then up to three times per input")
+          s.field "unsafe_methods", boolprop("also check a non-GET/HEAD/OPTIONS flow: its side effect runs twice, then up to three times per input")
           s.field "verify", boolprop("verify upstream TLS certificates (default true)")
           s.field "timeout_ms", intprop("per-request connect + idle timeout in ms (default 15000)")
           s.field "allow_unscoped", boolprop("check outside the configured scope, or when none is configured (else refused)")
