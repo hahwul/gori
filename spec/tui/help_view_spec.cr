@@ -561,7 +561,8 @@ describe Gori::Tui::HelpView do
       " zzzz".each_char { |char| view.handle_search_key(help_view_key(char), :query) }
       empty = MemoryBackend.new(100, 12)
       view.render_query(Screen.new(empty), Rect.new(0, 0, 100, 12))
-      empty.contains?("no help rows match").should be_true
+      empty.contains?("No matching help entries").should be_true
+      empty.contains?("Clear search").should be_true
     end
 
     it "restores the pre-search scroll on escape" do

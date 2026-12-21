@@ -533,6 +533,8 @@ describe Gori::Tui::PreferencesView, "search" do
       backend = MemoryBackend.new(32, 12)
       v.render(Screen.new(backend), area)
       backend.contains?("No matching settings").should be_true
+      backend.contains?("Esc   Back to Settings").should be_true
+      v.nav_hint.should eq("esc back")
       v.handle_key(pkey(ESC)).kind.should eq(:none)
     end
     type_setting(v, "/dark mode")

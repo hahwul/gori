@@ -1,5 +1,6 @@
 require "../spec_helper"
 require "../support/tui_contract"
+require "../support/memory_backend"
 require "file_utils"
 
 # The CONTROLLER wiring for the Activity tab (#864) — which key reaches which reload.
@@ -91,6 +92,40 @@ describe "Activity tab controller wiring" do
       ctl.on_enter
       ctl.view.activity_rows.size.should eq(3)
       ctl.view.activity_feed_empty?.should be_false
+    end
+  end
+
+  it "distinguishes failed reads from an empty log and retains cached rows until recovery" do
+    with_activity do |ctl, store|
+      draw = -> {
+        b = MemoryBackend.new(54, 12)
+        ctl.render_body(Gori::Tui::Screen.new(b), Gori::Tui::Rect.new(0, 0, 54, 12), :body)
+        b
+      }
+      store.@db.exec("ALTER TABLE events RENAME TO unavailable_events")
+      ctl.on_enter
+      b = draw.call
+      b.contains?("Activity unavailable").should be_true
+      b.contains?("0 events").should be_false
+      b.contains?("No activity yet").should be_false
+      b.contains?("Ctrl+P   → Refresh feed").should be_true
+      store.@db.exec("ALTER TABLE unavailable_events RENAME TO events")
+      ctl.activity_refresh
+      draw.call.contains?("No activity yet").should be_true
+      seed(store)
+      ctl.on_external_change
+      store.@db.exec("ALTER TABLE events RENAME TO unavailable_events")
+      ctl.on_external_change
+      b = draw.call
+      b.contains?("Refresh failed").should be_true
+      b.contains?("create_issue ok").should be_true
+      ctl.view.activity_filter_field.set("extract")
+      ctl.reload_activity
+      ctl.view.activity_rows.size.should eq(3)
+      store.@db.exec("ALTER TABLE unavailable_events RENAME TO events")
+      ctl.on_external_change
+      draw.call.contains?("Refresh failed").should be_false
+      ctl.view.activity_rows.size.should eq(1)
     end
   end
 

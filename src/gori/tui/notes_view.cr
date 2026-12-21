@@ -713,7 +713,11 @@ module Gori::Tui
       ins = focused && insert_mode?
       # Not while typing: the card's first row is how to START, and in INS that has happened
       # (the Project description card steps aside the same way).
-      TrafficEmptyState.render(screen, area, variant: :notes, body_focused: focused) if !ins && current_blank?
+      if !insert_mode? && current_blank?
+        # Reserve the first row for the READ badge and the editor caret.
+        guide = area.h > 1 ? Rect.new(area.x, area.y + 1, area.w, area.h - 1) : area
+        TrafficEmptyState.render(screen, guide, variant: :notes, body_focused: focused)
+      end
       # The REAL mode, and drawn unconditionally — `Frame.mode_badge`'s own contract, which
       # this call broke twice over. `notes_controller` hit-tests the bare `insert_mode?` in
       # both its click and double-click paths, so gating the DRAW on focus left a live 5-cell

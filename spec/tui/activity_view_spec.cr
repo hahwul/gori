@@ -158,7 +158,7 @@ describe "ActivityView Activity tab" do
       view.activity_feed_empty?.should be_true
       # The onboarding card's own sentence — CENTERED variants draw no headline row, so the
       # card body is what the operator actually reads.
-      screen_rows(view, rect).join("\n").should contain("What agents and background jobs did")
+      screen_rows(view, rect).join("\n").should contain("No activity yet")
 
       seed(store)
       view.reload_activity(store)
@@ -169,9 +169,50 @@ describe "ActivityView Activity tab" do
       # NOT "no activity recorded yet": the feed has five rows, the chip is hiding them.
       view.activity_feed_empty?.should be_false
       drawn = screen_rows(view, rect).join("\n")
-      drawn.should contain("no events match source rewriter")
-      drawn.should_not contain("What agents and background jobs did")
+      drawn.should contain("No events match source rewriter")
+      drawn.should_not contain("No activity yet")
     end
+  end
+
+  it "uses a rebound refresh key and only offers it from the body" do
+    previous = Gori::Settings.keymap_overrides
+    Gori::Settings.keymap_overrides = {"activity.refresh" => ["z"]}
+    view = ActivityView.new(Gori::Verbs.registry)
+    view.read_failed = true
+    rect = Rect.new(0, 0, 58, 16)
+    screen_rows(view, rect).join("\n").should contain(" z   Refresh feed")
+    b = MemoryBackend.new(58, 16)
+    view.render(Screen.new(b), rect, focused: false)
+    b.contains?("Enter   Focus Activity").should be_true
+    b.contains?("Refresh feed").should be_false
+  ensure
+    Gori::Settings.keymap_overrides = previous if previous
+  end
+
+  it "offers Esc for a lone query and the live clear route for chip filters" do
+    previous = Gori::Settings.keymap_overrides
+    tmp_store do |store|
+      seed(store)
+      view = ActivityView.new(Gori::Verbs.registry)
+      rect = Rect.new(0, 0, 54, 10)
+      view.activity_filter_field.set("deploy")
+      view.reload_activity(store)
+      drawn = screen_rows(view, rect).join("\n")
+      drawn.should contain(%(No events match "deploy"))
+      drawn.should contain("Esc   Show all events")
+      drawn.should contain("0 matches")
+      cycle_source_to(view, "rewriter")
+      view.reload_activity(store)
+      drawn = screen_rows(view, rect).join("\n")
+      drawn.should contain("Space → N   Clear filters")
+      drawn.should_not contain("Show all events")
+      Gori::Settings.keymap_overrides = {"activity.clear-filters" => ["z"]}
+      screen_rows(view, rect).join("\n").should contain(" z   Clear filters")
+      view.activity_filter_start
+      screen_rows(view, rect).join("\n").should contain("Enter   Finish search")
+    end
+  ensure
+    Gori::Settings.keymap_overrides = previous if previous
   end
 
   # "warn" and "warning" are one level with two spellings; only the Sequencer writes the second.
@@ -204,12 +245,16 @@ describe "ActivityView Activity tab" do
       drawn = screen_rows(view, rect).join("\n")
       # 39, not 40: both scan bounds are exclusive. The sentence exists to promise the pane
       # looked no FURTHER than this, so overstating it by one defeats the whole point.
-      drawn.should contain("no events match source bindings in the newest 39 events")
+      drawn.should contain("No matches in the newest 39 events")
+      drawn.should contain("source bindings")
+      narrow = screen_rows(view, Rect.new(0, 0, 32, 4)).join("\n")
+      narrow.should contain("No matches in latest 39")
+      narrow.should contain("↓   Search older events")
       # `↓` extends the scan; `r` restarts it from the newest end and throws away every window
       # already walked, so an empty state must not send the operator to it. `c` empties the
       # feed now, so it is not the way out either.
-      drawn.should contain("↓ looks further back")
-      drawn.should_not contain("r looks further back")
+      drawn.should contain("↓   Search older events")
+      drawn.should_not contain("r   Search older events")
       drawn.should_not contain("c clears")
     end
   end
@@ -223,7 +268,7 @@ describe "ActivityView Activity tab" do
 
       view.activity_more?.should be_false
       drawn = screen_rows(view, Rect.new(0, 0, 100, 30)).join("\n")
-      drawn.should contain("no events match source rewriter")
+      drawn.should contain("No events match source rewriter")
       drawn.should_not contain("in the newest")
     end
   end
@@ -453,7 +498,7 @@ describe "ActivityView Activity tab" do
       view.reload_activity(store)
       rows = screen_rows(view, Rect.new(0, 0, 50, 30))
       border = rows.find!(&.includes?(" : a-long"))
-      border.should match(/ : a-long\S*… +0 events · agent · warn /)
+      border.should match(/ : a-long\S*… +0 matches · agent · warn /)
     end
   end
 
@@ -472,7 +517,7 @@ describe "ActivityView Activity tab" do
       rows[card].should contain("╭─ / filter ─")
       rows[card].should contain("agent")
       rows[card + 1].should_not contain("/ filter")
-      rows.join("\n").should contain("What agents and background jobs did")
+      rows.join("\n").should contain("No activity yet")
     end
   end
 
@@ -539,7 +584,7 @@ describe "ActivityView ACTIVITY refresh (the data_version poll)" do
   # The walked scan is the state this poll used to destroy. `↓` on an empty narrowing walks the
   # cursor back one scan window per press; a reload restarts at page one, and at one reload per
   # 3 s the walk could never outrun the heartbeat. The pane then insisted, permanently, that it
-  # had looked no further than the newest window — the exact claim `activity_no_match_line`
+  # had looked no further than the newest window — the exact claim `no_match_guidance`
   # exists to keep honest.
   it "does not rewind a walked-back scan" do
     tmp_store(events_retention: 40) do |store|
@@ -552,12 +597,12 @@ describe "ActivityView ACTIVITY refresh (the data_version poll)" do
 
       view.activity_load_more(store)
       view.activity_load_more(store)
-      walked = screen_rows(view, rect).find(&.includes?("no events match"))
+      walked = screen_rows(view, rect).find(&.includes?("No matches in the newest"))
       walked.should_not be_nil
       walked.not_nil!.should contain("in the newest 117 events")
 
       view.refresh_activity(store)
-      screen_rows(view, rect).find(&.includes?("no events match")).should eq(walked)
+      screen_rows(view, rect).find(&.includes?("No matches in the newest")).should eq(walked)
     end
   end
 

@@ -258,10 +258,8 @@ describe "ProjectView SCOPE list" do
       view.focus_pane(:scope)
       b = MemoryBackend.new(120, 30)
       view.render(Screen.new(b), Rect.new(0, 0, 120, 30), focused: true)
-      # The empty pane now draws the shared onboarding card (variant :project_scope) instead of
-      # a single muted line — an inner TARGETS card explaining the include/exclude split, with
-      # `a` still the add key.
-      b.contains?("TARGETS").should be_true
+      b.contains?("No scope rules yet").should be_true
+      b.contains?("Add rule").should be_true
       b.contains?("include or exclude").should be_true
     end
   end

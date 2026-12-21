@@ -2066,7 +2066,7 @@ module Gori::Tui
       return if rows <= 0
 
       if rules.empty?
-        TrafficEmptyState.render(screen, inner, variant: :project_scope)
+        TrafficEmptyState.render(screen, inner, variant: :project_scope, body_focused: focused)
         return
       end
 
@@ -2159,7 +2159,7 @@ module Gori::Tui
       # interior — the format hint below only makes sense once there is a row to read it
       # against, and it reappears the moment `a` opens the add-row.
       if @host_overrides.entries.empty? && !@ov_adding
-        TrafficEmptyState.render(screen, inner, variant: :project_overrides)
+        TrafficEmptyState.render(screen, inner, variant: :project_overrides, body_focused: focused)
         return
       end
       # Always-visible format example so the "IP HOSTNAME" entry shape is clear at a glance
@@ -2267,7 +2267,7 @@ module Gori::Tui
       # Nothing set yet, and not mid add/edit: the onboarding card owns the interior.
       # The format hint and the input row return together the instant either editor opens.
       if @env_items.empty? && !env_row_offset?
-        TrafficEmptyState.render(screen, inner, variant: :project_env)
+        TrafficEmptyState.render(screen, inner, variant: :project_env, body_focused: focused)
         return
       end
       screen.text(inner.x + 1, inner.y, "KEY VALUE · e.g. HOST api.example.com", Theme.muted, width: inner.w - 1) # one column in, like the rows
@@ -2349,7 +2349,7 @@ module Gori::Tui
       # empty buffer its only ink is one caret cell at the interior top-left, which would sit
       # on the card as a stray inverted block.
       if desc_empty_state?
-        TrafficEmptyState.render(screen, inner, variant: :project_desc)
+        TrafficEmptyState.render(screen, inner, variant: :project_desc, body_focused: focused)
         return
       end
       @desc_area.render(screen, inner, cursor: ins,

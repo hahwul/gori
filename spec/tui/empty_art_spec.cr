@@ -107,7 +107,7 @@ describe Gori::Tui::EmptyArt do
   it "paints the project dossier in the pane a 100x30 actually leaves it" do
     b = MemoryBackend.new(100, 13)
     TrafficEmptyState.render(Screen.new(b), Rect.new(0, 0, 100, 13), variant: :project_desc)
-    b.contains?("PROJECT").should be_true
+    b.contains?("No description yet").should be_true
     b.contains?(painted(EmptyArt::PROJECT_DESC.lines[1]).strip).should be_true
   end
 

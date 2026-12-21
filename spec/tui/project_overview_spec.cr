@@ -287,8 +287,8 @@ describe "ProjectView DESCRIPTION empty state" do
       view.reload(project, store)
       view.focus_pane(:desc)
       b = render_tab(view, 100, 30, focused: true)
-      b.contains?("target, scope, credentials, rules.").should be_true
-      b.contains?("PROJECT").should be_true
+      b.contains?("Describe this project and its goals.").should be_true
+      b.contains?("No description yet").should be_true
     end
   end
 
@@ -299,8 +299,8 @@ describe "ProjectView DESCRIPTION empty state" do
       view.focus_pane(:desc)
       view.enter_desc_insert!
       b = render_tab(view, 100, 30, focused: true)
-      # A "no description yet" sitting under the caret reads as text just deleted.
-      b.contains?("target, scope, credentials, rules.").should be_false
+      # A "No description yet" sitting under the caret reads as text just deleted.
+      b.contains?("Describe this project and its goals.").should be_false
     end
   end
 
@@ -336,30 +336,34 @@ describe "ProjectView DESCRIPTION empty state" do
       view.focus_pane(:desc)
       b = render_tab(view, 100, 30, focused: true)
       b.contains?("engagement notes here").should be_true
-      b.contains?("target, scope, credentials, rules.").should be_false
+      b.contains?("Describe this project and its goals.").should be_false
     end
   end
 end
 
 describe "TrafficEmptyState :project_desc" do
-  it "centres its card with no headline row, like :notes" do
+  it "centres the guidance without an inner border" do
     b = MemoryBackend.new(60, 24)
     TrafficEmptyState.render(Screen.new(b), Rect.new(0, 0, 60, 24), variant: :project_desc)
-    b.contains?("PROJECT").should be_true
-    # CENTERED variants spend no row on a headline above the card.
-    b.contains?("no description yet").should be_false
+    b.contains?("No description yet").should be_true
+    b.contains?("Start writing").should be_true
+    # The illustration itself has a border. Only the guidance should be unboxed.
+    y = row_of(b, "No description yet").not_nil!
+    b.row(y - 1).strip.should be_empty
+    b.row(y).strip.should eq("No description yet")
+    b.row(y).index!("No description yet").should eq(21)
   end
 
-  it "degrades to lines, then to one hint, without ever drawing past the rect" do
-    # Medium: too short for the card, wide enough for lines.
+  it "keeps the description title in a single row" do
+    # A short pane drops the illustration.
     med = MemoryBackend.new(40, 6)
     TrafficEmptyState.render(Screen.new(med), Rect.new(0, 0, 40, 6), variant: :project_desc)
-    med.contains?("no description yet").should be_true
+    med.contains?("No description yet").should be_true
 
     # Minimal: one line.
-    min = MemoryBackend.new(28, 3)
-    TrafficEmptyState.render(Screen.new(min), Rect.new(0, 0, 28, 3), variant: :project_desc)
-    min.contains?("no description").should be_true
+    min = MemoryBackend.new(28, 1)
+    TrafficEmptyState.render(Screen.new(min), Rect.new(0, 0, 28, 1), variant: :project_desc)
+    min.contains?("No description").should be_true
   end
 end
 

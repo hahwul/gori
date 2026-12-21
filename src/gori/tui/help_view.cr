@@ -1,3 +1,4 @@
+require "./empty_guidance"
 require "./screen"
 require "./theme"
 require "./brand"
@@ -879,7 +880,8 @@ module Gori::Tui
       rows, @scroll = page.layout(source, list.w, @scroll)
       clamp_scroll(list.h, rows.size)
       if rows.empty?
-        screen.text(list.x + 1, list.y, "no help rows match", Theme.muted, Theme.bg, width: {list.w - 2, 1}.max)
+        EmptyGuidance.new("No matching help entries", "Try a different search.", "Clear search",
+          Shortcut.new("Esc", "esc")).render(screen, list)
         return
       end
       (0...list.h).each do |i|
@@ -1079,7 +1081,8 @@ module Gori::Tui
       rows = visible_rows(:query, query_rows)
       @query_scroll = @query_scroll.clamp(0, {rows.size - list.h, 0}.max)
       if rows.empty?
-        screen.text(list.x + 1, list.y, "no help rows match", Theme.muted, Theme.bg, width: {list.w - 2, 1}.max)
+        EmptyGuidance.new("No matching help entries", "Try a different search.", "Clear search",
+          Shortcut.new("Esc", "esc")).render(screen, list)
         return
       end
       (0...list.h).each do |i|
