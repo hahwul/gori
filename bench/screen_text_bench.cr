@@ -107,3 +107,11 @@ end
 measure("mixed input", 30) { screen.input_line(0, 0, wide, 135, "", Theme.text) }
 measure("mixed scrolled hit", 30) { Screen.input_pointer(wide, 45, 43, 100).caret }
 measure("mixed drag window", 15) { Screen.input_window(wide, 54, "", 100, 45) }
+
+# The previous cases start near the left edge. Also exercise the cost of
+# finding cluster boundaries and filling a window deep into the same value.
+middle = wide.size // 2
+measure("snap mixed middle", 5) { Screen.cluster_start(wide, middle + 7) }
+measure("mixed middle field", 5) { screen.input_line(0, 0, wide, middle + 7, "", Theme.text) }
+measure("mixed end window", 5) { Screen.input_start(wide, wide.size, "", 100) }
+measure("mixed end field", 5) { screen.input_line(0, 0, wide, wide.size - 2, "", Theme.text) }
