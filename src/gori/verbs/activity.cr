@@ -29,12 +29,18 @@ module Gori
       r.register Verb::Definition.new(
         "activity.filter-level", "Filter by level",
         "Cycle the level narrowing: all, #{Gori::Store::EVENT_LEVELS.join(", ")}",
-        Verb::Scope::ProjectActivity, [Verb::Chord.new("l")], mnemonic: 'v') { |ctx| ctx.activity_filter_level; nil }
+        Verb::Scope::ProjectActivity, [Verb::Chord.new("l")], mnemonic: 'L') { |ctx| ctx.activity_filter_level; nil }
 
       r.register Verb::Definition.new(
         "activity.filter-actor", "Filter by actor",
         "Cycle which surface acted: all, tui, cli, agent",
         Verb::Scope::ProjectActivity, [Verb::Chord.new("a")]) { |ctx| ctx.activity_filter_actor; nil }
+
+      r.register Verb::Definition.new(
+        "activity.detail", "View event details",
+        "Read the full event message and metadata",
+        Verb::Scope::ProjectActivity, [Verb::Chord.new("v")],
+        available: have_row, group: :view) { |ctx| ctx.activity_detail; nil }
 
       # `y`, the app's copy letter, on the one read-only pane that had no way to take a line
       # out of it at all. Free across this scope (o/↵/s/l/a//,r/⇧X are its claims), and gated

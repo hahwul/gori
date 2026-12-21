@@ -119,6 +119,10 @@ private class RunnerSpecShell < Gori::Tui::Runner
     apply_external_change
   end
 
+  def notification_list : Gori::Tui::NotificationsOverlay
+    active_overlay.not_nil!.as(Gori::Tui::NotificationsOverlay)
+  end
+
   def notification_hint : String
     active_overlay.not_nil!.footer_text
   end
@@ -451,12 +455,14 @@ describe Gori::Tui::Runner do
       line.should_not contain(":Open")
       line.should_not contain(":Copy")
       line.should_not contain(":Clear all")
+      line.should_not contain(":Detail")
       session.store.insert_event("project", "note", "info", "draft", goto_tab: "notes")
       session.store.insert_event("project", "notice", "info", "done")
       session.store.flush
       runner.activity_refresh
       line = footer.call
       line.should contain(":Copy")
+      line.should contain("v:Detail")
       line.should_not contain(":Open")
       runner.press(Termisu::Input::Key::Down)
       footer.call.should contain(":Open")
@@ -1122,6 +1128,61 @@ describe Gori::Tui::Runner do
     end
   end
 
+  it "resumes a deep filtered event across tab switches and opens its detail separately" do
+    TuiContract.with_session("runner-activity-return") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      500.times { |i| session.store.insert_event("app", "note", :info, "draft #{i}") }
+      session.store.flush
+      runner.focus_tab(:activity)
+      runner.type("/draft")
+      runner.press(Termisu::Input::Key::Enter)
+      runner.activity.body_scroll(400)
+      runner.activity.body_scroll(80)
+      view = runner.activity.view
+      parked = view.activity_selected_row.not_nil!
+      runner.focus_tab(:notes)
+      session.store.insert_event("app", "note", :info, "new draft")
+      session.store.flush
+      runner.focus_tab(:activity)
+      view.activity_rows.size.should eq(401)
+      view.activity_selected_row.try(&.id).should eq(parked.id)
+      runner.paint(110, 26).contains?("↑1 new").should be_true
+      runner.type("v")
+      runner.overlay.should eq(:event_detail)
+      runner.paint(110, 26).contains?(parked.message).should be_true
+      runner.press(Termisu::Input::Key::Escape)
+      runner.overlay.should eq(:none)
+      view.activity_selected_row.try(&.id).should eq(parked.id)
+      runner.open_project_event(parked.id)
+      runner.press(Termisu::Input::Key::Escape)
+      runner.activity.view.activity_selected_row.try(&.id).should eq(parked.id)
+      runner.activity.view.activity_filter_field.value.should eq("draft")
+    end
+  end
+
+  it "returns from Activity to the same alert without marking arrivals read" do
+    TuiContract.with_session("runner-activity-alert") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:notes)
+      id = session.store.insert_event("app", "note", :warn, "saved")
+      session.store.flush
+      note = runner.notifications.push(:warn, "saved", event_id: id)
+      runner.open_notifications
+      runner.type("e")
+      runner.type("a")
+      runner.active_tab.should eq(:activity)
+      runner.type("v")
+      runner.press(Termisu::Input::Key::Escape)
+      runner.overlay.should eq(:none)
+      runner.notifications.push(:warn, "arrived")
+      runner.press(Termisu::Input::Key::Escape)
+      runner.active_tab.should eq(:notes)
+      runner.notification_list.page.alerts?.should be_true
+      runner.notification_list.selected_note.try(&.id).should eq(note.id)
+      runner.notifications.unread.should eq(1)
+    end
+  end
+
   it "opens an older reply by event id without replacing the detail action or feed filters" do
     TuiContract.with_session("runner-notification-event") do |session|
       runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
@@ -1146,6 +1207,8 @@ describe Gori::Tui::Runner do
       runner.activity.on_external_change
       runner.activity.view.activity_selected_row.try(&.id).should eq(id)
       runner.press(Termisu::Input::Key::Escape)
+      runner.overlay.should eq(:notifications)
+      runner.notification_list.selected_note.try(&.event_id).should eq(id)
       runner.activity.view.activity_filter_field.value.should eq("absent")
       runner.activity.view.activity_rows.should be_empty
     end

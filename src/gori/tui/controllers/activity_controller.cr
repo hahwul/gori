@@ -5,6 +5,7 @@ module Gori::Tui
   class ActivityController < TabController
     getter view : ActivityView
     @feed : ActivityView
+    property back_to_notifications : Proc(Nil)?
 
     def initialize(host : Host)
       super(host)
@@ -47,8 +48,20 @@ module Gori::Tui
       !@view.linked_event.nil?
     end
 
+    # Re-entering a tab or leaving an exact link is a head refresh. Only an
+    # explicit refresh or a filter edit should restart the walk at page one.
     def on_enter : Nil
-      reload_activity
+      resume_feed
+    end
+
+    private def resume_feed : Nil
+      select_feed
+      on_external_change
+    end
+
+    private def select_feed : Nil
+      @back_to_notifications = nil
+      @view = @feed
     end
 
     def handle_click(rect : Rect, mx : Int32, my : Int32) : Bool
@@ -79,10 +92,11 @@ module Gori::Tui
       if event = view.activity_selected_row
         row.arrows("Select", :primary) if view.activity_rows.size > 1 || view.activity_more?
         row.verb("activity.open", "Open") if ActivityView.activity_target(event)
+        row.verb("activity.detail", "Detail", :primary)
         row.verb("activity.copy", "Copy", :secondary)
       end
       if linked_event?
-        row.add("Esc", "Back to feed", :exit)
+        row.add("Esc", @back_to_notifications ? "Notifications" : "Back to feed", :exit)
         return row
       end
       row.verb("activity.find", "Filter")
@@ -90,7 +104,7 @@ module Gori::Tui
       row.verb("activity.filter-source", "Source", :extra)
       row.verb("activity.filter-level", "Level", :extra)
       row.verb("activity.filter-actor", "Actor", :extra)
-      row.verb("activity.clear", "Clear all") unless view.activity_rows.empty?
+      row.verb("activity.clear", "Clear all", :secondary) unless view.activity_rows.empty?
       row.add("Space", "Menu", :essential)
       # Esc clears a committed text query first. The filter chips survive it.
       row.add("Esc", view.activity_filter_field.value.empty? ? "Tabs" : "Clear query", :exit)
@@ -99,7 +113,7 @@ module Gori::Tui
 
     # A toast is transient. Keep a read failure visible until a successful read.
     def reload_activity : Nil
-      @view = @feed
+      select_feed
       @view.reload_activity(@host.session.store)
     rescue ex : DB::Error | SQLite3::Exception
       @view.read_failure = ActivityView::ReadFailure::Reload
@@ -115,9 +129,8 @@ module Gori::Tui
           @view.read_failure = nil
           return
         end
-        reload_activity
+        select_feed
         @host.status("Activity event no longer available")
-        return
       end
       return reload_activity if @view.read_failure.try(&.reload?)
       @view.refresh_activity(@host.session.store, @host.list_cursor_held?)
@@ -139,14 +152,18 @@ module Gori::Tui
         # them — so without this the pane shows a subset as if it were the whole feed, under a
         # filter bar that says nothing is on, and paging from that cursor drops the events in
         # between.
-        if linked_event? || @view.activity_filter_cancel
+        if linked_event?
+          back = @back_to_notifications
+          resume_feed
+          back.try(&.call)
+        elsif @view.activity_filter_cancel
           reload_activity
         else
           @host.request_focus(:menu)
         end
       elsif nav_up?(ev)
         if linked_event?
-          reload_activity
+          resume_feed
         elsif @view.activity_at_top?
           @host.request_focus(:menu)
         else
@@ -237,7 +254,7 @@ module Gori::Tui
     end
 
     def activity_find : Nil
-      reload_activity if linked_event?
+      resume_feed if linked_event?
       @host.focus_body
       @view.activity_filter_start
     end

@@ -9,6 +9,7 @@ abstract class Gori::Verb::ExecContext
   # verb in this scope, it is irreversible, and it takes the audit trail with it — so it asks
   # first, it is off the app-wide `c` (capture toggle) on a shifted chord, and it is called out
   # here rather than left for an implementer to discover behind a "read-only" label.
+  abstract def activity_detail : Nil         # read the full selected event
   abstract def activity_open : Nil           # jump to the flow / session the selected event names
   abstract def activity_filter_source : Nil  # cycle the source chip (all → agent → bindings → …)
   abstract def activity_filter_level : Nil   # cycle the level chip (all → info → success → warn → error)

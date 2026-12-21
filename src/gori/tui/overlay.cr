@@ -50,6 +50,7 @@ module Gori::Tui
     Notifications
     # One notification's long form (#1090), opened with ↵ on a ring row that carries a detail.
     NoteDetail
+    EventDetail
     Passthrough
     Listeners
     # The MCP clients bound to this project (#815), opened from the `mcp:` top-bar chip or the

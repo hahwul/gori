@@ -58,6 +58,14 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     @toast = "copied event (#{written}b)#{Clipboard.note(written, text)}"
   end
 
+  def activity_detail : Nil
+    unless row = activity_controller.view.activity_selected_row
+      @toast = "no event selected"
+      return
+    end
+    open_overlay(EventDetailOverlay.new(row))
+  end
+
   forward activity_filter_source : Nil,
     activity_filter_level : Nil,
     activity_filter_actor : Nil,

@@ -9,49 +9,26 @@ require "./agents_overlay"
 require "./viewport"
 
 module Gori::Tui
-  # One notification's LONG FORM (#1090) — the card ↵ opens on a ring row that carries a
-  # `detail`, over the notification center it was opened from.
-  #
-  # The ring is the sparse interrupt channel: one line per note, clipped to a 60-column row.
-  # That is the right shape for "Miner: 3 params found" and the wrong one for an agent's
-  # reply, which is the one message in the ring whose VALUE is the paragraph. Before this,
-  # anything past the row's width was simply not reachable — the note held it, nothing drew
-  # it. So the summary stays the row and the detail gets a card.
-  #
-  #   ┌ NOTE ──────────────────────── claude-code · warn ┐
-  #   │ the login flow still 302s to /sso                │
-  #   │ agent · warn · 3s                                │
-  #   ├──────────────────────────────────────────────────┤
-  #   │ Retried with the captured cookie jar; the Set-…  │
-  #
-  # READ-ONLY, like AgentsOverlay and the Help popup: `handle_key` never answers :commit,
-  # there is no `on_commit`, and a click inside the card scrolls or does nothing. The detail
-  # is text an MCP peer wrote, so it is drawn like any other hostile string — `Screen#cell`
-  # floors C0 to a space, and the wrap below measures COLUMNS, not characters.
-  class NoteDetailOverlay < Overlay
+  # Shared reader for immutable text snapshots. Resizing, scrolling and
+  # copying never read the underlying live selection a second time.
+  abstract class TextDetailOverlay < Overlay
+    abstract def copy_text : String
+    private abstract def border_label : String
+    private abstract def list_offset : Int32
+
+    private def draw_head(screen : Screen, box : Rect) : Nil
+    end
+
+    private def detail_name : String
+      title.downcase
+    end
+
     # Wider than the 60-column ring row it is opened from, and capped like the rule forms at
     # 72: this is prose, and a paragraph re-wrapped to the full width of a 200-column monitor
     # is harder to read than one at a column measure.
     MAX_W = 72
     MIN_W = 32
     MIN_H =  8
-
-    # The card's interior above the detail: the summary heading (+1), the source/level/age
-    # meta row (+2), and the divider that separates them from the body (+3).
-    LIST_OFFSET = 4
-
-    # A note with no long form is opened for its one line, which then IS the body. Printing it
-    # as the heading too would be the same sentence twice in one card, so that card has no
-    # heading row and its body starts one row higher.
-    private def bare? : Bool
-      (d = @note.detail).nil? || d.empty?
-    end
-
-    private def list_offset : Int32
-      bare? ? LIST_OFFSET - 1 : LIST_OFFSET
-    end
-
-    getter note : Notifications::Note
 
     # The copy verdict, shown in the hint until the next key — the same device
     # NotificationsOverlay uses, and for the same reason: this card has no host to toast
@@ -60,13 +37,13 @@ module Gori::Tui
 
     @lines : Array(String)
 
-    def initialize(@note : Notifications::Note)
+    def initialize(@body_text : String)
       @scroll = 0
       # Seeded at the widest body this card will ever have, so `entry_count` (Home/End, the
       # page step) answers sanely on the keypress that can land before the first frame.
       # `render` re-wraps for the width it is actually given.
       @wrap_w = MAX_W - 4
-      @lines = wrap(@wrap_w)
+      @lines = TextDetailOverlay.wrap_text(@body_text, @wrap_w)
     end
 
     # The body as it will be DRAWN at `width` columns, cached: `render`, `entry_count` and
@@ -75,38 +52,11 @@ module Gori::Tui
     def lines(width : Int32) : Array(String)
       return @lines if width == @wrap_w
       @wrap_w = width
-      @lines = wrap(width)
+      @lines = TextDetailOverlay.wrap_text(@body_text, width)
     end
 
     def scroll : Int32
       @scroll
-    end
-
-    # What `y` puts on the clipboard: the summary, then the detail under it. The summary
-    # alone is what the ring row already showed, and a copy that dropped it would lose the
-    # one line naming what the paragraph is about.
-    def copy_text : String
-      detail = @note.detail
-      return @note.message if detail.nil? || detail.empty?
-      "#{@note.message}\n\n#{detail}"
-    end
-
-    # Who produced the note, in the operator's words. `source` is "app" / "miner" / "agent"
-    # or the open-ended "agent:<name>" form (see Notifications::Note#source); the name is the
-    # useful half, and it came off an MCP handshake, so it goes through the same scrub the
-    # agent list gives a client name.
-    def self.source_label(source : String) : String
-      return source unless source.starts_with?("agent:")
-      AgentsOverlay.safe_client(source["agent:".size..]) || "agent"
-    end
-
-    # --- Overlay contract (see overlay.cr) ---
-    def key : OverlayKind
-      OverlayKind::NoteDetail
-    end
-
-    def title : String
-      "NOTE"
     end
 
     def shortcut_hints : HintRow
@@ -183,29 +133,13 @@ module Gori::Tui
     def render(screen : Screen, area : Rect) : Nil
       box = overlay_box(area)
       unless box
-        Overlay.too_small(screen, area, "note detail needs a larger window")
+        Overlay.too_small(screen, area, "#{detail_name} needs a larger window")
         return
       end
-      Frame.card(screen, box, "NOTE", border: Theme.border_focus)
-      Frame.border_meta(screen, box, "NOTE", NoteDetailOverlay.source_label(@note.source), bg: Theme.panel)
+      Frame.card(screen, box, title, border: Theme.border_focus)
+      Frame.border_meta(screen, box, title, border_label, bg: Theme.panel)
       draw_head(screen, box)
-      Frame.tee_divider(screen, box, box.y + list_offset - 1)
       draw_body(screen, box)
-    end
-
-    # The summary as the card's heading, then what the row could only hint at: who, at what
-    # level, how long ago.
-    private def draw_head(screen : Screen, box : Rect) : Nil
-      w = {box.w - 4, 1}.max
-      meta_y = box.y + list_offset - 2
-      unless bare?
-        screen.text(box.x + 2, box.y + 1, @note.message, Theme.text_bright, Theme.panel,
-          Attribute::Bold, width: w)
-      end
-      glyph, color = level_glyph
-      x = screen.text(box.x + 2, meta_y, glyph.to_s, color, Theme.panel)
-      meta = "#{@note.level} · #{NoteDetailOverlay.source_label(@note.source)} · #{Fmt.ago(@note.created_at)}"
-      screen.text(x + 1, meta_y, meta, Theme.muted, Theme.panel, width: {box.right - 2 - x - 1, 1}.max)
     end
 
     private def draw_body(screen : Screen, box : Rect) : Nil
@@ -238,35 +172,13 @@ module Gori::Tui
       {box.w - 4, 1}.max
     end
 
-    private def level_glyph : {Char, Color}
-      case @note.level
-      when :success then {'✓', Theme.green}
-      when :warn    then {'⚠', Theme.yellow}
-      when :error   then {'✗', Theme.red}
-      else               {'·', Theme.muted}
-      end
-    end
-
     private def copy : Nil
       text = copy_text
       written = Clipboard.copy(text)
       @flash = "copied #{written}b#{Clipboard.note(written, text)}"
     end
 
-    # The detail split on its own line breaks, then greedy-wrapped to `width`. Same shape as
-    # ConfirmDialog's — deliberately a second copy rather than an extraction, because that
-    # one is bound to a dialog that sizes ITSELF to the wrapped result and this one wraps to
-    # a card whose width is already fixed.
-    private def wrap(width : Int32) : Array(String)
-      # A note with no long form is opened for its one line, which the ring row clipped.
-      text = @note.detail
-      text = @note.message if text.nil? || text.empty? # `bare?`: the one line is the body
-      NoteDetailOverlay.wrap_text(text, width)
-    end
-
-    # The same wrap for another card that shows peer-written prose at a fixed width — the
-    # `ask_operator` card's detail (#1324) — so there is one column-measured wrap for agent
-    # text rather than a third copy of it.
+    # Also used by the operator prompt for fixed-width, multiline text.
     def self.wrap_text(text : String, width : Int32) : Array(String)
       rows = [] of String
       text.split('\n') { |line| wrap_line(line.chomp('\r'), width, rows) }
@@ -313,6 +225,109 @@ module Gori::Tui
       end
       parts << rest unless rest.empty?
       parts
+    end
+  end
+
+  # One notification's LONG FORM (#1090) — the card ↵ opens on a ring row that carries a
+  # `detail`, over the notification center it was opened from.
+  #
+  # The ring is the sparse interrupt channel: one line per note, clipped to a 60-column row.
+  # That is the right shape for "Miner: 3 params found" and the wrong one for an agent's
+  # reply, which is the one message in the ring whose VALUE is the paragraph. Before this,
+  # anything past the row's width was simply not reachable — the note held it, nothing drew
+  # it. So the summary stays the row and the detail gets a card.
+  #
+  #   ┌ NOTE ──────────────────────── claude-code · warn ┐
+  #   │ the login flow still 302s to /sso                │
+  #   │ agent · warn · 3s                                │
+  #   ├──────────────────────────────────────────────────┤
+  #   │ Retried with the captured cookie jar; the Set-…  │
+  #
+  # READ-ONLY, like AgentsOverlay and the Help popup: `handle_key` never answers :commit,
+  # there is no `on_commit`, and a click inside the card scrolls or does nothing. The detail
+  # is text an MCP peer wrote, so it is drawn like any other hostile string — `Screen#cell`
+  # floors C0 to a space, and the shared wrap measures COLUMNS, not characters.
+  class NoteDetailOverlay < TextDetailOverlay
+    # The card's interior above the detail: the summary heading (+1), the source/level/age
+    # meta row (+2), and the divider that separates them from the body (+3).
+    LIST_OFFSET = 4
+
+    # A note with no long form is opened for its one line, which then IS the body. Printing it
+    # as the heading too would be the same sentence twice in one card, so that card has no
+    # heading row and its body starts one row higher.
+    private def bare? : Bool
+      (d = @note.detail).nil? || d.empty?
+    end
+
+    private def list_offset : Int32
+      bare? ? LIST_OFFSET - 1 : LIST_OFFSET
+    end
+
+    getter note : Notifications::Note
+
+    def initialize(@note : Notifications::Note)
+      detail = @note.detail
+      super(detail && !detail.empty? ? detail : @note.message)
+    end
+
+    private def border_label : String
+      NoteDetailOverlay.source_label(@note.source)
+    end
+
+    # What `y` puts on the clipboard: the summary, then the detail under it. The summary
+    # alone is what the ring row already showed, and a copy that dropped it would lose the
+    # one line naming what the paragraph is about.
+    def copy_text : String
+      detail = @note.detail
+      return @note.message if detail.nil? || detail.empty?
+      "#{@note.message}\n\n#{detail}"
+    end
+
+    # Who produced the note, in the operator's words. `source` is "app" / "miner" / "agent"
+    # or the open-ended "agent:<name>" form (see Notifications::Note#source); the name is the
+    # useful half, and it came off an MCP handshake, so it goes through the same scrub the
+    # agent list gives a client name.
+    def self.source_label(source : String) : String
+      return source unless source.starts_with?("agent:")
+      AgentsOverlay.safe_client(source["agent:".size..]) || "agent"
+    end
+
+    # --- Overlay contract (see overlay.cr) ---
+    def key : OverlayKind
+      OverlayKind::NoteDetail
+    end
+
+    def title : String
+      "NOTE"
+    end
+
+    private def detail_name : String
+      "note detail"
+    end
+
+    # The summary as the card's heading, then what the row could only hint at: who, at what
+    # level, how long ago.
+    private def draw_head(screen : Screen, box : Rect) : Nil
+      Frame.tee_divider(screen, box, box.y + list_offset - 1)
+      w = {box.w - 4, 1}.max
+      meta_y = box.y + list_offset - 2
+      unless bare?
+        screen.text(box.x + 2, box.y + 1, @note.message, Theme.text_bright, Theme.panel,
+          Attribute::Bold, width: w)
+      end
+      glyph, color = level_glyph
+      x = screen.text(box.x + 2, meta_y, glyph.to_s, color, Theme.panel)
+      meta = "#{@note.level} · #{NoteDetailOverlay.source_label(@note.source)} · #{Fmt.ago(@note.created_at)}"
+      screen.text(x + 1, meta_y, meta, Theme.muted, Theme.panel, width: {box.right - 2 - x - 1, 1}.max)
+    end
+
+    private def level_glyph : {Char, Color}
+      case @note.level
+      when :success then {'✓', Theme.green}
+      when :warn    then {'⚠', Theme.yellow}
+      when :error   then {'✗', Theme.red}
+      else               {'·', Theme.muted}
+      end
     end
   end
 end
