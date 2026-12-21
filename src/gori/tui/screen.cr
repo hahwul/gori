@@ -368,17 +368,23 @@ module Gori::Tui
       bytes.all? { |b| b >= 0x20_u8 && b <= 0x7e_u8 }
     end
 
-    # Grapheme#to_s allocates for every single character. Read those directly
-    # at the cluster's byte boundary so mixed text can use the same interned
-    # cells as ASCII. Compound clusters keep their original String.
+    # Count source characters and bytes separately from the displayed
+    # glyph. In particular, a Prepend character and one invalid byte can
+    # occupy exactly as many bytes as a single replacement character.
     def self.each_measured_grapheme(str : String, &) : Nil
       offset = 0
-      str.each_grapheme do |g|
-        chars = g.size
-        glyph = chars == 1 ? Char::Reader.new(str, offset).current_char : g.to_s
-        offset += g.bytesize
-        yield glyph, visible_grapheme_width(glyph), offset, chars
+      each_cluster_end(str, 0) do |stop, chars, last, invalid|
+        glyph = chars == 1 ? last : display_cluster(str, offset, stop, invalid)
+        yield glyph, visible_grapheme_width(glyph), stop, chars
+        offset = stop
       end
+    end
+
+    # Only the display copy gets replacement characters. Clipping and
+    # selection continue to index the unmodified source bytes.
+    private def self.display_cluster(str : String, start : Int32, stop : Int32, scrub : Bool = true) : String
+      glyph = str.byte_slice(start, stop - start)
+      scrub ? glyph.scrub : glyph
     end
 
     @[AlwaysInline]
@@ -501,40 +507,96 @@ module Gori::Tui
     # `@cx` (all 7 char indices inside a 4-person ZWJ family share one column).
     def self.cluster_start(str : String, i : Int32) : Int32
       return 0 if i <= 0
-      return i if i >= str.size || boundary?(str, i)
-      pos = 0
-      str.each_grapheme do |g|
-        nxt = pos + g.size
-        return pos if i < nxt
-        pos = nxt
-      end
-      str.size
+      return i if i >= str.size
+      cluster_edges(str, i)[0]
     end
 
-    # Two adjacent ASCII characters have a cluster boundary between them except in CRLF
-    # (UAX #29 GB3). A Unicode Prepend character can join the ASCII character after it
-    # (GB9b), so boundaries next to non-ASCII text use the grapheme walk.
-    private def self.boundary?(str : String, i : Int32) : Bool
-      current = str[i]
-      return false unless current.ascii?
-      previous = str[i - 1]
-      previous.ascii? && (current != '\n' || previous != '\r')
-    end
-
-    # Snap a character index to the END (exclusive) of the grapheme cluster holding it —
-    # the caret's "round up", used when travel is rightwards so a → never parks inside a
-    # cluster. See `cluster_start`.
+    # Snap up to the end of the cluster, keeping an existing boundary.
     def self.cluster_end(str : String, i : Int32) : Int32
       return 0 if i <= 0
-      return {i, str.size}.min if i >= str.size || boundary?(str, i)
-      pos = 0
-      str.each_grapheme do |g|
-        return i if i == pos # already on a boundary
-        nxt = pos + g.size
-        return nxt if i < nxt # interior → the cluster's far edge
-        pos = nxt
+      return str.size if i >= str.size
+      cluster_edges(str, i)[1]
+    end
+
+    # Character offsets in fields are already clamped. String's index lookup
+    # starts from byte zero even for a caret one character from the end.
+    private def self.byte_offset(str : String, i : Int32) : Int32
+      return i if str.single_byte_optimizable?
+      tail = str.size - i
+      if i <= tail
+        return str.char_index_to_byte_index(i) || raise IndexError.new
       end
-      str.size
+      reader = Char::Reader.new(str, str.bytesize)
+      tail.times { reader.previous_char }
+      reader.pos
+    end
+
+    private def self.cluster_edges(str : String, i : Int32) : {Int32, Int32}
+      if str.single_byte_optimizable?
+        return {i - 1, i + 1} if str.byte_at(i) == '\n'.ord && str.byte_at(i - 1) == '\r'.ord
+        return {i, i}
+      end
+      offset, skipped = cluster_anchor(str, byte_offset(str, i), 0)
+      return {i, i} if skipped == 0
+      pos = i - skipped
+      each_cluster_end(str, offset) do |_, chars|
+        stop = pos + chars
+        return {i, i} if stop == i
+        return {pos, stop} if stop > i
+        pos = stop
+      end
+      {i, i}
+    end
+
+    # Walk backwards only to a guaranteed restart point. Pairwise breaks
+    # conservatively keep a run of regional indicators together. Never
+    # restart after a ZWJ either: an earlier pictograph can suppress that
+    # break. The forward pass resolves both cases with full Unicode state.
+    # Return the byte offset and number of characters stepped back.
+    private def self.cluster_anchor(str : String, offset : Int32, back : Int32) : {Int32, Int32}
+      reader = Char::Reader.new(str, offset)
+      right = grapheme_property(reader.current_char)
+      skipped = 0
+      while reader.has_previous?
+        pos = reader.pos
+        left = grapheme_property(reader.previous_char)
+        if !left.zwj? && String::Grapheme.break?(left, right)
+          return {pos, skipped} if back == 0
+          back -= 1
+        end
+        skipped += 1
+        right = left
+      end
+      {0, skipped}
+    end
+
+    # Printable ASCII always has the default break property, including
+    # when the next codepoint joins it. Skip the Unicode table lookup.
+    private def self.grapheme_property(ch : Char) : String::Grapheme::Property
+      ' ' <= ch <= '~' ? String::Grapheme::Property::Any : String::Grapheme::Property.from(ch)
+    end
+
+    # Like String#each_grapheme from a known boundary, yielding the end
+    # byte and character count without copying compound glyphs as we go.
+    private def self.each_cluster_end(str : String, offset : Int32, &) : Nil
+      reader = Char::Reader.new(str, offset)
+      state = String::Grapheme::Property::Start
+      previous = grapheme_property(reader.current_char)
+      chars = 0
+      invalid = false
+      while reader.has_next?
+        chars += 1
+        invalid ||= !reader.error.nil?
+        last = reader.current_char
+        current = grapheme_property(reader.next_char)
+        boundary, state = String::Grapheme.break?(previous, current, state)
+        if boundary
+          yield reader.pos, chars, last, invalid
+          chars = 0
+          invalid = false
+        end
+        previous = current
+      end
     end
 
     # The glyph a block caret at character index `i` must invert. Returns a plain `Char`
@@ -545,8 +607,12 @@ module Gori::Tui
     # bare `e` or a lone 👨 under the caret. A space past the end (nothing to invert).
     def self.caret_glyph(str : String, i : Int32) : Char | String
       return ' ' if i < 0 || i >= str.size
-      e = cluster_end(str, i + 1)
-      e == i + 1 ? str[i] : str[i, e - i]
+      count = cluster_end(str, i + 1) - i
+      reader = Char::Reader.new(str, byte_offset(str, i))
+      return reader.current_char if count == 1
+      start = reader.pos
+      count.times { reader.next_char }
+      display_cluster(str, start, reader.pos)
     end
 
     # Columns one grapheme occupies when drawn by `#text` / `Highlight.draw` and when the
@@ -554,11 +620,6 @@ module Gori::Tui
     # unsafe codepoints, so draw, caret and pointer advance over the same columns.
     def self.grapheme_cols(g : String) : Int32
       {display_width(g), 1}.max
-    end
-
-    # An existing cluster needs no second segmentation via display_width.
-    private def self.grapheme_cols(g : String::Grapheme) : Int32
-      {visible_grapheme_width(g.to_s), 1}.max
     end
 
     # Columns `str` occupies when DRAWN: `grapheme_cols` summed over grapheme CLUSTERS,
@@ -996,24 +1057,31 @@ module Gori::Tui
       # Short fields often fit outright. Avoid allocating a queue for them.
       budget = width - used
       return 0 if c <= budget && draw_width(value[0, c]) <= budget
-      # Each cluster costs at least one column. Keep only the last
-      # field-width clusters, then measure backwards until full. Looking
-      # up each preceding boundary separately would scan from zero again.
-      window = Deque(String::Grapheme).new
-      pos = 0
-      value.each_grapheme do |g|
+      fit_input_prefix(value, c, budget)
+    end
+
+    private def self.fit_input_prefix(value : String, c : Int32, budget : Int32) : Int32
+      # Each cluster costs at least one cell. Restart far enough back to
+      # fill the field, then retain only the last budget clusters even if
+      # an ambiguous run (e.g. flags) required a much earlier restart.
+      stop = byte_offset(value, c)
+      offset, _ = cluster_anchor(value, stop, budget)
+      window = Deque({Int32, Int32}).new
+      each_cluster_end(value, offset) do |ending, chars|
         window.shift if window.size == budget
-        window << g
-        pos += g.size
-        break if pos >= c
+        window << {offset, chars}
+        offset = ending
+        break if ending >= stop
       end
-      start = c
-      while g = window.pop?
-        budget -= grapheme_cols(g)
+      while cluster = window.pop?
+        offset, chars = cluster
+        glyph = chars == 1 ? Char::Reader.new(value, offset).current_char : display_cluster(value, offset, stop)
+        budget -= {visible_grapheme_width(glyph), 1}.max
         break if budget < 0
-        start -= g.size
+        c -= chars
+        stop = offset
       end
-      start
+      c
     end
 
     # `input_start` with memory. `prev` is the start the field's last frame drew from, and the
@@ -1061,27 +1129,17 @@ module Gori::Tui
     # clipping and pointer hits can distinguish the last cell from an ellipsis.
     protected def self.input_span(value : String, start : Int32, columns : Int32) : Range(Int32, Int32)
       count = {columns, 0}.max
-      offset = value.char_index_to_byte_index(start) || raise IndexError.new
+      offset = byte_offset(value, start)
       return offset...value.bytesize if count >= value.size - start - 1
       if printable_ascii?(value.to_slice[offset, count + 1])
         return offset...(offset + count + 1)
       end
 
-      # Start at the scrolled byte offset and carry the same break state as
-      # String#each_grapheme. Slicing first would copy the entire unseen tail.
-      reader = Char::Reader.new(value, offset)
-      state = String::Grapheme::Property::Start
-      previous = String::Grapheme::Property.from(reader.current_char)
-      while reader.has_next?
-        current = String::Grapheme::Property.from(reader.next_char)
-        boundary, state = String::Grapheme.break?(previous, current, state)
-        if boundary
-          break if count == 0
-          count -= 1
-        end
-        previous = current
+      each_cluster_end(value, offset) do |ending, _|
+        return offset...ending if count == 0
+        count -= 1
       end
-      offset...reader.pos
+      offset...value.bytesize
     end
 
     # The character index a click `dx` columns into an `input_line` field lands on, given the

@@ -193,6 +193,54 @@ describe Gori::Tui::Screen do
     Screen.column_for(line, 3).should eq(3)
   end
 
+  it "agrees with a full grapheme walk when snapping deep character offsets" do
+    prefix = "한글" * 256
+    # Odd and even runs of regional indicators, a joined emoji and a ZWJ
+    # without a preceding pictograph all need context to place the caret.
+    tail = "🇰🇷🇫🇷🇯👩\u{fe0f}\u{200d}💻a\u{200d}💻\u{600}b\r\n한e\u{301}!"
+    line = prefix + tail
+    pos = prefix.size
+    tail.each_grapheme do |g|
+      Screen.caret_glyph(line, pos).to_s.should eq(g.to_s)
+      g.size.times do |j|
+        Screen.cluster_start(line, pos + j).should eq(pos)
+        Screen.cluster_end(line, pos + j).should eq(j == 0 ? pos : pos + g.size)
+      end
+      pos += g.size
+    end
+  end
+
+  it "fits whole flags and joined emoji at the tail even when the restart point is far away" do
+    prefix = "가나다" * 500
+    line = prefix + "🇰🇷" * 100 + "👩‍💻e\u{301}"
+    # Seven available columns hold two flags, one emoji and one accent.
+    start = line.size - 9
+    Screen.input_start(line, line.size, "", 8).should eq(start)
+    Screen.input_start(line, line.size, "한", 10).should eq(start)
+    Screen.input_pointer(line, start, 5, 8).should eq(Screen::PointerHit.new(start + 7, start + 4))
+    Screen.input_click(line, start, 7).should eq(line.size)
+  end
+
+  it "uses source byte boundaries near invalid UTF-8 at the end of a mixed field" do
+    line = "한글" * 50 + String.new(Bytes[0xff, 0xe2, 0x82]) + "e\u{301}"
+    Screen.cluster_start(line, line.size - 1).should eq(line.size - 2)
+    Screen.caret_glyph(line, line.size - 3).should eq(Char::REPLACEMENT)
+    Screen.input_click(line, line.size - 4, 2).should eq(line.size - 2)
+  end
+
+  it "counts invalid bytes following Prepend as part of the source cluster" do
+    line = "\u{600}" + String.new(Bytes[0x82]) + "한"
+    metrics = [] of {Int32, Int32}
+    Screen.each_measured_grapheme(line) { |_, _, stop, chars| metrics << {stop, chars} }
+    metrics.should eq([{3, 2}, {6, 1}])
+    Screen.cluster_start(line, 1).should eq(0)
+    Screen.cluster_end(line, 1).should eq(2)
+    Screen.cluster_start(line, 2).should eq(2)
+    Screen.caret_glyph(line, 0).should eq("\u{600}�")
+    Screen.draw_width(line).should eq(Screen.draw_width(line.scrub))
+    Screen.fit(line, Screen.draw_width(line)).to_slice.should eq(line.to_slice)
+  end
+
   it "drops only whole leading clusters when fitting a mixed field" do
     line = "ab한e\u{301}👩‍💻끝"
     Screen.input_start(line, line.size, "", 6).should eq(3)
