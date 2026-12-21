@@ -4,6 +4,7 @@
 
 - `gori run cache-poisoning` and MCP `cache_poisoning_check` test the headers and query params you name for web cache poisoning, using a unique canary under a fresh cache buster and refusing to inject when the buster is not part of the cache key (#2272)
 - Activity distinguishes an empty log, filtered results and read failures. Notes and Project show the next step with your current shortcut (#2265)
+- Press `Ctrl+S` in Settings to review changes across sections and again to save them together (#2261)
 - Settings shows which edits apply globally, which values a project inherits and what happens when you remove an override (#2263)
 - Press `Ctrl+S` in `0:Tabs` to pin or unpin a tab without leaving your search (#2260)
 - Press `a` in Notifications to open the matching Activity event, then `Esc` to return to the filtered feed (#2259)

@@ -546,3 +546,134 @@ describe Gori::Tui::PreferencesView, "search" do
     v.handle_key(pkey(Termisu::Input::Key::Enter)).section.should eq(:theme)
   end
 end
+
+private def review_settings(v : PreferencesView)
+  v.handle_key(pctrl(Termisu::Input::Key::LowerS))
+end
+
+describe PreferencesView, "pending changes" do
+  it "reviews only changed fields and returns to the exact field without saving" do
+    v = PreferencesView.new
+    v.open(:general)
+    v.handle_key(pkey(DOWN))
+    v.handle_key(pkey(RIGHT))
+    v.handle_key(pctrl(Termisu::Input::Key::LowerF))
+    type_setting(v, "drag release")
+    v.handle_key(pkey(Termisu::Input::Key::Enter))
+    v.handle_key(pkey(RIGHT))
+
+    review_settings(v).kind.should eq(:none)
+    b = MemoryBackend.new(80, 22)
+    v.render(Screen.new(b), Rect.new(0, 0, 80, 22))
+    b.contains?("PENDING CHANGES").should be_true
+    b.contains?("Confirm before quit").should be_true
+    b.contains?("Drag release").should be_true
+    b.contains?("System clipboard").should be_false
+    b.contains?(" → ").should be_true
+    v.handle_key(pkey(Termisu::Input::Key::Enter))
+    v.@forms[:general].@focused.should eq(1)
+    v.handle_key(pkey(RIGHT))
+    review_settings(v)
+    v.@search.not_nil!.matches.size.should eq(1)
+    v.handle_key(pkey(ESC)).kind.should eq(:none)
+    v.dirty?.should be_true
+    v.handle_key(pkey(ESC)).kind.should eq(:none)
+  end
+
+  it "validates every section before applying any, then focuses the invalid field" do
+    v = PreferencesView.new
+    v.open(:general)
+    before = Gori::Settings.clipboard_osc52?
+    v.handle_key(pkey(RIGHT))
+    v.@forms[:notifications].@values[2] = "0"
+    review_settings(v)
+    review_settings(v).kind.should eq(:none)
+    Gori::Settings.clipboard_osc52?.should eq(before)
+    v.@forms[:notifications].@focused.should eq(2)
+    v.@status.to_s.should contain("invalid notification retention")
+    v.@forms[:general].dirty?.should be_true
+    v.@forms[:notifications].dirty?.should be_true
+  end
+
+  it "does not repeat a command in the review and supports a compact mouse jump" do
+    v = PreferencesView.new(Set{:theme})
+    v.open_default
+    v.@forms[:statusline].@values[1] = "private-command"
+    review_settings(v)
+    area = Rect.new(0, 0, 32, 12)
+    box = v.overlay_box(area)
+    b = MemoryBackend.new(area.w, area.h)
+    v.render(Screen.new(b), area)
+    b.contains?("Ctrl+S Save all").should be_true
+    b.contains?("private-command").should be_false
+    v.click(area, box.x + 4, box.y + 5)
+    v.@search.should be_nil
+    v.@forms[:statusline].@focused.should eq(1)
+    v.dirty?.should be_true
+  end
+
+  it "keeps a refused batch dirty and reports the live changes to its host" do
+    dir = File.tempname("gori-review-refused")
+    Dir.mkdir_p(dir)
+    home = ENV["GORI_HOME"]?
+    before = {Gori::Settings.confirm_quit?, Gori::Settings.notify_bell?}
+    begin
+      ENV["GORI_HOME"] = dir
+      Gori::Settings.warning_io = nil
+      Gori::Settings.reset_load_warning_guard
+      File.write(Gori::Settings.path, "[]")
+      Gori::Settings.load
+      v = PreferencesView.new
+      v.open_default
+      v.@forms[:general].@values[1] = Gori::Settings.confirm_quit? ? "off" : "on"
+      v.@forms[:notifications].@values[0] = Gori::Settings.notify_bell? ? "off" : "on"
+      review_settings(v)
+      result = review_settings(v)
+      result.sections.should eq([:general, :notifications])
+      result.message.to_s.should contain("could not save")
+      File.read(Gori::Settings.path).should eq("[]")
+      v.dirty?.should be_true
+      review_settings(v)
+      v.@search.not_nil!.matches.size.should eq(2)
+    ensure
+      File.write(Gori::Settings.path, "{}")
+      Gori::Settings.load
+      Gori::Settings.confirm_quit = before[0]
+      Gori::Settings.notify_bell = before[1]
+      home ? (ENV["GORI_HOME"] = home) : ENV.delete("GORI_HOME")
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "applies each changed section once and clears the review after a successful write" do
+    dir = File.tempname("gori-review-settings")
+    Dir.mkdir_p(dir)
+    home = ENV["GORI_HOME"]?
+    initial = {Gori::Settings.confirm_quit?, Gori::Settings.notify_bell?}
+    begin
+      ENV["GORI_HOME"] = dir
+      ov = PreferencesOverlay.new(:general)
+      applied = [] of Symbol
+      ov.on_saved = ->(sym : Symbol, _msg : String) { applied << sym; nil }
+      ov.view.@forms[:general].@values[1] = initial[0] ? "off" : "on"
+      ov.view.@forms[:notifications].@values[0] = initial[1] ? "off" : "on"
+      key = pctrl(Termisu::Input::Key::LowerS)
+      ov.handle_key(key)
+      applied.should be_empty
+      ov.handle_key(key)
+      applied.should eq([:general, :notifications])
+      ov.view.dirty?.should be_false
+      File.file?(Gori::Settings.path).should be_true
+      Gori::Settings.confirm_quit?.should eq(!initial[0])
+      Gori::Settings.notify_bell?.should eq(!initial[1])
+      ov.handle_key(key)
+      ov.view.@status.should eq("No pending changes")
+      applied.size.should eq(2)
+    ensure
+      Gori::Settings.confirm_quit = initial[0]
+      Gori::Settings.notify_bell = initial[1]
+      home ? (ENV["GORI_HOME"] = home) : ENV.delete("GORI_HOME")
+      FileUtils.rm_rf(dir)
+    end
+  end
+end

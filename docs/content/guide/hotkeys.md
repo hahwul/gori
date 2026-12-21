@@ -15,6 +15,12 @@ Try `vim` for **Editor keyset** or `hotkeys` for **Key Bindings**. Outside a tex
 `/` also starts a search. Use `↑` and `↓` to pick a result and `Enter` to focus it.
 `Esc` cancels the search. Both paths keep unsaved edits.
 
+Press `Ctrl-S` to review pending edits across Settings. Use `Enter` to edit the
+selected field or `Esc` to go back. Press `Ctrl-S` again in the review to save
+all listed changes. If a field is invalid, Settings focuses it and keeps
+the other edits. From the form, `Enter` still saves only the current section.
+Separate editors such as **Key Bindings** keep their own save controls.
+
 The **Key Bindings** editor groups commands by where their shortcuts apply (GLOBAL, HISTORY, REPEATER, and so on). Select a row and press the new key.
 
 ```text
