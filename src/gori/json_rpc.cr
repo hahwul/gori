@@ -7,7 +7,7 @@ require "./raw_json"
 require "./utf8"
 
 module Gori
-  # JSON-RPC 2.0 — and so MCP's Streamable HTTP transport — as a display-time projection of one
+  # JSON-RPC 2.0 — including MCP and A2A — as a display-time projection of one
   # flow (#1590): the request entity's call or batch, paired by `id` with the replies the
   # response carries, either as one JSON body or as the `data` of each SSE event. Pure and
   # surface-free; the stored bytes are never rewritten (P7). A body that is not JSON-RPC 2.0
@@ -49,6 +49,13 @@ module Gori
     # (`textDocument/…`, `$/…`), so a hit names the flow MCP rather than generic JSON-RPC.
     MCP_PREFIXES = {"tools/", "resources/", "prompts/", "notifications/", "sampling/", "roots/",
                     "completion/", "logging/", "elicitation/"}
+
+    # A2A JSON-RPC method names. Match complete names: a generic JSON-RPC service may use
+    # `tasks/other`, and a prefix check would label that service as A2A.
+    A2A_METHODS = {"message/send", "message/stream", "tasks/get", "tasks/cancel",
+                   "tasks/resubscribe", "tasks/pushNotificationConfig/set",
+                   "tasks/pushNotificationConfig/get", "tasks/pushNotificationConfig/list",
+                   "tasks/pushNotificationConfig/delete", "agent/getAuthenticatedExtendedCard"}
 
     def from_flow(req_head : Bytes?, req_body : Bytes?, resp_head : Bytes?, resp_body : Bytes?) : Exchange?
       calls = parse(Entity.bytes(req_head, req_body, MAX_BODY)).select { |m| str(m.m["method"]?) }
@@ -136,9 +143,15 @@ module Gori
       key = case str(c.m["method"]?)
             when "tools/call", "prompts/get"             then "name"
             when "resources/read", "resources/subscribe" then "uri"
-            else                                              return nil
+            when "tasks/get", "tasks/cancel", "tasks/resubscribe",
+                 "tasks/pushNotificationConfig/set", "tasks/pushNotificationConfig/get",
+                 "tasks/pushNotificationConfig/delete" then "id"
+            else return nil
             end
-      c.m["params"]?.try { |p| RawJson.member(p, key) }.try(&.as_s?)
+      c.m["params"]?.try do |p|
+        RawJson.member(p, key).try(&.as_s?) ||
+          (key == "id" ? RawJson.member(p, "taskId").try(&.as_s?) : nil)
+      end
     end
 
     def mcp?(ex : Exchange) : Bool
@@ -146,9 +159,15 @@ module Gori
       methods.any? { |m| m == "initialize" || MCP_PREFIXES.any? { |p| m.starts_with?(p) } }
     end
 
+    def a2a?(ex : Exchange) : Bool
+      methods = ex.calls.map(&.method) + ex.stream.compact_map(&.method)
+      methods.any? { |m| A2A_METHODS.includes?(m) }
+    end
+
     # A one-line summary for a pane header / CLI section title.
     def summary(ex : Exchange) : String
-      parts = [mcp?(ex) ? "MCP" : "JSON-RPC", Gori.plural(ex.calls.size, "call")]
+      protocol = a2a?(ex) ? "A2A" : (mcp?(ex) ? "MCP" : "JSON-RPC")
+      parts = [protocol, Gori.plural(ex.calls.size, "call")]
       open = ex.calls.count { |c| c.id && c.reply.nil? }
       parts << "#{open} unanswered" if open > 0
       parts << Gori.plural(ex.stream.size, "stream message") unless ex.stream.empty?

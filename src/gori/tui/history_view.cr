@@ -3134,7 +3134,7 @@ module Gori::Tui
       when :jwt    then @detail_jwts.size > 1 ? "JWT (#{@detail_jwts.size})" : "JWT"
         # The panes whose chip is simply their name.
       when :saml, :graphql, :params, :original, :original_resp, :interim, :llm then pane.to_s.upcase.sub('_', ' ')
-      when :rpc                                                                then @detail_rpc.try { |ex| JsonRpc.mcp?(ex) } ? "MCP" : "RPC"
+      when :rpc                                                                then rpc_pane_label
         # Named after the FRAMING, not after gori's module — an operator working a Socket.IO
         # app is looking for a chip that says Socket.IO. Fixed for the life of the opened flow
         # (see decode_protocols); "WS PROTO" only until the first rebuild names one.
@@ -3148,6 +3148,13 @@ module Gori::Tui
       when :response then "RESPONSE"
       else                "REQUEST"
       end
+    end
+
+    private def rpc_pane_label : String
+      ex = @detail_rpc
+      return "RPC" unless ex
+      return "A2A" if JsonRpc.a2a?(ex)
+      JsonRpc.mcp?(ex) ? "MCP" : "RPC"
     end
 
     private def set_detail_pane(pane : Symbol) : Nil
