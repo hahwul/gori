@@ -959,7 +959,7 @@ module Gori
       {"compressed bodies", "body: skips them, body~ reads the gzip — neither matches"},
       {"-body: on a big body", "the index stops at 8 KiB/side, so it KEEPS a deep hit"},
       {"path: vs the query string", "path: matches both, so -path:x drops ?q=x too"},
-      {"-status: -dur: -ttfb: -respsize:", "a pending flow has NULL there and falls out of both"},
+      {"status: dur: ttfb: respsize:", "pending flows never match, even with negation"},
       {"a dropped term broadens", "status:>=foo is ignored, not refused — use ql_explain"},
       {"a bad regex matches nothing", "body~[ is a HARD error, never silently dropped"},
       {"scope: with no scope rules", "nothing is in scope, so in AND out match nothing"},
