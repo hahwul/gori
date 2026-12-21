@@ -17,10 +17,14 @@ module Gori
     # The client tag a flow's proxy credential named (V55), or NULL. A primary-key probe, like
     # `INTERCEPT_EDITED`.
     CLIENT_TAG = "(SELECT c.tag FROM flow_clients c WHERE c.flow_id = flows.id)"
+    # Read first-byte time only for rows that survive the list's WHERE/ORDER/LIMIT.
+    # Projecting the column directly would drop idx_flows_list's covering plan and
+    # rebuilding that large index on every existing project would read all old rows.
+    TTFB_PROBE = "(SELECT t.ttfb_us FROM flows t WHERE t.id = flows.id)"
 
     SELECT_ROW = <<-SQL
       SELECT id, created_at, scheme, method, host, port, target, status,
-             request_size, response_size, state, duration_us, ttfb_us, content_type,
+             request_size, response_size, state, duration_us, #{TTFB_PROBE}, content_type,
              short_circuited, advisory, request_content_type, connect_protocol,
              source, source_surface, source_ref, #{INTERCEPT_EDITED}, #{RULE_HITS}, #{CLIENT_TAG}
       FROM flows
@@ -81,10 +85,9 @@ module Gori
     # The flows matching `filter` (every flow when nil) ranked by `by`, highest first and ties
     # newest first: "the slowest request", "the largest response". An agent without it hunted
     # the slowest flow with `dur:>N` guesses, five calls for one row. A top-N, not a pager: a
-    # rank is not stable while capture appends, so it takes no cursor. Every column sits in
-    # `idx_flows_list` (V37), so the sort reads that covering index, never a row's BLOB
-    # overflow chain (the total costs ~1 ms more than `response_size` alone at 100k flows: the
-    # same scan and temp sort either way). A flow with no response yet ranks last by duration,
+    # rank is not stable while capture appends, so it takes no cursor. Duration and size sit in
+    # `idx_flows_list` (V37); TTFB is read from the flow only when that rank is requested.
+    # A flow with no response yet ranks last by duration,
     # and by its request bytes by size, as `size:` counts it. Raises on a failed query.
     def ranked(filter : QL::Filter?, by : Rank, limit : Int32, control : QueryControl? = nil) : Array(FlowRow)
       args = filter ? filter.args.dup : [] of DB::Any

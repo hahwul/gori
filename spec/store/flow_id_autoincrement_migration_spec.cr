@@ -407,12 +407,6 @@ end
 # definitions.
 private record FlowsSnapshot, rows : Array(String), fts : Array(Array(Int64)), indexes : Array(String)
 
-# V58 widens this covering index for first-byte time, so its SQL changes during
-# an upgrade even though the other indexes and every stored flow stay intact.
-private def indexes_except_list(indexes : Array(String)) : Array(String)
-  indexes.reject(&.starts_with?("idx_flows_list: "))
-end
-
 private FTS_TERMS = ["common-word", "payload-3", "row-17", "row-2999", "tok-gap"]
 
 private def snapshot(path : String) : FlowsSnapshot
@@ -497,8 +491,7 @@ describe "Store::Schema V39 on an old project" do
           after = snapshot(path)
           after.rows.should eq(before.rows)
           after.fts.should eq(before.fts)
-          indexes_except_list(after.indexes).should eq(indexes_except_list(before.indexes))
-          after.indexes.find(&.starts_with?("idx_flows_list: ")).not_nil!.should contain("ttfb_us")
+          after.indexes.should eq(before.indexes)
           # And the next id clears every id the project ever held or referenced.
           next_id.should be > (before.rows.empty? ? 0_i64 : before.rows.last.split('|').first.to_i64)
           next_id.should be > 90_i64 if shape.includes?("stray")
@@ -568,8 +561,7 @@ describe "Store::Schema V39 when a path fails part-way" do
       after = snapshot(path)
       after.rows[0...before.rows.size].should eq(before.rows) # plus the one inserted above
       after.fts.should eq(before.fts)
-      indexes_except_list(after.indexes).should eq(indexes_except_list(before.indexes))
-      after.indexes.find(&.starts_with?("idx_flows_list: ")).not_nil!.should contain("ttfb_us")
+      after.indexes.should eq(before.indexes)
     ensure
       cleanup(path)
     end
