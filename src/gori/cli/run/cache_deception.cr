@@ -117,20 +117,21 @@ module Gori
         {reports, checked, sent, failed}
       end
 
-      private def self.exit_if_no_cache_deception_evidence(reports : Array(CacheDeception::Report),
-                                                           sent : Int32, checked : Int32,
-                                                           failed : Int32) : Nil
+      # Shared with `cache-poisoning`, which names itself in `prefix`.
+      private def self.exit_if_no_cache_deception_evidence(reports : Array, sent : Int32, checked : Int32,
+                                                           failed : Int32,
+                                                           prefix : String = "gori run cache-deception") : Nil
         if reports.empty?
-          STDERR.puts "gori run cache-deception: no flow was checked — every selection was missing, skipped, " \
+          STDERR.puts "#{prefix}: no flow was checked — every selection was missing, skipped, " \
                       "#{failed > 0 ? "out of scope, or could not be replayed" : "or out of scope"}"
           exit 1
         end
         if sent == 0
-          STDERR.puts "gori run cache-deception: every send was refused before the socket"
+          STDERR.puts "#{prefix}: every send was refused before the socket"
           exit 1
         end
         if checked == 0
-          STDERR.puts "gori run cache-deception: no response could be compared"
+          STDERR.puts "#{prefix}: no response could be compared"
           exit 1
         end
       end
