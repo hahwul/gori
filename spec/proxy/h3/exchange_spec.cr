@@ -710,4 +710,44 @@ describe Gori::Proxy::H3::Exchange do
       conn.close
     end
   end
+
+  it "offers RFC 9220 and captures both WebSocket directions" do
+    offered = H3::Config.new(settings: H3::Config.new.effective_settings +
+                                       [{H3::Settings::ENABLE_CONNECT_PROTOCOL, 1_u64}])
+    H3ProxyRig.with_rig(origin_config: offered) do |rig, origin|
+      origin.raw do |stream|
+        stream.read_event.should be_a(H3::Headers)
+        stream.write_headers([Field.new(":status", "200")])
+        while stream.read_event
+        end
+        frame = Proxy::WS.encode(Proxy::WS::OP_TEXT, "server".to_slice, mask: false)
+        stream.write_data(frame[0, 3])
+        stream.write_data(frame[3..])
+        stream.finish
+      end
+      conn = rig.dial
+      H3::Settings.value(conn.await_settings(WAIT).not_nil!, H3::Settings::ENABLE_CONNECT_PROTOCOL).should eq(1_u64)
+      stream = conn.open_request(WAIT)
+      stream.read_timeout = WAIT
+      stream.write_headers([Field.new(":method", "CONNECT"), Field.new(":protocol", "websocket"),
+                            Field.new(":scheme", "https"), Field.new(":authority", SNI),
+                            Field.new(":path", "/chat")])
+      frame = Proxy::WS.encode(Proxy::WS::OP_TEXT, "client".to_slice, mask: true)
+      stream.write_data(frame[0, 2])
+      stream.write_data(frame[2..])
+      stream.finish
+      answer = H3ProxyRig.read_answer(stream)
+      answer.status.should eq("200")
+      answer.body.to_slice.should eq(Proxy::WS.encode(Proxy::WS::OP_TEXT, "server".to_slice, mask: false))
+      rig.sink.await(2) # the accepted Pending response, then the completed tunnel
+      request = rig.sink.requests.first
+      request.http_version.should eq("HTTP/3")
+      request.connect_protocol.should eq("websocket")
+      H3ProxyRig.head_text(request.head).should contain("X-Gori-Protocol: websocket")
+      rig.sink.ws.map { |row| {row[:direction], String.new(row[:payload])} }.should eq([
+        {"out", "client"}, {"in", "server"},
+      ])
+      conn.close
+    end
+  end
 end

@@ -1,9 +1,9 @@
-require "./proxy/ws/frame" # WS.protocol_token? — the RFC 8441 `:protocol` token, see below
+require "./proxy/ws/frame" # WS.protocol_token? — the extended CONNECT `:protocol` token, see below
 
 module Gori
   # Application-protocol classification of a captured flow, derived from the
-  # response status (WS over HTTP/1.1 = the 101 upgrade handshake), the RFC 8441
-  # `:protocol` the request declared (WS over HTTP/2, which has no 101 in it) and
+  # response status (WS over HTTP/1.1 = the 101 upgrade handshake), the extended CONNECT
+  # `:protocol` the request declared (WS over HTTP/2 or HTTP/3, which has no 101) and
   # the response Content-Type (gRPC / SSE). This is the single source of truth the
   # History PROTO column and the QL `proto:` field both defer to, so the label you
   # see and the value you filter on can never drift. gRPC/SSE have no dedicated
@@ -118,7 +118,7 @@ module Gori
       end
     end
 
-    # A WebSocket carried by an RFC 8441 extended CONNECT — the HTTP/2 handshake, which has no
+    # A WebSocket carried by an RFC 8441 or RFC 9220 extended CONNECT, which has no
     # 101 in it anywhere (§5.1 replaces the h1 upgrade with `CONNECT` + a `:protocol`
     # pseudo-header, answered 2xx).
     #
@@ -133,7 +133,7 @@ module Gori
     # * a 2xx status, for the same reason the h1 side requires the 101: before the origin
     #   answers there is no socket, and a refusal never opens one. This deliberately does NOT
     #   follow the gRPC rule below (where a failed call is still a gRPC call): a refused h1
-    #   handshake classifies as plain HTTP, so a refused h2 one that classified as `Ws` would
+    #   handshake classifies as plain HTTP, so a refused extended CONNECT classified as `Ws` would
     #   fix one transport asymmetry by introducing another — and `Store::FlowDetail#websocket?`,
     #   the sibling predicate every reader of the transcript uses, draws the line here too.
     def self.websocket_connect?(status : Int32?, connect_protocol : String?) : Bool
@@ -143,7 +143,7 @@ module Gori
 
     # Does this lightweight row projection identify a WebSocket on either transport? This is
     # intentionally the list/PROTO-level predicate: an h1 101 has no request-head bytes here,
-    # while an h2 socket is the accepted extended CONNECT recorded in `connect_protocol`.
+    # while an h2/h3 socket is the accepted extended CONNECT recorded in `connect_protocol`.
     # Readers that hold a full `FlowDetail` and need proof from the h1 request use its stricter
     # `websocket?` instead.
     def self.websocket?(status : Int32?, connect_protocol : String?) : Bool
@@ -151,8 +151,8 @@ module Gori
     end
 
     # Classify a flow from its status, the content types of BOTH sides, and the extended
-    # CONNECT protocol it declared. A WebSocket wins first over either transport — the h1
-    # handshake's 101, or an h2 `:protocol: websocket` the origin accepted (a WebSocket
+    # CONNECT protocol it declared. A WebSocket wins first — the h1 handshake's 101,
+    # or an h2/h3 `:protocol: websocket` the origin accepted (a WebSocket
     # handshake carries no content type on either); otherwise gRPC and SSE are read off the
     # content type; everything else — including a still-pending flow with no status or type yet
     # — is plain HTTP. Mirrors QL.proto_cond.

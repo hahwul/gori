@@ -182,6 +182,13 @@ require "./upstream_quic"
         relay = H3::Relay.new(client, origin, host, port, @sink, rewriter: @rewriter,
           interceptor: @interceptor, extractor: @extractor)
         origin.start
+        # The two QUIC legs have independent SETTINGS. Offer extended CONNECT to the client
+        # only when the origin offered it to us, before our control stream is opened.
+        if settings = origin.await_settings(1.second)
+          if H3::Settings.value(settings, H3::Settings::ENABLE_CONNECT_PROTOCOL) == 1_u64
+            client.offer_extended_connect
+          end
+        end
         client.start
         @no_h3.delete({host, port})
         relay.run

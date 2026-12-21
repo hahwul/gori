@@ -166,6 +166,14 @@ require "../quic/conn"
         @encoder = Qpack::Encoder.new(@config.encoder_table_capacity)
       end
 
+      # The origin's SETTINGS arrive after this endpoint is constructed, but before its own
+      # control stream starts. Keep the QPACK limits unchanged while offering RFC 9220.
+      def offer_extended_connect : Nil
+        raise Error.new("SETTINGS already sent") if @started
+        @config = Config.new(settings: @config.effective_settings +
+                                       [{Settings::ENABLE_CONNECT_PROTOCOL, 1_u64}])
+      end
+
       # Open this side's three unidirectional streams, send SETTINGS, and start reading the
       # peer's streams. The QUIC handshake must be done.
       def start(timeout : Time::Span = 10.seconds) : Nil

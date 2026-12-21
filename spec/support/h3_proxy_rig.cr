@@ -20,6 +20,7 @@ module H3ProxyRig
   class Sink < Proxy::FlowSink
     getter requests = [] of Gori::Store::CapturedRequest
     getter responses = [] of Gori::Store::CapturedResponse
+    getter ws = [] of NamedTuple(flow_id: Int64, direction: String, opcode: Int32, payload: Bytes)
     getter done = Channel(Nil).new(64)
 
     @next_id = 0_i64
@@ -36,6 +37,7 @@ module H3ProxyRig
 
     def on_ws_message(flow_id : Int64, direction : String, opcode : Int32, payload : Bytes,
                       shape : Gori::Proxy::WS::Shape = Gori::Proxy::WS::Shape::DEFAULT) : Nil
+      @ws << {flow_id: flow_id, direction: direction, opcode: opcode, payload: payload.dup}
     end
 
     # The frame log: each connection opened, and each frame recorded on one.
@@ -184,8 +186,9 @@ module H3ProxyRig
   end
 
   def self.with_rig(origin_host : String = SNI, rules : Gori::Rules? = nil,
-                    interceptor : Gori::Interceptor? = nil, bindings : Gori::Bindings? = nil, &)
-    H3Origin.open(origin_host) do |origin|
+                    interceptor : Gori::Interceptor? = nil, bindings : Gori::Bindings? = nil,
+                    origin_config : H3::Config = H3::Config.new, &)
+    H3Origin.open(origin_host, origin_config) do |origin|
       rig = Rig.new(origin, rules, interceptor, bindings)
       begin
         yield rig, origin
