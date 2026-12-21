@@ -62,6 +62,7 @@ describe "MCP get_issue format nuclei" do
       kept = mcp_ok_json(tools, "get_issue", {id: id, format: "nuclei", include_sensitive: true}.to_json)
       kept["document"].as_s.should contain("Bearer t0ken")
       mcp_ok_json(tools, "get_issue", {id: id}.to_json)["id"].as_i64.should eq(id)
+      mcp_ok_json(tools, "get_issue", {id: id, include_sensitive: false}.to_json)["id"].as_i64.should eq(id)
     end
   end
 
@@ -77,6 +78,25 @@ describe "MCP get_issue format nuclei" do
         bad = tools.call("get_issue", JSON.parse(args))
         {bad.error_code, bad.field}.should eq({"INVALID_ARGUMENT", field})
       end
+    end
+  end
+end
+
+describe "MCP get_issue nuclei size cap" do
+  it "refuses a template over the reply cap instead of returning a cut document" do
+    with_store do |store|
+      body = "a" * (Gori::MCP::Serialize::MAX_TEXT + 10)
+      fid = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "n.test", port: 443,
+        method: "POST", target: "/a", http_version: "HTTP/1.1",
+        head: "POST /a HTTP/1.1\r\nHost: n.test\r\nContent-Length: #{body.bytesize}\r\n\r\n".to_slice,
+        body: body.to_slice, source: Gori::FlowSource::Kind::Proxy))
+      store.update_response(Gori::Store::CapturedResponse.new(
+        flow_id: fid, status: 200, head: "HTTP/1.1 200 OK\r\n\r\n".to_slice, body: nil))
+      id = store.insert_issue("big", Gori::Store::Severity::Low, "n.test", fid)
+      bad = tools_for(store, allow_actions: false).call("get_issue", JSON.parse({id: id, format: "nuclei"}.to_json))
+      bad.error_code.should eq("QUOTA_EXCEEDED")
+      bad.text.should contain("gori run issues show #{id} --format nuclei")
     end
   end
 end

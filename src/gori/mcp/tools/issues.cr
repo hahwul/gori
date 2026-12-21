@@ -162,7 +162,7 @@ module Gori
         format = str(h, "format") || "json"
         return issue_nuclei(h, f) if format == "nuclei"
         return err("format must be json|nuclei", "INVALID_ARGUMENT", field: "format") unless format == "json"
-        if present?(h, "include_sensitive")
+        if bool_arg(h, "include_sensitive", false)
           return err("'include_sensitive' only applies to format nuclei", "INVALID_ARGUMENT", field: "include_sensitive")
         end
         Result.new(JSON.build { |j| Serialize.issue(j, f, store, retest: true, items_cap: ISSUE_ITEMS_MAX) })
@@ -172,6 +172,11 @@ module Gori
         include_sensitive = bool_arg(h, "include_sensitive", false)
         t = Issues::Export.nuclei(f, store, include_sensitive, include_sensitive ? nil : Redact::Policy.ambient(store))
         return err("issue #{f.id} has no Nuclei template: #{t}", "INVALID_ARGUMENT", field: "id") if t.is_a?(String)
+        # A cut YAML document does not parse, so there is no useful prefix to hand back.
+        if t.document.bytesize > Serialize::MAX_TEXT
+          return err("issue #{f.id}'s Nuclei template is #{t.document.bytesize} bytes, over the #{Serialize::MAX_TEXT}-byte " \
+                     "reply cap; write it with `gori run issues show #{f.id} --format nuclei`", "QUOTA_EXCEEDED")
+        end
         Result.new(JSON.build do |j|
           j.object do
             j.field "id", f.id
