@@ -140,6 +140,7 @@ module Gori
       "cookie_no_secure", "cookie_no_httponly", "cookie_no_samesite",
       "cookie_samesite_none_insecure", "cookie_prefix_violation", "cookie_broad_domain",
       "oauth_redirect_unchecked", "jwt_weak_secret", "cookie_weak_secret", "cache_poisoning",
+      "second_order_reflection",
     }
 
     def self.accumulate_evidence?(code : String) : Bool

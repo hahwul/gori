@@ -7,6 +7,7 @@ require "./issue"
 require "./passive"
 require "./active"
 require "./out_of_band"
+require "./planted"
 require "./from_repeater"
 require "./group"
 # For `Analyzer::WS_MSG_CAP`: the headless WS read pages in the SAME batch size as the live
@@ -290,6 +291,14 @@ module Gori
         end
       end
 
+      # The in-band twin of `oob_sink`: records the canaries a sent plan carried.
+      private def plant_sink(store : Store, row : Store::FlowRow,
+                             flow_id : Int64?) : Proc(String, Array(Active::Param), Nil)
+        ->(rule_id : String, params : Array(Active::Param)) do
+          Planted.record(store, rule_id, params, row.host, flow_id)
+        end
+      end
+
       def scan_flows(store : Store, ids : Array(Int64), *, active : Bool,
                      verify_upstream : Bool = true, scope : Scope? = nil, allow_unscoped : Bool = false,
                      active_limit : Int32? = nil, opts : Active::Options = Active::Options::DEFAULT,
@@ -311,6 +320,7 @@ module Gori
         # spent 200 units of `active_limit` on one surface, so the distinct endpoints after it
         # were never probed at all while the scan reported itself complete.
         seen = Set(String).new
+        planted = Planted.lookup(store)
         ids.each_with_index do |id, i|
           # Before the flow is READ, not merely before its active probes: a stop is the caller
           # saying the whole scan is over, so it must cost the store nothing further either.
@@ -323,7 +333,7 @@ module Gori
             detail = store.get_flow(id)
             if detail && detail.response_head
               # passive is request-free — NEVER capped
-              found.concat(Passive.analyze(detail, disabled: cfg.disabled, custom: cfg.custom))
+              found.concat(Passive.analyze(detail, disabled: cfg.disabled, custom: cfg.custom, planted: planted))
               # WS frames come from `scan_ws_frames`, a page at a time, rather than as one array
               # handed to `Passive.analyze` above (the only rule that reads them is the WS one).
               found.concat(scan_ws_frames(store, detail, id, cfg)) if Probe.ws_transcript_possible?(detail)
@@ -335,7 +345,8 @@ module Gori
                 found.concat(Active.analyze(detail, verify_upstream, outbound: outbound,
                   overrides: ov, opts: opts,
                   disabled: cfg.disabled, on_error: on_error,
-                  on_oob: oob_sink(store, detail.row, id), seen: seen))
+                  on_oob: oob_sink(store, detail.row, id),
+                  on_plant: plant_sink(store, detail.row, id), seen: seen))
               end
             end
           rescue ex : DB::Error | SQLite3::Exception
@@ -437,6 +448,7 @@ module Gori
         budget = active_budget || Budget.new(nil)
         opts = with_oob(store, opts, active)
         n = 0
+        planted = Planted.lookup(store)
         store.repeaters.each do |rec|
           # The flow half's twin, and the reason `scan_all` threads ONE `stop` into both: the
           # budget is shared across the halves, so a stop that bound only one of them would
@@ -447,7 +459,7 @@ module Gori
           found = [] of Detection
           # Isolated per repeater tab, exactly like scan_flows isolates per flow.
           begin
-            Passive.analyze(detail, disabled: cfg.disabled, custom: cfg.custom).each do |d|
+            Passive.analyze(detail, disabled: cfg.disabled, custom: cfg.custom, planted: planted).each do |d|
               found << Probe.with_source(d, flow_id: rec.flow_id, repeater_id: rec.id)
             end
             # WS frames come from `scan_repeater_ws_frames`, a page at a time, for the same
@@ -458,7 +470,8 @@ module Gori
             if active_now?(active, cfg, outbound, detail.row, budget) { true }
               Active.analyze(detail, verify_upstream, outbound: outbound, overrides: ov, opts: opts,
                 disabled: cfg.disabled, on_error: on_error,
-                on_oob: oob_sink(store, detail.row, rec.flow_id)).each do |d|
+                on_oob: oob_sink(store, detail.row, rec.flow_id),
+                on_plant: plant_sink(store, detail.row, rec.flow_id)).each do |d|
                 found << Probe.with_source(d, flow_id: rec.flow_id, repeater_id: rec.id)
               end
             end

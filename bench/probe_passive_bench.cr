@@ -339,6 +339,20 @@ SIGNED_VIEWSTATE_FLOW = flow("GET", "/Default.aspx", "text/html; charset=utf-8",
   ("GET /Default.aspx HTTP/1.1\r\nHost: app.example.com\r\n\r\n").to_slice, nil,
   HTML_RESP_HEAD, SIGNED_VIEWSTATE_BODY)
 
+# A Miner-shaped flow: 256 canaries in the query, every one echoed in the page. The slow path
+# of `SecondOrderReflection`: each token is collected, then dropped because the request carries it.
+CANARY_ECHO_FLOW = begin
+  canaries = Array.new(256) { |i| "gq%08x" % (i.to_i64 * 2654435761_i64 % 4294967296_i64) }
+  target = "/search?" + canaries.map_with_index { |c, i| "p#{i}=#{c}" }.join('&')
+  flow("GET", target, "text/html; charset=utf-8",
+    "GET #{target} HTTP/1.1\r\nHost: app.example.com\r\n\r\n".to_slice, nil,
+    HTML_RESP_HEAD, ("<html><body>" + canaries.map { |c| "<li>#{c}</li>" }.join + "</body></html>").to_slice)
+end
+
+# A ledger that holds nothing: every rule runs as it does in the analyzer, which always hands
+# `SecondOrderReflection` one, and each token-shaped match costs the call and no store read.
+EMPTY_LEDGER = ->(_token : String) { nil.as(Gori::Store::PlantedToken?) }
+
 SHAPES = {
   "JSON API POST flow"   => JSON_FLOW,
   "JSON records POST"    => JSON_RECORD_FLOW,
@@ -361,6 +375,7 @@ SHAPES = {
   "weak JWT session"       => WEAK_JWT_FLOW,
   "ViewState page"         => VIEWSTATE_FLOW,
   "signed ViewState 15KiB" => SIGNED_VIEWSTATE_FLOW,
+  "256 canaries echoed"    => CANARY_ECHO_FLOW,
 }
 
 # `--rules`: where one flow's cost goes, rule by rule, in the order `Passive.analyze` runs them
@@ -376,7 +391,7 @@ def rule_breakdown(name : String, detail : Gori::Store::FlowDetail, n : Int32) :
     acc.clear
     b0 = GC.stats.total_bytes
     t0 = Time.instant
-    ctx = Gori::Probe::Passive::Context.new(detail)
+    ctx = Gori::Probe::Passive::Context.new(detail, planted: EMPTY_LEDGER)
     nanos[0] += (Time.instant - t0).total_nanoseconds.to_i64
     bytes[0] += (GC.stats.total_bytes - b0).to_i64
     rules.each_with_index do |r, i|
@@ -443,6 +458,6 @@ puts "  (detections: json=#{Gori::Probe::Passive.analyze(JSON_FLOW).size}" \
 Benchmark.ips do |x|
   SHAPES.each do |name, detail|
     next unless only.empty? || only.any? { |o| name.includes?(o) }
-    x.report(name.ljust(22)) { Gori::Probe::Passive.analyze(detail) }
+    x.report(name.ljust(22)) { Gori::Probe::Passive.analyze(detail, planted: EMPTY_LEDGER) }
   end
 end

@@ -49,6 +49,7 @@ require "./passive/sql_in_param"
 require "./passive/ops_endpoint"
 require "./passive/source_code_disclosed"
 require "./passive/weak_signing_secret"
+require "./passive/second_order_reflection"
 require "./custom_rule"
 
 module Gori
@@ -108,6 +109,7 @@ module Gori
         OpsEndpoint.new,
         SourceCodeDisclosed.new,
         WeakSigningSecret.new,
+        SecondOrderReflection.new,
       ] of Rule
 
       # WS-only subset used when a flow was already fully analyzed and new WebSocket frames arrive.
@@ -125,6 +127,7 @@ module Gori
       # rule, so no passive rule reached the branch where the two disagree. The first default-OFF
       # passive rule would have shipped silently dead for the operator who enabled it.
       # `custom` are the merged global+project user match rules, run after the built-ins.
+      # `planted` is the ledger read `SecondOrderReflection` needs; without one it is inert.
       # A SHORT-CIRCUITED flow is refused outright (#511): gori wrote that response itself from
       # a Match&Replace stub, so every passive rule here would be reading the operator's own
       # bytes and reporting them as a property of the target. That is the `probe-rule-fp-review`
@@ -134,9 +137,10 @@ module Gori
       def self.analyze(detail : Store::FlowDetail,
                        ws_messages : Array(Store::WsMessage) = [] of Store::WsMessage,
                        *, disabled : Set(String) = NO_DISABLED,
-                       custom : Array(CustomRule) = NO_CUSTOM) : Array(Detection)
+                       custom : Array(CustomRule) = NO_CUSTOM,
+                       planted : Planted::Lookup? = nil) : Array(Detection)
         return [] of Detection if detail.row.short_circuited?
-        ctx = Context.new(detail, ws_messages)
+        ctx = Context.new(detail, ws_messages, planted)
         acc = [] of Detection
         # Per-RULE containment, matching `Active.analyze`. Without it one rule raising on a
         # hostile body (a regex PCRE2 refuses, an unexpected shape) discarded the findings of

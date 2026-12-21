@@ -214,6 +214,9 @@ module Gori
       # deliberately Store-free (rules depend only on the codec, the body decoder and the
       # sender); the caller that owns a Store — `Probe::Scan`, the TUI analyzer — persists it.
       # A caller that passes nothing simply does not participate in out-of-band checks.
+      # `on_plant` (optional) receives the rule id and the params of each plan whose probe went
+      # out, under the same condition and for the same reason: the caller that owns a Store
+      # records the canaries (`Probe::Planted.record`) for the second-order reflection rule.
       # `seen` (optional) is a caller-owned set of `Plan#dedup_key`s already probed. When given,
       # a rule whose key is in it is skipped and every key this call probes is added, so a scan
       # over many captures of one endpoint probes it once — the headless twin of the analyzer's
@@ -225,6 +228,7 @@ module Gori
                        disabled : Set(String) = NO_DISABLED,
                        on_error : Proc(String, Exception, Nil)? = nil,
                        on_oob : Proc(String, OutOfBand::Candidate, Nil)? = nil,
+                       on_plant : Proc(String, Array(Param), Nil)? = nil,
                        seen : Set(String)? = nil) : Array(Detection)
         # A short-circuited flow is refused before a single probe is sent (#511). Its baseline
         # response came from a Match&Replace stub, not from the origin, so every differential
@@ -279,7 +283,10 @@ module Gori
             # target is not outstanding, and a row for it would sit unmatched forever, reading
             # as "we asked and nothing answered" when in fact nobody was ever asked. A read
             # timeout DID reach it (the write finished first), so it is outstanding too.
-            plan.oob.each { |c| on_oob.try &.call(rule.info.id, c) } if result.ok? || result.timed_out?
+            if result.ok? || result.timed_out?
+              plan.oob.each { |c| on_oob.try &.call(rule.info.id, c) }
+              on_plant.try &.call(rule.info.id, plan.params)
+            end
             unless result.ok?
               # A refused or failed send is NOT an exception — `Fuzz::Sender` returns an
               # errored Result for a sandbox block, an unbound binding, a connect failure —
