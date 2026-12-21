@@ -1,5 +1,6 @@
 require "../../spec_helper"
 require "json"
+require "yaml"
 
 # `gori run issues` — the text listing row, and the JSON / Markdown / SARIF reports the
 # `--format` and `--export` flags write (Issues::Export, shared with the TUI's
@@ -43,6 +44,11 @@ module Gori::CLI::Run
     write_issues_file(path, project, "report\n")
   end
 
+  def self.issue_show_content_for_spec(issue : Gori::Store::Issue, store : Gori::Store, format : Symbol,
+                                       include_sensitive : Bool, stderr : IO) : String
+    issue_show_content(issue, store, format, include_sensitive, stderr)
+  end
+
   def self.write_issues_report_for_spec(content : String, path : String?, stdout : IO, stderr : IO) : Nil
     write_issues_report(content, 2, path, Project.new("spec", "gori.db"), stdout, stderr)
   end
@@ -56,6 +62,30 @@ private def captured_flow(store : Gori::Store) : Int64
     source: Gori::FlowSource::Kind::Proxy))
   store.flush
   id
+end
+
+describe "gori run issues show --format nuclei" do
+  it "prints the template, its notes on stderr, and redacts the session unless asked" do
+    with_store do |store|
+      fid = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "acme.test", port: 443,
+        method: "GET", target: "/admin", http_version: "HTTP/1.1",
+        head: "GET /admin HTTP/1.1\r\nHost: acme.test\r\nCookie: sid=s3cret\r\n\r\n".to_slice, body: nil,
+        source: Gori::FlowSource::Kind::Proxy))
+      store.update_response(Gori::Store::CapturedResponse.new(
+        flow_id: fid, status: 200, head: "HTTP/1.1 200 OK\r\n\r\n".to_slice, body: nil,
+        reason: "OK", content_type: nil, duration_us: 1_i64))
+      id = store.insert_issue("Open admin", Gori::Store::Severity::High, "acme.test", fid)
+      issue = store.get_issue(id).not_nil!
+      err = IO::Memory.new
+      doc = Gori::CLI::Run.issue_show_content_for_spec(issue, store, :nuclei, false, err)
+      YAML.parse(doc)["http"][0]["raw"][0].as_s.should contain("Cookie: [REDACTED]")
+      err.to_s.should contain("note: status-only")
+      err.to_s.should contain("note: session headers")
+      doc = Gori::CLI::Run.issue_show_content_for_spec(issue, store, :nuclei, true, IO::Memory.new)
+      YAML.parse(doc)["http"][0]["raw"][0].as_s.should contain("Cookie: sid=s3cret")
+    end
+  end
 end
 
 describe "gori run issues create --flow" do

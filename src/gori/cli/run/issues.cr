@@ -7,7 +7,7 @@ module Gori
       # cyclomatic-complexity bar.
       @[Subcommand("issues", help: [
         {"issues [query]", "List, filter, export, create, update, or delete issues (text, json, markdown, sarif)"},
-        {"issues show <id>", "One issue in full: notes, related links, frozen evidence"},
+        {"issues show <id>", "One issue in full: notes, related links, frozen evidence (or a Nuclei template)"},
       ])]
       private def self.cmd_issues(args : Array(String)) : Nil
         case sub = args.first?
@@ -190,31 +190,43 @@ module Gori
 
       # `gori run issues show <id>` — one issue in full, as `history show` / `evidence show`
       # print one row: the report's Markdown block (notes, related links, frozen evidence and
-      # the filing flow's exchange), or the object `--format json` lists.
+      # the filing flow's exchange), the object `--format json` lists, or a Nuclei template.
       private def self.cmd_issues_show(args : Array(String)) : Nil
         proj = ProjectFlags.new
         format = :text
+        include_sensitive = false
         positional = parse_args(args, "gori run issues show") do |p|
           p.banner = "Usage: gori run issues show <issue-id> [options]"
           project_options(p, proj, "read")
-          format_flag(p, [:text, :json], "Output: text (default, the report's Markdown block) | json") { |f| format = f }
+          format_flag(p, [:text, :json, :nuclei], "Output: text (default, the report's Markdown block) | json | nuclei (a template that re-runs the check)") { |f| format = f }
+          p.on("--include-sensitive", "Keep Authorization/Cookie/API-key values in --format nuclei's request instead of [REDACTED]") { include_sensitive = true }
         end
         id = take_id(positional, "gori run issues show", "<issue-id>", "issue id")
+        STDERR.puts "gori run issues show: --include-sensitive only changes --format nuclei" if include_sensitive && format != :nuclei
 
         store = open_store(resolve_read_project(proj.name, proj.db), read_only: true)
         content = begin
           issue = store.get_issue(id) || not_found_abort("gori run issues show", "no issue with id #{id}", format, store)
-          if format == :json
-            Issues::Export.issue_json(issue, store)
-          else
-            Issues::Export.issue_markdown(issue, store, Redact::Policy.ambient(store)).lstrip('\n')
-          end
+          issue_show_content(issue, store, format, include_sensitive)
         ensure
           store.close
         end
         # The block embeds captured bytes and free-text notes: scrubbed for the terminal, as the
         # listing's STDOUT is.
         puts Issues::Export.scrub_controls(content)
+      end
+
+      private def self.issue_show_content(issue : Store::Issue, store : Store, format : Symbol,
+                                          include_sensitive : Bool, stderr : IO = STDERR) : String
+        case format
+        when :json then Issues::Export.issue_json(issue, store)
+        when :nuclei
+          t = Issues::Export.nuclei(issue, store, include_sensitive, include_sensitive ? nil : Redact::Policy.ambient(store))
+          abort "gori run issues show: issue ##{issue.id} has no Nuclei template: #{t}" if t.is_a?(String)
+          t.notes.each { |n| stderr.puts "note: #{n}" }
+          t.document
+        else Issues::Export.issue_markdown(issue, store, Redact::Policy.ambient(store)).lstrip('\n')
+        end
       end
 
       # `notes_sources` / `notes_source_error` / `notes_content` are PUBLIC for the same reason
