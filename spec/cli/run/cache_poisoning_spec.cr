@@ -108,6 +108,7 @@ describe "gori run cache-poisoning — per-flow loop" do
         store, cli_cp_engine, ungated_outbound, [first, broken, post, last], [xfh_input])
 
       reports.map(&.flow_id).should eq([first, last])
+      reports.map { |r| store.probe_planted(r.results.first.canary.not_nil!).try(&.flow_id) }.should eq([first, last])
       reports.map(&.results.first.verdict).should eq([CP::Verdict::Poisoned, CP::Verdict::Poisoned])
       checked.should eq(2)
       sent.should eq(10)

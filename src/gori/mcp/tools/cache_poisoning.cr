@@ -53,6 +53,7 @@ module Gori
             ob.close
           end
         return err("cache-poisoning check produced no result", "INTERNAL") unless report
+        CachePoisoning.record_planted(store, report, row.host)
 
         Log.info { "cache_poisoning_check flow=#{flow_id} poisoned=#{report.poisoned?} sent=#{report.sent_count}" }
         Result.new(cache_poisoning_json(report))

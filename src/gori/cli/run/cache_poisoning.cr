@@ -108,6 +108,7 @@ module Gori
             next
           end
           next unless report
+          CachePoisoning.record_planted(store, report, detail.row.host)
           reports << report
           sent += report.sent_count
           # A flow where no input was sent (the preflight refused it) was not checked.

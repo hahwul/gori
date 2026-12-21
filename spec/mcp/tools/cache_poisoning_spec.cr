@@ -77,6 +77,7 @@ describe "MCP cache_poisoning_check" do
         header["verdict"].as_s.should eq("poisoned")
         header["probe_cache"].as_s.should eq("hit")
         header["note"].as_s.should contain("never sent it")
+        store.probe_planted(header["canary"].as_s).try(&.name).should eq("X-Forwarded-Host")
         param["kind"].as_s.should eq("param")
         param["verdict"].as_s.should eq("clean")
         report["sent"].as_i.should eq(6)
