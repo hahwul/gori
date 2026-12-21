@@ -159,7 +159,7 @@ describe "ChoicePicker — Overlay contract" do
     end
 
     it "commits a format on its mnemonic, in one keystroke" do
-      {'m' => 0, 'j' => 1, 's' => 2}.each do |key, value|
+      {'m' => 0, 'j' => 1, 's' => 2, 'n' => 3}.each do |key, value|
         h = OverlayHarness.new(ChoicePicker.for_export_format)
         h.press(Termisu::Input::Key::LowerA, key)
         h.commits.should eq(1)
@@ -170,9 +170,11 @@ describe "ChoicePicker — Overlay contract" do
     it "indexes Runner::EXPORT_FORMATS — the picker holds labels, the Runner holds symbols" do
       # A row whose value has no symbol behind it would silently export the wrong format.
       p = ChoicePicker.for_export_format
-      (0..2).each { |i| Gori::Tui::Runner::EXPORT_FORMATS[i]?.should_not be_nil }
+      (0..3).each { |i| Gori::Tui::Runner::EXPORT_FORMATS[i]?.should_not be_nil }
       p.set_selected(2)
       Gori::Tui::Runner::EXPORT_FORMATS[p.selected_value].should eq(:sarif)
+      p.set_selected(3)
+      Gori::Tui::Runner::EXPORT_FORMATS[p.selected_value].should eq(:nuclei)
     end
   end
 
