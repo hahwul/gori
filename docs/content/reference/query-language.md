@@ -195,7 +195,7 @@ size:>100k          byte fields take k/kb, m/mb, g/gb suffixes
 status:>=4xx        a class shorthand takes a comparison too
 ```
 
-In History, open the Space menu to show or hide the **DUR** and **TTFB** columns, or sort by capture time, duration, or TTFB. Timing sorts show the longest values first; the list refreshes as responses arrive. A `ttfb:` filter also shows the TTFB column when there is room.
+In History, open the command palette (`Ctrl+P`) to toggle the **DUR** and **TTFB** columns, or sort by capture time, duration, or TTFB. Timing sorts show the longest values first; the list refreshes as responses arrive. A `ttfb:` filter also shows the TTFB column when there is room.
 
 ## Regular Expressions
 

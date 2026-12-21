@@ -106,8 +106,6 @@ module Gori::Tui
     def menu_state(verb_id : String) : String?
       case verb_id
       when "history.toggle-follow" then SpaceMenu.on_off(@history.follow?)
-      when "history.show-duration" then SpaceMenu.on_off(@history.duration_column?)
-      when "history.show-ttfb"     then SpaceMenu.on_off(@history.ttfb_column?)
       when "detail.toggle-hex"     then SpaceMenu.on_off(@history.hex_view?)
       when "detail.toggle-unicode" then SpaceMenu.on_off(@history.unicode_decoded?)
       when "detail.toggle-split"   then SpaceMenu.on_off(Settings.history_split_detail?)
