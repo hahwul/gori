@@ -3155,7 +3155,7 @@ module Gori::Tui
       panes << :saml if @detail_saml                                     # decoded SAML XML (request/response)
       panes << :jwt unless @detail_jwts.empty?                           # located + decoded JWT(s)
       panes << :graphql if @detail_graphql || !@detail_graphql_ws.empty? # parsed GraphQL operation (body or WS frames)
-      panes << :ws_proto unless @detail_ws_proto.empty?                  # Socket.IO / SignalR / STOMP / SockJS / Action Cable frames
+      panes << :ws_proto unless @detail_ws_proto.empty?                  # Socket.IO / SignalR / MQTT / STOMP / SockJS / Action Cable frames
       panes << :rpc if @detail_rpc                                       # JSON-RPC / MCP calls paired with replies
       panes << :llm if @detail_llm                                       # an LLM API call, a stream reassembled
       panes << :params if @detail_form                                   # decoded form/multipart params

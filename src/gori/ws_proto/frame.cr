@@ -26,7 +26,7 @@ module Gori
     MAX_FRAME   = 1 * 1024 * 1024 # skip a pathological frame rather than parse it
     MAX_FRAMES  =  500            # cap the decoded frames one transcript contributes to a pane
     MAX_EXAMINE = 4000            # cap the frames sniffed before the enablement pass gives up
-    MAX_RECORDS =   64            # cap the records ONE frame may carry (SignalR / SockJS batch)
+    MAX_RECORDS =   64            # cap the records ONE frame may carry (SignalR / MQTT / SockJS batch)
 
     # What a per-protocol decoder says about one record inside a frame.
     #

@@ -9,6 +9,10 @@ private def frame(payload : String, direction = "out", opcode = 1) : Gori::Store
   Gori::Store::WsMessage.new(0_i64, 1_i64, nil, 0_i64, direction, opcode, payload.to_slice)
 end
 
+private def binary_frame(payload : Bytes, direction = "out") : Gori::Store::WsMessage
+  Gori::Store::WsMessage.new(0_i64, 1_i64, nil, 0_i64, direction, 2, payload)
+end
+
 private def decode(payloads : Array(String), subprotocols : Array(String)? = nil) : Array(WP::Frame)
   WP.from_messages(payloads.map { |p| frame(p) }, subprotocols)
 end
@@ -136,6 +140,121 @@ describe Gori::WsProto do
     it "requires the record separator, so ordinary JSON is not a hub message" do
       WP::SignalR.decode(%({"type":1,"target":"A","arguments":[]}).to_slice).should be_nil
       decode([%({"type":1,"target":"A","arguments":[]})]).should be_empty
+    end
+  end
+
+  describe "SignalR MessagePack" do
+    it "decodes a length-prefixed binary invocation and preserves its wire bytes" do
+      # [1, {}, "0", "Send", ["hi"]], preceded by its SignalR varint length.
+      body = Bytes[0x95, 0x01, 0x80, 0xa1, 0x30, 0xa4, 0x53, 0x65, 0x6e, 0x64,
+        0x91, 0xa2, 0x68, 0x69]
+      wire = Bytes[body.size.to_u8] + body
+      msg = binary_frame(wire)
+      fs = WP.from_messages([msg])
+      fs.size.should eq(1)
+      fs[0].protocol.should eq("signalr")
+      fs[0].name.should eq("Send")
+      fs[0].id.should eq("0")
+      fs[0].payload.should eq(%(["hi"]))
+      msg.payload.should eq(wire)
+    end
+
+    it "reads batched records and leaves a malformed tail visible" do
+      body = Bytes[0x95, 0x01, 0x80, 0xc0, 0xa1, 0x41, 0x90]
+      wire = Bytes[body.size.to_u8] + body + Bytes[body.size.to_u8] + body + Bytes[0x80]
+      fs = WP.from_messages([binary_frame(wire)])
+      fs.map(&.kind).should eq(["invocation", "invocation", "unreadable"])
+      fs.map(&.name).should eq(["A", "A", nil])
+      WP::SignalRMessagePack.decode(Bytes[0x80]).should be_nil
+    end
+
+    it "uses the handshake hint for a binary ping but does not guess without it" do
+      ping = binary_frame(Bytes[0x02, 0x91, 0x06])
+      WP.from_messages([ping]).should be_empty
+      WP.from_messages([ping], ["messagepack.signalr"]).map(&.kind).should eq(["ping"])
+    end
+
+    it "rejects an oversized SignalR length prefix before parsing" do
+      WP::SignalRMessagePack.decode(Bytes[0xff, 0xff, 0xff, 0xff, 0x0f]).should be_nil
+    end
+
+    it "reads a multi-byte length and only reports an actual record beyond the cap" do
+      body = Bytes[0x95, 0x01, 0x80, 0xc0, 0xa1, 0x41, 0x91, 0xd9, 0x80] + Bytes.new(128, 'x'.ord.to_u8)
+      packet = Bytes[0x89, 0x01] + body
+      WP.from_messages([binary_frame(packet)]).first.payload.should eq(%(["#{"x" * 128}"]))
+
+      many = IO::Memory.new
+      WP::MAX_RECORDS.times { many.write(Bytes[0x02, 0x91, 0x06]) }
+      WP.from_messages([binary_frame(many.to_slice + Bytes[0x80])], ["messagepack.signalr"])
+        .map(&.kind).should eq(Array.new(WP::MAX_RECORDS, "ping"))
+      WP.from_messages([binary_frame(many.to_slice + Bytes[0x02, 0x91, 0x06])], ["messagepack.signalr"])
+        .last.kind.should eq("truncated")
+    end
+
+    it "leaves an expanding MessagePack argument in the raw transcript" do
+      nested = IO::Memory.new
+      29.times { nested.write_byte(0x81_u8) }
+      30.times { nested.write_byte(0xc0_u8) }
+      body = Bytes[0x95, 0x01, 0x80, 0xc0, 0xa1, 0x41, 0x91] + nested.to_slice
+      message = binary_frame(Bytes[body.size.to_u8] + body)
+      WP.from_messages([message], ["messagepack.signalr"]).should be_empty
+      message.payload.should eq(Bytes[body.size.to_u8] + body)
+    end
+
+    it "leaves a single oversized rendered argument in the raw transcript" do
+      body = Bytes[0x95, 0x01, 0x80, 0xc0, 0xa1, 0x41, 0x91,
+        0xdb, 0x00, 0x02, 0x00, 0x00] + Bytes.new(131_072, 'x'.ord.to_u8)
+      message = binary_frame(Bytes[0x8c, 0x80, 0x08] + body)
+      WP.from_messages([message], ["messagepack.signalr"]).should be_empty
+    end
+  end
+
+  describe "MQTT over WebSocket" do
+    it "reads CONNECT and PUBLISH in binary frames" do
+      connect = Bytes[0x10, 0x0f, 0x00, 0x04, 0x4d, 0x51, 0x54, 0x54,
+        0x04, 0x02, 0x00, 0x3c, 0x00, 0x03, 0x61, 0x62, 0x63]
+      publish = Bytes[0x32, 0x0d, 0x00, 0x04, 0x74, 0x65, 0x73, 0x74,
+        0x00, 0x07, 0x68, 0x65, 0x6c, 0x6c, 0x6f]
+      fs = WP.from_messages([binary_frame(connect), binary_frame(publish)])
+      fs.map(&.kind).should eq(["CONNECT", "PUBLISH"])
+      fs.map(&.name).should eq(["abc", "test"])
+      fs[1].id.should eq("7")
+      fs[1].payload.should eq("hello")
+    end
+
+    it "requires a CONNECT or subprotocol hint for short control packets" do
+      ping = binary_frame(Bytes[0xc0, 0x00])
+      WP.from_messages([ping]).should be_empty
+      WP.from_messages([ping], ["mqtt"]).map(&.kind).should eq(["PINGREQ"])
+      WP.from_messages([binary_frame(Bytes[0x10, 0xff])], ["mqtt"]).should be_empty
+    end
+
+    it "skips MQTT 5 properties before a published payload" do
+      connect = Bytes[0x10, 0x10, 0x00, 0x04, 0x4d, 0x51, 0x54, 0x54,
+        0x05, 0x02, 0x00, 0x3c, 0x00, 0x00, 0x03, 0x61, 0x62, 0x63]
+      publish = Bytes[0x30, 0x09, 0x00, 0x04, 0x74, 0x65, 0x73, 0x74,
+        0x00, 0x68, 0x69]
+      fs = WP.from_messages([binary_frame(connect), binary_frame(publish)])
+      fs.map(&.kind).should eq(["CONNECT", "PUBLISH"])
+      fs[1].name.should eq("test")
+      fs[1].payload.should eq("hi")
+    end
+
+    it "retains a valid hinted packet before a malformed tail" do
+      fs = WP.from_messages([binary_frame(Bytes[0xc0, 0x00, 0xff])], ["mqtt"])
+      fs.map(&.kind).should eq(["PINGREQ", "unreadable"])
+    end
+
+    it "reads a multi-byte remaining length and only reports a complete extra packet" do
+      publish = Bytes[0x30, 0x88, 0x01, 0x00, 0x04, 0x74, 0x65, 0x73, 0x74] + Bytes.new(130, 'x'.ord.to_u8)
+      WP.from_messages([binary_frame(publish)], ["mqtt"]).first.payload.should eq("x" * 130)
+
+      many = IO::Memory.new
+      WP::MAX_RECORDS.times { many.write(Bytes[0xc0, 0x00]) }
+      WP.from_messages([binary_frame(many.to_slice + Bytes[0xff])], ["mqtt"])
+        .map(&.kind).should eq(Array.new(WP::MAX_RECORDS, "PINGREQ"))
+      WP.from_messages([binary_frame(many.to_slice + Bytes[0xd0, 0x00])], ["mqtt"])
+        .last.kind.should eq("truncated")
     end
   end
 

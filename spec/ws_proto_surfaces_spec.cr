@@ -39,6 +39,25 @@ private def decoded_json(detail : Gori::Store::FlowDetail,
 end
 
 describe "WebSocket subprotocols — the headless surfaces" do
+  it "emits binary SignalR and MQTT records through the shared JSON projection" do
+    signalr = Gori::Store::WsMessage.new(0_i64, 1_i64, nil, 0_i64, "out", 2,
+      Bytes[0x07, 0x95, 0x01, 0x80, 0xc0, 0xa1, 0x41, 0x90])
+    mqtt = Gori::Store::WsMessage.new(1_i64, 1_i64, nil, 0_i64, "out", 2,
+      Bytes[0x10, 0x0f, 0x00, 0x04, 0x4d, 0x51, 0x54, 0x54,
+        0x04, 0x02, 0x00, 0x3c, 0x00, 0x03, 0x61, 0x62, 0x63])
+    [{[signalr], "signalr", "A"}, {[mqtt], "mqtt", "abc"}].each do |(messages, protocol, name)|
+      json = JSON.parse(JSON.build do |j|
+        j.object do
+          Gori::DecodedView.emit_json(j, target: "/ws", req_head: nil, req_body: nil,
+            resp_head: nil, resp_body: nil, ws_messages: messages)
+        end
+      end)
+      row = json["ws_proto"]["frames"].as_a.first
+      row["protocol"].as_s.should eq(protocol)
+      row["name"].as_s.should eq(name)
+    end
+  end
+
   it "uses the selected STOMP version in JSON and leaves the original message intact" do
     req = "GET / HTTP/1.1\r\nSec-WebSocket-Protocol: v12.stomp, v10.stomp\r\n\r\n"
     resp = "HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Protocol: v10.stomp\r\n\r\n"

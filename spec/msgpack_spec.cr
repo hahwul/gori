@@ -226,6 +226,17 @@ describe Gori::Msgpack do
       JSON.parse(json) # and it is still a document
     end
 
+    it "honours a caller's lower output ceiling without weakening the default" do
+      io = IO::Memory.new
+      29.times { io.write_byte(0x81_u8) }
+      30.times { io.write_byte(0xc0_u8) }
+      limited = Gori::Msgpack.render(io.to_slice, max_json_bytes: 32 * 1024)
+      limited.complete.should be_false
+      limited.stop.should eq("max_bytes")
+      limited.json.bytesize.should be < 128 * 1024
+      JSON.parse(limited.json)
+    end
+
     it "leaves an ordinary document untouched" do
       # The ceiling is a ceiling, not a rewrite: a body nowhere near it renders as it did.
       json_of(mp(0x82, 0xa1, 0x61, 0x01, 0xa1, 0x62, 0x92, 0x02, 0x03)).should eq(%({"a":1,"b":[2,3]}))
