@@ -57,7 +57,7 @@ module Gori
           changes = [] of {InsertionPoints::Slot, InsertionPoints::Change}
           s.slots.each do |slot|
             canary = Miner::Canary.fresh
-            params << Param.new(slot.loc.label, slot.name, canary)
+            params << Param.new(slot.loc.label, slot.name, canary, minted: true)
             # RAW suffix: wire-ready, single-encoded — the encoded CRLF stays `%0d%0a` on the query/
             # form wire (server percent-decodes it), and the JSON path URL-decodes it into the string
             # value; either way the server sees a real CRLF only if it fails to sanitize.

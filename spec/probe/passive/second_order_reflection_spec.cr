@@ -18,7 +18,7 @@ end
 # The flow a probe was built from, and the ledger rows its request planted.
 private def plant(store : Gori::Store, tokens = [TOKEN]) : Int64
   source = probe_capture_flow(store, HTML, target: "/profile?name=alice", body: "saved")
-  Planted.record(store, "reflected_param", tokens.map { |t| Param.new("query", "name", t) }, "acme.test", source.row.id)
+  Planted.record(store, "reflected_param", tokens.map { |t| Param.new("query", "name", t, minted: true) }, "acme.test", source.row.id)
   source.row.id
 end
 

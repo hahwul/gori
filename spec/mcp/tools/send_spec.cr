@@ -21,7 +21,7 @@ describe "MCP send_request(save_as_repeater) passive scan" do
   it "reports a planted marker the saved response renders" do
     with_store do |store|
       Gori::Probe::Planted.record(store, "reflected_param",
-        [Gori::Probe::Active::Param.new("query", "name", "gq5ec0de01")], "acme.test", nil)
+        [Gori::Probe::Active::Param.new("query", "name", "gq5ec0de01", minted: true)], "acme.test", nil)
       with_page_origin("<td>gq5ec0de01</td>") do |port|
         result = tools_for(store).call("send_request",
           JSON.parse(%({"url":"http://127.0.0.1:#{port}/admin","save_as_repeater":true,"allow_unscoped":true})))

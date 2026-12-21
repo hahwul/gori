@@ -53,7 +53,11 @@ module Gori
         end
       end
 
-      record Param, location : String, name : String, canary : String
+      # `minted`: `canary` is a marker this plan generated and put on the wire, as distinct from
+      # a captured value or a label a rule only carries to `detections`. It is what
+      # `Probe::Planted` records: a captured value shaped like a canary (a Miner flow's own)
+      # was never planted by this probe.
+      record Param, location : String, name : String, canary : String, minted : Bool = false
 
       # A built probe: the (primary) request bytes, the canary↔param map, the dedup key the analyzer
       # uses to probe each (rule, host, method, path, param-set) only once, and — for a differential

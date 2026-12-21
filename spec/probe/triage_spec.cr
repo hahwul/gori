@@ -76,7 +76,7 @@ describe "Gori::Probe::Triage.promote report carry-over" do
       planted = triage_flow(store, "/profile?name=alice")
       rendered = triage_flow(store, "/admin/users")
       Gori::Probe::Planted.record(store, "reflected_param",
-        [Gori::Probe::Active::Param.new("query", "name", "gq5ec0de01")], "acme.test", planted)
+        [Gori::Probe::Active::Param.new("query", "name", "gq5ec0de01", minted: true)], "acme.test", planted)
       triage_hit(store, "https://acme.test/admin/users", rendered, code: "second_order_reflection", category: "active")
       store.@db.exec("UPDATE probe_issues SET evidence = ?",
         "gq5ec0de01 in body: planted in query name by reflected_param (acme.test flow ##{planted})")

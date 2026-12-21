@@ -24,13 +24,16 @@ module Gori
       NAME_MAX = 128
 
       # Persist the markers one sent request carried. THE writer: the TUI analyzer and the
-      # headless scan both come through here. A `Param#canary` that is not a ledger token (a
-      # captured value, a path) is not a marker and is skipped. Store failures are swallowed,
-      # as in `OutOfBand.record`: an unrecorded plant costs one missed finding.
+      # headless scan both come through here. Only a param its plan MINTED counts
+      # (`Active::Param#minted`): about eight rules carry a captured `raw_value` in the same
+      # field, and a Miner flow's own canary there has the shape without ever being planted.
+      # The shape is still checked, so nothing the scan cannot find enters the ledger. Store
+      # failures are swallowed, as in `OutOfBand.record`: an unrecorded plant costs one missed
+      # finding.
       def self.record(store : Store, rule_id : String, params : Array(Active::Param),
                       host : String, flow_id : Int64?) : Nil
         marks = params.compact_map do |p|
-          {p.canary, p.location, p.name.scrub[0, NAME_MAX]} if Miner::Canary.shaped?(p.canary)
+          {p.canary, p.location, p.name.scrub[0, NAME_MAX]} if p.minted && Miner::Canary.shaped?(p.canary)
         end
         store.insert_probe_planted(marks, rule_id, host, (flow_id && flow_id > 0) ? flow_id : nil)
       rescue DB::Error | SQLite3::Exception
