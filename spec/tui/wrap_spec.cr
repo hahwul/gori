@@ -390,3 +390,52 @@ describe Gori::Tui::Wrap do
     Wrap.row_col(line, nil, 0, 3, reveal: true).should eq(Reveal.draw_width("\tab"))
   end
 end
+
+describe Gori::Tui::Wrap::SearchScan do
+  it "uses the painted length for uniform matches, including partial graphemes" do
+    scan = Wrap::SearchScan.new("e\u0301" * 4096, "e")
+    scan.@ends.should be_nil
+    scan.hit_chars.size.should eq(4096)
+    scan.hit_end(4095).should eq(8192)
+    scan.first_ending_after(8190).should eq(4095)
+    scan.first_ending_after(8192).should be_nil
+  end
+
+  it "stores ends only from the first change in painted length" do
+    scan = Wrap::SearchScan.new("한" + "a" * 4096 + "a\u0301a", "a")
+    scan.@ends.should eq([4099, 4100])
+    scan.hit_end(4095).should eq(4097)
+    scan.first_ending_after(4096).should eq(4095)
+    scan.first_ending_after(4097).should eq(4096)
+    scan.first_ending_after(4098).should eq(4096)
+    scan.first_ending_after(4099).should eq(4097)
+    scan.first_ending_after(4100).should be_nil
+  end
+
+  it "merges overlapping graphemes without merging navigation stops" do
+    line = "e\u0301a\u0301a"
+    query = "\u0301a"
+    scan = Wrap::SearchScan.new(line, query)
+    scan.hit_chars.should eq([0])
+    scan.hit_end(0).should eq(5)
+    Wrap.search_hits(1, query) { Wrap::SearchLine.new(line) }.should eq([{0, 1}, {0, 3}])
+  end
+
+  it "resumes dense Unicode hits from bounded byte checkpoints" do
+    line = "한éx" * 1024
+    scan = Wrap::SearchScan.new(line, "x")
+    scan.@byte_offsets.not_nil!.size.should eq(12)
+    {1023, 85, 170, 0}.each do |index|
+      cursor = Wrap::Offsets.new(line)
+      scan.seat(cursor, index)
+      cursor.byte_at(scan.hit_chars[index]).should eq(index * 6 + 5)
+    end
+  end
+
+  it "keeps exact offsets for sparse hits and no byte table for ASCII or misses" do
+    line = "한" * 4096 + "x"
+    Wrap::SearchScan.new(line, "x").@byte_offsets.should eq([12288])
+    Wrap::SearchScan.new(line, "?").@byte_offsets.should be_nil
+    Wrap::SearchScan.new("x" * 4096, "x").@byte_offsets.should be_nil
+  end
+end

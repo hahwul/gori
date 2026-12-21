@@ -435,10 +435,9 @@ module Gori::Tui
         # the band starts at or past the clip, every later match is clipped too. Without
         # this the loop still walked a match-dense line to its end to paint nothing.
         break if {col, x}.max >= max_x
-        # The cursor is re-seated on this hit's own (char, byte) pair, recorded by the scan's
-        # one walk, so it only walks the painted band instead of starting at byte 0.
+        # Resume near this hit, keeping any progress made on the same row.
         seek = (bytes ||= Offsets.new(src, scan.src_ascii?))
-        seek.seat(i, scan.hit_src_bytes[k - 1])
+        scan.seat(seek, k - 1)
         ma_b = seek.byte_at(ma)
         seg = src.byte_slice(ma_b, seek.byte_at(mb) - ma_b)
         # Concealed chars inside the match aren't on screen; drop them so the overdraw
@@ -623,9 +622,12 @@ module Gori::Tui
       getter text : SearchText
       getter query : String
       getter hit_chars = [] of Int32
-      getter hit_src_bytes : Array(Int32)
+      BYTE_STRIDE = 256
+
+      @byte_offsets : Array(Int32)?
+      @sampled = false
       @ends : Array(Int32)?
-      @qn : Int32
+      @band_length : Int32
 
       delegate line, src_ascii?, src_printable?, marks, to: @text
 
@@ -635,56 +637,86 @@ module Gori::Tui
 
       def initialize(@text : SearchText, @query : String)
         needle = @query.downcase
-        @qn = needle.size
+        @band_length = needle.size
         # ASCII has fixed-length paint bands except for the CRLF cluster.
         if src_ascii? && !line.includes?("\r\n")
-          @text.search_line.each_match(needle, @qn) { |start, _| @hit_chars << start }
+          @text.search_line.each_match(needle, @band_length) { |start, _| @hit_chars << start }
         else
-          @ends = paint_bands(needle)
+          paint_bands(needle, @band_length)
         end
-        @hit_src_bytes = if @text.src_ascii?
-                           @hit_chars
-                         else
-                           seek = Offsets.new(line, false)
-                           @hit_chars.map { |c| seek.byte_at(c) }
-                         end
+        @byte_offsets = byte_offsets unless src_ascii? || @hit_chars.empty?
+      end
+
+      # Keep the smaller index. Sparse matches get exact offsets. For dense
+      # matches, one offset per BYTE_STRIDE source characters bounds the walk
+      # to a hit without allocating an Int32 for every match on the line.
+      private def byte_offsets : Array(Int32)
+        seek = Offsets.new(line, false)
+        count = @hit_chars.last // BYTE_STRIDE + 1
+        @sampled = count < @hit_chars.size
+        if @sampled
+          Array(Int32).new(count) { |i| seek.byte_at(i * BYTE_STRIDE) }
+        else
+          @hit_chars.map { |start| seek.byte_at(start) }
+        end
+      end
+
+      def seat(seek : Offsets, index : Int32) : Nil
+        offsets = @byte_offsets || return
+        start = @hit_chars[index]
+        if @sampled
+          block = start // BYTE_STRIDE
+          seek.seat(block * BYTE_STRIDE, offsets[block])
+        else
+          seek.seat(start, offsets[index])
+        end
       end
 
       # Search navigation keeps the exact character offsets. Only the overlay
       # expands to whole glyphs so it cannot replace a cluster with a fragment.
       # Matches arrive in order, so walk the source once and paint overlapping
       # bands (e.g. repeated combining marks on one base) just once.
-      private def paint_bands(needle : String) : Array(Int32)
-        ends = [] of Int32
+      private def paint_bands(needle : String, query_length : Int32) : Nil
         clusters = line.each_grapheme
         left = right = 0
-        @text.search_line.each_match(needle, @qn) do |start, stop|
+        @text.search_line.each_match(needle, query_length) do |start, stop|
+          previous_end = right
           first = left
           while right < stop
             left = right
             first = left if left <= start
             right += clusters.next.as(String::Grapheme).size
           end
-          if !ends.empty? && first < ends.last
-            ends[-1] = right
-          else
-            @hit_chars << first
-            ends << right
+          if first < previous_end
+            next if right == previous_end
+            first = @hit_chars.pop
+            @ends.try &.pop
           end
+          add_band(first, right)
         end
-        ends
+      end
+
+      # Even a query covering part of a glyph often paints a uniform length.
+      # Keep explicit ends only for the suffix starting at the first different
+      # length, so a late combining mark never needs a copy of the prefix.
+      private def add_band(first : Int32, stop : Int32) : Nil
+        length = stop - first
+        @band_length = length if @hit_chars.empty?
+        @ends ||= [] of Int32 if length != @band_length
+        @hit_chars << first
+        @ends.try &.push(stop)
       end
 
       def first_ending_after(pos : Int32) : Int32?
-        if ends = @ends
-          ends.bsearch_index { |stop| stop > pos }
-        else
-          @hit_chars.bsearch_index { |start| start + @qn > pos }
-        end
+        (0...@hit_chars.size).bsearch { |index| hit_end(index) > pos }
       end
 
       def hit_end(index : Int32) : Int32
-        (ends = @ends) ? ends[index] : @hit_chars[index] + @qn
+        if ends = @ends
+          offset = index - (@hit_chars.size - ends.size)
+          return ends[offset] if offset >= 0
+        end
+        @hit_chars[index] + @band_length
       end
 
       def for?(line : String, query : String) : Bool
