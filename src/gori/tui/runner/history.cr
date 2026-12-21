@@ -129,6 +129,12 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     history_controller.unpack_sourcemap
   end
 
+  def history_cache_deception : Nil
+    return (@toast = "no flow selected") unless id = history_controller.selected_flow_id
+    return (@toast = "flow no longer available") unless detail = @session.store.get_flow(id)
+    cache_checks.deception(detail)
+  end
+
   forward history_delete : Nil,
     history_clear : Nil,
     to: history_controller

@@ -7,6 +7,7 @@ require "../../miner"
 require "../../env"
 require "../../param_inventory"
 require "../../plural"
+require "../../cache_poisoning"
 
 module Gori::Tui
   # One open mining session (a sub-tab under the Miner tab). `flow_id` is the source
@@ -486,6 +487,32 @@ module Gori::Tui
     # True when the focused session has a selected finding (gates space → Send to Repeater).
     def finding_selected? : Bool
       !current_view.try(&.selected_finding).nil?
+    end
+
+    # The selected finding's mined flow and its cache-poisoning input, or why there is none.
+    def cache_poisoning_target : {Int64, CachePoisoning::Input} | String
+      tab = current_tab_obj
+      return "select a finding first" unless tab && (f = tab.view.selected_finding)
+      input = MinerController.poisoning_input(f)
+      return input if input.is_a?(String)
+      return "this session was not mined from a captured flow: mine a History flow to check it" unless fid = tab.flow_id
+      {fid, input}
+    end
+
+    # A header finding is tested as that header, a query finding as that parameter. Every other
+    # location rides in the body or a cookie, which a cache-poisoning check does not send.
+    def self.poisoning_input(f : Miner::Finding) : CachePoisoning::Input | String
+      parsed = case f.location
+               when .headers? then CachePoisoning::Input.header(f.name)
+               when .query?   then CachePoisoning::Input.param(f.name)
+               else                return "cache poisoning tests a header or query finding, not #{f.location.label}"
+               end
+      return parsed if parsed.is_a?(String)
+      # `NAME:VALUE` / `NAME=VALUE` parsing would split a mined name that holds the separator. The
+      # Miner sent a query name form-encoded and the check sends it as written, so a name that
+      # encoding changes (`a&b`, `a#b`) would test a different parameter.
+      sendable = parsed.name == f.name && (!f.location.query? || URI.encode_www_form(f.name) == f.name)
+      sendable ? parsed : "#{f.name.inspect} cannot be sent as a #{f.location.label} name"
     end
 
     # Inject the selected finding into the session request; nil when nothing is selected.

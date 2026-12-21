@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Export an issue as a Nuclei template so CI or a team without gori can re-run the check: `gori run issues show <id> --format nuclei`, MCP `get_issue{format:"nuclei"}`, or Export → Nuclei on the Issues tab. Session headers are redacted unless you pass `--include-sensitive`, and a template that can only match the status code says so (#2274)
-- `gori run cache-poisoning` and MCP `cache_poisoning_check` test the headers and query params you name for web cache poisoning, using a unique canary under a fresh cache buster and refusing to inject when the buster is not part of the cache key. A hit is confirmed again without the captured session (#2272, #2281)
+- Export an issue as a Nuclei template so CI or a team without gori can re-run the check: `gori run issues show <id> --format nuclei`, MCP `get_issue{format:"nuclei"}`, or Export → Nuclei on the Issues tab. Session headers are redacted, and a retest draft's `$ENV` and binding tokens stay as written, unless you pass `--include-sensitive`. A template that can only match the status code says so (#2274)
+- `gori run cache-poisoning` and MCP `cache_poisoning_check` test the headers and query params you name for web cache poisoning, and refuse to inject when the cache buster is not part of the cache key. In the TUI, run both cache checks from the palette on a History flow or a Miner finding; a hit is recorded as a Probe finding (#2272, #2281, #2276)
 - `gori run cache-deception` and `cache_deception_check` no longer miss a cached response when the captured request carried `Cache-Control: no-cache` or `Pragma` (#2281)
 - Activity distinguishes an empty log, filtered results and read failures. Notes and Project show the next step with your current shortcut (#2265)
 - Press `Ctrl+S` in Settings to review changes across sections and again to save them together (#2261)

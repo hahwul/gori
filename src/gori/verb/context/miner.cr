@@ -12,6 +12,8 @@ abstract class Gori::Verb::ExecContext
   abstract def miner_close_subtab : Nil       # close the active sub-tab (confirm-gated)
   abstract def miner_finding_selected? : Bool # a finding is selected in the focused miner session
   abstract def mine_repeater_selected : Nil   # send the selected miner finding to Repeater
+  # Check the selected finding for web cache poisoning (#2276). OUTBOUND: a few requests.
+  abstract def miner_cache_poisoning : Nil
   # The FINDING pane holds focus — the gate for its row select / copy verbs. A mined parameter's
   # fields are what go into a report, and the pane had no copy at all.
   abstract def miner_detail_readable? : Bool

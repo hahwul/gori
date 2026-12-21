@@ -309,7 +309,8 @@ Activity를 엽니다. 기록이 삭제된 뒤에도 `v`나 `Space`로 알림 �
 | Fuzzer | Mark word · Edit decoder chain · Pretty-print template | `Ctrl-K` · `Ctrl-Q` · `Ctrl-U` |
 | Fuzzer | Add List payload set · Save results | `Ctrl-L` · `⇧E` |
 | Fuzzer | Run history | 팔레트 |
-| History | gRPC: reflect schema | 팔레트 |
+| History | gRPC: reflect schema · Check cache for a session leak | 팔레트 |
+| Miner | Check cache poisoning | 팔레트 |
 | JWT · Cookie | Toggle decode/encode (decode/forge) · Cycle signing alg (format) | `Ctrl-T` · `Ctrl-A` |
 | Comparer | Next change · Previous change | `⇧N` · `⇧P` |
 | Decoder | Save chain by name · Load a saved chain · Cycle output mode | `Ctrl-S` · `Ctrl-O` · `Ctrl-X` |

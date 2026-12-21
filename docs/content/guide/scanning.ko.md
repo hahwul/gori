@@ -67,9 +67,13 @@ gori run probe --persist             # also write the findings into the triage l
 
 `gori run cache-deception <flow-id>…`(MCP `cache_deception_check`)는 비공개 응답이 캐시를 통해 다른 사람에게 제공될 수 있는지 확인합니다. 플로우마다 캡처된 로그인 신원 그대로 요청을 재생해 캐시를 채우고, `Cookie`와 `Authorization`을 뺀 채 같은 URL을 다시 요청하고, 그 익명 응답이 내용도 같고 캐시 히트였을 때만 캐시 버스팅 쿼리를 붙인 익명 대조 요청을 보냅니다. 익명 요청이 캐시 히트로 인증된 내용을 받았고 대조 요청은 거부(401/403)되거나 리다이렉트됐다면 `cached`입니다. 디셉션 가능성이 높으니 본문이 비공개였는지 확인하세요. 캐시 히트 없이 내용만 같았거나 대조 요청도 캐시 히트 없이 같았다면 `served`(공개 내용으로 보임)입니다. 응답이 비슷하기만 하거나, 대조 요청도 캐시 히트였거나(버스터가 무시됐을 수 있음), 대조 요청이 그 밖의 방식으로 실패했다면(버스터 때문에 생긴 404나 5xx) `review`입니다. 익명 요청이 인증된 응답을 받지 못했다면 `protected`입니다. `blocked`와 `errored`는 아무것도 측정하지 못했다는 뜻입니다. `--unsafe-methods`를 주지 않으면 `GET`/`HEAD`/`OPTIONS`만 확인합니다. 확인해 볼 만한 경로는 Fuzzer의 `cache-delimiters` 프리셋으로 경로를 스윕해 찾고, History는 [`cache:` QL 필드](/ko/reference/query-language/#fields)로 거르세요.
 
+TUI에서는 History에서 플로우를 선택하고 `Ctrl-P`를 눌러 **Check cache for a session leak**을 실행합니다. 검사는 백그라운드에서 돌고, 판정은 알림으로 옵니다. 알림을 열면 요청별 결과가 나옵니다. `cached` 판정은 Probe 결함으로도 기록되므로 이슈로 승격할 수 있습니다. TUI는 안전한 메서드만 확인합니다. `--unsafe-methods`는 CLI를 쓰세요.
+
 ### 웹 캐시 포이즈닝 {#web-cache-poisoning}
 
 `gori run cache-poisoning <flow-id>… --header NAME --param NAME`(MCP `cache_poisoning_check`)은 캐시 키에 들어가지 않는 입력이 응답을 바꾸고, 캐시가 그 응답을 다른 사람에게 내주는지 확인합니다. 후보는 보통 [Param Miner](#param-miner)에서 찾은 것을 지정합니다. 값의 기본은 `{canary}`이고, `NAME:VALUE`나 `NAME=VALUE`로 직접 쓴 값에는 `{canary}`가 들어 있어야 합니다. 입력마다 새 캐시 버스팅 쿼리를 붙여 고유한 canary와 함께 플로우를 보내고, 같은 버스터로 입력 없이 다시 요청한 뒤, 새 버스터로 입력 없이 한 번 더 요청합니다. 두 번째 응답에 canary가 있고 세 번째에는 없으면 `poisoned`입니다. 첫 응답에만 있으면 `reflected`(입력이 키에 들어가거나 캐시되지 않음), 어느 응답에도 없으면 `clean`, 세 번째 응답에도 있으면 `review`입니다. 먼저 입력 없이 새 버스터로 사전 요청을 두 번 보냅니다. 둘 중 하나라도 캐시 히트라면 버스터가 캐시 키에 들어가지 않는 것이므로 아무것도 주입하지 않고 모든 입력을 `review`로 보고합니다. 이후의 새 버스터에서 캐시 히트가 나와도 같은 방식으로 남은 입력을 보내지 않습니다. 어떤 응답에도 캐시 신호가 없으면 버스터가 무시될 가능성을 배제할 수 없으므로 `buster_keyed`는 알 수 없음으로 보고합니다. 모든 전송에서 요청의 `Cache-Control`과 `Pragma`를 뺍니다. 캡처에 `Cookie`나 `Authorization`이 있으면 오염된 버스터를 그 헤더 없이 다시 요청하고, 캡처한 세션만 받는 항목은 `review`로 보고합니다. `--unsafe-methods`를 주지 않으면 `GET`/`HEAD`/`OPTIONS`만 확인합니다.
+
+TUI에서는 History 플로우에서 시작한 Miner 세션에서 헤더나 쿼리 결과를 선택하고 `Ctrl-P`를 눌러 **Check cache poisoning**을 실행합니다. 결과의 이름이 입력이 되고, 검사는 마이닝한 플로우를 대상으로 백그라운드에서 돕니다. 판정은 알림으로 오고, `poisoned` 판정은 Probe 결함으로도 기록되어 이슈로 승격할 수 있습니다. TUI는 안전한 메서드만 확인합니다. `--unsafe-methods`는 CLI를 쓰세요.
 
 ## Param Miner {#param-miner}
 
