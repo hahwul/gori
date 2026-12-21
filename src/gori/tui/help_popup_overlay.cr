@@ -120,8 +120,10 @@ module Gori::Tui
       row = HintRow.new
       @searching ? row.note("Type to search") : row.add("/", "Search")
       row.add("?", "Help tab", :primary) if !@searching && on_full
-      row.arrows("Scroll", :primary)
-      row.add("PgUp/PgDn", "Page", :secondary, compact: "⇞/⇟")
+      unless @rows.empty?
+        row.arrows("Scroll", :primary)
+        row.add("PgUp/PgDn", "Page", :secondary, compact: "⇞/⇟")
+      end
       # Both routes leave this card. Reserve them together before the
       # companion takes space, with Esc first for a very narrow status bar.
       row.add("Esc", @searching ? "Clear" : "Close", :exit)
@@ -343,7 +345,7 @@ module Gori::Tui
       end
       @scroll = Viewport.clamp_scroll(@scroll, list.h, lines.size)
       if lines.empty?
-        screen.text(box.x + 3, list.y, "no rows match", Theme.muted, Theme.panel)
+        HelpView.no_matches(focused: true).render(screen, list, bg: Theme.panel)
         return
       end
       (0...list.h).each do |i|

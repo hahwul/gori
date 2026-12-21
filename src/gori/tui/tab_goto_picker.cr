@@ -185,7 +185,9 @@ module Gori::Tui
       box, list_top, list_h = render_card(screen, area, title) || return
 
       if @filtered.empty?
-        screen.text(box.x + 3, list_top, "no tabs match", Theme.muted, Theme.panel)
+        list = Rect.new(box.x + 1, list_top, box.w - 2, list_h)
+        guide = @rows.empty? ? empty_picker("No recent tabs", "Visited tabs appear here.") : empty_picker("No matching tabs", "Try a name or number.")
+        guide.render(screen, list, bg: Theme.panel)
         return
       end
 

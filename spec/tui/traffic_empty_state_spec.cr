@@ -360,23 +360,13 @@ describe Gori::Tui::TrafficEmptyState do
     backend.contains?("triage").should be_true
   end
 
-  it "renders the notes scratchpad card centred in the pane" do
+  it "centres the blank note and shows a single writing action" do
     backend = MemoryBackend.new(60, 12)
-    rect = Rect.new(0, 0, 60, 12)
-    TrafficEmptyState.render(Screen.new(backend), rect, variant: :notes)
-    backend.contains?("NOTES").should be_true
-    backend.contains?("scratchpad").should be_true
-    backend.contains?("Ctrl+N").should be_true
-  end
-
-  # An empty note opens in READ, so the first thing the card has to say is how to write. `^W`
-  # (close the note you have not written yet) used to hold that row.
-  it "leads the notes card with the keys that start writing" do
-    backend = MemoryBackend.new(80, 12)
-    TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, 80, 12), variant: :notes)
-    backend.contains?("i/Enter").should be_true
-    backend.contains?("start writing").should be_true
-    backend.contains?("^W").should be_false
+    TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, 60, 12), variant: :notes)
+    backend.contains?("This note is blank").should be_true
+    backend.contains?("The first line becomes the title.").should be_true
+    backend.contains?(" i   Start writing").should be_true
+    backend.contains?("Ctrl+N").should be_false
   end
 
   # From the tab bar or the strip a bare `i` is the Global intercept toggle, so the card names
@@ -386,9 +376,9 @@ describe Gori::Tui::TrafficEmptyState do
       backend = MemoryBackend.new({{ size[0] }}, {{ size[1] }})
       TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, {{ size[0] }}, {{ size[1] }}),
         variant: :notes, body_focused: false)
-      backend.contains?("↵").should be_true
-      backend.contains?("into the note").should be_true
-      backend.contains?("start writing").should be_false
+      backend.contains?("Enter").should be_true
+      backend.contains?("Open note").should be_true
+      backend.contains?("Start writing").should be_false
     {% end %}
   end
 
@@ -401,8 +391,8 @@ describe Gori::Tui::TrafficEmptyState do
         {% for size in [{80, 12}, {34, 6}, {34, 3}] %}
           backend = MemoryBackend.new({{ size[0] }}, {{ size[1] }})
           TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, {{ size[0] }}, {{ size[1] }}), variant: {{ variant }})
-          (backend.contains?("a/↵") || backend.contains?("a/Enter")).should be_true
-          backend.contains?("i/↵").should be_false
+          backend.contains?(" a   Start writing").should be_true
+          backend.contains?(" i   Start writing").should be_false
         {% end %}
       {% end %}
     ensure
@@ -413,7 +403,7 @@ describe Gori::Tui::TrafficEmptyState do
 
   # Chips differ in width (` ⇧F ` beside ` n `), and a label that started where its own chip
   # ended put a card's two rows a cell apart.
-  {% for variant, labels in {issues: {"issue from History flow", "create an issue here"}, project_scope: {"add an include or exclude rule", "rule actions"}, oast: {"get a payload URL (copied)", "start listening"}, sequencer_samples: {"where the token lives", "collect samples"}} %}
+  {% for variant, labels in {issues: {"issue from History flow", "create an issue here"}, oast: {"get a payload URL (copied)", "start listening"}, sequencer_samples: {"where the token lives", "collect samples"}} %}
     it "starts both {{ variant.id }} labels in one column" do
       backend = MemoryBackend.new(80, 14)
       TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, 80, 14), variant: {{ variant.symbolize }})
@@ -446,38 +436,38 @@ describe Gori::Tui::TrafficEmptyState do
     backend.contains?("Nothing is sent").should be_true
   end
 
-  # The three Project list sub-tabs. Each renders inside a card the pane already titled, so the
-  # inner card takes a DIFFERENT name (TARGETS / DNS MAP / VARIABLES) rather than echoing the
-  # border, and — being CENTERED — draws no headline.
-  it "renders the scope targets card" do
-    backend = MemoryBackend.new(60, 12)
-    TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, 60, 12), variant: :project_scope)
-    backend.contains?("TARGETS").should be_true
-    backend.contains?("which hosts you're testing").should be_true
-    backend.contains?("include or exclude").should be_true
-    backend.contains?("no scope rules yet").should be_false # CENTERED: headline suppressed
+  it "keeps one relevant action on each Project list at full and compact sizes" do
+    { {:project_scope, "No scope rules yet", "Add rule"},
+     {:project_overrides, "No project hosts", "Add host"},
+     {:project_env, "No project variables", "Add variable"},
+    }.each do |(variant, title, action)|
+      [{80, 16}, {52, 7}, {34, 3}, {24, 2}].each do |(w, h)|
+        b = MemoryBackend.new(w, h)
+        TrafficEmptyState.render(Screen.new(b), Rect.new(0, 0, w, h), variant: variant)
+        b.contains?(title).should be_true
+        b.contains?(" a   #{action}").should be_true
+        b.contains?("space").should be_false
+      end
+    end
   end
 
-  it "renders the host-overrides DNS map card" do
-    backend = MemoryBackend.new(60, 12)
-    TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, 60, 12), variant: :project_overrides)
-    backend.contains?("DNS MAP").should be_true
-    backend.contains?("Pin a hostname").should be_true
-    backend.contains?("map a host to an IP").should be_true
+  it "explains project precedence and never advertises a body binding on the strip" do
+    b = MemoryBackend.new(52, 7)
+    TrafficEmptyState.render(Screen.new(b), Rect.new(0, 0, 52, 7), variant: :project_env, body_focused: false)
+    b.contains?("Project values override global values.").should be_true
+    b.contains?("Focus pane").should be_true
+    b.contains?("Add variable").should be_false
   end
 
-  it "renders the env variables card" do
-    backend = MemoryBackend.new(60, 12)
-    TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, 60, 12), variant: :project_env)
-    backend.contains?("VARIABLES").should be_true
-    backend.contains?("reuse across requests").should be_true
-    # No `$KEY` in the static copy any more: the two lines that name a TOKEN are built at render
-    # time through `Env.spell`, because a frozen `$KEY` here teaches the one spelling that does
-    # not resolve under the namespaced grammar. This bullet names no token at all.
-    backend.contains?("add a variable").should be_true
-    backend.contains?("in a request expands when you send").should be_true
-    backend.contains?("Variables → Prefix (global)").should be_true
-    backend.contains?("space").should be_false
+  it "explains a read-only feed without suggesting a filter or an unavailable action" do
+    [{100, 16}, {52, 8}, {34, 3}].each do |(w, h)|
+      b = MemoryBackend.new(w, h)
+      TrafficEmptyState.render(Screen.new(b), Rect.new(0, 0, w, h), variant: :project_activity)
+      b.contains?("No activity yet").should be_true
+      b.contains?("Updates automatically").should be_true
+      b.contains?("filter").should be_false
+      b.contains?("open").should be_false
+    end
   end
 
   # The four engine tabs whose "nothing open yet" state used to be one muted line, while their
@@ -561,24 +551,22 @@ describe Gori::Tui::TrafficEmptyState do
     end
   end
 
-  # The four Project sub-tab cards were the ones #928 missed: their chips were written as bare
+  # The Project list cards were the ones #928 missed: their chips were written as bare
   # literals with no `verb:`, so a rebind reached the status strip beside them (which goes
   # through `keys()`) and not the card. An operator rebinding "Add env var" to `n` then read
   # `a  add a variable` on the only screen that was offering to teach them the key.
-  it "resolves the four Project sub-tab chips through the registry too" do
+  it "resolves the Project list chips through the registry too" do
     prev = Gori::Settings.keymap_overrides
     begin
       Gori::Settings.keymap_overrides = {
         "scope.add-rule"         => ["n"],
         "hostoverride.add-entry" => ["n"],
         "env.add-var"            => ["n"],
-        "activity.filter-source" => ["w"],
       }
       TrafficEmptyState.registry = Gori::Verbs.registry
-      { {:project_scope, "add an include or exclude rule", "n"},
-       {:project_overrides, "map a host to an IP", "n"},
-       {:project_env, "add a variable", "n"},
-       {:project_activity, "filter by source", "w"},
+      { {:project_scope, "Add rule", "n"},
+       {:project_overrides, "Add host", "n"},
+       {:project_env, "Add variable", "n"},
       }.each do |(variant, label, want)|
         backend = MemoryBackend.new(70, 16)
         TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, 70, 16), variant: variant)
@@ -588,17 +576,6 @@ describe Gori::Tui::TrafficEmptyState do
     ensure
       TrafficEmptyState.registry = nil
       Gori::Settings.keymap_overrides = prev
-    end
-  end
-
-  # Registry-less renders (every other example in this file, and the view specs) must keep the
-  # literal — the fallback is what makes the `verb:` argument safe to add everywhere.
-  it "keeps each of those four chips at its literal with no registry set" do
-    { {:project_scope, "a"}, {:project_overrides, "a"}, {:project_env, "a"},
-     {:project_activity, "s"} }.each do |(variant, want)|
-      backend = MemoryBackend.new(70, 16)
-      TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, 70, 16), variant: variant)
-      backend.contains?(" #{want} ").should be_true
     end
   end
 
@@ -751,7 +728,7 @@ describe Gori::Tui::TrafficEmptyState do
   # Each new variant must degrade like the older ones. A variant added to `render_full` but not
   # to the medium/minimal dispatches falls through to `else`, which prints the headline and
   # nothing else — passing any test that only checks the full card.
-  {% for variant in [:discover, :comparer, :miner, :sequencer, :oast, :project_scope, :project_overrides, :project_env, :diff] %}
+  {% for variant in [:discover, :comparer, :miner, :sequencer, :oast, :diff] %}
     it "degrades {{ variant.id }} to compact lines on a narrow pane" do
       backend = MemoryBackend.new(34, 6)
       TrafficEmptyState.render(Screen.new(backend), Rect.new(0, 0, 34, 6), variant: {{ variant }})

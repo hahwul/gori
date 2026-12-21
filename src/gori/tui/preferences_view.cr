@@ -623,15 +623,19 @@ module Gori::Tui
     # The keys that work where focus is: the card footer and the status bar both read it, so the
     # status bar cannot say "←/→ group" while ←/→ edits the selected field.
     def nav_hint : String
-      return "↑/↓ select · ↵ focus · esc back" if @search
+      if search = @search
+        return search.matches.empty? ? "esc back" : "↑/↓ select · ↵ focus · esc back"
+      end
       @on_strip ? "←/→ group · ↓/↵ enter · / search · esc close" : "↑/↓ field · ←/→ edit · ↵ save/open · ^F search · ^R reset · esc close"
     end
 
     def shortcut_hints : HintRow
       row = HintRow.new
-      if @search
-        row.arrows("Select")
-        row.enter("Focus", :essential)
+      if search = @search
+        unless search.matches.empty?
+          row.arrows("Select")
+          row.enter("Focus", :essential)
+        end
         row.add("Esc", "Back", :exit)
         return row
       end

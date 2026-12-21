@@ -28,6 +28,22 @@ describe TabGotoPicker do
     backend
   end
 
+  it "offers to clear only when the shortcut removes the whole filter" do
+    picker = TabGotoPicker.new(rows)
+    "zzz".each_char { |c| picker.query_char(c) }
+    b = render.call(picker, Rect.new(0, 0, 32, 10))
+    b.contains?("No matching tabs").should be_true
+    b.contains?("Ctrl+U   Clear filter").should be_true
+    picker.handle_key(Termisu::Event::Key.new(Termisu::Input::Key::Left))
+    b = render.call(picker, area)
+    b.contains?("Clear filter").should be_false
+    b.contains?("Esc   Close picker").should be_true
+    picker.handle_key(Termisu::Event::Key.new(Termisu::Input::Key::End))
+    picker.handle_key(Termisu::Event::Key.new(Termisu::Input::Key::LowerU, Termisu::Input::Modifier::Ctrl))
+    picker.query.should be_empty
+    picker.entry_count.should eq(rows.size)
+  end
+
   it "gives an off-bar row the same ink as a slotted one" do
     picker = TabGotoPicker.new(rows)
     backend = render.call(picker, area)

@@ -1,4 +1,5 @@
 require "./screen"
+require "./empty_guidance"
 require "./text_field"
 require "./theme"
 require "./frame"
@@ -258,6 +259,16 @@ module Gori::Tui
       list_h = list_height(box)
       ensure_visible(list_h)
       {box, list_top, list_h}
+    end
+
+    # Esc closes these pickers. Only offer to clear the filter when Ctrl+U
+    # will remove the entire query. It deletes only up to the caret.
+    private def empty_picker(title : String, detail : String) : EmptyGuidance
+      if !query.empty? && @field.caret == query.size && !@field.selection?
+        EmptyGuidance.new(title, detail, "Clear filter", Shortcut.new("Ctrl+U", "^U"))
+      else
+        EmptyGuidance.new(title, detail, "Close picker", Shortcut.new("Esc", "esc"))
+      end
     end
 
     # Each visible list row's y and its index into the `count` navigable rows.

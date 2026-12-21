@@ -9,6 +9,20 @@ module Gori::Tui
   # Project event log. Only read the feed when the Activity tab needs it.
   class ActivityView
     getter linked_event : Store::EventRow?
+    # Preserve which read failed. Retrying a page from the head would lose
+    # the windows already searched, while paging after a filter change would
+    # mix rows from different queries.
+    enum ReadFailure
+      Reload
+      Refresh
+      Older
+    end
+
+    property read_failure : ReadFailure?
+
+    def read_failed? : Bool
+      !@read_failure.nil?
+    end
 
     def initialize(@registry : Verb::Registry? = nil, @linked_event : Store::EventRow? = nil)
       # ACTIVITY pane: a materialized PAGE of the #124 event feed, not a live object. The
@@ -215,20 +229,20 @@ module Gori::Tui
       @act_follow_held = nil
       page = store.events_recent(ACT_PAGE, source: @act_source,
         levels: ActivityView.act_level_set(@act_level), actor: @act_actor, query: filter_query)
+      # Finish both reads before replacing the last good page.
+      @act_feed_empty = feed_empty?(store, page)
+      @read_failure = nil
       @act_rows = page.rows
       @act_next_before = page.next_before
       @act_scanned = page.window
       @act_walked = false
       @act_new_above = 0 # page one IS the head again
       @act_held_burst = 0
-      @act_feed_empty = if !page.rows.empty?
-                          false
-                        elsif activity_filtered?
-                          store.events_recent(1).rows.empty?
-                        else
-                          true
-                        end
       resolve_activity_anchor
+    end
+
+    private def feed_empty?(store, page) : Bool
+      page.rows.empty? && (!activity_filtered? || store.events_recent(1).rows.empty?)
     end
 
     # Put the cursor back on the event it was on. Re-anchors by event id exactly as
@@ -264,7 +278,7 @@ module Gori::Tui
     # the intercept bridge heartbeat every 3 s, so `data_version` moves on a project nobody is
     # touching and the walk was rewound to page one before a second `↓` could land. The pane then
     # promised, permanently, that it had looked no further than the newest 50k events, which is
-    # the exact lie `activity_no_match_line` exists to prevent. Nothing NEW can appear below the
+    # the exact lie `no_match_guidance` exists to prevent. Nothing NEW can appear below the
     # walk either — `id` is AUTOINCREMENT, so every later insert lands above the head — so the
     # walked cursor stays correct and the new matches are all in page one.
     #
@@ -272,6 +286,14 @@ module Gori::Tui
     # (`activity.open`, `activity.copy`) reads the row under the cursor when it RUNS, so a
     # following cursor keeps its event until the card closes (see `@act_follow_held`).
     def refresh_activity(store : Store, hold : Bool = false) : Nil
+      # Polling the head does not retry a failed page. Keep the warning only
+      # while the same page is still next, even if new events have arrived.
+      retry_before = @act_next_before if @read_failure.try(&.older?)
+      refresh_rows(store, hold)
+      @read_failure = nil unless retry_before && retry_before == @act_next_before
+    end
+
+    private def refresh_rows(store : Store, hold : Bool) : Nil
       page = store.events_recent(ACT_PAGE, source: @act_source,
         levels: ActivityView.act_level_set(@act_level), actor: @act_actor, query: filter_query)
       if head = @act_rows.first?
@@ -282,19 +304,15 @@ module Gori::Tui
       # Nothing loaded. `@act_feed_empty` is the one thing that has to be re-asked either way:
       # the onboarding card is drawn off it, and a feed that has just received its first event
       # must stop claiming nothing has ever been recorded.
-      @act_feed_empty = if !page.rows.empty?
-                          false
-                        elsif activity_filtered?
-                          store.events_recent(1).rows.empty?
-                        else
-                          true
-                        end
+      @act_feed_empty = feed_empty?(store, page)
       # Still nothing to show. The walk, if one is in progress, is what must survive: an
       # operator who pressed `↓` through ten empty windows under a sparse narrowing has told
       # this pane how far back to look, and page one — which is all that was just read — knows
       # nothing about it. Only an UNWALKED list adopts this page's resume point; without that a
       # feed empty at open would keep `next_before = nil` and refuse to page at all.
       if page.rows.empty?
+        # Clearing the entire feed also invalidates every previous window.
+        @act_walked = false if @act_feed_empty
         unless @act_walked
           @act_next_before = page.next_before
           @act_scanned = page.window
@@ -416,7 +434,7 @@ module Gori::Tui
     # feed, which is precisely the state a page-one refresh must not rewind.
     #
     # `@act_scanned` is deliberately left alone. It only reaches the screen through
-    # `activity_no_match_line`, which is drawn only for an EMPTY list, and every route from a
+    # `no_match_guidance`, which is drawn only for an EMPTY list, and every route from a
     # trimmed list (5 000+ rows) back to an empty one — a chip, the query bar, a clear, a lost
     # head — goes through `reload_activity`, which re-seeds it from a fresh page one.
     private def trim_activity_tail : Nil
@@ -434,6 +452,7 @@ module Gori::Tui
       return false unless before = @act_next_before
       page = store.events_recent(ACT_PAGE, before, source: @act_source,
         levels: ActivityView.act_level_set(@act_level), actor: @act_actor, query: filter_query)
+      @read_failure = nil if @read_failure.try(&.older?)
       @act_rows.concat(page.rows)
       @act_next_before = page.next_before
       # The empty-state sentence promises the pane looked no further than this number, so every
@@ -619,9 +638,24 @@ module Gori::Tui
     def render(screen : Screen, rect : Rect, focused : Bool) : Nil
       return if rect.w < 2 || rect.h < 2
       Frame.card(screen, rect, bg: Theme.bg, border: Frame.pane_border(focused))
-      @act_meta_x = Frame.border_meta(screen, rect, "", activity_meta,
-        fg: @act_rows.empty? ? Theme.muted : Theme.text_bright)
+      @act_meta_x = render_meta(screen, rect, focused)
       render_activity_body(screen, rect, rect.inset(1, 1), focused)
+    end
+
+    private def render_meta(screen, rect, focused) : Int32?
+      unless failure = @read_failure
+        return Frame.border_meta(screen, rect, "", activity_meta,
+          fg: @act_rows.empty? ? Theme.muted : Theme.text_bright)
+      end
+      return if @act_rows.empty?
+      # Rows stay readable while the border explains which read failed.
+      text = if failure.older?
+               focused && !@act_querying && activity_at_end? ? "Older events unavailable · ↓ retry" : "Older events unavailable"
+             else
+               "Refresh failed · showing saved results"
+             end
+      Frame.border_meta(screen, rect, "", text, fg: Theme.yellow) ||
+        Frame.border_meta(screen, rect, "", "Read failed", fg: Theme.yellow)
     end
 
     # Where the card's border summary starts this frame (nil: none drawn). The resting filter
@@ -637,7 +671,11 @@ module Gori::Tui
       end
       parts = [] of String
       n = @act_rows.size
-      parts << (activity_more? ? "#{n}+ events" : Gori.plural(n, "event"))
+      if n == 0 && !@act_feed_empty
+        parts << (activity_more? ? "#{Fmt.count(@act_scanned.to_i64)} checked" : "0 matches")
+      else
+        parts << (activity_more? ? "#{n}+ events" : Gori.plural(n, "event"))
+      end
       # Rows that arrived above a cursor the operator parked further down. Named FIRST after the
       # count, because it is the only part of this line that is about something off-screen.
       #
@@ -662,32 +700,14 @@ module Gori::Tui
 
     private def render_activity_body(screen : Screen, card : Rect, inner : Rect, focused : Bool) : Nil
       return if inner.h <= 0 || inner.w <= 0
-      # Nothing has EVER been recorded AND nothing is narrowing: the onboarding card owns the
-      # whole interior. Gated on the same predicate the geometry uses, so the row the bar would
-      # occupy is never reserved by one and skipped by the other.
-      unless act_bar_shown?
-        TrafficEmptyState.render(screen, inner, variant: :project_activity)
-        return
-      end
-      render_activity_filter(screen, card, inner)
+      render_activity_filter(screen, card, inner) if act_bar_shown?
       list = act_list_inner(inner)
-      # A filter is in force (or being typed) over a feed that holds nothing at all. The card
-      # still explains the pane, but it draws BELOW the bar — the bar is what says a narrowing
-      # is on, and hiding it here is what let a chip stay silently active.
-      if @act_feed_empty
-        TrafficEmptyState.render(screen, list, variant: :project_activity) if list.h > 0
+      if @act_rows.empty?
+        render_empty_activity(screen, list, focused)
         return
       end
       render_activity_detail(screen, card, inner, list)
       return if list.h <= 0
-
-      # Rows exist in the feed but not in THIS view. A different sentence from the one above on
-      # purpose: "nothing happened" and "your filter hides it" send the operator opposite ways,
-      # and only the second is true here.
-      if @act_rows.empty?
-        render_activity_no_match(screen, list)
-        return
-      end
 
       today = Time.local
       scroll = scroll_for(@act_sel, @act_rows.size, list.h)
@@ -710,35 +730,60 @@ module Gori::Tui
       end
     end
 
-    # "Nothing matched" is only true of what was actually LOOKED at. A page stops either at the
-    # end of the feed or at the scan bound, and `next_before` is the difference — so when the
-    # scan stopped short, the sentence says how far it got instead of making a claim about
-    # events it never read. (Reachable only on a feed grown past its own retention cap — a db
-    # from a build before `EVENTS_TRIM_INTERVAL`, or the overshoot that cadence permits.)
-    private def activity_no_match_line : String
-      base = "no events match #{activity_narrowing}"
-      activity_more? ? "#{base} in the newest #{Fmt.count(@act_scanned.to_i64)} events" : base
+    # Keep the active query above the message. A failed read leaves the
+    # previous feed state unknown, even when the last read returned no rows.
+    private def render_empty_activity(screen, list, focused) : Nil
+      if read_failed?
+        unavailable_guidance(focused).render(screen, list, warning: true)
+      elsif @act_feed_empty
+        TrafficEmptyState.render(screen, list, variant: :project_activity)
+      else
+        no_match_guidance(focused, list.w).render(screen, list)
+      end
     end
 
-    private def render_activity_no_match(screen : Screen, list : Rect) : Nil
-      # Indented to the column the rows' own text starts on, so the sentence sits where the eye
-      # is already looking rather than flush against the card's hairline.
-      x = list.x + 1
-      w = {list.w - 1, 1}.max
-      screen.text(x, list.y, activity_no_match_line, Theme.muted, width: w)
-      return unless list.h > 1
-      # Names the way OUT, and both halves are keys that actually do it. NOT `r`: refresh
-      # re-reads from the newest end, which THROWS AWAY every window already walked back — the
-      # opposite of what an operator following this line wants. `↓` is what extends the scan
-      # (`page_activity` fires on a cursor already at the end, which an empty list always is).
-      # `⇧X` is not offered either: that key empties the feed.
-      # NOT named `out`: `out` is a Crystal keyword, and `screen.text(…, out, …)` parses as an
-      # out-param (the same trap `Store#ids_matching` documents).
-      # The menu path, read from the live registry the controller hands over: `space` alone
-      # opens the menu and clears nothing.
-      clear = Hotkeys.expand_menu_paths(@registry, "{space:activity.clear-filters}")
-      way = activity_more? ? "↓ looks further back · #{clear} clears the filters" : "s/l cycle back to all · #{clear} clears the filters"
-      screen.text(x, list.y + 1, way, Theme.muted, width: w)
+    # During input, the editor owns the keys. A menu chord would type into
+    # the query and ↓ cannot page until Enter commits the search.
+    private def feed_action(title, detail, focused, action, key) : EmptyGuidance
+      return EmptyGuidance.new(title, detail, "Focus Activity", Shortcut.new("Enter", "↵")) unless focused
+      return EmptyGuidance.new(title, detail, "Finish search", Shortcut.new("Enter", "↵")) if @act_querying
+      EmptyGuidance.new(title, detail, action, key)
+    end
+
+    private def unavailable_guidance(focused : Bool) : EmptyGuidance
+      if @read_failure.try(&.older?)
+        return feed_action("Older events unavailable", "#{Fmt.count(@act_scanned.to_i64)} checked so far.",
+          focused, "Retry older events", Shortcut.new("↓", "↓"))
+      end
+      action = "Refresh feed"
+      if reg = @registry
+        if key = Hotkeys.binding_for(reg, "activity.refresh")
+          route = Shortcut.chord(key)
+        elsif (verb = reg["activity.refresh"]?) && (palette = Hotkeys.binding_for(reg, "app.palette"))
+          route = Shortcut.chord(palette)
+          action = "#{ConsoleGlyphs.ascii? ? "->" : "→"} #{verb.title}"
+        end
+      end
+      feed_action("Activity unavailable", "Could not read the event log.", focused, action, route)
+    end
+
+    private def no_match_guidance(focused : Bool, width : Int32) : EmptyGuidance
+      # Lead with the scan bound so even a long query cannot push it off screen.
+      if activity_more?
+        count = Fmt.count(@act_scanned.to_i64)
+        title = width >= 44 ? "No matches in the newest #{count} events" : "No matches in latest #{count}"
+        return feed_action(title, activity_narrowing,
+          focused, "Search older events", Shortcut.new("↓", "↓"))
+      end
+
+      title = "No events match #{activity_narrowing}"
+      detail = "Other events are still in the feed."
+      if focused && !@act_source && !@act_level && !@act_actor && !@act_filter.value.blank?
+        # Esc releases just the text query. It leaves every chip intact.
+        return EmptyGuidance.new(title, detail, "Show all events", Shortcut.new("Esc", "esc"))
+      end
+      route = @registry.try { |reg| Shortcut.guide(reg, "activity.clear-filters") }
+      feed_action(title, detail, focused, "Clear filters", route)
     end
 
     # The narrowing currently in force, as a phrase a sentence can end with.

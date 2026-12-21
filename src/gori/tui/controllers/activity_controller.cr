@@ -90,20 +90,19 @@ module Gori::Tui
       row.verb("activity.filter-source", "Source", :extra)
       row.verb("activity.filter-level", "Level", :extra)
       row.verb("activity.filter-actor", "Actor", :extra)
-      row.verb("activity.clear", "Clear all") unless view.activity_feed_empty?
+      row.verb("activity.clear", "Clear all") unless view.activity_rows.empty?
       row.add("Space", "Menu", :essential)
       # Esc clears a committed text query first. The filter chips survive it.
       row.add("Esc", view.activity_filter_field.value.empty? ? "Tabs" : "Clear query", :exit)
       row
     end
 
-    # A failed read is a TOAST, not an empty list. `events_recent` deliberately does not rescue:
-    # the pane's rows ARE the answer, so degrading to `[]` here would render an unreadable feed
-    # as "nothing has happened" — the one reading that tells the operator to stop looking.
+    # A toast is transient. Keep a read failure visible until a successful read.
     def reload_activity : Nil
       @view = @feed
       @view.reload_activity(@host.session.store)
     rescue ex : DB::Error | SQLite3::Exception
+      @view.read_failure = ActivityView::ReadFailure::Reload
       Log.warn(exception: ex) { "activity: event feed read failed" }
       @host.status("could not read the event feed — see gori.log")
     end
@@ -112,13 +111,18 @@ module Gori::Tui
     # rows ARE the answer, so a swallowed read error must not render as a quiet feed.
     def on_external_change : Nil
       if row = @view.linked_event
-        return if @host.session.store.event_row(row.id)
+        if @host.session.store.event_row(row.id)
+          @view.read_failure = nil
+          return
+        end
         reload_activity
         @host.status("Activity event no longer available")
         return
       end
+      return reload_activity if @view.read_failure.try(&.reload?)
       @view.refresh_activity(@host.session.store, @host.list_cursor_held?)
     rescue ex : DB::Error | SQLite3::Exception
+      @view.read_failure ||= ActivityView::ReadFailure::Refresh
       Log.warn(exception: ex) { "activity: event feed refresh failed" }
       @host.status("could not read the event feed — see gori.log")
     end
@@ -188,8 +192,10 @@ module Gori::Tui
     # `next_before` is the only thing that may be read as "that is all of it".
     private def page_activity : Nil
       return unless @view.activity_at_end? && @view.activity_more?
+      return reload_activity if @view.read_failure.try(&.reload?)
       @view.activity_load_more(@host.session.store)
     rescue ex : DB::Error | SQLite3::Exception
+      @view.read_failure = ActivityView::ReadFailure::Older
       Log.warn(exception: ex) { "activity: paging the event feed failed" }
       @host.status("could not read more of the event feed — see gori.log")
     end
@@ -198,6 +204,7 @@ module Gori::Tui
     def activity_filter_source : Nil
       @feed.activity_cycle_source
       reload_activity
+      return if @view.read_failed?
       src = @view.activity_source
       @host.status(src ? "activity: source #{src}" : "activity: all sources")
     end
@@ -205,6 +212,7 @@ module Gori::Tui
     def activity_filter_level : Nil
       @feed.activity_cycle_level
       reload_activity
+      return if @view.read_failed?
       lvl = @view.activity_level
       @host.status(lvl ? "activity: level #{lvl}" : "activity: all levels")
     end
@@ -212,6 +220,7 @@ module Gori::Tui
     def activity_filter_actor : Nil
       @feed.activity_cycle_actor
       reload_activity
+      return if @view.read_failed?
       act = @view.activity_actor
       @host.status(act ? "activity: actor #{ActivityView.act_actor_label(act)}" : "activity: all actors")
     end
@@ -223,6 +232,7 @@ module Gori::Tui
         return
       end
       reload_activity
+      return if @view.read_failed?
       @host.status("activity: filters cleared")
     end
 
