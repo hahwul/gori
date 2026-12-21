@@ -143,3 +143,35 @@ describe TabGotoPicker do
     end
   end
 end
+
+describe TabGotoPicker, "pinning" do
+  it "holds the edited tab across a digit reassignment until the filter changes" do
+    picker = TabGotoPicker.new([TabGotoPicker::Row.new(:project, "Project", 1),
+                                TabGotoPicker::Row.new(:history, "History", 2)])
+    picker.query_char('1')
+    picker.refresh_rows([TabGotoPicker::Row.new(:history, "History", 1),
+                         TabGotoPicker::Row.new(:project, "Project", nil)])
+    picker.selected_sym.should eq(:project)
+    picker.query.should eq("1")
+    picker.backspace
+    picker.query_char('1')
+    picker.selected_sym.should eq(:history)
+  end
+
+  it "reserves only Ctrl+S and never changes a layout on paste or an empty result" do
+    picker = TabGotoPicker.new([TabGotoPicker::Row.new(:history, "History", 1)])
+    calls = [] of Symbol
+    picker.on_pin = ->(row : TabGotoPicker::Row) { calls << row.sym; "changed" }
+    key = Termisu::Input::Key::LowerS
+    pin = Termisu::Event::Key.new(key, Termisu::Input::Modifier::Ctrl)
+    picker.takes_pasted?(pin).should be_false
+    picker.handle_key(Termisu::Event::Key.new(key, char: 's'))
+    picker.query.should eq("s")
+    picker.handle_key(Termisu::Event::Key.new(key, Termisu::Input::Modifier::Alt))
+    calls.should be_empty
+    picker.handle_key(pin).should eq(:stay)
+    picker.query_char('z')
+    picker.handle_key(pin).should eq(:stay)
+    calls.should eq([:history])
+  end
+end

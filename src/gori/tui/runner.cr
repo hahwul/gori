@@ -2779,14 +2779,18 @@ module Gori::Tui
     # Project desc / Repeater request must not be silently dropped), mirroring focus_tab.
     # Always true: the shell closes the editor on ↵ whether or not the disk write landed.
     private def save_tabs(ov : TabsOverlay) : Bool
-      Settings.tab_prefs = tab_prefs_of(ov)
-      ok = Settings.save
-      @resized = true
+      ok = apply_tab_prefs(tab_prefs_of(ov))
       settle_hidden_active_tab
       # The layout is applied to the live session regardless (like theme/network); only the
       # disk write can fail, so say so honestly rather than implying nothing happened.
       @toast = ok ? "tabs saved" : "tabs applied — could not save to #{Settings.path}"
       true
+    end
+
+    private def apply_tab_prefs(prefs : Array({String, Bool})) : Bool
+      Settings.tab_prefs = prefs
+      @resized = true
+      Settings.save
     end
 
     # What to persist for a tab-bar working copy — and the default arrangement is spelled as an
@@ -5647,7 +5651,7 @@ module Gori::Tui
       focus_tab(place.tab, pane)
     end
 
-    private def show_tabs(recent : Bool) : Nil
+    private def tab_goto_rows : Array(TabGotoPicker::Row)
       tabs, off_bar, slots = effective_bar
       numbered = Chrome.numbered_slots(slots)
       # Rows come from the BAR, not from the catalog: the strip in its own order (so the digits
@@ -5656,7 +5660,8 @@ module Gori::Tui
       # exactly once — and `effective_bar`'s filtering comes along, which is how Evidence stops
       # being offered here while the project has no snapshot to open.
       rows = tabs.map_with_index do |(sym, label), i|
-        TabGotoPicker::Row.new(sym, label, i < numbered ? i + 1 : nil, Chrome.tab_summary(sym))
+        TabGotoPicker::Row.new(sym, label, i < numbered ? i + 1 : nil, Chrome.tab_summary(sym),
+          unnumbered_pin: numbered <= i < slots)
       end
       # Disjoint in every ordinary layout, but not in ONE: `effective_bar` substitutes a bare
       # Project strip when an Evidence-only layout lands in a project with no archive, and
@@ -5667,12 +5672,31 @@ module Gori::Tui
         next if on_bar.includes?(sym)
         rows << TabGotoPicker::Row.new(sym, label, nil, Chrome.tab_summary(sym))
       end
+      rows
+    end
+
+    # Keep the current tab open even when unpinned. The normal temporary
+    # slot lasts until the operator actually navigates away.
+    private def toggle_tab_pin(picker : TabGotoPicker, row : TabGotoPicker::Row) : String
+      editor = TabsOverlay.new(@evidence_available)
+      unless editor.toggle_tab(row.sym)
+        return row.pinned? ? "Keep one tab pinned" : "Full · unpin one first"
+      end
+      saved = apply_tab_prefs(tab_prefs_of(editor))
+      picker.refresh_rows(tab_goto_rows)
+      return "Not saved · session only" unless saved
+      row.pinned? ? "Unpinned #{row.label}" : "Pinned #{row.label}"
+    end
+
+    private def show_tabs(recent : Bool) : Nil
+      rows = tab_goto_rows
       if recent
         by_tab = rows.to_h { |row| {row.sym, row} }
         rows = @tab_history.recent.compact_map { |tab| by_tab[tab]? unless tab == @active_tab }
         return @toast = "No other tabs visited" if rows.empty?
       end
       picker = TabGotoPicker.new(rows, recent: recent)
+      picker.on_pin = ->(row : TabGotoPicker::Row) { toggle_tab_pin(picker, row) } unless recent
       # Opens on the ACTIVE tab, like the sub-tab picker on the active chip: ↵ with no query
       # stays put, and ↑/↓ walk out from where the operator is standing.
       if cur = rows.index { |r| r.sym == @active_tab }

@@ -26,11 +26,17 @@ module Gori::Tui
   # `on_commit` (Runner#open_tab_goto), which force-shows a hidden tab exactly as the palette's
   # "Go to …" does.
   class TabGotoPicker < FilterPickerOverlay
-    # `slot` is the tab's 1-based position on the bar, or nil when it is off the bar — the one
-    # distinction the card draws, because it is also the only one there is: whether a digit
-    # reaches the row directly. `summary` is the tab's one line (`Chrome.tab_summary`),
-    # defaulted so a caller that only has names still builds a row.
-    record Row, sym : Symbol, label : String, slot : Int32?, summary : String = ""
+    # A tab past digit nine on an uncapped bar is pinned. A temporarily
+    # visible active tab also has no digit, but can still be pinned.
+    record Row, sym : Symbol, label : String, slot : Int32?, summary : String = "",
+      unnumbered_pin : Bool = false do
+      def pinned? : Bool
+        !slot.nil? || unnumbered_pin
+      end
+    end
+
+    property on_pin : Proc(Row, String)?
+    @feedback : String?
 
     # The label column, in display cells: the longest catalog name ("Colormarker") so every
     # summary starts on the same column instead of ragging off the names.
@@ -50,8 +56,27 @@ module Gori::Tui
       # slot digit rides beside it so "3" finds slot 3 — the bar spells the number, so the
       # picker has to answer to it. The SUMMARY is in the haystack too: the card shows it, so
       # it has to be typeable — `hash` finds Decoder, `token` finds JWT and Sequencer.
-      @indexed = @rows.map { |row| {row, "#{row.label} #{row.sym} #{row.summary}".downcase, row.slot.try(&.to_s) || ""} }
+      @indexed = index_rows(@rows)
       @filtered = @rows
+    end
+
+    private def index_rows(rows : Array(Row))
+      rows.map { |row| {row, "#{row.label} #{row.sym} #{row.summary}".downcase, row.slot.try(&.to_s) || ""} }
+    end
+
+    def refresh_rows(rows : Array(Row)) : Nil
+      sym = selected_sym
+      @rows = rows
+      @indexed = index_rows(rows)
+      refilter
+      return unless sym
+      if index = @filtered.index { |r| r.sym == sym }
+        set_selected(index)
+      elsif row = rows.find { |r| r.sym == sym }
+        # Unpinning slot 3 while filtering by "3" must not send the next
+        # Enter to its replacement. Keep the edited row until the next edit.
+        @filtered.unshift(row)
+      end
     end
 
     # The catalog symbol of the highlighted row (nil when nothing matches).
@@ -73,7 +98,29 @@ module Gori::Tui
     end
 
     def shortcut_hints : HintRow
-      picker_hints("Open", filter: true)
+      hints = picker_hints("Open", filter: true)
+      if @on_pin && (row = @filtered[@selected]?)
+        hints.add("Ctrl+S", row.pinned? ? "Unpin" : "Pin", :essential, compact: "^S")
+      end
+      @feedback.try { |message| hints.feedback(message) }
+      hints
+    end
+
+    private def pin_key?(ev : Termisu::Event::Key) : Bool
+      ev.ctrl? && !ev.alt? && !ev.shift? && ev.key.lower_s?
+    end
+
+    def takes_pasted?(ev : Termisu::Event::Key) : Bool
+      !pin_key?(ev) && super
+    end
+
+    def handle_key(ev : Termisu::Event::Key) : Symbol
+      @feedback = nil
+      return super unless pin_key?(ev)
+      if row = @filtered[@selected]?
+        @feedback = @on_pin.try(&.call(row))
+      end
+      :stay
     end
 
     # Did another tool's name for this tab find it (`Chrome::TAB_KEYWORDS`)? The whole query

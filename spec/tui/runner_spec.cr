@@ -1361,3 +1361,76 @@ describe "Gori::Tui::Runner.poll_timeout_ms" do
     Gori::Tui::Runner.poll_timeout_ms(false).should eq 50
   end
 end
+
+# Pinning writes the global tab list immediately. Keep both the saved layout
+# and the process-wide preferences local to this example.
+private def with_picker_tabs(count : Int32, &)
+  previous = {Gori::Settings.tab_slots?, Gori::Settings.tab_prefs}
+  home = ENV["GORI_HOME"]?
+  dir = File.tempname("gori-picker-tabs")
+  Dir.mkdir_p(dir)
+  begin
+    ENV["GORI_HOME"] = dir
+    Gori::Settings.tab_slots = true
+    pinned = [:project, :history].first(count)
+    Gori::Settings.tab_prefs = Gori::Tui::Chrome::TABS.map { |(sym, _)| {sym.to_s, pinned.includes?(sym)} }
+    TuiContract.with_session("pin-tabs") do |session|
+      yield RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+    end
+  ensure
+    home ? (ENV["GORI_HOME"] = home) : ENV.delete("GORI_HOME")
+    Gori::Settings.tab_slots, Gori::Settings.tab_prefs = previous
+    FileUtils.rm_rf(dir)
+  end
+end
+
+describe Gori::Tui::Runner, "pinning tabs from Go to tab" do
+  it "keeps the query, writes the same layout as Settings, and still opens on Enter" do
+    with_picker_tabs(2) do |runner|
+      runner.focus_tab(:project)
+      runner.open_tab_goto
+      runner.type("activity")
+      picker = runner.@active_overlay.as(Gori::Tui::TabGotoPicker)
+      picker.footer_text.should contain("Pin")
+      runner.feed(TuiContract.ctrl('s'))
+      runner.active_tab.should eq(:project)
+      runner.overlay.should eq(:tab_goto)
+      picker.query.should eq("activity")
+      picker.selected_sym.should eq(:activity)
+      picker.footer_text.should contain("Unpin")
+      Gori::Tui::TabsOverlay.new(false).to_prefs[2].should eq({"activity", true})
+      saved = JSON.parse(File.read(Gori::Settings.path))["tabs"].as_a
+      saved[2]["id"].as_s.should eq("activity")
+      saved[2]["visible"].as_bool.should be_true
+      runner.press(Termisu::Input::Key::Enter)
+      runner.active_tab.should eq(:activity)
+      runner.open_tab_goto
+      runner.feed(TuiContract.ctrl('s'))
+      runner.active_tab.should eq(:activity)
+      runner.press(Termisu::Input::Key::Escape)
+      Gori::Tui::Chrome.visible_tabs(Gori::Settings.tab_prefs).map(&.first).should_not contain(:activity)
+    end
+  end
+
+  it "protects the last tab and distinguishes a temporary active tab from an unnumbered pin" do
+    with_picker_tabs(1) do |runner|
+      runner.focus_tab(:project)
+      runner.open_tab_goto
+      runner.feed(TuiContract.ctrl('s'))
+      runner.@active_overlay.not_nil!.footer_text.should contain("Keep one")
+      runner.press(Termisu::Input::Key::Escape)
+      Gori::Settings.tab_prefs = [] of {String, Bool}
+      runner.focus_tab(:activity)
+      runner.open_tab_goto
+      runner.feed(TuiContract.ctrl('s'))
+      runner.@active_overlay.not_nil!.footer_text.should contain("unpin one")
+      Gori::Settings.tab_prefs.should be_empty
+      Gori::Settings.tab_slots = false
+      runner.feed(TuiContract.ctrl('s'))
+      runner.@active_overlay.not_nil!.footer_text.should contain("Unpin")
+      Gori::Tui::TabsOverlay.new(false).to_prefs[9].should eq({"activity", true})
+      runner.feed(TuiContract.ctrl('s'))
+      Gori::Tui::Chrome.visible_tabs(Gori::Settings.tab_prefs).size.should eq(9)
+    end
+  end
+end

@@ -204,6 +204,11 @@ Tab numbers appear by default. You can hide them in **Preferences → Display �
 
 The `0:Tabs` label after the last tab reminds you that `0` opens the full list. In a narrow window, the label stays on the right while the tab names scroll.
 
+Press `0`, find a tab, and press `Ctrl-S` to pin it to the end of the bar or unpin it.
+The picker stays open with your search intact. `Enter` opens the selected tab.
+The change is saved immediately for all projects, so `Esc` just closes the picker.
+Keep at least one tab pinned. If all nine slots are full, unpin another tab first.
+
 ### When the tab bar is full {#nine-slots-and-the-tenth-tab}
 
 If all nine slots are full, `settings:tabs` warns you when you try to add another tab. Press `⇧K` on the tab just below the divider to swap it with the ninth tab.
