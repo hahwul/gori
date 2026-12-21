@@ -2002,7 +2002,8 @@ module Gori
           head, body, nil, duration_us, nil, nil, http3: http3)
         return unless detail = Probe.detail_from_repeater(rec)
         store.upsert_probe_issues(
-          Probe::Passive.analyze(detail).map { |d| Probe.with_source(d, flow_id: flow_id, repeater_id: repeater_id) })
+          Probe::Passive.analyze(detail, planted: Probe::Planted.lookup(store))
+            .map { |d| Probe.with_source(d, flow_id: flow_id, repeater_id: repeater_id) })
       rescue
         # Probe must never break send_request
       end
