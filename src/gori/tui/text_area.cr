@@ -1,5 +1,6 @@
 require "./screen"
 require "./line_edit"
+require "./undo_history"
 require "./theme"
 require "./frame"
 require "./highlight"
@@ -24,10 +25,16 @@ module Gori::Tui
     private class UndoState
       getter cy : Int32
       getter cx : Int32
+      getter retained_bytes : Int64
       @folded : Hash(Int32, String)?
 
       def initialize(@first : Int32, @untouched : Int32, @lines : Array(String),
                      @eols : Array(String), @cy : Int32, @cx : Int32)
+        # Count the two array slots too, even on empty lines. This estimates
+        # retained storage without depending on allocator or object headers.
+        @retained_bytes = @lines.size.to_i64 * 2 * sizeof(String)
+        @lines.each { |line| @retained_bytes += line.bytesize }
+        @eols.each { |eol| @retained_bytes += eol.bytesize }
       end
 
       # A derived line can change outside the edited span without starting a
@@ -35,7 +42,9 @@ module Gori::Tui
       def fold(index : Int32, lines : Array(String)) : Nil
         return if @first <= index < @first + (lines.size - @untouched)
         folded = @folded ||= {} of Int32 => String
-        folded[index] ||= lines[index]
+        return if folded.has_key?(index)
+        folded[index] = lines[index]
+        @retained_bytes += lines[index].bytesize + sizeof(String).to_i64
       end
 
       def restore(lines : Array(String), eols : Array(String)) : {Array(String), Array(String)}
@@ -1461,6 +1470,7 @@ module Gori::Tui
       return if @lines[idx] == content
       if fold
         @undo_stack.last?.try &.fold(idx, @lines)
+        UndoHistory.trim(@undo_stack)
       else
         push_undo(idx)
       end
@@ -2553,7 +2563,7 @@ module Gori::Tui
 
     private def remember_undo(state : UndoState, force : Bool) : Nil
       @undo_stack << state
-      @undo_stack.shift if @undo_stack.size > 100
+      UndoHistory.trim(@undo_stack)
       @coalesce_len = force ? 0 : 1
       @coalesce = nil
     end

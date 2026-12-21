@@ -4,6 +4,22 @@ require "../support/memory_backend"
 include Gori::Tui
 
 describe Gori::Tui::TextField do
+  it "bounds undo by UTF-8 bytes and keeps the most recent edits" do
+    chunk = "é" * (UndoHistory::MAX_BYTES // 4).to_i
+    field = TextField.new(chunk)
+    field.insert('x')
+    field.insert('y')
+    field.@undo_stack.size.should eq(1)
+    field.undo
+    field.value.should eq(chunk + "x")
+    field.undo
+    field.value.should eq(chunk + "x")
+    field.set("")
+    101.times { field.insert('z') }
+    101.times { field.undo }
+    field.value.should eq("z")
+  end
+
   it "replaces a selected cluster in one undo step and preserves the untouched bytes" do
     field = TextField.new("a👩‍💻끝\xff")
     field.home

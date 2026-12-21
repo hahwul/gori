@@ -264,8 +264,21 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     elsif target == :repeater_response && repeater_controller.current_view.try(&.resp_hex_active?)
       return refuse_hex_search("repeater.toggle-hex")
     end
-    @search_input_hit = nil
     @search_target = target
+    reset_search_prompt
+    @search_open = true
+  end
+
+  private def close_search : Nil
+    set_search_hl("") # clear the match highlight on the target view
+    @search_open = false
+    reset_search_prompt
+  end
+
+  # A dense search can have millions of hits. Replace the array on close
+  # so its backing storage can be collected even if search never reopens.
+  private def reset_search_prompt : Nil
+    @search_input_hit = nil
     @search_buffer = ""
     @search_cx = 0
     @search_preedit = ""
@@ -275,16 +288,6 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     @search_replace_problem = nil
     @search_replace_buffer = ""
     @search_replace_cx = 0
-    @search_open = true
-  end
-
-  private def close_search : Nil
-    set_search_hl("") # clear the match highlight on the target view
-    @search_open = false
-    @search_input_hit = nil
-    @search_preedit = ""
-    @search_replace = false
-    @search_replace_problem = nil
   end
 
   private def render_search_prompt(screen : Screen, rect : Rect) : Nil
