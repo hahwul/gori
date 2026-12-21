@@ -831,7 +831,7 @@ end
 
 describe "C5 · PreferencesOverlay on the Overlay seam" do
   it "supplies the chrome the collapsed ladders read off it" do
-    OverlayHarness.new(PreferencesOverlay.new).assert_chrome(OverlayKind::Preferences, "PREFERENCES")
+    OverlayHarness.new(PreferencesOverlay.new).assert_chrome(OverlayKind::Preferences, "SETTINGS")
   end
 
   # The status-bar hint is the card footer's: ←/→ switch groups on the strip but edit a field.

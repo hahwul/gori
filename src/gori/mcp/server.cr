@@ -1004,11 +1004,11 @@ module Gori
         return note if groups.empty?
         exec, tool_groups = groups.partition(&.key.==("exec"))
         unless tool_groups.empty?
-          note += " The operator has switched off #{tool_groups.join(", ", &.title)} in gori Preferences " \
+          note += " The operator has switched off #{tool_groups.join(", ", &.title)} in gori Settings " \
                   "(AI › MCP permissions), so those tools are not served; ask the operator if you need them."
         end
         unless exec.empty?
-          note += " The operator has switched off Run local commands in gori Preferences (AI › MCP permissions): " \
+          note += " The operator has switched off Run local commands in gori Settings (AI › MCP permissions): " \
                   "a pipe rule, an exec probe rule, a mine hook or a fuzz chain with an exec: step is refused."
         end
         note
@@ -1020,7 +1020,7 @@ module Gori
       private def features_note : String
         feats = @tools.disabled_feature_groups
         return "" if feats.empty?
-        " The operator has turned off #{feats.join(", ", &.title)} in gori Preferences " \
+        " The operator has turned off #{feats.join(", ", &.title)} in gori Settings " \
         "(AI › MCP features), so those tools are not served; ask the operator if you need them."
       end
 

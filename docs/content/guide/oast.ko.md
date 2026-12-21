@@ -10,7 +10,7 @@ shot = "oast"
 
 응답에는 드러나지 않는 버그가 있습니다. blind SSRF, blind XXE, out-of-band SQL injection, 백오피스 브라우저에서만 발동하는 stored payload는 요청한 쪽에 답하는 대신 *다른 서버*로 연결을 시도합니다. **OAST**(Out-of-band Application Security Testing)는 그 서버를 제공합니다. gori가 interaction 리스너에 payload URL을 등록하고, 그 payload를 요청에 심어 두면, 대상이 그 서버로 보내는 DNS, HTTP, SMTP 콜백이 hit로 나타납니다.
 
-**OAST** 탭은 기본적으로 탭 바 밖에 있습니다. <strong>`0`</strong>을 누르고 "oast"를 입력하거나, 명령 팔레트(`Ctrl-P` → **Go to OAST**)를 쓰거나, Preferences에서 슬롯을 하나 주세요. 서브탭은 **Callbacks**(hit 목록, 기본)와 **Providers**(설정한 리스너) 두 개입니다.
+**OAST** 탭은 기본적으로 탭 바 밖에 있습니다. <strong>`0`</strong>을 누르고 "oast"를 입력하거나, 명령 팔레트(`Ctrl-P` → **Go to OAST**)를 쓰거나, **Settings → Appearance → Tabs**에서 슬롯을 하나 주세요. 서브탭은 **Callbacks**(hit 목록, 기본)와 **Providers**(설정한 리스너) 두 개입니다.
 
 <figure class="tui-shot">
   <img src="/images/tui/oast.svg" alt="interactsh payload로 들어온 복호화된 콜백 4건(DNS A 조회 2건, HTTP GET 2건)이 각각 source IP와 목적지 payload와 함께 나열된 gori OAST 탭의 Callbacks 테이블" width="1206" height="520">

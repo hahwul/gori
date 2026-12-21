@@ -9,7 +9,7 @@ group = "Workbenches"
 
 The **Cookie** tab is a workbench for framework signed session cookies: **Flask** (itsdangerous), **Rack**, and **Django**. Decode one into its parts, verify a candidate signing secret or brute-force it from a wordlist, then edit the session and re-sign it. The [Decoder](/guide/decoder/)'s read-only `cookie-decode` / `flask-decode` / `rack-decode` / `django-decode` converters only show the parts.
 
-Select a cookie anywhere (a **History** detail pane, **Notes**, …) and `Space` `S` (**Send selection to…**) → `k` **Cookie** to seed a new workbench sub-tab with it. Sessions are ephemeral, and nothing is written to disk. The tab is off the bar by default. Press **`0`** and type "cookie", use the command palette (`Ctrl-P` → **Go to Cookie**), or give it a slot in Preferences.
+Select a cookie anywhere (a **History** detail pane, **Notes**, …) and `Space` `S` (**Send selection to…**) → `k` **Cookie** to seed a new workbench sub-tab with it. Sessions are ephemeral, and nothing is written to disk. The tab is off the bar by default. Press **`0`** and type "cookie", use the command palette (`Ctrl-P` → **Go to Cookie**), or give it a slot in **Settings → Appearance → Tabs**.
 
 ## Two Lenses
 

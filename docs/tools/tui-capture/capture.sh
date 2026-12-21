@@ -324,10 +324,10 @@ shoot_ui() {
   SHOT_COLS=96 run_capture new-project 20 "gori · New project" "" C-n storefront
   SHOT_COLS=96 run_capture wizard-companion 18 "gori · Setup wizard" wizard Enter Enter Enter Up
   SHOT_COLS=112 run_scene help-search 20 "gori · Help" 3 "?" / H o m e
-  run_scene preferences 26 "gori · Preferences" 9 C-p settings:display Enter Up Up
+  run_scene preferences 26 "gori · Settings" 9 C-p settings:display Enter Up Up
   run_scene appearance-themes 23 "gori · Theme picker" 9 C-p settings:theme Enter
   run_scene tab-bar 26 "gori · Tab bar" 9 C-p settings:tabs Enter Down Down Down Down Down Down Down Down Down
-  run_scene hotkeys 23 "gori · Hotkeys" 9 C-p settings:hotkeys Enter / t a b Down Down Down Down
+  run_scene hotkeys 23 "gori · Key Bindings" 9 C-p settings:hotkeys Enter / t a b Down Down Down Down
   run_scene keyset-playground 30 "gori · Keyset playground" 9 C-p settings:keys Enter SLEEP0.3 Down Down Enter SLEEP0.5 Down Tab SLEEP0.3 V
 }
 

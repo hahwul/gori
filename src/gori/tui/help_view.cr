@@ -17,7 +17,7 @@ module Gori::Tui
     record Row, kind : Symbol, a : String, b : String, shortcut : Shortcut? = nil, key_label : String? = nil, lookup : Lookup? = nil
 
     # Left key column width + gap before the description. Long enough for labels like
-    # "palette / settings" / "Key Bindings" so they don't run into the desc text.
+    # "palette / Settings" / "Key Bindings" so they don't run into the desc text.
     KEY_W   = 20
     KEY_GAP =  2
 
@@ -60,14 +60,14 @@ module Gori::Tui
         Item.new("{capture.toggle} · {intercept.toggle} · {scope.toggle-lens}", "a tab binding the letter answers it in its body"),
         Item.new("^P →", "Match & Replace — open the Rewriter tab", "rules.edit"),
         Item.new("^P →", "Notifications — a opens linked Activity, e filters alerts, j shows jobs", "app.notifications"),
-        Item.new("^, / ⚙", "preferences — ^F searches all settings (also ^P → Settings)", "settings.open"),
+        Item.new("^, / ⚙", "Settings · ^F searches all groups (also ^P → Settings)", "settings.open", aliases: %w[preferences]),
         Item.new("^B", "reveal whitespace (·→␍␊)", "view.reveal-ws"),
         Item.new("^D / ^C ×2", "quit gori"),
         Item.new("q", "back to projects (on the tab bar)"),
         Item.new("^P →", "Go to Help — this tab, with its Query and About pages", "tab.help"),
         Item.new("^P →", "Query language reference — the Query page as a popup (also `?` on an empty filter bar)", "help.query"),
         Item.new("^P →", "Guided tour — a mock UI, then back here (also `gori tutorial`)", "help.tour"),
-        Item.new("Key Bindings", "rebind shortcuts (^P → Settings: Key Bindings)"),
+        Item.new("Key Bindings", "rebind shortcuts (^P → Settings: Key Bindings)", aliases: %w[hotkeys keybindings]),
         Item.new("gori wizard", "re-run the first-run setup (bind · theme · Miss Ring) from a shell"),
       ]},
       {"TABS & FOCUS", [
@@ -462,10 +462,10 @@ module Gori::Tui
         Item.new("when:", "History QL — host: path: status: header: size: dur: … · ↹ completes"),
         Item.new("↹ · ↓ past list", "CUSTOM COLOURS pane — a add · ↵/e edit · d delete (name + #hex)"),
         Item.new("custom colour", "a global name the picker offers everywhere; its hex is absolute, not theme-relative"),
-        Item.new("Hidden by default", "Press 0 to open it. Use settings:tabs to give it a slot next to Rewriter"),
+        Item.new("Hidden by default", "Press 0 to open it. Use Settings: Tabs to give it a slot next to Rewriter"),
       ]},
       {"OVERLAYS", [
-        Item.new("palette / settings", "↑/↓ · ↵ · esc"),
+        Item.new("palette / Settings", "↑/↓ · ↵ · esc"),
         Item.new("confirm", "←/→ choose · y / n · ↵"),
         Item.new("Settings: Mouse", "toggle mouse support, and what releasing a drag does"),
         # No row for the save/load library modal here: the DECODER section already states it,
@@ -623,7 +623,7 @@ module Gori::Tui
       def_equals_and_hash @shortcut, @desc, @aliases
 
       getter text : String do
-        "#{@shortcut.compact} #{@desc} #{@shortcut.full} #{Shortcut.legend(@desc)}".downcase
+        "#{@shortcut.compact} #{@desc} #{@shortcut.full} #{Shortcut.legend(@desc)} #{@aliases.try(&.join(' '))}".downcase
       end
 
       private getter keys : Array(String) do

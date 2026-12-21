@@ -89,7 +89,9 @@ describe "Gori::Verbs.register_core" do
       end
     end
 
-    it "opens the unified Preferences modal from settings.open" do
+    it "opens the Settings modal from the existing command and keeps its old search name" do
+      r["settings.open"].title.should eq("Settings")
+      r["settings.open"].keywords.should contain("preferences")
       verb_intents(r, "settings.open").should eq([:open_preferences])
     end
   end

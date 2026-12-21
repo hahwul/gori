@@ -114,7 +114,7 @@ gori run repeater ws <repeater-id> --engine-io --for 30s
 
 | 레이어 | 위치 |
 |-------|-------|
-| **Global** | Preferences(`Ctrl-,`) → **Variables** → **Env**, `Ctrl-P` → **Settings: Env**, 또는 `settings.json`의 `env` 섹션 |
+| **Global** | Settings(`Ctrl-,`) → **Variables** → **Env**, `Ctrl-P` → **Settings: Env**, 또는 `settings.json`의 `env` 섹션 |
 | **Project** | **Project** 탭 → **ENV** 패널 (`a` 추가, `e` 편집, `d` 삭제) |
 
 네임스페이스는 대문자이며 대소문자를 구분합니다. 점 뒤의 이름은 `A-Z a-z _`로 시작해 `A-Z a-z 0-9 _`가 이어집니다. 시길은 기본값이 `$`입니다(모든 프로젝트에 적용되는 **Settings → Variables → Prefix** 또는 설정의 `env.prefix`로 변경 가능). 네임스페이스 표기는 바꿀 수 없습니다.

@@ -70,7 +70,7 @@ module Gori::CLI
       p.on("--install-grok", "Install gori as an MCP server in Grok (~/.grok/config.toml)") { install_targets << "grok" }
       p.on("--install-hermes", "Install gori as an MCP server in Hermes ($HERMES_HOME, default ~/.hermes/config.yaml)") { install_targets << "hermes" }
       p.on("--install-pi", "Install gori as an MCP server in Pi ($PI_CODING_AGENT_DIR, default ~/.pi/agent/mcp.json; requires an MCP adapter)") { install_targets << "pi" }
-      p.on("--usage", "Print what the usage log recorded and exit, starting no server (the log is off by default: Preferences › AI › MCP server, or mcp.usage_log in settings.json)") { usage = true }
+      p.on("--usage", "Print what the usage log recorded and exit, starting no server (the log is off by default: Settings › AI › MCP server, or mcp.usage_log in settings.json)") { usage = true }
       p.on("--since=AGE", "With --usage: how far back to read: 24h, 7d (default: #{MCP_USAGE_DEFAULT_SINCE}), or all") do |v|
         usage_since = mcp_option_value("--since", v, usage_since, on_arg_error)
       end
@@ -179,15 +179,15 @@ module Gori::CLI
     disabled_features, feature_warning = Settings.mcp_enforced_disabled_features
     Log.warn { "mcp: #{feature_warning}" } if feature_warning
     unless (ask_groups = Settings.mcp_permission_groups(asked)).empty?
-      Log.info { "mcp: set to ask in Preferences (AI › MCP permissions): #{ask_groups.join(", ", &.title)}" }
+      Log.info { "mcp: set to ask in Settings (AI › MCP permissions): #{ask_groups.join(", ", &.title)}" }
     end
     groups = Settings.mcp_permission_groups(denied)
     unless groups.empty?
-      Log.info { "mcp: switched off in Preferences (AI › MCP permissions): #{groups.join(", ", &.title)}" }
+      Log.info { "mcp: switched off in Settings (AI › MCP permissions): #{groups.join(", ", &.title)}" }
     end
     feature_groups = Settings.mcp_feature_groups(disabled_features)
     unless feature_groups.empty?
-      Log.info { "mcp: turned off in Preferences (AI › MCP features): #{feature_groups.join(", ", &.title)}" }
+      Log.info { "mcp: turned off in Settings (AI › MCP features): #{feature_groups.join(", ", &.title)}" }
     end
     unless groups.empty? && feature_groups.empty?
       advertised = MCP::Tools.served_names(tool_filter, !read_only, denied, disabled_features)
@@ -199,7 +199,7 @@ module Gori::CLI
         reasons = [] of String
         reasons << "AI › MCP permissions: #{groups.join(", ", &.title)}" unless groups.empty?
         reasons << "AI › MCP features: #{feature_groups.join(", ", &.title)}" unless feature_groups.empty?
-        abort "gori mcp: every tool --tools=#{tools_spec} selects is turned off in Preferences " \
+        abort "gori mcp: every tool --tools=#{tools_spec} selects is turned off in Settings " \
               "(#{reasons.join("; ")}), so the server would advertise nothing. " \
               "Enable a group/feature there, or widen --tools."
       end
@@ -390,7 +390,7 @@ module Gori::CLI
         spec = tools_flags ? "#{tools_flags} advertises" : "this server advertises"
         fixes = [] of String
         if MCP::Tools.denied_permission(denied, "switch_project")
-          fixes << "allow Manage projects in Preferences (AI › MCP permissions)"
+          fixes << "allow Manage projects in Settings (AI › MCP permissions)"
         end
         # Every cause that removed the binder, not the first one found: fixing one of two
         # leaves the server exactly as unbindable as it was.

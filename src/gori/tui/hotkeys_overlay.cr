@@ -616,7 +616,7 @@ module Gori::Tui
         # No card, but the overlay still owns the screen: clear the caret the pane underneath
         # drew, or it blinks on through the "larger window" message.
         screen.desired_cursor = nil
-        Overlay.too_small(screen, area, "hotkeys editor needs a larger window")
+        Overlay.too_small(screen, area, "Key Bindings needs a larger window")
         return
       end
       Frame.card(screen, box, "KEY BINDINGS", border: Theme.border_focus)
@@ -630,7 +630,7 @@ module Gori::Tui
       @list_last_h = cap
       start = list_window(cap)
       if @visible.empty?
-        screen.text(box.x + 3, top, "no hotkeys match", Theme.muted, Theme.panel)
+        screen.text(box.x + 3, top, "no key bindings match", Theme.muted, Theme.panel)
         render_footer(screen, box)
         return
       end

@@ -93,12 +93,20 @@ describe Gori::Tui::SetupWizard do
 
   # The wizard no longer asks for a keyset; REVIEW names the saved one and where to change it.
   # On an 80-column card that row must fit the value column (`recap`'s width) unclipped.
-  it "fits the Editor keys recap on an 80-column card" do
+  it "fits the Editor keyset recap on an 80-column card" do
     route = Gori::Verbs.registry["settings.keys"].title
     route.should eq("Settings: Key Behavior")
     value_w = SW.card_w(80, 84) - 3 - 3 - ("Proxy default".size + 2) # right margin, ix, label column
     Gori::Hotkeys::KEYSETS.each do |name|
-      Gori::Tui::Screen.draw_width(SW.keys_recap(name, route)).should be <= value_w
+      label, value = SW.keys_recap(name, route, value_w)
+      label.should eq("Editor keyset")
+      value.should contain(route)
+      Gori::Tui::Screen.draw_width(value).should be <= value_w
+      narrow = SW.card_w(SW::MIN_W, 84) - 6 - ("Proxy default".size + 2)
+      short_label, short_value = SW.keys_recap(name, route, narrow)
+      short_label.should eq("Key Behavior")
+      short_value.should contain(name)
+      Gori::Tui::Screen.draw_width(short_value).should be <= narrow
     end
   end
 

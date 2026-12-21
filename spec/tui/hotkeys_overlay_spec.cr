@@ -190,7 +190,7 @@ describe HotkeysOverlay do
       h = OverlayHarness.new(o)
       start_hotkey_search(h)
       h.type("zzzznotahotkey")
-      h.rendered?("no hotkeys match").should be_true
+      h.rendered?("no key bindings match").should be_true
       h.press(Termisu::Input::Key::Enter).should eq(:open)
       o.searching?.should be_true
       o.to_working[0].should be_empty

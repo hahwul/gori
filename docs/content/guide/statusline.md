@@ -17,7 +17,7 @@ The **statusline** is an opt-in row at the very bottom of the TUI. gori runs a s
 
 ## Turning it on
 
-Open Preferences with `Ctrl-,`, go to **General**, and the **Statusline** rows are there: the **Statusline** toggle (off by default), the `Command` field, and the `Interval` and `Timeout` seconds. Turn the toggle on and give it a command, and the row appears under the status bar.
+Open Settings with `Ctrl-,`, go to **General**, and the **Statusline** rows are there: the **Statusline** toggle (off by default), the `Command` field, and the `Interval` and `Timeout` seconds. Turn the toggle on and give it a command, and the row appears under the status bar.
 
 The same thing in `settings.json`:
 

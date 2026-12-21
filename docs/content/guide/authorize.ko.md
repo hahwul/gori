@@ -9,7 +9,7 @@ group = "워크벤치"
 
 접근 제어 결함은 대부분 세션 하나만 봐서는 드러나지 않습니다. 관리자로 로그인한 상태에서 `/admin/users`가 목록을 돌려주면 정상으로 보이지만, 익명 클라이언트나 읽기 전용 사용자, 다른 테넌트가 무엇을 받는지는 알 수 없습니다. **Authorize**는 이미 캡처해 둔 요청을 여러 아이덴티티로 재전송하고, 각 응답을 기준선(baseline)과 비교합니다. 기준선과 같은 응답을 받는 아이덴티티가 있다면 인가 우회일 가능성이 높습니다. Burp의 Autorize / Auth Analyzer, AuthMatrix에 해당하는 gori의 도구입니다.
 
-**Authorize** 탭은 기본적으로 바 밖에 있습니다. <strong>`0`</strong>을 누르고 "auth"를 입력하거나, 커맨드 팔레트(`Ctrl-P` → **Go to Authorize**)를 쓰거나, Preferences(`Ctrl-,`) → **Appearance** → **Tabs**에서 아홉 슬롯 중 하나를 내주세요.
+**Authorize** 탭은 기본적으로 바 밖에 있습니다. <strong>`0`</strong>을 누르고 "auth"를 입력하거나, 커맨드 팔레트(`Ctrl-P` → **Go to Authorize**)를 쓰거나, Settings(`Ctrl-,`) → **Appearance** → **Tabs**에서 아홉 슬롯 중 하나를 내주세요.
 
 ## 아이덴티티란 {#what-an-identity-is}
 

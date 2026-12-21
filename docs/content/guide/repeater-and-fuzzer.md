@@ -114,7 +114,7 @@ Define env vars in two places (project wins on a key collision):
 
 | Layer | Where |
 |-------|-------|
-| **Global** | Preferences (`Ctrl-,`) → **Variables** → **Env**, `Ctrl-P` → **Settings: Env**, or the `env` section of `settings.json` |
+| **Global** | Settings (`Ctrl-,`) → **Variables** → **Env**, `Ctrl-P` → **Settings: Env**, or the `env` section of `settings.json` |
 | **Project** | **Project** tab → **ENV** pane (`a` add, `e` edit, `d` delete) |
 
 The namespace is uppercase and case-sensitive. The name after the dot is `A-Z a-z _` followed by `A-Z a-z 0-9 _`. The sigil is `$` by default (changeable via **Settings → Variables → Prefix** for all projects, or `env.prefix` in settings). The namespace spelling cannot be changed.

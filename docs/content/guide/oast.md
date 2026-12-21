@@ -10,7 +10,7 @@ shot = "oast"
 
 Some bugs never show up in the response. A blind SSRF, a blind XXE, an out-of-band SQL injection, or a stored payload that only fires in a back-office browser all reach out to *some other server* instead of answering you. **OAST** (Out-of-band Application Security Testing) gives you that server. gori registers a payload URL with an interaction listener, you plant the payload in a request, and any DNS, HTTP, or SMTP callback the target makes to it shows up as a hit.
 
-The **OAST** tab is off the bar by default. Press **`0`** and type "oast", use the command palette (`Ctrl-P` → **Go to OAST**), or give it a slot in Preferences. It has two sub-tabs: **Callbacks** (the hits, default) and **Providers** (the listeners you've configured).
+The **OAST** tab is off the bar by default. Press **`0`** and type "oast", use the command palette (`Ctrl-P` → **Go to OAST**), or give it a slot in **Settings → Appearance → Tabs**. It has two sub-tabs: **Callbacks** (the hits, default) and **Providers** (the listeners you've configured).
 
 <figure class="tui-shot">
   <img src="/images/tui/oast.svg" alt="gori OAST tab with a Callbacks table of four decrypted hits on an interactsh payload: two DNS A lookups and two HTTP GET requests, each with a source IP and the payload as destination" width="1206" height="520">

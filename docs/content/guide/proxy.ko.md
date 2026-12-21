@@ -569,7 +569,7 @@ gori run ls --format json --column 'T=regex:tok=(\w+)'
 
 ## Match & Replace (Rewriter 탭) {#match-replace}
 
-**Rewriter** 탭이 Match & Replace 편집기입니다. 오가는 요청/응답을 그 자리에서 재작성하는 규칙을 관리합니다. 기본적으로 탭 바 밖에 있으니 <strong>`0`</strong>을 누르고 "rewriter"를 입력하거나, 커맨드 팔레트(`Ctrl-P` → **Match & Replace** 또는 **Go to Rewriter**)를 쓰거나, Preferences에서 슬롯을 주세요.
+**Rewriter** 탭이 Match & Replace 편집기입니다. 오가는 요청/응답을 그 자리에서 재작성하는 규칙을 관리합니다. 기본적으로 탭 바 밖에 있으니 <strong>`0`</strong>을 누르고 "rewriter"를 입력하거나, 커맨드 팔레트(`Ctrl-P` → **Match & Replace** 또는 **Go to Rewriter**)를 쓰거나, **Settings → Appearance → Tabs**에서 슬롯을 주세요.
 
 각 규칙에는 동작이 있습니다.
 
@@ -851,7 +851,7 @@ gori run project import acme-api.gori
 | 레이어 | 위치 | 우선순위 |
 |-------|-------|------------|
 | **Project** | **Project** 탭 → Hosts 패널 (`a` / `e` / `d`) | 충돌 시 우선 |
-| **Global** | Preferences(`Ctrl-,`) → **Network** → **Host overrides**, `Ctrl-P` → **Settings: Host overrides**, 또는 `settings.json`의 `hostname_overrides` | 폴백 |
+| **Global** | Settings(`Ctrl-,`) → **Network** → **Host overrides**, `Ctrl-P` → **Settings: Host overrides**, 또는 `settings.json`의 `hostname_overrides` | 폴백 |
 
 스테이징 호스트, IP 기반 가상 호스트, 또는 `Host` 헤더를 그대로 유지하면서 프로덕션 호스트명을 랩 박스로 향하게 할 때 유용합니다.
 
@@ -859,7 +859,7 @@ gori run project import acme-api.gori
 
 ## 업스트림 프록시 {#upstream-proxy}
 
-gori는 직접 접속하는 대신 다른 프록시를 거쳐 나갈 수 있습니다. 회사 이그레스, SOCKS 터널, 뒤에 이어 붙인 다른 도구 같은 경우입니다. Preferences(`Ctrl-,`) → **Network**에서 설정합니다. **Upstream proxy**(`None`, `HTTP`, `HTTP+TLS`, 이름을 로컬에서 해석하는 `SOCKS5`, 프록시에서 해석하는 `SOCKS5H`), **Proxy host**와 **Proxy port**, 그리고 `HTTP+TLS` 홉에 쓰는 **Proxy TLS CA**와 **Verify proxy TLS**입니다. 프로젝트는 `gori run project network set upstream_proxy=socks5h://127.0.0.1:1080`(옆에 `upstream_destination_host`, `upstream_auth`)으로 자기 값을 고정할 수 있고, 그 값은 해당 프로젝트에서만 전역 값보다 우선합니다. `upstream_rules`는 호스트별로 경로를 따로 정합니다. 프로토콜이 `None`이고 다른 설정이 호스트를 가져가지 않으면 gori는 환경의 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`를 따르며(`NO_PROXY`를 존중하고 localhost는 직접 접속), 지금 무엇이 적용되는지는 **Environment proxy** 행이 보여 줍니다. 업스트림 프록시가 응답하지 않으면 TUI가 그 프록시를 고른 설정을 밝혀 상태 줄과 Notifications에 한 번 알리고, 계속 응답하지 않는 동안은 조용합니다. 응답했다가 다시 끊기는 프록시는 5분에 한 번까지만 알립니다. 키는 [설정 레퍼런스](/ko/reference/config/#network)에 있습니다.
+gori는 직접 접속하는 대신 다른 프록시를 거쳐 나갈 수 있습니다. 회사 이그레스, SOCKS 터널, 뒤에 이어 붙인 다른 도구 같은 경우입니다. Settings(`Ctrl-,`) → **Network**에서 설정합니다. **Upstream proxy**(`None`, `HTTP`, `HTTP+TLS`, 이름을 로컬에서 해석하는 `SOCKS5`, 프록시에서 해석하는 `SOCKS5H`), **Proxy host**와 **Proxy port**, 그리고 `HTTP+TLS` 홉에 쓰는 **Proxy TLS CA**와 **Verify proxy TLS**입니다. 프로젝트는 `gori run project network set upstream_proxy=socks5h://127.0.0.1:1080`(옆에 `upstream_destination_host`, `upstream_auth`)으로 자기 값을 고정할 수 있고, 그 값은 해당 프로젝트에서만 전역 값보다 우선합니다. `upstream_rules`는 호스트별로 경로를 따로 정합니다. 프로토콜이 `None`이고 다른 설정이 호스트를 가져가지 않으면 gori는 환경의 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`를 따르며(`NO_PROXY`를 존중하고 localhost는 직접 접속), 지금 무엇이 적용되는지는 **Environment proxy** 행이 보여 줍니다. 업스트림 프록시가 응답하지 않으면 TUI가 그 프록시를 고른 설정을 밝혀 상태 줄과 Notifications에 한 번 알리고, 계속 응답하지 않는 동안은 조용합니다. 응답했다가 다시 끊기는 프록시는 5분에 한 번까지만 알립니다. 키는 [설정 레퍼런스](/ko/reference/config/#network)에 있습니다.
 
 ## 프록시를 설정할 수 없는 클라이언트 {#clients-without-proxy}
 
@@ -906,7 +906,7 @@ HTTP/3에서 나르지 않는 것: 서버 푸시, 확장 `CONNECT`(HTTP/3 위의
 
 gori는 모든 HTTPS 연결을 가로채므로, 인증서를 피닝하는 클라이언트(모바일 앱, 자동 업데이터, 백그라운드 에이전트)는 깨집니다. 휴대폰이나 공용 머신에서는 그런 트래픽도 함께 들어오고, 다른 것을 테스트하는 동안 실패합니다.
 
-그 호스트들을 **TLS passthrough**에 등록하세요(Preferences → **Network**, 쉼표로 구분. 또는 `settings.json`의 `network.tls_passthrough`). 등록된 호스트는 불투명한 터널로 중계되어, 클라이언트가 원 서버의 실제 인증서를 보고 정상 동작합니다. 이 호스트의 트래픽은 캡처되지 않습니다.
+그 호스트들을 **TLS passthrough**에 등록하세요(Settings → **Network**, 쉼표로 구분. 또는 `settings.json`의 `network.tls_passthrough`). 등록된 호스트는 불투명한 터널로 중계되어, 클라이언트가 원 서버의 실제 인증서를 보고 정상 동작합니다. 이 호스트의 트래픽은 캡처되지 않습니다.
 
 스코프로는 안 됩니다. 스코프는 무엇을 기록하고 개입할지를 결정하며, 스코프 밖 호스트도 복호화됩니다. TLS에 손대지 않는 설정은 passthrough뿐입니다. 패턴 문법은 [`tls_passthrough` 레퍼런스](/ko/reference/config/#tls-passthrough)를 참고하세요.
 

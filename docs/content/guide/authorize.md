@@ -9,7 +9,7 @@ group = "Workbenches"
 
 Most access-control bugs are invisible from one session. When you are logged in as an admin, `/admin/users` returns the list and looks correct, but that does not show what an anonymous client, a read-only user or another tenant gets. **Authorize** takes a request you already captured, replays it under several identities, and compares each response against a baseline. An identity that is served what the baseline was served is a likely authorization bypass. It is gori's counterpart to Burp's Autorize / Auth Analyzer and to AuthMatrix.
 
-The **Authorize** tab is off the bar by default. Press **`0`** and type "auth", use the command palette (`Ctrl-P` → **Go to Authorize**), or give it one of the nine slots in Preferences (`Ctrl-,`) → **Appearance** → **Tabs**.
+The **Authorize** tab is off the bar by default. Press **`0`** and type "auth", use the command palette (`Ctrl-P` → **Go to Authorize**), or give it one of the nine slots in Settings (`Ctrl-,`) → **Appearance** → **Tabs**.
 
 ## What an Identity Is
 

@@ -7056,3 +7056,15 @@ with no available editor.
 The prefix applies to every project. The original `env.edit-prefix` command
 now opens the prefix field in the global Env editor from any tab. Project
 keeps only its own variable rows. Persisted setting names stay unchanged.
+
+### 2026-12-21 — Settings names the global editor
+
+The picker, toolbar, Help and command palette all lead to **Settings**.
+The modal and palette share the title in `SettingsCatalog`. Preferences
+remains a search alias, and existing command IDs still resolve saved bindings.
+
+**Project → Settings** shows the selected row's saved source on the border.
+A value can be pinned even when it equals the global default, so the label
+uses the same saved override flags as the row markers. Project-only fields
+have no global source. The Env and Hosts lists explain what deletion reveals
+when a matching global entry exists.
