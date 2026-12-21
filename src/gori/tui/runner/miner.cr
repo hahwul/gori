@@ -103,6 +103,14 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     @toast = "repeater ← miner: #{seed.label}"
   end
 
+  def miner_cache_poisoning : Nil
+    target = miner_controller.cache_poisoning_target
+    return (@toast = target) if target.is_a?(String)
+    flow_id, input = target
+    return (@toast = "the mined flow ##{flow_id} is no longer captured") unless detail = @session.store.get_flow(flow_id)
+    cache_checks.poisoning(detail, input)
+  end
+
   # The FINDING pane holds focus — the gate for its read verbs.
   forward miner_detail_readable? : Bool, to: miner_controller
 

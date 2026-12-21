@@ -42,6 +42,8 @@ abstract class Gori::Verb::ExecContext
   # Fetch (or inline-parse) the selected flow's source map and recover the endpoints hidden in
   # its original sources (#1932). An OUTBOUND request (unless the map is inline), opt-in here.
   abstract def history_unpack_sourcemap : Nil
+  # Check the selected flow for web cache deception (#2276). OUTBOUND: up to three requests.
+  abstract def history_cache_deception : Nil
   # History destructive actions (confirmation-gated; list shortcuts dispatch these intents).
   abstract def history_delete : Nil # delete the selected/open flow
   abstract def history_clear : Nil  # wipe every History flow for this project
