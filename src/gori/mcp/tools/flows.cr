@@ -25,7 +25,7 @@ module Gori
 
       HISTORY_LIMIT           = PageLimit.new(50, 500)
       HISTORY_METADATA_FIELDS = %w[created_at created_at_iso scheme method host port target url status
-        size response_size duration_us content_type]
+        size response_size duration_us ttfb_us content_type]
       HISTORY_CONTEXT_FIELDS = %w[id state short_circuited intercept_edited rewritten rewritten_by
         source source_surface source_ref client_tag advisory error columns]
       HISTORY_FIELDS = HISTORY_METADATA_FIELDS + HISTORY_CONTEXT_FIELDS
