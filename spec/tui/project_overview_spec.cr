@@ -362,3 +362,37 @@ describe "TrafficEmptyState :project_desc" do
     min.contains?("no description").should be_true
   end
 end
+
+describe ProjectView, "recent activity" do
+  it "shows only the latest three events, keeps clicks tied to the paint and protects description space" do
+    with_project do |project, store|
+      view = fresh_view(store)
+      view.reload(project, store)
+      render_tab(view, 100, 26).contains?("RECENT ACTIVITY").should be_false
+      ids = Array.new(4) { |i| store.insert_event("agent", "note", :info, "update-#{i}", actor: "mcp") }
+      store.flush
+      view.reload_recent_events(store)
+      view.replace_desc("Draft description")
+      draw = render_tab(view, 100, 26)
+      draw.contains?("RECENT ACTIVITY").should be_true
+      draw.contains?("update-0").should be_false
+      draw.contains?("Draft description").should be_true
+      y = row_of(draw, "update-3").not_nil!
+      draw.row(y).should contain("agent")
+      view.recent_event_at(8, y).should eq(ids.last)
+      view.recent_event_at(8, y + 2).should eq(ids[1])
+      newer = store.insert_event("app", "note", :info, "just arrived")
+      store.flush
+      render_tab(view, 100, 26).contains?("just arrived").should be_false
+      view.reload_recent_events(store)
+      view.recent_event_at(8, y).should eq(ids.last)
+      render_tab(view, 100, 26)
+      view.recent_event_at(8, y).should eq(newer)
+      render_tab(view, 80, 12).contains?("RECENT ACTIVITY").should be_false
+      view.recent_event_at(8, y).should be_nil
+      view.desc_text.should eq("Draft description")
+      view.focus_pane(:scope)
+      render_tab(view, 100, 26).contains?("RECENT ACTIVITY").should be_false
+    end
+  end
+end

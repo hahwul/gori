@@ -1,4 +1,5 @@
 require "./screen"
+require "./activity_view"
 require "./theme"
 require "./frame"
 require "./spark"
@@ -47,6 +48,18 @@ module Gori::Tui
     # {field index, first visible char} of the text field the last frame drew windowed, so a
     # click rebases by what was on screen (`Screen.input_click`). Nil: none was focused.
     @set_drawn : {Int32, Int32}? = nil
+    RECENT_LIMIT = 3
+
+    record RecentEvent, id : Int64, created_at : Int64, actor : String, message : String do
+      def label(today : Time) : String
+        "#{ActivityView.act_stamp(created_at, today)}  #{actor}  #{message}"
+      end
+    end
+
+    getter recent_events = [] of RecentEvent
+    @drawn_events = [] of RecentEvent
+    @recent_inner : Rect?
+
     # Registry sidecar facts, nil off the canonical registry db (see `overview_groups`).
     @proj_id : String?
     @workspace : String?
@@ -157,6 +170,7 @@ module Gori::Tui
     # after more capture.
     def reload(project : Project, store : Store) : Nil
       @project = project
+      reload_recent_events(store)
       @flow_count = store.count
       @issues_count = store.count_issues
       @probe_tech = scoped_tech(store.probe_tech_rows)
@@ -523,6 +537,19 @@ module Gori::Tui
       @pane = pane if PANES.includes?(pane)
     end
 
+    # Refresh on entry or change, never on repaint. Drop payloads and bound
+    # strings before keeping them in the preview or its keyboard picker.
+    def reload_recent_events(store : Store) : Nil
+      @recent_events = store.latest_events(RECENT_LIMIT).map do |row|
+        actor = row.actor ? ActivityView.act_actor_text(row) : row.source
+        RecentEvent.new(row.id, row.created_at, ActivityView.act_one_line(actor)[0, 20],
+          ActivityView.act_one_line(row.message[0, 240]))
+      end
+    rescue ex : DB::Error | SQLite3::Exception
+      Log.warn(exception: ex) { "project: recent events unavailable" }
+      @recent_events = [] of RecentEvent
+    end
+
     # --- geometry (ONE source of truth so render + every hit-test stay in lockstep) ---
 
     # Hard ceiling on the OVERVIEW band, so a tall terminal spends the surplus on the CARD
@@ -570,6 +597,23 @@ module Gori::Tui
       vw < VIZ_MIN_W ? 0 : vw
     end
 
+    # Leave at least seven rows for the description and keep the strip and
+    # facts in place. Omit the entire card when even one event cannot fit.
+    private def recent_card(rect : Rect, facts : Int32) : Rect?
+      return unless @pane == :desc && rect.w >= 40 && !@recent_events.empty?
+      top = rect.y + STRIP_H + facts
+      height = {@recent_events.size + 2, rect.bottom - top - 7}.min
+      Rect.new(rect.x, top, rect.w, height) if height >= 3
+    end
+
+    # Bind a click to the last paint, even if a peer wrote just before input.
+    def recent_event_at(mx : Int32, my : Int32) : Int64?
+      return unless @pane == :desc
+      return unless inner = @recent_inner
+      return unless inner.contains?(mx, my)
+      @drawn_events[my - inner.y]?.try(&.id)
+    end
+
     # SUB-TAB layout. The body shows ONE card at a time, under a chip strip, instead of
     # tiling all five at once.
     #
@@ -583,6 +627,7 @@ module Gori::Tui
     # small to draw a card at all.
     private def active_card(rect : Rect) : Rect?
       oh = overview_h(rect)
+      oh += recent_card(rect, oh).try(&.h) || 0
       content = Rect.new(rect.x, rect.y + oh, rect.w, {rect.h - oh, 0}.max)
       return nil if content.h < 3 || content.w < 4
       Rect.new(content.x, content.y + STRIP_H, content.w, {content.h - STRIP_H, 0}.max)
@@ -1545,6 +1590,7 @@ module Gori::Tui
         render_overview(screen, ov_rect, overview_plan(rect))
         render_analytics(screen, Rect.new(band.right - vw, band.y, vw, band.h)) if vw > 0
       end
+      render_recent(screen, recent_card(rect, oh))
       return unless card = active_card(rect)
       case @pane
       when :scope     then render_scope_card(screen, card, focused)
@@ -1726,6 +1772,23 @@ module Gori::Tui
 
     private def tech_value : String
       @probe_tech.empty? ? "—" : @probe_tech.join(", ")
+    end
+
+    private def render_recent(screen : Screen, card : Rect?) : Nil
+      @recent_inner = nil
+      return unless card
+      title = Hotkeys.retag("RECENT ACTIVITY · ^P or click")
+      Frame.card(screen, card, title, bg: Theme.bg)
+      inner = card.inset(1, 1)
+      @recent_inner = inner
+      @drawn_events = @recent_events
+      today = Time.local
+      inner.h.times do |i|
+        event = @drawn_events[i]
+        y = inner.y + i
+        screen.text(inner.x + 1, y, "›", Theme.accent, Theme.bg)
+        screen.text(inner.x + 3, y, event.label(today), Theme.text, Theme.bg, width: inner.w - 4)
+      end
     end
 
     private def render_overview(screen : Screen, rect : Rect, plan : OvPlan) : Nil

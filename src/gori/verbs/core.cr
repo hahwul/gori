@@ -246,6 +246,11 @@ module Gori
         Verb::Scope::ProjectDesc, [Verb::Chord.new("y"), Verb::Chord.new("y", ctrl: true)],
         available: in_project_desc_copy, intent: :copy) { |ctx| ctx.read_copy; nil }
 
+      r.register Verb::Definition.new(
+        "project.recent-activity", "Recent activity", "Choose a recent project event to open in Activity",
+        Verb::Scope::ProjectDesc, available: ->(ctx : Verb::ExecContext) { ctx.current_tab == :project && ctx.project_desc_read_mode? },
+        menu: :palette) { |ctx| ctx.project_recent_activity; nil }
+
       # App-wide and chordless like `scope.edit`: the tags are the open project's, whichever
       # tab or Project pane has focus.
       r.register Verb::Definition.new(

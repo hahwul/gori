@@ -1,6 +1,19 @@
 # Activity tab (#864) — ExecContext verb implementations plus the one CROSS-TAB hop,
 # reopens Gori::Tui::Runner (see tui/runner.cr for the event loop, Host facade and rendering).
 class Gori::Tui::Runner < Gori::Verb::ExecContext
+  # Notifications and Project use the same exact lookup, but report failures
+  # on different surfaces. Leave the starting surface intact on a stale link.
+  private def open_activity_event(id : Int64) : String?
+    row = @session.store.event_row(id)
+    return "Activity event no longer available" unless row
+    focus_tab(:activity)
+    activity_controller.show_event(row)
+    nil
+  rescue ex : DB::Error | SQLite3::Exception
+    Log.warn(exception: ex) { "activity: event lookup failed" }
+    "Could not read Activity"
+  end
+
   # Open whatever the selected event NAMES. The routing rule is `ActivityView.activity_target`,
   # a pure function of the row, so the decision is spec-able without a Runner and there is
   # exactly one of it.

@@ -986,6 +986,12 @@ Wireshark에서 Preferences → Protocols → TLS → **(Pre)-Master-Secret log 
 
 스코프 규칙과 호스트 오버라이드는 스크립트로도 다룰 수 있습니다. `gori run project scope add --kind=include --type=host --pattern=api.example.com`, `gori run project host-override add --host=api.example.com --ip=10.0.0.1`을 씁니다. 전체 플래그는 [CLI Reference](/ko/reference/cli/#run-project)에 있습니다.
 
+**Overview**에서 최근 기록을 시간, 행위자와 함께 최대 세 건까지 확인할 수 있습니다.
+행을 클릭하면 해당 기록이 Activity에서 열립니다. 키보드로는 Overview에서 `Ctrl-P`를 누르고
+**Recent activity**를 선택한 다음 `↑`, `↓`, `Enter`로 기록을 여세요. 설명을 편집할 공간을
+확보하려고 미리보기를 숨긴 작은 화면에서도 이 방법을 쓸 수 있습니다. `Esc`를 누르면
+기존 필터를 유지한 채 Activity 목록으로 돌아갑니다.
+
 ## Activity 탭 {#activity-tab}
 
 독립된 **Activity** 탭에는 프로젝트 이벤트가 최신순으로 표시됩니다. 설정 변경, 백그라운드 작업, 에이전트 도구 호출을 행위자별로 확인할 수 있습니다. `s` source, `l` level, `a` actor, `/` 텍스트로 필터하고 `↵`로 이벤트가 가리키는 플로우나 세션을 엽니다. `⇧X`로 기록을 비울 때는 먼저 확인을 묻습니다. 기본적으로 `0:Tabs`에서 열 수 있습니다.

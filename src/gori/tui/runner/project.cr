@@ -3,6 +3,28 @@
 class Gori::Tui::Runner < Gori::Verb::ExecContext
   forward project_desc_read_mode? : Bool, to: project_controller
 
+  def open_project_event(id : Int64) : Nil
+    return unless project_controller.save
+    if problem = open_activity_event(id)
+      status(problem)
+    end
+  end
+
+  def project_recent_activity : Nil
+    # Hold the displayed IDs through refreshes while the picker is open.
+    events = project_controller.view.recent_events
+    if events.empty?
+      status("No recent activity")
+      return
+    end
+    today = Time.local
+    choices = events.map_with_index do |event, index|
+      ChoicePicker::Choice.new(event.label(today), nil, Theme.text, index)
+    end
+    picker = ChoicePicker.new("RECENT ACTIVITY", choices, -1, :recent_activity)
+    open_choice_picker(picker) { |p| open_project_event(events[p.selected_value].id) }
+  end
+
   # Edit tags — the new-project form's tags field on a card, suggesting the host's other tags.
   # A `--db` project has no registry directory to hold them, so it says so instead.
   def project_edit_tags : Nil

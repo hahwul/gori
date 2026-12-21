@@ -228,6 +228,10 @@ module Gori::Tui
         @host.request_focus(:subtabs)
         return true
       end
+      if id = @project_view.recent_event_at(mx, my)
+        @host.open_project_event(id)
+        return true
+      end
       return true unless pane = @project_view.pane_at(rect, mx, my)
       @host.focus_body
       # Clicking OUT of the settings pane applies any pending edit (mirrors the keyboard
@@ -577,6 +581,7 @@ module Gori::Tui
     # `ProjectView#reload_env_vars` for what that copy going stale does to the store.
     def on_external_change : Nil
       @project_view.reanchor_selections
+      @project_view.reload_recent_events(@host.session.store)
       @project_view.reload_env_vars
       announce_peer_description
     end

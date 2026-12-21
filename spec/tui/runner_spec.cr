@@ -1082,6 +1082,28 @@ describe Gori::Tui::Runner do
     end
   end
 
+  it "opens the chosen recent project event by id and rejects cleared rows" do
+    TuiContract.with_session("runner-recent-activity") do |session|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      first = session.store.insert_event("app", "note", :info, "same")
+      session.store.insert_event("app", "note", :info, "same")
+      session.store.flush
+      runner.focus_tab(:project)
+      runner.project_recent_activity
+      runner.overlay.should eq(:choice)
+      runner.press(Termisu::Input::Key::Down)
+      runner.press(Termisu::Input::Key::Enter)
+      runner.active_tab.should eq(:activity)
+      runner.activity.view.activity_selected_row.try(&.id).should eq(first)
+      runner.focus_tab(:project)
+      runner.project_recent_activity
+      session.store.clear_events
+      runner.press(Termisu::Input::Key::Enter)
+      runner.active_tab.should eq(:project)
+      runner.toast.should eq("Activity event no longer available")
+    end
+  end
+
   it "links the delivery receipt itself and leaves a batch of missed replies unlinked" do
     TuiContract.with_session("runner-notification-receipt") do |session|
       2.times { session.store.record_agent_reply("same", nil, "info", "agent", 1_i64) }
@@ -1143,7 +1165,7 @@ describe Gori::Tui::Runner do
       session.store.insert_event("app", "note", :info, "same")
       session.store.flush
       runner.activity.on_external_change
-      runner.activity.view.notification.should be_nil
+      runner.activity.view.linked_event.should be_nil
       runner.focus_tab(:history)
       runner.open_notifications
       runner.press(Termisu::Input::Key::Enter)

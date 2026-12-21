@@ -4616,17 +4616,9 @@ module Gori::Tui
     # A stale note stays selected in the ring so the message can still be read.
     private def open_notification_activity(ov : NotificationsOverlay, note : Notifications::Note) : Bool
       return false unless id = note.event_id
-      unless row = @session.store.event_row(id)
-        ov.flash = "Activity event no longer available"
-        return false
-      end
-      focus_tab(:activity)
-      activity_controller.show_notification(row)
-      true
-    rescue ex : DB::Error | SQLite3::Exception
-      Log.warn(exception: ex) { "activity: notification lookup failed" }
-      ov.flash = "Could not read Activity"
-      false
+      problem = open_activity_event(id)
+      ov.flash = problem
+      problem.nil?
     end
 
     # One notification's long form (#1090), opened with ↵ on a ring row that carries a

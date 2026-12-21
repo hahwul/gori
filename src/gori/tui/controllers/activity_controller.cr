@@ -38,13 +38,13 @@ module Gori::Tui
       true
     end
 
-    def show_notification(row : Store::EventRow) : Nil
+    def show_event(row : Store::EventRow) : Nil
       # Keep the regular feed's filters intact, even when they hide this event.
-      @view = ActivityView.new(@host.session.registry, notification: row)
+      @view = ActivityView.new(@host.session.registry, linked_event: row)
     end
 
-    private def notification? : Bool
-      !@view.notification.nil?
+    private def linked_event? : Bool
+      !@view.linked_event.nil?
     end
 
     def on_enter : Nil
@@ -81,7 +81,7 @@ module Gori::Tui
         row.verb("activity.open", "Open") if ActivityView.activity_target(event)
         row.verb("activity.copy", "Copy", :secondary)
       end
-      if notification?
+      if linked_event?
         row.add("Esc", "Back to feed", :exit)
         return row
       end
@@ -111,7 +111,7 @@ module Gori::Tui
     # As `reload_activity`, but keeps the pages already loaded. Same rescue, same reason: the
     # rows ARE the answer, so a swallowed read error must not render as a quiet feed.
     def on_external_change : Nil
-      if row = @view.notification
+      if row = @view.linked_event
         return if @host.session.store.event_row(row.id)
         reload_activity
         @host.status("Activity event no longer available")
@@ -135,13 +135,13 @@ module Gori::Tui
         # them — so without this the pane shows a subset as if it were the whole feed, under a
         # filter bar that says nothing is on, and paging from that cursor drops the events in
         # between.
-        if notification? || @view.activity_filter_cancel
+        if linked_event? || @view.activity_filter_cancel
           reload_activity
         else
           @host.request_focus(:menu)
         end
       elsif nav_up?(ev)
-        if notification?
+        if linked_event?
           reload_activity
         elsif @view.activity_at_top?
           @host.request_focus(:menu)
@@ -217,7 +217,7 @@ module Gori::Tui
     end
 
     def activity_clear_filters : Nil
-      reload_activity if notification?
+      reload_activity if linked_event?
       unless @feed.activity_clear_filters
         @host.status("activity: no filters set")
         return
@@ -227,7 +227,7 @@ module Gori::Tui
     end
 
     def activity_find : Nil
-      reload_activity if notification?
+      reload_activity if linked_event?
       @host.focus_body
       @view.activity_filter_start
     end
