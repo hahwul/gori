@@ -491,13 +491,16 @@ describe "Gori::Verbs.register_cache_checks" do
   }
 
   it "checks the selected History flow for cache deception, from the palette only" do
-    r["history.cache-deception"].available?(on(:history)).should be_false
-    r["history.cache-deception"].available?(on(:history, 1_i64)).should be_true
-    r["history.cache-deception"].available?(on(:repeater, 1_i64)).should be_false
-    verb_intents(r, "history.cache-deception", on(:history, 1_i64)).should eq([:history_cache_deception])
-    r["history.cache-deception"].palette_only?.should be_true
-    r["history.cache-deception"].chords.should be_empty
-    palette_ids.call(Gori::Verb::Scope::Body, on(:history, 1_i64), "cache dec").should contain("history.cache-deception")
+    # The pin that keeps it from taking "dec" is in spec/tui/palette_spec.cr.
+    r["history.cache-leak"].available?(on(:history)).should be_false
+    r["history.cache-leak"].available?(on(:history, 1_i64)).should be_true
+    r["history.cache-leak"].available?(on(:repeater, 1_i64)).should be_false
+    verb_intents(r, "history.cache-leak", on(:history, 1_i64)).should eq([:history_cache_deception])
+    r["history.cache-leak"].palette_only?.should be_true
+    r["history.cache-leak"].chords.should be_empty
+    {"cache", "cache leak", "web cache deception"}.each do |query|
+      palette_ids.call(Gori::Verb::Scope::Body, on(:history, 1_i64), query).should contain("history.cache-leak")
+    end
   end
 
   # Offered for any selected finding: the run path names why a cookie, body or flow-less finding
@@ -518,9 +521,9 @@ describe "Gori::Verbs.register_cache_checks" do
     ctx = on(:repeater, 1_i64)
     ctx.miner_has_issue = true
     found = palette_ids.call(Gori::Verb::Scope::Repeater, ctx, "cache")
-    found.should_not contain("history.cache-deception")
+    found.should_not contain("history.cache-leak")
     found.should_not contain("mine.cache-poisoning")
-    palette_ids.call(Gori::Verb::Scope::Miner, ctx, "cache dec").should_not contain("history.cache-deception")
+    palette_ids.call(Gori::Verb::Scope::Miner, ctx, "cache leak").should_not contain("history.cache-leak")
     palette_ids.call(Gori::Verb::Scope::Body, ctx, "cache pois").should_not contain("mine.cache-poisoning")
   end
 end

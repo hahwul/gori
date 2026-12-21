@@ -1254,11 +1254,13 @@ module Gori
     end
 
     # The cache checks (#2276): ACTIVE, once per finding, so palette-only with no chord. Each takes
-    # its target from the selection, as `gori run` and MCP take a flow id.
+    # its target from the selection, as `gori run` and MCP take a flow id. The History one never
+    # spells "dec" (not in its title, id or a keyword's start): a History row that says it
+    # outranks the Decoder tab, so `^P dec ↵` would send requests instead of opening Decoder.
     def self.register_cache_checks(r : Verb::Registry) : Nil
       r.register Verb::Definition.new(
-        "history.cache-deception", "Check cache deception",
-        "Replay the selected flow with its session, then without, and report whether a cache served the private response anonymously (up to 3 requests)",
+        "history.cache-leak", "Check cache for a session leak",
+        "Web cache deception: replay the selected flow with its session, then without, and report whether a cache served the private response anonymously (up to 3 requests)",
         Verb::Scope::Body, available: ->(ctx : Verb::ExecContext) { ctx.current_tab == :history && !ctx.selected_flow_id.nil? },
         menu: :palette, group: :send, keywords: ["web cache deception"]) { |ctx| ctx.history_cache_deception; nil }
       r.register Verb::Definition.new(

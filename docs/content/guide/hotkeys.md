@@ -324,7 +324,7 @@ works, and Help names the route: the key, or `^P → <name>` for an action with 
 | Fuzzer | Mark word · Edit decoder chain · Pretty-print template | `Ctrl-K` · `Ctrl-Q` · `Ctrl-U` |
 | Fuzzer | Add List payload set · Save results | `Ctrl-L` · `⇧E` |
 | Fuzzer | Run history | palette |
-| History | gRPC: reflect schema · Check cache deception | palette |
+| History | gRPC: reflect schema · Check cache for a session leak | palette |
 | Miner | Check cache poisoning | palette |
 | JWT · Cookie | Toggle decode/encode (decode/forge) · Cycle signing alg (format) | `Ctrl-T` · `Ctrl-A` |
 | Comparer | Next change · Previous change | `⇧N` · `⇧P` |
