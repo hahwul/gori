@@ -229,6 +229,14 @@ module Gori::Decoder
     r.register encode("jwt-decode", "jwt",
       category: Category::Token, direction: Direction::Decode,
       description: "Decode JWT header+payload (no signature verify)") { |b| Codecs.jwt_decode(b) }
+    r.register text("dpop-decode", "dpop", category: Category::Token, direction: Direction::Decode,
+      description: "Inspect a DPoP proof JWT (no signature or request binding verification)") { |s| AuthArtifacts.dpop(s) }
+    r.register text("webauthn-decode", "passkey-decode", "fido2-decode",
+      category: Category::Token, direction: Direction::Decode,
+      description: "Inspect a WebAuthn/Passkey credential response JSON (no verification)") { |s| AuthArtifacts.webauthn(s) }
+    r.register bytes("webauthn-auth-data", "fido2-auth-data",
+      category: Category::Token, direction: Direction::Decode,
+      description: "Inspect raw WebAuthn authenticatorData bytes (no verification)") { |b| AuthArtifacts.auth_data(b).to_slice }
 
     # Framework signed session cookies — parse into payload / timestamp / signature, no
     # verify (that + crack/forge live in `gori run cookie` and the MCP cookie_* tools).
