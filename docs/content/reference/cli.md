@@ -896,7 +896,7 @@ gori run cache-poisoning 12 --header 'X-Forwarded-Host: {canary}.example' --form
 | `--project`, `--db` | Project to read |
 | `--format` | `text` (default), `json` (one array at the end), or `jsonl` (streamed) |
 
-Each input reports one verdict: `poisoned` (the canary was served to the request without the input, and not under a new buster), `reflected` (only the response to the input carried it), `clean` (no response carried it), `review` (the new buster carried it too, or the preflight refused the flow), `blocked` (gori refused the send), or `errored`. At least one `--header` or `--param` is required. Only safe methods (`GET`/`HEAD`/`OPTIONS`) are checked without `--unsafe-methods`. The run exits `1` when no flow could be checked.
+Each input reports one verdict: `poisoned` (the canary was served to the request without the input, and not under a new buster), `reflected` (only the response to the input carried it), `clean` (no response carried it), `review` (the new buster carried it too, or the preflight refused the flow), `blocked` (gori refused the send), or `errored`. At least one `--header` or `--param` is required. Only safe methods (`GET`/`HEAD`/`OPTIONS`) are checked without `--unsafe-methods`. A param the captured query already carries is replaced in the injecting request. A flow where no input was sent, because a preflight refused it, does not count as checked. An interrupt keeps the inputs already judged and marks the flow `partial`. The run exits `1` when no flow could be checked.
 
 ### run session
 

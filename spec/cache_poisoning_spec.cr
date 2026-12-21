@@ -16,7 +16,7 @@ private class PoisonOrigin < Gori::Fuzz::Backend
 
   def initialize(*, @keyed_header = false, @keyed_param = false, @ignore_buster = false,
                  @caches = true, @gzip = false, @in_location = false, @sticky = false,
-                 @refuse : String? = nil, @fail = false)
+                 @refuse : String? = nil, @fail = false, @announce = true, @cold_first = 0)
   end
 
   def origin : Gori::Fuzz::Origin
@@ -39,6 +39,17 @@ private class PoisonOrigin < Gori::Fuzz::Backend
       return Gori::Repeater::Result.new(Bytes.empty, nil, nil, 0_i64, reason)
     end
     return Gori::Repeater::Result.new(Bytes.empty, nil, nil, 0_i64, "connection refused") if @fail
+    xfh, utm, key = read(text)
+    cold = @sent.size <= @cold_first
+    if @caches && !cold && (hit = @entries[key]?)
+      return respond(hit[0] + (@announce ? "X-Cache: HIT\r\nAge: 5\r\n" : ""), hit[1])
+    end
+    head, body = render(xfh || utm)
+    @entries[key] = {head, body} if @caches && !cold
+    respond(head + (@announce ? "X-Cache: MISS\r\n" : ""), body)
+  end
+
+  private def read(text : String) : {String?, String?, String}
     lines = text.split("\r\n")
     target = lines.first.split[1]
     xfh = lines.find(&.starts_with?("X-Forwarded-Host: ")).try(&.lchop("X-Forwarded-Host: "))
@@ -49,12 +60,7 @@ private class PoisonOrigin < Gori::Fuzz::Backend
     pairs.reject!(&.starts_with?("__gori_cache_bust=")) if @ignore_buster
     key = "#{path}?#{pairs.join('&')}"
     key += "|#{xfh}" if @keyed_header
-    if @caches && (hit = @entries[key]?)
-      return respond(hit[0] + "X-Cache: HIT\r\nAge: 5\r\n", hit[1])
-    end
-    head, body = render(xfh || utm)
-    @entries[key] = {head, body} if @caches
-    respond(head + "X-Cache: MISS\r\n", body)
+    {xfh, utm, key}
   end
 
   private def render(reflect : String?) : {String, Bytes}
@@ -82,10 +88,10 @@ private def poison_engine(origin : PoisonOrigin) : AZ::Engine
   })
 end
 
-private def home_flow(method = "GET") : Gori::Store::FlowDetail
+private def home_flow(method = "GET", target = "/home", extra = "") : Gori::Store::FlowDetail
   row = Gori::Store::FlowRow.new(1_i64, 1_i64, "https", method, "h.test", 443,
-    "/home", 200, 100_i64, Gori::Store::FlowState::Complete)
-  Gori::Store::FlowDetail.new(row, "HTTP/1.1", "#{method} /home HTTP/1.1\r\nHost: h.test\r\n\r\n".to_slice,
+    target, 200, 100_i64, Gori::Store::FlowState::Complete)
+  Gori::Store::FlowDetail.new(row, "HTTP/1.1", "#{method} #{target} HTTP/1.1\r\nHost: h.test\r\n#{extra}\r\n".to_slice,
     nil, nil, nil)
 end
 
@@ -189,6 +195,69 @@ describe Gori::CachePoisoning do
     report.results.map(&.verdict).should eq([CP::Verdict::Review, CP::Verdict::Review])
     origin.sent.size.should eq(2)
     origin.sent.none? { |r| r.includes?("X-Forwarded-Host") || r.includes?("utm=") }.should be_true
+  end
+
+  it "reports the buster keying as unknown when no response carries a cache signal" do
+    origin = PoisonOrigin.new(announce: false)
+    report = check(origin, [header("X-Forwarded-Host")]).not_nil!
+    report.buster_keyed.should be_nil
+    report.results.first.verdict.should eq(CP::Verdict::Poisoned)
+  end
+
+  # Two cold preflights can miss on a cache that ignores the buster; the control is a fresh
+  # buster too, so its cache hit is the late proof.
+  it "reports REVIEW and stops injecting when a later fresh buster draws a cache hit" do
+    origin = PoisonOrigin.new(ignore_buster: true, cold_first: 2)
+    report = check(origin, [header("X-Forwarded-Host"), param("utm")]).not_nil!
+    report.buster_keyed.should be_false
+    report.poisoned?.should be_false
+    first, second = report.results
+    first.verdict.should eq(CP::Verdict::Review)
+    first.fresh_buster_hit?.should be_true
+    second.verdict.should eq(CP::Verdict::Review)
+    second.canary.should be_nil
+    origin.sent.none?(&.includes?("utm=")).should be_true
+  end
+
+  # Per-node stores: the control lands on a node whose entry is warm and clean, so only its
+  # cache hit says the poison went to the live key.
+  it "does not report POISONED when the control under a fresh buster is a cache hit" do
+    trial = ->(head : String, body : String) do
+      AZ::Trial.new("t", false, Gori::Repeater::ExchangeMeta.of(200, 0_i64, nil, nil), AZ::Verdict::Review,
+        nil, AZ::ResponseSummary.new(200, nil, 0_u64), Bytes.empty, head.to_slice, body.to_slice)
+    end
+    miss, hit = "HTTP/1.1 200 OK\r\nX-Cache: MISS\r\n\r\n", "HTTP/1.1 200 OK\r\nX-Cache: HIT\r\n\r\n"
+    CP.judge("goriabc", [trial.call(miss, "goriabc"), trial.call(hit, "goriabc"), trial.call(miss, "clean")])
+      .should eq(CP::Verdict::Poisoned)
+    CP.judge("goriabc", [trial.call(miss, "goriabc"), trial.call(hit, "goriabc"), trial.call(hit, "clean")])
+      .should eq(CP::Verdict::Review)
+    CP.judge("goriabc", [trial.call(hit, "goriabc")]).should eq(CP::Verdict::Review)
+  end
+
+  it "keeps the inputs already judged when stopped part-way" do
+    origin = PoisonOrigin.new
+    report = check(origin, [header("X-Forwarded-Host"), param("utm")], -> { origin.sent.size >= 5 }).not_nil!
+    report.partial?.should be_true
+    report.results.map(&.verdict).should eq([CP::Verdict::Poisoned])
+    origin.sent.size.should eq(5)
+  end
+
+  it "replaces a param the captured query already carries" do
+    origin = PoisonOrigin.new
+    report = CP.check(poison_engine(origin), home_flow(target: "/home?utm=spring&a=1"), [param("utm")]).not_nil!
+    result = report.results.first
+    result.verdict.should eq(CP::Verdict::Poisoned)
+    target_of(origin.sent[0]).should start_with("/home?utm=spring&a=1&")
+    target_of(origin.sent[2]).should match(/\A\/home\?a=1&__gori_cache_bust=[0-9a-f]{16}&utm=#{result.canary}\z/)
+    target_of(origin.sent[3]).should eq(target_of(origin.sent[2]).rchop("&utm=#{result.canary}"))
+  end
+
+  it "drops the captured no-cache request headers from every send" do
+    origin = PoisonOrigin.new
+    flow = home_flow(extra: "Cache-Control: no-cache\r\nPragma: no-cache\r\n")
+    CP.check(poison_engine(origin), flow, [header("X-Forwarded-Host")]).not_nil!
+    origin.sent.size.should eq(5)
+    origin.sent.none? { |r| r.includes?("Cache-Control") || r.includes?("Pragma") }.should be_true
   end
 
   it "finds the canary in a gzip-encoded body" do

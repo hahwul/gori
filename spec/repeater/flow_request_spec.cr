@@ -400,6 +400,17 @@ describe Gori::Repeater::FlowRequest do
         .should eq("/a?x=1&b=1")
     end
 
+    it "drops the named param's captured pairs before appending" do
+      Gori::Repeater::FlowRequest.target_with_query(flow_detail("GET /a?u=1&x=2&u=3 HTTP/1.1\r\nHost: h\r\n\r\n"), ["u=9"], drop: "u")
+        .should eq("/a?x=2&u=9")
+      Gori::Repeater::FlowRequest.target_with_query(flow_detail("GET /a?u=1 HTTP/1.1\r\nHost: h\r\n\r\n"), ["b=1"], drop: "u")
+        .should eq("/a?b=1")
+    end
+
+    it "answers nil for an asterisk-form target" do
+      Gori::Repeater::FlowRequest.target_with_query(flow_detail("OPTIONS * HTTP/1.1\r\nHost: h\r\n\r\n"), ["b=1"]).should be_nil
+    end
+
     it "answers nil when the request has no target to replace" do
       Gori::Repeater::FlowRequest.target_with_query(flow_detail("GARBAGE\r\n\r\n"), ["b=1"]).should be_nil
     end

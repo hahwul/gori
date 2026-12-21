@@ -66,6 +66,7 @@ module Gori
             j.field "url", Serialize.text(report.url)
             j.field "poisoned", report.poisoned?
             j.field "buster_keyed", report.buster_keyed
+            j.field "partial", true if report.partial?
             emit_poisoning_trial(j, "preflight", report.preflight)
             report.blocked_reason.try { |r| j.field "blocked_reason", Serialize.text(r) }
             j.field "sent", report.sent_count
@@ -83,7 +84,7 @@ module Gori
                     emit_poisoning_trial(j, "poison", r.poison)
                     emit_poisoning_trial(j, "probe", r.probe)
                     emit_poisoning_trial(j, "control", r.control)
-                    j.field "note", cache_poisoning_note(r.verdict, report)
+                    j.field "note", cache_poisoning_note(r, report)
                   end
                 end
               end
@@ -104,21 +105,26 @@ module Gori
         end
       end
 
-      private def cache_poisoning_note(verdict : CachePoisoning::Verdict, report : CachePoisoning::Report) : String
-        case verdict
+      private def cache_poisoning_note(result : CachePoisoning::InputResult, report : CachePoisoning::Report) : String
+        case result.verdict
         in .poisoned?
           "the canary came back on a request that never sent it, and not under a new cache buster: " \
           "the cache stored the response this unkeyed input changed. The poisoned entry is under " \
-          "gori's own buster; confirm what the reflection can do (a script src, a redirect) before reporting."
+          "gori's own buster; confirm what the reflection can do (a script src, a redirect) before " \
+          "reporting. Every send carried the captured session, so also confirm a client without it gets the entry."
         in .reflected?
           "the response reflected the input, but a request without it did not get the canary: the " \
           "input is part of the cache key, or the response was not cached."
         in .clean?
           "the response did not carry the canary, so this input did not change it."
         in .review?
-          if report.buster_keyed == false
+          if result.canary.nil?
             "not sent: a fresh cache buster drew a cache hit, so the buster is not part of the " \
             "cache key and an injection would reach the entry real users get. Nothing was injected."
+          elsif result.fresh_buster_hit?
+            "this input WAS sent, and its poison or control send drew a cache hit under a fresh " \
+            "buster: the buster is not part of the cache key, so the result proves nothing and the " \
+            "remaining inputs were not sent. Check the live URL for the canary."
           else
             "the control under a new cache buster carried the canary too, so the reflection is not " \
             "tied to this cache entry (server-side state, or a cache that ignores the buster): judge it."
@@ -140,7 +146,8 @@ module Gori
           "under a new buster, is `verdict:poisoned`. `reflected` = echoed but keyed or not cached, " \
           "`clean` = not echoed, `review` = the control carried it too or (with `buster_keyed:false`) " \
           "a fresh buster drew a cache hit so nothing was injected. A value must contain " \
-          "{canary} and defaults to it. ACTIVE: 2 preflights plus up to 3 requests per input, " \
+          "{canary} and defaults to it. `buster_keyed:null` = no cache signal, so an ignored buster " \
+          "cannot be ruled out. ACTIVE: 2 preflights plus up to 3 requests per input, " \
           "GET/HEAD/OPTIONS only unless unsafe_methods:true." do |s|
           s.field "flow_id", intprop("captured flow id to check (from list_history)"), required: true
           s.field "headers", arr_or_str_prop("headers to test: \"NAME\" or \"NAME: VALUE\", VALUE containing {canary}")

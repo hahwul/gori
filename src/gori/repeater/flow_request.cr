@@ -470,12 +470,17 @@ module Gori
 
       # The replay's request-target with `pairs` appended to its query, in order, or nil when the
       # request has no replaceable request-target. A raw fragment-like suffix stays after the
-      # query, so the appended pairs land where an origin reads them.
-      def self.target_with_query(detail : Store::FlowDetail, pairs : Array(String)) : String?
+      # query, so the appended pairs land where an origin reads them. `drop` names a param whose
+      # captured pairs leave the query first, so an appended pair of that name is the only one.
+      # nil too for an asterisk-form target (`OPTIONS *`), which has no query to extend.
+      def self.target_with_query(detail : Store::FlowDetail, pairs : Array(String),
+                                 *, drop : String? = nil) : String?
         bytes = build(detail).bytes
         target = Proxy::Codec::Http1.request_target_line(bytes)
+        return nil if target == "*"
         fragment_at = target.to_slice.index(0x23_u8)
         prefix = fragment_at ? target.byte_slice(0, fragment_at) : target
+        prefix = without_param(prefix, drop) if drop
         fragment = fragment_at ? target.byte_slice(fragment_at, target.bytesize - fragment_at) : ""
         separator = if prefix.includes?('?')
                       prefix.ends_with?("?") || prefix.ends_with?("&") ? "" : "&"
@@ -484,6 +489,13 @@ module Gori
                     end
         query = "#{prefix}#{separator}#{pairs.join('&')}#{fragment}"
         replace_request_target(bytes, query) ? query : nil
+      end
+
+      private def self.without_param(target : String, name : String) : String
+        path, sep, query = target.partition('?')
+        return target if sep.empty?
+        kept = query.split('&').reject { |pair| pair.partition('=')[0] == name }
+        kept.empty? ? path : "#{path}?#{kept.join('&')}"
       end
 
       # {byte offset, text} of the request line: the first line that is not blank by

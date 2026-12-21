@@ -38,7 +38,9 @@ private class CliPoisonBackend < Gori::Fuzz::Backend
 
   def send(bytes : Bytes) : Gori::Repeater::Result
     lines = String.new(bytes).split("\r\n")
-    key = "#{@origin.host}#{lines.first.split[1]}"
+    target = lines.first.split[1]
+    # `nokey.test` models a cache that leaves the query, and so the buster, out of its key.
+    key = "#{@origin.host}#{@origin.host == "nokey.test" ? target.partition('?')[0] : target}"
     if body = @@entries[key]?
       return Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\nX-Cache: HIT\r\n\r\n".to_slice, body.to_slice, nil, 1_000_i64)
     end
@@ -80,6 +82,19 @@ private def poisoned_report : CP::Report
 end
 
 describe "gori run cache-poisoning — per-flow loop" do
+  it "does not count a flow the preflight refused as checked" do
+    CliPoisonBackend.reset
+    with_store do |store|
+      id = cli_cp_flow(store, "nokey.test", "GET /home HTTP/1.1\r\nHost: nokey.test\r\n\r\n")
+      store.flush
+      reports, checked, sent, _ = Gori::CLI::Run.check_cache_poisoning_flows_for_spec(
+        store, cli_cp_engine, ungated_outbound, [id], [xfh_input])
+      reports.first.buster_keyed.should be_false
+      checked.should eq(0)
+      sent.should eq(2)
+    end
+  end
+
   it "reports a flow that raises before any send, skips an unsafe method, and checks the rest" do
     CliPoisonBackend.reset
     with_store do |store|

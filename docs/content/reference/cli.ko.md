@@ -874,7 +874,7 @@ gori run cache-poisoning 12 --header 'X-Forwarded-Host: {canary}.example' --form
 | `--project`, `--db` | 읽을 프로젝트 |
 | `--format` | `text`(기본), `json`(끝에 배열 하나), `jsonl`(스트리밍) |
 
-입력마다 판정 하나를 보고합니다. `poisoned`(입력 없는 요청이 canary를 받았고 새 버스터에서는 받지 않음), `reflected`(입력을 보낸 응답에만 있음), `clean`(어느 응답에도 없음), `review`(새 버스터에서도 받았거나 사전 요청이 플로우를 거부함), `blocked`(gori가 전송 거부), `errored` 중 하나입니다. `--header`나 `--param`이 하나 이상 필요합니다. `--unsafe-methods` 없이는 안전한 메서드(`GET`/`HEAD`/`OPTIONS`)만 검사합니다. 검사한 플로우가 하나도 없으면 `1`로 끝납니다.
+입력마다 판정 하나를 보고합니다. `poisoned`(입력 없는 요청이 canary를 받았고 새 버스터에서는 받지 않음), `reflected`(입력을 보낸 응답에만 있음), `clean`(어느 응답에도 없음), `review`(새 버스터에서도 받았거나 사전 요청이 플로우를 거부함), `blocked`(gori가 전송 거부), `errored` 중 하나입니다. `--header`나 `--param`이 하나 이상 필요합니다. `--unsafe-methods` 없이는 안전한 메서드(`GET`/`HEAD`/`OPTIONS`)만 검사합니다. 캡처한 쿼리에 이미 있는 파라미터는 주입 요청에서 교체됩니다. 사전 요청이 거부해 입력을 하나도 보내지 않은 플로우는 검사한 것으로 세지 않습니다. 중단하면 이미 판정한 입력은 유지하고 플로우를 `partial`로 표시합니다. 검사한 플로우가 하나도 없으면 `1`로 끝납니다.
 
 ### run session {#run-session}
 

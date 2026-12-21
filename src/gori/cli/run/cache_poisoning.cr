@@ -110,7 +110,8 @@ module Gori
           next unless report
           reports << report
           sent += report.sent_count
-          checked += 1 unless report.results.all? { |r| r.verdict.blocked? || r.verdict.errored? }
+          # A flow where no input was sent (the preflight refused it) was not checked.
+          checked += 1 unless report.results.all? { |r| r.verdict.blocked? || r.verdict.errored? || r.canary.nil? }
           emit_cache_poisoning(report, format) if format != :json
         end
         {reports, checked, sent, failed}
@@ -127,9 +128,15 @@ module Gori
         lines = ["#{report.method} #{report.url}"]
         pre = report.preflight
         lines << "  preflight: #{pre ? cache_poisoning_trial_text(pre) : "—"}"
-        if report.buster_keyed == false
-          lines << "  buster not keyed: a fresh cache buster drew a cache hit, so no input was sent"
+        case report.buster_keyed
+        when false
+          lines << "  buster not keyed: a fresh cache buster drew a cache hit, so no input was sent after it"
+        when nil
+          if pre && pre.summary.error.nil? && report.blocked_reason.nil?
+            lines << "  buster keying unknown: no cache signal in the responses, so an ignored buster cannot be ruled out"
+          end
         end
+        lines << "  stopped: the remaining inputs were not checked" if report.partial?
         report.results.each do |r|
           line = String.build do |io|
             io << "  [" << r.verdict.label << "] " << r.input.label
@@ -165,6 +172,7 @@ module Gori
           CLI::Output.json_captured(j, "url", report.url)
           j.field "poisoned", report.poisoned?
           j.field "buster_keyed", report.buster_keyed
+          j.field "partial", true if report.partial?
           cache_poisoning_trial_fields(j, "preflight", report.preflight)
           report.blocked_reason.try { |r| CLI::Output.json_captured(j, "blocked_reason", r) }
           j.field "inputs" do

@@ -30,6 +30,10 @@ module Gori
     # stores on the second request.
     PREFLIGHTS = 2
 
+    # Dropped from every send: a hard-reload capture carries them, and a cache that honours
+    # them neither stores nor serves the entry, so an unkeyed input would read `reflected`.
+    NO_CACHE_HEADERS = ["Cache-Control", "Pragma"]
+
     enum Verdict
       # The canary came back on a request that did not send it, under the poisoned buster
       # only. The cache stored a response the input changed.
@@ -40,7 +44,7 @@ module Gori
       # The response did not carry the canary.
       Clean
       # Inconclusive: the control under a new buster carried the canary too (state that is not
-      # tied to the buster), or the preflight refused the flow because the buster is not keyed.
+      # tied to the buster), or a fresh buster drew a cache hit, so the buster is not keyed.
       Review
       Blocked
       Errored
@@ -135,6 +139,12 @@ module Gori
         @trials[2]?
       end
 
+      # The poison and the control are each the first request for a fresh buster, so a cache
+      # hit on either means the buster is not part of the cache key.
+      def fresh_buster_hit? : Bool
+        {poison, control}.any? { |t| !t.nil? && CachePoisoning.cache_hit?(t) }
+      end
+
       # Corroboration only: many caches send no hit header, and the canary is the evidence.
       def probe_cache : CacheStatus::Signal
         probe.try { |t| CacheStatus.classify(t.response_head) } || CacheStatus::Signal::None
@@ -146,15 +156,18 @@ module Gori
       getter method : String
       getter url : String
       getter preflight : Authorize::Trial?
-      # false: a fresh buster already drew a cache hit, so no input was sent. nil: the
-      # preflight got no answer.
+      # true: the preflights were announced cache misses. false: a fresh buster drew a cache
+      # hit, and no input was sent after it. nil: unknown, because the preflight got no answer
+      # or the responses carry no cache signal (an ignored buster cannot be ruled out).
       getter buster_keyed : Bool?
       getter results : Array(InputResult)
       getter blocked_reason : String?
       getter sent_count : Int32
+      # `stop` ended the run before every input was checked; `results` holds the finished ones.
+      getter? partial : Bool
 
       def initialize(@flow_id, @method, @url, @preflight, @buster_keyed, @results,
-                     @blocked_reason, @sent_count)
+                     @blocked_reason, @sent_count, @partial = false)
       end
 
       def poisoned? : Bool
@@ -175,13 +188,14 @@ module Gori
     end
 
     # Sends the preflights, then per input a poison, a probe when the poison reflected the canary,
-    # and a control when the probe carried it. nil when `stop` ended the run part-way.
+    # and a control when the probe carried it. nil when `stop` ended the run before any input
+    # was judged; a later stop returns the finished inputs as a partial report.
     def self.check(engine : Authorize::Engine, detail : Store::FlowDetail, inputs : Array(Input),
                    stop : Proc(Bool)? = nil) : Report?
       sent = 0
       blocked_reason = nil.as(String?)
-      send = ->(identity : Authorize::Identity, pairs : Array(String)) do
-        target = Repeater::FlowRequest.target_with_query(detail, pairs) ||
+      send = ->(identity : Authorize::Identity, pairs : Array(String), drop : String?) do
+        target = Repeater::FlowRequest.target_with_query(detail, pairs, drop: drop) ||
                  raise Gori::Error.new("the captured request has no replaceable request-target")
         result = engine.run(detail, [identity], stop, request_target: target)
         if result
@@ -194,23 +208,50 @@ module Gori
       preflight = nil.as(Authorize::Trial?)
       decided = nil.as(Verdict?)
       PREFLIGHTS.times do
-        pre = send.call(Authorize::Identity.as_captured(PREFLIGHT_NAME), [Repeater::FlowRequest.cache_buster]) || return nil
+        pre = send.call(identity(PREFLIGHT_NAME), [Repeater::FlowRequest.cache_buster], nil) || return nil
         preflight = pre.trials.first
         decided = preflight_verdict(pre)
         break if decided
       end
-      results = if decided
-                  inputs.map { |input| InputResult.new(input, nil, decided) }
-                else
-                  inputs.map { |input| check_input(input, send) || return nil }
-                end
-      keyed = case decided
-              when nil      then true
-              when .review? then false
-              end
+      results, keyed = check_inputs(inputs, decided, preflight, send)
+      return nil if results.empty?
       row = detail.row
       Report.new(row.id > 0 ? row.id : nil, row.method, row.url, preflight, keyed, results,
-        blocked_reason, sent)
+        blocked_reason, sent, results.size < inputs.size)
+    end
+
+    # Each input's result, and whether the buster is keyed. A cache hit under a fresh buster
+    # settles the inputs after it without sending them; a stop ends the list early.
+    private def self.check_inputs(inputs : Array(Input), decided : Verdict?, preflight : Authorize::Trial?,
+                                  send : Proc(Authorize::Identity, Array(String), String?, Authorize::Target?)) : {Array(InputResult), Bool?}
+      keyed = if decided
+                decided.review? ? false : nil
+              elsif preflight.try { |t| CacheStatus.classify(t.response_head).miss? }
+                true
+              end
+      results = [] of InputResult
+      inputs.each do |input|
+        if verdict = decided
+          results << InputResult.new(input, nil, verdict)
+          next
+        end
+        result = check_input(input, send) || break
+        results << result
+        if result.fresh_buster_hit?
+          keyed = false
+          decided = Verdict::Review
+        end
+      end
+      {results, keyed}
+    end
+
+    private def self.identity(name : String, set : Array({String, String}) = [] of {String, String},
+                              literal : Array(String) = [] of String) : Authorize::Identity
+      Authorize::Identity.new(name, set_headers: set, remove_headers: NO_CACHE_HEADERS, literal_headers: literal)
+    end
+
+    def self.cache_hit?(trial : Authorize::Trial) : Bool
+      CacheStatus.classify(trial.response_head).hit?
     end
 
     # The verdict a preflight settles for every input, or nil when the inputs may be sent.
@@ -220,26 +261,29 @@ module Gori
         Verdict::Blocked
       elsif trial.summary.error
         Verdict::Errored
-      elsif CacheStatus.classify(trial.response_head).hit?
+      elsif cache_hit?(trial)
         Verdict::Review
       end
     end
 
     private def self.check_input(input : Input,
-                                 send : Proc(Authorize::Identity, Array(String), Authorize::Target?)) : InputResult?
+                                 send : Proc(Authorize::Identity, Array(String), String?, Authorize::Target?)) : InputResult?
       canary = "gori#{Random::Secure.hex(8)}"
       buster = Repeater::FlowRequest.cache_buster
+      # A param the capture already carries leaves the poison and the probe, so the canary is
+      # the only value an origin reads and the probe is the poison minus the param.
+      drop = input.kind.param? ? input.name : nil
       trials = [] of Authorize::Trial
       loop do
         if verdict = judge(canary, trials)
           return InputResult.new(input, canary, verdict, trials)
         end
-        identity, pairs = case trials.size
-                          when 0 then poison_send(input, canary, buster)
-                          when 1 then {Authorize::Identity.as_captured(PROBE_NAME), [buster]}
-                          else        {Authorize::Identity.as_captured(CONTROL_NAME), [Repeater::FlowRequest.cache_buster]}
-                          end
-        target = send.call(identity, pairs) || return nil
+        id, pairs, dropped = case trials.size
+                             when 0 then {*poison_send(input, canary, buster), drop}
+                             when 1 then {identity(PROBE_NAME), [buster], drop}
+                             else        {identity(CONTROL_NAME), [Repeater::FlowRequest.cache_buster], nil}
+                             end
+        target = send.call(id, pairs, dropped) || return nil
         trials.concat(target.trials)
         return InputResult.new(input, canary, Verdict::Blocked, trials) if target.fully_blocked?
       end
@@ -251,9 +295,9 @@ module Gori
       value = input.value(canary)
       if input.kind.header?
         # Literal, so a `$NAME` in the operator's value goes out as typed (P7).
-        {Authorize::Identity.new(POISON_NAME, set_headers: [{input.name, value}], literal_headers: [input.name]), [buster]}
+        {identity(POISON_NAME, [{input.name, value}], [input.name]), [buster]}
       else
-        {Authorize::Identity.as_captured(POISON_NAME), [buster, "#{input.name}=#{value}"]}
+        {identity(POISON_NAME), [buster, "#{input.name}=#{value}"]}
       end
     end
 
@@ -262,6 +306,7 @@ module Gori
     def self.judge(canary : String, trials : Array(Authorize::Trial)) : Verdict?
       trials.each_with_index do |trial, i|
         return Verdict::Errored if trial.summary.error
+        return Verdict::Review if i != 1 && cache_hit?(trial)
         carried = carries?(trial, canary)
         case i
         when 0 then return Verdict::Clean unless carried
