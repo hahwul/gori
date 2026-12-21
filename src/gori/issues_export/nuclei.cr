@@ -28,8 +28,8 @@ module Gori
         src = nuclei_source(f, store, plan)
         return src if src.is_a?(String)
         snap = src.snap
-        status = nuclei_status(src.assertion, snap) || return "#{src.label} has no response status to match on"
         notes = ["request: #{src.label}"]
+        status = nuclei_status(src.assertion, snap, notes) || return "#{src.label} has no response status to match on"
         wire = nuclei_wire(snap, include_sensitive, matcher, notes)
         notes << "the stored request body was cut at the capture limit" if snap.request_truncated?
         setup = plan.count { |p| p.runnable? && p.role.setup? }
@@ -60,11 +60,16 @@ module Gori
           Retest::Assertion.none, "flow ##{fid}")
       end
 
-      # A retest `status:` expectation wins over the one response that happened to be stored.
-      private def self.nuclei_status(a : Retest::Assertion, snap : Evidence::Snapshot) : Gori::Export::Nuclei::Status?
-        return Gori::Export::Nuclei::Status.new(a.lo, a.hi) if a.kind.status?
+      # The stored response's status, narrowed to the retest's `status:` expectation only when
+      # that response meets it: an expectation written for the FIXED state must not turn into a
+      # template that fires on patched hosts.
+      private def self.nuclei_status(a : Retest::Assertion, snap : Evidence::Snapshot,
+                                     notes : Array(String)) : Gori::Export::Nuclei::Status?
         code = snap.status
-        code && code > 0 ? Gori::Export::Nuclei::Status.new(code, code) : nil
+        return nil unless code && code > 0
+        return Gori::Export::Nuclei::Status.new(a.lo, a.hi) if a.kind.status? && a.lo <= code <= a.hi
+        notes << "the retest expects #{a} but the stored response answered #{code}; the template matches #{code}" if a.kind.status?
+        Gori::Export::Nuclei::Status.new(code, code)
       end
 
       # The response the word matcher is checked against: redacted like the request, so a

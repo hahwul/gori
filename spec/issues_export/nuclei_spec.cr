@@ -39,6 +39,12 @@ private def issue(store : Gori::Store, flow_id : Int64? = nil) : Gori::Store::Is
   store.get_issue(id).not_nil!
 end
 
+private def variant(store, f, request : String, resp_body = "ok", assertion = "") : Int64
+  rid = seed_repeater(store, request, resp_body)
+  store.add_retest_step(f.id, Gori::Store::RetestRole::Variant, Gori::Store::LinkRefKind::Repeater, rid, assertion)
+  rid
+end
+
 private def template(store, f, include_sensitive = false) : Nuclei::Template
   t = Gori::Issues::Export.nuclei(f, store, include_sensitive)
   t.should be_a(Nuclei::Template)
@@ -161,6 +167,16 @@ describe "Gori::Issues::Export.nuclei" do
       t.document.should_not contain("tok-123")
       t.notes.should contain(Nuclei::STATUS_ONLY_NOTE)
       Gori::Issues::Export.nuclei(f, store, true).as(Nuclei::Template).document.should contain("tok-123")
+    end
+  end
+
+  it "uses a status expectation only when the stored response meets it" do
+    with_store do |store|
+      f = issue(store)
+      variant(store, f, "GET /b HTTP/1.1\r\nHost: h.test\r\n\r\n", "x", "status:403")
+      t = template(store, f)
+      YAML.parse(t.document)["http"][0]["matchers"][0]["status"][0].as_i.should eq(200)
+      t.notes.should contain("the retest expects status:403 but the stored response answered 200; the template matches 200")
     end
   end
 
