@@ -4,6 +4,21 @@ require "../support/memory_backend"
 include Gori::Tui
 
 describe Gori::Tui::Screen do
+  it "restarts at the original cluster even inside a flag run or a joined emoji" do
+    ["한글\r\n🇰🇷🇯🇵🇺🇸e\u0301👩‍💻", "a\u0600\xff\x80é\u0301", "abc\r\ndef"].each do |line|
+      ends = [] of Int32
+      pos = 0
+      line.scrub.each_grapheme { |g| ends << (pos += g.size) }
+      (0..line.size).each do |start|
+        offset = Screen.byte_offset(line, start)
+        offset.should eq(line[0, start].bytesize)
+        got = [] of Int32
+        Screen.each_cluster_boundary(line, start, offset) { |stop| got << stop }
+        got.should eq(ends.select { |stop| stop > start })
+      end
+    end
+  end
+
   it "keeps one column of lookahead for scrolled styled input, selections and pointer hits" do
     line = "0123456789" * 500
     backend = MemoryBackend.new(7, 1)

@@ -790,6 +790,14 @@ module Gori::Tui
         @bi = 0
       end
 
+      # Start a forward walk at the first visible character, which may
+      # be much closer to the end of a wrapped line than to its start.
+      def self.at(line : String, start : Int32) : self
+        cursor = new(line, line.single_byte_optimizable?)
+        cursor.seat(start, Screen.byte_offset(line, start))
+        cursor
+      end
+
       # Re-seat the cursor on a (char index, byte offset) pair the same walk produced, so
       # the next question walks on from there. Only ever forward of the pair it replaces.
       def seat(ci : Int32, bi : Int32) : Nil
@@ -987,6 +995,7 @@ module Gori::Tui
       return 0 if lo >= hi
       if conceal.nil? || conceal.empty?
         return hi - lo if printable_row_prefix?(line, lo, hi, hi - lo)
+        return draw_width(Offsets.at(line, lo).slice(line, lo, hi), reveal) if lo > line.size - lo
         return draw_width(line[lo...hi], reveal)
       end
       w = 0
@@ -1037,7 +1046,7 @@ module Gori::Tui
       return Screen::PointerHit.new(lo, nil) if hi == lo
       if (conceal.nil? || conceal.empty?) && printable_row_prefix?(line, lo, hi, target)
         if target >= hi - lo
-          return Screen::PointerHit.new(past_row_end(line, lo, hi, hi - 1), nil)
+          return Screen::PointerHit.new(past_row_end(line, hi, hi - 1), nil)
         end
         i = lo + target
         return hit_cluster({i, i + 1}, {target, 1}, {lo, hi}, nil, target, nearest, left, width)
@@ -1045,15 +1054,17 @@ module Gori::Tui
 
       col = 0
       last = lo
-      each_visible_cluster(line, lo, hi, conceal) do |i, e, glyph|
+      space = nil
+      each_visible_cluster(line, lo, hi, conceal, reveal) do |i, e, glyph|
         w = draw_width(glyph, reveal)
         if target < col + w
           return hit_cluster({i, e}, {col, w}, {lo, hi}, conceal, target, nearest, left, width)
         end
         col += w
         last = i
+        space = glyph.byte_at(0) == 0x20
       end
-      Screen::PointerHit.new(target == 0 ? lo : past_row_end(line, lo, hi, last), nil)
+      Screen::PointerHit.new(target == 0 ? lo : past_row_end(line, hi, last, space), nil)
     end
 
     # Where byte offsets equal character offsets, check only the part up
@@ -1064,25 +1075,36 @@ module Gori::Tui
       Screen.printable_ascii?(line.to_slice[lo, count])
     end
 
-    # Walk the original cluster boundaries once. Looking up the end and
-    # slicing by character index for every glyph was quadratic on mixed
-    # lines. As in each_cluster, use the original bytes for the width:
-    # a grapheme can turn an invalid sequence into a replacement character.
+    # Match each_wrap_glyph: reveal uses Crystal's displayed grapheme
+    # sizes, which can differ from source counts for malformed UTF-8.
+    # Ordinary text uses the screen's source boundaries from the row.
+    private def self.each_row_end(line : String, lo : Int32, start_byte : Int32, reveal : Bool, &) : Nil
+      if reveal
+        pos = 0
+        line.each_grapheme do |g|
+          pos += g.size
+          yield pos if pos > lo
+        end
+      else
+        Screen.each_cluster_boundary(line, lo, start_byte) { |pos| yield pos }
+      end
+    end
+
+    # Keep slicing the original bytes, even for a partially hidden cluster.
     private def self.each_visible_cluster(line : String, lo : Int32, hi : Int32,
-                                          conceal : Array({Int32, Int32})?, &) : Nil
-      offsets = Offsets.new(line, line.bytesize == line.size)
-      pos = 0
+                                          conceal : Array({Int32, Int32})?, reveal : Bool, &) : Nil
+      offsets = Offsets.at(line, lo)
       i = lo
-      line.each_grapheme do |g|
-        pos += g.size
+      each_row_end(line, lo, offsets.byte_at(lo), reveal) do |pos|
         next if pos <= i
-        break if i >= hi
         if conceal && (run = conceal.find { |(ra, rb)| i >= ra && i < rb })
           i = run[1]
+          break if i >= hi
           next if i >= pos
         end
         e = {pos, hi}.min
-        yield i, e, offsets.slice(line, i, e) if i < e
+        yield i, e, offsets.slice(line, i, e)
+        break if e == hi
         i = e
       end
     end
@@ -1116,9 +1138,11 @@ module Gori::Tui
     # space. That row is usually shorter than the pane, and `hi` is the next row's first index
     # (`Layout#row_of`), so a ↑/↓ or a click past the text landed on the wrong row. The space
     # is the break there, and it is still on this row.
-    private def self.past_row_end(line : String, lo : Int32, hi : Int32, last : Int32) : Int32
-      return hi if hi >= line.size || hi <= lo
-      line[last] == ' ' ? last : hi
+    private def self.past_row_end(line : String, hi : Int32, last : Int32, space : Bool? = nil) : Int32
+      return hi if hi == line.size
+      # Avoid indexing the entire prefix again when we already saw the last glyph.
+      space = line[last] == ' ' if space.nil?
+      space ? last : hi
     end
 
     # `seg`, whose first char is at line index `off`, with the concealed chars removed.

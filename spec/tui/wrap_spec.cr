@@ -48,6 +48,7 @@ describe Gori::Tui::Wrap do
         cur = Wrap::Offsets.new(s)
         prev = 0
         cuts.each do |c|
+          Wrap::Offsets.at(s, prev).slice(s, prev, c).should eq(s[prev...c])
           cur.slice(s, prev, c).should eq(s[prev...c])
           prev = c
         end
@@ -237,6 +238,26 @@ describe Gori::Tui::Wrap do
   end
 
   describe "row_col / row_index" do
+    it "keeps pointer and column positions on a distant word-wrapped row" do
+      prefix = "한글 👩‍💻 " * 400
+      row = "가e\u0301\t🇰🇷 "
+      line = prefix + row + "next"
+      a = prefix.size
+      b = a + row.size
+      {false, true}.each do |reveal|
+        Wrap.row_col(line, nil, a, b, reveal: reveal).should eq(Wrap.draw_width(row, reveal))
+        Wrap.row_pointer(line, nil, a, b, 1, reveal: reveal).should eq(Screen::PointerHit.new(a + 1, a))
+        Wrap.row_pointer(line, nil, a, b, Int32::MAX, reveal: reveal).caret.should eq(b - 1)
+        Wrap.row_index(line, [{a + 1, a + 4}], a, b, 2, reveal: reveal).should eq(a + 4)
+      end
+    end
+
+    it "keeps the source index after a Prepend character joined to an invalid byte" do
+      line = "\u0600\xff한"
+      col = Wrap.row_col(line, nil, 0, 2)
+      Wrap.row_pointer(line, nil, 0, line.size, col).should eq(Screen::PointerHit.new(2, 2))
+    end
+
     it "measures the original bytes when a prepend codepoint precedes invalid UTF-8" do
       line = String.new("xxxxxxxxb\u{600}\xFF\xFF한e\u{301}\x80 b".to_slice)
       hit = Wrap.row_pointer(line, nil, 0, line.size, 13, nearest: false, reveal: true, left: 4, width: 16)

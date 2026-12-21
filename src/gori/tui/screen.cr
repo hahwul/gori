@@ -518,9 +518,9 @@ module Gori::Tui
       cluster_edges(str, i)[1]
     end
 
-    # Character offsets in fields are already clamped. String's index lookup
-    # starts from byte zero even for a caret one character from the end.
-    private def self.byte_offset(str : String, i : Int32) : Int32
+    # Map an already clamped character index from the nearer end. String's
+    # index lookup starts from byte zero even for the last character.
+    def self.byte_offset(str : String, i : Int32) : Int32
       return i if str.single_byte_optimizable?
       tail = str.size - i
       if i <= tail
@@ -529,6 +529,19 @@ module Gori::Tui
       reader = Char::Reader.new(str, str.bytesize)
       tail.times { reader.previous_char }
       reader.pos
+    end
+
+    # Yield source character boundaries after start, whose byte offset
+    # the caller already needs for slicing. Starting a fresh grapheme walk
+    # on the suffix could change subsequent breaks in a run of flags.
+    def self.each_cluster_boundary(str : String, start : Int32, start_byte : Int32, &) : Nil
+      return if start >= str.size
+      offset, skipped = cluster_anchor(str, start_byte, 0)
+      pos = start - skipped
+      each_cluster_end(str, offset) do |_, chars|
+        pos += chars
+        yield pos if pos > start
+      end
     end
 
     private def self.cluster_edges(str : String, i : Int32) : {Int32, Int32}
