@@ -1663,6 +1663,9 @@ module Gori::Tui
       # Repeater/Notes (no regions) skip it so their hot path is unchanged.
       line_off = @bg_regions.empty? && @conceal_spans.empty? ? 0 : prefix_size(@scroll)
       cur_li = @scroll
+      # Visible rows of one line arrive in order. Share a byte cursor
+      # only for this frame, including when the IME preview changes.
+      row_offsets = nil.as(Wrap::Offsets?)
       caret_cell = nil.as({Int32, Int32}?) # the drawn caret's screen cell — anchors the env-complete popup
       # Plain lines go through `screen.text` and never reach Highlight.draw.
       # Keep those literal too, so the buffer being edited is not rewritten.
@@ -1675,6 +1678,7 @@ module Gori::Tui
           while cur_li < li
             line_off += @lines[cur_li].size + 1
             cur_li += 1
+            row_offsets = nil
           end
           # The line number rides the FIRST visual row of a logical line and nothing else
           # (Burp style). A continuation row gets a blank of the same width rather than no
@@ -1702,7 +1706,7 @@ module Gori::Tui
           elsif @xscroll > 0 # unwrapped editors only — `wrap=` pins @xscroll at 0
             draw_scrolled(screen, cx0, rect.y + i, li, line, styled, cw)
           elsif @reveal
-            shown = composing && !wrapping? ? with_preedit(line) : row_text(line, a, b)
+            shown = composing && !wrapping? ? with_preedit(line) : row_text(line, a, b) { row_offsets ||= Wrap::Offsets.at(line, a) }
             Highlight.draw(screen, cx0, rect.y + i, Reveal.styled(shown, false, cw), width: cw)
           elsif composing && wrapping?
             # Buffer highlighting cannot describe composing text. Draw the preview itself,
@@ -1732,7 +1736,7 @@ module Gori::Tui
                 screen.text(px, rect.y + i, suffix, Theme.text, width: cw - (px - cx0))
               end
             else
-              screen.text(cx0, rect.y + i, row_text(line, a, b), Theme.text, width: cw)
+              screen.text(cx0, rect.y + i, row_text(line, a, b) { row_offsets ||= Wrap::Offsets.at(line, a) }, Theme.text, width: cw)
             end
           end
           # Marker tint UNDER search/cursor — skip the IME-preedit line (its columns are
@@ -1823,8 +1827,10 @@ module Gori::Tui
 
     # Styled rows already slice their spans. Only plain and revealed rows
     # need a separate substring of the original text.
-    private def row_text(line : String, a : Int32, b : Int32) : String
-      a == 0 && b == line.size ? line : line[a...b]
+    private def row_text(line : String, a : Int32, b : Int32, & : -> Wrap::Offsets) : String
+      return line if a == 0 && b == line.size
+      return line.byte_slice(a, b - a) if line.single_byte_optimizable?
+      yield.slice(line, a, b)
     end
 
     # --- soft-wrap layout ------------------------------------------------------

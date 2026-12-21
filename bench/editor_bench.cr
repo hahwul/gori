@@ -62,3 +62,18 @@ end
 area.set_text(mixed)
 area.set_preedit("가")
 measure("IME frame", 10) { area.render(screen, rect, true); area.last_rows.size }
+
+# The same visual row deep in one wrapped line, with a warm layout.
+deep = "한글 e\u0301👩‍💻 " * 8192
+area.set_preedit("")
+area.word_wrap = false
+area.set_text(deep)
+{"middle" => deep.size // 2, "tail" => deep.size - 90}.each do |name, start|
+  measure("#{name} pointer", 10) { Wrap.row_pointer(deep, nil, start, start + 72, 54).caret }
+  measure("#{name} column", 100) { Wrap.row_col(deep, nil, start, start + 54) }
+  area.place_cursor(0, start + 54)
+  measure("#{name} frame", 10) do
+    area.render(screen, rect, true)
+    area.last_rows.last.b
+  end
+end

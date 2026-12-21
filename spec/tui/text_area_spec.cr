@@ -1182,6 +1182,24 @@ describe Gori::Tui::TextArea do
   end
 end
 
+describe "TextArea wrapped Unicode rows" do
+  it "starts a fresh byte cursor for each visible line and frame" do
+    area = TextArea.new(("한e\u0301" * 201) + "\n가1나2")
+    area.wrap = true
+    backend = MemoryBackend.new(3, 4)
+    screen = Screen.new(backend)
+    {false, true}.each do |reveal|
+      area.reveal = reveal
+      area.place_cursor(1, 3)
+      area.render(screen, Rect.new(0, 0, 3, 4), cursor: false)
+      (0...4).map { |y| backend.cluster_row(y) }.should eq(["한 e\u0301", "한 e\u0301", "가 1", "나 2"])
+      area.place_cursor(0, 0)
+      area.render(screen, Rect.new(0, 0, 3, 4), cursor: false)
+      backend.cluster_row(3).should eq("한 e\u0301")
+    end
+  end
+end
+
 describe "TextArea IME preview rendering" do
   it "keeps reveal markers aligned while composing, including horizontal scroll" do
     {false, true}.each do |wrapped|
