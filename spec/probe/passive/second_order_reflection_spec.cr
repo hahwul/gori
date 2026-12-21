@@ -88,6 +88,11 @@ describe Gori::Probe::Passive::SecondOrderReflection do
         check(store, target: "/b", body: body, method: "POST", req_body: %({"name":"#{TOKEN}"})).should be_empty
         check(store, target: "/c", body: body, method: "POST", req_headers: "Content-Encoding: gzip\r\n",
           req_body: gzip("name=#{TOKEN}")).should be_empty
+        # The HTML window is 256 KiB. A gzip request inflated only to 64 KiB would
+        # hide this marker and the same body would be reported as second-order.
+        past = ("x" * Gori::Probe::Passive::Context::BODY_CAP) + TOKEN
+        check(store, target: "/d", body: body, method: "POST", req_headers: "Content-Encoding: gzip\r\n",
+          req_body: gzip(past)).should be_empty
       end
     end
 
@@ -163,24 +168,25 @@ describe Gori::Probe::Passive::SecondOrderReflection do
       end
     end
 
-    it "reads at most MAX_CANDIDATES tokens, and none when the request carries them all" do
+    it "reads at most MAX_SEEN tokens, and none when the request carries them all" do
       with_store do |store|
         asked = [] of Int32
         ledger = ->(t : Array(String)) { asked << t.size; [] of Gori::Store::PlantedToken }
-        flood = (0...(Rule::MAX_CANDIDATES + 50)).map { |i| "gq%08x" % i }.join(' ')
+        flood = (0...(Rule::MAX_SEEN + 50)).map { |i| "gq%08x" % i }.join(' ')
         echo = probe_capture_flow(store, HTML, target: "/a?q=gq5ec0de0f", body: "gq5ec0de0f")
         [probe_capture_flow(store, HTML, target: "/flood", body: flood), echo].each do |detail|
           Rule.new.check(Gori::Probe::Passive::Context.new(detail, planted: ledger), [] of Gori::Probe::Detection)
         end
-        asked.should eq([Rule::MAX_CANDIDATES])
+        asked.should eq([Rule::MAX_SEEN])
       end
     end
 
-    # Stored Miner canaries are the realistic flood: token-shaped, never in the ledger.
-    it "still finds a planted marker behind hundreds of token-shaped strings the ledger does not hold" do
+    # A stored Miner bucket is token-shaped and never a ledger row. One full bucket
+    # (1024) used to fill the read and drop a marker that came after it.
+    it "still finds a planted marker behind a full Miner bucket of foreign tokens" do
       with_store do |store|
         plant(store)
-        foreign = (0...500).map { |i| "gq7777%04x" % i }
+        foreign = (0...1024).map { |i| "gq7777%04x" % i }
         check(store, target: "/admin", body: (foreign + [TOKEN]).join(' ')).size.should eq(1)
       end
     end

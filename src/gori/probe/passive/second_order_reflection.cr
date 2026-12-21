@@ -22,13 +22,10 @@ module Gori
         CODE  = "second_order_reflection"
         TITLE = "Stored value reflected in a later response (second-order)"
 
-        # Distinct tokens collected from one response before the request is consulted. A Miner
-        # request carries up to 1024, and its response may echo each of them.
+        # Distinct token-shaped strings kept from one response. A Miner bucket is at most
+        # 1024 canaries; four of those still fit in one ledger read, so one stored bucket
+        # plus the request's own echoes cannot hide a later planted marker.
         MAX_SEEN = 4096
-        # Distinct tokens the request does not carry, read from the ledger in one batched pass.
-        # Far above what a page holds, so token-shaped strings that are not ledger rows (stored
-        # Miner canaries) cannot crowd a planted marker out of the read.
-        MAX_CANDIDATES = 1024
         # Findings one response raises. Only ledger hits count against it.
         MAX_FINDINGS = 16 # distinct plants, see `evidence`
 
@@ -61,7 +58,6 @@ module Gori
           candidates = [] of String
           found.each do |token|
             next if sent.includes?(token)
-            break if candidates.size >= MAX_CANDIDATES
             candidates << String.new(token)
           end
           candidates.empty? ? NONE : lookup.call(candidates)
@@ -88,7 +84,9 @@ module Gori
           add.call(detail.request_head)
           if body = detail.request_body
             add.call(body)
-            decoded, _ = Proxy::Codec::ContentDecode.decode(detail.request_head, body, Context::BODY_CAP)
+            # An HTML or JS response is searched to CLIENT_BODY_CAP. Inflating a gzip
+            # request only to BODY_CAP would miss a marker in that gap and report it.
+            decoded, _ = Proxy::Codec::ContentDecode.decode(detail.request_head, body, Context::CLIENT_BODY_CAP)
             decoded.try { |bytes| add.call(bytes) }
           end
           sent
