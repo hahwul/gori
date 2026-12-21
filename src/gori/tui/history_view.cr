@@ -361,6 +361,7 @@ module Gori::Tui
       @detail_form = nil.as(Array(FormData::Field)?) # form/multipart params → PARAMS pane
       @detail_rpc = nil.as(JsonRpc::Exchange?)       # JSON-RPC / MCP calls → RPC pane
       @detail_llm = nil.as(LlmCall::Call?)           # an LLM API call → LLM pane
+      @detail_rpc_summary = nil.as({String, Bool}?)  # parsed call outcome on every detail pane
       @decoded_id = nil.as(Int64?)                   # flow the decoded panes above were parsed from (skip re-decode)
       # Scroll anchor: a (logical line, visual sub-row) pair rather than a flat visual-row
       # index — see the header of `Wrap`. @detail_scroll_sub is 0 in hex (which draws its own
@@ -2035,6 +2036,7 @@ module Gori::Tui
       @detail_form = nil
       @detail_rpc = nil
       @detail_llm = nil
+      @detail_rpc_summary = nil
       @decoded_id = nil
       @detail_hex_bytes = nil
       @detail_read.reset
@@ -2107,6 +2109,7 @@ module Gori::Tui
       unless detail
         @detail_saml, @detail_jwts, @detail_graphql, @detail_form = nil, [] of Jwt::Found, nil, nil
         @detail_rpc, @detail_llm = nil, nil
+        @detail_rpc_summary = nil
         @detail_graphql_ws = [] of GraphqlWs::Frame
         @detail_ws_proto = [] of WsProto::Frame
         @ws_subprotocols = [] of String
@@ -2131,6 +2134,7 @@ module Gori::Tui
         @detail_form = FormData.from_flow(tgt, rh, rb)
         @detail_rpc = JsonRpc.from_flow(rh, rb, sh, sb)
         @detail_llm = LlmCall.from_flow(rh, rb, sh, sb)
+        @detail_rpc_summary = rpc_summary(detail)
         # The negotiated subprotocol is a HINT for the transcript decoders and lives in the
         # handshake, which never grows — so it is read here with the other head-derived panes
         # rather than on every transcript rebuild.
@@ -2157,6 +2161,43 @@ module Gori::Tui
         # The pane's own summary line is the live answer and does name a later protocol.
         @ws_proto_label ||= WsProto.primary(@detail_ws_proto).try { |p| WsProto.label(p).upcase }
       end
+    end
+
+    # A call's application outcome can live in a gRPC-Web body trailer or a Connect
+    # end-stream message, while the HTTP status stays 200. Parse it when the opened
+    # detail changes, not during each screen draw. Unknown outcomes stay unknown.
+    private def rpc_summary(detail : Store::FlowDetail) : {String, Bool}?
+      request_type = MediaType.of(detail.request_head)
+      response_type = MediaType.of(detail.response_head)
+      if Proxy::H2::Grpc.web?(request_type) || Proxy::H2::Grpc.web?(response_type)
+        return grpc_web_summary(detail, request_type, response_type)
+      end
+      return nil unless Proxy::H2::Connect.call?(detail.request_head)
+      connect_summary(detail, request_type)
+    end
+
+    private def grpc_web_summary(detail : Store::FlowDetail, request_type : String?,
+                                 response_type : String?) : {String, Bool}
+      type = Proxy::H2::Grpc.web?(response_type) ? response_type : request_type
+      label = Proxy::H2::Grpc.web_text?(type) ? "gRPC-Web text" : "gRPC-Web"
+      status, _ = Proxy::H2::Grpc.wire_trailer_status(detail.response_head, detail.response_body)
+      status ? {"#{label} · #{status} #{Proxy::H2::Grpc.status_name(status)}", status != 0} : {"#{label} · outcome unknown", false}
+    end
+
+    private def connect_summary(detail : Store::FlowDetail, request_type : String?) : {String, Bool}
+      streaming = Proxy::H2::Connect.streaming?(request_type)
+      label = streaming ? "Connect stream" : "Connect unary"
+      if outcome = Proxy::H2::Connect.outcome(detail.request_head, detail.row.status,
+           detail.response_head, detail.response_body)
+        code = outcome.code
+        shown = code.bytesize <= 64 && code.matches?(/\A[a-z][a-z0-9_]*\z/) ? code : Screen.fit(code.inspect, 80)
+        return {"#{label} · #{shown}", true}
+      end
+      if streaming
+        ended = Proxy::H2::Connect.end_stream?(detail.response_head, detail.response_body)
+        return {"#{label} · #{ended ? "OK" : "outcome unknown"}", false}
+      end
+      {"#{label} · #{detail.row.status == 200 ? "OK" : "outcome unknown"}", false}
     end
 
     # The synthetic log panes (MESSAGES / FRAMES / EVENTS) and the decoded-protocol panes
@@ -4188,6 +4229,9 @@ module Gori::Tui
       # The exchange's own facts are not here: they ride the pane's bottom border
       # (`render_detail_stats`), so the common flow with nothing else to say has no strip.
       lines = [] of Highlight::Line
+      if summary = @detail_rpc_summary
+        lines << [Highlight::Span.new(summary[0], summary[1] ? Theme.red : Theme.accent)]
+      end
       # Down here rather than on the MESSAGES chip: a label that ticks would move every chip
       # to its right (see `detail_pane_label`).
       if @ws_open.call(detail.row.id)
