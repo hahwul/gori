@@ -43,6 +43,7 @@ byte-exact after the cap, and the flow reports both captured and wire sizes.
 | Replay and active-send requests | Yes | Yes | Yes |
 | Run Fuzzer, Miner, Discover, Sequencer, and Authorize engines | Yes | Yes | Yes |
 | Export issue reports | Markdown / SARIF | `issues --format markdown\|sarif` | `list_issues{format:"markdown"\|"sarif"}` (paged, capped) |
+| Export an issue as a Nuclei template | Export → Nuclei (one issue) | `issues show <id> --format nuclei` | `get_issue{format:"nuclei"}` |
 | Export request code and CSRF PoCs | Copy as menu | `show --format curl\|python\|fetch\|go\|httpie\|csrf` | `get_flow{format:…}` (capped; socket handshake only) |
 | UI navigation, pane focus, themes, and hotkey editing | Yes | Not applicable | Not applicable |
 

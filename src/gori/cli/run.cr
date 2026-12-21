@@ -2543,6 +2543,7 @@ module Gori
         when "paths"                        then :paths
         when "markdown", "md"               then :markdown
         when "sarif"                        then :sarif
+        when "nuclei"                       then :nuclei
         when "names"                        then :names
         when "urls"                         then :urls
         end

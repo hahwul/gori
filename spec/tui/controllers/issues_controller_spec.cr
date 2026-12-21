@@ -232,3 +232,37 @@ describe Gori::Tui::IssuesController do
     end
   end
 end
+
+describe "IssuesController Nuclei export" do
+  it "builds one issue's template, refuses a batch, and writes it with its warnings" do
+    TuiContract.with_session("issues-nuclei") do |session|
+      store = session.store
+      fid = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "a.test", port: 443,
+        method: "GET", target: "/x", http_version: "HTTP/1.1",
+        head: "GET /x HTTP/1.1\r\nHost: a.test\r\nCookie: sid=s3cret\r\n\r\n".to_slice, body: nil,
+        source: Gori::FlowSource::Kind::Proxy))
+      store.update_response(Gori::Store::CapturedResponse.new(
+        flow_id: fid, status: 200, head: "HTTP/1.1 200 OK\r\n\r\n".to_slice, body: nil))
+      a = store.insert_issue("one", Gori::Store::Severity::High, "a.test", fid)
+      b = store.insert_issue("two", Gori::Store::Severity::Low, "a.test", nil)
+      host = TuiContract::Host.new(session)
+      ctl = IssuesController.new(host)
+      ctl.issue_nuclei([a, b]).should eq("Nuclei exports one issue; 2 are marked")
+      ctl.issue_nuclei([] of Int64).as(String).should contain("one issue")
+      ctl.issue_nuclei([b]).as(String).should contain("has no evidence request")
+      id, t = ctl.issue_nuclei([a]).as({Int64, Gori::Export::Nuclei::Template})
+      id.should eq(a)
+      path = File.tempname("gori-nuclei", ".yaml")
+      begin
+        ctl.issue_nuclei_to(t, Gori::ProjectArchive::ExportDestination.new(path)).should be_true
+        File.read(path).should eq(t.document)
+        File.read(path).should_not contain("s3cret")
+        host.statuses.last.should contain("status-only")
+        host.statuses.last.should contain("session redacted")
+      ensure
+        FileUtils.rm_rf(path)
+      end
+    end
+  end
+end

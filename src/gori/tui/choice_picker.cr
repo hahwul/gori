@@ -77,6 +77,7 @@ module Gori::Tui
         Choice.new("MARKDOWN — the human-readable report", 'm', Theme.accent, 0),
         Choice.new("JSON — the stable machine shape", 'j', Theme.text, 1),
         Choice.new("SARIF — for GitHub code scanning / CI dashboards", 's', Theme.orange, 2),
+        Choice.new("NUCLEI — one issue as a template that re-runs the check", 'n', Theme.red, 3),
       ], -1, :export_format)
     end
 
