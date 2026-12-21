@@ -12,8 +12,14 @@ Spec.after_suite { FileUtils.rm_rf(CACHE_CHECKS_CA) }
 private class MockCache < Gori::Fuzz::Backend
   getter sent = 0
 
-  def initialize(@caches = true)
+  getter blocked = 0_i64
+
+  def initialize(@caches = true, @fail : String? = nil, @refuse : String? = nil)
     @entries = {} of String => String
+  end
+
+  def blocked_reason : String?
+    @refuse
   end
 
   def origin : Gori::Fuzz::Origin
@@ -22,6 +28,13 @@ private class MockCache < Gori::Fuzz::Backend
 
   def send(bytes : Bytes) : Gori::Repeater::Result
     @sent += 1
+    if reason = @refuse
+      @blocked += 1
+      return Gori::Repeater::Result.new(Bytes.empty, nil, nil, 0_i64, reason)
+    end
+    if reason = @fail
+      return Gori::Repeater::Result.new(Bytes.empty, nil, nil, 0_i64, reason)
+    end
     lines = String.new(bytes).split("\r\n")
     target = lines.first.split[1]
     if @caches && (hit = @entries[target]?)
@@ -125,6 +138,19 @@ describe CacheChecks do
       note.level.should eq(:info)
       note.message.should start_with("cache deception #7: protected")
       session.store.probe_issues.should be_empty
+    end
+  end
+
+  it "finishes the job as an error when the check errored or every send was blocked" do
+    {MockCache.new(fail: "connection refused") => "errored", MockCache.new(refuse: "sandbox") => "blocked"}.each do |backend, verdict|
+      with_checks(backend) do |checks, host, _session|
+        checks.deception(flow(7_i64, "/account.css", extra: "Cookie: sid=1\r\n"))
+        drain_until_landed(checks)
+        host.notifications.latest.not_nil!.message.should start_with("cache deception #7: #{verdict}")
+        job = host.jobs.overview.first
+        job.state.should eq(:error)
+        job.note.should eq(verdict)
+      end
     end
   end
 

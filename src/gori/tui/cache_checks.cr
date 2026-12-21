@@ -139,20 +139,25 @@ module Gori::Tui
         @host.jobs.finish(done.job_id, :error, outcome)
         report(:error, "#{head}: failed: #{DisplayColumns.display_safe(outcome)}", nil, nil)
       in CacheDeception::Report
-        @host.jobs.finish(done.job_id, :done, outcome.verdict.label)
+        @host.jobs.finish(done.job_id, job_state(outcome.verdict.label), outcome.verdict.label)
         candidate = outcome.verdict.deception? ? deception_candidate(done.detail, outcome) : nil
         report(level_for(outcome.verdict.deception?, outcome.verdict.label),
           "#{head}: #{outcome.verdict.label} — #{request_label(outcome.method, outcome.url)} (anonymous cache: #{outcome.cache.token})",
           deception_text(outcome), candidate)
       in CachePoisoning::Report
         result = outcome.results.first
-        @host.jobs.finish(done.job_id, :done, result.verdict.label)
+        @host.jobs.finish(done.job_id, job_state(result.verdict.label), result.verdict.label)
         candidate = result.verdict.poisoned? ? poisoning_candidate(done.detail, outcome, result) : nil
         report(level_for(result.verdict.poisoned?, result.verdict.label),
           "#{head}: #{result.verdict.label} — #{DisplayColumns.display_safe(result.input.label)} · " \
           "#{request_label(outcome.method, outcome.url)} (probe cache: #{result.probe_cache.token})",
           poisoning_text(outcome, result), candidate)
       end
+    end
+
+    # `blocked` is an error too: gori refused every send, so the check measured nothing.
+    private def job_state(label : String) : Symbol
+      label.in?("errored", "blocked") ? :error : :done
     end
 
     private def level_for(actionable : Bool, label : String) : Symbol
