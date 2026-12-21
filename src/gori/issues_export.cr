@@ -6,6 +6,7 @@ require "./proxy/codec/content_decode"
 require "./redact/wire"
 require "./redact/headers"
 require "./issues_export/sarif" # Export.sarif — the SARIF 2.1.0 sibling of .markdown/.json
+require "./issues_export/nuclei"
 
 module Gori
   module Issues

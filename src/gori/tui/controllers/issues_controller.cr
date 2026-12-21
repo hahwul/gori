@@ -1299,6 +1299,31 @@ module Gori::Tui
       @host.status("copied notes to clipboard (#{written}b)#{Clipboard.note(written, text)}")
     end
 
+    # Nuclei loads one template per file, so this builds ONE: `ids` is the single mark or the
+    # cursor row. The session stays redacted; the CLI and MCP have the opt-out.
+    def issue_nuclei(ids : Array(Int64)) : {Int64, Gori::Export::Nuclei::Template} | String
+      return "Nuclei exports one issue: open the Issues tab on it" if ids.empty?
+      return "Nuclei exports one issue; #{ids.size} are marked" if ids.size > 1
+      store = @host.session.store
+      issue = store.get_issue(ids[0]) || return "issue ##{ids[0]} no longer exists"
+      t = Issues::Export.nuclei(issue, store, false, Redact::Policy.ambient(store))
+      t.is_a?(String) ? "no Nuclei template: #{t}" : {issue.id, t}
+    end
+
+    # Write a built Nuclei template; the toast carries the two notes that change whether it
+    # can be trusted as written (status-only, session redacted).
+    def issue_nuclei_to(t : Gori::Export::Nuclei::Template, destination : ProjectArchive::ExportDestination) : Bool
+      ProjectArchive.write_export_file(destination, t.document, @host.session.project)
+      msg = "exported Nuclei template → #{destination.path}"
+      msg += "  ⚠ status-only" if t.notes.includes?(Gori::Export::Nuclei::STATUS_ONLY_NOTE)
+      msg += "  ⚠ session redacted" if t.notes.includes?(Issues::Export::SESSION_NOTE)
+      @host.status(msg)
+      true
+    rescue ex
+      @host.status("export failed: #{ex.message}", :error)
+      false
+    end
+
     # Write the issue report to `path` (the destination came from ExportOverlay — this used
     # to hardcode <project dir>/issues.{md,json} and clobber it silently). Returns true when
     # the shell should close the popup; false keeps it up so a correctable failure doesn't

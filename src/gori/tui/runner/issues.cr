@@ -207,7 +207,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # The export formats, in the order `ChoicePicker.for_export_format` lists them — its
   # `Choice#value` is an index into this array, so the picker holds the labels and this
   # holds the symbols, and neither spells the other's half.
-  EXPORT_FORMATS = [:markdown, :json, :sarif]
+  EXPORT_FORMATS = [:markdown, :json, :sarif, :nuclei]
 
   # Step one: WHICH format. Asked rather than baked into the verb because the answer changes
   # per export — the same finding goes to a teammate as Markdown and to CI as SARIF — and a
@@ -243,6 +243,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       @toast = refusal
       return
     end
+    return issue_export_nuclei if format == :nuclei
     # The marks, else the filtered list, else everything — named on the card.
     ids, subject = issues_export_selection || {nil, "all #{Gori.plural(@session.store.count_issues, "issue")}"}
     ext, kind = case format
@@ -251,6 +252,20 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
                 else             {"md", :issues_md}
                 end
     open_export(kind, File.join(Dir.current, "issues.#{ext}"), subject) { |dest| issues_controller.issues_export_to(format, dest, ids) }
+  end
+
+  # The template is built before the path popup, so a refusal costs no typing.
+  private def issue_export_nuclei : Nil
+    ids = @issues_marks_pick.try(&.[0]) || (@active_tab == :issues ? issues_controller.view.target_ids : [] of Int64)
+    built = issues_controller.issue_nuclei(ids)
+    if built.is_a?(String)
+      @toast = built
+      return
+    end
+    id, t = built
+    open_export(:issue_nuclei, File.join(Dir.current, "gori-issue-#{id}.yaml"), "issue ##{id}") do |dest|
+      issues_controller.issue_nuclei_to(t, dest)
+    end
   end
 
   private def issues_export_refusal : String?
