@@ -1,6 +1,7 @@
 require "termisu"
 require "./screen"
 require "./line_edit"
+require "./undo_history"
 require "./theme"
 require "./line_field_read"
 
@@ -11,7 +12,11 @@ module Gori::Tui
   # full TextArea would be overkill. Rendering is the caller's job (the overlays
   # draw "label value" rows and place the block caret themselves).
   class TextField
-    record UndoState, value : String, caret : Int32
+    record UndoState, value : String, caret : Int32 do
+      def retained_bytes : Int64
+        value.bytesize.to_i64
+      end
+    end
 
     getter value : String
     @word_press = nil.as({Int32, Int32, Int32?}?)
@@ -397,7 +402,7 @@ module Gori::Tui
 
     private def push_undo : Nil
       @undo_stack << UndoState.new(@value, @caret)
-      @undo_stack.shift if @undo_stack.size > 100
+      UndoHistory.trim(@undo_stack)
     end
 
     def undo : Nil

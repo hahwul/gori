@@ -66,12 +66,35 @@ private class FindPromptRunner < Runner
     handle_search_key(Termisu::Event::Key.new(key))
   end
 
+  private def set_search_hl(q : String) : Nil
+    @match_buffer.search_hl = q
+  end
+
   private def search_match_count : Int32
     @match_buffer.match_count(@search_buffer)
   end
 
   private def handle_mouse(ev : Termisu::Event::Mouse) : Nil
     dispatch_click(Layout.compute(40, 24), ev.x - 1, ev.y - 1)
+  end
+end
+
+describe "closing the find prompt" do
+  it "releases the match array and both input buffers on Escape" do
+    runner = FindPromptRunner.allocate
+    runner.prepare("x", 1, replace: true)
+    runner.match_buffer = TextArea.new("x" * 10_000)
+    runner.match_buffer.search_hl = "x"
+    hits = runner.@search_hits
+    hits.concat(runner.match_buffer.search_hits("x"))
+    hits.size.should eq(10_000)
+
+    runner.press(Termisu::Input::Key::Escape)
+    runner.@search_hits.should be_empty
+    runner.@search_hits.should_not be(hits)
+    runner.@search_buffer.should be_empty
+    runner.@search_replace_buffer.should be_empty
+    runner.match_buffer.@lc_lines.should be_nil
   end
 end
 

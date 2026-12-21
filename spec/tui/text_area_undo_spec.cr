@@ -19,6 +19,45 @@ describe "TextArea undo spans" do
     area.wire_text.should eq(("axbc\r\n" + "abc\r\n" * 89) * 5 + "abc\r\n" * 9550)
   end
 
+  it "evicts old edits by bytes and keeps a whole oversized replacement undoable" do
+    large = "a" * (UndoHistory::MAX_BYTES // 2).to_i
+    area = TextArea.new("first")
+    area.replace_from_outside(large)
+    area.replace_from_outside(large + "b")
+    area.replace_from_outside("last")
+    area.@undo_stack.size.should eq(1)
+    area.undo
+    area.text.should eq(large + "b")
+    area.undoable?.should be_false
+
+    original = large + "\r\r\n" + large
+    area.set_text(original)
+    area.replace_from_outside("new")
+    area.undo
+    area.wire_text.should eq(original)
+  end
+
+  it "counts the first folded value once and trims older steps when it grows" do
+    large = "a" * (UndoHistory::MAX_BYTES // 2).to_i
+    area = TextArea.new(large + "\r\nsmall\n" + large)
+    area.replace_line(0, "top")
+    area.replace_line(1, "edit")
+    area.@undo_stack.size.should eq(2)
+    area.replace_line(2, "derived", fold: true)
+    area.@undo_stack.size.should eq(1)
+    weight = area.@undo_stack.last.retained_bytes
+    area.replace_line(2, "again", fold: true)
+    area.@undo_stack.last.retained_bytes.should eq(weight)
+    area.undo
+    area.wire_text.should eq("top\r\nsmall\n" + large)
+  end
+
+  it "charges line slots and exact terminators even for blank rows" do
+    area = TextArea.new("\r\r\n\n")
+    area.replace_from_outside("new")
+    area.@undo_stack.last.retained_bytes.should eq(6 * sizeof(String) + 4)
+  end
+
   it "undoes a paste over an upward selection with changes on both sides" do
     original = "one\r\ntwo\nthree\r\r\nfour\r\nfive"
     area = TextArea.new(original)
