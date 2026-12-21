@@ -508,8 +508,11 @@ module Gori::Tui
                else                return "cache poisoning tests a header or query finding, not #{f.location.label}"
                end
       return parsed if parsed.is_a?(String)
-      # `NAME:VALUE` / `NAME=VALUE` parsing would split a mined name that holds the separator.
-      parsed.name == f.name ? parsed : "#{f.name.inspect} cannot be sent as a #{f.location.label} name"
+      # `NAME:VALUE` / `NAME=VALUE` parsing would split a mined name that holds the separator. The
+      # Miner sent a query name form-encoded and the check sends it as written, so a name that
+      # encoding changes (`a&b`, `a#b`) would test a different parameter.
+      sendable = parsed.name == f.name && (!f.location.query? || URI.encode_www_form(f.name) == f.name)
+      sendable ? parsed : "#{f.name.inspect} cannot be sent as a #{f.location.label} name"
     end
 
     # Inject the selected finding into the session request; nil when nothing is selected.

@@ -276,6 +276,9 @@ describe "MinerController.poisoning_input" do
 
   it "refuses a name the input parser would split" do
     MinerController.poisoning_input(finding.call("a=b", Gori::Miner::Location::Query)).should be_a(String)
+    {"a&b", "a#b", "a%26b", "a b"}.each do |name|
+      MinerController.poisoning_input(finding.call(name, Gori::Miner::Location::Query)).should be_a(String), name
+    end
     MinerController.poisoning_input(finding.call("X:Y", Gori::Miner::Location::Headers)).should be_a(String)
   end
 end
