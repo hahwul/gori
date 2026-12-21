@@ -200,7 +200,7 @@ module Gori
           p.banner = "Usage: gori run issues show <issue-id> [options]"
           project_options(p, proj, "read")
           format_flag(p, [:text, :json, :nuclei], "Output: text (default, the report's Markdown block) | json | nuclei (a template that re-runs the check)") { |f| format = f }
-          p.on("--include-sensitive", "Keep Authorization/Cookie/API-key header values and the body values the redaction profile would replace in --format nuclei's request") { include_sensitive = true }
+          p.on("--include-sensitive", "Keep Authorization/Cookie/API-key header values and the body values the redaction profile would replace in --format nuclei's request, and fill a retest draft's $ENV and binding values") { include_sensitive = true }
         end
         id = take_id(positional, "gori run issues show", "<issue-id>", "issue id")
         STDERR.puts "gori run issues show: --include-sensitive only changes --format nuclei" if include_sensitive && format != :nuclei

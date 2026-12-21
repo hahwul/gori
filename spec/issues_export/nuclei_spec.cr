@@ -196,12 +196,25 @@ describe "Gori::Issues::Export.nuclei" do
     end
   end
 
-  it "builds a hand-typed draft as the retest sends it: $ENV expanded, LF head promoted to CRLF" do
+  it "keeps a hand-typed draft's $ENV token by default, promoting its LF head to CRLF" do
     with_store do |store|
       with_env_var do
         f = issue(store)
         rid = variant(store, f, "GET /b?k=$APIK HTTP/1.1\nHost: h.test\n\n")
         t = template(store, f)
+        t.document.should_not contain("key-from-env")
+        raw(t).should eq("GET /b?k=$APIK HTTP/1.1\nHost: {{Hostname}}\n\n")
+        t.notes.should contain("repeater ##{rid}'s $APIK is left as written; fill it in, or export with include-sensitive")
+      end
+    end
+  end
+
+  it "builds a draft as the retest sends it under include_sensitive" do
+    with_store do |store|
+      with_env_var do
+        f = issue(store)
+        rid = variant(store, f, "GET /b?k=$APIK HTTP/1.1\nHost: h.test\n\n")
+        t = template(store, f, include_sensitive: true)
         raw(t).should eq("GET /b?k=key-from-env HTTP/1.1\nHost: {{Hostname}}\n\n")
         t.notes.should contain("repeater ##{rid}'s draft is built as the retest sends it ($ENV values, head line endings, Content-Length)")
       end
@@ -220,11 +233,12 @@ describe "Gori::Issues::Export.nuclei" do
         f = issue(store)
         store.add_retest_step(f.id, Gori::Store::RetestRole::Variant, Gori::Store::LinkRefKind::Repeater, rid)
         raw(template(store, f)).should start_with("GET /b?k=$APIK HTTP/1.1\n")
+        raw(template(store, f, include_sensitive: true)).should start_with("GET /b?k=$APIK HTTP/1.1\n")
       end
     end
   end
 
-  it "refuses a draft that names a binding with no value here" do
+  it "refuses a draft that names a binding with no value, when it would expand it" do
     with_store do |store|
       prev = Gori::Env.layer
       bindings = Gori::Bindings.load(store)
@@ -233,7 +247,8 @@ describe "Gori::Issues::Export.nuclei" do
       begin
         f = issue(store)
         variant(store, f, "GET /b HTTP/1.1\r\nHost: h.test\r\nAuthorization: Bearer $SESSION\r\n\r\n")
-        Gori::Issues::Export.nuclei(f, store).as(String).should contain("uses $SESSION")
+        Gori::Issues::Export.nuclei(f, store, true).as(String).should contain("uses $SESSION")
+        raw(template(store, f)).should contain("Authorization: [REDACTED]")
       ensure
         Gori::Env.layer = prev
       end

@@ -32,7 +32,7 @@ module Gori
       def self.nuclei(f : Store::Issue, store : Store, include_sensitive : Bool = false,
                       matcher : Redact::Matcher? = nil) : Gori::Export::Nuclei::Template | String
         plan = Retest.plan(store, f.id)
-        src = nuclei_source(f, store, plan)
+        src = nuclei_source(f, store, plan, include_sensitive)
         return src if src.is_a?(String)
         snap = src.snap
         notes = ["request: #{src.label}"] + src.notes
@@ -50,9 +50,10 @@ module Gori
         Gori::Export::Nuclei.render(meta, check, notes)
       end
 
-      private def self.nuclei_source(f : Store::Issue, store : Store, plan : Array(Retest::Planned)) : NucleiSource | String
+      private def self.nuclei_source(f : Store::Issue, store : Store, plan : Array(Retest::Planned),
+                                     include_sensitive : Bool) : NucleiSource | String
         if step = plan.find { |p| p.runnable? && p.role.variant? }
-          return variant_source(store, step)
+          return variant_source(store, step, include_sensitive)
         end
         fid = f.flow_id || return "issue ##{f.id} has no evidence request; link a flow or add a retest variant step"
         d = store.get_flow(fid) || return "flow ##{fid} no longer exists"
@@ -66,7 +67,12 @@ module Gori
       # (the draft pass: `$ENV` expansion, head CRLF, Content-Length), then the send seam's
       # binding pass without its session refresh. An evidence tab skips both, as the send does.
       # Nothing is dialled; the throwaway `Outbound` only satisfies the builder.
-      private def self.variant_source(store : Store, step : Retest::Planned) : NucleiSource | String
+      #
+      # Only under `include_sensitive`: an env or binding value can sit in the request line or
+      # any header, where neither redaction pass looks, and `list_env` shows those values as
+      # `[REDACTED]`. A redacted export keeps the draft's tokens as written and promotes its
+      # hand-typed head to CRLF, nothing more.
+      private def self.variant_source(store : Store, step : Retest::Planned, include_sensitive : Bool) : NucleiSource | String
         rid = step.step.ref_id
         rec = store.get_repeater_full(rid) || return "repeater ##{rid} no longer exists"
         snap = Evidence.from_repeater(rec) || return "repeater ##{rid} has never been sent; send it first"
@@ -74,18 +80,35 @@ module Gori
         evidence = Repeater::DraftMarkers.evidence?(store, rec)
         plan = Repeater::Plan.build(Retest.plan_options(rec, nil, true, Retest::LiveBackend::DEFAULT_TIMEOUT,
           evidence: evidence), Gori::Outbound.cli(nil, false))
-        wire = plan.sender.predict(plan.bytes)
-        unbound = evidence ? [] of String : Env.unbound(wire)
-        unless unbound.empty?
-          return "repeater ##{rid} uses #{unbound.join(", ") { |n| Env.spell(n, Env::Namespace::Bind) }}, which has no value outside the session that bound it"
-        end
+        wire, notes = evidence ? {plan.bytes, [] of String} : draft_wire(rec, plan, include_sensitive)
+        return notes.first if wire.nil?
         at = Env.head_body_boundary(wire)
-        notes = wire == rec.request ? [] of String : ["repeater ##{rid}'s draft is built as the retest sends it ($ENV values, head line endings, Content-Length)"]
         NucleiSource.new(snap, wire[0, at], at < wire.size ? wire[at..] : nil,
           Repeater::FlowRequest.build_target(plan.scheme, plan.host, plan.port), step.assertion,
           "repeater ##{rid} (the retest's variant step)", notes)
       rescue ex : Repeater::PlanError
         "could not build repeater ##{rid}'s request as the retest sends it: #{ex.message}"
+      end
+
+      # `{wire, notes}`, or `{nil, [refusal]}`.
+      private def self.draft_wire(rec : Store::RepeaterRecord, plan : Repeater::Plan,
+                                  include_sensitive : Bool) : {Bytes?, Array(String)}
+        rid = rec.id
+        text = String.new(rec.request)
+        unless include_sensitive
+          kept = Env.regions(text).select(&.known).map { |r| text[r.start...r.stop] }.uniq!
+          return {Env.normalize_wire(text), [] of String} if kept.empty?
+          return {Env.normalize_wire(text), ["repeater ##{rid}'s #{kept.join(", ")} #{kept.size == 1 ? "is" : "are"} " \
+                                             "left as written; fill #{kept.size == 1 ? "it" : "them"} in, or export with include-sensitive"]}
+        end
+        wire = plan.sender.predict(plan.bytes)
+        unbound = Env.unbound(wire)
+        unless unbound.empty?
+          return {nil, ["repeater ##{rid} uses #{unbound.join(", ") { |n| Env.spell(n, Env::Namespace::Bind) }}, " \
+                        "which has no value outside the session that bound it"]}
+        end
+        notes = wire == rec.request ? [] of String : ["repeater ##{rid}'s draft is built as the retest sends it ($ENV values, head line endings, Content-Length)"]
+        {wire, notes}
       end
 
       # The stored response's status, narrowed to the retest's `status:` expectation only when
