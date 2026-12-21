@@ -104,13 +104,19 @@ module Gori
     # is the baseline, so the engine judges the anonymous trial against it.
     def self.identities : Array(Authorize::Identity)
       [
-        Authorize::Identity.as_captured,
-        Authorize::Identity.new(ANONYMOUS_NAME, remove_headers: ANONYMOUS_STRIP),
+        Authorize::Identity.new("as-captured", remove_headers: CacheStatus::REQUEST_NO_CACHE_HEADERS, baseline: true),
+        Authorize::Identity.new(ANONYMOUS_NAME, remove_headers: ANONYMOUS_STRIP + CacheStatus::REQUEST_NO_CACHE_HEADERS),
       ]
     end
 
     def self.cache_bust_identity : Authorize::Identity
-      Authorize::Identity.new(CACHE_BUST_NAME, remove_headers: ANONYMOUS_STRIP)
+      Authorize::Identity.new(CACHE_BUST_NAME, remove_headers: ANONYMOUS_STRIP + CacheStatus::REQUEST_NO_CACHE_HEADERS)
+    end
+
+    # Does the capture carry a credential the anonymous identity strips?
+    def self.credentialed?(detail : Store::FlowDetail) : Bool
+      Authorize::Passive.any_identity_changes?(detail,
+        [Authorize::Identity.as_captured, Authorize::Identity.new(ANONYMOUS_NAME, remove_headers: ANONYMOUS_STRIP)])
     end
 
     # Why this flow cannot be checked, or nil when it can. Reuses `Authorize::Passive`'s rules so
@@ -131,7 +137,7 @@ module Gori
       # No Cookie/Authorization to strip (a flow authenticated by `X-Api-Key`, or none at all):
       # the "anonymous" send would be the authenticated one byte for byte, and its matching
       # answer would read `served`. Authorize skips such a flow as `:no_effect` for the same reason.
-      return :nothing_to_strip unless Authorize::Passive.any_identity_changes?(detail, identities)
+      return :nothing_to_strip unless credentialed?(detail)
       nil
     end
 

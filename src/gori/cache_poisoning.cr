@@ -2,6 +2,7 @@ require "./ascii_bytes"
 require "./authorize/engine"
 require "./authorize/identity"
 require "./authorize/passive"
+require "./cache_deception"
 require "./cache_status"
 require "./discover/headers"
 require "./proxy/codec/content_decode"
@@ -24,15 +25,12 @@ module Gori
     POISON_NAME    = "cache-poisoning-poison"
     PROBE_NAME     = "cache-poisoning-probe"
     CONTROL_NAME   = "cache-poisoning-control"
+    ANONYMOUS_NAME = "cache-poisoning-anonymous"
 
     # Two, because the first fresh buster misses on a cold entry even when the buster is not
     # keyed; it stores that entry, and the second one then hits. Two also cover a cache that
     # stores on the second request.
     PREFLIGHTS = 2
-
-    # Dropped from every send: a hard-reload capture carries them, and a cache that honours
-    # them neither stores nor serves the entry, so an unkeyed input would read `reflected`.
-    NO_CACHE_HEADERS = ["Cache-Control", "Pragma"]
 
     enum Verdict
       # The canary came back on a request that did not send it, under the poisoned buster
@@ -44,7 +42,8 @@ module Gori
       # The response did not carry the canary.
       Clean
       # Inconclusive: the control under a new buster carried the canary too (state that is not
-      # tied to the buster), or a fresh buster drew a cache hit, so the buster is not keyed.
+      # tied to the buster), a fresh buster drew a cache hit, so the buster is not keyed, or
+      # only the captured session was served the poisoned entry.
       Review
       Blocked
       Errored
@@ -123,8 +122,11 @@ module Gori
       # In send order: poison, probe, control. Each is sent only when the previous one carried
       # the canary.
       getter trials : Array(Authorize::Trial)
+      # The probe again without Cookie/Authorization, sent when the capture carries them and
+      # the rest read `poisoned`: an entry only the captured session reaches is not shared.
+      getter anonymous : Authorize::Trial?
 
-      def initialize(@input, @canary, @verdict, @trials = [] of Authorize::Trial)
+      def initialize(@input, @canary, @verdict, @trials = [] of Authorize::Trial, @anonymous = nil)
       end
 
       def poison : Authorize::Trial?
@@ -213,7 +215,8 @@ module Gori
         decided = preflight_verdict(pre)
         break if decided
       end
-      results, keyed = check_inputs(inputs, decided, preflight, send)
+      credentialed = CacheDeception.credentialed?(detail)
+      results, keyed = check_inputs(inputs, decided, preflight, credentialed, send)
       return nil if results.empty?
       row = detail.row
       Report.new(row.id > 0 ? row.id : nil, row.method, row.url, preflight, keyed, results,
@@ -223,6 +226,7 @@ module Gori
     # Each input's result, and whether the buster is keyed. A cache hit under a fresh buster
     # settles the inputs after it without sending them; a stop ends the list early.
     private def self.check_inputs(inputs : Array(Input), decided : Verdict?, preflight : Authorize::Trial?,
+                                  credentialed : Bool,
                                   send : Proc(Authorize::Identity, Array(String), String?, Authorize::Target?)) : {Array(InputResult), Bool?}
       keyed = if decided
                 decided.review? ? false : nil
@@ -235,7 +239,7 @@ module Gori
           results << InputResult.new(input, nil, verdict)
           next
         end
-        result = check_input(input, send) || break
+        result = check_input(input, credentialed, send) || break
         results << result
         if result.fresh_buster_hit?
           keyed = false
@@ -245,9 +249,13 @@ module Gori
       {results, keyed}
     end
 
+    # Every send drops the request's no-cache headers: a cache that honours them neither stores
+    # nor serves the entry, so an unkeyed input would read `reflected`.
     private def self.identity(name : String, set : Array({String, String}) = [] of {String, String},
-                              literal : Array(String) = [] of String) : Authorize::Identity
-      Authorize::Identity.new(name, set_headers: set, remove_headers: NO_CACHE_HEADERS, literal_headers: literal)
+                              literal : Array(String) = [] of String,
+                              remove : Array(String) = [] of String) : Authorize::Identity
+      Authorize::Identity.new(name, set_headers: set,
+        remove_headers: CacheStatus::REQUEST_NO_CACHE_HEADERS + remove, literal_headers: literal)
     end
 
     def self.cache_hit?(trial : Authorize::Trial) : Bool
@@ -266,7 +274,7 @@ module Gori
       end
     end
 
-    private def self.check_input(input : Input,
+    private def self.check_input(input : Input, credentialed : Bool,
                                  send : Proc(Authorize::Identity, Array(String), String?, Authorize::Target?)) : InputResult?
       canary = "gori#{Random::Secure.hex(8)}"
       buster = Repeater::FlowRequest.cache_buster
@@ -276,7 +284,8 @@ module Gori
       trials = [] of Authorize::Trial
       loop do
         if verdict = judge(canary, trials)
-          return InputResult.new(input, canary, verdict, trials)
+          return InputResult.new(input, canary, verdict, trials) unless verdict.poisoned? && credentialed
+          return confirm_anonymous(input, canary, trials, buster, drop, send)
         end
         id, pairs, dropped = case trials.size
                              when 0 then {*poison_send(input, canary, buster), drop}
@@ -287,6 +296,22 @@ module Gori
         trials.concat(target.trials)
         return InputResult.new(input, canary, Verdict::Blocked, trials) if target.fully_blocked?
       end
+    end
+
+    # The probe once more without the captured credentials. nil when stopped.
+    private def self.confirm_anonymous(input : Input, canary : String, trials : Array(Authorize::Trial),
+                                       buster : String, drop : String?,
+                                       send : Proc(Authorize::Identity, Array(String), String?, Authorize::Target?)) : InputResult?
+      anon = send.call(identity(ANONYMOUS_NAME, remove: CacheDeception::ANONYMOUS_STRIP), [buster], drop) || return nil
+      trial = anon.trials.first
+      verdict = if anon.fully_blocked?
+                  Verdict::Blocked
+                elsif trial.summary.error
+                  Verdict::Errored
+                else
+                  carries?(trial, canary) ? Verdict::Poisoned : Verdict::Review
+                end
+      InputResult.new(input, canary, verdict, trials, trial)
     end
 
     # The probe repeats this send minus the input, so a param goes after the buster.

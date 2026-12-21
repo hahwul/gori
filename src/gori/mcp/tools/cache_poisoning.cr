@@ -27,7 +27,7 @@ module Gori
         return not_found("no flow with id #{flow_id}") unless detail
         if reason = CachePoisoning.skip_reason(detail, bool_arg(h, "unsafe_methods", false))
           return err("flow #{flow_id} cannot be checked: #{Authorize::Passive.reason_label(reason)}" \
-                     "#{reason == :unsafe_method ? " (pass unsafe_methods:true to replay it anyway — its side effect runs twice, then up to three times per input)" : ""}",
+                     "#{reason == :unsafe_method ? " (pass unsafe_methods:true to replay it anyway — its side effect runs twice, then up to four times per input)" : ""}",
             "INVALID_ARGUMENT", field: "flow_id")
         end
 
@@ -84,6 +84,7 @@ module Gori
                     emit_poisoning_trial(j, "poison", r.poison)
                     emit_poisoning_trial(j, "probe", r.probe)
                     emit_poisoning_trial(j, "control", r.control)
+                    emit_poisoning_trial(j, "anonymous", r.anonymous)
                     j.field "note", cache_poisoning_note(r, report)
                   end
                 end
@@ -111,7 +112,7 @@ module Gori
           "the canary came back on a request that never sent it, and not under a new cache buster: " \
           "the cache stored the response this unkeyed input changed. The poisoned entry is under " \
           "gori's own buster; confirm what the reflection can do (a script src, a redirect) before " \
-          "reporting. Every send carried the captured session, so also confirm a client without it gets the entry."
+          "reporting."
         in .reflected?
           "the response reflected the input, but a request without it did not get the canary: the " \
           "input is part of the cache key, or the response was not cached."
@@ -125,6 +126,10 @@ module Gori
             "this input WAS sent, and its poison or control send drew a cache hit under a fresh " \
             "buster: the buster is not part of the cache key, so the result proves nothing and the " \
             "remaining inputs were not sent. Check the live URL for the canary."
+          elsif result.anonymous
+            "the captured session was served the poisoned entry, but the same request without " \
+            "Cookie/Authorization was not: the entry is tied to that session, or the page needs it. " \
+            "Not a shared-cache poisoning as measured."
           else
             "the control under a new cache buster carried the canary too, so the reflection is not " \
             "tied to this cache entry (server-side state, or a cache that ignores the buster): judge it."
@@ -147,12 +152,12 @@ module Gori
           "`clean` = not echoed, `review` = the control carried it too or (with `buster_keyed:false`) " \
           "a fresh buster drew a cache hit so nothing was injected. A value must contain " \
           "{canary} and defaults to it. `buster_keyed:null` = no cache signal, so an ignored buster " \
-          "cannot be ruled out. ACTIVE: 2 preflights plus up to 3 requests per input, " \
+          "cannot be ruled out. ACTIVE: 2 preflights plus up to 4 requests per input (the 4th re-probes without Cookie/Authorization when the capture has them), " \
           "GET/HEAD/OPTIONS only unless unsafe_methods:true." do |s|
           s.field "flow_id", intprop("captured flow id to check (from list_history)"), required: true
           s.field "headers", arr_or_str_prop("headers to test: \"NAME\" or \"NAME: VALUE\", VALUE containing {canary}")
           s.field "params", arr_or_str_prop("query params to test: \"NAME\" or \"NAME=VALUE\", VALUE containing {canary}")
-          s.field "unsafe_methods", boolprop("also check a non-GET/HEAD/OPTIONS flow: its side effect runs twice, then up to three times per input")
+          s.field "unsafe_methods", boolprop("also check a non-GET/HEAD/OPTIONS flow: its side effect runs twice, then up to four times per input")
           s.field "verify", boolprop("verify upstream TLS certificates (default true)")
           s.field "timeout_ms", intprop("per-request connect + idle timeout in ms (default 15000)")
           s.field "allow_unscoped", boolprop("check outside the configured scope, or when none is configured (else refused)")

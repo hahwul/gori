@@ -154,6 +154,27 @@ describe Gori::CacheDeception do
     control.should_not contain("Authorization:")
   end
 
+  it "drops the captured no-cache request headers from every send, and still skips a flow with no credential" do
+    origin = Gori::Fuzz::Origin.new("https", "h.test", 443)
+    backend = CacheDeceptionBackend.new(origin)
+    engine = AZ::Engine.new(->(_origin : Gori::Fuzz::Origin, _http2 : Bool, _sni : String?) {
+      backend.as(Gori::Fuzz::Backend)
+    })
+    row = Gori::Store::FlowRow.new(1_i64, 1_i64, "https", "GET", "h.test", 443,
+      "/account", 200, 100_i64, Gori::Store::FlowState::Complete)
+    reload = "Cache-Control: no-cache\r\nPragma: no-cache\r\n"
+    request = "GET /account HTTP/1.1\r\nHost: h.test\r\nCookie: session=secret\r\n#{reload}\r\n".to_slice
+    detail = Gori::Store::FlowDetail.new(row, "HTTP/1.1", request, nil, nil, nil)
+
+    CD.check(engine, detail).not_nil!
+    backend.sent.size.should eq(3)
+    backend.sent.none? { |b| String.new(b).includes?("Cache-Control") || String.new(b).includes?("Pragma") }.should be_true
+    String.new(backend.sent.first).should contain("Cookie: session=secret")
+
+    bare = Gori::Store::FlowDetail.new(row, "HTTP/1.1", "GET /account HTTP/1.1\r\nHost: h.test\r\n#{reload}\r\n".to_slice, nil, nil, nil)
+    CD.skip_reason(bare, false).should eq(:nothing_to_strip)
+  end
+
   it "reports REVIEW when a cache ignores the query buster and serves the private body again" do
     origin = Gori::Fuzz::Origin.new("https", "h.test", 443)
     backend = CacheDeceptionBackend.new(origin, query_ignored: true)
@@ -262,6 +283,7 @@ describe Gori::CacheDeception do
     ids.size.should eq(2)
     ids.first.baseline?.should be_true
     ids.last.name.should eq("anonymous")
-    ids.last.remove_headers.should eq(["Cookie", "Authorization"])
+    ids.last.remove_headers.should eq(["Cookie", "Authorization", "Cache-Control", "Pragma"])
+    ids.first.remove_headers.should eq(["Cache-Control", "Pragma"])
   end
 end
