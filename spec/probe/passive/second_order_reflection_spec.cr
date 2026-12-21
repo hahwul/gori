@@ -16,9 +16,9 @@ private def gzip(text : String) : String
 end
 
 # The flow a probe was built from, and the ledger rows its request planted.
-private def plant(store : Gori::Store, tokens = [TOKEN], rule = "reflected_param") : Int64
+private def plant(store : Gori::Store, tokens = [TOKEN]) : Int64
   source = probe_capture_flow(store, HTML, target: "/profile?name=alice", body: "saved")
-  Planted.record(store, rule, tokens.map { |t| Param.new("query", "name", t) }, "acme.test", source.row.id)
+  Planted.record(store, "reflected_param", tokens.map { |t| Param.new("query", "name", t) }, "acme.test", source.row.id)
   source.row.id
 end
 
@@ -62,15 +62,6 @@ describe Gori::Probe::Passive::SecondOrderReflection do
       end
     end
 
-    it "is found for the wide marker the cache poisoning check plants" do
-      with_store do |store|
-        wide = Planted.fresh
-        plant(store, [wide], rule: "cache_poisoning")
-        check(store, target: "/log", body: "host=#{wide}").map(&.evidence.not_nil!.includes?("by cache_poisoning"))
-          .should eq([true])
-      end
-    end
-
     it "is reported once per marker, and each marker of a page on its own" do
       with_store do |store|
         plant(store, [TOKEN, "gq5ec0de02"])
@@ -103,7 +94,7 @@ describe Gori::Probe::Passive::SecondOrderReflection do
     it "is a token-shaped string that is not in the ledger" do
       with_store do |store|
         plant(store)
-        check(store, target: "/admin", body: "gq5ec0deff gori0123456789abcdef").should be_empty
+        check(store, target: "/admin", body: "gq5ec0deff gq5ec0de0").should be_empty
       end
     end
 

@@ -188,14 +188,11 @@ module Gori
         true
       end
 
-      # Does a canary start at `i`? `i` + LEN must be in bounds.
-      def self.at?(bytes : Bytes, i : Int32) : Bool
-        bytes.unsafe_fetch(i) == 0x67_u8 && bytes.unsafe_fetch(i + 1) == 0x71_u8 && hex_tail?(bytes, i + 2)
-      end
-
       # Is `s` exactly a canary — `gq` + 8 lower-hex, `LEN` bytes and no more?
       def self.shaped?(s : String) : Bool
-        s.bytesize == LEN && at?(s.to_slice, 0)
+        return false unless s.bytesize == LEN
+        b = s.to_slice
+        b.unsafe_fetch(0) == 0x67_u8 && b.unsafe_fetch(1) == 0x71_u8 && hex_tail?(b, 2)
       end
 
       # Yield the start offset of every `gq`+8-hex canary token in `bytes`. `Slice(UInt8)#index`
@@ -211,7 +208,7 @@ module Gori
           break unless found = bytes.index(0x67_u8, i)
           break if found > last
           i = found
-          yield i if at?(bytes, i)
+          yield i if bytes.unsafe_fetch(i + 1) == 0x71_u8 && hex_tail?(bytes, i + 2)
           i += 1
         end
       end

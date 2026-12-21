@@ -127,8 +127,8 @@ module Gori
         ids = [] of Int64
         return ids unless issue.code == Passive::SecondOrderReflection::CODE
         return ids unless evidence = issue.evidence
-        Planted.each_token(evidence.to_slice) do |at, len|
-          store.probe_planted(evidence.byte_slice(at, len), max_age: nil).try(&.flow_id).try { |id| ids << id }
+        Miner::Canary.each_token(evidence.to_slice) do |at|
+          store.probe_planted(evidence.byte_slice(at, Miner::Canary::LEN), max_age: nil).try(&.flow_id).try { |id| ids << id }
         end
         ids
       end

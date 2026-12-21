@@ -7,7 +7,6 @@ require "./cache_status"
 require "./discover/headers"
 require "./proxy/codec/content_decode"
 require "./proxy/codec/http1"
-require "./probe/planted"
 require "./repeater/flow_request"
 require "./store/models"
 
@@ -224,16 +223,6 @@ module Gori
         blocked_reason, sent, results.size < inputs.size)
     end
 
-    # Record every canary this report sent in the planted-token ledger (#2273), so a response
-    # that renders one later, outside the cache this check tests, is reported as second-order
-    # reflection. One call for both surfaces.
-    def self.record_planted(store : Store, report : Report, host : String) : Nil
-      params = report.results.compact_map do |r|
-        r.canary.try { |c| Probe::Active::Param.new(r.input.kind.header? ? "header" : "query", r.input.name, c) }
-      end
-      Probe::Planted.record(store, "cache_poisoning", params, host, report.flow_id)
-    end
-
     # Each input's result, and whether the buster is keyed. A cache hit under a fresh buster
     # settles the inputs after it without sending them; a stop ends the list early.
     private def self.check_inputs(inputs : Array(Input), decided : Verdict?, preflight : Authorize::Trial?,
@@ -287,7 +276,7 @@ module Gori
 
     private def self.check_input(input : Input, credentialed : Bool,
                                  send : Proc(Authorize::Identity, Array(String), String?, Authorize::Target?)) : InputResult?
-      canary = Probe::Planted.fresh
+      canary = "gori#{Random::Secure.hex(8)}"
       buster = Repeater::FlowRequest.cache_buster
       # A param the capture already carries leaves the poison and the probe, so the canary is
       # the only value an origin reads and the probe is the poison minus the param.

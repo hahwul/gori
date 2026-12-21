@@ -55,10 +55,10 @@ module Gori
         # its `256 canaries echoed` page, where every token is one the request carries.
         private def collect(bytes : Bytes, where : String,
                             seen : Array({Bytes, String})?) : Array({Bytes, String})?
-          Planted.each_token(bytes) do |at, len|
+          Miner::Canary.each_token(bytes) do |at|
             seen ||= [] of {Bytes, String}
             return seen if seen.size >= MAX_SEEN
-            seen << {bytes[at, len], where}
+            seen << {bytes[at, Miner::Canary::LEN], where}
           end
           seen
         end
@@ -67,7 +67,7 @@ module Gori
         # is content-encoded.
         private def request_tokens(detail : Store::FlowDetail) : Set(Bytes)
           sent = Set(Bytes).new
-          add = ->(bytes : Bytes) { Planted.each_token(bytes) { |at, len| sent << bytes[at, len] } }
+          add = ->(bytes : Bytes) { Miner::Canary.each_token(bytes) { |at| sent << bytes[at, Miner::Canary::LEN] } }
           add.call(detail.request_head)
           if body = detail.request_body
             add.call(body)

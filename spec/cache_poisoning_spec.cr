@@ -114,23 +114,6 @@ private def check(origin : PoisonOrigin, inputs : Array(CP::Input), stop : Proc(
 end
 
 describe Gori::CachePoisoning do
-  it "records each canary it sent in the planted-token ledger, and none for an unsent input" do
-    with_store do |store|
-      report = check(PoisonOrigin.new, [header("X-Forwarded-Host"), param("utm")]).not_nil!
-      CP.record_planted(store, report, "h.test")
-      rows = report.results.map { |r| store.probe_planted(r.canary.not_nil!).not_nil! }
-      rows.map { |r| {r.rule_id, r.location, r.name, r.host, r.flow_id} }.should eq([
-        {"cache_poisoning", "header", "X-Forwarded-Host", "h.test", 1_i64},
-        {"cache_poisoning", "query", "utm", "h.test", 1_i64},
-      ])
-
-      unsent = check(PoisonOrigin.new(ignore_buster: true), [header("X-Forwarded-Host")]).not_nil!
-      unsent.results.map(&.canary).should eq([nil])
-      CP.record_planted(store, unsent, "h.test")
-      store.@db.scalar("SELECT COUNT(*) FROM probe_planted_tokens").should eq(2)
-    end
-  end
-
   it "reports POISONED when an unkeyed header's canary is served to a request without it" do
     origin = PoisonOrigin.new
     report = check(origin, [header("X-Forwarded-Host")]).not_nil!

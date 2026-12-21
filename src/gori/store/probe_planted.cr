@@ -9,7 +9,7 @@ module Gori
 
     # Newest rows kept. A probed surface plants one token per parameter per rule, so this is a
     # few hundred surfaces; it also bounds the odds that a token-shaped string a target emits
-    # on its own equals a live row (cap / 2^32 for the short shape).
+    # on its own equals a live row (cap / 2^32).
     PROBE_PLANTED_CAP = 20_000
     # A token older than this neither matches nor stays.
     PROBE_PLANTED_MAX_AGE = 30.days
