@@ -240,6 +240,22 @@ private def hosts_editor(saves : Array(Int32)? = nil, toasts : Array(String)? = 
   ov
 end
 
+describe "Global editor scope" do
+  it "keeps scope visible on the smallest Hosts and Env cards, including prefix edits" do
+    area = Rect.new(0, 0, 32, 12)
+    hosts = OverlayHarness.new(HostsOverlay.new, area: area)
+    hosts.rendered?("HOSTS").should be_true
+    hosts.rendered?("global").should be_true
+    env = EnvOverlay.new
+    h = OverlayHarness.new(env, area: area)
+    h.rendered?("global prefix").should be_true
+    h.rendered?("p edit").should be_true
+    env.prefix_edit_start
+    h.rendered?("global prefix").should be_true
+    OverlayHarness.new(env).rendered?("prefix (all projects)").should be_true
+  end
+end
+
 describe "C5 · HostsOverlay on the Overlay seam" do
   it "supplies chrome, and swaps the hint when the add row opens" do
     with_hosts([] of {String, String}) do

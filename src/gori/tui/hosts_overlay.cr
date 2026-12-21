@@ -46,6 +46,10 @@ module Gori::Tui
     private abstract def too_small_what : String
     private abstract def meta : String
 
+    private def card_title(box : Rect) : String
+      title
+    end
+
     # Card lines between the title and the list.
     private abstract def header_rows : Int32
     private abstract def draw_header(screen : Screen, box : Rect) : Nil
@@ -329,8 +333,11 @@ module Gori::Tui
         Overlay.too_small(screen, area, too_small_what)
         return
       end
-      Frame.card(screen, box, title, border: Theme.border_focus)
-      Frame.border_meta(screen, box, title, meta, bg: Theme.panel)
+      # Keep the scope even when the count or a long variable prefix cannot fit.
+      heading = card_title(box)
+      Frame.card(screen, box, heading, border: Theme.border_focus)
+      Frame.border_meta(screen, box, heading, meta, bg: Theme.panel) ||
+        Frame.border_meta(screen, box, heading, "global", bg: Theme.panel)
       draw_header(screen, box)
 
       cap = list_capacity(box)
@@ -434,6 +441,11 @@ module Gori::Tui
 
     def title : String
       "HOST OVERRIDES"
+    end
+
+    private def card_title(box : Rect) : String
+      # The full title and the global marker need 29 columns including padding.
+      box.w < 29 ? "HOSTS" : title
     end
 
     def shortcut_hints : HintRow

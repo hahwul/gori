@@ -99,7 +99,7 @@ module Gori::Tui
       Field.new("Outbound TLS",
         "per-host client certificates, protocol range and TLS fingerprint (groups/sigalgs/ALPN, or a chrome/firefox/safari/curl preset) — edit with `gori settings --edit` (outbound_tls); check what actually goes on the wire with `gori settings tls-fingerprint`",
         readonly: true),
-      Field.new("Host overrides", "↵ to edit the global IP→host map (a /etc/hosts for this proxy)", opener: :hosts),
+      Field.new("Host overrides", "↵ edits global host overrides · project entries take precedence", opener: :hosts),
     ]
     # Command modifier: the stored values ARE the choices (Settings.command_modifier); the
     # labels are what the row shows for each.

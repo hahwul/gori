@@ -448,7 +448,7 @@ module Gori::Tui
       if search = @search
         return search.render(screen, box, standalone)
       end
-      Frame.card(screen, box, "PREFERENCES", border: Theme.border_focus)
+      Frame.card(screen, box, "PREFERENCES · global", border: Theme.border_focus)
       strip = Rect.new(box.x + 2, box.y + 2, box.w - 4, 1)
       # `bg: Theme.panel`: the strip sits inside the card, not on the canvas — the default
       # painted each unselected group label on its own black band.
@@ -664,6 +664,7 @@ module Gori::Tui
         return fld ? fld.hint : ""
       end
       return "restores every section to its factory default — asks before it writes" if sec.kind == :action
+      return "↵ edits global variables · project values take precedence" if sec.sym == :env
       return "↵ edits the variable prefix for all projects" if sec.sym == :prefix
       "↵ opens the #{sec.title} editor"
     end

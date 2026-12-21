@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Settings shows which edits apply globally, which values a project inherits and what happens when you remove an override (#2263)
 - Press `Ctrl+S` in `0:Tabs` to pin or unpin a tab without leaving your search (#2260)
 - Press `a` in Notifications to open the matching Activity event, then `Esc` to return to the filtered feed (#2259)
 - Find a field across all Preferences groups with `Ctrl+F` without losing unsaved edits (#2261)

@@ -42,7 +42,17 @@ Edits go to a working copy. Nothing is written until you press `↵`, and `Esc` 
 
 On a field row, `Ctrl-R` restores that section's defaults into the working copy, which still needs `↵`. On an **opener** row there is no working copy, so it asks first and then writes immediately. The tab bar, the theme and your hotkeys can each be reset this way. **Env**, **User-Agents** and **Host overrides** hold entries you typed, so `Ctrl-R` there leaves them in place and tells you so. The factory reset below clears them, after a warning.
 
-**Prefix** applies to all projects. Press `↵` to edit it in the global editor. This row does not support `Ctrl-R` reset.
+## Global and project settings
+
+With a project open, check the label at the top of the editor before making a change.
+
+| Global editor | Project editor | Which value applies |
+|---|---|---|
+| **Variables → Env** | **Project → Env** | A project variable wins for the same key. Delete it to use the global value again, if one exists. |
+| **Network → Host overrides** | **Project → Hosts** | A project entry wins for the same hostname. Deleting it leaves the global list intact. |
+| **Variables → Prefix** | — | The prefix changes for all projects, including projects with their own variables. |
+
+In **Project → Settings**, select a row to see its saved source. **Inherits global** follows changes to the global default. A **project override** stays in effect until changed or removed. Removing it restores inheritance. **Project only** has no global value to fall back to. A blank field may be invalid, so check the source again after saving.
 
 ## Field Types
 
