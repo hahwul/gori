@@ -159,7 +159,27 @@ module Gori
         id = required_id(h, "id")
         f = store.get_issue(id)
         return not_found("no issue with id #{id}") unless f
+        format = str(h, "format") || "json"
+        return issue_nuclei(h, f) if format == "nuclei"
+        return err("format must be json|nuclei", "INVALID_ARGUMENT", field: "format") unless format == "json"
+        if present?(h, "include_sensitive")
+          return err("'include_sensitive' only applies to format nuclei", "INVALID_ARGUMENT", field: "include_sensitive")
+        end
         Result.new(JSON.build { |j| Serialize.issue(j, f, store, retest: true, items_cap: ISSUE_ITEMS_MAX) })
+      end
+
+      private def issue_nuclei(h, f : Store::Issue) : Result
+        include_sensitive = bool_arg(h, "include_sensitive", false)
+        t = Issues::Export.nuclei(f, store, include_sensitive, include_sensitive ? nil : Redact::Policy.ambient(store))
+        return err("issue #{f.id} has no Nuclei template: #{t}", "INVALID_ARGUMENT", field: "id") if t.is_a?(String)
+        Result.new(JSON.build do |j|
+          j.object do
+            j.field "id", f.id
+            j.field "format", "nuclei"
+            emit_export_document(j, t.document)
+            j.field "notes", t.notes
+          end
+        end)
       end
 
       @[Tool("create_issue", gated: true, agent_action: true, permission: "write", open_world: false, destructive: false, feature: "issues")]
@@ -359,6 +379,8 @@ module Gori
           "`evidence` (frozen copies), #{ISSUE_ITEMS_MAX} each; past that `*_truncated` and " \
           "`*_total`, and list_links / list_evidence page them." do |s|
           s.field "id", intprop("issue id"), required: true
+          s.field "format", enumprop("default json; nuclei = a template that re-runs the check (`notes` says when it is status-only)", %w[json nuclei])
+          s.field "include_sensitive", boolprop("nuclei: keep credential headers and bodies")
         end
 
         return unless @allow_actions
