@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Run **Check cache deception** on a History flow and **Check cache poisoning** on a Miner header or query finding from the palette. The verdict arrives as a notification, and a hit is recorded as a Probe finding to promote (#2276)
 - `gori run cache-poisoning` and MCP `cache_poisoning_check` test the headers and query params you name for web cache poisoning, using a unique canary under a fresh cache buster and refusing to inject when the buster is not part of the cache key. A hit is confirmed again without the captured session (#2272, #2281)
 - `gori run cache-deception` and `cache_deception_check` no longer miss a cached response when the captured request carried `Cache-Control: no-cache` or `Pragma` (#2281)
 - Activity distinguishes an empty log, filtered results and read failures. Notes and Project show the next step with your current shortcut (#2265)
