@@ -149,6 +149,7 @@ module Gori
       j.field "json_rpc" do
         j.object do
           j.field "mcp", JsonRpc.mcp?(ex)
+          j.field "a2a", JsonRpc.a2a?(ex)
           j.field "calls_total", ex.calls.size if ex.calls.size > cap
           j.field "calls" do
             j.array do

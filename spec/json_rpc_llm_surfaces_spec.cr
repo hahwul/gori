@@ -50,6 +50,24 @@ private def pane_text(store : Gori::Store) : String
 end
 
 describe "JSON-RPC / MCP and LLM decoding — every surface" do
+  it "shows an A2A call in History and identifies it in CLI and MCP flow details" do
+    with_store do |store|
+      request = %({"jsonrpc":"2.0","id":3,"method":"tasks/get","params":{"id":"task-1"}})
+      response = %({"jsonrpc":"2.0","id":3,"result":{"id":"task-1","status":{"state":"completed"}}})
+      id = body_flow(store, request, response, "application/json")
+      detail = store.get_flow(id).not_nil!
+      rpc = decoded_json(detail)["json_rpc"]
+      rpc["a2a"].as_bool.should be_true
+      rpc["mcp"].as_bool.should be_false
+      rpc["calls"][0]["label"].as_s.should eq("task-1")
+      JSON.parse(Gori::MCP::Serialize.flow_detail_json(detail))["json_rpc"]["a2a"].as_bool.should be_true
+      text = pane_text(store)
+      text.should contain("A2A")
+      text.should contain("tasks/get task-1")
+      text.should contain("completed")
+    end
+  end
+
   it "emits json_rpc for an MCP tools/call answered over SSE (CLI json, MCP get_flow, TUI)" do
     with_store do |store|
       id = body_flow(store, TOOL_CALL, MCP_STREAM, "text/event-stream")

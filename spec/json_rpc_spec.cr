@@ -40,6 +40,27 @@ describe Gori::JsonRpc do
     Gori::JsonRpc.display(ex).should contain("# ⇠ stream notifications/progress")
   end
 
+  it "identifies A2A calls, pairs SSE replies and labels task operations" do
+    request = %({"jsonrpc":"2.0","id":7,"method":"message/stream","params":{"message":{"role":"user","parts":[{"kind":"text","text":"hello"}]}}})
+    response = "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"kind\":\"task\",\"id\":\"task-1\"}}\n\n"
+    ex = rpc(request, response, "text/event-stream").not_nil!
+    Gori::JsonRpc.a2a?(ex).should be_true
+    Gori::JsonRpc.mcp?(ex).should be_false
+    Gori::JsonRpc.summary(ex).should eq("A2A · 1 call · message/stream")
+    Gori::JsonRpc.display(ex).should contain("task-1")
+
+    task = rpc(%({"jsonrpc":"2.0","id":8,"method":"tasks/get","params":{"id":"task-1"}}),
+      %({"jsonrpc":"2.0","id":8,"result":{"id":"task-1","status":{"state":"completed"}}})).not_nil!
+    task.calls[0].label.should eq("task-1")
+    Gori::JsonRpc.summary(task).should contain("tasks/get task-1")
+  end
+
+  it "does not identify similar generic JSON-RPC methods as A2A" do
+    ex = rpc(%({"jsonrpc":"2.0","id":1,"method":"tasks/getMore"}), "").not_nil!
+    Gori::JsonRpc.a2a?(ex).should be_false
+    Gori::JsonRpc.summary(ex).should start_with("JSON-RPC")
+  end
+
   it "decodes no stream past MAX_BODY, as it decodes no plain reply past it" do
     event = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n"
     body = event * (Gori::JsonRpc::MAX_BODY // event.bytesize + 1)
