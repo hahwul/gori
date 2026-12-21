@@ -1210,6 +1210,7 @@ describe "Gori::Store#search (QL)" do
       # lands, so a pending flow never matches them.
       store.search(Gori::QL.parse("respsize:>=0"), 50).map(&.id).should_not contain(pending)
       store.search(Gori::QL.parse("dur:>=0"), 50).map(&.id).should_not contain(pending)
+      store.search(Gori::QL.parse("-ttfb:>500ms"), 50).map(&.id).should eq([small])
     end
   end
 
