@@ -7116,3 +7116,22 @@ watermark still tracks announcements independently of this local badge.
 The separator occupies a display row only when the page has both new and
 read messages. Keyboard selection counts notes. Clicks and the scroll gauge
 translate display rows back to note indices. Jobs have no unread state.
+
+### 2026-12-21 — Planted markers are a ledger, found by shape (#2273)
+
+An active check reads its marker in the response to the request that carried
+it, so a value the target stores and renders on another request went unseen.
+`Probe::Planted` records each marker a sent request carried, and the passive
+`second_order_reflection` rule looks up what a captured response holds.
+
+A response is scanned once for the token shape and each match is one keyed
+read, so the cost does not grow with the ledger (P6). The grammar has two
+shapes because both were already on the wire and each is pinned where it is
+minted: `Miner::Canary` for the active rules, whose payloads repeat it per
+parameter, and the wide marker for the cache poisoning check. A marker in the
+response to a request that carries it is ordinary reflection, not a finding.
+Miner canaries are not recorded: a run mints up to 1024 per request.
+
+The ledger is a project table bounded by count and age, written only after a
+probe left. The rule reaches it through a Proc on the passive `Context`, so
+`Passive` still names no Store. Nothing here originates a request.

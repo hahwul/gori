@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Probe now reports second-order reflection. It records the canaries that active checks and `gori run cache-poisoning` send, then flags a later captured response that renders one for a request that did not carry it, naming the parameter and both flows (#2273)
 - `gori run cache-poisoning` and MCP `cache_poisoning_check` test the headers and query params you name for web cache poisoning, and refuse to inject when the cache buster is not part of the cache key. In the TUI, run both cache checks from the palette on a History flow or a Miner finding; a hit is recorded as a Probe finding (#2272, #2281, #2276)
 - `gori run cache-deception` and `cache_deception_check` no longer miss a cached response when the captured request carried `Cache-Control: no-cache` or `Pragma` (#2281)
 - Activity distinguishes an empty log, filtered results and read failures. Notes and Project show the next step with your current shortcut (#2265)
