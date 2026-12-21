@@ -75,6 +75,7 @@ gori run <subcommand> [verb] [options]
 | `sequence` (`seq`) `[<flow-id>]` | Grade token randomness (live replay, or `--tokens` for a pasted list) |
 | `authorize [<flow-id>…]` | Replay captured flows under several identities and judge each response against a baseline (broken access control) |
 | `cache-deception [<flow-id>…]` | Check flows for web cache deception: prime authenticated, re-request anonymously, then compare with a cache-busted anonymous control |
+| `cache-poisoning [<flow-id>…]` | Check flows for web cache poisoning through the unkeyed headers and query params you name |
 | `probe [QL]` | Passive security scan (no requests) |
 | `probe issues` · `dismiss` · `promote` · `delete` | Triage persisted Probe findings |
 | `probe rules` · `mode` | List / arm scan rules; get or set the scan mode |
@@ -125,7 +126,7 @@ gori run <subcommand> [verb] [options]
 
 Common flags across read subcommands: `--project=NAME`, `--db=PATH`, `--format=FMT` (usually `text` or `json`), and `--json`, which is `--format=json` on every command whose `--format` offers it. An unknown option or subcommand prints one line naming the nearest real one (`did you mean --format?`) and where `--help` is, on stderr. A subcommand typed as an MCP tool name is answered with the command it means (`gori run list_history` names `gori run history`). Under `--json`, a reader given an id that does not exist (or a parent id, as `links --issue N`), a resend of a flow or session that does not exist (`repeater`, `repeater send`, `fuzz`, `mine`, `sequence`, `authorize`), and a single-row `delete`/`rm` that takes `--json` (or `project scope update` / `project host-override update`) of a row that does not exist, prints `{"ok":false,"error":…,"error_kind":"not_found","error_code":"NOT_FOUND","retryable":false}` on stdout, the object `send` prints for a refused send, and still exits 1 with the plain line on stderr. A write refused as a duplicate (`project scope add`/`update`, `project host-override add`/`update`) prints the same shape with `"error_kind":"duplicate"`, MCP's `"error_code":"INVALID_ARGUMENT"` and the row already there as `existing_id`. A write that did not commit, because another gori holds the project or the file is not writable, prints it with `"error_kind":"busy"`, MCP's `"error_code":"PROJECT_BUSY"` and `"retryable":true`. A project that will not open is `PROJECT_BUSY` when a peer holds it and `NO_PROJECT` otherwise, and a `--project` or `--db` that names nothing is `NOT_FOUND`. A single-row delete that takes `--json` answers `{"ok":true,"deleted":true,"id":…}` (`name`, `key` or `target` for a row addressed by one), and one that empties a table (`probe delete --all`, `grpc forget --all`) answers `{"ok":true,"deleted":true,"count":N}`. A delete's `--help` says whether it takes `--json`. Global flags go **after** the verb: `gori run rewriter rm 1 --project=x`. `gori run rewriter --project=x rm 1` is a usage error.
 
-`cache-deception` checks all named flow ids before sending; a missing id ends the run with the `NOT_FOUND` object under `--json`. An unreadable `send --request-file` and command usage refusals return `INVALID_ARGUMENT` objects under `--json`.
+`cache-deception` and `cache-poisoning` check all named flow ids before sending; a missing id ends the run with the `NOT_FOUND` object under `--json`. An unreadable `send --request-file` and command usage refusals return `INVALID_ARGUMENT` objects under `--json`.
 
 Read subcommands open the store read-only and never take the capture lock, so they are safe to run against a project a live TUI is capturing into. A `body:` query drains the search index and is therefore a write. A `--db` file that is not a gori project (another tool's SQLite database, or an empty file) is refused before anything touches it. Commands that create their database (`import --db`, `capture --db`) still initialise an empty file, but refuse one that holds another tool's tables.
 
@@ -150,18 +151,18 @@ Captured text in `text` output shows control and invisible characters by name (`
 |------------|-----------------|------------------|
 | `history` | One array, streamed row by row | One object per line |
 | `capture` | One array, opened at start and closed when the capture stops (`--for`, `--max`, a signal) | One object per completed flow, as it completes |
-| `fuzz`, `mine`, `discover`, `authorize`, `cache-deception` | One JSON array; `fuzz`'s is in index order, not completion order | One object per line, as each result lands |
+| `fuzz`, `mine`, `discover`, `authorize`, `cache-deception`, `cache-poisoning` | One JSON array; `fuzz`'s is in index order, not completion order | One object per line, as each result lands |
 | `sequence` | The single report | Each sample as it lands, then the report |
 
 | Exit code | Meaning |
 | ----------- | --------- |
 | `0` | Success |
-| `1` | Error: a failed send, an unreadable project, a mutation that could not be applied, or a `fuzz` / `mine` / `discover` / `sequence` / `authorize` / `cache-deception` run in which no request got an answer (a dead or refusing target is not a clean "nothing found") |
+| `1` | Error: a failed send, an unreadable project, a mutation that could not be applied, or a `fuzz` / `mine` / `discover` / `sequence` / `authorize` / `cache-deception` / `cache-poisoning` run in which no request got an answer (a dead or refusing target is not a clean "nothing found") |
 | `3` | A verdict gate tripped: `run fuzz --fail-if-no-matches` completed but nothing matched (and no `--stop-on` / `--stop-after-matches` condition was met), or `run probe --fail-on=LEVEL` reported an issue at or above LEVEL |
 | `126` / `127` | `run shell -- CMD` could not run CMD (`126`) or did not find it (`127`). Once CMD runs, the exit status is its own |
 | `4` | `capture` stopped because the program that started it is gone: the `--parent-pid` process exited, or STDIN closed under `--exit-on-stdin-close`. It shuts down as it does on SIGTERM |
 | `129` | `capture` stopped by SIGHUP. It shuts down as it does on SIGTERM (status and `--ready-file` removed) and keeps the status dying by HUP gave |
-| `130` | Interrupted by SIGINT/SIGTERM. `capture` (which exits `0` when `--for` or `--max` ends it), `fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception` and `repeater minimize` flush what they collected first, then exit `130` so a scripted `&& next-step` does not treat a truncated run as a finished one |
+| `130` | Interrupted by SIGINT/SIGTERM. `capture` (which exits `0` when `--for` or `--max` ends it), `fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`, `cache-poisoning` and `repeater minimize` flush what they collected first, then exit `130` so a scripted `&& next-step` does not treat a truncated run as a finished one |
 | `141` | `capture` stopped because the reader of its STDOUT went away (a broken pipe on the next flow). It shuts down as it does on SIGTERM and keeps the status dying by SIGPIPE gave |
 
 Without `--fail-if-no-matches`, a fuzz run that matched nothing *and* errored on every send still exits `1`, so "no findings" stays distinguishable from "never reached the target". With the flag, `3` wins. A run whose stop condition was met is exempt from both rules. A send that timed out can meet `--stop-on 'time:>=5000'` while it stays an unmatched error row.
@@ -874,6 +875,28 @@ gori run cache-deception --flow 12 --flow 13 --format json
 | `--format` | `text` (default), `json` (one array at the end), or `jsonl` (streamed) |
 
 Each flow reports one verdict: `cached` (the deception: anonymous served the authenticated response from a cache and the cache-busted control differed), `served` (no cache-hit evidence or a matching control without cache-hit evidence), `review` (similar but not identical, no decisive control, or a matching control that was itself a cache hit), `protected` (anonymous got a different response), `blocked` (gori refused the send), or `errored`. Each trial includes its own cache signal. The top-level `cache` is the anonymous response. Only safe methods (`GET`/`HEAD`/`OPTIONS`) are checked without `--unsafe-methods`. A flow gori cannot replay is reported on STDERR and the run moves on to the next one. The run exits `1` when no flow could be checked.
+
+### run cache-poisoning
+
+Check each selected flow for **web cache poisoning** through the inputs you name, usually ones `gori run mine` found. Each input is sent with a unique canary under a fresh cache-busting query, then the same buster is requested without the input, then a new buster without it. A preflight first requests a fresh buster with no input: if that is already a cache hit, the buster is not part of the cache key, so nothing is injected. The check sends one preflight plus up to three requests per input. It uses the Authorize engine.
+
+```bash
+gori run cache-poisoning 12 --header X-Forwarded-Host --param utm_content
+gori run cache-poisoning 12 --header 'X-Forwarded-Host: {canary}.example' --format json
+```
+
+| Option | Description |
+| -------- | ------------- |
+| `<flow-id>…`, `--flow=ID` | Captured flows to check, in the order given (repeatable) |
+| `--header=NAME[:VALUE]` | Header to test (repeatable). `VALUE` must contain `{canary}` and defaults to it |
+| `--param=NAME[=VALUE]` | Query param to test, appended after the buster (repeatable). `VALUE` must contain `{canary}` and defaults to it |
+| `--unsafe-methods` | Also check `POST`/`PUT`/`PATCH`/`DELETE`; the side effect runs once, then up to three times per input |
+| `--allow-unscoped` | Send even when the target is outside the project scope (sandbox and excludes still apply) |
+| `--timeout=SEC`, `-k`/`--insecure-upstream` | Per-request connect + idle timeout; skip upstream TLS verification |
+| `--project`, `--db` | Project to read |
+| `--format` | `text` (default), `json` (one array at the end), or `jsonl` (streamed) |
+
+Each input reports one verdict: `poisoned` (the canary was served to the request without the input, and not under a new buster), `reflected` (only the response to the input carried it), `clean` (no response carried it), `review` (the new buster carried it too, or the preflight refused the flow), `blocked` (gori refused the send), or `errored`. At least one `--header` or `--param` is required. Only safe methods (`GET`/`HEAD`/`OPTIONS`) are checked without `--unsafe-methods`. The run exits `1` when no flow could be checked.
 
 ### run session
 

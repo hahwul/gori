@@ -75,6 +75,7 @@ gori run <subcommand> [verb] [options]
 | `sequence` (`seq`) `[<flow-id>]` | 토큰 무작위성 평가 (라이브 리플레이, 또는 붙여넣은 목록은 `--tokens`) |
 | `authorize [<flow-id>…]` | 캡처된 플로우를 여러 아이덴티티로 재전송하고 각 응답을 기준선과 비교 (접근 제어 결함) |
 | `cache-deception [<flow-id>…]` | 플로우의 웹 캐시 디셉션 검사: 인증·익명 요청 후 캐시 무효화 익명 요청과 비교 |
+| `cache-poisoning [<flow-id>…]` | 지정한 키 없는 헤더와 쿼리 매개변수로 플로우의 웹 캐시 포이즈닝 검사 |
 | `probe [QL]` | 패시브 보안 스캔 (요청 없음) |
 | `probe issues` · `dismiss` · `promote` · `delete` | 저장된 Probe 발견 항목 트리아지 |
 | `probe rules` · `mode` | 스캔 규칙 목록 / 무장, 스캔 모드 조회 및 설정 |
@@ -125,7 +126,7 @@ gori run <subcommand> [verb] [options]
 
 읽기 서브커맨드의 공통 플래그는 `--project=NAME`, `--db=PATH`, `--format=FMT`(보통 `text` 또는 `json`)와, `--format`이 `json`을 제공하는 모든 명령에서 `--format=json`과 같은 `--json`입니다. 모르는 옵션이나 서브커맨드를 주면 가장 가까운 실제 이름(`did you mean --format?`)과 `--help` 위치를 한 줄로 stderr에 출력합니다. 서브커맨드를 MCP 도구 이름으로 치면 그에 해당하는 명령을 알려 줍니다(`gori run list_history`에는 `gori run history`). `--json`에서 없는 id(또는 `links --issue N`처럼 부모 id)를 조회한 명령과, 없는 플로우나 세션을 다시 보내려 한 명령(`repeater`, `repeater send`, `fuzz`, `mine`, `sequence`, `authorize`), `--json`을 받는 단건 `delete`/`rm`(그리고 `project scope update` / `project host-override update`)으로 없는 행을 가리킨 명령은 `send`가 거부된 전송에 찍는 것과 같은 객체 `{"ok":false,"error":…,"error_kind":"not_found","error_code":"NOT_FOUND","retryable":false}`를 stdout에 출력하고, stderr의 평문 한 줄과 종료 코드 1은 그대로입니다. 중복이라 거부된 쓰기(`project scope add`/`update`, `project host-override add`/`update`)는 같은 모양에 `"error_kind":"duplicate"`, MCP와 같은 `"error_code":"INVALID_ARGUMENT"`, 이미 있는 행의 id인 `existing_id`를 담습니다. 다른 gori가 프로젝트를 잡고 있거나 파일에 쓸 수 없어 커밋되지 않은 쓰기는 같은 모양에 `"error_kind":"busy"`, MCP와 같은 `"error_code":"PROJECT_BUSY"`, `"retryable":true`를 담습니다. 열리지 않는 프로젝트는 다른 gori가 잡고 있으면 `PROJECT_BUSY`, 그 밖에는 `NO_PROJECT`이고, 아무것도 가리키지 않는 `--project`나 `--db`는 `NOT_FOUND`입니다. `--json`을 받는 단건 삭제는 `{"ok":true,"deleted":true,"id":…}`로 답합니다(이름이나 키로 가리키는 행은 `name`, `key`, `target`). 테이블을 비우는 삭제(`probe delete --all`, `grpc forget --all`)는 `{"ok":true,"deleted":true,"count":N}`로 답합니다. `--json`을 받는지는 각 삭제의 `--help`에 나옵니다. 전역 플래그는 **동사 뒤에** 옵니다. `gori run rewriter rm 1 --project=x`는 되고, `gori run rewriter --project=x rm 1`은 사용법 오류입니다.
 
-`cache-deception`은 전송 전에 지정한 모든 flow id를 확인합니다. 없는 id가 있으면 `--json`에서 `NOT_FOUND` 객체를 반환하며 실행을 중단합니다. 읽을 수 없는 `send --request-file`과 명령 사용법 오류는 `--json`에서 `INVALID_ARGUMENT` 객체를 반환합니다.
+`cache-deception`과 `cache-poisoning`은 전송 전에 지정한 모든 flow id를 확인합니다. 없는 id가 있으면 `--json`에서 `NOT_FOUND` 객체를 반환하며 실행을 중단합니다. 읽을 수 없는 `send --request-file`과 명령 사용법 오류는 `--json`에서 `INVALID_ARGUMENT` 객체를 반환합니다.
 
 읽기 서브커맨드는 스토어를 읽기 전용으로 열고 캡처 락을 잡지 않으므로, 라이브 TUI가 캡처 중인 프로젝트를 대상으로 실행해도 안전합니다. `body:` 질의는 검색 인덱스를 비우므로 쓰기입니다. gori 프로젝트가 아닌 `--db` 파일(다른 도구의 SQLite 데이터베이스나 빈 파일)은 파일에 손대기 전에 거부합니다. 데이터베이스를 만드는 명령(`import --db`, `capture --db`)은 빈 파일은 계속 초기화하지만, 다른 도구의 테이블이 든 파일은 거부합니다.
 
@@ -143,18 +144,18 @@ gori run <subcommand> [verb] [options]
 |-----------|-----------------|------------------|
 | `history` | 배열 하나, 행 단위로 스트리밍 | 한 줄에 객체 하나 |
 | `capture` | 배열 하나, 시작할 때 열고 캡처가 멈출 때(`--for`, `--max`, 시그널) 닫음 | 완료된 플로우마다, 완료되는 대로 객체 하나 |
-| `fuzz`, `mine`, `discover`, `authorize`, `cache-deception` | JSON 배열 하나. `fuzz`는 완료 순서가 아니라 인덱스 순서 | 결과가 나올 때마다 한 줄씩 |
+| `fuzz`, `mine`, `discover`, `authorize`, `cache-deception`, `cache-poisoning` | JSON 배열 하나. `fuzz`는 완료 순서가 아니라 인덱스 순서 | 결과가 나올 때마다 한 줄씩 |
 | `sequence` | 보고서 하나 | 샘플이 나올 때마다 한 줄씩, 마지막에 보고서 |
 
 | 종료 코드 | 의미 |
 |-----------|------|
 | `0` | 성공 |
-| `1` | 오류: 전송 실패, 열 수 없는 프로젝트, 적용되지 못한 변경, 또는 어떤 요청도 응답을 받지 못한 `fuzz` / `mine` / `discover` / `sequence` / `authorize` / `cache-deception` 실행(대상이 죽었거나 거부하는 것은 "결과 없음"과 다릅니다) |
+| `1` | 오류: 전송 실패, 열 수 없는 프로젝트, 적용되지 못한 변경, 또는 어떤 요청도 응답을 받지 못한 `fuzz` / `mine` / `discover` / `sequence` / `authorize` / `cache-deception` / `cache-poisoning` 실행(대상이 죽었거나 거부하는 것은 "결과 없음"과 다릅니다) |
 | `3` | 판정 게이트 발동: `run fuzz --fail-if-no-matches`가 완료했지만 매칭이 없음(그리고 `--stop-on` / `--stop-after-matches` 조건도 충족되지 않음), 또는 `run probe --fail-on=LEVEL`이 LEVEL 이상의 이슈를 보고함 |
 | `126` / `127` | `run shell -- CMD`가 CMD를 실행하지 못함(`126`) 또는 찾지 못함(`127`). CMD가 실행되면 CMD의 종료 코드를 그대로 돌려줍니다 |
 | `4` | 띄운 프로그램이 사라져서 멈춘 `capture`: `--parent-pid` 프로세스가 끝났거나, `--exit-on-stdin-close`에서 STDIN이 닫혔습니다. SIGTERM과 같은 방식으로 정리합니다 |
 | `129` | SIGHUP으로 멈춘 `capture`. SIGTERM과 같은 방식으로 정리하고(상태 파일과 `--ready-file` 삭제) HUP으로 죽었을 때와 같은 상태 코드를 냅니다 |
-| `130` | SIGINT/SIGTERM으로 중단. `capture`(`--for`나 `--max`로 끝나면 `0`), `fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`, `repeater minimize`는 모아 둔 것을 먼저 내보낸 뒤 `130`으로 종료하므로, 스크립트의 `&& next-step`이 잘린 실행을 끝난 실행으로 오해하지 않습니다 |
+| `130` | SIGINT/SIGTERM으로 중단. `capture`(`--for`나 `--max`로 끝나면 `0`), `fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`, `cache-poisoning`, `repeater minimize`는 모아 둔 것을 먼저 내보낸 뒤 `130`으로 종료하므로, 스크립트의 `&& next-step`이 잘린 실행을 끝난 실행으로 오해하지 않습니다 |
 | `141` | STDOUT을 읽던 쪽이 사라져서 멈춘 `capture`(다음 플로에서 파이프가 끊김). SIGTERM과 같은 방식으로 정리하고 SIGPIPE로 죽었을 때와 같은 상태 코드를 냅니다 |
 
 `--fail-if-no-matches` 없이 실행하면, 매칭이 없으면서 *동시에* 모든 전송이 실패한 fuzz는 `1`로 끝나므로, "결과 없음"과 "대상에 닿지도 못함"이 구분됩니다. 플래그를 주면 `3`이 우선합니다. 정지 조건이 충족된 실행은 두 규칙 모두에서 빠집니다. 시간 초과된 전송은 매칭되지 않은 오류 행으로 남으면서도 `--stop-on 'time:>=5000'`을 충족할 수 있습니다.
@@ -852,6 +853,28 @@ gori run cache-deception --flow 12 --flow 13 --format json
 | `--format` | `text`(기본), `json`(끝에 배열 하나), `jsonl`(스트리밍) |
 
 플로우마다 판정 하나를 보고합니다. `cached`(디셉션: 익명이 인증된 응답을 캐시에서 받았고 캐시 무효화 제어 응답은 다름), `served`(캐시 히트 증거가 없거나 캐시 히트가 없는 제어 응답과 일치), `review`(비슷하지만 동일하지 않거나 제어 결과가 불분명하거나, 일치한 제어 응답도 캐시 히트임), `protected`(익명이 다른 응답을 받음), `blocked`(gori가 전송 거부), `errored` 중 하나입니다. 각 시도의 `cache`는 해당 응답의 캐시 상태이며 최상위 `cache`는 익명 응답 상태입니다. `--unsafe-methods` 없이는 안전한 메서드(`GET`/`HEAD`/`OPTIONS`)만 검사합니다. 재전송할 수 없는 플로우는 STDERR로 알리고 다음 플로우로 넘어갑니다. 검사한 플로우가 하나도 없으면 `1`로 끝납니다.
+
+### run cache-poisoning {#run-cache-poisoning}
+
+지정한 입력으로 선택한 각 플로우에 **웹 캐시 포이즈닝**이 있는지 검사합니다. 입력은 보통 `gori run mine`이 찾은 것입니다. 입력마다 새 캐시 무효화 쿼리와 고유한 canary를 붙여 보내고, 같은 버스터로 입력 없이 요청한 뒤, 새 버스터로 입력 없이 요청합니다. 먼저 입력 없이 새 버스터로 사전 요청을 보냅니다. 이 요청이 이미 캐시 히트라면 버스터가 캐시 키에 들어가지 않는 것이므로 아무것도 주입하지 않습니다. 사전 요청 하나와 입력당 최대 세 번 요청합니다. Authorize 엔진을 사용합니다.
+
+```bash
+gori run cache-poisoning 12 --header X-Forwarded-Host --param utm_content
+gori run cache-poisoning 12 --header 'X-Forwarded-Host: {canary}.example' --format json
+```
+
+| 옵션 | 설명 |
+| -------- | ------------- |
+| `<flow-id>…`, `--flow=ID` | 검사할 캡처 플로우(순서대로, 반복 가능) |
+| `--header=NAME[:VALUE]` | 검사할 헤더(반복 가능). `VALUE`에는 `{canary}`가 들어 있어야 하며 기본값도 `{canary}` |
+| `--param=NAME[=VALUE]` | 검사할 쿼리 매개변수, 버스터 뒤에 붙음(반복 가능). `VALUE`에는 `{canary}`가 들어 있어야 하며 기본값도 `{canary}` |
+| `--unsafe-methods` | `POST`/`PUT`/`PATCH`/`DELETE`도 검사; 부작용이 한 번, 그리고 입력당 최대 세 번 실행됨 |
+| `--allow-unscoped` | 대상이 프로젝트 스코프 밖이어도 전송(샌드박스·제외 규칙은 여전히 적용) |
+| `--timeout=SEC`, `-k`/`--insecure-upstream` | 요청별 연결 + 유휴 타임아웃; 업스트림 TLS 검증 생략 |
+| `--project`, `--db` | 읽을 프로젝트 |
+| `--format` | `text`(기본), `json`(끝에 배열 하나), `jsonl`(스트리밍) |
+
+입력마다 판정 하나를 보고합니다. `poisoned`(입력 없는 요청이 canary를 받았고 새 버스터에서는 받지 않음), `reflected`(입력을 보낸 응답에만 있음), `clean`(어느 응답에도 없음), `review`(새 버스터에서도 받았거나 사전 요청이 플로우를 거부함), `blocked`(gori가 전송 거부), `errored` 중 하나입니다. `--header`나 `--param`이 하나 이상 필요합니다. `--unsafe-methods` 없이는 안전한 메서드(`GET`/`HEAD`/`OPTIONS`)만 검사합니다. 검사한 플로우가 하나도 없으면 `1`로 끝납니다.
 
 ### run session {#run-session}
 
