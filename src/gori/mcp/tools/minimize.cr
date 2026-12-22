@@ -101,6 +101,7 @@ module Gori
           Fuzz::Sender.new(Fuzz::Origin.new(scheme, host, port), ob, rec.http2? && !rec.http3?,
             @verify_upstream, rec.sni.try { |v| Env.expand(v) }, timeout: 10.seconds,
             overrides: HostOverrides.load(store), evidence: verbatim || evidence,
+            preserve_field_case: verbatim, # as a `--verbatim` send of the same tab
             # …and the tab's own TLS fingerprint (#844). A minimize is a SEND path — up to
             # SEND_CAP probes at the origin — so it has to dial the handshake the tab dials, or
             # every candidate is judged by an answer the tab will never get: an origin that

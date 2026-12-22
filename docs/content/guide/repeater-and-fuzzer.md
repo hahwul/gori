@@ -281,14 +281,14 @@ The ordinary `gori run fuzz …` command remains ephemeral. Over MCP, pass `save
 | recompute / insert `Content-Length` | off | off |
 | expand `$ENV` / `$BIND` / `$GEN` (and refuse an unresolved one) | off (left literal) | on |
 | promote a bare-LF head line to CRLF | off | on |
-| lowercase an HTTP/2 field name | off | on |
+| lowercase an HTTP/2 or HTTP/3 field name | off | on |
 | add `chrome` client hints | off | on |
 
 The session slot's header overlay still applies under both, and the URL of a `send_request{url}` still expands. Those are the request's destination, not its bytes. `spec/verbatim_semantics_spec.cr` pins this table.
 
 ### Framing a Sweep
 
-`Content-Length` is recomputed after every payload is spliced in, and one is added when the template carries a body but declares no length, so an ordinary sweep stays self-consistent. `--no-update-content-length` (MCP `update_content_length: false`, or turning off **Auto Content-Length** on the Fuzzer's ADVANCED card) turns both off for a CL / CL-TE desync test, where the length must disagree with the body. `--verbatim` (MCP `verbatim: true`) goes further, as on the Repeater: the template is sent as written, with no token expansion (`$ENV.KEY`, `$BIND.NAME` and `$GEN.*` stay literal and `$$` is not consumed), no bare-LF promotion and no client hints, so the `§…§` splice is the only change a payload makes. The TUI Fuzzer has no such toggle yet.
+`Content-Length` is recomputed after every payload is spliced in, and one is added when the template carries a body but declares no length, so an ordinary sweep stays self-consistent. `--no-update-content-length` (MCP `update_content_length: false`, or turning off **Auto Content-Length** on the Fuzzer's ADVANCED card) turns both off for a CL / CL-TE desync test, where the length must disagree with the body. `--verbatim` (MCP `verbatim: true`) goes further, as on the Repeater: the template is sent as written, with no token expansion (`$ENV.KEY`, `$BIND.NAME` and `$GEN.*` stay literal and `$$` is not consumed), no bare-LF promotion, no client hints and no HTTP/2 or HTTP/3 field-name lowercasing, so the `§…§` splice is the only change a payload makes. The TUI Fuzzer has no such toggle yet.
 
 The added length matters. An HTTP/1.1 request body has no close-delimited form, so the origin reads a body with neither `Content-Length` nor a chunked `Transfer-Encoding` as a **zero-length body**. The payloads go out unread while every row still reports a status. When `--verbatim` leaves a template in that shape, gori warns before the first send.
 

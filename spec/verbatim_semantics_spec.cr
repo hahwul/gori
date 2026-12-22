@@ -1,11 +1,12 @@
 require "./spec_helper"
+require "socket"
 
 # `--verbatim` / `verbatim: true` means ONE thing on every surface that offers it: the
 # operator's bytes go out untouched — no `$ENV`/`$BIND`/`$GEN` expansion (and no refusal of an
 # unresolved one), no bare-LF-to-CRLF promotion, no Content-Length resync or insertion, no
 # header-name case change, no client hints. The audit that produced these specs found the name
 # meaning two different things (the Fuzzer's `--verbatim` once stopped only the Content-Length
-# resync), so this file pins the three observable axes together: a drift on any surface, or a
+# resync), so this file pins the four observable axes together: a drift on any surface, or a
 # new surface that reads the flag more weakly, fails here.
 #
 # The CL-only subset has its OWN name — `--no-update-content-length` / `update_content_length:
@@ -47,7 +48,118 @@ private def fuzz_cl_only_baseline(raw : String) : String
   String.new(Gori::Fuzz::Plan.build(opts, ungated_outbound).generator.baseline_request)
 end
 
+private MIXED_CASE = "GET /x HTTP/1.1\r\nHost: h.test\r\nX-Probe: 1\r\n\r\n"
+
+# A loopback h2c origin that answers 200 and keeps each request's regular field names as they
+# were on the wire. The case of a name is settled in the h2 encoder, past every text above.
+private class NamesOrigin
+  private alias Frame = Gori::Proxy::H2::Frame
+  private alias HPACK = Gori::Proxy::H2::HPACK
+
+  getter names = [] of Array(String)
+
+  def initialize
+    @server = TCPServer.new("127.0.0.1", 0)
+    spawn do
+      while conn = @server.accept?
+        spawn serve(conn)
+      end
+    end
+  end
+
+  def url : String
+    "http://127.0.0.1:#{@server.local_address.port}"
+  end
+
+  def close : Nil
+    @server.close
+  end
+
+  private def serve(conn : TCPSocket) : Nil
+    conn.read_timeout = 5.seconds
+    Frame.read_preface(conn)
+    conn.write(Frame::Header.new(Frame::Type::Settings.value, 0_u8, 0_u32, Bytes.empty).to_bytes)
+    dec, enc = HPACK::Decoder.new, HPACK::Encoder.new
+    while f = Frame.read(conn)
+      next unless f.frame_type.try(&.headers?)
+      @names << dec.decode(f.payload).map(&.[0]).reject(&.starts_with?(':'))
+      conn.write(Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS | Frame::END_STREAM,
+        f.stream_id, enc.encode([{":status", "200"}])).to_bytes)
+    end
+  rescue
+  ensure
+    conn.close
+  end
+end
+
+private def with_names_origin(&) : Nil
+  origin = NamesOrigin.new
+  begin
+    yield origin
+  ensure
+    origin.close
+  end
+end
+
+# Two sends of a sweep, so a pooled run covers a fresh connection and a reused one.
+private def sweep_h2(url : String, verbatim : Bool, keep_alive : Bool) : Nil
+  plan = Gori::Fuzz::Plan.build(Gori::Fuzz::PlanOptions.new(MIXED_CASE, target: url, http2: true,
+    sources: [Gori::Fuzz::NullPayloads.new(2).as(Gori::Fuzz::PayloadSource)],
+    verbatim: verbatim, verify: false,
+    config: Gori::Fuzz::Config.new(concurrency: 1, keep_alive: keep_alive)), ungated_outbound)
+  plan.engine.run { }
+end
+
 describe "verbatim means the same on every surface" do
+  it "keeps an HTTP/2 field name's case on the wire, and only under verbatim" do
+    with_names_origin do |origin|
+      {true, false}.each do |verbatim|
+        name = verbatim ? "X-Probe" : "x-probe"
+        Gori::Repeater::Plan.build(Gori::Repeater::PlanOptions.new([MIXED_CASE.to_slice], http2: true,
+          preserve_field_case: verbatim, target: origin.url), ungated_outbound).send.error.should be_nil
+        origin.names.should eq([[name]])
+        origin.names.clear
+        {true, false}.each do |keep_alive|
+          sweep_h2(origin.url, verbatim, keep_alive)
+          origin.names.should eq([[name], [name]])
+          origin.names.clear
+        end
+      end
+    end
+  end
+
+  it "minimizes and records an HTTP/2 request with the names a verbatim send puts out" do
+    with_store do |store|
+      with_names_origin do |origin|
+        # A query parameter, so the search has something to remove.
+        id = store.insert_repeater(origin.url, MIXED_CASE.sub("/x", "/x?a=1").to_slice, true, true, nil, 0)
+        tools = tools_for(store)
+        {true, false}.each do |verbatim|
+          tools.call("minimize_repeater",
+            JSON.parse({repeater_id: id, verbatim: verbatim, allow_unscoped: true}.to_json)).is_error.should be_false
+          origin.names.flatten.uniq!.should eq([verbatim ? "X-Probe" : "x-probe"])
+          origin.names.clear
+
+          started = tools.call("fuzz_start", JSON.parse({target: origin.url, template: MIXED_CASE, http2: true,
+                                                         payloads: [{null: 1}], verbatim: verbatim, record_history: "all", allow_unscoped: true}.to_json))
+          started.is_error.should be_false
+          job = JSON.parse(started.text)["job_id"].as_s
+          rows = JSON::Any.new(nil)
+          200.times do
+            rows = JSON.parse(tools.call("fuzz_results", JSON.parse({job_id: job}.to_json)).text)
+            break unless rows["status"].as_s == "running"
+            sleep 10.milliseconds
+          end
+          sent = origin.names.flatten
+          sent.should eq([verbatim ? "X-Probe" : "x-probe"])
+          origin.names.clear
+          fid = rows["results"][0]["flow_id"].as_i64
+          String.new(store.get_flow(fid).not_nil!.request_head).should contain("\r\n#{sent[0]}: 1\r\n")
+        end
+      end
+    end
+  end
+
   it "leaves an unresolved $ENV literal and does not refuse the send" do
     repeater_verbatim_wire(UNRESOLVED).should contain("q=$ENV.NOT_SET")
     fuzz_verbatim_baseline(UNRESOLVED).should contain("q=$ENV.NOT_SET")

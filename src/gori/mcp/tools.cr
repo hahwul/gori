@@ -1248,6 +1248,9 @@ module Gori
         # write a manufactured WebSocket flow — and must keep writing ordinary ones for a
         # `ws_http_only` run over the same handshake bytes. See `Fuzz::HistoryRecord#record`.
         property? websocket = false
+        # The run was `verbatim`: over h2/h3 its field names went out in the case they were
+        # written, and the history recorder has to file them that way.
+        property? preserve_field_case = false
         property ws_notes = 0_i64
         property ws_note_reason : String? = nil
         # Whether the run asked for `reframe_grpc` — read only to word `grpc_stale_prefix_reason`,

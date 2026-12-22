@@ -153,7 +153,8 @@ module Gori::Fuzz
     # name and the same meaning (`Repeater::PlanOptions#expand_request?`/`#expand_bindings?`):
     # no `Env.expand_wire` (so a bare-LF head stays bare-LF and `$ENV`/`$GEN`/`$$` stay the
     # literal bytes), no session-binding pass and no client hints at the send seam
-    # (`Sender#expand_bindings?`). The `§…§` splice is the only change a payload makes.
+    # (`Sender#expand_bindings?`), no h2/h3 field-name lowercasing. The `§…§` splice is the only
+    # change a payload makes.
     #
     # A separate word from `evidence?` because it is not provenance: the template is the
     # operator's draft. It switches `Config#update_content_length?` off (`Plan.build`, before
@@ -772,6 +773,7 @@ module Gori::Fuzz
         keep_alive: config.keep_alive? && ws_script.nil?,
         idle_conns: config.concurrency.clamp(1, Engine::MAX_CONCURRENCY),
         evidence: options.evidence?, expand_bindings: !options.verbatim?,
+        preserve_field_case: options.verbatim?,
         ws_idle: config.ws_idle, ws_keep_key: config.ws_keep_key?, ws_deflate: config.ws_deflate?,
         # The run's fingerprint override (#844), validated just above so an unknown name is
         # refused before the first dial rather than applying nothing and dialling with gori's

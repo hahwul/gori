@@ -43,6 +43,21 @@ describe Gori::Repeater::H3Pool do
     end
   end
 
+  it "keeps field names as written on a fresh and a reused connection when asked to" do
+    H3Origin.open do |origin|
+      origin.on { |_, stream| H3Origin.respond(stream, 200) }
+      pool = Gori::Repeater::H3Pool.new("127.0.0.1", origin.port, false, "localhost", 5.seconds,
+        nil, 4, preserve_field_case: true)
+      begin
+        2.times { pool.send("GET / HTTP/1.1\r\nHost: p.example\r\nX-Probe: 1\r\n\r\n".to_slice).error.should be_nil }
+        pool.reused.should eq(1)
+        origin.requests.map(&.fields.last).should eq([{"X-Probe", "1"}, {"X-Probe", "1"}])
+      ensure
+        pool.close_all
+      end
+    end
+  end
+
   it "reuses the connection for a POST too: streams are independent" do
     H3Origin.open do |origin|
       origin.on { |request, stream| H3Origin.respond(stream, 200, body: String.new(request.body)) }

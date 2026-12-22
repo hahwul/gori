@@ -322,6 +322,11 @@ module Gori::Fuzz
     # session-slot overlay still applies, as on the Repeater (`Repeater::Sender#wire`).
     getter? expand_bindings : Bool
 
+    # Over h2/h3, send field names in the case (and with the whitespace) they were written:
+    # `Repeater::Sender`'s knob of the same name, set by the same `--verbatim`. Not implied by
+    # `evidence?`: a captured h1 head is title-cased, and h2 requires lowercase.
+    getter? preserve_field_case : Bool
+
     # No byte of what this sender is handed may resolve a binding: evidence, or verbatim.
     # The one race request as it goes out: bindings outside the payload spans (none on a literal
     # run), the slot overlay, and client hints unless verbatim.
@@ -424,7 +429,7 @@ module Gori::Fuzz
                    @ws_keep_key : Bool = false, tls_preset : String? = nil,
                    @ws_deflate : Bool = false,
                    @sse : Repeater::StreamBound? = Repeater::StreamBound::SWEEP,
-                   @http3 : Bool = false)
+                   @http3 : Bool = false, @preserve_field_case : Bool = false)
       @sni = sni.presence
       @tls_preset = Settings.tls_preset_normalize(tls_preset)
       # h2 used to be excluded here, on the ground that "H2Engine frames its own connection
@@ -442,10 +447,10 @@ module Gori::Fuzz
           # Dialled per origin like the others; an http:// origin gets the engine's refusal on
           # its first send rather than a pool that could never connect.
           Repeater::H3Pool.new(@origin.host, @origin.port, @verify, @sni, @timeout,
-            @overrides, idle, @tls_preset, @sse) if @origin.scheme == "https"
+            @overrides, idle, @tls_preset, @sse, @preserve_field_case) if @origin.scheme == "https"
         elsif @http2
           H2Pool.new(@origin.scheme, @origin.host, @origin.port, @verify, @sni, @timeout,
-            @overrides, idle, @tls_preset, @sse)
+            @overrides, idle, @tls_preset, @sse, @preserve_field_case)
         else
           ConnPool.new(@origin.scheme, @origin.host, @origin.port, @verify, @sni, @timeout,
             @overrides, idle, @tls_preset, @sse)
@@ -565,11 +570,13 @@ module Gori::Fuzz
         elsif @http3
           Repeater::H3Engine.send(bytes, scheme: @origin.scheme, host: @origin.host,
             port: @origin.port, verify_upstream: @verify, sni: @sni, timeout: @timeout,
-            overrides: @overrides, tls_preset: @tls_preset, sse: @sse)
+            overrides: @overrides, preserve_field_case: @preserve_field_case,
+            tls_preset: @tls_preset, sse: @sse)
         elsif @http2
           Repeater::H2Engine.send(bytes, scheme: @origin.scheme, host: @origin.host,
             port: @origin.port, verify_upstream: @verify, sni: @sni, timeout: @timeout,
-            overrides: @overrides, tls_preset: @tls_preset, sse: @sse)
+            overrides: @overrides, preserve_field_case: @preserve_field_case,
+            tls_preset: @tls_preset, sse: @sse)
         else
           Repeater::Engine.send(bytes, scheme: @origin.scheme, host: @origin.host,
             port: @origin.port, verify_upstream: @verify, sni: @sni, timeout: @timeout,

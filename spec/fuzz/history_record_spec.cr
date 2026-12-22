@@ -154,6 +154,18 @@ describe Gori::Fuzz::HistoryRecord do
       end
     end
 
+    it "files a verbatim h2 or h3 send with the field names it went out with" do
+      with_store do |store|
+        r = result_with("GET /a HTTP/1.1\r\nX-Up: 1\r\n\r\n", "HTTP/2 200\r\n\r\n", matched: true)
+        {false, true}.each do |h3|
+          id = Gori::Fuzz::HistoryRecord.record(store, r, scheme: "https", host: "t.test", port: 443,
+            http2: !h3, http3: h3, source: Gori::FlowSource::Kind::Fuzzer,
+            surface: Gori::FlowSource::Surface::Cli, preserve_field_case: true) { }.not_nil!
+          String.new(store.get_flow(id).not_nil!.request_head).should contain("\r\nX-Up: 1\r\n")
+        end
+      end
+    end
+
     it "returns nil when the result kept no request bytes (keep_bodies was :none)" do
       with_store do |store|
         r = result_with(nil, "HTTP/1.1 200 OK\r\n\r\n", matched: true)
