@@ -440,7 +440,7 @@ class Gori::Tui::RepeaterView
   # ephemeral WS/gRPC/decode tabs that never land in the `repeaters` table.
   def write_mcp_fields(j : JSON::Builder) : Nil
     j.field "target", @target
-    j.field "summary", summary(80)
+    j.field "summary", mcp_summary(80)
     j.field "http2", @http2
     j.field "http3", @http3
     j.field "auto_content_length", @auto_content_length

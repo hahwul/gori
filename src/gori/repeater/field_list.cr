@@ -40,6 +40,7 @@ module Gori::Repeater
       obj = doc.as_h?
       arr = obj.try(&.["fields"]?).try(&.as_a?)
       raise Error.new("expected a [[name,value],…] array or {\"fields\":[…]}") unless obj && arr
+      refuse_repeated_key(text)
       if unknown = obj.keys.find { |k| !KEYS.includes?(k) }
         raise Error.new("unknown key #{unknown.inspect} — use \"fields\" with \"body\" or \"body_base64\"")
       end
@@ -69,6 +70,17 @@ module Gori::Repeater
       end
       return nil unless text
       (text.as_s? || raise Error.new("\"body\" must be a string; use \"body_base64\" for exact octets")).to_slice
+    end
+
+    # `JSON.parse` keeps the last of a repeated key, so the other `body` on screen would be
+    # dropped with no notice.
+    private def self.refuse_repeated_key(text : String) : Nil
+      seen = Set(String).new
+      pull = JSON::PullParser.new(text.lchop('\uFEFF'))
+      pull.read_object do |key|
+        raise Error.new("the key #{key.inspect} appears twice") unless seen.add?(key)
+        pull.skip
+      end
     end
 
     # A `null` is an absent key, which is how a generator writes "no body".

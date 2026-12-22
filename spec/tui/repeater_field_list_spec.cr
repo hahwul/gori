@@ -145,6 +145,24 @@ describe "Repeater field list" do
     end
   end
 
+  # The send seam consumes `$$`, and a field list never reaches it. A `$BIND` that would resolve
+  # there stays a token here: the operator replaces it.
+  it "opens an escaped token as the bytes a send of the tab would carry" do
+    {Gori::Env::Syntax::Namespaced => "$$BIND.X", Gori::Env::Syntax::Bare => "$$IFS"}.each do |syntax, escaped|
+      with_env_syntax(syntax) do
+        with_fl_session do |_, host|
+          c = field_tab(host, request: "POST /?a=#{escaped} HTTP/1.1\r\nHost: a\r\nX: $BIND.Y\r\nContent-Length: 99\r\n\r\n#{escaped}")
+          list = c.current_view.not_nil!.field_list.as(Gori::Repeater::FieldList)
+          plain = escaped.lchop('$')
+          list.path.should eq("/?a=#{plain}")
+          list.fields.should contain({"x", "$BIND.Y"})
+          list.fields.should contain({"content-length", plain.bytesize.to_s})
+          String.new(list.body.not_nil!).should eq(plain)
+        end
+      end
+    end
+  end
+
   it "sends nothing while the document is not a field list, and says why" do
     origin = FieldOrigin.new
     begin
@@ -294,14 +312,22 @@ describe "Repeater field list" do
     begin
       with_env_syntax(Gori::Env::Syntax::Namespaced) do
         with_fl_session do |_, host|
-          c = field_tab(host, request: "GET /k/$ENV.SECRET HTTP/1.1\r\nHost: a\r\nX-Key: $ENV.SECRET\r\n\r\n")
+          c = field_tab(host, request: "GET /k/$ENV.SECRET/§$ENV.SECRET¦base64-encode§ HTTP/1.1\r\nHost: a\r\nX-Key: $ENV.SECRET\r\n\r\n")
+          encoded = Base64.strict_encode("hunter2-value")
+          c.current_view.not_nil!.request_text.should contain(encoded)
+          c.toggle_subtab_mark(1)
           c.current_view.not_nil!.request_text.should contain("hunter2-value") # what `^R` sends
           snap = JSON.build { |j| c.write_mcp_context(j) }
-          snap.should_not contain("hunter2")
+          marks = JSON.build { |j| c.write_mcp_selection(j) }
+          marks.should contain("field list")
+          {snap, marks}.each do |published|
+            published.should_not contain("hunter2")
+            published.should_not contain(encoded)
+          end
           active = JSON.parse(snap)["active"]
           active["field_list_mode"].as_bool.should be_true
           active["request"]?.should be_nil
-          active["summary"].as_s.should eq("GET /k/$ENV.SECRET")
+          active["summary"].as_s.should eq("field list")
         end
       end
     ensure

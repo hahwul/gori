@@ -1931,9 +1931,17 @@ module Gori
       # from the first `:method`/`:path`, the fields a conformant receiver routes on. Never put
       # on the wire; the HPACK block is.
       def self.field_scope_line(fields : Array({String, String})) : Bytes
-        method = HeadCodec.pseudo(fields, ":method") || "GET"
-        path = HeadCodec.pseudo(fields, ":path") || "/"
+        method, path = scope_tokens(fields)
         "#{method} #{path} HTTP/2\r\n\r\n".to_slice
+      end
+
+      # `:method` and `:path` as ONE token each. The gate reads the second whitespace-separated
+      # token as the path, so a `:method` of `GET /allowed` had it judge `/allowed` while the
+      # stream carried another `:path`, and an empty one had it judge `HTTP/2`.
+      def self.scope_tokens(fields : Array({String, String})) : {String, String}
+        method = (HeadCodec.pseudo(fields, ":method") || "GET").split.join('_')
+        path = (HeadCodec.pseudo(fields, ":path") || "/").split.first? || "/"
+        {method.presence || "GET", path}
       end
 
       # RFC 9113 §8.2.1: a field name or value may carry no CR, LF or NUL. The split

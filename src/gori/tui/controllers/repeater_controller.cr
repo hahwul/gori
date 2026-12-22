@@ -248,6 +248,10 @@ module Gori::Tui
       @repeaters.map_with_index { |tab, i| "#{i + 1}:#{tab.view.label(Chrome::SUBTAB_LABEL_MAX)}#{tab.view.tags_label(12)}" }
     end
 
+    protected def mcp_subtab_labels : Array(String)?
+      @repeaters.map_with_index { |tab, i| "#{i + 1}:#{tab.view.mcp_label(Chrome::SUBTAB_LABEL_MAX)}#{tab.view.tags_label(12)}" }
+    end
+
     # Overridden for the LABEL: 40 columns rather than the chip's 18, which the
     # full-width picker card has room for and reads better in. The detail column is what
     # the base would build (see TabController#search_detail) — a dim, searchable request
@@ -323,8 +327,8 @@ module Gori::Tui
                 j.field "subtab", i
                 j.field "db_id", t.db_id if t.db_id
                 j.field "flow_id", t.flow_id if t.flow_id
-                j.field "label", t.view.label(40)
-                j.field "summary", t.view.summary(60)
+                j.field "label", t.view.mcp_label(40)
+                j.field "summary", t.view.mcp_summary(60)
               end
             end
           end

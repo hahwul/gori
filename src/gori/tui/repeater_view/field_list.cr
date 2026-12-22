@@ -66,10 +66,18 @@ class Gori::Tui::RepeaterView
     end
     scheme, host, port = parse_target
     return "invalid target — use scheme://host[:port]/path" if host.empty?
-    fields, body = Repeater::H2Engine.parse_request(request_bytes, scheme, host, port)
+    fields, body = Repeater::H2Engine.parse_request(field_list_source, scheme, host, port)
     Repeater::FieldList.new(fields, body)
   rescue ex : Gori::Error
     ex.message || "this request has no field list"
+  end
+
+  # `request_bytes` with the send seam's half of the `$$` escape consumed: that pass is what turns
+  # `$$BIND.X` into `$BIND.X`, and a field list never reaches it. Every name is withheld, so no
+  # binding value is spent on a document. A capture's `$$` is the origin's, as at the seam.
+  private def field_list_source : Bytes
+    wire = request_bytes
+    @evidence ? wire : Env.expand_bindings(wire, literal: Env.literal_keys(String.new(wire)))
   end
 
   private def field_list_seed_refusal : String?
@@ -97,13 +105,22 @@ class Gori::Tui::RepeaterView
 
   # "METHOD path" of request text `text` as this tab's kind reads it, for a chip or a Past sends
   # row; nil where this is not a field list or the document does not name them. On one line, a CR
-  # or LF as its escape. MASKED, since the document holds the values its `$ENV` tokens resolved to
-  # and the summary is written to the project with the UI state.
+  # or LF as its escape. For the screen only: see `mcp_summary`.
   def field_list_summary(text : String? = nil) : String?
     return nil unless @field_list_mode
     list = text ? parse_field_list(text) : field_list
     return nil if list.is_a?(String)
-    Env.mask_secrets("#{list.method} #{list.path}").scrub.inspect_unquoted.strip.presence
+    "#{list.method} #{list.path}".scrub.inspect_unquoted.strip.presence
+  end
+
+  # `summary` and `label` for the UI state row. A field list's `:path` holds what its `$ENV` tokens
+  # and `¦chains` resolved to, and no mask recognises an encoded value, so it is not published.
+  def mcp_summary(max : Int32) : String
+    @field_list_mode ? "field list" : summary(max)
+  end
+
+  def mcp_label(max : Int32) : String
+    @field_list_mode && @name.try(&.strip).presence.nil? ? "field list" : label(max)
   end
 
   # The request in the MCP snapshot, which is stored in the project database. A field list is

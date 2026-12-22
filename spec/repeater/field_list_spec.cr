@@ -43,6 +43,8 @@ describe Gori::Repeater::FieldList do
       %([["a","b"],["c"]])                                      => "field 2 must be a [name, value] pair",
       %([["content-length",5]])                                 => "field 1: the name and the value must both be strings",
       %({"fields":[["a","b"]],"bdy":"x"})                       => "unknown key \"bdy\"",
+      %({"fields":[["a","b"]],"body":"x","body":"y"})           => "\"body\" appears twice",
+      %({"fields":[["a","b"]],"fields":[["c","d"]]})            => "\"fields\" appears twice",
       %({"fields":[["a","b"]],"body":5})                        => "\"body\" must be a string",
       %({"fields":[["a","b"]],"body_base64":5})                 => "\"body_base64\" must be a string",
       %({"fields":[["a","b"]],"body_base64":"*"})               => "not valid base64",

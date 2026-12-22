@@ -263,6 +263,8 @@ describe Gori::Repeater::H3Engine do
     it "builds the gate's request line from :method and :path" do
       line = H3Engine.field_scope_line([{":method", "PUT"}, {":path", "/a?b"}])
       String.new(line).should eq("PUT /a?b HTTP/3\r\n\r\n")
+      split = H3Engine.field_scope_line([{":method", "GET /allowed"}, {":path", "/admin"}])
+      Gori::Proxy::Codec::Http1.request_target_line(split).should eq("/admin")
     end
   end
 
