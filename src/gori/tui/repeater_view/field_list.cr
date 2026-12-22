@@ -96,19 +96,20 @@ class Gori::Tui::RepeaterView
   end
 
   # "METHOD path" of request text `text` as this tab's kind reads it, for a chip or a Past sends
-  # row; nil where this is not a field list or the document does not name them.
+  # row; nil where this is not a field list or the document does not name them. On one line, a CR
+  # or LF as its escape. MASKED, since the document holds the values its `$ENV` tokens resolved to
+  # and the summary is written to the project with the UI state.
   def field_list_summary(text : String? = nil) : String?
     return nil unless @field_list_mode
     list = text ? parse_field_list(text) : field_list
     return nil if list.is_a?(String)
-    "#{list.method} #{list.path}".strip.presence
+    Env.mask_secrets("#{list.method} #{list.path}").scrub.inspect_unquoted.strip.presence
   end
 
-  # The request in the MCP snapshot. A document goes under a name that does not claim HTTP/1.1
-  # text: its `fields` are what `send_request{h2_fields}` takes.
+  # The request in the MCP snapshot, which is stored in the project database. A field list is
+  # only named there: an ordinary tab's text keeps its `$ENV` tokens, this document holds their
+  # values, and the snapshot's redactor reads header lines rather than JSON pairs.
   private def write_mcp_request(j : JSON::Builder) : Nil
-    return j.field("request", request_text) unless @field_list_mode
-    j.field "field_list_mode", true
-    j.field "field_list", request_text
+    @field_list_mode ? j.field("field_list_mode", true) : j.field("request", request_text)
   end
 end

@@ -60,8 +60,8 @@ module Gori::Repeater
     end
 
     private def self.body_in(obj : Hash(String, JSON::Any)) : Bytes?
-      text = obj["body"]?
-      encoded = obj["body_base64"]?
+      text = present(obj["body"]?)
+      encoded = present(obj["body_base64"]?)
       raise Error.new("give \"body\" or \"body_base64\", not both") if text && encoded
       if encoded
         b64 = encoded.as_s? || raise Error.new("\"body_base64\" must be a string")
@@ -69,6 +69,11 @@ module Gori::Repeater
       end
       return nil unless text
       (text.as_s? || raise Error.new("\"body\" must be a string; use \"body_base64\" for exact octets")).to_slice
+    end
+
+    # A `null` is an absent key, which is how a generator writes "no body".
+    private def self.present(value : JSON::Any?) : JSON::Any?
+      value unless value.try(&.raw).nil?
     end
 
     # The document `parse` reads back to this same list, one field per line.
@@ -100,8 +105,8 @@ module Gori::Repeater
       end
     end
 
-    # The first `:method` / `:path`, the ones a conformant receiver routes on, on one line: a
-    # CR or LF in either reads as its escape. nil where the list names none.
+    # The first `:method` / `:path`, the ones a conformant receiver routes on, as they stand.
+    # nil where the list names none.
     def method : String?
       first(":method")
     end
@@ -111,7 +116,7 @@ module Gori::Repeater
     end
 
     private def first(name : String) : String?
-      fields.find { |(n, _)| n == name }.try { |(_, v)| v.scrub.inspect_unquoted }
+      fields.find { |(n, _)| n == name }.try(&.[1])
     end
   end
 end

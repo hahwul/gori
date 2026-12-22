@@ -53,10 +53,15 @@ describe Gori::Repeater::FieldList do
     end
   end
 
-  it "names the method and path on one line, whatever they hold" do
+  it "reads a null body as no body, in either key" do
+    FL.parse(%({"fields":[["a","b"]],"body":null})).body.should be_nil
+    FL.parse(%({"fields":[["a","b"]],"body":"x","body_base64":null})).body.should eq("x".to_slice)
+  end
+
+  it "names the first method and path" do
     list = FL.new(HOSTILE)
     list.method.should eq("GET")
-    list.path.should eq("/ HTTP/1.1\\r\\nHost: x\\r\\n\\r\\nGET /admin")
+    list.path.should eq("/ HTTP/1.1\r\nHost: x\r\n\r\nGET /admin")
     FL.new([{"a", "b"}]).method.should be_nil
   end
 end

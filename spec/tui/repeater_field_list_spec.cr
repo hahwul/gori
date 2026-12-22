@@ -286,13 +286,26 @@ describe "Repeater field list" do
     end
   end
 
-  it "hands MCP the document under its own name" do
-    with_fl_session do |_, host|
-      view = field_tab(host).current_view.not_nil!
-      snap = JSON.parse(JSON.build { |j| j.object { view.write_mcp_fields(j) } })
-      snap["field_list_mode"].as_bool.should be_true
-      snap["request"]?.should be_nil
-      Gori::Repeater::FieldList.parse(snap["field_list"].as_s).method.should eq("POST")
+  # An ordinary tab's snapshot keeps `$ENV.X` as the token. This document holds its value, and the
+  # snapshot is written to the project database.
+  it "keeps resolved $ENV values out of the UI state it publishes" do
+    saved = Gori::Settings.env_vars
+    Gori::Settings.env_vars = [{"SECRET", "hunter2-value"}]
+    begin
+      with_env_syntax(Gori::Env::Syntax::Namespaced) do
+        with_fl_session do |_, host|
+          c = field_tab(host, request: "GET /k/$ENV.SECRET HTTP/1.1\r\nHost: a\r\nX-Key: $ENV.SECRET\r\n\r\n")
+          c.current_view.not_nil!.request_text.should contain("hunter2-value") # what `^R` sends
+          snap = JSON.build { |j| c.write_mcp_context(j) }
+          snap.should_not contain("hunter2")
+          active = JSON.parse(snap)["active"]
+          active["field_list_mode"].as_bool.should be_true
+          active["request"]?.should be_nil
+          active["summary"].as_s.should eq("GET /k/$ENV.SECRET")
+        end
+      end
+    ensure
+      Gori::Settings.env_vars = saved
     end
   end
 

@@ -7178,4 +7178,6 @@ different request. A column would have to be passed or refused at each of
 those sites, and any writer that updates `request` without it would leave a
 stale list that wins. That is its own change. Until then the tab has no row,
 and every reader of the tab's text gets one refusal
-(`RepeaterView#field_list_refusal`) rather than the projection.
+(`RepeaterView#field_list_refusal`) rather than the projection. The UI state
+row names the tab and leaves the document out, since it holds `$ENV` values
+where an ordinary tab's text holds the tokens.

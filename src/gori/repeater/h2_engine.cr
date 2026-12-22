@@ -1774,8 +1774,8 @@ module Gori
         # and the first vanished with no notice — a duplicate `Host:` is a standard
         # host-header-confusion / cache-poisoning / h2-downgrade-desync probe, and h1 puts
         # both lines on the wire for the identical bytes. Carrying rather than refusing is
-        # deliberate: the TUI Repeater has no field-native escape hatch, so a refusal would
-        # strand that surface, and `:authority` alongside an explicit `host` is legal to emit
+        # deliberate: the text path is what an ordinary tab, the Fuzzer and Probe send, so a
+        # refusal would take the probe away from them, and `:authority` alongside an explicit `host` is legal to emit
         # (it is the very shape `HeadCodec.resolve_authority` preserves in the other
         # direction) — and it is what a host-confusion probe wants on the wire.
         authority_override = nil
