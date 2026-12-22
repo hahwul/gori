@@ -7222,3 +7222,25 @@ into it, and `Enter` is its only command. It takes three rows, and none at all
 in a body under 12. A key that cannot check the token is not a wrong key: the
 card then gives the reason and no verdict. A secret a search finds goes into
 KEY and never into a toast, which Activity keeps.
+
+### 2026-12-22 — Authorize asks for another user's object id (#2308)
+
+The ids are an argument of the run, not a field of a session slot. A slot says
+who is asking and is shared by every send seam. Which order that user owns is
+true of one endpoint.
+
+Each id is its own comparison: its owner is the baseline and the others ask for
+the same id. So a `Target` can hold several baselines, and a trial is read
+against `Target#baseline_for`, never against the first one. One more request per
+id goes out without credentials. It is a control: `Target#compared` leaves it
+out, so it is never a finding.
+
+Object tests add no verdict word and only ever lower one, `same` to `review`,
+with a note that says why. `same` needs a value found in the owner's answer and
+not in the asker's own, because two records of one shape are close enough for
+the SimHash to call them equal.
+
+Only `GET`, and only an id in the URL. A body id is a Fuzzer run under a slot.
+In the TUI the test is a queue row of its own, so the ordinary result beside it
+stays. Passive replay never sends one: guessing at another user's object is the
+operator's decision each time.

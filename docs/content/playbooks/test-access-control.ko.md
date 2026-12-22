@@ -51,6 +51,14 @@ gori run authorize --query 'host:api.example.com method:GET status:200' --limit 
 
 헤드리스는 기본으로 `GET`, `HEAD`, `OPTIONS`만 다시 보냅니다. `POST`나 `DELETE`를 다시 보내면 그 동작이 아이덴티티 수만큼 또 실행되기 때문에, `--unsafe-methods`를 주지 않는 한 건너뜁니다. 이 옵션은 동작이 다시 실행돼도 문제없는 테스트 계정에서만 쓰세요. TUI에서 손으로 큐에 넣은 요청은 메서드와 상관없이 다시 보냅니다.
 
+여기까지는 *관리자의* 레코드를 다른 사람으로 요청해 본 것입니다. URL에 id가 있는 요청이라면 서로의 레코드도 요청해 보세요. 권한 낮은 사용자가 가진 주문 id를 하나 찾아 두고, 캡처한 `/orders/1042` 행에서 `Space` → `o`(**Test object ids…**)를 누른 뒤 `low-priv` 옆에 그 id를 넣고 보내면 됩니다. 헤드리스에서는 이렇게 합니다:
+
+```bash
+gori run authorize 12 --param path:2 --owns low-priv=2077
+```
+
+`path:2`는 `/orders/1042`의 두 번째 조각입니다. 서로의 레코드를 볼 수 없는, 권한이 같은 두 사용자로 할 때 가장 잘 맞습니다. 관리자가 사용자의 주문에서 `same`을 받았다면 원래 허용된 것일 수 있습니다. 판정 방법은 [다른 사용자의 객체](/ko/guide/authorize/#another-users-object)에 있습니다.
+
 **체크포인트.** 큐의 모든 행에 판정이 붙었고, `⇥`로 각 아이덴티티가 어떤 응답을 받았는지 볼 수 있습니다.
 
 ## 4. 결과 읽기 {#4-read-the-results}
@@ -89,7 +97,7 @@ gori run authorize --query 'host:api.example.com method:GET status:200' --limit 
 gori run repeater <flow-id> --slot low-priv
 ```
 
-응답에 관리자 데이터가 들어 있는지, 빈 껍데기나 캐시된 페이지는 아닌지 확인하세요. 경로에 id가 있다면 다른 사용자의 레코드도 요청해 보세요. A가 자기 주문을 보는 버그보다 A가 B의 주문을 읽는 버그가 훨씬 무겁습니다.
+응답에 관리자 데이터가 들어 있는지, 빈 껍데기나 캐시된 페이지는 아닌지 확인하세요. 객체 id 테스트에서 나온 결과라면 먼저 URL의 id를 다른 사용자의 것으로 바꾸세요. A가 자기 주문을 보는 버그보다 A가 B의 주문을 읽는 버그가 훨씬 무겁습니다.
 
 **체크포인트.** `low-priv`로 보낸 Repeater 요청이 그 사용자가 보면 안 되는 데이터를 돌려줍니다.
 

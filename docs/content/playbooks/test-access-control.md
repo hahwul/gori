@@ -51,6 +51,14 @@ gori run authorize --query 'host:api.example.com method:GET status:200' --limit 
 
 By default only `GET`, `HEAD` and `OPTIONS` are replayed headless. A replayed `POST` or `DELETE` does its job again, once for every identity, so gori skips those unless you pass `--unsafe-methods`. Only do that on a test account where running the action again is harmless. In the TUI, a request you queued by hand is replayed whatever its method.
 
+Those runs ask for the *admin's* records as somebody else. For a request with an id in its URL, also ask for each user's record as the other one. Find an order that belongs to the weaker user, select the captured `/orders/1042` row, press `Space` → `o` (**Test object ids…**), type that user's own id next to `low-priv`, and send. Headless:
+
+```bash
+gori run authorize 12 --param path:2 --owns low-priv=2077
+```
+
+`path:2` is the second segment of `/orders/1042`. This works best with two users of the same level, where neither may read the other's record. An admin who gets `same` on a user's order may be allowed to. See [Another user's object](/guide/authorize/#another-users-object) for how these rows are judged.
+
 **Checkpoint.** Every queued row has a verdict, and `⇥` shows how each identity answered.
 
 ## 4. Read the results
@@ -89,7 +97,7 @@ Before you write anything up, prove it once by hand. Send the request to the **R
 gori run repeater <flow-id> --slot low-priv
 ```
 
-Check that the response holds the admin's data and is not an empty shell or a cached page. For an id in the path, try a record that belongs to another user, too. A bug that lets user A read user B's order is worth more than one that shows A their own.
+Check that the response holds the admin's data and is not an empty shell or a cached page. If the finding came from an object id test, put the other user's id in the URL first. A bug that lets user A read user B's order is worth more than one that shows A their own.
 
 **Checkpoint.** A Repeater send as `low-priv` returns data that user should not see.
 
