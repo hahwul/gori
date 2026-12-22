@@ -210,7 +210,7 @@ module Gori
         xml = attack.xml
         return err("#{name} does not fit this response: #{attack.note}", "INVALID_ARGUMENT", field: "attack") unless xml
         request = saml_attack_request(flow, doc.param, xml)
-        return Result.new("flow #{flow_id}'s request has no complete head to splice into", is_error: true) unless request
+        return Result.new("flow #{flow_id}'s request head does not end in CRLF CRLF, so its Content-Length cannot be updated for the new body", is_error: true) unless request
         create_repeater({
           "flow_id"        => JSON::Any.new(flow_id),
           "request_base64" => JSON::Any.new(Base64.strict_encode(request)),
@@ -229,10 +229,13 @@ module Gori
       end
 
       private def saml_attack_request(flow, param : String, xml : String) : Bytes?
-        request = String.new(Repeater::FlowRequest.build(flow).bytes)
-        sep = request.byte_index("\r\n\r\n") || return nil
-        body = Saml.replace_param(request.byte_slice(sep + 4), param, Saml.encode_value(xml, :post))
-        Repeater::FlowRequest.resync_content_length("#{request.byte_slice(0, sep + 4)}#{body}".to_slice)
+        bytes = Repeater::FlowRequest.build(flow).bytes
+        at, width = Env.head_body_separator(bytes) || return nil
+        # `resync_content_length` edits a CRLF head only; behind any other the new body would go
+        # out under the old length.
+        return nil unless width == 4
+        body = Saml.replace_param(String.new(bytes[at + width..]), param, Saml.encode_value(xml, :post))
+        Repeater::FlowRequest.resync_content_length("#{String.new(bytes[0, at + width])}#{body}".to_slice)
       end
 
       @[Tool("create_repeater", gated: true, agent_action: true, permission: "write", feature: "repeater")]

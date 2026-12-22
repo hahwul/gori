@@ -51,6 +51,11 @@ describe "MCP saml_attacks" do
       end
       id = saml_flow(store, "SAMLResponse=#{post}")
       saml_call(store, flow_id: id, attack: "response-in-extensions").text.should contain("does not fit")
+      bare = store.insert_flow(Gori::Store::CapturedRequest.new(
+        created_at: 1_i64, scheme: "https", host: "sp.test", port: 443, method: "POST", target: "/acs",
+        http_version: "HTTP/1.1", body: "SAMLResponse=#{post}".to_slice, source: Gori::FlowSource::Kind::Proxy,
+        head: "POST /acs HTTP/1.1\nHost: sp.test\nContent-Length: 9\n\n".to_slice))
+      saml_call(store, flow_id: bare, attack: "forged-first").text.should contain("CRLF CRLF")
       saml_call(store, flow_id: id, attack: "nope").text.should contain("unknown attack")
       store.repeaters_mcp.should be_empty
     end
