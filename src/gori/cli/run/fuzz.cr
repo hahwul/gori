@@ -192,7 +192,7 @@ module Gori
           # goes out as written (see `Fuzz::PlanOptions#verbatim?`). It used to stop only the
           # Content-Length resync, so a bare-LF head was still promoted to CRLF and `$VAR`s still
           # expanded under the flag that says the bytes are the message.
-          p.on("--verbatim", "Send the template as written: no $VAR/$GEN/binding expansion, no CRLF promotion of a bare-LF head, no client hints, and no Content-Length resync or insertion") do
+          p.on("--verbatim", "Send the template as written: no $VAR/$GEN/binding expansion, no CRLF promotion of a bare-LF head, no client hints, no Content-Length resync or insertion, and on HTTP/2 or HTTP/3 no field-name lowercasing") do
             verbatim = true
             update_cl = false
           end
@@ -575,7 +575,7 @@ module Gori
             fail_if_no_matches, plan.pool, max_requests, plan.config.reframe_grpc?,
             record_store: record_policy == :none ? nil : write_store,
             record_policy: record_policy, http2: http2, http3: http3, websocket: plan.websocket?,
-            saved: saved)
+            preserve_field_case: verbatim, saved: saved)
         ensure
           outbound.close
           write_store.try(&.close)
@@ -990,6 +990,7 @@ module Gori
                                        reframe_grpc : Bool = false,
                                        record_store : Store? = nil, record_policy : Symbol = :none,
                                        http2 : Bool = false, http3 : Bool = false, websocket : Bool = false,
+                                       preserve_field_case : Bool = false,
                                        saved : Fuzz::Persistence? = nil) : Nil
         matched = 0
         errored = 0
@@ -1089,7 +1090,7 @@ module Gori
                 if recorded + batch.size >= Fuzz::HistoryRecord::MAX
                   record_truncated = true
                 else
-                  pair = record_pair(r, scheme, host, port, http2, http3, websocket, batch)
+                  pair = record_pair(r, scheme, host, port, http2, http3, websocket, preserve_field_case, batch)
                 end
               end
               if pair && (batch = record_batch)
@@ -1387,11 +1388,11 @@ module Gori
       # The History pair for `r`, or nil when there is nothing to record. A projection that
       # raises is reported through the batch's error handler, as a failed write is.
       private def self.record_pair(r : Fuzz::Result, scheme : String, host : String, port : Int32,
-                                   http2 : Bool, http3 : Bool, websocket : Bool,
+                                   http2 : Bool, http3 : Bool, websocket : Bool, preserve_field_case : Bool,
                                    batch : Fuzz::HistoryRecord::Batch(Fuzz::Result)) : {Store::CapturedRequest, Store::CapturedResponse?}?
         Fuzz::HistoryRecord.pair(r, scheme: scheme, host: host, port: port, http2: http2,
           source: Gori::FlowSource::Kind::Fuzzer, surface: Gori::FlowSource::Surface::Cli,
-          websocket: websocket, http3: http3)
+          websocket: websocket, http3: http3, preserve_field_case: preserve_field_case)
       rescue ex
         batch.fail(ex)
         nil

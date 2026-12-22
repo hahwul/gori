@@ -79,6 +79,18 @@ describe "a slot's signer on the Repeater" do
     end
   end
 
+  # The signature covers the slot's own header under the name that goes out: lower case on a
+  # send that keeps field names as written.
+  it "signs a slot header it lowercased for a verbatim HTTP/2 send, on both senders" do
+    with_origin(Slot.new("aws", set_headers: [{"X-Amz-Meta-Who", "slot"}], signer: aws_signer)) do |origin|
+      raw = "GET /prod/x HTTP/2\r\nHost: vhost.test\r\naccept: */*\r\n\r\n"
+      plan(origin.port, [raw], http2: true, expand_request: false, expand_bindings: false, preserve_field_case: true).send.error.should be_nil
+      sender(origin.port, http2: true, expand_bindings: false, preserve_field_case: true).send(raw.to_slice, nil).error.should be_nil
+      origin.verdicts.should eq([OK_FIRST, OK_FIRST])
+      origin.seen.map(&.header("x-amz-meta-who")).should eq(["slot", "slot"])
+    end
+  end
+
   # The encoder repairs a stale gRPC length prefix after every byte pass, so the hash has to be
   # over the body it will send.
   it "signs the reframed gRPC body" do

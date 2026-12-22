@@ -795,7 +795,7 @@ module Gori
       # `generation` is the send seam's context, so a `$GEN.UUID` in a slot header and one in
       # the request it rides on are ONE value — the overlay is a second expansion pass over the
       # same request, not a second request.
-      def overlay(wire : Bytes, generation : Generation? = nil) : Bytes
+      def overlay(wire : Bytes, generation : Generation? = nil, lower_names : Bool = false) : Bytes
         wire
       end
 
@@ -874,8 +874,12 @@ module Gori
     # HEADER-ONLY by construction (`SessionSlot.overlay_wire`), so the body is byte-exact and
     # Content-Length never moves. That is what makes it safe on bytes the operator did not
     # author — a captured replay, a fuzz template with its payload already spliced.
-    def self.overlay_slot(wire : Bytes, generation : Generation? = nil) : Bytes
-      (l = @@layer) ? l.overlay(wire, generation) : wire
+    #
+    # `lower_names` writes an ADDED header's name in lowercase. For a verbatim h2/h3 send, whose
+    # encoder keeps every name as it stands: the operator's own uppercase name is the probe, a
+    # slot's `Authorization` would only get the stream reset (RFC 9113 §8.2.1).
+    def self.overlay_slot(wire : Bytes, generation : Generation? = nil, lower_names : Bool = false) : Bytes
+      (l = @@layer) ? l.overlay(wire, generation, lower_names) : wire
     end
 
     # The `chrome` TLS preset's client hints (#1174), written into a gori-originated request

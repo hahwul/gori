@@ -43,6 +43,25 @@ describe Gori::Repeater::H3Pool do
     end
   end
 
+  # A fresh and a reused connection of the pool, then the Fuzzer's unpooled send.
+  it "keeps field names as written when the sweep sender asks for it" do
+    H3Origin.open do |origin|
+      origin.on { |_, stream| H3Origin.respond(stream, 200) }
+      {true, false}.each do |keep_alive|
+        sender = Gori::Fuzz::Sender.new(Gori::Fuzz::Origin.new("https", "127.0.0.1", origin.port),
+          ungated_outbound, http2: false, verify: false, sni: "localhost", timeout: 5.seconds,
+          keep_alive: keep_alive, http3: true, preserve_field_case: true)
+        begin
+          2.times { sender.send("GET / HTTP/1.1\r\nHost: p.example\r\nX-Probe: 1\r\n\r\n".to_slice).error.should be_nil }
+        ensure
+          sender.close
+        end
+      end
+      origin.connections.should eq(3)
+      origin.requests.map(&.fields.last).should eq([{"X-Probe", "1"}] * 4)
+    end
+  end
+
   it "reuses the connection for a POST too: streams are independent" do
     H3Origin.open do |origin|
       origin.on { |request, stream| H3Origin.respond(stream, 200, body: String.new(request.body)) }

@@ -945,6 +945,34 @@ describe "Interceptor scope gates over an ABSOLUTE-FORM target" do
       end
     end
 
+    # The settle side reads the edited text back into fields and, when it cannot, forwards the
+    # held message instead: the surface has to say so first.
+    it "refuses an h2 or h3 edit whose head no longer reads as one, and only there" do
+      with_store do |store|
+        ic = Gori::Interceptor.new(Gori::Scope.load(store))
+        ic.toggle
+        ic.set_direction(Gori::Interceptor::Direction::Both)
+        req = "GET /p HTTP/2\r\nHost: h\r\n\r\n".to_slice
+        bad = "GET /p HTTP/2\r\nHost: h\r\nno colon\r\n\r\nbody".to_slice
+        hold = ->(h2 : Bool, h3 : Bool) do
+          ic.enqueue_request(req, method: "GET", target: "/p", host: "h", port: 443,
+            scheme: "https", http2: h2, http3: h3).not_nil!
+        end
+
+        h2 = hold.call(true, false)
+        h2.refuse_edit(bad).not_nil!.should contain("over HTTP/2: \"no colon\"")
+        h2.refuse_edit("GET /q HTTP/2\r\nHost: h\r\n\r\nbody".to_slice).should be_nil
+        hold.call(false, true).refuse_edit(bad).not_nil!.should contain("over HTTP/3")
+        # h1 forwards what was typed, malformed line included.
+        hold.call(false, false).refuse_edit(bad).should be_nil
+
+        resp = ic.enqueue_response("HTTP/2 200\r\n\r\n".to_slice, flow_id: nil, method: "GET",
+          target: "200", host: "h", port: 443, scheme: "https", http2: true).not_nil!
+        resp.refuse_edit("HTTP/2 nope\r\n\r\n".to_slice).not_nil!.should contain("numeric code")
+        resp.refuse_edit("HTTP/2 404 Not Found\r\n\r\n".to_slice).should be_nil
+      end
+    end
+
     it "leaves an h1 hold (head AND body) free to carry a body, as it always has" do
       with_store do |store|
         ic = Gori::Interceptor.new(Gori::Scope.load(store))

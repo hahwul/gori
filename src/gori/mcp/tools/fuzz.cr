@@ -118,6 +118,7 @@ module Gori
           effective_max_requests, Time.utc.to_unix_ms)
         fjob = FuzzJob.new(id, total, engine, fuzz_record_policy(h), origin, http2, audit, @db_path, http3: http3)
         fjob.websocket = !ws_frames.nil?
+        fjob.preserve_field_case = bool_arg(h, "verbatim", false)
         fjob.include_sensitive = bool_arg(h, "include_sensitive", false)
         # https only: a plaintext sweep sends no ClientHello, and naming a preset on one would
         # tell an agent its A/B happened when nothing about the handshake changed. Settled
@@ -354,7 +355,8 @@ module Gori
           Fuzz::HistoryRecord.pair(r,
             scheme: origin.scheme, host: origin.host, port: origin.port, http2: fjob.http2?, http3: fjob.http3?,
             source: Gori::FlowSource::Kind::Fuzzer, surface: Gori::FlowSource::Surface::Mcp,
-            source_ref: flow_ref, websocket: fjob.websocket?)
+            source_ref: flow_ref, websocket: fjob.websocket?,
+            preserve_field_case: fjob.preserve_field_case?)
         rescue ex
           history.fail(ex)
           nil
@@ -1833,7 +1835,7 @@ module Gori
         s.field "insecure", boolprop("skip upstream TLS verification (default false)")
         s.field "stop_on", jsonprop(%(end early: {after_matches:N} stops after N hits; {match|filter} is a SEPARATE condition shaped like the top-level ones (filter stops once a response escapes it). Ends with status "condition_met", NOT "done". Not with race_count.))
         s.field "keep", enumprop("rows a save_results archive stores (default all). interesting: matched plus faulted rows (error, re-send, truncation, stop row); counts stay whole-run. fuzz_start requires save_results; create_fuzzer stores this policy for the operator's run", %w[all interesting])
-        s.field "verbatim", boolprop("send the template exactly as written: no $VAR/$GEN/binding expansion, no CRLF promotion of a bare-LF head, no client hints; implies update_content_length:false. Only the §…§ splice changes it")
+        s.field "verbatim", boolprop("send the template exactly as written: no $VAR/$GEN/binding expansion, no CRLF promotion of a bare-LF head, no client hints, no HTTP/2 or HTTP/3 field-name lowercasing; implies update_content_length:false. Only the §…§ splice changes it")
         request_macro_props(s, "candidate", race: true)
         s.field "race_count", intprop("race (TOCTOU) mode: this many connections each hold back the last byte, then release together. Template sent byte-identical, payloads ignored; set match:{status:...} so `matched` marks success (a guarded endpoint shows at most one). Max #{Fuzz::Engine::MAX_RACE_SIZE}. HTTP/1.1 only (h2 sends independently)")
         s.field "race_warmup", strprop("race_count only: a raw request sent EXACTLY as given on each connection first, to even out latency. Use a harmless GET, never the race request (its side effect would run per connection)")

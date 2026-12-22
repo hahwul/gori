@@ -457,11 +457,15 @@ module Gori
     # lines alone, so the body is byte-exact and Content-Length cannot move. That invariant is
     # what lets this run on bytes the operator did not author — a captured replay, a fuzz
     # template, an intercepted request — without reframing them.
-    def overlay(wire : Bytes, & : String -> String) : Bytes
+    # `lower_names`: see `Env.overlay_slot`. A header the message already has keeps its name.
+    def overlay(wire : Bytes, lower_names : Bool = false, & : String -> String) : Bytes
       slot = active
       return wire unless slot
       return wire unless slot.overlays?
       resolved = slot.resolve_values { |v| yield v }
+      if lower_names
+        resolved = resolved.copy_with(set_headers: resolved.set_headers.map { |(n, v)| {n.downcase, v} })
+      end
       SessionSlot.overlay_wire(wire, resolved)
     end
 

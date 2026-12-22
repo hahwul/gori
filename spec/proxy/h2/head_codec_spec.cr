@@ -432,6 +432,33 @@ describe Gori::Proxy::H2::HeadCodec do
       back.not_nil!.map(&.name).should_not contain("reason")
     end
 
+    it "says why a head cannot be read back, exactly when it cannot" do
+      heads = {
+        "GET /x HTTP/2\r\nx-a: 1\r\n\r\n"    => nil,
+        "GET /x HTTP/2\r\n\r\n"              => nil,
+        "GET /x\r\nHost:\r\n\r\n"            => nil,
+        ""                                   => "no request line",
+        "\r\nHost: h\r\n\r\n"                => "no request line",
+        "GET\r\n\r\n"                        => "\"GET\"",
+        "GET  HTTP/2\r\n\r\n"                => "a method and a path",
+        " /x HTTP/2\r\n\r\n"                 => "a method and a path",
+        "GET /x HTTP/2\r\nno colon\r\n\r\n"  => "\"no colon\"",
+        "GET /x HTTP/2\r\n:path: /y\r\n\r\n" => "\":path: /y\"",
+      }
+      heads.each do |head, why|
+        reason = HeadCodec.unreadable_head_reason(head.to_slice, true)
+        HeadCodec.parse_request(head.to_slice, req_fields).nil?.should eq(!reason.nil?)
+        why ? reason.not_nil!.should(contain(why)) : reason.should(be_nil)
+      end
+      status = [f(":status", "200")]
+      {"HTTP/2 404\r\n\r\n" => nil, "HTTP/2\r\n\r\n" => "numeric code", "HTTP/2 abc\r\n\r\n" => "numeric code",
+       "HTTP/2 200\r\nbad\r\n\r\n" => "\"bad\"", "" => "no status line"}.each do |head, why|
+        reason = HeadCodec.unreadable_head_reason(head.to_slice, false)
+        HeadCodec.parse_response(head.to_slice, status).nil?.should eq(!reason.nil?)
+        why ? reason.not_nil!.should(contain(why)) : reason.should(be_nil)
+      end
+    end
+
     it "refuses a head a destructive rule mangled, rather than guessing at it" do
       HeadCodec.parse_request("no-spaces-at-all\r\n\r\n".to_slice, req_fields).should be_nil
       HeadCodec.parse_request("GET /x HTTP/2\r\nnot a header line\r\n\r\n".to_slice, req_fields).should be_nil

@@ -329,6 +329,11 @@ module Gori::Fuzz
     # session-slot overlay still applies, as on the Repeater (`Repeater::Sender#wire`).
     getter? expand_bindings : Bool
 
+    # Over h2/h3, send field names in the case (and with the whitespace) they were written:
+    # `Repeater::Sender`'s knob of the same name, set by the same `--verbatim`. Not implied by
+    # `evidence?`: a captured h1 head is title-cased, and h2 requires lowercase.
+    getter? preserve_field_case : Bool
+
     # No byte of what this sender is handed may resolve a binding: evidence, or verbatim.
     # The one race request as it goes out: bindings outside the payload spans (none on a literal
     # run), the slot overlay, and client hints unless verbatim.
@@ -437,7 +442,7 @@ module Gori::Fuzz
                    @ws_keep_key : Bool = false, tls_preset : String? = nil,
                    @ws_deflate : Bool = false,
                    @sse : Repeater::StreamBound? = Repeater::StreamBound::SWEEP,
-                   @http3 : Bool = false)
+                   @http3 : Bool = false, @preserve_field_case : Bool = false)
       @sni = sni.presence
       @tls_preset = Settings.tls_preset_normalize(tls_preset)
       @signer = -> : SlotSigner? { Gori::Env.active_signer } if @slot_overlay
@@ -456,10 +461,10 @@ module Gori::Fuzz
           # Dialled per origin like the others; an http:// origin gets the engine's refusal on
           # its first send rather than a pool that could never connect.
           Repeater::H3Pool.new(@origin.host, @origin.port, @verify, @sni, @timeout,
-            @overrides, idle, @tls_preset, @sse) if @origin.scheme == "https"
+            @overrides, idle, @tls_preset, @sse, @preserve_field_case) if @origin.scheme == "https"
         elsif @http2
           H2Pool.new(@origin.scheme, @origin.host, @origin.port, @verify, @sni, @timeout,
-            @overrides, idle, @tls_preset, @sse)
+            @overrides, idle, @tls_preset, @sse, @preserve_field_case)
         else
           ConnPool.new(@origin.scheme, @origin.host, @origin.port, @verify, @sni, @timeout,
             @overrides, idle, @tls_preset, @sse)
@@ -558,7 +563,7 @@ module Gori::Fuzz
       # `slot_overlay?` is the one way out, for the one caller that carries its own identity
       # per send (`Authorize`). Since `verbatim` cannot express "leave the headers alone",
       # a sender that MEANS a specific identity has to be able to say so at construction.
-      bytes = Gori::Env.overlay_slot(bytes, gen) if @slot_overlay
+      bytes = Gori::Env.overlay_slot(bytes, generation: gen, lower_names: lower_slot_names?) if @slot_overlay
       # The `chrome` preset's client hints (#1174), last, from the User-Agent these bytes now
       # carry — with or without the slot overlay, since an Authorize identity is still sent
       # over the same handshake. Not under `verbatim` (`expand_bindings?`).
@@ -587,11 +592,13 @@ module Gori::Fuzz
         elsif @http3
           Repeater::H3Engine.send(bytes, scheme: @origin.scheme, host: @origin.host,
             port: @origin.port, verify_upstream: @verify, sni: @sni, timeout: @timeout,
-            overrides: @overrides, tls_preset: @tls_preset, sse: @sse)
+            overrides: @overrides, preserve_field_case: @preserve_field_case,
+            tls_preset: @tls_preset, sse: @sse)
         elsif @http2
           Repeater::H2Engine.send(bytes, scheme: @origin.scheme, host: @origin.host,
             port: @origin.port, verify_upstream: @verify, sni: @sni, timeout: @timeout,
-            overrides: @overrides, tls_preset: @tls_preset, sse: @sse)
+            overrides: @overrides, preserve_field_case: @preserve_field_case,
+            tls_preset: @tls_preset, sse: @sse)
         else
           Repeater::Engine.send(bytes, scheme: @origin.scheme, host: @origin.host,
             port: @origin.port, verify_upstream: @verify, sni: @sni, timeout: @timeout,
@@ -603,6 +610,12 @@ module Gori::Fuzz
       # identity the slot is supposed to apply per send), so the wire rides separately, for
       # the recorder alone. See `Fuzz::HistoryRecord`.
       result.with_wire(bytes)
+    end
+
+    # A header the slot ADDS is written in lowercase where names go out as written over h2 or
+    # h3, or the origin would reset the stream. See `Env.overlay_slot`.
+    private def lower_slot_names? : Bool
+      @preserve_field_case && (@http2 || @http3)
     end
 
     # A send gori refused before the socket: counted, and the first reason kept.

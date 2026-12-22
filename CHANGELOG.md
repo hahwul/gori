@@ -3,8 +3,10 @@
 ## Unreleased
 
 - Give a session slot an AWS SigV4 signer and gori signs every Repeater, Fuzzer, Miner, Discover and Authorize request that goes out as it, so an edited or swept AWS API call is no longer refused for its old signature. The slot stores env var names, never keys: `gori run session --signer`, MCP `signer`, or the signer row in the identity form (#2298)
-- Edit a Repeater request as the exact HTTP/2 or HTTP/3 field list, to send reordered pseudo-headers or CR, LF and NUL inside a field: `Ctrl-P` → Edit request as an HTTP/2 field list. The tab is not saved with the project. `gori run repeater h2 --fields` reads the same JSON and now refuses an unknown or repeated key and a non-string body.
+- Edit a Repeater request as the exact HTTP/2 or HTTP/3 field list, to send reordered pseudo-headers or CR, LF and NUL inside a field: `Ctrl-P` → Edit request as an HTTP/2 field list. The tab is not saved with the project. `gori run repeater h2 --fields` reads the same JSON and now refuses an unknown or repeated key and a non-string body. An HTTP/2 or HTTP/3 send whose text holds those bytes is refused with a pointer to the field list.
 - The Sandbox judges a field-list send (`gori run repeater h2`, MCP `h2_fields`) by its `:path`, even when `:method` holds a space.
+- An intercept edit that HTTP/2 or HTTP/3 cannot carry, such as a header line with no `:`, is refused and the message stays held. gori used to report it as forwarded and send the original.
+- `gori run fuzz --verbatim`, `gori run repeater minimize --verbatim` and MCP `verbatim` on both keep field names in the case you wrote over HTTP/2 and HTTP/3, as the Repeater does. On these sends, the Repeater's included, a header added by a session slot goes out in lowercase.
 - Decoder inspects WebAuthn, FIDO2 and passkey credential responses, authenticator data, and DPoP proofs; the JWT flow view also finds DPoP request headers. These views do not verify signatures or request binding (#2292).
 - Decoder and flow details read Apple binary/XML property lists, preserving NSKeyedArchiver classes, object tables and UID references as JSON (#2299).
 - History identifies A2A JSON-RPC calls and shows their task IDs, parameters and paired replies in an A2A pane. CLI and MCP flow details identify these calls too (#2294).

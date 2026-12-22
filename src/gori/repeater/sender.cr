@@ -421,7 +421,8 @@ module Gori
 
       # The passes that follow the `$NAME` one: slot overlay, client hints, signature.
       private def identify(bytes : Bytes, gen : Gori::Env::Generation) : Bytes | String
-        bytes = Gori::Env.overlay_slot(bytes, gen) if overlay?
+        lower = @preserve_field_case && (@http2 || @http3)
+        bytes = Gori::Env.overlay_slot(bytes, generation: gen, lower_names: lower) if overlay?
         bytes = Gori::Env.client_hints(bytes, gen) if @expand_bindings
         return bytes unless overlay?
         Gori::Env.sign_slot(bytes, @scheme, @host, @port, binary: @http2 || @http3, reframe_grpc: @reframe_grpc)

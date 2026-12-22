@@ -55,7 +55,8 @@ module Gori::Repeater
     def initialize(@scheme : String, @host : String, @port : Int32, @verify : Bool,
                    @sni : String?, @timeout : Time::Span?,
                    @overrides : Gori::HostOverrides?, @max_idle : Int32,
-                   @tls_preset : String? = nil, @sse : StreamBound? = nil)
+                   @tls_preset : String? = nil, @sse : StreamBound? = nil,
+                   @preserve_field_case : Bool = false)
       @idle = [] of H2Engine::Conn
     end
 
@@ -79,7 +80,8 @@ module Gori::Repeater
         end
         started = Time.instant
         result = H2Engine.exchange_request(conn, bytes, scheme: @scheme, host: @host,
-          port: @port, started: started, timeout: @timeout, sse: @sse)
+          port: @port, started: started, timeout: @timeout,
+          preserve_field_case: @preserve_field_case, sse: @sse)
         if conn.unprocessed? && result.response.nil? && !result.delivered?
           # The origin retired this parked connection with a GOAWAY whose last-stream-id is
           # below our stream (RFC 9113 §6.8): it provably never processed the request, so —
@@ -203,7 +205,8 @@ module Gori::Repeater
       @stale_retries += 1 if retried
       @dialed += 1
       result = H2Engine.exchange_request(conn, bytes, scheme: @scheme, host: @host,
-        port: @port, started: started, timeout: @timeout, sse: @sse)
+        port: @port, started: started, timeout: @timeout,
+        preserve_field_case: @preserve_field_case, sse: @sse)
       recycle(conn, result, keepable)
       retried ? result.as_retried : result
     end

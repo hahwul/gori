@@ -74,7 +74,7 @@ private class HeaderOverlayLayer < Gori::Env::Layer
   # context to the request expansion and to this overlay, so a `$GEN.*` in a slot header is the
   # value the request carries. This double writes a fixed header and has no token to resolve,
   # but it must keep the signature — a one-argument override is never called.
-  def overlay(wire : Bytes, generation : Gori::Env::Generation? = nil) : Bytes
+  def overlay(wire : Bytes, generation : Gori::Env::Generation? = nil, lower_names : Bool = false) : Bytes
     s = String.new(wire)
     idx = s.index("\r\n")
     return wire unless idx

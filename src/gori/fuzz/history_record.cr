@@ -69,9 +69,11 @@ module Gori
       def record(store : Store, r : Result, *, scheme : String, host : String, port : Int32,
                  http2 : Bool, source : FlowSource::Kind, surface : FlowSource::Surface,
                  source_ref : String? = nil, websocket : Bool = false, http3 : Bool = false,
+                 preserve_field_case : Bool = false,
                  &on_error : Exception -> _) : Int64?
         p = pair(r, scheme: scheme, host: host, port: port, http2: http2, source: source,
-          surface: surface, source_ref: source_ref, websocket: websocket, http3: http3)
+          surface: surface, source_ref: source_ref, websocket: websocket, http3: http3,
+          preserve_field_case: preserve_field_case)
         return nil unless p
         fid = nil.as(Int64?)
         batch = Batch(Nil).new(store, ->(ex : Exception) { on_error.call(ex); nil })
@@ -90,7 +92,8 @@ module Gori
                http2 : Bool, source : FlowSource::Kind, surface : FlowSource::Surface,
                source_ref : String? = nil,
                websocket : Bool = false,
-               http3 : Bool = false) : {Store::CapturedRequest, Store::CapturedResponse?}?
+               http3 : Bool = false,
+               preserve_field_case : Bool = false) : {Store::CapturedRequest, Store::CapturedResponse?}?
         # `wire` FIRST: `request` is the rendered template, and the send seam rewrote it — the
         # `$NAME` pass and the active session slot's header overlay both run below the matcher
         # (`Fuzz::Sender#send`). Recording the template wrote flows without the identity the
@@ -100,7 +103,8 @@ module Gori
         return nil if websocket
         request = r.wire || r.request
         return nil unless request
-        head, body = Env.split_head_body(recorded_request(request, scheme, host, port, http2, http3))
+        head, body = Env.split_head_body(recorded_request(request, scheme, host, port, http2, http3,
+          preserve_field_case))
         # A line `split(' ')` cannot frame is filed the way the proxy files it (#1423).
         method, target, version = FlowMapper.authored_request(head, http2: http2 || http3)
         req = Store::CapturedRequest.new(
@@ -228,15 +232,18 @@ module Gori
       end
 
       # The request TEXT to file: over h2 the fields `H2Engine` encoded from it (`:path`
-      # resolved, `Host:` folded into `:authority`, names lowercased), not the source text no
-      # stream carried — `Repeater::Plan#recorded_request`'s rule, with the Fuzzer's send flags
-      # (it sends through `H2Engine.send` with both left at their defaults; a gRPC reframe is
-      # already in `request`). The source text when the encoding raises, as the send did.
+      # resolved, `Host:` folded into `:authority`, names lowercased unless the run was
+      # verbatim), not the source text no stream carried: `Repeater::Plan#recorded_request`'s
+      # rule. No `reframe_grpc`: a sweep's gRPC reframe is already in `request`. The source text when the encoding raises, as the send did.
       private def recorded_request(request : Bytes, scheme : String, host : String, port : Int32,
-                                   http2 : Bool, http3 : Bool = false) : Bytes
-        return Repeater::H3Engine.encoded_request(request, scheme: scheme, host: host, port: port) if http3
+                                   http2 : Bool, http3 : Bool, preserve_field_case : Bool) : Bytes
+        if http3
+          return Repeater::H3Engine.encoded_request(request, scheme: scheme, host: host, port: port,
+            preserve_field_case: preserve_field_case)
+        end
         return request unless http2
-        Repeater::H2Engine.encoded_request(request, scheme: scheme, host: host, port: port)
+        Repeater::H2Engine.encoded_request(request, scheme: scheme, host: host, port: port,
+          preserve_field_case: preserve_field_case)
       rescue Gori::Error
         request
       end

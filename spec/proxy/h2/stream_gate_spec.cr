@@ -531,6 +531,24 @@ describe Gori::Proxy::H2::StreamGate do
     end
   end
 
+  # The other reason the settle side discards an edit: the operator's OWN head no longer reads as
+  # one. It forwarded the client's request while every surface reported the edit as sent.
+  it "refuses an edit whose head HTTP/2 cannot carry, which would otherwise send the original" do
+    with_ic do |ic|
+      rig = Rig.new(ic)
+      rig.c2s.accept(headers(1_u32, rig.enc_out.encode(request("/before"))))
+      settle
+      item = ic.pending.first
+      edit = "GET /after HTTP/2\r\nHost: api.example.com\r\nno colon here\r\n\r\n".to_slice
+      item.refuse_edit(edit).not_nil!.should contain("no colon here")
+
+      # What the refusal is for: past it, the head that goes out is the client's.
+      ic.forward(item.id, edit)
+      settle
+      head_of(rig.to_origin, 1_u32).not_nil!.find { |(n, _)| n == ":path" }.not_nil![1].should eq("/before")
+    end
+  end
+
   # The complement, and the one that matters most: an ordinary head must stay editable, or the
   # fix would have turned a silent discard into a blanket refusal.
   it "leaves an ordinary held request editable" do
