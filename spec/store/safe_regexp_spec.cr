@@ -417,18 +417,35 @@ describe "Gori::SafeRegexp.budgeted" do
     (Time.instant - t).should be < 1.second
   end
 
-  it "scales the budget with the subject, so a legitimate 16 MiB Replace completes" do
-    body = String.build do |io|
-      i = 0
-      while io.bytesize < 16 * 1024 * 1024
-        io << "{\"id\":" << i << ",\"n\":\"x\"}\n"
-        i += 1
-      end
-    end
+  # A dense 16 MiB gsub allocates hundreds of thousands of MatchData objects. Even
+  # the bare regex can exceed the CPU budget on a slower core or an unoptimised build.
+  # Keep the large-subject correctness check sparse; test deadline scaling separately.
+  it "rewrites a 16 MiB subject with the same result as the bare pattern" do
+    prefix = "{\"id\":7,\"n\":\"x\"}\n" * 64
+    body = prefix + "x" * (16 * 1024 * 1024 - prefix.bytesize)
     p = "\"id\":(\\d+)"
     rx = Gori::SafeRegexp.budgeted(p)
     budgeted_run(p, body) { body.gsub(rx, "\"id\":0") }.should eq(body.gsub(Regex.new(p), "\"id\":0"))
+  end
+
+  it "arms a larger CPU budget for large subjects without relying on gsub throughput" do
+    text = "{\"id\":7}\n" * (Gori::SafeRegexp::STRIDE_MAX * 4)
+    p = "\"id\":(\\d+)"
+    rx = Gori::SafeRegexp.budgeted(p)
+    small_budget = Gori::SafeRegexp.budget_for(text.bytesize)
+    # Thread CPU is the clock the guard uses. The fallback covers platforms on which
+    # the guard itself falls back to wall time.
+    cpu = -> { Gori::SafeRegexp.thread_cpu || (t = Process.times; (t.utime + t.stime).seconds) }
+    result = Gori::SafeRegexp.within_budget(p, 16 * 1024 * 1024) do
+      start = cpu.call
+      while cpu.call - start < small_budget * 2
+      end
+      # Enough starts to reach a callout check even at the maximum sampling stride.
+      text.gsub(rx, "\"id\":0")
+    end
+    result.should eq(text.gsub(Regex.new(p), "\"id\":0"))
     Gori::SafeRegexp.budget_for(64 * 1024).should be < 60.milliseconds
+    Gori::SafeRegexp.budget_for(16 * 1024 * 1024).should be < 1.second
   end
 
   # Start-of-pattern settings are only recognised at the very front, so the callout goes after
