@@ -88,6 +88,23 @@ private def unreachable_port : Int32
   port
 end
 
+# A port that takes each connection and hangs up at once, so every send fails without the two
+# seconds Windows spends refusing a closed port. For an example that makes many sends: six
+# refusals in a row outlast `drain_until_idle`.
+private def with_hangup_port(& : Int32 ->) : Nil
+  server = TCPServer.new("127.0.0.1", 0)
+  spawn(name: "authorize-hangup") do
+    while client = server.accept?
+      client.close
+    end
+  end
+  begin
+    yield server.local_address.port
+  ensure
+    server.close
+  end
+end
+
 # Pump the render loop's drain until the run fiber has sent its terminal marker.
 # A deadline rather than a count of ticks: Windows spends about two seconds refusing a loopback
 # dial to a closed port, which an example's dead capture is.
@@ -385,7 +402,7 @@ describe Gori::Tui::AuthorizeController do
       ctrl.seed_flows([seed_dead_capture(session.store, port, "/a")])
       ctrl.toggle_passive # ON
 
-      {:confirm, :authorize_identities, :authorize_identity}.each do |modal|
+      {:confirm, :authorize_identities, :authorize_identity, :authorize_object_ids}.each do |modal|
         host.overlay = modal
         ctrl.drain_events
         ctrl.running?.should be_false
@@ -583,6 +600,55 @@ describe Gori::Tui::AuthorizeController do
         host.confirms.should be_empty
         host.statuses.last.should contain("nothing to clear")
       end
+    end
+  end
+end
+
+describe "Gori::Tui::AuthorizeController object ids" do
+  it "refuses a request it cannot test, in words" do
+    with_authorize_controller do |ctrl, host, session|
+      ctrl.object_test_seed.should be_nil
+      host.statuses.last.should contain("select a request first")
+      ctrl.seed_flows([seed_capture(session.store, "/", "s=1")])
+      ctrl.object_test_seed.should be_nil
+      host.statuses.last.should contain("no path or query value")
+    end
+  end
+
+  it "runs the test on a new row, and the same row again when it is edited" do
+    with_hangup_port do |port|
+      with_authorize_controller do |ctrl, host, session|
+        ctrl.seed_flows([seed_dead_capture(session.store, port, "/orders/1042")])
+        entry, positions = ctrl.object_test_seed.not_nil!
+        build = ->(other : String) { Gori::Authorize::ObjectIds::Test.build(positions.last, [{"anonymous", other}], ctrl.identities) }
+        ctrl.run_object_test(entry, build.call("2077")).should be_true
+        drain_until_idle(ctrl)
+        ctrl.view.size.should eq(2)
+        row = ctrl.view.selected_entry.not_nil!
+        row.object_test.should_not be_nil
+        row.target.not_nil!.trials.map(&.object).uniq!.should eq(["1042", "2077"])
+        host.statuses.last.should contain("nothing was compared") # every send was hung up on
+        entry.target.should be_nil                                # the capture's own row was left alone
+
+        again, _ = ctrl.object_test_seed.not_nil!
+        again.should be(row)
+        ctrl.run_object_test(again, build.call("3")).should be_true
+        drain_until_idle(ctrl)
+        ctrl.view.size.should eq(2)
+        row.target.not_nil!.trials.map(&.object).uniq!.should eq(["1042", "3"])
+      end
+    end
+  end
+
+  it "skips a row whose identity is gone instead of failing the batch" do
+    with_authorize_controller do |ctrl, _host, session|
+      ctrl.seed_flows([seed_dead_capture(session.store, unreachable_port, "/orders/1042")])
+      entry, positions = ctrl.object_test_seed.not_nil!
+      test = Gori::Authorize::ObjectIds::Test.new(positions.last, [{"as-captured", "1042"}, {"gone", "2077"}])
+      ctrl.run_object_test(entry, test)
+      row = ctrl.view.selected_entry.not_nil!
+      row.state.should eq(:skipped)
+      row.skip_reason.should eq(:identity_gone)
     end
   end
 end

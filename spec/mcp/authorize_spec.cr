@@ -894,3 +894,71 @@ describe "MCP authorize tools" do
     end
   end
 end
+
+# An origin whose `/orders/<id>` answers any session with that id's record, and nobody else.
+private def start_idor_origin : Int32
+  records = {"1042" => %({"name":"alice","total":4210}), "2077" => %({"name":"bob","total":977})}
+  server = TCPServer.new("127.0.0.1", 0)
+  spawn do
+    while conn = server.accept?
+      if head = (Gori::Proxy::Codec::Http1.read_head(conn) rescue nil)
+        text = String.new(head)
+        body = text.includes?("Cookie:") ? records[text.split[1].split('/').last]? : nil
+        conn << "HTTP/1.1 #{body ? "200 OK" : "401 No"}\r\nContent-Length: #{(body || "").bytesize}\r\nConnection: close\r\n\r\n" << body
+        conn.flush rescue nil
+      end
+      conn.close rescue nil
+    end
+  end
+  server.local_address.port
+end
+
+describe "MCP authorize_start with object ids" do
+  bob = [{"name" => "bob", "set" => [{"name" => "Cookie", "value" => "session=bob"}]}]
+
+  it "names who got whose object" do
+    port = start_idor_origin
+    with_store do |store|
+      flow = seed_authz_flow(store, port, target: "/orders/1042")
+      tools = tools_for(store)
+      start = call_json(tools, "authorize_start", {"flow_ids" => [flow], "identities" => bob, "allow_unscoped" => true,
+                                                   "object_param" => "path:2", "object_ids" => {"bob" => 2077}}.to_json)
+      start["sends_planned"].as_i.should eq(6)
+      drain_job(tools, start["job_id"].as_s)["sent"].as_i.should eq(6)
+      results = call_json(tools, "authorize_results", %({"job_id":#{start["job_id"].to_json}}))
+      results["access_control"].as_s.should eq("BYPASS")
+      finding = results["bypasses"][0]
+      finding["object_position"].as_s.should eq("path 2")
+      finding["objects"].as_a.map { |o| {o["identity"].as_s, o["object_id"].as_s, o["owner"].as_s} }.should eq([
+        {"bob", "1042", "as-captured"}, {"as-captured", "2077", "bob"},
+      ])
+      trials = results["results"][0]["trials"].as_a
+      trials.map(&.["object_id"].as_s).should eq(["1042"] * 3 + ["2077"] * 3)
+      trials.count(&.["control"]?).should eq(2)
+    end
+  end
+
+  it "refuses ids that make no test, naming the arguments" do
+    with_store do |store|
+      flow = seed_authz_flow(store, 1, target: "/orders/1042")
+      tools = tools_for(store)
+      base = {"flow_ids" => [flow], "identities" => bob, "allow_unscoped" => true}
+      r = call_result(tools, "authorize_start", base.merge({"object_ids" => {"bob" => "2077"}}).to_json)
+      r.error_code.should eq("INVALID_ARGUMENT")
+      r.text.should contain("path:2 (1042)")
+      r.text.should contain("'object_ids'")
+      call_result(tools, "authorize_start", base.merge({"object_param" => "path:2", "object_ids" => ["2077"]}).to_json)
+        .text.should contain("invalid 'object_ids'")
+    end
+  end
+
+  it "answers SCOPE_BLOCKED when only the other user's object is out of scope" do
+    with_store do |store|
+      flow = seed_authz_flow(store, 1, target: "/orders/1042")
+      Gori::Scope.load(store).add("include", "string", "/orders/1042").should be_true
+      r = call_result(tools_for(store), "authorize_start", {"flow_ids" => [flow], "identities" => bob,
+                                                            "object_param" => "path:2", "object_ids" => {"bob" => "2077"}}.to_json)
+      r.error_code.should eq("SCOPE_BLOCKED")
+    end
+  end
+end

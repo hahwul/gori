@@ -447,7 +447,7 @@ module Gori::Tui
     # flight. Deliberately routed through the SAME `run(:pending)` the operator's ^R uses, so
     # passive inherits the batch's generation stamp, its stop, and its settling rather than
     # growing a second, subtly different send loop.
-    AUTORUN_HELD_BY = {:confirm, :authorize_identities, :authorize_identity}
+    AUTORUN_HELD_BY = {:confirm, :authorize_identities, :authorize_identity, :authorize_object_ids}
 
     private def maybe_autorun : Nil
       return unless @passive
@@ -527,12 +527,55 @@ module Gori::Tui
       return @host.status("send requests here first (Send to Authorize from History)") unless @view.any_requests?
       return @host.status("a run is already in flight") if running?
       batch = select_batch(mode)
-      return if batch.nil? # select_batch already said why
-                # `identities`, not `@view.identities`: the loader is what reads the project's persisted
-                # set, and the view is seeded with the built-in defaults at construction. Reading the
-                # view here replayed a reopened project under as-captured + anonymous while the header
-                # advertised the same two — the persisted identities were silently ignored on every
-                # manual run of a fresh session.
+      start(batch) if batch # select_batch already said why not
+    end
+
+    # What the object id form opens on: the selected request, and the test it holds when it is
+    # already an object id row. nil when the request cannot be tested, which this has said.
+    def object_test_seed : {AuthorizeView::Entry, Array(Authorize::ObjectIds::Position)}?
+      return refuse("a run is already in flight") if running?
+      return refuse("select a request first") unless e = @view.selected_entry
+      unless e.method.upcase == Authorize::ObjectIds::METHOD
+        return refuse("object ids are tested on a GET, not #{e.method}")
+      end
+      positions = Authorize::ObjectIds.positions(Authorize::ObjectIds.request_target(e.detail))
+      return refuse("this URL has no path or query value to hold an id") if positions.empty?
+      if why = identity_problem(identities)
+        return refuse("authorize: #{why}")
+      end
+      {e, positions}
+    rescue ex : Gori::Error
+      refuse(ex.message || "this request cannot be replayed")
+    end
+
+    private def refuse(why : String) : Nil
+      @host.status(why)
+      nil
+    end
+
+    # Send the test the form describes, on a row of its own: a new one, or the object id row the
+    # form was opened on.
+    def run_object_test(entry : AuthorizeView::Entry, test : Authorize::ObjectIds::Test) : Bool
+      if running?
+        @host.status("a run is already in flight")
+        return false
+      end
+      id = entry.id
+      if entry.object_test
+        return true unless @view.retest_object_ids(id, test)
+      else
+        id = @view.add(entry.detail, test)
+      end
+      @view.entry_by_id(id).try { |e| start([e]) }
+      true
+    end
+
+    private def start(batch : Array(AuthorizeView::Entry)) : Nil
+      # `identities`, not `@view.identities`: the loader is what reads the project's persisted
+      # set, and the view is seeded with the built-in defaults at construction. Reading the
+      # view here replayed a reopened project under as-captured + anonymous while the header
+      # advertised the same two — the persisted identities were silently ignored on every
+      # manual run of a fresh session.
       idents = identities
       batch = comparable_batch(batch, idents)
       return if batch.nil? # comparable_batch already said why
@@ -559,18 +602,23 @@ module Gori::Tui
       @active_rev = @view.identity_rev
       noun = Gori.plural(batch.size, "request")
       @job_id = @host.jobs.start(:authorize, noun, Jobs::Goto.new(:authorize))
-      @host.status("authorize: replaying #{noun} under #{idents.size} identities…")
+      if (test = batch.first.object_test) && batch.size == 1
+        @host.status("authorize: asking for #{test.owners.size} object ids as each identity…")
+      else
+        @host.status("authorize: replaying #{noun} under #{idents.size} identities…")
+      end
       # Snapshot the details now — the background fiber must not touch the view.
-      jobs = batch.map { |e| {e.id, e.detail} }
+      jobs = batch.map { |e| {e.id, e.detail, e.object_test} }
       stop = -> { @view.stop_requested? }
       spawn(name: "authorize-run") do
         engine = Authorize::Engine.live(outbound, verify, overrides: overrides)
-        jobs.each do |(eid, detail)|
+        jobs.each do |(eid, detail, test)|
           break if @view.stop_requested?
           begin
             # nil = the stop landed part-way through this request's identities, so it has no
             # complete result and must not claim a verdict (see `Authorize::Engine#run`).
-            if target = engine.run(detail, idents, stop)
+            target = test ? Authorize::ObjectIds.run(engine, detail, test, idents, stop) : engine.run(detail, idents, stop)
+            if target
               @events.send(Outcome.new(gen, eid, target: target))
             end
           rescue ex
@@ -682,7 +730,8 @@ module Gori::Tui
                                   idents : Array(Authorize::Identity)) : Array(AuthorizeView::Entry)?
       declined = [] of Symbol
       kept = batch.reject do |e|
-        reason = Authorize::Passive.manual_skip_reason(e.detail, idents)
+        test = e.object_test
+        reason = test ? Authorize::ObjectIds.skip_reason(e.detail, test, idents) : Authorize::Passive.manual_skip_reason(e.detail, idents)
         next false unless reason
         @view.apply_skip(e.id, reason)
         declined << reason
@@ -741,7 +790,7 @@ module Gori::Tui
         "Remove #{label} from Authorize?\nIts replay results will be dropped.",
         confirm_label: "remove", danger: true) do
         if removed = @view.remove_by_id(entry_id)
-          @passive_seen.delete(Authorize::Passive.key(removed.detail))
+          @passive_seen.delete(Authorize::Passive.key(removed.detail)) unless removed.object_test
           @host.status("authorize: removed — #{@view.size} left")
         else
           @host.status("that request is still running — #{shortcut_label("authorize.stop")} to stop it first")
@@ -867,11 +916,20 @@ module Gori::Tui
         tail = bypasses > 0 ? " · #{bypasses} bypass#{bypasses == 1 ? "" : "es"}" : ""
         return "authorize: stopped — #{done} of #{@batch_size} replayed#{tail}#{unreached}#{anchored}#{skips}"
       end
-      if bypasses > 0
-        "authorize: ran #{done} · #{bypasses} identity result#{bypasses == 1 ? "" : "s"} matched the baseline — review for access-control bypass#{unreached}#{anchored}#{skips}"
-      else
-        "authorize: ran #{done} · no identity matched the baseline#{unreached}#{anchored}#{skips}"
-      end
+      "authorize: #{found_phrase(done, bypasses)}#{unreached}#{anchored}#{skips}"
+    end
+
+    private def found_phrase(done : Int32, bypasses : Int32) : String
+      return object_found_phrase(bypasses) if @view.object_tests_only?(@batch_ids)
+      return "ran #{done} · no identity matched the baseline" if bypasses.zero?
+      "ran #{done} · #{bypasses} identity result#{bypasses == 1 ? "" : "s"} matched the baseline — review for access-control bypass"
+    end
+
+    private def object_found_phrase(bypasses : Int32) : String
+      return "#{Gori.plural(bypasses, "request")} got another identity's object" if bypasses > 0
+      reviews = @view.reviews_in(@batch_ids)
+      return "no object shown to leak · #{Gori.plural(reviews, "answer")} to review" if reviews > 0
+      "no identity got another's object"
     end
 
     # The batch produced NO evidence at all, as the sentence to show — or nil when at least

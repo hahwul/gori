@@ -46,9 +46,25 @@ module Gori
       getter request : Bytes
       getter response_head : Bytes?
       getter response_body : Bytes?
+      # The object id this trial asked for, on an object id test (`ObjectIds`); nil elsewhere.
+      # Such a target holds one baseline PER id, so a trial is read against the baseline that
+      # carries the same one (`Target#baseline_for`).
+      getter object : String?
+      # The object id test's credential-less request: the measure of "public", not an identity
+      # under test, so `Target#compared` leaves it out.
+      getter? control : Bool
+      # Why this verdict is weaker than the comparison alone would make it, in a few words.
+      getter note : String?
 
       def initialize(@identity, @baseline, @meta, @verdict, @delta, @summary,
-                     @request, @response_head, @response_body)
+                     @request, @response_head, @response_body,
+                     @object : String? = nil, @control : Bool = false, @note : String? = nil)
+      end
+
+      def copy_with(*, verdict : Verdict = @verdict, object : String? = @object,
+                    control : Bool = @control, note : String? = @note) : Trial
+        Trial.new(@identity, @baseline, @meta, verdict, @delta, @summary,
+          @request, @response_head, @response_body, object, control, note)
       end
 
       # This trial without the bytes only the TUI's detail pane reads: the sent request and the
@@ -59,7 +75,7 @@ module Gori
       # where keeping bodies nobody will ever print is what made a run's memory grow with it.
       def without_bytes : Trial
         Trial.new(@identity, @baseline, @meta, @verdict, @delta, @summary,
-          Bytes.empty, @response_head, nil)
+          Bytes.empty, @response_head, nil, @object, @control, @note)
       end
     end
 
@@ -76,13 +92,18 @@ module Gori
       # that false negative as the worst way this can fail.
       getter blocked : Int64
       getter blocked_reason : String?
+      # Which part of the request held the object id (`path 2`, `?user_id`), on an object id
+      # test. nil for an ordinary run.
+      getter object_position : String?
 
-      def initialize(@flow_id, @method, @url, @trials, @blocked = 0_i64, @blocked_reason = nil)
+      def initialize(@flow_id, @method, @url, @trials, @blocked = 0_i64, @blocked_reason = nil,
+                     @object_position : String? = nil)
       end
 
       # Every trial `without_bytes` — see there. Nothing a verdict or a count reads changes.
       def without_bytes : Target
-        Target.new(@flow_id, @method, @url, @trials.map(&.without_bytes), @blocked, @blocked_reason)
+        Target.new(@flow_id, @method, @url, @trials.map(&.without_bytes), @blocked, @blocked_reason,
+          @object_position)
       end
 
       # Nothing in this request actually reached the origin.
@@ -116,9 +137,10 @@ module Gori
       end
 
       # The non-baseline trials that were actually sent — what an aggregate verdict reads. A
-      # `NoEffect` trial is neither a match nor a difference: it compared nothing.
+      # `NoEffect` trial is neither a match nor a difference: it compared nothing. Nor does an
+      # object id test's credential-less control count: it is not an identity under test.
       def compared : Array(Trial)
-        @trials.reject { |t| t.baseline? || t.verdict.no_effect? }
+        @trials.reject { |t| t.baseline? || t.control? || t.verdict.no_effect? }
       end
 
       # Requests that reached the wire: a `no_effect` trial is never sent, and a gate-refused one
@@ -138,12 +160,16 @@ module Gori
       # `unanswered?` where the BASELINE did answer: the host is reachable, and only the other
       # identities' sends failed — so "check the host is reachable" is the wrong next step.
       def baseline_only_answered? : Bool
-        b = baseline
-        unanswered? && !compared.empty? && !b.nil? && b.summary.error.nil?
+        unanswered? && !compared.empty? && @trials.any? { |t| t.baseline? && t.summary.error.nil? }
       end
 
       def baseline : Trial?
         @trials.find(&.baseline?)
+      end
+
+      # The baseline `trial` was judged against: the only one, or the one for the same object id.
+      def baseline_for(trial : Trial) : Trial?
+        @trials.find { |t| t.baseline? && t.object == trial.object }
       end
 
       # The BASELINE was refused (4xx) or faulted (5xx), so this request anchors nothing:
@@ -158,9 +184,7 @@ module Gori
       # The status that made it one, for a surface writing the sentence — read off the SAME
       # field the predicate tests, so the two can never disagree about which number to name.
       def baseline_denied_status : Int32?
-        b = baseline
-        return nil unless b && b.summary.denied?
-        b.summary.status
+        @trials.find { |t| t.baseline? && t.summary.denied? }.try(&.summary.status)
       end
 
       # Non-baseline identities whose response matched the baseline — the rows worth a look,

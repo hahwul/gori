@@ -127,7 +127,7 @@ module Gori
           ajob.baseline_denied += 1
         end
         ajob.bypasses += target.same_count
-        ajob.reviews += target.trials.count { |t| !t.baseline? && t.verdict.review? }
+        ajob.reviews += target.compared.count(&.verdict.review?)
         # Stored for the life of the job, and no payload reads the request or body bytes: the
         # counts above were taken from the full target, the stored one keeps only the head.
         stored = target.without_bytes
@@ -323,24 +323,16 @@ module Gori
             "evidence that access control works — check the host is reachable from here and re-run"
           end
         when "BYPASS"
+          if ajob.plan.object_test
+            return "BROKEN ACCESS CONTROL: #{Gori.plural(ajob.bypasses, "request")} for another identity's " \
+                   "object id got that object. Confirm the identity is not meant to see it, then raise it."
+          end
           "BROKEN ACCESS CONTROL: #{ajob.bypasses} identity result#{ajob.bypasses == 1 ? "" : "s"} across " \
           "#{Gori.plural(ajob.bypassed.size, "request")} " \
           "matched the baseline response — a non-baseline identity was served the same resource. " \
           "Confirm the identity is genuinely lower-privilege, then raise it."
         when "review"
-          # WHICH review, because the two have opposite next actions. A denied baseline is not
-          # an ambiguous body — it is a run anchored on a request that was itself refused, and
-          # "look at the bodies" sends the caller the wrong way.
-          anchored =
-            if (n = ajob.baseline_denied) > 0
-              " · #{n} of them had a DENIED baseline (4xx/5xx), so nothing on those could be " \
-              "judged — refresh the baseline identity's credential and re-run"
-            else
-              ""
-            end
-          "no identity matched the baseline outright, but #{Gori.plural(ajob.reviews, "result")} " \
-          "need review (same status class, divergent body — a tailored denial and a per-user page " \
-          "look alike)#{anchored}"
+          authorize_review_summary(ajob)
         else
           # The requests that answered NOTHING are named right here rather than left to a
           # count further down the payload: "enforced" is a claim about what a target did,
@@ -351,6 +343,27 @@ module Gori
           "#{Gori.plural(ajob.replayed, "request")} replayed · no identity matched the baseline " \
           "(access control appears enforced for the identities tested)#{unreached}"
         end
+      end
+
+      private def authorize_review_summary(ajob : AuthorizeJob) : String
+        if ajob.plan.object_test && ajob.baseline_denied.zero?
+          return "no identity was shown to get another identity's object, but " \
+                 "#{Gori.plural(ajob.reviews, "result")} need review: each one's `note` or `delta` in " \
+                 "authorize_results says why"
+        end
+        # WHICH review, because the two have opposite next actions. A denied baseline is not
+        # an ambiguous body — it is a run anchored on a request that was itself refused, and
+        # "look at the bodies" sends the caller the wrong way.
+        anchored =
+          if (n = ajob.baseline_denied) > 0
+            " · #{n} of them had a DENIED baseline (4xx/5xx), so nothing on those could be " \
+            "judged — refresh the baseline identity's credential and re-run"
+          else
+            ""
+          end
+        "no identity matched the baseline outright, but #{Gori.plural(ajob.reviews, "result")} " \
+        "need review (same status class, divergent body — a tailored denial and a per-user page " \
+        "look alike)#{anchored}"
       end
 
       # WHY nothing was sent, which is the half that decides what the caller does next: the
@@ -381,12 +394,11 @@ module Gori
           j.field "flow_id", t.flow_id
           j.field "method", Serialize.text(t.method)
           j.field "url", Serialize.text(t.url)
-          j.field("identities") do
-            j.array do
-              t.trials.each do |tr|
-                j.string Serialize.text(tr.identity) if !tr.baseline? && tr.verdict.same?
-              end
-            end
+          found = t.trials.select { |tr| !tr.baseline? && tr.verdict.same? }
+          j.field("identities") { j.array { found.each { |tr| j.string Serialize.text(tr.identity) } } }
+          if t.object_position
+            authorize_object_bypass_json(j, t, found)
+            next
           end
           j.field "baseline_identity", Serialize.text(t.baseline.try(&.identity))
           j.field "baseline_status", t.baseline.try(&.meta.status)
@@ -395,11 +407,30 @@ module Gori
         end
       end
 
+      # An object id test's half of a bypass row: who got whose object.
+      private def authorize_object_bypass_json(j : JSON::Builder, t : Authorize::Target,
+                                               found : Array(Authorize::Trial)) : Nil
+        j.field "object_position", Serialize.text(t.object_position)
+        j.field("objects") do
+          j.array do
+            found.each do |tr|
+              j.object do
+                j.field "identity", Serialize.text(tr.identity)
+                j.field "object_id", Serialize.text(tr.object)
+                j.field "owner", Serialize.text(t.baseline_for(tr).try(&.identity))
+              end
+            end
+          end
+        end
+        j.field "finding", "an identity asked for another identity's object id and got that identity's object — likely IDOR"
+      end
+
       private def authorize_target_json(j : JSON::Builder, t : Authorize::Target) : Nil
         j.object do
           j.field "flow_id", t.flow_id
           j.field "method", Serialize.text(t.method)
           j.field "url", Serialize.text(t.url)
+          t.object_position.try { |where| j.field "object_position", Serialize.text(where) }
           j.field "bypass", t.same_count > 0
           j.field "bypass_count", t.same_count
           # Why this row can never be a bypass: the baseline was refused, so every comparison
@@ -419,6 +450,8 @@ module Gori
           # Identity names come from operator-authored JSON (or a project settings blob), so
           # they are outside-gori text on a stdio JSON-RPC transport — see `Serialize.text`.
           j.field "identity", Serialize.text(tr.identity)
+          tr.object.try { |id| j.field "object_id", Serialize.text(id) }
+          j.field "control", true if tr.control?
           j.field "baseline", tr.baseline?
           j.field "verdict", tr.verdict.label
           # The security reading of `same` depends on the identity's intended privilege, which
@@ -430,6 +463,8 @@ module Gori
           j.field "duration_us", tr.meta.duration_us
           j.field "delta", Serialize.text(tr.delta)
           j.field "error", Serialize.text(tr.meta.errored? ? tr.summary.error : nil)
+          # Why an object id test holds this verdict below `same`.
+          tr.note.try { |why| j.field "note", Serialize.text(why) }
           # Every other field is null on such a trial; say why (`Verdict::NoEffect`).
           if tr.verdict.no_effect?
             j.field "note", "this identity's overlay left the request byte-identical to the baseline, " \
@@ -497,7 +532,9 @@ module Gori
           # `fuzz`, `mine`, `sequence` and `discover` already use on this surface. An MCP tool
           # call is a one-shot: there is no instance living long enough for the live-object
           # distinction the TUI needs, and a snapshot cannot go stale within one call.
-          overrides: HostOverrides.load(store))
+          overrides: HostOverrides.load(store),
+          object_param: str(h, "object_param").try(&.presence),
+          object_owners: authorize_object_owners(h))
         Authorize::Plan.build(options, ob)
       rescue ex : Authorize::PlanError
         authorize_plan_error(ex, ob)
@@ -554,6 +591,26 @@ module Gori
             "INVALID_ARGUMENT", field: "identities")
         in Authorize::PlanError::Reason::NothingToSend
           authorize_nothing_to_send(ex, ob)
+        in Authorize::PlanError::Reason::BadObjectTest
+          err("cannot test object ids: #{Serialize.text(ex.message)}. Pass one flow id, 'object_param' " \
+              "(\"path:N\" for the Nth path segment, or a query parameter's name) and 'object_ids' " \
+              "(each identity's own id by name; the baseline owns the captured one)",
+            "INVALID_ARGUMENT", field: "object_param")
+        end
+      end
+
+      # `object_ids`: {"identity name": "its own id"}. A bare number is the id's digits, the way
+      # a model writes one.
+      private def authorize_object_owners(h) : Array({String, String})
+        none = [] of {String, String}
+        v = h["object_ids"]?
+        return none if v.nil? || v.raw.nil?
+        given = v.as_h? || v.as_s?.try { |s| (JSON.parse(s) rescue nil).try(&.as_h?) }
+        raise Gori::Error.new("invalid 'object_ids' (expected an object of identity name to id, e.g. {\"low-priv\":\"2077\"})") unless given
+        given.map do |name, id|
+          text = id.as_s? || id.raw.as?(Int64).try(&.to_s)
+          raise Gori::Error.new("invalid 'object_ids': #{name.inspect} must be a string") unless text
+          {name, text}
         end
       end
 
@@ -588,7 +645,7 @@ module Gori
       private def authorize_scope_blocked(skipped : Array(Authorize::Skipped), ob : Outbound) : Result
         first = skipped.first
         detail = store.get_flow(first.flow_id)
-        sc = detail ? ob.check_request(detail.row.scheme, detail.row.host, detail.row.target, detail.row.port) : nil
+        sc = detail ? ob.check_request(detail.row.scheme, detail.row.host, Url.origin_path(first.url), detail.row.port) : nil
         hosts = skipped.compact_map { |s| URI.parse(s.url).host rescue nil }.uniq!
         reason = if sc.nil?
                    "every selected flow is outside the project's configured scope"
@@ -683,6 +740,8 @@ module Gori
           s.field "lenient", boolprop("treat a `field:` QL does not implement as literal TEXT instead of refusing (a typo then matches nothing)")
           s.field "limit", limitprop("max rows the query may contribute; each row is one request PER identity", AUTHORIZE_QUERY_LIMIT)
           s.field "identities", authorize_identities_prop
+          s.field "object_param", strprop("IDOR test on ONE GET flow: which part holds the object id, \"path:N\" (Nth path segment) or a query parameter name. Every identity then asks for every id, plus once without credentials")
+          s.field "object_ids", jsonprop("with object_param: each identity's OWN id by name, e.g. {\"low-priv\":\"2077\"}; the baseline owns the captured one")
           s.field "unsafe_methods", boolprop("also replay non-GET/HEAD/OPTIONS flows: the side effect runs again once per identity. Use only for flows named by id")
           s.field "verify", boolprop("verify upstream TLS certificates (default true)")
           s.field "timeout_ms", intprop("per-request connect + idle timeout (ms, default 15000)")

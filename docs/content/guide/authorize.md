@@ -121,6 +121,32 @@ SimHash skips numeric and hex tokens, so two differently-sized pages can hash cl
 
 This is a heuristic, and the verdict names are neutral, because the security meaning depends on the identity's intended privilege, which only you know. `same` on a low-privilege identity is a likely bypass. `same` on a second admin session is expected. `review` is where a tailored "access denied" page rendered at 200 and a legitimately per-user page look identical to a fingerprint.
 
+## Another User's Object
+
+An ordinary run changes who asks and keeps the URL. That misses the bug where `/orders/1042` answers whoever is logged in: each user has to ask for the *other* user's order. An object id test does that. You say which part of the URL holds the id and which id each identity owns, and gori asks for every id as every identity.
+
+On this tab, select a `GET` request and press `Space` → `o` (**Test object ids…**).
+
+| Row | What goes in it |
+|-----|-----------------|
+| **id in** | The path segment or query parameter that holds the id (`←` / `→`). gori starts on the likeliest one |
+| one per identity | That identity's own id. The baseline starts with the captured one. Blank leaves the identity out |
+| **Send N GET requests** | `↵` sends them. The count is exact, before anything goes out |
+
+At least two identities need an id, and each id has to be a different one. The result is a new row such as `/orders/{2 ids}`, and the request it came from keeps its own. Press the same key on that row to change the ids. `Ctrl-R` and `⇧R` run these rows with the others, and passive replay never does.
+
+Each id is judged on its own. Its owner's answer is the baseline, the others ask for the same id, and one more request asks without credentials. That one is not counted in the verdict. It shows whether the object is public.
+
+| Verdict | Means here |
+|---------|------------|
+| `same` | This identity asked for somebody else's id and got that object. Likely an IDOR, unless this identity is allowed to read everyone's, as an admin is |
+| `different` | It was refused |
+| `review` | gori could not tell whose object came back. When the reason is known, a line above the response gives it: the object looks public, or the two objects' answers look alike (two empty lists, for example) |
+
+Pick ids whose records differ in something you can recognise, such as a name or an email. `same` needs a value from the owner's answer that is not in the asking identity's own.
+
+Only `GET` is sent, and only an id in the URL is tested. For an id in a body or a header, run the [Fuzzer](/guide/repeater-and-fuzzer/) over that parameter under a session slot.
+
 ## What Gets Skipped, and Why
 
 A selection can reach flows that cannot be replayed meaningfully. gori names every one it skips.
@@ -131,6 +157,7 @@ A selection can reach flows that cannot be replayed meaningfully. gori names eve
 | **not a safe method to repeat** | Only `GET` / `HEAD` / `OPTIONS` are replayed by default. A replayed `POST` / `PUT` / `PATCH` / `DELETE` runs its side effect again, once per identity | `--unsafe-methods` (CLI), `unsafe_methods:true` (MCP). The TUI's manual queue takes any method, because there a human picked the request |
 | **never completed** | The capture has no response to compare against | — |
 | **answered by gori** | gori short-circuited this request itself; there is no origin behind it | — |
+| **an identity it names no longer exists** | An object id row names an identity you have since deleted or renamed | Open the row with `Space` → `o` and set the ids again |
 | **outside project scope** | The outbound gate refused the target before the socket | `--allow-unscoped` (CLI), `allow_unscoped:true` (MCP), or add a scope include rule |
 | **already queued** | The same flow was named twice | — |
 | **no flow with that id** | A flow id you named does not exist (a typo, or a pruned flow) | — |
@@ -157,6 +184,7 @@ The tab keeps a live readout of what passive has done (`N seen · M queued · K 
 | `t` | Run this request only |
 | `Ctrl-X` | Stop the run |
 | `i` | Identities: edit the set every request is replayed under |
+| `Space` → `o` | [Test object ids](#another-users-object): ask for each identity's object as every other identity |
 | `p` | Toggle passive replay |
 | `d` | Remove the selected request from the queue |
 | `/` | Filter the queue by method / host / path / verdict |
@@ -207,6 +235,23 @@ skipped 1 flow · 1 no identity changes them
   #1     GET    http://acme.test/pricing  — no identity changes them
 ```
 
+An [object id test](#another-users-object) takes one flow, where the id is, and each identity's own id. The baseline owns the captured one unless you name another:
+
+```bash
+gori run authorize 12 --param path:2 --owns low-priv=2077
+```
+
+```
+testing 2 object ids in path 2 (as-captured 1042, low-priv 2077) — 6 sends, one per id without credentials
+[!] BYPASS    #12    GET    https://api.example.com/orders/1042  · object ids in path 2  · 1 of 2 requests for another identity's object got it
+      as-captured         1042  baseline  200  1.2KB    —
+      low-priv            1042  same      200  1.2KB    Δ status 200 · size same · …
+      anonymous           1042  different 401  0B       Δ status 200 → 401 · …
+      low-priv            2077  baseline  200  1.1KB    —
+      as-captured         2077  different 403  9B       Δ status 200 → 403 · …
+      anonymous           2077  different 401  0B       Δ status 200 → 401 · …
+```
+
 Manage the slot list (the same rows the `i` card edits) without opening the TUI:
 
 ```bash
@@ -226,6 +271,8 @@ There is no `gori run session activate`, because a `gori run` process sends and 
 Four MCP tools drive the same engine as a background job: `authorize_start` (returns a `job_id`, the planned send count, the identity names, the scope gate, and everything it skipped), `authorize_status`, `authorize_results`, and `authorize_stop`.
 
 `authorize_results` puts the answer first. `access_control` names the outcome in one token (`BYPASS`, `enforced`, `review`, `error`, or `nothing_sent`; the last two both mean nothing was compared), `summary` says it in a sentence, and `bypasses` lists every request where a non-baseline identity was served the baseline's response, flat and never paged. Past the 40 KB reply budget the rest are named by flow id in `bypasses_unshown_ids`, and their detail is in the `results` rows marked `bypass: true`.
+
+For an [object id test](#another-users-object), give `authorize_start` one flow with `object_param` (`path:2`, or a query parameter's name) and `object_ids` (`{"low-priv": "2077"}`). Each entry of `bypasses` then has `objects`: who asked, for which id, and who owns it.
 
 Six more manage the slots: `list_session_slots` (with the active one named, header values `[REDACTED]` unless you ask), `create_session_slot`, `update_session_slot`, `delete_session_slot`, `set_active_session_slot` (picks the identity every other tool's sends go out as, for the life of that server process), and `refresh_session_slot` (runs a slot's refresh steps now).
 

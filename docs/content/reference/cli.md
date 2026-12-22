@@ -830,6 +830,7 @@ Replay each selected flow under every identity (a header overlay standing in for
 ```bash
 gori run authorize 12 13
 gori run authorize --query 'host:acme.test method:GET' --identities identities.json
+gori run authorize 12 --param path:2 --owns low-priv=2077
 ```
 
 | Option | Description |
@@ -840,6 +841,7 @@ gori run authorize --query 'host:acme.test method:GET' --identities identities.j
 | `--strict` | Refuse a query with a term QL would drop (an invalid value) instead of warning, as MCP `strict:true` does |
 | `-n`, `--limit=N` | Max flows `--query` may contribute (default 50). Every row becomes one request *per identity* |
 | `--identities=FILE` | Identity set as JSON (`-` = stdin from a pipe or a redirect, a terminal is refused); default: the project's saved set |
+| `--param=WHERE`, `--owns NAME=ID` | Ask for [another user's object](/guide/authorize/#another-users-object): where the URL holds the id (`path:N`, a query parameter's name, or `query:NAME`) and each identity's own id (repeatable; the baseline owns the captured one). Takes exactly one `GET` flow |
 | `--unsafe-methods` (`--unsafe`) | Also replay `POST`/`PUT`/`PATCH`/`DELETE`; each identity re-runs the side effect |
 | `--allow-unscoped` | Send even when the target is outside the project scope (sandbox and excludes still apply) |
 | `--timeout=SEC`, `-k`/`--insecure-upstream` | Per-request connect + idle timeout; skip upstream TLS verification |

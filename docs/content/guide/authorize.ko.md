@@ -121,6 +121,32 @@ SimHash는 숫자와 16진 토큰을 건너뛰므로 크기가 다른 두 페이
 
 판정은 휴리스틱이고 판정 이름은 중립적입니다. 보안상 의미는 그 아이덴티티가 가져야 할 권한에 달려 있고, 그 권한은 운영자만 알기 때문입니다. 저권한 아이덴티티의 `same`은 우회일 가능성이 높습니다. 두 번째 관리자 세션의 `same`은 정상입니다. `review`는 200으로 렌더된 맞춤형 "접근 거부" 페이지와 사용자별로 원래 다른 페이지가 지문으로는 구별되지 않는 경우입니다.
 
+## 다른 사용자의 객체 {#another-users-object}
+
+일반 실행은 요청하는 사람만 바꾸고 URL은 그대로 둡니다. 그래서 `/orders/1042`가 로그인한 사람이면 누구에게나 답하는 버그는 놓칩니다. 이 버그를 찾으려면 각 사용자가 *상대방의* 주문을 요청해야 합니다. 객체 id 테스트가 그 일을 합니다. URL의 어느 부분이 id인지, 각 아이덴티티가 가진 id가 무엇인지 알려 주면 gori가 모든 id를 모든 아이덴티티로 요청합니다.
+
+이 탭에서 `GET` 요청을 고르고 `Space` → `o`(**Test object ids…**)를 누르세요.
+
+| 행 | 넣는 값 |
+|----|---------|
+| **id in** | id가 들어 있는 경로 조각이나 쿼리 파라미터(`←` / `→`). 가장 그럴듯한 위치가 먼저 선택됩니다 |
+| 아이덴티티마다 한 줄 | 그 아이덴티티가 가진 id. 기준선에는 캡처된 id가 채워져 있습니다. 비워 두면 테스트에서 빠집니다 |
+| **Send N GET requests** | `↵`로 보냅니다. 보내기 전에 정확한 요청 수를 보여 줍니다 |
+
+최소 두 아이덴티티에 id가 있어야 하고, id는 서로 달라야 합니다. 결과는 `/orders/{2 ids}` 같은 새 행으로 추가되고 원래 요청의 행은 그대로 남습니다. 그 행에서 같은 키를 누르면 id를 고칠 수 있습니다. `Ctrl-R`과 `⇧R`은 이 행도 함께 실행하지만 패시브 재전송은 실행하지 않습니다.
+
+판정은 id마다 따로 합니다. 소유자가 받은 응답이 기준선이고, 나머지 아이덴티티가 같은 id를 요청합니다. 자격 증명 없는 요청도 하나 더 보냅니다. 이 요청은 판정에 세지 않고, 객체가 공개된 것인지 확인하는 데만 씁니다.
+
+| 판정 | 여기서의 의미 |
+|------|---------------|
+| `same` | 남의 id를 요청했는데 그 객체를 받았습니다. 관리자처럼 모두의 객체를 볼 수 있는 아이덴티티가 아니라면 IDOR일 가능성이 높습니다 |
+| `different` | 거부되었습니다 |
+| `review` | 누구의 객체가 돌아왔는지 gori가 판단하지 못했습니다. 이유를 알면 응답 위에 한 줄로 알려 줍니다. 객체가 공개된 것으로 보이거나, 두 객체의 응답이 비슷한 경우(예: 둘 다 빈 목록)입니다 |
+
+이름이나 이메일처럼 알아볼 수 있는 값이 서로 다른 레코드의 id를 고르세요. `same`이 되려면 소유자의 응답에는 있고 요청한 아이덴티티 자신의 응답에는 없는 값이 돌아와야 합니다.
+
+`GET`만 보내며, URL에 있는 id만 테스트합니다. id가 본문이나 헤더에 있으면 세션 슬롯을 지정하고 그 파라미터에 [Fuzzer](/ko/guide/repeater-and-fuzzer/)를 돌리세요.
+
 ## 무엇이, 왜 건너뛰어지는가 {#what-gets-skipped-and-why}
 
 선택 범위에는 의미 있게 재전송할 수 없는 플로우가 섞일 수 있습니다. gori는 건너뛴 플로우를 빠짐없이 알려 줍니다.
@@ -131,6 +157,7 @@ SimHash는 숫자와 16진 토큰을 건너뛰므로 크기가 다른 두 페이
 | **not a safe method to repeat** | 기본적으로 `GET` / `HEAD` / `OPTIONS`만 재전송합니다. `POST` / `PUT` / `PATCH` / `DELETE`를 재전송하면 부수 효과가 아이덴티티 수만큼 다시 실행됩니다 | `--unsafe-methods`(CLI), `unsafe_methods:true`(MCP). 사람이 요청을 직접 고르는 TUI의 수동 큐는 어떤 메서드든 받습니다 |
 | **never completed** | 비교할 응답이 캡처에 없습니다 | — |
 | **answered by gori** | gori가 이 요청을 직접 처리했습니다. 뒤에 오리진이 없습니다 | — |
+| **an identity it names no longer exists** | 객체 id 행이 가리키는 아이덴티티가 삭제되었거나 이름이 바뀌었습니다 | `Space` → `o`로 그 행을 열어 id를 다시 지정 |
 | **outside project scope** | 아웃바운드 게이트가 소켓을 열기 전에 대상을 거부했습니다 | `--allow-unscoped`(CLI), `allow_unscoped:true`(MCP), 또는 스코프 include 규칙 추가 |
 | **already queued** | 같은 플로우를 두 번 지정했습니다 | — |
 | **no flow with that id** | 지정한 플로우 id가 없습니다(오타이거나 정리된 플로우) | — |
@@ -157,6 +184,7 @@ SimHash는 숫자와 16진 토큰을 건너뛰므로 크기가 다른 두 페이
 | `t` | 선택한 요청 하나만 실행 |
 | `Ctrl-X` | 실행 중지 |
 | `i` | Identities: 재전송에 사용할 아이덴티티 집합 편집 |
+| `Space` → `o` | [객체 id 테스트](#another-users-object): 각 아이덴티티의 객체를 다른 모든 아이덴티티로 요청 |
 | `p` | 패시브 재전송 토글 |
 | `d` | 선택한 요청을 큐에서 제거 |
 | `/` | 큐를 메서드 / 호스트 / 경로 / 판정으로 필터링 |
@@ -207,6 +235,23 @@ skipped 1 flow · 1 no identity changes them
   #1     GET    http://acme.test/pricing  — no identity changes them
 ```
 
+[객체 id 테스트](#another-users-object)는 플로우 하나와 id 위치, 각 아이덴티티가 가진 id를 받습니다. 따로 지정하지 않으면 캡처된 id는 기준선의 것입니다.
+
+```bash
+gori run authorize 12 --param path:2 --owns low-priv=2077
+```
+
+```
+testing 2 object ids in path 2 (as-captured 1042, low-priv 2077) — 6 sends, one per id without credentials
+[!] BYPASS    #12    GET    https://api.example.com/orders/1042  · object ids in path 2  · 1 of 2 requests for another identity's object got it
+      as-captured         1042  baseline  200  1.2KB    —
+      low-priv            1042  same      200  1.2KB    Δ status 200 · size same · …
+      anonymous           1042  different 401  0B       Δ status 200 → 401 · …
+      low-priv            2077  baseline  200  1.1KB    —
+      as-captured         2077  different 403  9B       Δ status 200 → 403 · …
+      anonymous           2077  different 401  0B       Δ status 200 → 401 · …
+```
+
 TUI를 열지 않고도 슬롯 목록(`i` 카드가 편집하는 행들)을 관리할 수 있습니다.
 
 ```bash
@@ -226,6 +271,8 @@ gori run session rm low-priv
 MCP 도구 네 개가 같은 엔진을 백그라운드 잡으로 실행합니다. `authorize_start`(`job_id`, 예정된 전송 수, 아이덴티티 이름, 스코프 게이트, 건너뛴 목록을 반환), `authorize_status`, `authorize_results`, `authorize_stop`입니다.
 
 `authorize_results`는 답을 맨 앞에 놓습니다. `access_control`이 결과를 한 단어로 말하고(`BYPASS`, `enforced`, `review`, `error`, `nothing_sent`. 뒤의 둘은 비교된 것이 없다는 뜻), `summary`가 한 문장으로 풀어 주며, `bypasses`는 기준선이 아닌 아이덴티티가 기준선의 응답을 받은 요청을 페이징 없이 전부 나열합니다. 40 KB 응답 예산을 넘는 나머지는 `bypasses_unshown_ids`에 플로우 id로 남고, 자세한 내용은 `bypass: true`로 표시된 `results` 행에 있습니다.
+
+[객체 id 테스트](#another-users-object)를 하려면 `authorize_start`에 플로우 하나와 `object_param`(`path:2` 또는 쿼리 파라미터 이름), `object_ids`(`{"low-priv": "2077"}`)를 주세요. 그러면 `bypasses`의 각 항목에 누가, 어떤 id를 요청했고, 누구의 것인지가 `objects`로 들어갑니다.
 
 슬롯을 관리하는 도구가 여섯 개 더 있습니다. `list_session_slots`(활성 슬롯을 이름으로 표시하며, 요청하지 않는 한 헤더 값은 `[REDACTED]`), `create_session_slot`, `update_session_slot`, `delete_session_slot`, `set_active_session_slot`, `refresh_session_slot`입니다. `set_active_session_slot`은 그 서버 프로세스가 살아 있는 동안 다른 모든 도구의 전송이 어떤 아이덴티티로 나갈지 고르고, `refresh_session_slot`은 슬롯의 갱신 단계를 지금 실행합니다.
 

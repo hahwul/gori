@@ -307,7 +307,7 @@ module Gori::Tui
     OPTION_CUE       = " ‹/›"
     OPTION_CUE_WIDTH = Screen.draw_width(OPTION_CUE)
 
-    private def self.options_fit?(options : Array(String), room : Int32) : Bool
+    def self.options_fit?(options : Array(String), room : Int32) : Bool
       options.each do |option|
         room -= 2 # pads
         return false if room < 0
