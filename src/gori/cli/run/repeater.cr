@@ -206,44 +206,13 @@ module Gori
         exit 1 unless result.ok?
       end
 
-      # Parse the `--fields` JSON into the ordered HPACK field list and optional body. Accepts a
-      # bare `[[name,value],…]` array or an object `{"fields":[…],"body":"…"/"body_base64":"…"}`.
-      # NOTHING is normalized — a leading colon, a leading-space value, an uppercase name are
-      # the payload. `abort`s with a clean message on a shape that is not a pair list.
+      # The `--fields` document (`Repeater::FieldList`, the Repeater tab's field-list editor reads
+      # the same one), or a clean abort.
       private def self.parse_h2_fields_file(text : String) : {Array({String, String}), Bytes?}
-        doc = begin
-          JSON.parse(text.lchop('\uFEFF'))
-        rescue ex : JSON::ParseException
-          abort "gori run repeater h2: --fields is not valid JSON: #{ex.message}"
-        end
-        # The BARE-ARRAY form has no object to read `body`/`body_base64` from, and
-        # `JSON::Any#[]?(String)` RAISES on an array rather than returning nil — so reading
-        # the body keys unconditionally crashed the very form the help text advertises first.
-        # Hold the object (if there is one) instead of re-indexing `doc`.
-        obj = doc.as_h?
-        arr = doc.as_a? || obj.try(&.["fields"]?).try(&.as_a?)
-        abort "gori run repeater h2: --fields must be a [[name,value],…] array or {\"fields\":[…]}" unless arr
-        fields = [] of {String, String}
-        arr.each do |item|
-          pair = item.as_a?
-          abort "gori run repeater h2: each field must be a [name, value] pair" unless pair && pair.size == 2
-          name = pair[0].as_s?
-          value = pair[1].as_s?
-          abort "gori run repeater h2: field names and values must both be strings" if name.nil? || value.nil?
-          fields << {name, value}
-        end
-        abort "gori run repeater h2: the field list is empty" if fields.empty?
-        body =
-          if b64 = obj.try(&.["body_base64"]?).try(&.as_s?)
-            begin
-              Base64.decode(b64)
-            rescue
-              abort "gori run repeater h2: 'body_base64' is not valid base64"
-            end
-          else
-            obj.try(&.["body"]?).try(&.as_s?).try(&.to_slice)
-          end
-        {fields, body}
+        list = Repeater::FieldList.parse(text)
+        {list.fields, list.body}
+      rescue ex : Repeater::FieldList::Error
+        abort "gori run repeater h2: --fields: #{ex.message}"
       end
 
       private def self.cmd_repeater_list(args : Array(String)) : Nil

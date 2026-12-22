@@ -1680,17 +1680,9 @@ module Gori
           arr = (JSON.parse(s).as_a? rescue nil)
         end
         raise Gori::Error.new("'h2_fields' must be an array of [name, value] pairs") unless arr
-        fields = [] of {String, String}
-        arr.each do |item|
-          pair = item.as_a?
-          raise Gori::Error.new("each 'h2_fields' entry must be a [name, value] pair") unless pair && pair.size == 2
-          name = pair[0].as_s?
-          value = pair[1].as_s?
-          raise Gori::Error.new("'h2_fields' names and values must both be strings") if name.nil? || value.nil?
-          fields << {name, value}
-        end
-        raise Gori::Error.new("'h2_fields' must not be empty") if fields.empty?
-        fields
+        Repeater::FieldList.pairs(arr)
+      rescue ex : Repeater::FieldList::Error
+        raise Gori::Error.new("'h2_fields': #{ex.message}")
       end
 
       # The request body for a field-native send: `body` as UTF-8, or `body_base64` for raw

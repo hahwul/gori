@@ -1086,6 +1086,12 @@ module Gori::Tui
       end
     end
 
+    # The chip labels as the stored UI state carries them. The strip's own, unless a tab draws
+    # something there it must not write to the project.
+    protected def mcp_subtab_labels : Array(String)?
+      subtab_labels
+    end
+
     # The GENERIC strip marks (#683), owned here because `@subtab_marks` is — so all nine
     # strip-bearing tabs report them without each one remembering to.
     #
@@ -1098,7 +1104,7 @@ module Gori::Tui
       return if @subtab_marks.empty?
       idxs = marked_subtab_indices
       return if idxs.empty?
-      labels = subtab_labels
+      labels = mcp_subtab_labels
       shown = idxs.first(SELECTION_ID_CAP)
       j.field "marked_subtabs" do
         j.array do

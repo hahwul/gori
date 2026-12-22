@@ -85,6 +85,8 @@ class Gori::Tui::RepeaterView
                  b
                elsif ws_mode?
                  ws_badges # SEND + the WS key chip — the list render_request draws from
+               elsif @field_list_mode
+                 [{:send, "SEND"}] of {Symbol, String}
                elsif @req_hex_edit
                  [{:send, "SEND"}, {:req_hex, "HEX"}] of {Symbol, String}
                else

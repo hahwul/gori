@@ -654,7 +654,7 @@ gori run repeater timing 3 4 --count 100
 gori run repeater h2 --target https://api.example.com --fields fields.json
 ```
 
-`--fields=FILE`은 `[[name, value], …]` 배열이거나 `{"fields": [[name, value], …], "body": "…"}` 형태의 JSON 파일입니다(바이너리는 `body_base64`). 목록의 내용은 정규화하지 않습니다. 앞의 콜론, 앞 공백이 붙은 값, 대문자 이름도 쓴 그대로 나갑니다. `--target`은 접속할 오리진을 정하며, `:authority`와 `:scheme` 필드는 그와 달라도 됩니다. `-k`/`--insecure-upstream`, `--timeout=SEC`, `--sse-events`/`--sse-time`, `--allow-unscoped`, `--tls-preset=NAME`, `--headers-only`, `--max-body`, `--format text|json`은 `repeater send`와 같습니다.
+`--fields=FILE`은 `[[name, value], …]` 배열이거나 `{"fields": [[name, value], …], "body": "…"}` 형태의 JSON 파일입니다(바이너리는 `body_base64`). 목록의 내용은 정규화하지 않습니다. 앞의 콜론, 앞 공백이 붙은 값, 대문자 이름, JSON 이스케이프로 쓴 CR·LF·NUL도 쓴 그대로 나갑니다. 알 수 없는 키, 문자열이 아닌 `body`, 두 본문 키를 함께 쓴 파일은 거부합니다. Repeater의 **Edit request as an HTTP/2 field list**가 요청을 이 형식으로 엽니다. `--target`은 접속할 오리진을 정하며, `:authority`와 `:scheme` 필드는 그와 달라도 됩니다. `-k`/`--insecure-upstream`, `--timeout=SEC`, `--sse-events`/`--sse-time`, `--allow-unscoped`, `--tls-preset=NAME`, `--headers-only`, `--max-body`, `--format text|json`은 `repeater send`와 같습니다.
 
 ### run send {#run-send}
 

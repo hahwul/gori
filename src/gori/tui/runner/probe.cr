@@ -151,6 +151,9 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
 
   # Repeater → the current session's last HTTP send (request as edited + its response).
   def probe_active_from_repeater : Nil
+    if why = repeater_controller.current_view.try(&.field_list_refusal)
+      return @toast = "active scan: #{why}"
+    end
     detail = repeater_controller.active_scan_detail
     return (@toast = "send the request first (an active scan needs a response)") unless detail
     open_probe_active_overlay(detail, repeater_id: repeater_controller.current_session_db_id)

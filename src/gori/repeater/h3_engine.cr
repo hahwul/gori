@@ -119,8 +119,7 @@ module Gori
 
       # A synthetic `METHOD PATH HTTP/3` head for the scope and extract path only; never sent.
       def self.field_scope_line(fields : Array({String, String})) : Bytes
-        method = Proxy::H2::HeadCodec.pseudo(fields, ":method") || "GET"
-        path = Proxy::H2::HeadCodec.pseudo(fields, ":path") || "/"
+        method, path = H2Engine.scope_tokens(fields)
         "#{method} #{path} HTTP/3\r\n\r\n".to_slice
       end
 

@@ -75,6 +75,7 @@ class Gori::Tui::RepeaterView
   private def render_request_label : String
     return "HANDSHAKE REQUEST" if ws_mode? # one of TWO cards here — MESSAGES is the other
     return "GRPC REQUEST" if @grpc_mode
+    return "FIELD LIST" if @field_list_mode
     return "ENVELOPE" if @decode_kind # the full request; the payload is the DECODED split below
     "REQUEST"
   end
@@ -146,6 +147,11 @@ class Gori::Tui::RepeaterView
       render_plain_request_editor(screen, rect.inset(1, 1), focused, ins)
       return
     end
+    if @field_list_mode # SEND and the mode chip: no Content-Length to keep, no markers to tint
+      Frame.mode_badge(screen, send_edge, rect.y, min_x, request_insert?)
+      render_plain_request_editor(screen, rect.inset(1, 1), focused, ins)
+      return
+    end
     if h = @req_hex_edit
       Frame.toggle_badge(screen, send_edge, rect.y, min_x, "HEX", true)
       @scroll_req = h.render(screen, rect.inset(1, 1), focused, @scroll_req)
@@ -184,7 +190,7 @@ class Gori::Tui::RepeaterView
   # ⇧→ in a WebSocket handshake saw the screen not change — the keyboard was working and
   # only its evidence was missing.
   private def render_plain_request_editor(screen : Screen, inner : Rect, focused : Bool, ins : Bool) : Nil
-    @editor.render(screen, inner, cursor: ins, highlight: :request, peek: focused, gauge: true, gauge_focused: focused)
+    @editor.render(screen, inner, cursor: ins, highlight: @field_list_mode ? :json : :request, peek: focused, gauge: true, gauge_focused: focused)
     paint_request_read_chrome(screen, inner, @editor, focused && !ins)
   end
 

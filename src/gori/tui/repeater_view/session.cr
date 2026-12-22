@@ -85,7 +85,7 @@ class Gori::Tui::RepeaterView
   # prompt: far more recognizable than the source flow's internal numeric id, and
   # it tracks live as the request is edited.
   def summary(max : Int32 = 28) : String
-    line = (@editor.first_nonblank_line || "").strip
+    line = field_list_summary || (@field_list_mode ? "field list" : (@editor.first_nonblank_line || "").strip)
     parts = line.split(' ')
     s = "#{parts[0]?} #{parts[1]?}".strip # METHOD + request-target (drop the HTTP/x.y)
     s = line if s.empty?
@@ -114,6 +114,10 @@ class Gori::Tui::RepeaterView
 
   # The leading METHOD token of the request line (for the sub-tab filter's `method:`).
   def request_method : String
+    if @field_list_mode
+      list = field_list
+      return list.is_a?(String) ? "" : list.method || ""
+    end
     (@editor.first_nonblank_line || "").strip.split(' ').first? || ""
   end
 
@@ -598,6 +602,7 @@ class Gori::Tui::RepeaterView
 
     # Hex-mode buffer is authoritative while set — snapshot it into the text editor
     # so the clone is plain text (no shared hex cursor state).
+    enter_field_list_mode if src.field_list_mode?
     @editor.set_text(src.request_text)
     @req_hex_edit = nil
     @scroll_req = 0

@@ -40,7 +40,7 @@ class Gori::Tui::RepeaterView
   # can be BUILT (an unsafe or token-bearing `Location`, a hex buffer in the way) is
   # `redirect_hop`'s to say, with a reason.
   def redirect_followable? : Bool
-    return false if ws_mode? || @grpc_mode
+    return false if ws_mode? || @grpc_mode || @field_list_mode
     resp = shown_result.try(&.response)
     !!resp && Repeater::Redirect::FOLLOWED.includes?(resp.status) && !resp.headers.get_all("location").empty?
   end
@@ -53,6 +53,9 @@ class Gori::Tui::RepeaterView
   def redirect_hop : Repeater::Redirect::Hop | String
     return "a send is in flight" if inflight?
     return "hex mode active — leave it first" if request_hex?
+    if why = field_list_refusal
+      return why
+    end
     return "not on a WebSocket, gRPC or decoded tab" unless send_history_kind?
     resp = shown_result.try(&.response)
     return "the response is not a redirect" unless resp

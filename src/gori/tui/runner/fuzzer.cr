@@ -42,6 +42,9 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   def fuzz_from_repeater : Nil
     return unless v = repeater_controller.current_view
     v.flush_decoded_edits # a split-decode tab: fold a pending payload edit into the envelope first
+    if why = v.field_list_refusal
+      return @toast = "fuzzer: #{why}"
+    end
     fuzzer_controller.fuzz_from_request(v.target, v.fuzz_seed_text, v.http2?, v.sni_override, v.http3?)
   end
 

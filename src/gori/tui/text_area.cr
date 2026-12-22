@@ -2411,6 +2411,8 @@ module Gori::Tui
       @styled =
         if kind == :markdown
           Highlight.eager_window(Highlight.markdown(@lines))
+        elsif kind == :json
+          Highlight::Windowed.new([] of Highlight::Line, Highlight::BodyLines.from_array(@lines), kind)
         else
           request = kind == :request
           Highlight.from_lines_windowed(@lines, request,

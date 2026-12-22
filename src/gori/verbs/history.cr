@@ -554,6 +554,14 @@ module Gori
           keywords: ["change body encoding", "content type converter", "convert"]) { |ctx| ctx.repeater_convert_body(encoding); nil }
       end
 
+      # The TUI form of `gori run repeater h2` / MCP `h2_fields`. It opens a tab instead of
+      # flipping this one, so it is not a Protocol… member (DESIGN.md §7, 2026-12-22).
+      r.register Verb::Definition.new(
+        "repeater.field-list", "Edit request as an HTTP/2 field list", "Open this request in a new sub-tab as the exact HTTP/2 or HTTP/3 field list: duplicate or reordered pseudo-headers, another :scheme, CR/LF/NUL inside a name or value, all sent as written",
+        Verb::Scope::Repeater, [] of Verb::Chord,
+        available: REPEATER_SESSION, section: :request, menu: :palette,
+        keywords: ["h2 fields", "hpack", "qpack", "pseudo-header", "smuggling", "desync", "crlf", "raw http/2"]) { |ctx| ctx.repeater_open_field_list; nil }
+
       # Target-pane toggle (SNI override) — tagged :target so it fronts the space menu
       # when the TARGET field has focus (previously ctrl-only ⇒ invisible there).
       r.register Verb::Definition.new(

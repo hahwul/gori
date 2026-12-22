@@ -23,6 +23,14 @@ private def repeater_controller_code : String
     .lines.reject(&.lstrip.starts_with?('#')).join('\n')
 end
 
+# The half both HTTP arms of `^R` launch through: a request tab and a field-list tab.
+private def http_send_code(body : String) : String
+  {"send_repeater_tab", "send_field_list_tab"}.each do |arm|
+    body[/private def #{arm}\(tab.*?\n    end/m].not_nil!.should contain("dispatch_send(tab, plan, live, quiet)")
+  end
+  body[/private def dispatch_send\(tab.*?\n    end/m].not_nil!
+end
+
 describe "the sent-request digest" do
   it "is taken beside the save, not in the drain — the drain is a round-trip later" do
     body = repeater_controller_code
@@ -30,7 +38,7 @@ describe "the sent-request digest" do
     # same `request_text` immediately after is what makes the stored digest describe the row.
     # Taking it in `drain_results` instead would hash whatever the operator had typed by the
     # time the response landed — which is exactly the edit this is here to catch.
-    send = body[/private def send_repeater_tab\(tab.*?\n    end/m].not_nil!
+    send = http_send_code(body)
     send.should contain("save_repeater_tab(tab)")
     send.index("Evidence.request_digest(view.request_text.to_slice)").not_nil!
       .should be > send.index("save_repeater_tab(tab)").not_nil!
@@ -127,7 +135,7 @@ describe "the Probe scan of a Repeater answer" do
   # slow send to A filed A's findings under B, with the edited request as evidence.
   it "files the answer under the request side captured when the send went out" do
     body = repeater_controller_code
-    send = body[/private def send_repeater_tab\(tab.*?\n    end/m].not_nil!
+    send = http_send_code(body)
     send.should contain("view.sent_request = sent_request_of(view)")
     ws = body[/private def ws_repeater_send.*?\n    end/m].not_nil!
     ws.should contain("view.sent_request = sent_request_of(view)")
