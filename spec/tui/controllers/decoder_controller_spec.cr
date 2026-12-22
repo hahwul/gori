@@ -127,6 +127,35 @@ describe "DecoderController ⌃Home/⌃End on the READ input" do
   end
 end
 
+# The row holds every window's sub-tabs, and each window read it when the project opened.
+describe "DecoderController in two windows on one project" do
+  it "saves its own sub-tabs without erasing the other window's" do
+    with_decoder_controller do |first|
+      second = DecoderController.new(first.@host)
+      first.decoder_from_text("work of A")
+      first.commit.should be_true
+      second.decoder_from_text("work of B")
+      second.commit.should be_true
+      second.decoder_from_text("more of B")
+      second.commit.should be_true
+      DecoderController.new(first.@host).@sessions.map(&.input.text).should eq(["work of A", "work of B", "more of B"])
+    end
+  end
+
+  it "does not bring back a sub-tab the other window closed" do
+    with_decoder_controller do |first|
+      first.decoder_from_text("keep")
+      first.decoder_from_text("close me")
+      first.commit.should be_true
+      second = DecoderController.new(first.@host)
+      first.@host.session.store.set_setting(Gori::Store::DECODER_SESSIONS_KEY, %([{"input":"keep"}])).should be_true
+      second.decoder_from_text("new")
+      second.commit.should be_true
+      DecoderController.new(first.@host).@sessions.map(&.input.text).should eq(["keep", "new"])
+    end
+  end
+end
+
 describe "DecoderController non-editing keys" do
   it "keeps the current output on empty paste, boundary deletes and unavailable undo" do
     with_decoder_controller do |ctl|

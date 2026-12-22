@@ -56,6 +56,21 @@ module Gori::Tui
       ""
     end
 
+    # The list to store: `ours` when the stored list `theirs` is still `base` (what this window
+    # last read or wrote), else `theirs` with this window's own changes applied. A sub-tab both
+    # windows edited is kept twice rather than losing either text.
+    def self.merge(base : Array(Tuple3), ours : Array(Tuple3), theirs : Array(Tuple3)) : Array(Tuple3)
+      return ours if theirs == base
+      added = without(ours, base).reject(&.all?(&.empty?))
+      without(theirs, without(base, ours)) + added
+    end
+
+    # `list` minus one occurrence per entry of `taken`: two equal sub-tabs are two sub-tabs.
+    private def self.without(list : Array(Tuple3), taken : Array(Tuple3)) : Array(Tuple3)
+      left = taken.tally
+      list.reject { |s| (n = left[s]?) && n > 0 && (left[s] = n - 1) }
+    end
+
     # `name` is omitted when unset, mirroring the legacy serializer.
     def self.to_json(sessions : Array(Tuple3)) : String
       JSON.build do |j|
