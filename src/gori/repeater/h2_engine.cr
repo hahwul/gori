@@ -1744,8 +1744,8 @@ module Gori
         return Gori::Env.split_head_body(request) unless sep && sep[1] != 4
         crlf = AsciiBytes.index(request, "\r\n".to_slice)
         return Gori::Env.split_head_body(request) unless crlf && crlf < sep[0]
-        raise Gori::Error.new("a header value ends in a bare LF, which HTTP/2 cannot carry " \
-                              "(send it over HTTP/1.1, where the bytes go out as written)")
+        raise Gori::Error.new("cannot send over h2: a header value ends in a bare LF, which request " \
+                              "text cannot carry over HTTP/2 (RFC 9113 §8.2.1). #{FIELD_LIST_HINT}")
       end
 
       def self.parse_request(request : Bytes, scheme : String, host : String,
@@ -1838,6 +1838,10 @@ module Gori
         Proxy::H2::Grpc.reframe_body(ct[1], body) || body
       end
 
+      # Where bytes the head text cannot carry over HTTP/2 can go. No `h2` or `HTTP/2` in it:
+      # `H3Engine.h3_words` rewrites both, and no HTTP/3 surface has a name of its own.
+      private FIELD_LIST_HINT = "Send it from the Repeater as an exact field list, or over HTTP/1.1."
+
       # Why a head line has no h2 form.
       #
       # A non-empty line that is not a header field means this text has no faithful h2 form,
@@ -1859,11 +1863,11 @@ module Gori
         if line.starts_with?(':')
           "cannot send over h2: #{line.inspect} looks like a pseudo-header. gori derives " \
           ":method, :path, :scheme and :authority from the request line and the dialed target " \
-          "— they cannot be set from the head text."
+          "— they cannot be set from the head text. An exact field list, from the Repeater, sets them."
         else
           "cannot send over h2: #{line.inspect} is not a header field. A bare CR or LF inside " \
-          "a header value splits it into a line with no name, which has no HTTP/2 representation " \
-          "(RFC 9113 §8.2.1) — h1 carries those bytes verbatim, h2 cannot."
+          "a header value splits it into a line with no name, which request text cannot carry " \
+          "over HTTP/2 (RFC 9113 §8.2.1). #{FIELD_LIST_HINT}"
         end
       end
 
@@ -1967,8 +1971,8 @@ module Gori
         {name, value}.each do |s|
           next unless s.each_char.any? { |c| c == '\r' || c == '\n' || c == '\0' }
           raise Gori::Error.new(
-            "cannot send over h2: #{name.inspect} carries a CR, LF or NUL, which has no " \
-            "HTTP/2 representation (RFC 9113 §8.2.1) — h1 sends those bytes verbatim, h2 cannot.")
+            "cannot send over h2: #{name.inspect} carries a CR, LF or NUL, which request text " \
+            "cannot carry over HTTP/2 (RFC 9113 §8.2.1). #{FIELD_LIST_HINT}")
         end
       end
 

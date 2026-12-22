@@ -236,6 +236,7 @@ describe Gori::Repeater::H3Engine do
     message.should contain("RFC 9114 §4.2")
     message.should_not contain("h2")
     message.should_not contain("HTTP/2")
+    message.should end_with("Send it from the Repeater as an exact field list, or over HTTP/1.1.")
   end
 
   describe ".send_fields" do

@@ -1267,6 +1267,16 @@ describe Gori::Repeater::H2Engine do
     end
   end
 
+  # Each refusal is about the TEXT: a field list carries the same bytes over HTTP/2.
+  it "points every refusal at the field list" do
+    ["x: be\naf", "x: a\rb", "x: a\0b", "x: a\n\r\ny: b", ":scheme: http"].each do |line|
+      ex = expect_raises(Gori::Error, /^cannot send over h2: /) do
+        Gori::Repeater::H2Engine.parse_request("GET / HTTP/2\r\n#{line}\r\n\r\n".to_slice, "http", "h", 80)
+      end
+      ex.message.not_nil!.should contain("exact field list")
+    end
+  end
+
   # Only the terminator's CR is removed; a second one is the value's and is refused like a
   # mid-value CR. Under preserve_field_case the name keeps its whitespace (`X-A : v`).
   it "strips one terminator CR and keeps name whitespace under preserve_field_case" do
