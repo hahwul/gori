@@ -128,6 +128,33 @@ describe "verbatim means the same on every surface" do
     end
   end
 
+  # The operator's uppercase name is the probe. One the session slot adds is not, and an
+  # uppercase `Authorization` would have a strict origin reset every send.
+  it "adds a session slot's header in lowercase to a verbatim HTTP/2 send" do
+    with_store do |store|
+      slots = Gori::SessionSlots.load(store)
+      slots.save([Gori::SessionSlot.new("admin", set_headers: [{"Authorization", "Bearer A"}, {"x-probe", "2"}])])
+      slots.activate("admin")
+      previous = Gori::Env.layer
+      Gori::Env.layer = Gori::Bindings.load(store, slots)
+      begin
+        with_names_origin do |origin|
+          plan = Gori::Repeater::Plan.build(Gori::Repeater::PlanOptions.new([MIXED_CASE.to_slice], http2: true,
+            preserve_field_case: true, target: origin.url), ungated_outbound)
+          plan.send.error.should be_nil
+          sweep_h2(origin.url, verbatim: true, keep_alive: true)
+          origin.names.should eq([["X-Probe", "authorization"]] * 3)
+        end
+        # HTTP/1.1 keeps the slot's own spelling.
+        h1 = Gori::Repeater::Plan.build(Gori::Repeater::PlanOptions.new([MIXED_CASE.to_slice],
+          preserve_field_case: true, target: "http://h.test"), ungated_outbound)
+        String.new(h1.wire_bytes).should contain("\r\nAuthorization: Bearer A\r\n")
+      ensure
+        Gori::Env.layer = previous
+      end
+    end
+  end
+
   it "minimizes and records an HTTP/2 request with the names a verbatim send puts out" do
     with_store do |store|
       with_names_origin do |origin|

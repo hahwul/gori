@@ -387,7 +387,8 @@ module Gori
         overlay = !refreshing && @slot_overlay
         Gori::SessionRefresh.before_send(Gori::Env.active_slot_name) if overlay
         bytes = expand_send(bytes, gen, refreshing) if resolve_bindings?
-        bytes = Gori::Env.overlay_slot(bytes, gen) if overlay
+        lower = @preserve_field_case && (@http2 || @http3)
+        bytes = Gori::Env.overlay_slot(bytes, generation: gen, lower_names: lower) if overlay
         @expand_bindings ? Gori::Env.client_hints(bytes, gen) : bytes
       end
 

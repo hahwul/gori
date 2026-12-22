@@ -174,7 +174,6 @@ module Gori
         return nil unless head_only? || http2? || http3?
         head, has_body = Interceptor.split_edit(bytes)
         return head_only_refusal if head_only? && has_body
-        return nil unless http2? || http3?
         reason = Proxy::H2::HeadCodec.unreadable_head_reason(head, kind.request?) || return nil
         "gori cannot send this edit over #{http3? ? "HTTP/3" : "HTTP/2"}: #{reason}. Fix it, or " \
         "forward the message unedited"

@@ -438,12 +438,12 @@ module Gori
     # with `X-Request-Id: $GEN.UUID` and `X-Correlation-Id: $GEN.UUID` sends one id, not two,
     # and it is the id the request's own text carries. Each header value is its own
     # `expand_bindings` call, so without a shared context every header minted separately.
-    def overlay(wire : Bytes, generation : Env::Generation? = nil) : Bytes
+    def overlay(wire : Bytes, generation : Env::Generation? = nil, lower_names : Bool = false) : Bytes
       slots = @slots
       return wire unless slots
       Env.report_unbound_overlay(slots.active)
       gen = generation || Env::Generation.new
-      slots.overlay(wire) { |value| Env.expand_bindings(value, guard_boundary: true, generation: gen) }
+      slots.overlay(wire, lower_names) { |value| Env.expand_bindings(value, guard_boundary: true, generation: gen) }
     end
 
     # `Env::Layer#active_slot_name` — the READOUT half of the two methods above. nil is
