@@ -32,7 +32,7 @@ module Gori
       # move the selection inside the menu and on the strip, and all four ask first (#1274).
       # Load is `L` for the same reason — it overwrites the ENCODE editors.
       r.register Verb::Definition.new(
-        "jwt.clear", "Clear session", "Clear the token, editors, and secret of the active session",
+        "jwt.clear", "Clear session", "Clear the token, key, editors, and secret of the active session",
         Verb::Scope::Jwt, [Verb::Chord.new("l", ctrl: true)], available: in_jwt, intent: :clear_input,
         group: :danger) { |ctx| ctx.jwt_clear; nil }
 

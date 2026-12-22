@@ -35,7 +35,8 @@ COLS=132 ROWS=26 PORT=8091
 # The jwt.io sample token, typed into the JWT scene's INPUT (see shoot_all). A literal,
 # not a capture: that tab is pure local compute and the guide's shot has always used the
 # token every reader recognises.
-JWT_SAMPLE="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiYWRtaW4iOnRydWUsImlhdCI6MTUxNjIzOTAyMn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+JWT_SAMPLE="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiYWRtaW4iOnRydWUsImlhdCI6MTUxNjIzOTAyMn0.KMUFsIDTnFmyG3nMiGM6H9FNFUROf3wh7SmqJp-QV30"
+JWT_SAMPLE_SECRET="a-string-secret-at-least-256-bits-long"
 ONLY="${ONLY:-ui scenes themes readme}"
 want() { case " $ONLY " in *" $1 "*) return 0;; *) return 1;; esac; }
 
@@ -409,8 +410,9 @@ shoot_all() {
   run_scene fuzzer       34 "gori · Fuzzer"                    3 SLEEP0.6 Enter SLEEP0.3 / SLEEP0.3 path:/anything/api/users SLEEP0.6 Enter SLEEP0.6 I SLEEP1 C-a SLEEP0.6 C-l SLEEP0.8 admin Enter root Enter guest SLEEP0.5 Escape SLEEP0.7 C-r SLEEP5
   # JWT is off the bar, so this reaches it the way the guide tells a reader to (`0`, type,
   # ↵), then types the sample token and sends the caret Home so INPUT shows where the token
-  # STARTS — typing leaves the view on its tail, which reads as a truncated blob.
-  run_scene jwt          26 "gori · JWT"                       0 SLEEP0.6 jwt SLEEP0.5 Enter SLEEP1.2 Enter SLEEP0.3 "$JWT_SAMPLE" SLEEP1 Home SLEEP0.3 Escape SLEEP0.6
+  # STARTS — typing leaves the view on its tail, which reads as a truncated blob. Then the
+  # sample's published secret goes into KEY, so the shot shows a verdict.
+  run_scene jwt          26 "gori · JWT"                       0 SLEEP0.6 jwt SLEEP0.5 Enter SLEEP1.2 Enter SLEEP0.3 "$JWT_SAMPLE" SLEEP1 Home SLEEP0.3 Escape SLEEP0.3 Tab Tab SLEEP0.3 "$JWT_SAMPLE_SECRET" SLEEP0.6
   run_capture tutorial 26 "gori · Guided tour" tutorial SLEEP1.5
   # LAST, and it puts settings back: this is the only scene that edits settings.json for a
   # FEATURE, and every scene above is the plain install with the mascot switched off (see

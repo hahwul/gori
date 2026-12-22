@@ -11,7 +11,7 @@ shot = "jwt"
 The **JWT** tab is a workbench for JSON Web Tokens: decode one, edit its claims and re-sign it, and generate the classic attack payloads to test against the server. The [Decoder](/guide/decoder/)'s read-only `jwt-decode` converter only shows the parts.
 
 <figure class="tui-shot">
-  <img src="/images/tui/jwt.svg" alt="gori JWT tab with a decoded HS256 token: the INPUT token under a →ENCODE lens chip, the decoded header JSON, and an ATTACKS list of 23 generated payloads including alg=none case variants and signature stripping" width="1206" height="520">
+  <img src="/images/tui/jwt.svg" alt="gori JWT tab with a decoded HS256 token: the INPUT token under a →ENCODE lens chip, the decoded header JSON, a KEY card reading VERIFIED, and an ATTACKS list of 23 generated payloads including alg=none case variants and signature stripping" width="1206" height="520">
   <figcaption>The <strong>JWT</strong> tab decodes a token live (header, payload, signature) and lists ready-to-send attack payloads: alg:none, weak-secret, and header injection.</figcaption>
 </figure>
 
@@ -21,12 +21,27 @@ Select a token anywhere (a **History** detail pane, **Notes**, …) and `Space` 
 
 A session has two views, toggled with `Ctrl-T`. The top card of each lens carries the switch on its border (` →ENCODE ` on INPUT, ` →DECODE ` on HEADER), and clicking it also toggles:
 
-- **Decode**: paste a token into INPUT and the header, payload, and signature decode live. Below them is a selectable list of generated **attack payloads**.
+- **Decode**: paste a token into INPUT and the header, payload, and signature decode live. Below them, **KEY** checks the signature, and a selectable list holds the generated **attack payloads**.
 - **Encode**: edit the HEADER and PAYLOAD as JSON, choose an algorithm (`Ctrl-A` cycles the HMAC family, then `RS`/`PS`/`ES` at 256/384/512, `EdDSA`, and `none`), set a SECRET, and the re-signed token appears live in OUTPUT. For an asymmetric algorithm the card becomes **KEY** and takes a path to a PEM private key instead of a typed secret.
 
 `Space` → **Load decoded claims** loads the token currently decoded on the Decode side into the Encode editors, ready to edit a claim and re-sign. Copy any result with `y`.
 
-> A signature is decoded and shown but **never verified on the Decode side**, so a decode tells you what a token claims, not whether it is trusted. Encode signs with the key and algorithm you give it, and `gori run jwt --verify` (or MCP `jwt_verify`) verifies the signature when you hold the key.
+> A decode tells you what a token claims, not whether it is trusted. Until KEY holds a key, nothing has checked the signature.
+
+## Check the Signature
+
+Type or paste the key into the **KEY** card. The card's border shows the answer as you type:
+
+- For an `HS256`, `HS384` or `HS512` token, KEY takes the HMAC secret.
+- For an `RS`, `PS`, `ES` or `EdDSA` token, KEY takes the path to a PEM public key or certificate, or the PEM itself pasted in.
+
+`VERIFIED` means that this key signed this token. `NO MATCH` means that another key signed it, or that the token was altered. When the check cannot run (the file is not a key, the key is of the wrong type, the token is unsigned or encrypted), there is no verdict and the card says why.
+
+If you do not know the secret of an HMAC token, press `Enter` in KEY and pick a wordlist: a file, or a saved list by name. gori tries every line on your machine and sends nothing. `Esc` stops the search. The secret it finds is put into KEY, so copy it from there with `Ctrl-Y` and use it on the Encode side.
+
+A public key that loads also adds the **algorithm confusion** payloads to the top of ATTACKS.
+
+On a window too short for four cards, KEY is hidden. `gori run jwt --verify` and MCP `jwt_verify` do the same check.
 
 ## Algorithms
 
@@ -58,13 +73,13 @@ From a decoded token, gori generates ready-to-send variants that probe common JW
 | **alg:none** | Strips the signature and sets `alg` to `none` (plus the `None` / `NONE` / `nOnE` case variants), for a server that accepts unsigned tokens. Two more payloads keep the original header: **signature stripped** (an empty third segment) and **no signature segment** (a 2-part token). |
 | **Weak secret** | Re-signs the token with a list of common weak HMAC secrets, to catch a guessable signing key. |
 | **Header injection** | Manipulates the `kid`, `jku`, `x5u`, and `jwk` header parameters, for a server that trusts attacker-supplied key material. |
-| **Algorithm confusion** | Only with the server's public key (`--attacks --key`, MCP `public_key`). Downgrades an `RS`/`PS`/`ES` token to `HS256` and HMAC-signs it with the public key's own bytes, for a server that dispatches on the token's `alg` and reuses its verification key. One payload per spelling a server might hold: the canonical SPKI PEM OpenSSL would write, and the bytes as supplied with and without a trailing newline. |
+| **Algorithm confusion** | Only with the server's public key (the KEY card, `--attacks --key`, MCP `public_key`). Downgrades an `RS`/`PS`/`ES` token to `HS256` and HMAC-signs it with the public key's own bytes, for a server that dispatches on the token's `alg` and reuses its verification key. One payload per spelling a server might hold: the canonical SPKI PEM OpenSSL would write, and the bytes as supplied with and without a trailing newline. |
 
 Copy the highlighted payload with `y` and paste it into a **Repeater** session (or a request you're already editing) to try it against the target.
 
 ## Crack an HMAC secret
 
-For an `HS256`, `HS384` or `HS512` token, search your own candidates offline from the CLI or MCP:
+For an `HS256`, `HS384` or `HS512` token, search your own candidates offline. In the tab, press `Enter` in the KEY card. From the CLI:
 
 ```bash
 gori run jwt "$TOKEN" --crack --secrets 'first,second' --wordlist secrets.txt --json
@@ -72,7 +87,7 @@ gori run jwt "$TOKEN" --crack --secrets 'first,second' --wordlist secrets.txt --
 
 Inline candidates run first, followed by the newline-delimited file. `--wordlist` also accepts a saved wordlist name: the current directory wins, then the global catalog is searched. Empty lines are empty-secret candidates; spaces are preserved. The result carries `found`, `secret` on a hit, and `tried`. The CLI exits 0 on a hit and 1 on a miss or refusal. `none`, asymmetric tokens, malformed signatures and encrypted JWEs are refused before searching. Nothing is sent to the target.
 
-MCP `jwt_crack` takes `token`, `secrets` (an array) and/or `wordlist` (a file path or saved name). Client cancellation stops the search between candidates and frees the server for the next call; like every cancelled request, it gets no response. It is available with the full catalogue and under `--read-only`, outside `@recon`. The JWT tab keeps its current layout; wordlist cracking is available through these headless surfaces.
+MCP `jwt_crack` takes `token`, `secrets` (an array) and/or `wordlist` (a file path or saved name). Client cancellation stops the search between candidates and frees the server for the next call; like every cancelled request, it gets no response. It is available with the full catalogue and under `--read-only`, outside `@recon`.
 
 ## Headless
 

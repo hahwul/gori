@@ -62,7 +62,7 @@ end
 describe "JWT lens chip" do
   it "names where ^T GOES on the DECODE lens' top card" do
     _, b, rect = render_lens(:decode)
-    card, _, _ = JwtView.new.decode_layout(rect)
+    card, _, _, _ = JwtView.new.decode_layout(rect)
     row = b.row(card.y)
     row.should contain("→ENCODE")
     row.should contain("INPUT")
@@ -84,7 +84,7 @@ describe "JWT lens chip" do
     b.row(pay_c.y).should_not contain("→DECODE")
 
     _, b2, rect2 = render_lens(:decode)
-    _, dec_c, atk_c = JwtView.new.decode_layout(rect2)
+    _, dec_c, _, atk_c = JwtView.new.decode_layout(rect2)
     b2.row(dec_c.y).should_not contain("→ENCODE")
     b2.row(atk_c.y).should_not contain("→ENCODE")
   end
@@ -94,7 +94,7 @@ describe "JWT lens chip" do
     # the mode chip, destroying it and leaving both unreadable.
     {false, true}.each do |insert|
       _, b, rect = render_lens(:decode, insert: insert)
-      card, _, _ = JwtView.new.decode_layout(rect)
+      card, _, _, _ = JwtView.new.decode_layout(rect)
       row = b.row(card.y)
       mode = Frame.mode_badge_label(insert).strip
       row.should contain(mode)
@@ -126,7 +126,7 @@ describe "JWT lens chip" do
 
   it "does not overlap the mode chip's own hit rect" do
     view, _, rect = render_lens(:decode)
-    card, _, _ = JwtView.new.decode_layout(rect)
+    card, _, _, _ = JwtView.new.decode_layout(rect)
     (0...W).each do |x|
       next unless Frame.mode_badge_hit(x, card.y, card.y, card.right - 1, card.x + JwtView::INPUT_MIN_X, false)
       view.lens_chip_hit(card, x, card.y, :decode).should be_false
@@ -234,7 +234,7 @@ describe "JWT lens chip" do
     # `Frame.toggle_badge` refuses below `min_x`; the hit-test refuses with it, so a narrow
     # pane keeps a plain border instead of a live target on nothing.
     view, b, rect = render_lens(:decode, w: 24)
-    card, _, _ = JwtView.new.decode_layout(rect)
+    card, _, _, _ = JwtView.new.decode_layout(rect)
     b.row(card.y).should_not contain("→ENCODE")
     (0...24).any? { |x| view.lens_chip_hit(card, x, card.y, :decode) }.should be_false
   end

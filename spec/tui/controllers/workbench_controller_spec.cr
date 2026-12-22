@@ -23,7 +23,7 @@ private record WbTool, name : String, noun : String, lens : Symbol, lens_toast :
   editors : Array(Symbol), seed : String
 
 private JWT_TOOL = WbTool.new("JWT", "token", :encode, "ENCODE lens",
-  [:input, :decoded, :attacks], [:header, :payload, :secret, :output],
+  [:input, :decoded, :key, :attacks], [:header, :payload, :secret, :output],
   [:decoded, :attacks, :output], [:header, :payload], JWT_TOKEN)
 private COOKIE_TOOL = WbTool.new("Cookie", "cookie", :forge, "FORGE lens",
   [:input, :decoded, :opts, :secret], [:payload, :opts, :secret, :output],
@@ -284,7 +284,7 @@ describe "the JWT and Cookie workbench controllers" do
     it "walks ↓ off the DECODED card into the next pane and ↑ back to INPUT" do
       each_tool do |ctl, _host, t|
         focus_pane(ctl, :decoded)
-        ctl.handle_body_key(wchar('j')).should be_true
+        ctl.handle_body_key(wkey(Termisu::Input::Key::Down)).should be_true
         cur_of(ctl).pane.should eq(t.decode_panes[2])
         focus_pane(ctl, :decoded)
         ctl.handle_body_key(wchar('k')).should be_true

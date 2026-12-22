@@ -4,9 +4,28 @@ require "./viewport"
 require "../jwt"
 
 module Gori::Tui
+  # What the KEY card says about the token in INPUT.
+  enum JwtKeyState
+    None      # nothing to check with, or nothing to check
+    Unusable  # the key does not load, or no key could verify this token; the note says why
+    NoMatch   # the key loads and did not sign this token
+    Verified  # the key signed it
+    Searching # a wordlist search is running
+  end
+
+  # The KEY card's contents for one frame. `hint` is the empty field's placeholder.
+  record JwtKeyCard,
+    text : String = "",
+    cx : Int32 = 0,
+    pre : String = "",
+    state : JwtKeyState = JwtKeyState::None,
+    note : String? = nil,
+    hint : String = "",
+    tried : Int64 = 0_i64
+
   # The JWT tab's renderer. Two lenses over one session, toggled by the controller:
-  #   DECODE — INPUT editor (raw token) → DECODED (live header/payload/sig) → ATTACKS
-  #            (the generated testing payloads, one selectable row each).
+  #   DECODE — INPUT editor (raw token) → DECODED (live header/payload/sig) → KEY (checks the
+  #            signature) → ATTACKS (the generated testing payloads, one selectable row each).
   #   ENCODE — HEADER + PAYLOAD JSON editors → SECRET field (+ alg badge) → OUTPUT
   #            (the live re-signed token).
   # A pure renderer + layout math + read-only scroll / attack-selection state; the
@@ -15,6 +34,7 @@ module Gori::Tui
   # the DECODED / OUTPUT text cards are `WorkbenchView`'s.
   class JwtView < WorkbenchView
     SECRET_H = 3 # the SECRET card is a fixed single-line field, framed top + bottom.
+    KEY_H    = 3 # and so is KEY.
 
     # Left stop for the HEADER card's border chrome: ` HEADER ` ends at card.x + 9 (see
     # `WorkbenchView::INPUT_MIN_X` for the INPUT card's).
@@ -24,20 +44,27 @@ module Gori::Tui
     @atk_scroll : Int32 = 0
     @atk_h : Int32 = 0
 
-    # ---- DECODE lens layout: INPUT (fixed-ish) + DECODED + ATTACKS ----
-    def decode_layout(rect : Rect) : {Rect, Rect, Rect}
+    # ---- DECODE lens layout: INPUT (fixed-ish) + DECODED + KEY (fixed) + ATTACKS ----
+    # Under 12 rows KEY is left out: the three other cards need them all.
+    def decode_layout(rect : Rect) : {Rect, Rect, Rect, Rect}
       empty = Rect.new(rect.x, rect.y, 0, 0)
-      return {empty, empty, rect} if rect.h < 9 || rect.w < 2
-      input_h = (rect.h * 22 // 100).clamp(3, rect.h - 6)
-      rest = rect.h - input_h
-      dec_h = rest // 2
-      atk_h = rest - dec_h
+      return {empty, empty, empty, rect} if rect.h < 9 || rect.w < 2
+      key_h = rect.h < 12 ? 0 : KEY_H
+      body_h = rect.h - key_h
+      input_h = (body_h * 22 // 100).clamp(3, body_h - 6)
+      rest = body_h - input_h
+      # Five rows show three lines, enough for a header; past that ATTACKS gets the larger half.
+      dec_h = key_h == 0 ? rest // 2 : {rest * 45 // 100, 5}.max.clamp(3, rest - 3)
       y = rect.y
       input = Rect.new(rect.x, y, rect.w, input_h); y += input_h
       dec = Rect.new(rect.x, y, rect.w, dec_h); y += dec_h
-      atk = Rect.new(rect.x, y, rect.w, atk_h)
-      {input, dec, atk}
+      key = Rect.new(rect.x, y, key_h == 0 ? 0 : rect.w, key_h); y += key_h
+      atk = Rect.new(rect.x, y, rect.w, rest - dec_h)
+      {input, dec, key, atk}
     end
+
+    # Whether the last frame had room for KEY: a card that is not drawn takes no focus.
+    getter? key_shown : Bool = true
 
     # ---- ENCODE lens layout: HEADER + PAYLOAD + SECRET (fixed) + OUTPUT ----
     def encode_layout(rect : Rect) : {Rect, Rect, Rect, Rect}
@@ -58,10 +85,11 @@ module Gori::Tui
     # ===================== DECODE lens =====================
     def render_decode(screen : Screen, rect : Rect, *, input : TextArea, input_mode : InputMode,
                       input_read : TextReadState, decoded : String, attacks : Array(Jwt::Attack),
-                      input_jwe : Bool = false,
+                      input_jwe : Bool = false, key : JwtKeyCard = JwtKeyCard.new,
                       pane : Symbol, focused : Bool) : Nil
       return if rect.empty?
-      input_c, dec_c, atk_c = decode_layout(rect)
+      input_c, dec_c, key_c, atk_c = decode_layout(rect)
+      @key_shown = !key_c.empty?
 
       render_input(screen, input_c, input, focused && pane == :input, input_mode, input_read) unless input_c.empty?
       unless dec_c.empty?
@@ -69,6 +97,7 @@ module Gori::Tui
         @dec_lines = lines.size
         @dec_h, @dec_scroll = draw_text_card(screen, dec_c, "DECODED", lines, @dec_scroll, focused && pane == :decoded) { |top| @dec_scroll = top }
       end
+      render_key(screen, key_c, key, focused && pane == :key) unless key_c.empty?
       render_attacks(screen, atk_c, attacks, focused && pane == :attacks, input_jwe) unless atk_c.empty?
     end
 
@@ -157,6 +186,43 @@ module Gori::Tui
       end
     end
 
+    # ---- KEY (DECODE): the secret or public key INPUT's signature is checked with ----
+    # The verdict rides the border; the reason for it shares the row, on the right.
+    private def render_key(screen : Screen, card : Rect, key : JwtKeyCard, active : Bool) : Nil
+      Frame.card(screen, card, "KEY", bg: Theme.bg, border: Frame.pane_border(active))
+      badge, color = key_badge(key)
+      Frame.border_meta(screen, card, "KEY", badge, fg: color) unless badge.empty?
+      c = card.inset(1, 1)
+      return if c.h <= 0
+      screen.text(c.x, c.y, "› ", Theme.accent, Theme.bg)
+      # A pasted PEM is many lines, and a wordlist entry may not be UTF-8.
+      text = key.text.scrub.gsub(/[[:cntrl:]]/, ' ')
+      vw = {c.w - 2, 1}.max
+      if note = key.state.searching? ? (active ? "Esc stops" : nil) : key.note
+        room = {vw * 3 // 5, vw - Screen.draw_width(text) - 4}.max
+        nw = {Screen.draw_width(note), room}.min
+        screen.text(c.right - nw - 1, c.y, note, Theme.muted, Theme.bg, width: nw)
+        vw = {vw - nw - 3, 1}.max
+      end
+      fg = active ? Theme.text_bright : Theme.text
+      if active
+        screen.input_line(c.x + 2, c.y, text, key.cx, key.pre, fg, Theme.bg, width: vw)
+      else
+        screen.text(c.x + 2, c.y, text, fg, Theme.bg, width: vw)
+      end
+      return unless text.empty? && key.pre.empty? && note.nil?
+      screen.text(c.x + 3, c.y, key.hint, Theme.muted, Theme.bg, width: {vw - 1, 1}.max)
+    end
+
+    private def key_badge(key : JwtKeyCard) : {String, Color}
+      case key.state
+      in .verified?         then {"VERIFIED", Theme.green}
+      in .no_match?         then {"NO MATCH", Theme.red}
+      in .searching?        then {"FINDING #{key.tried.format}", Theme.accent}
+      in .none?, .unusable? then {"", Theme.muted}
+      end
+    end
+
     # ---- ATTACKS list (one selectable row per generated payload) ----
     private def render_attacks(screen : Screen, card : Rect, attacks : Array(Jwt::Attack),
                                focused : Bool, input_jwe : Bool) : Nil
@@ -189,7 +255,8 @@ module Gori::Tui
         bg = sel ? (focused ? Theme.accent_bg : Theme.selection_dim) : Theme.bg
         screen.fill(Rect.new(body.x, y, body.w, 1), bg) if sel
         x = screen.text(body.x, y, sel ? "▎" : " ", Theme.accent, bg)
-        x = screen.text(x, y, a.name, sel ? Theme.text_bright : Theme.text, bg, width: {body.w // 3, 8}.max)
+        # Half the row, not a third: the algorithm-confusion names differ only in their tail.
+        x = screen.text(x, y, a.name, sel ? Theme.text_bright : Theme.text, bg, width: {body.w // 2, 8}.max)
         x = screen.text(x, y, "  ", Theme.muted, bg)
         # A `verified` row is a FINDING, not a payload to go try: its key reproduces the input
         # token's own signature (`Jwt::Attack#verified`). `Theme.red` — the colour

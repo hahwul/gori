@@ -231,6 +231,15 @@ module Gori
         end
       end
 
+      # "RSA 2048 public key": what kind of verification key `key_spec` holds. Raises, as
+      # `verification_key` does, when it holds none.
+      def describe(key_spec : String) : String
+        key = verification_key(key_spec)
+        id = LibCrypto.evp_pkey_base_id(key.handle)
+        size = id.in?(NID_RSA, NID_RSA_PSS, NID_EC) ? " #{LibCrypto.evp_pkey_bits(key.handle)}" : ""
+        "#{key_kind(id)}#{size} public key"
+      end
+
       private def with_bio(pem : String, &)
         bio = LibCrypto.bio_new_mem_buf(pem.to_unsafe, pem.bytesize)
         raise ForgeError.new("BIO_new_mem_buf failed") if bio.null?

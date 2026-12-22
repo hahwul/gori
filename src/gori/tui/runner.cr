@@ -115,6 +115,7 @@ require "./oast_provider_overlay"
 require "./oast_provider_picker"
 require "./ca_import_overlay"
 require "./import_overlay"
+require "./wordlist_overlay"
 require "./curl_paste_overlay"
 require "./export_overlay"
 require "../paths"
@@ -702,6 +703,7 @@ module Gori::Tui
             fed = true if discover_controller.drain_events
             fed = true if authorize_controller.drain_events
             fed = true if cookie_controller.drain_events
+            fed = true if jwt_controller.drain_events
             dirty ||= fed
             dirty = true if drain_retest_run
             # A finished gRPC reflection fetch (#827): applied on THIS fiber because
@@ -4099,6 +4101,7 @@ module Gori::Tui
       sitemap_controller.stop_all
       target_controller.params.stop_all
       cookie_controller.stop_all # a wordlist crack: no job, but it must not outlive the project
+      jwt_controller.stop_all    # the same
       # A retest run is the Issues tab's one background sender (#1036). Cooperative like the
       # rest: the fiber owns its sockets and checks the flag between steps.
       issues_controller.halt_retest

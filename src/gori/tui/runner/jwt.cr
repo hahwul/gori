@@ -49,4 +49,14 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   def jwt_read_mode? : Bool
     jwt_controller.read_mode?
   end
+
+  # Host: the wordlist the JWT KEY card asks for.
+  def open_wordlist(title : String, blurb : String, &pick : String -> Nil) : Nil
+    ov = WordlistOverlay.new(title, blurb)
+    ov.on_commit = -> {
+      pick.call(ov.path)
+      true
+    }
+    open_overlay(ov)
+  end
 end

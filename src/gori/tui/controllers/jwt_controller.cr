@@ -2,6 +2,7 @@ require "./workbench_controller"
 require "../subtab_clone"
 require "../jwt_view"
 require "../../jwt"
+require "../../secret_crack"
 require "../../decoder/codecs"
 
 module Gori::Tui
@@ -23,6 +24,29 @@ module Gori::Tui
     # OUTPUT's line saying the signed header's alg is not the one HEADER shows, or nil.
     property alg_note : String? = nil
     property attacks : Array(Jwt::Attack) = [] of Jwt::Attack
+    # The KEY card: what INPUT is checked against. Not `secret`, which ENCODE signs under and
+    # `set_alg` clears.
+    property key_text : String = ""
+    property key_cx : Int32 = 0
+    property key_pre : String = ""
+    # A wordlist found the EMPTY secret, which the field cannot tell from no key typed.
+    property? key_empty_secret : Bool = false
+    property key_state : JwtKeyState = JwtKeyState::None
+    property key_note : String? = nil
+    property key_hint : String = ""
+    property? key_hmac : Bool = false # INPUT is an HMAC token, so a wordlist can find its key
+    # The public key KEY names, read once per edit of KEY and not per keystroke in INPUT:
+    # the text it was read for, and the PEM and its description, or why there is none.
+    property key_read_for : String? = nil
+    property key_pem : String? = nil
+    property key_about : String? = nil
+
+    def set_key(text : String, cx : Int32 = text.size) : Nil
+      @key_text = text
+      @key_cx = cx
+      @key_pre = ""
+      @key_empty_secret = false
+    end
   end
 
   # The JWT tab: a hidden workbench for decoding, editing/re-signing, and generating
@@ -30,12 +54,27 @@ module Gori::Tui
   # shell is `WorkbenchController`'s, shared with the Cookie tab (^N new · ^W close · ^T
   # lens); `^A` cycles the alg.
   class JwtController < WorkbenchController(JwtSession)
-    DECODE_PANES = [:input, :decoded, :attacks]
+    DECODE_PANES = [:input, :decoded, :key, :attacks]
     ENCODE_PANES = [:header, :payload, :secret, :output]
 
     # Whether the last `set_alg` dropped the key field, so the status line can say so — a
     # silent clear would be its own surprise.
     @alg_cleared_key = false
+
+    # A wordlist search for INPUT's HMAC secret, on a fiber of its own. The answer lands on
+    # `drain_events`, against the session that asked.
+    private class Search
+      getter session : JwtSession
+      getter answer = Channel(SecretCrack::Result | String).new(1)
+      property tried : Int64 = 0_i64
+      property? stopped : Bool = false
+      property drawn_at : Time::Instant = Time.instant
+
+      def initialize(@session : JwtSession)
+      end
+    end
+
+    @search : Search? = nil
 
     def tab : Symbol
       :jwt
@@ -92,6 +131,9 @@ module Gori::Tui
       dup.secret = src.secret
       dup.alg = src.alg
       dup.header_alg_seen = src.header_alg_seen # a ^A'd badge stays ^A'd in the copy
+      dup.set_key(src.key_text)
+      dup.key_empty_secret = src.key_empty_secret?
+      recompute_key(dup)
       recompute_output(dup)
       @sessions << dup
       @idx = @sessions.size - 1
@@ -107,8 +149,10 @@ module Gori::Tui
       if s.mode == :decode
         s.view.render_decode(screen, body,
           input: s.input, input_mode: s.input_mode, input_read: s.input_read,
-          decoded: s.decoded, attacks: s.attacks, input_jwe: s.input_jwe?,
-          pane: s.pane, focused: focused)
+          decoded: shown_decoded(s), attacks: s.attacks, input_jwe: s.input_jwe?,
+          key: key_card(s), pane: s.pane, focused: focused)
+        # The window shrank under a focused KEY: no typing into a card that is not there.
+        enter_pane(s, :attacks) if s.pane == :key && !s.view.key_shown?
       else
         s.view.render_encode(screen, body,
           header: s.header, payload: s.payload, secret: s.secret, secret_cx: s.secret_cx,
@@ -117,9 +161,15 @@ module Gori::Tui
       end
     end
 
+    private def key_card(s : JwtSession) : JwtKeyCard
+      search = searching(s)
+      JwtKeyCard.new(s.key_text, s.key_cx, s.key_pre, search ? JwtKeyState::Searching : s.key_state,
+        s.key_note, s.key_hint, search.try(&.tried) || 0_i64)
+    end
+
     # --- key handling ---
     # DECODED / OUTPUT and the ATTACKS list are read-only — a digit is navigation there; INPUT
-    # is INS/READ; HEADER, PAYLOAD and SECRET type.
+    # is INS/READ; KEY, HEADER, PAYLOAD and SECRET type.
     private def readonly_pane?(pane : Symbol) : Bool
       {:decoded, :attacks, :output}.includes?(pane)
     end
@@ -137,9 +187,10 @@ module Gori::Tui
       when :header  then edit_lens_editor(ev, c, cur.header); true
       when :payload then edit_lens_editor(ev, c, cur.payload); true
       when :secret  then edit_secret(ev, c); true
-      when :decoded then handle_readonly(ev, :decoded)
+      when :key     then edit_key(ev, c); true
+      when :decoded then skip_key?(ev) || handle_readonly(ev, :decoded)
       when :output  then handle_readonly(ev, :output)
-      when :attacks then handle_attacks(ev)
+      when :attacks then skip_key?(ev) || handle_attacks(ev)
       else               true
       end
     end
@@ -147,6 +198,135 @@ module Gori::Tui
     # SECRET is the HMAC key or the PEM path the ENCODE lens signs under: re-sign on every edit.
     private def on_secret_edit(s : JwtSession) : Nil
       recompute_output(s)
+    end
+
+    # A held `j` at the foot of DECODED skips KEY, and so does `k` at the top of ATTACKS: KEY
+    # types, so the next repeat would land in it as text. ↓/↑ and ↹ do stop there.
+    private def skip_key?(ev : Termisu::Event::Key) : Bool
+      s = cur
+      if s.pane == :decoded
+        return false unless ev.key.lower_j? && s.view.decoded_at_bottom?
+        enter_pane(s, :attacks)
+      else
+        return false unless ev.key.lower_k? && s.view.attacks_at_top?
+        enter_pane(s, :decoded)
+      end
+      true
+    end
+
+    # ---- KEY single-line field ----
+    private def edit_key(ev : Termisu::Event::Key, c : Char?) : Nil
+      s = cur
+      case ev.key
+      when .up?    then cross_pane(s, -1)
+      when .down?  then cross_pane(s, 1)
+      when .enter? then ask_wordlist(s)
+      else
+        text, cx, changed = line_field_key(ev, c, s.key_text, s.key_cx)
+        return s.key_cx = cx unless changed
+        s.set_key(text, cx)
+        recompute_key(s)
+      end
+    end
+
+    # KEY takes a paste whole: a public key is a PEM block of many lines, and key by key its
+    # first line break would be ↵. A copied secret's trailing line break is not part of it.
+    def accepts_bulk_paste? : Bool
+      key_focused? || super
+    end
+
+    def paste_text(text : String) : Bool
+      return super unless key_focused?
+      s = cur
+      text = text.rstrip("\r\n") unless text.includes?("-----BEGIN")
+      s.set_key(s.key_text[0, s.key_cx] + text + s.key_text[s.key_cx..], s.key_cx + text.size)
+      recompute_key(s)
+      true
+    end
+
+    private def key_focused? : Bool
+      cur.mode == :decode && cur.pane == :key
+    end
+
+    # Esc stops a running search before it leaves the card.
+    private def handle_escape : Nil
+      return super unless key_focused? && searching(cur)
+      stop_search
+      @host.status("search stopped")
+    end
+
+    # ---- the wordlist search ----
+    private def searching(s : JwtSession) : Search?
+      @search.try { |search| search if search.session.same?(s) }
+    end
+
+    private def ask_wordlist(s : JwtSession) : Nil
+      token = Jwt.locate(s.input.text)
+      return @host.status("INPUT is empty: paste a token first") if token.empty?
+      unless s.key_hmac?
+        return @host.status("a wordlist finds an HMAC secret, and this token is not HS256, HS384 or HS512")
+      end
+      @host.open_wordlist("FIND THE SECRET", "Try every line as the HMAC secret. Nothing is sent.") do |list|
+        search(s, token, list)
+      end
+    end
+
+    private def search(s : JwtSession, token : String, list : String) : Nil
+      stop_search
+      run = Search.new(s)
+      candidates = SecretCrack::Candidates.new([] of String, list)
+      spawn(name: "gori-jwt-secret") do
+        run.answer.send(Jwt.crack(token, candidates, stop: -> { run.tried += 1; run.stopped? }))
+      rescue ex
+        run.answer.send(ex.message || ex.class.name)
+      end
+      @search = run
+      Settings.record_recent_wordlist(list)
+    end
+
+    private def stop_search : Nil
+      @search.try(&.stopped = true)
+      @search = nil
+    end
+
+    # Each tick: land a finished search, or count a running one up on screen.
+    def drain_events : Bool
+      return false unless run = @search
+      s = run.session
+      unless @sessions.any?(&.same?(s)) # closed under the search
+        stop_search
+        return false
+      end
+      select
+      when answer = run.answer.receive
+        @search = nil
+        land_search(s, answer)
+        true
+      else
+        return false unless @host.active_tab == :jwt && Time.instant - run.drawn_at >= 200.milliseconds
+        run.drawn_at = Time.instant
+        true
+      end
+    end
+
+    # The secret goes into KEY and is then checked like a typed one. It is never put in a toast,
+    # which Activity would keep.
+    private def land_search(s : JwtSession, answer : SecretCrack::Result | String) : Nil
+      if secret = answer.as?(SecretCrack::Result).try(&.secret)
+        s.set_key(secret)
+        s.key_empty_secret = secret.empty?
+        recompute_key(s)
+        return @host.status("secret found: it is in KEY")
+      end
+      state, note = answer.is_a?(String) ? {JwtKeyState::Unusable, answer} : {JwtKeyState::NoMatch, "none of #{Gori.plural(answer.tried, "candidate")} signed it"}
+      # A list that lacks the key says nothing against the right one already in KEY.
+      s.key_state, s.key_note = state, note unless s.key_state.verified?
+      @host.status(answer.is_a?(String) ? answer : "secret not found")
+    end
+
+    # Project exit: a search has nothing to save, it just must not keep running.
+    def stop_all : Nil
+      stop_search
     end
 
     # ---- ATTACKS list ----
@@ -171,7 +351,8 @@ module Gori::Tui
 
     # --- focus ring ---
     private def panes(s : JwtSession) : Array(Symbol)
-      s.mode == :decode ? DECODE_PANES : ENCODE_PANES
+      return ENCODE_PANES unless s.mode == :decode
+      s.view.key_shown? ? DECODE_PANES : DECODE_PANES - [:key]
     end
 
     # --- mouse ---
@@ -198,7 +379,7 @@ module Gori::Tui
       body = body_rect_below_filter(rect)
       s = cur
       if s.mode == :decode
-        input_c, _, _ = s.view.decode_layout(body)
+        input_c, _, _, _ = s.view.decode_layout(body)
         return nil unless input_c.contains?(mx, my) && my > input_c.y
         {s.input, input_c.inset(1, 1), s.input_mode == InputMode::Insert ? nil : s.input_read}
       else
@@ -214,11 +395,13 @@ module Gori::Tui
       body = body_rect_below_filter(rect)
       s = cur
       if s.mode == :decode
-        input_c, dec_c, atk_c = s.view.decode_layout(body)
+        input_c, dec_c, key_c, atk_c = s.view.decode_layout(body)
         if input_c.contains?(mx, my)
           click_input_card(s, input_c, mx, my)
         elsif dec_c.contains?(mx, my)
           enter_pane(s, :decoded)
+        elsif key_c.contains?(mx, my)
+          enter_pane(s, :key)
         elsif atk_c.contains?(mx, my)
           # Select-only, not select-then-open: ↵ on this list COPIES the payload to the
           # clipboard, and a second click quietly filling the clipboard is not what a click
@@ -262,7 +445,7 @@ module Gori::Tui
       body = body_rect_below_filter(rect)
       pane =
         if s.mode == :decode
-          input_c, dec_c, atk_c = s.view.decode_layout(body)
+          input_c, dec_c, _, atk_c = s.view.decode_layout(body)
           case
           when input_c.contains?(mx, my) then :input
           when dec_c.contains?(mx, my)   then :decoded
@@ -300,6 +483,7 @@ module Gori::Tui
       when :header  then s.header.set_preedit(text)
       when :payload then s.payload.set_preedit(text)
       when :secret  then s.secret_pre = text
+      when :key     then s.key_pre = text
       end
       true
     end
@@ -376,12 +560,16 @@ module Gori::Tui
     def clear_all : Nil
       s = cur
       return clear_session(s) if session_blank?(s)
-      @host.confirm("CLEAR SESSION", "Clear this session's token, editors and secret?\nThis can't be undone.",
+      @host.confirm("CLEAR SESSION", "Clear this session's token, key, editors and secret?\nThis can't be undone.",
         confirm_label: "clear", danger: true) { clear_session(s) }
     end
 
     private def session_blank?(s : JwtSession) : Bool
-      s.input.text.empty? && s.header.text.empty? && s.payload.text.empty? && s.secret.empty?
+      s.input.text.empty? && s.header.text.empty? && s.payload.text.empty? && s.secret.empty? && s.key_text.empty?
+    end
+
+    private def blank?(s : JwtSession) : Bool
+      super && s.key_text.empty?
     end
 
     private def clear_session(s : JwtSession) : Nil
@@ -390,6 +578,7 @@ module Gori::Tui
       s.payload.set_text("")
       s.secret = ""
       s.secret_cx = 0
+      s.set_key("")
       recompute_decode(s)
       recompute_output(s)
       @host.status("cleared")
@@ -421,7 +610,8 @@ module Gori::Tui
       when :header  then band_or_all(s.header)
       when :payload then band_or_all(s.payload)
       when :secret  then s.secret
-      when :decoded then s.decoded
+      when :key     then s.key_text
+      when :decoded then shown_decoded(s)
       when :output  then s.output_ok? ? s.output : ""
       when :attacks then (a = s.attacks[s.view.attacks_selected]?) ? a.token : ""
       else               ""
@@ -432,7 +622,7 @@ module Gori::Tui
       s = cur
       case s.pane
       when :input   then input_selection_text(s)
-      when :decoded then s.decoded
+      when :decoded then shown_decoded(s)
       when :output  then s.output_ok? ? s.output : ""
       when :attacks then (a = s.attacks[s.view.attacks_selected]?) ? a.token : ""
       else               ""
@@ -444,29 +634,46 @@ module Gori::Tui
       row = HintRow.new(@host.session.registry, menu: menu)
       case s.pane
       when :input
-        if body_takes_text?
-          row.note("Type a JWT")
-          row.command("y", "Copy")
-          row.binding("jwt.clear", "Clear", :secondary)
-        else
-          row.edit
-          row.verb("jwt.copy", "Copy")
-        end
-        row.add("Shift+Arrows", "Select", :extra, compact: "⇧←→")
-        row.direction("down", "Decoded", :secondary)
-        row.binding("jwt.new", "New", :extra)
+        input_hints(row)
       when :decoded, :output, :attacks
         row.arrows(s.pane == :attacks ? "Pick" : "Scroll", :primary)
         row.enter("Copy") if s.pane == :attacks
         row.verb("jwt.copy", "Copy")
-        row.direction("down", "Attacks", :secondary) if s.pane == :decoded
+        row.direction("down", s.view.key_shown? ? "Key" : "Attacks", :secondary) if s.pane == :decoded
+      when :key
+        key_hints(row, s)
       else
         row.note(s.pane == :secret ? (Jwt::Asym.alg?(s.alg) ? "PEM key path" : "Type secret") : "Type JSON")
         row.command("y", "Copy")
         row.arrows("Move")
       end
-      row.binding("jwt.cycle-alg", "Algorithm", :secondary) unless s.pane.in?(:input, :decoded, :attacks)
-      workbench_exit(row, s.pane.in?(:input, :decoded, :attacks) ? "Encode" : "Decode")
+      row.binding("jwt.cycle-alg", "Algorithm", :secondary) unless s.mode == :decode
+      workbench_exit(row, s.mode == :decode ? "Encode" : "Decode")
+    end
+
+    private def input_hints(row : HintRow) : Nil
+      if body_takes_text?
+        row.note("Type a JWT")
+        row.command("y", "Copy")
+        row.binding("jwt.clear", "Clear", :secondary)
+      else
+        row.edit
+        row.verb("jwt.copy", "Copy")
+      end
+      row.add("Shift+Arrows", "Select", :extra, compact: "⇧←→")
+      row.direction("down", "Decoded", :secondary)
+      row.binding("jwt.new", "New", :extra)
+    end
+
+    private def key_hints(row : HintRow, s : JwtSession) : Nil
+      row.note("Type key")
+      row.enter("Wordlist") if s.key_hmac? && !searching(s)
+      row.direction("down", "Attacks", :secondary)
+    end
+
+    private def escape_target : String
+      return "Stop" if key_focused? && searching(cur)
+      super
     end
 
     # --- recompute ---
@@ -475,9 +682,68 @@ module Gori::Tui
     private def recompute_decode(s : JwtSession) : Nil
       token = Jwt.locate(s.input.text)
       s.decoded = decode_text(token)
-      s.attacks = Jwt.attacks(token)
       s.input_jwe = Jwt::Jwe.jwe?(token)
+      recompute_key(s, token)
       s.view.reset_decoded_scroll
+    end
+
+    # KEY's verdict on INPUT, and the ATTACKS its public key unlocks. Any edit of either ends a
+    # running search: its answer would be about the token or the key that was there before.
+    private def recompute_key(s : JwtSession, token : String = Jwt.locate(s.input.text)) : Nil
+      stop_search if searching(s)
+      alg = Jwt.token_alg(token) || ""
+      asym = Jwt::Asym.alg?(alg)
+      read_public_key(s) if asym
+      s.key_hmac = Jwt::HMAC_DIGEST.has_key?(alg)
+      s.key_hint = key_hint(token, s.key_hmac?, asym)
+      s.key_state, s.key_note = judge_key(s, token, asym)
+      confusion, others = Jwt.attacks(token, asym ? s.key_pem : nil).partition { |a| a.category == "alg-confusion" }
+      # The rows the key unlocked lead, and the selection starts on them.
+      s.view.select_attack_row(0, 1) if confusion.empty? != s.attacks.none? { |a| a.category == "alg-confusion" }
+      s.attacks = confusion + others
+    end
+
+    # The decode text says "(not verified)": decoding takes no key. Beside a VERIFIED badge it
+    # would contradict KEY. The last occurrence, since a claim may hold the same words.
+    private def shown_decoded(s : JwtSession) : String
+      return s.decoded unless s.key_state.verified? && (i = s.decoded.rindex(NOT_VERIFIED))
+      "#{s.decoded[0, i]}(verified with the key below)#{s.decoded[i + NOT_VERIFIED.size..]}"
+    end
+
+    NOT_VERIFIED = "(not verified)"
+
+    private def read_public_key(s : JwtSession) : Nil
+      return if s.key_read_for == s.key_text
+      s.key_read_for = s.key_text
+      s.key_pem = s.key_about = nil
+      return if s.key_text.blank?
+      spec = s.key_text.starts_with?('~') ? Path[s.key_text].expand(home: true).to_s : s.key_text
+      pem = Jwt::Asym.pem_for(spec)
+      s.key_about = Jwt::Asym.describe(pem)
+      s.key_pem = pem
+    rescue ex : Jwt::ForgeError
+      s.key_about = ex.message
+    end
+
+    private def judge_key(s : JwtSession, token : String, asym : Bool) : {JwtKeyState, String?}
+      return {JwtKeyState::None, nil} if token.empty? || (s.key_text.empty? && !s.key_empty_secret?)
+      key = asym ? s.key_pem : s.key_text
+      return {JwtKeyState::Unusable, s.key_about} unless key
+      v = Jwt.verify(token, key)
+      if v.verified
+        {JwtKeyState::Verified, v.reason || (asym ? s.key_about : (key.empty? ? "the secret is empty" : nil))}
+      elsif v.code.try(&.signature_mismatch?)
+        {JwtKeyState::NoMatch, "a different key signed it, or the token was altered"}
+      else
+        {JwtKeyState::Unusable, v.reason}
+      end
+    end
+
+    private def key_hint(token : String, hmac : Bool, asym : Bool) : String
+      return "a secret or public key to check the token with" if token.empty?
+      return "path to the public key (PEM), or paste the PEM" if asym
+      return "type the HMAC secret, or Enter to try a wordlist" if hmac
+      Jwt.verify(token, "").reason || ""
     end
 
     private def decode_text(token : String) : String

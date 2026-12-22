@@ -141,6 +141,11 @@ module Gori::Tui
     def reconfigure_mine : Nil
     end
 
+    # Ask for a wordlist (WordlistOverlay); the block gets the path or saved name. Concrete and a
+    # no-op for the spec hosts, like the view picker above; the Runner's (runner/jwt.cr) opens it.
+    def open_wordlist(title : String, blurb : String, &_pick : String -> Nil) : Nil
+    end
+
     # Reconfigure the current Sequencer session's token descriptor/goal (the `c` chord).
     abstract def reconfigure_sequence : Nil
     # Open the Project SCOPE rule popup (nil edit_id = add; else edit that rule id).
