@@ -58,6 +58,7 @@ module Gori
     def self.sign(method : String, target : String, fields : Array({String, String}), body : Bytes,
                   credentials : Credentials, region : String, service : String, at : Time,
                   also_sign : Array(String) = [] of String) : Array({String, String}) | String
+      return "the request is a presigned URL, already signed in its query; AWS refuses a second signature" if presigned?(target)
       s3 = S3_SERVICES.includes?(service)
       stamp = at.to_utc.to_s("%Y%m%dT%H%M%SZ")
       headers = canonical_fields(fields)
@@ -150,7 +151,25 @@ module Gori
         path = slash ? path[slash..] : Bytes.empty
       end
       return "/" if path.empty?
-      s3 ? uri_encode(percent_decode(path), keep_slash: true) : uri_encode(normalize(path), keep_slash: true)
+      return uri_encode(normalize(path), keep_slash: true) unless s3
+      # Segment by segment, so a `%2F` inside a key or an ARN is not read as a separator.
+      String.build(path.size) do |io|
+        first = true
+        each_part(path, 0x2f_u8) do |segment|
+          io << '/' unless first
+          first = false
+          io << uri_encode(percent_decode(segment))
+        end
+      end
+    end
+
+    private def self.presigned?(target : String) : Bool
+      return false unless start = target.byte_index('?'.ord)
+      each_part(target.to_slice[(start + 1)..], 0x26_u8) do |pair|
+        name = pair[0, pair.index(0x3d_u8) || pair.size]
+        return true if String.new(percent_decode(name)).compare("X-Amz-Signature", case_insensitive: true) == 0
+      end
+      false
     end
 
     # `.`, `..` and empty segments resolved, a trailing slash kept.

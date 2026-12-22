@@ -85,6 +85,19 @@ describe Gori::AwsSigv4 do
         .should eq("23d4f20bfa999173928e0f7da38848a1e3bb1e51156dd6f6db47f5b0a50b0b1b")
     end
 
+    # Derived with the path as it stands: botocore's S3 signer does not touch it.
+    it "keeps an encoded slash in an S3 path apart from a separator" do
+      signature(sign("GET", "/v20180820/accesspoint/arn%3Aaws%3As3%3Aus-east-1%3A123456789012%3Aaccesspoint%2Fname", EXAMPLE, service: "s3"))
+        .should eq("79e506fcfab223f3ae9fa8d255579667ac0cfaac125d677744a26ac85353beba")
+    end
+
+    it "refuses a presigned URL, which AWS would reject for its two signatures" do
+      ["/k?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=ab", "/k?a=1&x%2Damz-signature=ab"].each do |target|
+        sign("GET", target, EXAMPLE, service: "s3").as(String).should contain("presigned URL")
+      end
+      sign("GET", "/k?q=X-Amz-Signature", EXAMPLE, service: "s3").should be_a(Array({String, String}))
+    end
+
     it "encodes a raw space and raw UTF-8 in the path" do
       signature(sign("GET", "/example space/", EXAMPLE)).should eq("652487583200325589f1fba4c7e578f72c47cb61beeca81406b39ddec1366741")
       signature(sign("GET", "/ሴ", EXAMPLE)).should eq("8318018e0b0f223aa2bbf98705b62bb787dc9c0e678f255a891fd03141be5d85")

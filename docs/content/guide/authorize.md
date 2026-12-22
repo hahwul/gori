@@ -108,7 +108,7 @@ The slot stores names and never a key, so a slot listing shows no credential. Th
 - **Authorize.** Each identity signs with its own signer, never with the active slot's. Two identities that differ only in their signer are two callers, and both are sent. Make a slot with a signer the baseline too: the request as captured carries its old signature, so the origin refuses it and there is nothing to compare against.
 - **When it cannot sign**, gori sends nothing and says why: an env var that is not set, or no region or service to sign for. A crawled URL has no `Authorization` to read them from, so Discover needs `region=` and `service=` on the slot. So does a Fuzzer redirect hop.
 
-It does not sign a [field-list send](/guide/repeater-and-fuzzer/), which takes no slot at all, an intercept forward or any other proxied request, which the client signed itself, or a slot's own refresh steps. A redirect hop to another origin carries neither the signature nor the token. A body signed chunk by chunk (`STREAMING-AWS4-HMAC-SHA256-PAYLOAD`) is refused. With `region=` and `service=` set, the slot signs requests to any host you send to, so use it for one API at a time.
+It does not sign a [field-list send](/guide/repeater-and-fuzzer/), which takes no slot at all, an intercept forward or any other proxied request, which the client signed itself, or a slot's own refresh steps. A redirect hop to another origin carries neither the signature nor the token. A body signed chunk by chunk (`STREAMING-AWS4-HMAC-SHA256-PAYLOAD`) and a presigned URL (`X-Amz-Signature` in the query) are refused. With `region=` and `service=` set, the slot signs requests to any host you send to, so use it for one API at a time.
 
 ## The Baseline
 

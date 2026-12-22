@@ -84,7 +84,7 @@ module Gori
         # The per-send Layer-2 re-check: `plan.refusal` is `Outbound#send_block` (Sandbox,
         # with its throttled scope reload), with no budget side effect, so the session can ask
         # it before every frame and honour a Sandbox the operator turns on after the open.
-        opened = plan.open_ws(keep_key, auto_replies, cancel_signal, gate: -> { plan.refusal })
+        opened = plan.open_ws(keep_key, auto_replies, cancel_signal)
         result = opened.result
         target = "#{plan.scheme}://#{plan.host}:#{plan.port}"
         Log.info { "ws_session_open #{target} repeater_id=#{repeater_id} -> #{opened.session ? "open" : result.error}" }

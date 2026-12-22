@@ -159,7 +159,7 @@ class SigV4Origin
 
   private def canonical_target(target : String, service : String) : String
     path, _, query = target.partition('?')
-    path = service == "s3" ? URI.encode_path(URI.decode(path)) : URI.encode_path(Path.posix(path).normalize.to_s + (path.size > 1 && path.ends_with?('/') ? "/" : ""))
+    path = service == "s3" ? path.split('/').join('/') { |part| strict(part) } : URI.encode_path(Path.posix(path).normalize.to_s + (path.size > 1 && path.ends_with?('/') ? "/" : ""))
     query = query.split('&', remove_empty: true).map do |pair|
       k, _, v = pair.partition('=')
       "#{strict(k)}=#{strict(v)}"

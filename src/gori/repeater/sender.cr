@@ -204,6 +204,12 @@ module Gori
         refusal_wired(wired) || unsignable(wired)
       end
 
+      # `refusal` without the signer: may this request's target still be reached? What an open
+      # WebSocket asks before each frame, which no signature covers.
+      def reach_refusal(bytes : Bytes) : String?
+        refusal_wired(predict(bytes))
+      end
+
       # Why the slot's signer cannot sign these bytes, asked before anything goes out. Never for
       # a field-native plan, whose one request here is only a scope line (`send_fields`).
       private def unsignable(wired : Bytes) : String?

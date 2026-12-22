@@ -888,14 +888,19 @@ module Gori
       ClientHints.apply(wire, generation.dial_scheme) { generation.ua_family }
     end
 
+    def self.active_signer : SlotSigner?
+      @@layer.try(&.active_signer)
+    end
+
     # The active slot's signature (#2298), after every other pass: the request signed, or the
     # reason it may not go out. The same slice when the slot has no signer. A seam that applies
     # `overlay_slot` calls this at its end, except the intercept forward, where the client signed
     # its own request; spec/send_seam_generation_spec.cr holds the two lists together. `binary`
-    # is a send over HTTP/2 or HTTP/3. See `SlotSigner#sign`.
+    # is a send over HTTP/2 or HTTP/3; `signer` is for a sender told whose identity it carries
+    # (`Fuzz::Backend#signer=`). See `SlotSigner#sign`.
     def self.sign_slot(wire : Bytes, scheme : String, host : String, port : Int32, *, binary : Bool,
-                       reframe_grpc : Bool = false) : Bytes | String
-      return wire unless signer = @@layer.try(&.active_signer)
+                       reframe_grpc : Bool = false, signer : SlotSigner? = active_signer) : Bytes | String
+      return wire unless signer
       signer.sign(wire, scheme, host, port, binary: binary, reframe_grpc: reframe_grpc)
     end
 

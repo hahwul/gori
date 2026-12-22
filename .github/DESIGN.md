@@ -7204,6 +7204,12 @@ Its one exception is the intercept forward: the client signed that request,
 and the proxy path is never re-signed. A field-native send takes no overlay
 and so no signature.
 
+**The sender signs, not its caller.** Authorize and the Miner's hook apply the
+identity themselves, but a send can wait for the project budget's rate and a
+signature is dated. So they name the signer (`Fuzz::Backend#signer=`) and the
+sender signs once the wait is over. An open WebSocket asks the Sandbox before
+each frame and never the signer, which covers the handshake alone.
+
 **The configuration is one line of env var names.** The same text on the three
 surfaces and in the stored slot, an additive JSON field that needs no
 migration. A name that looks like a secret is refused without being repeated.

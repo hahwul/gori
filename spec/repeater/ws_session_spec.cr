@@ -383,6 +383,32 @@ describe Gori::Repeater::WsSession do
     origin.try(&.close)
   end
 
+  # A signature covers the handshake and no frame, so a slot that cannot sign refuses the next
+  # request (#2298) and leaves an open socket alone. A Sandbox still closes it.
+  it "keeps the session when the active slot can no longer sign, and ends it on a Sandbox" do
+    origin = echo_origin
+    signer = Gori::SlotSigner.parse("aws-sigv4 access=NOT_SET secret=NOT_SET").as(Gori::SlotSigner)
+    with_store_env do |store|
+      scope = Gori::Scope.load(store)
+      scope.add("include", "host", "elsewhere.test")
+      plan = Gori::Repeater::Plan.build(
+        Gori::Repeater::PlanOptions.new([UPGRADE], target: "http://127.0.0.1:#{origin.port}/", expand_request: false),
+        Gori::Outbound.interactive(scope))
+      s = plan.open_ws.session.not_nil!
+      slots = Gori::SessionSlots.new(store, [Gori::SessionSlot.new("aws", signer: signer)])
+      Gori::Env.layer = Gori::Bindings.load(store, slots)
+      slots.activate("aws").should be_true
+      plan.refusal.to_s.should contain("not signed")
+      s.send(txt("still-open")).should be_nil
+      eventually { inbound(s).includes?("re:still-open") }
+      scope.enable_sandbox.should be_true
+      s.send(txt("blocked")).to_s.should contain("the session was closed")
+      s.closed?.should be_true
+    end
+  ensure
+    origin.try(&.close)
+  end
+
   it "leaves the scripted WsEngine.send unchanged over the shared open_h1" do
     origin = echo_origin
     msgs = [WsEngine::OutMsg.new(1, "one".to_slice), WsEngine::OutMsg.new(1, "two".to_slice)]

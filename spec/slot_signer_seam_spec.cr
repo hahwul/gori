@@ -42,13 +42,13 @@ private def unset_signer : Gori::SlotSigner
   aws_signer("access=AWS_KEY secret=NOT_SET region=us-east-1 service=execute-api")
 end
 
-private def authorize_run(origin, store, identities, http_version = "HTTP/1.1") : Gori::Authorize::Target
+private def authorize_run(origin, store, identities, http_version = "HTTP/1.1", outbound = ungated_outbound) : Gori::Authorize::Target
   id = store.insert_flow(Gori::Store::CapturedRequest.new(created_at: 1_i64, scheme: "http", host: "127.0.0.1",
     port: origin.port, method: "GET", target: "/prod/items?b=2&a=1", http_version: http_version,
     head: captured(origin.port).sub("HTTP/1.1", http_version).to_slice, body: nil, source: Gori::FlowSource::Kind::Proxy))
   detail = store.get_flow(id).not_nil!
   Gori::Authorize::Passive.changing_identity_count(detail, identities).should eq(identities.count { |i| i.signer != identities[0].signer })
-  Gori::Authorize::Engine.live(ungated_outbound, false, 5.seconds, overrides: nil).run(detail, identities).not_nil!
+  Gori::Authorize::Engine.live(outbound, false, 5.seconds, overrides: nil).run(detail, identities).not_nil!
 end
 
 describe "a slot's signer on the Repeater" do
@@ -368,6 +368,44 @@ describe "a slot with no signer, and a signer with no overlay" do
     # The intercept forward applies the overlay and never signs: `it` was signed by the client.
     with_active_slot(Slot.new("aws", signer: aws_signer)) do
       Gori::Env.overlay_slot(wire).to_unsafe.should eq(wire.to_unsafe)
+    end
+  end
+end
+
+# A send can wait for the project budget's rate, and a signature is dated (#2298). The second
+# key appears only during that wait, so a signature made before it would have been refused.
+describe "a signature under the project rate" do
+  it "is made after the wait, for an Authorize identity and for a miner hook" do
+    posix_only!("the hook is a shell script")
+    hook = File.tempname("gori-sig-hook", ".sh")
+    File.write(hook, "#!/bin/sh\ncat\n", perm: 0o755)
+    late = aws_signer("access=AWS_KEY secret=LATE region=us-east-1 service=execute-api")
+    begin
+      with_origin(Slot.new("late", signer: late)) do |origin, store|
+        store.set_settings([{Gori::Settings::PROJECT_OUTBOUND_MAX_RPS_KEY, "4"}] of {String, String?})
+        ob = Gori::Outbound.interactive(Gori::Scope.load(store))
+        vars = Gori::Settings.project_env_vars
+        hooked = Gori::Miner::HookBackend.new(sender(origin.port, ob, http2: false, slot_overlay: false), [hook], 5.seconds)
+        {
+          -> { authorize_run(origin, store, [Slot.new("admin", baseline: true, signer: aws_signer), Slot.new("late", signer: late)], outbound: ob); nil },
+          -> { sender(origin.port, ob, http2: false, slot_overlay: false).send(captured(origin.port).to_slice); hooked.send(captured(origin.port).to_slice, nil); nil },
+        }.each do |run|
+          Gori::Settings.project_env_vars = vars
+          before = origin.seen.size
+          spawn do
+            until origin.seen.size > before
+              sleep 5.milliseconds
+            end
+            sleep 80.milliseconds
+            Gori::Settings.project_env_vars = vars + [{"LATE", SigV4Origin::KEYS["AKIDEXAMPLE"]}]
+          end
+          run.call
+          origin.seen.size.should eq(before + 2)
+          origin.verdicts.last.should eq(OK_FIRST)
+        end
+      end
+    ensure
+      File.delete?(hook)
     end
   end
 end

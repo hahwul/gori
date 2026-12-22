@@ -279,7 +279,7 @@ module Gori
             # nil: the stop ended this identity's wait for the project budget, so it was never
             # sent and the set is partial (an Error trial here completed it).
             bytes = overlaid(base_bytes, id, origin)
-            trial = send_one(bytes, id, backend, baseline, head_request, origin) || break
+            trial = send_one(bytes, id, backend, baseline, head_request) || break
             baseline ||= Baseline.new(id, bytes, trial) if id.baseline?
             trials << trial
           end
@@ -287,18 +287,12 @@ module Gori
           backend.close
         end
         return nil if trials.size < ordered.size # stopped part-way — see the note above
-        target_of(row, trials, backend)
+        Target.new(row.id > 0 ? row.id : nil, row.method, row.url, trials,
+          backend.blocked, backend.blocked_reason)
       end
 
       # The baseline's identity, its request before the signature, and what came back.
       private record Baseline, id : Identity, bytes : Bytes, trial : Trial
-
-      # An identity whose signer refused never reached `backend`, and it is blocked all the same.
-      private def target_of(row : Store::FlowRow, trials : Array(Trial), backend : Fuzz::Backend) : Target
-        unsigned = trials.compact_map(&.summary.error).select { |e| Gori::Outbound.unsigned?(e) }
-        Target.new(row.id > 0 ? row.id : nil, row.method, row.url, trials,
-          backend.blocked + unsigned.size, backend.blocked_reason || unsigned.first?)
-      end
 
       # The captured request minus its conditional headers, for a SAFE method.
       #
@@ -361,7 +355,7 @@ module Gori
       # summary anchors the verdict and its meta anchors the delta (both wire-size, so they
       # agree).
       private def send_one(bytes : Bytes, id : Identity, backend : Fuzz::Backend, baseline : Baseline?,
-                           head_request : Bool, origin : Fuzz::Origin) : Trial?
+                           head_request : Bool) : Trial?
         # Per identity, not only per flow: `Passive.any_identity_changes?` skips a flow when NO
         # identity changes it, and lets one through when ANY does — so the rest still reach here.
         # Compared before the signature: two signers sign the same bytes as two callers, and one
@@ -370,7 +364,12 @@ module Gori
           return Trial.new(id.name, false, Repeater::ExchangeMeta.of(nil, nil, nil, nil),
             Verdict::NoEffect, nil, ResponseSummary.new(nil, nil, 0_u64), bytes, nil, nil)
         end
-        bytes, result = sign_and_send(bytes, id, backend, origin)
+        # Signed by THIS identity's signer (#2298), never the active slot's.
+        backend.signer = -> : SlotSigner? { id.signer }
+        # Whole-buffer verbatim: we supply the identity ourselves, so gori's own session-binding
+        # expansion must not ALSO rewrite these bytes (the same reason Probe active marks its
+        # probes evidence — see `Fuzz::Backend.all_verbatim`).
+        result = backend.send(bytes, Fuzz::Backend.all_verbatim(bytes))
         return nil if result.error == Gori::Outbound::BUDGET_STOPPED_ERROR
         summary = ResponseSummary.of(result, head_request)
         status = result.response.try(&.status) || summary.status
@@ -388,23 +387,9 @@ module Gori
           verdict = Verdict::Review
           delta = nil
         end
-        Trial.new(id.name, id.baseline?, meta, verdict, delta, summary, bytes,
+        # `wire`: what went out, the signature included. nil when nothing did.
+        Trial.new(id.name, id.baseline?, meta, verdict, delta, summary, result.wire || bytes,
           result.head.empty? ? nil : result.head, result.body)
-      end
-
-      # The bytes that went out and their answer. Signed by THIS identity's signer (#2298), never
-      # the active slot's, which the sender's `slot_overlay: false` keeps out. A signature that
-      # cannot be made is an errored trial.
-      #
-      # Whole-buffer verbatim: we supply the identity ourselves, so gori's own session-binding
-      # expansion must not ALSO rewrite these bytes (the same reason Probe active marks its
-      # probes evidence — see `Fuzz::Backend.all_verbatim`).
-      private def sign_and_send(bytes : Bytes, id : Identity, backend : Fuzz::Backend,
-                                origin : Fuzz::Origin) : {Bytes, Repeater::Result}
-        signed = id.signer.try(&.sign(bytes, origin.scheme, origin.host, origin.port,
-          binary: backend.http2? || backend.http3?)) || bytes
-        return {bytes, Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, signed)} if signed.is_a?(String)
-        {signed, backend.send(signed, Fuzz::Backend.all_verbatim(signed))}
       end
 
       # Put the baseline first. Marks the first identity baseline when none is (a run always

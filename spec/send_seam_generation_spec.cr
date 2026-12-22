@@ -123,6 +123,10 @@ describe "the send seam's client hints" do
     end
     overlays.reject! { |rel, n| n.zero? || HINTLESS_OVERLAY.has_key?(rel) }
     signatures.reject! { |_, n| n.zero? }
+    # The Miner's hook overlays before the hook and has the sender sign after it.
+    hook = "miner/hook_backend.cr"
+    overlays.delete(hook).should eq(1)
+    File.read(File.join(SRC, hook)).should contain("@inner.signer = ")
     signatures.should eq(overlays)
   end
 end

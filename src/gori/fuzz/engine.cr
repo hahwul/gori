@@ -176,6 +176,13 @@ module Gori::Fuzz
     def resend_veto=(veto : Proc(String?, String?)) : Nil
     end
 
+    # Whose signature (#2298) goes on each send, for a caller that applies the identity itself:
+    # Authorize, one per send, and the Miner's hook. Told to the backend instead of signed by the
+    # caller, because a send can wait for the project budget's rate and a signature is dated.
+    # Only `Sender` signs; a wrapper forwards it down.
+    def signer=(signer : Proc(SlotSigner?)) : Nil
+    end
+
     # Send a GROUP of requests as ONE same-connection sequence, capturing each response in
     # order — the primitive the active request-smuggling / desync rule needs (see
     # `Repeater::Engine.send_pipeline`): a desync induced by member N surfaces only in the
@@ -367,6 +374,12 @@ module Gori::Fuzz
     # keep-alive to avoid. See `Authorize::Engine.live`.
     getter? slot_overlay : Bool
 
+    # The active slot's signer while this sender wears that slot. See `Backend#signer=`.
+    @signer : Proc(SlotSigner?) = -> : SlotSigner? { nil }
+
+    def signer=(@signer : Proc(SlotSigner?)) : Nil
+    end
+
     # WebSocket sessions that came back with a non-fatal advisory, and the first one's sentence.
     # See `Backend#ws_notes`.
     getter ws_notes : Int64 = 0_i64
@@ -427,6 +440,7 @@ module Gori::Fuzz
                    @http3 : Bool = false)
       @sni = sni.presence
       @tls_preset = Settings.tls_preset_normalize(tls_preset)
+      @signer = -> : SlotSigner? { Gori::Env.active_signer } if @slot_overlay
       # h2 used to be excluded here, on the ground that "H2Engine frames its own connection
       # per send". It did, and that WAS the cost: an h2 sweep paid a TCP handshake, a TLS
       # handshake and an h2 preface round per payload, on the protocol a captured flow selects
@@ -559,14 +573,12 @@ module Gori::Fuzz
       end
       # The slot's signature (#2298) over the bytes the socket gets, last of all. Every attempt
       # signs again; the pool's own re-send of a stale connection repeats these exact bytes.
-      if @slot_overlay
-        signed = Gori::Env.sign_slot(bytes, @origin.scheme, @origin.host, @origin.port, binary: @http2 || @http3)
-        if signed.is_a?(String)
-          @outbound.refund(1)
-          return refused(signed)
-        end
-        bytes = signed
+      signed = Gori::Env.sign_slot(bytes, @origin.scheme, @origin.host, @origin.port, binary: @http2 || @http3, signer: @signer.call)
+      if signed.is_a?(String)
+        @outbound.refund(1)
+        return refused(signed)
       end
+      bytes = signed
       # The POOL first, whichever protocol it pools: it is the only branch that can reuse a
       # connection, and both unpooled engines below dial a fresh one per send.
       result =
@@ -627,14 +639,13 @@ module Gori::Fuzz
         @outbound.refund(1)
         return {refused(err), WsOutcome.failed}
       end
-      if @slot_overlay # `sec-websocket-*`, which the engine writes, is never signed
-        signed = Gori::Env.sign_slot(wire, @origin.scheme, @origin.host, @origin.port, binary: false)
-        if signed.is_a?(String)
-          @outbound.refund(1)
-          return {refused(signed), WsOutcome.failed}
-        end
-        wire = signed
+      # `sec-websocket-*`, which the engine writes, is never signed.
+      signed = Gori::Env.sign_slot(wire, @origin.scheme, @origin.host, @origin.port, binary: false, signer: @signer.call)
+      if signed.is_a?(String)
+        @outbound.refund(1)
+        return {refused(signed), WsOutcome.failed}
       end
+      wire = signed
       res = Repeater::WsEngine.send(wire, outgoing(frames),
         scheme: @origin.scheme, host: @origin.host, port: @origin.port,
         verify_upstream: @verify, sni: @sni, idle: @ws_idle,
@@ -784,7 +795,7 @@ module Gori::Fuzz
         end
       end
       reqs = reqs.map do |req|
-        signed = Gori::Env.sign_slot(req, @origin.scheme, @origin.host, @origin.port, binary: false)
+        signed = Gori::Env.sign_slot(req, @origin.scheme, @origin.host, @origin.port, binary: false, signer: @signer.call)
         return refused_group(signed, requests.size, requests.size) if signed.is_a?(String)
         signed
       end
@@ -847,7 +858,7 @@ module Gori::Fuzz
       err = warmup.try { |w| @outbound.sweep_block(@origin.scheme, @origin.host, Gori::Outbound.request_target(w), @origin.port) }
       return refused_group(err, jobs.size, slots) if err
 
-      signed = Gori::Env.sign_slot(expanded, @origin.scheme, @origin.host, @origin.port, binary: false)
+      signed = Gori::Env.sign_slot(expanded, @origin.scheme, @origin.host, @origin.port, binary: false, signer: @signer.call)
       return refused_group(signed, jobs.size, slots) if signed.is_a?(String)
       expanded = signed
 
@@ -903,6 +914,10 @@ module Gori::Fuzz
 
     def resend_veto=(veto : Proc(String?, String?)) : Nil
       @inner.resend_veto = veto
+    end
+
+    def signer=(signer : Proc(SlotSigner?)) : Nil
+      @inner.signer = signer
     end
 
     def send(bytes : Bytes) : Repeater::Result
