@@ -140,20 +140,19 @@ describe "verbatim means the same on every surface" do
           origin.names.flatten.uniq!.should eq([verbatim ? "X-Probe" : "x-probe"])
           origin.names.clear
 
-          started = tools.call("fuzz_start", JSON.parse({target: origin.url, template: MIXED_CASE, http2: true,
+          started = tools.call("fuzz_start", JSON.parse({url: origin.url, template: MIXED_CASE, http2: true,
                                                          payloads: [{null: 1}], verbatim: verbatim, record_history: "all", allow_unscoped: true}.to_json))
           started.is_error.should be_false
           job = JSON.parse(started.text)["job_id"].as_s
-          rows = JSON::Any.new(nil)
           200.times do
-            rows = JSON.parse(tools.call("fuzz_results", JSON.parse({job_id: job}.to_json)).text)
-            break unless rows["status"].as_s == "running"
+            status = JSON.parse(tools.call("fuzz_status", JSON.parse({job_id: job}.to_json)).text)["status"]
+            break unless status.as_s == "running"
             sleep 10.milliseconds
           end
           sent = origin.names.flatten
           sent.should eq([verbatim ? "X-Probe" : "x-probe"])
           origin.names.clear
-          fid = rows["results"][0]["flow_id"].as_i64
+          fid = store.recent_flows(1).first.id
           String.new(store.get_flow(fid).not_nil!.request_head).should contain("\r\n#{sent[0]}: 1\r\n")
         end
       end
