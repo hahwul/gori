@@ -253,11 +253,12 @@ module Gori::Tui
         Item.new("^T", "switch decode ⟷ encode", "jwt.toggle-mode"),
         Item.new("^A", "cycle the signing alg (alg=none included)", "jwt.cycle-alg"),
         Item.new("^L", "clear the session", "jwt.clear"),
-        Item.new("↹", "cycle INPUT → DECODED → ATTACKS (decode) / HEADER → PAYLOAD → SECRET → OUTPUT (encode)"),
+        Item.new("↹", "cycle INPUT → DECODED → KEY → ATTACKS (decode) / HEADER → PAYLOAD → SECRET → OUTPUT (encode)"),
         Item.new("{editor.insert} / {editor.insert-enter}", "enter INS on an editable pane · esc back to READ"),
-        # HEADER/PAYLOAD/SECRET always capture ordinary letters.
+        # KEY/HEADER/PAYLOAD/SECRET always capture ordinary letters.
         Item.new("y", "while typing or in ENCODE panes", read_copy: "jwt.copy"),
-        Item.new("⇧arrows", "select text in INPUT / HEADER / PAYLOAD (not SECRET — single-line field)"),
+        Item.new("⇧arrows", "select text in INPUT / HEADER / PAYLOAD (not KEY / SECRET — single-line fields)"),
+        Item.new("↵", "KEY: find an HMAC secret with a wordlist · esc stops it"),
         Item.new("↑/↓ · ↵", "attacks: select · copy the selected payload"),
         Item.new("^N / ^W", "new / close a sub-tab — from any pane, not just the strip"),
       ]},

@@ -18,7 +18,7 @@ group = "워크벤치"
 디코드는 토큰이 *주장하는* 바를 보여 줄 뿐 서명을 검사하지는 않으므로, 깔끔하게 디코드된다고 해서 서버가 신뢰하는 토큰이라는 뜻은 아닙니다. 이 플레이북의 나머지 단계에서 서버가 서명을 검증하는지 확인합니다.
 
 <figure class="tui-shot">
-  <img src="/images/tui/jwt.svg" alt="디코드된 HS256 토큰이 있는 gori JWT 탭: →ENCODE 렌즈 칩 아래의 INPUT 토큰, 디코드된 header JSON, 그리고 alg=none 대소문자 변형과 서명 제거를 포함한 생성된 페이로드의 ATTACKS 목록" width="1206" height="520">
+  <img src="/images/tui/jwt.svg" alt="디코드된 HS256 토큰이 있는 gori JWT 탭: →ENCODE 렌즈 칩 아래의 INPUT 토큰, 디코드된 header JSON, VERIFIED를 표시하는 KEY 카드, 그리고 alg=none 대소문자 변형과 서명 제거를 포함한 생성된 페이로드의 ATTACKS 목록" width="1206" height="520">
   <figcaption><strong>JWT</strong> 탭은 토큰을 라이브로 디코드하고(header, payload, signature) 바로 보낼 수 있는 공격 페이로드(alg:none, weak-secret, header injection)를 나열합니다.</figcaption>
 </figure>
 
@@ -46,7 +46,7 @@ gori run jwt eyJhbGci... --verify --key ./public.pem                # verified: 
 
 **체크포인트.** OUTPUT에, 편집한 클레임을 담아 고른 알고리즘과 비밀키로 다시 서명한 토큰이 있습니다.
 
-캡처한 토큰이 HMAC을 쓰고 비밀키를 모른다면 재서명 전에 워드리스트를 시도하세요:
+캡처한 토큰이 HMAC을 쓰고 비밀키를 모른다면 재서명 전에 워드리스트를 시도하세요. Decode 렌즈의 **KEY** 카드에서 `Enter`를 누르고 목록을 고르면 됩니다. CLI에서는 이렇게 합니다:
 
 ```bash
 gori run jwt "$TOKEN" --crack --wordlist secrets.txt --json

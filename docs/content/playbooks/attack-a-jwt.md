@@ -18,7 +18,7 @@ The **JWT** tab is off the bar by default. Press **`0`** and type "jwt", or use 
 The decode shows what the token *claims* without checking the signature, so a token that decodes cleanly is not necessarily one the server trusts. The rest of this playbook tests whether the server verifies it.
 
 <figure class="tui-shot">
-  <img src="/images/tui/jwt.svg" alt="gori JWT tab with a decoded HS256 token: the INPUT token under a →ENCODE lens chip, the decoded header JSON, and an ATTACKS list of generated payloads including alg=none case variants and signature stripping" width="1206" height="520">
+  <img src="/images/tui/jwt.svg" alt="gori JWT tab with a decoded HS256 token: the INPUT token under a →ENCODE lens chip, the decoded header JSON, a KEY card reading VERIFIED, and an ATTACKS list of generated payloads including alg=none case variants and signature stripping" width="1206" height="520">
   <figcaption>The <strong>JWT</strong> tab decodes a token live (header, payload, signature) and lists ready-to-send attack payloads: alg:none, weak-secret, and header injection.</figcaption>
 </figure>
 
@@ -46,7 +46,7 @@ gori run jwt eyJhbGci... --verify --key ./public.pem                # verified: 
 
 **Checkpoint.** OUTPUT holds a token carrying your edited claim, re-signed with the algorithm and secret you chose.
 
-If the captured token uses HMAC and you do not know its secret, try a wordlist before re-signing:
+If the captured token uses HMAC and you do not know its secret, try a wordlist before re-signing. On the Decode lens, press `Enter` in the **KEY** card and pick a list. From the CLI:
 
 ```bash
 gori run jwt "$TOKEN" --crack --wordlist secrets.txt --json

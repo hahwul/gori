@@ -11,7 +11,7 @@ shot = "jwt"
 **JWT** 탭은 JSON Web Token을 다루는 워크벤치입니다. 토큰을 디코드하고, claim을 편집해 재서명하며, 서버에 시험해 볼 대표적인 공격 페이로드를 생성합니다. [Decoder](/ko/guide/decoder/)의 읽기 전용 `jwt-decode` 컨버터는 파트를 보여주기만 합니다.
 
 <figure class="tui-shot">
-  <img src="/images/tui/jwt.svg" alt="디코드된 HS256 토큰을 보여주는 gori JWT 탭: →ENCODE 렌즈 칩이 달린 INPUT 토큰, 디코드된 header JSON, 그리고 alg=none 대소문자 변형과 signature 제거를 포함한 23개 공격 페이로드의 ATTACKS 목록" width="1206" height="520">
+  <img src="/images/tui/jwt.svg" alt="디코드된 HS256 토큰을 보여주는 gori JWT 탭: →ENCODE 렌즈 칩이 달린 INPUT 토큰, 디코드된 header JSON, VERIFIED를 표시하는 KEY 카드, 그리고 alg=none 대소문자 변형과 signature 제거를 포함한 23개 공격 페이로드의 ATTACKS 목록" width="1206" height="520">
   <figcaption><strong>JWT</strong> 탭은 토큰을 실시간으로 디코드하고(header, payload, signature), 바로 보낼 수 있는 공격 페이로드(alg:none, weak-secret, header injection)를 나열합니다.</figcaption>
 </figure>
 
@@ -21,12 +21,27 @@ shot = "jwt"
 
 세션 하나를 두 가지 뷰로 보며, `Ctrl-T`로 전환합니다. 각 렌즈의 맨 위 카드 테두리에 전환 칩이 있습니다(INPUT에는 ` →ENCODE `, HEADER에는 ` →DECODE `). 칩을 클릭해도 전환됩니다.
 
-- **Decode**: INPUT에 토큰을 붙여 넣으면 header, payload, signature가 실시간으로 디코드됩니다. 그 아래에는 생성된 **공격 페이로드**를 고를 수 있는 목록이 있습니다.
+- **Decode**: INPUT에 토큰을 붙여 넣으면 header, payload, signature가 실시간으로 디코드됩니다. 그 아래에는 signature를 확인하는 **KEY** 카드와, 생성된 **공격 페이로드**를 고르는 목록이 있습니다.
 - **Encode**: HEADER와 PAYLOAD를 JSON으로 편집하고, 알고리즘을 선택하며(`Ctrl-A`로 HMAC 계열 → `RS`/`PS`/`ES`의 256/384/512 → `EdDSA` → `none` 순환), SECRET을 설정하면 재서명된 토큰이 OUTPUT에 실시간으로 나타납니다. 비대칭 알고리즘에서는 카드가 **KEY**로 바뀌며, 입력한 시크릿 대신 PEM 개인키 경로를 받습니다.
 
 `Space` → **Load decoded claims**는 현재 Decode 쪽에서 디코드된 토큰을 Encode 편집기로 불러와 claim을 고치고 재서명할 수 있게 합니다. 결과는 `y`로 복사하세요.
 
-> signature는 디코드되어 표시되지만 **Decode 쪽에서는 검증되지 않습니다**. 따라서 디코드 결과로는 토큰에 담긴 주장만 알 수 있고, 신뢰할 수 있는지는 알 수 없습니다. Encode는 지정한 키와 알고리즘으로 서명하고, 키가 있다면 `gori run jwt --verify`(또는 MCP `jwt_verify`)로 서명을 검증합니다.
+> 디코드 결과로는 토큰에 담긴 주장만 알 수 있고, 신뢰할 수 있는지는 알 수 없습니다. KEY에 키를 넣기 전에는 signature를 확인하지 않은 상태입니다.
+
+## signature 확인 {#check-the-signature}
+
+**KEY** 카드에 키를 입력하거나 붙여 넣으세요. 입력하는 동안 결과가 카드 테두리에 표시됩니다.
+
+- `HS256`, `HS384`, `HS512` 토큰에는 HMAC secret을 넣습니다.
+- `RS`, `PS`, `ES`, `EdDSA` 토큰에는 PEM 공개키나 인증서의 경로를 넣습니다. PEM 본문을 그대로 붙여 넣어도 됩니다.
+
+`VERIFIED`는 이 키로 서명한 토큰이라는 뜻입니다. `NO MATCH`는 다른 키로 서명했거나 토큰이 변조됐다는 뜻입니다. 확인할 수 없을 때(파일이 키가 아님, 키 종류가 맞지 않음, 서명이 없거나 암호화된 토큰)는 판정 없이 카드에 이유를 표시합니다.
+
+HMAC 토큰의 secret을 모르면 KEY에서 `Enter`를 누르고 워드리스트를 고르세요. 파일이나 저장된 목록 이름을 쓸 수 있습니다. gori가 모든 줄을 로컬에서 시도하며, 아무것도 전송하지 않습니다. `Esc`를 누르면 멈춥니다. 찾은 secret은 KEY에 채워지므로 `Ctrl-Y`로 복사해 Encode 쪽에서 쓰세요.
+
+공개키를 읽으면 **algorithm confusion** 페이로드가 ATTACKS 맨 위에 추가됩니다.
+
+창이 낮아 카드 네 개를 다 그릴 수 없으면 KEY를 숨깁니다. `gori run jwt --verify`와 MCP `jwt_verify`로도 같은 확인을 할 수 있습니다.
 
 ## 알고리즘 {#algorithms}
 
@@ -58,13 +73,13 @@ gori는 디코드된 토큰에서 흔한 JWT 검증 결함을 시험하는, 바�
 | **alg:none** | signature를 제거하고 `alg`를 `none`으로 설정합니다(`None` / `NONE` / `nOnE` 대소문자 변형 포함). 서명 없는 토큰을 받아들이는 서버를 겨냥합니다. 원래 header를 유지하는 페이로드도 둘 있습니다. **signature stripped**(세 번째 세그먼트가 빈 토큰)와 **no signature segment**(세그먼트가 둘뿐인 토큰)입니다. |
 | **Weak secret** | 흔한 약한 HMAC secret 목록으로 토큰을 재서명해, 추측 가능한 서명 키를 잡아냅니다. |
 | **Header injection** | `kid`, `jku`, `x5u`, `jwk` header 파라미터를 조작합니다. 공격자가 제공한 키 자료를 신뢰하는 서버를 겨냥합니다. |
-| **Algorithm confusion** | 서버의 공개키를 줬을 때만 생성됩니다(`--attacks --key`, MCP `public_key`). `RS`/`PS`/`ES` 토큰을 `HS256`으로 낮추고 공개키 바이트를 HMAC 키로 써서 서명합니다. 토큰의 `alg`로 분기하면서 검증 키를 재사용하는 서버를 겨냥합니다. 서버가 가지고 있을 법한 표기마다 페이로드를 하나씩 만듭니다. OpenSSL이 쓰는 정규 SPKI PEM, 그리고 입력한 바이트에 끝 개행이 있는 형태와 없는 형태입니다. |
+| **Algorithm confusion** | 서버의 공개키를 줬을 때만 생성됩니다(KEY 카드, `--attacks --key`, MCP `public_key`). `RS`/`PS`/`ES` 토큰을 `HS256`으로 낮추고 공개키 바이트를 HMAC 키로 써서 서명합니다. 토큰의 `alg`로 분기하면서 검증 키를 재사용하는 서버를 겨냥합니다. 서버가 가지고 있을 법한 표기마다 페이로드를 하나씩 만듭니다. OpenSSL이 쓰는 정규 SPKI PEM, 그리고 입력한 바이트에 끝 개행이 있는 형태와 없는 형태입니다. |
 
 선택한 페이로드를 `y`로 복사해 **Repeater** 세션(또는 이미 편집 중인 요청)에 붙여 넣고 대상에 시도하세요.
 
 ## HMAC 비밀키 찾기 {#crack-an-hmac-secret}
 
-`HS256`, `HS384`, `HS512` 토큰은 CLI나 MCP에서 후보를 오프라인으로 대입해 비밀키를 찾을 수 있습니다:
+`HS256`, `HS384`, `HS512` 토큰은 후보를 오프라인으로 대입해 비밀키를 찾을 수 있습니다. 탭에서는 KEY 카드에서 `Enter`를 누르세요. CLI에서는 이렇게 합니다:
 
 ```bash
 gori run jwt "$TOKEN" --crack --secrets 'first,second' --wordlist secrets.txt --json
@@ -72,7 +87,7 @@ gori run jwt "$TOKEN" --crack --secrets 'first,second' --wordlist secrets.txt --
 
 인라인 후보를 먼저 시도하고 줄 단위 파일을 이어서 읽습니다. `--wordlist`는 저장된 목록 이름도 받으며, 현재 디렉터리를 먼저 확인한 뒤 전역 카탈로그를 찾습니다. 빈 줄은 빈 비밀키 후보이고 공백은 그대로 유지됩니다. 결과에는 `found`, 찾았을 때의 `secret`, 시도 횟수 `tried`가 담깁니다. CLI는 찾으면 0, 없거나 입력을 거절하면 1로 종료합니다. `none`, 비대칭 토큰, 잘못된 서명, 암호화된 JWE는 검색 전에 거절합니다. 대상에 요청을 보내지 않습니다.
 
-MCP `jwt_crack`은 `token`, `secrets` 배열과/또는 `wordlist` 파일 경로나 저장된 이름을 받습니다. 클라이언트가 취소하면 후보 사이에서 검색을 멈추고 서버가 다음 호출을 처리할 수 있게 됩니다. 다른 취소된 요청과 마찬가지로 응답은 보내지 않습니다. 전체 카탈로그와 `--read-only`에서 사용할 수 있고 `@recon`에는 포함되지 않습니다. JWT 탭은 기존 레이아웃을 유지하며 워드리스트 검색은 이 헤드리스 경로에서 제공합니다.
+MCP `jwt_crack`은 `token`, `secrets` 배열과/또는 `wordlist` 파일 경로나 저장된 이름을 받습니다. 클라이언트가 취소하면 후보 사이에서 검색을 멈추고 서버가 다음 호출을 처리할 수 있게 됩니다. 다른 취소된 요청과 마찬가지로 응답은 보내지 않습니다. 전체 카탈로그와 `--read-only`에서 사용할 수 있고 `@recon`에는 포함되지 않습니다.
 
 ## 헤드리스 {#headless}
 

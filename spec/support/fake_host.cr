@@ -113,6 +113,15 @@ class FakeHost
   def open_space_menu : Nil
   end
 
+  # The list the wordlist card answers with; nil is a card left open.
+  property wordlist : String? = nil
+  getter wordlist_opens = 0
+
+  def open_wordlist(title : String, blurb : String, &pick : String -> Nil) : Nil
+    @wordlist_opens += 1
+    wordlist.try { |list| pick.call(list) }
+  end
+
   def open_fuzz_set_editor(edit_index : Int32?) : Nil
   end
 

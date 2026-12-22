@@ -245,11 +245,16 @@ module Gori::Tui
       row.binding(lens_verb, target)
       if body_takes_text?
         row.binding("app.palette", "Palette", :essential)
-        row.escape(cur.pane == :input ? "Read" : "Strip")
+        row.escape(escape_target)
       else
         row.menu_exit(editor_read_mode? && selection_active? ? "Unmark" : "Strip")
       end
       row
+    end
+
+    # Where Esc goes from a pane that is typing.
+    private def escape_target : String
+      cur.pane == :input ? "Read" : "Strip"
     end
 
     # --- bracketed paste, in bulk (see TabController#accepts_bulk_paste?) ---

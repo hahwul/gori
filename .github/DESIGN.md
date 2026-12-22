@@ -7209,3 +7209,16 @@ the upstream proxy at it. Reopen this for a scheme such a proxy cannot carry,
 not for convenience. Two lines stay because they stand on their own:
 `X-Amz-Security-Token` is redacted as a credential and dropped on a redirect to
 another origin.
+
+### 2026-12-22 — The JWT tab checks and finds a key on DECODE
+
+Reverses the deferral of 2026-11-20 (#1946). The layout decision it waited for:
+DECODE has its own KEY card between DECODED and ATTACKS. It is not ENCODE's
+SECRET. That one signs, is cleared when the algorithm changes, and holds a
+private key where KEY takes a public one.
+
+KEY types like SECRET, so a held `j` or `k` passes over it rather than typing
+into it, and `Enter` is its only command. It takes three rows, and none at all
+in a body under 12. A key that cannot check the token is not a wrong key: the
+card then gives the reason and no verdict. A secret a search finds goes into
+KEY and never into a toast, which Activity keeps.
