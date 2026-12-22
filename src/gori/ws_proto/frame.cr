@@ -10,12 +10,13 @@ module Gori
   #
   # This is `GraphqlWs`'s pattern generalised, not a new subsystem: a pure display-time
   # projection over the `ws_messages` transcript, no new table, no new capture. Each
-  # subprotocol is one module under `ws_proto/` exposing the same two entry points —
+  # subprotocol is one module under `ws_proto/` exposing two entry points —
   #
-  #   `.decode(payload : Bytes) : Array(Decoded)?`  nil ⇒ "not my framing"
+  #   `.decode(...) : Array(Decoded)?`             nil ⇒ "not my framing"
   #   `.hinted?(subprotocol : String) : Bool`       does a negotiated subprotocol name me?
   #
-  # — and the coordinator in `ws_proto.cr` runs them.
+  # — and the coordinator in `ws_proto.cr` adapts each reader to bytes, opcode and
+  # direction. Phoenix's binary push header depends on which peer sent the message.
   #
   # ## P7: the frame bytes stay the truth
   #

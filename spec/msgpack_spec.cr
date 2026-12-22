@@ -13,6 +13,18 @@ private def complete?(data : Bytes) : Bool
 end
 
 describe Gori::Msgpack do
+  it "can report immediate array wire tags without confusing nested values or wrappers" do
+    tags = [] of UInt8
+    data = mp(0x93, 0x81, 0xa1, 0x78, 0x90, 0xc4, 0x01, 0x00, 0x91, 0x01)
+    rendering = Gori::Msgpack.render(data, root_tags: tags)
+    rendering.complete.should be_true
+    tags.should eq([0x81_u8, 0xc4_u8, 0x91_u8])
+    rendering.json.should eq(%([{"x":[]},{"$bin":"AA=="},[1]]))
+    map_tags = [] of UInt8
+    Gori::Msgpack.render(mp(0x81, 0xa1, 0x78, 0x90), root_tags: map_tags)
+    map_tags.should be_empty
+  end
+
   describe ".to_json" do
     it "reads the scalar forms" do
       json_of(mp(0x05)).should eq("5")
