@@ -290,7 +290,7 @@ module Gori
 
       # `payload_from`: a list of `<QL> param-names` descriptors (a bare string is one), with the
       # shared policy beside it as `payload_from_include_sensitive` / `_locations` / `_max_flows` /
-      # `_max_values`. A projection other than param-names is refused: a Miner source is a list of
+      # `_max_values`. A projection other than param-names / response-names is refused: a Miner source is a list of
       # NAMES, and the values of a parameter are `fuzz_start`'s business.
       private def mine_project_names(h) : Array(PayloadFrom::Spec)
         descs = str_list(h, "payload_from")
@@ -298,8 +298,8 @@ module Gori
         policy = payload_policy_arg(h, "payload_from_")
         descs.map do |d|
           spec = payload_spec_arg(d, "payload_from")
-          unless spec.projection.param_names?
-            raise FuzzArgError.new("'payload_from' on mine_start reads parameter NAMES — use the param-names projection " \
+          unless spec.projection.names?
+            raise FuzzArgError.new("'payload_from' on mine_start reads parameter NAMES — use the param-names or response-names projection " \
                                    "(got #{spec.projection.label}; its values are for fuzz_start)")
           end
           spec.apply(policy)
@@ -401,7 +401,7 @@ module Gori
           s.field "locations", strprop("comma list (or array) of where to mine: #{MINE_LOCATIONS.join(",")} (default: auto-detect; multipart only when named)")
           s.field "wordlist", strprop("extra param-name wordlist (server path or saved name, see list_wordlists), merged with the built-in list")
           s.field "names", strarrprop("names to test FIRST (e.g. from list_params)")
-          s.field "payload_from", strarrprop("names read from the project's captures, each '<QL> param-names' (e.g. 'host:api.example param-names'); tested after `names`. Sends nothing; the reply's payload_sources says what each read")
+          s.field "payload_from", strarrprop("names read from the project's captures, each '<QL> param-names' or '<QL> response-names' (fields JSON responses return; e.g. 'host:api.example response-names'); tested after `names`. Sends nothing; the reply's payload_sources says what each read")
           s.field "payload_from_include_sensitive", boolprop("also read credential cookies/headers for payload_from (default false)")
           s.field "payload_from_locations", strprop("locations payload_from reads, comma list of query,form,multipart,json,headers,cookies (default query,form,multipart,json)")
           s.field "payload_from_max_flows", intprop("newest flows each payload_from source reads (default #{PayloadFrom::DEFAULT_MAX_FLOWS}, max #{PayloadFrom::MAX_FLOWS})")

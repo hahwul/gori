@@ -123,6 +123,35 @@ module Gori
       each_head(head, all_headers) { |p| yield p }
     end
 
+    # A response names a field in at most this many bytes; past it the key is data.
+    RESPONSE_NAME_MAX = 64
+
+    # The field names of one stored JSON response, first-seen order: what an endpoint RETURNS and
+    # its requests may never send (`role`, `is_admin`). An array of scalars gives its own name.
+    # The origin chose these strings, so only a field-shaped one is kept: an object keyed by id
+    # (`{"8f14e45f…":{}}`, `{"42":{}}`) would otherwise fill a list with ids. A body that is not
+    # JSON, or was cut short, yields nothing.
+    def response_names(head : Bytes?, body : Bytes?) : Array(String)
+      names = [] of String
+      return names unless head && MediaType.json?(MediaType.of(head))
+      return names unless entity = Entity.bytes(head, body, DECODE_MAX)
+      seen = Set(String).new
+      each_json_leaf(entity) do |path, _value, _literal|
+        next unless (name = json_segments(path).compact.last?) && field_name?(name)
+        names << name if seen.add?(name)
+      end
+      names
+    end
+
+    private def field_name?(name : String) : Bool
+      return false if name.empty? || name.bytesize > RESPONSE_NAME_MAX
+      first = name.byte_at(0).unsafe_chr
+      return false unless first.ascii_letter? || first == '_'
+      return false unless name.each_byte.all? { |b| (c = b.unsafe_chr).ascii_alphanumeric? || c.in?('_', '-', '.') }
+      # A hash or a UUID that happens to start with a letter.
+      !(name.bytesize >= 16 && name.each_char.all? { |c| c.hex? || c == '-' })
+    end
+
     # The member name as it appears inside a path: bare when it is a plain identifier-ish
     # key, else the bracket-quoted form `JsonPath.parse` reads back (`["a.b"]`).
     def json_key(key : String) : String

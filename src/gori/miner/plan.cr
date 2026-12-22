@@ -389,8 +389,8 @@ module Gori::Miner
     # tested where (`Miner::Engine#skipped_names`).
     private def self.resolve_project_names(options : PlanOptions, reports : Array(PayloadFrom::Report)) : Array(String)
       options.project_names.flat_map do |spec|
-        unless spec.projection.param_names?
-          raise PayloadFrom::Error.new("a Miner name source reads parameter NAMES: use the param-names projection " \
+        unless spec.projection.names?
+          raise PayloadFrom::Error.new("a Miner name source reads parameter NAMES: use the param-names or response-names projection " \
                                        "(got #{spec.projection.label} in #{spec.label.inspect})")
         end
         store = options.project || raise PayloadFrom::Error.new(

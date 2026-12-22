@@ -215,6 +215,7 @@ gori run mine 42 --payload-from 'host:api.example.com param-names'
 | 프로젝션 | 값 |
 | -------- | -- |
 | `param-names` | 선택한 요청의 파라미터 이름(JSON 멤버는 마지막 키 이름) |
+| `response-names` | 선택한 플로우의 JSON 응답에 나온 필드 이름(마지막 키 이름만, ID처럼 보이는 키는 제외) |
 | `param-values` | 한 번 디코딩한 파라미터 값(`hello%20world`는 `hello world`)이라 query·form 위치가 정확히 한 번만 인코딩합니다 |
 | `path-segments` | 캡처된 그대로의 요청 경로 세그먼트(percent-encoded, 경로 위치는 이를 raw로 받습니다) |
 | `js-endpoints` | 선택한 flow의 JavaScript에서 찾은 엔드포인트 경로. `gori run sitemap js --scan`이 저장해 둔 것을 읽을 뿐 스캔하지 않습니다 |
@@ -228,7 +229,8 @@ gori run mine 42 --payload-from 'host:api.example.com param-names'
 - **값은 캡처된 그대로 유지됩니다.** 다듬거나 거르지 않습니다. CR, LF, NUL이 든 값은 남겨 두고 보고서(`framing_values`)에 세며, 그 값을 어떻게 다룰지는 위치마다 규칙이 다릅니다. query·form 위치는 percent-encode하고 경로 위치는 raw로 받습니다.
 - **빈 소스는 거부합니다.** 이유(맞는 flow가 없음, 그 종류의 값이 없음, 전부 민감하다고 제외됨)를 알려 줍니다.
 - **쓸 수 있는 곳.** `gori run fuzz`와 `mine`은 반복 가능한 `--payload-from`을 받고, `--payload-from-sensitive`, `--payload-from-locations`, 두 한도는 모든 소스에 적용됩니다. `--flow`/`--project`/`--db`가 없는 실행은 읽을 프로젝트가 없다고 알립니다. MCP `fuzz_start`는 `payloads` 안의 `{"payload_from": "<QL> <projection>"}`과 그 옆의 `include_sensitive`, `locations`, `max_flows`, `max_values`를 받고, `mine_start`는 `payload_from`과 `payload_from_*`를 받습니다. Fuzzer의 **Project** 페이로드 타입은 쿼리, 프로젝션, opt-in(꺼짐)을 묻고 실행이 시작될 때 프로젝트를 읽습니다. 실행은 각 소스가 무엇을 읽었는지 알려 주되 값은 돌려주지 않습니다. MCP 응답의 `payload_sources`, stderr의 `payload-from:` 한 줄, TUI의 실행 시작 줄에 나옵니다.
-- **Miner에서는** 소스가 `param-names`여야 하고, 이름은 정해진 순서로 시험합니다. 명시한 `--name`, 프로젝트의 이름, 내장 목록, `--wordlist` 순이며 각 이름은 처음 나온 자리에서 한 번만 시험합니다. TUI Miner 팝업에는 텍스트 필드가 없고, 같은 오리진의 다른 엔드포인트 이름을 자동으로 시드합니다. 헤드리스에서는 `--payload-from`으로 그 조각을 직접 고릅니다.
+- **Miner에서는** 소스가 `param-names`나 `response-names`여야 하고, 이름은 정해진 순서로 시험합니다. 명시한 `--name`, 프로젝트의 이름, 내장 목록, `--wordlist` 순이며 각 이름은 처음 나온 자리에서 한 번만 시험합니다. TUI Miner 팝업에는 텍스트 필드가 없고, 이름을 자동으로 시드합니다. 이 엔드포인트의 JSON 응답에는 있지만 요청에는 없는 필드가 먼저이고, 같은 오리진의 다른 엔드포인트 이름이 그다음입니다. 헤드리스에서는 `--payload-from`으로 그 조각을 직접 고릅니다.
+- **mass assignment를 찾으려면** 조회 응답에 나온 필드로 쓰기 요청을 마이닝하세요: `gori run mine 42 --payload-from 'path:/api/me response-names'`. 서버가 `role` 같은 필드를 받아들이면 그 값이 실제로 바뀌므로 테스트 계정을 쓰세요.
 - **나중을 위해 보관.** `gori run wordlist save NAME --payload-from '<QL> <projection>' --project NAME`(MCP `save_wordlist{payload_from}`)은 결과를 [카탈로그](#wordlist-catalog)의 목록으로 저장합니다. 줄바꿈이 든 값(파일은 한 줄에 값 하나)은 빼고 셉니다.
 
 이 첫 버전은 출처를 값 단위가 아니라 소스 단위(어떤 쿼리와 프로젝션, flow와 값이 몇 개)로 보고합니다.

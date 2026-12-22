@@ -99,6 +99,8 @@ module Gori
     enum Projection
       # The parameter NAMES of the selected requests (a JSON member contributes its leaf name).
       ParamNames
+      # The field NAMES of the selected JSON responses (`Params.response_names`).
+      ResponseNames
       # The parameter VALUES, decoded as `Params` reads them.
       ParamValues
       # The request-path segments, as captured (percent-encoded: a path position takes them raw).
@@ -110,26 +112,33 @@ module Gori
 
       def label : String
         case self
-        in ParamNames   then "param-names"
-        in ParamValues  then "param-values"
-        in PathSegments then "path-segments"
-        in JsEndpoints  then "js-endpoints"
-        in Extracted    then "extracted"
+        in ParamNames    then "param-names"
+        in ResponseNames then "response-names"
+        in ParamValues   then "param-values"
+        in PathSegments  then "path-segments"
+        in JsEndpoints   then "js-endpoints"
+        in Extracted     then "extracted"
         end
       end
 
       def self.parse?(token : String) : Projection?
         case token.strip.downcase
-        when "param-names"   then ParamNames
-        when "param-values"  then ParamValues
-        when "path-segments" then PathSegments
-        when "js-endpoints"  then JsEndpoints
-        when "extracted"     then Extracted
+        when "param-names"    then ParamNames
+        when "response-names" then ResponseNames
+        when "param-values"   then ParamValues
+        when "path-segments"  then PathSegments
+        when "js-endpoints"   then JsEndpoints
+        when "extracted"      then Extracted
         end
       end
 
       def self.labels : Array(String)
         values.map(&.label)
+      end
+
+      # A list of names, which is what a Miner source must be.
+      def names? : Bool
+        param_names? || response_names?
       end
     end
 
@@ -410,6 +419,7 @@ module Gori
                      stop : -> Bool) : {Int32, Bool, String?}
       case spec.projection
       in .param_names?, .param_values? then walk_params(store, spec, filter, c, stop)
+      in .response_names?              then walk_response_names(store, spec, filter, c, stop)
       in .path_segments?               then walk_paths(store, spec, filter, c, stop)
       in .js_endpoints?                then walk_js(store, spec, filter, c, stop)
       in .extracted?                   then walk_extracted(store, spec, filter, c, stop)
@@ -465,6 +475,16 @@ module Gori
       return false unless s.value?(p.value)
       judged << p.value
       true
+    end
+
+    private def walk_response_names(store : Store, spec : Spec, filter : QL::Filter, c : Collector,
+                                    stop : -> Bool) : {Int32, Bool, String?}
+      scanned, cut = each_selected_flow(store, spec, filter, c, stop) do |row|
+        next unless MediaType.json?(MediaType.essence(row.content_type))
+        next unless parts = store.response_parts(row.id)
+        Params.response_names(parts[0], parts[1]).each { |name| break unless c.add(name) }
+      end
+      {scanned, cut, nil}
     end
 
     private def walk_paths(store : Store, spec : Spec, filter : QL::Filter, c : Collector,

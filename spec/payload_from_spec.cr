@@ -21,7 +21,8 @@ private def pf_flow(store : Gori::Store, target : String, *, host = "api.test", 
     body: b, source: Gori::FlowSource::Kind::Proxy))
   rb = resp_body.is_a?(String) ? resp_body.to_slice : resp_body
   store.update_response(Gori::Store::CapturedResponse.new(
-    flow_id: id, status: status, head: "HTTP/1.1 #{status} OK\r\n#{resp_headers}\r\n".to_slice, body: rb))
+    flow_id: id, status: status, head: "HTTP/1.1 #{status} OK\r\n#{resp_headers}\r\n".to_slice, body: rb,
+    content_type: resp_headers.lchop?("Content-Type: ").try(&.chomp)))
   id
 end
 
@@ -41,6 +42,19 @@ rescue ex : PF::Error
 end
 
 describe Gori::PayloadFrom do
+  describe "response-names" do
+    it "lists the fields JSON responses return, newest first, and no other body" do
+      with_store do |store|
+        json = "Content-Type: application/json\r\n"
+        pf_flow(store, "/old", resp_headers: json, resp_body: %({"id":1,"plan":"x"}))
+        pf_flow(store, "/me", resp_headers: json, resp_body: %({"id":7,"user":{"is_admin":false},"roles":["a"]}))
+        pf_flow(store, "/page?secret_param=1", resp_headers: "Content-Type: text/html\r\n", resp_body: %({"html":1}))
+        values(store, "response-names").should eq(["id", "is_admin", "roles", "plan"])
+        values(store, "path:/old response-names").should eq(["id", "plan"])
+      end
+    end
+  end
+
   describe ".parse" do
     it "splits the QL from the projection, which is the last word" do
       s = PF.parse("host:api.example method:POST param-names")
@@ -83,7 +97,7 @@ describe Gori::PayloadFrom do
     end
 
     it "refuses a missing or unknown projection and says what is expected" do
-      refuses(/expected `<QL> <projection>`.*param-names, param-values, path-segments, js-endpoints, extracted/) { PF.parse("host:api") }
+      refuses(/expected `<QL> <projection>`.*param-names, response-names, param-values, path-segments, js-endpoints, extracted/) { PF.parse("host:api") }
       refuses(/does not end in a projection/) { PF.parse("host:api params") }
       refuses(/empty payload source/) { PF.parse("   ") }
       refuses(/needs the name of an extract rule/) { PF.parse("extracted:") }

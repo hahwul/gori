@@ -779,11 +779,12 @@ module Gori::Tui
     end
 
     PROJECTION_HINTS = {
-      PayloadFrom::Projection::ParamNames   => "parameter names of the selected requests",
-      PayloadFrom::Projection::ParamValues  => "parameter values, decoded once",
-      PayloadFrom::Projection::PathSegments => "request-path segments, as captured",
-      PayloadFrom::Projection::JsEndpoints  => "endpoints found in captured JavaScript",
-      PayloadFrom::Projection::Extracted    => "extract-rule values (needs Secrets)",
+      PayloadFrom::Projection::ParamNames    => "parameter names of the selected requests",
+      PayloadFrom::Projection::ResponseNames => "field names of the selected JSON responses",
+      PayloadFrom::Projection::ParamValues   => "parameter values, decoded once",
+      PayloadFrom::Projection::PathSegments  => "request-path segments, as captured",
+      PayloadFrom::Projection::JsEndpoints   => "endpoints found in captured JavaScript",
+      PayloadFrom::Projection::Extracted     => "extract-rule values (needs Secrets)",
     }
 
     # One Project row's value column: the QL field, the projection chips, or the opt-in's state.
