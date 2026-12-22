@@ -291,6 +291,12 @@ module Gori::Tui
       @current_repeater_idx
     end
 
+    # The tabs an exit loses for good: a field list has no row, and its History flow is a
+    # projection that cannot rebuild it.
+    def temporary_session_count : Int32
+      @repeaters.count(&.view.field_list_mode?)
+    end
+
     # Snapshot of open repeater sub-tabs for `gori mcp get_repeater_context` (embedded in
     # ui_state by the runner). Includes ephemeral WS/gRPC/decode tabs (db_id nil).
     def write_mcp_context(j : JSON::Builder) : Nil

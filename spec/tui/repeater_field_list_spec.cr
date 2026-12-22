@@ -246,6 +246,16 @@ describe "Repeater field list" do
     end
   end
 
+  it "counts field lists, and no saved tab, as lost on exit" do
+    with_fl_session do |_, host|
+      c = field_tab(host)
+      c.count.should eq(2)
+      c.temporary_session_count.should eq(1)
+      c.repeater_duplicate
+      c.temporary_session_count.should eq(2)
+    end
+  end
+
   it "refuses a race that marks a field list instead of racing its HTTP/1.1 form" do
     with_fl_session do |_, host|
       c = field_tab(host)
