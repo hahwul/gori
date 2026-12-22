@@ -99,9 +99,8 @@ module Gori
         unless registry.add(slot)
           return busy("session slot NOT created (store busy or unwritable); no slot was added")
         end
-        # Re-read rather than echo what was built: `SessionSlots` owns the single-baseline
-        # rule, so the FIRST slot in a project comes back holding a flag the caller did not
-        # ask for — and a reply that denied it would have the agent set it a second time.
+        # Re-read rather than echo what was built: `SessionSlots` owns the single-baseline rule
+        # and drops empty entries, so the reply shows the row as it was saved.
         Result.new(JSON.build do |j|
           emit_session_slot(j, registry.find(slot.name) || slot, false, registry.active_name, sources,
             env_warning: true, baseline_before: baseline_before, registry: registry)
@@ -233,7 +232,7 @@ module Gori
         unless registry.update(name, updated)
           return busy("session slot NOT updated (store busy or unwritable); it is unchanged")
         end
-        # Re-read: dropping the baseline hands it to another row (see `create_session_slot`).
+        # Re-read, as `create_session_slot` does.
         Result.new(JSON.build do |j|
           # A rename of the baseline slot is not a move.
           emit_session_slot(j, registry.find(updated.name) || updated, false, registry.active_name,
@@ -576,7 +575,7 @@ module Gori
           s.field "copy_headers", strarrprop("header names to copy (values redacted in replies); Content-Length, Transfer-Encoding, Host refused")
           s.field "remove_headers", strarrprop("header names to STRIP (e.g. [\"Cookie\",\"Authorization\"] for anonymous)")
           s.field "rules", strarrprop("extract-rule binding NAMES owned by this slot (not the global table)")
-          s.field "baseline", boolprop("make this the authorize BASELINE (one slot holds it; the first slot by default)")
+          s.field "baseline", boolprop("make this the authorize BASELINE (at most one slot; with none, the request as captured is the baseline)")
           s.field "refresh", refresh_ids_prop
           s.field "refresh_before", refresh_before_prop
         end

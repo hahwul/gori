@@ -97,7 +97,7 @@ module Gori
     # name before the write, already following a rename of that same slot.
     def self.baseline_moved_note(before : String?, after : String?) : String?
       return nil if before == after
-      return "no slot holds the Authorize baseline any more" unless after
+      return "no slot holds the Authorize baseline any more — runs compare with the request as captured" unless after
       "the Authorize baseline is now #{after.inspect}#{before ? " (was #{before.inspect})" : ""} — " \
       "every other slot's response is judged against it"
     end
@@ -344,8 +344,7 @@ module Gori
         if idx
           list[idx] = replacement
           # An update that TOOK the baseline clears it everywhere else; one that dropped it
-          # leaves the list without an anchor, so the first row inherits it (the card's own
-          # delete rule).
+          # leaves the set to the as-captured request.
           with_one_baseline(list, replacement.baseline? ? replacement.name : nil)
         end
       end
@@ -370,13 +369,16 @@ module Gori
       end
     end
 
-    # Exactly one baseline, enforced by construction rather than by every caller remembering
-    # to clear the old one. `winner` names the slot that must hold it; nil keeps whichever
-    # slot already does, and promotes the first row when an edit left none (a set judged
-    # against no baseline is a run with no verdict).
+    # At most one baseline, enforced by construction rather than by every caller remembering
+    # to clear the old one — "at most": `winner` names the slot that must hold it, and nil keeps
+    # whichever slot already does. When none does, none is promoted: `Authorize::Plan` and the
+    # Authorize tab then anchor the run on the request AS CAPTURED
+    # (`SessionSlot.with_captured_baseline`). The first row used to inherit the flag, so a
+    # project whose first saved slot was `bob` judged everyone against bob and never compared
+    # bob with the session the flow was captured under — a real IDOR read `enforced`.
     private def with_one_baseline(list : Array(SessionSlot), winner : String?) : Array(SessionSlot)
       return list if list.empty?
-      pick = winner || list.find(&.baseline?).try(&.name) || list[0].name
+      pick = winner || list.find(&.baseline?).try(&.name)
       list.map { |s| s.baseline? == (s.name == pick) ? s : s.with_baseline(s.name == pick) }
     end
 

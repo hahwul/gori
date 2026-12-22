@@ -119,8 +119,8 @@ module Gori
         p.on("-HLINE", "--set=LINE", "Header to UPSERT (-H as in send), as 'Name: value' (repeatable); its value resolves bindings and generators, never env vars") { |v| e.push_set(parse_session_header(v, cmd)) }
         p.on("--remove=NAME", "Header to STRIP before sending (repeatable)") { |v| e.push_remove(v.strip) }
         p.on("--rule=NAME", "Extract rule (binding NAME) whose values belong to THIS slot (repeatable)") { |v| e.push_rule(v.strip) }
-        p.on("--baseline", "Make this the Authorize baseline every other slot is judged against (the first slot by default)") { e.baseline = agree(e.baseline, true, "--baseline/--no-baseline") }
-        p.on("--no-baseline", "Clear the baseline flag (the first slot then inherits it)") { e.baseline = agree(e.baseline, false, "--baseline/--no-baseline") }
+        p.on("--baseline", "Make this the Authorize baseline every other slot is judged against (default: the request as captured)") { e.baseline = agree(e.baseline, true, "--baseline/--no-baseline") }
+        p.on("--no-baseline", "Clear the baseline flag (runs then compare with the request as captured)") { e.baseline = agree(e.baseline, false, "--baseline/--no-baseline") }
         p.on("--clear-set", "Drop every set-header (combine with --set to replace them)") { e.set = [] of {String, String} }
         p.on("--clear-remove", "Drop every remove-header") { e.remove = [] of String }
         p.on("--clear-rules", "Claim no extract rule (its bindings go back to the global table)") { e.rules = [] of String }
@@ -297,8 +297,8 @@ module Gori
             refresh_before: edit.refresh_before || Gori::SessionSlot::RefreshBefore.off)
           baseline_before = slots.baseline_name
           busy_abort("gori run session add", "the project could not be written — #{name.inspect} was NOT saved") unless slots.add(slot)
-          # The row as saved, not as built: `add` may auto-mark the first slot baseline and
-          # drops empty entries, and the printed row must not deny either.
+          # The row as saved, not as built: `add` drops empty entries, and the printed row must
+          # not show one.
           puts session_slot_row(slots.find(name) || slot, false)
           warn_slot_env(slot, slots, "gori run session add")
           warn_baseline_moved(baseline_before, slots, "gori run session add")
@@ -348,7 +348,7 @@ module Gori
                      "  gori run session from-flow 4211 --name admin\n" \
                      "  gori run repeater 900 --slot admin"
           p.on("--name=NAME", "Name for the new slot (required; must not already exist)") { |v| slot_name = v.strip }
-          p.on("--baseline", "Make it the Authorize baseline every other slot is judged against (the first slot by default)") { baseline = true }
+          p.on("--baseline", "Make it the Authorize baseline every other slot is judged against (default: the request as captured)") { baseline = true }
           p.on("--show-values", "Print the captured header values instead of [REDACTED]") { show_values = true }
           project_options(p, proj, "read and write")
         end
@@ -430,7 +430,7 @@ module Gori
           p.on("--copy-header=NAME", "Copy this request header (repeatable; at least one required)") do |v|
             copy_headers << v.strip
           end
-          p.on("--baseline", "Make it the Authorize baseline every other slot is judged against (the first slot by default)") { baseline = true }
+          p.on("--baseline", "Make it the Authorize baseline every other slot is judged against (default: the request as captured)") { baseline = true }
           p.on("--show-values", "Print the captured header values instead of [REDACTED]") { show_values = true }
           project_options(p, proj, "read and write")
         end
