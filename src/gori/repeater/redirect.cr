@@ -34,7 +34,7 @@ module Gori::Repeater
     FOLLOWED = {301, 302, 303, 307, 308}
 
     # What a hop that leaves the site does not carry (curl's rule), in report order.
-    CREDENTIAL_HEADERS = {"Cookie", "Authorization", "Proxy-Authorization"}
+    CREDENTIAL_HEADERS = {"Cookie", "Authorization", "Proxy-Authorization", "X-Amz-Security-Token"}
 
     # The headers that describe a body, removed with it when the method table drops it.
     BODY_HEADERS = {"content-length", "content-type", "transfer-encoding", "content-encoding"}

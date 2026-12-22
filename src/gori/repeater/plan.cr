@@ -538,14 +538,15 @@ module Gori::Repeater
 
     # The persistent counterpart of `send_ws` (#1630): one gated connect, then a `WsSession`
     # the surface sends on and closes. `keep_key` is send-time for the reason above.
-    # `gate` is the per-send Layer-2 re-check the session runs before every operator message
-    # (#1630). A surface passes `-> { refusal }` so a Sandbox turned on mid-session closes
-    # the socket; the throttled scope reload lives in `Outbound#send_block`, which `refusal`
-    # reaches. An exclude alone passes it, as it passes any hand-authored send. Omit it and the session is gated only at the open, as `send_ws` is per exchange.
+    #
+    # Layer 2 is asked again before every operator message (#1630), so a Sandbox turned on
+    # mid-session closes the socket; the throttled scope reload lives in `Outbound#send_block`.
+    # An exclude alone passes it, as it passes any hand-authored send. Not `refusal`: that also
+    # asks the slot's signer, which has no say over a frame.
     def open_ws(keep_key : Bool = false,
                 auto_replies : Array(WsSession::AutoReply) = [] of WsSession::AutoReply,
-                cancel : Proc(Bool)? = nil, gate : Proc(String?)? = nil) : WsSession::Opened
-      @sender.open_ws(bytes, keep_key, auto_replies, cancel, gate)
+                cancel : Proc(Bool)? = nil) : WsSession::Opened
+      @sender.open_ws(bytes, keep_key, auto_replies, cancel, -> { @sender.reach_refusal(bytes) })
     end
 
     # The same target and gated dialer carrying different wire bytes — for a surface that
@@ -864,7 +865,7 @@ module Gori::Repeater
       # URL this send cannot produce. See `Sender#send_fields`.
       sender = Sender.new(outbound, scheme: scheme, host: host, port: port,
         verify: options.verify?, http2: !options.http3?, http3: options.http3?, sni: sni,
-        expand_bindings: false,
+        expand_bindings: false, field_native: true,
         timeout: options.timeout, overrides: options.overrides, tls_preset: tls_preset,
         sse: options.sse)
       new(sender: sender, requests: [field_scope_line(options, fields)], scheme: scheme,

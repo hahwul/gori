@@ -10,6 +10,7 @@ require "../repeater/conn_pool"
 require "../repeater/h2_pool"
 require "../repeater/h3_pool"
 require "../env"
+require "../outbound"
 require "../session_refresh/hook"
 require "../proxy/codec/content_decode"
 require "../pacing"
@@ -240,7 +241,12 @@ module Gori::Discover
       # The active slot's before-send refresh (#1233), before `request_head` resolves the
       # slot's overlay — the crawl then carries the rebound credential. See `Repeater::Sender#wire`.
       Gori::SessionRefresh.before_send(Gori::Env.active_slot_name)
-      req = request_head(scheme, host, port, target)
+      # Signed here and not in `request_head` (#2298): a signature belongs to one send, and only a
+      # send can be refused. The crawler authors its requests, so the slot has to name the region
+      # and the service.
+      req = Gori::Env.sign_slot(request_head(scheme, host, port, target), scheme, host, port,
+        binary: @http2 || http3?(scheme))
+      return Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, req) if req.is_a?(String)
       result = if pool = pool_for(scheme, host, port)
                  pool.send(req)
                elsif http3?(scheme)
@@ -257,7 +263,7 @@ module Gori::Discover
     end
 
     # The real thing, not an approximation of it: `fetch` sends exactly these bytes (it calls
-    # this method), so the request a finding is stored with is the request that was made.
+    # this method, then signs them when the slot has a signer).
     #
     # The ACTIVE SESSION SLOT's header overlay is written over the built head, after the
     # `$NAME` pass and in the order `Repeater::Sender#wire` and `Fuzz::Sender#send` already
@@ -2577,7 +2583,7 @@ module Gori::Discover
         # retrying (see `Sequencer::Engine#send_with_retries`), not "the budget ran out".
         if (prior = failed) && benign_error?(raw.error)
           raw = prior
-        elsif raw.error && !benign_error?(raw.error) && attempts < @config.retries
+        elsif raw.error && !benign_error?(raw.error) && !unsendable?(raw.error) && attempts < @config.retries
           failed = raw
           attempts += 1
           sleep @config.retry_pause
@@ -2612,8 +2618,14 @@ module Gori::Discover
       end
       # Another worker may have reached the cap while this one waited for its slot.
       @scope.refund(1) if @capped.cap_reached?
-      # A target the wire seam refuses (`UNSAFE_URL`) never left gori either.
-      @capped.fetch(p.scheme, p.host, p.port, target).tap { |r| @scope.refund(1) if r.error == Sender::UNSAFE_URL }
+      # A request the wire seam refuses never left gori either.
+      @capped.fetch(p.scheme, p.host, p.port, target).tap { |r| @scope.refund(1) if unsendable?(r.error) }
+    end
+
+    # `Sender#fetch` refused before a socket: an unsafe target, or a slot whose signer cannot
+    # sign (#2298). A real error, but one no retry changes.
+    private def unsendable?(err : String?) : Bool
+      err == Sender::UNSAFE_URL || (!err.nil? && Gori::Outbound.unsigned?(err))
     end
 
     # A 429, or a 503 naming `Retry-After`, is the origin talking about the CLIENT, not the

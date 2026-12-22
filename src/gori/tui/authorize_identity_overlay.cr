@@ -32,10 +32,12 @@ module Gori::Tui
     # shown read-only on the line above it — they are added from the Repeater (space → b),
     # `gori run session edit --refresh` or MCP, where the request is authored and tested.
     POLICY_ROW = 3
-    SAVE_ROW   = 4
+    # The request signer (#2298), as the one line `SlotSigner.parse` reads: env var names only.
+    SIGNER_ROW = 4
+    SAVE_ROW   = 5
 
     getter index : Int32? # nil = adding
-    # The focused row, one of the four constants above.
+    # The focused row, one of the constants above.
     getter selected : Int32
     # Whether a bracketed paste is open, injected by the shell that owns the paste state (the
     # `CurlPasteOverlay#pasting` shape).
@@ -84,6 +86,8 @@ module Gori::Tui
       @baseline = identity.try(&.baseline?) || false
       @refresh = identity.try(&.refresh) || [] of Int64
       @policy = TextField.new((identity.try(&.refresh_before) || SessionSlot::RefreshBefore.off).to_s)
+      @original_signer = identity.try(&.signer).as(SlotSigner?)
+      @signer = TextField.new(@original_signer.to_s)
       @taken = taken.map(&.downcase).to_set
       @selected = NAME_ROW
       @refused = nil.as(String?)
@@ -115,6 +119,12 @@ module Gori::Tui
       SessionSlot::RefreshBefore.parse?(@policy.value)
     end
 
+    # The signer as typed, nil for none, or why it is not one. An untouched row keeps the stored
+    # signer, one this build cannot read included.
+    def signer : (SlotSigner | String)?
+      @signer.value == @original_signer.to_s ? @original_signer : SlotSigner.parse(@signer.value)
+    end
+
     # Lines the header parser will not turn into a header, in buffer order.
     def rejected_lines : Array(String)
       rejected = [] of String
@@ -134,7 +144,7 @@ module Gori::Tui
                "and a name must be an RFC 7230 token"
       end
       return "refresh before: use off, jwt-exp or ttl=10m" unless refresh_before
-      nil
+      signer.as?(String)
     end
 
     # The identity this form describes, or nil while `refusal` stands.
@@ -142,7 +152,8 @@ module Gori::Tui
       return nil if refusal
       headers = set_headers
       Authorize::Identity.new(name, headers, remove_headers, @baseline, [] of String,
-        surviving_literals(headers), @refresh, refresh_before || SessionSlot::RefreshBefore.off)
+        surviving_literals(headers), @refresh, refresh_before || SessionSlot::RefreshBefore.off,
+        signer.as?(SlotSigner))
     end
 
     # The captured-value marker as it survives this edit. `SessionSlot#literal_header?` is keyed
@@ -192,7 +203,7 @@ module Gori::Tui
     end
 
     def text_fields : Array(TextField)
-      [@name, @remove, @policy]
+      [@name, @remove, @policy, @signer]
     end
 
     def handle_key(ev : Termisu::Event::Key) : Symbol
@@ -219,10 +230,9 @@ module Gori::Tui
       end
 
       case @selected
-      when NAME_ROW, REMOVE_ROW then field_key(ev, @selected == NAME_ROW ? @name : @remove)
-      when EDITOR_ROW           then editor_key(ev)
-      when POLICY_ROW           then field_key(ev, @policy)
-      else                           save_key(ev)
+      when EDITOR_ROW then editor_key(ev)
+      when SAVE_ROW   then save_key(ev)
+      else                 field_key(ev, {NAME_ROW => @name, REMOVE_ROW => @remove, POLICY_ROW => @policy, SIGNER_ROW => @signer}[@selected])
       end
     end
 
@@ -293,6 +303,7 @@ module Gori::Tui
       when REMOVE_ROW then @remove.set_preedit(text)
       when EDITOR_ROW then @editor.set_preedit(text)
       when POLICY_ROW then @policy.set_preedit(text)
+      when SIGNER_ROW then @signer.set_preedit(text)
       end
     end
 
@@ -311,6 +322,8 @@ module Gori::Tui
         return :commit
       elsif my == policy_y(box)
         set_selected(POLICY_ROW)
+      elsif my == signer_y(box)
+        set_selected(SIGNER_ROW)
       elsif ed.contains?(mx, my)
         set_selected(EDITOR_ROW)
         @editor.click_to_cursor(ed, mx, my)
@@ -345,23 +358,27 @@ module Gori::Tui
 
     # --- geometry / render ---
     def overlay_box(area : Rect) : Rect?
-      area.card?(68, 18, 40, 12)
+      area.card?(68, 19, 40, 13)
     end
 
     # The SET-headers buffer, between the two single-line fields and the refusal band. Shared
     # by render and the pointer entries so a click cannot land on a row the draw never used.
     private def editor_rect(box : Rect) : Rect
       top = box.y + 6 # name, drop, its caption, the set-headers caption
-      Rect.new(box.x + 3, top, box.w - 6, {(box.bottom - 5) - top, 1}.max)
+      Rect.new(box.x + 3, top, box.w - 6, {(box.bottom - 6) - top, 1}.max)
     end
 
-    # The refresh steps (read-only) and the policy field sit between the editor and the
+    # The refresh steps (read-only), the policy and the signer sit between the editor and the
     # refusal band.
     private def steps_y(box : Rect) : Int32
-      box.bottom - 5
+      box.bottom - 6
     end
 
     private def policy_y(box : Rect) : Int32
+      box.bottom - 5
+    end
+
+    private def signer_y(box : Rect) : Int32
       box.bottom - 4
     end
 
@@ -397,6 +414,11 @@ module Gori::Tui
       screen.text(box.x + 3, steps_y(box), "refresh:  #{steps}", Theme.muted, Theme.bg, width: box.w - 6)
       draw_field(screen, box, policy_y(box), row_bg(POLICY_ROW), row_fg(POLICY_ROW),
         @selected == POLICY_ROW, "refresh before:", @policy)
+      draw_field(screen, box, signer_y(box), row_bg(SIGNER_ROW), row_fg(SIGNER_ROW),
+        @selected == SIGNER_ROW, "signer:", @signer)
+      if @signer.value.empty? && @selected != SIGNER_ROW
+        screen.text(box.x + 11, signer_y(box), "e.g. #{SlotSigner::EXAMPLE}", Theme.muted, Theme.bg, width: box.w - 14)
+      end
       band = box.bottom - 3
       if refused = @refused
         screen.text(box.x + 3, band, refused, Theme.red, Theme.bg, width: box.w - 6)

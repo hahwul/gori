@@ -807,6 +807,11 @@ module Gori
       def active_slot_name : String?
         nil
       end
+
+      # What signs a request going out as the active slot (#2298). See `Env.sign_slot`.
+      def active_signer : SlotSigner?
+        nil
+      end
     end
 
     # The open project's binding table, or nil when none is open. Set by `Session.open`
@@ -878,12 +883,29 @@ module Gori
     end
 
     # The `chrome` TLS preset's client hints (#1174), written into a gori-originated request
-    # after `overlay_slot` — the last header-only pass, so the User-Agent it reads is the one the
-    # socket gets. Every send seam that mints in `Generation.for_dial` calls it; the intercept
-    # forward is the one that must not, since those are a client's own bytes on the proxy path.
-    # spec/send_seam_generation_spec.cr holds the two lists together. See `ClientHints.apply`.
+    # after `overlay_slot`, so the User-Agent it reads is the one the socket gets. Only the slot's
+    # signature (`sign_slot`) follows it. Every send seam that mints in `Generation.for_dial`
+    # calls it; the intercept forward is the one that must not, since those are a client's own
+    # bytes on the proxy path. spec/send_seam_generation_spec.cr holds the two lists together.
+    # See `ClientHints.apply`.
     def self.client_hints(wire : Bytes, generation : Generation) : Bytes
       ClientHints.apply(wire, generation.dial_scheme) { generation.ua_family }
+    end
+
+    def self.active_signer : SlotSigner?
+      @@layer.try(&.active_signer)
+    end
+
+    # The active slot's signature (#2298), after every other pass: the request signed, or the
+    # reason it may not go out. The same slice when the slot has no signer. A seam that applies
+    # `overlay_slot` calls this at its end, except the intercept forward, where the client signed
+    # its own request; spec/send_seam_generation_spec.cr holds the two lists together. `binary`
+    # is a send over HTTP/2 or HTTP/3; `signer` is for a sender told whose identity it carries
+    # (`Fuzz::Backend#signer=`). See `SlotSigner#sign`.
+    def self.sign_slot(wire : Bytes, scheme : String, host : String, port : Int32, *, binary : Bool,
+                       reframe_grpc : Bool = false, signer : SlotSigner? = active_signer) : Bytes | String
+      return wire unless signer
+      signer.sign(wire, scheme, host, port, binary: binary, reframe_grpc: reframe_grpc)
     end
 
     # ── a slot overlay's own unresolved references ────────────────────────────
@@ -1092,7 +1114,8 @@ module Gori
       "is what you meant"
     end
 
-    # `slot_env_note` and `slot_undeclared_note` for one slot, or nil when it has neither cause.
+    # `slot_env_note`, `slot_undeclared_note` and the signer's unset env vars (#2298) for one
+    # slot, or nil when it has none of those causes.
     def self.slot_env_warning(slot : SessionSlot) : String?
       found = slot_literals(slot)
       envs = found.select(&.env).map(&.name)
@@ -1100,6 +1123,10 @@ module Gori
       notes = [] of String
       notes << slot_env_note(envs) unless envs.empty?
       notes << slot_undeclared_note(undeclared) unless undeclared.empty?
+      if (unset = slot.signer.try(&.unset_vars)) && !unset.empty?
+        notes << "the signer reads #{unset.map { |n| spell(n, Namespace::Env) }.join(", ")}, which " \
+                 "#{unset.size == 1 ? "is" : "are"} not set; every send as this slot is refused until then"
+      end
       notes.empty? ? nil : notes.join(". ")
     end
 

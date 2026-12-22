@@ -271,15 +271,16 @@ module Gori
         sni = Repeater::FlowRequest.seed_sni(detail)
         backend = (http3 ? @h3_backend_factory : nil).try(&.call(origin, sni)) ||
                   @backend_factory.call(origin, http2 || http3, sni)
-        baseline_trial = nil.as(Trial?)
+        baseline = nil.as(Baseline?)
         trials = [] of Trial
         begin
           ordered.each do |id|
             break if stop.try(&.call)
             # nil: the stop ended this identity's wait for the project budget, so it was never
             # sent and the set is partial (an Error trial here completed it).
-            trial = send_one(base_bytes, id, backend, baseline_trial, head_request, origin) || break
-            baseline_trial ||= trial if id.baseline?
+            bytes = overlaid(base_bytes, id, origin)
+            trial = send_one(bytes, id, backend, baseline, head_request) || break
+            baseline ||= Baseline.new(id, bytes, trial) if id.baseline?
             trials << trial
           end
         ensure
@@ -290,10 +291,9 @@ module Gori
           backend.blocked, backend.blocked_reason)
       end
 
-      # Send one identity's overlaid request and build its Trial. `baseline_trial` is nil while
-      # sending the baseline itself (which gets `Verdict::Baseline`), set for the rest — its
-      # summary anchors the verdict and its meta anchors the delta (both wire-size, so they
-      # agree).
+      # The baseline's identity, its request before the signature, and what came back.
+      private record Baseline, id : Identity, bytes : Bytes, trial : Trial
+
       # The captured request minus its conditional headers, for a SAFE method.
       #
       # A browser capture almost always carries `If-None-Match` / `If-Modified-Since`, and
@@ -331,9 +331,8 @@ module Gori
         SessionSlot.overlay_wire(bytes, Identity.new("conditional-headers", remove_headers: CONDITIONAL_HEADERS))
       end
 
-      private def send_one(base_bytes : Bytes, id : Identity,
-                           backend : Fuzz::Backend, baseline_trial : Trial?,
-                           head_request : Bool, origin : Fuzz::Origin) : Trial?
+      # `base_bytes` as this identity sends them, before its signer.
+      private def overlaid(base_bytes : Bytes, id : Identity, origin : Fuzz::Origin) : Bytes
         # RESOLVED first: a `$NAME` in this identity's own header value expands out of this
         # identity's binding table. Nothing downstream will do it — `all_verbatim` below stops
         # the message-level pass, and `Engine.live` turns the active-slot overlay off precisely
@@ -348,13 +347,25 @@ module Gori
         # still the verdict — never a reason to log in again and retry.
         SessionRefresh.before_send(id.name)
         gen = Env::Generation.for_dial(origin.host, origin.scheme)
-        bytes = SessionSlot.overlay_wire(base_bytes, Authorize.resolve(id, gen))
+        SessionSlot.overlay_wire(base_bytes, Authorize.resolve(id, gen))
+      end
+
+      # Send one identity's overlaid request and build its Trial. `baseline` is nil while
+      # sending the baseline itself (which gets `Verdict::Baseline`), set for the rest — its
+      # summary anchors the verdict and its meta anchors the delta (both wire-size, so they
+      # agree).
+      private def send_one(bytes : Bytes, id : Identity, backend : Fuzz::Backend, baseline : Baseline?,
+                           head_request : Bool) : Trial?
         # Per identity, not only per flow: `Passive.any_identity_changes?` skips a flow when NO
         # identity changes it, and lets one through when ANY does — so the rest still reach here.
-        if !id.baseline? && (base = baseline_trial) && bytes == base.request
+        # Compared before the signature: two signers sign the same bytes as two callers, and one
+        # signer dates each send.
+        if !id.baseline? && (base = baseline) && id.signer == base.id.signer && bytes == base.bytes
           return Trial.new(id.name, false, Repeater::ExchangeMeta.of(nil, nil, nil, nil),
             Verdict::NoEffect, nil, ResponseSummary.new(nil, nil, 0_u64), bytes, nil, nil)
         end
+        # Signed by THIS identity's signer (#2298), never the active slot's.
+        backend.signer = -> : SlotSigner? { id.signer }
         # Whole-buffer verbatim: we supply the identity ourselves, so gori's own session-binding
         # expansion must not ALSO rewrite these bytes (the same reason Probe active marks its
         # probes evidence — see `Fuzz::Backend.all_verbatim`).
@@ -367,16 +378,17 @@ module Gori
         if id.baseline?
           verdict = Verdict::Baseline
           delta = nil
-        elsif base = baseline_trial
-          verdict = Judge.verdict(base.summary, summary)
-          delta = Repeater::ExchangeMeta.delta(base.meta, meta)
+        elsif base = baseline
+          verdict = Judge.verdict(base.trial.summary, summary)
+          delta = Repeater::ExchangeMeta.delta(base.trial.meta, meta)
         else
           # No baseline was sent (shouldn't happen — order_baseline_first guarantees one), so
           # nothing to compare against.
           verdict = Verdict::Review
           delta = nil
         end
-        Trial.new(id.name, id.baseline?, meta, verdict, delta, summary, bytes,
+        # `wire`: what went out, the signature included. nil when nothing did.
+        Trial.new(id.name, id.baseline?, meta, verdict, delta, summary, result.wire || bytes,
           result.head.empty? ? nil : result.head, result.body)
       end
 

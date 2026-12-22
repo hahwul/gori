@@ -2898,7 +2898,7 @@ module Gori::Tui
         # socket honours a Sandbox the operator turns on mid-session. An exclude alone passes it,
         # as it passes any hand-authored send (DESIGN.md §3). `cancel` bounds the dial and lets a
         # project exit abort it.
-        opened = plan.open_ws(keep_key, auto_replies, -> { flag[0] }, gate: -> { plan.refusal })
+        opened = plan.open_ws(keep_key, auto_replies, -> { flag[0] })
         # The exit flipped the cell after the dial finished: close the socket here rather than
         # hand back a session nothing will drain. `stop_all` already discarded `@ws_connect_flags`,
         # so the leaked cell goes with the controller — nothing to reap.

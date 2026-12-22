@@ -97,9 +97,9 @@ module Gori
       # flipping a retryable condition into "stop and report a finding".
       def self.kind(message : String?) : String?
         return nil unless message
-        # gori's own refusal before the socket (#1601): the project budget refuses every later
-        # send too, so it is a stop, not the transient "other" a retry policy loops on.
-        return budget_kind(message) if Outbound.budget_refusal?(message)
+        if own = refusal_kind(message)
+          return own
+        end
         m = message.downcase
         return "connect" if m.starts_with?("connect failed")
         return "timeout" if m.includes?("timed out") || m.includes?("timeout")
@@ -118,8 +118,13 @@ module Gori
         "other"
       end
 
-      # A busy project database that would not lease a slot spent nothing: worth a retry.
-      private def self.budget_kind(message : String) : String
+      # gori's own refusal before the socket (#1601, #2298): the project budget and a slot's
+      # signer refuse every later send too, so each is a stop, not the transient "other" a retry
+      # policy loops on. A busy project database that would not lease a slot spent nothing:
+      # worth a retry.
+      private def self.refusal_kind(message : String) : String?
+        return "signer" if Outbound.unsigned?(message)
+        return nil unless Outbound.budget_refusal?(message)
         message == Outbound::BUDGET_UNAVAILABLE_ERROR ? "busy" : "budget"
       end
 
@@ -132,6 +137,7 @@ module Gori
         when "truncated_request" then "REQUEST_TRUNCATED"
         when "budget"            then "BUDGET_EXHAUSTED"
         when "busy"              then "PROJECT_BUSY"
+        when "signer"            then Outbound::UNSIGNED_CODE
         else                          "NETWORK_ERROR"
         end
       end
