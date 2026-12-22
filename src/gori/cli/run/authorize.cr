@@ -14,6 +14,8 @@ module Gori
         limit = Authorize::Plan::DEFAULT_LIMIT
         identities_file : String? = nil
         unsafe_methods = false
+        object_param : String? = nil
+        object_owners = [] of {String, String}
         allow_unscoped = false
         insecure = false
         lenient = false
@@ -37,7 +39,10 @@ module Gori
                      "   {\"name\":\"low-priv\",\"set\":[{\"name\":\"Cookie\",\"value\":\"session=…\"}]}]\n" \
                      "The request as captured is the baseline unless an entry claims \"baseline\".\n\n" \
                      "Only safe methods (GET/HEAD/OPTIONS) are replayed without --unsafe-methods:\n" \
-                     "every other method re-runs its side effect once per identity."
+                     "every other method re-runs its side effect once per identity.\n\n" \
+                     "With --param and --owns, one GET is tested for another user's object instead:\n" \
+                     "every identity asks for every id, and so does a request without credentials.\n" \
+                     "  gori run authorize 12 --param path:2 --owns low-priv=2077"
           p.on("--flow=ID", "Replay this captured flow (repeatable; same as a positional id)") { |v| flow_ids << parse_flow_id(v, "gori run authorize") }
           p.on("-qQL", "--query=QL", "Also replay every flow matching this QL query (host: path: status: …)") { |v| query = once(query, v, "-q/--query") }
           p.on("--lenient", "Don't refuse a query naming an unknown field — search that token as text") { lenient = true }
@@ -48,6 +53,8 @@ module Gori
           p.on("--unsafe-methods", "Also replay POST/PUT/PATCH/DELETE — each identity re-runs the side effect") { unsafe_methods = true }
           # `probe --active`'s spelling of the same permission (#1389).
           p.on("--unsafe", "Alias for --unsafe-methods") { unsafe_methods = true }
+          p.on("--param=WHERE", "Test object ids: where the id is, path:N (the Nth path segment) or a query parameter's name") { |v| object_param = once(object_param, v, "--param") }
+          p.on("--owns NAME=ID", "Test object ids: identity NAME's own id (repeatable; the baseline owns the captured one)") { |v| object_owners << parse_object_owner(v) }
           p.on("--allow-unscoped", "Send even if the target is outside the project scope (Sandbox/exclude still apply)") { allow_unscoped = true }
           p.on("-k", "--insecure-upstream", "Do not verify upstream TLS certificates") { insecure = true }
           p.on("--timeout=SEC", "Per-request connect + idle timeout (seconds)") { |v| timeout = parse_count(v, "--timeout").seconds }
@@ -94,7 +101,8 @@ module Gori
           Authorize::Plan.build(Authorize::PlanOptions.new(store,
             flow_ids: flow_ids, query: query, limit: limit, identities_json: identities_json,
             unsafe_methods: unsafe_methods, verify: !insecure, timeout: timeout,
-            overrides: Gori::HostOverrides.load(store)), outbound)
+            overrides: Gori::HostOverrides.load(store),
+            object_param: object_param, object_owners: object_owners), outbound)
         rescue ex : Authorize::PlanError
           store.close
           outbound.close
@@ -120,6 +128,13 @@ module Gori
         end
       end
 
+      # `NAME=ID`, at the first `=`: an id may hold one, base64 padding for one.
+      private def self.parse_object_owner(spec : String) : {String, String}
+        name, sep, id = spec.partition('=')
+        abort "gori run authorize: --owns takes NAME=ID (got #{spec.inspect})" if name.empty? || sep.empty?
+        {name, id}
+      end
+
       private def self.read_authorize_identities(path : String) : String
         read_input_file(path, "gori run authorize", stdin: true,
           noun: "identity set", flag: "--identities=-").lchop('\uFEFF')
@@ -133,10 +148,7 @@ module Gori
       # than the selection.
       private def self.run_authorize(plan : Authorize::Plan, format : Symbol) : Nil
         total = plan.targets.size
-        ids = plan.identities.size
-        STDERR.puts "authorizing #{Gori.plural(total, "request")} × #{ids} identities " \
-                    "(#{CLI::Output.term_safe(plan.identities.map(&.name).join(", "))}) — #{Gori.plural(plan.total_sends, "send")}, " \
-                    "an identity that changes nothing about a request is not sent"
+        STDERR.puts authorize_opening(plan)
         report_authorize_skips(plan.skipped)
 
         buffered = [] of Authorize::Target
@@ -206,6 +218,18 @@ module Gori
         # raised. Same rule as `report_authorize_empty_handed` — a run that sent nothing must
         # not exit 0 with a summary that reads like a clean result.
         exit 1 if sent == 0 && failed > 0 && !interrupted.call
+      end
+
+      private def self.authorize_opening(plan : Authorize::Plan) : String
+        sends = Gori.plural(plan.total_sends, "send")
+        if test = plan.object_test
+          owners = test.owners.map { |(name, id)| "#{name} #{id}" }.join(", ")
+          return "testing #{test.owners.size} object ids in #{CLI::Output.term_safe(test.position.label)} " \
+                 "(#{CLI::Output.term_safe(owners)}) — #{sends}, one per id without credentials"
+        end
+        "authorizing #{Gori.plural(plan.targets.size, "request")} × #{plan.identities.size} identities " \
+        "(#{CLI::Output.term_safe(plan.identities.map(&.name).join(", "))}) — #{sends}, " \
+        "an identity that changes nothing about a request is not sent"
       end
 
       # A run that produced NO evidence, reported as such — and answered `true`, which the
@@ -385,6 +409,9 @@ module Gori
           "POST/PUT/PATCH/DELETE with --unsafe-methods, reach a host outside the project scope " \
           "with --allow-unscoped, and note that a flow NO identity would change is skipped on " \
           "purpose (add an identity that sets or drops the header that carries the session)"
+        in Authorize::PlanError::Reason::BadObjectTest
+          "#{ex.message} — e.g. `gori run authorize 12 --param path:2 --owns low-priv=2077`: --param is " \
+          "path:N or a query parameter's name, --owns names an identity and its own id"
         end
       end
     end

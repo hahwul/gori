@@ -928,6 +928,8 @@ module Gori
           json_captured(j, "url", t.url)
           j.field "verdict", authorize_verdict(t).to_s
           j.field "same_count", t.same_count
+          # An object id test: each trial below then names the id it asked for.
+          t.object_position.try { |where| json_captured(j, "object_position", where) }
           # Only when it bit, exactly like `blocked` below: this row's verdicts were demoted
           # to `review` because the baseline was itself refused, and a consumer scripting on
           # `verdict` needs the reason it is not `bypass` (see `Target#baseline_denied?`).
@@ -949,8 +951,11 @@ module Gori
           # The identity NAME is operator-authored config, so it stays raw — the same split
           # json_captured documents. Everything below it came off a socket.
           j.field "identity", tr.identity
+          tr.object.try { |id| json_captured(j, "object_id", id) }
+          j.field "control", true if tr.control?
           j.field "baseline", tr.baseline?
           j.field "verdict", tr.verdict.label
+          j.field "note", tr.note if tr.note
           j.field "status", tr.meta.status
           j.field "size", tr.meta.size
           j.field "duration_us", tr.meta.duration_us
@@ -987,14 +992,20 @@ module Gori
           io << "  #" << (t.flow_id.try(&.to_s) || "-").ljust(6)
           io << pad_cell(term_safe(t.method), 7)
           io << term_safe(t.url)
+          t.object_position.try { |where| io << "  · object ids in " << term_safe(where) }
           # The count is the whole reason the headline is worth reading twice: which identities,
           # and how many of them, were served what the baseline was served.
           if v == :bypass
             total = t.compared.size # a `no_effect` identity was never sent, so it matched nothing
             io << "  · " << t.same_count << " of " << total
-            io << " identit" << (total == 1 ? "y" : "ies") << " matched the baseline"
+            if t.object_position
+              io << (total == 1 ? " request" : " requests") << " for another identity's object got it"
+            else
+              io << " identit" << (total == 1 ? "y" : "ies") << " matched the baseline"
+            end
           end
-          t.trials.each { |tr| io << "\n" << authorize_trial_text(tr) }
+          id_width = t.trials.compact_map(&.object).max_of? { |id| cell_width(term_safe(id)) } || 0
+          t.trials.each { |tr| io << "\n" << authorize_trial_text(tr, id_width) }
           # Why every row on this request reads `review`: the baseline was itself refused, so
           # nothing here could be judged against it (`Authorize::Target#baseline_denied?`).
           # Said out loud because the demotion is otherwise invisible — the operator sees a
@@ -1015,10 +1026,11 @@ module Gori
         end
       end
 
-      private def self.authorize_trial_text(tr : Authorize::Trial) : String
+      private def self.authorize_trial_text(tr : Authorize::Trial, id_width : Int32 = 0) : String
         String.build do |io|
           io << "      "
           io << pad(term_safe(tr.identity), 20)
+          tr.object.try { |id| io << pad(term_safe(id), id_width) << "  " }
           io << tr.verdict.label.ljust(10)
           io << tr.meta.status_text.ljust(5)
           io << (tr.meta.size.try { |s| human_size(s) } || "—").ljust(9)
@@ -1032,6 +1044,8 @@ module Gori
           # have numbers to subtract. The baseline still has nothing to be a delta from, and a
           # successful send has no error, so neither of those cases moved.
           io << (tr.summary.error.try { |e| term_safe(e) } || tr.delta || "—")
+          # What made this verdict weaker than the numbers beside it look.
+          tr.note.try { |why| io << "  — " << term_safe(why) }
         end
       end
 

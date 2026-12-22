@@ -79,6 +79,8 @@ module Gori::Tui
     # form returns to — see Runner#open_authorize_identities.
     AuthorizeIdentities
     AuthorizeIdentity
+    # The Authorize tab's object id form (#2308).
+    AuthorizeObjectIds
     CaImport
     Import
     # The wordlist the JWT tab's KEY card tries (WordlistOverlay).

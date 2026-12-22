@@ -384,3 +384,43 @@ describe "gori run authorize — done line" do
     Gori::CLI::Run.authorize_done_for_spec(1, 1, 2).should contain("1 request replayed · 2 sends")
   end
 end
+
+describe "gori run authorize — object ids" do
+  it "refuses with the flags to use" do
+    with_store do |store|
+      save_identities(store)
+      id = capture_flow(store, target: "/orders/1042")
+      msg = refusal(store, flow_ids: [id], object_param: "id", object_owners: [{"anonymous", "7"}])
+      msg.should contain("path:2 (1042)")
+      msg.should contain("--param path:2 --owns low-priv=2077")
+    end
+  end
+
+  it "lines the ids up, and says why a verdict is held at review" do
+    rows = [
+      trial("as-captured", A::Verdict::Baseline, 200, 40_i64, baseline: true).copy_with(object: "1042"),
+      trial("bob", A::Verdict::Review, 200, 40_i64, delta: "size same").copy_with(object: "1042", note: "looks public"),
+      trial("bob", A::Verdict::Baseline, 200, 40_i64, baseline: true).copy_with(object: "20777"),
+      trial("as-captured", A::Verdict::Same, 200, 40_i64, delta: "size same").copy_with(object: "20777"),
+      trial("anonymous", A::Verdict::Different, 401, 0_i64).copy_with(object: "20777", control: true),
+    ]
+    t = A::Target.new(12_i64, "GET", "https://acme.test/orders/1042", rows, object_position: "path 2")
+    lines = Gori::CLI::Output.authorize_target_text(t).lines
+    lines[0].should contain("BYPASS")
+    lines[0].should contain("object ids in path 2")
+    lines[0].should contain("1 of 2 requests for another identity's object got it")
+    lines[1].should match(/as-captured\s+1042   baseline/)
+    lines[2].should end_with("size same  — looks public")
+    lines[4].should match(/as-captured\s+20777  same/)
+    json = JSON.parse(Gori::CLI::Output.authorize_target_json(t))
+    json["object_position"].as_s.should eq("path 2")
+    json["trials"][1]["note"].as_s.should eq("looks public")
+    json["trials"][3]["object_id"].as_s.should eq("20777")
+    json["trials"][4]["control"].as_bool.should be_true
+  end
+
+  it "leaves an ordinary run's output alone" do
+    t = A::Target.new(1_i64, "GET", "https://acme.test/a", [trial("as-captured", A::Verdict::Baseline, 200, 1_i64, baseline: true)])
+    Gori::CLI::Output.authorize_target_json(t).should_not match(/object|control|note/)
+  end
+end

@@ -74,6 +74,15 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     open_overlay(form)
   end
 
+  # The object id form over the selected request; its button sends.
+  def authorize_object_ids : Nil
+    return unless seed = authorize_controller.object_test_seed
+    entry, positions = seed
+    form = AuthorizeObjectIdsOverlay.new(entry.detail, authorize_controller.identities, positions, entry.object_test)
+    form.on_commit = -> { authorize_controller.run_object_test(entry, form.build_test) }
+    open_overlay(form)
+  end
+
   def authorize_run : Nil
     authorize_controller.run(:pending)
   end

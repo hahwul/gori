@@ -5,6 +5,7 @@ require "../scope"
 require "../store"
 require "./engine"
 require "./identity"
+require "./object_ids"
 require "./passive"
 require "../plural"
 
@@ -63,6 +64,10 @@ module Gori::Authorize
       # per-reason tally; `PlanError#skipped` carries the full per-flow list, because "a run
       # that sends nothing says so" (DESIGN.md §7, 2026-07-26) and a bare count cannot.
       NothingToSend
+      # An object id test (`PlanOptions#object_test?`) the selection or the given ids cannot
+      # make: more than one flow, a parameter the request does not have, fewer than two ids.
+      # The message says which (`ObjectIds::Invalid`); a surface adds the option names.
+      BadObjectTest
     end
 
     getter reason : Reason
@@ -143,6 +148,14 @@ module Gori::Authorize
     # outlives the edit it would need to observe. The TUI does not build a PlanOptions; it
     # calls `Engine.live` directly with the session's live instance.
     property overrides : Gori::HostOverrides?
+    # The object id test (`ObjectIds`): where the id is (`ObjectIds.find`) and which identity
+    # owns which one. Either makes the run that test, on exactly one flow.
+    property object_param : String?
+    property object_owners : Array({String, String})
+
+    def object_test? : Bool
+      !@object_param.nil? || !@object_owners.empty?
+    end
 
     def initialize(@store : Store,
                    *,
@@ -153,7 +166,9 @@ module Gori::Authorize
                    @unsafe_methods : Bool = false,
                    @verify : Bool = true,
                    @timeout : Time::Span = ACTIVE_TIMEOUT,
-                   @overrides : Gori::HostOverrides? = nil)
+                   @overrides : Gori::HostOverrides? = nil,
+                   @object_param : String? = nil,
+                   @object_owners : Array({String, String}) = [] of {String, String})
     end
   end
 
@@ -198,6 +213,8 @@ module Gori::Authorize
     # had been capped at four — the operator raises `--limit` and nothing changes, because the
     # cap never applied to the ids they typed.
     getter query_rows : Int32
+    # Set when this run is an object id test; `targets` is then the one flow it tests.
+    getter object_test : ObjectIds::Test?
 
     # How many requests this run will put on the wire if nothing stops it: each target's
     # baseline plus every identity that changes it. One that does not is recorded `NoEffect`
@@ -208,13 +225,20 @@ module Gori::Authorize
     # A safety cap is judged on this, not on `total_sends`, which is a plan-time prediction the
     # engine re-decides per send (a slot refreshed before the send can change what it carries).
     def send_bound : Int32
+      if test = @object_test
+        return test.runs(@identities).sum { |(_, ids)| ids.size }
+      end
       @targets.size * @identities.size
     end
 
     def initialize(@engine : Engine, @identities : Array(Identity),
                    @targets : Array(Store::FlowDetail), @skipped : Array(Skipped),
-                   @query_rows : Int32 = 0, @limit : Int32 = 0)
-      @total_sends = @targets.sum { |d| 1 + Passive.changing_identity_count(d, @identities) }
+                   @query_rows : Int32 = 0, @limit : Int32 = 0,
+                   @object_test : ObjectIds::Test? = nil)
+      test = @object_test
+      @total_sends = @targets.sum do |d|
+        test ? test.send_count(d, @identities) : 1 + Passive.changing_identity_count(d, @identities)
+      end
     end
 
     # Did `--limit` cut the query's contribution short? True only when a query ran and filled
@@ -252,7 +276,11 @@ module Gori::Authorize
       @targets.each do |detail|
         break if stop.try(&.call)
         begin
-          target = @engine.run(detail, @identities, stop)
+          target = if test = @object_test
+                     ObjectIds.run(@engine, detail, test, @identities, stop)
+                   else
+                     @engine.run(detail, @identities, stop)
+                   end
         rescue ex
           raise ex unless handler = on_error
           handler.call(detail, ex)
@@ -290,7 +318,12 @@ module Gori::Authorize
       # tab when they had simply named nothing to replay.
       details, query_rows, missing = resolve_flows(options)
       identities = resolve_identities(options)
-      targets, skipped = partition(details, identities, options, outbound)
+      test = options.object_test? ? object_test(options, details, identities) : nil
+      targets, skipped = if test
+                           partition_object_test(details.first, test, identities, outbound)
+                         else
+                           partition(details, identities, options, outbound)
+                         end
       skipped = missing + skipped
       if targets.empty?
         detail = skip_tally(skipped)
@@ -305,7 +338,40 @@ module Gori::Authorize
       end
       new(engine: Engine.live(outbound, options.verify?, options.timeout, overrides: options.overrides),
         identities: identities, targets: targets, skipped: skipped, query_rows: query_rows,
-        limit: options.limit)
+        limit: options.limit, object_test: test)
+    end
+
+    # The object id test these options describe, or `BadObjectTest`. One flow by id: the ids
+    # belong to one endpoint, and a query's rows are not one.
+    private def self.object_test(options : PlanOptions, details : Array(Store::FlowDetail),
+                                 identities : Array(Identity)) : ObjectIds::Test
+      if options.query.try(&.strip).presence || options.flow_ids.uniq.size != 1
+        raise ObjectIds::Invalid.new("an object id test takes exactly one flow id, and no query")
+      end
+      positions = ObjectIds.positions(ObjectIds.request_target(details.first))
+      unless spec = options.object_param
+        have = positions.map { |p| "#{p.spec} (#{p.value})" }.join(", ")
+        raise ObjectIds::Invalid.new("nothing says which part of the request holds the id; it has #{have.presence || "none that could"}")
+      end
+      ObjectIds::Test.build(ObjectIds.find(positions, spec), options.object_owners, identities)
+    rescue ex : ObjectIds::Invalid | Repeater::FlowRequest::PseudoHeaderHead
+      raise PlanError.new(PlanError::Reason::BadObjectTest, ex.message || "bad object id test")
+    end
+
+    # `partition` for the one flow of an object id test. Layer 1 judges every URL the test
+    # sends, not the captured one: a scope rule can hold one user's object and not another's.
+    private def self.partition_object_test(detail : Store::FlowDetail, test : ObjectIds::Test,
+                                           identities : Array(Identity),
+                                           outbound : Gori::Outbound) : {Array(Store::FlowDetail), Array(Skipped)}
+      row = detail.row
+      if reason = ObjectIds.skip_reason(detail, test, identities)
+        return {[] of Store::FlowDetail, [Skipped.new(row.id, row.method, row.url, reason)]}
+      end
+      if refused = test.targets(detail).find { |t| outbound.check_request(row.scheme, row.host, t, row.port).blocked? }
+        url = Store::FlowRow.url_of(row.scheme, row.host, row.port, refused)
+        return {[] of Store::FlowDetail, [Skipped.new(row.id, row.method, url, :out_of_scope)]}
+      end
+      {[detail], [] of Skipped}
     end
 
     # The identity set the run replays under: the explicit JSON when the surface has one,

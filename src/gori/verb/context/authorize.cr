@@ -19,6 +19,9 @@ abstract class Gori::Verb::ExecContext
   # Open the identity list — who the queue is replayed as. The set persists per project.
   abstract def authorize_identities : Nil
 
+  # Open the object id form over the cursor request: each identity asks for the others' ids.
+  abstract def authorize_object_ids : Nil
+
   # Flip unattended replay: authenticated GETs are queued and replayed as they are captured.
   abstract def authorize_toggle_passive : Nil
 

@@ -820,3 +820,73 @@ describe Gori::Authorize::Plan do
     end
   end
 end
+
+describe "Gori::Authorize::Plan with an object id test" do
+  test_options = ->(store : Gori::Store, ids : Array(Int64), param : String?, owners : Array({String, String})) do
+    PlanOptions.new(store, flow_ids: ids, object_param: param, object_owners: owners,
+      identities_json: %([{"name":"bob","set":[{"name":"Cookie","value":"s=bob"}]}]))
+  end
+
+  it "plans one flow, counting a send per id for its owner, the others and nobody" do
+    with_store do |store|
+      id = seed(store, target: "/orders/1042")
+      plan = Plan.build(test_options.call(store, [id], "path:2", [{"bob", "2077"}]), ungated_outbound)
+      plan.object_test.not_nil!.owners.should eq([{"as-captured", "1042"}, {"bob", "2077"}])
+      plan.total_sends.should eq(6)
+      plan.send_bound.should eq(6)
+    end
+  end
+
+  it "runs through the same loop as an ordinary plan" do
+    with_store do |store|
+      id = seed(store, target: "/orders/1042")
+      built = Plan.build(test_options.call(store, [id], "path:2", [{"bob", "2077"}]), ungated_outbound)
+      fake = FakeBackend.new(Gori::Fuzz::Origin.new("https", "acme.test", 443))
+      engine = Gori::Authorize::Engine.new(->(_o : Gori::Fuzz::Origin, _h : Bool, _s : String?) { fake.as(Gori::Fuzz::Backend) })
+      plan = Plan.new(engine, built.identities, built.targets, built.skipped, object_test: built.object_test)
+      seen = [] of Gori::Authorize::Target
+      plan.run { |_, t| seen << t }.should eq(1)
+      seen.first.object_position.should eq("path 2")
+      fake.sent.map { |b| String.new(b).lines.first.split[1] }.should eq(["/orders/1042"] * 3 + ["/orders/2077"] * 3)
+    end
+  end
+
+  it "refuses what cannot be one test" do
+    with_store do |store|
+      id = seed(store, target: "/orders/1042")
+      other = seed(store, target: "/orders/9")
+      refused = ->(ids : Array(Int64), param : String?, owners : Array({String, String})) do
+        ex = expect_raises(PlanError) { Plan.build(test_options.call(store, ids, param, owners), ungated_outbound) }
+        ex.reason.should eq(Reason::BadObjectTest)
+        ex.message.not_nil!
+      end
+      refused.call([id, other], "path:2", [{"bob", "2077"}]).should contain("exactly one flow")
+      refused.call([id], nil, [{"bob", "2077"}]).should contain("path:2 (1042)")
+      refused.call([id], "path:9", [{"bob", "2077"}]).should contain(%(no "path:9"))
+      refused.call([id], "path:2", [] of {String, String}).should contain("only 1 has one")
+      refused.call([pseudo_header_seed(store)], "path:1", [{"bob", "2"}]).should_not be_empty
+    end
+  end
+
+  it "skips a flow it cannot test" do
+    with_store do |store|
+      id = seed(store, method: "DELETE", target: "/orders/1042")
+      options = test_options.call(store, [id], "path:2", [{"bob", "2077"}])
+      options.unsafe_methods = true
+      ex = expect_raises(PlanError) { Plan.build(options, ungated_outbound) }
+      ex.skipped.map(&.reason).should eq([:not_get])
+    end
+  end
+
+  # The captured URL is in scope and the other user's object is not.
+  it "judges scope on every URL it would send" do
+    with_store do |store|
+      id = seed(store, target: "/orders/1042")
+      scope = Gori::Scope.load(store)
+      scope.add("include", "string", "/orders/1042").should be_true
+      outbound = Gori::Outbound.agent(scope, false)
+      ex = expect_raises(PlanError) { Plan.build(test_options.call(store, [id], "path:2", [{"bob", "2077"}]), outbound) }
+      ex.skipped.map { |s| {s.reason, s.url} }.should eq([{:out_of_scope, "https://acme.test/orders/2077"}])
+    end
+  end
+end

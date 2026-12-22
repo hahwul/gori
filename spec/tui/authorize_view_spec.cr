@@ -681,3 +681,90 @@ describe AuthorizeView, "mouse geometry" do
     v.list_row_at(5, 2).should be_nil
   end
 end
+
+describe "AuthorizeView object id rows" do
+  object_test = ->(ids : Array({String, String})) do
+    positions = Gori::Authorize::ObjectIds.positions("/orders/1042")
+    Gori::Authorize::ObjectIds::Test.new(positions.last, ids)
+  end
+  object_target = ->(long : Bool) do
+    a, b = long ? {"ORD-2026-0000001042", "ORD-2026-0000002077"} : {"1042", "2077"}
+    Gori::Authorize::Target.new(1_i64, "GET", "https://h.test/orders/1042", [
+      trial("as-captured", true, 200, Gori::Authorize::Verdict::Baseline).copy_with(object: a),
+      trial("bob", false, 200, Gori::Authorize::Verdict::Review).copy_with(object: a, note: "it answers the same without credentials"),
+      trial("bob", true, 200, Gori::Authorize::Verdict::Baseline).copy_with(object: b),
+      trial("as-captured", false, 200, Gori::Authorize::Verdict::Same).copy_with(object: b),
+    ], object_position: "path 2")
+  end
+
+  it "sits beside the capture's own row and counts as neither it nor its duplicate" do
+    v = AuthorizeView.new
+    v.add(flow(target: "/orders/1042"), object_test.call([{"as-captured", "1042"}, {"bob", "2077"}]))
+    v.selected_entry.not_nil!.host_path.should eq("h.test/orders/{2 ids}")
+    v.queued_flow_ids.should be_empty
+    v.pending_entries.size.should eq(1)
+    v.auto_pending_entries.should be_empty
+    v.add(flow(target: "/orders/1042"))
+    v.queued_flow_ids.size.should eq(1)
+    v.auto_pending_entries.size.should eq(1)
+  end
+
+  it "adds an ID column to its own result only, and opens on the finding" do
+    v = AuthorizeView.new
+    id = v.add(flow(target: "/orders/1042"), object_test.call([{"as-captured", "1042"}, {"bob", "2077"}]))
+    v.apply_result(id, object_target.call(false))
+    v.selected_trial.not_nil!.verdict.same?.should be_true
+    be = render_to(v, 80, 24)
+    grid = (0...24).map { |y| be.row(y) }
+    head = grid.find!(&.includes?("IDENTITY"))
+    head.should match(/IDENTITY\s+ID\s+STATUS/)
+    head.should contain("VERDICT")
+    grid.any?(&.matches?(/as-captured\s+2077\s+200.*⚠ same/)).should be_true
+    grid.any?(&.includes?("h.test/orders/{2 ids}")).should be_true
+
+    plain = v.add(flow)
+    v.apply_result(plain, target(bypass: true))
+    be = render_to(v, 80, 24)
+    (0...24).map { |y| be.row(y) }.find!(&.includes?("IDENTITY")).should match(/IDENTITY\s+STATUS/)
+  end
+
+  it "says why a row is held at review, under the response it belongs to" do
+    v = AuthorizeView.new
+    id = v.add(flow(target: "/orders/1042"), object_test.call([{"as-captured", "1042"}, {"bob", "2077"}]))
+    v.apply_result(id, object_target.call(false))
+    v.move_trial(-2)
+    be = render_to(v, 80, 24)
+    (0...24).any? { |y| be.row(y).includes?("it answers the same without credentials") }.should be_true
+  end
+
+  it "opens on the reason when nothing leaked" do
+    v = AuthorizeView.new
+    id = v.add(flow(target: "/orders/1042"), object_test.call([{"as-captured", "1042"}, {"bob", "2077"}]))
+    held = object_target.call(false)
+    trials = held.trials.map { |t| t.verdict.same? ? t.copy_with(verdict: Gori::Authorize::Verdict::Review) : t }
+    v.apply_result(id, Gori::Authorize::Target.new(1_i64, "GET", held.url, trials, object_position: "path 2"))
+    v.selected_trial.not_nil!.note.should_not be_nil
+    v.reviews_in(Set{id}).should eq(2)
+  end
+
+  it "cuts a long id in the middle, where ids of one shape agree" do
+    v = AuthorizeView.new
+    id = v.add(flow(target: "/orders/1042"), object_test.call([{"as-captured", "1042"}, {"bob", "2077"}]))
+    v.apply_result(id, object_target.call(true))
+    be = render_to(v, 80, 24)
+    grid = (0...24).map { |y| be.row(y) }
+    grid.any?(&.includes?("ORD-20…001042")).should be_true
+    grid.any?(&.includes?("ORD-20…002077")).should be_true
+  end
+
+  it "drops the old result when its ids change" do
+    v = AuthorizeView.new
+    id = v.add(flow(target: "/orders/1042"), object_test.call([{"as-captured", "1042"}, {"bob", "2077"}]))
+    v.apply_result(id, object_target.call(false))
+    v.retest_object_ids(id, object_test.call([{"as-captured", "1042"}, {"bob", "2077"}, {"eve", "3"}])).should be_true
+    e = v.selected_entry.not_nil!
+    e.host_path.should eq("h.test/orders/{3 ids}")
+    e.target.should be_nil
+    e.state.should eq(:pending)
+  end
+end
