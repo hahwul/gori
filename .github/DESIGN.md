@@ -7222,3 +7222,17 @@ into it, and `Enter` is its only command. It takes three rows, and none at all
 in a body under 12. A key that cannot check the token is not a wrong key: the
 card then gives the reason and no verdict. A secret a search finds goes into
 KEY and never into a toast, which Activity keeps.
+
+### 2026-12-22 — A SAML variant is always built from the original
+
+The Repeater's SAML picker (#2311) first planned to build the next variant from
+DECODED whenever the operator had edited the last one. Changing the forged
+NameID is the ordinary edit, and the next variant then carried two forged copies
+with nothing on screen to say so. So while DECODED holds a variant, edited or
+not, a pick starts from the document the first one was built from, and the card
+says when that replaces hand edits. An undo to that document ends the rule. The
+card takes the NameID itself, as `--name-id` does, so most tests need no edit.
+
+Undo sends the captured parameter value, not an encoding of the same XML: two
+DEFLATE encoders, or base64 in lines, give other bytes for one document. The
+value is kept only where gori's encoder would write a different one.

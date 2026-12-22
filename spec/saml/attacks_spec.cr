@@ -81,6 +81,19 @@ describe "Gori::Saml.attacks" do
     Gori::Saml.attacks(xml).all?(&.xml).should be_true
   end
 
+  it "leads each note with what the variant is, short enough for the TUI's row" do
+    both = Gori::Saml.attacks(response(signature("_a1"), signature("_r1")))
+    both.each do |a|
+      next if a.name == "nameid-comment" # as long as the user's name
+      a.note.partition("; ")[0].size.should be <= 43, a.name
+    end
+  end
+
+  it "shows where the comment goes and the name it leaves" do
+    note(response(signature("_a1")), "nameid-comment")
+      .should eq(%("alice@corp.test.evil<!---->.test"; the signed value is unchanged; accepted as "alice@corp.test.evil" if the server stops reading at the comment))
+  end
+
   it "takes a response that declares namespaces on every attribute value" do
     values = (1..100).map { |i| %(<saml:AttributeValue xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="xs:string">g#{i}</saml:AttributeValue>) }
     xml = response(signature("_a1")).sub("<saml:Subject>", "<saml:Attribute>#{values.join}</saml:Attribute><saml:Subject>")

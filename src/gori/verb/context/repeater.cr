@@ -50,6 +50,8 @@ abstract class Gori::Verb::ExecContext
   abstract def repeater_graphql_multiply(alias_form : Bool) : Nil
   # Request transforms (`Repeater::Transform`), each one undoable edit of the draft.
   abstract def repeater_open_field_list : Nil # the request as an exact h2/h3 field list, in a sub-tab of its own
+  abstract def repeater_saml_attacks : Nil    # pick a signature-bypass variant into DECODED
+  abstract def repeater_saml_tab? : Bool      # the Repeater is in front on a tab with a decoded SAML message
   abstract def repeater_change_method : Nil   # GET/HEAD → POST with the query as the body; else → GET
   abstract def repeater_convert_body(to : Gori::Repeater::Transform::Encoding) : Nil
   abstract def repeater_minimize : Nil      # squash the request (strip cosmetic headers/cookies/params) in the background

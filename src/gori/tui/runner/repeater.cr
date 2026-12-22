@@ -245,6 +245,28 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     v.decode_mode? || v.ws_mode?
   end
 
+  def repeater_saml_tab? : Bool
+    current_tab == :repeater && !!repeater_controller.current_view.try(&.saml_mode?)
+  end
+
+  # The variant picker over the active SAML tab. It opens from either pane; the pick lands in
+  # DECODED with the focus on it, so undo there takes it back.
+  def repeater_saml_attacks : Nil
+    return unless view = repeater_controller.current_view
+    source = view.saml_attack_source
+    return status("SAML variants: #{source}") if source.is_a?(String)
+    ov = SamlAttackPicker.new(source)
+    ov.on_commit = -> {
+      if (attack = ov.selected_attack) && (xml = attack.xml)
+        request_focus(:body)
+        view.focus_pane(:request)
+        status(view.place_saml_attack(attack.name, xml, source.xml, ov.name_id))
+      end
+      true
+    }
+    open_overlay(ov)
+  end
+
   def repeater_ws_tab? : Bool
     current_tab == :repeater && !!repeater_controller.current_view.try(&.ws_mode?)
   end

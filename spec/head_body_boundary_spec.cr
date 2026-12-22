@@ -28,7 +28,7 @@ private BOUNDARY_ALLOWED = {
   {"src/gori/tui/repeater_view/send.cr", %(sep = text.index("\\n\\n") || return "no request body")}                    => {1, EDITOR},
   {"src/gori/tui/repeater_view/send.cr", %(sep = env.index("\\n\\n"))}                                                 => {1, EDITOR},
   {"src/gori/tui/repeater_view/decode.cr", %(sep = env.index("\\n\\n"))}                                               => {1, EDITOR},
-  {"src/gori/tui/repeater_view/decode.cr", %(sep = env.index("\\n\\n") || return env)}                                 => {3, EDITOR},
+  {"src/gori/tui/repeater_view/decode.cr", %(sep = env.index("\\n\\n") || return env)}                                 => {2, EDITOR},
   {"src/gori/repeater/minimize.cr", %(if sep = text.index("\\n\\n"))}                                                  => {1, "Minimize works on the LF editor form (`split_text`); `resolve` frames the wire"},
 }
 

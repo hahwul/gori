@@ -8,8 +8,18 @@ module Gori
     # attribute order inside the signed element, and the variant would then fail for that reason
     # rather than answer whether the service provider is vulnerable.
 
-    # `xml` is nil when the variant does not fit this response; `note` then says why.
-    record Attack, name : String, note : String, xml : String?
+    # `xml` is nil when the variant does not fit this response; `note` then says why. A note leads
+    # with what the variant is (`brief`): the TUI's rows have room for that much.
+    record Attack, name : String, note : String, xml : String? do
+      # The note up to its first `;`, past the user's name when it leads with one. A reason has
+      # no short half.
+      def brief : String
+        return note unless xml
+        note.partition(note.starts_with?('"') ? SAME_VALUE : "; ")[0]
+      end
+    end
+
+    private SAME_VALUE = "; the signed value is unchanged"
 
     private DSIG_NS       = "http://www.w3.org/2000/09/xmldsig#"
     private EXCLUSIVE_C14 = "http://www.w3.org/2001/10/xml-exc-c14n#"
@@ -82,21 +92,21 @@ module Gori
       def all : Array(Attack)
         [
           removed,
-          wrap("forged-first", "unsigned copy of the assertion before the signed one") { |s| [insert(s.node.start, forged)] },
-          wrap("forged-last", "unsigned copy of the assertion after the signed one") { |s| [insert(s.node.stop, forged)] },
-          wrap("original-in-forged", "the signed assertion moved inside the unsigned copy") do |s|
+          wrap("forged-first", "unsigned copy before the signed assertion") { |s| [insert(s.node.start, forged)] },
+          wrap("forged-last", "unsigned copy after the signed assertion") { |s| [insert(s.node.stop, forged)] },
+          wrap("original-in-forged", "signed assertion inside the unsigned copy") do |s|
             [replace(s.node, forged([insert(s.node.inner_stop, text(s.node))]))]
           end,
-          wrap("original-in-signature", "the unsigned copy carries the signature, which holds the signed assertion; #{LENIENT}") do |s|
+          wrap("original-in-signature", "signed assertion held by its own signature; the unsigned copy carries that signature; #{LENIENT}") do |s|
             into_signature(s, @root.ns).try { |edit| [replace(s.node, forged([edit], keep: s.sig))] }
           end,
-          wrap("original-in-extensions", "the signed assertion moved into Extensions, the unsigned copy in its place") do |s|
+          wrap("original-in-extensions", "signed assertion moved into Extensions; the unsigned copy takes its place") do |s|
             into_extensions(s).try { |edit| [edit, replace(s.node, forged)] }
           end,
-          response("response-in-signature", "an unsigned copy of the Response carries the signature, which holds the signed one; #{LENIENT}") do |s|
+          response("response-in-signature", "signed Response held by its own signature; an unsigned copy of the Response carries that signature; #{LENIENT}") do |s|
             into_signature(s, Import::XmlMini::ROOT_NS).try { |edit| [edit] }
           end,
-          response("response-in-extensions", "the signed Response moved into the Extensions of an unsigned copy") do |s|
+          response("response-in-extensions", "signed Response moved into Extensions; an unsigned copy of the Response holds them") do |s|
             into_extensions(s).try { |edit| [edit, Edit.new(s.sig.start, s.sig.stop, "")] }
           end,
           commented,
@@ -155,7 +165,9 @@ module Gori
              else
                value.to_slice.rindex('.'.ord.to_u8) || value.byte_index('@') || value.bytesize
              end
-        Attack.new(name, "the signed value is unchanged; accepted as another user if the server stops reading at the comment",
+        read, rest = value.byte_slice(0, at), value.byte_slice(at)
+        Attack.new(name, "#{"#{read}<!---->#{rest}".inspect}#{SAME_VALUE}; " \
+                         "accepted as #{read.inspect} if the server stops reading at the comment",
           document([insert(node.inner + at, "<!---->")]))
       end
 

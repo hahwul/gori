@@ -15,10 +15,34 @@ class Gori::Tui::RepeaterView
   # request (headers/target/params — all editable); the decoded editor holds the XML,
   # re-encoded back into the param on send (if edited). Sent as a NORMAL request.
   def load_saml(detail : Store::FlowDetail, doc : Saml::Doc) : Nil
+    @saml_raw.clear
+    @saml_name_id = ""
+    @saml_last_attack = nil
+    forget_saml_variants
+    adopt_saml(doc)
+    seed_decode(detail, :saml, doc.xml)
+  end
+
+  # Take the parameter the envelope carries now as the splice target, and keep its value when
+  # `Saml.encode_value` would not write the same one back.
+  private def adopt_saml(doc : Saml::Doc) : Nil
+    @saml_raw.clear if doc.binding != @saml_binding # a value of the other binding decodes no more
     @saml_param = doc.param
     @saml_binding = doc.binding
     @saml_location = doc.location == :query ? :query : :body
-    seed_decode(detail, :saml, doc.xml)
+    value = doc.value
+    if value && value != Saml.encode_value(doc.xml, doc.binding)
+      @saml_raw[doc.xml] = value
+    else
+      @saml_raw.delete(doc.xml)
+    end
+  end
+
+  # The parameter value DECODED stands for. `wire_text`: `text` would turn a CRLF inside the
+  # document into LF.
+  private def saml_value : String
+    xml = @decoded.wire_text
+    @saml_raw[xml]? || Saml.encode_value(xml, @saml_binding)
   end
 
   # Load a GraphQL flow: envelope = full request; decoded = the operation as readable
@@ -97,13 +121,14 @@ class Gori::Tui::RepeaterView
   end
 
   # Re-encode the (edited) decoded payload back into the envelope — SAML param via
-  # replace_param, GraphQL body via recompose — and resync Content-Length, so the
+  # `commit_saml`, GraphQL body via recompose — and resync Content-Length, so the
   # ENVELOPE is always the authoritative wire request. Only when the payload changed.
   private def commit_decoded : Nil
     return unless @decode_kind && @decoded_dirty
+    return commit_saml if @decode_kind == :saml
     # Honour the Auto-Content-Length toggle like the plain / MARK send paths do; with
     # Auto-CL off, an intentionally-desynced length (a smuggling test) must survive.
-    spliced = splice_decoded_into(@editor.text)
+    spliced = graphql_splice_text(@editor.text)
     @editor.set_text_keeping_head_eols(@auto_content_length ? sync_cl_text(spliced) : spliced)
     @decoded_dirty = false
   end
@@ -112,15 +137,18 @@ class Gori::Tui::RepeaterView
   # param/binding), so an envelope-side edit shows up decoded. Leaves DECODED untouched
   # when the envelope no longer decodes (a mid-edit break shouldn't clobber it).
   private def refresh_decoded : Nil
-    tgt, head, body = envelope_parts
     case @decode_kind
     when :saml
-      if doc = Saml.from_flow(tgt, head, body, nil, nil)
-        @saml_param, @saml_binding = doc.param, doc.binding
-        @saml_location = doc.location == :query ? :query : :body
-        @decoded.set_text(doc.xml) if doc.xml != @decoded.text
+      if doc = saml_envelope_doc
+        if doc.xml != @decoded.wire_text # another document, and `set_text` drops the undo history
+          @saml_raw.clear
+          forget_saml_variants
+          @decoded.set_text(doc.xml)
+        end
+        adopt_saml(doc)
       end
     when :graphql
+      tgt, head, body = envelope_parts
       if op = Graphql.from_flow(tgt, head, body)
         # Recompute the re-encode target too (mirrors SAML): an envelope edit that moves the
         # op from ?query=… (GET) to a JSON body (POST) must retarget the splice, else commit
@@ -143,24 +171,50 @@ class Gori::Tui::RepeaterView
     {target, head.to_slice, body.empty? ? nil : body.to_slice}
   end
 
-  private def splice_decoded_into(env : String) : String
-    case @decode_kind
-    when :saml    then saml_splice_text(env)
-    when :graphql then graphql_splice_text(env)
-    else               env
+  # `commit_decoded` for SAML, over the envelope's own terminators: a raw CR in the body can sit
+  # inside the parameter (base64 in lines, a trailing CRLF), and the LF projection loses it.
+  private def commit_saml : Nil
+    head, body = saml_envelope_split
+    lines = head.lines(chomp: false)
+    if @saml_location == :query # Redirect: rewrite the request-line query (no body)
+      with_line(lines, 0) { |line| saml_query_line(line, saml_value) }
+      @editor.set_text("#{lines.join}#{body}")
+    elsif body # POST: replace the body param, keep the rest
+      body = Saml.replace_param(body, @saml_param, saml_value)
+      # The Auto-Content-Length toggle decides, as in `commit_decoded`.
+      if @auto_content_length && (idx = resyncable_cl_index(lines.map(&.chomp)))
+        with_line(lines, idx) { "Content-Length: #{body.bytesize}" }
+      end
+      @editor.set_text("#{lines.join}#{body}")
     end
+    @decoded_dirty = false
   end
 
-  private def saml_splice_text(env : String) : String
-    value = Saml.encode_value(@decoded.text, @saml_binding)
-    if @saml_location == :query # Redirect: rewrite the request-line query (no body)
-      lines = env.split('\n')
-      lines[0] = saml_query_line(lines[0], value) if lines[0]?
-      lines.join('\n')
-    else # POST: replace the body param, keep the rest
-      sep = env.index("\n\n") || return env
-      "#{env[0, sep]}\n\n#{Saml.replace_param(env[(sep + 2)..], @saml_param, value)}"
-    end
+  # Replace one line of a head, and leave the terminator it has.
+  private def with_line(lines : Array(String), idx : Int32, & : String -> String) : Nil
+    return unless line = lines[idx]?
+    text = line.chomp
+    lines[idx] = "#{yield text}#{line.byte_slice(text.bytesize)}"
+  end
+
+  # {head with its blank line, body}: the body is nil without a blank line to start it.
+  private def saml_envelope_split : {String, String?}
+    wire = @editor.wire_text.to_slice
+    return {String.new(wire), nil} unless sep = Env.head_body_separator(wire)
+    {String.new(wire[0, sep.sum]), String.new(wire[sep.sum..])}
+  end
+
+  # The SAML message in the envelope as it stands, its value read with the terminators it has.
+  private def saml_envelope_doc : Saml::Doc?
+    target, head, _ = envelope_parts
+    Saml.from_flow(target, head, saml_envelope_split[1].presence.try(&.to_slice), nil, nil)
+  end
+
+  # Is the parameter DECODED is written back to still there? `Saml.replace_param` would append it
+  # to another body, and a request without one takes nothing.
+  private def saml_param_present? : Bool
+    pairs = @saml_location == :query ? envelope_parts[0].partition('?')[2] : saml_envelope_split[1]
+    !!pairs.try(&.split('&').any?(&.starts_with?("#{@saml_param}=")))
   end
 
   # Rewrite a request line's query with the SAML param re-encoded (Redirect binding),
