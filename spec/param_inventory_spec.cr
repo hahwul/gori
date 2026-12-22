@@ -21,7 +21,8 @@ private def pi_flow(store : Gori::Store, target : String, *, host = "shop.test",
     body: b, source: Gori::FlowSource::Kind::Proxy))
   rb = resp_body.is_a?(String) ? resp_body.to_slice : resp_body
   store.update_response(Gori::Store::CapturedResponse.new(
-    flow_id: id, status: 200, head: "HTTP/1.1 200 OK\r\n#{resp_headers}\r\n".to_slice, body: rb))
+    flow_id: id, status: 200, head: "HTTP/1.1 200 OK\r\n#{resp_headers}\r\n".to_slice, body: rb,
+    content_type: resp_headers.lchop?("Content-Type: ").try(&.chomp)))
   id
 end
 
@@ -326,6 +327,26 @@ describe Gori::ParamInventory do
         got = PI.seed_names(store, rows)
         got[invoices].should eq(["tenant"])
         got[orders].should be_empty # /invoices carries only `page`, which /orders already has
+      end
+    end
+
+    # The mass-assignment guess: a read shows the field, the write never sends it.
+    it "puts the fields the endpoint's responses return first, whatever the method" do
+      with_store do |store|
+        json = "Content-Type: application/json\r\n"
+        pi_flow(store, "/orders?tenant=1")
+        pi_flow(store, "/me", resp_headers: json, resp_body: %({"email":"a","role":"user"}))
+        pi_flow(store, "/other", resp_headers: json, resp_body: %({"elsewhere":1}))
+        id = pi_flow(store, "/me", method: "PATCH", req_headers: json, body: %({"email":"b"}))
+        PI.seed_names(store, store.flow_rows([id]))[id].should eq(["role", "tenant"])
+      end
+    end
+
+    it "keeps only field-shaped response names" do
+      with_store do |store|
+        id = pi_flow(store, "/m", resp_headers: "Content-Type: application/json\r\n",
+          resp_body: %({"42":1,"a1b2c3d4e5f60718":1,"a b":1,"x\\r\\ny":1,"":1,"#{"n" * 65}":1,"tags":["t"],"_ok-1.b":1}))
+        PI.seed_names(store, store.flow_rows([id]))[id].should eq(["tags", "_ok-1.b"])
       end
     end
 

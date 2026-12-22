@@ -75,7 +75,7 @@ describe "Fuzzer Project payload set" do
       ov.handle_key(okey(Termisu::Input::Key::Down)) # Type row → the query field
       otype(ov, "host:api.test")
       ov.handle_key(okey(Termisu::Input::Key::Down)) # → projection selector
-      2.times { ov.handle_key(okey(Termisu::Input::Key::Right)) }
+      3.times { ov.handle_key(okey(Termisu::Input::Key::Right)) }
       ov.handle_key(okey(Termisu::Input::Key::Down)) # → the sensitive row
       ov.handle_key(okey(Termisu::Input::Key::Space, ' '))
       built = ov.build_spec.not_nil!.project_spec.not_nil!
@@ -119,13 +119,13 @@ describe "Fuzzer Project payload set" do
       ov = FuzzSetOverlay.editing(SetSpec.project("", Gori::PayloadFrom::Projection::ParamNames, false), 0)
       2.times { ov.handle_key(okey(Termisu::Input::Key::Down)) } # → the projection selector
       seen = [] of String
-      5.times do
+      6.times do
         backend = MemoryBackend.new(80, 24)
         ov.render(Screen.new(backend), Rect.new(0, 0, 80, 24))
         seen << (0...24).map { |y| backend.row(y) }.join("\n")
         ov.handle_key(okey(Termisu::Input::Key::Right))
       end
-      ["‹ param-names ›", "‹ param-values ›", "‹ path-segments ›", "‹ js-endpoints ›", "‹ extracted ›"].each_with_index do |chip, i|
+      ["‹ param-names ›", "‹ response-names ›", "‹ param-values ›", "‹ path-segments ›", "‹ js-endpoints ›", "‹ extracted ›"].each_with_index do |chip, i|
         seen[i].should contain(chip)
       end
       seen.last.should contain("needs Secrets")

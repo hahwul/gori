@@ -57,7 +57,7 @@ module Gori
             end
           end
           # Candidate names the project already used (#1352): tested after `--name` and BEFORE the
-          # built-in list and `--wordlist`. Only the param-names projection is a list of names.
+          # built-in list and `--wordlist`. Only param-names and response-names are lists of names.
           payload_from_flags(p, "gori run mine", payload_from, "Candidate names") { |spec| name_specs << spec }
           p.on("--bucket=N", "Names stuffed per request before bisection (per location)") { |v| bucket = parse_count(v, "--bucket") }
           p.on("--concurrency=N", "Parallel requests (default 10)") { |v| concurrency = parse_count(v, "--concurrency") }
@@ -86,9 +86,9 @@ module Gori
         # A Miner name source is a list of NAMES. Refused before anything is read or sent, naming
         # the flag, rather than reaching the builder's own (identical) refusal after a project open.
         name_specs.each do |spec|
-          next if spec.projection.param_names?
+          next if spec.projection.names?
           abort "gori run mine: --payload-from #{spec.label.inspect}: a Miner name source reads parameter NAMES — " \
-                "use the param-names projection (#{spec.projection.label} is a value list; feed it to `gori run fuzz`)"
+                "use the param-names or response-names projection (#{spec.projection.label} is a value list; feed it to `gori run fuzz`)"
         end
         name_specs = name_specs.map(&.apply(payload_from.policy))
         request_macro = request_macro_spec("gori run mine", macro_flags)
