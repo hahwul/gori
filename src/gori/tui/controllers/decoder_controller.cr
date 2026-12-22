@@ -55,6 +55,9 @@ module Gori::Tui
 
     @sessions : Array(DecoderSession)
 
+    # This window's sub-tabs as it last read or wrote them. See `persist_sessions`.
+    @persisted : Array(DecoderSessions::Tuple3)
+
     def initialize(host : Host)
       super(host)
       @popup = ChainComplete.new
@@ -63,7 +66,7 @@ module Gori::Tui
       @dirty = false         # session set changed since the last persist
       # Restore this project's open sub-tabs. Always ≥1 (a blank session when nothing was
       # persisted).
-      src = restore_sessions
+      src = @persisted = restore_sessions
       src = [{"", "", ""}] if src.empty?
       @sessions = src.map { |(input, chain, name)| make_session(input, chain, name.empty? ? nil : name) }
       @idx = 0
@@ -717,8 +720,15 @@ module Gori::Tui
     end
 
     # Write the open sub-tabs into THIS project's store. Returns whether the write committed.
+    # The row holds every window's sub-tabs, so only what changed here since the last read or
+    # write goes into it (`DecoderSessions.merge`), inside the transaction that reads it.
     private def persist_sessions : Bool
-      store.set_setting(Store::DECODER_SESSIONS_KEY, DecoderSessions.to_json(session_tuples))
+      base, ours = @persisted, session_tuples
+      saved = store.mutate_setting(Store::DECODER_SESSIONS_KEY) do |raw|
+        DecoderSessions.to_json(DecoderSessions.merge(base, ours, raw ? DecoderSessions.parse(raw) : [] of DecoderSessions::Tuple3))
+      end
+      @persisted = ours if saved
+      saved
     end
 
     # This project's persisted sub-tabs (none yet for a fresh store).
