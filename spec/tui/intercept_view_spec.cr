@@ -1055,6 +1055,22 @@ describe "Intercept verbs (P1)" do
     end
   end
 
+  it "refuses to forward an h2 edit with a line that is not a header, and keeps it held" do
+    tmp_interceptor do |ic|
+      item = ic.enqueue_request("GET /a HTTP/2\r\nHost: h\r\n\r\n".to_slice, method: "GET",
+        target: "/a", host: "h", port: 443, scheme: "https", http2: true).not_nil!
+      view = InterceptView.new
+      view.reload(ic)
+      view.toggle_edit
+      view.replace_editor("GET /b HTTP/2\r\nHost: h\r\nx-typo 1\r\n\r\n")
+      view.refused_edit.not_nil![1].should contain("x-typo 1")
+      ic.get(item.id).should_not be_nil
+
+      view.replace_editor("GET /b HTTP/2\r\nHost: h\r\nx-typo: 1\r\n\r\n")
+      view.refused_edit.should be_nil
+    end
+  end
+
   # `$EDITOR` holds the screen, not the proxy: a hold forwarded meanwhile (reap, MCP, toggle
   # off) used to take the edit anyway and toast "applied external edit" over a buffer the
   # next reload dropped.

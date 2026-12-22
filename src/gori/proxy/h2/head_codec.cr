@@ -193,12 +193,9 @@ module Gori::Proxy::H2
     # the original block unchanged and says so, rather than guessing (#492 decision A).
     def parse_request(head : Bytes, original : Array(HPACK::Field)) : Array(HPACK::Field)?
       return nil unless h1_faithful?(original, request: true)
-      start, lines = split_head(head)
-      return nil unless start
-      method, path = request_line(start)
-      return nil unless method && path
-      pairs = header_lines(lines)
-      return nil unless pairs
+      parts = request_parts(head)
+      return nil if parts.is_a?(String)
+      method, path, pairs = parts
 
       fields_out = request_pseudo(original, method, path, resolve_authority(pairs, original))
       append_regular(fields_out, pairs, original)
@@ -245,12 +242,9 @@ module Gori::Proxy::H2
     # Invert `synth_response`. See `parse_request`.
     def parse_response(head : Bytes, original : Array(HPACK::Field)) : Array(HPACK::Field)?
       return nil unless h1_faithful?(original, request: false)
-      start, lines = split_head(head)
-      return nil unless start
-      status = status_code(start)
-      return nil unless status
-      pairs = header_lines(lines)
-      return nil unless pairs
+      parts = response_parts(head)
+      return nil if parts.is_a?(String)
+      status, pairs = parts
 
       fields_out = [] of HPACK::Field
       seen = false
@@ -267,6 +261,36 @@ module Gori::Proxy::H2
       fields_out.unshift(HPACK::Field.new(":status", status)) unless seen
       append_regular(fields_out, pairs, original)
       fields_out
+    end
+
+    # Why `parse_request` / `parse_response` cannot read an edited head back into fields, or nil
+    # when they can. `h1_unfaithful_reason` is the other half: that one is about the message that
+    # was held, this one about the text written over it.
+    def unreadable_head_reason(head : Bytes, request : Bool) : String?
+      (request ? request_parts(head) : response_parts(head)).as?(String)
+    end
+
+    private def request_parts(head : Bytes) : {String, String, Array({String, String})} | String
+      start, lines = split_head(head)
+      return "it has no request line" unless start
+      method, path = request_line(start)
+      return "#{shown(start)} is not a request line with a method and a path" unless method && path
+      pairs = header_lines(lines)
+      pairs.is_a?(String) ? pairs : {method, path, pairs}
+    end
+
+    private def response_parts(head : Bytes) : {String, Array({String, String})} | String
+      start, lines = split_head(head)
+      return "it has no status line" unless start
+      status = status_code(start)
+      return "#{shown(start)} is not a status line with a numeric code" unless status
+      pairs = header_lines(lines)
+      pairs.is_a?(String) ? pairs : {status, pairs}
+    end
+
+    # A line of an edit, quoted for a one-line message.
+    private def shown(line : String) : String
+      (line.size > 60 ? "#{line[0, 60]}…" : line).inspect
     end
 
     # Put the ORIGINAL `content-length` back. DATA frames stream untouched (body rewrite is
@@ -625,14 +649,14 @@ module Gori::Proxy::H2
     end
 
     # `name: value` per line, stopping at the blank line that ends the head. A non-empty
-    # line with no colon is not a header field: the head is unusable and the caller keeps
-    # the original block rather than inventing a name for it.
-    private def header_lines(lines : Array(String)) : Array({String, String})?
+    # line with no name is not a header field: the head is unusable (the reason comes back) and
+    # the caller keeps the original block rather than inventing a name for it.
+    private def header_lines(lines : Array(String)) : Array({String, String}) | String
       fields_out = [] of {String, String}
       lines.each do |line|
         break if line.empty?
         pair = header_field(line)
-        return nil unless pair
+        return "#{shown(line)} is not a `name: value` header line" unless pair
         fields_out << pair
       end
       fields_out

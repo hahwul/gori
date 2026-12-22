@@ -92,7 +92,7 @@ Intercept works on HTTP/2 without downgrading the connection, so gRPC clients ke
 - **A held request delays later requests on the same connection.** HTTP/2 requires new streams to reach the origin in order, so requests that start *after* a held one wait for your decision, including while gori is still buffering that request's body. Requests already in flight keep uploading, all responses keep arriving, and a held *response* delays nothing.
 - **A Match & Replace *body* rule needs the hold to cover the body.** As on HTTP/1.1, it runs before you see the message, so the queue shows the rewritten body with its `Content-Length` made true, and forwarding it unchanged sends the rewrite. A head-only hold is left unrewritten, and so is a rewrite that would grow a held response, or a held request past the origin's initial window, because the hold can only send what the receiver is known to accept. History says so on the flow.
 
-Everything a head rule cannot express on HTTP/2 ([Head rules on HTTP/2](#head-rules-on-http-2), below) applies to a head you edit by hand too.
+Everything a head rule cannot express on HTTP/2 ([Head rules on HTTP/2](#head-rules-on-http-2), below) applies to a head you edit by hand too. An edit whose head HTTP/2 or HTTP/3 cannot carry, such as a header line with no `:`, is refused with the line named, and the message stays held.
 
 ## Scope
 

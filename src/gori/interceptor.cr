@@ -4,6 +4,7 @@ require "./scope"
 require "./intercept_filter"
 require "./url"
 require "./ascii_bytes"
+require "./proxy/h2/head_codec"
 
 module Gori
   # The Intercept lens (P4 — the human decides): when enabled, an in-flight HTTP
@@ -158,9 +159,10 @@ module Gori
       #
       # Asked by every surface that offers an edit, BEFORE it decides — because the settle side
       # can only discard, and discarding after an ack is how "edited: GET 127.0.0.1/unf3" came
-      # to mean "the original request went on the wire byte for byte". Both facts are already
-      # known: `edit_refusal` was computed when the message was held, and the head/body split
-      # is `Interceptor.split_edit`, the same one the h2 gate encodes against.
+      # to mean "the original request went on the wire byte for byte". Every fact is already
+      # known: `edit_refusal` was computed when the message was held, the head/body split is
+      # `Interceptor.split_edit`, the same one the h2 gate encodes against, and whether the
+      # edited head still reads as one is the parser that gate runs.
       #
       # A refusal leaves the message HELD. Nothing was decided, so the operator can still
       # forward it, drop it, or write a different edit.
@@ -168,7 +170,17 @@ module Gori
         if reason = @edit_refusal
           return reason
         end
-        return nil unless head_only? && Interceptor.split_edit(bytes)[1]
+        # h1 forwards the operator's bytes as they are, and a WebSocket message has no head.
+        return nil unless head_only? || http2? || http3?
+        head, has_body = Interceptor.split_edit(bytes)
+        return head_only_refusal if head_only? && has_body
+        return nil unless http2? || http3?
+        reason = Proxy::H2::HeadCodec.unreadable_head_reason(head, kind.request?) || return nil
+        "gori cannot send this edit over #{http3? ? "HTTP/3" : "HTTP/2"}: #{reason}. Fix it, or " \
+        "forward the message unedited"
+      end
+
+      private def head_only_refusal : String
         "this HTTP/2 hold covers the HEAD only, so the body in this edit has nowhere to go — " \
         "gori buffers a held h2 body only when the message declares a content-length it can " \
         "hold, and this one does not (a streaming body, or one over the ceiling), so its DATA " \
