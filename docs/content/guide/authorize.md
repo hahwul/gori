@@ -33,7 +33,7 @@ Press `i` on the tab to open the identities card. A fresh project starts with tw
 | `b` | Make this one the baseline |
 | `esc` | Close |
 
-The add / edit form has four fields: a **name** (unique and compared case-insensitively, with a duplicate refused on all three surfaces), the headers to **remove** (`drop headers:`, comma-separated), the headers to **set** (one `Name: value` per line), and **refresh before** (`off`, `jwt-exp` or `ttl=10m`; see [Refreshing a slot](#refreshing-a-slot)). The slot's refresh steps are listed read-only on the line above it. `⇥` moves between fields, `↵` saves (inside the set-headers editor it inserts a newline). A header line whose name is not a valid token, or whose value carries a CR or LF, is refused, and the error names the line.
+The add / edit form has five fields: a **name** (unique and compared case-insensitively, with a duplicate refused on all three surfaces), the headers to **remove** (`drop headers:`, comma-separated), the headers to **set** (one `Name: value` per line), **refresh before** (`off`, `jwt-exp` or `ttl=10m`; see [Refreshing a slot](#refreshing-a-slot)), and the **signer** (see [Signing as a slot](#signing-as-a-slot)). The slot's refresh steps are listed read-only on the line above it. `⇥` moves between fields, `↵` saves (inside the set-headers editor it inserts a newline). A header line whose name is not a valid token, or whose value carries a CR or LF, is refused, and the error names the line.
 
 Identities are saved with the project, so `gori run authorize` and the MCP tools default to the same set you configured here. The list shows header names only, so a session cookie is not shown on screen. The form shows values.
 
@@ -81,6 +81,34 @@ A **refresh before** policy runs the refresh automatically before a send that go
 Only the operator arms a policy. An automatic refresh in the TUI sends the steps with the slot's live credentials and skips the up-front scope check. An agent over `gori mcp` can therefore set `refresh_before` only to `off`, and when it changes the steps of an armed slot (its `refresh` list, or the request or target of one of its Repeater sessions) the policy turns off and the reply says so. It can still run the steps by hand with `refresh_session_slot`, which is gated like any agent send.
 
 Each refresh step lands in History with source `refresh` (`src:refresh`, SRC `RFRSH`), each refresh writes one event, and the `session:NAME` chip shows `⟳` while one runs and `!` after one failed. A failure also raises a notification and leaves the send going out with the value it had. A failed automatic refresh waits 30 s before it tries again, and after 3 failures in a row it switches off until a manual refresh succeeds. A step whose Repeater session was deleted stays in the list as `(deleted)` and refuses to run. Values stay per process. A refresh in the TUI does not update a running `gori mcp`.
+
+## Signing as a Slot
+
+An AWS API (API Gateway, S3, SQS and the rest) checks a signature over the request. Edit a captured one, or let a sweep change it, and the origin answers `403` before it reads the change. Give the slot a **signer** and gori signs every request that goes out as that slot with AWS Signature Version 4:
+
+```bash
+printf %s "$AWS_KEY" | gori run project env set AWS_KEY --value-stdin
+printf %s "$AWS_SECRET" | gori run project env set AWS_SECRET --value-stdin
+gori run session add --name aws --signer 'aws-sigv4 access=AWS_KEY secret=AWS_SECRET'
+gori run repeater 42 --slot aws
+```
+
+The signer is one line, the same in the form's **signer** field, `gori run session add`/`edit --signer`, and the `signer` argument of MCP `create_session_slot`/`update_session_slot`. `off` removes it.
+
+| Part | Meaning |
+|------|---------|
+| `access=`, `secret=` | The **names** of the [env vars](/guide/repeater-and-fuzzer/#environment-variables) that hold the access key ID and the secret access key |
+| `token=` | The name of the env var that holds the session token, for temporary credentials |
+| `region=`, `service=` | What to sign for, such as `us-east-1` and `execute-api`. Without them gori reads both from the `Credential=` of the request's own `Authorization` |
+
+The slot stores names and never a key, so a slot listing shows no credential. The values stay with the env vars. A project env var is saved in the project and goes into a [project archive](/guide/proxy/#project-archives) with it, so keep the keys in a global env var if you share the project.
+
+- **What it covers.** Repeater, Fuzzer (race and pipeline included), Miner, Sequencer, Discover, Probe's active checks and the redirect hops that stay on the origin. It runs last, after the header overlay and the Miner's `--hook`, over the bytes the connection carries. `--verbatim` does not turn it off, as it does not turn off the overlay.
+- **What it writes.** `Authorization`, `X-Amz-Date`, `X-Amz-Security-Token`, and `X-Amz-Content-Sha256` for S3 or when the request already has one. A captured `X-Amz-Security-Token` is removed when the signer names no token. Nothing else in the request changes. The recorded flow shows the signed request, and a Fuzzer row keeps showing the template.
+- **Authorize.** Each identity signs with its own signer, never with the active slot's. Two identities that differ only in their signer are two callers, and both are sent. Make a slot with a signer the baseline too: the request as captured carries its old signature, so the origin refuses it and there is nothing to compare against.
+- **When it cannot sign**, gori sends nothing and says why: an env var that is not set, or no region or service to sign for. A crawled URL has no `Authorization` to read them from, so Discover needs `region=` and `service=` on the slot. So does a Fuzzer redirect hop.
+
+It does not sign a [field-list send](/guide/repeater-and-fuzzer/), which takes no slot at all, an intercept forward or any other proxied request, which the client signed itself, or a slot's own refresh steps. A redirect hop to another origin carries neither the signature nor the token. A body signed chunk by chunk (`STREAMING-AWS4-HMAC-SHA256-PAYLOAD`) is refused. With `region=` and `service=` set, the slot signs requests to any host you send to, so use it for one API at a time.
 
 ## The Baseline
 
@@ -227,7 +255,7 @@ Four MCP tools drive the same engine as a background job: `authorize_start` (ret
 
 `authorize_results` puts the answer first. `access_control` names the outcome in one token (`BYPASS`, `enforced`, `review`, `error`, or `nothing_sent`; the last two both mean nothing was compared), `summary` says it in a sentence, and `bypasses` lists every request where a non-baseline identity was served the baseline's response, flat and never paged. Past the 40 KB reply budget the rest are named by flow id in `bypasses_unshown_ids`, and their detail is in the `results` rows marked `bypass: true`.
 
-Six more manage the slots: `list_session_slots` (with the active one named, header values `[REDACTED]` unless you ask), `create_session_slot`, `update_session_slot`, `delete_session_slot`, `set_active_session_slot` (picks the identity every other tool's sends go out as, for the life of that server process), and `refresh_session_slot` (runs a slot's refresh steps now).
+Six more manage the slots: `list_session_slots` (with the active one named, header values `[REDACTED]` unless you ask), `create_session_slot`, `update_session_slot` (both take a [`signer`](#signing-as-a-slot)), `delete_session_slot`, `set_active_session_slot` (picks the identity every other tool's sends go out as, for the life of that server process), and `refresh_session_slot` (runs a slot's refresh steps now).
 
 A run is capped at 2,000 sends, and the cap counts `flows × identities`. A 500-row query under five identities (2,500 sends) is refused up front, naming both factors, instead of being truncated. Layer-1 scope is strict here. An out-of-scope target needs `allow_unscoped:true`.
 
