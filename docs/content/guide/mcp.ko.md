@@ -101,7 +101,7 @@ gori mcp --read-only
 
 | 시작 방법 | 도구 | `tools/list` | 토큰 | 용도 |
 | --- | ---: | ---: | ---: | --- |
-| `gori mcp` | 204 | ~215 KB | ~55k | 전부 (직접 실행할 때의 기본값) |
+| `gori mcp` | 205 | ~216 KB | ~55k | 전부 (직접 실행할 때의 기본값) |
 | `--read-only` | 66 | ~67 KB | ~17k | 읽기 도구와 순수 연산; 실제 요청 전송 없음 |
 | `--tools=@analysis` | 5 | ~9 KB | ~2k | 시작할 때 바인딩한 캡처 분석; 프로젝트 전환·TUI 메시지 없음 |
 | `--tools=@recon` | 40 | ~53 KB | ~13k | 캡처를 읽고 파악, 패시브 스캔, 요청 재전송, 이슈·노트 기록 (`--install-*`의 기본값) |
@@ -368,6 +368,7 @@ gori run shell --db=DB --print --format json --client=session-42
 | `race_requests` | 저장된 HTTP Repeater 세션 둘 이상(`repeater_ids`)을 하나의 동기화된 레이스로 발사: HTTP/1.1 last-byte sync, 또는 `http2:true`로 HTTP/2, `http3:true`로 HTTP/3 위의 single-packet 공격. 모든 멤버는 같은 오리진과 전송을 공유해야 하며, 결과에 멤버별 세션 id, 타이밍, 가린 헤드와 본문이 담깁니다(본문은 응답 예산을 나눠 씀) |
 | `timing_requests` | 저장된 HTTP Repeater 세션 정확히 두 개(`repeater_ids`)의 차등 타이밍 분석: A/B 쌍을 `count`번 보내(동기화된 single-packet/last-byte 레이스, 또는 `interleaved:true`) 판정(`a_slower` / `b_slower` / `no_difference` / `inconclusive`)과 순서 편향 비율, 이항 p-값, 변형별 사분위수를 돌려줍니다 |
 | `create_repeater` / `update_repeater` / `delete_repeater` | Repeater 세션 하나를 관리. 모든 응답이 `id` 옆에 `tui_index`를 싣고, 삭제는 없앤 탭 번호(`was_tui_index`)를 밝힌 뒤 나머지를 다시 번호 매깁니다. `create_repeater{curl}`은 복사한 curl 명령으로 세션을 만듭니다 |
+| `saml_attacks` | 캡처한 폼 POST에 있는 `SAMLResponse`의 [서명 우회 변형](/ko/reference/cli/#run-saml). `attack`이 없으면 맞는 변형을 나열하고, 있으면 그 변형을 보낼 수 있는 Repeater 세션으로 저장합니다 |
 | `create_repeaters` | 캡처된 flow 여러 개에서 탭을 하나씩 시드합니다. OpenAPI 임포트의 두 번째 단계입니다(아래 참고). 첫 세션을 만들기 전에 모든 flow의 존재를 확인합니다 |
 | `delete_repeaters` / `update_repeaters` | 일괄 닫기, 일괄 재라벨(태그와 이름 접사만. 요청 바이트를 쓰는 건 `update_repeater`입니다). 둘 다 필터가 아니라 id만 받습니다. 먼저 `get_repeater_context{filter}`로 좁힌 뒤 돌려받은 id를 넘기세요. 삭제는 `confirm:true`가 필요하고, 모르는 id 하나면 호출 전체를 거절합니다 |
 | `move_repeater` | 서브탭 스트립을 재배치합니다. 절대 탭 번호는 `to_index`, 한 칸 이동은 `direction`. 열려 있는 TUI가 알아서 새 순서를 반영합니다 |

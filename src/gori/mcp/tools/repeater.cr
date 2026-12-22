@@ -183,6 +183,61 @@ module Gori
       # `Env.mask_secrets`: a masked row put `$NAME` on the wire from the TUI and the value from
       # MCP and the CLI, and a binding value masked into an SNI minted a `$NAME` no send path can
       # resolve. Redaction happens on the way OUT: every field returned to the LLM is masked.
+      # Lists, or builds one and saves it as a Repeater tab. The variant is never answered as text:
+      # an agent copying kilobytes of base64 by hand breaks the signature it is testing.
+      @[Tool("saml_attacks", gated: true, agent_action: true, permission: "write", feature: "repeater")]
+      private def saml_attacks(h) : Result
+        flow_id = int(h, "flow_id")
+        return Result.new(id_error(h, "flow_id"), is_error: true) if flow_id.nil?
+        flow = store.get_flow(flow_id)
+        return not_found("no flow with id #{flow_id}") unless flow
+        doc = Saml.from_flow(flow.row.target, flow.request_head, flow.request_body, nil, nil)
+        if why = saml_attack_refusal(doc)
+          return err("flow #{flow_id}: #{why}", "INVALID_ARGUMENT", field: "flow_id")
+        end
+        return err("flow #{flow_id} carries no SAML message", "INVALID_ARGUMENT", field: "flow_id") unless doc
+        attacks = begin
+          Saml.attacks(doc.xml, str(h, "name_id").presence)
+        rescue ex : Gori::Error
+          return Result.new(ex.message || "cannot build SAML variants", is_error: true)
+        end
+        name = str(h, "attack").presence
+        return items_result(Saml.attacks_json(attacks)) unless name
+        attack = attacks.find { |a| a.name == name }
+        unless attack
+          return err("unknown attack #{name.inspect}; one of: #{Saml::ATTACK_NAMES.join(", ")}", "INVALID_ARGUMENT", field: "attack")
+        end
+        xml = attack.xml
+        return err("#{name} does not fit this response: #{attack.note}", "INVALID_ARGUMENT", field: "attack") unless xml
+        request = saml_attack_request(flow, doc.param, xml)
+        return Result.new("flow #{flow_id}'s request head does not end in CRLF CRLF, so its Content-Length cannot be updated for the new body", is_error: true) unless request
+        create_repeater({
+          "flow_id"        => JSON::Any.new(flow_id),
+          "request_base64" => JSON::Any.new(Base64.strict_encode(request)),
+          "name"           => JSON::Any.new("saml #{name}"),
+        })
+      end
+
+      private def saml_attack_refusal(doc : Saml::Doc?) : String?
+        case
+        when doc.nil?                    then "carries no SAML message"
+        when doc.param != "SAMLResponse" then "holds a #{doc.param}; the variants are for a SAMLResponse"
+        when doc.binding != :post        then "uses the Redirect binding, which signs the URL and not the XML"
+        when doc.location != :body       then "carries the SAMLResponse outside the form body"
+        when doc.projected               then "has a chunked or compressed body, so an edited value cannot be put back into it"
+        end
+      end
+
+      private def saml_attack_request(flow, param : String, xml : String) : Bytes?
+        bytes = Repeater::FlowRequest.build(flow).bytes
+        at, width = Env.head_body_separator(bytes) || return nil
+        # `resync_content_length` edits a CRLF head only; behind any other the new body would go
+        # out under the old length.
+        return nil unless width == 4
+        body = Saml.replace_param(String.new(bytes[at + width..]), param, Saml.encode_value(xml, :post))
+        Repeater::FlowRequest.resync_content_length("#{String.new(bytes[0, at + width])}#{body}".to_slice)
+      end
+
       @[Tool("create_repeater", gated: true, agent_action: true, permission: "write", feature: "repeater")]
       private def create_repeater(h) : Result
         issue_id = int(h, "issue_id")
@@ -1288,6 +1343,17 @@ module Gori
       # wrong side of it by landing in the wrong place in a 1,300-line method.
       private def list_repeater_tools(j : JSON::Builder) : Nil
         return unless @allow_actions
+
+        tool j, "saml_attacks",
+          "Signature-bypass variants of the SAMLResponse in a captured form POST (signature " \
+          "removal, signature wrapping, NameID comment). No key is needed or forged. Without " \
+          "`attack`: {items:[{name, applies, note}]}. With it, saves that variant as a repeater " \
+          "session and replies like create_repeater; send it with send_request{repeater_id}. " \
+          "Assertions expire, so capture a fresh login first." do |s|
+          s.field "flow_id", intprop("the captured POST to the service provider"), required: true
+          s.field "attack", enumprop("the variant to save", Gori::Saml::ATTACK_NAMES)
+          s.field "name_id", strprop("user to name in the forged assertion (default: the original)")
+        end
 
         tool j, "create_repeater",
           "Create a repeater session from target + request (or curl), flow_id or issue_id. " \

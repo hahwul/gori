@@ -54,6 +54,13 @@ module Gori
         # attribute VALUE in O(1) with no parent walk — see `Parser#child_ns` for why this
         # is one shared Hash for almost every node rather than one per node.
         getter ns : NsMap
+        # Byte offsets into the parsed document: the whole element is `start...stop`, its content
+        # `inner...inner_stop`. `Saml.attacks` moves a signed element by its exact bytes, which no
+        # re-serialization would keep. Valid only for a source that parsed without scrubbing.
+        property start = 0
+        property inner = 0
+        property inner_stop = 0
+        property stop = 0
 
         def initialize(@uri : String, @local : String, @prefix : String,
                        @attrs : Array(Attr), @ns : NsMap)
@@ -281,6 +288,7 @@ module Gori
         # --- tags ----------------------------------------------------------------
 
         private def open_tag : Nil
+          start = @pos
           @pos += 1
           name = read_name
           raise err("empty element name") if name.empty?
@@ -307,6 +315,8 @@ module Gori
 
           charge(1 + attrs.size)
           node = Node.new(uri, local, prefix, attrs, ns)
+          node.start = start
+          node.inner = node.inner_stop = node.stop = @pos
 
           if parent = @stack.last?
             parent.children << node
@@ -386,6 +396,7 @@ module Gori
         end
 
         private def close_tag : Nil
+          start = @pos
           @pos += 2
           name = read_name
           skip_ws
@@ -405,6 +416,8 @@ module Gori
           unless uri == node.uri && local == node.local
             raise err("mismatched closing tag </#{name}> (expected </#{node.display_name}>)")
           end
+          node.inner_stop = start
+          node.stop = @pos
         end
 
         # --- text ----------------------------------------------------------------

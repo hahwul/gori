@@ -91,6 +91,7 @@ gori run <subcommand> [verb] [options]
 | `oast list` · `resume` · `release` | 프로젝트에 저장된 OAST 리스닝 세션 목록 / 재개 / 릴리스 |
 | `oast providers` | 저장된 OAST 프로바이더 목록 / 추가 / 수정 / 활성화 / 비활성화 / 삭제 |
 | `jwt [<token>]` | JWT 디코드, 재서명, 또는 공격 페이로드 생성 |
+| `saml [<response>]` | SAML 응답의 서명 우회 변형 생성 |
 | `cookie [<cookie>]` | Flask / Rack / Django 세션 쿠키 디코드, 검증, 브루트포스, 위조 |
 | `decoder <chain> [input]` | Decoder 인코드 / 디코드 / 해시 체인 실행 |
 | `notes [<n>]` · `create` · `update` · `append` · `delete` | 프로젝트 노트 읽기, 작성, 편집, 삭제 (`delete`는 `--yes` 필요) |
@@ -1246,6 +1247,32 @@ gori run jwt eyJhbGci... --attacks --key ./public.pem
 | `--header=JSON` | `--encode`: 헤더 전체를 교체(`--set-header`와 상호 배타적); `alg`는 항상 `--alg`에서 옴 |
 | `--set-header=FIELD` | `--encode`: 헤더 필드 하나(`kid`, `jku`, `jwk`, …)를 `key=value`로 패치, 반복 가능, 값 해석은 `--set`과 같음; `alg`는 항상 `--alg`에서 옴 |
 | `--format` | `text`(기본) 또는 `json` |
+
+### run saml {#run-saml}
+
+서명되지 않은 사용자를 서비스 제공자가 받아들이는지 확인할 SAML 응답 변형을 만듭니다. 프로젝트와 키가 필요 없고 로컬에서 계산합니다. 응답은 `<response>` 인자나 표준 입력으로 받으며 `SAMLResponse` 값, XML, 폼 본문, 요청 원문 전체를 모두 읽습니다.
+
+```bash
+gori run saml "$RESPONSE"                                             # 이 응답에 맞는 변형 목록
+gori run show 42 --format raw | gori run saml --name-id admin@corp.test --attack forged-first
+```
+
+| Attack | 확인하는 것 |
+|--------|-------------|
+| `signature-removed` | 서명이 있을 때만 검사하는지 |
+| `forged-first` · `forged-last` | 서명된 assertion 옆에 서명 없는 사본을 둔 경우 |
+| `original-in-forged` · `original-in-signature` · `original-in-extensions` | 서명 검사는 여전히 찾을 수 있는 곳으로 원본을 옮기고 그 자리에 서명 없는 사본을 둔 경우 |
+| `response-in-signature` · `response-in-extensions` | Response 전체가 서명된 경우의 같은 시험 |
+| `nameid-comment` | 주석이 서명된 NameID를 나누어 `admin@corp.test<!---->.evil.test`가 `admin@corp.test`로 읽히는지. 이름이 대상 사용자의 이름으로 시작하는 계정이 필요합니다 |
+
+| Option | Description |
+|--------|-------------|
+| `--attack=NAME` | 이 변형을 폼 본문에 넣을 URL 인코딩된 `SAMLResponse` 값으로 출력 |
+| `--name-id=VALUE` | 서명 없는 사본에 넣을 사용자. 준 그대로 씁니다(기본: 원래 사용자) |
+| `--xml` | `--attack`과 함께: 값 대신 XML 출력 |
+| `--format` | `text`(기본) 또는 `json` |
+
+서명된 바이트는 옮기기만 하고 고치지 않습니다. 바이트가 달라지는 변형은 목록에 이유를 적습니다. `-in-signature` 변형 두 개는 원본을 자기 서명 안에 숨기므로, 변환 규칙을 느슨하게 읽는 검증기만 받아들입니다. assertion만 옮길 때 Response의 서명은 빠집니다. `--name-id`는 NameID만 바꿉니다. 사용자를 속성에서 읽는 서버라면 XML을 직접 고치세요. Redirect 바인딩과 암호화된 assertion은 거부합니다. assertion은 몇 분이면 만료되므로 먼저 새로 로그인해 캡처하세요.
 
 ### run cookie {#run-cookie}
 

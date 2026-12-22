@@ -231,6 +231,7 @@ describe "gori run — stdin doors refuse a terminal" do
       {
         {"notes.cr", "gori run notes"}, {"decoder.cr", "gori run decoder"},
         {"jwt.cr", "gori run jwt"}, {"cookie.cr", "gori run cookie"},
+        {"saml.cr", "gori run saml"},
         {"mine.cr", "gori run mine"}, {"fuzz.cr", "gori run fuzz"},
         {"sequence.cr", "gori run sequence"},
       }.each do |file, what|

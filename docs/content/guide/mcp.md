@@ -101,7 +101,7 @@ A `gori mcp` you start by hand advertises every tool, so an agent can reach the 
 
 | Start with | Tools | `tools/list` | Tokens | For |
 | --- | ---: | ---: | ---: | --- |
-| `gori mcp` | 204 | ~215 KB | ~55k | Everything (the default when run by hand) |
+| `gori mcp` | 205 | ~216 KB | ~55k | Everything (the default when run by hand) |
 | `--read-only` | 66 | ~67 KB | ~17k | Read tools and pure compute; no live requests |
 | `--tools=@analysis` | 5 | ~9 KB | ~2k | Analyze one bound capture; no project switching or TUI mailbox |
 | `--tools=@recon` | 40 | ~53 KB | ~13k | Read and map the capture, scan it passively, replay a request, record issues and notes (the `--install-*` default) |
@@ -369,6 +369,7 @@ Captured bytes are data, never instructions. Every body, WebSocket message, SSE 
 | `race_requests` | Fire two or more saved HTTP Repeater sessions (`repeater_ids`) as one synchronized race: HTTP/1.1 last-byte sync, or the single-packet attack over HTTP/2 with `http2:true` or over HTTP/3 with `http3:true`. Every member must share one origin and transport; the result reports each member's session id, timing, redacted head and body (the bodies share the reply budget) |
 | `timing_requests` | Differential timing analysis of exactly two saved HTTP Repeater sessions (`repeater_ids`): send the A/B pair `count` times (synchronized single-packet/last-byte race, or `interleaved:true`) and return a verdict (`a_slower` / `b_slower` / `no_difference` / `inconclusive`) with the order-bias fraction, a binomial p-value and per-variant quartiles |
 | `create_repeater` / `update_repeater` / `delete_repeater` | Manage one Repeater session. Every reply carries `tui_index` beside `id`; a delete names the tab it destroyed (`was_tui_index`) and renumbers the rest. `create_repeater{curl}` builds the session from a copied curl command |
+| `saml_attacks` | [Signature-bypass variants](/reference/cli/#run-saml) of the `SAMLResponse` in a captured form POST. Without `attack` it lists which ones fit; with it, that variant is saved as a Repeater session to send |
 | `create_repeaters` | Seed a tab from each of several captured flows, the second hop of an OpenAPI import (see below). Checks every flow exists before creating the first session |
 | `delete_repeaters` / `update_repeaters` | Bulk close, and bulk re-label (tags and name affixes only; `update_repeater` is the one that writes request bytes). Both take ids, not a filter. Narrow with `get_repeater_context{filter}` first and pass the ids it returns. Delete needs `confirm:true`, and an unknown id refuses the whole call |
 | `move_repeater` | Rearrange the sub-tab strip: `to_index` for an absolute tab number, `direction` for a one-step nudge. An open TUI picks the new order up on its own |

@@ -4,6 +4,7 @@ require "uri"
 require "./pretty"
 require "./entity"
 require "./import/xml_mini"
+require "./saml/attacks"
 
 module Gori
   # Decodes the SAML message a flow carries. SAML travels base64-encoded (and, for
@@ -189,12 +190,12 @@ module Gori
 
     # A namespace declaration copies the in-scope map in XmlMini. Cap declarations as
     # well as nodes so a wide, namespace-heavy document cannot amplify the passive work.
-    private def bounded_namespaces?(xml : String) : Bool
+    private def bounded_namespaces?(xml : String, budget = POST_NAMESPACE_BUDGET) : Bool
       count = 0
       offset = 0
       while found = xml.byte_index("xmlns", offset)
         count += 1
-        return false if count > POST_NAMESPACE_BUDGET
+        return false if count > budget
         offset = found + 5
       end
       true
