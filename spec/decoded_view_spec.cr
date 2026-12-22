@@ -1,4 +1,5 @@
 require "./spec_helper"
+require "./support/plist_vectors"
 require "compress/gzip"
 
 private def decoded_json(req_head : String?, req_body : Bytes?, resp_head : String?, resp_body : Bytes?) : String
@@ -12,6 +13,17 @@ private def decoded_json(req_head : String?, req_body : Bytes?, resp_head : Stri
 end
 
 describe Gori::DecodedView do
+  it "shares Apple plist projections with CLI and MCP, including compressed entities" do
+    head = "HTTP/1.1 200 OK\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Encoding: gzip\r\n\r\n"
+    io = IO::Memory.new
+    Compress::Gzip::Writer.open(io, &.write(PlistVectors::ARCHIVE))
+    result = JSON.parse(decoded_json(nil, nil, head, io.to_slice))["binary_documents"][0]
+    result["format"].as_s.should eq("apple-plist")
+    result["complete"].as_bool.should be_true
+    JSON.parse(result["json"].as_s)["$top"]["root"]["$uid"].as_i.should eq(1)
+    JSON.parse(decoded_json(nil, nil, head, "not gzip".to_slice))["binary_documents"]?.should be_nil
+  end
+
   # The store holds the WIRE body. The detail pane decodes it before rendering, so a gzip or
   # chunked MessagePack response was a document there and absent from `gori run show --format
   # json` and MCP `get_flow`.

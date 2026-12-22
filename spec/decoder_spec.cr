@@ -1,4 +1,5 @@
 require "./spec_helper"
+require "./support/plist_vectors"
 require "./support/serialized_vectors"
 
 private REG = Gori::Decoder.default_registry
@@ -494,6 +495,17 @@ describe Gori::Decoder do
     # `spec/decoder/serialized/`; what is here is that each one is REACHABLE by the name and
     # the aliases the catalog claims, chains off a base64 step the way an operator pastes a
     # cookie, and refuses a body it made nothing of.
+    it "decodes Apple plists by every catalog alias and after base64 decoding" do
+      {"plist-decode", "plist", "bplist", "nskeyedarchiver"}.each do |name|
+        JSON.parse(String.new(conv_bytes(name, PlistVectors::ARCHIVE)))["$archiver"].as_s.should eq("NSKeyedArchiver")
+      end
+      result = Gori::Decoder.run(REG, Base64.strict_encode(PlistVectors::BINARY).to_slice, "base64-decode > plist-decode")
+      JSON.parse(String.new(result.output.not_nil!))["name"].as_s.should eq("모바일 😃")
+      expect_raises(Gori::Decoder::DecoderError, /not a Apple property list/) do
+        conv_bytes("plist-decode", "ordinary text".to_slice)
+      end
+    end
+
     it "reads the four native-serialization formats under the names the catalog registers" do
       String.new(conv_bytes("java-deserialize", SerializedVectors::JAVA_HASHMAP))
         .should contain(%("$object":"java.util.HashMap"))

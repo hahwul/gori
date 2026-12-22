@@ -5,6 +5,7 @@
 - Edit a Repeater request as the exact HTTP/2 or HTTP/3 field list, to send reordered pseudo-headers or CR, LF and NUL inside a field: `Ctrl-P` → Edit request as an HTTP/2 field list. The tab is not saved with the project. `gori run repeater h2 --fields` reads the same JSON and now refuses an unknown or repeated key and a non-string body.
 - The Sandbox judges a field-list send (`gori run repeater h2`, MCP `h2_fields`) by its `:path`, even when `:method` holds a space.
 - Decoder inspects WebAuthn, FIDO2 and passkey credential responses, authenticator data, and DPoP proofs; the JWT flow view also finds DPoP request headers. These views do not verify signatures or request binding (#2292).
+- Decoder and flow details read Apple binary/XML property lists, preserving NSKeyedArchiver classes, object tables and UID references as JSON (#2299).
 - History identifies A2A JSON-RPC calls and shows their task IDs, parameters and paired replies in an A2A pane. CLI and MCP flow details identify these calls too (#2294).
 - History details identify gRPC-Web and Connect calls and show application errors from body trailers, end-stream messages or unary JSON responses. (#2295)
 - WebSocket detail views, `gori run show --format json` and MCP `get_flow` decode SignalR MessagePack, MQTT, Phoenix Channels JSON v1/v2 and v2 binary frames, and WAMP v2 JSON/MessagePack while retaining the captured bytes in MESSAGES (#2296, #2300)

@@ -607,6 +607,10 @@ module Gori::Decoder
     # and the bytes behind it are whatever the application put there, so a `text` converter's
     # UTF-8 gate would refuse a perfectly ordinary serialized blob carrying binary.
 
+    def plist_to_json(data : Bytes) : Bytes
+      serialized(Gori::Decoder::Serialized::Plist.render(data), "plist-decode", "Apple property list")
+    end
+
     def java_to_json(data : Bytes) : Bytes
       serialized(Gori::Decoder::Serialized::Java.render(data), "java-deserialize", "Java serialized stream")
     end
