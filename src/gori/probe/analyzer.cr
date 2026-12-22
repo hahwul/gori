@@ -60,7 +60,7 @@ module Gori
       @rule_config_key : RuleConfigKey? = nil
       # The active worker's keep-alive sender and the dial it was built for. See `worker_sender`.
       @worker_sender : Fuzz::Sender? = nil
-      @worker_sender_key : {String, String, Int32, Bool, Bool, String?}? = nil
+      @worker_sender_key : {String, String, Int32, {Bool, Bool}, Bool, String?}? = nil
 
       # One enabled active rule that WOULD run against a given flow, plus the request count it
       # sends. `active_estimate` returns these (empty when nothing applies) so the manual "Run
@@ -965,7 +965,7 @@ module Gori
       # (`run_active_now`) runs in its own fiber with its own sender.
       private def worker_sender(detail : Store::FlowDetail) : Fuzz::Sender
         row = detail.row
-        key = {row.scheme, row.host, row.port, detail.http_version.starts_with?("HTTP/2"), @verify_upstream,
+        key = {row.scheme, row.host, row.port, Active.transport(detail), @verify_upstream,
                @overrides.try(&.connect_address(row.host))}
         if (s = @worker_sender) && @worker_sender_key == key
           return s
@@ -981,13 +981,10 @@ module Gori
         @worker_sender_key = nil
       end
 
-      # A keep-alive sender to `detail`'s origin. `idle_conns: 1` because every caller sends
-      # sequentially: one socket is the most that is ever checked out. The caller closes it.
+      # The sender `Active.analyze` builds, so a flow's probes ride the same transport on the
+      # live path as on a headless scan. The caller closes it.
       private def new_sender(detail : Store::FlowDetail) : Fuzz::Sender
-        row = detail.row
-        Fuzz::Sender.new(Fuzz::Origin.new(row.scheme, row.host, row.port), @outbound,
-          detail.http_version.starts_with?("HTTP/2"), @verify_upstream, timeout: ACTIVE_TIMEOUT,
-          keep_alive: true, idle_conns: 1, overrides: @overrides)
+        Active.sender(detail, @outbound, @verify_upstream, ACTIVE_TIMEOUT, @overrides)
       end
 
       private def run_active(task : ActiveTask) : Nil

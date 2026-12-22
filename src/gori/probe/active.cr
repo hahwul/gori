@@ -183,6 +183,34 @@ module Gori
         end
       end
 
+      # The `{http2, http3}` pair an active probe of `detail` rides. A rule picks its craft
+      # family from the flow's transport (`RequestSmuggling` sends H2.CL / H2.TE for a
+      # field-framed flow), so the sender has to ride the transport the rule planned for: the
+      # same crafts over HTTP/1.1 make an ordinary server wait for the declared body, and that
+      # wait is exactly the signal the rule reports.
+      def self.transport(detail : Store::FlowDetail) : {Bool, Bool}
+        row = detail.row
+        Repeater::H3Engine.replay_transport(detail.http_version, row.scheme, row.host, row.port)
+      end
+
+      # The sender one active scan of `detail` uses. `analyze` here and the live `Analyzer`
+      # both build it, so the two loops dial the same way.
+      #
+      # Keep-alive, because this ONE sender then serves a whole RULES loop — every rule's
+      # primary probe, its followups and its pipeline, all to the same origin. The comment on
+      # `Fuzz::Sender#initialize` used to file Probe Active under "nothing to amortise"; that
+      # was written for a one-shot sender and is the opposite of what these loops do.
+      # `idle_conns: 1` because both loops are sequential: one socket is the most that can
+      # ever be checked out. The caller closes it.
+      def self.sender(detail : Store::FlowDetail, outbound : Outbound, verify_upstream : Bool,
+                      timeout : Time::Span, overrides : Gori::HostOverrides?) : Fuzz::Sender
+        row = detail.row
+        http2, http3 = transport(detail)
+        Fuzz::Sender.new(Fuzz::Origin.new(row.scheme, row.host, row.port), outbound, http2,
+          verify_upstream, timeout: timeout, keep_alive: true, idle_conns: 1,
+          overrides: overrides, http3: http3)
+      end
+
       # Synchronously execute enabled Active rules against a flow (for headless / CLI scans).
       # `outbound` is the REQUIRED scope decision (Gori::Outbound): a Sandbox block or an
       # explicit exclude rule HARD-blocks the probe at the socket seam even when the caller
@@ -237,23 +265,12 @@ module Gori
         # two different responders. Same refusal, same reason, as `Passive.analyze`.
         return [] of Detection if detail.row.short_circuited?
         out = [] of Detection
-        row = detail.row
-        origin = Fuzz::Origin.new(row.scheme, row.host, row.port)
-        http2, http3 = Repeater::H3Engine.replay_transport(detail.http_version, row.scheme, row.host, row.port)
         # Fuzz::Sender gates itself, so it is never double-wrapped; only an injected
-        # backend needs GatedBackend to reach the same decision.
-        #
-        # Keep-alive, because this ONE sender then serves the whole RULES loop below — every
-        # rule's primary probe, its followups and its pipeline, all to the same origin. The
-        # comment on `Fuzz::Sender#initialize` used to file Probe Active under "nothing to
-        # amortise"; that was written for a one-shot sender and is the opposite of what this
-        # loop does. `idle_conns: 1` because the loop is sequential: one socket is the most
-        # that can ever be checked out. Closed in the ensure below.
+        # backend needs GatedBackend to reach the same decision. Closed in the ensure below.
         sender = if base = backend
                    Fuzz::GatedBackend.new(base, outbound).as(Fuzz::Backend)
                  else
-                   Fuzz::Sender.new(origin, outbound, http2, verify_upstream, timeout: timeout,
-                     keep_alive: true, idle_conns: 1, overrides: overrides, http3: http3)
+                   Active.sender(detail, outbound, verify_upstream, timeout, overrides)
                  end
 
         # Send-refusal reasons already reported for THIS flow (see the `result.ok?` branch).
@@ -301,7 +318,7 @@ module Gori
               # otherwise push 14 identical rows at the caller for one flow.
               err = result.error
               if err && refusals.add?(err)
-                on_error.try &.call("flow #{row.id}", Gori::Error.new(err))
+                on_error.try &.call("flow #{detail.row.id}", Gori::Error.new(err))
               end
               next
             end

@@ -103,12 +103,13 @@ end
 # measurement rather than a coincidence: `nonexistent.invalid` has no address, so the ONLY way
 # a request can arrive at the responder is through the override.
 private def seed_flow(store : Gori::Store, port : Int32,
-                      target : String = "/search?q=hello") : Int64
+                      target : String = "/search?q=hello",
+                      http_version : String = "HTTP/1.1") : Int64
   head = "GET #{target} HTTP/1.1\r\nHost: nonexistent.invalid:#{port}\r\n" \
          "Cookie: session=ADMIN\r\n\r\n"
   id = store.insert_flow(Gori::Store::CapturedRequest.new(
     created_at: 1_i64, scheme: "http", host: "nonexistent.invalid", port: port,
-    method: "GET", target: target, http_version: "HTTP/1.1", head: head.to_slice,
+    method: "GET", target: target, http_version: http_version, head: head.to_slice,
     source: Gori::FlowSource::Kind::Proxy))
   store.update_response(Gori::Store::CapturedResponse.new(
     flow_id: id, status: 200,
@@ -280,6 +281,22 @@ describe "Probe::Analyzer honours the project host overrides (live TUI)" do
       analyzer.spec_worker_sender(detail).should be(first)
       ov.add("nonexistent.invalid", "127.0.0.1:9").should be_true
       analyzer.spec_worker_sender(detail).should_not be(first)
+    end
+  end
+
+  # The same origin answers over more than one transport, and a rule plans its crafts for the
+  # transport the flow was captured on. A sender kept from an HTTP/1.1 flow must not serve the
+  # next HTTP/3 flow to that origin.
+  it "rebuilds the kept-alive sender when the next flow was captured on another transport" do
+    with_ov_store do |store|
+      scope = Gori::Scope.load(store)
+      analyzer = Gori::Probe::Analyzer.new(store, scope,
+        Channel(Gori::Store::FlowEvent).new(1), Gori::Probe::Mode::Active, false)
+      h1 = store.get_flow(seed_flow(store, 9)).not_nil!
+      h3 = store.get_flow(seed_flow(store, 9, http_version: "HTTP/3")).not_nil!
+      first = analyzer.spec_worker_sender(h1)
+      analyzer.spec_worker_sender(h1).should be(first)
+      analyzer.spec_worker_sender(h3).should_not be(first)
     end
   end
 
