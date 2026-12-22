@@ -461,17 +461,12 @@ module Gori
     def overlay(wire : Bytes, lower_names : Bool = false, & : String -> String) : Bytes
       slot = active
       return wire unless slot
-      return wire unless slot.overlays?
+      return wire if slot.passthrough?
       resolved = slot.resolve_values { |v| yield v }
       if lower_names
         resolved = resolved.copy_with(set_headers: resolved.set_headers.map { |(n, v)| {n.downcase, v} })
       end
       SessionSlot.overlay_wire(wire, resolved)
-    end
-
-    # What signs a send going out as the active slot, or nil.
-    def active_signer : SlotSigner?
-      active.try(&.signer)
     end
 
     private def count_scoped(list : Array(SessionSlot)) : Int32

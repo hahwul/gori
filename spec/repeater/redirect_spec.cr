@@ -78,13 +78,13 @@ describe Gori::Repeater::Redirect do
   end
 
   describe "a hop that leaves the origin" do
-    it "is followed without Cookie, Authorization or Proxy-Authorization, and names them" do
+    it "is followed without the credential headers, and names them" do
       req = "GET /a HTTP/1.1\r\nHost: a.test\r\ncookie: sid=1\r\nAuthorization: Basic x\r\n" \
-            "Proxy-Authorization: Basic y\r\nX-Keep: 1\r\n\r\n"
+            "Proxy-Authorization: Basic y\r\nX-Amz-Security-Token: t\r\nX-Keep: 1\r\n\r\n"
       hop = hop!(req, 302, "https://evil.test/x")
       hop.cross_origin.should be_true
       hop.credentials_kept.should be_false
-      hop.dropped.should eq(["Cookie", "Authorization", "Proxy-Authorization"])
+      hop.dropped.should eq(["Cookie", "Authorization", "Proxy-Authorization", "X-Amz-Security-Token"])
       String.new(hop.request).should eq("GET /x HTTP/1.1\r\nHost: evil.test\r\nX-Keep: 1\r\n\r\n")
       hop.url.should eq("https://evil.test/x")
     end
