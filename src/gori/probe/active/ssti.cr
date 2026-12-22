@@ -14,13 +14,16 @@ module Gori
       # the active set, so its confirmation is deliberately strict.
       #
       # For one in-scope flow it replaces each query-parameter value with a template-polyglot
-      # arithmetic marker wrapped in a unique per-parameter canary, and sends TWO requests:
-      #   A: <canary>{{7*7}}${7*7}#{7*7}<%= 7*7 %>@(7*7)<canary>   (product 49)
-      #   B: <canary>{{7*8}}${7*8}#{7*8}<%= 7*8 %>@(7*8)<canary>   (product 56)
-      # It flags High for a parameter ONLY when the region BETWEEN that parameter's canary pair
-      # contains `49` in A AND `56` in B. Three FP guards stack:
+      # arithmetic marker between a unique per-parameter canary pair, and sends TWO requests:
+      #   A: <open>{{7*7}}${7*7}#{7*7}<%= 7*7 %>@(7*7)<close>   (product 49)
+      #   B: <open>{{7*8}}${7*8}#{7*8}<%= 7*8 %>@(7*8)<close>   (product 56)
+      # It flags High for a parameter ONLY when a region from that parameter's opening canary to its
+      # closing one contains `49` in A AND `56` in B. Three FP guards stack:
       #   * canary-region anchoring — the product is read only between our fresh per-request canaries,
-      #     never elsewhere on the page, so a stray `49` in unrelated content can't trigger it;
+      #     never elsewhere on the page, so a stray `49` in unrelated content can't trigger it. The
+      #     two canaries DIFFER because a page often prints a value more than once and cuts it short:
+      #     with one canary at both ends, two truncated copies read as a pair and everything the page
+      #     had between them (`$49.99`) counted as the evaluated region;
       #   * we NEVER send `49`/`56` literally (only `7*7`/`7*8`), so their appearance in the region is
       #     proof of arithmetic evaluation, not reflection (a verbatim echo carries `7*7`, never `49`);
       #   * the DOUBLE product — a coincidental constant would have to read `49` in A and `56` in B at
@@ -81,7 +84,7 @@ module Gori
           Plan.new(probe_a, params, key, [probe_b])
         end
 
-        # Flag a parameter whose canary region evaluated BOTH products (49 in A, 56 in B).
+        # Flag a parameter with a canary region that evaluated BOTH products (49 in A, 56 in B).
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           a = results[0]?
           b = results[1]?
@@ -98,13 +101,12 @@ module Gori
           [] of Detection
         end
 
-        # Names of the params whose canary region evaluated BOTH products (49 in A, 56 in B), deduped.
+        # Names of the params with a region that evaluated BOTH products (49 in A, 56 in B), deduped.
+        # Any copy of the value counts: a page may print it raw in an attribute and render it elsewhere.
         private def evaluated_params(params : Array(Param), a_body : String, b_body : String) : Array(String)
           hits = [] of String
           params.each do |p|
-            ar = between(p.canary, a_body) || next
-            br = between(p.canary, b_body) || next
-            hits << p.name if ar.includes?(PRODUCT_A) && br.includes?(PRODUCT_B)
+            hits << p.name if evaluated?(p.canary, a_body, PRODUCT_A) && evaluated?(p.canary, b_body, PRODUCT_B)
           end
           hits.uniq
         end
@@ -113,20 +115,37 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        # The substring strictly between the FIRST two occurrences of `canary`, or nil if it does not
-        # appear twice (the value was not reflected in full).
-        private def between(canary : String, text : String) : String?
-          i = text.index(canary) || return nil
-          j = text.index(canary, i + canary.size) || return nil
-          text[(i + canary.size)...j]
+        # Does `product` appear between an opening `canary` and the closing one that follows it, with
+        # no other opening in between? A copy cut short never closes, so its region is skipped
+        # rather than run on into the next copy. By byte offset, for the reason
+        # `HostHeaderInjection#authority_reflection?` gives.
+        private def evaluated?(canary : String, text : String, product : String) : Bool
+          close = closing(canary)
+          at = text.byte_index(canary)
+          stop = text.byte_index(close)
+          while at && stop
+            from = at + canary.bytesize
+            # Looked up again only once passed, so a body of openings is still one walk.
+            stop = text.byte_index(close, from) if stop < from
+            at = text.byte_index(canary, from)
+            next if stop.nil? || (at && at < stop)
+            return true if text.byte_slice(from, stop - from).includes?(product)
+          end
+          false
         end
 
-        # The template polyglot `<canary>{{E}}${E}#{E}<%= E %>@(E)<canary>` for expression E, built
+        # The closing canary of an opening one: the same `gq` + 8 hex shape with every digit
+        # complemented, so it is derived rather than carried and can never equal its opening.
+        private def closing(canary : String) : String
+          "gq" + canary[2..].tr("0123456789abcdef", "fedcba9876543210")
+        end
+
+        # The template polyglot `<open>{{E}}${E}#{E}<%= E %>@(E)<close>` for expression E, built
         # by concatenation so Crystal never interprets the `#{` as its own interpolation. `@(E)`
         # follows `%>` rather than the alphanumeric canary, so no letter or digit precedes its `@`.
         private def polyglot(canary : String, expr : String) : String
           canary + "{{" + expr + "}}" + "${" + expr + "}" + "\#{" + expr + "}" + "<%= " + expr + " %>" +
-            "@(" + expr + ")" + canary
+            "@(" + expr + ")" + closing(canary)
         end
       end
     end

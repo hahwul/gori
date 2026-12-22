@@ -94,16 +94,16 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `cors_reflection` | CORS arbitrary origin | `cors` | 1-2 |  | CORS를 하는 엔드포인트에 외부 Origin으로 요청을 다시 보내고, 거절되었을 때만 유사 Origin을 보냅니다. 유사 Origin은 캡처에서 서버가 신뢰한 프런트엔드 Origin이 있으면 그것을, 없으면 대상 호스트를 품습니다(`https://<host>.gori-cors-<기본 도메인>`). 바로 그 Origin을 `Allow-Credentials: true`와 함께 돌려주면 표시합니다. 2xx는 High, 4xx/5xx는 인증된 응답을 보지 못했으므로 Medium입니다. `If-None-Match`/`If-Modified-Since`는 빼고 보내며, `*`나 자격 증명 없는 반사는 그 자리에서 멈춥니다. `cors_arbitrary_origin` 또는 `cors_lookalike_origin`으로 기록됩니다. |
 | `cors_null_active` | CORS null origin (active) | `cors` | 1 |  | 호스트마다 한 번, CORS를 하는 엔드포인트에 `Origin: null`로 요청을 다시 보내고 `null`을 `Allow-Credentials: true`와 함께 돌려주면 표시합니다. `cors_null_origin`으로 기록됩니다. |
 | `forbidden_bypass` | Access-control bypass (IP headers) | `active` | 2 |  | 거부된(401/403) 요청을 위조한 클라이언트 IP 헤더와 함께 재전송하고, 2xx로 우회되면 표시합니다. |
-| `nginx_alias_traversal` | NGINX alias traversal | `active` | 1-2 |  | 정적 자산을 접힌 `..`(/static../static/…) 경로로 다시 가져와, 바이트 단위로 같은 응답이 오면 표시합니다. |
+| `nginx_alias_traversal` | NGINX alias traversal | `active` | 1-3 |  | 정적 자산을 접힌 `..`(/static../static/…) 경로로 다시 가져와, 바이트 단위로 같은 응답이 오고, 상위로 이동할 수 없는 경로에는 그 응답이 오지 않으면 표시합니다. |
 | `backslash_powered` | Backslash-powered scanning | `active` | 4-8 |  | 쿼리·폼·JSON 파라미터마다 `\`와 `\\`를 덧붙여, 백슬래시 하나는 응답을 바꾸지만 둘은 그렇지 않은 파라미터를 표시합니다(서버 측 문자열 해석). |
 | `sqli_error_based` | Error-based SQL and XPath injection | `active` | 3-5 |  | 쿼리·폼·JSON 파라미터마다 따옴표로 구문을 깨는 페이로드를 덧붙이고, 정상 baseline에는 없는 데이터베이스 또는 XPath 오류 서명이 프로브 응답에 나타나면 표시합니다. XPath 엔진의 오류는 같은 응답에서 `xpath_injection_error`로 기록합니다. |
 | `sqli_boolean_based` | Boolean-based blind SQL injection | `active` | 4-8 |  | 파라미터마다 항상 참인 SQL 조건과 항상 거짓인 조건을 덧붙여, 참 쪽은 baseline과 같고 거짓 쪽은 달라지는 파라미터를 표시합니다(오류도 반사도 없는 블라인드 인젝션). |
 | `sqli_time_based` | Time-based blind SQL injection | `active` | 6-10 | 기본 비활성 | 파라미터마다 서버 측 지연(SLEEP/pg_sleep/WAITFOR)을 주입하고, baseline과 점점 늘린 두 번의 지연에 걸쳐 응답 지연 시간으로 확인합니다. 프로브마다 지연만큼 기다리기 때문에 기본 비활성으로 출하됩니다. |
 | `graphql_introspection_active` | GraphQL introspection (active) | `infoleak` | 1 |  | GraphQL 엔드포인트에 introspection 쿼리를 보내 스키마가 노출되는지 확인합니다. |
 | `graphql_batching` | GraphQL array batching (active) | `infoleak` | 1 |  | 캡처된 GraphQL `POST` 엔드포인트에 새 별칭을 붙인 `__typename` 쿼리 두 개를 JSON 배열 하나로 보내고, 서버가 각 쿼리에 따로 답하면 표시합니다. 그러면 요청 하나에 로그인이나 OTP 시도를 여러 번 실어 요청 단위 레이트리밋을 피할 수 있습니다. 배열 배치는 `GET`으로 표현할 수 없어 `GET` 엔드포인트는 검사하지 않습니다. |
-| `lfi_param_traversal` | Parameter path traversal | `active` | 3 |  | 파일 파라미터를 접힌 `..`(file=x/../doc) 경로로 다시 가져와, 같은 내용이 돌아오면 표시합니다. CSRF 값이나 타임스탬프처럼 요청마다 바뀌는 토큰은 차이로 보지 않습니다. |
+| `lfi_param_traversal` | Parameter path traversal | `active` | 3-5 |  | 파일 파라미터를 접힌 `..`(file=x/../doc) 경로로 다시 가져와, 같은 내용이 돌아오면 표시합니다. CSRF 값이나 타임스탬프처럼 요청마다 바뀌는 토큰은 차이로 보지 않습니다. |
 | `open_redirect` | Open redirect | `active` | 1-2 |  | 리다이렉트 파라미터를 외부 호스트(절대 URL, 이어서 스킴 상대 URL)로 바꾸고, Location이 그 호스트를 따라가면 표시합니다. |
-| `host_header_injection` | Host header injection | `active` | 1 |  | 합성한 X-Forwarded-Host를 보내고, 그 값이 절대 URL의 authority로 반사되면 표시합니다. |
+| `host_header_injection` | Host header injection | `active` | 1 |  | 합성한 X-Forwarded-Host를 보내고, 그 값이 절대 URL의 authority로 반사되면 표시합니다. 새 쿼리 파라미터를 붙여 공유 캐시에 프로브 응답이 남지 않게 합니다. |
 | `crlf_injection` | CRLF header injection | `active` | 1 |  | 요청 파라미터(쿼리/폼/JSON)에 인코딩된 CRLF와 헤더를 주입하고, 응답 헤더로 반사되면 표시합니다. |
 | `path_normalization_bypass` | Access-control bypass (path normalization) | `active` | 7-8 |  | 거부된(401/403) 경로를 정규화 트릭으로 다시 요청하고, 존재하지 않는 경로가 받는 페이지와 다른 2xx로 우회되면 표시합니다. |
 | `url_rewrite_bypass` | Access-control bypass (URL-rewrite headers) | `active` | 3 |  | 401/403/404로 응답한 경로를 X-Original-URL/X-Rewrite-URL에 담아 /를 요청하고, 2xx로 제공되면 표시합니다. |

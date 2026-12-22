@@ -54,6 +54,7 @@ module Gori
           return if cookies.empty?
           return unless CacheControl.shared_storeable?(parts)
           return if withholds_set_cookie?(parts)
+          return if always_revalidated?(parts)
           names = cookies.compact_map { |c| cookie_name(c) }
           return if names.empty?
           session = names.any? { |n| SharedCache.session_ish.matches?(n) }
@@ -99,6 +100,15 @@ module Gori
             next false if eq.empty? || !{"no-cache", "private"}.includes?(name.strip)
             arg.strip.strip('"').split(',').any? { |field| field.strip == "set-cookie" }
           end
+        end
+
+        # Storeable, but stale on arrival: a shared lifetime of zero (`s-maxage`, which outranks
+        # `max-age` there, RFC 9111 §5.2.2.10) or a bare `no-cache`. The cache has to ask the origin
+        # before every reuse, so the next client gets an answer made for its own request.
+        # `public, max-age=0, must-revalidate` is what several hosts put on every page.
+        private def always_revalidated?(parts : Array(String)) : Bool
+          return true if parts.includes?("no-cache")
+          (CacheControl.int(parts, "s-maxage") || CacheControl.int(parts, "max-age")) == 0
         end
 
         # `Vary` may be split across several headers (RFC 9110 §5.3 field-value combination), so

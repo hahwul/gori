@@ -263,7 +263,9 @@ describe "insertion-point coverage (body params)" do
       plan = rule.plan(detail, unsafe).not_nil!
       plan.params.map { |p| {p.location, p.name} }.should eq([{"json", "tpl"}])
       c = plan.params.first.canary
-      dets = rule.detections_all(plan, [resp("x#{c}49#{c}y"), resp("x#{c}56#{c}y")], detail)
+      # The closing canary, read off the wire: it is not the opening one.
+      e = String.new(plan.request)[/gq[0-9a-f]{8}(?="\})/]
+      dets = rule.detections_all(plan, [resp("x#{c}49#{e}y"), resp("x#{c}56#{e}y")], detail)
       dets.size.should eq(1)
       dets.first.code.should eq("ssti")
     end

@@ -366,14 +366,19 @@ describe "Gori::Probe::Active::LfiParamTraversal" do
     Gori::Repeater::Result.new(head.to_slice, body.empty? ? Bytes.empty : body.to_slice, nil, 1_i64)
   end
 
-  it "plans a fold + encoded-fold + control for a path-like parameter" do
+  # The two confirming answers of a candidate: a second refusal, then the capture again.
+  confirm = ->(body : String) { [resp.call(404, "nope"), resp.call(200, body)] }
+
+  it "plans a fold + encoded-fold + control, then a second control and the captured value" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/dl?file=doc.pdf", body: "X")
       plan = probe.plan(detail).not_nil!
-      plan.followups.size.should eq(2)
+      plan.followups.size.should eq(4)
       String.new(plan.request).should contain("file=x/../doc.pdf")
       String.new(plan.followups[0]).should contain("file=x/%2e%2e/doc.pdf")
       String.new(plan.followups[1]).should contain("file=x/zzznope/doc.pdf")
+      String.new(plan.followups[2]).should contain("file=x/zzzgone/doc.pdf")
+      String.new(plan.followups[3]).should contain("file=doc.pdf")
     end
   end
 
@@ -381,7 +386,7 @@ describe "Gori::Probe::Active::LfiParamTraversal" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/dl?file=doc.pdf", body: "PDFDATA")
       plan = probe.plan(detail).not_nil!
-      dets = probe.detections_all(plan, [resp.call(200, "PDFDATA"), resp.call(200, "PDFDATA"), resp.call(404, "nope")], detail)
+      dets = probe.detections_all(plan, [resp.call(200, "PDFDATA"), resp.call(200, "PDFDATA"), resp.call(404, "nope")] + confirm.call("PDFDATA"), detail)
       dets.size.should eq(1)
       dets.first.code.should eq("lfi_param_traversal")
       dets.first.severity.should eq(Gori::Store::Severity::High)
@@ -393,7 +398,7 @@ describe "Gori::Probe::Active::LfiParamTraversal" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/dl?file=doc.pdf", body: "PDFDATA")
       plan = probe.plan(detail).not_nil!
-      probe.detections_all(plan, [resp.call(403, "blocked"), resp.call(200, "PDFDATA"), resp.call(404, "nope")], detail)
+      probe.detections_all(plan, [resp.call(403, "blocked"), resp.call(200, "PDFDATA"), resp.call(404, "nope")] + confirm.call("PDFDATA"), detail)
         .size.should eq(1)
     end
   end
@@ -410,7 +415,7 @@ describe "Gori::Probe::Active::LfiParamTraversal" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/i?page=about.html", body: base)
       plan = probe.plan(detail).not_nil!
       fold = page.call("Zt7Yp1WqX9cRb4MnL2kHs8Dv", "About acme: we sell anvils").sub("1734300000", "1734300042")
-      probe.detections_all(plan, [resp.call(200, fold), resp.call(200, fold), resp.call(404, "nope")], detail)
+      probe.detections_all(plan, [resp.call(200, fold), resp.call(200, fold), resp.call(404, "nope")] + confirm.call(fold), detail)
         .map(&.code).should eq(["lfi_param_traversal"])
     end
   end
@@ -423,16 +428,16 @@ describe "Gori::Probe::Active::LfiParamTraversal" do
       # A catch-all layout with a fresh token per render: the control matches too.
       same = page.call("Zt7Yp1WqX9cRb4MnL2kHs8Dv", "About acme: we sell anvils")
       ctrl = page.call("Hn3Kd8Qw2Ls6Pz1Xc5Vb9Mj", "About acme: we sell anvils")
-      probe.detections_all(plan, [resp.call(200, same), resp.call(200, same), resp.call(200, ctrl)], detail).should be_empty
+      probe.detections_all(plan, [resp.call(200, same), resp.call(200, same), resp.call(200, ctrl)] + confirm.call(base), detail).should be_empty
       # The include failed inside the same layout: one sentence differs, the tokens alone do not.
       failed = page.call("Zt7Yp1WqX9cRb4MnL2kHs8Dv", "About acme: file not found")
-      probe.detections_all(plan, [resp.call(200, failed), resp.call(200, failed), resp.call(404, "nope")], detail).should be_empty
+      probe.detections_all(plan, [resp.call(200, failed), resp.call(200, failed), resp.call(404, "nope")] + confirm.call(base), detail).should be_empty
       # A single word differs.
       word = page.call("Zt7Yp1WqX9cRb4MnL2kHs8Dv", "About acme: we sell hammers")
-      probe.detections_all(plan, [resp.call(200, word), resp.call(200, word), resp.call(404, "nope")], detail).should be_empty
+      probe.detections_all(plan, [resp.call(200, word), resp.call(200, word), resp.call(404, "nope")] + confirm.call(base), detail).should be_empty
       # The same page, but not served as a success.
       same_err = page.call("Zt7Yp1WqX9cRb4MnL2kHs8Dv", "About acme: we sell anvils")
-      probe.detections_all(plan, [resp.call(500, same_err), resp.call(403, same_err), resp.call(404, "nope")], detail).should be_empty
+      probe.detections_all(plan, [resp.call(500, same_err), resp.call(403, same_err), resp.call(404, "nope")] + confirm.call(base), detail).should be_empty
     end
   end
 
@@ -440,7 +445,7 @@ describe "Gori::Probe::Active::LfiParamTraversal" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/dl?file=doc.pdf", body: "PDFDATA")
       plan = probe.plan(detail).not_nil!
-      probe.detections_all(plan, [resp.call(200, "PDFDATA"), resp.call(200, "PDFDATA"), resp.call(200, "PDFDATA")], detail)
+      probe.detections_all(plan, [resp.call(200, "PDFDATA"), resp.call(200, "PDFDATA"), resp.call(200, "PDFDATA")] + confirm.call("PDFDATA"), detail)
         .should be_empty
     end
   end
@@ -449,7 +454,7 @@ describe "Gori::Probe::Active::LfiParamTraversal" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/dl?file=doc.pdf", body: "PDFDATA")
       plan = probe.plan(detail).not_nil!
-      probe.detections_all(plan, [resp.call(200, "OTHER"), resp.call(200, "OTHER"), resp.call(404, "nope")], detail)
+      probe.detections_all(plan, [resp.call(200, "OTHER"), resp.call(200, "OTHER"), resp.call(404, "nope")] + confirm.call("PDFDATA"), detail)
         .should be_empty
     end
   end
@@ -557,7 +562,46 @@ describe "Gori::Probe::Active::LfiParamTraversal on served pages" do
       origin = lfi_include_app { LFI_SMALL_HEAD }
       detail = lfi_capture(store, "/index.php?page=about.html", LFI_SMALL_HEAD + LFI_PAGES["about.html"] + LFI_FOOTER)
       lfi_run(detail, origin).should eq(["lfi_param_traversal"])
-      origin.wire.size.should eq(3)
+      origin.wire.size.should eq(5)
+    end
+  end
+
+  # The parameter is ignored, so every answer is the capture except the ones something else spoils.
+  {"a limiter that trips on the control"      => {3, "429 Too Many Requests"},
+   "a backend that drops out for one request" => {3, "503 Service Unavailable"},
+   "a refusal of the first control alone"     => {3, "500 Internal Server Error"}}.each do |label, (nth, status)|
+    it "refuses #{label}" do
+      with_store do |store|
+        page = LFI_SMALL_HEAD + LFI_PAGES["about.html"] + LFI_FOOTER
+        n = 0
+        origin = ProbeSimOrigin.new(->(_req : String) {
+          (n += 1) == nth ? {status, LFI_HTML, "<h1>Slow down</h1>"} : {"200 OK", LFI_HTML, page}
+        })
+        lfi_run(lfi_capture(store, "/login?next=/dashboard", page), origin).should be_empty
+      end
+    end
+  end
+
+  it "refuses a page that stops matching the capture by the time it is confirmed" do
+    with_store do |store|
+      page = LFI_SMALL_HEAD + LFI_PAGES["about.html"] + LFI_FOOTER
+      n = 0
+      origin = ProbeSimOrigin.new(->(_req : String) {
+        {"200 OK", LFI_HTML, (n += 1) <= 2 ? page : LFI_SMALL_HEAD + LFI_PAGES["home.html"] + LFI_FOOTER}
+      })
+      lfi_run(lfi_capture(store, "/login?next=/dashboard", page), origin).should be_empty
+    end
+  end
+
+  it "spends the confirming requests only on a candidate" do
+    with_store do |store|
+      page = LFI_SMALL_HEAD + LFI_PAGES["about.html"] + LFI_FOOTER
+      ignored = ProbeSimOrigin.new(->(_req : String) { {"200 OK", LFI_HTML, page} })
+      lfi_run(lfi_capture(store, "/login?next=/dashboard", page), ignored).should be_empty
+      ignored.wire.size.should eq(3)
+      strict = ProbeSimOrigin.new(->(_req : String) { {"404 Not Found", LFI_HTML, "<h1>Not Found</h1>"} })
+      lfi_run(lfi_capture(store, "/view?page=about.html", page), strict).should be_empty
+      strict.wire.size.should eq(3)
     end
   end
 
@@ -939,6 +983,38 @@ describe "Gori::Probe::Active::HostHeaderInjection" do
     end
   end
 
+  it "probes under a cache key of its own, keeping the captured query" do
+    with_store do |store|
+      line = ->(target : String) do
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nCache-Control: public, max-age=600\r\n\r\n", target: target)
+        String.new(probe.plan(detail).not_nil!.request).each_line.first
+      end
+      line.call("/page").should match(/\AGET \/page\?__gori_cache_bust=[0-9a-f]{16} HTTP\/1\.1/)
+      line.call("/page?a=1").should match(/\AGET \/page\?a=1&__gori_cache_bust=[0-9a-f]{16} /)
+      line.call("http://acme.test/b").should match(/\AGET \/b\?__gori_cache_bust=[0-9a-f]{16} /)
+      line.call("/page").should_not eq(line.call("/page"))
+    end
+  end
+
+  # A CDN keyed on path and query in front of an app that builds its canonical link from the
+  # forwarded host. `warm` is whether the capture's own entry is still in the cache.
+  [true, false].each do |warm|
+    it "finds the reflection behind a #{warm ? "warm" : "cold"} cache and leaves nothing for the next visitor" do
+      with_store do |store|
+        render = ->(host : String) { %(<html><link rel="canonical" href="https://#{host}/pricing"></html>) }
+        cache = warm ? {"/pricing" => render.call("acme.test")} : {} of String => String
+        origin = ProbeSimOrigin.new(->(req : String) {
+          host = req[/^X-Forwarded-Host: (\S+)/m, 1]? || "acme.test"
+          {"200 OK", "Content-Type: text/html\r\n", cache[req.split(' ')[1]] ||= render.call(host)}
+        })
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nCache-Control: public, max-age=600\r\n\r\n",
+          target: "/pricing", body: render.call("acme.test"))
+        probe_run_only("host_header_injection", detail, origin).map(&.code).should eq(["host_header_injection"])
+        (cache["/pricing"]? || "").should_not contain("gori-host-probe.example")
+      end
+    end
+  end
+
   it "flags Medium when the probe host is reflected as an absolute-URL authority" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nCache-Control: public, max-age=600\r\n\r\n", target: "/page")
@@ -1093,6 +1169,12 @@ describe "Gori::Probe::Active::CrlfInjection" do
   end
 end
 
+# The opening and closing canaries of the plan's only parameter, read off the probe it sends.
+private def ssti_pair(plan : Gori::Probe::Active::Plan) : {String, String}
+  value = query_value(String.new(plan.request), "q")
+  {value[0, 10], value[-10..]}
+end
+
 describe "Gori::Probe::Active::Ssti" do
   probe = Gori::Probe::Active::Ssti.new
   resp = ->(body : String) { Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\n\r\n".to_slice, body.to_slice, nil, 1_i64) }
@@ -1114,8 +1196,8 @@ describe "Gori::Probe::Active::Ssti" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
       plan = probe.plan(detail).not_nil!
-      c = plan.params.first.canary
-      dets = probe.detections_all(plan, [resp.call("x#{c}49#{c}y"), resp.call("x#{c}56#{c}y")], detail)
+      c, e = ssti_pair(plan)
+      dets = probe.detections_all(plan, [resp.call("x#{c}49#{e}y"), resp.call("x#{c}56#{e}y")], detail)
       dets.size.should eq(1)
       dets.first.code.should eq("ssti")
       dets.first.severity.should eq(Gori::Store::Severity::High)
@@ -1143,13 +1225,41 @@ describe "Gori::Probe::Active::Ssti" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
       plan = probe.plan(detail).not_nil!
-      c = plan.params.first.canary
+      c, e = ssti_pair(plan)
       # Verbatim echo: the region carries the literal markers, never the products.
-      probe.detections_all(plan, [resp.call("#{c}{{7*7}}#{c}"), resp.call("#{c}{{7*8}}#{c}")], detail).should be_empty
+      probe.detections_all(plan, [resp.call("#{c}{{7*7}}#{e}"), resp.call("#{c}{{7*8}}#{e}")], detail).should be_empty
       # Only 49 evaluated (B lacks 56) → not confirmed.
-      probe.detections_all(plan, [resp.call("#{c}49#{c}"), resp.call("#{c}{{7*8}}#{c}")], detail).should be_empty
+      probe.detections_all(plan, [resp.call("#{c}49#{e}"), resp.call("#{c}{{7*8}}#{e}")], detail).should be_empty
       # 49/56 present only OUTSIDE the canary region → ignored.
-      probe.detections_all(plan, [resp.call("49 56 #{c}safe#{c} 49"), resp.call("49 56 #{c}safe#{c} 56")], detail).should be_empty
+      probe.detections_all(plan, [resp.call("49 56 #{c}safe#{e} 49"), resp.call("49 56 #{c}safe#{e} 56")], detail).should be_empty
+    end
+  end
+
+  # A page that prints the value twice, cut to 24 characters, with prices in between: no closing
+  # canary survives, so nothing on the page is the parameter's region.
+  it "does not read the page between two truncated copies as the evaluated region" do
+    with_store do |store|
+      origin = ProbeSimOrigin.new(->(req : String) {
+        v = HTML.escape(query_value(req, "q")[0, 24])
+        {"200 OK", "Content-Type: text/html\r\n", "<title>#{v}</title><p>$49.99 <s>$56.00</s></p><h1>#{v}</h1>"}
+      })
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi", body: "x")
+      probe_run_only("ssti", detail, origin).should be_empty
+    end
+  end
+
+  it "does not let a truncated copy run on into a complete one, and still finds an evaluated copy after an echo" do
+    with_store do |store|
+      evaluate = ->(v : String) { v.gsub(/\{\{(\d+)\*(\d+)\}\}/) { ($1.to_i * $2.to_i).to_s } }
+      page = ->(first : String, second : String) {
+        {"200 OK", "Content-Type: text/html\r\n", "<title>#{HTML.escape(first)}</title><p>$49.99 <s>$56.00</s></p><h1>#{HTML.escape(second)}</h1>"}
+      }
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi", body: "x")
+      inert = ProbeSimOrigin.new(->(req : String) { v = query_value(req, "q"); page.call(v[0, 24], v) })
+      probe_run_only("ssti", detail, inert).should be_empty
+      # The raw echo comes first (a search box), the template output second.
+      real = ProbeSimOrigin.new(->(req : String) { v = query_value(req, "q"); page.call(v, evaluate.call(v)) })
+      probe_run_only("ssti", detail, real).map(&.code).should eq(["ssti"])
     end
   end
 

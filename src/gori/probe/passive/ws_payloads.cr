@@ -28,7 +28,6 @@ module Gori
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return if ctx.ws_messages.empty?
           seen = Set(String).new # distinct type labels per flow (avoid ×N from echo/repeater)
-          jwt_seen = false
           ctx.ws_messages.each do |msg|
             # Control frames (ping/pong/close) carry no application payload, and a `notice?` row is
             # gori's own "[gori] …" advisory — scanning either would be scanning ourselves. So is an
@@ -46,13 +45,22 @@ module Gori
                 label, ctx.fid)
             end
             # Reported apart from the High shapes above: a socket carrying the session token it
-            # was authenticated with is the normal design, not a leak (see Secrets.jwt).
-            if !jwt_seen && Secrets.jwt[0].matches?(text)
-              jwt_seen = true
-              acc << Detection.new("jwt_in_ws", Category::INFOLEAK, ctx.host, ctx.url,
-                "JSON Web Token in a WebSocket message", Store::Severity::Info, nil, ctx.fid)
-            end
+            # was authenticated with, or a key issued to be public, is the normal design, not a
+            # leak (see Secrets.jwt and Secrets.google_api_key).
+            note(ctx, acc, seen, text, Secrets.google_api_key, "google_api_key_in_ws",
+              "Google API key in a WebSocket message", Store::Severity::Low)
+            note(ctx, acc, seen, text, Secrets.jwt, "jwt_in_ws",
+              "JSON Web Token in a WebSocket message", Store::Severity::Info)
           end
+        end
+
+        # One shape under its own code, once per flow, never quoting the value.
+        private def note(ctx : Context, acc : Array(Detection), seen : Set(String), text : String,
+                         shape : {Regex, String}, code : String, title : String, severity : Store::Severity) : Nil
+          pattern, label = shape
+          return if seen.includes?(label) || !pattern.matches?(text)
+          seen << label
+          acc << Detection.new(code, Category::INFOLEAK, ctx.host, ctx.url, title, severity, nil, ctx.fid)
         end
 
         # Scannable text for one frame, capped at MSG_CAP.

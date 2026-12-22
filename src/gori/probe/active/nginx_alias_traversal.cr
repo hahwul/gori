@@ -1,4 +1,6 @@
+require "digest/sha256"
 require "./types"
+require "./evidence"
 require "../../miner/inject"
 require "../../media_type"
 require "../../proxy/codec/http1"
@@ -23,7 +25,12 @@ module Gori
       # is part of a literal segment `static..`, not a collapsed `../`, so no `location` matches and
       # nothing is served. On the vulnerable config it resolves right back to the very same file and
       # returns byte-identical content. That byte-for-byte match against the CAPTURED baseline is
-      # the confirmation, so a normal 404/redirect/different-page can't produce a false positive.
+      # the signal, so a normal 404/redirect/different-page can't produce a false positive.
+      #
+      # A host that answers EVERY path alike matches too: a tracking pixel, a `{"status":"ok"}`
+      # health API. So a match is confirmed by a CONTROL, the same path with a name after the `..`
+      # that no `location` prefix can turn into a parent directory (`/static..gorinx/static/x.gif`).
+      # It must not return the capture. The control is sent only after a fold matched (`stop_after?`).
       #
       # Gated hard to stay quiet and low-FP:
       #   * GET by default — the confirmation compares response BODIES, and HEAD returns none (a
@@ -49,6 +56,8 @@ module Gori
       # be worth a third request on every static asset in a browse, and the confirmation below is
       # per-probe anyway, so an extra leg can only add coverage, never a false positive.
       class NginxAliasTraversal < Rule
+        CONTROL_SUFFIX = "..gorinx"
+
         def info : RuleInfo
           RuleInfo.new("nginx_alias_traversal", "NGINX alias traversal",
             "Re-fetches a static asset through a folded `..` (/static../static/…) and flags a byte-identical hit.",
@@ -74,8 +83,21 @@ module Gori
           targets = traversal_targets(origin_target)
           return nil if targets.empty?
           primary = rebuild_target(detail.request_head, detail.request_body, targets[0])
-          followups = targets[1..].map { |t| rebuild_target(detail.request_head, detail.request_body, t) }
-          Plan.new(primary, [] of Param, endpoint_key(detail, method_up, path_key), followups: followups)
+          followups = (targets[1..] << control_target(targets.last)).map do |t|
+            rebuild_target(detail.request_head, detail.request_body, t)
+          end
+          # The Param carries the captured body's digest, so `stop_after?` (which sees no detail)
+          # can tell whether a fold matched.
+          base = decoded_body(detail.response_head, detail.response_body)
+          Plan.new(primary, [Param.new("path", "body", base ? digest(base) : "")],
+            endpoint_key(detail, method_up, path_key), followups: followups)
+        end
+
+        # Before the control when no fold returned the capture: there is nothing to confirm.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          return false if results.size < plan.followups.size # a fold leg is still to come
+          base = plan.params.first?.try(&.canary) || ""
+          results.none? { |r| served_digest(r) == base }
         end
 
         # One probe per candidate boundary, interpreted independently: the FIRST leg whose body is
@@ -83,7 +105,7 @@ module Gori
         # rest are ordinary 404s. Reported once — the finding is "this path is reachable through a
         # folded `..`", not "…through N of them" — with the winning target named in the evidence so
         # the operator can replay the exact request. Results arrive primary-first in the order
-        # `plan` built them, which is the order `traversal_targets` returns.
+        # `plan` built them, which is the order `traversal_targets` returns, then the control.
         def detections_all(plan : Plan, results : Array(Repeater::Result),
                            detail : Store::FlowDetail) : Array(Detection)
           _, target, _ = Proxy::Codec::Http1.parse_request_line(detail.request_head)
@@ -91,7 +113,11 @@ module Gori
           targets = traversal_targets(origin_target)
           base = decoded_body(detail.response_head, detail.response_body)
           return [] of Detection if base.nil? || base.empty?
-          results.each_with_index do |result, i|
+          # No usable control answer means the match could be a host that serves this to any path.
+          control = results[targets.size]?
+          return [] of Detection unless control && Evidence.complete?(control)
+          return [] of Detection if confirmed?(control, base)
+          results.first(targets.size).each_with_index do |result, i|
             tt = targets[i]? || next
             next unless confirmed?(result, base)
             return [Detection.new("nginx_alias_traversal", Category::ACTIVE, detail.row.host, detail.row.url,
@@ -106,23 +132,31 @@ module Gori
 
         # One probe leg's verdict: a 2xx whose decoded body is byte-identical to the captured one.
         # A normal server answers the folded path with 404 (literal `static..` segment) or a
-        # redirect, and a catch-all's body differs — so neither can confirm.
+        # redirect, so neither can match. A catch-all can, which is what the control is for.
         private def confirmed?(result : Repeater::Result, base : Bytes) : Bool
-          return false unless result.ok?
-          return false unless (200..299).includes?(probe_status(result))
-          probe = decoded_body(result.head, result.body)
-          !probe.nil? && base == probe
+          served_digest(result) == digest(base)
         end
 
-        # Two legs at most (see the class comment), so a static-asset-heavy browse spends at most
-        # one extra request per distinct path.
+        # The digest of a 2xx leg's decoded body; nil for a failed, refused or empty one.
+        private def served_digest(result : Repeater::Result) : String?
+          return nil unless result.ok?
+          return nil unless (200..299).includes?(probe_status(result))
+          body = decoded_body(result.head, result.body)
+          body && !body.empty? ? digest(body) : nil
+        end
+
+        private def digest(body : Bytes) : String
+          Digest::SHA256.hexdigest(body)
+        end
+
+        # Two folds at most (see the class comment), so a static-asset-heavy browse spends at most
+        # one extra request per distinct path. The control follows only a match.
         def requests_per_flow : Range(Int32, Int32)
-          1..2
+          1..3
         end
 
         # Single-response fallback for the base-class contract; `detections_all` above is what the
-        # analyzer actually calls, and it interprets every leg. Kept in terms of the same
-        # `confirmed?` predicate so the two can't drift on what counts as a hit.
+        # analyzer actually calls. One response has no control, so it never reports.
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           detections_all(plan, [result], detail)
         end
@@ -183,6 +217,13 @@ module Gori
             targets << "#{second}..#{path}#{query}"
           end
           targets
+        end
+
+        # The control for the DEEPEST fold: `/a/b../a/b/c.png` → `/a/b..gorinx/a/b/c.png`. Under a
+        # vulnerable `location` it names a directory that does not exist; under a catch-all on
+        # any prefix of the path it is answered like everything else.
+        private def control_target(fold : String) : String
+          fold.sub("../", "#{CONTROL_SUFFIX}/")
         end
 
         # `/a/b/c.png` → `/a/b`, the two-segment `location` prefix — nil unless a THIRD segment

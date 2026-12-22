@@ -130,8 +130,13 @@ private def r_timed_out(us : Int64 = 8_000_000_i64) : Gori::Repeater::Result
 end
 
 private def r_ok_complete(body : String = "ok") : Gori::Repeater::Result
-  head = "HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\n\r\n"
-  Gori::Repeater::Result.new(head.to_slice, body.to_slice, nil, 100_000_i64)
+  r_answer("HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\n\r\n", body)
+end
+
+# A complete answer as the engine returns it: the parsed head too, which says whether the
+# connection outlived it.
+private def r_answer(head : String, body : String) : Gori::Repeater::Result
+  Gori::Repeater::Result.new(head.to_slice, body.to_slice, Codec::Http1.parse_response_head(head.to_slice), 100_000_i64)
 end
 
 private def r_incomplete : Gori::Repeater::Result
@@ -491,6 +496,34 @@ describe Gori::Probe::Active::RequestSmuggling do
         diff: {r_ok_complete, r_reflects_canary})
       dets = rule.detections_all(plan, res, detail)
       dets[0].severity.should eq(S::Severity::Critical)
+    end
+
+    # What RFC 9112 §6.1 asks for: refuse the ambiguous request and close. `send_pipeline` writes
+    # the follow-up into that socket anyway, so it fails on every such server.
+    it "does NOT escalate when the origin closed the connection after the smuggle" do
+      closing = r_answer("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 3\r\n\r\n", "bad")
+      http10 = r_answer("HTTP/1.0 400 Bad Request\r\nContent-Length: 3\r\n\r\n", "bad")
+      to_eof = r_answer("HTTP/1.1 400 Bad Request\r\n\r\n", "bad")
+      dead = r_error("no response from acme.test:443")
+      [closing, http10, to_eof].each do |smuggle|
+        res = results_for(clte: {r_fast, r_fast}, tecl: {r_fast, r_fast}, tete: {r_fast, r_fast},
+          diff: {smuggle, dead}) << smuggle << dead
+        rule.detections_all(plan, res, detail).should be_empty
+      end
+      # Closed without announcing it: the answer promised keep-alive, the follow-up got no byte.
+      res = results_for(clte: {r_fast, r_fast}, tecl: {r_fast, r_fast}, tete: {r_fast, r_fast},
+        diff: {r_ok_complete, dead}) << r_ok_complete << dead
+      rule.detections_all(plan, res, detail).should be_empty
+    end
+
+    it "states only what the differential observed" do
+      res = results_for(clte: {r_fast, r_fast}, tecl: {r_fast, r_fast}, tete: {r_fast, r_fast},
+        diff: {r_ok_complete, r_timed_out}) << r_ok_complete << r_incomplete
+      ev = rule.detections_all(plan, res, detail).to_h { |d| {d.code, d.evidence.not_nil!} }
+      ev["request_smuggling_clte"].should contain("follow-up got no answer")
+      ev["request_smuggling_clte"].should_not contain("hung")
+      ev["request_smuggling_cl0"].should contain("follow-up was cut short")
+      ev.values.each(&.should_not contain("canary"))
     end
 
     it "does NOT count a differential confirm when the smuggle itself errored (follow-up was skipped)" do

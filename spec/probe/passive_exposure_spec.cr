@@ -43,6 +43,23 @@ describe Gori::Probe::Passive::ExposedConfig do
     end
   end
 
+  # The stock Laravel `.env.example`, and a value read across a line break.
+  it "wants a value on the key's own line before calling a body a .env file" do
+    with_store do |store|
+      codes = ->(body : String) {
+        probe_codes_of(probe_analyze(store, resp_head: private_plain, content_type: "text/plain", body: body))
+      }
+      {"APP_KEY=\nAPP_DEBUG=true\n",
+       "APP_KEY=\r\nAPP_DEBUG=true\r\n",
+       "APP_KEY=\nREDIS_PASSWORD=null\nMAIL_PASSWORD=null\n",
+       "DB_PASSWORD=\"\"\nMAIL_PASSWORD='' # none\n",
+       "DB_PASSWORD= # set me\n",
+       "MAIL_PASSWORD=null"}.each { |body| codes.call(body).should_not contain("exposed_config"), body }
+      {"APP_KEY=base64:c2VjcmV0\n", "DB_PASSWORD = \"hunter2\"\n", "DB_PASSWORD=nullable-1\n",
+       "APP_KEY=\nDB_PASSWORD=hunter2"}.each { |body| codes.call(body).should contain("exposed_config"), body }
+    end
+  end
+
   it "flags phpinfo(), .htpasswd, wp-config credentials, and actuator env" do
     with_store do |store|
       [
@@ -243,11 +260,28 @@ describe Gori::Probe::Passive::DebugModeExposed do
   # is: a case-sensitive gate silently drops uppercased markup and loses a High RCE finding.
   it "flags a Rails web-console page whose markup is uppercased" do
     with_store do |store|
-      body = %(<HTML><BODY><DIV ID="CONSOLE-9F2A"></DIV></BODY></HTML>)
+      body = %(<HTML><BODY><DIV ID="CONSOLE" DATA-MOUNT-POINT='/__WEB_CONSOLE' DATA-SESSION-ID='9F2A'></DIV></BODY></HTML>)
       hit = probe_analyze(store, resp_head: "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/html\r\n\r\n",
         status: 500, body: body).find(&.code.==("debug_mode_exposed")).not_nil!
       hit.severity.should eq(Gori::Store::Severity::High)
       hit.evidence.not_nil!.should eq("Rails web-console")
+    end
+  end
+
+  # The template the gem ships (web_console/templates/_markup.html.erb).
+  it "flags the web-console mount tag as the gem renders it, not any id that starts with console-" do
+    with_store do |store|
+      codes = ->(body : String) {
+        probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", body: body))
+      }
+      codes.call(%(<div id="console"\n  data-mount-point='/__web_console'\n  data-session-id='9f2a'\n  data-prompt-label='>> '>\n</div>))
+        .should contain("debug_mode_exposed")
+      [
+        %(<li id="console-tab">Console</li><div id="console-output"></div>),
+        %(<div id="console"></div><div id="app" data-mount-point="/x"></div>),
+      ].each do |body|
+        codes.call(body).should_not contain("debug_mode_exposed")
+      end
     end
   end
 
@@ -286,6 +320,9 @@ describe Gori::Probe::Passive::DebugModeExposed do
     with_store do |store|
       prose = "<html><body>We build on the Werkzeug library and the Django framework.</body></html>"
       probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", body: prose))
+        .should_not contain("debug_mode_exposed")
+      docs = "<html><head><title>Debugging - Werkzeug</title></head><body>The Werkzeug Debugger can be enabled.</body></html>"
+      probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", body: docs))
         .should_not contain("debug_mode_exposed")
       # A JSON API body carrying the same string is not a rendered debug page.
       json = %({"note":"Django Version: 4.2 required"})

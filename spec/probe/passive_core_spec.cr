@@ -34,7 +34,7 @@ describe Gori::Probe::Passive do
 
   it "does not scan a PDF because its profile parameter mentions HTML" do
     with_store do |store|
-      body = "-----BEGIN PRIVATE KEY-----\nMIIE...\n-----END PRIVATE KEY-----"
+      body = "-----BEGIN PRIVATE KEY-----\n#{"MIIE" * 16}\n-----END PRIVATE KEY-----"
       pdf = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n",
         content_type: "application/pdf; profile=text/html", body: body)
       probe_codes_of(pdf).should_not contain("secret_in_body")
@@ -1292,10 +1292,10 @@ describe "Gori::Probe::Passive (Round-1 hardening)" do
   it "flags PGP and PKCS#8-encrypted private key blocks (not just RSA/EC)" do
     with_store do |store|
       pgp = probe_analyze(store, content_type: "text/html", resp_head: "HTTP/1.1 200 OK\r\n\r\n",
-        body: "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF...\n-----END PGP PRIVATE KEY BLOCK-----")
+        body: "-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n#{"lQOY" * 16}\n-----END PGP PRIVATE KEY BLOCK-----")
       pgp.find(&.code.==("secret_in_body")).not_nil!.evidence.should eq("private key block")
       enc = probe_analyze(store, content_type: "text/html", resp_head: "HTTP/1.1 200 OK\r\n\r\n",
-        body: "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIF...\n-----END ENCRYPTED PRIVATE KEY-----")
+        body: "-----BEGIN ENCRYPTED PRIVATE KEY-----\n#{"MIIF" * 16}\n-----END ENCRYPTED PRIVATE KEY-----")
       probe_codes_of(enc).should contain("secret_in_body")
     end
   end

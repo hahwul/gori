@@ -515,21 +515,24 @@ describe "Gori::Probe::Active::NginxAliasTraversal" do
       deep = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/assets/js/app.js?v=3",
         status: 200, content_type: "application/javascript")
       plan = probe.plan(deep).not_nil!
-      plan.followups.size.should eq(1)
+      plan.followups.size.should eq(2)
       String.new(plan.request).each_line.first.should start_with("GET /assets../assets/js/app.js?v=3 ")
       String.new(plan.followups[0]).each_line.first.should start_with("GET /assets/js../assets/js/app.js?v=3 ")
+      # The control for a match, folded at the deepest boundary.
+      String.new(plan.followups[1]).each_line.first.should start_with("GET /assets/js..gorinx/assets/js/app.js?v=3 ")
 
       # Two segments only: `/static/main.css` has nothing UNDER a two-segment prefix, so the
-      # deeper leg is not built and the rule still spends one request.
+      # deeper leg is not built and only the control follows.
       shallow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/static/main.css",
         status: 200, content_type: "text/css")
-      probe.plan(shallow).not_nil!.followups.should be_empty
+      probe.plan(shallow).not_nil!.followups.map { |r| String.new(r).each_line.first }
+        .should eq(["GET /static..gorinx/static/main.css HTTP/1.1"])
       # …and a trailing-slash directory under two segments likewise has no resource to re-fetch.
       dir = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/assets/js/",
         status: 200, content_type: "application/javascript")
-      probe.plan(dir).not_nil!.followups.should be_empty
+      probe.plan(dir).not_nil!.followups.size.should eq(1)
 
-      probe.requests_per_flow.should eq(1..2)
+      probe.requests_per_flow.should eq(1..3)
     end
   end
 
@@ -544,18 +547,19 @@ describe "Gori::Probe::Active::NginxAliasTraversal" do
         "HTTP/1.1 404 Not Found\r\n\r\n".to_slice, "nope".to_slice, nil, 1_i64)
 
       # Only the DEEPER boundary is the real one: the first leg 404s, the follow-up matches.
-      dets = probe.detections_all(plan, [miss, same], deep)
+      dets = probe.detections_all(plan, [miss, same, miss], deep)
       dets.size.should eq(1)
       dets.first.severity.should eq(Gori::Store::Severity::High)
       dets.first.evidence.not_nil!.should contain("/assets/js../assets/js/app.js")
 
       # The outer boundary matching names the outer target instead, and reports once either way.
-      outer = probe.detections_all(plan, [same, same], deep)
+      outer = probe.detections_all(plan, [same, same, miss], deep)
       outer.size.should eq(1)
       outer.first.evidence.not_nil!.should contain("/assets../assets/js/app.js")
 
-      # Neither leg matching is a clean result.
-      probe.detections_all(plan, [miss, miss], deep).should be_empty
+      # Neither leg matching is a clean result, and a match without a control answer is not one.
+      probe.detections_all(plan, [miss, miss, miss], deep).should be_empty
+      probe.detections_all(plan, [same, same], deep).should be_empty
     end
   end
 
@@ -568,22 +572,59 @@ describe "Gori::Probe::Active::NginxAliasTraversal" do
       # Vulnerable: the same file comes back through the fold → confirmed.
       hit = Gori::Repeater::Result.new(
         "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\n\r\n".to_slice, "body{color:red}".to_slice, nil, 1_i64)
-      dets = probe.detections(plan, hit, css)
+      not_found = Gori::Repeater::Result.new(
+        "HTTP/1.1 404 Not Found\r\n\r\n".to_slice, "nope".to_slice, nil, 1_i64)
+      dets = probe.detections_all(plan, [hit, not_found], css)
       dets.size.should eq(1)
       dets.first.code.should eq("nginx_alias_traversal")
       dets.first.severity.should eq(Gori::Store::Severity::High)
 
       # Not vulnerable: the folded path 404s → not flagged.
-      not_found = Gori::Repeater::Result.new(
-        "HTTP/1.1 404 Not Found\r\n\r\n".to_slice, "nope".to_slice, nil, 1_i64)
-      probe.detections(plan, not_found, css).should be_empty
+      probe.detections_all(plan, [not_found, not_found], css).should be_empty
       # A 200 with a DIFFERENT body (e.g. a catch-all page) is not the same resource → not flagged.
       other = Gori::Repeater::Result.new(
         "HTTP/1.1 200 OK\r\n\r\n".to_slice, "something else".to_slice, nil, 1_i64)
-      probe.detections(plan, other, css).should be_empty
+      probe.detections_all(plan, [other, not_found], css).should be_empty
       # A send failure never flags.
       errored = Gori::Repeater::Result.new(Bytes.empty, nil, nil, 1_i64, "connection refused")
-      probe.detections(plan, errored, css).should be_empty
+      probe.detections_all(plan, [errored, not_found], css).should be_empty
+      # Nor does a control that was never answered.
+      probe.detections_all(plan, [hit, errored], css).should be_empty
+    end
+  end
+
+  # A host that gives every path the same non-HTML answer matches any fold.
+  {"image/gif" => "GIF89a-pixel", "application/json" => %({"status":"ok"})}.each do |type, answer|
+    it "refuses a host that answers every path with one #{type}" do
+      with_store do |store|
+        origin = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "Content-Type: #{type}\r\n", answer} })
+        flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n",
+          target: "/t/a/pixel", status: 200, content_type: type, body: answer)
+        probe_run_only("nginx_alias_traversal", flow, origin).should be_empty
+        origin.wire.size.should eq(3)
+      end
+    end
+  end
+
+  # `location /static { alias /srv/app/static/; }`: the prefix is swapped as text, then the path
+  # is resolved.
+  it "still confirms a real alias, and sends no control when nothing matched" do
+    with_store do |store|
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\n\r\n",
+        target: "/static/css/main.css", status: 200, content_type: "text/css", body: "body{color:red}")
+      serve = ->(prefix : String) {
+        ProbeSimOrigin.new(->(req : String) {
+          path = req.split(' ')[1]
+          file = path.starts_with?(prefix) ? Path.posix("/srv/app/static/" + path[prefix.size..]).normalize.to_s : ""
+          file == "/srv/app/static/css/main.css" ? {"200 OK", "Content-Type: text/css\r\n", "body{color:red}"} : {"404 Not Found", "", "nope"}
+        })
+      }
+      vulnerable = serve.call("/static")
+      probe_run_only("nginx_alias_traversal", flow, vulnerable).map(&.code).should eq(["nginx_alias_traversal"])
+      vulnerable.wire.size.should eq(3)
+      fixed = serve.call("/static/")
+      probe_run_only("nginx_alias_traversal", flow, fixed).should be_empty
+      fixed.wire.size.should eq(2)
     end
   end
 

@@ -150,6 +150,8 @@ module Gori
       "secret_in_body"                 => "Rotate the exposed credential and remove it from the response; never ship keys/tokens to clients.",
       "secret_in_ws"                   => "Rotate the exposed credential and stop sending secrets over the WebSocket; treat frames like any other client-visible channel.",
       "ws_cross_site_cookie"           => "Review whether the observed site is expected to initiate this WebSocket connection. For cookie-authenticated WebSockets, validate Origin against the application's allowed origins before accepting the handshake.",
+      "google_api_key_in_body"         => "A Google API key is meant to ship in a page, so this is not a leak by itself. In the Google Cloud console, check that the key is restricted to your sites and to the APIs the page uses; an unrestricted key can be used, and billed, from anywhere.",
+      "google_api_key_in_ws"           => "A Google API key is meant to reach the client, so this is not a leak by itself. In the Google Cloud console, check that the key is restricted to your sites and to the APIs the page uses; an unrestricted key can be used, and billed, from anywhere.",
       "jwt_in_body"                    => "Informational: a JWT rides in this response body. Usually intended (a login/refresh response hands the client its own token), so this is a note on where tokens flow, not a leak. Worth a look only if the token is not the caller's — e.g. another user's token in a list payload, or a service token embedded in a page.",
       "jwt_in_ws"                      => "Informational: a JWT rides in this WebSocket traffic. Usually intended (the socket authenticates with the session token), so this is a note on where tokens flow, not a leak. Worth a look only if the token is not the caller's.",
       "mixed_content"                  => "Load all sub-resources over HTTPS; active http:// scripts/iframes on an HTTPS page are blocked and insecure.",
@@ -269,6 +271,8 @@ module Gori
     #   * `jwt_in_body` / `jwt_in_ws` — Info notes on where tokens flow. Handing the client its
     #     own token is the design (see Secrets.jwt), so stamping a CWE on it would re-create the
     #     exact "a High that fires everywhere" problem splitting these codes out was meant to fix.
+    #   * `google_api_key_in_body` / `google_api_key_in_ws` — the key is issued to be public, so its
+    #     presence is no weakness. Whether it is unrestricted cannot be seen from the response.
     #   * `custom_*` — the operator's own rule; only they know what it means.
     #   * `cookie_broad_domain` — an Info hardening note (a Domain scoped to a parent domain).
     #     No CWE fits it cleanly (1275 is SameSite; 565/732/668 all overreach), so it stays

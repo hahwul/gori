@@ -1,5 +1,6 @@
 require "uri"
 require "./types"
+require "./evidence"
 require "./insertion_points"
 require "../../miner/types"
 require "../../proxy/codec/http1"
@@ -37,6 +38,13 @@ module Gori
       # such tokens, or that echoes the value, stays suppressed. A control answered with another
       # status than the capture's is a different answer whatever its body.
       #
+      # "The control differs" has to mean the server refused THAT value, not that something else got
+      # in the way of one request. So a control that was throttled, timed out or cut short proves
+      # nothing, and a candidate is confirmed by two more requests (`stop_after?` skips them
+      # otherwise): a second nonexistent directory that must be refused as well, and the captured
+      # value again, which must still return the capture. A page that ignores the parameter and
+      # changes between renders, or a limiter that trips mid-scan, fails one of them.
+      #
       # Known false positives: a fold refused with another document that differs from the
       # capture only in numbers reads as the same file; and a server that normalises `..` and
       # then confines the result (werkzeug `safe_join`, Go `http.Dir`) is reported, since the rule
@@ -56,6 +64,11 @@ module Gori
         FOLD     = "x/../"      # value -> x/../value          (literal ..)
         ENC_FOLD = "x/%2e%2e/"  # value -> x/%2e%2e/value      (encoded .. — defeats a literal-".." filter)
         CONTROL  = "x/zzznope/" # value -> x/zzznope/value     (a real subdir that cannot normalize back)
+        CONTROL2 = "x/zzzgone/" # the same question again, asked only to confirm a candidate
+
+        # Statuses that say "not now", never "no such file": timed out, throttled, or a front end
+        # with no backend. A 500 is not here, since an unhandled file-not-found answers exactly that.
+        NOT_AN_ANSWER = {408, 425, 429, 502, 503, 504}
 
         # Param names that conventionally carry a filesystem path/filename — and little else.
         # `name`, `url`, `view`, `page`, and `load` were dropped: `?name=John`, `?view=grid`, and
@@ -80,7 +93,7 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          3..3 # fold + encoded-fold + control
+          3..5 # fold + encoded-fold + control, then the two confirming requests on a candidate
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -94,27 +107,35 @@ module Gori
           followups = [
             InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(prefix: ENC_FOLD)}]),
             InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(prefix: CONTROL)}]),
+            InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(prefix: CONTROL2)}]),
+            InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(prefix: "")}]),
           ]
           key = InsertionPoints.dedup_key("lfi_param_traversal", detail, s.method, s.path, [slot])
           # `canary` carries the captured raw value: detections_all masks it and the sent variants.
           Plan.new(fold, [Param.new(slot.loc.label, slot.name, slot.raw_value)], key, followups)
         end
 
+        # After the control unless a fold was served and the control was refused: the capture is not
+        # visible here, but a finding needs a fold that matches it and a control that does not, so
+        # a control that matches every served fold rules one out.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          return false unless results.size == 3
+          needles = needles(plan.params.first?.try(&.canary) || "")
+          refused = refusal(results[2], needles) || return true
+          results.first(2).none? do |r|
+            r.ok? && (200..299).includes?(probe_status(r)) && page(r, needles) != refused
+          end
+        end
+
         # The differential: flag High iff a folded variant (literal or encoded `..`) returned the
-        # same content as the CAPTURED baseline AND the control did not. results = [fold,
-        # enc-fold, control].
+        # same content as the CAPTURED baseline, both controls did not, and the captured value still
+        # does. results = [fold, enc-fold, control, control2, captured value].
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           base_body = decoded_body(detail.response_head, detail.response_body)
           return [] of Detection if base_body.nil? || base_body.empty?
           needles = needles(plan.params.first?.try(&.canary) || "")
           base = shape(base_body, needles) || return [] of Detection
-          control = results[2]?
-          return [] of Detection unless control && control.ok?
-          # A catch-all that already serves the baseline for the control (a nonexistent subdir) has no
-          # traversal signal — the match below would fire on everything, so suppress it here.
-          if probe_status(control) == detail.row.status
-            return [] of Detection if shape(decoded_body(control.head, control.body), needles) == base
-          end
+          return [] of Detection unless confirmed?(results, {detail.row.status, base}, needles)
           hit = matching_fold(results, base, needles) || return [] of Detection
 
           name = plan.params.first?.try(&.name) || "?"
@@ -141,6 +162,27 @@ module Gori
           nil
         end
 
+        # Both controls were refused, and the captured value still returns `capture`. A catch-all that
+        # serves the capture for a control (a nonexistent subdir) has no traversal signal: the fold
+        # match would fire on everything.
+        private def confirmed?(results : Array(Repeater::Result), capture : {Int32?, Int64?}, needles : Array(Bytes)) : Bool
+          controls = [results[2]?, results[3]?].map { |r| r && refusal(r, needles) }
+          return false if controls.any? { |answer| answer.nil? || answer == capture }
+          live = results[4]?
+          !!live && Evidence.complete?(live) && page(live, needles) == capture
+        end
+
+        # A control's answer as {status, shape}, or nil when it is no answer about the file.
+        private def refusal(control : Repeater::Result, needles : Array(Bytes)) : {Int32, Int64?}?
+          return nil unless Evidence.complete?(control)
+          return nil if NOT_AN_ANSWER.includes?(probe_status(control))
+          page(control, needles)
+        end
+
+        private def page(result : Repeater::Result, needles : Array(Bytes)) : {Int32, Int64?}
+          {probe_status(result), shape(decoded_body(result.head, result.body), needles)}
+        end
+
         # The body's shape alone, over all of it: status and head are held fixed, since only
         # content is compared, and `decoded_body` already capped it at BODY_CAP.
         private def shape(body : Bytes?, needles : Array(Bytes)) : Int64?
@@ -153,7 +195,7 @@ module Gori
         # contains, so the left-to-right scan masks it as one span.
         private def needles(raw : String) : Array(Bytes)
           values = [raw, decode(raw)]
-          list = [FOLD, ENC_FOLD, CONTROL, ""].flat_map { |pre| values.map { |v| pre + v } }
+          list = [FOLD, ENC_FOLD, CONTROL, CONTROL2, ""].flat_map { |pre| values.map { |v| pre + v } }
           list.uniq.select { |v| v.bytesize >= Fuzz::Shape::MIN_NEEDLE }.map(&.to_slice)
         end
 

@@ -63,6 +63,21 @@ describe Gori::Probe::Passive::SharedCache do
       end
     end
 
+    # The cache may keep the page but has to ask before every reuse, so nobody is handed the copy.
+    it "stays silent when the shared copy is stale on arrival" do
+      with_store do |store|
+        ["public, max-age=0, must-revalidate", "public, max-age=600, s-maxage=0", "public, no-cache"].each do |cc|
+          dets(store, "cacheable_set_cookie",
+            resp_headers: "Cache-Control: #{cc}\r\nSet-Cookie: sessionid=abc\r\n").should be_empty, cc
+        end
+        # `s-maxage` is the lifetime a shared cache reads, and `public` alone leaves it to guess.
+        ["public, max-age=0, s-maxage=600", "public"].each do |cc|
+          dets(store, "cacheable_set_cookie",
+            resp_headers: "Cache-Control: #{cc}\r\nSet-Cookie: sessionid=abc\r\n").size.should eq(1), cc
+        end
+      end
+    end
+
     it "stays silent when the server kept shared caches out" do
       with_store do |store|
         dets(store, "cacheable_set_cookie",

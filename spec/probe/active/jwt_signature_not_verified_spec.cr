@@ -126,6 +126,29 @@ describe A::JwtSignatureNotVerified do
     end
   end
 
+  # The server rejected the tampered cookie and minted a new one from the refresh cookie, so the
+  # page it returned was earned by that one. `sliding` reissues the cookie on every response.
+  {false, true}.each do |sliding|
+    it "#{sliding ? "still flags a server that reissues the cookie every time" : "does not flag a server that replaced the tampered cookie"}" do
+      with_store do |store|
+        reissue = "Set-Cookie: session=new; Path=/\r\n"
+        origin = ProbeSimOrigin.new(->(req : String) {
+          tok = token_in(req)
+          if tok.nil?
+            {"302 Found", "Location: /login\r\n", ""}
+          elsif tok == PROBE_JWT || sliding
+            {"200 OK", sliding ? reissue : "", ACCOUNT}
+          else
+            {"200 OK", reissue, ACCOUNT}
+          end
+        })
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/account", body: ACCOUNT,
+          req_headers: "Cookie: session=#{PROBE_JWT}; refresh=r1\r\n")
+        probe_run_only(ID, detail, origin).size.should eq(sliding ? 1 : 0)
+      end
+    end
+  end
+
   # A duplicate cookie name (set at two paths) is ambiguous: tamper rewrites one copy, the control
   # removes both, so a server reading the surviving copy would look like a bypass. Decline instead.
   it "does not plan when the JWT cookie name is duplicated" do

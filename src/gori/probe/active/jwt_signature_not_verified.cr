@@ -85,7 +85,9 @@ module Gori
           hits = [] of String
           {3 => "corrupted signature", 4 => "alg=none"}.each do |i, label|
             r = results[i]?
-            hits << label if r && Evidence.complete?(r) && same?(fingerprint(r), base)
+            next unless r && Evidence.complete?(r) && same?(fingerprint(r), base)
+            next if token_reissued?(plan, r, results[0])
+            hits << label
           end
           return [] of Detection if hits.empty?
           where = plan.params.first?.try(&.location) || "token"
@@ -99,6 +101,20 @@ module Gori
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           detections_all(plan, [result], detail)
+        end
+
+        # The server answered a tampered cookie by SETTING that cookie, which it did not do for the
+        # original: it rejected the token and minted a new one from another credential, usually a
+        # refresh cookie, so the page that came back says nothing about the signature. A server that
+        # reissues on every response (a sliding session) does so for the original too.
+        private def token_reissued?(plan : Plan, result : Repeater::Result, original : Repeater::Result) : Bool
+          name = plan.params.first?.try(&.location).try(&.lchop?("cookie ")) || return false
+          sets_cookie?(result, name) && !sets_cookie?(original, name)
+        end
+
+        private def sets_cookie?(result : Repeater::Result, name : String) : Bool
+          resp = Proxy::Codec::Http1.parse_response_head(result.head)
+          resp.headers.get_all("Set-Cookie").any? { |c| c.partition('=')[0].strip == name }
         end
 
         # {METHOD, path, slot} for a body-diffable request carrying a decodable, signed JWT.

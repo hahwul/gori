@@ -35,6 +35,73 @@ describe Gori::Probe::Passive::Secrets do
     end
   end
 
+  # Split so secret-scanning push protection lets the fixtures by.
+  aws_id = "AKIA" + "3ZQF7XKPL2WVNB6D"
+  high = ->(text : String) { Gori::Probe::Passive::Secrets.patterns.select { |pattern, _| pattern.matches?(text) }.map(&.[1]) }
+
+  it "does not read a signature that names its AWS key as a leaked key" do
+    {
+      "https://b.s3.amazonaws.com/a.png?X-Amz-Credential=#{aws_id}%2F20260101%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=ab",
+      %(<input name="x-amz-credential" value="#{aws_id}/20260101/us-east-1/s3/aws4_request">),
+      %(<input name="x-amz-credential" value="#{aws_id}&#x2F;20260101&#x2F;us-east-1&#x2F;s3&#x2F;aws4_request">),
+      %({"x-amz-credential":"#{aws_id}\\/20260101\\/us-east-1\\/s3\\/aws4_request"}),
+      "https://b.s3.amazonaws.com/a.png?AWSAccessKeyId=#{aws_id}&Expires=1&Signature=ab",
+      "https://b.s3.amazonaws.com/a.png?Expires=1&amp;AWSAccessKeyId=#{aws_id}",
+      %("https://b.s3.amazonaws.com/a.png?Expires=1\\u0026AWSAccessKeyId=#{aws_id}"),
+    }.each { |text| high.call(text).should be_empty, text }
+    {
+      "aws_access_key_id = #{aws_id}",
+      %({"AccessKeyId":"#{aws_id}","SecretAccessKey":"x"}),
+      "AWSAccessKeyId=#{aws_id}\nAWSSecretKey=x", # the downloaded rootkey.csv
+      "#{aws_id}/2026",
+    }.each { |text| high.call(text).should eq(["AWS access key id"]), text }
+  end
+
+  it "wants key material after a private-key header, however the page breaks the line" do
+    line = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC" * 2
+    {
+      "-----BEGIN PRIVATE KEY-----\n#{line}\n",
+      "-----BEGIN RSA PRIVATE KEY-----\r\n#{line}\r\n",
+      %({"private_key":"-----BEGIN PRIVATE KEY-----\\n#{line}\\n"}),
+      %({"private_key":"-----BEGIN PRIVATE KEY-----\\nMIIEvQ\\/#{line}\\n"}),
+      "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00AA\n\n#{line}\n",
+      %(var k = "-----BEGIN EC PRIVATE KEY-----\\n" +\n  "#{line}\\n";),
+      "-----BEGIN OPENSSH PRIVATE KEY-----<br>#{line}<br>",
+      "-----BEGIN PRIVATE KEY-----&#10;#{line}&#10;",
+      "-----BEGIN PRIVATE KEY----- #{line} -----END PRIVATE KEY-----",
+    }.each { |text| high.call(text).should eq(["private key block"]), text }
+    {
+      %(key.replace("-----BEGIN PRIVATE KEY-----", "").replace("-----END PRIVATE KEY-----", "")),
+      "const pem = `-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----`",
+      "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----",
+      "-----BEGIN RSA PRIVATE KEY-----\nYOUR_PRIVATE_KEY_HERE\n-----END RSA PRIVATE KEY-----",
+    }.each { |text| high.call(text).should be_empty, text }
+  end
+
+  it "gives up on a private-key header followed by a long run of separators" do
+    started = Time.instant
+    high.call("-----BEGIN PRIVATE KEY-----" + " \n" * 20_000).should be_empty
+    high.call("-----BEGIN PRIVATE KEY-----\n" + "Ab-Cd: x\n" * 5_000).should be_empty
+    (Time.instant - started).should be < 1.second
+  end
+
+  it "reports a Google API key as its own Low note, in a body and in a WebSocket message" do
+    key = "AIza" + "SyA-1234567890abcdefghijklmnopqrstu"
+    with_store do |store|
+      found = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n",
+        content_type: "text/html", body: %(<script src="https://maps.googleapis.com/maps/api/js?key=#{key}"></script>))
+      found.count(&.code.==("secret_in_body")).should eq(0)
+      hit = found.find!(&.code.==("google_api_key_in_body"))
+      hit.severity.should eq(Gori::Store::Severity::Low)
+      hit.evidence.should be_nil # never the key itself
+      detail = probe_capture_flow(store, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+        status: 101, content_type: nil, req_headers: "Upgrade: websocket\r\nConnection: Upgrade\r\n")
+      ws = {1_i64, 2_i64}.map { |id| Gori::Store::WsMessage.new(id, detail.row.id, nil, id, "in", 1, key.to_slice) }.to_a
+      codes = Gori::Probe::Passive.analyze(detail, ws).select(&.code.in?("secret_in_ws", "google_api_key_in_ws"))
+      codes.map { |d| {d.code, d.severity} }.should eq([{"google_api_key_in_ws", Gori::Store::Severity::Low}])
+    end
+  end
+
   it "reports the GitLab credential type in WebSocket payloads" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",

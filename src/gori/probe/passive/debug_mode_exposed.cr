@@ -43,23 +43,26 @@ module Gori
         class_getter signatures : Array({Regex?, Regex, String, Store::Severity}) do
           ([
             # Werkzeug/Flask interactive debugger — a live Python console (RCE if the PIN is off or
-            # brute-forced). The title string is emitted only by the debugger page.
+            # brute-forced). The page's own <title> suffix, `// Werkzeug Debugger</title>`: the bare
+            # name is also what documentation calls it.
             {nil,
-             /Werkzeug Debugger/,
+             /\/\/ Werkzeug Debugger<\/title>/,
              "Werkzeug interactive debugger", Store::Severity::High},
-            # Rails web-console — an in-browser IRB on the error page (RCE). The mount marker and
-            # its session id are rendered only when the console gem is active. `console-` is a
-            # necessary substring of BOTH alternatives (`id="console-`, `data-console-session`).
+            # Rails web-console — an in-browser IRB on the error page (RCE). The gem renders
+            # `<div id="console" data-mount-point='/__web_console' data-session-id='…'>`, so the id
+            # and the mount point are required on ONE tag: an id that merely starts with `console-`
+            # is any page's own tab or log panel. The gate holds a necessary substring of BOTH
+            # alternatives.
             #
             # Case-INSENSITIVE, and that is load-bearing: the pattern it guards is /i, so a
-            # case-sensitive gate would drop `DATA-CONSOLE-SESSION` / `<div ID="CONSOLE-abc">`
+            # case-sensitive gate would drop `DATA-CONSOLE-SESSION` / `<DIV ID="CONSOLE" DATA-…>`
             # — uppercased markup out of a template, a minifier or a proxy — and silently lose a
             # HIGH (RCE) finding. That is exactly the bug `reverse_tabnabbing` shipped once: an /i
             # regex paired with a case-SENSITIVE membership test. `/i` on a literal costs the same
             # as a case-sensitive one (see the measurements in body_leaks), so there is nothing to
             # trade here.
-            {/console-/i,
-             /<[^>]+\bid\s*=\s*["']console-|data-console-session/i,
+            {/data-(?:mount-point|console-session)/i,
+             /<\w+\b(?=[^>]*\bid\s*=\s*["']console["'])(?=[^>]*\bdata-mount-point\s*=)|data-console-session/i,
              "Rails web-console", Store::Severity::High},
             # Django DEBUG=True technical error / 404 page. `Django Version:` is rendered by that
             # page (and the technical-404 page) — never by an ordinary response.

@@ -714,7 +714,8 @@ describe "Gori::Probe.cwe" do
     # ws_cross_site_cookie describes an accepted handshake. Cross-site access may be intentional.
     # cache_poisoning (#2276) has no CWE of its own: CAPEC-141 spreads web cache poisoning over
     # several input-trust weaknesses, and picking one would misname the finding.
-    unmapped.sort.should eq(["cache_poisoning", "cookie_broad_domain", "jwt_in_body", "jwt_in_ws", "ws_cross_site_cookie"])
+    # google_api_key_in_*: the key is issued to be public (see Passive::Secrets.google_api_key).
+    unmapped.sort.should eq(["cache_poisoning", "cookie_broad_domain", "google_api_key_in_body", "google_api_key_in_ws", "jwt_in_body", "jwt_in_ws", "ws_cross_site_cookie"])
   end
 
   it "renders the canonical CWE-<id> identifier and name" do

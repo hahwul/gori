@@ -195,6 +195,9 @@ module Gori
           Secrets.patterns.each do |(pat, label)|
             acc << leak(ctx, "secret_in_body", "Credential/secret disclosed in response body", Store::Severity::High, label) if pat.matches?(text)
           end
+          # A Google API key is made to be shipped in a page (see Secrets.google_api_key).
+          acc << leak(ctx, "google_api_key_in_body", "Google API key in a response body",
+            Store::Severity::Low, nil) if Secrets.google_api_key[0].matches?(text)
           # A JWT is reported separately at Info, NOT as a High `secret_in_body`: shipping the
           # client its own token is the normal design, not a disclosure (see Secrets.jwt).
           acc << leak(ctx, "jwt_in_body", "JSON Web Token in a response body",
