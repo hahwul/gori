@@ -14,6 +14,25 @@ describe Gori::Tui::DecoderSessions do
     DecoderSessions.parse(raw).should eq(sessions)
   end
 
+  describe ".merge" do
+    a, b, c = {"a", "", ""}, {"b", "", ""}, {"c", "", ""}
+    blank = {"", "", ""}
+
+    it "writes this window's list, order included, when no other window wrote" do
+      DecoderSessions.merge([a, b], [b, a, blank], [a, b]).should eq([b, a, blank])
+    end
+
+    it "keeps what another window added, edited or closed" do
+      DecoderSessions.merge([] of DecoderSessions::Tuple3, [a, blank], [b]).should eq([b, a])
+      DecoderSessions.merge([a, b], [a, b, c], [a]).should eq([a, c])
+      DecoderSessions.merge([a], [b], [c]).should eq([c, b])
+    end
+
+    it "closes one of two equal sub-tabs, not both" do
+      DecoderSessions.merge([a, a], [a], [a, a, b]).should eq([a, b])
+    end
+  end
+
   it "keeps a blank session (an empty sub-tab is a real sub-tab)" do
     DecoderSessions.parse(DecoderSessions.to_json([{"", "", ""}])).should eq([{"", "", ""}])
   end

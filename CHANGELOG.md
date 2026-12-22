@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Edit a Repeater request as the exact HTTP/2 or HTTP/3 field list, to send reordered pseudo-headers or CR, LF and NUL inside a field: `Ctrl-P` → Edit request as an HTTP/2 field list. The tab is not saved with the project. `gori run repeater h2 --fields` reads the same JSON and now refuses an unknown or repeated key and a non-string body. An HTTP/2 or HTTP/3 send whose text holds those bytes is refused with a pointer to the field list.
+- Edit a Repeater request as the exact HTTP/2 or HTTP/3 field list, to send reordered pseudo-headers or CR, LF and NUL inside a field: `Ctrl-P` → Edit request as an HTTP/2 field list. The tab is not saved with the project, and quitting with one open asks first. `gori run repeater h2 --fields` reads the same JSON and now refuses an unknown or repeated key and a non-string body. An HTTP/2 or HTTP/3 send whose text holds those bytes is refused with a pointer to the field list.
 - `X-Amz-Security-Token` is redacted like `Authorization`, and is not sent when a redirect leads to another origin.
 - The Sandbox judges a field-list send (`gori run repeater h2`, MCP `h2_fields`) by its `:path`, even when `:method` holds a space.
 - An intercept edit that HTTP/2 or HTTP/3 cannot carry, such as a header line with no `:`, is refused and the message stays held. gori used to report it as forwarded and send the original.
@@ -49,6 +49,7 @@
 - gori intercepts HTTP/3 on transparent and reverse listeners with `http3` on, bounds frame buffering per stream, and supports HTTP/3 in Repeater, `gori run`, MCP and the `proto:h3` filter. The snap and Windows builds include HTTP/3 using one OpenSSL version per binary. Builds without OpenSSL 3.5 leave it out and say so (#825, #2224)
 - Claude Desktop can install gori from a `.mcpb` bundle attached to each release. The bundle includes that platform's binary and starts the MCP server unbound, with the `@recon` tools (#2032)
 - On the classic Windows console, Hangul uses a fullwidth face for the session, captured text keeps its own symbols, and the selection bar and follow mark have ASCII fallbacks (#2222)
+- Decoder tabs from two windows on the same project no longer overwrite each other when you leave the tab or quit. The other window's tabs appear when you reopen the project.
 - Decoder opens large outputs faster with less memory. It keeps input selections when leaving insert mode and moves or deletes combined characters as a unit in the chain field (#2245)
 - Text editors use less memory for large documents and dense Unicode search results, wrap, scroll and move between words faster, copy less during typing, paste and IME input, and release cached data when you switch documents or close Find. Undo keeps up to 100 steps per editor within a 16 MiB budget, always retaining the latest step even if it exceeds the budget (#2231, #2229, #2236, #2240, #2252, #2289, #2293)
 - Param Miner waits out a rate-limited answer (429, or 503 with `Retry-After`) and sends it again, instead of reporting it as a parameter. A name whose probe failed is reported as not tested, calibration holds to `--rate`/`--throttle`, a header name is tested once whatever its case, and a status the baseline itself returns is not a finding.
