@@ -51,6 +51,13 @@ module Gori
         available: ->(ctx : Verb::ExecContext) { ctx.current_tab == :authorize && !ctx.authorize_running? },
         mnemonic: 'i') { |ctx| ctx.authorize_identities; nil }
 
+      # No bare chord: it opens a form that sends, so the menu is the deliberate way in.
+      r.register Verb::Definition.new(
+        "authorize.object-ids", "Test object ids…",
+        "Ask for each identity's object id as every other identity (IDOR)",
+        Verb::Scope::Authorize, available: idle, mnemonic: 'o',
+        keywords: ["idor", "bola", "object id"]) { |ctx| ctx.authorize_object_ids; nil }
+
       # OFF by default and reachable only here. Passive replay is the one control in this tab
       # that sends without a keypress per request, so it gets an explicit switch rather than
       # riding on some other action.

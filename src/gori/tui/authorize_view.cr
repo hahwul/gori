@@ -8,6 +8,7 @@ require "./fmt"
 require "../url"
 require "./traffic_empty_state"
 require "../authorize/engine"
+require "../authorize/object_ids"
 require "../authorize/passive"
 require "../repeater/message_lines"
 require "../store/models"
@@ -43,12 +44,27 @@ module Gori::Tui
       # wrong — it is what those identities saw — but it no longer describes the current ones,
       # so it counts as pending again.
       property result_rev : Int32
+      # Set on a row that tests object ids (`Authorize::ObjectIds`) instead of replaying the
+      # capture as it is. It sits beside the ordinary row for the same flow, never in place of it.
+      getter object_test : Authorize::ObjectIds::Test?
 
-      def initialize(@id : Int32, @detail : Store::FlowDetail)
+      def initialize(@id : Int32, @detail : Store::FlowDetail, @object_test : Authorize::ObjectIds::Test? = nil)
         @target = nil
         @state = :pending
         @error = nil
         @skip_reason = nil
+        @result_rev = -1
+      end
+
+      # Change what an object id row tests; the result of the old test goes with it.
+      def object_test=(test : Authorize::ObjectIds::Test) : Nil
+        @object_test = test
+        @host_path = nil
+        @host_path_width = nil
+        @target = nil
+        @error = nil
+        @skip_reason = nil
+        @state = :pending
         @result_rev = -1
       end
 
@@ -61,11 +77,12 @@ module Gori::Tui
         @detail.row.method
       end
 
-      # Built once: `detail` never changes, and the list measures every entry's width each
-      # frame to size its HOST / PATH column.
+      # Built once per test: `detail` never changes, and the list measures every entry's width
+      # each frame to size its HOST / PATH column.
       getter host_path : String do
         row = @detail.row
-        "#{Gori::Url.authority(row.scheme, row.host, row.port)}#{Url.origin_path(row.target)}"
+        path = @object_test.try(&.template(Authorize::ObjectIds.request_target(@detail)))
+        "#{Gori::Url.authority(row.scheme, row.host, row.port)}#{path || Url.origin_path(row.target)}"
       end
 
       getter host_path_width : Int32 do
@@ -166,9 +183,9 @@ module Gori::Tui
     # `@next_id` is MONOTONIC and is never reset — not by `clear`, not by `remove`. It is the
     # only thing keeping a late outcome from a still-draining batch off a freshly added entry:
     # outcomes carry an entry id, and a recycled id would let one land on somebody else's row.
-    def add(detail : Store::FlowDetail) : Int32
+    def add(detail : Store::FlowDetail, object_test : Authorize::ObjectIds::Test? = nil) : Int32
       id = (@next_id += 1)
-      @entries << Entry.new(id, detail)
+      @entries << Entry.new(id, detail, object_test)
       touch
       # Land on the new seed — unless the lens hides it, in which case the cursor and scroll
       # stay untouched on the row the operator is already reading.
@@ -213,8 +230,21 @@ module Gori::Tui
     # The flow ids already queued — the dedup key for seeding. A flow id, not a URL: two
     # DIFFERENT captures of the same endpoint are different evidence (different params, body,
     # moment) and both belong in the queue; the same capture twice is a re-marking accident.
+    # An object id row is not the capture queued: the ordinary replay is still to be asked for.
     def queued_flow_ids : Set(Int64)
-      @entries.map(&.detail.row.id).to_set
+      @entries.reject(&.object_test).map(&.detail.row.id).to_set
+    end
+
+    # Replace what an object id row tests. False when it is gone or mid-run.
+    def retest_object_ids(id : Int32, test : Authorize::ObjectIds::Test) : Bool
+      e = entry_by_id(id)
+      return false unless e && e.state != :running
+      touch
+      e.object_test = test
+      @tsel = 0
+      @trial_scroll = 0
+      @detail_scroll = 0
+      true
     end
 
     # Every entry not currently mid-run — what "Run all" re-sends.
@@ -246,8 +276,9 @@ module Gori::Tui
     # tick with nobody watching, so an entry that raises (a stored h2 pseudo-header head, say,
     # which raises every time by construction) or one a run keeps declining would be
     # re-dispatched forever, one fiber and one Jobs row per tick.
+    # Never an object id row: asking for another user's object is sent only when somebody asks.
     def auto_pending_entries : Array(Entry)
-      @entries.select { |e| pending?(e) && !answered_this_rev?(e) }
+      @entries.select { |e| e.object_test.nil? && pending?(e) && !answered_this_rev?(e) }
     end
 
     # A run already gave this entry an answer OTHER than a result — it raised, or it was
@@ -314,6 +345,15 @@ module Gori::Tui
       @entries.count { |e| ids.includes?(e.id) && !e.target.nil? }
     end
 
+    # Every row of this batch tests object ids, so its summary speaks of objects.
+    def object_tests_only?(ids : Set(Int32)) : Bool
+      @entries.none? { |e| ids.includes?(e.id) && e.object_test.nil? }
+    end
+
+    def reviews_in(ids : Set(Int32)) : Int32
+      @entries.sum { |e| ids.includes?(e.id) ? (e.target.try(&.compared.count(&.verdict.review?)) || 0) : 0 }
+    end
+
     def bypasses_in(ids : Set(Int32)) : Int32
       @entries.sum { |e| ids.includes?(e.id) ? ((t = e.target) ? t.same_count : 0) : 0 }
     end
@@ -331,6 +371,11 @@ module Gori::Tui
       e.error = nil
       e.skip_reason = nil
       e.result_rev = rev
+      # An object id result opens on what it found rather than on the first owner's own answer.
+      if e.object_test && @sel_id == e.id
+        @tsel = target.trials.index(&.verdict.same?) || target.trials.index(&.note) || 0
+        @detail_scroll = 0
+      end
     end
 
     # A run DECLINED to send this request — no identity would change it, the capture never
@@ -686,7 +731,8 @@ module Gori::Tui
       e = selected_entry
       return unless e
       # Request line for the selected entry.
-      screen.text(x, y, "#{e.method} #{e.detail.row.url}", Theme.text_bright, Theme.bg, Attribute::Bold, width: right - x)
+      url = e.object_test ? "#{e.detail.row.scheme}://#{e.host_path}" : e.detail.row.url
+      screen.text(x, y, "#{e.method} #{url}", Theme.text_bright, Theme.bg, Attribute::Bold, width: right - x)
       y += 1
       # Every row below re-checks: `bottom` is the pane's edge, and a short body can run out
       # between any two of these writes. Nothing downstream clips for us — `Screen` bounds-checks
@@ -722,8 +768,10 @@ module Gori::Tui
     private def render_trials(screen : Screen, x : Int32, y : Int32, right : Int32, bottom : Int32,
                               t : Authorize::Target, focused : Bool) : Int32
       return y if y >= bottom
-      dw = trial_delta_width(right - x, t.trials.max_of? { |tr| Screen.draw_width(tr.delta || "—") } || 0)
-      hdr = "  #{fit("IDENTITY", 14)} #{fit("STATUS", 7)} #{fit("SIZE", 9)} #{fit("Δ VS BASELINE", dw)} VERDICT"
+      idw = object_id_width(t)
+      dw = trial_delta_width(right - x - (idw + idw.sign), t.trials.max_of? { |tr| Screen.draw_width(tr.delta || "—") } || 0)
+      id_hdr = idw > 0 ? "#{fit("ID", idw)} " : ""
+      hdr = "  #{fit("IDENTITY", 14)} #{id_hdr}#{fit("STATUS", 7)} #{fit("SIZE", 9)} #{fit("Δ VS BASELINE", dw)} VERDICT"
       screen.text(x, y, hdr, Theme.muted, Theme.bg, Attribute::Bold, width: right - x)
       y += 1
       rows = {bottom - y, 0}.max
@@ -736,9 +784,7 @@ module Gori::Tui
         bg = (sub && focused) ? Theme.accent_bg : Theme.bg
         screen.fill(Rect.new(x, y, right - x, 1), bg) if sub && focused
         screen.text(x, y, sub ? "▎" : " ", Theme.focus_gold, bg)
-        size = trial.meta.size.try { |s| Repeater::ExchangeMeta::Format.bytes(s) } || "—"
-        cols = " #{fit(trial.identity, 14)} #{fit(trial.meta.status_text, 7)} " \
-               "#{fit(size, 9)} #{fit(trial.delta || "—", dw)} "
+        cols = trial_columns(trial, idw, dw)
         screen.text(x + 1, y, cols, Theme.text, bg, width: right - (x + 1))
         vx = x + 1 + Screen.draw_width(cols)
         screen.text(vx, y, trial_verdict_label(trial.verdict), trial_verdict_color(trial.verdict), bg,
@@ -753,6 +799,14 @@ module Gori::Tui
       y
     end
 
+    # Everything a result row says before its verdict.
+    private def trial_columns(trial : Authorize::Trial, idw : Int32, dw : Int32) : String
+      size = trial.meta.size.try { |s| Repeater::ExchangeMeta::Format.bytes(s) } || "—"
+      object = idw > 0 ? "#{fit_ends(trial.object || "", idw)} " : ""
+      " #{fit(trial.identity, 14)} #{object}#{fit(trial.meta.status_text, 7)} " \
+      "#{fit(size, 9)} #{fit(trial.delta || "—", dw)} "
+    end
+
     private def render_response(screen : Screen, x : Int32, y : Int32, right : Int32, bottom : Int32) : Nil
       trial = selected_trial
       return unless trial
@@ -765,6 +819,10 @@ module Gori::Tui
       head += " · #{summary.error}" if summary.error
       screen.text(x, y, head, Theme.text_bright, Theme.bg, Attribute::Bold, width: right - x)
       y += 1
+      if (note = trial.note) && y < bottom
+        screen.text(x, y, note, Theme.yellow, Theme.bg, width: right - x)
+        y += 1
+      end
       top = y
       lines = response_lines(trial, summary.error)
       # CLAMPED to the last page, here rather than at the keypress — `scroll_detail` is called
@@ -885,6 +943,27 @@ module Gori::Tui
     # Δ VS BASELINE the same way, after the cursor, IDENTITY, STATUS and SIZE (36 cells).
     private def trial_delta_width(w : Int32, widest : Int32) : Int32
       elastic_width(w - 36 - VERDICT_W, widest, "Δ VS BASELINE")
+    end
+
+    # The ID column an object id result has, as wide as its ids up to `OBJECT_ID_W`; 0 on an
+    # ordinary result, which has none.
+    OBJECT_ID_W = 13
+
+    private def object_id_width(t : Authorize::Target) : Int32
+      return 0 unless t.object_position
+      widest = t.trials.max_of? { |tr| Screen.draw_width(tr.object || "") } || 0
+      widest.clamp(2, OBJECT_ID_W)
+    end
+
+    # `fit` keeping both ends: two ids of one shape (`ORD-2026-0001`) differ at the tail, and
+    # two UUIDs at either.
+    private def fit_ends(s : String, w : Int32) : String
+      width = Screen.draw_width(s)
+      return fit(s, w) if width <= w
+      tail_w = w // 2
+      tail_at = Screen.column_for(s, width - tail_w)
+      tail_at += 1 if Screen.draw_width(s[tail_at..]) > tail_w # the cut fell inside a wide glyph
+      fit("#{s[0, Screen.column_for(s, w - tail_w - 1)]}…#{s[tail_at..]}", w)
     end
 
     private def elastic_width(room : Int32, widest : Int32, header : String) : Int32

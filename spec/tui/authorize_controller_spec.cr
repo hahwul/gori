@@ -385,7 +385,7 @@ describe Gori::Tui::AuthorizeController do
       ctrl.seed_flows([seed_dead_capture(session.store, port, "/a")])
       ctrl.toggle_passive # ON
 
-      {:confirm, :authorize_identities, :authorize_identity}.each do |modal|
+      {:confirm, :authorize_identities, :authorize_identity, :authorize_object_ids}.each do |modal|
         host.overlay = modal
         ctrl.drain_events
         ctrl.running?.should be_false
@@ -583,6 +583,53 @@ describe Gori::Tui::AuthorizeController do
         host.confirms.should be_empty
         host.statuses.last.should contain("nothing to clear")
       end
+    end
+  end
+end
+
+describe "Gori::Tui::AuthorizeController object ids" do
+  it "refuses a request it cannot test, in words" do
+    with_authorize_controller do |ctrl, host, session|
+      ctrl.object_test_seed.should be_nil
+      host.statuses.last.should contain("select a request first")
+      ctrl.seed_flows([seed_capture(session.store, "/", "s=1")])
+      ctrl.object_test_seed.should be_nil
+      host.statuses.last.should contain("no path or query value")
+    end
+  end
+
+  it "runs the test on a new row, and the same row again when it is edited" do
+    with_authorize_controller do |ctrl, host, session|
+      ctrl.seed_flows([seed_dead_capture(session.store, unreachable_port, "/orders/1042")])
+      entry, positions = ctrl.object_test_seed.not_nil!
+      build = ->(other : String) { Gori::Authorize::ObjectIds::Test.build(positions.last, [{"anonymous", other}], ctrl.identities) }
+      ctrl.run_object_test(entry, build.call("2077")).should be_true
+      drain_until_idle(ctrl)
+      ctrl.view.size.should eq(2)
+      row = ctrl.view.selected_entry.not_nil!
+      row.object_test.should_not be_nil
+      row.target.not_nil!.trials.map(&.object).uniq!.should eq(["1042", "2077"])
+      host.statuses.last.should contain("nothing was compared") # the port is dead
+      entry.target.should be_nil                                # the capture's own row was left alone
+
+      again, _ = ctrl.object_test_seed.not_nil!
+      again.should be(row)
+      ctrl.run_object_test(again, build.call("3")).should be_true
+      drain_until_idle(ctrl)
+      ctrl.view.size.should eq(2)
+      row.target.not_nil!.trials.map(&.object).uniq!.should eq(["1042", "3"])
+    end
+  end
+
+  it "skips a row whose identity is gone instead of failing the batch" do
+    with_authorize_controller do |ctrl, _host, session|
+      ctrl.seed_flows([seed_dead_capture(session.store, unreachable_port, "/orders/1042")])
+      entry, positions = ctrl.object_test_seed.not_nil!
+      test = Gori::Authorize::ObjectIds::Test.new(positions.last, [{"as-captured", "1042"}, {"gone", "2077"}])
+      ctrl.run_object_test(entry, test)
+      row = ctrl.view.selected_entry.not_nil!
+      row.state.should eq(:skipped)
+      row.skip_reason.should eq(:identity_gone)
     end
   end
 end
