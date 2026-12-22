@@ -212,6 +212,9 @@ module Gori::Decoder
     # here, and an edited graph is not what the operator came for. `pickle-disasm` DISASSEMBLES
     # and never executes; the reason a pickle is dangerous is exactly that reading it normally
     # means running it (#1011).
+    r.register bytes("plist-decode", "plist", "bplist", "nskeyedarchiver",
+      category: Category::Serialization, direction: Direction::Decode,
+      description: "Apple binary/XML plist → JSON (NSKeyedArchiver classes and $uid references preserved)") { |b| Codecs.plist_to_json(b) }
     r.register bytes("java-deserialize", "java", "java-serialized", "rO0",
       category: Category::Serialization, direction: Direction::Decode,
       description: "Java serialized stream → JSON (class descriptors, fields, $ref handles)") { |b| Codecs.java_to_json(b) }

@@ -8,7 +8,8 @@ module Gori::Decoder
   # `serialize()`, and Python `pickle`. gori already DETECTS them — `Probe::Passive::
   # SerializedObject` flags the magic in a cookie, a parameter or a hidden field and names the
   # deserialization surface — and until now that was the end of the answer: the operator was
-  # left holding an opaque base64 string (#1011).
+  # left holding an opaque base64 string (#1011). Apple binary/XML property lists use the
+  # same bounded readers, retaining NSKeyedArchiver object tables, class names and UID links.
   #
   # ## The same projection `BinaryDocument` already defines
   #
@@ -330,7 +331,9 @@ module Gori::Decoder
     # :ditto: — the marker table, before the `describes?` test.
     private def self.claim(data : Bytes, indent : String?) : {String, BinaryDocument::Rendering}?
       return nil if data.size < 4
-      if data[0] == 0xac_u8 && data[1] == 0xed_u8
+      if Plist.binary?(data) || Plist::Xml.claims?(data)
+        {"apple-plist", Plist.render(data, indent: indent)}
+      elsif data[0] == 0xac_u8 && data[1] == 0xed_u8
         {"java-serialized", Java.render(data, indent: indent)}
       elsif data[0] == 0xff_u8 && data[1] == 0x01_u8
         {"aspnet-viewstate", DotnetViewState.render(data, indent: indent)}
@@ -368,3 +371,4 @@ require "./serialized/java"
 require "./serialized/dotnet_viewstate"
 require "./serialized/php"
 require "./serialized/pickle"
+require "./serialized/plist"

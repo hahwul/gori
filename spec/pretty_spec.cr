@@ -1,4 +1,5 @@
 require "./spec_helper"
+require "./support/plist_vectors"
 require "./support/serialized_vectors"
 
 # Build a minimal head carrying just the Content-Type, then pretty-format a body.
@@ -31,6 +32,20 @@ private def head_ct(ct : String) : Bytes
 end
 
 describe Gori::Pretty do
+  it "renders Apple binary/XML plists and keyed archives as JSON without changing the input" do
+    {PlistVectors::BINARY, PlistVectors::XML, PlistVectors::ARCHIVE}.each do |body|
+      before = body.dup
+      {"application/octet-stream", "application/x-apple-binary-plist", "application/x-plist", "application/xml"}.each do |ct|
+        result = pretty(ct, body).not_nil!
+        result.kind.should eq(:json)
+        result.note.should eq("decoded: apple-plist")
+        JSON.parse(String.new(result.bytes))
+      end
+      body.should eq(before)
+    end
+    pretty("application/octet-stream", PlistVectors::BINARY[0, 40]).should be_nil
+  end
+
   describe "JSON" do
     it "reflows minified JSON (kind stays content-type-derived)" do
       res = pretty("application/json", %({"a":1,"b":[1,2]}))

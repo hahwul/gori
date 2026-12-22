@@ -252,3 +252,12 @@ describe Gori::Import::XmlMini do
     end
   end
 end
+
+describe Gori::Import::XmlMini do
+  it "can preserve whitespace-only text for value-bearing formats without changing its default" do
+    source = "<root><string> \t </string></root>"
+    Gori::Import::XmlMini.parse(source).children[0].text.should eq("")
+    limits = Gori::Import::XmlMini::Limits.new(preserve_whitespace: true)
+    Gori::Import::XmlMini.parse(source, limits).children[0].text.should eq(" \t ")
+  end
+end

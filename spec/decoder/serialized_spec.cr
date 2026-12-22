@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "../support/plist_vectors"
 require "../support/serialized_vectors"
 
 private alias S = Gori::Decoder::Serialized
@@ -12,6 +13,9 @@ describe Gori::Decoder::Serialized do
     # None of these four formats has a content-type of its own — a Java stream arrives as
     # `application/octet-stream`, a serialized PHP value as `text/plain` — so the bytes have
     # to carry the decision.
+    sniffed(PlistVectors::BINARY).should eq("apple-plist")
+    sniffed(PlistVectors::XML).should eq("apple-plist")
+    sniffed(PlistVectors::ARCHIVE).should eq("apple-plist")
     sniffed(SerializedVectors::JAVA_HASHMAP).should eq("java-serialized")
     sniffed(SerializedVectors::VIEWSTATE_CLASSIC).should eq("aspnet-viewstate")
     sniffed(SerializedVectors::PICKLE_REDUCE).should eq("python-pickle")

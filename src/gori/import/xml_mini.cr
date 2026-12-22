@@ -63,7 +63,8 @@ module Gori
         end
 
         # Character data directly inside this element. Whitespace-only runs BETWEEN tags are
-        # dropped (a WSDL is mostly those, and no caller wants them); CDATA is always kept
+        # dropped by default (a WSDL is mostly those); preserve_whitespace keeps them for
+        # formats such as plist where a whitespace-only string is a value. CDATA is always kept
         # verbatim, whitespace included.
         #
         # Joined ON READ and memoized. The runs were concatenated on ARRIVAL (`@text = t + s`),
@@ -149,7 +150,8 @@ module Gori
       record Limits,
         max_bytes : Int32 = 8 * 1024 * 1024,
         max_nodes : Int32 = 200_000,
-        max_depth : Int32 = 256 do
+        max_depth : Int32 = 256,
+        preserve_whitespace : Bool = false do
         def self.default : Limits
           new
         end
@@ -422,7 +424,7 @@ module Gori
           # caller wants them, and keeping them would allocate a String per indent. Mixed
           # content is not a shape WSDL or XML Schema produces; CDATA (above) is kept
           # regardless, which is the escape hatch for a document that means its whitespace.
-          return if chunk.blank?
+          return if chunk.blank? && !@limits.preserve_whitespace
           # Charged like an element: a KEPT run is a thing this document made us hold, and
           # `max_nodes` is the only ceiling that counts them. A whitespace-only run is dropped
           # above and costs nothing, which is most of a real WSDL.

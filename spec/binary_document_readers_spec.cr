@@ -1,4 +1,5 @@
 require "./spec_helper"
+require "./support/plist_vectors"
 require "./support/serialized_vectors"
 
 # The SIX schema-less readers, and the DNS message reader beside them, each make the same two promises, and neither can be checked by
@@ -14,6 +15,7 @@ require "./support/serialized_vectors"
 # name => the two-element `{json, complete}` form every one of the six exposes. `private`
 # because every spec file compiles into ONE binary, so a bare constant here is a global.
 private DOC_READERS = {
+  "plist"     => ->(d : Bytes) { Gori::Decoder::Serialized::Plist.to_json(d) },
   "msgpack"   => ->(d : Bytes) { Gori::Msgpack.to_json(d) },
   "cbor"      => ->(d : Bytes) { Gori::Cbor.to_json(d) },
   "java"      => ->(d : Bytes) { Gori::Decoder::Serialized::Java.to_json(d) },
@@ -56,7 +58,7 @@ describe "the binary document readers" do
     # every prefix of a real document of each kind
     mp = Bytes[0x82, 0xa1, 0x61, 0x01, 0xa1, 0x62, 0xc4, 0x02, 0xff, 0xfe]
     cb = "a26178830102a1617922617aa1646465657082f5f4".hexbytes
-    [mp, cb, SerializedVectors::JAVA_HASHMAP, SerializedVectors::VIEWSTATE_CLASSIC,
+    [PlistVectors::BINARY, PlistVectors::ARCHIVE, PlistVectors::XML, mp, cb, SerializedVectors::JAVA_HASHMAP, SerializedVectors::VIEWSTATE_CLASSIC,
      SerializedVectors::PICKLE_REDUCE, SerializedVectors::PHP_OBJECT].each_with_index do |doc, di|
       (0..doc.size).each { |n| check.call("prefix #{di}/#{n}", doc[0, n]) }
     end
