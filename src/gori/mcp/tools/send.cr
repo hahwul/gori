@@ -174,7 +174,8 @@ module Gori
         # Audit trail on STDERR — never STDOUT (reserved for JSON-RPC).
         Log.info { "send_request #{built.scheme}://#{built.host}:#{built.port} http2=#{http2} http3=#{http3} scope=#{sc.decision} flow_id=#{recorded_flow_id || "none"} -> #{result.ok? ? "ok" : result.error}" }
 
-        repeater_id, repeater_response_saved = persist_send_repeater(h, save, built, http2, result,
+        repeater_id, repeater_response_saved = persist_send_repeater(h, save, built,
+          plan.h2_fields ? built.bytes : plan.replay_request(h1_wire), http2, result,
           issue_id, recorded_flow_id, plan.h2_fields,
           sni: plan.sni, auto_cl: send_persist_auto_cl(h), tls_preset: plan.tls_preset, http3: http3)
         # Issue links come from MCP-only arguments, so that relation stays in this adapter; the
@@ -987,7 +988,7 @@ module Gori
       end
 
       private def persist_send_repeater(h, save : Bool, built : RequestBuilder::Built,
-                                        http2 : Bool, result : Repeater::Result,
+                                        request : Bytes, http2 : Bool, result : Repeater::Result,
                                         issue_id : Int64?, recorded_flow_id : Int64?,
                                         h2_fields : Array({String, String})? = nil,
                                         *, sni : String? = nil, auto_cl : Bool = false,
@@ -1002,7 +1003,7 @@ module Gori
         # an explicit argument. Calling bare `send_sni(h)` as the only source dropped a
         # stored SNI because it passed no stored value.
         persisted = Repeater::SendPersistence.persist(store, built.scheme, built.host, built.port,
-          built.bytes, http2, auto_cl, flow_id, result, h2_fields,
+          request, http2, auto_cl, flow_id, result, h2_fields,
           sni: sni.presence || send_sni(h), tls_preset: tls_preset, http3: http3)
         repeater_id = persisted.id
         return {nil, false} unless repeater_id

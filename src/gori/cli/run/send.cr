@@ -382,7 +382,7 @@ module Gori
           # The request the operator authored and ITS answer, not a hop's: a saved session is
           # resent from the start, and pairing it with the last hop's response would store a
           # pair that never happened.
-          saved = save_send_as_repeater(plan, plan.bytes, first, recorded_flow_id, project, "gori run send")
+          saved = save_send_as_repeater(plan, plan.replay_request(wire), first, recorded_flow_id, project, "gori run send")
           saved_repeater_id = saved.id
           repeater_write = saved.save_write
           repeater_response_write = saved.response_write
