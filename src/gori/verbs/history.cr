@@ -533,6 +533,12 @@ module Gori
         "repeater.graphql-multiply-alias", "GraphQL: multiply operation (aliased)", "Repeat this operation's top-level field under N aliases in one document, to test per-request rate-limit bypass",
         Verb::Scope::Repeater, [] of Verb::Chord,
         available: REPEATER_SESSION, section: :request, menu: :palette) { |ctx| ctx.repeater_graphql_multiply(alias_form: true); nil }
+      # COMMON, not a request-pane row: the next variant is picked after reading the response.
+      r.register Verb::Definition.new(
+        "repeater.saml-attacks", "SAML: signature-bypass variants", "Pick a variant of this tab's SAML response that names a user nobody signed (signature removal, wrapping, NameID comment) and put it in DECODED",
+        Verb::Scope::Repeater, [] of Verb::Chord,
+        available: ->(ctx : Verb::ExecContext) { ctx.repeater_saml_tab? }, menu: :palette,
+        keywords: ["xsw", "signature wrapping", "saml raider", "saml attacks"]) { |ctx| ctx.repeater_saml_attacks; nil }
       # Request transforms (`Repeater::Transform`, DESIGN.md §7, 2026-11-29): ONE undoable edit of
       # the draft each, and a refusal toast that changes nothing. Palette-only like the GraphQL
       # rewrites above, found by the words a Burp or Caido user types for them.

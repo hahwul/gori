@@ -57,6 +57,7 @@ require "./repeater_view/render_response"
 require "./repeater_view/request_edit"
 require "./repeater_view/response"
 require "./repeater_view/response_wrap"
+require "./repeater_view/saml_attacks"
 require "./repeater_view/search"
 require "./repeater_view/send"
 require "./repeater_view/session"
@@ -378,8 +379,18 @@ module Gori::Tui
       # the handshake it was saved with.
       @tls_preset = nil.as(String?)
       @saml_param = "SAMLResponse"
-      @saml_binding = :post       # :post (base64) | :redirect (deflate+base64)
-      @saml_location = :body      # :body (form) | :query (request line)
+      @saml_binding = :post  # :post (base64) | :redirect (deflate+base64)
+      @saml_location = :body # :body (form) | :query (request line)
+      # {XML => the parameter value it was read from}, for a value gori's own encoder would write
+      # differently. `saml_value` puts it back, so an undone edit sends the captured bytes.
+      @saml_raw = {} of String => String
+      # The SAML ATTACKS card (`repeater_view/saml_attacks.cr`): the document its variants are
+      # built from while DECODED holds one, that document for each variant put there (by hash: a
+      # variant is as large as the document), the last one picked, and the NameID last typed.
+      @saml_base = nil.as(String?)
+      @saml_placed = {} of UInt64 => String
+      @saml_last_attack = nil.as(String?)
+      @saml_name_id = ""
       @graphql_location = :body   # `Graphql.location` — which side the op lives on, in which grammar
       @inflight = false           # a repeater round-trip is outstanding — gates re-send (^R mashing)
       @diffable = false           # true only when loaded from a captured flow (has an original to diff)

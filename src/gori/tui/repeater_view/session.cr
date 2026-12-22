@@ -593,9 +593,14 @@ class Gori::Tui::RepeaterView
     @saml_param = src.@saml_param
     @saml_binding = src.@saml_binding
     @saml_location = src.@saml_location
+    @saml_raw = src.@saml_raw.dup
+    @saml_base = src.@saml_base # so the clone's next variant starts where its source's would
+    @saml_placed = src.@saml_placed.dup
+    @saml_last_attack = src.@saml_last_attack
+    @saml_name_id = src.@saml_name_id
     @graphql_location = src.@graphql_location
     @req_pane = src.@req_pane
-    @decoded.set_text(src.@decoded.text)
+    @decoded.set_text(src.@decoded.wire_text)
     @decoded_dirty = src.@decoded_dirty
     @ws_out_seed = src.@ws_out_seed
     @ws_out_edited = src.@ws_out_edited

@@ -534,7 +534,7 @@ class Gori::Tui::RepeaterView
     # pending decoded edit is committed only once the rewrite is known to go ahead: committing
     # resets the editor's undo, so a refusal decided after it would still have changed the tab.
     if graphql_split && @decoded_dirty
-      spliced = splice_decoded_into(@editor.text)
+      spliced = graphql_splice_text(@editor.text)
       if refusal = transform_dry_run(@auto_content_length ? sync_cl_text(spliced) : spliced, change_method, body_as)
         return "#{action}: #{refusal}"
       end

@@ -191,6 +191,7 @@ module Gori::Tui
         Item.new("^V", "transport HTTP/1.1 ↔ HTTP/2 · WebSocket tab: WS → HTTP/1.1 → HTTP/2 (handshake as plain HTTP)", "repeater.toggle-http2"),
         Item.new("{space:repeater.toggle-http3}", "transport HTTP/3 (QUIC, https only) ↔ HTTP/1.1 · turns HTTP/2 off", "repeater.toggle-http3"),
         Item.new("{space:repeater.cycle-tls-preset}", "TLS: cycle the handshake fingerprint (default → chrome / firefox / safari / curl)", "repeater.cycle-tls-preset"),
+        Item.new("{space:repeater.saml-attacks}", "SAML tab: put a signature-bypass variant into DECODED", "repeater.saml-attacks"),
         Item.new("{space:repeater.send-group}", "send group: %%%-split requests on one connection", "repeater.send-group"),
         Item.new("↹", "cycle target → request → response"),
         Item.new("⇧D", "response: toggle diff", "repeater.toggle-diff"),

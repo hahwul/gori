@@ -139,6 +139,7 @@ class FakeExecContext < Gori::Verb::ExecContext
 
   property? repeater_ws_tab : Bool = false   # a WebSocket tab: the WS-only Protocol… rows
   property? repeater_grpc_tab : Bool = false # a gRPC tab: the gRPC-only Protocol… rows
+  property? repeater_saml_tab : Bool = false # a decoded SAML tab: the variant picker
 
   property fuzzer_results_saveable : Bool = false
 

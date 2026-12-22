@@ -47,7 +47,11 @@ module Gori
       # content-encoded (`Gori::Entity`). Display is then a projection of bytes the request
       # does not literally carry, so the Repeater must not splice an edited assertion back
       # into an envelope that still holds the wire form — see `RepeaterController#saml_request_doc`.
-      projected : Bool = false
+      projected : Bool = false,
+      # The parameter's value as it stood, still URL-encoded. Encoding `xml` again gives the same
+      # document but not always these bytes: another DEFLATE encoder, line-wrapped base64.
+      # nil for a response form, whose value is HTML-escaped and never sent back.
+      value : String? = nil
 
     # Detect + decode the SAML message a flow carries, or nil if none. Priority:
     # request body (HTTP-POST binding) → request query (HTTP-Redirect binding) →
@@ -233,7 +237,7 @@ module Gori
       # space (then stripped by decode_value's whitespace gsub) would corrupt the payload.
       value = URI.decode_www_form(raw, plus_to_space: false) rescue raw
       dec = decode_value(value) || return nil
-      Doc.new(param, dec[1], location, relay, dec[0])
+      Doc.new(param, dec[1], location, relay, dec[0], value: raw)
     end
 
     # The IdP auto-POST form path: an HTML page with a hidden SAMLResponse input.

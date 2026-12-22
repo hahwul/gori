@@ -4,7 +4,8 @@
 
 - Authorize can ask for another user's object, not only replay the URL with another user's headers. Name where the id is and each identity's own id: `Space` → `o` on the Authorize tab, `gori run authorize --param path:2 --owns low-priv=2077`, or MCP `authorize_start{object_param, object_ids}`. A public object or two answers that look alike read `review`, not a bypass (#2308).
 - Edit a Repeater request as the exact HTTP/2 or HTTP/3 field list, to send reordered pseudo-headers or CR, LF and NUL inside a field: `Ctrl-P` → Edit request as an HTTP/2 field list. The tab is not saved with the project, and quitting with one open asks first. `gori run repeater h2 --fields` reads the same JSON and now refuses an unknown or repeated key and a non-string body. An HTTP/2 or HTTP/3 send whose text holds those bytes is refused with a pointer to the field list.
-- Test whether a service provider trusts a SAML user nobody signed: `gori run saml` and MCP `saml_attacks` build signature-removal, signature-wrapping and NameID-comment variants of a captured response, without a key.
+- Test whether a service provider trusts a SAML user nobody signed: `gori run saml` and MCP `saml_attacks` build signature-removal, signature-wrapping and NameID-comment variants of a captured response, without a key. On a Repeater SAML tab, `Ctrl-P` → SAML: signature-bypass variants puts one into DECODED (#2311).
+- Undoing an edit in a Repeater SAML tab sends the captured parameter byte for byte, and editing the XML keeps its CRLF line endings (#2311).
 - `X-Amz-Security-Token` is redacted like `Authorization`, and is not sent when a redirect leads to another origin.
 - The Sandbox judges a field-list send (`gori run repeater h2`, MCP `h2_fields`) by its `:path`, even when `:method` holds a space.
 - An intercept edit that HTTP/2 or HTTP/3 cannot carry, such as a header line with no `:`, is refused and the message stays held. gori used to report it as forwarded and send the original.

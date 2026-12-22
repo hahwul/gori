@@ -7244,3 +7244,17 @@ Only `GET`, and only an id in the URL. A body id is a Fuzzer run under a slot.
 In the TUI the test is a queue row of its own, so the ordinary result beside it
 stays. Passive replay never sends one: guessing at another user's object is the
 operator's decision each time.
+
+### 2026-12-22 — A SAML variant is always built from the original
+
+The Repeater's SAML picker (#2311) first planned to build the next variant from
+DECODED whenever the operator had edited the last one. Changing the forged
+NameID is the ordinary edit, and the next variant then carried two forged copies
+with nothing on screen to say so. So while DECODED holds a variant, edited or
+not, a pick starts from the document the first one was built from, and the card
+says when that replaces hand edits. An undo to that document ends the rule. The
+card takes the NameID itself, as `--name-id` does, so most tests need no edit.
+
+Undo sends the captured parameter value, not an encoding of the same XML: two
+DEFLATE encoders, or base64 in lines, give other bytes for one document. The
+value is kept only where gori's encoder would write a different one.
