@@ -93,25 +93,28 @@ module Gori
         # flow's probes". Nothing is written mid-scan, so a stopped scan leaves no partial
         # state to reconcile — and it is owed no response, so there is no partial report to
         # shape either.
+        coverage = Probe::Active::Coverage.new if active
         found, repeater_n = Probe::Scan.scan_all(store, ids, active: active, verify_upstream: verify_upstream,
           scope: scope, allow_unscoped: allow_unscoped, opts: opts, active_budget: budget, rules: rules,
-          stop: cancel_signal, persist: persist,
+          stop: cancel_signal, persist: persist, coverage: coverage,
           on_error: ->(_where : String, _ex : Exception) { scan_errors += 1; nil })
         capped = budget.exhausted?
 
         groups = probe_filter_groups(found, severity_from(str(h, "severity")), category.as(String?))
-        # `in_scope` narrows the REPORT to in-scope hosts — the same host-level lens the TUI
-        # Probe tab applies, independent of `active`/`allow_unscoped` which gate what gets SENT.
-        # Everything was still scanned. `scope` from the gate is nil on a passive scan, so load
-        # it here when needed. Empty result when no scope rules are configured.
-        if bool_arg(h, "in_scope", false)
-          lens = scope || Scope.load(store)
-          groups = groups.select { |g| lens.host_in_scope?(g.host) }
-        end
+        groups = probe_scope_lens(groups, scope) if bool_arg(h, "in_scope", false)
         Result.new(probe_scan_json(groups, ids.size, repeater_n, active, allow_unscoped,
           scope_configured, capped, unsafe, aggressive, limit, affected_limit, scan_errors,
-          oob_inert: oob_inert_rules(store, rules, active), persist: persist, dropped: dropped,
+          oob_inert: oob_inert_rules(store, rules, active), persist: persist, dropped: dropped, coverage: coverage,
           query: str(h, "query")))
+      end
+
+      # `in_scope` narrows the REPORT to in-scope hosts — the same host-level lens the TUI Probe
+      # tab applies, independent of `active`/`allow_unscoped` which gate what gets SENT.
+      # Everything was still scanned. `scope` from the gate is nil on a passive scan, so it is
+      # loaded here then. Empty result when no scope rules are configured.
+      private def probe_scope_lens(groups : Array(Probe::Group), scope : Scope?) : Array(Probe::Group)
+        lens = scope || Scope.load(store)
+        groups.select { |g| lens.host_in_scope?(g.host) }
       end
 
       # `persist:true`'s writer, nil for a report-only scan, or the --read-only refusal.
@@ -596,6 +599,7 @@ module Gori
                                   oob_inert : Array(String) = [] of String,
                                   persist : Probe::Scan::Persist? = nil,
                                   dropped : Array(String) = [] of String,
+                                  coverage : Probe::Active::Coverage? = nil,
                                   *,
                                   query : String?) : String
         JSON.build do |j|
@@ -633,6 +637,11 @@ module Gori
                 end
               end
             end
+            # What the scan did not establish: checks that did not run, ran narrowed, or got no
+            # answer. Absent when there is nothing to say.
+            if (c = coverage) && !c.empty?
+              j.field("coverage") { c.to_json(j) }
+            end
             j.field "issue_count", groups.size
             emit_probe_persisted(j, persist) if persist
             # Under REPLY_ROWS_BUDGET (#1649) as well as `limit`. A scan has no cursor (a second
@@ -662,6 +671,7 @@ module Gori
           return
         end
         j.field "persisted_detections", persist.detections if persist.committed?
+        j.field "proof_flows", persist.proofs if persist.proofs > 0
         unless persist.committed?
           j.field "persist_error", "the findings were NOT written (store busy or unwritable); the report " \
                                    "below is complete — call again with persist:true to write them"

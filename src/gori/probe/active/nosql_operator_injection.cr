@@ -58,6 +58,10 @@ module Gori
           InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots)
         end
 
+        def limits(detail : Store::FlowDetail, opts : Options) : String?
+          param_cap_limit(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE)
+        end
+
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
           baseline = InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)
@@ -78,13 +82,16 @@ module Gori
           base = stable_baseline(results) || return [] of Detection
           per = legs_per_param(plan) || return [] of Detection
           hits = [] of String
+          leg = nil.as(Int32?)
           plan.params.each_with_index do |param, i|
-            hits << "#{param.location} param `#{param.name}`" if oracle?(results[2 + i * per]?, results[3 + i * per]?, base)
+            next unless oracle?(results[2 + i * per]?, results[3 + i * per]?, base)
+            hits << "#{param.location} param `#{param.name}`"
+            leg ||= 2 + i * per
           end
           return [] of Detection if hits.empty?
           [Detection.new("nosql_operator_injection", Category::ACTIVE, detail.row.host, detail.row.url,
             "NoSQL operator injection (operator differential)", Store::Severity::Medium,
-            hits.join(", ")[0, 120], detail.row.id)]
+            hits.join(", ")[0, 120], detail.row.id, leg: leg || 0)]
         rescue
           [] of Detection
         end

@@ -581,17 +581,22 @@ module Gori
     # passes the method of the sample flow that produced the finding. Response-bearing and
     # newest break the remaining ties, as they do one screen up: opening a finding onto an
     # aborted request shows nothing of what the finding is about.
+    #
+    # A `Probe::Proof` flow is passed over while any other matches: a header-borne probe leaves
+    # the URL alone, so the newest flow at a URL can be gori's own payload for another finding.
+    # Its `source` is read per match, not in the scan, because that column sits past the bodies.
     def flow_id_for_url(url : String, host : String, prefer_method : String? = nil) : Int64?
+      matches = [] of Int64
       @db.query("SELECT id, scheme, host, port, target FROM flows WHERE host = ? AND (target = ? OR target = ?) " \
                 "ORDER BY (method = ?) DESC, (status IS NOT NULL) DESC, id DESC LIMIT ?",
         host, url, Url.origin_path(url), prefer_method || "", URL_LOOKUP_SCAN_CAP) do |rs|
         rs.each do
           id = rs.read(Int64)
           scheme, h, port, target = rs.read(String), rs.read(String), rs.read(Int32), rs.read(String)
-          return id if FlowRow.url_of(scheme, h, port, target) == url
+          matches << id if FlowRow.url_of(scheme, h, port, target) == url
         end
       end
-      nil
+      matches.find { |id| !probe_proof_flow?(id) } || matches.first?
     rescue ex
       # Degrade to "not found" (the live TUI must never crash the render loop) but LEAVE A
       # TRACE, the way `Store#search` does 90 lines up. The caller turns nil into "no captured
@@ -599,6 +604,11 @@ module Gori
       # answering silently would send the operator hunting for a retention setting.
       ::Log.warn { "flow_id_for_url failed: #{ex.message}" }
       nil
+    end
+
+    private def probe_proof_flow?(id : Int64) : Bool
+      !@db.query_one?("SELECT 1 FROM flows WHERE id = ? AND source = ?", id,
+        FlowSource::Kind::Probe.token, as: Int64).nil?
     end
 
     # `side` as its peer sent it before the operator edited it at Intercept — the client's request
@@ -1035,6 +1045,7 @@ module Gori
           conn.exec("UPDATE #{table} SET flow_id = NULL WHERE flow_id IN (#{marks})", args: args)
         end
         conn.exec("UPDATE probe_issues SET sample_flow_id = NULL WHERE sample_flow_id IN (#{marks})", args: args)
+        conn.exec("UPDATE probe_issues SET proof_flow_id = NULL WHERE proof_flow_id IN (#{marks})", args: args)
         # `source_id > 0` keeps a row from being negated twice (a repeated id in the set).
         conn.exec("UPDATE issue_evidence SET source_id = -source_id " \
                   "WHERE source_kind = 'flow' AND source_id IN (#{marks}) AND source_id > 0", args: args)
@@ -1043,6 +1054,7 @@ module Gori
           conn.exec("UPDATE #{table} SET flow_id = NULL WHERE flow_id IS NOT NULL")
         end
         conn.exec("UPDATE probe_issues SET sample_flow_id = NULL WHERE sample_flow_id IS NOT NULL")
+        conn.exec("UPDATE probe_issues SET proof_flow_id = NULL WHERE proof_flow_id IS NOT NULL")
         conn.exec("UPDATE issue_evidence SET source_id = -source_id " \
                   "WHERE source_kind = 'flow' AND source_id > 0")
       end

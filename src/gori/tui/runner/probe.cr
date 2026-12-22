@@ -39,7 +39,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # Repeater tab that first produced the hit (Repeater-sourced passive issues).
   def probe_open_flow : Nil
     return unless i = probe_target_now
-    if fid = i.sample_flow_id
+    if fid = i.evidence_flow_id
       if history_controller.view.open_detail_id(fid, @session.store)
         @active_tab = :history
         @focus = :body
@@ -68,7 +68,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     return (@toast = "no affected URL selected") unless url = probe_controller.probe_affected_url
     # The sample flow's METHOD, so a group that fired on `GET /v1/me` cannot open the `POST`
     # to the same URL — see Store#flow_id_for_url, which ranks on it first.
-    method = probe_controller.view.detail_flow.try(&.method)
+    method = issue.sample_flow_id.try { |id| @session.store.flow_row(id) }.try(&.method)
     unless fid = @session.store.flow_id_for_url(url, issue.host, method)
       # A Repeater-sourced finding (Probe::FromRepeater) has no `flows` row for its URL AT ALL
       # — the send never went through capture — so "no captured flow" would be true and
@@ -92,7 +92,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # When the only evidence is a Repeater tab, jump there instead of re-spawning.
   def probe_repeater_flow : Nil
     return unless i = probe_target_now
-    if fid = i.sample_flow_id
+    if fid = i.evidence_flow_id
       if @session.store.get_flow(fid)
         repeater_flow(fid)
       else

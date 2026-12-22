@@ -150,7 +150,7 @@ describe "Probe::Analyzer passive feed provenance" do
   # The axis, kind by kind, against the SEEDED store rather than the predicate alone: this is
   # the table the first cut got wrong, and reading it off real findings is what makes "Discover
   # scans nothing" visible instead of arithmetic on a boolean.
-  it "scans every kind no surface scans by hand, and only skips the two that do" do
+  it "scans every kind no surface scans by hand, and skips the two that do and a finding's proof" do
     with_store do |store|
       Gori::FlowSource::Kind.values.each { |k| seed_flow(store, "#{k.token}.test", k) }
       analyzer_for(store, Channel(Gori::Store::FlowEvent).new(1)).spec_catch_up
@@ -160,9 +160,11 @@ describe "Probe::Analyzer passive feed provenance" do
       # Named as an exclusive split and asserted as a SUM, not a count: "no findings" and "never
       # looked" are the same number, so both halves are listed and both are checked.
       self_scanned = [Gori::FlowSource::Kind::Repeater, Gori::FlowSource::Kind::Fuzzer]
-      on_feed = Gori::FlowSource::Kind.values - self_scanned
+      # A `Probe` flow is the proof of a finding already on the list, with gori's payload in it.
+      skipped = self_scanned + [Gori::FlowSource::Kind::Probe]
+      on_feed = Gori::FlowSource::Kind.values - skipped
       scanned.sort_by(&.to_s).should eq(on_feed.sort_by(&.to_s))
-      self_scanned.each { |k| hits_for(store, "#{k.token}.test").should eq(0) }
+      skipped.each { |k| hits_for(store, "#{k.token}.test").should eq(0) }
     end
   end
 
@@ -248,8 +250,9 @@ describe "Probe::Analyzer passive feed provenance" do
         Gori::FlowSource::Kind::Miner     => true, # ditto
         Gori::FlowSource::Kind::Sequencer => true, # ditto
         Gori::FlowSource::Kind::Authorize => true, # ditto
-        Gori::FlowSource::Kind::Probe     => true, # ditto
         Gori::FlowSource::Kind::Import    => true, # gori never sent it; someone's capture of a real endpoint
+        # The proof of a finding that is already on the list.
+        Gori::FlowSource::Kind::Probe => false,
         # Scanned by hand at a call site named in `self_scanned?` — on the feed too, they double-count.
         Gori::FlowSource::Kind::Repeater => false, # RepeaterController + MCP send_request
         Gori::FlowSource::Kind::Fuzzer   => false, # FuzzerController#probe_scan_fuzz_result
