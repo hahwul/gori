@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Decoder and flow details read Apple binary/XML property lists, preserving NSKeyedArchiver classes, object tables and UID references as JSON (#2299).
 - Decoder inspects WebAuthn, FIDO2 and passkey credential responses, authenticator data, and DPoP proofs; the JWT flow view also finds DPoP request headers. These views do not verify signatures or request binding (#2292).
+- Decoder and flow details read Apple binary/XML property lists, preserving NSKeyedArchiver classes, object tables and UID references as JSON (#2299).
 - History identifies A2A JSON-RPC calls and shows their task IDs, parameters and paired replies in an A2A pane. CLI and MCP flow details identify these calls too (#2294).
 - History details identify gRPC-Web and Connect calls and show application errors from body trailers, end-stream messages or unary JSON responses. (#2295)
 - WebSocket detail views, `gori run show --format json` and MCP `get_flow` decode SignalR MessagePack hub records and MQTT packets from binary frames while retaining the captured bytes in MESSAGES (#2296)
