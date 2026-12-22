@@ -6,6 +6,9 @@ private alias F = Gori::Fuzz
 private alias S = Gori::Store
 private alias Codec = Gori::Proxy::Codec
 
+private alias Frame = Gori::Proxy::H2::Frame
+private alias HPACK = Gori::Proxy::H2::HPACK
+
 private UNSAFE     = P::Active::Options.new(allow_unsafe: true)
 private AGGRESSIVE = P::Active::Options.new(allow_unsafe: true, aggressive: true)
 
@@ -22,6 +25,74 @@ private def frontended_detail(host : String = "acme.test", port : Int32 = 443, s
     200, 100_i64, S::FlowState::Complete, 11_i64, 1_i64, "text/html")
   S::FlowDetail.new(row, http_version, head.to_slice, "{}".to_slice,
     resp_head.to_slice, "<html></html>".to_slice)
+end
+
+# An ORDINARY cleartext-h2 origin with no front end: it answers each stream when the stream
+# ends, whatever `content-length` or `transfer-encoding` field the request carried. Records the
+# decoded field list of every request. A connection that opens with other bytes than the h2
+# preface is recorded as `:h1` and closed, so an example fails at once when a probe arrives as
+# text. One that closes without writing is a discarded dial and is not recorded.
+private class OrdinaryH2Origin
+  getter transports = [] of Symbol
+  getter requests = [] of Array({String, String})
+
+  def initialize
+    @server = TCPServer.new("127.0.0.1", 0)
+    spawn do
+      while conn = @server.accept?
+        spawn { serve(conn) }
+      end
+    end
+  end
+
+  def port : Int32
+    @server.local_address.port
+  end
+
+  def close : Nil
+    @server.close rescue nil
+  end
+
+  private def serve(conn : TCPSocket) : Nil
+    conn.read_timeout = 5.seconds
+    first = Bytes.new(Frame::PREFACE.size)
+    return if (read = conn.read(first)) == 0
+    unless first[0, read] == Frame::PREFACE[0, read] && conn.read_fully?(first[read..])
+      @transports << :h1
+      return
+    end
+    @transports << :h2
+    conn.write(Frame::Header.new(Frame::Type::Settings.value, 0_u8, 0_u32, Bytes.empty).to_bytes)
+    conn.flush
+    dec = HPACK::Decoder.new
+    block = IO::Memory.new
+    while f = Frame.read(conn)
+      case f.frame_type
+      when Frame::Type::Headers, Frame::Type::Continuation
+        block.write(f.payload)
+        if f.end_headers?
+          @requests << dec.decode(block.to_slice).map { |(n, v)| {n, v} }
+          block.clear
+        end
+        answer(conn, f.stream_id) if f.end_stream?
+      when Frame::Type::Data
+        answer(conn, f.stream_id) if f.end_stream?
+      else
+        # SETTINGS / WINDOW_UPDATE / PING from the client
+      end
+    end
+  rescue
+    # the client closed the connection, or the origin was closed under the read
+  ensure
+    conn.close rescue nil
+  end
+
+  private def answer(conn : TCPSocket, stream_id : UInt32) : Nil
+    head = HPACK::Encoder.new.encode([{":status", "200"}])
+    conn.write(Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS, stream_id, head).to_bytes)
+    conn.write(Frame::Header.new(Frame::Type::Data.value, Frame::END_STREAM, stream_id, "ok".to_slice).to_bytes)
+    conn.flush
+  end
 end
 
 # request_framing over the HEAD of a crafted request (mirrors the rule's own off-wire guard).
@@ -642,6 +713,41 @@ describe Gori::Probe::Active::RequestSmuggling do
         seen.any?(&.includes?("Transfer-Encoding: chunked")).should be_true
       ensure
         server.close
+      end
+    end
+
+    # A flow captured over HTTP/3 gets the field-framed H2.CL / H2.TE crafts. The live loop
+    # used to send them as HTTP/1.1 text, where ANY server waits for the six bytes
+    # `Content-Length: 6` declares and for the chunk terminator, so both repeats timed out
+    # against a fast baseline and the rule reported two High desync leads on an origin with
+    # no front end at all. `http://` so the replay takes the cleartext-h2 fallback a build
+    # without QUIC also takes, and a loopback origin can serve it.
+    it "the Analyzer loop sends an HTTP/3 flow's H2.CL / H2.TE crafts as fields, and an ordinary origin yields no lead" do
+      origin = OrdinaryH2Origin.new
+      begin
+        with_store do |store|
+          scope = Gori::Scope.load(store)
+          scope.add("include", "host", "127.0.0.1")
+          # This rule alone: present ⇒ enabled for the default-off rule, disabled for the rest.
+          only = Set{"request_smuggling"}
+          P::Active::RULES.each { |r| only << r.info.id unless P.rule_disabled?(r.info.id, Set(String).new) }
+          store.set_probe_disabled_rules(only)
+          detail = frontended_detail(host: "127.0.0.1", port: origin.port, scheme: "http", http_version: "HTTP/3")
+          a = P::Analyzer.new(store, scope, Channel(S::FlowEvent).new(1), P::Mode::Active, false)
+          a.start
+          a.run_active_now(detail, allow_unsafe: true, notify: Gori::Miner::NotifyMode::Always)
+          event = receive_within(a.events, 30, "the manual scan to finish")
+          a.stop
+
+          origin.transports.should_not contain(:h1)
+          fields = origin.requests.flatten
+          fields.should contain({"content-length", "6"})
+          fields.should contain({"transfer-encoding", "chunked"})
+          event.should be_a(P::CompleteEvent) # "no issues", not an IssueEvent
+          store.probe_issues.select(&.code.starts_with?("request_smuggling")).should be_empty
+        end
+      ensure
+        origin.close
       end
     end
   end

@@ -40,6 +40,17 @@ private def flow_detail(head : String, version : String) : Gori::Store::FlowDeta
   Gori::Store::FlowDetail.new(row, version, head.to_slice, nil, nil, nil)
 end
 
+# The `{http2, http3}` pair of the sender an active Probe check of a flow captured as `version`
+# is built with. Both Probe loops build it through `Active.sender`; the live one used to pass
+# no `http3:` and sent an HTTP/3 capture's field-framed crafts as HTTP/1.1 text.
+private def probe_sender_transport(version : String) : {Bool, Bool}
+  sender = Gori::Probe::Active.sender(flow_detail("GET /a #{version}\r\nHost: t.test\r\n\r\n", version),
+    ungated_outbound, true, 1.second, nil)
+  {sender.http2?, sender.http3?}
+ensure
+  sender.try(&.close)
+end
+
 private def discover_options(target : String, http3 : Bool = true) : D::PlanOptions
   D::PlanOptions.new(target, http3: http3)
 end
@@ -64,6 +75,10 @@ end
 
     it "sends an automated replay of an HTTP/3 capture over HTTP/2" do
       R::H3Engine.replay_transport("HTTP/3", "https", "t.test", 443).should eq({true, false})
+    end
+
+    it "builds an active check's sender for an HTTP/3 capture on HTTP/2" do
+      probe_sender_transport("HTTP/3").should eq({true, false})
     end
   end
 {% else %}
@@ -164,6 +179,12 @@ end
       it "keeps HTTP/2 and HTTP/1.1 captures where they were" do
         R::H3Engine.replay_transport("HTTP/2", "https", "t.test", 443).should eq({true, false})
         R::H3Engine.replay_transport("HTTP/1.1", "https", "t.test", 443).should eq({false, false})
+      end
+
+      it "builds an active check's sender on that transport" do
+        probe_sender_transport("HTTP/3").should eq({false, true})
+        probe_sender_transport("HTTP/2").should eq({true, false})
+        probe_sender_transport("HTTP/1.1").should eq({false, false})
       end
 
       # QUIC cannot ride a CONNECT or SOCKS5 proxy. An Authorize run or an active check that
