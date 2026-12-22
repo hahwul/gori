@@ -7147,3 +7147,35 @@ probe left. A response rendered while that probe is still in flight is
 therefore missed once. The rule reaches the ledger through a Proc on the
 passive `Context`, so `Passive` still names no Store. Nothing here
 originates a request.
+
+### 2026-12-22 — A field list is a tab of its own, held as its JSON document
+
+The h1-text path cannot spell a reordered pseudo-header or a CR inside a
+field, and a CRLF typed there silently becomes two headers. MCP `h2_fields`
+and `gori run repeater h2` could send those shapes and the TUI could not.
+
+**It opens a sub-tab, it is not a toggle.** A Protocol… member flips what
+`^R` sends and flips back. A list can hold what the text cannot, so there is
+no way back that keeps the request, and two buffers over one request leave
+one of them stale. The action is palette-only, like the other draft rewrites
+(2026-11-29), and the source tab is unchanged.
+
+**The editor holds the document, not a form.** `Repeater::FieldList` is the
+one reader and writer of the JSON `--fields` already took. JSON escapes are
+what make CR, LF and NUL typeable, and undo, paste and `^E` come with the
+text editor. The reader normalizes no field, and refuses a document that is
+ambiguous about the request: an unknown key, a non-string body.
+
+**Resolution happens once, when the list is opened.** The fields are the
+ones the draft encodes to, `$ENV` and `§…§` chains applied. What the send
+seam adds is not: a `$BIND` or `$GEN` stays as visible text, and no slot
+overlay or length sync runs, as on `Sender#send_fields` everywhere else.
+
+**Session-only.** `repeaters.request` is HTTP/1.1 text to every reader:
+replay, race, minimize, the fuzz seed, exports, the drift digest. A document
+there would be misread, and a projection there would be replayed as a
+different request. A column would have to be passed or refused at each of
+those sites, and any writer that updates `request` without it would leave a
+stale list that wins. That is its own change. Until then the tab has no row,
+and every reader of the tab's text gets one refusal
+(`RepeaterView#field_list_refusal`) rather than the projection.

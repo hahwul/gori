@@ -806,6 +806,9 @@ describe Gori::Tui::PaletteState, "Burp and Caido words" do
     end
     found.call("convert").should contain("repeater.change-method")
     found.call("convert body to xml").first.should eq("repeater.body-to-xml")
+    ["field list", "h2 fields", "hpack", "smuggling", "desync", "crlf", "pseudo-header"].each do |q|
+      found.call(q).should contain("repeater.field-list"), q
+    end
   end
 
   # The synonyms must not take gori's own names: each short prefix opens where it did before

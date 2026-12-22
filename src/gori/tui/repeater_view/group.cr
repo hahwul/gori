@@ -71,6 +71,7 @@ class Gori::Tui::RepeaterView
   # an h1 primitive), the pane already reflects the whole buffer, and there is nothing
   # chunk-scoped to misread.
   def minimize_refusal : String?
+    return field_list_refusal if @field_list_mode
     if @req_hex_edit || @grpc_mode || ws_mode? || @decode_kind
       return "minimize needs a plain HTTP text request (not hex/gRPC/WS/decode)"
     end

@@ -203,6 +203,30 @@ describe Gori::MCP::Server do
       end
     end
 
+    it "withholds a field-list tab's document unless include_sensitive" do
+      with_store do |store|
+        view = Gori::Tui::RepeaterView.new
+        src = Gori::Tui::RepeaterView.new
+        src.restore("https://a.test", "GET /x HTTP/1.1\r\nHost: a.test\r\nCookie: sid=s3cr3t\r\n\r\n", true, false)
+        view.load_field_list(src.field_list_seed.as(Gori::Repeater::FieldList), src)
+        store.set_setting(Gori::Store::UI_STATE_KEY, JSON.build do |j|
+          j.object do
+            j.field "active_tab", "repeater"
+            j.field("repeater") { j.object { j.field("active") { j.object { view.write_mcp_fields(j) } } } }
+          end
+        end)
+        call = ->(args : String) do
+          line = %({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_repeater_context","arguments":#{args}}})
+          mcp_tool_payload(mcp_drive(store, line, project_name: "demo", project_slug: "demo")[0])
+        end
+        safe = call.call(%({"include_content":true}))
+        safe.to_json.should_not contain("s3cr3t")
+        safe["tui_repeater"]["active"]["field_list"].as_s.should contain("include_sensitive:true")
+        full = call.call(%({"include_content":true,"include_sensitive":true}))
+        full["tui_repeater"]["active"]["field_list"].as_s.should contain("s3cr3t")
+      end
+    end
+
     it "redacts sensitive headers in the nested tui_repeater snapshot unless include_sensitive" do
       with_store do |store|
         req = "GET / HTTP/1.1\r\nHost: ex.test\r\nAuthorization: Bearer s3cr3t\r\nCookie: sid=abc\r\n\r\n"

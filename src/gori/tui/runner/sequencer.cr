@@ -12,6 +12,9 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   def sequence_from_repeater : Nil
     return unless v = repeater_controller.current_view
     v.flush_decoded_edits
+    if why = v.field_list_refusal
+      return @toast = "sequencer: #{why}"
+    end
     open_sequence_config(sequencer_controller.build_seed_from_request(v.target, v.request_text, v.http2?, v.sni_override, v.http3?))
   end
 

@@ -696,6 +696,8 @@ module Gori
         j.field("tui_repeater") { redact_tui_repeater(j, repeater, nil, tally, headers) }
       end
 
+      FIELD_LIST_WITHHELD = "[withheld: a field list can carry credentials — pass include_sensitive:true to read it]"
+
       # Re-emit the repeater snapshot with redaction. The raw-HTTP-text fields
       # (`request` / `upgrade_request`) are NESTED under "active" (repeater_controller
       # builds count/active_subtab/active{write_mcp_fields}), so walk recursively and run
@@ -708,6 +710,10 @@ module Gori
           s = tally.try { |t| redacted_wire(s, t) } || s
           headers.consider(false, s)
           j.string Serialize.redact_head(s, false)
+        elsif key == "field_list"
+          # A field-list tab's JSON document. The header redactor reads `Name: value` lines and
+          # would pass a `["cookie", "…"]` pair through, so the whole document is withheld.
+          j.string FIELD_LIST_WITHHELD
         elsif key == "messages" && (s = value.as_s?) && (t = tally) && (result = t.matcher.body(s.to_slice)).redacted?
           # The WebSocket tab's outgoing-frame editor, sanitized as the stored frames are.
           t.ws_frames += result.count

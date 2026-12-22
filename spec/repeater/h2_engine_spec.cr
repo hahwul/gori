@@ -1473,6 +1473,21 @@ describe Gori::Repeater::H2Engine do
       result.ok?.should be_true
     end
 
+    # The CRLF-injection and request-splitting shapes of an HTTP/2 downgrade desync. The text
+    # path refuses these octets or splits them into other fields; here each stays one field.
+    it "carries CR, LF and NUL inside a name, a value and a pseudo-header" do
+      seen = Channel({Array({String, String}), Array({String, Int32})}).new(1)
+      port = start_h2_origin_recording(seen)
+
+      fields = [{":method", "GET"}, {":path", "/ HTTP/1.1\r\nHost: x\r\n\r\nGET /admin"}, {":scheme", "http"},
+                {":authority", "h"}, {"foo", "bar\r\nTransfer-Encoding: chunked"},
+                {"x\r\ntransfer-encoding", "chunked"}, {"x-nul", "a\u0000b"}]
+      Gori::Repeater::H2Engine.send_fields(fields, nil,
+        scheme: "http", host: "127.0.0.1", port: port, verify_upstream: false)
+
+      receive_within(seen)[0].should eq(fields)
+    end
+
     it "sends a field-native body as a DATA frame with END_STREAM" do
       seen = Channel(String).new(1)
       port = start_h2_origin(201, "created", seen)

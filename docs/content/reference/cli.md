@@ -675,7 +675,7 @@ gori run repeater timing 3 4 --count 100
 gori run repeater h2 --target https://api.example.com --fields fields.json
 ```
 
-`--fields=FILE` is a JSON file holding either a bare `[[name, value], …]` array or `{"fields": [[name, value], …], "body": "…"}` (`body_base64` for binary). Nothing in the list is normalized. A leading colon, a leading-space value or an uppercase name goes out as written. `--target` sets the dial origin, and the `:authority` and `:scheme` fields may disagree with it. `-k`/`--insecure-upstream`, `--timeout=SEC`, `--sse-events`/`--sse-time`, `--allow-unscoped`, `--tls-preset=NAME`, `--headers-only`, `--max-body` and `--format text|json` behave as on `repeater send`.
+`--fields=FILE` is a JSON file holding either a bare `[[name, value], …]` array or `{"fields": [[name, value], …], "body": "…"}` (`body_base64` for binary). Nothing in the list is normalized. A leading colon, a leading-space value, an uppercase name, or a CR, LF or NUL written as a JSON escape goes out as written. An unknown key, a `body` that is not a string, or both body keys together are refused. The Repeater's **Edit request as an HTTP/2 field list** opens a request in this format. `--target` sets the dial origin, and the `:authority` and `:scheme` fields may disagree with it. `-k`/`--insecure-upstream`, `--timeout=SEC`, `--sse-events`/`--sse-time`, `--allow-unscoped`, `--tls-preset=NAME`, `--headers-only`, `--max-body` and `--format text|json` behave as on `repeater send`.
 
 ### run send
 

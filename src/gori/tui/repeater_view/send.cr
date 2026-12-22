@@ -26,7 +26,7 @@ class Gori::Tui::RepeaterView
     return nil if ws_mode? || @grpc_mode
     res = shown_result
     return nil unless res
-    return nil if res.head.empty?
+    return nil if res.head.empty? || @field_list_mode
     {res.head, res.body}
   end
 
@@ -59,6 +59,9 @@ class Gori::Tui::RepeaterView
   end
 
   def request_bytes : Bytes
+    if why = field_list_refusal
+      raise Fuzz::ChainError.new(why)
+    end
     # BEFORE the hex branch on purpose — the hex buffer is a SNAPSHOT of this same editor,
     # so it carries the same chunk-scoped Content-Length and sending it verbatim is the
     # sharpest face of the refusal below.
@@ -328,7 +331,7 @@ class Gori::Tui::RepeaterView
   getter? auto_content_length : Bool
 
   def toggle_auto_content_length : Bool
-    return @auto_content_length if @req_hex_edit # meaningless on raw bytes — refuse in hex mode
+    return @auto_content_length if @req_hex_edit || @field_list_mode # meaningless on raw bytes — refuse in hex mode
     @dirty = true
     # Reflected on BOTH sides of the flip, and both with the hook gate lifted. Exactly one of
     # the two runs (the flag is on for one of them), so `^L` costs at most one reflection.
@@ -435,6 +438,7 @@ class Gori::Tui::RepeaterView
   end
 
   def pretty_print_request : String?
+    return field_list_refusal if @field_list_mode
     return "hex mode active" if request_hex?
     if ws_mode? && @req_pane == :decoded
       return "websocket messages editor doesn't support pretty-printing"
@@ -588,6 +592,7 @@ class Gori::Tui::RepeaterView
   # Why this tab cannot be transformed, or nil: the kinds with no HTTP request text to rewrite,
   # or whose rewrite would drop siblings — the GraphQL rewrites' gate, in the transform's words.
   private def transform_refusal : String?
+    return field_list_refusal if @field_list_mode
     return "hex mode active — leave it first" if request_hex?
     return "a WebSocket tab has no HTTP body or method to change" if ws_mode?
     return "a gRPC tab sends protobuf, not a form, JSON, multipart or XML body" if @grpc_mode
@@ -608,6 +613,7 @@ class Gori::Tui::RepeaterView
   # kinds that have no GraphQL HTTP body to rewrite, or whose rewrite would drop siblings.
   # `action` is the verb phrase so the reason names what was declined.
   private def graphql_rewrite_refusal(action : String) : String?
+    return field_list_refusal if @field_list_mode
     return "hex mode active — leave it to #{action}" if request_hex?
     return "a WebSocket tab has no HTTP body to #{action} in" if ws_mode?
     return "a gRPC tab sends protobuf, not a GraphQL query" if @grpc_mode

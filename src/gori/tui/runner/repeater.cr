@@ -116,7 +116,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     sends = view.send_history
     return @toast = "past sends: nothing sent from this tab yet" if sends.empty?
     choices = sends.each_with_index.map do |(e, i)|
-      line = e.request.each_line.first?.to_s.split(' ')
+      line = (view.field_list_summary(e.request) || e.request.each_line.first?.to_s).split(' ')
       label = "##{i + 1}  #{e.at.to_s("%H:%M:%S")}  " \
               "#{Repeater::SubtabFilter::Subject.status_token(e.result.error, e.result.head).ljust(6)}" \
               "#{Fmt.size(e.result.body.try(&.size.to_i64)).rjust(6)}  #{line[0]?} #{line[1]?}"
@@ -200,7 +200,9 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     repeater_controller.repeater_graphql_multiply(alias_form)
   end
 
-  forward repeater_change_method : Nil, to: repeater_controller
+  forward repeater_change_method : Nil,
+    repeater_open_field_list : Nil,
+    to: repeater_controller
 
   def repeater_convert_body(to : Gori::Repeater::Transform::Encoding) : Nil
     repeater_controller.repeater_convert_body(to)

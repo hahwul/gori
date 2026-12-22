@@ -1974,8 +1974,8 @@ module Gori::Tui
       # below, so claim it inline here. Each target is gated to where it's editable.
       if @overlay.none? && @focus == :body && ev.ctrl? && ev.key.lower_e?
         if @active_tab == :repeater && (v = repeater_controller.current_view) && v.focus == :request
-          v.toggle_request_hex if v.request_hex?                                             # commit + drop the hex buffer (external editor is text)
-          run_external_editor(v.edit_buffer_text, :request) { |t| v.replace_edit_buffer(t) } # active sub-pane (envelope/decoded)
+          v.toggle_request_hex if v.request_hex?                                                                          # commit + drop the hex buffer (external editor is text)
+          run_external_editor(v.edit_buffer_text, v.field_list_mode? ? :json : :request) { |t| v.replace_edit_buffer(t) } # active sub-pane (envelope/decoded)
           return
         elsif @active_tab == :notes
           run_external_editor(notes_controller.view.current_text, :notes) { |t| notes_controller.view.replace_current(t) }

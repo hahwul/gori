@@ -401,6 +401,8 @@ module Gori::Tui
         grpc_hints(row, v)
       elsif v.ws_mode? || v.decode_mode?
         split_hints(row, v)
+      elsif v.field_list_mode?
+        field_list_hints(row, v)
       elsif v.request_insert?
         insert_hints(row)
         row.verb("repeater.send", "Send")
@@ -416,6 +418,14 @@ module Gori::Tui
         row.verb("repeater.toggle-http2", "WebSocket", :secondary) if v.ws_http_only?
         row.menu_exit(selection_active? ? "Unmark" : "Strip")
       end
+    end
+
+    private def field_list_hints(row : HintRow, v : RepeaterView) : Nil
+      v.request_insert? ? insert_hints(row) : row.edit
+      row.verb("repeater.send", "Send")
+      return row.note("JSON [name, value] pairs") if v.request_insert?
+      row.verb("repeater.toggle-http2", "HTTP/2 ⇄ HTTP/3", :secondary)
+      row.menu_exit(selection_active? ? "Unmark" : "Strip")
     end
 
     private def grpc_hints(row : HintRow, v : RepeaterView) : Nil
@@ -772,6 +782,8 @@ module Gori::Tui
         else
           @host.status("hex edit applies to the REQUEST pane — ↹ to it")
         end
+      elsif view.field_list_mode?
+        @host.status("hex edit not available here — write an octet as a JSON escape (\\u0000), or a binary body as body_base64")
       elsif view.ws_mode? || view.decode_mode?
         msg = view.ws_mode? ? "edit WS messages as text" : "edit the envelope as text + the decoded payload below; it is re-encoded on send"
         @host.status("hex edit not available here — #{msg}")
@@ -842,6 +854,8 @@ module Gori::Tui
       return unless view = current_view
       if view.request_hex?
         @host.status("auto Content-Length disabled in hex edit")
+      elsif view.field_list_mode?
+        @host.status("auto Content-Length does not apply — content-length is a field in the list, sent as written")
       else
         on = view.toggle_auto_content_length
         @host.status(on ? "auto Content-Length: on" : "auto Content-Length: off")
@@ -864,6 +878,8 @@ module Gori::Tui
       return unless view = current_view
       if view.grpc_mode?
         @host.status("transport is fixed for gRPC flows (h2 by specification)")
+      elsif view.field_list_mode?
+        toggle_field_list_transport(view)
       elsif view.ws_content?
         # A transport flip can leave WS mode (WS → HTTP/1.1 / h2), after which a live session's
         # socket no longer matches the tab and the Live session toggle can no longer reach it
@@ -895,6 +911,8 @@ module Gori::Tui
       return unless view = current_view
       if view.grpc_mode?
         @host.status("transport is fixed for gRPC flows (h2 by specification)")
+      elsif view.field_list_mode?
+        toggle_field_list_transport(view)
       elsif view.ws_content?
         @host.status("HTTP/3 is not available on a WebSocket tab — gori has no WebSocket-over-HTTP/3 client (RFC 9220)")
       elsif !view.http3? && (why = Proxy::Quic.unavailable_reason)
@@ -903,6 +921,16 @@ module Gori::Tui
         view.toggle_http3
         @host.status(view.transport_status + h3_target_note(view.http3?, view.parse_target[0]))
       end
+    end
+
+    # A field list has no HTTP/1.1 form, so both transport rows move it between the other two.
+    private def toggle_field_list_transport(view : RepeaterView) : Nil
+      if !view.http3? && (why = Proxy::Quic.unavailable_reason)
+        @host.status(Fmt.h3_refusal(why))
+        return
+      end
+      view.toggle_field_list_transport
+      @host.status(view.transport_status + h3_target_note(view.http3?, view.parse_target[0]))
     end
 
     # Turning HTTP/3 on over an http:// target is allowed — the target may be edited next — but
@@ -2102,6 +2130,30 @@ module Gori::Tui
       @host.goto_tab(:repeater)
     end
 
+    # Open the front tab's request as an exact HTTP/2 / HTTP/3 field list in a sub-tab of its own
+    # (`RepeaterView#field_list_mode?`). The source tab keeps its text: the list can hold shapes
+    # that text cannot, so there is no way back into it. Session-only (db_id nil).
+    def repeater_open_field_list : Nil
+      return unless (src = current_view) && src.loaded?
+      src.commit_chain_pane
+      src.flush_decoded_edits if src.decode_mode?
+      seed = src.field_list_seed
+      return @host.status("field list: #{Hotkeys.expand_menu_paths(@host.session.registry, seed)}") if seed.is_a?(String)
+      view = new_view
+      begin
+        view.load_field_list(seed, src)
+      rescue ex : Repeater::FieldList::Error
+        return @host.status("field list: #{ex.message}")
+      end
+      @repeaters << RepeaterTab.new(view, nil, nil)
+      @current_repeater_idx = @repeaters.size - 1
+      reveal_active_subtab
+      @host.goto_tab(:repeater)
+      # The footer names the keys; the status row is short, so what is lost on quit comes early.
+      @host.status("field list: #{Gori.plural(seed.fields.size, "field")} over #{view.http_label}, sent as written · " \
+                   "not saved with the project · no $ tokens or session slot")
+    end
+
     # The Intercept holds an open tab was seeded from (`repeater_held`): the reaper counts each
     # as watched for as long as its tab is open.
     def held_source_ids : Set(Int64)
@@ -2154,7 +2206,7 @@ module Gori::Tui
       src.flush_decoded_edits if src.decode_mode?
       view = new_view
       view.duplicate_from(src)
-      db_id = if view.grpc_mode? || view.decode_mode?
+      db_id = if view.grpc_mode? || view.decode_mode? || view.field_list_mode?
                 nil
               else
                 persist_new_repeater(view, nil)
@@ -2387,7 +2439,8 @@ module Gori::Tui
                          sent_at : Int64, wire : Bytes, source_ref : String?) : String
       fid = Repeater::HistoryRecord.record(store, plan, result, sent_at, wire,
         surface: Gori::FlowSource::Surface::Tui, source_ref: source_ref)
-      "History ##{fid}"
+      # A row holds an HTTP/1.1 head, so a field list is filed as its projection.
+      plan.h2_fields ? "History ##{fid} (as HTTP/1.1 text)" : "History ##{fid}"
     rescue ex : Gori::Error
       ::Log.warn(exception: ex) { "repeater History record failed" }
       "not recorded (#{ex.message})"
@@ -2453,6 +2506,8 @@ module Gori::Tui
     # toasts of which only the last survives.
     private def send_repeater_tab(tab : RepeaterTab, quiet : Bool = false, slot_overlay : Bool = true) : Bool
       return false unless (view = tab.view).loaded?
+      # Before the preparation below, all of which edits HTTP/1.1 text.
+      return send_field_list_tab(tab, quiet) if view.field_list_mode?
       view.commit_chain_pane                        # flush an in-progress CHAIN-pane edit so ^R can't send stale bytes (matches the SEND-chip click)
       view.sync_host_to_target_once                 # ^R defers past exit_target_insert!, so mirror a fresh ^N tab's target into Host here too (one-shot)
       view.downgrade_h2_request_lines(group: false) # a request line pasted from an h2 view can't ride this h1 socket (origins answer 400)
@@ -2465,7 +2520,6 @@ module Gori::Tui
         send_ws_tab(tab)
         return true
       end
-      results = @repeater_results
       # A §…§ marker's `¦chain` that can't run refuses the send here rather than putting the
       # raw, untransformed value on the wire (`RepeaterView#refuse_chains`, which calls the
       # shared `Fuzz::Plan.refuse_unrunnable_chains`). Reported in the tab's own status line,
@@ -2481,6 +2535,33 @@ module Gori::Tui
       live = Repeater::LiveBody.new
       return false unless plan = repeater_plan(view, [wire], http2: view.http2?, http3: view.http3?, sse: Repeater::StreamBound.new(live: live),
                             slot_overlay: slot_overlay)
+      dispatch_send(tab, plan, live, quiet)
+    end
+
+    # `^R` on a field-list tab: the document parsed, or the reason it is not a list and nothing
+    # on the wire. `Plan` sends the fields as written, whatever they hold.
+    private def send_field_list_tab(tab : RepeaterTab, quiet : Bool) : Bool
+      view = tab.view
+      if view.inflight?
+        @host.status("repeater already in flight…") unless quiet
+        return false
+      end
+      list = view.field_list
+      if list.is_a?(String)
+        @host.status("field list: #{list} — nothing was sent")
+        return false
+      end
+      live = Repeater::LiveBody.new
+      return false unless plan = repeater_plan(view, [] of Bytes, http2: view.http2?, http3: view.http3?,
+                            sse: Repeater::StreamBound.new(live: live), list: list)
+      dispatch_send(tab, plan, live, quiet)
+    end
+
+    # The flight half every single HTTP send shares: save, refuse or launch. Returns whether a
+    # round-trip started.
+    private def dispatch_send(tab : RepeaterTab, plan : Repeater::Plan, live : Repeater::LiveBody, quiet : Bool) : Bool
+      view = tab.view
+      results = @repeater_results
       save_repeater_tab(tab) # persist the request we're about to send (before it goes inflight)
       # The request half of the pair the drain is about to complete, digested HERE because the
       # drain runs a round-trip later and the tab may have been typed into since — which is
@@ -2496,7 +2577,7 @@ module Gori::Tui
       view.inflight = true
       view.live_begin(live)
       sni = plan.sni # custom TLS SNI host (nil → present the dialed host)
-      @host.status("sending#{sending_as} → #{plan.host}:#{plan.port}#{sni ? " (SNI #{sni})" : ""}…", :busy) unless quiet
+      @host.status("sending#{view.field_list_mode? ? "" : sending_as} → #{plan.host}:#{plan.port}#{sni ? " (SNI #{sni})" : ""}…", :busy) unless quiet
       # Read live so a toggle in Settings takes on the very next ^R, and read on the UI fiber
       # so the send fiber captures a decision rather than racing one.
       record_store = history_record_store
@@ -3053,7 +3134,9 @@ module Gori::Tui
     # Why `view` cannot send a group: the field-framed transport it is on, named with the key
     # that takes it off, or the mode that has no h1 text form.
     private def group_refusal(view : RepeaterView) : String
-      if view.http3?
+      if why = view.field_list_refusal
+        "send group: #{why}"
+      elsif view.http3?
         "send group is HTTP/1.1 only — #{keys("{space:repeater.toggle-http3}")} to switch off h3"
       elsif view.http2?
         "send group is HTTP/1.1 only — #{keys("{repeater.toggle-http2}")} to switch off h2"
@@ -3596,7 +3679,8 @@ module Gori::Tui
     private def repeater_plan(view : RepeaterView, requests : Array(Bytes), *,
                               http2 : Bool = false, http3 : Bool = false, literals : Set(String)? = nil,
                               sse : Repeater::StreamBound? = nil,
-                              slot_overlay : Bool = true) : Repeater::Plan?
+                              slot_overlay : Bool = true,
+                              list : Repeater::FieldList? = nil) : Repeater::Plan?
       # `evidence:` is NOT the same knob as `expand_request: false`, which is why passing
       # only the latter left this tab substituting into a capture. `expand_request` says
       # "these bytes are already final"; the view had already run `Env.expand_wire` over
@@ -3621,7 +3705,8 @@ module Gori::Tui
         # The session's LIVE instance, not a fresh `HostOverrides.load` — the proxy reads
         # this one and the Project tab's HOST OVERRIDES pane edits it under a Mutex, so a
         # copy taken here would miss every edit made after the tab opened (#367).
-        overrides: @host.session.host_overrides, sse: sse, slot_overlay: slot_overlay), outbound)
+        overrides: @host.session.host_overrides, sse: sse, slot_overlay: slot_overlay,
+        h2_fields: list.try(&.fields), h2_body: list.try(&.body)), outbound)
     rescue ex : Repeater::PlanError
       # The HTTP/3 refusal reuses UnsupportedScheme, whose sentence below would say the
       # opposite of the fix ("use http://"), so it is asked first.

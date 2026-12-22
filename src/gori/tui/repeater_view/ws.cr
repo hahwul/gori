@@ -489,7 +489,7 @@ class Gori::Tui::RepeaterView
         end
       end
     else
-      j.field "request", request_text
+      write_mcp_request(j)
       if res = @result
         j.field "last_result" do
           j.object do

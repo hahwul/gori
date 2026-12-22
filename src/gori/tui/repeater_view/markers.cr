@@ -15,6 +15,7 @@ class Gori::Tui::RepeaterView
   def focus_chain_pane : String?
     return "not available in hex edit" if request_hex?
     return "move to the REQUEST pane first (↹)" unless @focus == :request
+    return mark_hint unless markable?
     return literal_marker_hint unless markers_live?
     chain = Fuzz::Template.chain_at(@editor.text, @editor.cursor_offset)
     return "put the cursor in a §…§ marker · #{Shortcut.badge(@menu_registry, "repeater.auto-mark", "^A")} mark all · Insert marker to add §" if chain.nil?
@@ -121,6 +122,7 @@ class Gori::Tui::RepeaterView
   # know, and for evidence the answer when gori does not know is the wire's. The REQUEST
   # border chip says which state the tab is in whenever a `§` is present at all.
   private def markers_live? : Bool
+    return false if @field_list_mode # a field value's `§` is two octets of the message
     !@evidence || @markers_declared
   end
 
@@ -135,7 +137,7 @@ class Gori::Tui::RepeaterView
   # only state the REQUEST border needs a chip for (a marker-free request renders exactly
   # as before).
   def literal_markers? : Bool
-    !markers_live? && Fuzz::Template.marker_bytes_in?(@editor.text.to_slice)
+    !@field_list_mode && !markers_live? && Fuzz::Template.marker_bytes_in?(@editor.text.to_slice)
   end
 
   private def declare_markers : Nil
@@ -205,10 +207,11 @@ class Gori::Tui::RepeaterView
   end
 
   private def markable? : Bool
-    @focus == :request && !request_hex?
+    @focus == :request && !request_hex? && !@field_list_mode
   end
 
   private def mark_hint : String
+    return "§…§ markers do not apply — a field list goes out as written" if @field_list_mode
     return "marking isn't available in hex edit" if request_hex?
     "marking works on the REQUEST pane — ↹ to it"
   end
@@ -259,7 +262,7 @@ class Gori::Tui::RepeaterView
   # there is literal payload, not a marker.
   private def req_marker_editable? : Bool
     @focus == :request && !request_hex? && !@grpc_mode && !ws_mode? &&
-      @decode_kind.nil? && req_editor.same?(@editor)
+      !@field_list_mode && @decode_kind.nil? && req_editor.same?(@editor)
   end
 
   private def marker_spans : Array({Int32, Int32})
