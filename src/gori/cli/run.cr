@@ -100,6 +100,7 @@ require "./run/links"
 require "./run/evidence"
 require "./run/retest"
 require "./run/jwt"
+require "./run/saml"
 require "./run/cookie"
 require "./run/decoder"
 require "./run/grpc"
@@ -196,7 +197,7 @@ module Gori
       # are handled separately below.
       private VALUE_FLAGS = Set.new(%w[
         -b -d -f -H -l -n -o -p -q -r -s -t -v -w -X
-        --alg --algorithm --assert --auto-reply --before-id --bind-from --body --body-as --body-file --browser
+        --alg --algorithm --assert --attack --auto-reply --before-id --bind-from --body --body-as --body-file --browser
         --brute --bucket --burp --ca-dir --case --category --client --cluster --code --color --column
         --concurrency --containment --context --cookie --copy-header --curl --cvss --data
         --db --delay --description --detail --detail-file --device-port --direction --endpoint --export
@@ -208,7 +209,7 @@ module Gori
         --level --limit --listen --locations --macro --macro-every --macro-expect
         --macro-on-failure --map-dir --mark --match --max --max-body --max-bytes --max-depth
         --max-endpoints --max-flows --max-redirs --max-requests --max-samples --mc --message
-        --message-frame --method --mg --mh --ml --mode --mr --ms --mt --mw --name --note
+        --message-frame --method --mg --mh --ml --mode --mr --ms --mt --mw --name --name-id --note
         --note-position --notes --notes-file --null --numbers --oas --offset --op --opcode
         --order --origin --output --owner --pane --param --parent-pid --part --path --pattern --payload
         --payload-from --payload-from-locations --payload-from-max-flows

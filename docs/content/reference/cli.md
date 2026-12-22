@@ -91,6 +91,7 @@ gori run <subcommand> [verb] [options]
 | `oast list` · `resume` · `release` | List, resume, or release the project's saved OAST listening sessions |
 | `oast providers` | List / add / update / enable / disable / delete saved OAST providers |
 | `jwt [<token>]` | Decode, re-sign, or generate attack payloads for a JWT |
+| `saml [<response>]` | Generate signature-bypass variants of a SAML response |
 | `cookie [<cookie>]` | Decode, verify, brute-force, or forge a Flask / Rack / Django session cookie |
 | `decoder <chain> [input]` | Run a Decoder encode / decode / hash chain |
 | `notes [<n>]` · `create` · `update` · `append` · `delete` | Read, write, edit, or delete project notes (`delete` needs `--yes`) |
@@ -1268,6 +1269,32 @@ gori run jwt eyJhbGci... --attacks --key ./public.pem
 | `--header=JSON` | `--encode`: replace the header wholesale (mutually exclusive with `--set-header`); `alg` always comes from `--alg` |
 | `--set-header=FIELD` | `--encode`: patch one header field (`kid`, `jku`, `jwk`, …) as `key=value`, repeatable, typed like `--set`; `alg` always comes from `--alg` |
 | `--format` | `text` (default) or `json` |
+
+### run saml
+
+Generate variants of a SAML response that a service provider may accept although the user in them was never signed. It needs no project, no key, and computes locally. The response comes from the `<response>` argument or stdin, as the `SAMLResponse` value, its XML, a form body or a whole raw request.
+
+```bash
+gori run saml "$RESPONSE"                                             # which variants fit
+gori run show 42 --format raw | gori run saml --name-id admin@corp.test --attack forged-first
+```
+
+| Attack | What it tests |
+| -------- | ------------- |
+| `signature-removed` | The signature is only checked when there is one |
+| `forged-first` · `forged-last` | An unsigned copy of the assertion beside the signed one |
+| `original-in-forged` · `original-in-signature` · `original-in-extensions` | The signed assertion moved where the signature check still finds it, with an unsigned copy in its place |
+| `response-in-signature` · `response-in-extensions` | The same for a signature over the whole Response |
+| `nameid-comment` | A comment splits the signed NameID, so `admin@corp.test<!---->.evil.test` can read as `admin@corp.test`. It needs an account whose name begins with the target's |
+
+| Option | Description |
+| -------- | ------------- |
+| `--attack=NAME` | Print this variant as a URL-encoded `SAMLResponse` value for a form body |
+| `--name-id=VALUE` | The user to name in the unsigned copy, written as given (default: the original user) |
+| `--xml` | With `--attack`: print the XML instead |
+| `--format` | `text` (default) or `json` |
+
+The signed bytes are moved, never rewritten. A variant that would change them is listed with the reason. The two `-in-signature` variants hide the original under its own signature, which only a verifier that reads the transform loosely accepts. A signature on the Response is dropped when only the assertion is moved. `--name-id` changes the NameID alone: edit the XML yourself for a server that reads the user from an attribute. The Redirect binding and encrypted assertions are refused. Assertions expire within minutes, so capture a fresh login first.
 
 ### run cookie
 
