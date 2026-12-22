@@ -178,8 +178,17 @@ module Gori::Decoder::Serialized
         got!
         case kind
         when 4 then blob(j, bytes)
+        when 5 then ascii(j, bytes)
         when 6 then utf16(j, bytes)
         else        text(j, bytes)
+        end
+      end
+
+      private def ascii(j : JSON::Builder, bytes : Bytes) : Nil
+        if bytes.any? { |b| b >= 0x80 }
+          j.object { j.field "$str_invalid_ascii", Base64.strict_encode(bytes) }
+        else
+          text(j, bytes)
         end
       end
 

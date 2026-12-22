@@ -80,6 +80,8 @@ describe Plist do
     plist_json(bplist([Bytes[0x23] + "7ff0000000000000".hexbytes]))["$float"].as_s.should eq("Infinity")
     plist_json(bplist([Bytes[0x14] + Bytes.new(16, 0xff_u8)]))["$integer128"].as_s.should eq("ff" * 16)
     plist_json(bplist([Bytes[0x80, 0xff]]))["$uid"].as_i.should eq(255)
+    plist_json(bplist([Bytes[0x52, 0xc3, 0xa9]]))["$str_invalid_ascii"].as_s.should eq("w6k=")
+    plist_json(bplist([Bytes[0x72, 0xc3, 0xa9]])).as_s.should eq("é")
     plist_json(bplist([Bytes[0x61, 0xd8, 0x00]]))["$str_invalid_utf16be"].as_s.should eq("2AA=")
     plist_json(bplist([Bytes[0xc1, 1], Bytes[0x09]]))["$set"][0].as_bool.should be_true
     plist_json(bplist([Bytes[0xb1, 1], Bytes[0x09]]))["$ordered_set"][0].as_bool.should be_true

@@ -20,9 +20,20 @@ module Gori::Decoder::Serialized::Plist
       !!HEAD.match(prefix.sub(PROLOG, "\\1"))
     end
 
+    DECLARATION = /\A\x{feff}?\s*<\?xml\s([^?]*)\?>/
+    ENCODING    = /(?:^|\s)encoding\s*=\s*(["'])([^"']+)\1/
+
+    private def utf8_declaration?(text : String) : Bool
+      declaration = DECLARATION.match(text)
+      return true unless declaration
+      encoding = ENCODING.match(declaration[1])
+      !encoding || encoding[2].downcase.in?("utf-8", "utf8")
+    end
+
     def render(data : Bytes, *, indent : String? = nil) : BinaryDocument::Rendering
       text = String.new(data)
       return Plist.rejected("malformed") unless text.valid_encoding?
+      return Plist.rejected("unsupported_encoding") unless utf8_declaration?(text)
       root = Import::XmlMini.parse(text.sub(PROLOG, "\\1"),
         Import::XmlMini::Limits.new(max_bytes: MAX_INPUT, max_nodes: MAX_ITEMS,
           max_depth: MAX_DEPTH, preserve_whitespace: true))

@@ -22,6 +22,16 @@ describe Plist::Xml do
     result["ref"]["CF$UID"].as_i.should eq(1)
   end
 
+  it "declines other declared encodings instead of treating their bytes as UTF-8" do
+    data = %(<?xml version="1.0" encoding="ISO-8859-1"?><plist><string>é</string></plist>).to_slice
+    Plist.render(data).stop.should eq("unsupported_encoding")
+    Gori::Decoder::Serialized.sniff(data).should be_nil
+    utf8 = %(<?xml version="1.0" encoding='utf-8'?><plist><string>é</string></plist>).to_slice
+    result = Plist.render(utf8)
+    result.complete.should be_true
+    JSON.parse(result.json).as_s.should eq("é")
+  end
+
   it "refuses incomplete or unsupported XML values without presenting a complete document" do
     {"<plist/>", "<plist><string>x</string><integer>2</integer></plist>",
      "<plist><dict><key>x</key></dict></plist>", "<plist><integer>not an int</integer></plist>",
