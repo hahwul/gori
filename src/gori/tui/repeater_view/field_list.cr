@@ -66,7 +66,7 @@ class Gori::Tui::RepeaterView
     end
     scheme, host, port = parse_target
     return "invalid target — use scheme://host[:port]/path" if host.empty?
-    fields, body = Repeater::H2Engine.parse_request(field_list_source, scheme, host, port)
+    fields, body = Repeater::H2Engine.parse_request(field_list_source(scheme, host), scheme, host, port)
     Repeater::FieldList.new(fields, body)
   rescue ex : Gori::Error
     ex.message || "this request has no field list"
@@ -75,9 +75,11 @@ class Gori::Tui::RepeaterView
   # `request_bytes` with the send seam's half of the `$$` escape consumed: that pass is what turns
   # `$$BIND.X` into `$BIND.X`, and a field list never reaches it. Every name is withheld, so no
   # binding value is spent on a document. A capture's `$$` is the origin's, as at the seam.
-  private def field_list_source : Bytes
+  private def field_list_source(scheme : String, host : String) : Bytes
     wire = request_bytes
-    @evidence ? wire : Env.expand_bindings(wire, literal: Env.literal_keys(String.new(wire)))
+    return wire if @evidence
+    Env.expand_bindings(wire, generation: Env::Generation.for_dial(host, scheme, @tls_preset),
+      literal: Env.literal_keys(String.new(wire)))
   end
 
   private def field_list_seed_refusal : String?
