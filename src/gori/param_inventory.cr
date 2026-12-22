@@ -407,14 +407,21 @@ module Gori
     # so it reads fewer than the Params sub-tab does.
     SEED_MAX_FLOWS = 2000
 
-    # The Miner seed for the endpoint each of `flows` stands on, by flow id: names seen on the
+    # Newest JSON responses `seed_names` reads for one endpoint, and the names it keeps from them.
+    # Responses are the large half of a capture, so only the mined path's own are loaded.
+    SEED_RESPONSES      =   5
+    SEED_RESPONSE_NAMES = 200
+
+    # The Miner seed for the endpoint each of `flows` stands on, by flow id. First the fields its
+    # own responses return and this request does not send, whatever the method: a `role` that
+    # `GET /me` shows is the guess for `PATCH /me`. Then names seen on the
     # OTHER endpoints of its origin and not on its own. Miner already skips a name the base
     # request carries (`already-in-request`), so an endpoint's own names would test nothing;
     # its neighbours' are the guesses worth a request ("the API takes `tenant` on /orders,
     # does /invoices too?"). What a History or Params mine seeds with, read straight from the
     # store. One walk per ORIGIN (#1371: another port of the host is another service), however
     # many of the flows share it, over the same newest-first flow set `build` walks — but names only: request
-    # head and body alone (no response BLOB is read), and no rows, samples, sensitivity or
+    # head and body alone (bar the few responses above), and no rows, samples, sensitivity or
     # reflection. Names come newest sighting first, so a request-capped mine spends its budget
     # on what the origin uses now. An origin `stop` cut short gets no entries.
     def seed_names(store : Store, flows : Enumerable(Store::FlowRow), max_flows : Int32 = SEED_MAX_FLOWS,
@@ -422,12 +429,13 @@ module Gori
       out = {} of Int64 => Array(String)
       flows.group_by { |f| {f.scheme, f.host.downcase, f.port} }.each do |(scheme, host, port), group|
         break if stop.call
-        sightings = origin_words(store, Options.new(host: host, scheme: scheme, port: port), max_flows, stop)
+        returned = group.to_h { |f| {endpoint_path(f.target), [] of Int64} }
+        sightings = origin_words(store, Options.new(host: host, scheme: scheme, port: port), max_flows, stop, returned)
         break if stop.call # a walk `stop` cut short read a partial origin
         group.each do |f|
           path = endpoint_path(f.target)
           own = sightings.compact_map { |(p, w)| w if p == path }.to_set
-          names = Set(String).new
+          names = response_words(store, returned[path], sent_words(store, f.id))
           sightings.each { |(p, w)| names << w if p != path && !own.includes?(w) }
           out[f.id] = names.to_a
         end
@@ -435,16 +443,42 @@ module Gori
       out
     end
 
+    # The names a request carries itself: Miner would skip them, so the popup must not count them.
+    private def sent_words(store : Store, id : Int64) : Set(String)
+      sent = Set(String).new
+      return sent unless parts = store.request_parts(id)
+      Params.each(parts[0], parts[1]) { |p| word(p.loc, p.name).try { |w| sent << w } }
+      sent
+    end
+
+    private def response_words(store : Store, ids : Array(Int64), sent : Set(String)) : Set(String)
+      names = Set(String).new
+      ids.each do |id|
+        next unless parts = store.response_parts(id)
+        Params.response_names(parts[0], parts[1]).each do |w|
+          break if names.size >= SEED_RESPONSE_NAMES
+          names << w unless sent.includes?(w)
+        end
+        Fiber.yield
+      end
+      names
+    end
+
     # {endpoint path, word} per distinct sighting on the one origin `origin` names, newest flow
-    # first. Header names are left out (see `wordlist`), as are words the wordlist format
+    # first. Fills `returned` with the ids of the newest JSON responses of each path it names.
+    # Header names are left out (see `wordlist`), as are words the wordlist format
     # cannot carry.
-    private def origin_words(store : Store, origin : Options, max_flows : Int32, stop : -> Bool) : Array({String, String})
+    private def origin_words(store : Store, origin : Options, max_flows : Int32, stop : -> Bool,
+                             returned : Hash(String, Array(Int64))) : Array({String, String})
       seen = Set({String, String}).new
       out = [] of {String, String}
       each_flow(store, host_filter(origin), max_flows, ->(_row : Store::FlowRow) { true },
         -> { stop.call || out.size >= ROW_CAP }) do |row|
-        next unless parts = store.request_parts(row.id)
         path = endpoint_path(row.target)
+        if (ids = returned[path]?) && ids.size < SEED_RESPONSES && MediaType.json?(MediaType.essence(row.content_type))
+          ids << row.id
+        end
+        next unless parts = store.request_parts(row.id)
         Params.each(parts[0], parts[1]) do |p|
           next if p.loc.headers?
           next unless (w = word(p.loc, p.name)) && wordlist_safe?(w)

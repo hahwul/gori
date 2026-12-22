@@ -695,7 +695,7 @@ describe "Gori::Miner::Plan project names (#1352)" do
   it "refuses a projection that is not a list of names, and a source with no project" do
     with_store do |store|
       seed.call(store, "/a?zzproj=1", "api.test")
-      expect_raises(Gori::PayloadFrom::Error, /reads parameter NAMES: use the param-names projection.*param-values/) do
+      expect_raises(Gori::PayloadFrom::Error, /reads parameter NAMES: use the param-names or response-names projection.*param-values/) do
         project_plan(store, ["param-values"], config, request)
       end
       expect_raises(Gori::PayloadFrom::Error, /no project to read/) do
