@@ -32,7 +32,8 @@ module Gori::Miner
   # `all_verbatim` so the sender's own binding pass is a no-op over signed bytes it must not
   # touch (the sender's overlay is off, per above).
   #
-  # ONE thing still runs after the hook, and it is a REFUSAL, not a transform: the sender's
+  # After the hook the sender signs, when the slot has a signer (#2298, see `initialize`). The
+  # other thing that runs there is a REFUSAL, not a transform: the sender's
   # Sandbox / scope-exclude gate (`Outbound#sweep_block`), which lives with the blocked-count
   # accounting it owns. So a send the gate refuses has already forked the hook — but a mine
   # against a wholly out-of-scope origin fails that gate on its very first baseline probe and is
@@ -63,6 +64,9 @@ module Gori::Miner
 
     def initialize(@inner : Fuzz::Backend, @argv : Array(String), @timeout : Time::Span,
                    @env : Hash(String, String)? = nil)
+      # The active slot's signature (#2298) goes on AFTER the hook: one over the bytes the hook
+      # was handed would not match those it returned. The sender signs, once its budget wait is over.
+      @inner.signer = -> : SlotSigner? { Gori::Env.active_signer }
     end
 
     def send(bytes : Bytes, verbatim : Array({Int32, Int32})?) : Repeater::Result
@@ -89,7 +93,7 @@ module Gori::Miner
         return Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "#{HOOK_ERROR_PREFIX}#{reason}")
       end
       # The hook's output IS the request now, so nothing below may rewrite it — `all_verbatim`
-      # makes the Sender's binding pass a no-op over it.
+      # makes the Sender's binding pass a no-op over it. Only the slot's signature is added.
       @inner.send(sent, Fuzz::Backend.all_verbatim(sent))
     end
   end

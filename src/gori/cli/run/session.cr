@@ -84,6 +84,9 @@ module Gori
         # same "absent keeps, present replaces" reading as the collections above.
         property refresh : Array(Int64)?
         property refresh_before : Gori::SessionSlot::RefreshBefore?
+        # `--signer` (#2298): `off` is nil here, and `signer_given` tells it from an absent flag.
+        property signer : Gori::SlotSigner?
+        property? signer_given : Bool = false
 
         def initialize
           @name = nil
@@ -131,6 +134,12 @@ module Gori
         p.on("--refresh-before=POLICY", "Refresh on its own before a send: off (default) | jwt-exp | ttl=10m") do |v|
           e.refresh_before = Gori::SessionSlot::RefreshBefore.parse?(v) ||
                              abort("#{cmd}: --refresh-before #{v.inspect} is not a policy — use off, jwt-exp, or ttl=<n>[s|m|h] (e.g. ttl=10m)")
+        end
+        p.on("--signer=SPEC", "Sign every request sent as this slot, last of all: 'aws-sigv4 access=VAR secret=VAR [token=VAR] [region=R] [service=S]', where VAR is the NAME of an env var; off removes it") do |v|
+          parsed = Gori::SlotSigner.parse(v)
+          abort "#{cmd}: --signer: #{parsed}" if parsed.is_a?(String)
+          e.signer = parsed
+          e.signer_given = true
         end
       end
 
@@ -257,7 +266,7 @@ module Gori
         edit = SlotEdit.new
         positional = one_positional_list(args, "gori run session add", "<name>") do |p|
           p.banner = "Usage: gori run session add --name NAME [options]\n\n" \
-                     "Add a session slot. A slot that sets or strips nothing is `as captured` — the\n" \
+                     "Add a session slot. A slot that only has a name is `as captured` — the\n" \
                      "no-overlay baseline, worth having by name so a run can say which request went\n" \
                      "out under its own session.\n\n" \
                      "  gori run session add --name admin --set 'Cookie: session=abc' --rule SESSION\n" \
@@ -294,7 +303,8 @@ module Gori
             edit.set || [] of {String, String}, edit.remove || [] of String,
             edit.baseline == true, edit.rules || [] of String,
             refresh: edit.refresh || [] of Int64,
-            refresh_before: edit.refresh_before || Gori::SessionSlot::RefreshBefore.off)
+            refresh_before: edit.refresh_before || Gori::SessionSlot::RefreshBefore.off,
+            signer: edit.signer)
           baseline_before = slots.baseline_name
           busy_abort("gori run session add", "the project could not be written — #{name.inspect} was NOT saved") unless slots.add(slot)
           # The row as saved, not as built: `add` may auto-mark the first slot baseline and
@@ -484,7 +494,8 @@ module Gori
                      "pass leaves its collection exactly as it was.\n\n" \
                      "  gori run session edit admin --clear-set --set 'Cookie: session=new'\n" \
                      "  gori run session edit admin --name superuser\n" \
-                     "  gori run session edit admin --refresh 12,14 --refresh-before jwt-exp"
+                     "  gori run session edit admin --refresh 12,14 --refresh-before jwt-exp\n" \
+                     "  gori run session edit admin --signer '#{Gori::SlotSigner::EXAMPLE}'"
           session_edit_flags(p, edit, "gori run session edit")
           project_options(p, proj, "write")
         end
@@ -539,7 +550,8 @@ module Gori
           rules: edit.rules || current.rules,
           literal_headers: edit.set ? [] of String : current.literal_headers,
           refresh: edit.refresh || current.refresh,
-          refresh_before: edit.refresh_before || current.refresh_before)
+          refresh_before: edit.refresh_before || current.refresh_before,
+          signer: edit.signer_given? ? edit.signer : current.signer)
       end
 
       private def self.cmd_session_rm(args : Array(String)) : Nil
@@ -701,6 +713,7 @@ module Gori
           parts << "sets #{slot.set_headers.map { |(n, v)| "#{n}: #{v}" }.join(", ")}"
         end
         parts << "drops #{slot.remove_headers.join(", ")}" unless slot.remove_headers.empty?
+        slot.signer.try { |s| parts << "signs #{s}" }
         # The values come from wherever the slot was minted — `from-flow` lifts a remote
         # Set-Cookie verbatim — so control bytes are revealed before a terminal sees them.
         CLI::Output.term_safe(parts.join(" · "))
@@ -718,6 +731,7 @@ module Gori
           end
           slot.remove_headers.each { |n| io << "  remove  " << CLI::Output.term_safe(n) << '\n' }
           slot.rules.each { |n| io << "  rule    " << Env.spell(n, Env::Namespace::Bind) << '\n' }
+          slot.signer.try { |s| io << "  signer  " << s << '\n' }
           unless (labels = refresh_labels(slot, store)).empty?
             io << "  refresh " << labels.join(" → ") << "  · before: " << slot.refresh_before << '\n'
           end
@@ -755,6 +769,7 @@ module Gori
           j.field("refresh") { j.array { slot.refresh.each { |id| j.number id } } }
           j.field("refresh_steps") { j.array { refresh_labels(slot, store).each { |l| j.string l } } }
           j.field "refresh_before", slot.refresh_before.to_s
+          j.field "signer", slot.signer.try(&.to_s)
         end
       end
     end

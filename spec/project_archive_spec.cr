@@ -1525,7 +1525,8 @@ describe Gori::ProjectArchive do
     with_archive_project do |registry, project, store, root|
       slots = [
         Gori::SessionSlot.new("admin", [{"Cookie", "sid=1"}], refresh: [7_i64],
-          refresh_before: Gori::SessionSlot::RefreshBefore.parse?("ttl=10m").not_nil!),
+          refresh_before: Gori::SessionSlot::RefreshBefore.parse?("ttl=10m").not_nil!,
+          signer: Gori::SlotSigner.parse("aws-sigv4 access=AWS_KEY secret=AWS_SECRET").as(Gori::SlotSigner)),
         Gori::SessionSlot.new("user", [{"Cookie", "sid=2"}], refresh: [8_i64]),
       ]
       store.set_setting(Gori::Store::SESSION_SLOTS_KEY, Gori::SessionSlot.serialize(slots))
@@ -1543,6 +1544,7 @@ describe Gori::ProjectArchive do
           restored.map(&.refresh).should eq([[7_i64], [8_i64]])
           restored.none?(&.auto_refresh?).should be_true
           restored.first.set_headers.should eq([{"Cookie", "sid=1"}])
+          restored.map(&.signer.to_s).should eq(["aws-sigv4 access=AWS_KEY secret=AWS_SECRET", ""]) # (#2298)
         ensure
           copied.close
         end

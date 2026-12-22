@@ -176,6 +176,13 @@ module Gori::Fuzz
     def resend_veto=(veto : Proc(String?, String?)) : Nil
     end
 
+    # Whose signature (#2298) goes on each send, for a caller that applies the identity itself:
+    # Authorize, one per send, and the Miner's hook. Told to the backend instead of signed by the
+    # caller, because a send can wait for the project budget's rate and a signature is dated.
+    # Only `Sender` signs; a wrapper forwards it down.
+    def signer=(signer : Proc(SlotSigner?)) : Nil
+    end
+
     # Send a GROUP of requests as ONE same-connection sequence, capturing each response in
     # order — the primitive the active request-smuggling / desync rule needs (see
     # `Repeater::Engine.send_pipeline`): a desync induced by member N surfaces only in the
@@ -367,6 +374,12 @@ module Gori::Fuzz
     # keep-alive to avoid. See `Authorize::Engine.live`.
     getter? slot_overlay : Bool
 
+    # The active slot's signer while this sender wears that slot. See `Backend#signer=`.
+    @signer : Proc(SlotSigner?) = -> : SlotSigner? { nil }
+
+    def signer=(@signer : Proc(SlotSigner?)) : Nil
+    end
+
     # WebSocket sessions that came back with a non-fatal advisory, and the first one's sentence.
     # See `Backend#ws_notes`.
     getter ws_notes : Int64 = 0_i64
@@ -427,6 +440,7 @@ module Gori::Fuzz
                    @http3 : Bool = false)
       @sni = sni.presence
       @tls_preset = Settings.tls_preset_normalize(tls_preset)
+      @signer = -> : SlotSigner? { Gori::Env.active_signer } if @slot_overlay
       # h2 used to be excluded here, on the ground that "H2Engine frames its own connection
       # per send". It did, and that WAS the cost: an h2 sweep paid a TCP handshake, a TLS
       # handshake and an h2 preface round per payload, on the protocol a captured flow selects
@@ -557,6 +571,14 @@ module Gori::Fuzz
         @outbound.refund(1)
         return refused(err)
       end
+      # The slot's signature (#2298) over the bytes the socket gets, last of all. Every attempt
+      # signs again; the pool's own re-send of a stale connection repeats these exact bytes.
+      signed = Gori::Env.sign_slot(bytes, @origin.scheme, @origin.host, @origin.port, binary: @http2 || @http3, signer: @signer.call)
+      if signed.is_a?(String)
+        @outbound.refund(1)
+        return refused(signed)
+      end
+      bytes = signed
       # The POOL first, whichever protocol it pools: it is the only branch that can reuse a
       # connection, and both unpooled engines below dial a fresh one per send.
       result =
@@ -617,14 +639,14 @@ module Gori::Fuzz
         @outbound.refund(1)
         return {refused(err), WsOutcome.failed}
       end
-      msgs = frames.map do |f|
-        payload = f.evidence || !@expand_bindings ? f.payload : Gori::Env.expand_bindings_frame(f.payload, f.payload_spans, generation: generation)
-        # `f.shape` rides along. Rebuilding without it silently resets every frame a binding
-        # touched back to FIN=1 / RSV=0 / fresh-mask — the one defect
-        # `Repeater::Sender#expand_messages` names in its own comment.
-        Repeater::WsEngine::OutMsg.new(f.opcode, payload, f.shape, f.evidence)
+      # `sec-websocket-*`, which the engine writes, is never signed.
+      signed = Gori::Env.sign_slot(wire, @origin.scheme, @origin.host, @origin.port, binary: false, signer: @signer.call)
+      if signed.is_a?(String)
+        @outbound.refund(1)
+        return {refused(signed), WsOutcome.failed}
       end
-      res = Repeater::WsEngine.send(wire, msgs,
+      wire = signed
+      res = Repeater::WsEngine.send(wire, outgoing(frames),
         scheme: @origin.scheme, host: @origin.host, port: @origin.port,
         verify_upstream: @verify, sni: @sni, idle: @ws_idle,
         overrides: @overrides, keep_key: @ws_keep_key, tls_preset: @tls_preset, deflate: @ws_deflate)
@@ -639,6 +661,16 @@ module Gori::Fuzz
       # `sent_head` over `wire`: `WsEngine` rewrites the handshake (fresh key, no extensions)
       # before writing it, and the stored wire is the request the server's Accept answers.
       {adapt_ws(res).with_wire(res.sent_head || wire), WsOutcome.new(res.close_code, frames, res.note, res.truncated)}
+    end
+
+    private def outgoing(frames : Array(WsFrame)) : Array(Repeater::WsEngine::OutMsg)
+      frames.map do |f|
+        payload = f.evidence || !@expand_bindings ? f.payload : Gori::Env.expand_bindings_frame(f.payload, f.payload_spans, generation: generation)
+        # `f.shape` rides along. Rebuilding without it silently resets every frame a binding
+        # touched back to FIN=1 / RSV=0 / fresh-mask — the one defect
+        # `Repeater::Sender#expand_messages` names in its own comment.
+        Repeater::WsEngine::OutMsg.new(f.opcode, payload, f.shape, f.evidence)
+      end
     end
 
     # A `WsEngine::Result` in the shape `Fuzz::Matcher` already reads, so the matcher needs no
@@ -762,6 +794,11 @@ module Gori::Fuzz
           return requests.map { Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, err) }
         end
       end
+      reqs = reqs.map do |req|
+        signed = Gori::Env.sign_slot(req, @origin.scheme, @origin.host, @origin.port, binary: false, signer: @signer.call)
+        return refused_group(signed, requests.size, requests.size) if signed.is_a?(String)
+        signed
+      end
       results = Repeater::Engine.send_pipeline(reqs, scheme: @origin.scheme, host: @origin.host,
         port: @origin.port, verify_upstream: @verify, sni: @sni,
         timeout: timeout || @timeout, overrides: @overrides, tls_preset: @tls_preset)
@@ -805,12 +842,8 @@ module Gori::Fuzz
         return super
       end
 
-      if err = @outbound.sweep_block(@origin.scheme, @origin.host, Gori::Outbound.request_target(expanded), @origin.port)
-        @outbound.refund(slots)
-        @blocked += jobs.size
-        @blocked_reason ||= err
-        return jobs.map { Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, err) }
-      end
+      err = @outbound.sweep_block(@origin.scheme, @origin.host, Gori::Outbound.request_target(expanded), @origin.port)
+      return refused_group(err, jobs.size, slots) if err
 
       # The WARM-UP is a second, DIFFERENT request on every one of these sockets, so it needs
       # its own decision: both Layer-2 predicates are path-sensitive, and gating only the race
@@ -822,19 +855,12 @@ module Gori::Fuzz
       #
       # Refuses the WHOLE group, like `send_pipeline`'s "one blocked member refuses the batch":
       # a race is one unit, and a partially-warmed race proves nothing.
-      #
-      # `Array(Repeater::Result).new` rather than the gate above's `jobs.map`: a caller that
-      # omits the warm-up instantiates this method with `warmup : Nil`, so this branch is dead
-      # code there and a block whose type has to be INFERRED cannot be typed inside it. The
-      # explicit element type gives the compiler the answer without one.
-      if w = warmup
-        if err = @outbound.sweep_block(@origin.scheme, @origin.host, Gori::Outbound.request_target(w), @origin.port)
-          @outbound.refund(slots)
-          @blocked += jobs.size
-          @blocked_reason ||= err
-          return Array(Repeater::Result).new(jobs.size) { Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, err) }
-        end
-      end
+      err = warmup.try { |w| @outbound.sweep_block(@origin.scheme, @origin.host, Gori::Outbound.request_target(w), @origin.port) }
+      return refused_group(err, jobs.size, slots) if err
+
+      signed = Gori::Env.sign_slot(expanded, @origin.scheme, @origin.host, @origin.port, binary: false, signer: @signer.call)
+      return refused_group(signed, jobs.size, slots) if signed.is_a?(String)
+      expanded = signed
 
       # Every member of a fuzz race writes the SAME post-seam `expanded` bytes — that is what
       # makes it a race — so the distinct-request transport in `Repeater::Engine.race_h1` is
@@ -852,6 +878,12 @@ module Gori::Fuzz
         warmup: warmup, on_warmup: -> { @race_warmups += 1; warmed += 1; nil })
       refund_unraced(results, warmup.nil? ? 0 : jobs.size - warmed)
       results
+    end
+
+    # A group refused as one unit: counted per member, its budget slots handed back.
+    private def refused_group(err : String, members : Int32, slots : Int32) : Array(Repeater::Result)
+      @outbound.refund(slots)
+      Array(Repeater::Result).new(members) { refused(err) }
     end
 
     # Slots for requests a race never put on the wire come back: a member withdrawn for too few
@@ -882,6 +914,10 @@ module Gori::Fuzz
 
     def resend_veto=(veto : Proc(String?, String?)) : Nil
       @inner.resend_veto = veto
+    end
+
+    def signer=(signer : Proc(SlotSigner?)) : Nil
+      @inner.signer = signer
     end
 
     def send(bytes : Bytes) : Repeater::Result

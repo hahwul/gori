@@ -33,7 +33,7 @@ group = "워크벤치"
 | `b` | 이 아이덴티티를 기준선으로 지정 |
 | `esc` | 닫기 |
 
-추가·편집 폼에는 필드가 네 개 있습니다. **이름**(고유해야 하고 대소문자를 구분하지 않고 비교하며, 세 surface 모두 중복을 거부합니다), **remove**할 헤더(`drop headers:`, 쉼표로 구분), **set**할 헤더(한 줄에 `Name: value` 하나씩), **refresh before**(`off`, `jwt-exp`, `ttl=10m`. [슬롯 갱신](#refreshing-a-slot) 참고)입니다. 슬롯의 갱신 단계는 그 바로 윗줄에 읽기 전용으로 표시됩니다. `⇥`로 필드를 옮기고 `↵`로 저장합니다(set 헤더 편집기 안에서는 줄바꿈을 넣습니다). 이름이 유효한 토큰이 아니거나 값에 CR/LF가 들어간 줄은 거부되며, 오류 메시지에 해당 줄이 표시됩니다.
+추가·편집 폼에는 필드가 다섯 개 있습니다. **이름**(고유해야 하고 대소문자를 구분하지 않고 비교하며, 세 surface 모두 중복을 거부합니다), **remove**할 헤더(`drop headers:`, 쉼표로 구분), **set**할 헤더(한 줄에 `Name: value` 하나씩), **refresh before**(`off`, `jwt-exp`, `ttl=10m`. [슬롯 갱신](#refreshing-a-slot) 참고), **signer**([슬롯으로 서명하기](#signing-as-a-slot) 참고)입니다. 슬롯의 갱신 단계는 그 바로 윗줄에 읽기 전용으로 표시됩니다. `⇥`로 필드를 옮기고 `↵`로 저장합니다(set 헤더 편집기 안에서는 줄바꿈을 넣습니다). 이름이 유효한 토큰이 아니거나 값에 CR/LF가 들어간 줄은 거부되며, 오류 메시지에 해당 줄이 표시됩니다.
 
 아이덴티티는 프로젝트에 저장되므로 `gori run authorize`와 MCP 도구도 여기서 설정한 집합을 기본으로 씁니다. 목록에는 헤더 이름만 표시되므로 세션 쿠키가 화면에 보이지 않습니다. 폼에는 값이 보입니다.
 
@@ -81,6 +81,34 @@ group = "워크벤치"
 정책은 운영자만 켭니다. TUI의 자동 갱신은 슬롯의 현재 자격 증명을 실어, 사전 scope 검사 없이 단계를 보냅니다. 그래서 `gori mcp`로 붙은 에이전트는 `refresh_before`를 `off`로만 정할 수 있고, 켜진 슬롯의 단계(`refresh` 목록, 또는 그 Repeater 세션의 요청이나 대상)를 바꾸면 정책이 꺼지며 응답에 그 사실이 표시됩니다. `refresh_session_slot`으로 단계를 수동 실행할 수는 있으며, 이때도 다른 에이전트 전송처럼 게이트를 거칩니다.
 
 각 갱신 단계는 source `refresh`(`src:refresh`, SRC `RFRSH`)로 History에 남고, 갱신마다 이벤트가 하나 기록되며, `session:NAME` 칩은 갱신 중에 `⟳`, 실패 후에 `!`를 표시합니다. 실패하면 알림도 뜨고, 전송은 기존 값으로 나갑니다. 자동 갱신이 실패하면 30초 동안 다시 시도하지 않고, 3번 연속 실패하면 수동 갱신이 성공할 때까지 꺼집니다. Repeater 세션이 삭제된 단계는 `(deleted)`로 목록에 남고 실행되지 않습니다. 값은 프로세스마다 따로 있습니다. TUI에서 갱신해도 실행 중인 `gori mcp`의 값은 바뀌지 않습니다.
+
+## 슬롯으로 서명하기 {#signing-as-a-slot}
+
+AWS API(API Gateway, S3, SQS 등)는 요청 전체에 대한 서명을 검사합니다. 캡처한 요청을 고치거나 스윕으로 바꾸면, 오리진은 바뀐 내용을 읽기도 전에 `403`으로 답합니다. 슬롯에 **서명자**(signer)를 지정하면 gori가 그 슬롯으로 나가는 모든 요청에 AWS Signature Version 4로 서명합니다.
+
+```bash
+printf %s "$AWS_KEY" | gori run project env set AWS_KEY --value-stdin
+printf %s "$AWS_SECRET" | gori run project env set AWS_SECRET --value-stdin
+gori run session add --name aws --signer 'aws-sigv4 access=AWS_KEY secret=AWS_SECRET'
+gori run repeater 42 --slot aws
+```
+
+서명자는 한 줄로 적습니다. 폼의 **signer** 필드, `gori run session add`/`edit --signer`, MCP `create_session_slot`/`update_session_slot`의 `signer` 인자가 모두 같은 줄을 받습니다. `off`는 서명자를 지웁니다.
+
+| 항목 | 의미 |
+|------|------|
+| `access=`, `secret=` | 액세스 키 ID와 시크릿 액세스 키가 들어 있는 [환경 변수](/ko/guide/repeater-and-fuzzer/#environment-variables)의 **이름** |
+| `token=` | 임시 자격 증명일 때, 세션 토큰이 들어 있는 환경 변수의 이름 |
+| `region=`, `service=` | 서명 대상 리전과 서비스(예: `us-east-1`, `execute-api`). 생략하면 요청에 있는 `Authorization`의 `Credential=`에서 읽습니다 |
+
+슬롯에는 이름만 저장하고 키는 저장하지 않으므로, 슬롯 목록에 자격 증명이 드러나지 않습니다. 값은 환경 변수에 있습니다. 프로젝트 환경 변수는 프로젝트에 저장되어 [프로젝트 아카이브](/ko/guide/proxy/#project-archives)에도 들어가므로, 프로젝트를 공유한다면 키는 전역 환경 변수에 두세요.
+
+- **적용 범위.** Repeater, Fuzzer(race와 파이프라인 포함), Miner, Sequencer, Discover, Probe의 능동 검사, 같은 오리진에 머무는 리다이렉트 홉입니다. 헤더 오버레이와 Miner의 `--hook`까지 끝난 뒤 마지막에, 실제로 나갈 바이트에 서명합니다. `--verbatim`은 오버레이와 마찬가지로 서명도 끄지 않습니다.
+- **쓰는 헤더.** `Authorization`, `X-Amz-Date`, `X-Amz-Security-Token`이며, S3이거나 요청에 이미 있으면 `X-Amz-Content-Sha256`도 씁니다. 서명자에 토큰이 없으면 캡처된 `X-Amz-Security-Token`은 지웁니다. 요청의 다른 부분은 바뀌지 않습니다. 기록된 플로우에는 서명된 요청이 남고, Fuzzer 결과 행은 계속 템플릿을 보여 줍니다.
+- **Authorize.** 아이덴티티마다 자기 서명자로 서명하며, 활성 슬롯의 서명자는 쓰지 않습니다. 서명자만 다른 두 아이덴티티는 서로 다른 호출자이므로 둘 다 전송합니다. 기준선도 서명자가 있는 슬롯으로 지정하세요. 캡처된 요청은 예전 서명을 그대로 싣고 나가 오리진이 거부하므로, 비교할 기준이 되지 못합니다.
+- **서명할 수 없으면** 아무것도 보내지 않고 이유를 알려 줍니다. 환경 변수가 설정되지 않았거나, 서명할 리전이나 서비스를 알 수 없는 경우입니다. 크롤링한 URL에는 읽어 올 `Authorization`이 없으므로 Discover에는 슬롯에 `region=`과 `service=`가 필요합니다. Fuzzer의 리다이렉트 홉도 마찬가지입니다.
+
+슬롯이 아예 적용되지 않는 [필드 목록 전송](/ko/guide/repeater-and-fuzzer/), 클라이언트가 직접 서명한 인터셉트 forward와 그 밖의 프록시 요청, 슬롯의 갱신 단계에는 서명하지 않습니다. 다른 오리진으로 가는 리다이렉트 홉에는 서명도 토큰도 실리지 않습니다. 청크마다 서명한 본문(`STREAMING-AWS4-HMAC-SHA256-PAYLOAD`)과 presigned URL(쿼리의 `X-Amz-Signature`)은 거부합니다. `region=`과 `service=`를 지정한 슬롯은 어느 호스트로 보내든 서명하므로, 한 번에 API 하나에만 쓰세요.
 
 ## 기준선 {#the-baseline}
 
@@ -227,7 +255,7 @@ MCP 도구 네 개가 같은 엔진을 백그라운드 잡으로 실행합니다
 
 `authorize_results`는 답을 맨 앞에 놓습니다. `access_control`이 결과를 한 단어로 말하고(`BYPASS`, `enforced`, `review`, `error`, `nothing_sent`. 뒤의 둘은 비교된 것이 없다는 뜻), `summary`가 한 문장으로 풀어 주며, `bypasses`는 기준선이 아닌 아이덴티티가 기준선의 응답을 받은 요청을 페이징 없이 전부 나열합니다. 40 KB 응답 예산을 넘는 나머지는 `bypasses_unshown_ids`에 플로우 id로 남고, 자세한 내용은 `bypass: true`로 표시된 `results` 행에 있습니다.
 
-슬롯을 관리하는 도구가 여섯 개 더 있습니다. `list_session_slots`(활성 슬롯을 이름으로 표시하며, 요청하지 않는 한 헤더 값은 `[REDACTED]`), `create_session_slot`, `update_session_slot`, `delete_session_slot`, `set_active_session_slot`, `refresh_session_slot`입니다. `set_active_session_slot`은 그 서버 프로세스가 살아 있는 동안 다른 모든 도구의 전송이 어떤 아이덴티티로 나갈지 고르고, `refresh_session_slot`은 슬롯의 갱신 단계를 지금 실행합니다.
+슬롯을 관리하는 도구가 여섯 개 더 있습니다. `list_session_slots`(활성 슬롯을 이름으로 표시하며, 요청하지 않는 한 헤더 값은 `[REDACTED]`), `create_session_slot`, `update_session_slot`(둘 다 [`signer`](#signing-as-a-slot)를 받습니다), `delete_session_slot`, `set_active_session_slot`, `refresh_session_slot`입니다. `set_active_session_slot`은 그 서버 프로세스가 살아 있는 동안 다른 모든 도구의 전송이 어떤 아이덴티티로 나갈지 고르고, `refresh_session_slot`은 슬롯의 갱신 단계를 지금 실행합니다.
 
 실행 한 번은 전송 2,000건으로 제한되며, 상한은 `플로우 × 아이덴티티`로 셉니다. 500행 쿼리에 아이덴티티 다섯(전송 2,500건)이면 잘라서 실행하지 않고 두 요인을 밝히며 시작 전에 거부합니다. 여기서는 Layer 1 스코프가 엄격합니다. 스코프 밖 대상에는 `allow_unscoped:true`가 필요합니다.
 

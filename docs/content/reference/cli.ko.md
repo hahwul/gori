@@ -691,7 +691,7 @@ gori run send --url https://api.example.com --request-file req.http --headers-on
 
 #### 리다이렉트 따라가기 {#run-send-redirects}
 
-`-L`을 주면 각 홉은 `Location`을 대상으로 삼은 내 요청입니다. 헤더는 모두 쓴 그대로 남고 `Host`는 authority가 바뀔 때만 바뀝니다. `303`, 그리고 `301`/`302`의 `POST`는 본문과 `Content-Length`/`Content-Type`/`Transfer-Encoding`/`Content-Encoding` 없이 `GET`이 되며, `307`/`308`은 메서드와 본문을 유지합니다. 다른 오리진으로 가는 홉에는 `Cookie`, `Authorization`, `Proxy-Authorization`, 호스트가 바뀔 때의 SNI 재정의, `--slot` 오버레이가 실리지 않습니다. `http` → `https` 업그레이드는 `Location`이 `Host` 헤더의 이름이 아니라 gori가 실제로 접속하는 호스트를 가리킬 때만 이를 유지합니다. 그런 홉은 프로젝트 스코프를 스스로 통과해야 합니다. `--allow-unscoped`는 내가 준 URL에만 적용됩니다. 대상을 고른 것이 내가 아니라 응답이므로, 모든 홉은 내 오리진 안에서도 제외 규칙을 따릅니다. 스코프, 제외 규칙, Sandbox, 요청 예산이 거부한 홉에서 체인이 끝나고, 마지막 실제 응답이 결과가 됩니다. 공백이나 제어 바이트가 있는 `Location`, `http`/`https`가 아닌 `Location`, gori가 토큰으로 펼칠 텍스트(`$ENV.X`, `$BIND.X`, `§`)를 담은 `Location`, 실제로 나간 경로를 따라 풀었을 때 그런 텍스트가 되는 상대 `Location`도 마찬가지입니다. 종료 코드는 여전히 내 요청을 기준으로 합니다. 각 홉은 `--http2`나 `--http3`, `--tls-preset`, `--timeout`, 호스트 재정의를 그대로 따르고, `--record-history`는 홉마다 기록합니다. STDERR에는 홉마다 한 줄(`302 → https://example.com/next`와 실리지 않은 것)과, 체인이 일찍 끝났다면 그 이유가 찍힙니다. `--format json`에서 응답 필드는 마지막 응답의 것이고, `redirects`는 홉마다 `status`, `location`, `url`(홉이 요청한 URL), `cross_origin`, `dropped_headers`, 해당할 때 `flow_id`, `withheld_slot`, `response_status`, `error`를 담습니다. `redirects_stopped`는 체인이 일찍 끝난 이유입니다. `-L`은 `--grpc-field`, `--sse-events`/`--sse-time`, WebSocket 핸드셰이크와 함께 쓰면 거부됩니다. `--save-as-repeater`는 마지막 홉이 아니라 내 요청과 그 응답을 저장합니다.
+`-L`을 주면 각 홉은 `Location`을 대상으로 삼은 내 요청입니다. 헤더는 모두 쓴 그대로 남고 `Host`는 authority가 바뀔 때만 바뀝니다. `303`, 그리고 `301`/`302`의 `POST`는 본문과 `Content-Length`/`Content-Type`/`Transfer-Encoding`/`Content-Encoding` 없이 `GET`이 되며, `307`/`308`은 메서드와 본문을 유지합니다. 다른 오리진으로 가는 홉에는 `Cookie`, `Authorization`, `Proxy-Authorization`, `X-Amz-Security-Token`, 호스트가 바뀔 때의 SNI 재정의, `--slot` 오버레이와 서명이 실리지 않습니다. `http` → `https` 업그레이드는 `Location`이 `Host` 헤더의 이름이 아니라 gori가 실제로 접속하는 호스트를 가리킬 때만 이를 유지합니다. 그런 홉은 프로젝트 스코프를 스스로 통과해야 합니다. `--allow-unscoped`는 내가 준 URL에만 적용됩니다. 대상을 고른 것이 내가 아니라 응답이므로, 모든 홉은 내 오리진 안에서도 제외 규칙을 따릅니다. 스코프, 제외 규칙, Sandbox, 요청 예산이 거부한 홉에서 체인이 끝나고, 마지막 실제 응답이 결과가 됩니다. 공백이나 제어 바이트가 있는 `Location`, `http`/`https`가 아닌 `Location`, gori가 토큰으로 펼칠 텍스트(`$ENV.X`, `$BIND.X`, `§`)를 담은 `Location`, 실제로 나간 경로를 따라 풀었을 때 그런 텍스트가 되는 상대 `Location`도 마찬가지입니다. 종료 코드는 여전히 내 요청을 기준으로 합니다. 각 홉은 `--http2`나 `--http3`, `--tls-preset`, `--timeout`, 호스트 재정의를 그대로 따르고, `--record-history`는 홉마다 기록합니다. STDERR에는 홉마다 한 줄(`302 → https://example.com/next`와 실리지 않은 것)과, 체인이 일찍 끝났다면 그 이유가 찍힙니다. `--format json`에서 응답 필드는 마지막 응답의 것이고, `redirects`는 홉마다 `status`, `location`, `url`(홉이 요청한 URL), `cross_origin`, `dropped_headers`, 해당할 때 `flow_id`, `withheld_slot`, `response_status`, `error`를 담습니다. `redirects_stopped`는 체인이 일찍 끝난 이유입니다. `-L`은 `--grpc-field`, `--sse-events`/`--sse-time`, WebSocket 핸드셰이크와 함께 쓰면 거부됩니다. `--save-as-repeater`는 마지막 홉이 아니라 내 요청과 그 응답을 저장합니다.
 
 종료 코드는 교환 성공 여부를 알립니다. `404`나 `500`도 `0`으로 끝나므로(JSON에서는 `ok: true`) `status`를 확인하세요. `1`(`ok: false`)은 응답이 없었거나 gori가 응답을 프레이밍하거나 끝까지 읽지 못했다는 뜻입니다.
 
@@ -878,7 +878,7 @@ gori run cache-poisoning 12 --header 'X-Forwarded-Host: {canary}.example' --form
 
 ### run session {#run-session}
 
-프로젝트의 **세션 슬롯**입니다. 이름 붙은 신원 각각이 헤더 오버레이 하나와, 바인딩한 값이 그 신원에 속하는 extract 규칙들로 이루어집니다. TUI [Authorize 탭](/ko/guide/authorize/)의 identities 카드가 편집하고 MCP의 `*_session_slot` 도구가 관리하는 것과 같은 목록입니다. Authorize 실행은 *모든* 슬롯으로 재생하고, 전송은 `--slot`이 지목한 *하나*로 나갑니다.
+프로젝트의 **세션 슬롯**입니다. 이름 붙은 신원 각각이 헤더 오버레이 하나와, 바인딩한 값이 그 신원에 속하는 extract 규칙들, 그리고 선택적으로 요청 서명자로 이루어집니다. TUI [Authorize 탭](/ko/guide/authorize/)의 identities 카드가 편집하고 MCP의 `*_session_slot` 도구가 관리하는 것과 같은 목록입니다. Authorize 실행은 *모든* 슬롯으로 재생하고, 전송은 `--slot`이 지목한 *하나*로 나갑니다.
 
 ```bash
 gori run session                                     # 목록 (값은 [REDACTED])
@@ -888,6 +888,7 @@ gori run session edit admin --clear-set --set 'Cookie: session=new'
 gori run session baseline as-captured
 gori run session rm admin
 gori run session edit admin --refresh 12,14 --refresh-before jwt-exp
+gori run session add --name aws --signer 'aws-sigv4 access=AWS_KEY secret=AWS_SECRET'
 gori run session refresh admin
 ```
 
@@ -895,7 +896,7 @@ gori run session refresh admin
 |------|------|
 | `list`(기본) | `--show-values`(`[REDACTED]` 대신 헤더 값 출력), `--format text\|json` |
 | `show <name>` | `--show-values`, `--format text\|json` |
-| `add` | `--name`, `--set 'Name: value'`(반복 가능), `--remove NAME`(반복 가능), `--rule NAME`(반복 가능), `--baseline` / `--no-baseline`(플래그 해제. 그러면 첫 슬롯이 기준선을 물려받습니다), `--refresh ID,ID`(슬롯을 다시 인증하는 Repeater 세션, 실행 순서대로), `--refresh-before off\|jwt-exp\|ttl=10m` |
+| `add` | `--name`, `--set 'Name: value'`(반복 가능), `--remove NAME`(반복 가능), `--rule NAME`(반복 가능), `--baseline` / `--no-baseline`(플래그 해제. 그러면 첫 슬롯이 기준선을 물려받습니다), `--refresh ID,ID`(슬롯을 다시 인증하는 Repeater 세션, 실행 순서대로), `--refresh-before off\|jwt-exp\|ttl=10m`, `--signer 'aws-sigv4 access=VAR secret=VAR …'`(이 슬롯으로 나가는 [모든 전송에 서명](/ko/guide/authorize/#signing-as-a-slot). `off`는 제거) |
 | `from-flow <flow-id>` | `--name`(필수), `--baseline`, `--show-values`. 오버레이를 직접 타이핑하는 대신 캡처된 로그인 교환에서 만듭니다 |
 | `from-request <flow-id>` | `--name`(필수), `--copy-header NAME`(반복 가능, 하나 이상 필요), `--baseline`, `--show-values`. 캡처된 요청에서 지정한 헤더를 복사합니다 |
 | `edit <name>` | 같은 플래그에 `--clear-set` / `--clear-remove` / `--clear-rules` / `--clear-refresh` 추가. 컬렉션 플래그는 그 컬렉션 **전체를 교체**하고, 생략한 것은 그대로 둡니다 |

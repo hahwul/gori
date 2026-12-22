@@ -7181,3 +7181,50 @@ and every reader of the tab's text gets one refusal
 (`RepeaterView#field_list_refusal`) rather than the projection. The UI state
 row names the tab and leaves the document out, since it holds `$ENV` values
 where an ordinary tab's text holds the tokens.
+
+### 2026-12-22 — A session slot signs, last, with keys it does not hold
+
+An API that signs its requests refused every edited or swept replay before the
+payload was read. AWS SigV4 is the first signer (#2298, stage 1). Stage 2,
+HTTP Digest, and stage 3, NTLMv2, answer a challenge and are still open.
+
+**The slot owns the signer.** A signature says who is calling, which is what a
+slot answers. So every seam that wears the slot signs, `--verbatim` does not
+turn it off, and an Authorize identity signs with its own key and never the
+active slot's. `NoEffect` compares requests before the signature, because a
+date alone would make every pair differ.
+
+**It is the last pass, over what the connection carries.** After the overlay,
+the client hints and a Miner hook. Over HTTP/2 and HTTP/3 it reads the
+encoder's own projection of the request, `:authority` and the reframed gRPC
+body included, and writes lower-case names. It changes only the four headers
+it owns (P7) and never signs a header a hop or an engine may rewrite.
+`send_seam_generation_spec.cr` counts signatures against overlays per file.
+Its one exception is the intercept forward: the client signed that request,
+and the proxy path is never re-signed. A field-native send takes no overlay
+and so no signature.
+
+**The sender signs, not its caller.** Authorize and the Miner's hook apply the
+identity themselves, but a send can wait for the project budget's rate and a
+signature is dated. So they name the signer (`Fuzz::Backend#signer=`) and the
+sender signs once the wait is over. An open WebSocket asks the Sandbox before
+each frame and never the signer, which covers the handshake alone.
+
+**The configuration is one line of env var names.** The same text on the three
+surfaces and in the stored slot, an additive JSON field that needs no
+migration. A name that looks like a secret is refused without being repeated.
+
+**A send it cannot sign is refused before the dial**, with its own code
+(`SIGNER_REFUSED`), and is never retried. An unsigned request would come back
+as a `403`, which Authorize reads as access denied. For the same reason a
+stored signer this build cannot read refuses its sends and is written back
+unchanged, rather than loading as no signer.
+
+**Region and service come from the request's own credential scope** unless the
+slot names them. SigV4a has no region in its scope, so it is not read as one.
+A redirect to another origin carries neither the signature nor
+`X-Amz-Security-Token`, which joined the credential headers a hop drops and a
+listing redacts.
+
+There is one signer class and no interface. The second scheme decides what the
+two share.

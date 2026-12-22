@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Give a session slot an AWS SigV4 signer and gori signs every Repeater, Fuzzer, Miner, Discover and Authorize request that goes out as it, so an edited or swept AWS API call is no longer refused for its old signature. The slot stores env var names, never keys: `gori run session --signer`, MCP `signer`, or the signer row in the identity form (#2298)
 - Edit a Repeater request as the exact HTTP/2 or HTTP/3 field list, to send reordered pseudo-headers or CR, LF and NUL inside a field: `Ctrl-P` → Edit request as an HTTP/2 field list. The tab is not saved with the project. `gori run repeater h2 --fields` reads the same JSON and now refuses an unknown or repeated key and a non-string body.
 - The Sandbox judges a field-list send (`gori run repeater h2`, MCP `h2_fields`) by its `:path`, even when `:method` holds a space.
 - Decoder inspects WebAuthn, FIDO2 and passkey credential responses, authenticator data, and DPoP proofs; the JWT flow view also finds DPoP request headers. These views do not verify signatures or request binding (#2292).

@@ -1,5 +1,6 @@
 require "../spec_helper"
 require "json"
+require "../support/sigv4_origin"
 
 # The MCP half of the session-slot surfaces (PR #10): the list CRUD, and `set_active_session_slot`
 # — the one tool that changes what every OTHER tool's sends go out as.
@@ -115,6 +116,70 @@ describe "MCP session slots" do
       # An explicit empty array IS a clear.
       call_json(t, "update_session_slot", %({"name":"admin","rules":[]}))
       Gori::SessionSlots.load(store).find("admin").not_nil!.rules.should be_empty
+    end
+  end
+
+  # #2298: the same line of env var NAMES on every surface.
+  it "creates, keeps, lists, refuses and clears a signer" do
+    with_store do |store|
+      with_aws_env do
+        # The tools re-read the project's table from its store before each call.
+        Gori::Env.save_project(store, Gori::Settings.project_env_vars).should be_true
+        t = tools_for(store)
+        line = "aws-sigv4 access=AWS_KEY secret=AWS_SECRET region=us-east-1"
+        created = call_json(t, "create_session_slot", %({"name":"aws","signer":"#{line}"}))
+        created["signer"].as_s.should eq(line)
+        created["passthrough"].as_bool.should be_false
+        created["warning"]?.should be_nil
+        # Absent and blank both keep it.
+        call_json(t, "update_session_slot", %({"name":"aws","remove_headers":["Cookie"]}))["signer"].as_s.should eq(line)
+        call_json(t, "update_session_slot", %({"name":"aws","signer":""}))["signer"].as_s.should eq(line)
+        call_json(t, "list_session_slots", "{}")["slots"][0]["signer"].as_s.should eq(line)
+
+        bad = t.call("update_session_slot", JSON.parse(%({"name":"aws","signer":"aws-sigv4 access=A secret=pasted/SECRET+value"})))
+        {bad.error_code, bad.text.includes?("pasted")}.should eq({"INVALID_ARGUMENT", false})
+        unset = call_json(t, "update_session_slot", %({"name":"aws","signer":"aws-sigv4 access=AWS_KEY secret=NOPE"}))
+        unset["warning"].as_s.should contain("$NOPE, which is not set")
+        call_json(t, "update_session_slot", %({"name":"aws","signer":"off"}))["signer"].raw.should be_nil
+        call_json(t, "create_session_slot", %({"name":"plain"}))["signer"].raw.should be_nil
+      end
+    end
+  end
+
+  it "signs send_request, reports the signature it sent, and codes a refusal as the signer's" do
+    origin = SigV4Origin.new
+    begin
+      with_aws_env([{"AWS_TOKEN", "SESSIONTOKENVALUE"}]) do
+        with_store_env do |store|
+          Gori::Env.save_project(store, Gori::Settings.project_env_vars).should be_true
+          Gori::Env.layer = Gori::Bindings.load(store, Gori::SessionSlots.load(store))
+          t = tools_for(store)
+          call_json(t, "create_session_slot", %({"name":"aws","signer":"aws-sigv4 access=AWS_KEY secret=AWS_SECRET token=AWS_TOKEN region=us-east-1 service=execute-api"}))
+          call_json(t, "set_active_session_slot", %({"name":"aws"}))["overlay"].as_s.should start_with("signs aws-sigv4")
+          raw = "GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+          args = {"raw" => raw, "url" => "http://127.0.0.1:#{origin.port}/x", "allow_unscoped" => true, "record_history" => true}.to_json
+          text, failed = call_raw(t, "send_request", args)
+          failed.should be_false
+          origin.verdicts.should eq(["ok AKIDEXAMPLE us-east-1 execute-api"])
+          text.should_not contain("SESSIONTOKENVALUE")
+          text.should_not contain(SigV4Origin::KEYS["AKIDEXAMPLE"])
+          flow = store.get_flow(JSON.parse(text)["recorded_flow_id"].as_i64).not_nil!
+          flow.request_head.should eq(origin.seen[0].head)
+          shown, _ = call_raw(t, "get_flow", %({"id":#{flow.row.id}}))
+          shown.should contain("X-Amz-Date")
+          shown.should_not contain("SESSIONTOKENVALUE")
+          shown.should_not contain("Signature=")
+
+          call_json(t, "update_session_slot", %({"name":"aws","signer":"aws-sigv4 access=AWS_KEY secret=NOPE"}))
+          refused = t.call("send_request", JSON.parse(args))
+          refused.error_code.should eq("SIGNER_REFUSED")
+          refused.text.should contain("$NOPE is not set")
+          refused.text.should_not contain("andbox")
+          origin.connections.should eq(1)
+        end
+      end
+    ensure
+      origin.close
     end
   end
 
