@@ -135,20 +135,23 @@ module Gori
       # A human sentence for a skip reason, for the readout the tab carries. `:pseudo_header_head`
       # and `:nothing_to_strip` come only from `CacheDeception.skip_reason`; they are worded
       # here, the one home for these.
+      REASON_LABELS = {
+        no_effect:          "no identity changes them",
+        unsafe_method:      "not a safe method to repeat",
+        incomplete:         "never completed",
+        short_circuited:    "answered by gori",
+        gori_originated:    "sent by gori, not the browser",
+        out_of_scope:       "outside project scope",
+        duplicate:          "already queued",
+        missing:            "no flow with that id",
+        pseudo_header_head: "stored as an HTTP/2 field list, not a replayable request line",
+        not_get:            "not a GET, the one method an object id test sends",
+        identity_gone:      "an identity it names no longer exists",
+        nothing_to_strip:   "carries no Cookie or Authorization to strip, so the anonymous request is the authenticated one",
+      }
+
       def self.reason_label(reason : Symbol) : String
-        case reason
-        when :no_effect          then "no identity changes them"
-        when :unsafe_method      then "not a safe method to repeat"
-        when :incomplete         then "never completed"
-        when :short_circuited    then "answered by gori"
-        when :gori_originated    then "sent by gori, not the browser"
-        when :out_of_scope       then "outside project scope"
-        when :duplicate          then "already queued"
-        when :missing            then "no flow with that id"
-        when :pseudo_header_head then "stored as an HTTP/2 field list, not a replayable request line"
-        when :nothing_to_strip   then "carries no Cookie or Authorization to strip, so the anonymous request is the authenticated one"
-        else                          reason.to_s
-        end
+        REASON_LABELS[reason]? || reason.to_s
       end
 
       # The dedup key for passive seeding: METHOD + URL, not the flow id.

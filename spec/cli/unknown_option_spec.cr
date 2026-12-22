@@ -17,6 +17,14 @@ private def refusal_for(args : Array(String), with_unknown_args : Bool) : String
 end
 
 describe "unknown options and subcommands (#1389)" do
+  # OptionParser takes everything up to the LAST `=` as the flag's name, so `--x=A=B` registers
+  # `--x=A` and the real `--x` is refused as unknown. Spell such a value after a space.
+  it "registers no flag whose value spells a second =" do
+    root = Path[__DIR__].join("../../src/gori/cli").to_posix
+    found = Dir.glob("#{root}/**/*.cr").flat_map { |path| File.read(path).scan(/"--[a-z-]+=[^" ]*=[^" ]*"/).map(&.[0]) }
+    found.should be_empty
+  end
+
   it "lets run route parser failures without losing the diagnostic" do
     parser = Gori::CLI.option_parser("gori run history", "gori run history: ",
       on_error: ->(message : String) { raise ArgumentError.new(message) }) do |p|
