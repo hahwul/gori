@@ -198,7 +198,8 @@ module Gori::Miner
 
     def initialize(@backend : Fuzz::Backend, @base : Bytes, @config : Config,
                    @stopped : Proc(Bool) = -> { false },
-                   @pace : Proc(Bool) = -> { true })
+                   @pace : Proc(Bool) = -> { true },
+                   @on_control : Proc(Array({String, String}), Nil)? = nil)
       @echoed = Hash(Location, Bool).new
       @header_muted = Set(Location).new
     end
@@ -410,6 +411,7 @@ module Gori::Miner
     # each with its own canary value. nil when the send failed.
     private def control(loc : Location, width : Int32, name_len : Int32) : Probe?
       bogus = bogus_bucket(width, name_len)
+      @on_control.try(&.call(bogus))
       raw = send_with_retries(Inject.apply(@base, loc, bogus))
       return nil unless raw.error.nil?
       probe = Fingerprint.probe(raw)

@@ -42,6 +42,7 @@ module Gori
             j.field "names", total
             j.field "status", "running"
             emit_scope(j, sc)
+            Miner.write_note(plan.request).try { |n| j.field "write_note", n }
             emit_request_macro_plan(j, engine.request_macro.try(&.info(engine.concurrency)))
             # What each `payload_from` name source read (#1352): flows and names counted, the
             # sensitive-value policy, what cut it short. Only when the run had one.
@@ -145,6 +146,7 @@ module Gori
             j.field "job_complete", mjob.status != :running
             j.field "incomplete_reason", mine_incomplete_reason(mjob)
             emit_nothing_found_note(j, mjob)
+            mjob.engine.read_back_note.try { |n| j.field "read_back", Serialize.text(n) }
             j.field "error", mjob.error_msg
             emit_mine_skipped(j, mjob)
             emit_audit(j, mjob.audit, mjob.ended_at_ms)
@@ -202,6 +204,7 @@ module Gori
             emit_more(j, pg.offset + page.size < mjob.results.size, pg.offset + page.size, live: mjob.status == :running)
             j.field "incomplete_reason", mine_incomplete_reason(mjob)
             emit_nothing_found_note(j, mjob)
+            mjob.engine.read_back_note.try { |n| j.field "read_back", Serialize.text(n) }
             j.field "results_truncated", mjob.truncated?
           end
         end)
