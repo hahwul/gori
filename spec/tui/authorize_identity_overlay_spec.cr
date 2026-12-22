@@ -134,57 +134,6 @@ describe AuthorizeIdentityOverlay do
     ov.build_identity.not_nil!.baseline?.should be_true
   end
 
-  # #2298: the row takes the same line `gori run session --signer` does.
-  describe "the signer row" do
-    line = "aws-sigv4 access=AWS_KEY secret=AWS_SECRET"
-
-    it "keeps, sets and clears the slot's signer" do
-      signer = Gori::SlotSigner.parse(line).as(Gori::SlotSigner)
-      AuthorizeIdentityOverlay.new(Identity.new("a", signer: signer), 0).build_identity.not_nil!.signer.should eq(signer)
-
-      ov = AuthorizeIdentityOverlay.new(Identity.new("a"), 0)
-      ov.set_selected(AuthorizeIdentityOverlay::SIGNER_ROW)
-      otype(ov, line)
-      ov.build_identity.not_nil!.signer.should eq(signer)
-
-      ov = AuthorizeIdentityOverlay.new(Identity.new("a", signer: signer), 0)
-      ov.set_selected(AuthorizeIdentityOverlay::SIGNER_ROW)
-      line.size.times { ov.handle_key(okey(Termisu::Input::Key::Backspace)) }
-      ov.build_identity.not_nil!.signer.should be_nil
-    end
-
-    it "refuses to save a line that is not a signer, and says why" do
-      ov = AuthorizeIdentityOverlay.new(Identity.new("a"), 0)
-      ov.set_selected(AuthorizeIdentityOverlay::SIGNER_ROW)
-      otype(ov, "aws-sigv4 access=AWS_KEY")
-      ov.refusal.not_nil!.should contain("needs secret=")
-      ov.commit.should be_false
-    end
-
-    it "keeps a stored signer this build cannot read unless the row is edited" do
-      stored = Gori::SessionSlot.parse_json(%([{"name":"a","signer":"hawk id=K"}])).first
-      ov = AuthorizeIdentityOverlay.new(stored, 0)
-      ov.build_identity.not_nil!.signer.should eq(stored.signer)
-    end
-
-    it "is drawn and clickable at every size the card opens at" do
-      [{100, 30}, {44, 16}].each do |(w, h)|
-        backend = MemoryBackend.new(w, h)
-        area = Rect.new(0, 0, w, h)
-        ov = AuthorizeIdentityOverlay.new(Identity.new("a", set_headers: [{"Cookie", "s"}]))
-        ov.render(Screen.new(backend), area)
-        backend.contains?("signer:").should be_true
-        backend.contains?("Cookie: s").should be_true
-        backend.contains?("Save identity").should be_true
-        box = ov.overlay_box(area).not_nil!
-        ov.handle_click(area, box.x + 12, box.bottom - 4)
-        ov.selected.should eq(AuthorizeIdentityOverlay::SIGNER_ROW)
-        ov.handle_click(area, box.x + 20, box.bottom - 5)
-        ov.selected.should eq(AuthorizeIdentityOverlay::POLICY_ROW)
-      end
-    end
-  end
-
   it "cancels on esc" do
     AuthorizeIdentityOverlay.new.handle_key(okey(Termisu::Input::Key::Escape)).should eq(:cancel)
   end
@@ -203,16 +152,12 @@ describe AuthorizeIdentityOverlay do
       ov.handle_key(okey(Termisu::Input::Key::Down))
       ov.selected.should eq(AuthorizeIdentityOverlay::POLICY_ROW)
       ov.handle_key(okey(Termisu::Input::Key::Down))
-      ov.selected.should eq(AuthorizeIdentityOverlay::SIGNER_ROW)
-      ov.handle_key(okey(Termisu::Input::Key::Down))
       ov.selected.should eq(AuthorizeIdentityOverlay::SAVE_ROW)
     end
 
     it "walks back up out of the Save row" do
       ov = AuthorizeIdentityOverlay.new(Identity.new("x"))
       ov.set_selected(AuthorizeIdentityOverlay::SAVE_ROW)
-      ov.handle_key(okey(Termisu::Input::Key::Up))
-      ov.selected.should eq(AuthorizeIdentityOverlay::SIGNER_ROW)
       ov.handle_key(okey(Termisu::Input::Key::Up))
       ov.selected.should eq(AuthorizeIdentityOverlay::POLICY_ROW)
       ov.handle_key(okey(Termisu::Input::Key::Up))
@@ -241,9 +186,9 @@ describe AuthorizeIdentityOverlay do
       built.refresh.should eq([7_i64])
       built.refresh_before.to_s.should eq("ttl=10m")
       ov.set_selected(AuthorizeIdentityOverlay::POLICY_ROW)
-      ov.text_fields[-2].set("jwt-exp")
+      ov.text_fields.last.set("jwt-exp")
       ov.build_identity.not_nil!.refresh_before.kind.jwt_exp?.should be_true
-      ov.text_fields[-2].set("sometimes")
+      ov.text_fields.last.set("sometimes")
       ov.refusal.not_nil!.should contain("refresh before")
       ov.build_identity.should be_nil
     end

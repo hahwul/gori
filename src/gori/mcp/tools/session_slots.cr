@@ -93,11 +93,9 @@ module Gori
         set_headers, sources, literal_headers = built
         refresh = slot_refresh_args(h, [] of Int64, Gori::SessionSlot::RefreshBefore.off)
         return refresh if refresh.is_a?(Result)
-        signer = slot_signer_arg(h, nil)
-        return signer if signer.is_a?(Result)
         slot = Gori::SessionSlot.new(name, set_headers, str_list(h, "remove_headers").map(&.strip).reject(&.empty?),
           bool_arg(h, "baseline", false), str_list(h, "rules").map(&.strip).reject(&.empty?),
-          literal_headers, refresh[0], refresh[1], signer)
+          literal_headers, refresh[0], refresh[1])
         unless registry.add(slot)
           return busy("session slot NOT created (store busy or unwritable); no slot was added")
         end
@@ -221,8 +219,6 @@ module Gori
         refresh = slot_refresh_args(h, current.refresh, current.refresh_before)
         return refresh if refresh.is_a?(Result)
         ids, policy = refresh
-        signer = slot_signer_arg(h, current.signer)
-        return signer if signer.is_a?(Result)
         # New steps under the operator's armed policy would be requests the agent chose, sent
         # automatically by every process that holds the slot — the TUI's with Layer 1 waived
         # (`Outbound.interactive`) and with the slot's live `$BIND` values. So the policy goes
@@ -233,7 +229,7 @@ module Gori
           remove_headers: slot_names_arg(h, "remove_headers", current.remove_headers),
           baseline: bool_arg(h, "baseline", current.baseline?),
           rules: slot_names_arg(h, "rules", current.rules), literal_headers: literal_headers,
-          refresh: ids, refresh_before: policy, signer: signer)
+          refresh: ids, refresh_before: policy)
         unless registry.update(name, updated)
           return busy("session slot NOT updated (store busy or unwritable); it is unchanged")
         end
@@ -309,13 +305,6 @@ module Gori
                             "persisted — a new connection starts as-captured"
           end
         end)
-      end
-
-      # `signer` (#2298): env var NAMES only. Absent or blank keeps `current`; "off" removes it.
-      private def slot_signer_arg(h, current : Gori::SlotSigner?) : (Gori::SlotSigner | Result)?
-        raw = str(h, "signer").try(&.presence) || return current
-        parsed = Gori::SlotSigner.parse(raw)
-        parsed.is_a?(String) ? err("'signer': #{parsed}", "INVALID_ARGUMENT", field: "signer") : parsed
       end
 
       # `refresh` (Repeater session ids, in order) and `refresh_before`, each ABSENT-keeps like
@@ -522,7 +511,6 @@ module Gori
           j.field("refresh") { j.array { slot.refresh.each { |id| j.number id } } }
           j.field("refresh_steps") { j.array { Gori::SessionRefresh.step_labels(store, slot).each { |l| j.string l } } }
           j.field "refresh_before", slot.refresh_before.to_s
-          j.field "signer", slot.signer.try(&.to_s)
           emit_auto_refresh_disarmed(j, [slot.name]) if auto_refresh_disarmed
           emit_refresh_status(j, slot) if refresh_status
           # On a WRITE: a header naming an `$ENV` var is saved, and said (#1689). Names, never values.
@@ -591,7 +579,6 @@ module Gori
           s.field "baseline", boolprop("make this the authorize BASELINE (one slot holds it; the first slot by default)")
           s.field "refresh", refresh_ids_prop
           s.field "refresh_before", refresh_before_prop
-          s.field "signer", strprop("sign every request sent as this slot: \"aws-sigv4 access=VAR secret=VAR [token=VAR] [region=R] [service=S]\", VAR = env var NAME (set_env_var), never a value; \"off\" = none")
         end
 
         tool j, "update_session_slot",
@@ -605,7 +592,6 @@ module Gori
           s.field "baseline", boolprop("make this the authorize baseline")
           s.field "refresh", id_list_prop("as create_session_slot")
           s.field "refresh_before", strprop("as create_session_slot")
-          s.field "signer", strprop("as create_session_slot")
         end
 
         tool j, "refresh_session_slot",

@@ -3,7 +3,6 @@ require "./scope"
 require "./store"
 require "./proxy/codec/http1"
 require "./outbound/budget"
-require "./slot_signer"
 
 module Gori
   # THE outbound chokepoint for gori-originated ("active") traffic.
@@ -74,17 +73,8 @@ module Gori
     # question stays with the callers that ask it.
     def self.permanent_refusal?(err : String?) : Bool
       return false unless err
-      err == SANDBOX_SWEEP_ERROR || err == EXCLUDE_SWEEP_ERROR || budget_refusal?(err) || unsigned?(err)
+      err == SANDBOX_SWEEP_ERROR || err == EXCLUDE_SWEEP_ERROR || budget_refusal?(err)
     end
-
-    # A refusal from the session slot's signer (#2298). It is not a scope decision, so a surface
-    # reports it under `UNSIGNED_CODE`, and it stays true until the operator changes the slot or
-    # an env var.
-    def self.unsigned?(err : String) : Bool
-      err.starts_with?(SlotSigner::REFUSAL_PREFIX)
-    end
-
-    UNSIGNED_CODE = "SIGNER_REFUSED"
 
     # A refusal from the project request budget (#1601): it holds for every later send too.
     def self.budget_refusal?(err : String) : Bool
@@ -94,7 +84,6 @@ module Gori
     # Which Layer-2 gate a `sweep_block` refusal came from, as a `scope_decision` names it.
     # Here because this is the one place the refusal strings are compared.
     def self.refusal_decision(err : String) : String
-      return "signer" if unsigned?(err)
       err == EXCLUDE_SWEEP_ERROR ? "exclude" : "sandbox"
     end
 

@@ -49,7 +49,7 @@ module Gori
 
     # The keys `SessionSlot.parse_json` reads. Anything else is dropped there, so here it is
     # refused: `set_headers` (the session-slot TOOLS' spelling) silently became a no-op identity.
-    IDENTITY_KEYS = {"name", "set", "remove", "baseline", "rules", "literal", "refresh", "refresh_before", "signer"}
+    IDENTITY_KEYS = {"name", "set", "remove", "baseline", "rules", "literal", "refresh", "refresh_before"}
 
     # The first known field of one entry whose type `parse_json` would drop, or nil. A field
     # given as JSON `null` is absent, as `parse_json` reads it.
@@ -63,10 +63,6 @@ module Gori
       {"remove", "rules", "literal"}.each do |key|
         next unless v = given.call(key)
         return %("#{key}" must be a list of strings) unless v.as_a?.try(&.all?(&.as_s?))
-      end
-      if v = given.call("signer")
-        signer = (raw = v.as_s?) ? SlotSigner.parse(raw) : "must be a string, e.g. #{SlotSigner::EXAMPLE}"
-        return %("signer": #{signer}) if signer.is_a?(String)
       end
       if v = given.call("set")
         pairs = v.as_a? || return %("set" must be a list of {"name": …, "value": …} objects)

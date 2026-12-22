@@ -218,7 +218,7 @@ module Gori
         --region --remote-debugging-port --remove --repeater --request --request-file
         --request-raw --respond --response-file --retries --rm-header --role --rule --salt
         --samples --scope --secret --secrets --selector --serial --server --session --set
-        --set-header --severity --shell --side --signer --since --slot --sni --sort --sse-events --sse-time
+        --set-header --severity --shell --side --since --slot --sni --sort --sse-events --sse-time
         --status --stop-after-matches --stop-on --strip-prefix --style --suffix --tag --tags
         --target --text --throttle --timeout --timestamp --title --tls-preset --to --to-db
         --token --token-cookie --token-header --tokens --type --unpack --url --urls --value

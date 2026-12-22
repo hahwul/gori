@@ -105,30 +105,6 @@ describe "the send seam's client hints" do
     hints.should eq(overlays)
     HINTLESS_OVERLAY.each_key { |rel| File.read(File.join(SRC, rel)).should contain("Env.overlay_slot(") }
   end
-
-  # The slot's signature (#2298), held to the overlay the same way: a seam that wears the slot
-  # and does not sign sends a request the origin refuses. The intercept forward is the same one
-  # exception, because the client signed that request itself. Authorize signs per identity.
-  it "is followed by the slot's signature at every one of them" do
-    overlays = Hash(String, Int32).new(0)
-    signatures = Hash(String, Int32).new(0)
-    glob_files(SRC, "**", "*.cr").each do |path|
-      rel = rel_of(path)
-      next if rel == "env.cr"
-      File.each_line(path) do |line|
-        next if line.lstrip.starts_with?("#")
-        overlays[rel] += line.scan(/Env\.overlay_slot\(/).size
-        signatures[rel] += line.scan(/Env\.sign_slot\(/).size
-      end
-    end
-    overlays.reject! { |rel, n| n.zero? || HINTLESS_OVERLAY.has_key?(rel) }
-    signatures.reject! { |_, n| n.zero? }
-    # The Miner's hook overlays before the hook and has the sender sign after it.
-    hook = "miner/hook_backend.cr"
-    overlays.delete(hook).should eq(1)
-    File.read(File.join(SRC, hook)).should contain("@inner.signer = ")
-    signatures.should eq(overlays)
-  end
 end
 
 describe "Env.ua_family_for" do

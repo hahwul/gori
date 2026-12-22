@@ -46,18 +46,6 @@ describe "gori run session — projections" do
     Gori::CLI::Run.session_slot_detail(slot, true).should contain("session=SUPERSECRET")
   end
 
-  it "shows a signer, which holds only names, in the row, the detail and the JSON" do
-    line = "aws-sigv4 access=AWS_KEY secret=AWS_SECRET service=s3"
-    slot = Slot.new("aws", signer: Gori::SlotSigner.parse(line).as(Gori::SlotSigner))
-    Gori::CLI::Run.session_slot_row(slot, false).should contain("signs #{line}")
-    Gori::CLI::Run.session_slot_row(slot, true).should contain("signs #{line}")
-    detail = Gori::CLI::Run.session_slot_detail(slot, false)
-    detail.should contain("signer  #{line}")
-    detail.should_not contain("as captured")
-    JSON.parse(JSON.build { |b| Gori::CLI::Run.session_slot_json(b, slot, false) })["signer"].as_s.should eq(line)
-    JSON.parse(JSON.build { |b| Gori::CLI::Run.session_slot_json(b, Slot.new("x"), false) })["signer"].raw.should be_nil
-  end
-
   it "emits the JSON a script keys on, redacted by default" do
     slot = Slot.new("low-priv", [{"Cookie", "session=SUPERSECRET"}], ["Authorization"], true, ["SESSION"])
     j = JSON.parse(JSON.build { |b| Gori::CLI::Run.session_slot_json(b, slot, false) })
