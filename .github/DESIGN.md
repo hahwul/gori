@@ -7181,3 +7181,17 @@ and every reader of the tab's text gets one refusal
 (`RepeaterView#field_list_refusal`) rather than the projection. The UI state
 row names the tab and leaves the document out, since it holds `$ENV` values
 where an ordinary tab's text holds the tokens.
+
+### 2026-12-22 — A slot's added header is lowercase on a verbatim h2 or h3 send
+
+`--verbatim` keeps every field name as written over h2 and h3, now in the
+Fuzzer and minimize as in the Repeater. The active session slot still
+applies to such a send, and its `Authorization` would make the request
+malformed (RFC 9113 §8.2.1): the origin resets every stream, and the reset
+hides the answer to the name the operator was probing.
+
+So a header the slot ADDS goes out in lowercase there
+(`Env.overlay_slot`, `lower_names`). The value is untouched, a header the
+request already has keeps its name, and HTTP/1.1 keeps the slot's spelling.
+This narrows the rule that a slot's header is the operator's own bytes: the
+name on a slot is written for every transport, not as a probe of one.
