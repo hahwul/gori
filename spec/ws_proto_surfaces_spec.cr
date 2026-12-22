@@ -39,6 +39,32 @@ private def decoded_json(detail : Gori::Store::FlowDetail,
 end
 
 describe "WebSocket subprotocols — the headless surfaces" do
+  it "projects Phoenix and WAMP through JSON and the text used by detail panes" do
+    examples = [
+      {"GET /socket/websocket?vsn=2.0.0 HTTP/1.1\r\n\r\n",
+       [Gori::Store::WsMessage.new(0_i64, 1_i64, nil, 0_i64, "out", 1,
+         %(["1","2","room:lobby","new_msg",{"text":"hi"}]).to_slice)], "phoenix", "room:lobby"},
+      {"GET /ws HTTP/1.1\r\nSec-WebSocket-Protocol: wamp.2.msgpack\r\n\r\n",
+       [Gori::Store::WsMessage.new(0_i64, 1_i64, nil, 0_i64, "out", 2,
+         Bytes[0x94, 32, 7, 0x80, 0xa5] + "topic".to_slice)], "wamp", "topic"},
+    ]
+    examples.each do |(head, messages, protocol, name)|
+      json = JSON.parse(JSON.build do |j|
+        j.object do
+          Gori::DecodedView.emit_json(j, target: "/ws", req_head: head.to_slice,
+            req_body: nil, resp_head: nil, resp_body: nil, ws_messages: messages)
+        end
+      end)
+      row = json["ws_proto"]["frames"].as_a.first
+      row["protocol"].as_s.should eq(protocol)
+      row["name"].as_s.should eq(name)
+      row["id"].as_s.should eq(protocol == "phoenix" ? "2" : "7")
+      frames = Gori::WsProto.from_messages(messages, Gori::WsProto.subprotocols(head.to_slice))
+      Gori::WsProto.display(frames).should contain(name)
+      Gori::WsProto.summary(frames).should contain(Gori::WsProto.label(protocol))
+    end
+  end
+
   it "emits binary SignalR and MQTT records through the shared JSON projection" do
     signalr = Gori::Store::WsMessage.new(0_i64, 1_i64, nil, 0_i64, "out", 2,
       Bytes[0x07, 0x95, 0x01, 0x80, 0xc0, 0xa1, 0x41, 0x90])

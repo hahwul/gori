@@ -5,7 +5,7 @@
 - Decoder inspects WebAuthn, FIDO2 and passkey credential responses, authenticator data, and DPoP proofs; the JWT flow view also finds DPoP request headers. These views do not verify signatures or request binding (#2292).
 - History identifies A2A JSON-RPC calls and shows their task IDs, parameters and paired replies in an A2A pane. CLI and MCP flow details identify these calls too (#2294).
 - History details identify gRPC-Web and Connect calls and show application errors from body trailers, end-stream messages or unary JSON responses. (#2295)
-- WebSocket detail views, `gori run show --format json` and MCP `get_flow` decode SignalR MessagePack hub records and MQTT packets from binary frames while retaining the captured bytes in MESSAGES (#2296)
+- WebSocket detail views, `gori run show --format json` and MCP `get_flow` decode SignalR MessagePack, MQTT, Phoenix Channels JSON v1/v2 and v2 binary frames, and WAMP v2 JSON/MessagePack while retaining the captured bytes in MESSAGES (#2296, #2300)
 - WebSockets opened over HTTP/3 extended CONNECT appear in History with their message transcript when the origin offers the protocol. The proxy relays that offer to clients and keeps other extended CONNECT protocols opaque.
 - Filter captured flows by first-byte or total response time with `ttfb:` and `duration:`. Show or hide timing columns, sort History by either metric, or select `ttfb_us` and `duration_us` in MCP `list_history` (#2275)
 - Probe now reports second-order reflection. It records the canaries that active checks send, then flags a later captured response that renders one for a request that did not carry it, naming the parameter, the check and the planting flow (#2273)

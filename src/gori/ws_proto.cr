@@ -6,6 +6,8 @@ require "./ws_proto/mqtt"
 require "./ws_proto/stomp"
 require "./ws_proto/sockjs"
 require "./ws_proto/action_cable"
+require "./ws_proto/phoenix"
+require "./ws_proto/wamp"
 require "./store/models"
 require "./plural"
 
@@ -14,19 +16,21 @@ module Gori
     extend self
 
     # Detection order. Only matters where two decoders could both claim a payload, which the
-    # envelopes are chosen to prevent — the binary SignalR length prefix and MQTT fixed header
+    # envelopes are chosen to prevent — binary length prefixes, fixed headers and typed arrays
     # are checked separately from text `0x1e`, NUL, digit and JSON envelopes — so this is the
     # tie-break of last resort, most-specific first.
     DECODERS = [
-      {SignalR::NAME, SignalR::LABEL, ->(b : Bytes, op : Int32) { op == 1 ? SignalR.decode(b) : SignalRMessagePack.decode(b) }, ->SignalR.hinted?(String)},
-      {Mqtt::NAME, Mqtt::LABEL, ->(b : Bytes, op : Int32) { op == 2 ? Mqtt.decode(b) : nil }, ->Mqtt.hinted?(String)},
-      {Stomp::NAME, Stomp::LABEL, ->(b : Bytes, op : Int32) { op == 1 ? Stomp.decode(b) : nil }, ->Stomp.hinted?(String)},
-      {SocketIo::NAME, SocketIo::LABEL, ->(b : Bytes, op : Int32) { op == 1 ? SocketIo.decode(b) : nil }, ->SocketIo.hinted?(String)},
-      {SockJs::NAME, SockJs::LABEL, ->(b : Bytes, op : Int32) { op == 1 ? SockJs.decode(b) : nil }, ->SockJs.hinted?(String)},
-      {ActionCable::NAME, ActionCable::LABEL, ->(b : Bytes, op : Int32) { op == 1 ? ActionCable.decode(b) : nil }, ->ActionCable.hinted?(String)},
+      {SignalR::NAME, SignalR::LABEL, ->(b : Bytes, op : Int32, _direction : String) { op == 1 ? SignalR.decode(b) : SignalRMessagePack.decode(b) }, ->SignalR.hinted?(String)},
+      {Mqtt::NAME, Mqtt::LABEL, ->(b : Bytes, op : Int32, _direction : String) { op == 2 ? Mqtt.decode(b) : nil }, ->Mqtt.hinted?(String)},
+      {Stomp::NAME, Stomp::LABEL, ->(b : Bytes, op : Int32, _direction : String) { op == 1 ? Stomp.decode(b) : nil }, ->Stomp.hinted?(String)},
+      {SocketIo::NAME, SocketIo::LABEL, ->(b : Bytes, op : Int32, _direction : String) { op == 1 ? SocketIo.decode(b) : nil }, ->SocketIo.hinted?(String)},
+      {SockJs::NAME, SockJs::LABEL, ->(b : Bytes, op : Int32, _direction : String) { op == 1 ? SockJs.decode(b) : nil }, ->SockJs.hinted?(String)},
+      {Phoenix::NAME, Phoenix::LABEL, ->(b : Bytes, op : Int32, direction : String) { Phoenix.decode(b, op, direction) }, ->Phoenix.hinted?(String)},
+      {Wamp::NAME, Wamp::LABEL, ->(b : Bytes, op : Int32, _direction : String) { Wamp.decode(b, op) }, ->Wamp.hinted?(String)},
+      {ActionCable::NAME, ActionCable::LABEL, ->(b : Bytes, op : Int32, _direction : String) { op == 1 ? ActionCable.decode(b) : nil }, ->ActionCable.hinted?(String)},
     ]
     PROTOCOLS = DECODERS.map(&.[0])
-    private alias Readers = Array({String, Proc(Bytes, Int32, Array(Decoded)?)})
+    private alias Readers = Array({String, Proc(Bytes, Int32, String, Array(Decoded)?)})
 
     # The decoded records a transcript carries, in transcript order. Empty ⇒ no pane.
     #
@@ -43,7 +47,7 @@ module Gori
       frames = [] of Frame
       msgs.each_with_index do |m, i|
         next unless decodable?(m)
-        records = decode_frame(m.payload, m.opcode, enabled) || next
+        records = decode_frame(m.payload, m.opcode, m.direction, enabled) || next
         records.each do |(protocol, d, via)|
           # Only an actual extra record proves overflow. The tail may be entirely
           # binary messages, notices or text that none of the readers recognizes.
@@ -85,14 +89,14 @@ module Gori
         break if examined >= MAX_EXAMINE || strong.size == PROTOCOLS.size
         next unless decodable?(m)
         examined += 1
-        sniff(m.payload, m.opcode, strong, unwrap: true)
+        sniff(m.payload, m.opcode, m.direction, strong, unwrap: true)
       end
       # Version affects the displayed headers only. Sniffing needs just the command
       # and frame boundaries. Bind the reader once for both bare and wrapped records.
       DECODERS.compact_map do |(name, _, read, hint)|
         next unless strong.includes?(name) || subprotocols.try(&.any? { |s| hint.call(s) })
         if name == Stomp::NAME && Stomp.v10?(subprotocols)
-          read = ->(bytes : Bytes, op : Int32) { op == 1 ? Stomp.decode(bytes, unescape_headers: false) : nil }
+          read = ->(bytes : Bytes, op : Int32, _direction : String) { op == 1 ? Stomp.decode(bytes, unescape_headers: false) : nil }
         elsif name == Mqtt::NAME
           read = mqtt_reader(msgs, subprotocols)
         end
@@ -100,32 +104,32 @@ module Gori
       end
     end
 
-    private def mqtt_reader(msgs : Array(Store::WsMessage), subprotocols : Array(String)?) : Proc(Bytes, Int32, Array(Decoded)?)
+    private def mqtt_reader(msgs : Array(Store::WsMessage), subprotocols : Array(String)?) : Proc(Bytes, Int32, String, Array(Decoded)?)
       v5 = subprotocols.try(&.includes?("mqttv5")) || msgs.first(MAX_EXAMINE).any? { |m| m.opcode == 2 && Mqtt.version5_connect?(m.payload) }
-      ->(bytes : Bytes, op : Int32) { op == 2 ? Mqtt.decode(bytes, version5: v5) : nil }
+      ->(bytes : Bytes, op : Int32, _direction : String) { op == 2 ? Mqtt.decode(bytes, version5: v5) : nil }
     end
 
     # Record every protocol that reads `payload` unmistakably. `unwrap` follows a SockJS
     # envelope one layer down, because the protocol SockJS carries is the one an operator came
     # for and its strong frames only ever appear inside the wrapper.
-    private def sniff(payload : Bytes, opcode : Int32, strong : Set(String), *, unwrap : Bool) : Nil
+    private def sniff(payload : Bytes, opcode : Int32, direction : String, strong : Set(String), *, unwrap : Bool) : Nil
       DECODERS.each do |(p, _, read, _)|
         next if strong.includes?(p) && !(unwrap && p == SockJs::NAME)
-        records = read.call(payload, opcode) || next
+        records = read.call(payload, opcode, direction) || next
         strong << p if records.any?(&.strong)
         next unless unwrap && p == SockJs::NAME
         records.each do |d|
           inner = d.payload || next
-          sniff(inner.to_slice, 1, strong, unwrap: false)
+          sniff(inner.to_slice, 1, direction, strong, unwrap: false)
         end
       end
     end
 
     # The first enabled decoder that reads the frame, as {protocol, record, via} triples.
-    private def decode_frame(payload : Bytes, opcode : Int32,
+    private def decode_frame(payload : Bytes, opcode : Int32, direction : String,
                              enabled : Readers) : Array({String, Decoded, String?})?
       enabled.each do |(p, read)|
-        records = read.call(payload, opcode) || next
+        records = read.call(payload, opcode, direction) || next
         return expand_sockjs(records, enabled) if p == SockJs::NAME
         return records.map { |d| {p, d, nil.as(String?)} }
       end
@@ -156,7 +160,7 @@ module Gori
                              enabled : Readers) : Array({String, Decoded})?
       enabled.each do |(p, read)|
         next if p == SockJs::NAME # a SockJS frame never wraps another SockJS frame
-        records = read.call(payload, 1) || next
+        records = read.call(payload, 1, "") || next
         return records.map { |d| {p, d} }
       end
       nil

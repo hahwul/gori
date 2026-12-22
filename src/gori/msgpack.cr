@@ -59,18 +59,21 @@ module Gori
     # Render `data`, with everything a caller needs to decide whether the rendering is about
     # THIS body: see `BinaryDocument::Rendering`. `indent` pretty-prints; nil is compact.
     # `max_json_bytes` lets a caller use a smaller work ceiling for batched documents.
+    # `root_tags`, when supplied, collects the immediate elements' wire type tags of a
+    # root array. Schema readers can then distinguish a real map from a bin/ext wrapper.
     #
     # The text is never round-tripped through `JSON.parse` on its way anywhere — a document may
     # legitimately carry a DUPLICATE member (two identical map keys), which is a fact about the
     # body and often the point of it, and re-parsing would keep one and drop the other.
     def render(data : Bytes, *, max_depth : Int32 = MAX_DEPTH,
-               indent : String? = nil, max_json_bytes : Int32 = MAX_JSON_BYTES) : BinaryDocument::Rendering
+               indent : String? = nil, max_json_bytes : Int32 = MAX_JSON_BYTES,
+               root_tags : Array(UInt8)? = nil) : BinaryDocument::Rendering
       # An `IO::Memory` we own rather than `JSON.build`'s hidden `String::Builder`, so the
       # parser can see how much it has produced and stop at `MAX_JSON_BYTES`. `JSON.build(io,
       # indent)` is the same stdlib entry point the one-argument form wraps, so the text is
       # byte-identical.
       sink = IO::Memory.new
-      p = Parser.new(data, max_depth, sink, Math.min(max_json_bytes, MAX_JSON_BYTES))
+      p = Parser.new(data, max_depth, sink, Math.min(max_json_bytes, MAX_JSON_BYTES), root_tags)
       JSON.build(sink, indent) { |j| p.value(j, 0) }
       json = sink.to_s
       # Trailing bytes are not an error the parse can report from inside — MessagePack has no
@@ -120,7 +123,8 @@ module Gori
       # does, and answered `describes?` with a document that had decoded nothing.
       getter? decoded : Bool = true
 
-      def initialize(@data : Bytes, @max_depth : Int32, @sink : IO::Memory, @max_json_bytes : Int32)
+      def initialize(@data : Bytes, @max_depth : Int32, @sink : IO::Memory, @max_json_bytes : Int32,
+                     @root_tags : Array(UInt8)? = nil)
         # The REAL output buffer, kept so `bail` can tell a marker written as the document's
         # own value from one written into a scratch key render (`key_text` swaps `@sink`).
         @root = @sink
@@ -280,6 +284,9 @@ module Gori
         j.array do
           n.times do
             break unless @ok
+            if depth == 0 && (tag = peek)
+              @root_tags.try(&.push(tag))
+            end
             value(j, depth + 1)
           end
         end
