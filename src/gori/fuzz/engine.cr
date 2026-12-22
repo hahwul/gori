@@ -563,8 +563,7 @@ module Gori::Fuzz
       # `slot_overlay?` is the one way out, for the one caller that carries its own identity
       # per send (`Authorize`). Since `verbatim` cannot express "leave the headers alone",
       # a sender that MEANS a specific identity has to be able to say so at construction.
-      lower = @preserve_field_case && (@http2 || @http3)
-      bytes = Gori::Env.overlay_slot(bytes, generation: gen, lower_names: lower) if @slot_overlay
+      bytes = Gori::Env.overlay_slot(bytes, generation: gen, lower_names: lower_slot_names?) if @slot_overlay
       # The `chrome` preset's client hints (#1174), last, from the User-Agent these bytes now
       # carry — with or without the slot overlay, since an Authorize identity is still sent
       # over the same handshake. Not under `verbatim` (`expand_bindings?`).
@@ -611,6 +610,12 @@ module Gori::Fuzz
       # identity the slot is supposed to apply per send), so the wire rides separately, for
       # the recorder alone. See `Fuzz::HistoryRecord`.
       result.with_wire(bytes)
+    end
+
+    # A header the slot ADDS is written in lowercase where names go out as written over h2 or
+    # h3, or the origin would reset the stream. See `Env.overlay_slot`.
+    private def lower_slot_names? : Bool
+      @preserve_field_case && (@http2 || @http3)
     end
 
     # A send gori refused before the socket: counted, and the first reason kept.
