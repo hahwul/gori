@@ -154,7 +154,8 @@ module Gori
                      @expand_bindings : Bool = true, @evidence_literals : Set(String)? = nil,
                      @reframe_grpc : Bool = false, tls_preset : String? = nil,
                      @refresh_slot : String? = nil, @refresh_layer : Gori::Bindings? = nil,
-                     @sse : StreamBound? = nil, @slot_overlay : Bool = true)
+                     @sse : StreamBound? = nil, @slot_overlay : Bool = true,
+                     @field_native : Bool = false)
         @tls_preset = Settings.tls_preset_normalize(tls_preset)
       end
 
@@ -199,7 +200,15 @@ module Gori
       # passes `H2Engine.field_scope_line`, which returns `Bytes`. It was a second copy of the
       # predicate this seam exists to have one of, so it is gone.)
       def refusal(bytes : Bytes) : String?
-        refusal_wired(predict(bytes))
+        wired = predict(bytes)
+        refusal_wired(wired) || unsignable(wired)
+      end
+
+      # Why the slot's signer cannot sign these bytes, asked before anything goes out. Never for
+      # a field-native plan, whose one request here is only a scope line (`send_fields`).
+      private def unsignable(wired : Bytes) : String?
+        return nil if @field_native || !overlay? || Gori::Env.layer.try(&.active_signer).nil?
+        identify(wired, generation).as?(String)
       end
 
       # The request line `wire` will produce, predicted without its side effects (the session
@@ -244,7 +253,7 @@ module Gori
         target = Gori::Outbound.request_target(wire)
         verdict = @outbound.check_wire_request(@scheme, @host, target, @port)
         return "#{SCOPE_REFUSAL_PREFIX} — #{@outbound.remedy(verdict, send: true)}" if verdict.blocked?
-        refusal_wired(wire)
+        refusal_wired(wire) || @unsigned
       end
 
       # A group is one unit: one blocked member refuses it, and hands back the slots it took.
@@ -320,7 +329,7 @@ module Gori
 
       # The SEND SEAM's own transform: the assembled request as the SOCKET will get it.
       #
-      # Three passes, in this order:
+      # Four passes, in this order, the slot's signature last (see the end of this comment):
       #
       #   * the `$NAME` binding pass, skipped when `resolve_bindings?` says so — for
       #     `evidence?` (somebody else wrote these bytes) or for `expand_bindings?` (the
@@ -355,9 +364,10 @@ module Gori
       #     headers nobody typed broke that on every Chrome-UA request. A request that already
       #     names any `sec-ch-ua*` header is the operator's own set and gets nothing added.
       #
-      # Header-only passes, so Content-Length cannot move and the body stays byte-exact (P7).
+      # Header-only passes, the signature included, so Content-Length cannot move and the body
+      # stays byte-exact (P7).
       #
-      # PUBLIC, and that is the point. These two passes ran INSIDE `send`, where no caller
+      # PUBLIC, and that is the point. The first two passes ran INSIDE `send`, where no caller
       # could see their output — so every surface that RECORDS or REPORTS "the outbound
       # request" described the pre-seam draft: `gori run repeater send --record-history` and
       # MCP `send_request{record_history}` wrote a History flow with the slot's
@@ -381,14 +391,34 @@ module Gori
       # already reads the rebound value. Here and not in `send_wire`, because every recording
       # surface takes `wire` first and hands its answer to `send_wire`. Not for a refresh step
       # itself (`refresh_slot`), which resolves as its own slot and writes no overlay.
+      #
+      # The slot's SIGNER (#2298) runs LAST, over what the other passes left, and under `verbatim`
+      # as the overlay does: it is part of the slot. A request it cannot sign comes back unsigned
+      # and closes this sender, so `scope_refusal` refuses it and everything grouped with it.
       def wire(bytes : Bytes) : Bytes
         gen = generation
-        refreshing = @refresh_slot
-        overlay = !refreshing && @slot_overlay
-        Gori::SessionRefresh.before_send(Gori::Env.active_slot_name) if overlay
-        bytes = expand_send(bytes, gen, refreshing) if resolve_bindings?
-        bytes = Gori::Env.overlay_slot(bytes, gen) if overlay
-        @expand_bindings ? Gori::Env.client_hints(bytes, gen) : bytes
+        Gori::SessionRefresh.before_send(Gori::Env.active_slot_name) if overlay?
+        bytes = expand_send(bytes, gen, @refresh_slot) if resolve_bindings?
+        signed = identify(bytes, gen)
+        return signed if signed.is_a?(Bytes)
+        @unsigned ||= signed
+        bytes
+      end
+
+      # Set once a request this sender was given could not be signed. Never cleared: a sender
+      # lives for one send, or one group of them.
+      @unsigned : String? = nil
+
+      private def overlay? : Bool
+        @refresh_slot.nil? && @slot_overlay
+      end
+
+      # The passes that follow the `$NAME` one: slot overlay, client hints, signature.
+      private def identify(bytes : Bytes, gen : Gori::Env::Generation) : Bytes | String
+        bytes = Gori::Env.overlay_slot(bytes, gen) if overlay?
+        bytes = Gori::Env.client_hints(bytes, gen) if @expand_bindings
+        return bytes unless overlay?
+        Gori::Env.sign_slot(bytes, @scheme, @host, @port, binary: @http2 || @http3, reframe_grpc: @reframe_grpc)
       end
 
       def send(bytes : Bytes) : Result
@@ -456,7 +486,8 @@ module Gori
         # and a field-native send has no such carrier — that is the entire point of the path.
         # Applying it would mean a second implementation of the upsert/strip semantics over an
         # HPACK field list, which is the "two copies of one rule" this file's own history warns
-        # about. An operator who wants an identity on these bytes writes the field.
+        # about. An operator who wants an identity on these bytes writes the field. The slot's
+        # signer does not run here either, for the same reason.
         # The same field list over either binary transport: QPACK and HPACK compress one model.
         result =
           if @http3

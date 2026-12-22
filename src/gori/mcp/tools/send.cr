@@ -813,8 +813,8 @@ module Gori
       # Layer 2 (`Repeater::Sender#refusal`) is Sandbox mode, a hard containment gate that
       # allow_unscoped does NOT lift — the TUI and `gori run repeater` have always enforced
       # it that way, and MCP used to let allow_unscoped:true walk straight past it. It used to
-      # carry the unbound-binding rule too; that rule is gone (see `Env.unbound`), so every
-      # refusal reaching here is a Sandbox one again.
+      # carry the unbound-binding rule too; that rule is gone (see `Env.unbound`). A
+      # session slot whose signer cannot sign (#2298) is refused here too, under its own code.
       #
       # Layer 1 is asked of EVERY request in the plan, like Layer 2 (`Plan#refusal`): a race or
       # timing group shares one origin but not one path, so gating on the first member alone
@@ -1957,11 +1957,18 @@ module Gori
       # allow_unscoped:true walk straight past it), so the message must not offer that flag
       # as the fix.
       private def sandbox_blocked(reason : String, host : String, field : String) : Result
+        return signer_refused(reason) if Outbound.unsigned?(reason)
         # With the scope writers switched off the agent can do neither, so it is told who can.
         fix = serves?("set_sandbox") ? "turn Sandbox off or add a scope include rule" : "ask the operator to turn Sandbox off or add a scope include rule"
         err("#{reason} — Sandbox mode blocks every request outside the scope allowlist; #{fix}",
           "SCOPE_BLOCKED", field: field,
           details: JSON.parse({"scope_decision" => "sandbox", "host" => host}.to_json))
+      end
+
+      # The session slot's signer refused the send (#2298): no scope rule to change, so not
+      # SCOPE_BLOCKED.
+      private def signer_refused(reason : String) : Result
+        err(reason, Outbound::UNSIGNED_CODE, field: "signer")
       end
 
       # The request-target (path) from the first line of a raw request, for

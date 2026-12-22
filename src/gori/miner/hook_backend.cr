@@ -88,9 +88,13 @@ module Gori::Miner
         # it as a confirmed absence (#846, and #818's "absence of a finding reads as clean").
         return Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "#{HOOK_ERROR_PREFIX}#{reason}")
       end
+      # The active slot's signer (#2298) AFTER the hook: a signature over the bytes the hook was
+      # handed would not match the ones it returned.
+      signed = Gori::Env.sign_slot(sent, origin.scheme, origin.host, origin.port, binary: @inner.http2? || @inner.http3?)
+      return Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, signed) if signed.is_a?(String)
       # The hook's output IS the request now, so nothing below may rewrite it — `all_verbatim`
       # makes the Sender's binding pass a no-op over it.
-      @inner.send(sent, Fuzz::Backend.all_verbatim(sent))
+      @inner.send(signed, Fuzz::Backend.all_verbatim(signed))
     end
   end
 end

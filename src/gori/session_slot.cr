@@ -1,5 +1,6 @@
 require "json"
 require "./ascii_bytes"
+require "./slot_signer"
 
 module Gori
   # A named SESSION SLOT: one identity's worth of auth state, as a static header overlay
@@ -57,6 +58,9 @@ module Gori
     # WHEN the refresh runs on its own, before a send that goes out as this slot. `off` — the
     # default, and every slot written before #1233 — means only an explicit refresh does.
     getter refresh_before : RefreshBefore
+    # What signs a request going out as this slot, last of all (#2298), or nil. It holds env var
+    # NAMES only. See `SlotSigner`.
+    getter signer : SlotSigner?
 
     # The automatic-refresh policy. Three answers and no more:
     #
@@ -143,7 +147,8 @@ module Gori
                    @rules : Array(String) = [] of String,
                    @literal_headers : Array(String) = [] of String,
                    @refresh : Array(Int64) = [] of Int64,
-                   @refresh_before : RefreshBefore = RefreshBefore.off)
+                   @refresh_before : RefreshBefore = RefreshBefore.off,
+                   @signer : SlotSigner? = nil)
     end
 
     # The same slot with some fields replaced. EVERY rebuild of an existing slot goes through
@@ -157,9 +162,10 @@ module Gori
                   rules : Array(String) = @rules,
                   literal_headers : Array(String) = @literal_headers,
                   refresh : Array(Int64) = @refresh,
-                  refresh_before : RefreshBefore = @refresh_before) : SessionSlot
+                  refresh_before : RefreshBefore = @refresh_before,
+                  signer : SlotSigner? = @signer) : SessionSlot
       SessionSlot.new(name, set_headers, remove_headers, baseline, rules, literal_headers,
-        refresh, refresh_before)
+        refresh, refresh_before, signer)
     end
 
     # Does this slot have a way to re-authenticate at all? A negative (detached) step still
@@ -183,7 +189,7 @@ module Gori
     def same_identity?(other : SessionSlot) : Bool
       @name == other.name && @set_headers == other.set_headers &&
         @remove_headers == other.remove_headers && @rules == other.rules &&
-        @literal_headers == other.literal_headers
+        @literal_headers == other.literal_headers && @signer == other.signer
     end
 
     # The as-captured slot: no overlay at all, so the request goes out exactly as it was
@@ -197,7 +203,12 @@ module Gori
 
     # True when this slot changes nothing — the request is sent verbatim.
     def passthrough? : Bool
-      @set_headers.empty? && @remove_headers.empty?
+      !overlays? && @signer.nil?
+    end
+
+    # Does the header overlay change anything? A slot may own a signer and no overlay.
+    def overlays? : Bool
+      !(@set_headers.empty? && @remove_headers.empty?)
     end
 
     # Does this slot claim the extract rule named `rule_name`? Case-sensitive: a binding name
@@ -250,6 +261,7 @@ module Gori
       parts = [] of String
       parts << "sets #{@set_headers.map(&.[0]).join(", ")}" unless @set_headers.empty?
       parts << "drops #{@remove_headers.join(", ")}" unless @remove_headers.empty?
+      @signer.try { |s| parts << "signs #{s}" }
       parts.join(" · ")
     end
 
@@ -302,6 +314,7 @@ module Gori
                 end
               end
               j.field "refresh_before", slot.refresh_before.to_s unless slot.refresh_before.off?
+              slot.signer.try { |s| j.field("signer") { s.to_json(j) } }
             end
           end
         end
@@ -328,7 +341,8 @@ module Gori
         list << SessionSlot.new(name, parse_set(o["set"]?), parse_strings(o["remove"]?),
           o["baseline"]?.try(&.as_bool?) || false, parse_strings(o["rules"]?),
           parse_strings(o["literal"]?), parse_ids(o["refresh"]?),
-          o["refresh_before"]?.try(&.as_s?).try { |v| RefreshBefore.parse?(v) } || RefreshBefore.off)
+          o["refresh_before"]?.try(&.as_s?).try { |v| RefreshBefore.parse?(v) } || RefreshBefore.off,
+          SlotSigner.from_json(o["signer"]?))
       end
       list
     end
@@ -420,7 +434,7 @@ module Gori
     # travels byte-exact. A buffer with no blank-line terminator is all head (a header-only
     # request still overlays), matching how the Rewriter splits a message.
     def self.overlay_wire(wire : Bytes, slot : SessionSlot) : Bytes
-      return wire if slot.passthrough?
+      return wire unless slot.overlays?
       head_len = head_length(wire)
       head = wire[0, head_len]
       body = head_len < wire.size ? wire[head_len..] : nil
@@ -446,7 +460,7 @@ module Gori
     # `SessionSlots#overlay` resolves `$NAME` through `Env.expand_bindings(guard_boundary: true)`
     # before the resolved slot reaches this function. See `Bindings.boundary_forging?`.
     def self.overlay_head(head : Bytes, slot : SessionSlot) : Bytes
-      return head if slot.passthrough?
+      return head unless slot.overlays?
       text = String.new(head)
       slot.remove_headers.each { |name| text = head_remove_header(text, name) }
       slot.set_headers.each { |(name, value)| text = head_set_header(text, name, value) }

@@ -3,7 +3,7 @@ require "../../src/gori/redact/headers"
 
 describe "Gori::Redact.sensitive_header?" do
   it "matches the credential header names in any casing, padding included" do
-    %w[Authorization proxy-authorization COOKIE Set-Cookie x-api-key Api-Key X-Auth-Token].each do |n|
+    %w[Authorization proxy-authorization COOKIE Set-Cookie x-api-key Api-Key X-Auth-Token X-Amz-Security-Token].each do |n|
       Gori::Redact.sensitive_header?(n).should be_true
     end
     Gori::Redact.sensitive_header?(" Cookie ").should be_true

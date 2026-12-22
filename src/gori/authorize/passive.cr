@@ -128,7 +128,7 @@ module Gori
         base = SessionSlot.overlay_head(head, Authorize.resolve_without_report(base_id, Env::Generation.new))
         identities.each do |id|
           next if id.same?(base_id)
-          yield if SessionSlot.overlay_head(head, Authorize.resolve_without_report(id, Env::Generation.new)) != base
+          yield if id.signer != base_id.signer || SessionSlot.overlay_head(head, Authorize.resolve_without_report(id, Env::Generation.new)) != base
         end
       end
 

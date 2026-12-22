@@ -8,7 +8,7 @@ module Gori
     # A different axis from the body `Profile`s in redact.cr: those are operator-configured
     # and match structure; this is fixed and matches a field NAME.
     SENSITIVE_HEADERS = {"authorization", "proxy-authorization", "cookie", "set-cookie",
-                         "x-api-key", "api-key", "x-auth-token"}
+                         "x-api-key", "api-key", "x-auth-token", "x-amz-security-token"}
 
     def self.sensitive_header?(name : String) : Bool
       SENSITIVE_HEADERS.includes?(name.strip.downcase)

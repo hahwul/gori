@@ -864,7 +864,7 @@ module Gori::Repeater
       # URL this send cannot produce. See `Sender#send_fields`.
       sender = Sender.new(outbound, scheme: scheme, host: host, port: port,
         verify: options.verify?, http2: !options.http3?, http3: options.http3?, sni: sni,
-        expand_bindings: false,
+        expand_bindings: false, field_native: true,
         timeout: options.timeout, overrides: options.overrides, tls_preset: tls_preset,
         sse: options.sse)
       new(sender: sender, requests: [field_scope_line(options, fields)], scheme: scheme,

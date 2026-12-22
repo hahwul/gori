@@ -1232,7 +1232,7 @@ module Gori
         scope_abort(prefix, reason, format)
       end
 
-      # A scope refusal. Under `--format json` stdout also gets the failed-send object a network
+      # A scope refusal, or the slot signer's (#2298), which has a code of its own. Under `--format json` stdout also gets the failed-send object a network
       # error prints, coded as MCP codes it (`SCOPE_BLOCKED`), so a script reading stdout learns
       # why nothing was sent instead of reading nothing. Exit 1 either way.
       def self.scope_abort(prefix : String, reason : String, format : Symbol) : NoReturn
@@ -1247,6 +1247,7 @@ module Gori
       end
 
       def self.scope_blocked_json(reason : String) : String
+        return failure_json(reason, "signer", Gori::Outbound::UNSIGNED_CODE, delivered: false) if Gori::Outbound.unsigned?(reason)
         failure_json(reason, "scope", "SCOPE_BLOCKED", delivered: false)
       end
 
