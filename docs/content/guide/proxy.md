@@ -568,7 +568,7 @@ It works in three places:
 
 **The body is decoded, the headers are not included.** gori stores wire bytes, so most stored responses are gzip/br/zstd. A `file://` URL carries no `Content-Encoding`, so the preview holds the inflated document. Only the body goes in the file. The headers are already on screen in the pane you invoked it from.
 
-**The extension is gori's, never the target's.** It comes from a fixed allowlist keyed on the response's media type (`text/html` → `.html`, `image/png` → `.png`, an `application/vnd.api+json` → `.json`), and anything unrecognised becomes `.txt` or `.bin`. A hostile `Content-Type` cannot pick what your desktop dispatches on. The file *name* is built from the flow id and a timestamp, so no captured byte reaches it either.
+**The extension is gori's, never the target's.** It comes from a fixed allowlist keyed on the response's media type (`text/html` → `.html`, `image/png` → `.png`, an `application/vnd.api+json` → `.json`), and anything unrecognised becomes `.txt` or `.bin` (`.unknown` on macOS, where a `.bin` archive would be unpacked by Archive Utility). A hostile `Content-Type` cannot pick what your desktop dispatches on. The file *name* is built from the flow id and a timestamp, so no captured byte reaches it either.
 
 **Relative assets will not load.** gori does not inject a `<base href>`, which would make the page fetch its CSS and JS from the live origin. A page whose assets are relative renders unstyled. This shows what the *response* said. Point the [proxied browser](#clients-without-proxy) at the URL to see what the *site* looks like.
 
