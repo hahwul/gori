@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # Every example closes the store itself — that IS the lever for a refused commit — so the
 # helper must not close it again (mirrors spec/commit_confirmation_spec.cr's header).

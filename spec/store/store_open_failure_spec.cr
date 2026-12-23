@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # How many file descriptors this process holds. /dev/fd is present on both macOS and
 # Linux and lists exactly the open descriptors, which is the only observable for "the

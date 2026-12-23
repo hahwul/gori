@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 describe "SQLite3::ResultSet#read on a TEXT column" do
   it "reads a value past an embedded NUL instead of stopping at it" do

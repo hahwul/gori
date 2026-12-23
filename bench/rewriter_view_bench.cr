@@ -1,6 +1,7 @@
 # Isolate list painting from sample processing, storage and terminal I/O.
 # Compare identical builds on the same host with this file on both revisions.
 # crystal run --no-debug bench/rewriter_view_bench.cr
+require "../src/gori"
 require "../spec/support/memory_backend"
 
 include Gori::Tui

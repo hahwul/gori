@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/unit"
+require "../../src/gori/tui/tty_out"
 
 describe Gori::Tui::TtyOut do
   # The bug this module exists for: gori's own escapes (OSC 52, mode 1002, the bell) went

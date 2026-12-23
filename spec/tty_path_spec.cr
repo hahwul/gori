@@ -1,4 +1,5 @@
-require "./spec_helper"
+require "./support/unit"
+require "../src/gori/tty_path"
 
 # `Gori::TtyPath.terminal?` — the shared answer to "does this operator-supplied PATH name a
 # terminal?", asked by the three wordlist loaders and by the CLI's file reader before they

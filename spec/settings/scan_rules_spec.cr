@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/settings"
 require "file_utils"
 
 # `Settings.scan_rules` — the GLOBAL user-defined Probe match rules (settings:probe rules →

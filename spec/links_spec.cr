@@ -1,6 +1,5 @@
 require "./spec_helper"
 
-# In-memory Store on a tempfile (mirrors spec/store/entity_links_spec.cr).
 # Build an EntityLink directly — resolve only reads ref_kind + ref_id, so we can
 # skip the whole issues/notes owner machinery.
 private def link_for(kind : Gori::Store::LinkRefKind, ref_id : Int64) : Gori::Store::EntityLink
@@ -24,6 +23,7 @@ describe Gori::Links do
         r.tag.should eq("hist")
         r.label.should eq("flow #777 (gone)")
         r.url.should eq("flow #777")
+        r.line.should eq("[hist] flow #777 (gone)")
         r.stale?.should be_true
       end
     end
@@ -35,6 +35,7 @@ describe Gori::Links do
         r = Gori::Links.resolve(store, link_for(Gori::Store::LinkRefKind::Flow, fid))
         r.tag.should eq("hist")
         r.label.should eq("GET a.test/x")
+        r.line.should eq("[hist] GET a.test/x")
         r.url.should eq("http://a.test/x")
         r.url.should eq(row.url)
         r.stale?.should be_false
@@ -108,23 +109,6 @@ describe Gori::Links do
     end
   end
 
-  describe "Resolved#line" do
-    it "renders '[<tag>] <label>' exactly" do
-      with_store do |store|
-        fid = insert_flow_row(store, host: "a.test", target: "/x")
-        r = Gori::Links.resolve(store, link_for(Gori::Store::LinkRefKind::Flow, fid))
-        r.line.should eq("[hist] GET a.test/x")
-      end
-    end
-
-    it "renders a gone flow line" do
-      with_store do |store|
-        r = Gori::Links.resolve(store, link_for(Gori::Store::LinkRefKind::Flow, 5_i64))
-        r.line.should eq("[hist] flow #5 (gone)")
-      end
-    end
-  end
-
   describe ".resolve (repeater)" do
     it "marks a gone repeater stale with a '(gone)' label and tag 'repeater'" do
       with_store do |store|
@@ -148,28 +132,22 @@ describe Gori::Links do
       end
     end
 
-    it "falls back to the request's first line when unnamed" do
+    it "uses the first non-blank line or the tab id for an unnamed repeater" do
       with_store do |store|
-        id = store.insert_repeater("https://t.test", "GET /a HTTP/1.1\r\nHost: t.test\r\n\r\n".to_slice, false, false, nil, 0)
-        r = Gori::Links.resolve(store, link_for(Gori::Store::LinkRefKind::Repeater, id))
-        r.label.should eq("GET /a HTTP/1.1")
-        r.stale?.should be_false
-      end
-    end
-
-    it "falls back to 'repeater #N' when unnamed and the request is all-blank" do
-      with_store do |store|
-        id = store.insert_repeater("https://t.test", "\r\n   \r\n\r\n".to_slice, false, false, nil, 0)
-        r = Gori::Links.resolve(store, link_for(Gori::Store::LinkRefKind::Repeater, id))
-        r.label.should eq("repeater ##{id}")
-      end
-    end
-
-    it "falls back to 'repeater #N' when unnamed and the request is empty" do
-      with_store do |store|
-        id = store.insert_repeater("https://t.test", "".to_slice, false, false, nil, 0)
-        r = Gori::Links.resolve(store, link_for(Gori::Store::LinkRefKind::Repeater, id))
-        r.label.should eq("repeater ##{id}")
+        [
+          {"GET /a HTTP/1.1\r\nHost: t.test\r\n\r\n", "GET /a HTTP/1.1"},
+          {"\r\n\r\n   \r\nGET /deep HTTP/1.1\r\n\r\n", "GET /deep HTTP/1.1"},
+          {"GET /x HTTP/1.1\r", "GET /x HTTP/1.1"}, # no LF after the CR
+          {"GET /검색 HTTP/1.1\r\nHost: t.test\r\n\r\n", "GET /검색 HTTP/1.1"},
+          {"GET /🔥/世界 HTTP/1.1\r\n\r\n", "GET /🔥/世界 HTTP/1.1"},
+          {"\r\n   \r\n\r\n", nil},
+          {"", nil},
+        ].each_with_index do |(request, label), index|
+          id = store.insert_repeater("https://t.test", request.to_slice, false, false, nil, index)
+          r = Gori::Links.resolve(store, link_for(Gori::Store::LinkRefKind::Repeater, id))
+          r.label.should eq(label || "repeater ##{id}"), "request: #{request.inspect}"
+          r.stale?.should be_false
+        end
       end
     end
   end
@@ -232,39 +210,6 @@ describe Gori::Links do
   end
 
   describe "first_line (via label fallback)" do
-    it "skips leading blank lines and returns the first non-blank line" do
-      with_store do |store|
-        id = store.insert_repeater("https://t.test", "\r\n\r\n   \r\nGET /deep HTTP/1.1\r\n\r\n".to_slice, false, false, nil, 0)
-        r = Gori::Links.resolve(store, link_for(Gori::Store::LinkRefKind::Repeater, id))
-        r.label.should eq("GET /deep HTTP/1.1")
-      end
-    end
-
-    it "strips a trailing CR from the returned line" do
-      with_store do |store|
-        # No trailing LF on the first line; rstrip('\r') must drop the CR.
-        id = store.insert_repeater("https://t.test", "GET /x HTTP/1.1\r".to_slice, false, false, nil, 0)
-        r = Gori::Links.resolve(store, link_for(Gori::Store::LinkRefKind::Repeater, id))
-        r.label.should eq("GET /x HTTP/1.1")
-      end
-    end
-
-    it "preserves a multibyte/CJK first line intact" do
-      with_store do |store|
-        id = store.insert_repeater("https://t.test", "GET /검색 HTTP/1.1\r\nHost: t.test\r\n\r\n".to_slice, false, false, nil, 0)
-        r = Gori::Links.resolve(store, link_for(Gori::Store::LinkRefKind::Repeater, id))
-        r.label.should eq("GET /검색 HTTP/1.1")
-      end
-    end
-
-    it "returns an all-emoji first line intact" do
-      with_store do |store|
-        id = store.insert_repeater("https://t.test", "GET /🔥/世界 HTTP/1.1\r\n\r\n".to_slice, false, false, nil, 0)
-        r = Gori::Links.resolve(store, link_for(Gori::Store::LinkRefKind::Repeater, id))
-        r.label.should eq("GET /🔥/世界 HTTP/1.1")
-      end
-    end
-
     it "handles a huge run of blank lines quickly (linear robustness)" do
       with_store do |store|
         req = ("\r\n" * 100_000) + "GET /late HTTP/1.1\r\n"

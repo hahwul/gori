@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/store"
+require "../../src/gori/cvss"
 
 private def with_store(events : Channel(Gori::Store::FlowEvent)? = nil, &)
   path = File.tempname("gori-test", ".db")

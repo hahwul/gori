@@ -1,4 +1,6 @@
-require "./spec_helper"
+require "./support/unit"
+require "../src/gori/cbor"
+require "../src/gori/msgpack"
 require "base64"
 require "json"
 

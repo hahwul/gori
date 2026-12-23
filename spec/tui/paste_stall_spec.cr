@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/unit"
+require "../../src/gori/tui/paste_stall"
 
 # The watchdog DECISION, which is the part that gets this wrong.
 #

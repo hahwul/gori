@@ -1,5 +1,7 @@
 {% if flag?(:win32) %}
-  require "termisu/tty"
+  # Loading termisu/tty first would implicitly declare Termisu as a module,
+  # conflicting with the shard's class when another spec loads it later.
+  require "termisu"
 {% end %}
 
 module Gori::Tui

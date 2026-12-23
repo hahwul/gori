@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # An `UPDATE … WHERE id = ?` on a row a peer gori deleted commits having matched nothing; a
 # true there marked the tab clean although nothing persisted.

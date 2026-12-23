@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/unit"
 
 # `Frame.mode_badge`'s doc-comment states the rule in its own words: "`insert` must be the
 # pane's REAL mode — never `focused && insert?`." It says why, too — the two labels are

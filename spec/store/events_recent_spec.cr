@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 # `events_recent` is the human mirror of `events_after` (#864): newest-first, narrowed in SQL,
 # and bounded so a predicate that matches nothing cannot walk all 50k retained rows on the

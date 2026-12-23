@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/unit"
 
 # WHERE a modal's key hint is allowed to live.
 #

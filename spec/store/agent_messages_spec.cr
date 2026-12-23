@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/store"
 
 describe Gori::Store, "#1090 operator messages" do
   it "posts a message the feed carries under the operator source, addressed and with context" do

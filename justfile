@@ -124,14 +124,61 @@ test-changed base="origin/main":
     echo "$files" | sed 's/^/  /'
     crystal spec --no-debug $files
 
+# Keep the local compiler input small. The selector may return a directory
+# or the entire suite, so count actual spec files before starting Crystal.
+[doc('Run up to 20 changed specs or one small spec path with one compiler thread.')]
+[group('development')]
+test-light target="origin/main":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    target={{quote(target)}}
+    if [[ "$target" == spec/* ]]; then
+      selection=$target
+    else
+      selection=$(scripts/spec_for_changes.sh "$target")
+      if [[ -z "$selection" ]]; then
+        echo "test-light: no spec mirrors what changed against $target"
+        exit 0
+      fi
+    fi
+    roots=()
+    while IFS= read -r path; do roots+=("$path"); done <<< "$selection"
+    files=$(find "${roots[@]}" -type f -name '*_spec.cr' | sort -u)
+    if [[ -z "$files" ]]; then echo "test-light: no spec files found" >&2; exit 1; fi
+    specs=()
+    while IFS= read -r file; do specs+=("$file"); done <<< "$files"
+    if (( ${#specs[@]} > 20 )); then
+      echo "test-light: selected ${#specs[@]} files (limit 20). No tests ran." >&2
+      echo "Choose a smaller path with just test-light spec/path/to/file_spec.cr" >&2
+      exit 1
+    fi
+    exec scripts/spec_batches.sh files "${specs[@]}"
+
+[doc('Run all specs in an area, root or all in batches of 1 to 20 files.')]
+[group('development')]
+test-batched area size="20":
+    @scripts/spec_batches.sh all {{quote(area)}} {{quote(size)}}
+
+[doc('Run only specs using a unit, settings or store helper in an area, root or all.')]
+[group('development')]
+test-isolated area size="20":
+    @scripts/spec_batches.sh isolated {{quote(area)}} {{quote(size)}}
+
 # Run one full-suite spec shard locally, e.g. `just test-shard 2` for the third of four.
 # CI's full path calls the same tree-derived partition script. Localized PRs use
 # `just test-changed` instead and do not enter this matrix.
 
 [doc('Run one CI test shard by zero-based index.')]
 [group('development')]
+[arg('index', pattern='0|[1-9][0-9]*')]
+[arg('total', pattern='[1-9][0-9]*')]
 test-shard index total="4":
-    crystal spec --no-debug $(scripts/spec_shard.sh {{index}} {{total}})
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # An empty argument list would run the entire suite.
+    files=$(scripts/spec_shard.sh {{index}} {{total}})
+    if [[ -z "$files" ]]; then echo "test-shard: empty shard" >&2; exit 1; fi
+    crystal spec --no-debug $files
 
 [doc('Run a spec file or directory with debug info.')]
 [group('development')]

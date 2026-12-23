@@ -213,7 +213,10 @@ Use `just` 1.45 or newer for argument validation. Run `just` or `just --list` to
 | Build (debug, → `bin/gori`) | `just build` (prepares missing HTTP/3 libraries with cmake, then runs `shards build`) |
 | QUIC libraries for HTTP/3 | `just quic-deps` (`scripts/build-quic-deps.sh` into `.quic-deps`; needs cmake, curl, and tar with xz; a later `just build` or `just test` sees it) |
 | Full suite | `just test` (`crystal spec --no-debug`; a crashing example's backtrace then lacks file:line — rerun that file with `just test-file`) |
-| Specs mirroring your change | `just test-changed` (`scripts/spec_for_changes.sh`, against `origin/main`; `just test-changed HEAD` for uncommitted edits only) — the 3–9 s pre-flight before the ~35 s suite compile |
+| Local iteration with limited memory | `just test-light` selects changes against `origin/main`. Use `just test-light HEAD` for uncommitted edits or `just test-light spec/local_time_spec.cr` for one file. |
+| Isolated specs only | `just test-isolated store`, `just test-isolated settings` or `just test-isolated all` selects specs that directly require a unit, store or settings helper. |
+| Include integration specs in batches | `just test-batched tui 10` runs up to 10 files at a time. Use `root` for top-level specs or `all` for the whole tree. |
+| Specs mirroring your change | `just test-changed` uses the same change selector as `just test-light` without the file limit. Shared files can select the entire suite. |
 | One file or dir with debug info | `just test-file spec/gori_spec.cr` |
 | One area | `just test AREA` runs `spec/AREA/`, e.g. `just test tui` or `just t store` |
 | One CI shard | `just test-shard 2` runs the third of four shards |
@@ -231,6 +234,22 @@ Use `just` 1.45 or newer for argument validation. Run `just` or `just --list` to
 | Agent eval (by hand, costs money) | `just eval-fixtures`, then `just eval` (`eval/README.md`) |
 | Version consistency | `just vc` |
 | packaging/nix/shards.nix drift | `just nix-shards-check` (`scripts/nix_shards_check.cr`) |
+
+On memory-constrained machines, start with `just test-light`. It stops before compilation
+if more than 20 files match. Narrow the path or use `test-isolated` or `test-batched`.
+Both batch commands run sequentially with one compiler thread and accept a batch size
+of 1–20 files (default 20). Smaller batches can save memory but repeat compilation.
+Even one integration spec can load the full application.
+With Python 3, batches group shared dependencies and run lighter groups first.
+Locally, `test-light`, `test-isolated` and `test-batched` reuse compiled binaries
+and execute every selected example on each run. For repeated edits under `src/`,
+keep the same area and batch size. Isolated batches use Crystal's dependency list
+to reuse binaries unaffected by a source edit. Use `GORI_SPEC_CACHE=0` to bypass
+the binary cache. See the [test guide](.github/CONTRIBUTING.md#keeping-individual-specs-small)
+for cache invalidation and cleanup.
+
+Use `with_store` or `with_store_env` for a fresh copy of the empty migrated database.
+Open a new database directly when testing initial creation or schema migration.
 
 What CI gates, and what it does not:
 
@@ -329,12 +348,17 @@ type(scope): what changed, imperative (#123)
 
 ### Before you commit
 
-- `just test-changed` while iterating, then `just check`, `just test` and `just typecheck bench` green.
+- Use `just test-light` or `just test-changed` while iterating. Before committing, ensure
+  `just check`, `just test` and `just typecheck bench` are green.
   If you touched `scripts/`, use `just typecheck` to cover both benchmarks and scripts.
 - **Format only the files you changed** (`crystal tool format <files>`). A whole-tree format
   rewrites 100+ unrelated files due to Crystal version drift.
-- Add or update specs mirroring the source you touched. `spec/spec_helper.cr` points
-  `GORI_HOME` at a tempdir before requiring gori; engine specs that are not exercising the
+- Add or update specs mirroring the source you touched. For isolated units, require
+  `spec/support/unit.cr` first, then the source under test. Use `spec/support/settings.cr`
+  for settings files and `spec/support/store.cr` for database fixtures. Both load the unit
+  helper, which isolates `GORI_HOME` and installs the watchdog. Run the file on its own
+  to catch missing imports.
+- Use `spec/spec_helper.cr` for full application integration. Engine specs that are not exercising the
   scope gate use the `ungated_outbound` helper rather than inventing a decision. A
   store-backed example uses its `with_store` (and MCP examples `tools_for`) rather than
   pasting a copy — a file that genuinely needs a different shape keeps a file-private one,

@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/settings"
 require "file_utils"
 
 # `Settings.reload_rewriter_from_disk` / `reload_colormarker_from_disk` run on the TUI's

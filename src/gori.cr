@@ -9,13 +9,9 @@ module Gori
   # Canonical project home — surfaced in the TUI Help → About page (and reusable
   # by the CLI/about screens). Kept beside VERSION as the project's identity.
   REPOSITORY_URL = "https://github.com/hahwul/gori"
-
-  # Single base error for the whole project. Subtype only when a `rescue`
-  # actually needs to discriminate (P0 — don't build a hierarchy speculatively).
-  class Error < Exception
-  end
 end
 
+require "./gori/error"
 require "./gori/win32_signal"
 require "./gori/json_nesting"
 require "./gori/local_time"

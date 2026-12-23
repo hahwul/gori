@@ -1,4 +1,5 @@
-require "./spec_helper"
+require "./support/unit"
+require "../src/gori/media_type"
 
 private alias MT = Gori::MediaType
 

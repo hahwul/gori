@@ -26,7 +26,7 @@ Each principle is one rule plus where to go read it in the tree.
 Do not build a hierarchy or an abstraction speculatively; add structure when a concrete
 second caller forces it, not before.
 
-`src/gori.cr` defines a single `Gori::Error` base and subtypes only when a `rescue` has to
+`src/gori/error.cr` defines a single `Gori::Error` base and subtypes only when a `rescue` has to
 discriminate. `src/gori/tui/screen.cr` keeps `Screen` to the primitives gori's own chrome
 needs, "minimal, grow-as-needed widgets" ([§5](#s5)).
 
@@ -7258,3 +7258,12 @@ card takes the NameID itself, as `--name-id` does, so most tests need no edit.
 Undo sends the captured parameter value, not an encoding of the same XML: two
 DEFLATE encoders, or base64 in lines, give other bytes for one document. The
 value is kept only where gori's encoder would write a different one.
+
+### 2026-12-23 — Store and Settings specs can load the library in parts
+
+A test of a database fixture or a settings file used to compile the entire
+application through the shared spec helper. Both modules use the same
+`Gori::Error`, so its definition now lives in `src/gori/error.cr`. The library
+entry point and the smaller spec helpers load that definition directly.
+The helpers share the test home and syntax defaults so a mixed run initializes
+them once.

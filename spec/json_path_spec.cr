@@ -1,4 +1,5 @@
-require "./spec_helper"
+require "./support/unit"
+require "../src/gori/json_path"
 
 private alias JP = Gori::JsonPath
 

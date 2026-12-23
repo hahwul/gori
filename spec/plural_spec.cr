@@ -1,4 +1,5 @@
-require "./spec_helper"
+require "./support/unit"
+require "../src/gori/plural"
 
 describe "Gori.plural" do
   it "adds the s for every count but one, whatever the integer width" do

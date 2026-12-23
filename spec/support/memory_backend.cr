@@ -1,4 +1,4 @@
-require "../../src/gori"
+require "../../src/gori/tui/screen"
 
 # A Tui::Backend that records glyphs into a grid, so rendering can be asserted
 # without a real terminal.

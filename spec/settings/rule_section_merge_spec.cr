@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/settings"
 require "file_utils"
 
 # The GLOBAL rewriter and colormarker rule libraries are the only two settings sections that are

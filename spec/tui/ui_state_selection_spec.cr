@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/unit"
 
 # Source-pinned gates for the selection channel (#1091).
 #

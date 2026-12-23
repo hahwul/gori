@@ -1,4 +1,5 @@
-require "./spec_helper"
+require "./support/unit"
+require "../src/gori/json_unicode"
 
 describe Gori::JsonUnicode do
   it "decodes valid escapes and surrogate pairs inside strings only" do

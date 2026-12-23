@@ -1,4 +1,4 @@
-require "../spec_helper"
+require "../support/unit"
 require "../../src/gori/tui/decoder_output"
 
 describe Gori::Tui::DecoderOutput do

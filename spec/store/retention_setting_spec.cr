@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/store"
+require "../support/settings"
 require "file_utils"
 
 private def sample_request(target = "/")

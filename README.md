@@ -199,6 +199,10 @@ If linking fails with undefined `BrotliDecoder*` symbols, `libbrotlidec` is miss
 [Installation guide](https://gori.hahwul.com/getting-started/installation/) covers the system
 libraries, the `-Dwithout_native_codecs` offline build and the `-Dwithout_http3` build.
 
+For a small local test run, try `just test-light spec/local_time_spec.cr`. The
+[test guide](.github/CONTRIBUTING.md#choosing-a-task) covers testing changed files,
+running isolated specs and splitting larger suites into batches.
+
 ## Contributors
 
 [![The people who built gori, with what each of them contributed](docs/static/CONTRIBUTORS.svg)](https://github.com/hahwul/gori/graphs/contributors)

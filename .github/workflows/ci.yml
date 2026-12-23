@@ -8,12 +8,17 @@ on:
       - shard.yml
       - shard.lock
       - "**/*.cr"
-      # Shell scripts the jobs below actually execute, none of which matches `**/*.cr`:
+      # Scripts the jobs below actually execute, none of which matches `**/*.cr`:
       # without these lines a change to the spec selector, partition or type-check would
       # merge without the job that runs it ever waking up.
       - scripts/ci_test_scope.sh
       - scripts/spec_for_changes.sh
       - scripts/spec_shard.sh
+      - scripts/spec_batches.sh
+      - scripts/spec_cache.py
+      - scripts/spec_order.py
+      - scripts/windows_specs.sh
+      - spec/scripts/spec_runners_spec.sh
       - scripts/bench_check.sh
       - scripts/script_check.sh
       - scripts/ameba_gate.sh
@@ -49,6 +54,16 @@ on:
   merge_group:
   push:
     branches: [main]
+    # Skip prose and site assets. The installer and MCP guides are spec inputs,
+    # and the binary embeds the playbooks. Keep unknown paths in scope.
+    paths:
+      - "**"
+      - "!*.md"
+      - "!docs/**"
+      - docs/static/install.sh
+      - docs/content/guide/mcp.md
+      - docs/content/guide/mcp.ko.md
+      - docs/content/playbooks/*.md
   workflow_dispatch:
     inputs:
       logLevel:
@@ -93,7 +108,6 @@ jobs:
         # via the sqlite3 shard. The rest (openssl, yaml, gmp, pcre2, gc, zlib)
         # arrive as dependencies of the Crystal package itself.
         run: |
-          sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config cmake xz-utils libbrotli-dev libzstd-dev libsqlite3-dev
       - name: Cache QUIC libraries
@@ -155,6 +169,8 @@ jobs:
       # a dependency bump for a formatting change nobody here made.
       - name: Check formatting
         run: crystal tool format --check src spec bench scripts eval
+      - name: Check spec runners
+        run: bash spec/scripts/spec_runners_spec.sh
   benchmarks:
     # Type-checks every harness in `bench/`, and (second step) every program in `scripts/` and `eval/`.
     # Nothing ran them before: `format` above only
@@ -164,10 +180,8 @@ jobs:
     # measurement tool that does not compile is worse than none: it turns a decision that
     # should be made on numbers into one made on a plausible story.
     #
-    # `--no-codegen`, so this checks that they still describe the API they measure without
-    # paying for optimised binaries — 26s for the whole directory on a cold cache. They are
-    # NOT executed: several want a loopback origin or a seeded multi-GB database, and their
-    # run times are measured in minutes.
+    # `--no-codegen` checks each harness against the API it measures. Running
+    # them would take minutes and require a loopback origin or a seeded database.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -183,16 +197,18 @@ jobs:
           crystal: 1.22.0
       - name: Install native link dependencies
         run: |
-          sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config cmake xz-utils libbrotli-dev libzstd-dev libsqlite3-dev
       - name: Install dependencies
         # `--production`: see the note on the same step in `build-crystal`.
         run: shards install --production
       - name: Type-check bench harnesses
-        # The same script `just typecheck bench` runs, so local and CI cannot drift apart
-        # (and this job needs no `just` on the runner).
-        run: scripts/bench_check.sh
+        # Each harness is an independent --no-codegen check. Keep four batches
+        # in flight on one runner. xargs fails if any batch fails.
+        shell: bash
+        run: |
+          printf '%s\0' bench/*.cr |
+            xargs -0 -P 4 -n 3 scripts/bench_check.sh "bench harnesses" harnesses
       - name: Type-check scripts/ and eval/
         # Same failure mode, one directory over, and it had already happened: nothing in CI
         # compiled `scripts/*.cr`, so `seed_demo.cr` — the demo database every manual TUI
@@ -224,9 +240,9 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          # The whole history: the script diffs against the merge base with the target
-          # branch, and a shallow clone has no such commit.
-          fetch-depth: 0
+          # The PR merge commit already has the event's base as its first parent.
+          # Two levels suffice for both git merge-base and git archive.
+          fetch-depth: 2
       - name: Refresh apt index
         # install-crystal apt-installs its build deps without an update, so a stale
         # runner-image index 404s once the mirror drops a superseded .deb.
@@ -237,7 +253,7 @@ jobs:
       - name: Install dependencies (with ameba)
         run: shards install
       - name: No changed file may gain ameba findings
-        run: scripts/ameba_gate.sh "origin/${{ github.base_ref }}"
+        run: scripts/ameba_gate.sh "${{ github.event.pull_request.base.sha }}"
   test-scope:
     # Pull requests use the existing source-to-spec mirror for a fast feedback path.
     # Changes to the selector, shard machinery, dependency set or a shared source file
@@ -248,22 +264,21 @@ jobs:
       mode: ${{ steps.scope.outputs.mode }}
     steps:
       - uses: actions/checkout@v6
+        if: github.event_name == 'pull_request'
         with:
-          # The selector compares against the merge base, so a shallow checkout is not
-          # enough for pull_request runs.
-          fetch-depth: 0
+          fetch-depth: 2
       - id: scope
         name: Select test scope
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
+          BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ "$EVENT_NAME" != "pull_request" ]; then
             echo "mode=full" >> "$GITHUB_OUTPUT"
             echo "CI test scope: full ($EVENT_NAME)"
             exit 0
           fi
-          mode=$(scripts/ci_test_scope.sh "origin/$BASE_REF")
+          mode=$(scripts/ci_test_scope.sh "$BASE_REF")
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "CI test scope: $mode"
 
@@ -275,7 +290,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 0
+          fetch-depth: 2
       - name: Refresh apt index
         # install-crystal apt-installs its build deps without an update, so a stale
         # runner-image index 404s once the mirror drops a superseded .deb.
@@ -285,7 +300,6 @@ jobs:
           crystal: 1.22.0
       - name: Install native link dependencies
         run: |
-          sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config cmake xz-utils libbrotli-dev libzstd-dev libsqlite3-dev
       - name: Cache QUIC libraries
@@ -302,13 +316,15 @@ jobs:
         # Keep the same linker workaround as the full-suite path. The changed-spec binary
         # is smaller today, but its size grows with the code selected by the mapper.
         env:
-          BASE_REF: origin/${{ github.base_ref }}
+          BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: |
-          mapfile -t files < <(scripts/spec_for_changes.sh "$BASE_REF")
-          if [ "${#files[@]}" -eq 0 ]; then
+          # Capture the exit status before accepting any partial output.
+          selected=$(scripts/spec_for_changes.sh "$BASE_REF")
+          if [ -z "$selected" ]; then
             echo "changed test mode selected no specs" >&2
             exit 1
           fi
+          mapfile -t files <<< "$selected"
           for file in "${files[@]}"; do
             printf '  %s\n' "$file"
           done
@@ -345,7 +361,6 @@ jobs:
           crystal: 1.22.0
       - name: Install native link dependencies
         run: |
-          sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config cmake xz-utils libbrotli-dev libzstd-dev libsqlite3-dev
       - name: Cache QUIC libraries
@@ -394,7 +409,10 @@ jobs:
         # checked in here: a hardcoded split stops covering whatever spec file is added
         # next and nothing goes red to say so.
         run: |
-          mapfile -t files < <(scripts/spec_shard.sh "${{ matrix.shard }}" 4)
+          # An empty list would make each runner execute the entire suite.
+          shard=$(scripts/spec_shard.sh "${{ matrix.shard }}" 4)
+          if [ -z "$shard" ]; then echo "empty spec shard" >&2; exit 1; fi
+          mapfile -t files <<< "$shard"
           crystal spec --link-flags "-Wl,--no-export-dynamic" "${files[@]}"
 # No `build-docker` job here. It used to build packaging/docker/Dockerfile for amd64 and
 # arm64 on every PR, and those two builds — each compiling a static Crystal

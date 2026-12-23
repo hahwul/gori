@@ -1,4 +1,5 @@
-require "./spec_helper"
+require "./support/unit"
+require "../src/gori/json_spans"
 
 private alias J = Gori::JsonSpans
 

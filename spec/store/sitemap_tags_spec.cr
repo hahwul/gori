@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/store"
+require "../../src/gori/sitemap"
 
 private def seed_sitemap_flow(store : Gori::Store, host : String, target : String) : Int64
   id = store.insert_flow(Gori::Store::CapturedRequest.new(

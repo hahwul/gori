@@ -1,4 +1,5 @@
-require "./spec_helper"
+require "./support/unit"
+require "../src/gori/windows_batch"
 
 {% if flag?(:win32) %}
   private def with_batch_dir(&)

@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/unit"
+require "../../src/gori/tui/screen"
 
 # Exercises the production TermisuBackend (the double-buffered cell diff in
 # src/gori/tui/screen.cr) against a recording terminal double. Guards two contracts:
