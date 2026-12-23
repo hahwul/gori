@@ -139,7 +139,7 @@ module Gori::Proxy::Codec
 
     # Zero-alloc necessary-condition gate: does the head carry a content/transfer-encoding
     # header at all? (Byte scan for either full name, case-insensitively.)
-    private def self.head_has_encoding?(head : Bytes) : Bool
+    def self.head_has_encoding?(head : Bytes) : Bool
       AsciiBytes.contains_ci?(head, CE_NEEDLE) || AsciiBytes.contains_ci?(head, TE_NEEDLE)
     end
 

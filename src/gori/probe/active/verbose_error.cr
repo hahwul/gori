@@ -6,6 +6,7 @@ require "./insertion_points"
 require "../passive/body_leaks"
 require "../passive/debug_mode_exposed"
 require "../secret_params"
+require "../../ascii_bytes"
 require "../../utf8"
 
 module Gori
@@ -61,11 +62,11 @@ module Gori
       class VerboseError < Rule
         alias Shown = Passive::BodyLeaks::Shown
 
-        # {prefilter, pattern, label, where it shows}; the prefilter is the debug table's own, nil
-        # for a pattern PCRE already anchors on a literal. A debug page is an error page.
-        class_getter signatures : Array({Regex?, Regex, String, Shown}) do
-          Passive::BodyLeaks.error_signatures.map { |(pattern, label, shown)| {nil.as(Regex?), pattern, label, shown} } +
-            Passive::DebugModeExposed.signatures.map { |(prefilter, pattern, label, _)| {prefilter, pattern, label, Shown::OnError} }
+        # {prefilters, pattern, label, where it shows}; the prefilters are the source table's own,
+        # none for a pattern PCRE already anchors on a literal. A debug page is an error page.
+        class_getter signatures : Array({Array(Regex), Regex, String, Shown}) do
+          Passive::BodyLeaks.error_signatures.map { |(pattern, label, shown, gate)| {[gate].compact, pattern, label, shown} } +
+            Passive::DebugModeExposed.signatures.map { |(prefilters, pattern, label, _)| {prefilters, pattern, label, Shown::OnError} }
         end
 
         def info : RuleInfo
@@ -120,9 +121,9 @@ module Gori
         # The first signature present in some view of the answer and in no view of `refused`; an
         # `OnError` one only when the answer is an error (`error`).
         private def signature(answer : Array(String), refused : Array(String), error : Bool) : String?
-          VerboseError.signatures.each do |(prefilter, pattern, label, shown)|
+          VerboseError.signatures.each do |(prefilters, pattern, label, shown)|
             next if shown.on_error? && !error
-            next unless answer.any? { |t| (prefilter.nil? || prefilter.matches?(t)) && pattern.matches?(t) }
+            next unless answer.any? { |t| (prefilters.empty? || prefilters.any?(&.matches?(t))) && pattern.matches?(t) }
             return label unless refused.any? { |t| pattern.matches?(t) }
           end
           nil
@@ -147,15 +148,50 @@ module Gori
           @memo_clean
         end
 
+        # A view equal to the raw text is left out: every signature would be asked twice for one
+        # answer, and most `&` and `\` in a page or a bundle unescape to nothing new.
         private def views(text : String) : Array(String)
           out = [text]
-          out << HTML.unescape(text) if text.includes?('&')
-          out << json_unescaped(text) if text.includes?('\\')
+          if text.byte_index(0x26) # &
+            html = HTML.unescape(text)
+            out << html unless html == text
+          end
+          if text.byte_index(0x5C) # \
+            json = VerboseError.json_unescaped(text)
+            out << json unless json == text
+          end
           out
         end
 
-        private def json_unescaped(text : String) : String
-          text.gsub("\\n", "\n").gsub("\\t", "\t").gsub("\\r", "\r").gsub("\\\"", "\"").gsub("\\/", "/")
+        # `\n \t \r \" \/` as the characters they spell, any other backslash kept. One pass from
+        # the left: five `gsub`s over the whole body were most of this rule's gate (48µs a flow).
+        def self.json_unescaped(text : String) : String
+          src = text.to_slice
+          return text if src.empty?
+          String.new(src.size) do |buf|
+            at = 0
+            written = 0
+            while at < src.size
+              stop = AsciiBytes.index_any(src, at, 0x5C_u8, 0x5C_u8, 0x5C_u8, 0x5C_u8)
+              (buf + written).copy_from(src.to_unsafe + at, stop - at)
+              written += stop - at
+              break if stop >= src.size
+              char = stop + 1 < src.size ? json_escape(src[stop + 1]) : nil
+              buf[written] = char || 0x5C_u8
+              written += 1
+              at = stop + (char ? 2 : 1)
+            end
+            {written, 0}
+          end
+        end
+
+        private def self.json_escape(byte : UInt8) : UInt8?
+          case byte
+          when 0x6E_u8          then 0x0A_u8 # n
+          when 0x74_u8          then 0x09_u8 # t
+          when 0x72_u8          then 0x0D_u8 # r
+          when 0x22_u8, 0x2F_u8 then byte    # " /
+          end
         end
 
         private def url_decoded(text : String) : String

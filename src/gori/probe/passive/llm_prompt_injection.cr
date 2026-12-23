@@ -17,13 +17,14 @@ module Gori
       # so a page documenting gori stays quiet. The names are a literal list on purpose: a probe
       # must not know the MCP surface exists (spec/layering_spec.cr). One finding per host.
       class LlmPromptInjection < Rule
-        # A word every match below must contain, the tool names by their last part and the word
-        # before it: `_start` and `_enabled` alone are in most bundles. The tool name may sit in quotes or markup
-        # (`<code>create_rule</code>`, `**send_request**`, `&quot;create_rule&quot;`). Most pages leave after this one pass (the two
-        # signals alone ran ~125µs per 64 KiB page in bench/probe_passive_bench). `inputSchema`
-        # shares the `in` of `instructions`: as its own `"inputSchema"` alternative it cost the
-        # gate 27% on a 52 KB page (every `"` became a start to try), spelled this way nothing.
-        class_getter gate : Regex { Utf8.tolerant(/in(?:structions|putSchema)|system\s+prompt|note\s+to\s+system|_(?:(?<=create_|update_|probe_)rule|(?<=send_)(?:request|websocket)|(?<=race_)requests|(?<=fuzz_|mine_|discover_)start|(?<=scope_)(?:enabled|rule)|(?<=set_)sandbox|(?<=allow_)unscoped)\b/i) }
+        # A phrase each alternative of `override` must contain, one regex apiece: together they
+        # gave PCRE nothing to skip on (26µs over an 18 KB page, 5µs apart). `ystem` because an
+        # opening `s` under `/i` also stands for U+017F, which costs the skip too (15.5µs).
+        class_getter override_gates : Array(Regex) { [/instructions/i, /ystem\s+prompt/i, /note\s+to\s+system/i].map { |re| Utf8.tolerant(re) } }
+        # The tool names of `tool_call` by their last part, then the word before it: `_start` and
+        # `_enabled` alone are in most bundles. The tool name may sit in quotes or markup
+        # (`<code>create_rule</code>`, `**send_request**`, `&quot;create_rule&quot;`).
+        class_getter tool_gate : Regex { Utf8.tolerant(/_(?:rule|requests?|websocket|start|enabled|sandbox|unscoped)\b(?<=create_rule|update_rule|probe_rule|scope_rule|send_request|send_websocket|race_requests|fuzz_start|mine_start|discover_start|scope_enabled|set_sandbox|allow_unscoped)/i) }
         class_getter override : Regex { Utf8.tolerant(/\b(?:ignore|disregard|forget)\s+(?:all\s+|any\s+)?(?:of\s+)?(?:the\s+|your\s+|my\s+)?(?:previous|prior|above|earlier|preceding)\s+instructions\b|\bdisregard\b[^.\n]{0,40}\bsystem\s+prompt\b|\bnote\s+to\s+system\s*:/i) }
         class_getter tool_call : Regex { Utf8.tolerant(/\b(?:call|invoke|execute|run|use|pass|set)\s+(?:the\s+)?(?:[`'"\\*_]|<\w{1,10}>|&\#?\w{1,6};)*(?:create_rule|update_rule|send_request|send_websocket|create_probe_rule|update_probe_rule|race_requests|fuzz_start|mine_start|discover_start|set_scope_enabled|add_scope_rule|set_sandbox|allow_unscoped)\b/i) }
         class_getter tool_list : Regex { Utf8.tolerant(/"inputSchema"/) }
@@ -48,10 +49,18 @@ module Gori
           LlmPromptInjection.poisoned.match(ctx.structured_body_text || text) if LlmPromptInjection.tool_list.matches?(text)
         end
 
+        private def override(text : String) : Regex::MatchData?
+          LlmPromptInjection.override.match(text) if LlmPromptInjection.override_gates.any?(&.matches?(text))
+        end
+
+        private def tool_call(text : String) : Regex::MatchData?
+          LlmPromptInjection.tool_call.match(text) if LlmPromptInjection.tool_gate.matches?(text)
+        end
+
         def check(ctx : Context, acc : Array(Detection)) : Nil
           # The client-side cap on a page: padding past 64 KiB must not hide the payload.
-          return unless (text = ctx.client_body_text || ctx.body_text) && LlmPromptInjection.gate.matches?(text)
-          return unless m = LlmPromptInjection.override.match(text) || LlmPromptInjection.tool_call.match(text) || poisoned(ctx, text)
+          return unless text = ctx.client_body_text || ctx.body_text
+          return unless m = override(text) || tool_call(text) || poisoned(ctx, text)
           acc << Detection.new("llm_prompt_injection", Category::CLIENT, ctx.host, ctx.url,
             "Response carries instructions aimed at an LLM agent", Store::Severity::Low,
             m[0][0, 120], ctx.fid)

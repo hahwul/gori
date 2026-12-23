@@ -89,6 +89,16 @@ private def run(store, backend, flow = nil, opts = A::Options::DEFAULT) : Array(
 end
 
 describe A::VerboseError do
+  it "unescapes a JSON body once from the left, as five gsubs in a row did" do
+    gsubs = ->(t : String) { t.gsub("\\n", "\n").gsub("\\t", "\t").gsub("\\r", "\r").gsub("\\\"", "\"").gsub("\\/", "/") }
+    pieces = ["\\", "n", "t", "r", "\"", "/", "u0041", "é", " "]
+    pieces.each_repeated_permutation(4) do |parts|
+      text = parts.join
+      A::VerboseError.json_unescaped(text).should eq(gsubs.call(text))
+    end
+    A::VerboseError.json_unescaped("").should eq("")
+  end
+
   rule = A::VerboseError.new
 
   describe "fires" do

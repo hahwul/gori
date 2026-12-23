@@ -72,20 +72,14 @@ module Gori
           ].map { |(marker, label, suffixes, severity)| {Utf8.tolerant(marker), label, suffixes, severity} }
         end
 
-        # One alternation pass instead of ten on the miss — and the miss is every ordinary 404,
-        # which is the volume this rule actually sees. Each branch is the shortest literal that
-        # still belongs to exactly one signature above, so a gate hit is very nearly a real hit and
-        # the second stage runs on almost nothing. Same two-stage shape as `sourcemap`/`exposed_config`;
-        # the gate is a REGEX rather than a chain of `String#includes?` for the reason spelled out
-        # there — PCRE2 memchr-skips a literal where `includes?` walks every offset.
-        class_getter needle : Regex { Utf8.tolerant(/NoSuchBucket|GitHub Pages site here|no-such-app\.html|know of the site which you seek|shop is currently unavailable|Fastly error: unknown domain|Web [Ss]ite not found|Web app not found|Help Center Closed|DEPLOYMENT_NOT_FOUND|currently exist at this address/) }
-
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless resp = ctx.response
           return unless resp.status >= 400
-          text = ctx.body_text
-          return if text.nil? || !SubdomainTakeover.needle.matches?(text)
+          return unless text = ctx.body_text
           host = ctx.host.downcase
+          # Ten anchored scans, with no alternation gate in front: the miss is every ordinary 404,
+          # and one eleven-way alternation cost three times what the ten cost (23µs against 7µs
+          # over an 18 KB page).
           SubdomainTakeover.signatures.each do |(marker, service, own, sev)|
             next unless marker.matches?(text)
             next if provider_host?(host, own)

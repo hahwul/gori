@@ -55,11 +55,10 @@ module Gori
             {/<title>(?:PHP [^<\s]{1,40} - )?phpinfo\(\)<\/title>/i,
              "phpinfo() output", Store::Severity::Medium},
             # An Apache/nginx password file: `user:$apr1$…` (or bcrypt / SHA-512 crypt). The hash
-            # prefix is the anchor — a bare `user:password` line would match nothing here. This is
-            # the one signature whose own first-byte set is just `\n`, so it is the least skippable
-            # of the five; it still measured 7.5µs over the 16 KiB prefix, against 35µs for the
-            # `:$` byte search that used to guard it.
-            {/(?:\A|\n)[\w.\-]{1,64}:\$(?:apr1|2[aby]|5|6)\$[^\s:]{8,}/,
+            # prefix is the anchor — a bare `user:password` line would match nothing here. `^` under
+            # `/m`, not `(?:\A|\n)`: the same positions, and PCRE can skip from newline to newline
+            # (see `BodyLeaks.error_signatures`), 6.1µs to 1.0µs over the 16 KiB prefix.
+            {/^[\w.\-]{1,64}:\$(?:apr1|2[aby]|5|6)\$[^\s:]{8,}/m,
              ".htpasswd credentials", Store::Severity::High},
             # wp-config.php served as source instead of executed: the DB password define().
             {/define\s*\(\s*['"]DB_PASSWORD['"]\s*,/,
@@ -84,7 +83,8 @@ module Gori
         # The value is read on the key's OWN line and must be one: `\s` crossed the newline, so an
         # empty `APP_KEY=` matched on the next line. Empty, `null`, an empty quoted string and a
         # trailing comment are what a stock `.env.example` ships (Laravel's has all but the last).
-        class_getter dotenv : Regex { Utf8.tolerant(/(?:\A|\n)(?:DB_PASSWORD|DB_USERNAME|DATABASE_URL|APP_KEY|APP_SECRET|SECRET_KEY|SECRET_KEY_BASE|AWS_SECRET_ACCESS_KEY|STRIPE_SECRET_KEY|JWT_SECRET|MAIL_PASSWORD|REDIS_PASSWORD)[ \t]*=[ \t]*(?!(?:null|""|'')[ \t]*(?:[\r\n#]|\z))[^\s#]/) }
+        # `^` under `/m` for the reason `.htpasswd` has it (27.1µs to 4.3µs over 18 KB).
+        class_getter dotenv : Regex { Utf8.tolerant(/^(?:DB_PASSWORD|DB_USERNAME|DATABASE_URL|APP_KEY|APP_SECRET|SECRET_KEY|SECRET_KEY_BASE|AWS_SECRET_ACCESS_KEY|STRIPE_SECRET_KEY|JWT_SECRET|MAIL_PASSWORD|REDIS_PASSWORD)[ \t]*=[ \t]*(?!(?:null|""|'')[ \t]*(?:[\r\n#]|\z))[^\s#]/m) }
 
         # Every artifact here DECLARES ITSELF in its opening bytes: `[core]` opens a git config,
         # `<title>phpinfo()</title>` is in the document head, an `.htpasswd` record is line one,

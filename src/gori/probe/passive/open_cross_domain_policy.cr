@@ -23,8 +23,10 @@ module Gori
         end
 
         # Prefilter: the policy root element. An ordinary XML/HTML body never carries it, so the
-        # wildcard scan is skipped for essentially all traffic.
-        class_getter root : Regex { Utf8.tolerant(/<(?:cross-domain-policy|access-policy)\b/i) }
+        # wildcard scan is skipped for essentially all traffic. It opens on the literal both names
+        # end in and looks back for the rest: opening on `<` made every tag of a page a start to
+        # try (13.5µs over an 18 KB page, 0.5µs this way).
+        class_getter root : Regex { Utf8.tolerant(/-policy\b(?<=<cross-domain-policy|<access-policy)/i) }
 
         # A wildcard grant in either dialect: Flash `<allow-access-from domain="*">` /
         # `<allow-http-request-headers-from domain="*">`, or Silverlight `<domain uri="*">`. The

@@ -1,3 +1,4 @@
+require "../../ascii_bytes"
 require "../../utf8"
 
 module Gori
@@ -58,7 +59,7 @@ module Gori
             {/\bdocument\.location\b/, "document.location"},
             {/\bwindow\.name\b/, "window.name"},
             {/\bhistory\.state\b/, "history.state"},
-            {/\b(?:e|ev|evt|event|msg|message)\.data\b/, MESSAGE_DATA},
+            {/\b(?:#{MESSAGE_VARS.join('|')})\.data\b/, MESSAGE_DATA},
             {/\b(?:localStorage|sessionStorage)\.getItem\b/, "web storage"},
             # No `URLSearchParams` entry, deliberately. It was here and it is DOMINATED: the
             # source↔sink window is bounded by BOUNDS (';' '{' '}' '\n'), so a constructor in an
@@ -97,6 +98,15 @@ module Gori
              {"URL" => 3, "documentURI" => 4, "baseURI" => 5, "referrer" => 6, "cookie" => 7, "location" => 8}},
           ] of {Regex, Hash(String, Int32)}).map { |(re, slots)| {Utf8.tolerant(re), slots} }
         end
+
+        # The names a message handler's event goes by.
+        MESSAGE_VARS = %w[e ev evt event msg message]
+
+        # Whether the `MESSAGE_DATA` source matches at all. Its short names leave PCRE no literal to
+        # skip to, so it was two thirds of the source index (7µs of 10µs over an 11 KB script);
+        # opening on `.data` and looking back for a name costs 0.4µs, and few scripts have one. One
+        # lookbehind branch per name: PCRE2 before 10.43 wants each of a fixed length.
+        class_getter message_data_gate : Regex { Utf8.tolerant(/\.data\b(?<=#{MESSAGE_VARS.join('|') { |name| "\\b#{name}\\.data" }})/) }
 
         # SOURCES entries no SOURCE_SCANS group covers, scanned individually. DERIVED, not
         # written out: a hardcoded index list is a silent-failure shape here, because a new
@@ -160,6 +170,34 @@ module Gori
           def [](index : Int32) : Char
             @bytes[index].unsafe_chr
           end
+
+          # The first byte at or after `from` that can start a comment, a string or a regex
+          # (`/ " ' ``), or the end.
+          def token_at(from : Int32) : Int32
+            AsciiBytes.index_any(@bytes, from, 0x2F_u8, 0x22_u8, 0x27_u8, 0x60_u8)
+          end
+
+          # The first byte at or after `from` that a string opened by `quote` cannot treat as plain
+          # content: an escape, the closing delimiter, or a template's `$`. The end if none.
+          def string_stop(from : Int32, quote : Char) : Int32
+            close = quote.ord.to_u8
+            AsciiBytes.index_any(@bytes, from, close, 0x5C_u8, quote == '`' ? 0x24_u8 : close, close)
+          end
+
+          # The index of the last non-space byte in [from, to), or nil.
+          def last_code(from : Int32, to : Int32) : Int32?
+            i = to
+            while i > from
+              i -= 1
+              return i unless @bytes[i].unsafe_chr.ascii_whitespace?
+            end
+            nil
+          end
+
+          # The first `byte` at or after `from`, or the end.
+          def seek(byte : UInt8, from : Int32) : Int32
+            from < @bytes.size ? (@bytes.index(byte, from) || @bytes.size) : @bytes.size
+          end
         end
 
         # Executable JS fragments in a response body, RAW (not yet stripped). `html`/`js` come
@@ -195,8 +233,8 @@ module Gori
         # A nil side is one this call is not building (`strip` builds only `code`,
         # `strip_comments` only `kept`); `strip_both` builds both.
         #
-        # Each side starts as a COPY of the source, and the lexer can only blank one byte of it:
-        # `blank` on both sides, `blank_code` on the code side alone. So "every BYTE offset in
+        # Each side starts as a COPY of the source, and the lexer can only blank a byte range of
+        # it: `blank` on both sides, `blank_code` on the code side alone. So "every BYTE offset in
         # either view is the source's offset", the invariant this file and `JsRefs` rest on, is
         # the shape rather than an argument, and a code char costs nothing at all. Writing every
         # char into two `String::Builder`s instead was most of the lex on a 1 MiB bundle.
@@ -204,13 +242,13 @@ module Gori
           def initialize(@code : Bytes?, @kept : Bytes?)
           end
 
-          def blank(i : Int32) : Nil
-            blank_code(i)
-            @kept.try { |side| side[i] = 0x20_u8 }
+          def blank(from : Int32, to : Int32) : Nil
+            blank_code(from, to)
+            @kept.try(&.[from, to - from].fill(0x20_u8))
           end
 
-          def blank_code(i : Int32) : Nil
-            @code.try { |side| side[i] = 0x20_u8 }
+          def blank_code(from : Int32, to : Int32) : Nil
+            @code.try(&.[from, to - from].fill(0x20_u8))
           end
         end
 
@@ -254,9 +292,8 @@ module Gori
           lex(js, code: true, kept: true)
         end
 
-        # Opens a string / template literal. One home so the three places that ask — the top-level
-        # dispatch, a nested literal inside a `${…}`, and the closing-delimiter test — cannot
-        # drift apart on which quotes count.
+        # Opens a string / template literal. `ByteChars#token_at` stops on the same three, so a
+        # quote added here and not there would never open a string in top-level code.
         private def self.quote?(ch : Char) : Bool
           ch == '\'' || ch == '"' || ch == '`'
         end
@@ -293,27 +330,26 @@ module Gori
           end
         end
 
+        # A run of plain code at a time: nothing in it can start a token, so it is skipped without
+        # a look at each token test, and only the run's last non-space char is worth reading. Going
+        # char by char, dispatch and `last` included, was 24µs of the 40µs DomXss took over an
+        # 11 KB script (bench/probe_passive_bench).
         private def self.lex(chars : ByteChars, n : Int32, out_to : Sink) : Nil
           i = 0
           last = -1 # index of the last non-space CODE char, for `regex_start?`
           while i < n
-            # The token dispatch is spelled out here rather than delegated to a nilable-result
-            # helper: the OVERWHELMINGLY common case is an ordinary code character, and deciding
-            # it from the char in the loop keeps this hot path on a plain Int32. The branch
-            # order (comment, then string, then regex) is what both projections use.
-            c = chars[i]
-            if c == '/' && i + 1 < n && chars[i + 1] == '/'
-              i = blank_line_comment(chars, i, n, out_to)
-            elsif c == '/' && i + 1 < n && chars[i + 1] == '*'
-              i = blank_block_comment(chars, i, n, out_to)
-            elsif quote?(c)
-              i = lex_string(chars, i, n, out_to, 0)
+            run = i
+            i = chars.token_at(i)
+            break if i >= n
+            last = chars.last_code(run, i) || last
+            # The branch order (comment, then string, then regex) is what both projections use.
+            if j = lex_comment_at(chars, i, n, out_to)
+              i = j
+            elsif j = lex_literal_at(chars, i, n, out_to, -1, last)
+              i = j
               last = i - 1 # a literal ends an operand: its closing delimiter makes a `/` division
-            elsif c == '/' && regex_start?(chars, last)
-              i = lex_regex(chars, i, n)
-              last = i - 1
             else
-              last = i unless c.ascii_whitespace?
+              last = i # a `/` that divides
               i += 1
             end
           end
@@ -403,10 +439,7 @@ module Gori
         # return the end index, so the caller's `while i < n` loop terminates immediately. Both
         # projections blank here — past the depth cap neither view is trustworthy.
         private def self.blank_rest(chars : ByteChars, i : Int32, n : Int32, out_to : Sink) : Int32
-          while i < n
-            out_to.blank(i)
-            i += 1
-          end
+          out_to.blank(i, n)
           n
         end
 
@@ -433,10 +466,13 @@ module Gori
           quote = chars[i]
           i += 1 # opening delimiter kept on both sides
           while i < n
+            from = i
+            i = chars.string_stop(i, quote)
+            out_to.blank_code(from, i) if i > from # content blanked (incl. newlines inside a template), or kept
+            break if i >= n
             ch = chars[i]
             if ch == '\\' && i + 1 < n
-              out_to.blank_code(i) # escaped pair: blanked as two spaces, kept verbatim
-              out_to.blank_code(i + 1)
+              out_to.blank_code(i, i + 2) # escaped pair: blanked as two spaces, kept verbatim
               i += 2
             elsif quote == '`' && ch == '$' && i + 1 < n && chars[i + 1] == '{'
               i = lex_interpolation(chars, i, n, out_to, depth)
@@ -444,7 +480,7 @@ module Gori
               i += 1 # closing delimiter kept on both sides
               break
             else
-              out_to.blank_code(i) # content blanked (incl. newlines inside a template), or kept
+              out_to.blank_code(i, i + 1) # a `$` or a final `\` that is only content
               i += 1
             end
           end
@@ -462,8 +498,7 @@ module Gori
         # too. `i` points at `$`.
         private def self.lex_interpolation(chars : ByteChars, i : Int32, n : Int32, out_to : Sink, depth : Int32) : Int32
           return blank_rest(chars, i, n, out_to) if depth >= MAX_INTERP_DEPTH
-          out_to.blank_code(i) # blank the '${' delimiter on the code side (offset-preserved)
-          out_to.blank_code(i + 1)
+          out_to.blank_code(i, i + 2) # blank the '${' delimiter on the code side (offset-preserved)
           i += 2
           braces = 1
           last = i - 1 # the `{`: a `/` right after it opens a regex
@@ -471,7 +506,7 @@ module Gori
             ch = chars[i]
             if ch == '{' || ch == '}'
               braces += ch == '{' ? 1 : -1
-              out_to.blank_code(i) if ch == '}' && braces == 0 # blank the OUTER closing '}'
+              out_to.blank_code(i, i + 1) if ch == '}' && braces == 0 # blank the OUTER closing '}'
               last = i
               i += 1
             elsif j = lex_comment_at(chars, i, n, out_to)
@@ -487,10 +522,10 @@ module Gori
           i
         end
 
-        # If chars[i] starts a string, a template or a regex literal inside an interpolation, consume
-        # it and return the index past it; else nil. The regex is what `${s.replace(/"/g,"&quot;")}`
-        # needs: read as code, its `"` opened a string and blanked the rest of the script (Vue's
-        # production build has one).
+        # If chars[i] starts a string, a template or a regex literal, consume it and return the index
+        # past it; else nil. `depth` is the caller's own nesting, -1 at the top level. Inside an
+        # interpolation the regex is what `${s.replace(/"/g,"&quot;")}` needs: read as code, its `"`
+        # opened a string and blanked the rest of the script (Vue's production build has one).
         private def self.lex_literal_at(chars : ByteChars, i : Int32, n : Int32, out_to : Sink, depth : Int32, last : Int32) : Int32?
           if quote?(chars[i])
             lex_string(chars, i, n, out_to, depth + 1)
@@ -501,31 +536,21 @@ module Gori
 
         # Blank a // comment through end-of-line (the terminating newline is left to the caller).
         private def self.blank_line_comment(chars : ByteChars, i : Int32, n : Int32, out_to : Sink) : Int32
-          out_to.blank(i)
-          out_to.blank(i + 1)
-          i += 2
-          while i < n && chars[i] != '\n'
-            out_to.blank(i)
-            i += 1
-          end
-          i
+          stop = chars.seek('\n'.ord.to_u8, i + 2)
+          out_to.blank(i, stop)
+          stop
         end
 
         # Blank a /* … */ comment, delimiters included.
         private def self.blank_block_comment(chars : ByteChars, i : Int32, n : Int32, out_to : Sink) : Int32
-          out_to.blank(i)
-          out_to.blank(i + 1)
-          i += 2
-          while i < n && !(chars[i] == '*' && i + 1 < n && chars[i + 1] == '/')
-            out_to.blank(i)
-            i += 1
+          star = chars.seek('*'.ord.to_u8, i + 2)
+          while star < n && !(star + 1 < n && chars[star + 1] == '/')
+            star += 1
+            star = chars.seek('*'.ord.to_u8, star) unless star < n && chars[star] == '*' # a banner's run
           end
-          if i < n
-            out_to.blank(i)
-            out_to.blank(i + 1)
-            i += 2
-          end
-          i
+          stop = {star + 2, n}.min
+          out_to.blank(i, stop)
+          stop
         end
 
         # DOM-XSS suspects in one STRIPPED script: {source label, sink label} for every sink
@@ -995,7 +1020,8 @@ module Gori
             end
           end
           JsScan.solo_sources.each do |slot|
-            re = JsScan.sources[slot][0]
+            re, label = JsScan.sources[slot]
+            next if label == MESSAGE_DATA && !JsScan.message_data_gate.matches?(code)
             code.scan(re) { |m| buckets[slot] << {m.byte_begin(0), m.byte_end(0)} }
           end
           index = [] of {Array({Int32, Int32}), String}

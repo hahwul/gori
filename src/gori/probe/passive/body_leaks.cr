@@ -54,8 +54,11 @@ module Gori
           OnError
         end
 
-        class_getter error_signatures : Array({Regex, String, Shown}) do
-          [
+        # The last field is a prefilter for a pattern PCRE cannot skip a clean body on, because it
+        # opens on whitespace or on a word every page holds (`at `): a piece of the pattern's own
+        # source that every match must contain. `spec/probe/passive/prefilter_spec.cr` checks that.
+        class_getter error_signatures : Array({Regex, String, Shown, Regex?}) do
+          ([
             # A real CPython traceback is ALWAYS the header followed by its first `File "…",
             # line N` frame, so the frame is required here — the header ALONE is prose (a
             # tutorial, a changelog, a Q&A page NAMING the traceback), which is the same "not
@@ -72,11 +75,11 @@ module Gori
             {/File "[^"]*\.py", line \d+/, "Python stack frame", Shown::OnError},
             # Ruby backtrace frame: the `:in ` distinguishes a real frame from a config path.
             {/\.rb:\d+:in /, "Ruby backtrace frame", Shown::OnError},
-            {/\bat [\w.$]+\([\w]+\.java:\d+\)/, "Java stack frame", Shown::OnError},
+            {/\bat [\w.$]+\([\w]+\.java:\d+\)/, "Java stack frame", Shown::OnError, /\.java:\d+\)/},
             # The same frame inside a JSON string, as Spring Boot's `trace` member prints it: the
             # escaped tab puts a `t` right before `at`, so the `\b` above never holds there.
             {/\\tat [\w.$\/]+\([\w$]+\.java:\d+\)/, "Java stack frame", Shown::OnError},
-            {/^\s+at [\w.$<>]+ \([^)]*:\d+:\d+\)/m, "Node.js stack frame", Shown::OnError},
+            {/^\s+at [\w.$<>]+ \([^)]*:\d+:\d+\)/m, "Node.js stack frame", Shown::OnError, /at [\w.$<>]+ \(/},
             # The same frame inside JSON: one string with escaped newlines (Express and Nest error
             # bodies) or one string per frame (Apollo's `extensions.stacktrace`).
             {/(?:\\n|") {2,8}at (?:async )?(?:[\w.$<>\[\] ]{1,200} \()?[^\s"()]{1,300}:\d+:\d+\)?(?=\\n|")/, "Node.js stack frame", Shown::OnError},
@@ -91,14 +94,15 @@ module Gori
             {/\bjava\.lang\.[A-Z]\w+(?:Error|Exception)(?::|\r?\n\s*at )/, "Java exception", Shown::OnError},
             # Require a real stack-frame shape (start-of-line `at …(` call site) like the sibling
             # Java/Node frames — a bare "…at org.springframework.Foo…" in prose must NOT match.
-            {/^\s*at org\.springframework\.[\w.$]{4,}\(/m, "Spring framework trace", Shown::OnError},
+            {/^\s*at org\.springframework\.[\w.$]{4,}\(/m, "Spring framework trace", Shown::OnError, /org\.springframework\./},
             # Any namespace depth under System or Microsoft (`System.Collections.Generic.
             # KeyNotFoundException`, `Microsoft.AspNetCore.Http.BadHttpRequestException`), with the
             # same error-shaped tail, so a type merely named in prose still does not match. The
             # depth is bounded: an open repeat was quadratic on a body of `System.` segments.
-            {/\b(?:System|Microsoft)(?:\.[A-Z]\w*){0,8}\.[A-Z]\w*Exception(?: \(0x[0-9A-Fa-f]{8}\))?(?::|\r?\n\s*at )/, ".NET exception", Shown::OnError},
+            {/\b(?:System|Microsoft)(?:\.[A-Z]\w*){0,8}\.[A-Z]\w*Exception(?: \(0x[0-9A-Fa-f]{8}\))?(?::|\r?\n\s*at )/, ".NET exception", Shown::OnError,
+             /Exception(?: \(0x[0-9A-Fa-f]{8}\))?(?::|\r?\n\s*at )/},
             # A .NET frame with its source position, the shape a developer exception page prints.
-            {/\bat [\w.`<>$]+\([^)\r\n]*\) in [^\r\n]*\.cs:line \d+/, ".NET stack frame", Shown::OnError},
+            {/\bat [\w.`<>$]+\([^)\r\n]*\) in [^\r\n]*\.cs:line \d+/, ".NET stack frame", Shown::OnError, /\.cs:line \d+/},
             # Rails: any ActiveRecord class, but only when error-shaped (`: message` / newline-
             # `at`), so a real error (RecordNotFound, Rollback, StatementInvalid, …) is caught
             # while the ubiquitous doc mention "ActiveRecord::Base guide" is not.
@@ -127,7 +131,9 @@ module Gori
             # so a prose mention of "goroutine" does not match.
             {/\bgoroutine \d+ \[[\w ]+\]:/, "Go stack trace", Shown::OnError},
             {/^Stack trace:\s*(?:\n|#\d)/m, "stack trace", Shown::Inline},
-          ].map { |(pat, label, shown)| {Utf8.tolerant(pat), label, shown} }
+          ] of {Regex, String, Shown} | {Regex, String, Shown, Regex}).map do |entry|
+            {Utf8.tolerant(entry[0]), entry[1], entry[2], Utf8.tolerant(entry[3]?)}
+          end
         end
 
         # An active sub-resource (script/iframe) loaded over plain http on an https page —
@@ -176,7 +182,14 @@ module Gori
         # right tool where the sibling rules use it — a Content-Type or a request target, where
         # the input is short (so the naive scan never gets going) or possibly INVALID UTF-8, on
         # which PCRE2 raises outright.
+        #
+        # `javascript:` is the same kind of literal for INLINE_JS_URI, whose attribute-name
+        # alternation leaves PCRE no byte to skip on: 22.2µs over an 18 KB page, 0.6µs gated.
+        class_getter js_uri_gate : Regex { Utf8.tolerant(/javascript:/i) }
         class_getter http_gate : Regex { Utf8.tolerant(/http:\/\//i) }
+        # The end of a `src=http://`, which both `src` patterns need and most pages that link to
+        # http:// lack. Without its `s`: under /i that is also U+017F, and PCRE then skips nothing.
+        class_getter src_gate : Regex { Utf8.tolerant(/rc\s*=\s*["']?http:\/\//i) }
         class_getter blank_gate : Regex { Utf8.tolerant(/_blank/i) }
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
@@ -195,11 +208,11 @@ module Gori
           # that PCRE's first-byte optimization uses to skip a clean body in ~memchr time.
           # A single `Regex.union` alternation is ~5× SLOWER (measured, bench/probe_bench):
           # it defeats that per-pattern prefilter, so the loop stays.
-          BodyLeaks.error_signatures.each do |(pat, label, _)|
-            acc << leak(ctx, "error_stack_leak", "Error/stack trace disclosed", Store::Severity::Medium, label) if pat.matches?(text)
+          BodyLeaks.error_signatures.each do |(pat, label, _, gate)|
+            acc << leak(ctx, "error_stack_leak", "Error/stack trace disclosed", Store::Severity::Medium, label) if disclosed?(pat, gate, text)
           end
-          Secrets.patterns.each do |(pat, label)|
-            acc << leak(ctx, "secret_in_body", "Credential/secret disclosed in response body", Store::Severity::High, label) if pat.matches?(text)
+          Secrets.patterns.each do |(pat, label, gate)|
+            acc << leak(ctx, "secret_in_body", "Credential/secret disclosed in response body", Store::Severity::High, label) if disclosed?(pat, gate, text)
           end
           # A Google API key is made to be shipped in a page (see Secrets.google_api_key).
           acc << leak(ctx, "google_api_key_in_body", "Google API key in a response body",
@@ -212,6 +225,10 @@ module Gori
           # see check_html_sinks. It is nil only when the body is empty, which `text` above has
           # already ruled out for this branch, so the fallback is belt-and-braces.
           check_html_sinks(ctx, acc, ctx.client_body_text || text) if ctx.html?
+        end
+
+        private def disclosed?(pattern : Regex, prefilter : Regex?, text : String) : Bool
+          (prefilter.nil? || prefilter.matches?(text)) && pattern.matches?(text)
         end
 
         private def check_private_ip(ctx : Context, acc : Array(Detection), text : String) : Nil
@@ -256,12 +273,7 @@ module Gori
         # scan is a different, measurable trade from widening a tag scan.
         private def check_html_sinks(ctx : Context, acc : Array(Detection), text : String) : Nil
           check_mixed_content(ctx, acc, text) if ctx.scheme == "https" && BodyLeaks.http_gate.matches?(text)
-          # INLINE_JS_URI runs UNGUARDED: it already opens on an attribute-name alternation that
-          # PCRE anchors well (55.4µs on the 200 KiB page), so the `javascript:` gate in front of
-          # it (105.4µs) was pure overhead — a prefilter in front of something that prefilters
-          # itself, which is the trap the gates above are sized against. ANCHOR_BLANK is the
-          # opposite case and keeps its gate: it opens on `<a`, so unguarded it costs 121.1µs.
-          if BodyLeaks.inline_js_uri.matches?(text)
+          if BodyLeaks.js_uri_gate.matches?(text) && BodyLeaks.inline_js_uri.matches?(text)
             acc << Detection.new("inline_js_uri", Category::CLIENT, ctx.host, ctx.url,
               "javascript: URL in an HTML attribute", Store::Severity::Low, nil, ctx.fid)
           end
@@ -272,11 +284,12 @@ module Gori
         # has passed, so a page with no cleartext URL at all pays one literal PCRE pass (56.9µs
         # on a 200 KiB page) instead of five structural ones.
         private def check_mixed_content(ctx : Context, acc : Array(Detection), text : String) : Nil
-          if BodyLeaks.mixed_active.matches?(text) || BodyLeaks.mixed_active_link.matches?(text) || BodyLeaks.mixed_active_object.matches?(text)
+          cleartext_src = BodyLeaks.src_gate.matches?(text)
+          if (cleartext_src && BodyLeaks.mixed_active.matches?(text)) || BodyLeaks.mixed_active_link.matches?(text) || BodyLeaks.mixed_active_object.matches?(text)
             acc << Detection.new("mixed_content", Category::HEADERS, ctx.host, ctx.url,
               "Active mixed content (http:// sub-resource on an HTTPS page)", Store::Severity::Low, nil, ctx.fid)
           end
-          if BodyLeaks.mixed_passive.matches?(text)
+          if cleartext_src && BodyLeaks.mixed_passive.matches?(text)
             acc << Detection.new("mixed_passive", Category::HEADERS, ctx.host, ctx.url,
               "Passive mixed content (http:// image/media on an HTTPS page)", Store::Severity::Info, nil, ctx.fid)
           end
