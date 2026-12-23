@@ -1,5 +1,5 @@
-require "../spec_helper"
-require "../support/memory_backend"
+require "../support/settings"
+require "../support/read_pane"
 
 include Gori::Tui
 
@@ -10,16 +10,6 @@ include Gori::Tui
 # and it is what six read-only-but-unselectable panes are being built on.
 private def pane_source(n : Int32) : Array(String)
   (0...n).map { |i| i == 3 ? "LONG#{"." * 60}TAIL" : "line#{i} word#{i}" }
-end
-
-# The backend is one column WIDER than the rect: `Frame.scroll_gauge` rides the border column
-# immediately right of the content (real callers pass `card.inset(1, 1)`), so a rect flush to the
-# backend's edge would push the gauge off-grid and silently drop it from every assertion.
-private def render_pane(pane : ReadPane, w = 40, h = 6, focused = true,
-                        styled_at : (Int32 -> Highlight::Line)? = nil) : MemoryBackend
-  b = MemoryBackend.new(w + 1, h)
-  pane.render(Screen.new(b), Rect.new(0, 0, w, h), focused, styled_at)
-  b
 end
 
 describe Gori::Tui::ReadPane do

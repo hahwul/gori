@@ -17,21 +17,21 @@ describe "status-strip wording and glyphs" do
     offenders = [] of String
     paths = glob_files(root, "**", "*.cr").sort
     paths.each do |path|
-      File.open(path) do |file|
-        file.each_line.with_index(1) do |line, n|
-          if line.includes?("confirm(") && line.matches?(/\\"#\{/)
-            offenders << "#{path}:#{n} — use curly quotes in confirm bodies"
-          end
-          next unless line.includes?("status") || line.includes?("toast")
-          rules.each do |pattern, rule|
-            offenders << "#{path}:#{n} — #{rule}: #{line.strip}" if line.matches?(pattern)
-          end
-          # The error glyph belongs to the toast kind, independent of its text.
-          next unless line.matches?(/(status\(|@toast =|toast\()/)
-          line.scan(/"([a-z]+ error): #\{/) do |m|
-            emitted << m[1]
-            offenders << "#{path}:#{n} — missing :error" unless line.includes?(", :error)")
-          end
+      source = File.read(path)
+      next unless source.matches?(/status|toast|confirm\(/)
+      source.each_line.with_index(1) do |line, n|
+        if line.matches?(/confirm\(/) && line.matches?(/\\"#\{/)
+          offenders << "#{path}:#{n} — use curly quotes in confirm bodies"
+        end
+        next unless line.matches?(/status|toast/)
+        rules.each do |pattern, rule|
+          offenders << "#{path}:#{n} — #{rule}: #{line.strip}" if line.matches?(pattern)
+        end
+        # The error glyph belongs to the toast kind, independent of its text.
+        next unless line.matches?(/(status\(|@toast =|toast\()/)
+        line.scan(/"([a-z]+ error): #\{/) do |m|
+          emitted << m[1]
+          offenders << "#{path}:#{n} — missing :error" unless line.includes?(", :error)")
         end
       end
     end

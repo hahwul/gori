@@ -1,5 +1,5 @@
-require "../spec_helper"
-require "../support/memory_backend"
+require "../support/settings"
+require "../support/read_pane"
 
 include Gori::Tui
 
@@ -16,35 +16,16 @@ private def search_pane(lines : Array(String)) : ReadPane
   pane
 end
 
-# One column wider than the rect — `Frame.scroll_gauge` rides the border column right of the
-# content, exactly as in read_pane_spec.
-private def render_pane(pane : ReadPane, w = 40, h = 6, focused = true) : MemoryBackend
-  b = MemoryBackend.new(w + 1, h)
-  pane.render(Screen.new(b), Rect.new(0, 0, w, h), focused)
-  b
-end
-
 private def yellow_cols(b : MemoryBackend, y : Int32, w = 40) : Array(Int32)
   (0...w).select { |x| b.bg_at(x, y) == Theme.yellow }
 end
 
 describe "Gori::Tui::ReadPane ^F search" do
   describe "#search_lines" do
-    it "answers 0-based indices of the matching lines" do
-      pane = search_pane(["alpha", "beta token", "gamma", "TOKEN again"])
+    it "returns each matching line index once, ignoring case" do
+      pane = search_pane(["alpha", "beta token TOKEN", "gamma", "TOKEN again"])
       pane.search_lines("token").should eq([1, 3])
-    end
-
-    it "matches case-insensitively, like every other ^F target" do
-      pane = search_pane(["Bearer eyJhbG", "bearer x"])
-      pane.search_lines("BEARER").should eq([0, 1])
-      pane.search_lines("bearer").should eq([0, 1])
-    end
-
-    it "counts a line once however many times the query occurs on it" do
-      # Line indices, not occurrences: the prompt steps `search_hits`, one per occurrence.
-      pane = search_pane(["a a a", "b"])
-      pane.search_lines("a").should eq([0])
+      pane.search_lines("TOKEN").should eq([1, 3])
     end
   end
 

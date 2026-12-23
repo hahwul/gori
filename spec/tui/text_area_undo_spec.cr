@@ -1,6 +1,15 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/bindings"
+require "../../src/gori/tui/text_area"
 
 include Gori::Tui
+
+# Each retained line counts toward the undo budget. Share the line's storage
+# so reaching that budget takes one allocation for the contents.
+private def replace_with_rows(area : TextArea, count : Int32, line : String)
+  area.replace_from_outside("\r\r\n" * (count - 1))
+  count.times { |i| area.replace_line(i, line, fold: true) }
+end
 
 describe "TextArea undo spans" do
   it "retains just the edited rows and keeps the most recent 100 steps" do
@@ -20,27 +29,31 @@ describe "TextArea undo spans" do
   end
 
   it "evicts old edits by bytes and keeps a whole oversized replacement undoable" do
-    large = "a" * (UndoHistory::MAX_BYTES // 2).to_i
+    row = "a" * (UndoHistory::MAX_BYTES // 64).to_i
     area = TextArea.new("first")
-    area.replace_from_outside(large)
-    area.replace_from_outside(large + "b")
+    replace_with_rows(area, 32, row)
+    replace_with_rows(area, 33, row)
     area.replace_from_outside("last")
     area.@undo_stack.size.should eq(1)
     area.undo
-    area.text.should eq(large + "b")
+    area.each_line.to_a.should eq(Array.new(33, row))
     area.undoable?.should be_false
 
-    original = large + "\r\r\n" + large
-    area.set_text(original)
+    replace_with_rows(area, 65, row)
     area.replace_from_outside("new")
+    area.@undo_stack.last.retained_bytes.should be > UndoHistory::MAX_BYTES
     area.undo
-    area.wire_text.should eq(original)
+    area.each_line.to_a.should eq(Array.new(65, row))
+    area.@eols.should eq(Array.new(64, "\r\r\n") << "")
+    area.undoable?.should be_false
   end
 
   it "counts the first folded value once and trims older steps when it grows" do
-    large = "a" * (UndoHistory::MAX_BYTES // 2).to_i
-    area = TextArea.new(large + "\r\nsmall\n" + large)
-    area.replace_line(0, "top")
+    row = "a" * (UndoHistory::MAX_BYTES // 64).to_i
+    area = TextArea.new
+    replace_with_rows(area, 63, row)
+    area.clear_undo
+    area.replace_from_outside("top\r\nsmall\n" + row)
     area.replace_line(1, "edit")
     area.@undo_stack.size.should eq(2)
     area.replace_line(2, "derived", fold: true)
@@ -49,7 +62,7 @@ describe "TextArea undo spans" do
     area.replace_line(2, "again", fold: true)
     area.@undo_stack.last.retained_bytes.should eq(weight)
     area.undo
-    area.wire_text.should eq("top\r\nsmall\n" + large)
+    area.wire_text.should eq("top\r\nsmall\n" + row)
   end
 
   it "charges line slots and exact terminators even for blank rows" do

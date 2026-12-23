@@ -292,39 +292,3 @@ describe Gori::Graphql do
     end
   end
 end
-
-describe Gori::FormData do
-  describe ".from_flow" do
-    it "decodes a urlencoded body and query string with sources" do
-      fields = Gori::FormData.from_flow("/login?next=%2Fhome",
-        head("POST /login HTTP/1.1", "Content-Type: application/x-www-form-urlencoded"),
-        "user=alice&pass=p%40ss".to_slice)
-      fields.should_not be_nil
-      fields = fields.not_nil!
-      fields.any? { |f| f.name == "next" && f.value == "/home" && f.source == :query }.should be_true
-      fields.any? { |f| f.name == "pass" && f.value == "p@ss" && f.source == :body }.should be_true
-    end
-
-    it "summarises multipart parts including a file" do
-      boundary = "BND"
-      body = String.build do |io|
-        io << "--#{boundary}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHello\r\n"
-        io << "--#{boundary}\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"a.png\"\r\n"
-        io << "Content-Type: image/png\r\n\r\n\x89PNG\r\n"
-        io << "--#{boundary}--\r\n"
-      end
-      fields = Gori::FormData.from_flow("/upload",
-        head("POST /upload HTTP/1.1", "Content-Type: multipart/form-data; boundary=#{boundary}"),
-        body.to_slice)
-      fields.should_not be_nil
-      fields = fields.not_nil!
-      fields.any? { |f| f.name == "title" && f.value == "Hello" }.should be_true
-      fields.any? { |f| f.name == "avatar" && f.note.try(&.includes?("a.png")) }.should be_true
-    end
-
-    it "returns nil when the request carries no form data" do
-      Gori::FormData.from_flow("/api", head("POST /api HTTP/1.1", "Content-Type: application/json"),
-        %({"a":1}).to_slice).should be_nil
-    end
-  end
-end

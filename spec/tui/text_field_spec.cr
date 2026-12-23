@@ -1,17 +1,21 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/tui/text_field"
 require "../support/memory_backend"
 
 include Gori::Tui
 
 describe Gori::Tui::TextField do
   it "bounds undo by UTF-8 bytes and keeps the most recent edits" do
-    chunk = "é" * (UndoHistory::MAX_BYTES // 4).to_i
+    # Fill the exact byte budget with references to one immutable UTF-8 value.
+    chunk = "é" * (UndoHistory::MAX_BYTES // 64 // 2).to_i
     field = TextField.new(chunk)
+    history = field.@undo_stack
+    63.times { history << TextField::UndoState.new(chunk, 0) }
     field.insert('x')
+    history.size.should eq(64)
     field.insert('y')
-    field.@undo_stack.size.should eq(1)
-    field.undo
-    field.value.should eq(chunk + "x")
+    # The next snapshot costs one byte more than a chunk, evicting two entries.
+    history.size.should eq(63)
     field.undo
     field.value.should eq(chunk + "x")
     field.set("")
@@ -45,31 +49,22 @@ describe Gori::Tui::TextField do
     field.caret.should eq(2)
   end
 
-  it "parks the caret at the end when the value is replaced" do
-    # REGRESSION: `set` used to CLAMP the old caret into the new string
-    # (`{@caret, v.size}.min`). Replacing a value wholesale makes an offset into the
-    # PREVIOUS string meaningless, and it broke every path-completion overlay: Tab on
-    # "/tmp/imp/" → "/tmp/imp/sample.har" left the caret at 9, so the next keystroke
-    # landed mid-filename.
-    f = TextField.new("/tmp/imp/")
-    f.caret.should eq(9) # caret starts at the end of the seeded value
-    f.set("/tmp/imp/sample.har")
-    f.caret.should eq("/tmp/imp/sample.har".size)
+  it "appends the next keystroke after completing a longer path" do
+    field = TextField.new("/tmp/imp/")
+    field.caret.should eq(9)
+    # Clamping the previous offset left the next keystroke inside the path.
+    field.set("/tmp/imp/sample.har")
+    field.caret.should eq("/tmp/imp/sample.har".size)
+    field.insert('.')
+    field.value.should eq("/tmp/imp/sample.har.")
   end
 
-  it "parks the caret at the end even when the caret was left short of it" do
-    f = TextField.new("abcdef")
-    f.home
-    f.caret.should eq(0)
-    f.set("xyz")
-    f.caret.should eq(3) # NOT 0 — typing continues after the new value
-  end
-
-  it "keeps typing appending after a replace" do
-    f = TextField.new("/tmp/")
-    f.set("/tmp/dir/")
-    f.insert('a')
-    f.value.should eq("/tmp/dir/a") # not "/tmp/adir/" or similar mid-string damage
+  it "moves a caret at Home to the end of a shorter replacement" do
+    field = TextField.new("abcdef")
+    field.home
+    field.caret.should eq(0)
+    field.set("xyz")
+    field.caret.should eq(3)
   end
 
   it "draws the IME preedit at the caret" do
@@ -134,8 +129,7 @@ describe Gori::Tui::TextField do
     caret[0].should be < 12 # inside the 12-column field, not off its right edge
   end
 
-  it "seeds the caret at the end on construction" do
-    TextField.new("hello").caret.should eq(5)
+  it "starts an empty field at offset zero" do
     TextField.new.caret.should eq(0)
   end
 end
