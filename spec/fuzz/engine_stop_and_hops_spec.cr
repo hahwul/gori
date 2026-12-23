@@ -101,6 +101,20 @@ describe "Fuzz::Engine — a stop stops" do
   end
 end
 
+describe "Fuzz::Engine#follow_redirects — what the row says about the hops" do
+  it "counts the hops that replaced the payload's own answer" do
+    cfg = F::Config.new(concurrency: 1, follow_redirects: true, max_redirects: 5)
+    {["/a", "/b"] of String? => 2, [nil] of String? => 0}.each do |locs, count|
+      be = HopBackend.new(F::Origin.new("http", "h", 80), locs)
+      rows = [] of F::Result
+      F::Engine.new(one_payload("GET /start?q=§a§ HTTP/1.1\r\nHost: h\r\n\r\n", cfg), F::Matcher.new, be, cfg)
+        .run { |ev| rows << ev.result if ev.is_a?(F::ResultEvent) }
+      rows[0].status.should eq(200)
+      rows[0].redirects.should eq(count)
+    end
+  end
+end
+
 describe "Fuzz::Engine#follow_redirects — resolving the Location" do
   it "follows a RELATIVE reference against the request that was answered" do
     sent = follow(F::Origin.new("http", "h", 80), ["next?x=1", "?y=2", "../up", "sub/leaf", nil])

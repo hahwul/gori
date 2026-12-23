@@ -66,6 +66,17 @@ private def plan(config : F::Config, *, raw : String = OTP, sources = [F::Inline
 end
 
 describe "Fuzz::Engine — payloads sent in groups" do
+  it "gives every member of a group the one time the group left, however long each took" do
+    # The fast member's row is written when the slow one has answered, 2 s after the release.
+    took = {"0" => 2_000_000_i64, "1" => 10_i64}
+    backend = GroupBackend.new(->(p : String) { R.new(Bytes.empty, nil, nil, took[p]? || 10_i64) })
+    before = Time.utc.to_unix_ms * 1000
+    rows = drain(grouped_engine(backend, 2, F::Config.new(race_count: 2))).rows
+    sent = rows.map(&.sent_at_us.not_nil!)
+    sent.uniq.size.should eq(1)
+    (sent[0] - (before - 2_000_000)).should be_close(0, 1_000_000)
+  end
+
   it "sends the sweep's own requests race_count at a time, in order" do
     backend = GroupBackend.new
     engine = grouped_engine(backend, 7, F::Config.new(race_count: 3))

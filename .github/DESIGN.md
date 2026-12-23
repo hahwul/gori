@@ -7627,3 +7627,24 @@ so the tab is evidence, linked to that capture: `$NAME` and `§` in it stay lite
 
 Add issue takes the lexicon's `a`, so Run all moves to `A` in the space menu. `⇧R` is
 unchanged. Send to Repeater is in the family only: `r` and `⇧R` both run this tab.
+
+### 2026-12-23 — Link… in the Fuzzer means the selected result
+
+Extends the Authorize entry above to the Fuzzer, whose results are not History rows either.
+Link… attached the session, a template plus a run, so an issue filed from a hit had no host and
+no evidence. With RESULTS or a result's detail focused it now attaches the row: its exchange is
+written to History (`src:fuzzer`, the session and row in `source_ref`) when an issue or a note
+takes it, never before, and once per row while the run is open. An issue freezes a copy, as it does for any flow, and
+the session is linked beside it. From the other panes, the sub-tab strip and the tab bar Link…
+is about the session, as before, and the card's title says which of the two it is.
+
+It is not a second verb: Link… is already where an issue is filed on this tab. A request
+rebuilt from the template, one gori held back, and a WebSocket session link the session alone
+with the reason. A send that failed on the network is filed with its error, as Authorize does.
+
+A row that followed redirects pairs the payload's request with the last hop's response. That is
+what History records for a sweep, but frozen evidence is one exchange, so the pair is not left
+to be read as one: `HistoryRecord` writes it as the flow's advisory, on every surface, and the
+issue's notes repeat it. The row also keeps its send time, one for a whole group. A saved run
+stores neither that time, nor the hops, nor whether its HTTP/2 header names went out verbatim:
+a reopened run's rows are filed under the time the run started and say nothing of the rest.

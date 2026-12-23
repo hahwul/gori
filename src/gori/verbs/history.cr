@@ -1274,7 +1274,8 @@ module Gori
         Verb::Scope::Repeater, available: repeater_linkable, intent: :link,
         keywords: LINK_KEYWORDS) { |ctx| ctx.link_attach; nil }
       r.register Verb::Definition.new(
-        "link.fuzzer.attach", "Link…", "Attach this fuzz session to an issue or note — or create one",
+        "link.fuzzer.attach", "Link…",
+        "Attach the selected result (from another pane, the session) to an issue or note — or create one",
         Verb::Scope::Fuzzer, available: fuzz_linkable, intent: :link,
         keywords: LINK_KEYWORDS) { |ctx| ctx.link_attach; nil }
     end

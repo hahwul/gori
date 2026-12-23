@@ -115,8 +115,16 @@ module Gori
           method: method, target: target,
           http_version: http3 ? "HTTP/3" : (http2 ? "HTTP/2" : version),
           head: head, body: body, body_size: body.try(&.size.to_i64),
-          source: source, source_surface: surface, source_ref: source_ref)
+          source: source, source_surface: surface, source_ref: source_ref,
+          advisory: redirect_note(r))
         {req, response(r)}
+      end
+
+      # The request is the payload's and the response the last hop's, which the bytes of neither
+      # say. nil for a run that followed no redirect for this row.
+      def redirect_note(r : Result) : String?
+        return if r.redirects == 0
+        "the response is from the last of #{r.redirects} redirect#{r.redirects == 1 ? "" : "s"} gori followed, not from this request"
       end
 
       # The response half of `pair`: the parsed head when there is one, else the error row.
