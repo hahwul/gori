@@ -1950,9 +1950,9 @@ module Gori::Tui
         next if v.request_side_matches?(row.target, row.request, row.http2?,
                   row.auto_content_length?, row.sni, row.ws_keep_key?, row.ws_http_only?,
                   row.tls_preset, http3: row.http3?)
-        # Soft sync: request/target/flags only. Full restore() would reset focus to
-        # :target and clear @result (no response BLOBs on this path) — that is the
-        # "send then response vanishes / focus jumps to Target" bug.
+        # Soft sync: request/target/flags only. Full restore() would reset the
+        # focus and clear @result (no response BLOBs on this path) — that is the
+        # "send then response vanishes / focus jumps" bug.
         row_request_text = String.new(row.request)
         ws_msgs = persisted_ws_messages(row.id, row_request_text)
         v.apply_peer_request(row.target, row_request_text, row.http2?, row.auto_content_length?,
@@ -2142,9 +2142,6 @@ module Gori::Tui
       else
         view.restore(target, request_text, http2, auto_cl, sni: sni || "", tls_preset: tls_preset, http3: http3)
       end
-      # restore leaves focus on :target (placeholder-friendly); a fully-built request
-      # from Miner should land in the editor so the user can send immediately.
-      view.focus_pane(:request)
       if n = name.try(&.strip).presence
         view.name = n
       end

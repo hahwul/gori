@@ -142,7 +142,7 @@ gori is a row of tabs. The default order starts Project → Target → **History
 |-----|--------|
 | `[` / `]` | Previous / next tab |
 | `1`-`9` | Jump to the Nth visible tab (with defaults, History is `3`) |
-| `Enter` / `↓` | Enter the tab body from the tab bar |
+| `Enter` / `↓` | Enter the tab body from the tab bar (the tab's digit again goes there past its sub-tabs) |
 | `Esc` | Pop focus back toward the tab bar |
 | `Tab` / `Shift-Tab` | Move focus between the tab bar and panes |
 

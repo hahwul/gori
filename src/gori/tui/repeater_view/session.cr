@@ -298,7 +298,7 @@ class Gori::Tui::RepeaterView
   # us — that would echo back to the peer.
   #
   # Project-open / brand-new-tab only. Live cross-session request sync must use
-  # `apply_peer_request` — full restore resets focus to :target and drops the
+  # `apply_peer_request` — full restore resets focus to :request and drops the
   # in-memory response (response BLOBs are intentionally not on the reconcile poll).
   def restore(target : String, request : String, http2 : Bool, auto_cl : Bool,
               response_head : Bytes? = nil, response_body : Bytes? = nil,
@@ -325,7 +325,9 @@ class Gori::Tui::RepeaterView
       tls_preset, http3)
 
     @original = nil
-    fresh_panes(:target, diffable: false)
+    # The pane a saved request is read and edited in. Only `load_blank` starts on TARGET: its
+    # URL is a placeholder.
+    fresh_panes(:request, diffable: false)
     @result = stored_result(response_head, response_body, response_error, response_duration_us)
     @answered_request = request.to_slice
     reflect_row_content_length(request)
@@ -391,7 +393,7 @@ class Gori::Tui::RepeaterView
 
   # Live request-side sync (reconcile poll). Updates target/request/flags from the
   # shared row WITHOUT wiping the session-local response, focus, scroll, or resp
-  # mode. Full restore() was wrong here: it always set focus=:target and cleared
+  # mode. Full restore() was wrong here: it always reset the focus and cleared
   # @result (reconcile never carries response BLOBs), so a post-send data_version
   # bump or a peer request edit looked like "send reset the response to Target".
   def apply_peer_request(target : String, request : String, http2 : Bool, auto_cl : Bool,
