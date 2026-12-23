@@ -102,7 +102,7 @@ A `gori mcp` you start by hand advertises every tool, so an agent can reach the 
 | Start with | Tools | `tools/list` | Tokens | For |
 | --- | ---: | ---: | ---: | --- |
 | `gori mcp` | 213 | ~225 KB | ~58k | Everything (the default when run by hand) |
-| `--read-only` | 67 | ~69 KB | ~18k | Read tools and pure compute; no live requests |
+| `--read-only` | 69 | ~71 KB | ~18k | Read tools and pure compute; no live requests |
 | `--tools=@analysis` | 5 | ~9 KB | ~2k | Analyze one bound capture; no project switching or TUI mailbox |
 | `--tools=@recon` | 40 | ~53 KB | ~13k | Read and map the capture, scan it passively, replay a request, record issues and notes (the `--install-*` default) |
 | `--tools=@recon --read-only` | 29 | ~39 KB | ~10k | `@recon` minus what `--read-only` disables |

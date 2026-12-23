@@ -96,6 +96,6 @@ gori run steps issue 1 --variant=2 --step=5
 
 ## 다음 단계 {#next-steps}
 
-- [권한 테스트](/ko/guide/authorize/): 요청 하나를 여러 아이덴티티로 보내기
+- [접근 제어 테스트](/ko/guide/authorize/): 요청 하나를 여러 아이덴티티로 보내기
 - [세션 바인딩](/ko/guide/proxy/#session-bindings): 응답의 값을 다음 요청으로 옮기는 방법
 - [Repeater & Fuzzer](/ko/guide/repeater-and-fuzzer/): 요청을 고치거나 레이스로 보내기
