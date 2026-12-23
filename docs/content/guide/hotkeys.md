@@ -198,7 +198,7 @@ The tab bar is **nine numbered slots**, and the numbers are the primary way to m
 
 | Key | Action |
 |-----|--------|
-| `1`-`9` | Jump to slot N on the tab bar |
+| `1`-`9` | Jump to slot N on the tab bar. Press the same digit again to enter the tab, past its sub-tabs |
 | `0` | Open **Go to tab…** to see a description of each tab and search by name. |
 | `⇧1`-`⇧9` | Jump to sub-tab N of the active tab |
 | `⇧0` | **Find sub-tab…**: the same picker `f` opens from the strip |

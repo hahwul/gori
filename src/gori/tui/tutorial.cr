@@ -862,10 +862,12 @@ module Gori::Tui
       # Digit jump (real app: 1-9 from anywhere). A digit past the mock's last chip is
       # SWALLOWED rather than passed on: on the real bar those slots exist, so the one thing
       # it must not do is fall through to another binding and teach that `7` means something
-      # else. It lands on the BAR, as the app's does (a "select" gesture there too):
-      # ↓ is what goes in.
+      # else. It lands on the BAR, as the app's does (a "select" gesture there too): ↓ goes in,
+      # and so does the same digit again (Runner.digit_enters?).
       if (ch = bare) && ch >= '1' && ch <= '9'
-        if idx = digit_tab(ch)
+        if (idx = digit_tab(ch)) && idx == @p_tab && @p_level == :menu
+          enter_body
+        elsif idx
           @p_tab = idx
           @p_sub = 0
           @p_level = :menu
@@ -971,11 +973,15 @@ module Gori::Tui
       if @p_level == :menu && Tutorial.strip_labels(@p_tab)
         @p_level = :strip
       else
-        @p_level = :body
-        @p_pane = 0
-        @p_enter = true
-        mark_nav_tried
+        enter_body
       end
+    end
+
+    private def enter_body : Nil
+      @p_level = :body
+      @p_pane = 0
+      @p_enter = true
+      mark_nav_tried
     end
 
     private def practice_menu_key(ev : Termisu::Event::Key) : Nil
@@ -2105,7 +2111,7 @@ module Gori::Tui
       detail = [
         "1-9 jump to a tab · ←/→ walk the bar · #{reach("nav.goto")} lists every tab, slot or not",
         "↓ or ↵ steps in · ↑ or esc steps out · ↓ list · ⇥ panes",
-        "Project/Target put a SUBTABS strip between the bar and the body",
+        "Project/Target put a SUBTABS strip before the body · 2 2 skips it",
       ]
       keep, sy = Tutorial.lesson_split(box, fixed: 2, detail: detail.size)
       screen.text(ix, y, "Every screen is a tab; most tabs split into panes.", Theme.text_bright, Theme.panel, width: iw)

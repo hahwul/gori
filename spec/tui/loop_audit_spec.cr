@@ -382,6 +382,11 @@ describe "the core-loop hints" do
         .should eq("‹d› — press ↵↵ to enter the body, then d diff")
     end
 
+    it "names the tab's digit instead, where the bar draws one" do
+      Runner.enter_first_hint(Gori::Verb::Chord.new("d"), "Diff", strip: true, digit: Gori::Verb::Chord.new("5"))
+        .should eq("‹d› — press 5 to enter the body, then d diff")
+    end
+
     it "answers a body Ctrl chord too, which the bar leaves to the body (History ^R)" do
       reg = Gori::Verbs.registry
       keymap = Gori::Verb::Keymap.build(reg)

@@ -378,7 +378,8 @@ module Gori
         category: Verb::Category::Navigation) { |ctx| ctx.open_recent_tabs; nil }
 
       # Positional tab jump: digit N focuses the Nth SLOT on the bar (the order on the bar) —
-      # so the numbers follow the user's settings:tabs order/visibility. Hidden, so the
+      # so the numbers follow the user's settings:tabs order/visibility — and pressed again
+      # there enters that tab's body (`Runner.digit_enters?`). Hidden, so the
       # keys exist but don't clutter the palette; the named "Go to …" verbs below are the
       # discoverable entries (and the way to reach a hidden tab by command).
       #
@@ -388,7 +389,7 @@ module Gori
       # `Runner#tab_digit_family?`. A digit is a character only where a space is.
       (1..9).each do |n|
         r.register Verb::Definition.new(
-          "nav.pos#{n}", "Go to tab #{n}", "Focus the #{n}th slot on the tab bar", Verb::Scope::Global,
+          "nav.pos#{n}", "Go to tab #{n}", "Focus slot #{n} on the tab bar, then press again for its body", Verb::Scope::Global,
           [Verb::Chord.new(n.to_s)], hidden: true) { |ctx| ctx.focus_visible_tab(n); nil }
       end
 

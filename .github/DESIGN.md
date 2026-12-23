@@ -7785,3 +7785,21 @@ wrote the secret into a `--config` a team shares. `redaction.salt` in an install
 still wins, so its old tags keep their meaning, and it stays where it is. When the key cannot
 be written the mask carries no tag, because a tag from a key that dies with the process would
 say "different" about equal values in the next one.
+
+### 2026-12-24: a tab's digit, pressed again on the bar, enters its body (#2350)
+
+A digit selects a tab and stops on the bar (#19), and `↵` stops again on the sub-tab strip, so
+six of the nine default tabs took three keys to reach a pane: `5 ↵ ↵`.
+
+- **The second press is the one that enters.** `Runner.digit_enters?`: only on the bar, only on
+  the tab the digit names. One press still selects and nothing more, and from the strip, the body
+  or the `0:Tabs` stop the digit still lands on the bar. It resumes the pane `↵ ↵` would, in the
+  mode that would find it in.
+- **Accepted: a doubled digit in text typed on the bar goes in too,** and the letters after it are
+  then the tab's keys, not refused with directions (2026-11-14). Pasted text is dropped there as before.
+- **`↵` keeps stopping on the strip.** Sending it straight to the body would turn the `↵ ↵` hands
+  already know into "enter, then edit the request".
+- **Said where it saves a key.** The tab bar's footer and the "press … to enter the body" toast
+  name the digit on a tab with a strip. Without one, `↵` is as short and already named.
+- **A saved Repeater session opens on REQUEST**, as one sent from History does. TARGET stays the
+  start of a `^N` session only, whose URL is a placeholder.
