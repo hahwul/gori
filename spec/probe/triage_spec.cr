@@ -48,7 +48,7 @@ describe "Gori::Probe::Triage.promote report carry-over" do
       ["https://acme.test/a_b?x[]=1", "https://acme.test/<img src=//e.test>"], nil,
       "X-Powered-By: PHP ![x](http://e.test/i.png)\n## b", 1_i64, 1_i64)
     notes = Gori::Probe::Triage.report_notes(issue, "Drop **the** header.")
-    notes.should contain("\nDetail: X-Powered-By: PHP !\\[x](http://e.test/i.png) ## b\n")
+    notes.should contain("\nDetail: X-Powered-By: PHP !\\[x\\](http://e.test/i.png) ## b\n")
     notes.should contain("\n- https://acme.test/a_b?x[]=1\n- `https://acme.test/<img src=//e.test>`")
     notes.should contain("Drop **the** header.")
   end
