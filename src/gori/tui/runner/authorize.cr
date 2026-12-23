@@ -105,6 +105,62 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
 
   forward authorize_filter : Nil, to: authorize_controller
 
+  def authorize_result_selected? : Bool
+    authorize_controller.result_selected?
+  end
+
+  def authorize_detail_readable? : Bool
+    authorize_controller.view.detail_open?
+  end
+
+  # CROSS-TAB: the selected identity's request → a new Repeater tab, as it was sent.
+  def authorize_to_repeater : Nil
+    return (@toast = NO_AUTHORIZE_RESULT) unless seed = authorize_controller.result_seed
+    repeater_controller.repeater_from_request(seed.target, seed.request, seed.http2, seed.sni,
+      name: seed.label, http3: seed.http3, flow_id: seed.flow_id)
+    @toast = "repeater ← authorize: #{seed.label}#{authorize_slot_note}"
+  end
+
+  def authorize_to_fuzzer : Nil
+    return (@toast = NO_AUTHORIZE_RESULT) unless seed = authorize_controller.result_seed
+    fuzzer_controller.fuzz_from_request(seed.target, seed.request, seed.http2, seed.sni, http3: seed.http3,
+      flow_id: seed.flow_id)
+    @toast = "fuzzer ← authorize: #{seed.label}#{authorize_slot_note}"
+  end
+
+  # The request carries its identity's own credentials, but the tab it lands in sends as the
+  # ACTIVE session slot, which writes its headers over them.
+  private def authorize_slot_note : String
+    (name = @session.slots.active_name) ? " · slot #{name} is active and replaces its headers" : ""
+  end
+
+  NO_AUTHORIZE_RESULT = "no result yet for this request"
+
+  # CROSS-TAB: both sides at once, so the diff is ready: the baseline as A, this identity as B.
+  def authorize_to_comparer : Nil
+    unless pair = authorize_controller.comparer_pair
+      @toast = authorize_controller.unsent_reason || "this is the baseline: Tab picks the identity to compare with it"
+      return
+    end
+    comparer_controller.view.set_pair(*pair)
+    goto_tab(:comparer)
+    @toast = "comparer: A #{pair[0].label} · B #{pair[1].label}"
+  end
+
+  # Results live in this tab only, so the exchanges the issue is about are written to History
+  # when it is saved, and attached to it.
+  def authorize_issue : Nil
+    unless draft = authorize_controller.issue_draft
+      @toast = authorize_controller.unsent_reason || NO_AUTHORIZE_RESULT
+      return
+    end
+    form = IssueForm.new(draft.title, draft.host, notes: draft.notes)
+    form.on_evidence = -> do
+      Gori::Authorize::HistoryRecord.record(@session.store, draft.detail, draft.trials, FlowSource::Surface::Tui)
+    end
+    open_issue_form(form)
+  end
+
   def authorize_clear : Nil
     authorize_controller.clear
   end

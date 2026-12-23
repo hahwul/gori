@@ -629,6 +629,11 @@ module Gori::Tui
       true
     end
 
+    # Note `id` in front, bringing it there when it is not. False when it is gone.
+    def show_note(id : Int64) : Bool
+      current_note_id == id || switch_note_by_id(id)
+    end
+
     # Persist iff edited (no-op otherwise — cheap to call on every exit path). Merges
     # against the currently-persisted set first, so a second TUI session on the same
     # project keeps both versions of overlapping edits alongside changes to other notes.

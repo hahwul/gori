@@ -25,6 +25,18 @@ abstract class Gori::Verb::ExecContext
   # Flip unattended replay: authenticated GETs are queued and replayed as they are captured.
   abstract def authorize_toggle_passive : Nil
 
+  # What the selected identity's result can be handed to. Each one acts on the exact request
+  # that identity sent.
+  abstract def authorize_to_repeater : Nil
+  abstract def authorize_to_fuzzer : Nil
+  abstract def authorize_to_comparer : Nil # the baseline's response as A, this one as B
+  abstract def authorize_issue : Nil
+
+  # The cursor request holds a result for the selected identity: the gate for the four above.
+  abstract def authorize_result_selected? : Bool
+  # That result is open over the tab, as a pane to read and select in.
+  abstract def authorize_detail_readable? : Bool
+
   # A request is queued — the gate for run/remove/clear.
   abstract def authorize_has_target? : Bool
   # A run is in flight — gates Stop, and hides the run verbs while one is going.

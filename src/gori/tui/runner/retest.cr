@@ -327,10 +327,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       @toast = "this step's send was not recorded in History"
       return reopen_retest(ov)
     end
-    if history_controller.view.open_detail_id(fid, @session.store)
-      @active_tab = :history
-      @focus = :body
-      @overlay = OverlayKind::Detail
+    if show_flow_detail(fid, -> { reopen_retest(ov) })
       @toast = "flow ##{fid} — the response this retest step reported"
     else
       @toast = "flow ##{fid} is no longer captured"

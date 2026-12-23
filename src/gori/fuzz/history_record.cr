@@ -87,13 +87,15 @@ module Gori
 
       # The flow `record` writes, as the request/response pair `Store#insert_import_batch_ids`
       # commits (the response's `flow_id` is a placeholder the batch fills in), or nil when
-      # there is nothing to record. See `record` for the `websocket` and `wire` rules.
+      # there is nothing to record. See `record` for the `websocket` and `wire` rules. `sent_at`
+      # is for a caller that files a result after the fact.
       def pair(r : Result, *, scheme : String, host : String, port : Int32,
                http2 : Bool, source : FlowSource::Kind, surface : FlowSource::Surface,
                source_ref : String? = nil,
                websocket : Bool = false,
                http3 : Bool = false,
-               preserve_field_case : Bool = false) : {Store::CapturedRequest, Store::CapturedResponse?}?
+               preserve_field_case : Bool = false,
+               sent_at : Time = Time.utc) : {Store::CapturedRequest, Store::CapturedResponse?}?
         # `wire` FIRST: `request` is the rendered template, and the send seam rewrote it — the
         # `$NAME` pass and the active session slot's header overlay both run below the matcher
         # (`Fuzz::Sender#send`). Recording the template wrote flows without the identity the
@@ -108,7 +110,7 @@ module Gori
         # A line `split(' ')` cannot frame is filed the way the proxy files it (#1423).
         method, target, version = FlowMapper.authored_request(head, http2: http2 || http3)
         req = Store::CapturedRequest.new(
-          created_at: Time.utc.to_unix_ms * 1000_i64,
+          created_at: sent_at.to_unix_ms * 1000_i64,
           scheme: scheme, host: host, port: port,
           method: method, target: target,
           http_version: http3 ? "HTTP/3" : (http2 ? "HTTP/2" : version),

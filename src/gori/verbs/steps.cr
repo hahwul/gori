@@ -18,7 +18,7 @@ module Gori
         available: ->(ctx : Verb::ExecContext) { ctx.current_tab == :history && !ctx.selected_flow_id.nil? }) { |ctx| ctx.steps_selected; nil }
       r.register Verb::Definition.new(
         "detail.steps", "Send to Steps", "Add this request to a flow whose order and state are tested",
-        Verb::Scope::HistoryDetail, intent: :to_steps, group: :send, keywords: words) { |ctx| ctx.close_detail; ctx.steps_selected; nil }
+        Verb::Scope::HistoryDetail, intent: :to_steps, group: :send, keywords: words) { |ctx| ctx.steps_selected; nil }
       r.register Verb::Definition.new(
         "repeater.steps", "Send to Steps", "Test the marked sub-tabs, or this one, as a flow sent in order",
         Verb::Scope::Repeater, available: REPEATER_SESSION, intent: :to_steps, keywords: words) { |ctx| ctx.steps_from_repeater; nil }

@@ -69,6 +69,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     when :decoder_output    then decoder_controller.goto_output_line(n, cx)
     when :fuzz_template     then fuzzer_controller.current_view.try(&.goto_template_line(n, cx))
     when :fuzz_detail       then fuzzer_controller.current_view.try(&.goto_detail_line(n, cx))
+    when :authorize_detail  then authorize_controller.view.detail.read.goto_line(n - 1, cx)
     end
   end
 
@@ -88,6 +89,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     when :decoder_output    then decoder_controller.output_search_hits(query)
     when :fuzz_template     then fuzzer_controller.current_view.try(&.template_search_hits(query)) || none
     when :fuzz_detail       then fuzzer_controller.current_view.try(&.detail_search_hits(query)) || none
+    when :authorize_detail  then authorize_controller.view.detail.read.search_hits(query)
     else                         none
     end
   end
@@ -106,6 +108,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     when :decoder_output    then decoder_controller.output_search_hl = q
     when :fuzz_template     then fuzzer_controller.current_view.try(&.template_search_hl=(q))
     when :fuzz_detail       then fuzzer_controller.current_view.try(&.detail_search_hl=(q))
+    when :authorize_detail  then authorize_controller.view.detail.search_hl = q
     end
   end
 
@@ -176,7 +179,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   end
 
   # Targets whose backing view is an editable TextArea. The read-only panes
-  # (:repeater_response, :detail, :decoder_output, :fuzz_detail) have no mutation path at all.
+  # (:repeater_response, :detail, :decoder_output, :fuzz_detail, :authorize_detail) have no mutation path at all.
   private def replace_target? : Bool
     case @search_target
     when :repeater_request, :notes, :project, :intercept then true

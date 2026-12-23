@@ -55,9 +55,12 @@ module TuiContract
     project = Gori::ProjectRegistry.new(root).temp(name)
     session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
       Gori::Proxy::Tls::CertAuthority.load_or_create(CA_ROOT), Gori::Verbs.registry, project)
+    # A `Runner` built on the session hands its registry to the empty-state cards for good.
+    registry = Gori::Tui::TrafficEmptyState.registry
     begin
       yield session
     ensure
+      Gori::Tui::TrafficEmptyState.registry = registry
       session.close
       FileUtils.rm_rf(root) if Dir.exists?(root)
     end

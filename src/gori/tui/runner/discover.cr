@@ -105,7 +105,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # it framed and the response the origin sent, the controller persisted them as an ordinary
   # flow, and this drives the History controller + detail overlay to show it. The detail
   # overlay's own navigation is gated on `@active_tab == :history`, so the tab switch is part
-  # of opening it, not a flourish — `esc` comes back out to History's list.
+  # of opening it, not a flourish — `esc` comes back to the run (`show_flow_detail`).
   def discover_open_flow : Nil
     return unless id = discover_controller.open_flow_target
     # The row carries an id the persist batch committed, so only a prune (or a retention
@@ -114,23 +114,12 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     open_flow_detail(id, "that request was pruned since the run recorded it")
   end
 
-  # Drive the History controller and raise its detail overlay for one flow id, or toast
-  # `missing` when the row is gone and the caller supplied a message.
-  #
-  # Shared because the Activity pane makes the same hop for an event carrying a `flow_id`, and
-  # the three fields it sets are not independent: the detail overlay's own navigation is gated
-  # on `@active_tab == :history`, so a second copy that drifts breaks the arrows silently
-  # rather than loudly. Lives here, on the Runner, because the tab switch and the overlay are
-  # the shell's to set — a controller cannot write either.
+  # `show_flow_detail`, or a toast of `missing` when the row is gone and the caller supplied
+  # a message.
   def open_flow_detail(id : Int64, missing : String? = nil) : Bool
-    if history_controller.view.open_detail_id(id, @session.store)
-      goto_tab(:history)
-      @overlay = OverlayKind::Detail
-      true
-    else
-      status(missing) if missing
-      false
-    end
+    return true if show_flow_detail(id)
+    status(missing) if missing
+    false
   end
 
   def goto_discover : Nil

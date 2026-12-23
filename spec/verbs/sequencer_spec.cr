@@ -12,9 +12,9 @@ describe "Gori::Verbs.register_sequencer" do
     ctx.selected = 4_i64
     r["history.sequence"].available?(ctx).should be_true
     verb_intents(r, "history.sequence").should eq([:sequence_selected])
-    # The detail can only be open over a flow, so it needs no gate — but it must close
-    # first so the overlay doesn't float over the Sequencer tab.
-    verb_intents(r, "detail.sequence").should eq([:close_detail, :sequence_selected])
+    # The detail can only be open over a flow, so it needs no gate. It stays open under the
+    # config card, so esc on the card lands back on the flow.
+    verb_intents(r, "detail.sequence").should eq([:sequence_selected])
   end
 
   it "sends from Repeater and from the Sitemap through their own intents" do

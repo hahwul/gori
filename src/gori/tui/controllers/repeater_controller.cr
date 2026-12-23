@@ -2127,23 +2127,33 @@ module Gori::Tui
     # Open a hand-authored repeater session from an arbitrary request (Miner finding, etc.).
     # No source flow_id — the request is the seed; same persistence path as ^N.
     # `name` is an optional sub-tab chip label (e.g. the Miner param that was injected).
+    # `flow_id` says the request is that capture's bytes re-sent rather than a draft (an Authorize
+    # identity's): the tab is evidence, as one opened from the capture itself is, and is still
+    # that after a restart, because the row's `flow_id` is what carries it.
     def repeater_from_request(target : String, request_text : String, http2 : Bool, sni : String?,
-                              name : String? = nil, tls_preset : String? = nil, http3 : Bool = false) : Nil
+                              name : String? = nil, tls_preset : String? = nil, http3 : Bool = false,
+                              flow_id : Int64? = nil) : Nil
       view = new_view
-      view.restore(target, request_text, http2, true, sni: sni || "", tls_preset: tls_preset, http3: http3)
+      view.restore(target, request_text, http2, true, sni: sni || "", tls_preset: tls_preset,
+        evidence: !flow_id.nil?, http3: http3)
+      # Its baseline is the capture's answer. Not `seed_repeater_original`: that also reads the
+      # capture for which `§` and `$NAME` are the operator's, and none of these are.
+      flow_id.try { |id| @host.session.store.get_flow(id) }.try do |detail|
+        view.seed_original(detail.response_head, detail.response_body)
+      end
       # restore leaves focus on :target (placeholder-friendly); a fully-built request
       # from Miner should land in the editor so the user can send immediately.
       view.focus_pane(:request)
       if n = name.try(&.strip).presence
         view.name = n
       end
-      db_id = persist_new_repeater(view, nil)
+      db_id = persist_new_repeater(view, flow_id)
       if (id = db_id) && (chip = view.name)
         unless @host.session.store.set_repeater_name(id, chip)
           @host.status("repeater opened, but its “#{chip}” label was NOT saved (project busy)")
         end
       end
-      @repeaters << RepeaterTab.new(view, nil, db_id)
+      @repeaters << RepeaterTab.new(view, flow_id, db_id)
       @current_repeater_idx = @repeaters.size - 1
       reveal_active_subtab
       @host.goto_tab(:repeater)

@@ -10,8 +10,10 @@ private alias Verdict = Gori::Authorize::Verdict
 # maps to "*"). Order-independent and explicit about which identity gets which response.
 private class FakeBackend < Gori::Fuzz::Backend
   getter sent = [] of Bytes
+  getter blocked = 0_i64
 
-  def initialize(@responses : Hash(String, Gori::Repeater::Result), @origin : Gori::Fuzz::Origin)
+  # `refuse`: a request holding this text is stopped by the gate.
+  def initialize(@responses : Hash(String, Gori::Repeater::Result), @origin : Gori::Fuzz::Origin, @refuse : String? = nil)
   end
 
   def origin : Gori::Fuzz::Origin
@@ -21,6 +23,7 @@ private class FakeBackend < Gori::Fuzz::Backend
   def send(bytes : Bytes) : Gori::Repeater::Result
     @sent << bytes
     text = String.new(bytes)
+    @blocked += 1 if @refuse.try { |held| text.includes?(held) }
     key = @responses.keys.find { |k| k != "*" && text.includes?(k) } || "*"
     @responses[key]
   end
@@ -113,6 +116,29 @@ describe Gori::Authorize::Engine do
   # verbatim to an origin dialed directly, that whole URL reads as the path, so every identity
   # gets the origin's catch-all page and the verdicts describe a request nobody made. Caught in
   # a live run where a properly-protected /orders came back "same" for the anonymous identity.
+  # What an issue filed later needs, and the row does not show.
+  it "keeps when each request went out, whether gori refused it, and whether the body was cut" do
+    before = Time.utc
+    cut = Gori::Repeater::Result.new("HTTP/1.1 200 X\r\nContent-Length: 9\r\n\r\n".to_slice, "ok".to_slice, nil,
+      1_000_i64, incomplete: true)
+    fake = FakeBackend.new({"*" => ok_resp(200, "page"), "X-Id: held" => err_resp, "X-Id: cut" => cut},
+      Gori::Fuzz::Origin.new("https", "api.example.com", 443), refuse: "X-Id: held")
+    eng = Gori::Authorize::Engine.new(->(_o : Gori::Fuzz::Origin, _h : Bool, _s : String?) { fake.as(Gori::Fuzz::Backend) })
+    trials = eng.run(detail, [
+      Identity.new("admin", baseline: true),
+      Identity.new("held", set_headers: [{"X-Id", "held"}]),
+      Identity.new("cut", set_headers: [{"X-Id", "cut"}]),
+      Identity.new("same", remove_headers: ["Authorization"]),
+    ]).not_nil!.trials
+    trials.map(&.sent?).should eq([true, false, true, false])
+    trials.last.exchange.should be_nil
+    sent = trials.first(3).map(&.exchange.not_nil!)
+    sent.map(&.refused).should eq([false, true, false])
+    sent.map(&.incomplete).should eq([false, false, true])
+    sent.all? { |x| before <= x.sent_at <= Time.utc }.should be_true
+    trials[2].copy_with(object: "7").without_bytes.exchange.should eq(sent[2])
+  end
+
   it "rewrites an absolute-form request line to origin-form before sending" do
     row = Gori::Store::FlowRow.new(1_i64, 0_i64, "http", "GET", "127.0.0.1", 19311,
       "http://127.0.0.1:19311/orders", 200, 100_i64, Gori::Store::FlowState::Complete)

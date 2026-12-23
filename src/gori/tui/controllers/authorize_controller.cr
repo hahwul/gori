@@ -4,7 +4,10 @@ require "../../authorize/engine"
 require "../../outbound"
 require "../../settings"
 require "../../authorize/passive"
+require "../../authorize/history_record"
+require "../../flow_mapper"
 require "../../plural"
+require "../comparer_slot"
 
 module Gori::Tui
   # The Authorize tab: replay one or more captured requests under several identities and read
@@ -498,6 +501,7 @@ module Gori::Tui
           next
         end
         next unless detail = @host.session.store.get_flow(id)
+        @view.close_detail # sent here by hand: land on the new row, not on a result left open
         added_ids << @view.add(detail)
         queued << id
         added += 1
@@ -568,6 +572,7 @@ module Gori::Tui
       if entry.object_test
         return true unless @view.retest_object_ids(id, test)
       else
+        @view.close_detail
         id = @view.add(entry.detail, test)
       end
       @view.entry_by_id(id).try { |e| start([e]) }
@@ -1001,6 +1006,7 @@ module Gori::Tui
 
     def handle_body_key(ev : Termisu::Event::Key) : Bool
       return false if ev.ctrl? || ev.alt?
+      return detail_key(ev) if @view.detail_open?
       key = ev.key
       case
       when key.up?, key.lower_k?
@@ -1019,6 +1025,9 @@ module Gori::Tui
       when key.page_down?
         @view.scroll_detail(10)
         true
+      when key.enter?
+        open_detail
+        true
       when key.escape?
         @host.request_focus(:menu)
         true
@@ -1027,8 +1036,62 @@ module Gori::Tui
       end
     end
 
+    # --- the opened result ----------------------------------------------------
+
+    private def open_detail : Nil
+      return if @view.open_detail || !@view.any_requests?
+      @host.status(@view.selected_entry ? "no result to open yet: #{shortcut_label("authorize.run")} runs it" : "no request selected")
+    end
+
+    # Esc, `q`, ↑ off the top and ← off the first pane all go back to the list, as the History
+    # detail's do. ⇧arrows select.
+    private def detail_key(ev : Termisu::Event::Key) : Bool
+      read = @view.detail.read
+      key = ev.key
+      case
+      when key.escape?, key.lower_q? then @view.close_detail
+      when nav_up?(ev)
+        read.at_top? && !ev.shift? ? @view.close_detail : read.move(-1, 0, selecting: ev.shift?)
+      when nav_down?(ev)            then read.move(1, 0, selecting: ev.shift?)
+      when ev.shift? && key.left?   then read.move(0, -1, selecting: true)
+      when ev.shift? && key.right?  then read.move(0, 1, selecting: true)
+      when key.left?, key.lower_h?  then detail_pane_back
+      when key.right?, key.lower_l? then @view.detail.show_pane(:response)
+      else                               return read.motion_key(ev)
+      end
+      true
+    end
+
+    private def detail_pane_back : Nil
+      @view.detail.pane == :request ? @view.close_detail : @view.detail.show_pane(:request)
+    end
+
+    def command_section : Symbol
+      @view.detail_open? ? :detail : :common
+    end
+
+    def goto_symbol : Symbol?
+      @view.detail_open? ? :authorize_detail : nil
+    end
+
+    def selection_active? : Bool
+      @view.detail_open? && @view.detail.read.selection?
+    end
+
+    def selection_text : String
+      @view.detail_open? ? @view.detail.read.copy_text : ""
+    end
+
+    def select_line : Nil
+      @view.detail.read.select_line if @view.detail_open?
+    end
+
+    def clear_selection : Nil
+      @view.detail.read.clear_selection
+    end
+
     def handle_wheel(step : Int32) : Bool
-      @view.scroll_detail(step)
+      @view.detail_open? ? @view.detail.read.scroll_view(step) : @view.scroll_detail(step)
       true
     end
 
@@ -1043,14 +1106,56 @@ module Gori::Tui
       handle_wheel(step)
     end
 
-    # A click on a request row selects it (the detail below follows); the filter bar takes a
-    # click as `/`. The only list-bearing tab that took no click at all until now.
+    # A click on a request row selects it (the detail below follows), one on an identity row
+    # selects that identity. In an opened result the crumb goes back and a chip picks its pane.
     def handle_click(rect : Rect, mx : Int32, my : Int32) : Bool
       @host.focus_body
+      @text_press = false
       if i = @view.list_row_at(mx, my)
         @view.select_row(i)
+      elsif i = @view.trial_at(mx, my)
+        @view.select_trial(i)
+      elsif @view.detail_open?
+        click_detail(mx, my)
       end
       true
+    end
+
+    private def click_detail(mx : Int32, my : Int32) : Nil
+      if @view.crumb_at?(mx, my)
+        @view.close_detail
+      elsif pane = @view.detail.chip_at(mx, my)
+        @view.detail.show_pane(pane)
+      else
+        @text_press = @view.detail.click(mx, my)
+      end
+    end
+
+    # The last press landed in an opened result's text, so the motion after it is a selection. A
+    # press on an identity row or a chip drew another text under a pointer that never chose any.
+    @text_press = false
+
+    # A request or identity row opens; text in an opened result takes the word.
+    def handle_double_click(rect : Rect, mx : Int32, my : Int32) : Bool
+      return @view.detail.select_word(mx, my) if @view.detail_open?
+      if i = @view.list_row_at(mx, my)
+        @view.select_row(i)
+      elsif i = @view.trial_at(mx, my)
+        @view.select_trial(i)
+      else
+        return false
+      end
+      @host.focus_body
+      open_detail
+      true
+    end
+
+    def supports_drag? : Bool
+      @text_press && @view.detail_open?
+    end
+
+    def handle_drag(rect : Rect, mx : Int32, my : Int32) : Nil
+      @view.detail.drag(mx, my) if supports_drag?
     end
 
     # --- the request-list `/` filter (a text sub-mode the shell claims ahead of the focus ring) ---
@@ -1067,17 +1172,23 @@ module Gori::Tui
     end
 
     def body_badge : Symbol
-      querying? ? :editor : :body
+      return :editor if querying?
+      @view.detail_open? ? :detail : :body
     end
 
     # `/` — narrow the queue by method / host / path / verdict. Refused with nothing queued.
     def authorize_filter : Nil
       return @host.status("nothing to filter — Send to Authorize from History to begin") unless @view.any_requests?
+      @view.close_detail # the filter narrows the list
       @view.filter.start
     end
 
-    # `y`: the selected request as `METHOD host/path`.
+    # `y`: the selected request as `METHOD host/path`, or in an opened result the selection,
+    # else the whole message shown.
     def authorize_copy : Nil
+      if @view.detail_open? && (trial = @view.selected_trial)
+        return copy_text(selection_active? ? selection_text : @view.detail.pane_text(trial))
+      end
       e = @view.selected_entry
       copy_text(e ? "#{e.method} #{e.host_path}" : "")
     end
@@ -1096,6 +1207,10 @@ module Gori::Tui
 
     # Home/End jump the response detail to its ends (PgUp/PgDn page it from the body arms).
     def body_scroll(delta : Int32) : Bool
+      if @view.detail_open?
+        @view.detail.read.scroll_view(delta)
+        return true
+      end
       return false unless delta.abs >= Runner::JUMP_ROWS
       @view.scroll_detail(delta)
       true
@@ -1108,9 +1223,11 @@ module Gori::Tui
     def shortcut_hints(menu : HintRow::Menu? = nil) : HintRow
       return HintRow.input("Keep", "Clear") if querying?
       row = HintRow.new(@host.session.registry, menu: menu)
+      return detail_hints(row) if @view.detail_open?
       if @view.any_requests?
         row.arrows("Request") if @view.selected_entry
         row.tab("Identity")
+        row.enter("Open") if @view.selected_trial
       end
       if running?
         row.verb("authorize.stop", "Stop")
@@ -1128,6 +1245,105 @@ module Gori::Tui
       row.note("PASSIVE on", :context) if @passive
       row.menu_exit("Tabs")
       row
+    end
+
+    private def detail_hints(row : HintRow) : HintRow
+      row.arrows("Panes", :primary, horizontal: true)
+      row.tab("Identity")
+      row.command("f", "Find", :secondary)
+      row.verb("authorize.copy", "Copy", :secondary)
+      row.verb("authorize.issue", "Add issue", :secondary)
+      row.menu_exit("Back")
+      row
+    end
+
+    # The Comparer row names the pair it would open.
+    def menu_state(verb_id : String) : String?
+      return unless verb_id == "authorize.comparer"
+      comparison.try { |(_, trial)| "A baseline · B #{trial.identity}" }
+    end
+
+    # --- handing the selected result on ---------------------------------------
+
+    # One identity's request, as the tools that take a request want it. `flow_id` is the capture
+    # it was built from, which is what makes the tab it opens in hold these bytes as evidence.
+    record Seed, target : String, request : String, http2 : Bool, http3 : Bool, sni : String?, label : String,
+      flow_id : Int64
+
+    def result_selected? : Bool
+      !@view.selected_trial.nil?
+    end
+
+    def result_seed : Seed?
+      return unless (entry = @view.selected_entry) && (trial = @view.selected_trial)
+      row = entry.detail.row
+      http2, http3 = Repeater::H3Engine.replay_transport(entry.detail.http_version, row.scheme, row.host, row.port)
+      # `String.new`, never scrubbed: these are the bytes that were sent.
+      Seed.new(Repeater::FlowRequest.build_target(row.scheme, row.host, row.port), String.new(trial.request),
+        http2, http3, Repeater::FlowRequest.seed_sni(entry.detail), trial.identity, row.id)
+    end
+
+    # Why the selected result cannot be compared or filed, or nil when it can.
+    def unsent_reason : String?
+      return unless (trial = @view.selected_trial) && !trial.sent?
+      "#{trial.identity} was not sent, so there is no answer to use"
+    end
+
+    # The baseline and the selected identity as a Comparer pair, or nil on the baseline itself.
+    def comparer_pair : {ComparerSlot, ComparerSlot}?
+      return unless (entry = @view.selected_entry) && (pair = comparison)
+      {comparer_slot(entry, pair[0]), comparer_slot(entry, pair[1])}
+    end
+
+    private def comparison : {Authorize::Trial, Authorize::Trial}?
+      return unless (target = @view.selected_entry.try(&.target)) && (trial = @view.selected_trial)
+      return if trial.baseline? || !trial.sent?
+      target.baseline_for(trial).try { |base| {base, trial} }
+    end
+
+    private def comparer_slot(entry : AuthorizeView::Entry, trial : Authorize::Trial) : ComparerSlot
+      head, body = Env.split_head_body(trial.request)
+      row = entry.detail.row
+      method, path, _ = FlowMapper.authored_request(head, http2: false)
+      ComparerSlot.from_exchange("authorize", method,
+        "#{Repeater::FlowRequest.build_target(row.scheme, row.host, row.port)}#{path}",
+        head, body, trial.response_head, trial.response_body,
+        status: trial.meta.status, duration_us: trial.meta.duration_us, error: trial.summary.error,
+        label: trial.identity)
+    end
+
+    record IssueDraft, title : String, host : String, notes : String,
+      detail : Store::FlowDetail, trials : Array(Authorize::Trial)
+
+    # An issue about the selected result. `trials` is its evidence, the identity's own exchange
+    # first: `HistoryRecord` files them when the issue is saved.
+    def issue_draft : IssueDraft?
+      return unless (entry = @view.selected_entry) && (target = entry.target) && (trial = @view.selected_trial)
+      return unless trial.sent?
+      base = target.baseline_for(trial) unless trial.baseline?
+      IssueDraft.new(issue_title(trial), entry.detail.row.host, issue_notes(entry, target),
+        entry.detail, [trial, base].compact.select(&.sent?))
+    end
+
+    # The request off the bytes sent: an object id test asks for another path than the capture's.
+    private def issue_title(trial : Authorize::Trial) : String
+      method, path, _ = FlowMapper.authored_request(Env.split_head_body(trial.request)[0], http2: false)
+      what = "#{method} #{path}".scrub
+      return "Access control: #{trial.identity} gets the same answer on #{what}" if trial.verdict.same?
+      "Access control: #{what} as #{trial.identity}"
+    end
+
+    private def issue_notes(entry : AuthorizeView::Entry, target : Authorize::Target) : String
+      String.build do |io|
+        io << entry.method << ' ' << entry.detail.row.url << " replayed under each identity in Authorize"
+        target.object_position.try { |at| io << ", with each object id in " << at }
+        io << ".\n\n"
+        target.trials.each do |t|
+          io << "- " << t.identity
+          t.object.try { |id| io << ", id " << id }
+          io << ": " << (t.sent? ? "#{t.meta.line} · #{t.verdict.label}" : "not sent") << '\n'
+        end
+      end
     end
   end
 end

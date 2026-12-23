@@ -23,7 +23,7 @@ describe "Gori::Verbs.register_steps" do
      "steps.issue"         => :steps_issue,
      "steps.copy"          => :read_copy,
     }.each { |id, intent| verb_intents(r, id).should eq([intent]) }
-    verb_intents(r, "detail.steps").should eq([:close_detail, :steps_selected])
+    verb_intents(r, "detail.steps").should eq([:steps_selected])
   end
 
   it "offers an action only where the cursor has something for it" do

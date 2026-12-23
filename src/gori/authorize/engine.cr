@@ -37,6 +37,12 @@ module Gori
     # baseline, and the bytes that let the detail pane diff this response against the
     # baseline's. `request` is the exact overlaid bytes sent, kept as evidence.
     struct Trial
+      # What happened on the wire past what the row shows, for the History row an issue files
+      # (`HistoryRecord`). `refused`: gori's own gate stopped the request before the socket, so
+      # there was no exchange. `incomplete`: the body held is not all of it
+      # (`Repeater::Result#incomplete?`), other than at a bound gori chose.
+      record Exchange, sent_at : Time, refused : Bool = false, incomplete : Bool = false
+
       getter identity : String
       getter? baseline : Bool
       getter meta : Repeater::ExchangeMeta
@@ -55,16 +61,24 @@ module Gori
       getter? control : Bool
       # Why this verdict is weaker than the comparison alone would make it, in a few words.
       getter note : String?
+      # nil for an identity that was not sent (`Verdict::NoEffect`).
+      getter exchange : Exchange?
 
       def initialize(@identity, @baseline, @meta, @verdict, @delta, @summary,
                      @request, @response_head, @response_body,
-                     @object : String? = nil, @control : Bool = false, @note : String? = nil)
+                     @object : String? = nil, @control : Bool = false, @note : String? = nil,
+                     @exchange : Exchange? = nil)
+      end
+
+      # Did this identity's request reach the socket?
+      def sent? : Bool
+        !@verdict.no_effect? && !@exchange.try(&.refused)
       end
 
       def copy_with(*, verdict : Verdict = @verdict, object : String? = @object,
                     control : Bool = @control, note : String? = @note) : Trial
         Trial.new(@identity, @baseline, @meta, verdict, @delta, @summary,
-          @request, @response_head, @response_body, object, control, note)
+          @request, @response_head, @response_body, object, control, note, @exchange)
       end
 
       # This trial without the bytes only the TUI's detail pane reads: the sent request and the
@@ -75,7 +89,7 @@ module Gori
       # where keeping bodies nobody will ever print is what made a run's memory grow with it.
       def without_bytes : Trial
         Trial.new(@identity, @baseline, @meta, @verdict, @delta, @summary,
-          Bytes.empty, @response_head, nil, @object, @control, @note)
+          Bytes.empty, @response_head, nil, @object, @control, @note, @exchange)
       end
     end
 
@@ -393,6 +407,8 @@ module Gori
         # Whole-buffer verbatim: we supply the identity ourselves, so gori's own session-binding
         # expansion must not ALSO rewrite these bytes (the same reason Probe active marks its
         # probes evidence — see `Fuzz::Backend.all_verbatim`).
+        sent_at = Time.utc
+        blocked = backend.blocked
         result = backend.send(bytes, Fuzz::Backend.all_verbatim(bytes))
         return nil if result.error == Gori::Outbound::BUDGET_STOPPED_ERROR
         summary = ResponseSummary.of(result, head_request)
@@ -417,7 +433,9 @@ module Gori
           delta = nil
         end
         Trial.new(id.name, id.baseline?, meta, verdict, delta, summary, bytes,
-          result.head.empty? ? nil : result.head, result.body, note: note)
+          result.head.empty? ? nil : result.head, result.body, note: note,
+          exchange: Trial::Exchange.new(sent_at, refused: backend.blocked > blocked,
+            incomplete: result.incomplete? && !result.bounded))
       end
 
       # Put the baseline first. Marks the first identity baseline when none is (a run always

@@ -94,12 +94,35 @@ A run needs at least one identity besides the baseline, and all three surfaces r
 2. On the **Authorize** tab, press `i` and set up the identities you want to compare.
 3. `Ctrl-R` replays every queued request that has no result yet, `⇧R` re-runs everything, and `t` runs the request under the cursor.
 4. Read the table. The top pane is one row per request with an aggregate verdict. `⇥` drills into the selected request's identities in the bottom pane.
+5. Press `Enter` to [open the selected result](#reading-one-result) and read the response in full.
 
 Each identity gets its own connection, which costs a handshake per trial. Connection-oriented authentication (NTLM, Negotiate, common on internal engagements) authenticates the connection, not the message, so on a reused socket an identity that dropped `Cookie` would still be served the baseline's content, and the run would report a bypass that does not exist.
 
 `Ctrl-X` stops. The stop is polled between requests and between identities, so it takes effect at the next send. A request cut short mid-identity yields no verdict, so a partial set of trials never reads as "enforced". With [passive replay](#passive-replay) on, a stop also pauses passive replay until your next `Ctrl-R`, or until you switch passive off and on with `p`.
 
-The queue and its results are not saved with the project. Quitting or leaving the project asks first while a run has flagged a request.
+The queue and its results are not saved with the project. Quitting or leaving the project asks first while a run has flagged a request. Filing an issue from a result saves the two exchanges it is about.
+
+## Reading One Result {#reading-one-result}
+
+`Enter` opens the selected identity's result over the tab. The identities stay on top, and the text below is the message as it was sent or received.
+
+- `←` / `→` switch between **REQUEST** and **RESPONSE**.
+- `⇥` moves to the next identity and keeps the pane and the line you are reading, so you can check the same field in each answer.
+- `Ctrl-F` finds text. `⇧` with the arrow keys selects, and `y` copies the selection, or the whole message when nothing is selected.
+- `Esc` goes back to the list.
+
+These actions work on the selected identity, from the list and from an open result:
+
+| Action | What it does |
+|--------|--------------|
+| `Space` `>` `r` **Send to Repeater** | Opens the request that identity sent in a new Repeater tab |
+| `Space` `>` `f` **Send to Fuzzer** | Opens it in the Fuzzer |
+| `Space` `>` `c` **Send to Comparer** | Compares two responses: the baseline's as A, this identity's as B |
+| `⇧F` **Add issue** | Opens the issue form with the title, host and notes filled in |
+
+When you save the issue, gori writes the baseline's exchange and this identity's to History and links both to the issue. They show `AUTHZ` in the **SRC** column. History's default [view](/guide/proxy/#views) does not list them, so press `v` and pick **All** before you filter by `src:authorize`. If you cancel the form, nothing is written. An identity whose request was not sent has nothing to file.
+
+The request carries the identity's own headers. If a [session slot](#session-slots-one-list-two-readers) is active, a send from the Repeater or the Fuzzer puts that slot's headers on top, and the status line says so when you open it there.
 
 ## Reading a Verdict
 
@@ -190,7 +213,9 @@ The tab keeps a live readout of what passive has done (`N seen · M queued · K 
 | `p` | Toggle passive replay |
 | `d` | Remove the selected request from the queue |
 | `/` | Filter the queue by method / host / path / verdict |
-| `y` | Copy the selected request as `METHOD host/path` |
+| `y` | Copy the selected request as `METHOD host/path`. In an open result, copy the selection or the whole message |
+| `Enter` | [Open the selected result](#reading-one-result) |
+| `⇧F` | Add an issue about the selected result, with both exchanges as evidence |
 | `↑` / `↓` | Move between requests |
 | `⇥` | Move between the selected request's identities |
 | `PgUp` / `PgDn` | Scroll the detail pane |

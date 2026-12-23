@@ -94,6 +94,25 @@ module Gori::Tui
     getter? severity_from_cvss : Bool = false
     property on_open_calc : Proc(Nil)?
 
+    # Writes the flows this issue is about and returns their ids, the primary one first; empty
+    # when the write did not commit. For a source whose results are not History rows
+    # (Authorize), which records them only once the issue is really filed.
+    property on_evidence : Proc(Array(Int64))?
+    getter? evidence_recorded : Bool = false
+
+    # Run `on_evidence` once and attach what it wrote: a retry after a failed issue insert must
+    # not write the same flows again. False when they could not be written.
+    def record_evidence : Bool
+      return true unless record = @on_evidence
+      ids = record.call
+      return false if ids.empty?
+      @on_evidence = nil
+      @evidence_recorded = true
+      @flow_id = ids.first
+      @extra_flow_ids.concat(ids[1..])
+      true
+    end
+
     def initialize(@issue_title : String = "", @host : String? = nil, @flow_id : Int64? = nil,
                    @severity : Store::Severity = Store::Severity::Medium,
                    @edit_id : Int64? = nil, @heading : String = "NEW ISSUE",

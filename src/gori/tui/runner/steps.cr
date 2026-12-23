@@ -68,7 +68,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     return unless ids = batch_within_cap(ids, "Steps")
     return if history_hidden_marks_gate?("SEND TO STEPS", "Open in Steps") { steps_selected }
     flows = ids.sort
-    pick_scenario(flows.size) do
+    pick_scenario(flows.size, from_detail: detail_shown?) do
       made = Gori::Steps.sessions_from(@session.store, flows)
       if made.is_a?(String)
         @toast = "steps: #{made}"
@@ -97,11 +97,12 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   SCENARIO_KEYS = "123456789"
 
   # Where the steps go: a new scenario, or the end of one that is there. `sessions` is asked for
-  # once the answer is in, because making them writes to the project.
-  private def pick_scenario(count : Int32, &sessions : -> Array(Int64)?) : Nil
+  # once the answer is in, because making them writes to the project. `from_detail`: a flow
+  # detail is up under the card, and is left once the steps are in (esc keeps it).
+  private def pick_scenario(count : Int32, from_detail : Bool = false, &sessions : -> Array(Int64)?) : Nil
     scenarios = @session.store.steps_scenarios
     if scenarios.empty?
-      sessions.call.try { |ids| steps_controller.create(ids) }
+      sessions.call.try { |ids| place_steps(nil, ids, from_detail) }
       return
     end
     choices = [ChoicePicker::Choice.new("NEW SCENARIO", 'n', Theme.accent, 0)]
@@ -115,10 +116,13 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
         @toast = "“#{into.name}” was deleted, nothing added"
         next
       end
-      sessions.call.try do |ids|
-        into ? steps_controller.add_steps(into.id, ids) : steps_controller.create(ids)
-      end
+      sessions.call.try { |ids| place_steps(into, ids, from_detail) }
     end
+  end
+
+  private def place_steps(into : Store::StepsScenario?, ids : Array(Int64), from_detail : Bool) : Nil
+    placed = into ? steps_controller.add_steps(into.id, ids) : steps_controller.create(ids)
+    history_controller.view.close_detail if placed && from_detail
   end
 
   # --- steps ------------------------------------------------------------------

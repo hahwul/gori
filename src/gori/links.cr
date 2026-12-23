@@ -105,8 +105,12 @@ module Gori
 
     private def self.resolve_flow(store : Store, link : Store::EntityLink) : Resolved
       if row = store.flow_row(link.ref_id)
-        loc = flow_location(row)
-        Resolved.new(link, link.ref_kind.tag, "#{row.method} #{loc}", row.url)
+        label = "#{row.method} #{flow_location(row)}"
+        # Authorize files one request per identity, so the identity is what tells them apart.
+        if row.source.try(&.authorize?) && (identity = row.source_ref.presence)
+          label = "#{identity} · #{label}"
+        end
+        Resolved.new(link, link.ref_kind.tag, label, row.url)
       else
         Resolved.new(link, link.ref_kind.tag, "flow ##{link.ref_id} (gone)", "flow ##{link.ref_id}", stale: true)
       end

@@ -40,10 +40,23 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       elsif lo.pending_freeze?
         freeze_from_links_card(lo)
       elsif link = opening
-        navigate_link_ref(link.ref_kind, link.ref_id)
+        row = lo.selected # not `cursor`: a closure would write the parameter above
+        navigate_link_ref(link.ref_kind, link.ref_id,
+          reopen: -> { reopen_links_overlay(owner_kind, owner_id, row) })
       end
     }
     open_overlay(lo)
+  end
+
+  # The card again, once the flow opened from it is closed. Its issue or note can have been
+  # deleted meanwhile, and a card over nothing would still take links.
+  private def reopen_links_overlay(owner_kind : Store::LinkOwnerKind, owner_id : Int64, cursor : Int32) : Nil
+    there = case owner_kind
+            in .issue? then !@session.store.get_issue(owner_id).nil?
+            in .note?  then notes_controller.view.show_note(owner_id)
+            end
+    return open_links_overlay(owner_kind, owner_id, cursor: cursor) if there
+    @toast = "#{owner_kind.label} ##{owner_id} no longer exists"
   end
 
   # Put the chosen add sub-picker up in the links card's place. Whichever way it exits —
@@ -314,16 +327,11 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     linked > 0
   end
 
-  def navigate_link_ref(ref_kind : Store::LinkRefKind, ref_id : Int64) : Nil
+  # `reopen` puts back the card a flow was opened from, when its detail is left.
+  def navigate_link_ref(ref_kind : Store::LinkRefKind, ref_id : Int64, reopen : Proc(Nil)? = nil) : Nil
     case ref_kind
     when .flow?
-      if history_controller.view.open_detail_id(ref_id, @session.store)
-        @active_tab = :history
-        @focus = :body
-        @overlay = OverlayKind::Detail
-      else
-        @toast = "flow no longer captured"
-      end
+      @toast = "flow no longer captured" unless show_flow_detail(ref_id, reopen)
     when .repeater?
       if idx = repeater_controller.index_for_db_id(ref_id)
         @active_tab = :repeater

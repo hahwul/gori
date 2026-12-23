@@ -1642,8 +1642,17 @@ module Gori::Tui
       d = @detail || return nil
       row = d.row
       pos = detail_row_index.try { |i| "#{i + 1}/#{@rows.size}" }
-      Frame::Crumb.new("HISTORY", crumb_subject("#{row.method} #{host_cell(row)}#{origin_path_memo(row)}"), pos)
+      subject = crumb_subject("#{row.method} #{host_cell(row)}#{origin_path_memo(row)}")
+      # The name beside the `‹` is where it goes. The place in the list is still History's,
+      # which is what ⇧N/⇧P step through, so a guest detail says whose count it is.
+      return Frame::Crumb.new("HISTORY", subject, pos) unless from = @detail_from
+      Frame::Crumb.new(from.upcase, subject, pos.try { |p| "HISTORY #{p}" })
     end
+
+    # The tab an open detail was opened from, nil for one opened on History itself. While it
+    # is set the detail is a guest: the list cursor and follow are left alone, so the tab is
+    # as the operator left it.
+    getter detail_from : String? = nil
 
     def selected_id : Int64?
       @rows[@selected]?.try(&.id)
@@ -2010,26 +2019,20 @@ module Gori::Tui
 
     # Open a specific flow's detail by id, regardless of the current list selection
     # (used by the Issues tab to jump back to an issue's linked evidence). Also
-    # syncs @selected to it when the row is in the current list, so back/▲▼ behave.
-    def open_detail_id(id : Int64, store : Store) : Bool
+    # syncs @selected to it when the row is in the current list, so back/▲▼ behave —
+    # unless it is a guest from another tab (`detail_from`).
+    def open_detail_id(id : Int64, store : Store, from : String? = nil) : Bool
       return false unless detail = store.get_flow(id)
       @detail = detail
+      @detail_from = from
       @detail_read_at = Time.instant
       @detail_stale = false
       @ws_narrow = nil # a narrow belongs to the flow it was made on, and so does its query
       @last_search = ""
       @detail_frozen = store.evidence_count_for(Store::LinkRefKind::Flow, id)
-      if idx = index_of(id)
-        @selected = idx
-        # A deep-linked OLDER flow must survive a live reload — otherwise follow mode snaps
-        # @selected back to the tail on the next data_version tick, losing the anchor.
-        @follow = false if idx != follow_index
-      else
-        @follow = false
-        if nearest = nearest_row_index(id)
-          @selected = nearest
-        end
-      end
+      # A deep-linked OLDER flow must survive a live reload — otherwise follow mode snaps
+      # @selected back to the tail on the next data_version tick, losing the anchor.
+      select_flow(id) unless from
       # WebSocket flows (101) carry a captured message log; h2 flows link to their
       # connection's raw frame log. Both are loaded as a bounded most-recent window
       # (DETAIL_LOG_CAP) with the full count kept for the "older not loaded" note.
@@ -2048,20 +2051,23 @@ module Gori::Tui
       true
     end
 
-    def close_detail : Nil
-      if detail = @detail
-        did = detail.row.id
-        if idx = index_of(did)
-          @selected = idx
-          @follow = false if idx != follow_index
-        else
-          @follow = false
-          if nearest = nearest_row_index(did)
-            @selected = nearest
-          end
+    # The list cursor on the row `id` sits at, or the nearest one when the list has no such row.
+    private def select_flow(id : Int64) : Nil
+      if idx = index_of(id)
+        @selected = idx
+        @follow = false if idx != follow_index
+      else
+        @follow = false
+        if nearest = nearest_row_index(id)
+          @selected = nearest
         end
       end
+    end
+
+    def close_detail : Nil
+      @detail.try { |detail| select_flow(detail.row.id) } unless @detail_from
       @detail = nil
+      @detail_from = nil
       drop_detail_cache
       @detail_frames = nil # release the h2-frame / ws-message payload arrays (can be MiB)
       @detail_ws = nil

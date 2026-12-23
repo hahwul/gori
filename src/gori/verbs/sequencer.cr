@@ -18,7 +18,7 @@ module Gori
         Verb::Scope::Body, available: history_selected, intent: :to_sequencer, group: :send) { |ctx| ctx.sequence_selected; nil }
       r.register Verb::Definition.new(
         "detail.sequence", "Send to Sequencer", "Collect this flow's token and analyze its randomness",
-        Verb::Scope::HistoryDetail, intent: :to_sequencer, group: :send) { |ctx| ctx.close_detail; ctx.sequence_selected; nil }
+        Verb::Scope::HistoryDetail, intent: :to_sequencer, group: :send) { |ctx| ctx.sequence_selected; nil }
       r.register Verb::Definition.new(
         "repeater.sequence", "Send to Sequencer", "Collect this request's token repeatedly and analyze randomness",
         Verb::Scope::Repeater, available: REPEATER_SESSION, intent: :to_sequencer) { |ctx| ctx.sequence_from_repeater; nil }

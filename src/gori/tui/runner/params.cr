@@ -71,13 +71,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       @toast = "select a parameter first"
       return
     end
-    if (id = params_controller.carrying_flow_id(row)) && history_controller.view.open_detail_id(id, @session.store)
-      @active_tab = :history
-      @focus = :body
-      @overlay = OverlayKind::Detail
-    else
-      @toast = params_gone
-    end
+    id = params_controller.carrying_flow_id(row)
+    @toast = params_gone unless id && show_flow_detail(id)
   end
 
   # CROSS-TAB: the row's newest carrying flow as a Fuzzer tab, with this parameter's value
