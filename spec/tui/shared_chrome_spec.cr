@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/tui/frame"
 require "../support/memory_backend"
 
 include Gori::Tui
@@ -22,7 +23,7 @@ describe "shared card chrome" do
     offenders = [] of String
     glob_files(root, "**", "*.cr").sort.each do |path|
       next if File.basename(path) == "frame.cr"
-      File.read(path).lines.each_with_index do |line, i|
+      File.read(path).each_line.with_index(1) do |line, n|
         next unless line.includes?("screen.text")
         next unless line.matches?(/\.right\s*-\s*meta\./)
         # Only a TOP-BORDER annotation, which is what the helper owns: the y argument is the
@@ -30,7 +31,7 @@ describe "shared card chrome" do
         # project's flow count that way) is a different device at a per-row `y`, and forcing it
         # through a border helper would be the opposite mistake.
         next unless line.matches?(/,\s*\w+\.y\s*,/)
-        offenders << "#{File.basename(path)}:#{i + 1}"
+        offenders << "#{File.basename(path)}:#{n}"
       end
     end
     offenders.should be_empty
@@ -49,13 +50,13 @@ describe "shared card chrome" do
     offenders = [] of String
     glob_files(root, "**", "*.cr").sort.each do |path|
       next if File.basename(path) == "frame.cr"
-      File.read(path).lines.each_with_index do |line, i|
+      File.read(path).each_line.with_index(1) do |line, n|
         next unless line.includes?("‹/›")
         next unless line.includes?("screen.text")
         # The one hand-drawn cue left, and it must match `option_cycle`'s exactly.
         next if File.basename(path) == "colormarker_rule_overlay.cr" &&
                 line.includes?(%[" ‹/›", Theme.muted, bg) if row_sel])
-        offenders << "#{File.basename(path)}:#{i + 1}"
+        offenders << "#{File.basename(path)}:#{n}"
       end
     end
     offenders.should be_empty
@@ -122,12 +123,12 @@ describe "shared card chrome" do
     # `no rules — press a to add` without them. Same list, same absence, same instruction.
     offenders = [] of String
     glob_files(root, "**", "*.cr").sort.each do |path|
-      File.read(path).lines.each_with_index do |line, i|
+      File.read(path).each_line.with_index(1) do |line, n|
         # Keyed on the `a` KEY specifically: a settings opener row saying `↵ to add` is a
         # different affordance, and "no flows left to add" is a toast, not an empty state.
         next unless line.includes?("a to add")
         next if line.includes?("press a to add")
-        offenders << "#{File.basename(path)}:#{i + 1} — #{line.strip}"
+        offenders << "#{File.basename(path)}:#{n} — #{line.strip}"
       end
     end
     offenders.should be_empty
@@ -139,10 +140,10 @@ describe "shared card chrome" do
     # much, and cost a column the swatch wanted. The gauge answers both on the hairline.
     offenders = [] of String
     glob_files(root, "**", "*.cr").sort.each do |path|
-      File.read(path).lines.each_with_index do |line, i|
+      File.read(path).each_line.with_index(1) do |line, n|
         next unless line.includes?("screen.cell")
         next unless line.includes?("'▲'") || line.includes?("'▼'") || line.includes?("'↕'")
-        offenders << "#{File.basename(path)}:#{i + 1}"
+        offenders << "#{File.basename(path)}:#{n}"
       end
     end
     offenders.should be_empty
@@ -156,7 +157,7 @@ describe Gori::Tui::Frame do
 
     it "right-aligns the annotation two cells inside the card's right edge" do
       backend = MemoryBackend.new(40, 10)
-      Frame.border_meta(Screen.new(backend), card, "SCOPE", "7 rules")
+      x = Frame.border_meta(Screen.new(backend), card, "SCOPE", "7 rules")
       # The run is ` 7 rules ` (padded like the card title and every badge), 9 cells ending at
       # x = 37 — two clear of the edge, where `Frame.card` puts its right border and corner.
       # So the text itself sits at 30, and cell 37 is the trailing space that keeps it off the
@@ -164,13 +165,6 @@ describe Gori::Tui::Frame do
       backend.row(0)[30, 7].should eq("7 rules")
       backend.row(0)[29].should eq(' ')
       backend.row(0)[37].should eq(' ')
-    end
-
-    it "answers the same left edge it drew at" do
-      # `border_meta_x` is what a caller whose chrome must clear the meta reads; the draw and
-      # that answer may not drift (the gRPC transcript's chip limit is derived from it).
-      backend = MemoryBackend.new(40, 10)
-      x = Frame.border_meta(Screen.new(backend), card, "SCOPE", "7 rules")
       x.should eq(Frame.border_meta_x(card, "7 rules"))
     end
 
@@ -261,7 +255,7 @@ describe "fixed sub-tab strip labels" do
     root = File.join(__DIR__, "..", "..", "src", "gori")
     offenders = [] of String
     glob_files(root, "tui", "**", "*.cr").sort.each do |path|
-      File.read(path).lines.each_with_index do |line, i|
+      File.read(path).each_line.with_index(1) do |line, n|
         next unless line.matches?(/^\s+(SUBTABS|SUB_LABELS|PANE_LABELS|PAGE_LABELS|SUBS)\s*=\s*\[/)
         line.scan(/"([^"]+)"/) do |m|
           label = m[1]
@@ -269,7 +263,7 @@ describe "fixed sub-tab strip labels" do
           # and `rules` are not. A one-word acronym label would be a fair exception; there is
           # none today, so the rule stays simple until there is.
           ok = label[0].uppercase? && label != label.upcase
-          offenders << "#{File.basename(path)}:#{i + 1} — #{label}" unless ok
+          offenders << "#{File.basename(path)}:#{n} — #{label}" unless ok
         end
       end
     end
@@ -290,14 +284,13 @@ describe "the last hand-rolled chrome" do
     # the same method.
     offenders = [] of String
     glob_files(root, "**", "*.cr").sort.each do |path|
-      src = File.read(path)
       # Filter BARS only. `probe_view` runs the same right-to-left cursor INSIDE a list row
       # to right-align `status · host · ×N` — a per-row column layout, not a bar cluster, and
       # no shared helper covers it.
       next if File.basename(path) == "probe_view.cr"
-      src.lines.each_with_index do |line, i|
+      File.read(path).each_line.with_index(1) do |line, n|
         next unless line.matches?(/^\s+rx -= \w+\.size \+ \d/)
-        offenders << "#{File.basename(path)}:#{i + 1} — #{line.strip}"
+        offenders << "#{File.basename(path)}:#{n} — #{line.strip}"
       end
     end
     offenders.should be_empty
@@ -309,7 +302,7 @@ describe "the last hand-rolled chrome" do
     # digit. `Frame.border_meta` is the slot, right-aligned and independent of the title.
     offenders = [] of String
     glob_files(root, "**", "*.cr").sort.each do |path|
-      File.read(path).lines.each_with_index do |line, i|
+      File.read(path).each_line.with_index(1) do |line, n|
         # A COUNT, specifically — `"FINDINGS (#{n})"`, `"ATTACKS · #{n}"`. A title that
         # interpolates WHAT the card is showing is not the same thing and stays: `RESULT #3`,
         # `SETTINGS · NETWORK`, `PICK FLOW REPEATER`, `IMPORT HAR · source path`. The tell is
@@ -321,7 +314,7 @@ describe "the last hand-rolled chrome" do
         # its `Frame.card`, so the inline pattern never saw it and the audit found it by hand.
         bound = line.matches?(/^\s*\w*title\w* = "[^"]*#\{[^}]*\.size[^}]*\}/)
         next unless inline || bound
-        offenders << "#{File.basename(path)}:#{i + 1} — #{line.strip}"
+        offenders << "#{File.basename(path)}:#{n} — #{line.strip}"
       end
     end
     offenders.should be_empty
@@ -332,9 +325,9 @@ describe "the last hand-rolled chrome" do
     # the one place it followed its label instead.
     offenders = [] of String
     glob_files(root, "**", "*.cr").sort.each do |path|
-      File.read(path).lines.each_with_index do |line, i|
+      File.read(path).each_line.with_index(1) do |line, n|
         next unless line.matches?(/"[^"]*\S\s*▎"/)
-        offenders << "#{File.basename(path)}:#{i + 1} — #{line.strip}"
+        offenders << "#{File.basename(path)}:#{n} — #{line.strip}"
       end
     end
     offenders.should be_empty

@@ -79,3 +79,11 @@ describe "Jwt.crack" do
     Gori::Jwt.crack(token, ["nope", "secret"]).secret.should eq("secret")
   end
 end
+
+describe "Jwt.attacks on a token that was cut" do
+  it "makes no payload out of a segment no server could read" do
+    head, payload, _ = Gori::Jwt.encode("{}", %({"sub":"1"}), "HS256", "k").split('.')
+    Gori::Jwt.attacks("#{head}.#{payload}.sig").should_not be_empty
+    Gori::Jwt.attacks("#{head}.#{payload[0, 3]}…#{payload[-3..]}").should be_empty
+  end
+end

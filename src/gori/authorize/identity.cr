@@ -64,6 +64,9 @@ module Gori
         next unless v = given.call(key)
         return %("#{key}" must be a list of strings) unless v.as_a?.try(&.all?(&.as_s?))
       end
+      if v = given.call("remove")
+        SessionSlot.drop_name_error(v.as_a.map(&.as_s)).try { |why| return %("remove": #{why}) }
+      end
       if v = given.call("set")
         pairs = v.as_a? || return %("set" must be a list of {"name": …, "value": …} objects)
         pairs.each { |p| set_pair_error(p).try { |why| return why } }

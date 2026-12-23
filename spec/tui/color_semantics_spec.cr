@@ -1,4 +1,5 @@
-require "../spec_helper"
+require "../support/settings"
+require "../../src/gori/tui/frame"
 
 include Gori::Tui
 
@@ -11,19 +12,21 @@ include Gori::Tui
 # `st >= 400 ? yellow : green` on the head line. So a 404 was RED in one pane and yellow in
 # the next — red being the colour every other surface reserves for 5xx.
 describe "HTTP status colour" do
-  it "comes from Theme.status_color, never a local >= 400 test" do
+  it "uses Theme.status_color without a local threshold or a second ladder" do
     root = File.join(__DIR__, "..", "..", "src", "gori", "tui")
     offenders = [] of String
     glob_files(root, "**", "*.cr").sort.each do |path|
       next if File.basename(path) == "theme.cr" # the ladder itself
-      File.read(path).lines.each_with_index do |line, i|
+      File.read(path).each_line.with_index(1) do |line, n|
         # A status threshold deciding a colour on the same line — the shape both Repeater
         # sites had. Comparisons only: `status:>=500` inside the Intercept filter bar's
         # EXAMPLE string is prose about the query language, not a colour decision, and it
         # sits on a line that also names a Theme colour for the bar itself.
-        next unless line.matches?(/[a-z_]\s*>=?\s*(400|500|200|300)\b/)
-        next unless line.matches?(/\?.*Theme\.|Theme\..*:/)
-        offenders << "#{File.basename(path)}:#{i + 1} — #{line.strip}"
+        threshold = line.matches?(/[a-z_]\s*>=?\s*(400|500|200|300)\b/) &&
+                    line.matches?(/\?.*Theme\.|Theme\..*:/)
+        ladder = line.matches?(/when\s+[2-5]00\.\.[2-5]99\s+then\s+Theme\./)
+        next unless threshold || ladder
+        offenders << "#{File.basename(path)}:#{n} — #{line.strip}"
       end
     end
     offenders.should be_empty
@@ -49,21 +52,6 @@ describe "HTTP status colour" do
     Theme.status_color(101).should eq(Theme.accent)
     Theme.status_color(100).should_not eq(Theme.red)
   end
-
-  it "has no second ladder beside Theme's" do
-    # The Fuzzer and Discover each kept a private `case status` copy. Discover's matched; the
-    # Fuzzer's drew a 3xx muted in its results list and accent in the DIST panel beside it.
-    root = File.join(__DIR__, "..", "..", "src", "gori", "tui")
-    offenders = [] of String
-    glob_files(root, "**", "*.cr").sort.each do |path|
-      next if File.basename(path) == "theme.cr"
-      File.read(path).lines.each_with_index do |line, i|
-        next unless line.matches?(/when\s+[2-5]00\.\.[2-5]99\s+then\s+Theme\./)
-        offenders << "#{File.basename(path)}:#{i + 1} — #{line.strip}"
-      end
-    end
-    offenders.should be_empty
-  end
 end
 
 # A state an operator acts on must be readable WITHOUT colour. gori ships HIGH_CONTRAST (where
@@ -74,8 +62,7 @@ describe "state signals carry a word or a glyph" do
   it "says whether capture is running, in words" do
     # The paused state spells OFF before the address and uses a distinct warning hue.
     src = File.read(File.join(__DIR__, "..", "..", "src", "gori", "tui", "chrome.cr"))
-    body = src[/def self\.listen_chip.*?\n    end/m]?.should_not be_nil
-    src[/def self\.listen_chip.*?\n    end/m].not_nil!.should contain("OFF")
+    src[/def self\.listen_chip.*?\n    end/m].should contain("OFF")
   end
 
   it "marks a hotkey rebind's outcome with a glyph, not just a hue" do
@@ -93,13 +80,13 @@ describe "state signals carry a word or a glyph" do
     root = File.join(__DIR__, "..", "..", "src", "gori", "tui")
     offenders = [] of String
     glob_files(root, "**", "*.cr").sort.each do |path|
-      File.read(path).lines.each_with_index do |line, i|
+      File.read(path).each_line.with_index(1) do |line, n|
         # Colour branches only. `:error` is also a key in the mascot's FACE table and the
         # companion's mood map, where it selects a glyph and an animation — different channels,
         # and neither names a colour.
         next unless line.matches?(/when :error\s+then.*Theme\./)
         next if line.includes?("Theme.red")
-        offenders << "#{File.basename(path)}:#{i + 1} — #{line.strip}"
+        offenders << "#{File.basename(path)}:#{n} — #{line.strip}"
       end
     end
     offenders.should be_empty
@@ -196,9 +183,9 @@ describe "pane borders" do
     offenders = [] of String
     glob_files(root, "**", "*.cr").sort.each do |path|
       next if File.basename(path) == "frame.cr"
-      File.read(path).lines.each_with_index do |line, i|
+      File.read(path).each_line.with_index(1) do |line, n|
         next unless line.matches?(/def [a-z_]*pane_border/)
-        offenders << "#{File.basename(path)}:#{i + 1} — #{line.strip}"
+        offenders << "#{File.basename(path)}:#{n} — #{line.strip}"
       end
     end
     offenders.should be_empty

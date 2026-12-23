@@ -285,3 +285,12 @@ describe Gori::Authorize::Identity do
     Gori::Authorize::Identity.new("admin").should be_a(Gori::SessionSlot)
   end
 end
+
+describe "Gori::SessionSlot.drop_name_error" do
+  it "refuses a name written with its value, without repeating the value" do
+    Slot.drop_name_error(["Authorization", "X Odd"]).should be_nil
+    why = Slot.drop_name_error(["Authorization", "Cookie: sid=SECRET"]).not_nil!
+    why.should contain(%("Cookie"))
+    why.should_not contain("SECRET")
+  end
+end

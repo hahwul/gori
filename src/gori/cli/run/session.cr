@@ -117,7 +117,7 @@ module Gori
       private def self.session_edit_flags(p : OptionParser, e : SlotEdit, cmd : String) : Nil
         p.on("--name=NAME", "The slot's name (on `edit`, renames it)") { |v| e.name = v.strip }
         p.on("-HLINE", "--set=LINE", "Header to UPSERT (-H as in send), as 'Name: value' (repeatable); its value resolves bindings and generators, never env vars") { |v| e.push_set(parse_session_header(v, cmd)) }
-        p.on("--remove=NAME", "Header to STRIP before sending (repeatable)") { |v| e.push_remove(v.strip) }
+        p.on("--remove=NAME", "Header to STRIP before sending (repeatable)") { |v| e.push_remove(parse_session_drop(v, cmd)) }
         p.on("--rule=NAME", "Extract rule (binding NAME) whose values belong to THIS slot (repeatable)") { |v| e.push_rule(v.strip) }
         p.on("--baseline", "Make this the Authorize baseline every other slot is judged against (default: the request as captured)") { e.baseline = agree(e.baseline, true, "--baseline/--no-baseline") }
         p.on("--no-baseline", "Clear the baseline flag (runs then compare with the request as captured)") { e.baseline = agree(e.baseline, false, "--baseline/--no-baseline") }
@@ -172,6 +172,11 @@ module Gori
         end
         abort "#{cmd}: --set #{raw.inspect} is not a header — write it as 'Name: value', with a " \
               "name that is an RFC 7230 token and a value carrying no CR or LF"
+      end
+
+      private def self.parse_session_drop(raw : String, cmd : String) : String
+        Gori::SessionSlot.drop_name_error([raw]).try { |why| abort "#{cmd}: --remove: #{why}" }
+        raw.strip
       end
 
       # The project's slot registry. Every subcommand here goes through it rather than

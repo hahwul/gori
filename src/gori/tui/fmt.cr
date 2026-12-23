@@ -21,6 +21,21 @@ module Gori::Tui
       tok.size > 64 ? "#{tok[0, 40]}…#{tok[-12, 12]}" : tok
     end
 
+    # What a decode pane draws for each token, paired with the token. A copy or a send out of the
+    # pane puts the whole token back (`expand_tokens`), so two tokens that would draw alike are
+    # drawn whole: the preview alone must say which one it stands for.
+    def self.token_previews(tokens : Array(String)) : Array({String, String})
+      owners = tokens.uniq.group_by { |t| token_preview(t) }
+      tokens.map { |t| {owners[token_preview(t)].size > 1 ? t : token_preview(t), t} }
+    end
+
+    # `text` with every whole preview in it replaced by its token: `eyJ…abc` is what fits on a
+    # line, never something to paste into a request.
+    def self.expand_tokens(text : String, tokens : Array(String)) : String
+      return text if tokens.empty? || !text.includes?('…')
+      token_previews(tokens).uniq.reduce(text) { |acc, (shown, token)| shown == token ? acc : acc.gsub(shown, token) }
+    end
+
     # Compact response size (B/KB/MB/GB), bounded to ≤6 cols. "—" until the response
     # lands. The unit is picked from the ROUNDED magnitude so a value just under a
     # boundary (e.g. 1023.6 KB) rolls up to the next unit ("1.0MB") instead of the

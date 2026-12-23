@@ -158,6 +158,12 @@ describe Gori::Tui::RepeaterView do
     view.render(Screen.new(resent), Rect.new(0, 0, 120, 20))
     resent.contains?("PONG").should be_true
     resent.contains?("sending…").should be_false
+    # …and its border says whose answer that is, not the old status and latency.
+    resent.contains?("sending 0s · previous answer").should be_true
+    view.inflight = false
+    done = MemoryBackend.new(120, 20)
+    view.render(Screen.new(done), Rect.new(0, 0, 120, 20))
+    done.contains?("previous answer").should be_false
   end
 
   # A send Stop cannot end (no live sink: a group, a race, a WebSocket connect) says it is

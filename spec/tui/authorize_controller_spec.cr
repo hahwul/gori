@@ -465,6 +465,35 @@ describe Gori::Tui::AuthorizeController do
     end
   end
 
+  it "names the answers left to review, with or without a match" do
+    with_authorize_controller do |ctrl, host, session|
+      server = TCPServer.new("127.0.0.1", 0)
+      spawn(name: "authorize-numbers") do
+        n = 1000
+        while client = server.accept?
+          same = client.gets.to_s.includes?("/public")
+          while (line = client.gets) && !line.empty?
+          end
+          body = same ? "welcome" : %({"orders":[{"id":#{n += 1},"status":"paid"}]})
+          client << "HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}"
+          client.close
+        end
+      rescue IO::Error
+      end
+      ctrl.seed_flows([seed_dead_capture(session.store, server.local_address.port, "/orders")])
+      ctrl.run(:all)
+      drain_until_idle(ctrl)
+      ctrl.view.entries.first.verdict.should eq(:review)
+      host.statuses.last.should contain("no identity matched the baseline · 1 to review")
+
+      ctrl.seed_flows([seed_dead_capture(session.store, server.local_address.port, "/public")])
+      ctrl.run(:all)
+      drain_until_idle(ctrl)
+      server.close
+      host.statuses.last.should contain("1 identity result matched the baseline · 1 to review — ")
+    end
+  end
+
   # A batch that compared NOTHING must not summarise as "no identity matched the baseline" —
   # that is the finding this tool exists to give, stated about traffic that produced no
   # response at all. The two ways to end up there are disjoint (the gate refused the send, or

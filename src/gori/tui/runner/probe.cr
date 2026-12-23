@@ -66,10 +66,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   def probe_open_affected : Nil
     return (@toast = "open a finding first") unless issue = probe_controller.view.detail_issue
     return (@toast = "no affected URL selected") unless url = probe_controller.probe_affected_url
-    # The sample flow's METHOD, so a group that fired on `GET /v1/me` cannot open the `POST`
-    # to the same URL — see Store#flow_id_for_url, which ranks on it first.
-    method = issue.sample_flow_id.try { |id| @session.store.flow_row(id) }.try(&.method)
-    unless fid = @session.store.flow_id_for_url(url, issue.host, method)
+    unless found = probe_controller.affected_flow(issue, url)
       # A Repeater-sourced finding (Probe::FromRepeater) has no `flows` row for its URL AT ALL
       # — the send never went through capture — so "no captured flow" would be true and
       # useless: `o`, one key away, navigates to the session that holds it. Say that instead.
@@ -79,10 +76,12 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       # deleted when it was never in this project sends them looking for a retention setting.
       return (@toast = "no captured flow for that URL")
     end
+    fid, evidence = found
     if history_controller.view.open_detail_id(fid, @session.store)
       @active_tab = :history
       @focus = :body
       @overlay = OverlayKind::Detail
+      @toast = "latest request to this URL, not the finding's evidence" unless evidence
     else
       @toast = "evidence no longer captured (pruned)"
     end

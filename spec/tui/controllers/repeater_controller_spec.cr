@@ -784,3 +784,46 @@ describe "RepeaterController gRPC FIELDS footer" do
     FileUtils.rm_rf(dir) if dir
   end
 end
+
+# An agent creates a session and sends it in one breath. The open TUI showed the tab as "not
+# sent yet", which asked the operator to send the request a second time.
+describe "RepeaterController with a peer's answers" do
+  it "shows the answer a peer stored, for a new tab and for one that was never sent" do
+    with_repeater_controller do |ctl, host|
+      store = host.session.store
+      answer = ->(id : Int64, body : String) {
+        store.update_repeater_response(id, "HTTP/1.1 200 OK\r\n\r\n".to_slice, body.to_slice, nil, 9_i64,
+          request_sha256: nil).should be_true
+      }
+      sent = store.insert_repeater("https://h.test", HTTP_REQ.to_slice, false, true, nil, 0)
+      answer.call(sent, "first")
+      later = store.insert_repeater("https://h.test", HTTP_REQ.to_slice, false, true, nil, 1)
+      ctl.reconcile
+      views = [sent, later].map { |id| (0...ctl.subtab_count).find! { |i| ctl.db_id_at(i) == id } }
+        .map { |i| ctl.jump_subtab(i); ctl.current_view.not_nil! }
+      shown = ->(view : RepeaterView, text : String) {
+        be = MemoryBackend.new(120, 20)
+        view.render(Screen.new(be), Rect.new(0, 0, 120, 20))
+        be.contains?(text)
+      }
+      shown.call(views[0], "first").should be_true
+      views[1].answered?.should be_false
+
+      answer.call(later, "second")
+      answer.call(sent, "resent by the peer")
+      ctl.reconcile
+      shown.call(views[1], "second").should be_true
+      shown.call(views[0], "first").should be_true # an answer on screen is never swapped
+      shown.call(views[0], "resent by the peer").should be_false
+
+      # The row was rewritten after its answer came, so the pair is not one exchange.
+      stale = store.insert_repeater("https://h.test", HTTP_REQ.to_slice, false, true, nil, 2)
+      ctl.reconcile
+      store.update_repeater_response(stale, "HTTP/1.1 200 OK\r\n\r\n".to_slice, "for another request".to_slice, nil, 9_i64,
+        request_sha256: "0" * 64).should be_true
+      ctl.reconcile
+      ctl.jump_subtab((0...ctl.subtab_count).find! { |i| ctl.db_id_at(i) == stale })
+      ctl.current_view.not_nil!.answered?.should be_false
+    end
+  end
+end

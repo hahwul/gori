@@ -307,13 +307,7 @@ class Gori::Tui::RepeaterView
 
     @original = nil
     fresh_panes(:target, diffable: false)
-    # Rebuild the persisted result: a head (success) or an error (failed send)
-    # marks a real stored response; both nil → never sent → empty pane.
-    @result =
-      if response_head || response_error
-        Repeater::Result.new(response_head || Bytes.empty, response_body, nil,
-          response_duration_us || 0_i64, response_error)
-      end
+    @result = stored_result(response_head, response_body, response_error, response_duration_us)
     reflect_row_content_length(request)
   end
 
@@ -325,6 +319,27 @@ class Gori::Tui::RepeaterView
       tls_preset: src.tls_preset, evidence: src.evidence?, http3: src.http3?)
     adopt_evidence_env_seed(src.@evidence_env_seed)
     src.name.try(&.strip).presence.try { |n| @name = "#{n} (#{number})" }
+  end
+
+  # The persisted result: a head (success) or an error (failed send) marks a real stored
+  # response; both nil → never sent → empty pane.
+  private def stored_result(head : Bytes?, body : Bytes?, error : String?, duration_us : Int64?) : Repeater::Result?
+    return nil unless head || error
+    Repeater::Result.new(head || Bytes.empty, body, nil, duration_us || 0_i64, error)
+  end
+
+  # Has this tab shown any answer, or sent anything, since it was loaded?
+  def answered? : Bool
+    !@result.nil? || !@live_result.nil? || !@sent_request.nil?
+  end
+
+  # The answer another process stored for this session, into a pane that never held one.
+  def adopt_response(head : Bytes?, body : Bytes?, error : String?, duration_us : Int64?) : Nil
+    return if answered? || inflight?
+    return unless result = stored_result(head, body, error, duration_us)
+    @result = result
+    reset_result_caches
+    @scroll = 0
   end
 
   # A request still HELD at Intercept (Send flow to… → Repeater). The held bytes are a client's,

@@ -614,6 +614,8 @@ module Gori
             if active
               j.field "scope_configured", scope_configured
               j.field "active_scope_gated", !allow_unscoped # per-flow include-filter applied unless bypassed
+              # false: no probe got an answer, so an empty `issues` says nothing (`coverage` says why).
+              coverage.try { |c| j.field "active_tested", c.answered? }
               j.field "active_flows_capped", true if capped
               j.field "active_unsafe_methods", true if unsafe # POST/PUT/PATCH/DELETE re-sent
               j.field "active_aggressive", true if aggressive # raised caps + wider bypass sets

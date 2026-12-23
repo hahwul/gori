@@ -1323,6 +1323,13 @@ module Gori::Tui
       (@run_selective && matched_count > 0) || !@run_stop_idx.nil?
     end
 
+    # The hits of a run the project does not hold, for the exit prompts. A run that is still
+    # going counts too: leaving stops it. A stop condition's row counts as one.
+    def unsaved_hits : Int64
+      return 0_i64 if @saved_run_id || !results_have_findings?
+      @run_selective ? {matched_count, 1_i64}.max.to_i64 : 1_i64
+    end
+
     def results_saveable? : Bool
       !@running && @result_io_state == ResultIoState::Ready && @saved_run_id.nil? && result_count > 0
     end
@@ -2495,7 +2502,12 @@ module Gori::Tui
 
     def detail_copy_text : String
       sync_detail_source
-      @detail_read.copy_text
+      expand_jwt_previews(@detail_read.copy_text)
+    end
+
+    # As `HistoryView#expand_jwt_previews`: a cut token is for the eye only.
+    private def expand_jwt_previews(text : String) : String
+      @detail_pane == :jwt ? Fmt.expand_tokens(text, @d_jwts.map(&.token)) : text
     end
 
     # --- ^G/^F over the RESULT detail ---------------------------------------
@@ -2561,7 +2573,7 @@ module Gori::Tui
     end
 
     def detail_copy_all_text : String
-      detail_plain_lines.join("\n")
+      expand_jwt_previews(detail_plain_lines.join("\n"))
     end
 
     # Point the detail pane at the OPEN result's lines. Cheap and idempotent — `detail_lines`
@@ -4504,11 +4516,12 @@ module Gori::Tui
 
     private def jwt_detail_lines : Array(String)
       lines = [] of String
+      shown = Fmt.token_previews(@d_jwts.map(&.token))
       @d_jwts.each_with_index do |f, i|
         lines << "" if i > 0
         brief = f.brief
         lines << (brief ? "▸ #{f.location} · #{brief}" : "▸ #{f.location}")
-        lines << Fmt.token_preview(f.token)
+        lines << shown[i][0]
         lines << ""
         lines.concat(f.decoded.scrub.split('\n'))
       end

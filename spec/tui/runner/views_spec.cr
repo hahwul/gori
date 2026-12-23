@@ -1,10 +1,10 @@
-require "../../spec_helper"
+require "../../support/unit"
 
 # Runner owns a live terminal and is not constructed by specs. Keep its shell-only hide-static
 # wiring pinned against the store setting, which is shared with peer gori processes.
 private def runner_views_source : String
   File.read(File.join(__DIR__, "..", "..", "..", "src", "gori", "tui", "runner", "views.cr"))
-    .lines.reject(&.lstrip.starts_with?('#')).join('\n')
+    .each_line.reject(&.lstrip.starts_with?('#')).join('\n')
 end
 
 describe "Runner hide-static view picker" do

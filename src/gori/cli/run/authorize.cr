@@ -32,7 +32,8 @@ module Gori
                      "Replay each selected flow under every IDENTITY — a header overlay standing in\n" \
                      "for an admin session, a low-privilege user, an anonymous client — and judge\n" \
                      "each response against the baseline's. An identity that is served what the\n" \
-                     "baseline was served is a likely access-control BYPASS.\n\n" \
+                     "baseline was served is a likely access-control BYPASS. An answer that is only\n" \
+                     "similar reads review: it may be the identity's own data.\n\n" \
                      "Identities come from the project (the TUI Authorize tab's list) unless\n" \
                      "--identities names a JSON file:\n" \
                      "  [{\"name\":\"anonymous\",\"remove\":[\"Cookie\",\"Authorization\"]},\n" \
@@ -153,7 +154,7 @@ module Gori
 
         buffered = [] of Authorize::Target
         done = 0
-        bypasses = 0
+        tally = Hash(Symbol, Int32).new(0) # requests by `authorize_tally_key`
         blocked_runs = 0
         blocked_reason : String? = nil
         # Requests that reached the socket and got nothing back. Counted for the same reason
@@ -178,14 +179,16 @@ module Gori
         # on STDERR, as it happens — the alternative was the raise escaping `plan.run`, which
         # took every remaining flow AND the whole buffered `--format json` array with it.
         failed = 0
-        wire = 0 # `Target#sent_count`: a `NoEffect` identity or a gate refusal never reached the wire
+        untested = 0 # identities never sent for a request (`Target#untested_count`)
+        wire = 0     # `Target#sent_count`: a `NoEffect` identity or a gate refusal never reached the wire
         on_error = ->(detail : Store::FlowDetail, ex : Exception) {
           failed += 1
           report_authorize_failure(detail, ex)
         }
         sent = plan.run(-> { stopping }, on_error) do |_detail, target|
-          bypasses += 1 if CLI::Output.authorize_verdict(target) == :bypass
+          tally[authorize_tally_key(target)] += 1
           wire += target.sent_count
+          untested += target.untested_count
           if target.fully_blocked?
             blocked_runs += 1
             blocked_reason ||= target.blocked_reason
@@ -198,10 +201,10 @@ module Gori
           end
           emit_authorize_target(target, format, done, buffered)
           done += 1
-          authorize_progress(done, total, bypasses, format)
+          authorize_progress(done, total, tally[:bypass], format)
         end
         puts CLI::Output.authorize_array_json(buffered) if format == :json
-        authorize_done(sent, total, wire, bypasses, failed, unanswered, baseline_denied)
+        authorize_done(sent, total, wire, tally[:bypass], tally[:review], failed, unanswered, baseline_denied, untested)
         # …and, on the same summary, any identity whose `$NAME` went out LITERALLY. This is the
         # surface the drain exists for: a slot overlay that resolved to nothing sends the
         # identity UNAUTHENTICATED, the resource answers 401 exactly as it does for anonymous,
@@ -218,6 +221,14 @@ module Gori
         # raised. Same rule as `report_authorize_empty_handed` — a run that sent nothing must
         # not exit 0 with a summary that reads like a clean result.
         exit 1 if sent == 0 && failed > 0 && !interrupted.call
+      end
+
+      # The verdict a request is counted under. A `review` that comes from a denied baseline is
+      # counted apart, since the summary has its own words for it. Only a `review`: an object id
+      # test has one baseline per owner, so one can be denied while another shows a bypass.
+      private def self.authorize_tally_key(target : Authorize::Target) : Symbol
+        verdict = CLI::Output.authorize_verdict(target)
+        verdict == :review && target.baseline_denied? ? :baseline_denied : verdict
       end
 
       private def self.authorize_opening(plan : Authorize::Plan) : String
@@ -325,12 +336,16 @@ module Gori
       end
 
       private def self.authorize_done(sent : Int32, total : Int32, wire : Int32, bypasses : Int32,
-                                      failed : Int32, unanswered : Int32,
-                                      baseline_denied : Int32, io : IO = STDERR) : Nil
+                                      reviews : Int32, failed : Int32, unanswered : Int32,
+                                      baseline_denied : Int32, untested : Int32,
+                                      io : IO = STDERR) : Nil
         io.print "\r\e[K" if io.tty? # clear the in-place meter before the summary
         # "1 of 3 requests" — the noun agrees with the SELECTION, not with how much of it ran, so
         # an interrupted run does not read as "1 of 3 request".
         of = sent == total ? "" : " of #{total}"
+        # A page that answers with a fresh token each time reads `review` even when it leaks, so
+        # "0 possible bypasses" must not be the last word on it.
+        judge = reviews > 0 ? " · #{reviews} to review" : ""
         # The flows that could not be replayed ride on the summary line too: a selection that
         # shrank mid-run and one that was fully replayed must not read the same.
         unreplayable = failed > 0 ? " · #{failed} could not be replayed" : ""
@@ -342,8 +357,10 @@ module Gori
         # the bypass count speaks for them too, and "0 possible bypasses" over a stale
         # credential is a clean bill of health nothing earned. See `Target#baseline_denied?`.
         anchored = baseline_denied > 0 ? " · #{baseline_denied} had a denied baseline" : ""
+        # An identity that changes nothing in a request was not sent, so no verdict covers it.
+        skipped = untested > 0 ? " · #{Gori.plural(untested, "identity check")} not tested" : ""
         io.puts "done · #{sent}#{of} request#{total == 1 ? "" : "s"} replayed · #{Gori.plural(wire, "send")} · " \
-                "#{bypasses} possible bypass#{bypasses == 1 ? "" : "es"}#{unreached}#{anchored}#{unreplayable}"
+                "#{bypasses} possible bypass#{bypasses == 1 ? "" : "es"}#{judge}#{unreached}#{anchored}#{skipped}#{unreplayable}"
       end
 
       # Refuse a selection that cannot become a run, listing what it reached first: `skipped` is

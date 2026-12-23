@@ -95,34 +95,19 @@ db tag="gori:dev": (image-build "docker" tag)
 image-run engine="docker" tag="gori:dev" *args:
     shift 2; {{engine}} run --rm -it -v gori:/data {{quote(tag)}} "$@"
 
-# Run all tests. `--no-debug` because the suite is one ~17,700-example binary whose compile the
-# object cache barely helps (~35 s warm), and skipping DWARF takes ~17% off that. What it
-# costs: an UNEXPECTED exception's backtrace shows mangled names without file:line —
-# assertion failures still print `# spec/x_spec.cr:LINE`. CI keeps debug info (ci.yml).
-# For the backtrace of a crashing example, rerun that file: `just test-file spec/x_spec.cr`,
-# the one spec recipe that keeps debug info. Every other one passes the flag too: the object
-# cache keys on bitcode, debug metadata is part of it, and alternating debug and no-debug
-# runs re-emits every unit both ways.
-[doc('Run all specs or one area, e.g. just test tui.')]
+# Split large selections and let Crystal exit before each binary runs.
+# Rerun a crashing example with test-file for a file:line backtrace.
+[doc('Run all specs or one area in sequential batches, e.g. just test tui.')]
 [group('development')]
 [arg('area', pattern='[a-z0-9_-]*')]
 test area="":
     @test -d "spec/{{area}}" || { echo "Unknown spec area: {{area}}" >&2; exit 1; }
-    crystal spec --no-debug{{if area == "" { "" } else { " spec/" + area }}}
+    @scripts/run_specs.sh local "spec/{{area}}"
 
-# Run the specs that mirror what changed against BASE (scripts/spec_for_changes.sh) —
-# the fast path used before `just test` and by CI for localized pull requests. A change's
-# own specs compile in 3–9 s where the whole suite takes ~35 s. `just test-changed HEAD`
-# covers uncommitted edits only; shared-source changes deliberately return the whole suite.
 [doc('Run specs for changes against a Git ref.')]
 [group('development')]
 test-changed base="origin/main":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    files=$(scripts/spec_for_changes.sh {{base}})
-    if [ -z "$files" ]; then echo "test-changed: no spec mirrors what changed against {{base}}"; exit 0; fi
-    echo "$files" | sed 's/^/  /'
-    crystal spec --no-debug $files
+    @scripts/run_specs.sh local changed {{quote(base)}}
 
 # Keep the local compiler input small. The selector may return a directory
 # or the entire suite, so count actual spec files before starting Crystal.
@@ -173,17 +158,12 @@ test-isolated area size="20":
 [arg('index', pattern='0|[1-9][0-9]*')]
 [arg('total', pattern='[1-9][0-9]*')]
 test-shard index total="4":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # An empty argument list would run the entire suite.
-    files=$(scripts/spec_shard.sh {{index}} {{total}})
-    if [[ -z "$files" ]]; then echo "test-shard: empty shard" >&2; exit 1; fi
-    crystal spec --no-debug $files
+    @scripts/run_specs.sh local shard {{index}} {{total}}
 
 [doc('Run a spec file or directory with debug info.')]
 [group('development')]
 test-file path:
-    crystal spec {{quote(path)}}
+    @scripts/run_specs.sh debug {{quote(path)}}
 
 # Check code format and lint without changing files, plus the shards.nix drift gate —
 # the point of that gate is that forgetting `just nix-shards` is silent, and a

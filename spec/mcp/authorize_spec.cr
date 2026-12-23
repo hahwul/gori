@@ -580,7 +580,11 @@ describe "MCP authorize tools" do
           {"flow_ids" => [flow], "identities" => ids, "allow_unscoped" => true}.to_json)
         job_id = start["job_id"].as_s
         drain_job(tools, job_id)
-        trials = call_json(tools, "authorize_results", %({"job_id":#{job_id.to_json}}))["results"][0]["trials"].as_a
+        results = call_json(tools, "authorize_results", %({"job_id":#{job_id.to_json}}))
+        results["not_tested_count"].as_i.should eq(1)
+        results["summary"].as_s.should contain("1 identity check not tested")
+        results["results"][0]["not_tested_count"].as_i.should eq(1)
+        trials = results["results"][0]["trials"].as_a
         nokey = trials.find! { |t| t["identity"].as_s == "nokey" }
         nokey["verdict"].as_s.should eq("no_effect")
         nokey["note"].as_s.should contain("byte-identical to the baseline, so it was not sent")

@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Build and run each batch in separate processes. "crystal spec" holds the
+# compiler heap for the lifetime of the test binary, including on CI.
+# Usage: run_specs.sh local|debug|ci (PATH... | changed BASE | shard INDEX TOTAL)
+#        run_specs.sh windows ...     (internal, called by build-windows.sh --specs)
+#        run_specs.sh batch FILE...   (internal, already ordered, uncached)
+#        run_specs.sh compile N OUT   (internal, cache miss with source on stdin)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+mode=${1:?expected a spec runner mode}
+shift
+
+# Keep the compiler flags and GC policy identical on cache misses and CI.
+# One LLVM module avoids generating thousands of separate object files.
+# Collect more frequently in larger builds, only for the compiler process.
+compile_specs() (
+  local count=$1 output=$2 divisor=8
+  local flags=(--single-module --threads 1)
+  if (( count > 128 )); then divisor=16; fi
+  export GC_FREE_SPACE_DIVISOR=${GC_FREE_SPACE_DIVISOR:-$divisor}
+  if [[ $mode != debug ]]; then flags=(--no-debug "${flags[@]}"); fi
+  if [[ $mode == windows ]]; then
+    exec crystal build "$tmp/main.cr" -o "$output" --static "${flags[@]}"
+  fi
+  exec crystal build "${flags[@]}" --stdin-filename spec -o "$output"
+)
+
+line=
+case $mode in
+  compile)
+    [[ $# == 2 && $1 =~ ^[1-9][0-9]*$ ]] || exit 2
+    compile_specs "$1" "$2"
+    exit ;;
+  batch)
+    # The small-batch planner or a cache fallback already selected and
+    # ordered these files. Keep the same imports as the cached build.
+    (( $# )) || exit 2
+    plan=$(printf '0\t%s\n' "$@") ;;
+  debug)
+    path=${1:?expected a spec file or directory}
+    path=${path#"$PWD"/}
+    # Crystal can also resolve a source outside this checkout.
+    if [[ $path == /* ]]; then exec crystal spec --single-module --threads 1 "$path"; fi
+    if [[ -d $path ]]; then
+      plan=$(scripts/spec_shard.sh --batches "$path")
+    else
+      if [[ $path =~ ^(.+):([0-9]+)$ ]]; then
+        path=${BASH_REMATCH[1]}
+        line=${BASH_REMATCH[2]}
+      fi
+      [[ -f $path ]] || { echo "Unknown spec file: $path" >&2; exit 1; }
+      plan=$(printf '0\t%s\n' "$path")
+    fi ;;
+  local|ci|windows)
+    case ${1:?expected spec paths, changed or shard} in
+      shard)
+        plan=$(scripts/spec_shard.sh --plan "${2:?expected index}" "${3:?expected total}") ;;
+      changed)
+        selected=$(scripts/spec_for_changes.sh "${2:?expected base ref}")
+        if [[ -z $selected ]]; then
+          if [[ $mode != local ]]; then echo 'Empty spec selection' >&2; exit 1; fi
+          echo "test-changed: no spec mirrors what changed against $2"
+          exit 0
+        fi
+        roots=()
+        while IFS= read -r path; do roots+=("$path"); done <<< "$selected"
+        plan=$(scripts/spec_shard.sh --batches "${roots[@]}") ;;
+      *)
+        plan=$(scripts/spec_shard.sh --batches "$@") ;;
+    esac
+    ;;
+  *) exit 2 ;;
+esac
+[[ -n $plan ]] || { echo 'Empty spec plan' >&2; exit 1; }
+
+# Windows needs a real source file for the static build. Elsewhere use
+# the same virtual "spec" source as the local cache.
+mkdir -p bin
+tmp=$(mktemp -d bin/spec.XXXXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+
+requires() {
+  printf '%s\n' "${files[@]}" | sed -e 's/[\\"]/\\&/g' -e 's/#{/\\#{/g' |
+    sed "s|^|require \"$1/|; s|$|\"|"
+}
+
+run_batch() {
+  if [[ $mode != batch ]]; then
+    echo "Spec batch $((batch + 1)): ${#files[@]} files starting at ${files[0]}"
+  fi
+  if [[ $mode == windows ]]; then
+    requires ../.. > "$tmp/main.cr"
+    compile_specs "${#files[@]}" "$tmp/spec.exe"
+    scripts/windows_specs.sh "$tmp/spec.exe" "${files[@]}"
+  elif [[ $mode == local && ${GORI_SPEC_CACHE:-1} == 1 && -z ${CI:-} ]] && command -v python3 >/dev/null; then
+    # Pay for a dependency query only when there are other batches to reuse.
+    if [[ $plan == *$'\n1\t'* ]]; then set -- --batch; fi
+    python3 scripts/spec_cache.py "$@" "${files[@]}"
+  else
+    requires . | compile_specs "${#files[@]}" "$tmp/spec"
+    if [[ -n $line ]]; then set -- -l "$line"; fi
+    CRYSTAL_SPEC_COMPILER_BIN=${CRYSTAL_SPEC_COMPILER_BIN:-$(command -v crystal)} "$tmp/spec" "$@"
+  fi
+}
+
+files=()
+batch=0
+# Keep the plan off stdin so a spec reading stdin cannot consume the next batch.
+while IFS=$'\t' read -r index path <&3; do
+  if [[ $index != "$batch" ]]; then
+    run_batch
+    files=()
+    batch=$index
+  fi
+  files+=("$path")
+done 3<<< "$plan"
+run_batch

@@ -86,11 +86,11 @@ private def settle(c : RepeaterController) : Nil
 end
 
 # Each tab's status, or the error its send ended with, so a failure here names its cause.
-private def statuses(c : RepeaterController) : Array(Int32 | String | Nil)
+private def statuses(c : RepeaterController) : Array(Int32 | String?)
   (0...c.count).map do |i|
     view = c.view_at(i).not_nil!
     status = view.last_http_response.try { |(head, _)| String.new(head)[9, 3].to_i }
-    (status || view.@result.try(&.error)).as(Int32 | String | Nil)
+    (status || view.@result.try(&.error)).as(Int32 | String?)
   end
 end
 

@@ -1221,6 +1221,7 @@ module Gori
             # a head that never terminated, and until #1075 nothing but the origin ever
             # mentioned it. gori still SENT it — see `CLI::Run.unterminated_head_note`.
             emit_head_unterminated(j, head_unterminated)
+            emit_placeholder_warning(j, wire)
             j.field "match_replace_applied", true if applied_rules
             emit_skipped_stub_rule(j, skipped_stub)
             # `write_back_repeater_response` keeps the tab's old answer when this send's bytes

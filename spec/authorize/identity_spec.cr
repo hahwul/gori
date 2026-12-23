@@ -188,6 +188,8 @@ describe "Gori::Authorize.explicit_json_error" do
       .not_nil!.should contain(%("low" (entry 1): "set"))
     Gori::Authorize.explicit_json_error(%([{"name":"anon","remove":"Authorization"}]))
       .not_nil!.should contain(%("remove" must be a list of strings))
+    Gori::Authorize.explicit_json_error(%([{"name":"anon","remove":["Cookie: a=1"]}]))
+      .not_nil!.should contain(%("remove": write the header's name only, "Cookie"))
     Gori::Authorize.explicit_json_error(%([{"name":"a","baseline":"true"}]))
       .not_nil!.should contain(%("baseline" must be true or false))
     Gori::Authorize.explicit_json_error(%([{"name":1}])).not_nil!.should contain(%("name" must be a string))

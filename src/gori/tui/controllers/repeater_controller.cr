@@ -40,31 +40,10 @@ module Gori::Tui
     def initialize(host : Host)
       super(host)
       # Re-open repeater tabs persisted for this project — they survive a reopen AND the
-      # request side syncs across sessions on the same project DB. This is the ONE
-      # place a tab's last send response (V11) is restored: a fresh project open. (Live
-      # cross-session reconcile carries only the request — see reconcile — so a peer's
-      # resend never clobbers the local response.)
+      # request side syncs across sessions on the same project DB. A tab's last send response
+      # (V11) is restored here, and by `reconcile` for a tab with no answer of its own yet.
       @repeaters = [] of RepeaterTab
-      @host.session.store.repeaters.each do |r|
-        view = new_view
-        request_text = String.new(r.request)
-        ws_msgs = persisted_ws_messages(r.id, request_text)
-        # `r.flow_id` is the only provenance that survives a restart — `@flow` is not
-        # persisted — and nothing but a flow seed ever sets it. Same carrier the Fuzzer and
-        # Miner tabs restore from. See `RepeaterView#evidence?`.
-        view.restore(r.target, request_text, r.http2?, r.auto_content_length?,
-          r.response_head, r.response_body, r.response_error, r.response_duration_us,
-          sni: r.sni || "", ws_messages: ws_msgs, ws_keep_key: r.ws_keep_key?,
-          ws_http_only: r.ws_http_only?, tls_preset: r.tls_preset, evidence: !r.flow_id.nil?,
-          http3: r.http3?)
-        view.name = r.name                       # custom sub-tab label survives reopen
-        view.tags = Repeater::Tags.parse(r.tags) # flat tags survive reopen (V31)
-        seed_repeater_original(view, r.flow_id)
-        # One count per tab at open — the marker has to be right on the first frame of every
-        # tab the operator can land on, and a project open is the one time that is cheap.
-        view.frozen_count = @host.session.store.evidence_count_for(Store::LinkRefKind::Repeater, r.id)
-        @repeaters << RepeaterTab.new(view, r.flow_id, r.id)
-      end
+      @host.session.store.repeaters.each { |r| @repeaters << restored_tab(r) }
       @current_repeater_idx = @repeaters.empty? ? -1 : 0
       # Sub-tab filter state (issue #121) lives in TabController now (shared across the
       # workbench tabs); Repeater opts in via subtab_filter_enabled? below.
@@ -1949,9 +1928,9 @@ module Gori::Tui
     # inflight / locally dirty). Its chip label (name, tags) still converges.
     def reconcile : Nil
       refresh_evidence_marker
-      # Metadata only (no response BLOBs): converge the request side. Responses are
-      # restored only at project-open (full restore with BLOBs) and otherwise live
-      # only in the session's RepeaterView — apply_peer_request never wipes them.
+      # Metadata only (no response BLOBs): converge the request side. A response is read once,
+      # for a tab that has none; a local one is never replaced by a peer's resend, and
+      # apply_peer_request never wipes it.
       rows = @host.session.store.repeaters_meta # ORDER BY position, id
       by_id = rows.index_by(&.id)
       cur_db = current_repeater_tab.try(&.db_id)
@@ -1965,6 +1944,7 @@ module Gori::Tui
         v.name = row.name
         v.tags = Repeater::Tags.parse(row.tags)
         next if repeater_tab_locked?(tab)
+        adopt_peer_response(v, row)
         # Only re-apply when the PERSISTED request side actually changed (data_version
         # also bumps on capture/response writes, so most polls touch an identical row).
         next if v.request_side_matches?(row.target, row.request, row.http2?,
@@ -1985,17 +1965,9 @@ module Gori::Tui
       local_ids = @repeaters.compact_map(&.db_id).to_set
       rows.each do |row|
         next if local_ids.includes?(row.id)
-        view = new_view
-        row_request_text = String.new(row.request)
-        ws_msgs = persisted_ws_messages(row.id, row_request_text)
-        view.restore(row.target, row_request_text, row.http2?, row.auto_content_length?,
-          sni: row.sni || "", ws_messages: ws_msgs, ws_keep_key: row.ws_keep_key?,
-          ws_http_only: row.ws_http_only?, tls_preset: row.tls_preset, evidence: !row.flow_id.nil?,
-          http3: row.http3?)
-        view.name = row.name
-        view.tags = Repeater::Tags.parse(row.tags)
-        seed_repeater_original(view, row.flow_id)
-        @repeaters << RepeaterTab.new(view, row.flow_id, row.id)
+        # With its answer: an agent creates a session and sends it in one breath, and a tab
+        # that said "not sent yet" invited the operator to send the request again.
+        @repeaters << restored_tab(answered_row(row) || row)
       end
 
       @repeaters.reject! do |tab|
@@ -2020,6 +1992,44 @@ module Gori::Tui
         else
           @current_repeater_idx.clamp(0, @repeaters.size - 1)
         end
+    end
+
+    # One stored row as a sub-tab: at project open, and for a session a peer created.
+    private def restored_tab(r : Store::RepeaterRecord) : RepeaterTab
+      view = new_view
+      request_text = String.new(r.request)
+      ws_msgs = persisted_ws_messages(r.id, request_text)
+      # `r.flow_id` is the only provenance that survives a restart — `@flow` is not
+      # persisted — and nothing but a flow seed ever sets it. Same carrier the Fuzzer and
+      # Miner tabs restore from. See `RepeaterView#evidence?`.
+      view.restore(r.target, request_text, r.http2?, r.auto_content_length?,
+        r.response_head, r.response_body, r.response_error, r.response_duration_us,
+        sni: r.sni || "", ws_messages: ws_msgs, ws_keep_key: r.ws_keep_key?,
+        ws_http_only: r.ws_http_only?, tls_preset: r.tls_preset, evidence: !r.flow_id.nil?,
+        http3: r.http3?)
+      view.name = r.name                       # custom sub-tab label survives reopen
+      view.tags = Repeater::Tags.parse(r.tags) # flat tags survive reopen (V31)
+      seed_repeater_original(view, r.flow_id)
+      # One count per tab here — the marker has to be right on the first frame of every tab
+      # the operator can land on.
+      view.frozen_count = @host.session.store.evidence_count_for(Store::LinkRefKind::Repeater, r.id)
+      RepeaterTab.new(view, r.flow_id, r.id)
+    end
+
+    # `row` with its stored answer, or nil when it was never sent. `repeaters_meta` says which
+    # without reading the BLOB, so a poll over unsent tabs costs no extra query.
+    private def answered_row(row : Store::RepeaterRecord) : Store::RepeaterRecord?
+      return nil if row.response_body_size.nil? && row.response_error.nil?
+      @host.session.store.get_repeater_full(row.id)
+    end
+
+    # A session a peer sent after this tab had appeared. Only into a tab that never held an
+    # answer, and only while the row still holds the request that was answered. A WebSocket tab
+    # is left alone: its answer is a transcript, not this pair.
+    private def adopt_peer_response(view : RepeaterView, row : Store::RepeaterRecord) : Nil
+      return if view.ws_mode? || view.answered? || Evidence.drifted?(row)
+      return unless full = answered_row(row)
+      view.adopt_response(full.response_head, full.response_body, full.response_error, full.response_duration_us)
     end
 
     # Which handshake a WS tab holds, for the status line that announces the seed. The two
@@ -2634,7 +2644,7 @@ module Gori::Tui
       return send_field_list_tab(tab, quiet) if view.field_list_mode?
       settle_editor(view)
       if view.inflight? # one outstanding round-trip per view — don't pile up fibers on ^R mashing
-        @host.status("repeater already in flight…") unless quiet
+        @host.status(in_flight_line(view)) unless quiet
         return false
       end
       view.terminate_head_in_editor # the head terminator ^R adds, in the saved row too (headless sends the row as written)
@@ -2672,7 +2682,7 @@ module Gori::Tui
     private def send_field_list_tab(tab : RepeaterTab, quiet : Bool) : Bool
       view = tab.view
       if view.inflight?
-        @host.status("repeater already in flight…") unless quiet
+        @host.status(in_flight_line(view)) unless quiet
         return false
       end
       list = view.field_list
@@ -2740,7 +2750,7 @@ module Gori::Tui
     def repeater_follow_redirect : Nil
       return unless (tab = current_repeater_tab) && (view = tab.view).loaded?
       if view.inflight?
-        @host.status("repeater already in flight…")
+        @host.status(in_flight_line(view))
         return
       end
       hop = view.redirect_hop
@@ -2760,6 +2770,13 @@ module Gori::Tui
         return
       end
       @host.status("following #{hop.status} → #{hop.url}#{note.try { |n| " · #{n}" }}…", :busy)
+    end
+
+    # A second send on a tab whose first is still out, with the key that ends that one when
+    # there is something to end (`stoppable?`).
+    private def in_flight_line(view : RepeaterView) : String
+      stop = view.live ? Hotkeys.expand_menu_paths(@host.session.registry, " · {space:repeater.stop} stops it") : "…"
+      "repeater already in flight#{stop}"
     end
 
     # The front tab's last answer is a redirect the verb can take a hop off.
@@ -3444,7 +3461,7 @@ module Gori::Tui
       # One run at a time: a second pair used to start beside the first, and the first to finish
       # cleared the lock and could overwrite the other's pending report.
       if view.inflight? || timing_running?
-        @host.status(timing_running? ? "a timing run is already in flight — esc to cancel it" : "repeater already in flight…")
+        @host.status(timing_running? ? "a timing run is already in flight — esc to cancel it" : in_flight_line(view))
         return
       end
       view.inflight = true

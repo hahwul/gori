@@ -2067,6 +2067,11 @@ module Gori::Tui
       orphaned
     end
 
+    # Hits no saved run holds, across the sub-tabs: what leaving the project would lose.
+    def unsaved_hits : Int64
+      @sessions.sum(0_i64, &.view.unsaved_hits)
+    end
+
     # Halt EVERY running sweep, not just the current tab's — the project-level exits
     # (leave project / quit) close the whole Runner, so they need per-tab close's
     # `request_stop` + `jobs.finish` pair applied to all of them. Without it the run

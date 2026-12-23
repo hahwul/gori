@@ -245,6 +245,22 @@ describe "Gori::Tui::HistoryView detail soft wrap" do
     end
   end
 
+  # `Send line to…` on the token line handed the JWT tab `eyJ…x.y…z`, the text on screen.
+  it "copies the whole token from the JWT pane's shortened line" do
+    with_store do |store|
+      token = Gori::Jwt.encode("{}", %({"sub":"#{"1" * 80}"}), "HS256", "k")
+      view = response_view(store, %({"token":"#{token}"}), "application/json")
+      view.set_detail_pane_public(:jwt)
+      b = MemoryBackend.new(120, 20)
+      view.render_detail(Screen.new(b), Rect.new(0, 0, 120, 20))
+      (0...20).any? { |y| b.row(y).includes?("…") }.should be_true
+      view.detail_move(1, 0)
+      view.detail_copy_text.should eq(token)
+      view.detail_copy_all.should contain(token)
+      view.detail_copy_all.should_not contain("…")
+    end
+  end
+
   # Search highlighting scans the WHOLE logical line and clips each hit to the row, so a match
   # straddling a break lights up on BOTH rows. Marking per-row would light it on NEITHER: the
   # head and the tail are each an incomplete match.

@@ -1,14 +1,17 @@
+require "digest/sha256"
 require "uri"
 require "../repeater/engine"
 require "../discover/fingerprint"
+require "../plural"
 require "../proxy/codec/content_decode"
 
 module Gori
   module Authorize
-    # A response reduced to the three facts a verdict compares: its status, its decoded body
-    # size, and a content fingerprint. The body is DECODED first (gzip/deflate/br/chunked) —
-    # a SimHash over compressed bytes is meaningless, since a small content change scrambles
-    # the whole compressed stream.
+    # A response reduced to the facts a verdict compares: its status, its decoded body size, a
+    # digest that says whether two bodies are identical, and a fingerprint that says whether
+    # they are similar. The body is DECODED first (gzip/deflate/br/chunked) — a SimHash over
+    # compressed bytes is meaningless, since a small content change scrambles the whole
+    # compressed stream, and one body compressed twice need not give the same bytes.
     struct ResponseSummary
       getter status : Int32?
       getter size : Int64?    # decoded body size (nil = no body / send error)
@@ -26,10 +29,14 @@ module Gori
       # The REQUEST was a HEAD. A property of the request, not the response, so it has to be
       # carried in: a HEAD reply never has a body no matter what it is describing.
       getter? head_request : Bool
+      # SHA-256 of the decoded body. nil when there is no body, or when nobody computed one:
+      # then nothing can be called identical to it.
+      getter digest : Bytes?
 
       def initialize(@status : Int32?, @size : Int64?, @simhash : UInt64, @error : String? = nil,
                      @location : String? = nil, @content_length : Int64? = nil,
-                     @etag : String? = nil, @head_request : Bool = false)
+                     @etag : String? = nil, @head_request : Bool = false,
+                     @digest : Bytes? = nil)
       end
 
       # Could this response have carried a body at all? A HEAD reply and a `304 Not Modified`
@@ -38,7 +45,7 @@ module Gori
       #
       # A `204`/`205` is deliberately NOT here: there the emptiness IS the entity — the action
       # succeeded and returned nothing — so two matching 204s remain the same evidence they
-      # always were (see `Judge.content_matches?`).
+      # always were (see `Judge.identical?`).
       def entity_suppressed? : Bool
         @head_request || @status == 304
       end
@@ -64,10 +71,11 @@ module Gori
         etag = header_of(result, "etag").try(&.strip.presence)
         decoded, _ = Proxy::Codec::ContentDecode.decode(result.head, result.body)
         body = decoded || result.body
-        size = body && !body.empty? ? body.size.to_i64 : 0_i64
-        hash = body && !body.empty? ? Discover::Fingerprint.simhash(body, skip_mixed_tokens: false) : 0_u64
+        body = nil if body.try(&.empty?)
+        size = body.try(&.size.to_i64) || 0_i64
+        hash = body ? Discover::Fingerprint.simhash(body, skip_mixed_tokens: false) : 0_u64
         new(status, size, hash, location: location, content_length: length, etag: etag,
-          head_request: head_request)
+          head_request: head_request, digest: body.try { |b| Digest::SHA256.digest(b) })
       end
 
       # One header from a finished send. The parsed `RawResponse` when the sender produced one,
@@ -130,6 +138,29 @@ module Gori
       end
     end
 
+    # The runs of letters, digits, `_` and non-ASCII bytes in `text`, as slices of it: the values
+    # two answers are compared by.
+    def self.values(text : Bytes, into : Set(Bytes) = Set(Bytes).new) : Set(Bytes)
+      start = nil.as(Int32?)
+      text.each_with_index do |b, i|
+        if b >= 0x80_u8 || b == 0x5f_u8 || b.unsafe_chr.ascii_alphanumeric?
+          start ||= i
+        elsif s = start
+          into << text[s, i - s]
+          start = nil
+        end
+      end
+      start.try { |s| into << text[s, text.size - s] }
+      into
+    end
+
+    # `values` of a response body, decoded first.
+    def self.body_values(head : Bytes?, body : Bytes?, into : Set(Bytes) = Set(Bytes).new) : Set(Bytes)
+      decoded, _ = Proxy::Codec::ContentDecode.decode(head, body)
+      (decoded || body).try { |bytes| values(bytes, into) }
+      into
+    end
+
     # The comparison result for one identity's response against the baseline's.
     #
     # The names are neutral because the SECURITY meaning depends on the identity's intended
@@ -139,7 +170,7 @@ module Gori
     enum Verdict
       Same      # status and content match the baseline — same resource served
       Different # clearly differs — a different status class, or unrelated content
-      Review    # ambiguous — same status but the body diverged, or a redirect
+      Review    # ambiguous — same status but another body, however similar, or a redirect
       Error     # this identity's send failed, so nothing could be compared
       Baseline  # this row IS the baseline
       # This identity's overlay left the baseline's request byte-for-byte unchanged, so it was
@@ -163,17 +194,24 @@ module Gori
     # Decides a `Verdict` from two `ResponseSummary`. Pure and self-contained so it can be
     # spec'd without a socket.
     module Judge
-      # Hamming distance under which two decoded bodies count as the same content. SimHash of
+      # Hamming distance under which two decoded bodies count as similar. SimHash of
       # near-identical pages differs by only a bit or two (see `Discover::Fingerprint`); a
       # genuinely different page is far past this.
-      SAME_DISTANCE = 3
+      SIMILAR_DISTANCE = 3
 
-      # Fractional size band around the baseline within which a body counts as "same size".
-      # Pages carry per-request noise (CSRF tokens, timestamps), so an exact match is too
-      # strict; 10% catches real content divergence without flagging that noise.
+      # Fractional size band around the baseline within which two bodies can be similar. 10%
+      # leaves room for per-request noise (CSRF tokens, timestamps) and still catches real
+      # content divergence.
       SIZE_TOLERANCE = 0.10
 
-      def self.verdict(baseline : ResponseSummary, other : ResponseSummary) : Verdict
+      # `similar` is the verdict for two bodies that are alike but not identical. The
+      # fingerprint cannot tell a page that carries a fresh CSRF token from another user's own
+      # record: it skips numbers, so two users' order lists of one shape come out equal. On its
+      # own that is not evidence of a bypass, so the operator judges it. A caller that checks
+      # the match again with evidence of its own passes `Same`: `ObjectIds.refine` looks for the
+      # owner's values, and `CacheDeception` asks for a cache hit and sends a control.
+      def self.verdict(baseline : ResponseSummary, other : ResponseSummary, *,
+                       similar : Verdict = Verdict::Review) : Verdict
         return Verdict::Error if other.error
         # A baseline that itself errored cannot anchor a comparison — treat every other row as
         # needing a manual look rather than asserting same/different against nothing.
@@ -212,7 +250,7 @@ module Gori
         end
 
         # BOTH REDIRECTS: where they point is the answer, and it is the only part of a redirect
-        # that carries one. The body is empty, so `content_matches?` matched every 3xx pair
+        # that carries one. The body is empty, so the body rule matched every 3xx pair
         # against every other — and the textbook enforcement pattern, an authenticated
         # `302 → /dashboard` against an anonymous `302 → /login`, came back `Same`. That is not
         # a noisy verdict, it is the finding inverted: the row an operator most needs to read as
@@ -225,12 +263,27 @@ module Gori
         # Same status class. Now the body decides. No body on either side (a 204 with an empty
         # entity, a redirect neither side gave a Location) → same class + same emptiness is a
         # match.
-        same_content = content_matches?(baseline, other)
-        return Verdict::Same if same_content
+        return Verdict::Same if identical?(baseline, other)
+        return similar if similar?(baseline, other)
 
         # Same status, divergent body: could be a per-user page that legitimately differs, or a
         # tailored "access denied" rendered at 200. The operator judges.
         Verdict::Review
+      end
+
+      # Is `Review` the answer only because the two bodies are similar rather than identical?
+      # The one review a surface can explain with a count of what differs.
+      def self.similar_only?(baseline : ResponseSummary, other : ResponseSummary) : Bool
+        verdict(baseline, other).review? && verdict(baseline, other, similar: Verdict::Same).same?
+      end
+
+      # What separates two similar answers, for the row that says `review`. A page with a fresh
+      # token differs in one or two values and another user's record in many, which is the first
+      # thing to know before opening both.
+      def self.similar_note(baseline : Set(Bytes), other : Set(Bytes)) : String
+        n = {(other - baseline).size, (baseline - other).size}.max
+        return "similar, not identical: the same values in another order or spacing" if n.zero?
+        "similar, not identical: #{Gori.plural(n, "value")} #{n == 1 ? "differs" : "differ"} from the baseline's"
       end
 
       # Two 3xx responses, judged on their `Location`. Nil when they cannot be — one of them
@@ -264,16 +317,28 @@ module Gori
         false
       end
 
-      # Whether two decoded bodies count as the same content — both empty, or within SimHash
-      # distance AND size band. Both guards matter: SimHash skips numeric/hex tokens, so two
-      # differently-sized pages can hash close; the size band catches that.
-      private def self.content_matches?(a : ResponseSummary, b : ResponseSummary) : Bool
+      # Whether two decoded bodies are the same bytes, or both empty.
+      private def self.identical?(a : ResponseSummary, b : ResponseSummary) : Bool
         # A body that could not be sent is not a body that matched. See `suppressed_matches?`.
         return suppressed_matches?(a, b) if a.entity_suppressed? || b.entity_suppressed?
+        return true if no_body?(a) && no_body?(b)
+        da, db = a.digest, b.digest
+        !da.nil? && da == db
+      end
+
+      private def self.no_body?(s : ResponseSummary) : Bool
+        size = s.size
+        size.nil? || size == 0
+      end
+
+      # Whether two decoded bodies are alike: within SimHash distance AND size band. Both guards
+      # matter: SimHash skips numeric/hex tokens, so two differently-sized pages can hash close;
+      # the size band catches that.
+      private def self.similar?(a : ResponseSummary, b : ResponseSummary) : Bool
+        return false if a.entity_suppressed? || b.entity_suppressed?
         sa, sb = a.size, b.size
-        return true if (sa.nil? || sa == 0) && (sb.nil? || sb == 0)
         return false if sa.nil? || sb.nil? || sa == 0 || sb == 0
-        return false unless Discover::Fingerprint.hamming(a.simhash, b.simhash) <= SAME_DISTANCE
+        return false unless Discover::Fingerprint.hamming(a.simhash, b.simhash) <= SIMILAR_DISTANCE
         larger = {sa, sb}.max
         smaller = {sa, sb}.min
         (larger - smaller).to_f <= larger.to_f * SIZE_TOLERANCE

@@ -110,3 +110,19 @@ describe Gori::Tui::Fmt do
     end
   end
 end
+
+describe "Gori::Tui::Fmt.expand_tokens" do
+  long = "#{"a" * 40}.#{"b" * 40}.#{"c" * 40}"
+
+  it "puts a whole token back wherever its preview was copied" do
+    shown = Gori::Tui::Fmt.token_preview(long)
+    shown.should contain("…")
+    Gori::Tui::Fmt.expand_tokens("x #{shown}\ny", [long, "a.b.c"]).should eq("x #{long}\ny")
+    Gori::Tui::Fmt.expand_tokens("no token…", [long]).should eq("no token…")
+  end
+
+  it "draws two tokens whole when their previews would read alike" do
+    twin = long.sub('b', 'B')
+    Gori::Tui::Fmt.token_previews([long, twin, long]).should eq([{long, long}, {twin, twin}, {long, long}])
+  end
+end

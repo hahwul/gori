@@ -759,3 +759,18 @@ describe "MCP session slot refresh (#1233)" do
     end
   end
 end
+
+describe "MCP session slot remove_headers" do
+  it "refuses a name written with its value, on create and on update" do
+    with_store do |store|
+      t = tools_for(store)
+      text, refused = call_raw(t, "create_session_slot", %({"name":"anon","remove_headers":["Cookie: sid=SECRET"]}))
+      refused.should be_true
+      text.should contain("write the header's name only")
+      text.should_not contain("SECRET")
+      call_json(t, "create_session_slot", %({"name":"anon","remove_headers":["Cookie"]}))
+      call_raw(t, "update_session_slot", %({"name":"anon","remove_headers":["Cookie: sid=1"]}))[1].should be_true
+      Gori::SessionSlots.load(store).find("anon").not_nil!.remove_headers.should eq(["Cookie"])
+    end
+  end
+end

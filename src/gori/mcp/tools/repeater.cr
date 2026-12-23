@@ -483,6 +483,7 @@ module Gori
             # insert above used, so the exemption and the row agree.
             emit_head_unterminated(j, CLI::Run.unterminated_head?(request.to_slice,
               ws_http_only: bool_arg(h, "ws_http_only", false), http2: http2 || http3))
+            emit_placeholder_warning(j, request)
             emit_secrets_masked(j, request, masked_request, target, masked_target)
             # How many frames were actually stored, so an agent authoring a multi-frame
             # sequence can assert on it rather than take the count on trust.
@@ -678,7 +679,9 @@ module Gori
         return with_event(not_found("no repeater with id #{id}"), repeater_feed(id)) unless existing
 
         target = str(h, "target") || existing.target
-        request = base64_str(h, "request_base64") || str(h, "request") || String.new(existing.request)
+        auto_cl = bool_arg(h, "auto_content_length", existing.auto_content_length?)
+        request = updated_repeater_request(h, id, String.new(existing.request), auto_cl)
+        return with_event(request, repeater_feed(id, target)) if request.is_a?(Result)
         # An explicitly-passed empty string is truthy in Crystal, so guard it here to
         # mirror create_repeater's invariant — a blank target/request can't be sent.
         return with_event(Result.new("target must not be empty", is_error: true), repeater_feed(id)) if target.empty?
@@ -694,7 +697,6 @@ module Gori
         end
 
         http2, http3 = transport_arg(h, existing.http2?, existing.http3?)
-        auto_cl = bool_arg(h, "auto_content_length", existing.auto_content_length?)
 
         sni = present?(h, "sni") ? str(h, "sni") : existing.sni
         ws_keep_key = bool_arg(h, "ws_keep_key", existing.ws_keep_key?)
@@ -788,6 +790,7 @@ module Gori
             # become unterminated here and nothing else on this reply would say so.
             emit_head_unterminated(j, CLI::Run.unterminated_head?(request.to_slice,
               ws_http_only: ws_http_only, http2: http2 || http3))
+            emit_placeholder_warning(j, request)
             emit_secrets_masked(j, request, masked_request, target, masked_target)
             # `flow_id` is unchanged by this write, and it is not a label: the TUI turns it
             # into `RepeaterView#evidence?`, which suppresses `$NAME` expansion because a
@@ -1380,12 +1383,19 @@ module Gori
         end
 
         tool j, "update_repeater",
-          "Update a repeater session by database id (any field below). Bulk re-label: " \
-          "update_repeaters." do |s|
+          "Update a repeater session by database id (any field below). To change part of the request pass " \
+          "method/path/headers/remove_headers/body*; the rest, credentials included, stays as stored. " \
+          "Bulk re-label: update_repeaters." do |s|
           s.field "id", intprop("repeater DATABASE id ('id'), not the TUI chip number ('tui_index')"), required: true
           s.field "target", strprop("absolute target URL; $ENV tokens resolve on each send")
-          s.field "request", strprop("raw HTTP request, stored byte-for-byte, never repaired or refused (see create_repeater)")
-          s.field "request_base64", strprop("the raw request as base64, byte-exact. Overrides 'request'")
+          s.field "method", strprop("replace the method")
+          s.field "path", strprop("replace the path and query")
+          s.field "headers", header_map_prop("headers to set or add; the others stay")
+          s.field "remove_headers", strarrprop("header names to drop")
+          s.field "body", strprop("replace the body (Content-Length follows while auto_content_length is on)")
+          s.field "body_base64", strprop("binary body, base64; overrides body")
+          s.field "request", strprop("the WHOLE raw HTTP request instead of the edits above, stored byte-for-byte. Refused if it would replace a stored credential with gori's [REDACTED] mask")
+          s.field "request_base64", strprop("the whole raw request as base64, byte-exact. Overrides 'request'")
           s.field "http2", boolprop("use HTTP/2")
           s.field "http3", boolprop("use HTTP/3")
           s.field "auto_content_length", boolprop("auto-calculate Content-Length")

@@ -8,13 +8,14 @@ module Gori
   module Probe
     module Active
       # What an active scan did NOT establish. An empty result reads as "nothing is there", and
-      # three quite different things used to look exactly like it:
+      # four quite different things used to look exactly like it:
       #
       #   * a check that applied to a captured endpoint and never ran, because it ships switched
       #     off, the operator switched it off, or its method needs the unsafe opt-in;
       #   * a check that ran and got no usable answer (a timeout, a dropped connection), so its
       #     comparison was never made;
-      #   * a check that ran a narrower test than its name says (`Rule#limits`).
+      #   * a check that ran a narrower test than its name says (`Rule#limits`);
+      #   * an endpoint the scope gate kept every check away from.
       #
       # Caller-owned and optional, like `Scan::Persist`: a surface hands one in and prints it.
       # Endpoints are counted, not flows, so 200 captures of one URL are one gap.
@@ -57,10 +58,29 @@ module Gori
         getter limits = {} of {String, String} => Int32
         getter unjudged = {} of String => Unjudged
         getter dropped_reasons = 0
+        # Endpoints outside the project scope, and the first of them.
+        getter out_of_scope = 0
+        getter out_of_scope_url : String? = nil
+        # Did any probe get a response? While this is false the scan tested nothing, whatever the
+        # reason, and a surface must not report it as a clean one.
+        getter? answered = false
         @endpoints = Set(UInt64).new
+        @outside = Set(UInt64).new
 
         def empty? : Bool
-          @not_run.empty? && @limits.empty? && @unjudged.empty?
+          @not_run.empty? && @limits.empty? && @unjudged.empty? && @out_of_scope.zero?
+        end
+
+        # An item the scope gate refused, so no check will see it.
+        def outside(row : Store::FlowRow) : Nil
+          return if Active.refused_flow?(row) || !@outside.add?(endpoint(row))
+          @out_of_scope += 1
+          @out_of_scope_url ||= row.url
+        end
+
+        private def endpoint(row : Store::FlowRow) : UInt64
+          target = Active.origin_form(row.target).partition('?')[0]
+          {row.method, row.scheme, row.host, row.port, target}.hash
         end
 
         # Which checks apply to `detail` and will not run, or will run narrowed. Request-free:
@@ -68,8 +88,7 @@ module Gori
         def consider(detail : Store::FlowDetail, opts : Options, disabled : Set(String)) : Nil
           row = detail.row
           return if Active.refused_flow?(row)
-          target = Active.origin_form(row.target).partition('?')[0]
-          return unless @endpoints.add?({row.method, row.scheme, row.host, row.port, target}.hash)
+          return unless @endpoints.add?(endpoint(row))
           unsafe = opts.allow_unsafe ? nil : Options.new(allow_unsafe: true, aggressive: opts.aggressive, oob: opts.oob)
           RULES.each do |rule|
             id = rule.info.id
@@ -91,6 +110,7 @@ module Gori
         # probe was answered. `results` excludes a pipeline group, whose dropped legs are what
         # that technique looks for.
         def judged(rule : Rule, detail : Store::FlowDetail, results : Array(Repeater::Result), found : Bool) : Nil
+          @answered ||= results.any?(&.ok?)
           return if found
           lost = results.reject { |r| Evidence.complete?(r) }
           return if lost.empty?
@@ -109,9 +129,14 @@ module Gori
         end
 
         # One sentence per gap, for a text surface. `unsafe` is how that surface spells the
-        # opt-in, `enable` how it turns a rule on.
-        def lines(*, unsafe : String, enable : String) : Array(String)
+        # opt-in, `enable` how it turns a rule on, `unscoped` how it waives the scope (nil when
+        # it already said that the project has no scope).
+        def lines(*, unsafe : String, enable : String, unscoped : String?) : Array(String)
           out = [] of String
+          if unscoped && (url = @out_of_scope_url)
+            out << "not probed, outside the project scope — add a scope include rule or #{unscoped}: " \
+                   "#{Gori.plural(@out_of_scope, "endpoint")}, first: #{url}"
+          end
           Gap.each do |gap|
             rules = @not_run.select { |(g, _), _| g == gap }
             next if rules.empty?
@@ -143,6 +168,9 @@ module Gori
 
         def to_json(j : JSON::Builder) : Nil
           j.object do
+            if url = @out_of_scope_url
+              j.field("out_of_scope") { j.object { j.field "endpoints", @out_of_scope; j.field "first_url", url.scrub } }
+            end
             unless @not_run.empty?
               j.field("not_run") do
                 j.array do

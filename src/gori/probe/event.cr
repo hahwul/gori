@@ -8,9 +8,11 @@ module Gori
     # reflection was confirmed) the controller also raises a notification.
     record IssueEvent, host : String, summary : String? = nil
     record ErrorEvent, message : String
-    # A manual "Run active scan" finished with something worth announcing on its own (not a
-    # per-finding IssueEvent): today only the Always-mode "scan complete — no issues" note.
-    record CompleteEvent, host : String, message : String
+    # A manual "Run active scan" ended. Always sent, so Activity records every scan. `notify` is
+    # the scan's own choice: Off keeps it off the status line, and only Always (or a finding,
+    # which sends its own IssueEvent) reaches the notification center.
+    record CompleteEvent, host : String, message : String,
+      notify : Miner::NotifyMode = Miner::NotifyMode::Always
 
     alias Event = IssueEvent | ErrorEvent | CompleteEvent
   end

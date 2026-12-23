@@ -9,6 +9,13 @@ module Gori::Repeater
   # so the same edit of the same capture is the same request on every surface. The request line's
   # own edits (`--path`, `-X`) are `FlowRequest.replace_request_target` / `replace_method`.
   module RequestEdit
+    # `head` ending in the blank line a body can follow. A head that already ends in one comes
+    # back as it is.
+    def self.terminated_head(head : Bytes) : Bytes
+      return head if head.size >= 2 && head[-1] == 10 && (head[-2] == 10 || (head.size >= 3 && head[-2] == 13 && head[-3] == 10))
+      HeadDraft.new(head).to_slice
+    end
+
     # Build the request wire from a stored head + body and the caller's overrides (named below by
     # their CLI flags). PURE: no store, no network, no exit.
     #

@@ -14,6 +14,7 @@ on:
       - scripts/ci_test_scope.sh
       - scripts/spec_for_changes.sh
       - scripts/spec_shard.sh
+      - scripts/run_specs.sh
       - scripts/spec_batches.sh
       - scripts/spec_cache.py
       - scripts/spec_order.py
@@ -313,34 +314,15 @@ jobs:
         # `--production`: see the note on the same step in `build-crystal`.
         run: shards install --production
       - name: Run selected tests
-        # Keep the same linker workaround as the full-suite path. The changed-spec binary
-        # is smaller today, but its size grows with the code selected by the mapper.
         env:
           BASE_REF: ${{ github.event.pull_request.base.sha }}
-        run: |
-          # Capture the exit status before accepting any partial output.
-          selected=$(scripts/spec_for_changes.sh "$BASE_REF")
-          if [ -z "$selected" ]; then
-            echo "changed test mode selected no specs" >&2
-            exit 1
-          fi
-          mapfile -t files <<< "$selected"
-          for file in "${files[@]}"; do
-            printf '  %s\n' "$file"
-          done
-          crystal spec --link-flags "-Wl,--no-export-dynamic" "${files[@]}"
+        run: scripts/run_specs.sh ci changed "$BASE_REF"
 
   tests:
     needs: test-scope
     if: ${{ needs.test-scope.outputs.mode == 'full' }}
-    # Sharded because `crystal spec` compiles the whole suite into one binary and runs
-    # its ~17,700 examples in one single-threaded fiber scheduler. Recent shards execute
-    # for roughly two to two and a half minutes, so four runners keep the wall clock near
-    # four minutes while preserving the process isolation that loopback specs need.
-    #
-    # Sharding by PROCESS rather than by threads inside one is deliberate: several specs
-    # bind a fixed loopback port, and two of them in one process — or two processes on one
-    # runner — would collide. One shard per runner keeps them apart.
+    # Each runner builds only its share. Keep executions sequential within
+    # a runner because some specs bind the same loopback port.
     strategy:
       # A failing shard must not cancel the other three. The whole point of the split is
       # that one run tells you everything that is broken; fail-fast would turn it back
@@ -374,46 +356,9 @@ jobs:
         # `--production`: see the note on the same step in `build-crystal`.
         run: shards install --production
       - name: Run tests
-        # `-Wl,--no-export-dynamic` is a WORKAROUND for a linker bug, not a preference.
-        #
-        # Crystal links every binary with `-rdynamic`, which puts the whole program into
-        # `.dynsym`. Past some size the produced spec binary's symbol table and its version
-        # table stop agreeing, and the loader refuses it with a nonsense pairing:
-        #
-        #   undefined symbol: sqlite3_open_v2, version GLIBC_2.3
-        #   undefined symbol: sqlite3_open_v2, version GLIBC_2.25   # same build, next run
-        #   undefined symbol: environ, version Socket#read_timeout=<Time::Span>:Time::Span
-        #
-        # — a sqlite symbol tagged with a glibc version, a glibc symbol tagged with a Crystal
-        # METHOD NAME, and the tag changing between builds of the same tree. Nothing is
-        # actually missing: `ldd` is clean, the libraries are installed, and the same tree
-        # runs green on macOS and links fine into `bin/gori` (the `build-crystal` job above
-        # passes). It is the version index being read from a table that no longer lines up.
-        #
-        # Measured on the PR that first tripped it: `crystal spec` failed at load, `--no-debug`
-        # failed the same way (so it is not debug info), and this flag ran the suite green.
-        # The tree was 143 symbols and 0.19% larger than the `main` that passed — i.e. `main`
-        # sits just under the cliff and the next change of any size would have gone over.
-        # Scoped to this job because it is the only binary that crosses it.
-        #
-        # Nothing is lost: with debug info on (the default here) Crystal symbolizes backtraces
-        # from DWARF, not from the dynamic symbol table, so spec failures still name their
-        # frames. gori dlopen()s nothing and no linked C library calls back into a Crystal
-        # symbol by name, so there is no consumer of the export either.
-        #
-        # DELETE THIS once the toolchain stops mis-emitting the table.
-        #
-        # `scripts/spec_shard.sh` decides WHICH files this runner compiles — the same
-        # script `just test-shard` runs, so a shard that fails here can be reproduced
-        # locally with one command. It partitions by walking the tree, never by a list
-        # checked in here: a hardcoded split stops covering whatever spec file is added
-        # next and nothing goes red to say so.
-        run: |
-          # An empty list would make each runner execute the entire suite.
-          shard=$(scripts/spec_shard.sh "${{ matrix.shard }}" 4)
-          if [ -z "$shard" ]; then echo "empty spec shard" >&2; exit 1; fi
-          mapfile -t files <<< "$shard"
-          crystal spec --link-flags "-Wl,--no-export-dynamic" "${files[@]}"
+        # spec/support/unit.cr loads linux_link.cr, which supplies the
+        # --no-export-dynamic workaround for large Linux binaries.
+        run: scripts/run_specs.sh ci shard "${{ matrix.shard }}" 4
 # No `build-docker` job here. It used to build packaging/docker/Dockerfile for amd64 and
 # arm64 on every PR, and those two builds — each compiling a static Crystal
 # binary from source, the arm64 one on a native runner because QEMU is far too

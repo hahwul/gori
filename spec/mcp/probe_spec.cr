@@ -660,11 +660,21 @@ describe "MCP probe_scan — coverage" do
         content_type: "text/plain", duration_us: 1_i64))
       store.add_scope_rule("include", "host", "127.0.0.1")
       tools = tools_for(store)
-      coverage = call_json(tools, "probe_scan", %({"active":true}))["coverage"]
+      scan = call_json(tools, "probe_scan", %({"active":true}))
+      scan["active_tested"].as_bool.should be_true
+      coverage = scan["coverage"]
+      coverage["out_of_scope"]?.should be_nil
       off = coverage["not_run"].as_a.select(&.["why"].as_s.includes?("off by default")).map(&.["rule"].as_s)
       off.should contain("sqli_time_based")
       coverage["partly_tested"].as_a.map(&.["rule"].as_s).should contain("sqli_boolean_based")
       call_json(tools, "probe_scan", "{}")["coverage"]?.should be_nil
+
+      # A scope that names some other host: nothing goes out, and the reply says so.
+      store.scope_rules.each { |r| store.remove_scope_rule(r[0]) }
+      store.add_scope_rule("include", "host", "other.test")
+      scan = call_json(tools, "probe_scan", %({"active":true}))
+      scan["active_tested"].as_bool.should be_false
+      scan["coverage"]["out_of_scope"]["endpoints"].as_i.should eq(1)
     end
   ensure
     server.try &.close

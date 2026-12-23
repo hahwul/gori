@@ -10,6 +10,32 @@ module Gori
     SENSITIVE_HEADERS = {"authorization", "proxy-authorization", "cookie", "set-cookie",
                          "x-api-key", "api-key", "x-auth-token", "x-amz-security-token"}
 
+    # What a withheld value prints as.
+    PLACEHOLDER = "[REDACTED]"
+
+    # The sensitive headers of `head` that hold the placeholder where a value belongs, one entry
+    # a line: a masked read written back.
+    def self.placeholder_headers(head : String) : Array(String)
+      return [] of String unless head.includes?(PLACEHOLDER)
+      sensitive_values(head).select { |(_, value)| value.includes?(PLACEHOLDER) }.map(&.[0].downcase)
+    end
+
+    # The sensitive headers of `head` that hold a value of their own.
+    def self.valued_headers(head : String) : Array(String)
+      sensitive_values(head).reject { |(_, value)| value.blank? || value.includes?(PLACEHOLDER) }
+        .map(&.[0].downcase).uniq!
+    end
+
+    private def self.sensitive_values(head : String) : Array({String, String})
+      found = [] of {String, String}
+      head.each_line do |line|
+        break if line.empty?
+        name, colon, value = line.partition(':')
+        found << {name.strip, value} if !colon.empty? && sensitive_header?(name)
+      end
+      found
+    end
+
     def self.sensitive_header?(name : String) : Bool
       SENSITIVE_HEADERS.includes?(name.strip.downcase)
     end
