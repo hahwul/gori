@@ -172,7 +172,7 @@ module Gori
 
       # Every command sessions made from `flows` would hold, or the refusal when a card could not
       # show them all: "Allow once" allows the whole call, the ones cut from the middle too.
-      private def flows_commands(flows : Array(Int64)) : String | Result | Nil
+      private def flows_commands(flows : Array(Int64)) : (String | Result)?
         commands = flows.compact_map { |id| flow_commands(id) }.uniq!
         return nil if commands.empty?
         text = commands.join(" ; ")

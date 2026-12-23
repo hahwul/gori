@@ -1038,22 +1038,14 @@ module Gori
                                         *, sni : String? = nil, auto_cl : Bool = false,
                                         tls_preset : String? = nil, http3 : Bool = false) : {Int64?, Bool}
         return {nil, false} unless save
-        # Preserve the original source flow for a flow repeater; otherwise link
-        # the Repeater tab to the newly recorded History evidence. An EDITED or converted flow
-        # links to the recorded one: the source no longer holds these bytes
-        # (`DraftMarkers.evidence?`), and a conversion decodes a `$NAME` it spelled `%24NAME`.
-        source = int(h, "flow_id")
-        changed = !flow_edits(h).empty? || describes?(h, "body_as") || bool_arg(h, "change_method", false)
-        flow_id = (changed ? nil : source) || recorded_flow_id
-        # With no flow to name, the row itself says which of its bytes came from a capture.
-        captured = source && flow_id.nil? ? unrecorded_capture_ref(h, source, String.new(request)) : nil
+        flow_id = kept_source_flow(h) || recorded_flow_id
         # These projections are shared with the CLI save path so both create a replayable row
         # and keep the original dial target and request bytes intact.
         # Prefer the Plan's expanded SNI (what this send actually used); the fallback retains
         # an explicit argument. Calling bare `send_sni(h)` as the only source dropped a
         # stored SNI because it passed no stored value.
         persisted = Repeater::SendPersistence.persist(store, built.scheme, built.host, built.port,
-          request, http2, auto_cl, flow_id || captured, result, h2_fields,
+          request, http2, auto_cl, flow_id || unrecorded_capture_ref(h, request), result, h2_fields,
           sni: sni.presence.try { |s| Repeater::FlowRequest.escape_sni(s) } || send_sni(h), tls_preset: tls_preset, http3: http3)
         repeater_id = persisted.id
         return {nil, false} unless repeater_id
@@ -1073,9 +1065,19 @@ module Gori
         {repeater_id, persisted.response_saved?}
       end
 
-      # `Store.captured_ref` for a row saved from flow `source` and not recorded. After a conversion
-      # every name in it counts as the capture's, since a decoded one looks typed.
-      private def unrecorded_capture_ref(h, source : Int64, text : String) : Int64?
+      # The flow a saved send came from, while it still holds the bytes sent; otherwise the tab
+      # links to the newly recorded History evidence. An EDITED or converted flow does not
+      # (`DraftMarkers.evidence?`): a conversion decodes a `$NAME` the source spelled `%24NAME`.
+      private def kept_source_flow(h) : Int64?
+        return nil if !flow_edits(h).empty? || describes?(h, "body_as") || bool_arg(h, "change_method", false)
+        int(h, "flow_id")
+      end
+
+      # What the row says about its bytes with neither flow to name (`Store.captured_ref`). After a
+      # conversion every name in it counts as the capture's, since a decoded one looks typed.
+      private def unrecorded_capture_ref(h, request : Bytes) : Int64?
+        source = int(h, "flow_id") || return nil
+        text = String.new(request)
         return Store.captured_ref(text, text) if describes?(h, "body_as")
         flow = store.get_flow(source)
         Store.captured_ref(flow.try { |f| "#{String.new(f.request_head)}#{f.request_body.try { |b| String.new(b) }}" }, text)
