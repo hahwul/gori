@@ -59,6 +59,17 @@ class Gori::Tui::RepeaterView
     String.new(Fuzz::Template.escape_literal_markers(src))
   end
 
+  # The request for a tool that reads its seed as a DRAFT (Miner, Sequencer): the `$NAME`s this
+  # tab holds as captured data are escaped, so that tool sends them as this one does.
+  def draft_seed_text : String
+    @evidence ? Env.escape_names(request_text, evidence_send_literals) : request_text
+  end
+
+  # The text whose `$NAME`s are the capture's, or nil on a draft (`FuzzerView#load_request`).
+  def captured_seed : String?
+    @evidence ? @evidence_env_seed : nil
+  end
+
   # The buffer the external editor (^E) round-trips: the ACTIVE request sub-pane — the
   # envelope, or the decoded payload when it's the split's active pane (so you can edit
   # a big SAML XML / GraphQL query in $EDITOR). Non-decode tabs = the envelope, as before.
@@ -351,13 +362,21 @@ class Gori::Tui::RepeaterView
   # reads its provenance off `flow_id` and would reopen this as a draft.
   def load_held(target : String, request : String, held : String, http2 : Bool, auto_cl : Bool,
                 held_id : Int64? = nil, http3 : Bool = false) : Nil
-    restore(target, request, http2, auto_cl, evidence: true, http3: http3)
+    load_captured(target, request, held, http2, auto_cl, http3: http3)
     @held_id = held_id
-    adopt_evidence_env_seed(held)
+    focus_pane(:request)
+  end
+
+  # A request somebody else's bytes are in, with no flow row to read them back from: a frozen
+  # evidence copy, a Fuzzer or Miner result, a path a page's JavaScript names. `captured` is the
+  # text whose `$NAME`s are not the operator's; a `§` anywhere in the request is data.
+  def load_captured(target : String, request : String, captured : String, http2 : Bool, auto_cl : Bool,
+                    sni : String = "", tls_preset : String? = nil, http3 : Bool = false) : Nil
+    restore(target, request, http2, auto_cl, sni: sni, tls_preset: tls_preset, evidence: true, http3: http3)
+    adopt_evidence_env_seed(captured)
     # Measured again under the held baseline: `restore`'s pass ran with the edited text as the
     # baseline, which reads a typed `$NAME` as literal.
     reflect_content_length_in_editor if @auto_content_length
-    focus_pane(:request)
   end
 
   # Live request-side sync (reconcile poll). Updates target/request/flags from the
@@ -373,11 +392,14 @@ class Gori::Tui::RepeaterView
                          tls_preset : String? = nil,
                          evidence : Bool = false,
                          http3 : Bool = false) : Nil
-    @evidence = evidence
+    # A captured tab whose row names no flow (`load_captured`) keeps what it was opened with: the
+    # row's text holds what the operator typed since, beside the captured names.
+    seed = @evidence_env_seed if @evidence && !evidence
+    @evidence = evidence || !seed.nil?
     # A peer's row carries the same two facts a restore does, so the same answer: see restore.
-    @markers_declared = false
+    @markers_declared = false unless seed
     apply_request_fields(target, request, http2, auto_cl, sni, ws_messages, ws_keep_key, ws_http_only,
-      tls_preset, http3)
+      tls_preset, http3, seed)
     @req_hex_edit = nil
     # Leave @result / @prev_result / @focus / @scroll / @resp_mode / @original alone.
     reflect_row_content_length(request)
@@ -471,7 +493,8 @@ class Gori::Tui::RepeaterView
                                    ws_keep_key : Bool = false,
                                    ws_http_only : Bool = false,
                                    tls_preset : String? = nil,
-                                   http3 : Bool = false) : Nil
+                                   http3 : Bool = false,
+                                   seed : String? = nil) : Nil
     @ws_keep_key = ws_keep_key
     # "" is nil here (a row written as empty means "no override"), and the name is folded to
     # the spelling the dial and the cache key see — so a hand-edited `"Chrome "` and a cycled
@@ -517,7 +540,7 @@ class Gori::Tui::RepeaterView
     end
 
     @auto_content_length = auto_cl
-    adopt_evidence_env_seed
+    adopt_evidence_env_seed(seed || @editor.wire_text)
     @loaded = true
     @dirty = false
   end

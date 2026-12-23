@@ -136,6 +136,20 @@ private class RecordingOrigin
   end
 end
 
+private class TypedBindLayer < Gori::Env::Layer
+  def declared : Array(String)
+    ["OLD", "SESS"]
+  end
+
+  def values : Hash(String, String)
+    {"OLD" => "leaked", "SESS" => "live"}
+  end
+
+  def rev : UInt64
+    1_u64
+  end
+end
+
 private def flow_seeded_fuzzer(target : String, template : String) : FuzzerView
   view = FuzzerView.new
   # The ⇧I path assigns from a Store::FlowDetail; `restore` with a non-nil flow_id is the
@@ -186,6 +200,39 @@ describe "engine tabs — provenance (T1)" do
       origin.lines[0].should eq("GET /odata?$filter=aa&$top=10&id=7 HTTP/1.1")
       origin.lines[1].should eq("GET /odata?PWNED=aa&99=10&id=7 HTTP/1.1")
     ensure
+      origin.close
+    end
+  end
+
+  # The Repeater tab a template came from resolves these, so the sweep of it has to as well. The
+  # capture's own names, and a payload, stay as they are.
+  it "the Fuzzer resolves a `$BIND` and a `$GEN` typed over a capture in the Repeater" do
+    origin = RecordingOrigin.new
+    layer = Gori::Env.layer
+    begin
+      with_env_syntax(Gori::Env::Syntax::Namespaced) do
+        Gori::Env.layer = TypedBindLayer.new
+        with_scope do |scope|
+          held = "GET /a?c=$BIND.OLD&q=1 HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"
+          typed = held.sub("Host: h", "Host: h\r\nX-B: $BIND.SESS\r\nX-G: $GEN.UUID\r\nX-P: §1§")
+          src = FuzzerView.new
+          src.load_request("http://127.0.0.1:#{origin.port}", typed, false, "", captured: held)
+          copy = FuzzerView.new
+          copy.duplicate_from(src)
+          {src, copy}.each do |view|
+            view.apply_set(nil, SetSpec.new(:list, "$BIND.SESS"))
+            run_fuzz(view, scope).should be_nil
+          end
+        end
+      end
+      origin.lines.should eq(["GET /a?c=$BIND.OLD&q=1 HTTP/1.1"] * 2)
+      origin.heads.each do |head|
+        head.should contain("X-B: live")
+        head.should contain("X-P: $BIND.SESS")
+        head.should match(/X-G: [0-9a-f-]{36}/)
+      end
+    ensure
+      Gori::Env.layer = layer
       origin.close
     end
   end

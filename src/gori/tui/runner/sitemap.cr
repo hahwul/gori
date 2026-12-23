@@ -207,9 +207,10 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       return
     end
     url = Store::FlowRow.url_of(s.scheme, s.host, s.port, s.target)
-    built = Repeater::UrlRequest.structured(Repeater::UrlRequest.target(url), "GET",
+    built = Repeater::UrlRequest.structured(Repeater::UrlRequest.target(url, expand: false), "GET",
       [] of {String, String}, nil, expand: false)
-    repeater_controller.repeater_from_request(url, String.new(built.bytes), false, nil, name: "js")
+    text = String.new(built.bytes)
+    repeater_controller.repeater_from_request(url, text, false, nil, name: "js", captured: text)
     @toast = if s.flags & JsRefs::FLAG_TEMPLATED != 0
                "a GET for a JavaScript reference — replace {expr} before #{shortcut_label("repeater.send")} sends it"
              else

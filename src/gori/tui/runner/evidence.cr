@@ -422,13 +422,25 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     duplicate_evidence_into_repeater(ev)
   end
 
+  # Whose bytes a frozen copy holds, as `repeater_from_request` takes it. A flow's are the
+  # capture's. A Repeater session's are the operator's draft, unless that tab came off a capture
+  # itself; with the tab gone there is no telling, so its `§` stay data and its names resolve.
+  private def evidence_provenance(meta : Store::IssueEvidenceMeta, text : String) : {String?, Int64?}
+    alive = @session.store.evidence_source_alive?(meta)
+    return {text, alive ? meta.source_id : nil} if meta.source_kind.flow?
+    return {"", nil} unless alive
+    flow_id = @session.store.get_repeater(meta.source_id).try(&.flow_id)
+    {flow_id ? "" : nil, flow_id}
+  end
+
   # One frozen copy into a new Repeater tab, nothing sent — the Evidence tab's `r` and the
   # Issues detail's `r` on a FROZEN row, which are the same act and must not drift into two
   # spellings of the WS caveat below.
   private def duplicate_evidence_into_repeater(ev : Store::IssueEvidence) : Nil
-    request = join_message(ev.request_head, ev.request_body)
-    repeater_controller.repeater_from_request(ev.meta.url, String.new(request),
-      ev.meta.protocol == "HTTP/2", nil, name: "evidence ##{ev.meta.id}")
+    text = String.new(join_message(ev.request_head, ev.request_body))
+    captured, flow_id = evidence_provenance(ev.meta, text)
+    repeater_controller.repeater_from_request(ev.meta.url, text,
+      ev.meta.protocol == "HTTP/2", nil, name: "evidence ##{ev.meta.id}", captured: captured, flow_id: flow_id)
     # A WebSocket copy is its HANDSHAKE (the frame transcript was never frozen), so the tab
     # this opens is an ordinary HTTP one — `repeater_flow` seeds a WS tab from a capture's
     # messages, and a snapshot has none to seed from. Say which, rather than letting the

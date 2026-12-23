@@ -45,7 +45,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     if why = v.field_list_refusal
       return @toast = "fuzzer: #{why}"
     end
-    fuzzer_controller.fuzz_from_request(v.target, v.fuzz_seed_text, v.http2?, v.sni_override, v.http3?)
+    fuzzer_controller.fuzz_from_request(v.target, v.fuzz_seed_text, v.http2?, v.sni_override, v.http3?,
+      captured: v.captured_seed)
   end
 
   forward fuzz_run : Nil,
@@ -147,7 +148,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     seed = fuzzer_controller.selected_repeater_seed
     return (@toast = "select a result first") unless seed
     repeater_controller.repeater_from_request(seed.target, seed.request_text, seed.http2, seed.sni,
-      name: seed.label, tls_preset: seed.tls_preset, http3: seed.http3)
+      name: seed.label, tls_preset: seed.tls_preset, http3: seed.http3, captured: seed.captured)
     @toast = "repeater ← fuzz: #{seed.label}"
   end
 end

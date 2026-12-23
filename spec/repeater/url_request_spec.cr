@@ -120,6 +120,18 @@ describe "Gori::Repeater::UrlRequest $ENV expansion" do
   end
 end
 
+describe "Gori::Repeater::UrlRequest.target with expand: false" do
+  it "keeps a name in a URL the operator did not write" do
+    Gori::Settings.env_vars = [{"SECRET", "s3cr3t"}]
+    with_env_syntax(Gori::Env::Syntax::Namespaced) do
+      t = Gori::Repeater::UrlRequest.target("http://h.test/p?q=$ENV.SECRET", expand: false)
+      Gori::Repeater::UrlRequest.request_target_of(t).should eq("/p?q=$ENV.SECRET")
+    end
+  ensure
+    Gori::Settings.env_vars = [] of {String, String}
+  end
+end
+
 describe "Gori::Repeater::UrlRequest.structured body text" do
   it "expands a text body with the headers and frames it, and keeps bytes as they are" do
     Gori::Settings.env_vars = [{"TOKEN", "abc123"}]

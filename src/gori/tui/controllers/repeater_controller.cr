@@ -2127,19 +2127,21 @@ module Gori::Tui
     # Open a hand-authored repeater session from an arbitrary request (Miner finding, etc.).
     # No source flow_id — the request is the seed; same persistence path as ^N.
     # `name` is an optional sub-tab chip label (e.g. the Miner param that was injected).
-    # `flow_id` says the request is that capture's bytes re-sent rather than a draft (an Authorize
-    # identity's): the tab is evidence, as one opened from the capture itself is, and is still
-    # that after a restart, because the row's `flow_id` is what carries it.
+    #
+    # `captured` is the text whose `§` and `$NAME`s the operator did not write
+    # (`RepeaterView#load_captured`). `flow_id` is the flow they came from: a row carries its
+    # provenance in that column, so the tab is evidence after a restart too. Given alone it says
+    # every byte of the request is that capture's, re-sent (an Authorize identity's).
     def repeater_from_request(target : String, request_text : String, http2 : Bool, sni : String?,
                               name : String? = nil, tls_preset : String? = nil, http3 : Bool = false,
-                              flow_id : Int64? = nil, auto_cl : Bool = true) : Nil
+                              captured : String? = nil, flow_id : Int64? = nil, auto_cl : Bool = true) : Nil
       view = new_view
-      view.restore(target, request_text, http2, auto_cl, sni: sni || "", tls_preset: tls_preset,
-        evidence: !flow_id.nil?, http3: http3)
-      # Its baseline is the capture's answer. Not `seed_repeater_original`: that also reads the
-      # capture for which `§` and `$NAME` are the operator's, and none of these are.
-      flow_id.try { |id| @host.session.store.get_flow(id) }.try do |detail|
-        view.seed_original(detail.response_head, detail.response_body)
+      captured ||= request_text if flow_id
+      if captured
+        view.load_captured(target, request_text, captured, http2, auto_cl, sni: sni || "", tls_preset: tls_preset, http3: http3)
+        seed_captured_original(view, flow_id, whole: captured == request_text)
+      else
+        view.restore(target, request_text, http2, auto_cl, sni: sni || "", tls_preset: tls_preset, http3: http3)
       end
       # restore leaves focus on :target (placeholder-friendly); a fully-built request
       # from Miner should land in the editor so the user can send immediately.
@@ -2157,6 +2159,24 @@ module Gori::Tui
       @current_repeater_idx = @repeaters.size - 1
       reveal_active_subtab
       @host.goto_tab(:repeater)
+    end
+
+    # The diff baseline of a tab `load_captured` seeded: the capture's answer. `whole` is a
+    # request with no byte of the operator's in it, where the capture is not asked which `§` and
+    # `$NAME` are theirs (`seed_repeater_original`).
+    private def seed_captured_original(view : RepeaterView, flow_id : Int64?, whole : Bool) : Nil
+      return seed_repeater_original(view, flow_id) unless whole
+      return unless flow_id && (detail = @host.session.store.get_flow(flow_id))
+      view.seed_original(detail.response_head, detail.response_body)
+    end
+
+    # What `repeater_from_request` is told of a tool's result. `source` is the captured text the
+    # tool's session came from, nil when the operator wrote it, and `injected` what the tool put
+    # in: a payload or a parameter name, often read off the target's own traffic. Both went out
+    # as data. nil when there is nothing in the request a draft would read as anything else.
+    def self.captured_seed(request : String, source : String?, injected : String) : String?
+      return "#{source}\n#{injected}" if source
+      injected if Fuzz::Template.marker_bytes_in?(request.to_slice) || Env.may_contain_tokens?(injected)
     end
 
     # Open a request still HELD at Intercept as a new tab, without deciding the hold. See
