@@ -163,6 +163,8 @@ docker run --rm    -v gori:/data ghcr.io/hahwul/gori run history
 docker run --rm -i -v gori:/data ghcr.io/hahwul/gori mcp
 ```
 
+An MCP agent cannot import a file or read a wordlist from `/data` itself, because gori's settings and projects live there. Put wordlists in `/data/wordlists`, and mount a second folder for files to import (`-v "$PWD:/work"`).
+
 Times render in UTC by default. Pass a zone name to get local ones:
 
 ```bash

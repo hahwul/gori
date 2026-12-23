@@ -162,6 +162,8 @@ docker run --rm    -v gori:/data ghcr.io/hahwul/gori run history
 docker run --rm -i -v gori:/data ghcr.io/hahwul/gori mcp
 ```
 
+`/data`에는 gori의 설정과 프로젝트가 있으므로 MCP 에이전트는 그 폴더의 파일을 가져오거나 워드리스트로 읽을 수 없습니다. 워드리스트는 `/data/wordlists`에 두고, 가져올 파일은 별도 폴더로 마운트하세요(`-v "$PWD:/work"`).
+
 시간은 기본적으로 UTC로 표시됩니다. 존 이름을 넘기면 로컬 시간으로 나옵니다:
 
 ```bash

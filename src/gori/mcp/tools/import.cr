@@ -80,7 +80,8 @@ module Gori
         return Import.import_text(store, kind, text, Gori::FlowSource::Surface::Mcp, endpoint: endpoint) if text
         if path && gori_private_file?(Path[path].expand(home: true).to_s)
           return err("refusing to import from inside gori's home (#{Paths.home_dir}): it holds every project's " \
-                     "database and gori's settings", "INVALID_ARGUMENT", field: "path")
+                     "database and gori's settings. Put the file in another directory, or pass its content as 'text'",
+            "INVALID_ARGUMENT", field: "path")
         end
         return Import.import_file(store, kind, path, Gori::FlowSource::Surface::Mcp, endpoint: endpoint) if path
         err("missing required 'path' or 'text'", "INVALID_ARGUMENT", field: "path")
