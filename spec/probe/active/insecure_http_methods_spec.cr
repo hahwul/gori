@@ -105,4 +105,16 @@ describe Gori::Probe::Active::InsecureHttpMethods do
       run.call("OPTIONS, GET, PUT, DELETE, PROPFIND, MKCOL").should eq([{low, "Allow: PUT, DELETE"}])
     end
   end
+
+  it "asks once for paths that differ only in a number" do
+    with_store do |store|
+      key = ->(target : String) {
+        probe.dedup_key(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, content_type: nil))
+      }
+      key.call("/users/1/orders/20").should eq(key.call("/users/2/orders/31?page=3"))
+      key.call("/users/1").should_not eq(key.call("/users/me"))
+      key.call("/users/1").should_not eq(key.call("/users/1/"))
+      key.call("/api/v1/users").should_not eq(key.call("/api/v2/users"))
+    end
+  end
 end

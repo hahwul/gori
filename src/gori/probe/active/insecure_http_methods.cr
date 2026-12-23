@@ -22,7 +22,7 @@ module Gori
       # static page that merely contains the word "TRACE" cannot false-fire. Deduped per (host,
       # PATH): TRACE is server-wide, but the OPTIONS Allow list is per-resource — a write surface
       # like /api/upload advertising PUT/DELETE would be missed if only one path per host were
-      # probed — so each captured path is checked once.
+      # probed — so each captured path is checked once, `/users/1` and `/users/2` as one.
       class InsecureHttpMethods < Rule
         # A random header the TRACE request carries; a reflecting server echoes it into the body,
         # proving the echo is OURS.
@@ -67,7 +67,7 @@ module Gori
         end
 
         private def key_string(detail : Store::FlowDetail, target : String) : String
-          "insecure_http_methods|#{detail.row.host}:#{detail.row.port}|#{path_only(Active.origin_form(target))}"
+          "insecure_http_methods|#{detail.row.host}:#{detail.row.port}|#{fold_ids(path_only(Active.origin_form(target)))}"
         end
 
         # results = [OPTIONS, TRACE]. Up to two independent detections.

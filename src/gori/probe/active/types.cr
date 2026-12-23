@@ -313,6 +313,13 @@ module Gori
           qi ? origin_target[0...qi] : origin_target
         end
 
+        # `path` with each all-digit segment as `{n}`, for the key of a rule that asks how the route
+        # is guarded, not what one record holds: `/users/1` and `/users/2` reach the same check, and
+        # a list page puts hundreds of them in History.
+        protected def fold_ids(path : String) : String
+          path.split('/').join('/') { |seg| !seg.empty? && seg.each_char.all?(&.ascii_number?) ? "{n}" : seg }
+        end
+
         # The per-endpoint dedup key a rule stamps on its detections: `id|host:port|METHOD|path`,
         # with an optional trailing `|tag` (an aggressive/unsafe mode, an injected param, an action
         # id). `id` is `info.id`, so a rule whose key literal and `info.id` differ keeps its own

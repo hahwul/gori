@@ -246,7 +246,7 @@ module Gori
                 else
                   slot.header == "authorization" ? "bearer" : "header:#{slot.header}"
                 end
-          endpoint_key(detail, method_up, path, tag: tag)
+          endpoint_key(detail, method_up, fold_ids(path), tag: tag)
         end
 
         # Change the signature's first character to another base64url character.
