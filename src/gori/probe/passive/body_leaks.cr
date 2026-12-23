@@ -49,8 +49,9 @@ module Gori
         # Where each signature shows up, as data on the entry: `OnError` is a trace or exception that
         # an error handler renders, so a 2xx page carrying one is quoting it (an issue tracker, a
         # forum, docs); `Inline` is a runtime diagnostic printed into whatever page was being built
-        # (PHP's display_errors, a driver's SQLSTATE), so it counts on any status. The passive
-        # check reads both alike; `verbose_error` reads an `OnError` entry only on a 4xx/5xx.
+        # (PHP's display_errors, a driver's SQLSTATE), so it counts on any status. Below 400 the
+        # passive check reports an `OnError` entry as Low, since an API that answers its errors
+        # with a 200 leaks the same trace; `verbose_error` does not read it there at all.
         # `ErrorOnly` is a trace in a spelling documentation shares (HTML-escaped quotes), which
         # neither reads on a page that is not an error.
         enum Shown
@@ -235,7 +236,7 @@ module Gori
           # it defeats that per-pattern prefilter, so the loop stays.
           BodyLeaks.error_signatures.each do |(pat, label, shown, gate)|
             next if shown.error_only? && resp.status < 400
-            acc << leak(ctx, "error_stack_leak", "Error/stack trace disclosed", Store::Severity::Medium, label) if disclosed?(pat, gate, text)
+            acc << error_leak(ctx, shown, resp.status, label) if disclosed?(pat, gate, text)
           end
           check_secrets(ctx, acc, text)
           # A Google API key is made to be shipped in a page (see Secrets.google_api_key).
@@ -267,6 +268,16 @@ module Gori
         private def check_secrets(ctx : Context, acc : Array(Detection), text : String) : Nil
           Secrets.patterns.each do |(pat, label, gate)|
             acc << leak(ctx, "secret_in_body", "Credential/secret disclosed in response body", Store::Severity::High, label) if Secrets.leaked?(pat, gate, text)
+          end
+        end
+
+        # A page that is not an error may only be showing somebody's trace. The store keeps the title
+        # of the highest severity seen, so a real error page on the same host replaces this one.
+        private def error_leak(ctx : Context, shown : Shown, status : Int32, label : String) : Detection
+          if shown.on_error? && status < 400
+            leak(ctx, "error_stack_leak", "Error/stack trace in a non-error response (may be quoted)", Store::Severity::Low, label)
+          else
+            leak(ctx, "error_stack_leak", "Error/stack trace disclosed", Store::Severity::Medium, label)
           end
         end
 

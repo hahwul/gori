@@ -69,6 +69,38 @@ describe Gori::Probe::Passive::BodyLeaks do
     end
   end
 
+  # An issue tracker quoting a trace and an API answering its error with a 200 look the same.
+  it "reports a trace as Low on a page that is not an error, and what PHP or a driver prints as Medium" do
+    with_store do |store|
+      trace = "java.lang.IllegalStateException: gone\n\tat com.acme.Cart.add(Cart.java:41)"
+      found = ->(body : String, status : Int32) {
+        probe_analyze(store, resp_head: "HTTP/1.1 #{status} X\r\nContent-Type: text/html\r\n\r\n", content_type: "text/html",
+          body: body, status: status).select(&.code.==("error_stack_leak")).map { |d| {d.severity.label, d.title} }.uniq!
+      }
+      low = {"low", "Error/stack trace in a non-error response (may be quoted)"}
+      medium = {"medium", "Error/stack trace disclosed"}
+      [200, 201, 302].each { |status| found.call(trace, status).should eq([low]), status.to_s }
+      [400, 404, 500, 503].each { |status| found.call(trace, status).should eq([medium]), status.to_s }
+      found.call("<b>Warning</b>: x in <b>/srv/db.php</b> on line <b>12</b>", 200).should eq([medium])
+      found.call("SQLSTATE[42S02]: Base table not found", 200).should eq([medium])
+    end
+  end
+
+  it "raises the issue to Medium once an error page shows a trace, and keeps it there" do
+    with_store do |store|
+      trace = "java.lang.IllegalStateException: gone\n\tat com.acme.Cart.add(Cart.java:41)"
+      see = ->(status : Int32) {
+        store.upsert_probe_issues(probe_analyze(store, resp_head: "HTTP/1.1 #{status} X\r\nContent-Type: text/html\r\n\r\n",
+          content_type: "text/html", body: trace, status: status).select(&.code.==("error_stack_leak")))
+        issue = store.probe_issues.find!(&.code.==("error_stack_leak"))
+        {issue.severity.label, issue.title}
+      }
+      see.call(200).should eq({"low", "Error/stack trace in a non-error response (may be quoted)"})
+      see.call(500).should eq({"medium", "Error/stack trace disclosed"})
+      see.call(200).should eq({"medium", "Error/stack trace disclosed"})
+    end
+  end
+
   it "does not read a namespaced Rails class as an error" do
     with_store do |store|
       leaks(store, "ActiveRecord::Associations::CollectionProxy", 200).should be_empty
