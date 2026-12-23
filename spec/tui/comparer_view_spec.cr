@@ -777,3 +777,46 @@ describe "Comparer compact display" do
     end
   end
 end
+
+# Both headers were cut at the same place, which is where two requests to one endpoint differ.
+describe "Comparer side headers" do
+  it "drops a shared host short of room, then starts the path shortly before they differ" do
+    long = "/api/v1/organizations/42/projects/77/members?role="
+    v = ComparerView.new
+    v.set_pair(flow("GET", "#{long}viewer"), flow("GET", "#{long}admin"))
+    a, b = v.slot(:a).not_nil!, v.slot(:b).not_nil!
+    a.header(80, b).should eq("GET h.test#{long}viewer")
+    a.header(62, b).should eq("GET #{long}viewer")
+    a.header(30, b).should eq("GET …#{"#{long}viewer"[-25..]}")
+    b.header(30, a).should end_with("?role=admin")
+    # What an 80-column screen leaves beside the status, size and time.
+    {a.header(13, b), b.header(13, a)}.should eq({"GET …e=viewer", "GET …le=admin"})
+    {a.header(11, b), b.header(11, a)}.should eq({"GET …viewer", "GET …=admin"})
+    a.header(30, nil).should eq(a.summary)
+  end
+
+  it "starts a path shortly before a difference that is far from its end" do
+    v = ComparerView.new
+    v.set_pair(flow("GET", "/api/users/41/orders/history/export"), flow("GET", "/api/users/42/orders/history/export"))
+    v.slot(:a).not_nil!.header(24, v.slot(:b)).should start_with("GET …sers/41/orders")
+  end
+
+  it "keeps the hosts when they differ, and the whole line when only the answers do" do
+    v = ComparerView.new
+    v.set_pair(flow("GET", "/a", host: "one.test"), flow("GET", "/a", host: "two.test"))
+    v.slot(:a).not_nil!.header(8, v.slot(:b)).should eq("GET one.test/a")
+    v.set_pair(flow("GET", "/a"), flow("GET", "/a", status: 403))
+    v.slot(:a).not_nil!.header(8, v.slot(:b)).should eq("GET /a")
+  end
+
+  it "names the path a Repeater side asked for, though its target is an origin" do
+    slot = ComparerSlot.from_exchange("repeater", "GET", "https://h.test",
+      "GET /api/me?x=1 HTTP/1.1\r\nHost: h.test\r\n\r\n".to_slice, nil, nil, nil, status: 200, duration_us: 1_i64)
+    slot.path.should eq("/api/me?x=1")
+    slot.summary.should eq("[repeater] GET h.test/api/me?x=1")
+    spaced = ComparerSlot.from_exchange("fuzz", "GET", "https://h.test", "GET /s?q=a b HTTP/1.1\r\n\r\n".to_slice, nil, nil, nil)
+    spaced.path.should eq("/s?q=a b")
+    # A request line with no path leaves the target's.
+    ComparerSlot.from_exchange("repeater", "?", "https://h.test/t", "nonsense".to_slice, nil, nil, nil).path.should eq("/t")
+  end
+end

@@ -1950,9 +1950,9 @@ module Gori::Tui
         next if v.request_side_matches?(row.target, row.request, row.http2?,
                   row.auto_content_length?, row.sni, row.ws_keep_key?, row.ws_http_only?,
                   row.tls_preset, http3: row.http3?)
-        # Soft sync: request/target/flags only. Full restore() would reset focus to
-        # :target and clear @result (no response BLOBs on this path) — that is the
-        # "send then response vanishes / focus jumps to Target" bug.
+        # Soft sync: request/target/flags only. Full restore() would reset the
+        # focus and clear @result (no response BLOBs on this path) — that is the
+        # "send then response vanishes / focus jumps" bug.
         row_request_text = String.new(row.request)
         ws_msgs = persisted_ws_messages(row.id, row_request_text)
         v.apply_peer_request(row.target, row_request_text, row.http2?, row.auto_content_length?,
@@ -2142,9 +2142,6 @@ module Gori::Tui
       else
         view.restore(target, request_text, http2, auto_cl, sni: sni || "", tls_preset: tls_preset, http3: http3)
       end
-      # restore leaves focus on :target (placeholder-friendly); a fully-built request
-      # from Miner should land in the editor so the user can send immediately.
-      view.focus_pane(:request)
       if n = name.try(&.strip).presence
         view.name = n
       end
@@ -2236,7 +2233,7 @@ module Gori::Tui
         return
       end
       if hidden_marked_count > 0
-        @host.confirm("DUPLICATE SUB-TABS", "Duplicate #{marked_subtab_phrase(srcs.size)}?",
+        @host.confirm("DUPLICATE SUB-TABS", marked_subtab_question("Duplicate", batch_subtab_refs || [] of SubtabRef),
           confirm_label: "duplicate", danger: false) do
           live = srcs.select { |v| @repeaters.any?(&.view.same?(v)) }
           next if live.empty?
@@ -2338,7 +2335,7 @@ module Gori::Tui
     def request_close : Nil
       return unless tab = current_repeater_tab
       if refs = batch_subtab_refs
-        @host.confirm("CLOSE REPEATERS", "Close #{marked_subtab_phrase(refs.size)}?\nEach edited request and its response are discarded.",
+        @host.confirm("CLOSE REPEATERS", "#{marked_subtab_question("Close", refs)}\nEach edited request and its response are discarded.",
           confirm_label: "close", danger: true) { close_marked_repeaters(refs) }
         return
       end

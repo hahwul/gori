@@ -109,7 +109,8 @@ module Gori
       abstract def focus_pane(pane : Symbol) : Nil
       abstract def focus_tab(tab : Symbol) : Nil
       # Focus the Nth (1-based) VISIBLE tab — the positional number-key target, which
-      # follows the user's settings:tabs order/visibility. Out-of-range n is a no-op.
+      # follows the user's settings:tabs order/visibility. On the tab bar, the active tab's own
+      # n enters its body. Out-of-range n is a no-op.
       abstract def focus_visible_tab(n : Int32) : Nil
       abstract def cycle_tab(delta : Int32) : Nil
       # The `0` key's picker: a type-to-filter list over the WHOLE tab catalog — the nine

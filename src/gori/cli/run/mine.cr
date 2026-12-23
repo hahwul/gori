@@ -377,7 +377,8 @@ module Gori
           # A finished, answered run that found nothing — every format, since `--format json`
           # stdout is the bare findings array and the `done ·` line above is stderr too.
           clean = !ev.stopped && found.zero? && p.names_untested.zero? && engine.successful_sends > 0
-          STDERR.puts "note: #{Miner::NOTHING_FOUND_NOTE}" if clean
+          STDERR.puts "note: #{Miner::NOTHING_FOUND_NOTE} (gori run repeater ID --path '/x?NAME=1' --record-history, " \
+                      "then gori run fuzz NEW_ID --mark NAME -w names.txt --ac)" if clean
           return
         end
         left = p.names_total - p.names_done

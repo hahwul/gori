@@ -1654,6 +1654,23 @@ module Gori
         "move_repeater"        => {"repeater_id" => "id"},
         "minimize_repeater"    => {"id" => "repeater_id"},
         "intercept_toggle"     => {"enabled" => "enable"},
+        # The names replies and sibling tools give these objects: `run_retest` answers `step_id`,
+        # `add_retest_step` takes `issue_id`, a send's `skipped_rules` names a `rule_id`.
+        "get_issue"          => {"issue_id" => "id"},
+        "update_issue"       => {"issue_id" => "id"},
+        "delete_issue"       => {"issue_id" => "id"},
+        "update_retest_step" => {"step_id" => "id"},
+        "move_retest_step"   => {"step_id" => "id"},
+        "remove_retest_step" => {"step_id" => "id"},
+        "get_note"           => {"note_id" => "id"},
+        "update_note"        => {"note_id" => "id"},
+        "append_note"        => {"note_id" => "id"},
+        "delete_note"        => {"note_id" => "id"},
+        "update_rule"        => {"rule_id" => "id"},
+        "set_rule_enabled"   => {"rule_id" => "id"},
+        "delete_rule"        => {"rule_id" => "id"},
+        "update_scope_rule"  => {"rule_id" => "id"},
+        "delete_scope_rule"  => {"rule_id" => "id"},
       }
 
       # Each `update_*` tool's SELECTOR arguments: the ones that pick the row rather than change
@@ -1730,13 +1747,17 @@ module Gori
 
       # The refusal for a call that gave an aliased REQUIRED argument under neither name, or nil.
       # `tool` drops such an argument from the schema's `required` (see `ARG_ALIASES`), so this
-      # is where "required" is still enforced — and it names both spellings.
+      # is where "required" is still enforced — and it names both spellings. Recorded as the
+      # handler's own refusal is.
       private def missing_aliased(name : String, h : Hash(String, JSON::Any)) : Result?
+        return nil if name == "get_note" # its handler's refusal also names 'current'
         (@aliased_required[name]? || return nil).each do |canonical|
           next if present?(h, canonical)
           alts = ARG_ALIASES[name].select { |_, c| c == canonical }.keys
-          return err("missing required '#{canonical}' (or #{alts.map { |a| "'#{a}'" }.join(" / ")})",
+          missing = err("missing required '#{canonical}' (or #{alts.map { |a| "'#{a}'" }.join(" / ")})",
             "INVALID_ARGUMENT", field: canonical)
+          log_agent_action(name, missing) if @allow_actions && agent_action?(name, h)
+          return missing
         end
         nil
       end

@@ -280,6 +280,26 @@ end
 # `gori settings` argv guards. Each one closes a silent-no-op-carrying-SUCCESS hole — the
 # failure mode the `global_version_flag?` comment above condemns at length, which `gori
 # settings` was reproducing on a typo'd verb, an empty `--sections`, and a misspelt one.
+# `gori history` printed the whole help on stdout and never named `gori run history`.
+describe "gori — an unknown command" do
+  it "names the command that was meant" do
+    {
+      "history"      => "gori run history",
+      "fuz"          => "gori run fuzz",
+      "setings"      => "gori settings",
+      "list_history" => "gori run history",
+    }.each do |word, meant|
+      message = Gori::CLI.unknown_command_message(word)
+      message.should start_with("gori: unknown command '#{word}' — did you mean '#{meant}'?")
+      message.should contain("gori --help")
+    end
+  end
+
+  it "guesses nothing for a word that is near no command" do
+    Gori::CLI.unknown_command_message("zzzzzzz").should_not contain("did you mean")
+  end
+end
+
 describe "gori settings — subcommand dispatch" do
   it "rejects a bare word that is not one of the three verbs" do
     # `gori settings expor -o profile.json` used to print the settings path and exit 0: no

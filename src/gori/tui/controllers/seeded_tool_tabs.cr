@@ -277,7 +277,7 @@ module Gori::Tui
       return unless tab = current_tab_obj
       noun, gerund, contents = close_wording
       if refs = batch_subtab_refs
-        @host.confirm("CLOSE #{noun}S", "Close #{marked_subtab_phrase(refs.size)}?\nEach config and its #{contents} are discarded.",
+        @host.confirm("CLOSE #{noun}S", "#{marked_subtab_question("Close", refs)}\nEach config and its #{contents} are discarded.",
           confirm_label: "close", danger: true) { close_marked_sessions(refs) }
         return
       end

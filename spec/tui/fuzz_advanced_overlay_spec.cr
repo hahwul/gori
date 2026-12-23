@@ -223,7 +223,7 @@ describe Gori::Tui::FuzzAdvancedOverlay do
     h.click_in_box(2, 12).should eq(:open) # the hint row
     h.click_in_box(2, 13).should eq(:open) # the bottom border
     h.type("9")
-    ov.snapshot.conc.should eq("209")            # focus never left the first row…
+    ov.snapshot.conc.should eq("9")              # focus never left the first row…
     changed_keys(ov.snapshot).should eq([:conc]) # …and no undrawn row took it
 
     # Positive control: the last drawn TEXT row is still a live click target.

@@ -94,6 +94,35 @@ describe "the digit family — keymap" do
   end
 end
 
+# One press selects a tab and stays on the bar (#19); the same digit pressed there again goes in.
+describe "the digit family — the second press" do
+  it "enters only the tab whose chip the operator already stands on" do
+    Runner.digit_enters?(:menu, false, :repeater, :repeater).should be_true
+    Runner.digit_enters?(:menu, false, :repeater, :fuzzer).should be_false
+  end
+
+  it "still climbs to the bar from the strip and the body, and lands from the 0:Tabs stop" do
+    Runner.digit_enters?(:subtabs, false, :repeater, :repeater).should be_false
+    Runner.digit_enters?(:body, false, :repeater, :repeater).should be_false
+    Runner.digit_enters?(:menu, true, :repeater, :repeater).should be_false
+  end
+
+  it "resumes the body, and a first press never leaves the bar" do
+    body = runner_code.join('\n')[/def focus_visible_tab.*?\n    end/m]
+    body.should contain("Runner.digit_enters?(@focus, @menu_more, @active_tab, t[0])\n        focus_pane(:body)")
+    body.should contain("focus_tab(t[0], focus: :menu)")
+  end
+
+  it "is named on the tab bar's footer, beside the key that stops on the strip" do
+    registry = Gori::Verbs.registry
+    row = NavigationHints.tabs(registry, more: false, ascii: true, body_digit: "nav.pos5")
+    row.plain.should contain("Tab/Enter:Open  5:Enter body")
+    NavigationHints.tabs(registry, more: false, ascii: true).plain.should_not contain("body")
+    # It gives way before the pairs a narrow row keeps.
+    Chrome.status_row(row, "TABS", 40).should contain("Enter:Open  Ctrl+P:Palette  ?:Help")
+  end
+end
+
 # The focus-state matrix. Each row is a place the hand can be standing; the question is
 # whether a bare `3` is a TAB JUMP or the character "3". The gate the shell asks is
 # `body_takes_text?` on the active tab's controller, so the matrix is driven through real

@@ -149,7 +149,7 @@ describe "the JWT and Cookie workbench controllers" do
         host.statuses.last.should eq("duplicated 2 sessions (4 open)")
         ctl.close_session
         host.confirms.last.should eq({"CLOSE #{t.name.upcase} SESSIONS",
-                                      "Close 2 sub-tabs?\nEach #{t.noun} and its edits are discarded."})
+                                      "Close 2 sub-tabs?\n1:empty\n2:empty\nEach #{t.noun} and its edits are discarded."})
         host.statuses.last.should eq("closed 2 sub-tabs")
         ctl.subtab_labels.size.should eq(2)
       end

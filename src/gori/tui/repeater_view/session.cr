@@ -177,7 +177,30 @@ class Gori::Tui::RepeaterView
   # Session-only, oldest first; a restore-then-send appends, it never truncates.
   record SendEntry, target : String, request : String, http2 : Bool, auto_cl : Bool, sni : String?,
     tls_preset : String?, result : Repeater::Result, at : Time, stopped : Bool = false, http3 : Bool = false,
-    wire : Bytes? = nil
+    wire : Bytes? = nil do
+    # ` · Cookie, body changed`: what this send tried that the one before it did not.
+    def changed_since(before : SendEntry) : String
+      parts = [] of String
+      parts << "target" if target != before.target
+      parts << "protocol" if {http2, http3} != {before.http2, before.http3}
+      parts << "SNI" if sni.presence != before.sni.presence
+      parts << "TLS" if tls_preset != before.tls_preset
+      # A malformed line is its own name, and may be any length.
+      parts.concat(Repeater::ChangedParts.of(before.request, request).map { |name| Screen.fit(name, 20) })
+      # The text holds `$KEY` tokens as typed, so one text can put different bytes on the wire.
+      return same_text_note(before) if parts.empty?
+      more = parts.size > 3 ? " +#{parts.size - 3}" : ""
+      " · #{parts.first(3).join(", ")}#{more} changed"
+    end
+
+    # A send that kept no wire bytes (one of a group) holds its text in `wire`, which tells
+    # nothing about what went out.
+    private def same_text_note(before : SendEntry) : String
+      return " · same request" if wire == before.wire
+      kept = {self, before}.none? { |e| e.wire == e.request.to_slice }
+      kept ? " · same text, sent bytes changed" : " · same text"
+    end
+  end
 
   SEND_HISTORY_CAP = 50
   getter send_history = [] of SendEntry
@@ -298,7 +321,7 @@ class Gori::Tui::RepeaterView
   # us — that would echo back to the peer.
   #
   # Project-open / brand-new-tab only. Live cross-session request sync must use
-  # `apply_peer_request` — full restore resets focus to :target and drops the
+  # `apply_peer_request` — full restore resets focus to :request and drops the
   # in-memory response (response BLOBs are intentionally not on the reconcile poll).
   def restore(target : String, request : String, http2 : Bool, auto_cl : Bool,
               response_head : Bytes? = nil, response_body : Bytes? = nil,
@@ -325,7 +348,9 @@ class Gori::Tui::RepeaterView
       tls_preset, http3)
 
     @original = nil
-    fresh_panes(:target, diffable: false)
+    # The pane a saved request is read and edited in. Only `load_blank` starts on TARGET: its
+    # URL is a placeholder.
+    fresh_panes(:request, diffable: false)
     @result = stored_result(response_head, response_body, response_error, response_duration_us)
     @answered_request = request.to_slice
     reflect_row_content_length(request)
@@ -391,7 +416,7 @@ class Gori::Tui::RepeaterView
 
   # Live request-side sync (reconcile poll). Updates target/request/flags from the
   # shared row WITHOUT wiping the session-local response, focus, scroll, or resp
-  # mode. Full restore() was wrong here: it always set focus=:target and cleared
+  # mode. Full restore() was wrong here: it always reset the focus and cleared
   # @result (reconcile never carries response BLOBs), so a post-send data_version
   # bump or a peer request edit looked like "send reset the response to Target".
   def apply_peer_request(target : String, request : String, http2 : Bool, auto_cl : Bool,

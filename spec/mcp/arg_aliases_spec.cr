@@ -21,7 +21,8 @@ describe "MCP argument aliases" do
         required = schema["required"].as_a.map(&.as_s)
         aliases.each do |alias_name, canonical|
           props.has_key?(alias_name).should be_true, "#{name} does not advertise '#{alias_name}'"
-          props[alias_name]["type"].should eq(props[canonical]["type"])
+          props[alias_name]["type"]?.should eq(props[canonical]["type"]?)
+          props[alias_name]["anyOf"]?.should eq(props[canonical]["anyOf"]?)
           required.should_not contain(canonical)
           required.should_not contain(alias_name)
         end
@@ -85,6 +86,25 @@ describe "MCP argument aliases" do
       r.field.should eq("id")
       r.text.should contain("'id'")
       r.text.should contain("'flow_id'")
+    end
+  end
+
+  it "takes the names replies give an issue, a note, a retest step and a rule" do
+    with_store do |store|
+      tools = tools_for(store)
+      issue = mcp_ok_json(tools, "create_issue", %({"title":"t"}))["id"].as_i64
+      mcp_ok_json(tools, "update_issue", %({"issue_id":#{issue},"title":"renamed"}))
+      mcp_ok_json(tools, "get_issue", %({"issue_id":#{issue}}))["title"].as_s.should eq("renamed")
+      note = mcp_ok_json(tools, "create_note", %({"text":"n"}))["id"].as_i64
+      mcp_ok_json(tools, "append_note", %({"note_id":#{note},"text":"more"}))
+      mcp_ok_json(tools, "get_note", %({"note_id":#{note}}))["text"].as_s.should contain("more")
+      # Only the row named: still the refusal that says which fields it takes.
+      tools.call("update_issue", JSON.parse(%({"issue_id":#{issue}}))).text.should contain("nothing to change")
+      %w[remove_retest_step delete_rule delete_scope_rule].zip(%w[step_id rule_id rule_id]).each do |name, arg|
+        r = tools.call(name, JSON.parse(%({"#{arg}":987654})))
+        r.text.should_not contain("unknown argument")
+        r.text.should contain("987654")
+      end
     end
   end
 

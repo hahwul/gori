@@ -137,6 +137,14 @@ module Gori::Tui
       unit(us / 3_600_000_000.0, "h")
     end
 
+    # A running clock, to the second while that means something: "38s", "4m 05s", "1h 12m".
+    def self.clock(seconds : Int64) : String
+      secs = {seconds, 0_i64}.max
+      return "#{secs}s" if secs < 60
+      return "#{secs // 60}m #{(secs % 60).to_s.rjust(2, '0')}s" if secs < 3600
+      "#{secs // 3600}h #{(secs % 3600 // 60).to_s.rjust(2, '0')}m"
+    end
+
     # Compact relative age — "3s" / "5m" / "2h" / "1d" — for a row that reports how long ago
     # something happened. Three overlays each carried a private copy of these eight lines
     # (the OAST session picker, the notifications centre, the TLS passthrough inventory),

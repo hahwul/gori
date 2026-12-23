@@ -82,7 +82,7 @@ module Gori::Tui
     # Nonempty sessions lose their editors and undo history on close, so ask first.
     private def close_sessions(title : String, discarded : String, cleared : String, closed : String, *, blank : Bool) : Nil
       if refs = batch_subtab_refs
-        @host.confirm(title, "Close #{marked_subtab_phrase(refs.size)}?\n#{discarded}",
+        @host.confirm(title, "#{marked_subtab_question("Close", refs)}\n#{discarded}",
           confirm_label: "close", danger: true) { close_marked_sessions(refs) }
         return
       end

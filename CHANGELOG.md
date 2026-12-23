@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Press a tab's number twice to go straight into it: `5 5` reaches the Repeater's panes, where it used to take `5` and `Enter` twice. The tab bar names the key. A saved Repeater session now opens on REQUEST instead of TARGET, and a new one still starts on TARGET (#2350).
 - Probe can group its findings by site. `Space` `Z` `C` goes from by check to by site to one row per finding. A site's row counts its findings by severity, the worst site comes first, and `c` on it dismisses the findings it shows (#2347).
 - `Space` `Z` `r` marks where a response repeats what its request sent, in the History detail and the Repeater. Orange means a quote or an angle bracket came back unescaped, and the border says which one and where, such as `q · script · raw " >`. `Ctrl-F` with nothing typed steps through the marks. `gori run show --reflected` and MCP `get_flow` with `reflected:true` list the same (#2344).
 - New Steps tab for flaws that span several requests, such as an order confirmed without a payment. Send a checkout, signup or approval flow in order, then again with a step skipped, repeated, moved or sent as another user, and see which answers changed. One key files an answer as an issue with a retest. `gori run steps` and MCP `run_steps` do the same (#2333).
@@ -142,6 +143,12 @@
 - Security: **Add host to scope** skips a captured host with a `*` and asks before it adds one label such as `com`, which covers every host under it. On macOS, opening an unknown binary response no longer unpacks it.
 - Security: `install.sh` ignores a `json.py` in the folder you run it from, and the AUR package checks the binary's checksum (#2343).
 - gori finds the JWTs in a request or response that also holds a header or query value that is not valid UTF-8 (#2343).
+- In the filter bars, `↑` on an empty bar brings back the filter `Esc` cleared (#2351).
+- The Repeater's **Past sends…** says what each send changed from the one before it, such as `Cookie, body changed`, and closing marked sub-tabs names them (#2351).
+- A running Fuzzer shows the elapsed time and about how long is left. In a new number set, typing replaces the prefilled value instead of adding to it (#2351).
+- In a narrow window the Comparer header shows the part of a long path that differs instead of the host both sides share, and a Repeater side names its path (#2351).
+- `gori history` points to `gori run history` instead of printing the whole help, and `gori run help fuzz` shows that command's help (#2351).
+- MCP takes `issue_id`, `note_id`, `step_id` and `rule_id` where a tool's own argument is `id`, and a parameter search that found nothing explains how to test names that need a specific value (#2351).
 
 ## v0.11.1
 

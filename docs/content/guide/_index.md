@@ -43,7 +43,7 @@ The tab bar shows these nine tabs by default.
 1:Project  2:Target  3:History  4:Intercept  5:Repeater  6:Fuzzer  7:Probe  8:Issues  9:Notes   0:Tabs
 ```
 
-Press `1` through `9` to open a numbered tab. Press `0` for the full list, including tabs outside the bar. Type a name to narrow the list. **Evidence** appears after you save the first snapshot in the project. Press `?` in any tab to see keyboard shortcuts.
+Press `1` through `9` to open a numbered tab, and the same number again to enter it. Press `0` for the full list, including tabs outside the bar. Type a name to narrow the list. **Evidence** appears after you save the first snapshot in the project. Press `?` in any tab to see keyboard shortcuts.
 
 To rearrange tabs, open Settings (`Ctrl-,`) → **Appearance** → **Tabs** or choose `settings:tabs` in the command palette. Tabs above the divider are numbered in the order they appear.
 

@@ -762,7 +762,7 @@ describe Gori::Tui::RepeaterView do
     view = RepeaterView.new
     view.restore("https://h.test",
       "POST /x HTTP/1.1\nHost: h.test\nUser-Agent: gori\n\nhi", false, true)
-    view.pane_advance(1) # :target → :request
+    view.focus_pane(:request)
     view.goto_request_line(3)
     "Content-Length: 5".each_char { |c| view.edit_insert(c) }
 
@@ -779,7 +779,7 @@ describe Gori::Tui::RepeaterView do
     view = RepeaterView.new
     view.restore("https://h.test",
       "POST /x HTTP/1.1\nHost: h.test\nContent-Length: 0abc\n\nhi", false, true)
-    view.pane_advance(1)
+    view.focus_pane(:request)
     view.goto_request_line(5) # body line
     view.edit_insert('!')
     view.request_text.includes?("Content-Length: 0abc").should be_true
@@ -794,7 +794,7 @@ describe Gori::Tui::RepeaterView do
     view = RepeaterView.new
     view.restore("https://h.test",
       "POST /x HTTP/1.1\nHost: h.test\nContent-Length: 99\n\nhi", false, true)
-    view.pane_advance(1)
+    view.focus_pane(:request)
     view.goto_request_line(5)
     view.request_text.includes?("Content-Length: 2").should be_true # restore already reflected
     view.edit_end
@@ -820,7 +820,7 @@ describe Gori::Tui::RepeaterView do
     view = RepeaterView.new
     view.restore("https://h.test",
       "POST /x HTTP/1.1\nHost: h.test\nContent-Length: 99\n\nhi", false, true)
-    view.pane_advance(1)      # :target → :request
+    view.focus_pane(:request)
     view.goto_request_line(5) # body line
     view.edit_insert('!')
     view.request_text.includes?("Content-Length: 3").should be_true # body "hi!" is 3 bytes
@@ -911,7 +911,7 @@ describe Gori::Tui::RepeaterView do
     view = RepeaterView.new
     req = "GET /aaa HTTP/1.1\r\nHost: h.test\r\nX-A: 1\r\nX-B: 2\r\n\r\n"
     view.restore("https://h.test", req, false, false)
-    view.pane_advance(1)      # :target → :request
+    view.focus_pane(:request)
     view.goto_request_line(3) # caret at "X-A: 1", col 0
     # Same request, only http2 flipped → text unchanged → set_text skipped.
     view.apply_peer_request("https://h.test", req, true, false)
@@ -1881,6 +1881,13 @@ describe Gori::Tui::RepeaterView do
     view.dirty?.should be_false # synced/restored text must never be re-saved by us
   end
 
+  it "restore opens on REQUEST in READ, where a new blank opens on TARGET" do
+    view = RepeaterView.new
+    view.restore("https://h", "GET / HTTP/1.1\r\nHost: h\r\n\r\n", false, true)
+    view.focus.should eq(:request)
+    view.request_insert?.should be_false
+  end
+
   it "restore with no persisted response starts the pane empty" do
     view = RepeaterView.new
     view.restore("https://api.test", "GET / HTTP/1.1\n\n", false, true)
@@ -1951,7 +1958,7 @@ describe Gori::Tui::RepeaterView do
     view.dirty?.should be_true
     view.clear_dirty
 
-    view.pane_advance(1) # :target → :request
+    view.focus_pane(:request)
     view.edit_insert('y')
     view.dirty?.should be_true
     view.clear_dirty

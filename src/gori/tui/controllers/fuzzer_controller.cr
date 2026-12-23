@@ -1249,7 +1249,7 @@ module Gori::Tui
     def self.run_notes(v : FuzzerView, p : Fuzz::Progress) : String
       String.build do |s|
         if !v.run_selective? && !v.grouped? && (n = v.clusters.size) > 1
-          s << " · " << Gori.plural(n, "shape") << ": {space:fuzz.group}"
+          s << " · " << Gori.plural(n, "shape") << ": {space:fuzz.group} in RESULTS"
         end
         if (l = p.limited) > 0
           s << " · " << l << " rate-limited (429/503), not tested"
@@ -2026,7 +2026,7 @@ module Gori::Tui
     def request_close : Nil
       return unless tab = current_tab_obj
       if refs = batch_subtab_refs
-        @host.confirm("DELETE FUZZ SESSIONS", "Delete #{marked_subtab_phrase(refs.size)} and their saved runs?\nEach template/config, its private temporary spool, and every saved run are deleted.",
+        @host.confirm("DELETE FUZZ SESSIONS", "#{marked_subtab_question("Delete", refs)}\nEach template/config, its private temporary spool, and every saved run are deleted.",
           confirm_label: "delete", danger: true) { close_marked_fuzzers(refs) }
         return
       end

@@ -4,7 +4,9 @@ module Gori::Tui
   # Structural keys shared by all tabs. The caller supplies the same focus
   # predicates used for dispatch, including the strip's filter and find stop.
   module NavigationHints
-    def self.tabs(registry : Verb::Registry, more : Bool, ascii : Bool = ConsoleGlyphs.ascii?) : HintRow
+    # `body_digit` is the verb whose key enters the body past the sub-tab strip `Open` stops on.
+    def self.tabs(registry : Verb::Registry, more : Bool, ascii : Bool = ConsoleGlyphs.ascii?, *,
+                  body_digit : String? = nil) : HintRow
       row = HintRow.new(registry, ascii)
       if more
         row.enter("Go to tab", :essential)
@@ -12,6 +14,7 @@ module Gori::Tui
       else
         row.arrows("Tabs", :primary, horizontal: true)
         row.add("Tab/Enter", "Open", :essential, compact: "↵", ascii_compact: "Enter")
+        row.binding(body_digit, "Enter body", :secondary, compact_action: "Body") if body_digit
         row.binding("capture.toggle", "Capture", :extra)
         row.binding("intercept.toggle", "Intercept", :extra)
       end

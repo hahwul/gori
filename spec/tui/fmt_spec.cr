@@ -2,6 +2,12 @@ require "../support/unit"
 require "../../src/gori/tui/fmt"
 
 describe Gori::Tui::Fmt do
+  it ".clock counts seconds, then minutes with them, then hours" do
+    {-1 => "0s", 59 => "59s", 60 => "1m 00s", 245 => "4m 05s", 3599 => "59m 59s", 4320 => "1h 12m"}.each do |secs, text|
+      Gori::Tui::Fmt.clock(secs.to_i64).should eq(text)
+    end
+  end
+
   describe ".count" do
     it "shows a plain integer below 1000" do
       Gori::Tui::Fmt.count(0_i64).should eq("0")

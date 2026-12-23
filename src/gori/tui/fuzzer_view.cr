@@ -362,6 +362,7 @@ module Gori::Tui
       @progress = nil.as(Fuzz::Progress?)
       @run_total = nil.as(Int64?)
       @run_started_at = 0_i64
+      @run_clock_from = Time.instant # the same moment, monotonic
       @run_status = ""
       @run_target = ""
       @run_http2 = false
@@ -1179,6 +1180,7 @@ module Gori::Tui
       @run_selective = labels.selective
       @run_total = total
       @run_started_at = Time.utc.to_unix_ms * 1000_i64
+      @run_clock_from = Time.instant
       @run_status = "running"
       @run_target = labels.target
       @run_http2 = labels.http2
@@ -3848,7 +3850,7 @@ module Gori::Tui
       req = p ? p.requests : 0_i64
       if @running
         extra = req > (p ? p.sent : 0_i64) ? " · #{req} req" : ""
-        "running #{p ? p.sent : 0}/#{@run_total || "?"}#{extra} · #{hit_label}#{error_chip}#{group_chip(p)}"
+        running_label(p, extra, Time.instant - @run_clock_from, width)
       else
         extra = req > result_count ? " · #{req} requests" : ""
         window = results_windowed? ? " · showing #{retained_result_count}" : ""
@@ -3866,6 +3868,41 @@ module Gori::Tui
         fit_count_label(width, "#{extra} · #{hit_label}#{error_chip}", "#{stop}#{window}#{archive}#{saved}#{shapes_chip}")
       end
     end
+
+    # The count while a run is out. Short of room for the badges, the clock is cut to the time
+    # left, and `no match rule`, which the finished label says again, makes way for it. The
+    # clock never makes the label longer than it is without one, unless there is room.
+    def running_label(p : Fuzz::Progress?, extra : String, elapsed : Time::Span, width : Int32? = nil) : String
+      sent = "running #{p ? p.sent : 0}/#{@run_total || "?"}#{extra}"
+      rest = "#{error_chip}#{group_chip(p)}"
+      whole = "#{sent} · #{hit_label}#{rest}"
+      clock, left = run_clock(p, elapsed)
+      return "#{whole}#{clock}" if width.nil? || clock.empty?
+      labels = ["#{whole}#{clock}", "#{whole}#{left}"]
+      labels << "#{sent}#{rest}#{clock}" << "#{sent}#{rest}#{left}" unless run_selective?
+      room = {count_label_room(width), whole.size}.max
+      labels.find { |label| label.size <= room } || whole
+    end
+
+    # {` · 12s, ~38s left`, ` · ~38s left`}: how long the run has been out and, at its average
+    # pace so far, how long it has to go. Empty for the first seconds, which a short run ends
+    # within, and no estimate before the first answer or past `RUN_CLOCK_MAX`.
+    private def run_clock(p : Fuzz::Progress?, elapsed : Time::Span) : {String, String}
+      secs = elapsed.total_seconds
+      return {"", ""} if secs < RUN_CLOCK_AFTER
+      clock = " · #{Fmt.clock(secs.to_i64)}"
+      sent = p ? p.sent : 0_i64
+      total = @run_total
+      return {clock, clock} if total.nil? || sent <= 0 || sent >= total || @stop_requested
+      to_go = secs * (total - sent) / sent
+      return {clock, clock} if to_go > RUN_CLOCK_MAX
+      left = "~#{Fmt.clock(to_go.ceil.to_i64)} left"
+      {"#{clock}, #{left}", " · #{left}"}
+    end
+
+    RUN_CLOCK_AFTER = 3
+    # 1000 hours. A brute-force total can put the estimate past what an Int64 of seconds holds.
+    RUN_CLOCK_MAX = 3_600_000
 
     # ` · group 3 of 10` while a grouped sweep runs: the group that is out now.
     private def group_chip(p : Fuzz::Progress?) : String
@@ -3886,6 +3923,11 @@ module Gori::Tui
     # Where the RESULTS count starts on the card's top border: past ` RESULTS `.
     COUNT_LABEL_X = 11
 
+    # What the count may take of a border `width` wide that still has to hold DIST and MATCH.
+    private def count_label_room(width : Int32) : Int32
+      width - COUNT_LABEL_X - 2 - Frame.badge_text("DIST").size - Frame.badge_text("MATCH").size
+    end
+
     # The finished label at its longest that still leaves the DIST and MATCH badges their room:
     # whole, then without the key that re-runs (which leaves the sort chip its room too), then
     # without the ending chip, then without the `/total` as well. `rule changed` goes last, and
@@ -3895,7 +3937,7 @@ module Gori::Tui
       rule = rules_changed? ? " · #{RULE_CHANGED}" : ""
       keyed = "#{sent}#{rule}#{rule_key_hint}#{ending_chip}#{tail}"
       return keyed unless width
-      room = width - COUNT_LABEL_X - 2 - Frame.badge_text("DIST").size - Frame.badge_text("MATCH").size
+      room = count_label_room(width)
       return keyed if !rule.empty? && keyed.size <= room - Frame.badge_text(sort_chip).size
       full = "#{sent}#{rule}#{ending_chip}#{tail}"
       return full if full.size <= room

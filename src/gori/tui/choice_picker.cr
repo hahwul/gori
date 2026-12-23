@@ -15,7 +15,8 @@ module Gori::Tui
     # runs out of mnemonics long before it runs out of rows, and reusing one letter would
     # make it COMMIT THE WRONG ROW — `index_for` is a first-match find. A keyless row is
     # reached with ↑/↓ and ↵ instead.
-    record Choice, label : String, key : Char?, color : Color, value : Int32
+    # `note` follows the label and is what a narrow card keeps: the label gives up its end first.
+    record Choice, label : String, key : Char?, color : Color, value : Int32, note : String = ""
 
     # :severity | :status | :probe_mode. The severity/status open-sites share ONE apply
     # closure (both write the open issue), so that closure still branches on this.
@@ -167,7 +168,9 @@ module Gori::Tui
       # right, and a truncated label needs one on its left too, or the row reads `…● current`
       # with the ellipsis touching the bullet.
       room = box.right - 1 - (box.x + 6) - (marker ? marker.size + 2 : 0)
-      screen.text(box.x + 6, ry, ch.label, ch.color, bg, Attribute::Bold, width: room)
+      noted = Screen.display_width(ch.note)
+      at = screen.text(box.x + 6, ry, ch.label, ch.color, bg, Attribute::Bold, width: {room - noted, 0}.max)
+      screen.text(at, ry, ch.note, ch.color, bg, width: {box.x + 6 + room - at, 0}.max) if noted > 0
       if marker
         screen.text(box.right - marker.size - 2, ry, marker, active ? Theme.text_bright : Theme.muted, bg)
       end
@@ -176,7 +179,7 @@ module Gori::Tui
     # Display COLUMNS, not characters: a CJK or emoji label occupies twice the cells `.size`
     # counts, and a box sized from `.size` is a box the label then overflows.
     private def label_w : Int32
-      @choices.max_of { |c| Screen.display_width(c.label) }
+      @choices.max_of { |c| Screen.display_width(c.label) + Screen.display_width(c.note) }
     end
   end
 end

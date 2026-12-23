@@ -2067,7 +2067,8 @@ module Gori::Tui
       # advertising the very key that was pressed (F10), or silence for a `^R`.
       if @focus == :menu && (below = Runner.body_scope_verb(chord, @tabs[@active_tab]?.try(&.command_scope) || Verb::Scope::Body, @keymap, @session.registry))
         lands = @tabs[@active_tab]?.try(&.command_section) || :common
-        status(Runner.enter_first_hint(chord, below.title, strip: subtabs_shown?, pane: Runner.gated_pane(below, lands)))
+        digit = body_digit.try { |id| Hotkeys.binding_for(@session.registry, id) }
+        status(Runner.enter_first_hint(chord, below.title, strip: subtabs_shown?, pane: Runner.gated_pane(below, lands), digit: digit))
         return
       end
       # `/` on the bar of a tab with no filter below: the operator meant to search, and the
@@ -3401,14 +3402,16 @@ module Gori::Tui
     # refusing: `‹/› — press ↵ to enter the list, then / filter`.
     # `where` is what one `↵` from the bar actually reaches — the list itself, or the sub-tab
     # strip above it on the workbench tabs, where the body is one more ↵ down. Naming the
-    # wrong one would repeat the defect this fixes in miniature.
+    # wrong one would repeat the defect this fixes in miniature. `digit` is the key that skips
+    # the strip (see `body_digit`): one press, so it is the one named.
     # `pane` names the pane the key is live in when ↵ lands somewhere else: a chord gated by
     # `chord_sections` (the Repeater's `p` pretty, response only) is dead in the request pane
     # ↵ resumes into, so "then p" alone would promise a key that does nothing there.
     def self.enter_first_hint(chord : Verb::Chord, verb : String, strip : Bool = false,
-                              pane : Symbol? = nil) : String
+                              pane : Symbol? = nil, digit : Verb::Chord? = nil) : String
       key = Hotkeys.display_label(chord)
-      where = strip ? "↵↵ to enter the body" : "↵ to enter the list"
+      into = digit ? Hotkeys.display_label(digit) : "↵↵"
+      where = strip ? "#{into} to enter the body" : "↵ to enter the list"
       line = "‹#{key}› — press #{where}, then #{key} #{verb.downcase}"
       pane ? "#{line} in the #{pane.to_s.upcase} pane" : line
     end
@@ -3920,7 +3923,7 @@ module Gori::Tui
         return row.navigation!
       end
       return NavigationHints.palette(@palette, command_body) if @overlay.palette?
-      return NavigationHints.tabs(@session.registry, @menu_more) if @focus == :menu
+      return NavigationHints.tabs(@session.registry, @menu_more, body_digit: body_digit) if @focus == :menu
       return strip_hints.navigation! if @focus == :subtabs
       NavigationHints.tabs(@session.registry, @menu_more)
     end
@@ -5675,13 +5678,34 @@ module Gori::Tui
     # (fewer slots filled than the digit) is a no-op, and so is a digit that would land on the
     # force-shown tab past the ninth slot — the bar paints no number there, so none answers.
     # Lands on the tab bar (TABS level), like a tab-bar click: a number jump selects the
-    # tab, it does not drill into the body.
+    # tab, it does not drill into the body. The same digit pressed there again does.
     def focus_visible_tab(n : Int32) : Nil
       tabs, _, slots = effective_bar
       return if n < 1 || n > Chrome.numbered_slots(slots)
-      if t = tabs[n - 1]?
+      return unless t = tabs[n - 1]?
+      if Runner.digit_enters?(@focus, @menu_more, @active_tab, t[0])
+        focus_pane(:body)
+      else
         focus_tab(t[0], focus: :menu)
       end
+    end
+
+    # Does the digit of `tab` go INTO it? Only when the operator already stands on that tab's
+    # chip. It passes the sub-tab strip, which `↵` stops on, so `5 5` reaches the pane `5 ↵ ↵`
+    # does. The `0:Tabs` stop is on no chip, and from the strip or the body a digit still climbs
+    # to the bar.
+    def self.digit_enters?(focus : Symbol, menu_more : Bool, active : Symbol, tab : Symbol) : Bool
+      focus == :menu && !menu_more && active == tab
+    end
+
+    # The verb of the digit that enters the active tab past its sub-tab strip. nil without a
+    # strip, where one `↵` gets there, for a tab the bar draws no number on, and on the
+    # `0:Tabs` stop, where the digit only selects.
+    private def body_digit : String?
+      return if @menu_more || !subtabs_shown?
+      tabs, _, slots = effective_bar
+      idx = tabs.index { |(sym, _)| sym == @active_tab }
+      idx && idx < Chrome.numbered_slots(slots) ? "nav.pos#{idx + 1}" : nil
     end
 
     def cycle_tab(delta : Int32) : Nil

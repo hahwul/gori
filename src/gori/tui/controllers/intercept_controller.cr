@@ -374,12 +374,18 @@ module Gori::Tui
         @intercept.query_edit(act)
         @host.session.interceptor.set_filter(@intercept.query) if LineEdit.mutating?(act)
       when key.down?  then @intercept.popup_down
-      when key.up?    then @intercept.popup_up
+      when key.up?    then query_up
       when key.left?  then @intercept.query_move(-1)
       when key.right? then @intercept.query_move(1)
       else                 return false
       end
       true
+    end
+
+    # As `TabController#ql_bar_up`: the condition goes to the interceptor with the edit.
+    private def query_up : Nil
+      return @intercept.popup_up if @intercept.popup_open?
+      @host.session.interceptor.set_filter(@intercept.query) if @intercept.recall_query
     end
 
     private def query_enter(ic) : Nil
