@@ -14,14 +14,21 @@ require "../support/unit"
 # The rule is checkable in source and cheap to check, which is the whole reason to: a comment
 # that has already been ignored twice is not a guard.
 describe "Frame.mode_badge callers" do
-  it "pass the pane's real mode, never a focus-gated one" do
+  it "always draw the badge with the pane's real mode" do
     root = File.join(__DIR__, "..", "..", "src", "gori", "tui")
     offenders = [] of String
     glob_files(root, "**", "*.cr").sort.each do |path|
       next if File.basename(path) == "frame.cr"
       src = File.read(path)
-      src.lines.each_with_index do |line, i|
+      previous = ""
+      src.each_line.with_index(1) do |line, n|
+        prev = previous
+        previous = line
         next unless line.includes?("Frame.mode_badge(")
+        # A gated draw leaves an active hit rectangle over blank cells.
+        if prev.strip.matches?(/^if\s+.*\bfocused\b/)
+          offenders << "#{File.basename(path)}:#{n} — conditional draw"
+        end
         # The mode is the last argument. A `focused && …` there is the exact shape the
         # contract forbids; so is a local whose own definition ANDs focus in, which is how
         # all three of these were written (`ins = focused && insert_mode?`).
@@ -35,26 +42,7 @@ describe "Frame.mode_badge callers" do
         arg = code.rpartition(',')[2].strip.rstrip(')')
         bad = arg.matches?(/(^|[^a-z_])focused\b/) ||
               src.matches?(/\b#{Regex.escape(arg)}\s*=\s*focused\s*&&/)
-        offenders << "#{File.basename(path)}:#{i + 1} — #{arg}" if bad
-      end
-    end
-    offenders.should be_empty
-  end
-
-  it "draw the badge unconditionally, so the hit rect is never on a blank border" do
-    # The second half of the same defect: `if focused` around the CALL leaves the controller's
-    # hit-test live over cells with nothing drawn on them. A caller may of course return early
-    # for a card too small to draw — that is `mode_badge`'s own `min_x` drop — but focus must
-    # not decide whether the chip exists.
-    root = File.join(__DIR__, "..", "..", "src", "gori", "tui")
-    offenders = [] of String
-    glob_files(root, "**", "*.cr").sort.each do |path|
-      next if File.basename(path) == "frame.cr"
-      lines = File.read(path).lines
-      lines.each_with_index do |line, i|
-        next unless line.includes?("Frame.mode_badge(")
-        prev = lines[i - 1]?.try(&.strip) || ""
-        offenders << "#{File.basename(path)}:#{i + 1}" if prev.matches?(/^if\s+.*\bfocused\b/)
+        offenders << "#{File.basename(path)}:#{n} — #{arg}" if bad
       end
     end
     offenders.should be_empty

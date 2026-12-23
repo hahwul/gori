@@ -4,21 +4,30 @@ set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{bin,scripts,spec/demo/nested}
-cp scripts/{spec_batches,windows_specs}.sh "$tmp/scripts/"
+cp scripts/{spec_batches,spec_shard,run_specs,windows_specs}.sh "$tmp/scripts/"
 cp scripts/spec_{cache,order}.py "$tmp/scripts/"
 cd "$tmp"
+unset GORI_SPEC_BATCH_FILES GC_FREE_SPACE_DIVISOR
 export GORI_SPEC_CACHE=0
 export PATH="$tmp/bin:$PATH"
 
 cat > bin/crystal <<'EOF'
 #!/usr/bin/env bash
 set -eu
-[[ "$*" == 'spec --no-debug --threads 1 '* && $CRYSTAL_WORKERS == 1 ]]
-shift 4
-(( $# > 0 && $# <= 2 ))
-echo "$#" >> counts
-printf '%s\n' "$@" >> ran
+[[ $* == 'build --no-debug --single-module --threads 1 --stdin-filename spec -o '* && $CRYSTAL_WORKERS == 1 ]]
+[[ $GC_FREE_SPACE_DIVISOR == 8 ]]
+sed -e 's|^require "./||' -e 's|"$||' > "$9.files"
+count=$(wc -l < "$9.files")
+(( count > 0 && count <= 2 ))
+echo "$count" >> counts
+cat > "$9" <<'RUN'
+#!/usr/bin/env bash
+set -eu
+cat "$0.files" >> ran
+[[ -z ${GC_FREE_SPACE_DIVISOR:-} ]]
 [[ -z ${FAIL:-} ]]
+RUN
+chmod +x "$9"
 EOF
 chmod +x bin/crystal
 for name in a b 'nested/c d'; do
@@ -61,8 +70,15 @@ echo 'require "../../src/shared"' >> spec/order/c_spec.cr
 scripts/spec_batches.sh isolated order 2
 diff -u <(printf 'spec/order/%s_spec.cr\n' b d a c) ran
 
-# Fake an actual build, then check that cache hits still execute the binary.
+# Even a cache directory that cannot be created must use a separate build.
 unset CI
+touch blocked
+: > ran
+GORI_SPEC_CACHE=1 XDG_CACHE_HOME="$tmp/blocked" scripts/spec_batches.sh files \
+  'spec/demo/nested/c d_spec.cr' spec/demo/a_spec.cr
+diff -u <(printf '%s\n' 'spec/demo/nested/c d_spec.cr' spec/demo/a_spec.cr) ran
+
+# Cache hits still execute the binary.
 export GORI_SPEC_CACHE=1 XDG_CACHE_HOME="$tmp/cache"
 touch shard.yml shard.lock
 ln -s .. lib/demo/lib
@@ -82,13 +98,15 @@ if [[ $1 == tool && $2 == dependencies ]]; then
   fi
   exit
 fi
-[[ $* == 'build --no-debug --threads 1 --stdin-filename spec -o '* && $CRYSTAL_WORKERS == 1 ]]
+[[ $* == 'build --no-debug --single-module --threads 1 --stdin-filename spec -o '* && $CRYSTAL_WORKERS == 1 ]]
+[[ $GC_FREE_SPACE_DIVISOR == 8 ]]
 echo build >> builds
 cat > requires
-echo '#!/usr/bin/env bash' > "$8"
-echo 'echo run >> executions' >> "$8"
-echo '[[ -z ${TEST_FAIL:-} ]]' >> "$8"
-chmod +x "$8"
+echo '#!/usr/bin/env bash' > "$9"
+echo '[[ -z ${GC_FREE_SPACE_DIVISOR:-} ]] || exit 1' >> "$9"
+echo 'echo run >> executions' >> "$9"
+echo '[[ -z ${TEST_FAIL:-} ]]' >> "$9"
+chmod +x "$9"
 if [[ -n ${EDIT:-} ]]; then echo edit >> src/nested.cr; fi
 [[ -z ${BUILD_FAIL:-} ]]
 EOF_CRYSTAL
@@ -181,3 +199,202 @@ if scripts/windows_specs.sh runner missing.cr 2>missing.log; then exit 1; fi
 echo 'describe "no matching declarations" do' > empty.cr
 if scripts/windows_specs.sh runner empty.cr 2>empty.log; then exit 1; fi
 grep -q 'No example locations in empty.cr' empty.log
+
+# Local reruns reuse the existing cache and execute again, CI always builds.
+export XDG_CACHE_HOME="$tmp/local-cache"
+: > builds
+: > executions
+CRYSTAL_WORKERS=1 scripts/run_specs.sh local spec/demo
+CRYSTAL_WORKERS=1 scripts/run_specs.sh local spec/demo
+[[ $(wc -l < builds) == 1 && $(wc -l < executions) == 2 ]]
+
+# A cache hit unpacks only the current executable. A truncated archive
+# must trigger a rebuild and must never run its partially restored bytes.
+archives=("$XDG_CACHE_HOME"/gori/spec/*.bin.gz)
+[[ ${#archives[@]} == 1 && -s ${archives[0]} ]]
+python3 - "${archives[0]}" <<'PY'
+import gzip
+from pathlib import Path
+import sys
+archive = Path(sys.argv[1])
+assert gzip.decompress(archive.read_bytes()).startswith(b"#!")
+archive.write_bytes(archive.read_bytes()[:-3])
+PY
+CRYSTAL_WORKERS=1 scripts/run_specs.sh local spec/demo
+CRYSTAL_WORKERS=1 scripts/run_specs.sh local spec/demo
+[[ $(wc -l < builds) == 2 && $(wc -l < executions) == 4 ]]
+[[ -z $(find "$XDG_CACHE_HOME/gori/spec" -name spec -type f) ]]
+
+# A test-only edit recompiles just its batch. An application edit still
+# rebuilds both batches, as does a change after a failed dependency query.
+: > builds
+: > executions
+split_demo() {
+  GORI_SPEC_BATCH_FILES=1 CRYSTAL_WORKERS=1 scripts/run_specs.sh local \
+    spec/demo/db_spec.cr spec/demo/integration_spec.cr
+}
+echo '# The macro read_file only appears in this comment.' >> spec/demo/db_spec.cr
+split_demo
+echo changed >> spec/demo/integration_spec.cr
+split_demo
+[[ $(wc -l < builds) == 3 && $(wc -l < executions) == 4 ]]
+echo changed >> src/shared.cr
+NO_GRAPH=1 split_demo
+echo changed >> spec/demo/db_spec.cr
+split_demo
+[[ $(wc -l < builds) == 7 && $(wc -l < executions) == 8 ]]
+
+# The normal runner must exit the compiler before running the binary.
+# Record the imports consumed at execution, including paths with spaces.
+cat > bin/crystal <<'EOF_CRYSTAL'
+#!/usr/bin/env bash
+set -eu
+if [[ $1 == env ]]; then exit 0; fi
+[[ $* == 'build --no-debug --single-module --threads 1 --stdin-filename spec -o '* ]]
+echo build >> steps
+cat > "$9.files"
+if (( $(awk 'END { print NR }' "$9.files") > 128 )); then
+  [[ $GC_FREE_SPACE_DIVISOR == 16 ]]
+else
+  [[ $GC_FREE_SPACE_DIVISOR == 8 ]]
+fi
+[[ -z ${BUILD_FAIL:-} ]]
+cat > "$9" <<'RUN'
+#!/usr/bin/env bash
+set -eu
+[[ -x $CRYSTAL_SPEC_COMPILER_BIN && -z ${GC_FREE_SPACE_DIVISOR:-} ]]
+echo run >> steps
+sed -e 's|^require "./||' -e 's|"$||' "$0.files" >> executed
+[[ -z ${TEST_FAIL:-} ]]
+RUN
+chmod +x "$9"
+EOF_CRYSTAL
+cat > scripts/spec_for_changes.sh <<'EOF_CHANGED'
+#!/usr/bin/env bash
+case "$1" in
+  demo) printf '%s\n' spec/demo spec/demo/a_spec.cr ;;
+  none) ;;
+  *) echo spec/demo; exit 1 ;;
+esac
+EOF_CHANGED
+chmod +x scripts/spec_for_changes.sh
+export GORI_SPEC_CACHE=0
+scripts/run_specs.sh local changed demo
+diff -u <(find spec/demo -name '*_spec.cr' | sort) <(sort executed)
+scripts/run_specs.sh local changed none
+if scripts/run_specs.sh ci changed none; then exit 1; fi
+if scripts/run_specs.sh local changed broken; then exit 1; fi
+if scripts/run_specs.sh ci shard 2 2; then exit 1; fi
+if scripts/run_specs.sh ci shard 99 100; then exit 1; fi
+[[ $(wc -l < steps) == 2 ]]
+
+# Oversized files each get a private build before the small files.
+for file in a b; do
+  dd if=/dev/zero of="spec/${file}_spec.cr" bs=1048576 count=0 seek=5 2>/dev/null
+done
+: > steps
+: > executed
+scripts/run_specs.sh local spec
+diff -u <(printf 'build\nrun\n%.0s' 1 2 3) steps
+diff -u <(find spec -name '*_spec.cr' | sort) <(sort executed)
+: > executed
+for i in 0 1 2 3; do scripts/run_specs.sh ci shard "$i" 4; done
+diff -u <(find spec -name '*_spec.cr' | sort) <(sort executed)
+: > steps
+if BUILD_FAIL=1 scripts/run_specs.sh local spec; then exit 1; fi
+if TEST_FAIL=1 scripts/run_specs.sh ci spec; then exit 1; fi
+diff -u <(printf 'build\nbuild\nrun\n') steps
+[[ -z $(find bin -name 'spec.*') ]]
+
+# The file that crosses the byte budget must start the next batch.
+mkdir -p spec/size spec/tui/size
+for file in a b; do
+  dd if=/dev/zero of="spec/size/${file}_spec.cr" bs=1048576 count=0 seek=2 2>/dev/null
+  dd if=/dev/zero of="spec/tui/size/${file}_spec.cr" bs=1048576 count=0 seek=1 2>/dev/null
+done
+echo tiny > spec/size/c_spec.cr
+echo tiny > spec/tui/size/c_spec.cr
+diff -u <(printf '0\t%s\n' spec/size/{a,b}_spec.cr; printf '1\tspec/size/c_spec.cr\n') \
+  <(scripts/spec_shard.sh --batches spec/size)
+diff -u <(printf '0\t%s\n' spec/tui/size/{a,b}_spec.cr; printf '1\tspec/tui/size/c_spec.cr\n') \
+  <(scripts/spec_shard.sh --batches spec/tui/size)
+
+# Mixed changes that fit the stricter budget still pay for just one build.
+diff -u <(printf '0\t%s\n' spec/{size,tui/size}/c_spec.cr) \
+  <(scripts/spec_shard.sh --batches spec/{size,tui/size}/c_spec.cr)
+
+# A directory of tiny specs should still split, independently of byte size.
+# Every CI batch must match a complete local batch, including import order.
+mkdir -p spec/many spec/tui/many
+for ((i=0; i<257; i++)); do : > "spec/many/$i test_spec.cr"; done
+for ((i=0; i<129; i++)); do : > "spec/tui/many/$i test_spec.cr"; done
+scripts/spec_shard.sh --batches spec/many spec/many > tiny
+[[ $(wc -l < tiny) == 257 ]]
+# Avoid an extra application build for just one file at the boundary.
+awk -F '\t' '{ if ($1 != (NR > 129)) exit 1 }' tiny
+# Exercise both sides of the compiler GC threshold and a large cache miss.
+: > steps
+scripts/run_specs.sh ci spec/many
+many=(spec/many/*)
+GORI_SPEC_CACHE=1 scripts/run_specs.sh local "${many[@]:0:129}"
+diff -u <(printf 'build\nrun\n%.0s' 1 2 3) steps
+scripts/spec_shard.sh --batches ./spec/tui/many "$PWD"/spec/tui/many > tiny
+[[ $(wc -l < tiny) == 129 ]]
+awk -F '\t' '{ if ($1 != (NR > 65)) exit 1 }' tiny
+scripts/spec_shard.sh --batches spec > local-plan
+diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 local-plan | sort)
+awk -F '\t' '$2 ~ /^spec\/tui\// { ui[$1]++ ; next } { regular[$1]++ }
+             END { for (batch in ui) if (regular[batch]) exit 1 }' local-plan
+groups() {
+  awk -F '\t' '{ paths[$1] = paths[$1] "|" $2 } END { for (i in paths) print paths[i] }'
+}
+for i in 0 1 2 3; do
+  scripts/spec_shard.sh --plan "$i" 4 > "shard-$i"
+  diff -u <(cut -f2 "shard-$i") <(scripts/spec_shard.sh "$i" 4)
+  GORI_SPEC_BATCH_FILES=37 scripts/spec_shard.sh --plan "$i" 4 > smaller
+  diff -u <(cut -f2 "shard-$i") <(cut -f2 smaller)
+  awk -F '\t' '{ if (++n[$1] > 37) exit 1 }' smaller
+  groups < "shard-$i"
+done > ci-groups
+diff -u <(groups < local-plan | sort) <(sort ci-groups)
+for size in 0 257 invalid; do
+  if GORI_SPEC_BATCH_FILES=$size scripts/run_specs.sh local spec/demo; then exit 1; fi
+done
+
+# A Windows shard must compile only what its per-file driver receives.
+cat > bin/crystal <<'EOF_BUILD'
+#!/usr/bin/env bash
+set -eu
+[[ $1 == build && $3 == -o && $5 == --static && $6 == --no-debug ]]
+[[ $7 == --single-module && $8 == --threads && $9 == 1 && $GC_FREE_SPACE_DIVISOR == 8 ]]
+sed -e 's|^require "../../||' -e 's|"$||' "$2" > "$4"
+EOF_BUILD
+cat > scripts/windows_specs.sh <<'EOF_WIN'
+#!/usr/bin/env bash
+set -eu
+runner=$1
+shift
+diff -u "$runner" <(printf '%s\n' "$@")
+cat "$runner" >> windows-files
+EOF_WIN
+chmod +x scripts/windows_specs.sh
+GORI_SPEC_BATCH_FILES=37 scripts/run_specs.sh windows shard 3 4
+diff -u <(scripts/spec_shard.sh 3 4) windows-files
+
+# A debug build keeps symbols and passes the line filter to the executable.
+cat > bin/crystal <<'EOF_DEBUG'
+#!/usr/bin/env bash
+set -eu
+[[ $* == 'build --single-module --threads 1 --stdin-filename spec -o '* ]]
+[[ $GC_FREE_SPACE_DIVISOR == 6 ]]
+cat > debug-imports
+cat > "$8" <<'RUN'
+#!/usr/bin/env bash
+set -eu
+[[ $* == '-l 12' && $GC_FREE_SPACE_DIVISOR == 6 ]]
+touch debug-ran
+RUN
+chmod +x "$8"
+EOF_DEBUG
+GC_FREE_SPACE_DIVISOR=6 scripts/run_specs.sh debug "$PWD/spec/demo/nested/c d_spec.cr:12"
+[[ -e debug-ran && $(cat debug-imports) == 'require "./spec/demo/nested/c d_spec.cr"' ]]

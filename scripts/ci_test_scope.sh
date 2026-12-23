@@ -25,7 +25,7 @@ force_full=0
 while IFS= read -r f; do
   case "$f" in
     .github/workflows/ci.yml|shard.yml|shard.lock|packaging/nix/shards.nix|\
-    scripts/ci_test_scope.sh|scripts/spec_for_changes.sh|scripts/spec_shard.sh)
+    scripts/ci_test_scope.sh|scripts/spec_for_changes.sh|scripts/spec_shard.sh|scripts/run_specs.sh)
       force_full=1
       ;;
   esac

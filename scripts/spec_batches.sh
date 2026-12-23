@@ -12,7 +12,7 @@ run_specs() {
       *) python3 scripts/spec_cache.py "$@" ;;
     esac
   else
-    crystal spec --no-debug --threads 1 "$@"
+    scripts/run_specs.sh batch "$@"
   fi
 }
 

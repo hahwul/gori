@@ -59,6 +59,45 @@ QUIC library linked; every HTTP/3 entry point says it is not built in) with
 | Choose a tag and pass arguments | `just image-build docker gori:local` (or `just db gori:local`), then `just image-run docker gori:local --version`. |
 | Refresh docs screenshots | `just docs-shots` captures both themes. Use `just docs-shots dark` or `just docs-shots light` for one theme. |
 
+### Full runs and compiler memory
+
+`just test`, `just test AREA`, `just test-changed` and `just test-shard` use the same
+runner as CI. It expands directories, removes duplicate paths and groups
+neighbouring files by path. TUI specs compile more shared UI code, so larger
+selections build them separately. A mixed selection that fits the TUI limits
+still builds once.
+
+| Spec paths | Maximum files per build | Maximum spec source per build |
+| --- | ---: | ---: |
+| `spec/tui/` | 128 | 2 MiB |
+| Other specs | 256 | 4 MiB |
+
+A single file over its byte limit builds alone. Imports and generated code also
+affect peak memory, so these limits cannot guarantee a particular RAM usage.
+
+For a smaller build, set `GORI_SPEC_BATCH_FILES` to a number from 1 to 256.
+The path-specific limits still apply.
+For example, `GORI_SPEC_BATCH_FILES=64 just test-shard 2` still runs every file
+in shard 2. The runner applies the lower limit after assigning batches to CI.
+To inspect the plan without compiling, run `scripts/spec_shard.sh --batches spec`
+or `scripts/spec_shard.sh --plan 2 4` for that shard.
+
+Crystal builds one LLVM module per batch with `--single-module --threads 1`.
+This avoids generating thousands of separate object files. The runner sets
+`GC_FREE_SPACE_DIVISOR=8` for the compiler and raises it to `16` above 128
+files to collect unused memory more frequently in larger builds.
+An existing setting takes precedence. The compiler exits before the test
+binary starts, so their heaps never overlap. Batches run
+sequentially on each machine and stop on the first failure. CI runs four
+independent shards for a full suite. It assigns whole batches to balance source
+bytes across runners, counting TUI bytes twice. Windows prepares native
+dependencies once per runner and builds one static executable per batch.
+
+Compiling shared code several times can take longer. To diagnose an unexpected
+exception, use `just test-file spec/path/to/file_spec.cr` for debug info. Normal
+local and CI builds skip it. Failed assertions still report their source line.
+A bare `crystal spec` compiles the entire suite at once.
+
 On machines with limited memory, start with `just test-light`. It uses one compiler
 thread and stops before compiling if the selection exceeds 20 spec files, including
 files under selected directories. Pick a smaller path if it stops. A single file can
@@ -98,12 +137,12 @@ The two commands group files by helper and run one compiler at a time, stopping
 on the first failed batch. The optional second argument sets the batch size
 from 1 to 20 files (default 20). Smaller batches can lower peak memory and
 increase total time because Crystal recompiles shared code. Use `just test AREA`
-to compile a directory once when memory permits.
+to pick the batch count automatically.
 
 With Python 3 installed, the batch commands use shared imports and source sizes
 to group files within each helper and start with lighter batches. This estimate
 only affects grouping. Without Python 3 they use alphabetical order within each
-helper and invoke `crystal spec` directly.
+helper. The compiler still exits before each batch runs.
 
 Run each new unit spec on its own with `just test-light` to catch missing imports.
 Crystal compiles all selected files together, so including an integration spec
@@ -111,27 +150,31 @@ also loads the full application.
 
 ### Local spec cache
 
-`test-light`, `test-isolated` and `test-batched` use Python 3 to cache compiled
-executables locally. Every invocation runs the tests, including after failures.
+All local test commands except `test-file` use Python 3 when available to cache
+compiled executables. Every invocation runs the tests, including after failures.
 The cache key includes the ordered file list, checkout path, Crystal environment,
 shard manifests and file contents under `src`, `spec`, `lib`, `scripts`, `eval`
 (excluding `eval/out`), the embedded playbooks and local QUIC libraries.
 
-For local edits, repeat the same command, such as `just test-isolated tui 10`.
-On a cache miss, unit, store and settings batches run `crystal tool dependencies`
-on the same imports as the compiler. The extra query costs time on the first
-build. After an edit to an existing `src/**/*.cr` file, batches that do not import
-it can reuse their executables. Each batch still runs its tests.
+Repeat the same command and batch size to reuse executables. On a cache miss
+the runner can ask `crystal tool dependencies` which files each batch imports.
 
-Adding or removing a source file may affect wildcard imports and invalidates
-all batches. Changes to specs, helpers, shards or embedded assets also invalidate
-all batches. Integration batches and `test-light` use the full source tree, as
-do batches where the dependency query fails or a macro may read other sources.
+- In a multi-batch run of `just test`, `test-changed` or `test-shard`, editing
+  an existing `*_spec.cr` can leave other batches reusable if their file lists
+  stay the same. Application changes still invalidate all of these batches.
+- The isolated unit, store and settings groups in `test-batched` and
+  `test-isolated` can reuse executables after edits to unrelated `src/**/*.cr`
+  files. They still track all specs.
+
+Both paths check the full tree when the query fails or a macro may read
+other sources. Adding or removing a file can change wildcard imports and
+invalidates all batches. So do changes to shared helpers, shards and embedded assets.
 
 CI bypasses this cache. To compare against a regular compile, run
 `GORI_SPEC_CACHE=0 just test-isolated tui 10`. After replacing system libraries or
 editing a toolchain in place, clear `${XDG_CACHE_HOME:-$HOME/.cache}/gori/spec`.
-The runner prunes old executables to keep about 512 MiB at most.
+The disk cache retains up to 640 MiB of compressed binaries and dependency lists.
+The runner unpacks one executable at a time and removes it after the run.
 
 ## Before you open a PR
 
