@@ -6,10 +6,14 @@ module Gori::Steps
   class JsonFacts
     # Values read out of one body.
     MAX_VALUES = 20_000
+    # The longest path kept. Every value holds its own, so one long member name over an array
+    # would be copied for each element of it.
+    MAX_PATH = 1024
 
     getter values = {} of String => String
-    # More values than that: a path that is not here may still be in the body.
+    # More values than that, or a longer path: a path that is not here may still be in the body.
     getter? cut = false
+    @full = false
     # Every path to what holds it and the name it has there. The body itself is "".
     @nodes = {} of String => {String, String}
     @lists = Set(String).new
@@ -49,14 +53,14 @@ module Gori::Steps
     end
 
     private def read(node : JSON::Any, path : String) : Nil
-      return if @cut
+      return if @full
       if (hash = node.as_h?) && !hash.empty?
         read_object(hash, path)
       elsif (list = node.as_a?) && !list.empty?
         @lists << path
         list.each_with_index { |value, i| hold(value, path, i.to_s, "#{path.presence || "$"}[#{i}]") }
       elsif @values.size >= MAX_VALUES
-        @cut = true
+        @cut = @full = true
       else
         @values[path.presence || "$"] = node.to_json
       end
@@ -77,6 +81,7 @@ module Gori::Steps
     end
 
     private def hold(value : JSON::Any, holder : String, name : String, path : String) : Nil
+      return @cut = true if path.bytesize > MAX_PATH
       @nodes[path] = {holder, name}
       @names[holder] << name
       read(value, path)

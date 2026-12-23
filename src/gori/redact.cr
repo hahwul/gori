@@ -243,7 +243,9 @@ module Gori
     # the operator can see.
     BUILTIN_PATTERNS = [
       {/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/, "builtin jwt"},
-      {/-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/,
+      # `(*COMMIT)`: a BEGIN with no END after it ends the search, since no later BEGIN has one
+      # either. Without it each BEGIN read to the end of the body, a minute for 1 MB of them.
+      {/-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----(?:[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|(*COMMIT)(*FAIL))/,
        "builtin pem-private-key"},
     ]
 

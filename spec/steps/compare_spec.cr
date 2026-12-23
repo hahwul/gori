@@ -77,6 +77,18 @@ describe Gori::Steps::Reference do
       found.note.to_s.should contain("first #{Gori::Steps::JsonFacts::MAX_VALUES} values")
     end
 
+    # Each value holds its own path: 450 KB of name over 20,000 values took 5 GB.
+    it "leaves out what is under a name too long to keep, and says so" do
+      name = "k" * (Gori::Steps::JsonFacts::MAX_PATH + 1)
+      facts = Gori::Steps::JsonFacts.new(Gori::Steps::JsonFacts.parse(%({"#{name}":[1,2],"paid":true})).not_nil!)
+      facts.values.should eq({"paid" => "true"})
+      facts.cut?.should be_true
+      found = Gori::Steps::Reference.new(reply(%({"#{name}":[1,2],"paid":true})))
+        .compare(reply(%({"#{name}":[1,3],"paid":false})))
+      found.changes.map(&.summary).should eq(["paid: true → false"])
+      found.note.to_s.should contain("paths up to #{Gori::Steps::JsonFacts::MAX_PATH} bytes")
+    end
+
     it "compares a body in another charset byte for byte" do
       doc = ->(n : Int32, word : Bytes) do
         Gori::Steps::Reply.new(200, nil, IO::Memory.new.tap { |io| io << %({"msg":"#{n} ); io.write(word); io << %("}) }.to_slice)
