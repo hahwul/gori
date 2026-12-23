@@ -138,6 +138,8 @@ module Gori::Tui
     # The differential-timing verdict card (#1246), opened when a Timing send's
     # fiber finishes: a read-only report over marked Repeater sub-tabs.
     TimingReport
+    # What the smuggling confirm check saw (SmugglingReportOverlay), opened when it finishes.
+    SmugglingReport
     # An agent's `ask_operator` question (#1324): its choices on digit keys, opened by the
     # operator from the ring, the `ask:` chip or app.answer-agent — never by the question.
     AgentQuestion

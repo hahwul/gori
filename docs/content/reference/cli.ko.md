@@ -985,6 +985,7 @@ gori run probe -a
 gori run probe issues --severity high            # 아래 동사들이 받는 id가 함께 나오는 트리아지 목록
 gori run probe show 12                           # 발견 항목 하나: URL, 근거, 고치는 방법, 관련 플로우
 gori run probe promote 12                        # 하나를 Issue로 확정
+gori run probe confirm 12 --yes                  # 이 스머글링 발견이 다른 사용자에게 미치는지 확인
 gori run probe dismiss --code missing_hsts       # 발견 코드나 --host로 일괄 무시
 gori run probe delete --all --yes
 gori run probe rules --kind active               # 스캔 룰 목록과 무장 여부
@@ -999,6 +1000,7 @@ gori run probe mode passive                      # off | passive | active | aggr
 | `show <id>` | 발견 항목 하나를 발견된 모든 URL, 근거, 고치는 방법, 증명한 플로우와 함께 보여 줍니다. `probe 12`처럼 숫자만 쓰면 이 명령을 안내하며 거부합니다. 그 텍스트가 든 플로우를 스캔하려면 `-q 12`를 쓰세요 |
 | `dismiss <id>` | id를 주면 그 발견 항목을 무시 ⇄ 열림으로 토글하고, `--code=CODE` / `--host=HOST`는 그 값을 공유하는 열린 항목을 모두 무시합니다. 코드는 룰 id가 아니라 발견의 코드(`probe issues`에 나오는 `missing_hsts` 같은 값)이며 정확히 일치해야 합니다. 프로젝트에 쓰지 못한 dismiss는 항목을 바꾸지 않고 `1`로 끝납니다 |
 | `promote <id>` | 발견 항목을 사람이 확인한 Issue로 승격. `--format json`(`--json`)은 MCP `probe_promote`와 같은 `{"id","promoted","issue_id"}`를, 이미 승격된 항목이면 `{"id","promoted":false,"reason"}`을 출력합니다 |
+| `confirm <id>` | [요청 스머글링](/ko/guide/scanning/#request-smuggling) 발견이 다른 사용자에게까지 미치는지 확인하고 판정을 발견에 저장합니다. 결함이 실제로 있으면 다른 사용자가 `404`를 받을 수 있으므로, `--yes`가 없으면 보낼 내용을 출력하고 `1`로 끝납니다. `--path=PATH`(기본 `/`), `--no-save`, `--timeout=SEC`(기본 5), `-k`/`--insecure-upstream`, `--allow-unscoped`, `--format=text\|json`. 결론을 내지 못하면 `1`로 끝납니다 |
 | `delete <id>` (`rm`) | 또는 `--all --yes` |
 | `rules [list\|enable\|disable\|add\|update\|delete]` | `list`는 `--kind=passive\|active\|custom`. `enable`/`disable`/`delete`는 그 목록의 `<rule-id>`를 받습니다(내장 룰은 [Probe 룰](/ko/reference/probe-rules/)에 있습니다). `add`는 `-t`/`--title`(필수), `-p`/`--pattern`(필수), `--description`, `--side`(`request`\|`response`, 기본 `response`), `--region`(`whole`\|`header`\|`body`, 기본 `body`), `--regex`, `--exec`(`--pattern`을 [프로세스 훅](/ko/guide/scripting/#process-hooks)으로 실행: exit 0이면 발견, stdout이 근거), `-s`/`--severity`(기본 `info`). `update <custom-rule-id>`는 프로젝트 커스텀 룰(`custom_p_N`)을 제자리에서 고치며, `add`의 플래그에 `--string`(`--pattern`을 리터럴로 매칭, `add`의 기본값)을 더해 받습니다. 생략한 플래그는 저장된 값을 유지하고, `--description ''`은 설명을 지우며, `--string`/`--regex`/`--exec`는 함께 쓸 수 없습니다 |
 | `mode [off\|passive\|active\|aggressive]` | 프로젝트의 스캔 모드를 출력하거나 설정 |

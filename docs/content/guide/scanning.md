@@ -37,7 +37,7 @@ Every built-in rule is listed by id, with its category and its request cost, in 
 
 Some active rules do not behave like the rest, and the Rules sub-tab says so on the row:
 
-- **HTTP request smuggling** (CL.TE / TE.CL / TE.TE, 0.CL-by-Expect, CL.0, and the H2.CL / H2.TE downgrade desync) ships **disabled**. It sends incomplete framing probes — or a complete `Expect: 100-continue` POST — with POST bodies and flags a front-end/back-end desync by a timing hang, which is heavier on a target than any other rule here. The row is badged `opt-in`. Arm it with `gori run probe rules enable request_smuggling`, and read the differential confirm as an `--aggressive --unsafe` step. Even enabled, it builds no probe without unsafe methods (the popup's opt-in, `--unsafe`, or AGGRESSIVE), because every probe is a POST.
+- **HTTP request smuggling** (CL.TE / TE.CL / TE.TE, 0.CL-by-Expect, CL.0, and the H2.CL / H2.TE downgrade desync) ships **disabled**. It sends incomplete framing probes — or a complete `Expect: 100-continue` POST — with POST bodies and flags a front-end/back-end desync by a timing hang, which is heavier on a target than any other rule here. The row is badged `opt-in`. Arm it with `gori run probe rules enable request_smuggling`, and read the differential confirm as an `--aggressive --unsafe` step. Even enabled, it builds no probe without unsafe methods (the popup's opt-in, `--unsafe`, or AGGRESSIVE), because every probe is a POST. To see whether a finding reaches other users, run the [confirm check](#request-smuggling) on it.
 - **Time-based blind SQL injection** (`sqli_time_based`) also ships **disabled**, because each confirming leg waits several seconds of wall-clock time. Enable it from the Rules sub-tab or with `gori run probe rules enable sqli_time_based`. It sends two clean baselines, then a 2-second and a 4-second injected delay (MySQL `SLEEP` by default; AGGRESSIVE adds `pg_sleep` and `WAITFOR DELAY`), and fires only when the response time grows with the requested delay, so an endpoint that is merely slow does not trip it. A delay that worked is sent once more before it is reported. An endpoint whose two baselines already disagree by as much as the signal is skipped.
 - **Time-based blind OS command injection** (`cmd_injection_time_based`) ships **disabled** for the same reason and reads the same timing oracle. It appends a shell `sleep` that runs once in an unquoted, double-quoted or single-quoted argument to up to two parameters, at the same 2-second and 4-second delays.
 - **Out-of-band rules** (blind SSRF, blind OS command injection, XML external entities, remote file inclusion, Log4Shell JNDI lookup) ship **enabled but inert**. They send only once the project has a registered OAST listener to mint a payload from. Until then the row is badged `needs OAST` and its request cost stays out of the estimate.
@@ -70,6 +70,24 @@ gori run probe --category cors       # a single category
 gori run probe -q 'host:example.com' # filter History with QL (Repeater still scanned)
 gori run probe --persist             # also write the findings into the triage list
 ```
+
+### Request smuggling: who can be hit {#request-smuggling}
+
+A smuggling finding says that two servers disagree about where a request ends. Whether that hurts anyone else depends on whether they share one connection for every client. **Confirm smuggling…** answers that. Select the finding on the Probe tab and choose it from the space menu, or run `gori run probe confirm <id>` (MCP `probe_confirm`).
+
+It hides a request for a page that does not exist inside a normal one, then watches which later request gets that page's `404`. It sends the same requests without the hidden one first, and again after the hits, so a site whose answers change on their own is not taken for a flaw. An answer that names the hidden page settles it at once.
+
+| Verdict | Meaning | Finding becomes |
+| --- | --- | --- |
+| `CONFIRMED` | A request on another connection got the answer. Other users can be hit | Critical |
+| `YOUR CONNECTION ONLY` | Only the sender's own connection is affected | Medium |
+| `PIPELINING` | The server read the bytes as a second request of yours. Not a flaw | Info |
+| `NOT REPRODUCED` | No request got a wrong answer. This does not prove the target is safe | Unchanged |
+| `INCONCLUSIVE` | The site's answers were not steady enough to compare, or gori refused a send (the request budget, the Sandbox or an exclude rule). The result says why | Unchanged |
+
+The check asks every time, because when the flaw is real a visitor may get the `404` meant for the test. It sends up to 48 requests and stops at the second hit. The card shows the comparison: `Enter` saves the verdict to the finding, with the attack and the misplaced answer as its proof, and `r` opens both requests in the Repeater. The CLI and MCP save the verdict unless you pass `--no-save` or `save:false`. A later scan of the same origin does not change a saved verdict.
+
+It covers CL.TE, TE.CL, TE.TE, CL.0, H2.CL and H2.TE. A 0.CL finding from the `Expect` probe has no check. The CLI and MCP can test a path other than `/` with `--path` and `path`, which helps when only one route reaches the vulnerable server.
 
 ### Web cache deception
 

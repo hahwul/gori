@@ -392,6 +392,7 @@ module Gori::Tui
         Item.new("{probe.open-evidence} · {probe.mode}", "show source · change mode"),
         Item.new("{probe.dismiss-selected} · {probe.toggle-closed}", "dismiss · show dismissed"),
         Item.new("{probe.filter}", "filter findings"),
+        Item.new("{space:probe.confirm-smuggling-selected}", "check whether a smuggling finding reaches other users"),
         # The global lens chord goes to source here. Show the tab's menu route.
         Item.new("{space:probe.scope-toggle}", "toggle scope"),
         Item.new("Probe band", "+CLOSED includes dismissed findings · C H M L I show severity"),

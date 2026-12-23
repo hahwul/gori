@@ -668,6 +668,7 @@ module Gori
         when "export_openapi"    then describes?(h, "output_path")
         when "send_request"      then bool_arg(h, "save_as_repeater", false)
         when "minimize_repeater" then bool_arg(h, "apply", false)
+        when "probe_confirm"     then bool_arg(h, "save", true)
         else                          false
         end
       end

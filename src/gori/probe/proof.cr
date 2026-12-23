@@ -31,6 +31,9 @@ module Gori
         @scheme, @host, @port = row.scheme, row.host, row.port
       end
 
+      def initialize(@request, @result, @scheme, @host, @port, @transport)
+      end
+
       # File the proof of each detection that needs one and stamp the new flow id on it. A
       # finding row keeps one proof, so a detection whose row already has one at this severity
       # writes nothing: a rescan must not add a flow per finding per run.
@@ -45,7 +48,7 @@ module Gori
           prev = best[key]?
           best[key] = i if prev.nil? || d.severity.value > dets[prev].severity.value
         end
-        picks = best.values.select { |i| store.probe_proof_wanted?(dets[i].code, dets[i].host, dets[i].severity) }
+        picks = best.values.select { |i| store.probe_proof_wanted?(dets[i].code, dets[i].host, dets[i].severity, dets[i].url) }
         return dets if picks.empty?
         pairs = [] of {Store::CapturedRequest, Store::CapturedResponse?}
         picks.each { |i| dets[i].proof.try { |p| pairs << p.pair(dets[i].code) } }

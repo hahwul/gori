@@ -7644,6 +7644,40 @@ first is an attack on other users, the second reaches only the sender. The rule 
 "confirmed on one connection" and stays High. Asking on a second connection is a separate,
 operator-started check, because a hit there may land on someone else.
 
+### 2026-12-23: a smuggling finding is confirmed on a second connection, and only when asked
+
+Refines: the entry above. PR #2341.
+
+`SmugglingConfirm` answers the question the Probe rule leaves open: does the desync reach other
+users? It is an action on a finding, not a tab. A tab would need its own target, request and
+result list for a check that takes one finding and returns one verdict.
+
+- **It asks every time.** A hit may land on a visitor instead of on gori, and that cannot be
+  taken back. The hidden request is a `GET` for a path that does not exist, so the visitor gets
+  a `404` and nothing is written.
+- **Controls come first, and again after.** The same rounds run with a harmless twin of the
+  attack. An answer that names the hidden path settles it at once. One that only matches its
+  status needs a second hit and then clean harmless rounds, because a site may answer that
+  status now and then on its own. On scripted sites that did so for 1 to 15% of requests, that
+  cut false confirmations from 16% at worst to 3.4%. Four attack rounds instead of six paid for
+  it, so the bound stays at 48 requests.
+- **Another connection is asked before the same one.** A hit there makes the second question
+  pointless. Pipelining is judged last, because only a hit on the same connection can be
+  pipelining.
+- **Pipelining is told apart by who finds the request, not by a wait.** A mirrored request hides
+  one that only a front-end reading the other way would find. Waiting for a body does not tell:
+  a back-end that answers early looks like a server on its own.
+- **The verdict replaces the finding's severity, up or down**, and a later lead from the same
+  origin does not raise it again. A finding covers a host, so a lead from another port still
+  may. A check that shows nothing leaves the finding alone: it is not proof of safety.
+- **A send gori refuses ends the check as `inconclusive`.** Reading it as "no answer" made a
+  spent request budget look like a target that is safe.
+- **CLI and MCP save by default**, unlike the TUI's card, because running it a second time to
+  save would repeat the risk.
+
+Left out: 0.CL through `Expect` (a hit needs a page that answers early, which differs per
+server), attacks that do more than show the flaw, and a script engine.
+
 ### 2026-12-23 — Link… in the Fuzzer means the selected result
 
 Extends the Authorize entry above to the Fuzzer, whose results are not History rows either.
