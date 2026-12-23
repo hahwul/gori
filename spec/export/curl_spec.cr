@@ -75,9 +75,8 @@ describe Gori::Export::Curl do
       # absent is the ARGUMENT: no line whose own first token is -X.
       cmd.lines.any? { |l| l.lstrip.starts_with?("-X ") }.should be_false
       cmd.should contain("# -X omitted")
-      # LAST line: a `#` comment swallows the ` \` that continues the command, so the note has
-      # to sit where there is nothing left for it to truncate.
-      cmd.lines.last.should start_with("  # -X omitted")
+      # LAST line, and the command ends before it: see "notes a shell cannot run" below.
+      cmd.lines.last.should start_with("# -X omitted")
     end
 
     # A `'` cannot be carried inside '…' — `shell_quote` closes, escapes, reopens. The method
@@ -198,7 +197,7 @@ describe Gori::Export::Curl do
       # The note is a comment on the operator's terminal; it must not carry the byte it is
       # ABOUT (a raw NUL would truncate the note itself).
       cmd.should_not contain("\u0000")
-      cmd.lines.last.should start_with("  # -H omitted")
+      cmd.lines.last.should start_with("# -H omitted")
     end
   end
 
@@ -490,8 +489,37 @@ end
 describe "Gori::Export::Curl notes" do
   it "escapes a control-byte header name in the NUL note" do
     cmd = Gori::Export::Curl.text("GET /a HTTP/1.1\r\nHost: h\r\nX\e]0;p\a\rY: be\u0000fore\r\n\r\n", "http://h").not_nil!
-    cmd.lines.last.should start_with("  # -H omitted for X\\x1b]0;p\\x07\\rY:")
+    cmd.lines.last.should start_with("# -H omitted for X\\x1b\\x5d0\\x3bp\\x07\\x0dY:")
     cmd.should_not contain('\e')
+  end
+
+  # A zsh without INTERACTIVE_COMMENTS (macOS's default) runs a pasted `#` line as a command, and
+  # one continued onto the curl command was more arguments of it: a version token of
+  # `HTTP/1.1|sh|'` piped the attacker's response into sh.
+  it "writes notes a shell cannot run, on lines of their own" do
+    {
+      "GET /a HTTP/1.1|sh|'\r\nHost: h\r\nX|sh|y: \0\r\n\r\n",
+      "GET http://h/'|sh;id>x|' HTTP/1.1\r\nHost: other\r\n\r\n",
+      "G\0T /a HTTP/1.1\r\nHost: a\r\nHost: b\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n\0\r\n0\r\nX: 1\r\n\r\n",
+      "POST /a HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\nplain",
+      "GET /a b HTTP/1.1\r\nHost: h\r\n\r\n",
+      "GET\t/a HTTP/1.1\r\nHost: h\r\n\r\n",
+      "GET /a\0b HTTP/1.1\r\nHost: h\r\n\r\n",
+    }.each do |wire|
+      lines = Gori::Export::Curl.text(wire, "http://h").not_nil!.lines
+      command, notes = lines.partition { |l| !l.starts_with?('#') }
+      notes.should_not be_empty
+      lines.should eq(command + notes)
+      command.last?.try &.should_not end_with('\\')
+      notes.each &.should match(%r{\A# (?:[A-Za-z0-9 ._/:+,%@-]|\\x[0-9a-f]{2})+\z})
+    end
+  end
+
+  it "words its own part of a note so nothing in it needs escaping" do
+    wire = "G\0T /a HTTP/1.2\r\nHost: a\r\nHost: b\r\nX-N: \0\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n\0\r\n0\r\nX: 1\r\n\r\n"
+    cmd = Gori::Export::Curl.text(wire, "http://h").not_nil!
+    cmd.lines.count(&.starts_with?("# ")).should eq(8)
+    cmd.should_not contain("\\x")
   end
 end
 

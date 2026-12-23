@@ -1319,7 +1319,7 @@ module Gori
       # cut at the capture cap would be re-sent SHORT, and a SOCKET flow's command is the upgrade
       # handshake and none of the frames (`socket_curl_note`). The caveats the BYTES impose are
       # the serializer's and travel inside the command as `#` comments, so a paste still runs: a
-      # NUL no shell argument can carry (`Export::Curl.data_argument` / `nul_header_note`), and
+      # NUL no shell argument can carry (`Export::Curl.nul_body_note` / `nul_header_note`), and
       # the chunk framing curl would otherwise apply a second time.
       private def self.show_curl(detail : Store::FlowDetail, ws_msgs : Array(Store::WsMessage),
                                  io : IO = STDOUT) : Nil

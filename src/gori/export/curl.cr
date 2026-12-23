@@ -55,7 +55,7 @@ module Gori
         # BEFORE `resolve_url`: a line `parse_request_line` cannot frame gives it a target that
         # is some OTHER token, and a URL built from that is a guess. See `request_line_refusal`.
         if refusal = request_line_refusal(request_line)
-          return "# no command: #{refusal}"
+          return Escape.shell_note("no command: #{refusal}")
         end
         header_lines = lines.size > 1 ? lines[1..] : [] of String
         method, req_target, version = parse_request_line(request_line)
@@ -90,8 +90,8 @@ module Gori
       # writes the URL's path. For a forward-proxy capture that is what gori itself sent upstream;
       # for a hand-authored absolute-form probe it is not the request, so say how to send it.
       private def self.absolute_form_note(req_target : String) : String
-        "# request-target sent in origin-form: the capture's line names the absolute-form " \
-        "#{Escape.comment(req_target)}, and curl writes the URL's path instead. Add " \
+        "request-target sent in origin-form: the captured line names the absolute-form " \
+        "#{req_target} and curl writes the path of the URL instead. Add " \
         "--request-target with that target to send it as captured"
       end
 
@@ -118,12 +118,10 @@ module Gori
         # There is no curl line without it and no `-X`-style fallback to fall back to, so a NUL
         # in it means there is nothing runnable to hand over — see `nul_url_note`.
         if note = nul_url_note(url)
-          return note
+          return Escape.shell_note(note)
         end
-        # Every caveat the bytes impose, appended as `#` comments after the last argument. A
-        # comment swallows the ` \` that continues its line, so the first of them ends the
-        # command — which is why they all sit at the end, and why a second one is still safe
-        # (the line it lands on is a comment too).
+        # Every caveat the bytes impose, each a `#` line of its own after the command
+        # (`Escape.with_shell_notes`).
         notes = [] of String
         # The stored body is WIRE bytes. curl frames `--data-raw` itself, so the chunk framing
         # has to come off with the coding that declared it.
@@ -140,9 +138,9 @@ module Gori
         # and says so, instead of quietly becoming an ordinary request.
         framed_twice = !transfer_encoding.nil? && cl_count > 0
         if framed_twice
-          notes << "# Content-Length not sent: the capture carries both Content-Length and " \
-                   "Transfer-Encoding: chunked, a framing curl cannot produce — it frames the body " \
-                   "one way. --format raw has the wire bytes"
+          notes << "Content-Length not sent: the capture carries both Content-Length and " \
+                   "Transfer-Encoding: chunked, a framing curl cannot produce, since it frames the " \
+                   "body one way. --format raw has the wire bytes"
         end
         parts = ["curl #{shell_quote(Escape.percent_encode_non_ascii(url))}"]
         parts << "--globoff" if globbed?(url)
@@ -155,8 +153,8 @@ module Gori
         # `HTTP/0.9` or a lowercase `http/1.1` went out in curl's own spelling without a word.
         unless version.empty? || version.in?("HTTP/1.1", "HTTP/1.0", "HTTP/2") || (version == "HTTP/3" && flag)
           sent = flag ? SENT_AS[flag]? || "HTTP/2" : "HTTP/1.1"
-          notes << "# version #{Escape.comment(version)} sent as #{sent}: curl writes the request " \
-                   "line's version itself. --format raw has the captured line"
+          notes << "version #{version} sent as #{sent}: curl writes the version on the request " \
+                   "line itself. --format raw has the captured line"
         end
         # Emit -X unless it's a plain bodyless GET (curl's default). A GET *with* a body
         # still needs -X GET, else curl silently promotes the request to POST.
@@ -216,7 +214,7 @@ module Gori
           parts << "-H #{shell_quote(raw && !value.empty? ? raw : header_item(field, value))}"
         end
         if extra_hosts > 0
-          notes << "# #{extra_hosts} more Host line#{extra_hosts == 1 ? "" : "s"} not sent: curl " \
+          notes << "#{extra_hosts} more Host line#{extra_hosts == 1 ? "" : "s"} not sent: curl " \
                    "sends one Host header. --format raw has them all"
         end
         # curl adds `User-Agent: curl/…` and `Accept: */*` of its own, so a capture that had
@@ -233,12 +231,14 @@ module Gori
         if !entity.empty? && !content_type && !entity.to_slice.includes?(0_u8)
           parts << "-H #{shell_quote("Content-Type:")}"
         end
-        parts << data_argument(entity) unless entity.empty?
-        # LAST, like `data_argument`'s refusal and for the same reason: a `#` comment swallows
-        # the ` \` that continues the line, so a note anywhere earlier would truncate the
-        # command it is annotating.
-        parts.concat(notes)
-        parts.join(" \\\n  ")
+        unless entity.empty?
+          if note = nul_body_note(entity)
+            notes << note
+          else
+            parts << "--data-raw #{shell_quote(entity)}"
+          end
+        end
+        Escape.with_shell_notes(parts.join(" \\\n  "), notes)
       end
 
       # One `-H` argument's text. `Name: value`, except when the capture's value is EMPTY: a
@@ -257,7 +257,7 @@ module Gori
       end
 
       # The refusal for a URL holding a NUL. The other end of the hole `nul_method_note` and
-      # `data_argument` already name, on the one argument that has no fallback: `shell_quote`
+      # `nul_body_note` already name, on the one argument that has no fallback: `shell_quote`
       # carries every byte inside '…' except 0x00, and an argv is NUL-terminated. Measured with
       # `curl` replaced by `/bin/echo` so execve's argv is visible, on a stored
       # `GET /pa<NUL>th HTTP/1.1`:
@@ -270,24 +270,20 @@ module Gori
       # honest shape: a paste does nothing instead of doing the wrong thing.
       private def self.nul_url_note(url : String) : String?
         return nil unless url.to_slice.includes?(0_u8)
-        "# no command: the captured URL holds a NUL, which no shell argument can carry — a " \
-        "shell truncates the argument there (zsh silently, bash by refusing the line), so curl " \
-        "would request a different resource than the capture did. Read the request line with " \
-        "--format raw"
+        "no command: the captured URL holds a NUL, which no shell argument can carry. A shell " \
+        "truncates the argument there, so curl would request a different resource than the " \
+        "capture did. Read the request line with --format raw"
       end
 
       # The refusal for a header whose name or value holds a NUL, or nil when it does not. Same
       # byte, same truncation, one argument over: `-H 'X-Nul: be<NUL>fore'` reaches curl as
       # `X-Nul: be`, so the reproduction sends a header the capture did not. Dropped and named,
       # the way `nul_method_note` drops `-X`.
-      #
-      # The name is written through `Escape.comment`: a raw NUL would truncate the comment that
-      # is about it, and a CR / ESC in the name would end it on a paste or drive the terminal.
       private def self.nul_header_note(name : String, value : String) : String?
         return nil unless name.to_slice.includes?(0_u8) || value.to_slice.includes?(0_u8)
-        "# -H omitted for #{Escape.comment(name)}: the captured header holds a NUL, which no shell " \
-        "argument can carry — a shell truncates it there and curl would send a header the " \
-        "capture did not. Read the head with --format raw"
+        "-H omitted for #{name}: the captured header holds a NUL, which no shell argument can " \
+        "carry. A shell truncates it there and curl would send a header the capture did not. " \
+        "Read the head with --format raw"
       end
 
       # The FINAL `chunked` transfer coding peeled off the body, as {the entity, the
@@ -322,22 +318,22 @@ module Gori
         # the failure this whole peel exists to avoid. Hand the bytes over as captured and say
         # which of the two the head disagrees with.
         if !complete && entity.empty?
-          notes << "# body sent as captured: the head declares Transfer-Encoding: chunked but " \
+          notes << "body sent as captured: the head declares Transfer-Encoding: chunked but " \
                    "the stored #{wire.size} bytes are not chunk-framed, so there is no framing " \
-                   "to take off — curl will frame them itself"
+                   "to take off and curl will frame them itself"
           return {body, nil}
         end
         cut = complete ? "" : " That stream never reached its terminating 0-chunk, so the " \
                               "capture itself is cut."
         # Not "--data-raw carries…": an empty entity puts no --data-raw on the line, and a NUL
-        # one is omitted (`data_argument`).
-        notes << "# body de-chunked: the command sends the #{entity.bytesize}-byte entity, not " \
-                 "the #{wire.size} chunk-framed bytes of the capture — curl frames the body " \
+        # one is omitted (`nul_body_note`).
+        notes << "body de-chunked: the command sends the #{entity.bytesize}-byte entity, not " \
+                 "the #{wire.size} chunk-framed bytes of the capture. curl frames the body " \
                  "itself, and sending the wire bytes under a chunked coding frames them twice." \
                  "#{cut} --format raw has the wire bytes"
         if tail = chunked_tail(wire)
-          notes << "# #{tail} bytes after the terminating 0-chunk not sent (trailer fields, or " \
-                   "bytes past the chunked body): curl ends the body it frames at its own " \
+          notes << "#{tail} bytes after the terminating 0-chunk not sent, trailer fields or " \
+                   "bytes past the chunked body: curl ends the body it frames at its own " \
                    "0-chunk. --format raw has them"
         end
         {entity, codings[0, codings.size - 1].join(", ")}
@@ -427,7 +423,7 @@ module Gori
       end
 
       # The refusal for a method holding a NUL, or nil when there is none. Same hole
-      # `data_argument` names for the body, on the other end of the same command: `shell_quote`
+      # `nul_body_note` names for the body, on the other end of the same command: `shell_quote`
       # carries every byte inside '…' except 0x00, and an argv is NUL-terminated, so bash
       # TRUNCATES the method there and curl sends a different one than the capture — silently,
       # with `-X 'GET'` on screen looking correct. Reachable on the proxy path only (import
@@ -436,8 +432,8 @@ module Gori
       # No `-X` is emitted, so curl falls back to its own default, and the note says which.
       private def self.nul_method_note(method : String, body : String) : String?
         return nil unless method.to_slice.includes?(0_u8)
-        "# -X omitted: the captured method holds a NUL, which no shell argument can carry — " \
-        "bash would truncate it and curl would send #{body.empty? ? "GET" : "POST"} instead. " \
+        "-X omitted: the captured method holds a NUL, which no shell argument can carry. A " \
+        "shell would truncate it, and curl will send #{body.empty? ? "GET" : "POST"} instead. " \
         "Read the request line with --format raw"
       end
 
@@ -495,17 +491,17 @@ module Gori
       # The version each protocol flag makes curl write, for the "sent as" note.
       private SENT_AS = {"--http1.0" => "HTTP/1.0", "--http3" => "HTTP/3"}
 
-      # The body as a curl argument, or a named refusal. `shell_quote` carries ANY byte verbatim
-      # inside '…' except one: 0x00. A shell command line is a NUL-terminated argv, so no quoting
-      # can put a NUL into it — bash drops the byte and curl would send a body SHORTER than the
-      # one gori captured, with nothing on the line saying so. A captured gRPC/protobuf body has
-      # them routinely. So say it. The note is a `#` comment and `--data-raw` is the last part of
-      # the command, so a paste still runs (sending no body) instead of sending a different one,
-      # and the "Body" row of the same copy menu still hands over the exact bytes.
-      private def self.data_argument(body : String) : String
-        return "--data-raw #{shell_quote(body)}" unless body.to_slice.includes?(0_u8)
-        "# body omitted: #{body.bytesize} bytes holding a NUL, which no shell argument can " \
-        "carry; copy \"Body\" instead and pass it with --data-binary @FILE"
+      # The refusal for a body holding a NUL, or nil when `--data-raw` can carry it.
+      # `shell_quote` carries ANY byte except one: 0x00. A shell command line is a NUL-terminated
+      # argv, so no quoting can put a NUL into it — bash drops the byte and curl would send a
+      # body SHORTER than the one gori captured, with nothing on the line saying so. A captured
+      # gRPC/protobuf body has them routinely. So say it: a paste still runs (sending no body)
+      # instead of sending a different one, and the "Body" row of the same copy menu still hands
+      # over the exact bytes.
+      private def self.nul_body_note(body : String) : String?
+        return nil unless body.to_slice.includes?(0_u8)
+        "body omitted: #{body.bytesize} bytes holding a NUL, which no shell argument can " \
+        "carry. Copy the Body row instead and pass it with --data-binary @FILE"
       end
 
       # --- the pure request primitives, shared with Tui::CopyMenu -------------------------
@@ -602,14 +598,14 @@ module Gori
         tokens = trimmed.split(' ')
         why = if tokens.size > 3
                 "it splits into #{tokens.size} space-separated tokens, not the 3 that framing " \
-                "needs (an unencoded space in the request-target, or a doubled one)"
+                "needs, so an unencoded space is in the request-target or a delimiter is doubled"
               elsif tokens.size <= 2 && tokens.any?(&.includes?('\t'))
                 "a TAB stands where a space delimiter belongs, and a tab does not delimit a " \
                 "request line"
               end
         return nil unless why
-        "the captured request line does not frame as \"METHOD SP request-target SP " \
-        "HTTP-version\" — #{why}. Which of its tokens is the request-target is a guess, and a " \
+        "the captured request line does not frame as METHOD SP request-target SP " \
+        "HTTP-version: #{why}. Which of its tokens is the request-target is a guess, and a " \
         "wrong guess asks the origin for a different resource than the capture did. Read the " \
         "request line with --format raw"
       end
