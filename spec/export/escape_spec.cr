@@ -79,6 +79,14 @@ describe Gori::Export::Escape do
     end
   end
 
+  # A `fetch` body keeps its text readable, except the characters that act on whatever shows it.
+  describe ".double_quoted_char" do
+    it "writes text verbatim and C1, bidi and line-separator characters as \\u escapes" do
+      out = String.build { |io| "é안\u009b\u0085\u202e\u2066\u2028\n".each_char { |c| Gori::Export::Escape.double_quoted_char(io, c) } }
+      out.should eq("é안\\u009b\\u0085\\u202e\\u2066\\u2028\\n")
+    end
+  end
+
   # A comment is not a literal: nothing unescapes it, so it only has to be unable to END. A
   # bare CR ended Python's `# note:` line and the rest of a captured header name ran as code.
   describe ".comment" do
