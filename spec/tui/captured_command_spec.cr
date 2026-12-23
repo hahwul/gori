@@ -9,7 +9,12 @@ private RUN = Gori::Decoder::EXEC_PREFIX
 # `§` live, so the page's `§x¦exec:…§` ran its command on the next send.
 private def captured_view(body : String, type : String? = nil, & : RepeaterView, String, Gori::Store::FlowDetail, Gori::Store ->)
   marker = File.tempname("gori-captured-cmd")
-  body = body.gsub("CMD", "touch #{type.try(&.includes?("form")) ? URI.encode_www_form(marker) : marker}")
+  path = case type
+         when "application/x-www-form-urlencoded" then URI.encode_www_form(marker)
+         when "application/json"                  then marker.to_json[1...-1] # a Windows path has backslashes
+         else                                          marker
+         end
+  body = body.gsub("CMD", "touch #{path}")
   wire = "POST /p HTTP/1.1\r\nHost: h.test\r\n#{type.try { |t| "Content-Type: #{t}\r\n" }}Content-Length: #{body.bytesize}\r\n\r\n"
   with_store do |store|
     id = store.insert_flow(Gori::Store::CapturedRequest.new(
