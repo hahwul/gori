@@ -1007,6 +1007,7 @@ A bare `probe` scans and prints. `--persist` also writes what it found into the 
 gori run probe issues --severity high            # the triage list, with the ids the verbs below take
 gori run probe show 12                           # one finding: URLs, evidence, fix and the flows behind it
 gori run probe promote 12                        # confirm one into Issues
+gori run probe confirm 12 --yes                  # can this smuggling finding hit other users?
 gori run probe dismiss --code missing_hsts       # mute in bulk by finding code or --host
 gori run probe delete --all --yes
 gori run probe rules --kind active               # list scan rules and which are armed
@@ -1021,6 +1022,7 @@ gori run probe mode passive                      # off | passive | active | aggr
 | `show <id>` | One finding with every URL it was seen at, its evidence, how to fix it, and the flow that proved it. `probe 12` on its own is refused with a pointer here; `-q 12` scans flows containing the text |
 | `dismiss <id>` | With an id, toggles that finding dismissed ⇄ open; `--code=CODE` / `--host=HOST` dismiss every open finding sharing it. The code is the finding's (the `probe issues` column, such as `missing_hsts`), not its rule id, and must match exactly. A dismiss the project could not write exits `1` and leaves the finding unchanged |
 | `promote <id>` | Promote a finding to a human-confirmed Issue. `--format json` (`--json`) prints `{"id","promoted","issue_id"}`, or `{"id","promoted":false,"reason"}` when it was already promoted, the same object as MCP `probe_promote` |
+| `confirm <id>` | Check whether a [request smuggling](/guide/scanning/#request-smuggling) finding reaches other users, and save the verdict to it. Without `--yes` it prints what it would send and exits `1`, because a real flaw can hand another user a `404`. `--path=PATH` (default `/`), `--no-save`, `--timeout=SEC` (default 5), `-k`/`--insecure-upstream`, `--allow-unscoped`, `--format=text\|json`. An inconclusive check exits `1` |
 | `delete <id>` (`rm`) | Or `--all --yes` |
 | `rules [list\|enable\|disable\|add\|update\|delete]` | `list` takes `--kind=passive\|active\|custom`; `enable`/`disable`/`delete` take a `<rule-id>` from that list (the built-ins are in [Probe rules](/reference/probe-rules/)); `add` takes `-t`/`--title` (required), `-p`/`--pattern` (required), `--description`, `--side` (`request`\|`response`, default `response`), `--region` (`whole`\|`header`\|`body`, default `body`), `--regex`, `--exec` (run `--pattern` as a [process hook](/guide/scripting/#process-hooks): exit 0 raises the finding, stdout is the evidence), `-s`/`--severity` (default `info`); `update <custom-rule-id>` edits a project custom rule (`custom_p_N`) in place and takes `add`'s flags plus `--string` (match `--pattern` literally, the `add` default). A flag left out keeps the stored value, `--description ''` clears it, and `--string`/`--regex`/`--exec` are mutually exclusive |
 | `mode [off\|passive\|active\|aggressive]` | Print the project's scan mode, or set it |

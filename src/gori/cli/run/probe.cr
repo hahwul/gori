@@ -1,3 +1,5 @@
+require "../../smuggling_confirm"
+
 # `gori run probe` — passively scan captured flows for issues (zero requests).
 module Gori
   module CLI
@@ -15,6 +17,7 @@ module Gori
         "show"    => ->(a : Array(String)) { cmd_probe_show(a) },
         "dismiss" => ->(a : Array(String)) { cmd_probe_dismiss(a) },
         "promote" => ->(a : Array(String)) { cmd_probe_promote(a) },
+        "confirm" => ->(a : Array(String)) { cmd_probe_confirm(a) },
         "delete"  => ->(a : Array(String)) { cmd_probe_delete(a) },
         "rm"      => ->(a : Array(String)) { cmd_probe_delete(a) },
         "rules"   => ->(a : Array(String)) { cmd_probe_rules(a) },
@@ -27,6 +30,7 @@ module Gori
         {"probe show", "Show one persisted finding, with its URLs, evidence and fix"},
         {"probe dismiss", "Mute a finding by id, or bulk by --code / --host"},
         {"probe promote", "Promote a finding to a human-confirmed Issue"},
+        {"probe confirm", "Test whether a request smuggling finding reaches other users"},
         {"probe delete", "Hard-delete a finding (or --all)"},
         {"probe rules", "List/enable/disable scan rules; add, update or delete custom ones"},
         {"probe mode", "Get/set the scan mode (off, passive, active, aggressive)"},
@@ -68,7 +72,8 @@ module Gori
                      "introspection, SSTI, etc.). QL filters apply to History only; all Repeater\n" \
                      "tabs with a stored response are scanned.\n\n" \
                      "Triage the findings the live scanner already persisted (the TUI Probe tab's\n" \
-                     "list) with: probe issues · probe show · probe dismiss · probe promote · probe delete.\n" \
+                     "list) with: probe issues · probe show · probe confirm · probe dismiss · probe promote ·\n" \
+                     "probe delete.\n" \
                      "Manage which checks run with: probe rules · probe mode.\n" \
                      "Those words are reserved as the first argument — to scan with a QL query\n" \
                      "starting with one, pass it as --query."
@@ -106,7 +111,7 @@ module Gori
         # `--format=json delete 5` lands here because reserved verbs are recognised only
         # as args.first? (a leading `--project`/`--db` is moved past them first). `delete 5` is not a QL filter; it is the discarded mutation.
         if err = Run.reserved_query_verb_error(positional, "probe",
-             PROBE_SUBCOMMANDS.keys.to_a, "issues, show, dismiss, promote, delete/rm, rules, mode")
+             PROBE_SUBCOMMANDS.keys.to_a, "issues, show, dismiss, promote, confirm, delete/rm, rules, mode")
           abort err
         end
         if err = probe_bare_id_error(positional, neg_terms)
@@ -456,6 +461,96 @@ module Gori
             busy_abort("gori run probe promote", "finding ##{issue.id} NOT promoted (store busy or unwritable); it is unchanged")
           end
         end
+      end
+
+      private def self.cmd_probe_confirm(args : Array(String)) : Nil
+        proj = ProjectFlags.new
+        path = "/"
+        yes = false
+        save = true
+        allow_unscoped = false
+        insecure = false
+        timeout = SmugglingConfirm::TIMEOUT
+        format = :text
+
+        positional = one_positional_list(args, "gori run probe confirm", "<id>") do |p|
+          p.banner = "Usage: gori run probe confirm <id> --yes [options]\n\n" \
+                     "Test whether a request smuggling finding (CL.TE, TE.CL, TE.TE, CL.0, H2.CL, H2.TE)\n" \
+                     "reaches other users. It hides a GET for a page that does not exist in a request, then\n" \
+                     "watches whether a normal request on ANOTHER connection gets that page's answer, and\n" \
+                     "compares with a harmless twin of the same request. The result is one of:\n" \
+                     "  confirmed        another connection got it: other users can be hit (critical)\n" \
+                     "  connection_only  only your own connection did (medium)\n" \
+                     "  pipelining       the server read an ordinary second request, not a flaw (info)\n" \
+                     "  not_reproduced   nobody got it, which does not prove the server is safe\n" \
+                     "  inconclusive     the check could not decide, and says why (exit 1)\n" \
+                     "The first three set the finding's severity and file the two proving flows.\n\n" \
+                     "#{SmugglingConfirm.consent.join('\n')}"
+          project_options(p, proj, "write")
+          p.on("--yes", "Required: send it, with the risk above (there is no interactive prompt here)") { yes = true }
+          p.on("--path=PATH", "Path to attack and watch (default /), for a site where / answers like a missing page") { |v| path = v }
+          p.on("--no-save", "Print the result and leave the finding as it is") { save = false }
+          p.on("--allow-unscoped", "Send even if the target is outside the project scope (Sandbox/exclude still apply)") { allow_unscoped = true }
+          p.on("-k", "--insecure-upstream", "Do not verify upstream TLS certificates") { insecure = true }
+          p.on("--timeout=SEC", "Per-request connect + idle timeout in seconds (default #{SmugglingConfirm::TIMEOUT.total_seconds.to_i})") { |v| timeout = parse_count(v, "--timeout").seconds }
+          format_flag(p, [:text, :json], "Output: text (default) | json") { |f| format = f }
+        end
+        refresh_verify_upstream(!insecure)
+        id = parse_probe_issue_id(positional.first?, "gori run probe confirm") || usage_abort("gori run probe confirm: missing <id> (see `gori run probe issues`)")
+
+        project = resolve_read_project(proj.name, proj.db)
+        decided = with_store(project) do |store|
+          issue = store.get_probe_issue(id) || not_found_abort("gori run probe confirm", "no probe finding with id #{id}", format, store)
+          target = SmugglingConfirm.target_for(store, issue, path)
+          usage_abort("gori run probe confirm: #{target}", store: store) if target.is_a?(String)
+          usage_abort(probe_confirm_refusal(target), "CONFIRM_REQUIRED", store: store) unless yes
+          report = probe_confirm_run(store, project, target, allow_unscoped, !insecure, timeout)
+          flows = SmugglingConfirm.save(store, issue, report) if save
+          puts format == :json ? JSON.build { |j| SmugglingConfirm.report_json(j, id, report, flows) } : probe_confirm_text(id, report, flows)
+          # Not `busy_abort`: its retryable object would follow the result under --format json, and a
+          # retry takes the same risk to other users again.
+          unsaved = save && flows.nil? && !report.verdict.severity.nil?
+          STDERR.puts "gori run probe confirm: finding ##{id} NOT updated (deleted meanwhile, or the project is busy); the result above stands" if unsaved
+          !unsaved && !report.verdict.inconclusive?
+        end
+        exit 1 unless decided
+      end
+
+      private def self.probe_confirm_refusal(target : SmugglingConfirm::Target) : String
+        "gori run probe confirm: not sent. This checks #{target.technique.label} on #{CLI::Output.term_safe(target.url)}.\n" \
+        "#{SmugglingConfirm.consent.join('\n')}\nPass --yes to send it."
+      end
+
+      private def self.probe_confirm_run(store : Store, project : Project, target : SmugglingConfirm::Target,
+                                         allow_unscoped : Bool, verify : Bool, timeout : Time::Span) : SmugglingConfirm::Report
+        outbound = project_outbound(project, allow_unscoped)
+        sc = outbound.check_request(target.scheme, target.host, target.path, target.port)
+        if sc.blocked?
+          outbound.close
+          abort_closing(store, "gori run probe confirm: #{Outbound.remedy(sc, "--allow-unscoped")}")
+        end
+        stopping = false
+        Run.install_interrupt_trap("probe-confirm-interrupt", "interrupted: no more requests are sent") { stopping = true }
+        fresh, held = SmugglingConfirm.senders(target, outbound, verify, Gori::HostOverrides.load(store), timeout)
+        report = begin
+          SmugglingConfirm.check(target, fresh, held, -> { stopping })
+        ensure
+          fresh.close
+          held.close
+          outbound.close
+        end
+        return report if report
+        store.close
+        STDERR.puts "gori run probe confirm: stopped, and nothing was saved"
+        exit 130
+      end
+
+      private def self.probe_confirm_text(id : Int64, report : SmugglingConfirm::Report, flows : Array(Int64)?) : String
+        text = report.lines.join('\n') { |line| CLI::Output.term_safe(line) }
+        return text unless flows && (severity = report.verdict.severity)
+        text += " Finding ##{id} is now #{severity.label}"
+        text += ", proved by flows #{flows.join(" and ") { |f| "##{f}" }}" unless flows.empty?
+        "#{text}."
       end
 
       private def self.cmd_probe_delete(args : Array(String)) : Nil
