@@ -50,6 +50,11 @@ module Gori::Proxy::H2
     # that wants a tighter cap pass a smaller `max_payload` to `read` and have it bite.
     MAX_PAYLOAD = (1 << 24) - 1
 
+    # What holding one frame for later costs beside its payload: every buffer that keeps frames
+    # charges it. A ceiling that counts payload alone lets a peer fill the buffer for nothing,
+    # nine wire octets at a time, with frames that carry none.
+    HELD_OVERHEAD = 64
+
     enum Type : UInt8
       Data         = 0x0
       Headers      = 0x1

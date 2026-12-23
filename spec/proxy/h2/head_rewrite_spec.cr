@@ -886,6 +886,25 @@ describe Gori::Proxy::H2::HeadRewrite do
       drained.should be_empty
     end
 
+    # A frame with no payload adds nothing to a ceiling that counts payload, so nine wire octets
+    # at a time grew this buffer for as long as the peer cared to send them.
+    it "counts CONTINUATION frames that carry nothing against the same ceiling" do
+      pipe, assembler, _ = pipeline(SubRewriter.new("x-tag: a", "x-tag: b"))
+      pipe.deferrer = deferrer = QuietDeferrer.new
+      push(pipe, assembler, headers(1_u32, Bytes[0x88], 0_u8))
+      empty = Frame::Header.new(Frame::Type::Continuation.value, 0_u8, 1_u32, Bytes.empty)
+
+      limit = Gori::Proxy::H2::Assembler::MAX_HEADER_BLOCK // Frame::HELD_OVERHEAD
+      held = 1
+      while held <= limit && push(pipe, assembler, empty).empty?
+        held += 1
+      end
+
+      held.should be <= limit
+      deferrer.told.should eq([1_u32])
+      push(pipe, assembler, empty).size.should eq(1) # streamed from here on, not buffered
+    end
+
     it "still forwards it verbatim when the sandbox is OFF (P7 — the raw log is the truth)" do
       pipe, assembler, _ = pipeline(SubRewriter.new("x-tag: a", "x-tag: b"))
       pipe.deferrer = deferrer = QuietDeferrer.new

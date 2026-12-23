@@ -297,6 +297,22 @@ describe Gori::Proxy::H2::Assembler do
   # and listing `:status` in `X-Gori-Trailers` pointed a reader at a name no surface can show.
   # A trailing `:status` is what an h2 response-splitting probe produces, so it is a finding,
   # and `advisory` is where a finding gori has about a flow lives.
+  # A head keeps its pseudo-headers whatever their size; a trailing block's count, or a flood of
+  # them would add to the stored head for as long as the origin sent them.
+  it "stops merging trailer blocks once the head limit is spent, their pseudo-headers included" do
+    assembler = Gori::Proxy::H2::Assembler.new(RecSink.new, "api.example.com", 443)
+    assembler.feed("out", headers_frame(1_u32, Frame::END_HEADERS | Frame::END_STREAM,
+      Gori::Proxy::H2::HPACK::Encoder.new.encode([{":method", "GET"}, {":scheme", "https"}, {":authority", "api.example.com"}, {":path", "/"}])))
+    encoder = Gori::Proxy::H2::HPACK::Encoder.new
+    assembler.feed("in", headers_frame(1_u32, Frame::END_HEADERS, encoder.encode([{":status", "200"}])))
+    block = encoder.encode(Array.new(6) { {":x", "v" * 4000} })
+    100.times { assembler.feed("in", headers_frame(1_u32, Frame::END_HEADERS, block)) }
+
+    side = assembler.@streams[1_u32].resp
+    side.headers.not_nil!.sum { |(n, v)| n.bytesize + v.bytesize }.should be <= Gori::Proxy::Codec::Http1::MAX_HEAD_BYTES
+    side.head_truncated?.should be_true
+  end
+
   it "reports a pseudo-header in a trailer section, and keeps it out of the trailer marker" do
     sink = RecSink.new
     assembler = Gori::Proxy::H2::Assembler.new(sink, "example.com", 443)

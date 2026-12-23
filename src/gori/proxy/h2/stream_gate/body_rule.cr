@@ -70,6 +70,8 @@ class Gori::Proxy::H2::StreamGate
   # hundred concurrent streams hold a hundred times it (P6). The stream whose DATA would cross
   # this spills instead.
   MAX_RULE_BUFFERED = MAX_RULE_BODY
+  # What keeping one empty DATA frame is charged against it (`Flow.cost`).
+  EMPTY_DATA_COST = 1024
 
   # One leg's receiver, as gori the sender sees it — plus the receiver frames that arrived on
   # THIS gate's pump for the PEER to account (`heard`). Built only on a body-rule connection.
@@ -108,6 +110,33 @@ class Gori::Proxy::H2::StreamGate
     # connection window and not yet written. `check_overrun_locked` bounds the two together.
     property waiting_bytes = 0_i64
     property owed = 0_i64
+    # What the frames this direction keeps cost beside the DATA bytes counted above, as
+    # `check_kept_locked` last measured it plus every frame kept since.
+    property kept = 0_i64
+
+    # Nothing is subtracted as frames leave: `check_kept_locked` measures again before it acts.
+    def keep(f : Frame::Header) : Nil
+      @kept += Flow.cost(f)
+    end
+
+    # A DATA frame that carries nothing and ends nothing is a flood long before small ones are a
+    # chatty body, so it costs more than the memory it takes.
+    def self.cost(f : Frame::Header) : Int64
+      return Frame::HELD_OVERHEAD.to_i64 + f.payload.size unless f.frame_type == Frame::Type::Data
+      (f.payload.empty? && !f.end_stream? ? EMPTY_DATA_COST : Frame::HELD_OVERHEAD).to_i64
+    end
+
+    # Frames still buffering for a rule, and frames parked behind a window or a body.
+    def measure : {Int64, Int64}
+      buffering = 0_i64
+      parked = waiting.sum(0_i64) { |(f, _)| Flow.cost(f) }
+      owned.each_value do |own|
+        buffering += own.arrived.sum(0_i64) { |f| Flow.cost(f) }
+        parked += own.sends.sum(0_i64) { |(f, _)| Flow.cost(f) }
+        parked += own.after.sum(0_i64) { |(f, _)| Flow.cost(f) }
+      end
+      {buffering, parked}
+    end
   end
 
   # What a sender may have parked here beyond what the receiver let it send, before it is taken
@@ -531,7 +560,10 @@ class Gori::Proxy::H2::StreamGate
       block = @heads.engage(block)
       return unsendable_locked(block, false) if block.unsendable
       last = block.frames.size - 1
-      block.frames.each_with_index { |f, i| own.after << {f, i == last ? block.pre : nil} }
+      block.frames.each_with_index do |f, i|
+        fc.keep(f)
+        own.after << {f, i == last ? block.pre : nil}
+      end
       if block.first.end_stream?
         own.spilled? ? (own.complete = true) : finish_owned_locked(fc, own)
         pump_owned_locked(fc, own)
@@ -584,6 +616,7 @@ class Gori::Proxy::H2::StreamGate
 
   private def own_data_locked(fc : Flow, own : Owned, f : Frame::Header) : Nil
     own.sender -= f.payload.size
+    fc.keep(f)
     if own.spilled?
       own.sends << {f, f.payload.size}
       own.owed += f.payload.size
@@ -824,6 +857,7 @@ class Gori::Proxy::H2::StreamGate
   end
 
   private def queue_waiting(fc : Flow, f : Frame::Header, pre : Assembler::HeadBlock?) : Nil
+    fc.keep(f)
     fc.waiting << {f, pre}
     fc.waiting_on[f.stream_id] += 1
     fc.waiting_bytes += f.payload.size if f.frame_type == Frame::Type::Data
@@ -848,6 +882,29 @@ class Gori::Proxy::H2::StreamGate
       "its receiver allowed (RFC 9113 §6.9.1 FLOW_CONTROL_ERROR) — closing the connection"
     end
     raise Gori::Error.new("h2: flow-control window exceeded by the sender")
+  end
+
+  # Every ceiling above counts DATA octets, so empty DATA frames and repeated trailer blocks
+  # cost a sender nothing. Their own cost has the same ceiling: past it the arriving body is
+  # given up like one that grew too long. A queue no window update is draining ends the
+  # connection, even though the sender may have kept to its windows: a receiver that stopped
+  # reading leaves nothing else to bound it, and that takes 262,144 parked frames, or 16,384 empty
+  # ones.
+  private def check_kept_locked(frame : Frame::Header) : Nil
+    fc = @flow
+    return unless fc && fc.kept > MAX_RULE_BUFFERED
+    buffering, parked = fc.measure
+    if parked > MAX_RULE_BUFFERED
+      ::Log.warn { "h2 #{@direction}: the frames parked on this connection passed #{MAX_RULE_BUFFERED} bytes — closing the connection" }
+      raise Gori::Error.new("h2: too many frames parked on one connection")
+    end
+    # Measured again only after another sixteenth has arrived, so a full buffer is not walked
+    # once per frame.
+    fc.kept = Math.min(buffering + parked, (MAX_RULE_BUFFERED - MAX_RULE_BUFFERED // 16).to_i64)
+    return unless buffering + parked > MAX_RULE_BUFFERED
+    own = fc.owned[frame.stream_id]?
+    return unless own && !own.spilled? && !own.complete?
+    spill_locked(fc, own, "the DATA frames buffered on this connection passed the number gori keeps")
   end
 
   private def pump_all_locked(fc : Flow) : Nil
