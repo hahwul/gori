@@ -3,7 +3,7 @@ require "../paths"
 require "./cell_style"
 
 module Gori::Tui
-  # The TUI colour palette. gori ships thirty-two themes — GORIDARK (the default; a
+  # The TUI colour palette. gori ships thirty-four themes — GORIDARK (the default; a
   # monochrome palette in the spirit of Grok Build: near-black canvas, white/grey
   # text, a white highlight, hairline dividers), GORIDAY (the same relationships
   # inverted onto an off-white canvas with dark ink), DANCHEONG (Korean temple-beam
@@ -32,8 +32,9 @@ module Gori::Tui
   # accent), ROSEPINE (the deep-indigo dark base that ROSEPINE_DAWN inverts),
   # TOKYONIGHT_DAY (TOKYONIGHT's official light counterpart on a cool blue-grey
   # canvas), SOLARIZED_DARK (SOLARIZED_LIGHT's dark pair on the deep teal base03),
-  # and EVERFOREST_LIGHT (EVERFOREST's official light variant on warm paper). Only
-  # HTTP status keeps functional colour.
+  # EVERFOREST_LIGHT (EVERFOREST's official light variant on warm paper), CHEONGJA
+  # (light Korean celadon) and NAJEON (dark mother-of-pearl inlay). Only HTTP
+  # status keeps functional colour.
   #
   # `Termisu::Color` is a value struct, so colours can't be mutated in place to
   # re-theme. Instead one Palette is active at a time (`@@active`) and every colour
@@ -969,7 +970,59 @@ module Gori::Tui
       syn_keyword: Color.from_hex("#bc454f"),   # language keywords / auth schemes (soft red, 4.8:1)
     )
 
-    BUILTIN_THEMES = {"goridark" => GORIDARK, "goriday" => GORIDAY, "dancheong" => DANCHEONG, "hanji" => HANJI, "latte" => LATTE, "espresso" => ESPRESSO, "tokyonight" => TOKYONIGHT, "gruvbox" => GRUVBOX, "nord" => NORD, "dracula" => DRACULA, "solarized_light" => SOLARIZED_LIGHT, "rosepine_dawn" => ROSEPINE_DAWN, "catppuccin_mocha" => CATPPUCCIN_MOCHA, "monokai" => MONOKAI, "everforest" => EVERFOREST, "onedark" => ONEDARK, "kanagawa" => KANAGAWA, "github_dark" => GITHUB_DARK, "zenburn" => ZENBURN, "synthwave84" => SYNTHWAVE84, "cyberpunk" => CYBERPUNK, "matrix" => MATRIX, "cobalt2" => COBALT2, "high_contrast" => HIGH_CONTRAST, "github_light" => GITHUB_LIGHT, "gruvbox_light" => GRUVBOX_LIGHT, "one_light" => ONE_LIGHT, "ayu_light" => AYU_LIGHT, "rosepine" => ROSEPINE, "tokyonight_day" => TOKYONIGHT_DAY, "solarized_dark" => SOLARIZED_DARK, "everforest_light" => EVERFOREST_LIGHT}
+    # Korean celadon (cheongja). A pale jade glaze with deep teal outlines.
+    CHEONGJA = Palette.new(
+      bg: Color.from_hex("#ecf7f2"),
+      panel: Color.from_hex("#dceee7"),
+      elevated: Color.from_hex("#cfe4df"),
+      border: Color.from_hex("#8caea5"),
+      border_focus: Color.from_hex("#61948b"),
+      focus_gold: Color.from_hex("#00695e"),
+      accent: Color.from_hex("#004c47"),
+      accent_bg: Color.from_hex("#b8ded1"),
+      selection_dim: Color.from_hex("#d3eae2"),
+      text: Color.from_hex("#233d39"),
+      text_bright: Color.from_hex("#0a2c29"),
+      muted: Color.from_hex("#506860"),
+      green: Color.from_hex("#146036"),
+      yellow: Color.from_hex("#805000"),
+      red: Color.from_hex("#a92d42"),
+      orange: Color.from_hex("#964515"),
+      syn_header: Color.from_hex("#12618a"),
+      syn_string: Color.from_hex("#366529"),
+      syn_number: Color.from_hex("#994b1e"),
+      syn_literal: Color.from_hex("#684596"),
+      syn_comment: Color.from_hex("#566f65"),
+      syn_keyword: Color.from_hex("#943465"),
+    )
+
+    # Korean mother-of-pearl inlay (najeon). Mint, blue and lilac on midnight lacquer.
+    NAJEON = Palette.new(
+      bg: Color.from_hex("#09161f"),
+      panel: Color.from_hex("#102430"),
+      elevated: Color.from_hex("#19323f"),
+      border: Color.from_hex("#2c4856"),
+      border_focus: Color.from_hex("#477181"),
+      focus_gold: Color.from_hex("#65e5d0"),
+      accent: Color.from_hex("#b6fff1"),
+      accent_bg: Color.from_hex("#193e50"),
+      selection_dim: Color.from_hex("#112c38"),
+      text: Color.from_hex("#c6dae1"),
+      text_bright: Color.from_hex("#ecffff"),
+      muted: Color.from_hex("#90adba"),
+      green: Color.from_hex("#81e5a0"),
+      yellow: Color.from_hex("#f9ca72"),
+      red: Color.from_hex("#ff8691"),
+      orange: Color.from_hex("#ffaa75"),
+      syn_header: Color.from_hex("#84caff"),
+      syn_string: Color.from_hex("#6ce2ce"),
+      syn_number: Color.from_hex("#ffb695"),
+      syn_literal: Color.from_hex("#c2a3ff"),
+      syn_comment: Color.from_hex("#87a2ac"),
+      syn_keyword: Color.from_hex("#f29ee0"),
+    )
+
+    BUILTIN_THEMES = {"goridark" => GORIDARK, "goriday" => GORIDAY, "dancheong" => DANCHEONG, "hanji" => HANJI, "latte" => LATTE, "espresso" => ESPRESSO, "tokyonight" => TOKYONIGHT, "gruvbox" => GRUVBOX, "nord" => NORD, "dracula" => DRACULA, "solarized_light" => SOLARIZED_LIGHT, "rosepine_dawn" => ROSEPINE_DAWN, "catppuccin_mocha" => CATPPUCCIN_MOCHA, "monokai" => MONOKAI, "everforest" => EVERFOREST, "onedark" => ONEDARK, "kanagawa" => KANAGAWA, "github_dark" => GITHUB_DARK, "zenburn" => ZENBURN, "synthwave84" => SYNTHWAVE84, "cyberpunk" => CYBERPUNK, "matrix" => MATRIX, "cobalt2" => COBALT2, "high_contrast" => HIGH_CONTRAST, "github_light" => GITHUB_LIGHT, "gruvbox_light" => GRUVBOX_LIGHT, "one_light" => ONE_LIGHT, "ayu_light" => AYU_LIGHT, "rosepine" => ROSEPINE, "tokyonight_day" => TOKYONIGHT_DAY, "solarized_dark" => SOLARIZED_DARK, "everforest_light" => EVERFOREST_LIGHT, "cheongja" => CHEONGJA, "najeon" => NAJEON}
     DEFAULT_THEME  = "goridark"
 
     # User themes loaded from <GORI_HOME>/themes/*.json (filename stem = name), merged
@@ -1233,7 +1286,7 @@ module Gori::Tui
     # half the built-ins. A tint is not a direction: it interpolates between two endpoints that
     # are BOTH already tuned for the pole in question (the hue comes from the active palette,
     # the base from the active theme's own bands). `marker_bg` is this construction at this
-    # ratio and ships on all 30 built-ins today.
+    # ratio and ships on all built-ins.
     #
     # The luma clamp is what makes the contrast guarantee provable rather than eyeballed.
     # Rec. 601 luma is a LINEAR combination of r,g,b and `blend` is a per-channel lerp, so
@@ -1284,7 +1337,7 @@ module Gori::Tui
     #
     # These exist because `blend(x, bg, t)` is not a direction: it darkens on a dark
     # palette and LIGHTENS on a light one. Anything shaded that way — a drop shadow, a
-    # specular highlight — inverts on half the 30 built-ins (and on any custom theme).
+    # specular highlight — inverts on some built-ins (and on any custom theme).
     # Shade toward `soot` and light toward `paper` instead and the same code reads
     # correctly on GORIDARK and GORIDAY alike.
     def self.paper : Color
